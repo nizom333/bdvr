@@ -48,6 +48,11 @@ const ASK: &[&str] = &[
     "Bash(bun publish *)",
 ];
 
+/// Сколько живёт кеш запроса. По подписке Claude Code берёт час, но запись на час стоит ×2 цены
+/// входа, а на пять минут — ×1,25; дольше пяти минут сессия задачи молчит редко.
+/// Пересчёт 93 сессий ai-getaway за неделю до 20.12.2026: $521 → $400, дороже стала бы одна.
+const CACHE: &str = "5m";
+
 /// Плагины, которые остаются всегда: защитные хуки.
 const KEEP: [&str; 1] = ["security-guidance"];
 
@@ -64,6 +69,8 @@ pub fn tools(prompt: &str) -> &'static str {
 
 #[derive(Serialize)]
 struct Overrides {
+    #[serde(rename = "promptCacheTtl")]
+    cache: &'static str,
     #[serde(rename = "disableBundledSkills", skip_serializing_if = "std::ops::Not::not")]
     no_bundled: bool,
     permissions: Permissions,
@@ -92,7 +99,14 @@ pub fn settings(account: &Path, project: &Path, prompt: &str, in_place: bool) ->
     let worktree = in_place.then_some(Worktree { isolation: "none" });
     let (plugins, skills) = idle(account, project, prompt).unwrap_or_default();
     let no_bundled = own_skill(prompt).is_some();
-    serde_json::to_string(&Overrides { no_bundled, permissions: Permissions { ask: ASK }, worktree, plugins, skills })
+    serde_json::to_string(&Overrides {
+        cache: CACHE,
+        no_bundled,
+        permissions: Permissions { ask: ASK },
+        worktree,
+        plugins,
+        skills,
+    })
 }
 
 type Idle = (BTreeMap<String, bool>, BTreeMap<String, &'static str>);

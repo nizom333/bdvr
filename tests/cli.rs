@@ -238,6 +238,7 @@ fn light_start_turns_personal_plugins_off() {
         "{out}"
     );
     assert!(out.contains("disableBundledSkills"), "{out}");
+    assert!(out.contains(r#""promptCacheTtl":"5m""#), "час кеша сессии задачи не нужен: {out}");
     assert!(!out.contains("k3y-value"));
     assert!(!out.contains("bgIsolation"), "в рабочей копии запрет Claude Code не мешает: {out}");
     let alone = text(&s.run(&["run", "--group", "rel", "--dry-run", "--no-branch", "--prompt", "/nobody {id}"]));

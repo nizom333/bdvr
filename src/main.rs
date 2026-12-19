@@ -1,23 +1,35 @@
 //! Команды `bdvr` — первый клиент ядра.
 
+use std::fs::{self, OpenOptions};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{self, ExitCode, Stdio};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use bdvr::board::{Board, Demand, Total};
 use bdvr::claude::{self, Agent, Claude};
 use bdvr::driver::{self, Options, Outcome, World};
 use bdvr::engine::{Engine, Pause, Queue};
 use bdvr::forest::{Forest, Target};
+use bdvr::journal::Journal;
 use bdvr::model::Issue;
 use bdvr::proc::{self, Cmd};
-use bdvr::store::Store;
 use bdvr::{bd, machine, rules};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
 
 /// Код выхода очереди, которая ждёт человека.
 const WAITS: u8 = 3;
+
+/// Запись доски: как вести очередь.
+const HOW: &str = "how";
+
+/// Сколько событий показывает `bdvr log`.
+const LOG: u32 = 50;
 
 /// Ведёт задачи beads одну за другой: каждую — в новой фоновой сессии Claude Code.
 #[derive(Parser)]
@@ -43,14 +55,30 @@ enum Command {
         /// Только показать команду первой сессии, ничего не запуская
         #[arg(long)]
         dry_run: bool,
+        /// Вести очередь в фоне: терминал можно закрыть
+        #[arg(short, long, conflicts_with = "dry_run")]
+        detach: bool,
     },
-    /// Продолжить очередь, которая встала
-    Resume(How),
+    /// Продолжить очередь, которая встала, — с теми же настройками
+    Resume {
+        /// Сколько задач делать сразу
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3))]
+        parallel: Option<u8>,
+        /// Вести очередь в фоне: терминал можно закрыть
+        #[arg(short, long)]
+        detach: bool,
+    },
+    /// Попросить очередь встать; сессии продолжат работать
+    Pause,
     /// Показать очередь
     Status {
         #[arg(long)]
         json: bool,
     },
+    /// Показать события очереди или одной задачи
+    Log { issue: Option<String> },
+    /// Показать, чего стоила каждая задача
+    Spend,
     /// Убрать задачу из очереди или вернуть убранную
     Drop { issue: String },
     /// Забыть очередь; сессии продолжат работать
@@ -71,7 +99,7 @@ struct TargetArgs {
     all: bool,
 }
 
-#[derive(Args)]
+#[derive(Args, Serialize, Deserialize)]
 struct How {
     /// Сколько задач делать сразу
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
@@ -109,76 +137,158 @@ fn run(cli: Cli) -> Result<ExitCode> {
         None => std::env::current_dir()?,
     };
     let home = std::env::home_dir().context("нет домашней папки")?;
-    let store = Store::new(&home.join(".config/bdvr"), &project);
+    let root = home.join(".config/bdvr");
     match cli.command {
         Command::Next(target) => {
             let forest = Forest::new(bd::list(&project)?);
             show_next(&forest, &target.resolve(&forest)?)?;
         }
-        Command::Run { target, how, dry_run } => {
+        Command::Run { target, how, dry_run, detach } => {
             let forest = Forest::new(bd::list(&project)?);
             let target = target.resolve(&forest)?;
-            let world = Real::new(&project, &home, &store, &how, &target)?;
+            let world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
             if dry_run {
                 return world.show_first(&forest, &target);
             }
-            let _lock = store.lock()?;
-            ensure!(store.load()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
+            let lock = world.board.lock()?;
+            ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
             refuse_beside_bdv(&project)?;
-            return drive(Engine::new(Queue::new(target, Timestamp::now())), world, &how);
+            world.board.put(HOW, &how)?;
+            let queue = Queue::new(target, Timestamp::now());
+            if detach {
+                world.board.save(&queue)?;
+                drop(lock);
+                return in_background(&project, &world.board);
+            }
+            return drive(Engine::new(queue), world, &how);
         }
-        Command::Resume(how) => {
-            let _lock = store.lock()?;
-            let queue = store.load()?.context("очереди нет: начните её командой bdvr run")?;
+        Command::Resume { parallel, detach } => {
+            let board = Board::open(&root, &project)?;
+            let lock = board.lock()?;
+            let queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
+            let mut how: How = board.note(HOW)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
+            how.parallel = parallel.unwrap_or(how.parallel);
             refuse_beside_bdv(&project)?;
-            let world = Real::new(&project, &home, &store, &how, &queue.target)?;
+            board.put(HOW, &how)?;
+            if detach {
+                drop(lock);
+                return in_background(&project, &board);
+            }
+            // Пауза, которую просили до остановки, уже не нужна.
+            for (id, _) in board.demands()?.iter().filter(|(_, d)| *d == Demand::Pause) {
+                board.settle(*id)?;
+            }
+            let world = Real::new(&project, &home, board, &how, &queue.target)?;
             let mut engine = Engine::new(queue);
             engine.resume();
             return drive(engine, world, &how);
         }
-        Command::Status { json } => match store.load()? {
-            Some(q) if json => println!("{}", serde_json::to_string_pretty(&q)?),
-            Some(q) => show_queue(&q),
-            None if json => println!("null"),
-            None => println!("очереди нет"),
-        },
+        Command::Pause => {
+            let board = Board::open(&root, &project)?;
+            ensure!(board.running(), "очередь и так стоит");
+            board.demand(&Demand::Pause)?;
+            println!("очередь встанет через пару секунд; сессии продолжат работать");
+        }
+        Command::Status { json } => {
+            let board = Board::open(&root, &project)?;
+            match board.queue()? {
+                Some(q) if json => println!("{}", serde_json::to_string_pretty(&q)?),
+                Some(q) => show_queue(&q, board.running()),
+                None if json => println!("null"),
+                None => println!("очереди нет"),
+            }
+        }
+        Command::Log { issue } => {
+            let id = issue.map(|i| find(&project, &i)).transpose()?;
+            show_log(&Board::open(&root, &project)?, id.as_deref())?;
+        }
+        Command::Spend => {
+            let board = Board::open(&root, &project)?;
+            let account = claude::account_from_env(&home);
+            show_spend(&board, &Claude { account, home, project, model: None })?;
+        }
         Command::Drop { issue } => {
-            let _lock = store.lock().context("сначала остановите bdvr run (Ctrl+C)")?;
-            let mut engine = Engine::new(store.load()?.context("очереди нет")?);
-            let forest = Forest::new(bd::list(&project)?);
-            let id = forest.resolve(&issue).with_context(|| format!("нет задачи {issue}"))?;
-            ensure!(engine.toggle_drop(id), "{id} сейчас делает агент");
-            store.save(engine.queue())?;
-            println!(
-                "{id}: {}",
-                if engine.queue().dropped.contains(id) {
-                    "убрана из очереди"
-                } else {
-                    "снова в очереди"
-                }
-            );
+            let board = Board::open(&root, &project)?;
+            let id = find(&project, &issue)?;
+            if board.running() {
+                board.demand(&Demand::Drop { issue: id.clone() })?;
+                println!("{id}: передано очереди");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let _lock = board.lock()?;
+            let mut engine = Engine::new(board.queue()?.context("очереди нет")?);
+            ensure!(engine.toggle_drop(&id), "{id} сейчас делает агент");
+            board.save(engine.queue())?;
+            let gone = engine.queue().dropped.contains(&id);
+            println!("{id}: {}", if gone { "убрана из очереди" } else { "снова в очереди" });
         }
         Command::Stop => {
-            let _lock = store.lock().context("сначала остановите bdvr run (Ctrl+C)")?;
-            store.clear()?;
+            let board = Board::open(&root, &project)?;
+            let _lock = board.lock().context("сначала остановите её: bdvr pause")?;
+            board.clear()?;
             println!("очередь забыта");
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
+/// Задача по её номеру, можно коротко.
+fn find(project: &Path, issue: &str) -> Result<String> {
+    let forest = Forest::new(bd::list(project)?);
+    Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
+}
+
+/// Запускает `bdvr resume` отдельно от терминала и ждёт, пока он возьмёт очередь.
+fn in_background(project: &Path, board: &Board) -> Result<ExitCode> {
+    let log = OpenOptions::new().create(true).append(true).open(board.log())?;
+    let mut child = process::Command::new(std::env::current_exe()?)
+        .arg("-C")
+        .arg(project)
+        .arg("resume")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        // Своя группа: Ctrl+C в этом терминале очередь не тронет.
+        .process_group(0)
+        .spawn()
+        .context("очередь не запустилась")?;
+    // Замок виден и у процесса, который сейчас откажется: смотрим, остался ли он жив.
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(100));
+        if let Some(end) = child.try_wait()? {
+            let said = fs::read_to_string(board.log()).unwrap_or_default();
+            println!("{}", said.lines().last().unwrap_or("очередь ничего не сказала"));
+            return Ok(ExitCode::from(end.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)));
+        }
+    }
+    println!("очередь идёт в фоне. Что происходит: bdvr log, остановить: bdvr pause");
+    Ok(ExitCode::SUCCESS)
+}
+
 fn drive(mut engine: Engine, mut world: Real, how: &How) -> Result<ExitCode> {
     world.save(engine.queue())?;
     let opt = Options { parallel: how.parallel.into(), ask: how.ask, alone: how.no_branch };
-    let outcome = driver::run(&mut engine, &mut world, opt)?;
-    show_queue(engine.queue());
+    let outcome = match driver::run(&mut engine, &mut world, opt) {
+        Ok(o) => o,
+        Err(e) => {
+            // Из фона об этом узнают только с доски.
+            world.board.tell(Timestamp::now(), None, &format!("очередь упала: {e:#}"))?;
+            return Err(e);
+        }
+    };
+    show_queue(engine.queue(), true);
     Ok(match outcome {
         Outcome::Finished => {
-            world.store.clear()?;
-            println!("всё сделано");
+            world.say(None, "всё сделано");
+            world.board.clear()?;
             ExitCode::SUCCESS
         }
-        Outcome::Paused => ExitCode::from(WAITS),
+        Outcome::Paused => {
+            if let Some(why) = &engine.queue().pause {
+                world.board.tell(Timestamp::now(), None, &format!("очередь встала: {}", explain(why)))?;
+            }
+            ExitCode::from(WAITS)
+        }
     })
 }
 
@@ -226,7 +336,60 @@ fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     Ok(())
 }
 
-fn show_queue(q: &Queue) {
+fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
+    for e in board.events(issue, LOG)? {
+        let at = e.at.to_zoned_datetime(TimeZone::system()).strftime("%d.%m %H:%M").to_string();
+        let about = e.issue.filter(|_| issue.is_none()).map(|i| format!("{i}: ")).unwrap_or_default();
+        println!("{at}  {about}{}", e.text);
+    }
+    if let Some(run) = board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue)
+        && !run.total.report.is_empty()
+    {
+        println!("\nАгент в конце: {}", run.total.report);
+    }
+    Ok(())
+}
+
+/// Расход задач. Итог незаконченной сессии обновляется из её журнала.
+fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
+    for r in board.runs(Timestamp::UNIX_EPOCH)?.iter().filter(|r| r.ended.is_none()) {
+        measure(board, claude, &r.session, None)?;
+    }
+    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    for r in &runs {
+        let t = &r.total;
+        println!(
+            "{}  {} токенов · вызовов {}, с ошибкой {} · сжатий {} · {}{}",
+            r.issue,
+            t.spend.tokens(),
+            t.calls,
+            t.failed,
+            t.compactions,
+            if t.model.is_empty() { "журнала нет" } else { &t.model },
+            if r.ended.is_none() { " · не закончена" } else { "" }
+        );
+    }
+    println!("сессий {}, токенов {}", runs.len(), runs.iter().map(|r| r.total.spend.tokens()).sum::<u64>());
+    Ok(())
+}
+
+/// Читает журнал сессии и записывает её итог; журнала нет — прежний итог остаётся.
+fn measure(board: &Board, claude: &Claude, session: &str, ended: Option<Timestamp>) -> Result<Total> {
+    let mut journal = Journal::default();
+    if let Some(full) = claude.full_id(session) {
+        journal.read(&claude.account_dir(), &full);
+    }
+    let total = if journal.calls().is_empty() {
+        board.runs(Timestamp::UNIX_EPOCH)?.into_iter().find(|r| r.session == session).map(|r| r.total)
+    } else {
+        Some(Total::from(&journal))
+    };
+    let total = total.unwrap_or_default();
+    board.measured(session, &total, ended)?;
+    Ok(total)
+}
+
+fn show_queue(q: &Queue, running: bool) {
     for j in &q.jobs {
         let state = if j.stopped { "остановлена" } else { "в работе" };
         println!("{}: {state}, сессия {}", j.issue, j.session.as_deref().unwrap_or("—"));
@@ -235,7 +398,8 @@ fn show_queue(q: &Queue) {
         println!("сделано: {}", q.done.join(", "));
     }
     match &q.pause {
-        None => {}
+        None if running => {}
+        None => println!("очередь никто не ведёт. Продолжить: bdvr resume"),
         Some(why) => println!("очередь стоит: {}", explain(why)),
     }
 }
@@ -270,13 +434,13 @@ fn explain(why: &Pause) -> String {
 /// Настоящий мир: bd, claude и диск.
 struct Real {
     claude: Claude,
-    store: Store,
+    board: Board,
     prompt: String,
     rule: String,
 }
 
 impl Real {
-    fn new(project: &Path, home: &Path, store: &Store, how: &How, target: &Target) -> Result<Self> {
+    fn new(project: &Path, home: &Path, board: Board, how: &How, target: &Target) -> Result<Self> {
         let into = match (how.no_branch, &how.branch, target) {
             (true, ..) => None,
             (_, Some(b), _) => Some(b.clone()),
@@ -291,7 +455,7 @@ impl Real {
                 project: project.to_owned(),
                 model: how.model.clone(),
             },
-            store: store.clone(),
+            board,
             prompt: how.prompt.clone(),
             rule: rules::session(project, into.as_deref()),
         })
@@ -334,11 +498,30 @@ impl World for Real {
     }
 
     fn launch(&mut self, is: &Issue) -> Result<String> {
-        self.claude.launch(&is.id, &is.title, &self.prompt(&is.id), &self.rule)
+        let session = self.claude.launch(&is.id, &is.title, &self.prompt(&is.id), &self.rule)?;
+        self.board.started(&session, &is.id, Timestamp::now())?;
+        Ok(session)
     }
 
     fn wake(&mut self, issue: &str, session: &str) -> Result<String> {
-        self.claude.wake(session, &format!("Continue the task {issue} from where you stopped and finish it."))
+        let words = format!("Continue the task {issue} from where you stopped and finish it.");
+        let session = self.claude.wake(session, &words)?;
+        self.board.started(&session, issue, Timestamp::now())?;
+        Ok(session)
+    }
+
+    fn demands(&mut self) -> Result<Vec<(i64, Demand)>> {
+        self.board.demands()
+    }
+
+    fn settle(&mut self, demand: i64) -> Result<()> {
+        self.board.settle(demand)
+    }
+
+    fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
+        let total = measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
+        self.say(Some(issue), &format!("сделана, {} токенов", total.spend.tokens()));
+        Ok(())
     }
 
     fn retire(&mut self, session: &str) -> Result<()> {
@@ -350,10 +533,16 @@ impl World for Real {
     }
 
     fn save(&mut self, queue: &Queue) -> Result<()> {
-        self.store.save(queue)
+        self.board.save(queue)
     }
 
-    fn say(&mut self, text: &str) {
-        println!("{} {text}", jiff::ZonedDateTime::now().strftime("%H:%M:%S"));
+    fn say(&mut self, issue: Option<&str>, text: &str) {
+        let now = Timestamp::now();
+        let about = issue.map(|i| format!("{i}: ")).unwrap_or_default();
+        println!("{} {about}{text}", now.to_zoned_datetime(TimeZone::system()).strftime("%H:%M:%S"));
+        // Не записалось событие — не повод останавливать работу.
+        if let Err(e) = self.board.tell(now, issue, text) {
+            eprintln!("{e:#}");
+        }
     }
 }

@@ -1,0 +1,79 @@
+//! Журнал сессии: дочитывание, счёт токенов и чужие записи.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use bdvr::journal::{Call, Journal, Spend};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const ID: &str = "a1b2c3d4-0000-4000-8000-000000000000";
+
+fn add(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    OpenOptions::new().create(true).append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
+fn says(sec: u32, id: &str, part: &Value, output: u64) -> String {
+    let usage = json!({"input_tokens": 1, "output_tokens": output, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000});
+    let message = json!({"id": id, "model": "claude-sonnet-5-5", "content": [part], "usage": usage});
+    json!({"type": "assistant", "timestamp": format!("2026-12-20T00:00:{sec:02}Z"), "message": message}).to_string()
+        + "\n"
+}
+
+fn result(sec: u32, call: &str, failed: bool) -> String {
+    let part = json!({"type": "tool_result", "tool_use_id": call, "is_error": failed, "content": "…"});
+    json!({"type": "user", "timestamp": format!("2026-12-20T00:00:{sec:02}Z"), "message": {"content": [part]}})
+        .to_string()
+        + "\n"
+}
+
+fn file(dir: &TempDir, project: &str) -> PathBuf {
+    dir.path().join("projects").join(project).join(format!("{ID}.jsonl"))
+}
+
+#[test]
+fn reads_on_from_where_it_stopped() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    assert!(j.steps().is_empty(), "журнала ещё нет");
+
+    add(&path, &says(1, "m1", &json!({"type": "text", "text": "Смотрю код"}), 3));
+    let call = says(
+        2,
+        "m1",
+        &json!({"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "ls", "description": "Список файлов"}}),
+        9,
+    );
+    let (head, tail) = call.split_at(40);
+    add(&path, head);
+    j.read(dir.path(), ID);
+    assert_eq!((j.steps().len(), j.calls().len()), (1, 0), "недописанная строка ждёт");
+    add(&path, tail);
+    j.read(dir.path(), ID);
+    assert_eq!((j.doing(), j.calls()), ("Список файлов", &[Call::Running][..]));
+    add(&path, &result(5, "c1", true));
+    add(&path, "мусор\n{\"type\":\"new-kind\"}\n");
+    add(&path, "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n");
+    j.read(dir.path(), ID);
+    assert_eq!((j.doing(), j.calls(), j.failed(), j.compactions()), ("", &[Call::Failed][..], 1, 1));
+    // Один ответ в двух строках — один расход, выход берётся больший.
+    assert_eq!(j.spend(), Spend { input: 1, output: 9, written: 100, read: 1000 });
+    assert_eq!((j.spend().tokens(), j.model()), (110, "claude-sonnet-5-5"));
+}
+
+#[test]
+fn counts_subagents_and_other_folders() {
+    let dir = TempDir::new().unwrap();
+    add(&file(&dir, "p"), &says(1, "m1", &json!({"type": "text", "text": "Начал"}), 1));
+    add(&file(&dir, "p-worktree"), &says(3, "m2", &json!({"type": "text", "text": "Готово"}), 1));
+    let helper = dir.path().join("projects/p").join(ID).join("subagents/agent-1.jsonl");
+    add(&helper, &says(2, "m3", &json!({"type": "text", "text": "Слова помощника"}), 1));
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    assert_eq!(j.spend().tokens(), 3 * 102);
+    assert_eq!(j.steps().iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Начал", "Готово"]);
+}

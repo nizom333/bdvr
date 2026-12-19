@@ -1,0 +1,270 @@
+//! Доска проекта: один файл SQLite, через который говорят очередь и экран.
+//!
+//! Очередь пишет сюда, что делает; экран читает и оставляет поручения. Друг о друге они не
+//! знают, поэтому экран можно закрыть, а очередь — перезапустить. Задачи здесь не хранятся:
+//! они в beads.
+
+use std::fs::{self, DirBuilder, File};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use jiff::Timestamp;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::engine::Queue;
+use crate::journal::{Journal, Spend};
+
+/// Версия таблиц. Доску другой версии не открываем: молча испортить чужую хуже, чем отказать.
+const VERSION: i64 = 1;
+
+const TABLES: &str = "
+    CREATE TABLE note (key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+    CREATE TABLE event (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, issue TEXT, text TEXT NOT NULL) STRICT;
+    CREATE INDEX event_issue ON event (issue, id);
+    CREATE TABLE run (session TEXT PRIMARY KEY, issue TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER,
+                      body TEXT NOT NULL DEFAULT '{}') STRICT;
+    CREATE TABLE demand (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;";
+
+const QUEUE: &str = "queue";
+
+/// Сколько раз пробовать замок: экран проверяет, жива ли очередь, и на миг берёт его сам.
+const LOCK_TRIES: u32 = 10;
+
+/// Поручение человека очереди.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Demand {
+    Pause,
+    /// Убрать задачу из очереди или вернуть убранную.
+    Drop {
+        issue: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub at: Timestamp,
+    /// `None` — обо всей очереди.
+    pub issue: Option<String>,
+    pub text: String,
+}
+
+/// Сессия задачи. Журналы Claude Code удаляет через месяц, поэтому итог хранится здесь.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub session: String,
+    pub issue: String,
+    pub started: Timestamp,
+    /// `None` — ещё идёт, или задачу убрали из очереди.
+    pub ended: Option<Timestamp>,
+    pub total: Total,
+}
+
+/// Чего стоила сессия и чем закончилась.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Total {
+    pub model: String,
+    pub calls: usize,
+    pub failed: u32,
+    pub compactions: u32,
+    pub spend: Spend,
+    /// Последние слова агента: что сделал, что решил сам, чего не проверил.
+    pub report: String,
+}
+
+impl From<&Journal> for Total {
+    fn from(j: &Journal) -> Self {
+        Self {
+            model: j.model().to_owned(),
+            calls: j.calls().len(),
+            failed: j.failed(),
+            compactions: j.compactions(),
+            spend: j.spend(),
+            report: j.steps().last().map(|s| s.text.clone()).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Board {
+    db: Connection,
+    dir: PathBuf,
+}
+
+impl Board {
+    /// Доска проекта `project` внутри `root`; новую создаёт.
+    pub fn open(root: &Path, project: &Path) -> Result<Self> {
+        let name: String =
+            project.display().to_string().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+        let dir = root.join(name.trim_matches('-'));
+        // Только хозяину: в словах агента бывает чужое.
+        let made = DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+        made.with_context(|| format!("не создать {}", dir.display()))?;
+        let path = dir.join("board.db");
+        let mut db = Connection::open(&path).with_context(|| format!("не открыть {}", path.display()))?;
+        db.busy_timeout(Duration::from_secs(10))?;
+        // WAL: экран читает, пока очередь пишет.
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+            0 => {
+                tx.execute_batch(TABLES)?;
+                tx.pragma_update(None, "user_version", VERSION)?;
+            }
+            VERSION => {}
+            other => bail!("{}: доска версии {other}, а нужна {VERSION}", path.display()),
+        }
+        tx.commit()?;
+        Ok(Self { db, dir })
+    }
+
+    /// Замок очереди держится, пока жив возвращённый файл; упавший процесс отпускает его сам.
+    pub fn lock(&self) -> Result<File> {
+        for _ in 0..LOCK_TRIES {
+            if let Some(file) = self.try_lock()? {
+                return Ok(file);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        bail!("очередь этого проекта уже ведёт другой bdvr")
+    }
+
+    fn try_lock(&self) -> Result<Option<File>> {
+        let file = File::create(self.dir.join("lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    /// Ведёт ли кто-нибудь очередь сейчас.
+    pub fn running(&self) -> bool {
+        matches!(self.try_lock(), Ok(None))
+    }
+
+    /// Куда пишет очередь, запущенная без терминала.
+    pub fn log(&self) -> PathBuf {
+        self.dir.join("run.log")
+    }
+
+    pub fn queue(&self) -> Result<Option<Queue>> {
+        self.note(QUEUE)
+    }
+
+    pub fn save(&self, queue: &Queue) -> Result<()> {
+        self.put(QUEUE, queue)
+    }
+
+    /// Забывает очередь и невыполненные поручения; история остаётся.
+    pub fn clear(&self) -> Result<()> {
+        self.db.execute("DELETE FROM note WHERE key = ?1", [QUEUE])?;
+        self.db.execute("DELETE FROM demand", [])?;
+        Ok(())
+    }
+
+    /// Запись `key`: одно последнее значение.
+    pub fn note<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let body: Option<String> =
+            self.db.query_row("SELECT body FROM note WHERE key = ?1", [key], |r| r.get(0)).optional()?;
+        body.map(|b| serde_json::from_str(&b).with_context(|| format!("на доске испорчена запись {key}"))).transpose()
+    }
+
+    pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO note VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET body = excluded.body",
+            params![key, serde_json::to_string(value)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn tell(&self, at: Timestamp, issue: Option<&str>, text: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO event (at, issue, text) VALUES (?1, ?2, ?3)",
+            params![at.as_millisecond(), issue, text],
+        )?;
+        Ok(())
+    }
+
+    /// Последние события задачи, а с `None` — всей очереди, от старых к новым.
+    pub fn events(&self, issue: Option<&str>, last: u32) -> Result<Vec<Event>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT at, issue, text FROM (SELECT * FROM event WHERE ?1 IS NULL OR issue = ?1 ORDER BY id DESC LIMIT ?2)
+             ORDER BY id",
+        )?;
+        let rows =
+            q.query_map(params![issue, last], |r| Ok(Event { at: at(r, 0)?, issue: r.get(1)?, text: r.get(2)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Сессия задачи началась; продолженная остаётся прежней.
+    pub fn started(&self, session: &str, issue: &str, at: Timestamp) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO run (session, issue, started) VALUES (?1, ?2, ?3)",
+            params![session, issue, at.as_millisecond()],
+        )?;
+        Ok(())
+    }
+
+    /// Записывает итог сессии; `ended` — если она закончена.
+    pub fn measured(&self, session: &str, total: &Total, ended: Option<Timestamp>) -> Result<()> {
+        self.db.execute(
+            "UPDATE run SET body = ?2, ended = coalesce(?3, ended) WHERE session = ?1",
+            params![session, serde_json::to_string(total)?, ended.map(Timestamp::as_millisecond)],
+        )?;
+        Ok(())
+    }
+
+    /// Сессии, начатые с `since`, от старых к новым.
+    pub fn runs(&self, since: Timestamp) -> Result<Vec<Run>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT session, issue, started, ended, body FROM run WHERE started >= ?1 ORDER BY started, rowid",
+        )?;
+        let rows = q.query_map([since.as_millisecond()], |r| {
+            let body: String = r.get(4)?;
+            Ok(Run {
+                session: r.get(0)?,
+                issue: r.get(1)?,
+                started: at(r, 2)?,
+                ended: r.get::<_, Option<i64>>(3)?.map(|_| at(r, 3)).transpose()?,
+                total: serde_json::from_str(&body).unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn demand(&self, what: &Demand) -> Result<()> {
+        self.db.execute("INSERT INTO demand (body) VALUES (?1)", [serde_json::to_string(what)?])?;
+        Ok(())
+    }
+
+    /// Невыполненные поручения по порядку. Непонятное — от другой версии — снимается.
+    pub fn demands(&self) -> Result<Vec<(i64, Demand)>> {
+        let mut q = self.db.prepare_cached("SELECT id, body FROM demand ORDER BY id")?;
+        let rows: Vec<(i64, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        let mut all = Vec::new();
+        for (id, body) in rows {
+            match serde_json::from_str(&body) {
+                Ok(d) => all.push((id, d)),
+                Err(_) => self.settle(id)?,
+            }
+        }
+        Ok(all)
+    }
+
+    /// Поручение выполнено.
+    pub fn settle(&self, id: i64) -> Result<()> {
+        self.db.execute("DELETE FROM demand WHERE id = ?1", [id])?;
+        Ok(())
+    }
+}
+
+fn at(row: &rusqlite::Row, column: usize) -> rusqlite::Result<Timestamp> {
+    Timestamp::from_millisecond(row.get(column)?)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Integer, Box::new(e)))
+}

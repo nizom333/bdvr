@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use bdvr::board::Demand;
 use bdvr::claude::Agent;
 use bdvr::driver::{self, Options, Outcome, World};
 use bdvr::engine::{Engine, Pause, Queue};
@@ -33,6 +34,9 @@ struct Fake {
     launches: usize,
     wakes: usize,
     list_fails: bool,
+    /// Поручения и секунда, на которой человек их оставил.
+    demands: Vec<(i64, Demand)>,
+    finished: Vec<String>,
 }
 
 impl Fake {
@@ -49,6 +53,8 @@ impl Fake {
             launches: 0,
             wakes: 0,
             list_fails: false,
+            demands: Vec::new(),
+            finished: Vec::new(),
         }
     }
 
@@ -110,6 +116,19 @@ impl World for Fake {
         self.agents.push((agent, self.now));
         Ok(id)
     }
+    fn demands(&mut self) -> Result<Vec<(i64, Demand)>> {
+        let secs = self.now.duration_since("2026-12-19T12:00:00Z".parse().unwrap()).as_secs();
+        Ok(self.demands.iter().filter(|(at, _)| *at <= secs).cloned().collect())
+    }
+    fn settle(&mut self, demand: i64) -> Result<()> {
+        self.demands.retain(|(id, _)| *id != demand);
+        Ok(())
+    }
+    fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
+        assert!(self.agents.iter().any(|(a, _)| a.id == session), "итог снимается до закрытия сессии");
+        self.finished.push(issue.to_owned());
+        Ok(())
+    }
     fn wake(&mut self, _: &str, session: &str) -> Result<String> {
         self.wakes += 1;
         let now = self.now;
@@ -128,8 +147,8 @@ impl World for Fake {
     fn save(&mut self, _: &Queue) -> Result<()> {
         Ok(())
     }
-    fn say(&mut self, text: &str) {
-        self.said.push(text.to_owned());
+    fn say(&mut self, issue: Option<&str>, text: &str) {
+        self.said.push(format!("{} {text}", issue.unwrap_or("-")));
     }
 }
 
@@ -140,6 +159,7 @@ fn does_every_task_once_and_closes_the_sessions() {
         let (out, q) = w.run(parallel);
         assert_eq!((out, q.done.len(), w.launches, w.wakes), (Outcome::Finished, 5, 5, 0));
         assert!(w.agents.is_empty(), "остались сессии: {:?}", w.agents);
+        assert_eq!(w.finished.len(), 5);
     }
 }
 
@@ -174,4 +194,16 @@ fn does_not_start_blind() {
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     assert!(driver::run(&mut engine, &mut w, Options { parallel: 1, ask: false, alone: false }).is_err());
     assert_eq!(w.launches, 0);
+}
+
+#[test]
+fn obeys_demands_on_the_go() {
+    let mut w = Fake::new(&[Plan::Closes; 3]);
+    w.demands =
+        vec![(4, Demand::Drop { issue: "t-2".into() }), (5, Demand::Drop { issue: "t-0".into() }), (40, Demand::Pause)];
+    let (out, q) = w.run(1);
+    assert_eq!((out, &q.pause), (Outcome::Paused, &Some(Pause::User)));
+    assert!(q.dropped.contains("t-2"), "ждущую задачу убрать можно");
+    assert!(!q.dropped.contains("t-0"), "ту, что делает агент, — нельзя: {:?}", w.said);
+    assert!(w.demands.is_empty(), "выполненное снято");
 }

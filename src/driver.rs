@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 
+use crate::board::Demand;
 use crate::claude::Agent;
 use crate::engine::{Decision, Engine, Queue, Session, State, View};
 use crate::forest::Forest;
@@ -24,14 +25,19 @@ pub trait World {
     fn sleep(&mut self, d: Duration);
     fn tasks(&mut self) -> Result<Vec<Issue>>;
     fn agents(&mut self) -> Result<Vec<Agent>>;
+    /// Поручения человека, которые ещё не выполнены.
+    fn demands(&mut self) -> Result<Vec<(i64, Demand)>>;
+    fn settle(&mut self, demand: i64) -> Result<()>;
     fn launch(&mut self, issue: &Issue) -> Result<String>;
     fn wake(&mut self, issue: &str, session: &str) -> Result<String>;
+    /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
+    fn finished(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Закрыть сессию сделанной задачи: она держит память.
     fn retire(&mut self, session: &str) -> Result<()>;
     fn overloaded(&mut self) -> bool;
     fn save(&mut self, queue: &Queue) -> Result<()>;
-    /// Сказать человеку, что произошло.
-    fn say(&mut self, text: &str);
+    /// Сказать человеку, что произошло с задачей, а без неё — с очередью.
+    fn say(&mut self, issue: Option<&str>, text: &str);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -54,18 +60,18 @@ pub fn run(engine: &mut Engine, world: &mut impl World, opt: Options) -> Result<
     let mut eyes = Eyes::open(world)?;
     engine.sessions(eyes.sessions(), eyes.agents_at);
     loop {
+        eyes.obey(engine, world)?;
         for n in 0.. {
             if n == MAX_DECISIONS {
                 bail!("движок очереди зациклился: {:?}", engine.queue());
             }
             let before = engine.queue().clone();
-            // Без списка сессий неизвестно, нет ли у задачи уже своей.
-            let hold = eyes.agents.is_none() || world.overloaded();
-            let decision = engine.step(&eyes.view(world.now(), engine.queue(), opt, hold));
+            let view = eyes.view(world, engine.queue(), opt);
+            let decision = engine.step(&view);
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
             if engine.queue() != &before {
                 world.save(engine.queue())?;
-                eyes.retire_done(world, &before, engine.queue());
+                eyes.close_done(world, &before, engine.queue());
             }
             match decision {
                 Decision::Wait => break,
@@ -102,7 +108,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, opt: Options) -> Result<
 fn settle(engine: &mut Engine, world: &mut impl World, issue: &str, done: &str, answer: Result<String>) -> Result<()> {
     match answer {
         Ok(session) => {
-            world.say(&format!("{issue}: сессия {session} {done}"));
+            world.say(Some(issue), &format!("сессия {session} {done}"));
             engine.launched(issue, session, world.now());
         }
         Err(e) => engine.launch_failed(issue, format!("{e:#}")),
@@ -110,7 +116,7 @@ fn settle(engine: &mut Engine, world: &mut impl World, issue: &str, done: &str, 
     world.save(engine.queue())
 }
 
-/// Последнее увиденное: задачи и сессии, с временем, когда их запросили.
+/// Последнее увиденное — с временем, когда его запросили.
 struct Eyes {
     forest: Forest,
     tasks_at: Timestamp,
@@ -148,7 +154,7 @@ impl Eyes {
 
     fn read_agents(&mut self, world: &mut impl World) {
         self.agents_at = world.now();
-        self.agents = world.agents().map_err(|e| world.say(&format!("{e:#}"))).ok();
+        self.agents = world.agents().map_err(|e| world.say(None, &format!("{e:#}"))).ok();
     }
 
     /// Перечитывает устаревшее; `true` — список сессий новый. Сбой чтения задач не
@@ -157,7 +163,7 @@ impl Eyes {
         if world.now().duration_since(self.tasks_at) >= TASKS_EVERY
             && let Err(e) = self.read_tasks(world)
         {
-            world.say(&format!("{e:#}"));
+            world.say(None, &format!("{e:#}"));
         }
         let stale = world.now().duration_since(self.agents_at) >= SESSIONS_EVERY;
         if stale {
@@ -166,18 +172,42 @@ impl Eyes {
         stale
     }
 
+    /// Выполняет поручения человека.
+    fn obey(&self, engine: &mut Engine, world: &mut impl World) -> Result<()> {
+        for (id, demand) in world.demands()? {
+            match demand {
+                Demand::Pause => engine.pause(),
+                Demand::Drop { issue } => {
+                    let text = match (engine.toggle_drop(&issue), engine.queue().dropped.contains(&issue)) {
+                        (false, _) => "осталась в очереди: её сейчас делает агент",
+                        (true, true) => "убрана из очереди",
+                        (true, false) => "снова в очереди",
+                    };
+                    world.say(Some(&issue), text);
+                }
+            }
+            // Сначала дело, потом снятие: упавшая посреди очередь выполнит его ещё раз.
+            world.save(engine.queue())?;
+            world.settle(id)?;
+        }
+        Ok(())
+    }
+
     fn state_of(&self, session: &str) -> Option<State> {
         self.agents.iter().flatten().find(|a| a.id == session).map(Agent::state)
     }
 
-    /// Закрывает сессии задач, которые только что сделаны. Занятую не трогает: в ней человек.
-    fn retire_done(&self, world: &mut impl World, before: &Queue, after: &Queue) {
+    /// Записывает цену только что сделанных задач и закрывает их сессии. Занятую не трогает:
+    /// в ней человек.
+    fn close_done(&self, world: &mut impl World, before: &Queue, after: &Queue) {
         for job in before.jobs.iter().filter(|j| after.job(&j.issue).is_none() && after.done.contains(&j.issue)) {
-            let Some(session) = job.session.as_deref().filter(|s| self.state_of(s) == Some(State::Done)) else {
-                continue;
-            };
-            if let Err(e) = world.retire(session) {
-                world.say(&format!("{}: {e:#}", job.issue));
+            let Some(session) = job.session.as_deref() else { continue };
+            let mut closed = world.finished(&job.issue, session);
+            if self.state_of(session) == Some(State::Done) {
+                closed = closed.and(world.retire(session));
+            }
+            if let Err(e) = closed {
+                world.say(Some(&job.issue), &format!("{e:#}"));
             }
         }
     }
@@ -189,7 +219,7 @@ impl Eyes {
             if self.state_of(session) != Some(State::Waiting) {
                 self.told.remove(session);
             } else if self.told.insert(session.clone()) {
-                world.say(&format!("{}: агент ждёт вашего ответа. Открыть: claude attach {session}", job.issue));
+                world.say(Some(&job.issue), &format!("агент ждёт вашего ответа. Открыть: claude attach {session}"));
             }
         }
     }
@@ -199,7 +229,8 @@ impl Eyes {
         Some(all.iter().map(|a| Session { id: a.id.clone(), state: a.state() }).collect())
     }
 
-    fn view(&self, now: Timestamp, queue: &Queue, opt: Options, hold: bool) -> View<'_> {
+    fn view(&self, world: &mut impl World, queue: &Queue, opt: Options) -> View<'_> {
+        let now = world.now();
         let mut busy = HashMap::new();
         let mut idle = HashSet::new();
         for a in self.agents.iter().flatten() {
@@ -219,7 +250,8 @@ impl Eyes {
             now,
             parallel: opt.parallel,
             ask: opt.ask,
-            hold,
+            // Без списка сессий неизвестно, нет ли у задачи уже своей.
+            hold: self.agents.is_none() || world.overloaded(),
             busy,
             idle,
             alone: opt.alone,

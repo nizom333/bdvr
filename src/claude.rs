@@ -120,11 +120,12 @@ impl Claude {
         Ok(all.into_iter().filter(|a| a.kind == "background").collect())
     }
 
-    fn account_dir(&self) -> PathBuf {
+    pub fn account_dir(&self) -> PathBuf {
         self.account.clone().unwrap_or_else(|| self.home.join(".claude"))
     }
 
-    fn full_id(&self, session: &str) -> Option<String> {
+    /// Полный id сессии по началу: так называется её журнал.
+    pub fn full_id(&self, session: &str) -> Option<String> {
         let projects = std::fs::read_dir(self.account_dir().join("projects")).ok()?;
         projects.flatten().filter_map(|p| std::fs::read_dir(p.path()).ok()).flatten().flatten().find_map(|f| {
             let name = f.file_name().into_string().ok()?;

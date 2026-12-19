@@ -4,6 +4,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Папка теста со своим домом, проектом и программами bd и claude в PATH.
 struct Stand {
@@ -22,6 +24,12 @@ printf '%s\n' "$@" "--" >> "$STAND/calls"
 for last; do :; done
 id=${last##* }
 [ -e "$STAND/lazy" ] || sed -i.bak "s/\"$id\",\"status\":\"open\"/\"$id\",\"status\":\"closed\"/" "$STAND/tasks.json"
+p="$HOME/.claude/projects/p"
+mkdir -p "$p"
+cat > "$p/s$id-full.jsonl" <<END
+{"type":"assistant","timestamp":"2026-12-20T00:00:01Z","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":30}}}
+{"type":"assistant","timestamp":"2026-12-20T00:00:02Z","message":{"id":"m","content":[{"type":"text","text":"Сделал $id"}]}}
+END
 echo "backgrounded · s$id · $id"
 "#;
 
@@ -50,16 +58,32 @@ impl Stand {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let path = format!("{}:/usr/bin:/bin:/usr/sbin", self.root.join("bin").display());
-        Command::new(env!("CARGO_BIN_EXE_bdvr"))
-            .args(args)
+        let mut c = Command::new(env!("CARGO_BIN_EXE_bdvr"));
+        c.args(args)
             .current_dir(self.root.join("project"))
             .env_clear()
             .env("PATH", path)
             .env("HOME", self.root.join("home"))
-            .env("STAND", &self.root)
-            .output()
-            .unwrap()
+            .env("STAND", &self.root);
+        c
+    }
+
+    /// Ждёт, пока `bdvr <args>` не скажет `what`.
+    fn until(&self, args: &[&str], what: &str) {
+        let since = Instant::now();
+        loop {
+            let said = text(&self.run(args));
+            if said.contains(what) {
+                return;
+            }
+            assert!(since.elapsed() < Duration::from_secs(60), "не дождались {what:?}: {said}");
+            thread::sleep(Duration::from_millis(200));
+        }
     }
 
     /// Аргументы каждого запуска claude.
@@ -93,6 +117,46 @@ fn runs_the_group_to_the_end() {
     assert!(rule(&calls[0]).len() > 5);
     assert_eq!(rule(&calls[0]), rule(&calls[1]), "правило у задач одинаково: общий кеш");
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
+    let spend = text(&s.run(&["spend"]));
+    assert!(spend.contains("shop-1  33 токенов · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"), "{spend}");
+    assert!(spend.contains("сессий 2, токенов 66"), "{spend}");
+    let log = text(&s.run(&["log", "2"]));
+    assert!(log.contains("сделана, 33 токенов") && log.contains("Агент в конце: Сделал shop-2"), "{log}");
+}
+
+#[test]
+fn killed_queue_goes_on_without_a_second_session() {
+    let s = Stand::new("killed");
+    s.file("lazy", "");
+    let mut queue = s.command(&["run", "--group", "rel", "--parallel", "2"]).spawn().unwrap();
+    s.until(&["status"], "сессия sshop-1");
+    queue.kill().unwrap(); // kill -9: попрощаться с доской он не успеет
+    queue.wait().unwrap();
+    s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+    assert!(text(&s.run(&["status"])).contains("никто не ведёт"));
+
+    let out = s.run(&["resume", "--detach"]);
+    assert!(text(&out).contains("идёт в фоне"), "{}", text(&out));
+    assert!(text(&s.run(&["resume"])).contains("уже ведёт другой"));
+    assert!(text(&s.run(&["drop", "1"])).contains("передано очереди"));
+    s.until(&["log", "1"], "осталась в очереди");
+    assert_eq!(s.calls().len(), 1, "вторая сессия той же задачи не нужна");
+    s.run(&["pause"]);
+    s.until(&["status"], "вы поставили её на паузу");
+
+    // Задача закрылась, пока очередь стояла: дальше идёт следующая.
+    fs::remove_file(s.root.join("lazy")).unwrap();
+    s.file("agents.json", "[]");
+    s.file(
+        "tasks.json",
+        &fs::read_to_string(s.root.join("tasks.json"))
+            .unwrap()
+            .replace(r#""shop-1","status":"open""#, r#""shop-1","status":"closed""#),
+    );
+    let out = s.run(&["resume"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(s.calls().len(), 2);
+    assert!(text(&s.run(&["spend"])).contains("сессий 2, токенов 66"));
 }
 
 #[test]

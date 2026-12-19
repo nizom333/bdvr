@@ -14,6 +14,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::price;
+
 /// Токены: вход, выход, запись в кеш и чтение из него.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,15 +23,11 @@ pub struct Spend {
     pub input: u64,
     pub output: u64,
     pub written: u64,
+    /// Сколько из `written` записано на час: такая запись дороже пятиминутной.
+    pub hour: u64,
     pub read: u64,
-}
-
-impl Spend {
-    /// Расход одной цифрой: прочитанное заново и написанное. Чтение кеша — повтор уже
-    /// оплаченного, оно вдесятеро дешевле и заслонило бы остальное.
-    pub fn tokens(&self) -> u64 {
-        self.input + self.output + self.written
-    }
+    /// Цена по прайсу API в миллионных долях доллара.
+    pub micros: u64,
 }
 
 impl AddAssign for Spend {
@@ -37,7 +35,9 @@ impl AddAssign for Spend {
         self.input += o.input;
         self.output += o.output;
         self.written += o.written;
+        self.hour += o.hour;
         self.read += o.read;
+        self.micros += o.micros;
     }
 }
 
@@ -122,7 +122,8 @@ impl Journal {
     fn take(&mut self, r: &Value, helper: bool) {
         let message = &r["message"];
         if let Some(usage) = message.get("usage") {
-            self.count(message["id"].as_str().or(r["uuid"].as_str()).unwrap_or_default(), usage);
+            let id = message["id"].as_str().or(r["uuid"].as_str()).unwrap_or_default();
+            self.count(id, message["model"].as_str().unwrap_or_default(), usage);
         }
         if helper || r["isSidechain"] == true {
             return;
@@ -171,7 +172,7 @@ impl Journal {
         self.steps[step].until = at;
     }
 
-    fn count(&mut self, id: &str, usage: &Value) {
+    fn count(&mut self, id: &str, model: &str, usage: &Value) {
         let n = |key: &str| usage[key].as_u64().unwrap_or_default();
         let s = self.spend.entry(id.to_owned()).or_default();
         // У последней строки ответа выход бывает полнее.
@@ -179,6 +180,8 @@ impl Journal {
         s.output = s.output.max(n("output_tokens"));
         s.written = s.written.max(n("cache_creation_input_tokens"));
         s.read = s.read.max(n("cache_read_input_tokens"));
+        s.hour = s.hour.max(usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or_default());
+        s.micros = price::micros(model, s);
     }
 
     pub fn steps(&self) -> &[Step] {

@@ -205,7 +205,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Spend => {
             let board = Board::open(&root, &project)?;
             let account = claude::account_from_env(&home);
-            show_spend(&board, &Claude { account, home, project, model: None })?;
+            show_spend(&board, &Claude { account, home, project, model: None, in_place: false })?;
         }
         Command::Drop { issue } => {
             let board = Board::open(&root, &project)?;
@@ -336,18 +336,27 @@ fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     Ok(())
 }
 
+/// Чужой текст для терминала: управляющие знаки могли бы стереть экран или подделать вывод.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
     for e in board.events(issue, LOG)? {
         let at = e.at.to_zoned_datetime(TimeZone::system()).strftime("%d.%m %H:%M").to_string();
         let about = e.issue.filter(|_| issue.is_none()).map(|i| format!("{i}: ")).unwrap_or_default();
-        println!("{at}  {about}{}", e.text);
+        println!("{at}  {about}{}", plain(&e.text));
     }
     if let Some(run) = board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue)
         && !run.total.report.is_empty()
     {
-        println!("\nАгент в конце: {}", run.total.report);
+        println!("\nАгент в конце: {}", plain(&run.total.report));
     }
     Ok(())
+}
+
+fn dollars(micros: u64) -> f64 {
+    micros as f64 / 1e6
 }
 
 /// Расход задач. Итог незаконченной сессии обновляется из её журнала.
@@ -359,17 +368,17 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     for r in &runs {
         let t = &r.total;
         println!(
-            "{}  {} токенов · вызовов {}, с ошибкой {} · сжатий {} · {}{}",
+            "{}  ${:.2} · вызовов {}, с ошибкой {} · сжатий {} · {}{}",
             r.issue,
-            t.spend.tokens(),
+            dollars(t.spend.micros),
             t.calls,
             t.failed,
             t.compactions,
-            if t.model.is_empty() { "журнала нет" } else { &t.model },
+            if t.model.is_empty() { "журнала нет".into() } else { plain(&t.model) },
             if r.ended.is_none() { " · не закончена" } else { "" }
         );
     }
-    println!("сессий {}, токенов {}", runs.len(), runs.iter().map(|r| r.total.spend.tokens()).sum::<u64>());
+    println!("сессий {}, ${:.2} по прайсу API", runs.len(), dollars(runs.iter().map(|r| r.total.spend.micros).sum()));
     Ok(())
 }
 
@@ -454,6 +463,7 @@ impl Real {
                 home: home.to_owned(),
                 project: project.to_owned(),
                 model: how.model.clone(),
+                in_place: how.no_branch,
             },
             board,
             prompt: how.prompt.clone(),
@@ -520,7 +530,7 @@ impl World for Real {
 
     fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
         let total = measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
-        self.say(Some(issue), &format!("сделана, {} токенов", total.spend.tokens()));
+        self.say(Some(issue), &format!("сделана, ${:.2}", dollars(total.spend.micros)));
         Ok(())
     }
 
@@ -539,7 +549,7 @@ impl World for Real {
     fn say(&mut self, issue: Option<&str>, text: &str) {
         let now = Timestamp::now();
         let about = issue.map(|i| format!("{i}: ")).unwrap_or_default();
-        println!("{} {about}{text}", now.to_zoned_datetime(TimeZone::system()).strftime("%H:%M:%S"));
+        println!("{} {about}{}", now.to_zoned_datetime(TimeZone::system()).strftime("%H:%M:%S"), plain(text));
         // Не записалось событие — не повод останавливать работу.
         if let Err(e) = self.board.tell(now, issue, text) {
             eprintln!("{e:#}");

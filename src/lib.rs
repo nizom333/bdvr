@@ -15,5 +15,6 @@ pub mod journal;
 pub mod light;
 pub mod machine;
 pub mod model;
+pub mod price;
 pub mod proc;
 pub mod rules;

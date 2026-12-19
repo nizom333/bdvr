@@ -1,5 +1,7 @@
 //! Доска: очередь пишет, экран читает, каждый через своё подключение.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use bdvr::board::{Board, Demand, Total};
@@ -36,6 +38,16 @@ fn both_sides_see_the_same() {
 
     let other = Board::open(dir.path(), Path::new("/p/other")).unwrap();
     assert!(other.queue().unwrap().is_none(), "у каждого проекта своя доска");
+}
+
+#[test]
+fn only_the_owner_reads_it() {
+    let dir = TempDir::new().unwrap();
+    let ours = dir.path().join("p-shop");
+    fs::create_dir(&ours).unwrap();
+    fs::set_permissions(&ours, fs::Permissions::from_mode(0o755)).unwrap();
+    open(&dir);
+    assert_eq!(fs::metadata(&ours).unwrap().permissions().mode() & 0o777, 0o700);
 }
 
 #[test]

@@ -18,15 +18,36 @@ const KEEP: [&str; 1] = ["security-guidance"];
 
 #[derive(Serialize)]
 struct Overrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree: Option<Worktree>,
     #[serde(rename = "enabledPlugins", skip_serializing_if = "BTreeMap::is_empty")]
     plugins: BTreeMap<String, bool>,
     #[serde(rename = "skillOverrides", skip_serializing_if = "BTreeMap::is_empty")]
     skills: BTreeMap<String, &'static str>,
 }
 
-/// Значение `--settings` для сессии с командой `prompt`; `None` — выключать нечего или
-/// неизвестно, из какого плагина команда: без него сессия не начнёт работу.
-pub fn settings(account: &Path, project: &Path, prompt: &str) -> Option<String> {
+#[derive(Serialize)]
+struct Worktree {
+    #[serde(rename = "bgIsolation")]
+    isolation: &'static str,
+}
+
+/// Значение `--settings` для сессии с командой `prompt`; `None` — менять нечего. `in_place` —
+/// сессия правит саму папку проекта: без разрешения Claude Code фоновой этого не даёт.
+pub fn settings(account: &Path, project: &Path, prompt: &str, in_place: bool) -> Option<String> {
+    let worktree = in_place.then_some(Worktree { isolation: "none" });
+    let (plugins, skills) = idle(account, project, prompt).unwrap_or_default();
+    if worktree.is_none() && plugins.is_empty() && skills.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&Overrides { worktree, plugins, skills }).ok()
+}
+
+type Idle = (BTreeMap<String, bool>, BTreeMap<String, &'static str>);
+
+/// Личные плагины и скиллы, которые выключаются. `None` — неизвестно, из какого плагина
+/// команда: без него сессия не начнёт работу.
+fn idle(account: &Path, project: &Path, prompt: &str) -> Option<Idle> {
     let on = enabled_plugins(&account.join("settings.json"));
     let mut keep: Vec<String> = KEEP.map(String::from).to_vec();
     if let Some(command) = prompt.strip_prefix('/').and_then(|p| p.split_whitespace().next()) {
@@ -48,10 +69,7 @@ pub fn settings(account: &Path, project: &Path, prompt: &str) -> Option<String> 
         .collect();
     let skills: BTreeMap<_, _> =
         synced_skills(account).into_iter().map(|name| (format!("anthropic-skills:{name}"), "off")).collect();
-    if plugins.is_empty() && skills.is_empty() {
-        return None;
-    }
-    serde_json::to_string(&Overrides { plugins, skills }).ok()
+    Some((plugins, skills))
 }
 
 fn short(plugin: &str) -> &str {

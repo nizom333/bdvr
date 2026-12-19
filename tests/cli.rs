@@ -27,8 +27,8 @@ id=${last##* }
 p="$HOME/.claude/projects/p"
 mkdir -p "$p"
 cat > "$p/s$id-full.jsonl" <<END
-{"type":"assistant","timestamp":"2026-12-20T00:00:01Z","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":30}}}
-{"type":"assistant","timestamp":"2026-12-20T00:00:02Z","message":{"id":"m","content":[{"type":"text","text":"Сделал $id"}]}}
+{"type":"assistant","timestamp":"2026-12-20T00:00:01Z","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30}}}
+{"type":"assistant","timestamp":"2026-12-20T00:00:02Z","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id"}]}}
 END
 echo "backgrounded · s$id · $id"
 "#;
@@ -118,10 +118,10 @@ fn runs_the_group_to_the_end() {
     assert_eq!(rule(&calls[0]), rule(&calls[1]), "правило у задач одинаково: общий кеш");
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     let spend = text(&s.run(&["spend"]));
-    assert!(spend.contains("shop-1  33 токенов · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"), "{spend}");
-    assert!(spend.contains("сессий 2, токенов 66"), "{spend}");
+    assert!(spend.contains("shop-1  $0.50 · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"), "{spend}");
+    assert!(spend.contains("сессий 2, $1.00 по прайсу API"), "{spend}");
     let log = text(&s.run(&["log", "2"]));
-    assert!(log.contains("сделана, 33 токенов") && log.contains("Агент в конце: Сделал shop-2"), "{log}");
+    assert!(log.contains("сделана, $0.50") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn killed_queue_goes_on_without_a_second_session() {
     let out = s.run(&["resume"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert_eq!(s.calls().len(), 2);
-    assert!(text(&s.run(&["spend"])).contains("сессий 2, токенов 66"));
+    assert!(text(&s.run(&["spend"])).contains("сессий 2, $1.00 по прайсу API"));
 }
 
 #[test]
@@ -215,6 +215,9 @@ fn light_start_turns_personal_plugins_off() {
     let out = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
     assert!(out.contains(r#"{"enabledPlugins":{"design@m":false}}"#), "{out}");
     assert!(!out.contains("k3y-value"));
+    assert!(!out.contains("bgIsolation"), "в рабочей копии запрет Claude Code не мешает: {out}");
+    let alone = text(&s.run(&["run", "--group", "rel", "--dry-run", "--no-branch", "--prompt", "/nobody {id}"]));
+    assert!(alone.contains(r#"{"worktree":{"bgIsolation":"none"}}"#), "иначе сессия не сможет править: {alone}");
     let unknown = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "/nobody {id}"]));
     assert!(!unknown.contains("enabledPlugins"), "неизвестно, чья команда: плагины не трогаем: {unknown}");
 }

@@ -16,7 +16,8 @@ fn add(path: &Path, text: &str) {
 }
 
 fn says(sec: u32, id: &str, part: &Value, output: u64) -> String {
-    let usage = json!({"input_tokens": 1, "output_tokens": output, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000});
+    let usage = json!({"input_tokens": 1, "output_tokens": output, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000,
+        "cache_creation": {"ephemeral_1h_input_tokens": 60, "ephemeral_5m_input_tokens": 40}});
     let message = json!({"id": id, "model": "claude-sonnet-5-5", "content": [part], "usage": usage});
     json!({"type": "assistant", "timestamp": format!("2026-12-20T00:00:{sec:02}Z"), "message": message}).to_string()
         + "\n"
@@ -61,8 +62,8 @@ fn reads_on_from_where_it_stopped() {
     j.read(dir.path(), ID);
     assert_eq!((j.doing(), j.calls(), j.failed(), j.compactions()), ("", &[Call::Failed][..], 1, 1));
     // Один ответ в двух строках — один расход, выход берётся больший.
-    assert_eq!(j.spend(), Spend { input: 1, output: 9, written: 100, read: 1000 });
-    assert_eq!((j.spend().tokens(), j.model()), (110, "claude-sonnet-5-5"));
+    assert_eq!(j.spend(), Spend { input: 1, output: 9, written: 100, hour: 60, read: 1000, micros: 532 });
+    assert_eq!(j.model(), "claude-sonnet-5-5");
 }
 
 #[test]
@@ -74,6 +75,6 @@ fn counts_subagents_and_other_folders() {
     add(&helper, &says(2, "m3", &json!({"type": "text", "text": "Слова помощника"}), 1));
     let mut j = Journal::default();
     j.read(dir.path(), ID);
-    assert_eq!(j.spend().tokens(), 3 * 102);
+    assert_eq!(j.spend().output, 3);
     assert_eq!(j.steps().iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Начал", "Готово"]);
 }

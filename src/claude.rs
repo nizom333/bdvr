@@ -29,6 +29,8 @@ pub struct Claude {
     pub home: PathBuf,
     pub project: PathBuf,
     pub model: Option<String>,
+    /// Сессии правят саму папку проекта, а не рабочую копию.
+    pub in_place: bool,
 }
 
 /// Фоновая сессия из `claude agents --json`.
@@ -69,7 +71,7 @@ impl Claude {
         args.extend(["--append-system-prompt".into(), rule.to_owned()]);
         // У каждой сессии были бы свои процессы MCP-серверов человека и их описания в контексте.
         args.extend(["--strict-mcp-config".into(), light::IDLE_TOOLS.into()]);
-        if let Some(settings) = light::settings(&self.account_dir(), &self.project, prompt) {
+        if let Some(settings) = light::settings(&self.account_dir(), &self.project, prompt, self.in_place) {
             args.extend(["--settings".into(), settings]);
         }
         args.extend(["--autocompact".into(), COMPACT_AT.into()]);

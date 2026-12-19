@@ -4,8 +4,8 @@
 //! знают, поэтому экран можно закрыть, а очередь — перезапустить. Задачи здесь не хранятся:
 //! они в beads.
 
-use std::fs::{self, DirBuilder, File};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{self, File, Permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -102,8 +102,8 @@ impl Board {
         let name: String =
             project.display().to_string().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
         let dir = root.join(name.trim_matches('-'));
-        // Только хозяину: в словах агента бывает чужое.
-        let made = DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+        // Только хозяину, даже если папка уже была: в словах агента бывает чужое.
+        let made = fs::create_dir_all(&dir).and_then(|()| fs::set_permissions(&dir, Permissions::from_mode(0o700)));
         made.with_context(|| format!("не создать {}", dir.display()))?;
         let path = dir.join("board.db");
         let mut db = Connection::open(&path).with_context(|| format!("не открыть {}", path.display()))?;

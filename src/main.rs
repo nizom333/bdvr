@@ -793,8 +793,9 @@ fn apply_setup(project: &Path, report: &Report, model: &str, budget: f64) -> Res
         .args(["-p", &setup::prompt(report), "--model", model])
         .args(["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"])
         .args(["--strict-mcp-config", "--no-session-persistence", "--max-budget-usd", &budget.to_string()])
-        // Хуки проекта — чужие команды: сессия настройки их не запускает.
-        .args(["--settings", r#"{"disableAllHooks":true}"#])
+        // Настройки проекта могут запускать команды (хуки, apiKeyHelper): сессия настройки берёт
+        // только настройки человека и идёт без хуков.
+        .args(["--setting-sources", "user", "--settings", r#"{"disableAllHooks":true}"#])
         .stdin(Stdio::null())
         .status()
         .context("не запустился claude")?;

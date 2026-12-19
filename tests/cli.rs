@@ -243,3 +243,12 @@ fn light_start_turns_personal_plugins_off() {
     let unknown = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "/nobody {id}"]));
     assert!(!unknown.contains("enabledPlugins"), "неизвестно, чья команда: плагины не трогаем: {unknown}");
 }
+
+#[test]
+fn does_not_start_without_bdv() {
+    let s = Stand::new("without_bdv");
+    fs::remove_file(s.root.join("bin/bdv")).unwrap();
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(text(&out).contains("нужен bdv"), "{}", text(&out));
+    assert!(s.calls().is_empty() && text(&s.run(&["status"])).contains("очереди нет"));
+}

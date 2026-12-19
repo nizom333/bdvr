@@ -1,1 +1,2 @@
-Branch: work in the current folder on its current branch, commit your own changes with the full task id in every message, run only the tests of the part you changed, and close the task with `bd close <id>` when it is done. Push only when the user asks.
+Branch: work in the current folder on its current branch, commit your own changes with the full task id in every message and run only the tests of the part you changed. Push only when the user asks.
+Finish: run `bdv accept run <id>`, the acceptance checks of the task; you do not read or change them. Exit code 0: close the task with `bd close <id>`. Exit code 3: fix what it reports and run it again. Any other code: record its message as a `QUESTION:` comment and stop.

@@ -77,6 +77,10 @@ impl Forest {
         Self { issues, index, parent, children }
     }
 
+    pub fn issues(&self) -> impl Iterator<Item = &Issue> {
+        self.issues.iter()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Issue> {
         self.index.get(id).map(|&i| &self.issues[i])
     }

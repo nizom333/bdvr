@@ -409,6 +409,15 @@ impl Eyes {
         Ok(())
     }
 
+    /// Открытые задачи чужой сессии. Обычно одна; с прежним ID переименованной — все с тем же
+    /// заголовком: лишнюю подождать дешевле, чем сделать дважды.
+    fn issues_of(&self, a: &Agent) -> Vec<&str> {
+        if let Some(is) = self.forest.get(a.issue()) {
+            return if is.closed() { Vec::new() } else { vec![&is.id] };
+        }
+        self.forest.issues().filter(|is| !is.closed() && a.titled(is)).map(|is| is.id.as_str()).collect()
+    }
+
     fn state_of(&self, session: &str) -> Option<State> {
         self.agents.iter().flatten().find(|a| a.id == session).map(Agent::state)
     }
@@ -434,10 +443,10 @@ impl Eyes {
         let mut later = HashSet::new();
         let mut why = BTreeMap::new();
         for a in self.agents.iter().flatten().filter(|a| a.state() != State::Done && !ours(queue, &a.id)) {
-            if self.forest.get(a.issue()).is_some_and(|is| !is.closed()) {
-                later.insert(a.issue().to_owned());
+            for id in self.issues_of(a) {
+                later.insert(id.to_owned());
                 let text = format!("над ней уже работает сессия {}: подожду", a.id);
-                why.insert(a.id.clone(), (Some(a.issue().to_owned()), text));
+                why.insert(format!("{} {id}", a.id), (Some(id.to_owned()), text));
             }
         }
         for row in self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready) {
@@ -476,7 +485,7 @@ impl Eyes {
             // Без списка сессий неизвестно, нет ли у задачи уже своей.
             hold: self.agents.is_none() || world.overloaded(),
             later,
-            idle: idle.map(|a| a.issue().to_owned()).collect(),
+            idle: idle.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             alone: opt.alone,
             pulses: self.pulses.clone(),
             awake: self.awake,

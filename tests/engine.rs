@@ -707,3 +707,22 @@ fn yes_to_one_task_is_not_a_yes_to_the_next() {
     assert_eq!(e.step(&v), Decision::Paused);
     assert_eq!(pause(&e), Some(&Pause::Ask { issue: "b".into() }));
 }
+
+#[test]
+fn yes_survives_the_trouble_of_a_neighbour() {
+    let mut e = engine();
+    fill(&mut e, &view(&wide(&[]), t(0), 2));
+    let f = wide(&[("a", "in_progress"), ("b", "closed")]);
+    let v = View { ask: true, ..view(&f, t(60), 2) };
+    e.step(&v);
+    e.sessions(busy(&["qa"]), t(61));
+    e.step(&v);
+    assert_eq!(pause(&e), Some(&Pause::Ask { issue: "c".into() }));
+    e.resume();
+    // Пока очередь стояла, соседнюю задачу оборвал сервер.
+    e.sessions(busy(&["qa"]), t(300));
+    let cut = pulse(t(100), Some((HaltKind::Server, None)), 0);
+    let v = View { ask: true, ..with(view(&f, t(300), 2), "qa", cut) };
+    assert_eq!(e.step(&v), launch("c"), "о ней уже сказали «да»");
+    assert!(matches!(why(&e, "a"), Some(Why::Server { .. })));
+}

@@ -448,8 +448,14 @@ fn refuse_beside_bdv(project: &Path) -> Result<()> {
         dir: project.to_owned(),
         timeout: Duration::from_secs(60),
     };
-    // bdv не установлен или не знает проект — мешать некому.
-    let status = proc::run(&cmd).ok().and_then(|out| serde_json::from_str::<Status>(&out).ok());
+    let out = proc::run(&cmd);
+    let missing = |e: &anyhow::Error| {
+        e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    // Иначе об этом узнает сессия — уже за деньги.
+    ensure!(!out.as_ref().is_err_and(missing), "нужен bdv: рабочие копии, приёмку и слияние пока делает он");
+    // bdv не знает проект — мешать некому.
+    let status = out.ok().and_then(|out| serde_json::from_str::<Status>(&out).ok());
     ensure!(
         status.and_then(|s| s.queue).is_none(),
         "у этого проекта есть очередь в bdv: сначала закончите или остановите её"

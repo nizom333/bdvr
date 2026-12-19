@@ -459,6 +459,10 @@ impl Engine {
 
     /// Сессия не запустилась или не разбужена: следующая попытка начнёт новую.
     pub fn launch_failed(&mut self, issue: &str, error: String, now: Timestamp) {
+        if self.queue.job(issue).is_some_and(|j| !j.stopped) {
+            // «Дальше» было сказано об этой задаче, а не о той, что займёт её место.
+            self.told = false;
+        }
         self.park(issue, None, Why::NotLaunched { error }, now);
     }
 
@@ -538,8 +542,6 @@ impl Engine {
     /// Откладывает задачу: её место свободно, остальные идут дальше.
     fn park(&mut self, issue: &str, session: Option<String>, why: Why, now: Timestamp) -> Decision {
         self.forget(issue);
-        // «Дальше» было сказано об этой задаче, а не о той, что займёт её место.
-        self.told = false;
         if !why.waits() && why != Why::HasSession || why == Why::Silent {
             self.queue.stuck.insert(issue.to_owned());
         }
@@ -752,6 +754,7 @@ impl Engine {
         };
         // Вернувший задачу человек уже разрешил ей новую сессию: сюда она не попадёт.
         if v.idle.contains(&next) {
+            self.told = false;
             return self.park(&next, None, Why::HasSession, v.now);
         }
         if v.hold || self.limited(v.now) {
@@ -782,6 +785,7 @@ impl Engine {
     fn launch(&mut self, issue: &str, now: Timestamp) -> Decision {
         let n = self.queue.launches.entry(issue.to_owned()).or_default();
         if *n >= MAX_LAUNCHES {
+            self.told = false;
             return self.park(issue, None, Why::Launches, now);
         }
         *n += 1;

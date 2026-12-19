@@ -68,6 +68,12 @@ impl Agent {
     pub fn issue(&self) -> &str {
         self.name.split_whitespace().next().unwrap_or_default()
     }
+
+    /// Сессия названа заголовком этой задачи: по нему её узнают после `bd rename`.
+    pub fn titled(&self, is: &Issue) -> bool {
+        let title = self.name.split_once(' ').map_or("", |(_, t)| t);
+        !title.is_empty() && title == session_name("", &is.title)
+    }
 }
 
 impl Claude {

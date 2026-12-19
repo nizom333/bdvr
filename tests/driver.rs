@@ -391,3 +391,13 @@ fn obeys_demands_on_the_go() {
     assert!(!q.dropped.contains("t-0"), "ту, что делает агент, — нельзя: {:?}", w.said);
     assert!(w.demands.is_empty(), "выполненное снято");
 }
+
+#[test]
+fn renamed_task_does_not_get_a_second_session() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    let old = Agent { id: "s0".into(), name: "old-7 задача".into(), state: "working".into(), ..Agent::default() };
+    w.agents.push((old, w.now));
+    let (out, _) = w.run(1);
+    assert_eq!((out, w.launches), (Outcome::Finished, 0), "{:?}", w.said);
+    assert!(w.said.iter().any(|s| s.contains("t-0 над ней уже работает сессия s0")), "{:?}", w.said);
+}

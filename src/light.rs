@@ -17,30 +17,26 @@ pub const IDLE_TOOLS: &str =
 /// отправляет, Claude Code спросит. Это защита от ошибки, а не от умысла: скрипт её обойдёт.
 /// `git * push *` не годится: остановит и `git commit -m "fix push button"`.
 const ASK: &[&str] = &[
-    "Bash(git push)",
     "Bash(git push *)",
     "Bash(git -C * push)",
     "Bash(git -C * push *)",
     "Bash(git -c * push)",
     "Bash(git -c * push *)",
+    "Bash(git --git-dir* push)",
     "Bash(git --git-dir* push *)",
+    "Bash(git --work-tree* push)",
     "Bash(git --work-tree* push *)",
     "Bash(git --no-pager push *)",
-    "Bash(gh pr create)",
     "Bash(gh pr create *)",
-    "Bash(gh pr merge)",
     "Bash(gh pr merge *)",
     "Bash(gh release *)",
     "Bash(gh repo *)",
     "Bash(gh workflow run *)",
     "Bash(gh api *)",
-    "Bash(npm publish)",
     "Bash(npm publish *)",
-    "Bash(pnpm publish)",
     "Bash(pnpm publish *)",
     "Bash(yarn publish *)",
     "Bash(yarn npm publish *)",
-    "Bash(bun publish)",
     "Bash(bun publish *)",
 ];
 
@@ -156,4 +152,18 @@ fn synced_skills(account: &Path) -> Vec<String> {
         .filter_map(|s| s.file_name()?.to_str().map(str::to_owned))
         .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ASK;
+
+    /// Звёздочка в конце ловит и голую команду, только если она в правиле одна.
+    #[test]
+    fn bare_commands_are_asked_about_too() {
+        for rule in ASK.iter().filter(|r| r.matches('*').count() > 1) {
+            let bare = rule.replace(" *)", ")");
+            assert!(ASK.contains(&bare.as_str()), "нет {bare}");
+        }
+    }
 }

@@ -103,8 +103,11 @@ enum Command {
     Stop,
     /// Проверить, готов ли проект к очереди и что сессия получает в начале контекста
     Setup {
-        #[arg(long, conflicts_with_all = ["prompt", "apply"])]
+        #[arg(long, conflicts_with_all = ["prompt", "apply", "skills"])]
         json: bool,
+        /// Поставить скиллы потока (bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement)
+        #[arg(long, conflicts_with_all = ["prompt", "apply"])]
+        skills: bool,
         /// Показать задание для сессии, которая исправит находки
         #[arg(long, conflicts_with = "apply")]
         prompt: bool,
@@ -310,8 +313,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             board.clear()?;
             println!("очередь забыта");
         }
-        Command::Setup { json, prompt, apply, model, budget } => {
+        Command::Setup { json, skills, prompt, apply, model, budget } => {
             let report = setup::check(&project);
+            if skills {
+                let account = claude::account_from_env(&home).unwrap_or_else(|| home.join(".claude"));
+                let changed = setup::install(&account)?;
+                match changed.is_empty() {
+                    true => println!("скиллы потока уже стоят"),
+                    false => println!("поставлены: {}", changed.join(", ")),
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else if prompt {
@@ -781,12 +793,14 @@ fn apply_setup(project: &Path, report: &Report, model: &str, budget: f64) -> Res
         .args(["-p", &setup::prompt(report), "--model", model])
         .args(["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"])
         .args(["--strict-mcp-config", "--no-session-persistence", "--max-budget-usd", &budget.to_string()])
+        // Хуки проекта — чужие команды: сессия настройки их не запускает.
+        .args(["--settings", r#"{"disableAllHooks":true}"#])
         .stdin(Stdio::null())
         .status()
         .context("не запустился claude")?;
     ensure!(status.success(), "сессия настройки закончилась ошибкой");
     println!();
     show_setup(&setup::check(project));
-    println!("\nправки не закоммичены: посмотрите git diff");
+    println!("\nправки не закоммичены: посмотрите git status и git diff, новые файлы и .bdv/check — тоже");
     Ok(ExitCode::SUCCESS)
 }

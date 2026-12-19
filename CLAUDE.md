@@ -13,6 +13,7 @@
 | `src/journal.rs`, `src/price.rs`, `src/pace.rs` | Расход по журналам Claude Code, прайс, темп лимита |
 | `src/forest.rs`, `src/bd.rs`, `src/model.rs` | Порядок задач и чтение beads |
 | `src/setup.rs`, `src/setup.md` | Проверка проекта и задание сессии, которая его настраивает |
+| `skills/` | Скиллы потока; вшиваются в программу, ставит их `bdvr setup --skills` |
 | `src/main.rs`, `src/words.rs` | Команды и тексты для человека |
 | `tests/` | По файлу на модуль; `tests/cli.rs` — программа против поддельных `bd` и `claude` |
 

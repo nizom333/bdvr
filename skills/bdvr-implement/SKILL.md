@@ -33,14 +33,14 @@ If the task contradicts the code, trust the code and record the decision.
 Run tests, linters and builds quietly: the full output goes to a file, you see the verdict.
 
 ```sh
-<command> > "$TMPDIR/check.log" 2>&1; echo "exit $?"; tail -n 5 "$TMPDIR/check.log"
+<command> > "${TMPDIR:-/tmp}/check-<id>.log" 2>&1; echo "exit $?"; tail -n 5 "${TMPDIR:-/tmp}/check-<id>.log"
 ```
 
-Only when it failed: `grep -n -E "FAIL|Error|error:" "$TMPDIR/check.log" | head -20`, then the lines around the first hit. A passing run needs no reading: its output would be paid for again on every later request.
+`<id>` is your task: sessions of one queue run side by side and would overwrite a shared log. Only when it failed: `grep -n -E "FAIL|Error|error:" "${TMPDIR:-/tmp}/check-<id>.log" | head -20`, then the lines around the first hit. A passing run needs no reading: its output would be paid for again on every later request.
 
 Done when, for every acceptance criterion, you can name the command whose output shows it. The criteria name the awkward cases (empty, repeated, someone else's access); those count too.
 
-Something fails: fix it here, in this session, which already holds the code. The task's acceptance checks run when you merge: they were written before your code, and you do not read or edit them. The same thing fails three times: stop guessing, record what you tried as a `QUESTION:` comment.
+Something fails: fix it here, in this session, which already holds the code. The task's acceptance checks were written before your code, and you do not read or edit them. `bdv worktree finish` runs them at the merge; when the task is closed with a plain `bd close` and no merge, run `bdv accept run <id>` before it (exit code 3: fix and run again, 4: a person decides). The same thing fails three times: stop guessing, record what you tried as a `QUESTION:` comment.
 
 ## 4. Hand over
 

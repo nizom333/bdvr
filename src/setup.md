@@ -21,14 +21,16 @@ If `AGENTS.md` exists for other tools, keep it and import it from `CLAUDE.md` wi
 
 ## 2. What is needed only sometimes
 
-- A rule for part of the code: `.claude/rules/<name>.md` with `paths:` in the frontmatter, so it loads only when those files are opened.
-- A real procedure (release, migration, live run with real models): a skill in `.claude/skills/<name>/SKILL.md`, with `disable-model-invocation: true` when only a person starts it.
+- A rule for part of the code: a rule file with `paths:` in the frontmatter, so it loads only when those files are opened.
+- A real procedure (release, migration, live run with real models): a skill, with `disable-model-invocation: true` when only a person starts it.
 - Anything a script can do, a script does: the instruction is then one line naming the script.
+
+Claude Code does not let you write inside `.claude/` without a person. Write a new rule as `.bdv/setup/rules/<name>.md` and a new skill as `.bdv/setup/skills/<name>/SKILL.md`: the person reads them and moves them into `.claude/` with `bdvr setup --accept`. A change to a file that already exists in `.claude/` you describe in your answer.
 
 ## 3. How a session checks its work
 
-- `.bdv/check`, the merge check. If it is missing, write it: an executable script that runs every check the merge needs, stays fast, prints a short list of what failed with the path of the log, and exits with an error if anything did. The full output goes to a file: a session reads it only after a failure. If it exists, do not change it; say in your answer what it lacks.
-- `.claude/skills/verify/SKILL.md`, how to check a change by really running the project the way someone uses it: the exact commands to start it and get test data in, then go through the part that changed and try something that should fail. If it is missing, write it from what the README and the build files say, and mark every command you could not confirm.
+- `.bdv/check`, the merge check. If it is missing, write it: a `sh` script that runs every check the merge needs, stays fast and prints a short list of what failed with the path of the log. It exits with 0 when everything passed and with another code otherwise: the merge goes by the exit code, not by the text. The full output goes to a file that git ignores: a session reads it only after a failure. `bdvr` makes the script executable after you; the person commits it, because the merge takes it from the shared branch. If it exists, do not change it; say in your answer what it lacks.
+- The skill `verify` (`.bdv/setup/skills/verify/SKILL.md` if the project has none), how to check a change by really running the project the way someone uses it: the exact commands to start it and get test data in, then go through the part that changed and try something that should fail. If it is missing, write it from what the README and the build files say, and mark every command you could not confirm.
 
 ## 4. Finish
 

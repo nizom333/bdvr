@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
@@ -36,6 +37,10 @@ pub const SKILLS: [(&str, &str); 4] = [
     ("bdvr-checks", include_str!("../skills/bdvr-checks/SKILL.md")),
     ("bdvr-implement", include_str!("../skills/bdvr-implement/SKILL.md")),
 ];
+
+/// Сюда сессия настройки кладёт новые правила и скиллы: писать в `.claude` без согласия человека
+/// Claude Code ей не даёт [замер 20.12.2026: «sensitive file», и правило `--allowedTools` не помогает].
+pub const DRAFTS: &str = ".bdv/setup";
 
 /// Слова, которыми инструкцию «усиливают».
 const SHOUTS: [&str; 5] = ["IMPORTANT", "MUST", "NEVER", "ALWAYS", "CRITICAL"];
@@ -72,6 +77,8 @@ pub enum Kind {
     NoProgram,
     NoBdv,
     OldSkills,
+    GateLoose,
+    Drafts,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,10 +120,11 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
     match kind {
         // Без задач очереди нечего вести; без проверки слияния в общую ветку уйдёт что угодно.
         // Без `bd` и `claude` не запустится ни одна сессия.
-        Kind::NoTasks | Kind::NoGate | Kind::NoProgram => Level::Stop,
+        // Проверку слияния bdv берёт из общей ветки: незакоммиченной для него нет.
+        Kind::NoTasks | Kind::NoGate | Kind::NoProgram | Kind::GateLoose => Level::Stop,
         // Без инструкций каждая сессия выясняет команды проекта заново — это дорого, но работает.
         // Без `bdv` работает только очередь без общей ветки, по одной задаче.
-        Kind::NoMap | Kind::NoBdv => Level::Fix,
+        Kind::NoMap | Kind::NoBdv | Kind::Drafts => Level::Fix,
         Kind::TooLong | Kind::Skills if over >= 1.0 => Level::Fix,
         // Заглавные IMPORTANT и MUST новые модели применяют шире, чем нужно: так в рекомендациях
         // Anthropic от 16.12.2026. Без скилла verify сессии нечем проверить работу запуском.
@@ -168,6 +176,22 @@ pub fn check(project: &Path) -> Report {
             1.0,
             "нет проверки слияния .bdv/check".into(),
             "скрипт, который запускает линтер и тесты и печатает одну строку итога; лог — в файл",
+        ));
+    } else if !committed(project, ".bdv/check") {
+        r.findings.push(found(
+            Kind::GateLoose,
+            1.0,
+            "проверка слияния .bdv/check не закоммичена: в рабочих копиях задач её не будет".into(),
+            "git add .bdv/check и коммит в общую ветку",
+        ));
+    }
+    let drafts = drafts(project).len();
+    if drafts > 0 {
+        r.findings.push(found(
+            Kind::Drafts,
+            1.0,
+            format!("черновики правил и скиллов ждут в {DRAFTS}: {drafts}"),
+            "прочитайте их и перенесите в .claude: bdvr setup --accept",
         ));
     }
     if !has_map {
@@ -233,6 +257,7 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
 
     let mut fenced = false;
     let mut shouts = Vec::new();
+    let mut manual = Vec::new();
     for (n, line) in text.lines().enumerate() {
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
@@ -251,13 +276,8 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
                 "это порядок действий, а не правило: вынесите туда, где он нужен, здесь оставьте ссылку",
             ));
         }
-        if tracker_manual(line) {
-            r.findings.push(found(
-                Kind::TrackerManual,
-                1.0,
-                format!("{name}:{} — общая справка по beads, а не правило проекта", n + 1),
-                "уберите справку: задачу и правило работы с ней сессии даёт bdvr",
-            ));
+        if let Some(heading) = tracker_manual(line) {
+            manual.push((n + 1, heading));
         }
         for word in line.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
             let word = word.trim_end_matches([',', '.', ')', ';']);
@@ -266,6 +286,20 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
                 load(project, &dir.join(word), depth + 1, seen, r);
             }
         }
+    }
+    // Раздел «Priorities» бывает и у самого проекта: справку выдаёт «Why bd?» или два заголовка сразу.
+    let headings: BTreeSet<&str> = manual.iter().map(|m| m.1).collect();
+    if headings.contains(MANUAL[0]) || headings.len() > 1 {
+        r.findings.push(found(
+            Kind::TrackerManual,
+            1.0,
+            format!(
+                "{name}:{} — общая справка по beads, а не правило проекта (разделов: {})",
+                manual[0].0,
+                manual.len()
+            ),
+            "уберите справку: задачу и правило работы с ней сессии даёт bdvr",
+        ));
     }
     if let Some(first) = shouts.first() {
         r.findings.push(found(
@@ -318,10 +352,63 @@ fn on_path(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
-/// Заголовки справки, которую `bd init` дописывает в AGENTS.md.
-fn tracker_manual(line: &str) -> bool {
+/// Заголовки справки, которую `bd init` дописывает в AGENTS.md. Первый бывает только в ней.
+const MANUAL: [&str; 3] = ["Why bd?", "Issue Types", "Priorities"];
+
+fn tracker_manual(line: &str) -> Option<&'static str> {
     let line = line.trim();
-    line.starts_with('#') && ["Why bd?", "Issue Types", "Priorities"].iter().any(|h| line.ends_with(h))
+    MANUAL.into_iter().find(|h| line.starts_with('#') && line.ends_with(h))
+}
+
+/// Лежит ли файл в последнем коммите. Вне git и до первого коммита — «да»: судить не по чему.
+fn committed(project: &Path, file: &str) -> bool {
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(project).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.status().is_ok_and(|s| s.success())
+    };
+    !git(&["rev-parse", "--verify", "-q", "HEAD"]) || git(&["cat-file", "-e", &format!("HEAD:./{file}")])
+}
+
+fn drafts(project: &Path) -> Vec<PathBuf> {
+    let from = project.join(DRAFTS);
+    ["rules", "skills"].iter().flat_map(|part| files(&from.join(part), "md")).collect()
+}
+
+/// Что стало с черновиками: имена перенесённых и тех, на месте которых файл уже есть.
+#[derive(Debug, Default)]
+pub struct Accepted {
+    pub moved: Vec<String>,
+    pub kept: Vec<String>,
+}
+
+/// Переносит черновики правил и скиллов из `.bdv/setup` в `.claude`. Запускает это человек,
+/// прочитав черновики: так согласие на правку `.claude` остаётся за ним. Готовый файл не трогает.
+pub fn accept(project: &Path) -> io::Result<Accepted> {
+    let from = project.join(DRAFTS);
+    let mut out = Accepted::default();
+    for file in drafts(project) {
+        let Ok(rest) = file.strip_prefix(&from) else { continue };
+        let to = project.join(".claude").join(rest);
+        let name = relative(project, &to);
+        // Ссылку не переносим: за ней может стоять файл вне проекта.
+        if to.exists() || !fs::symlink_metadata(&file)?.is_file() {
+            out.kept.push(name);
+            continue;
+        }
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::rename(&file, &to)?;
+        out.moved.push(name);
+        // Пустые папки черновиков убираем; непустая останется — `remove_dir` её не тронет.
+        for dir in file.ancestors().skip(1).take_while(|d| d.starts_with(&from)) {
+            if fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Скиллы проекта, которые модель может вызвать сама: их описания лежат в каждом запросе.
@@ -360,9 +447,10 @@ fn files(dir: &Path, ext: &str) -> Vec<PathBuf> {
     while let Some(d) = stack.pop() {
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = e.path();
-            if p.is_dir() {
+            // По ссылке на папку не идём: ссылка на саму себя завела бы обход в круг.
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(p);
-            } else if p.extension().is_some_and(|x| x == ext) {
+            } else if p.extension().is_some_and(|x| x == ext) && p.is_file() {
                 out.push(p);
             }
         }
@@ -385,9 +473,16 @@ fn read(file: &Path) -> Option<String> {
     if !file.is_file() {
         return None;
     }
-    let mut text = String::new();
-    File::open(file).ok()?.take(MAX_BYTES).read_to_string(&mut text).ok()?;
-    Some(text)
+    let mut bytes = Vec::new();
+    File::open(file).ok()?.take(MAX_BYTES).read_to_end(&mut bytes).ok()?;
+    // Обрезка могла пройти посреди знака: неполный хвост отбрасываем, а не весь файл.
+    let whole = match std::str::from_utf8(&bytes) {
+        Ok(_) => bytes.len(),
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        Err(_) => return None,
+    };
+    bytes.truncate(whole);
+    String::from_utf8(bytes).ok()
 }
 
 /// Ставит скиллы потока в папку аккаунта Claude Code; возвращает имена тех, что изменились.

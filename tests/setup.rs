@@ -133,3 +133,74 @@ fn environment_names_skills_that_differ_from_the_built_in_ones() {
     setup::install(dir.path()).unwrap();
     assert!(!setup::environment(dir.path()).iter().any(old));
 }
+
+#[test]
+fn a_huge_file_cut_inside_a_character_is_still_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    // Один знак в байт и дальше по два: предел в 1 МиБ приходится на середину знака.
+    write(dir.path(), "CLAUDE.md", &format!("a{}", "я".repeat(700_000)));
+    let r = setup::check(dir.path());
+    assert_eq!(r.loaded.len(), 1);
+    assert!(r.loaded[0].chars > 500_000, "{}", r.loaded[0].chars);
+}
+
+#[test]
+fn a_folder_link_to_itself_does_not_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    write(p, ".claude/rules/all.md", "правило\n");
+    std::os::unix::fs::symlink(".", p.join(".claude/rules/a")).unwrap();
+    std::os::unix::fs::symlink(".", p.join(".claude/rules/b")).unwrap();
+    let rules = setup::check(p).findings.iter().filter(|f| f.kind == Kind::RuleForAll).count();
+    assert_eq!(rules, 1);
+}
+
+#[test]
+fn a_heading_of_the_project_is_not_the_tracker_manual() {
+    let dir = tempfile::tempdir().unwrap();
+    let manual = |r: &setup::Report| r.findings.iter().filter(|f| f.kind == Kind::TrackerManual).count();
+    write(dir.path(), "CLAUDE.md", "# Проект\n\n## Priorities\n\nсначала платежи\n");
+    assert_eq!(manual(&setup::check(dir.path())), 0);
+    write(dir.path(), "CLAUDE.md", "# Проект\n\n### Issue Types\n\n### Priorities\n");
+    let r = setup::check(dir.path());
+    assert_eq!(manual(&r), 1, "справка — одна находка на файл");
+    assert!(r.findings.iter().any(|f| f.what.starts_with("CLAUDE.md:3 ")));
+}
+
+#[test]
+fn the_merge_check_counts_only_when_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        let out = std::process::Command::new("git").arg("-C").arg(p).args(identity).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    write(p, "README.md", "проект\n");
+    write(p, ".bdv/check", "echo ok\n");
+    assert!(!kinds(&setup::check(p)).contains(&Kind::GateLoose), "вне git судить не по чему");
+    git(&["init", "-q"]);
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "начало"]);
+    let r = setup::check(p);
+    assert!(kinds(&r).contains(&Kind::GateLoose) && !r.ready());
+    git(&["add", ".bdv/check"]);
+    git(&["commit", "-q", "-m", "проверка"]);
+    assert!(!kinds(&setup::check(p)).contains(&Kind::GateLoose));
+}
+
+#[test]
+fn drafts_move_into_place_and_never_replace_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    write(p, ".bdv/setup/skills/verify/SKILL.md", "новый\n");
+    write(p, ".bdv/setup/rules/api.md", "черновик\n");
+    write(p, ".claude/rules/api.md", "прежний\n");
+    assert!(kinds(&setup::check(p)).contains(&Kind::Drafts));
+    let done = setup::accept(p).unwrap();
+    assert_eq!(done.moved, [".claude/skills/verify/SKILL.md"]);
+    assert_eq!(done.kept, [".claude/rules/api.md"]);
+    assert_eq!(std::fs::read_to_string(p.join(".claude/rules/api.md")).unwrap(), "прежний\n");
+    assert!(p.join(".claude/skills/verify/SKILL.md").is_file() && !p.join(".bdv/setup/skills").exists());
+    assert!(p.join(".bdv/setup/rules/api.md").is_file(), "неперенесённый черновик остаётся");
+}

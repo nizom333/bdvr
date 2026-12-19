@@ -19,7 +19,7 @@ Every task pays for its own start, reading, tests, review and merge. So cut **as
 
 Show a table: number, task, what can be shown when it is done, what it waits for, complexity.
 
-Complexity decides the model that builds the task, so rate it honestly: `complexity:simple` — one place, a clear example to follow, a mistake is seen at once; `complexity:hard` — several parts, money, access rights, a migration or no example; the rest is `complexity:medium`. A task rated lower than it is fails once on the cheap model and is retried on the stronger one: that costs less than rating everything hard. Ask what to merge. Create the tasks once the user agrees.
+Complexity decides the model that builds the task, so rate it honestly: `complexity:simple` — one place, a clear example to follow, a mistake is seen at once; `complexity:hard` — several parts, money, access rights, a migration or no example; the rest is `complexity:medium`. The queue does not move a failed task to a stronger model: a task rated lower than it is stays on the cheap one and ends up waiting for a person, while one rated higher only costs more. When unsure, rate higher. Ask what to merge. Create the tasks once the user agrees.
 
 ## 2. Create
 

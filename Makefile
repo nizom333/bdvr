@@ -26,7 +26,9 @@ fmt: ## Поправить формат
 	@cargo fmt
 
 install: ## Собрать и поставить bdvr в $(PREFIX)/bin
-	@cargo install --path . --offline --locked --root $(PREFIX) 2>&1 | tail -n 1
+	@mkdir -p target
+	@cargo install --path . --offline --locked --root $(PREFIX) > target/install.log 2>&1 \
+		|| { echo "провал, лог: target/install.log"; grep -n -E "^error" target/install.log | head -n 10; exit 1; }
 	@$(PREFIX)/bin/bdvr --version
 
 start: ## Измерить в токенах старт обычной сессии в проекте: make start P=папка-проекта

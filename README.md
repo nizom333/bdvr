@@ -16,6 +16,7 @@ bdvr log 12                            # что было с задачей и ч
 bdvr spend                             # чего стоила каждая задача
 bdvr setup                             # готов ли проект: что сессия получает на старте, есть ли проверка слияния
 bdvr setup --apply                     # одна сессия изучает проект и правит его инструкции; не коммитит
+bdvr setup --accept                    # перенести в .claude правила и скиллы, которые она оставила в .bdv/setup
 bdvr setup --skills                    # поставить скиллы потока: bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement
 ```
 

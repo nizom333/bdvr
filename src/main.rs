@@ -105,6 +105,9 @@ enum Command {
     Setup {
         #[arg(long, conflicts_with_all = ["prompt", "apply", "skills"])]
         json: bool,
+        /// Перенести в .claude правила и скиллы, которые сессия настройки оставила в .bdv/setup
+        #[arg(long, conflicts_with_all = ["prompt", "apply", "skills", "json"])]
+        accept: bool,
         /// Поставить скиллы потока (bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement)
         #[arg(long, conflicts_with_all = ["prompt", "apply"])]
         skills: bool,
@@ -313,8 +316,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             board.clear()?;
             println!("очередь забыта");
         }
-        Command::Setup { json, skills, prompt, apply, model, budget } => {
-            let account = claude::account_from_env(&home).unwrap_or_else(|| home.join(".claude"));
+        Command::Setup { json, accept, skills, prompt, apply, model, budget } => {
+            let other = claude::account_from_env(&home);
+            let account = other.clone().unwrap_or_else(|| home.join(".claude"));
+            if accept {
+                let done = setup::accept(&project)?;
+                done.moved.iter().for_each(|name| println!("перенесён: {name}"));
+                done.kept.iter().for_each(|name| println!("оставлен в .bdv/setup, такой файл уже есть: {name}"));
+                if done.moved.is_empty() && done.kept.is_empty() {
+                    println!("черновиков нет");
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             if skills {
                 let changed = setup::install(&account)?;
                 match changed.is_empty() {
@@ -323,15 +336,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let mut report = setup::check(&project);
-            report.findings.extend(setup::environment(&account));
-            report.findings.sort_by_key(|f| f.level);
+            let report = setup_report(&project, &account);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else if prompt {
-                println!("{}", setup::prompt(&report, 3.0));
+                println!("{}", setup::prompt(&report, budget));
             } else if apply {
-                return apply_setup(&project, &report, &model, budget);
+                return apply_setup(&project, &account, other.is_none(), &report, &model, budget);
             } else {
                 show_setup(&report);
             }
@@ -789,8 +800,20 @@ fn show_setup(report: &Report) {
 
 /// Одна сессия изучает проект и правит его инструкции. Ей хватает чтения и правки файлов:
 /// команд она не запускает, поэтому потолок цены и разрешение на правки — весь её доступ.
-fn apply_setup(project: &Path, report: &Report, model: &str, budget: f64) -> Result<ExitCode> {
-    let status = process::Command::new("claude")
+fn apply_setup(
+    project: &Path,
+    account: &Path,
+    main_account: bool,
+    report: &Report,
+    model: &str,
+    budget: f64,
+) -> Result<ExitCode> {
+    let mut claude = process::Command::new("claude");
+    if main_account {
+        // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
+        claude.env_remove("CLAUDE_CONFIG_DIR");
+    }
+    let status = claude
         .current_dir(project)
         .args(["-p", &setup::prompt(report, budget), "--model", model])
         .args(["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"])
@@ -802,8 +825,28 @@ fn apply_setup(project: &Path, report: &Report, model: &str, budget: f64) -> Res
         .status()
         .context("не запустился claude")?;
     ensure!(status.success(), "сессия настройки закончилась ошибкой");
+    // У сессии нет оболочки, выставить права ей нечем.
+    make_executable(&project.join(".bdv/check"));
     println!();
-    show_setup(&setup::check(project));
+    let after = setup_report(project, account);
+    show_setup(&after);
     println!("\nправки не закоммичены: посмотрите git status и git diff, новые файлы и .bdv/check — тоже");
-    Ok(ExitCode::SUCCESS)
+    Ok(if after.ready() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Проверка проекта и компьютера одним отчётом.
+fn setup_report(project: &Path, account: &Path) -> Report {
+    let mut report = setup::check(project);
+    report.findings.extend(setup::environment(account));
+    report.findings.sort_by_key(|f| f.level);
+    report
+}
+
+fn make_executable(file: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(file) else { return };
+    let mut rights = meta.permissions();
+    rights.set_mode(rights.mode() | 0o111);
+    // Не вышло — человек увидит это по первому же запуску проверки.
+    let _ = std::fs::set_permissions(file, rights);
 }

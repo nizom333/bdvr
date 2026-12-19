@@ -45,9 +45,11 @@ impl Stand {
     fn new(name: &str) -> Self {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = fs::remove_dir_all(&root);
-        for dir in ["bin", "home", "project"] {
+        let skill = "home/.claude/skills/bdvr-implement";
+        for dir in ["bin", "project", skill] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
+        fs::write(root.join(skill).join("SKILL.md"), "").unwrap();
         for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", "#!/bin/sh\necho '{\"queue\":null}'\n")] {
             let path = root.join("bin").join(name);
             fs::write(&path, body).unwrap();
@@ -113,7 +115,7 @@ fn runs_the_group_to_the_end() {
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
     let calls = s.calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].last().unwrap(), "/bdv-implement shop-1");
+    assert_eq!(calls[0].last().unwrap(), "/bdvr-implement shop-1");
     assert!(calls[0].iter().any(|a| a.starts_with("--disallowedTools=Artifact,")));
     let rule = |c: &[String]| {
         c.iter()
@@ -214,7 +216,7 @@ fn does_not_start_beside_bdv() {
 fn dry_run_starts_nothing() {
     let s = Stand::new("dry");
     let out = s.run(&["run", "--group", "rel", "--dry-run"]);
-    assert!(text(&out).contains("/bdv-implement shop-1"), "{}", text(&out));
+    assert!(text(&out).contains("/bdvr-implement shop-1"), "{}", text(&out));
     assert!(s.calls().is_empty());
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     assert!(text(&s.run(&["next", "--group", "rel"])).contains("▶ shop-1"));
@@ -224,8 +226,6 @@ fn dry_run_starts_nothing() {
 fn light_start_turns_personal_plugins_off() {
     let s = Stand::new("light");
     let claude = s.root.join("home/.claude");
-    fs::create_dir_all(claude.join("skills/bdv-implement")).unwrap();
-    fs::write(claude.join("skills/bdv-implement/SKILL.md"), "").unwrap();
     fs::write(
         claude.join("settings.json"),
         r#"{"env":{"KEY":"k3y-value"},"enabledPlugins":{"design@m":true,"security-guidance@m":true,"off@m":false}}"#,
@@ -251,4 +251,16 @@ fn does_not_start_without_bdv() {
     let out = s.run(&["run", "--group", "rel"]);
     assert!(text(&out).contains("нужен bdv"), "{}", text(&out));
     assert!(s.calls().is_empty() && text(&s.run(&["status"])).contains("очереди нет"));
+}
+
+#[test]
+fn does_not_start_without_its_skill() {
+    let s = Stand::new("without_skill");
+    fs::remove_dir_all(s.root.join("home/.claude/skills")).unwrap();
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(text(&out).contains("bdvr setup --skills"), "{}", text(&out));
+    assert!(s.calls().is_empty() && text(&s.run(&["status"])).contains("очереди нет"));
+    // Чужую команду не проверяем: она может быть встроенной.
+    let own = s.run(&["run", "--group", "rel", "--prompt", "/nobody {id}"]);
+    assert_eq!(own.status.code(), Some(0), "{}", text(&own));
 }

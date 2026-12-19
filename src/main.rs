@@ -21,7 +21,7 @@ use bdvr::proc::{self, Cmd};
 use bdvr::rate::{self, Level};
 use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
-use bdvr::{bd, machine, rules};
+use bdvr::{bd, light, machine, rules};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -149,7 +149,7 @@ struct How {
     #[arg(long)]
     ask: bool,
     /// Команда сессии; {id} — задача
-    #[arg(long, default_value = "/bdv-implement {id}")]
+    #[arg(long, default_value = "/bdvr-implement {id}")]
     prompt: String,
     /// Модель всех сессий; по умолчанию — по сложности задачи (haiku, sonnet, opus)
     #[arg(long)]
@@ -209,6 +209,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let lock = world.board.lock()?;
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
             refuse_beside_bdv(&project)?;
+            refuse_without_skill(&world)?;
             world.board.put(HOW, &how)?;
             let queue = Queue::new(target, Timestamp::now());
             if detach {
@@ -240,6 +241,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 board.settle(*id)?;
             }
             let world = Real::new(&project, &home, board, &how, &queue.target)?;
+            refuse_without_skill(&world)?;
             let mut engine = Engine::new(queue);
             engine.resume();
             return drive(engine, world, &how, stay);
@@ -459,6 +461,18 @@ fn refuse_beside_bdv(project: &Path) -> Result<()> {
     ensure!(
         status.and_then(|s| s.queue).is_none(),
         "у этого проекта есть очередь в bdv: сначала закончите или остановите её"
+    );
+    Ok(())
+}
+
+/// Без своего скилла сессия начнётся, потратит деньги и ничего не сделает. Чужую команду не
+/// проверяем: она может быть встроенной в Claude Code.
+fn refuse_without_skill(world: &Real) -> Result<()> {
+    let name = world.prompt.strip_prefix('/').and_then(|p| p.split_whitespace().next()).unwrap_or_default();
+    let places = [world.claude.account_dir(), world.claude.project.join(".claude")];
+    ensure!(
+        setup::SKILLS.iter().all(|(own, _)| *own != name) || places.iter().any(|dir| light::has_command(dir, name)),
+        "нет скилла {name}: поставьте его командой bdvr setup --skills"
     );
     Ok(())
 }

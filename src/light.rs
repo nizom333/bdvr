@@ -122,7 +122,8 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn has_command(dir: &Path, name: &str) -> bool {
+/// Есть ли команда `name` в папке настроек `dir`: у аккаунта, проекта или плагина.
+pub fn has_command(dir: &Path, name: &str) -> bool {
     dir.join("skills").join(name).join("SKILL.md").exists() || dir.join("commands").join(format!("{name}.md")).exists()
 }
 

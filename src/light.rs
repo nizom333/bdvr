@@ -9,9 +9,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 /// Инструменты, которые задаче не нужны. Одно описание Artifact — половина всех описаний;
-/// worktree заводит `bdv worktree`, а не сама сессия.
+/// worktree заводит `bdv worktree`, а не сама сессия. Вопрос через AskUserQuestion в фоне ждал бы
+/// без срока и только в самой сессии: вопросы идут комментарием к задаче.
 pub const IDLE_TOOLS: &str =
-    "--disallowedTools=Artifact,Workflow,ReportFindings,ScheduleWakeup,EnterWorktree,ExitWorktree";
+    "--disallowedTools=Artifact,AskUserQuestion,Workflow,ReportFindings,ScheduleWakeup,EnterWorktree,ExitWorktree";
 
 /// Команды, которые выносят работу наружу: в ветку и на сервера человека сессия сама ничего не
 /// отправляет, Claude Code спросит. Это защита от ошибки, а не от умысла: скрипт её обойдёт.

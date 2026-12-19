@@ -1,0 +1,281 @@
+//! Настройка проекта под очередь: что сессия задачи получает в начале контекста и готов ли
+//! проект, чтобы задачи в нём шли без человека.
+//!
+//! Проверка — обычный код: она ничего не стоит и её можно гонять перед каждой очередью.
+//! Исправляет находки одна сессия Claude Code по правилу `setup.md`: карту проекта нельзя
+//! написать, не изучив его.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+/// Больше строк в начале контекста — инструкции выполняются хуже и стоят дороже: так в
+/// документации Claude Code.
+pub const MAX_LINES: usize = 200;
+
+/// Строка длиннее — уже не правило, а порядок действий: ему место в правиле по путям или скилле.
+pub const LONG_LINE: usize = 400;
+
+/// Описания скиллов, которые модель вызывает сама, лежат в каждом запросе.
+const MAX_SKILL_WORDS: usize = 1500;
+
+/// Глубина вставок `@файл`: дальше Claude Code их не раскрывает.
+const MAX_DEPTH: usize = 5;
+
+/// Насколько находка мешает очереди.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Очередь начинать нельзя.
+    Stop,
+    /// Работать будет, но дороже или хуже.
+    Fix,
+    /// К сведению.
+    Note,
+}
+
+/// О чём находка.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    NoTasks,
+    NoGate,
+    NoMap,
+    TooLong,
+    LongLine,
+    RuleForAll,
+    TrackerManual,
+    Skills,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Finding {
+    pub kind: Kind,
+    pub level: Level,
+    pub what: String,
+    /// Что с этим сделать.
+    pub how: String,
+}
+
+/// Файл, который попадает в начало контекста каждой сессии.
+#[derive(Debug, Clone, Serialize)]
+pub struct Loaded {
+    pub path: String,
+    pub lines: usize,
+    pub chars: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Report {
+    pub loaded: Vec<Loaded>,
+    pub lines: usize,
+    pub chars: usize,
+    pub findings: Vec<Finding>,
+}
+
+impl Report {
+    /// Очередь можно начинать.
+    pub fn ready(&self) -> bool {
+        self.findings.iter().all(|f| f.level != Level::Stop)
+    }
+}
+
+/// Насколько находка мешает очереди. Вся политика проверки — здесь.
+///
+/// `over` — во сколько раз превышен предел (для находок без предела — 1.0).
+pub fn verdict(kind: Kind, over: f64) -> Level {
+    match kind {
+        // Без задач очереди нечего вести; без проверки слияния в общую ветку уйдёт что угодно.
+        Kind::NoTasks | Kind::NoGate => Level::Stop,
+        // Без карты каждая сессия изучает проект заново — это дорого, но работает.
+        Kind::NoMap => Level::Fix,
+        Kind::TooLong | Kind::Skills if over >= 1.0 => Level::Fix,
+        Kind::TrackerManual | Kind::LongLine => Level::Fix,
+        Kind::TooLong | Kind::Skills | Kind::RuleForAll => Level::Note,
+    }
+}
+
+/// Проверяет проект в папке `project`.
+pub fn check(project: &Path) -> Report {
+    let mut r = Report::default();
+    let mut seen = BTreeSet::new();
+    let roots = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+    let mut start: Vec<PathBuf> = roots.iter().map(|f| project.join(f)).filter(|p| p.is_file()).collect();
+    if start.is_empty() {
+        // AGENTS.md читается сам, только когда нет ни одного CLAUDE.md.
+        start.extend(Some(project.join("AGENTS.md")).filter(|p| p.is_file()));
+    }
+    let has_map = !start.is_empty();
+    for file in start {
+        load(project, &file, 0, &mut seen, &mut r);
+    }
+    for rule in files(&project.join(".claude/rules"), "md") {
+        let text = fs::read_to_string(&rule).unwrap_or_default();
+        if front(&text).is_some_and(|f| f.lines().any(|l| l.starts_with("paths:"))) {
+            continue;
+        }
+        let name = relative(project, &rule);
+        load(project, &rule, 0, &mut seen, &mut r);
+        r.findings.push(found(
+            Kind::RuleForAll,
+            1.0,
+            format!("правило {name} грузится в каждую сессию"),
+            "если оно про часть кода — добавьте в начало `paths:` с масками файлов",
+        ));
+    }
+    r.lines = r.loaded.iter().map(|l| l.lines).sum();
+    r.chars = r.loaded.iter().map(|l| l.chars).sum();
+
+    if !project.join(".beads").is_dir() {
+        r.findings.push(found(Kind::NoTasks, 1.0, "нет задач: в проекте нет .beads".into(), "bd init"));
+    }
+    if !project.join(".bdv/check").is_file() {
+        r.findings.push(found(
+            Kind::NoGate,
+            1.0,
+            "нет проверки слияния .bdv/check".into(),
+            "скрипт, который запускает линтер и тесты и печатает одну строку итога; лог — в файл",
+        ));
+    }
+    if !has_map {
+        r.findings.push(found(
+            Kind::NoMap,
+            1.0,
+            "нет CLAUDE.md и AGENTS.md: сессия изучает проект заново".into(),
+            "bdvr setup --apply",
+        ));
+    }
+    if r.lines > 0 {
+        let over = r.lines as f64 / MAX_LINES as f64;
+        r.findings.push(found(
+            Kind::TooLong,
+            over,
+            format!("в начале каждой сессии {} строк, {} знаков (предел {MAX_LINES} строк)", r.lines, r.chars),
+            "оставьте карту и правила на каждый день; порядок действий — в .claude/rules с `paths:` или в скилл",
+        ));
+    }
+    r.findings.extend(skills(project));
+    r.findings.sort_by_key(|f| f.level);
+    r
+}
+
+/// Правило и находки для сессии, которая настроит проект.
+pub fn prompt(report: &Report) -> String {
+    let mut out = include_str!("setup.md").trim().to_owned();
+    out.push_str("\n\n## Findings of `bdvr setup`\n\n");
+    for f in &report.findings {
+        out.push_str(&format!("- {:?}: {} — {}\n", f.level, f.what, f.how));
+    }
+    out.push_str("\nLoaded at the start of every session now:\n");
+    for l in &report.loaded {
+        out.push_str(&format!("- {} ({} lines, {} chars)\n", l.path, l.lines, l.chars));
+    }
+    out
+}
+
+fn found(kind: Kind, over: f64, what: String, how: &str) -> Finding {
+    Finding { kind, level: verdict(kind, over), what, how: how.to_owned() }
+}
+
+/// Читает файл и всё, что он вставляет через `@путь`.
+fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>, r: &mut Report) {
+    let Ok(real) = file.canonicalize() else { return };
+    if depth > MAX_DEPTH || !seen.insert(real) {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(file) else { return };
+    let name = relative(project, file);
+    r.loaded.push(Loaded { path: name.clone(), lines: text.lines().count(), chars: text.chars().count() });
+
+    let mut fenced = false;
+    for (n, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        if fenced {
+            continue;
+        }
+        if line.chars().count() > LONG_LINE {
+            r.findings.push(found(
+                Kind::LongLine,
+                1.0,
+                format!("{name}:{} — строка в {} знаков", n + 1, line.chars().count()),
+                "это порядок действий, а не правило: вынесите туда, где он нужен, здесь оставьте ссылку",
+            ));
+        }
+        if tracker_manual(line) {
+            r.findings.push(found(
+                Kind::TrackerManual,
+                1.0,
+                format!("{name}:{} — общая справка по beads, а не правило проекта", n + 1),
+                "уберите справку: задачу и правило работы с ней сессии даёт bdvr",
+            ));
+        }
+        for word in line.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
+            let word = word.trim_end_matches([',', '.', ')', ';']);
+            if word.contains(['/', '.']) && !word.starts_with('~') {
+                let dir = file.parent().unwrap_or(project);
+                load(project, &dir.join(word), depth + 1, seen, r);
+            }
+        }
+    }
+}
+
+/// Заголовки справки, которую `bd init` дописывает в AGENTS.md.
+fn tracker_manual(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with('#') && ["Why bd?", "Issue Types", "Priorities"].iter().any(|h| line.ends_with(h))
+}
+
+/// Скиллы проекта, которые модель может вызвать сама: их описания лежат в каждом запросе.
+fn skills(project: &Path) -> Option<Finding> {
+    let mut words = 0;
+    let mut names = Vec::new();
+    for dir in fs::read_dir(project.join(".claude/skills")).ok()?.flatten() {
+        let Ok(text) = fs::read_to_string(dir.path().join("SKILL.md")) else { continue };
+        let Some(head) = front(&text) else { continue };
+        if head.lines().any(|l| l.trim() == "disable-model-invocation: true") {
+            continue;
+        }
+        words += head.split_whitespace().count();
+        names.push(dir.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    (!names.is_empty()).then(|| {
+        found(
+            Kind::Skills,
+            words as f64 / MAX_SKILL_WORDS as f64,
+            format!("описания {} скиллов лежат в каждом запросе ({words} слов): {}", names.len(), names.join(", ")),
+            "скиллам, которые вызывает только человек или bdvr, поставьте `disable-model-invocation: true`",
+        )
+    })
+}
+
+/// Шапка файла между строками `---`.
+fn front(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("---")?;
+    rest.find("\n---").map(|end| &rest[..end])
+}
+
+fn files(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == ext) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn relative(project: &Path, file: &Path) -> String {
+    file.strip_prefix(project).unwrap_or(file).display().to_string()
+}

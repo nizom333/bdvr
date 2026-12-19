@@ -19,6 +19,7 @@ use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
 use bdvr::proc::{self, Cmd};
 use bdvr::rate::{self, Level};
+use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
 use bdvr::{bd, machine, rules};
 use clap::{Args, Parser, Subcommand};
@@ -100,6 +101,23 @@ enum Command {
     Drop { issue: String },
     /// Забыть очередь; сессии продолжат работать
     Stop,
+    /// Проверить, готов ли проект к очереди и что сессия получает в начале контекста
+    Setup {
+        #[arg(long, conflicts_with_all = ["prompt", "apply"])]
+        json: bool,
+        /// Показать задание для сессии, которая исправит находки
+        #[arg(long, conflicts_with = "apply")]
+        prompt: bool,
+        /// Исправить находки одной сессией Claude Code; правки она не коммитит
+        #[arg(long)]
+        apply: bool,
+        /// Модель сессии для --apply
+        #[arg(long, default_value = "sonnet", requires = "apply")]
+        model: String,
+        /// Потолок цены сессии для --apply, в долларах
+        #[arg(long, default_value_t = 3.0, requires = "apply")]
+        budget: f64,
+    },
 }
 
 #[derive(Args)]
@@ -291,6 +309,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let _lock = board.lock()?;
             board.clear()?;
             println!("очередь забыта");
+        }
+        Command::Setup { json, prompt, apply, model, budget } => {
+            let report = setup::check(&project);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if prompt {
+                println!("{}", setup::prompt(&report));
+            } else if apply {
+                return apply_setup(&project, &report, &model, budget);
+            } else {
+                show_setup(&report);
+            }
+            if !report.ready() {
+                return Ok(ExitCode::FAILURE);
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -716,4 +749,44 @@ impl World for Real {
             eprintln!("{e:#}");
         }
     }
+}
+
+fn show_setup(report: &Report) {
+    for l in &report.loaded {
+        println!("{:>5} строк {:>6} знаков  {}", l.lines, l.chars, l.path);
+    }
+    if !report.loaded.is_empty() {
+        println!("{:>5} строк {:>6} знаков  всего в начале каждой сессии\n", report.lines, report.chars);
+    }
+    for f in &report.findings {
+        let mark = match f.level {
+            setup::Level::Stop => "стоп",
+            setup::Level::Fix => "исправить",
+            setup::Level::Note => "к сведению",
+        };
+        println!("{mark}: {}\n    {}", f.what, f.how);
+    }
+    if report.ready() {
+        println!("\nочередь начинать можно");
+    } else {
+        println!("\nочередь начинать нельзя: сначала уберите «стоп»");
+    }
+}
+
+/// Одна сессия изучает проект и правит его инструкции. Ей хватает чтения и правки файлов:
+/// команд она не запускает, поэтому потолок цены и разрешение на правки — весь её доступ.
+fn apply_setup(project: &Path, report: &Report, model: &str, budget: f64) -> Result<ExitCode> {
+    let status = process::Command::new("claude")
+        .current_dir(project)
+        .args(["-p", &setup::prompt(report), "--model", model])
+        .args(["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"])
+        .args(["--strict-mcp-config", "--no-session-persistence", "--max-budget-usd", &budget.to_string()])
+        .stdin(Stdio::null())
+        .status()
+        .context("не запустился claude")?;
+    ensure!(status.success(), "сессия настройки закончилась ошибкой");
+    println!();
+    show_setup(&setup::check(project));
+    println!("\nправки не закоммичены: посмотрите git diff");
+    Ok(ExitCode::SUCCESS)
 }

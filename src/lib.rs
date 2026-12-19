@@ -20,4 +20,5 @@ pub mod price;
 pub mod proc;
 pub mod rate;
 pub mod rules;
+pub mod setup;
 pub mod words;

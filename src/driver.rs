@@ -100,10 +100,10 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             return Ok(Outcome::Finished);
         }
         let queue = engine.queue();
-        if queue.pause.is_some() && !opt.stay {
+        if queue.pause.is_some() && !opt.stay && !queue.moving() {
             return Ok(Outcome::Paused);
         }
-        world.keep_awake(works(queue));
+        world.keep_awake(queue.moving());
         let before = world.now();
         world.sleep(TICK);
         if world.now().duration_since(before) >= SLEPT {
@@ -113,12 +113,6 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             engine.sessions(eyes.sessions(), eyes.agents_at);
         }
     }
-}
-
-/// Есть ли работа, ради которой компьютеру нельзя спать: агент занят или задача вернётся сама.
-fn works(queue: &Queue) -> bool {
-    let returns = |why: &Why| matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready);
-    !queue.jobs.is_empty() || queue.pause.is_none() && queue.parked.iter().any(|p| returns(&p.why))
 }
 
 /// Последнее увиденное — с временем, когда его запросили.

@@ -212,6 +212,23 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// Есть ли что вести: агент занят или задача вернётся сама. На паузе — только начатое.
+    pub fn moving(&self) -> bool {
+        let returns = |why: &Why| matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready);
+        self.jobs.iter().any(|j| self.leads(j))
+            || self.parked.iter().any(|p| returns(&p.why) && (self.pause.is_none() || p.session.is_some()))
+    }
+
+    /// Ведёт ли очередь эту задачу сейчас. Пауза не начинает сессий и не будит ту, что остановил
+    /// человек.
+    fn leads(&self, job: &Job) -> bool {
+        match self.pause {
+            None => true,
+            Some(Pause::Stopped) => job.session.is_some() && !job.stopped,
+            Some(_) => job.session.is_some(),
+        }
+    }
+
     pub fn new(target: Target, now: Timestamp) -> Self {
         Self {
             target,
@@ -355,7 +372,7 @@ impl Engine {
         &self.queue
     }
 
-    /// Человек ставит очередь на паузу; сессии работают дальше.
+    /// Человек ставит очередь на паузу: новых задач она не берёт, начатые ведёт до конца.
     pub fn pause(&mut self) {
         self.stop_at(Pause::User);
     }
@@ -468,30 +485,35 @@ impl Engine {
 
     pub fn step(&mut self, v: &View) -> Decision {
         let set = v.forest.set(&self.queue.target);
-        if self.queue.pause.is_some() {
-            // Задачи могли закрыть и без очереди.
-            return match set {
-                Some(s) if self.left(&s).all_closed() => Decision::Finished,
-                _ => Decision::Wait,
-            };
-        }
-        let Some(set) = set else {
+        let paused = self.queue.pause.is_some();
+        if set.is_none() && !paused {
             return self.stop_at(Pause::TargetGone);
-        };
+        }
         // Сначала освобождаются места, потом возвращаются отложенные и лишь затем берутся новые.
         for recover in [false, true] {
             if recover {
                 for parked in self.queue.parked.clone() {
-                    self.recover(&parked, v);
+                    if !paused || parked.session.is_some() {
+                        self.recover(&parked, v);
+                    }
                 }
             }
             for job in self.queue.jobs.clone() {
+                // Закрытую задачу отмечаем, даже если сейчас её не ведём.
+                if !self.queue.leads(&job) && v.forest.get(&job.issue).is_some_and(|is| !is.closed()) {
+                    continue;
+                }
                 match self.follow(&job, v) {
                     Decision::Wait => {}
                     d => return d,
                 }
             }
         }
+        let Some(set) = set.filter(|_| !paused) else {
+            // Задачи могли закрыть и без очереди.
+            let all = v.forest.set(&self.queue.target).is_some_and(|s| self.left(&s).all_closed());
+            return if all && self.queue.jobs.is_empty() { Decision::Finished } else { Decision::Wait };
+        };
         // Пока застрявшие подряд задачи отложены, остальные ждёт то же самое.
         if self.queue.stuck.len() >= MAX_STUCK {
             let issues = std::mem::take(&mut self.queue.stuck).into_iter().collect();

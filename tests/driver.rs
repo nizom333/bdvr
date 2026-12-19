@@ -382,11 +382,12 @@ fn does_not_start_blind() {
 
 #[test]
 fn obeys_demands_on_the_go() {
-    let mut w = Fake::new(&[Plan::Closes; 3]);
+    let mut w = Fake::new(&[Plan::Closes; 4]);
     w.demands =
         vec![(4, Demand::Drop { issue: "t-2".into() }), (5, Demand::Drop { issue: "t-0".into() }), (40, Demand::Pause)];
     let (out, q) = w.run(1);
     assert_eq!((out, &q.pause), (Outcome::Paused, &Some(Pause::User)));
+    assert_eq!(q.done, ["t-0", "t-1"], "начатую довели, новую не взяли");
     assert!(q.dropped.contains("t-2"), "ждущую задачу убрать можно");
     assert!(!q.dropped.contains("t-0"), "ту, что делает агент, — нельзя: {:?}", w.said);
     assert!(w.demands.is_empty(), "выполненное снято");
@@ -400,4 +401,14 @@ fn renamed_task_does_not_get_a_second_session() {
     let (out, _) = w.run(1);
     assert_eq!((out, w.launches), (Outcome::Finished, 0), "{:?}", w.said);
     assert!(w.said.iter().any(|s| s.contains("t-0 над ней уже работает сессия s0")), "{:?}", w.said);
+}
+
+#[test]
+fn pause_leaves_after_the_begun_task_is_done() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.demands = vec![(4, Demand::Pause)];
+    let (out, q) = w.run(1);
+    assert_eq!((out, &q.pause), (Outcome::Paused, &Some(Pause::User)));
+    assert_eq!((q.done, w.launches), (vec!["t-0".to_owned()], 1), "{:?}", w.said);
+    assert_eq!(w.finished.len(), 1, "расход задачи записан");
 }

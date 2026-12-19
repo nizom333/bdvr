@@ -726,3 +726,58 @@ fn yes_survives_the_trouble_of_a_neighbour() {
     assert_eq!(e.step(&v), launch("c"), "о ней уже сказали «да»");
     assert!(matches!(why(&e, "a"), Some(Why::Server { .. })));
 }
+
+#[test]
+fn paused_queue_leads_what_it_began_to_the_end() {
+    let mut e = engine();
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    e.pause();
+    let f = wide(&[("a", "in_progress")]);
+    let until = t(3600);
+    let cut = pulse(t(100), Some((HaltKind::Limit, Some(until))), 0);
+    e.sessions(busy(&[]), t(300));
+    assert_eq!(e.step(&with(view(&f, t(300), 1), "qa", cut)), Decision::Wait);
+    assert!(matches!(why(&e, "a"), Some(Why::Limit { .. })) && e.queue().moving(), "лимит сбросится: ждём");
+    let later = t(3700);
+    e.sessions(busy(&[]), later);
+    assert_eq!(step(&mut e, &view(&f, later, 1)), wake("a", Words::Halted));
+    e.launched("a", "qa".into(), later);
+    let f = wide(&[("a", "closed")]);
+    e.step(&view(&f, t(3800), 1));
+    e.sessions(busy(&[]), t(3801));
+    assert_eq!(e.step(&view(&f, t(3801), 1)), Decision::Wait, "новых на паузе не берёт");
+    assert_eq!((e.queue().done.clone(), jobs(&e), pause(&e)), (vec!["a".to_owned()], vec![], Some(&Pause::User)));
+    assert!(!e.queue().moving());
+}
+
+#[test]
+fn pause_keeps_the_cost_limit_and_starts_no_session() {
+    let mut e = engine();
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    e.pause();
+    let f = wide(&[("a", "in_progress")]);
+    e.sessions(busy(&["qa"]), t(60));
+    e.step(&with(view(&f, t(60), 1), "qa", pulse(t(59), None, 41_000_000)));
+    assert!(matches!(why(&e, "a"), Some(Why::Cost { .. })));
+    assert!(!e.queue().moving(), "дальше решает человек");
+
+    // Ответ на запуск потерян: второй сессии быть не должно.
+    let mut e = engine();
+    e.step(&view(&wide(&[]), t(0), 1));
+    let mut e = Engine::new(e.queue().clone());
+    assert_eq!(e.step(&view(&wide(&[]), t(9), 1)), Decision::Wait);
+    assert!(!e.queue().moving());
+}
+
+#[test]
+fn stopped_agent_stays_stopped_while_the_others_go_on() {
+    let mut e = engine();
+    fill(&mut e, &view(&wide(&[]), t(0), 2));
+    e.halted("a");
+    let f = wide(&[("a", "in_progress"), ("b", "closed")]);
+    e.step(&view(&f, t(60), 2));
+    e.sessions(busy(&[]), t(61));
+    assert_eq!(step(&mut e, &view(&f, t(61), 2)), Decision::Wait);
+    assert_eq!((e.queue().done.clone(), jobs(&e)), (vec!["b".to_owned()], vec!["a"]));
+    assert!(!e.queue().moving());
+}

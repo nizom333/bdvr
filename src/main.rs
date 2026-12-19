@@ -250,7 +250,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let board = Board::open(&root, &project)?;
             ensure!(board.running(), "очередь и так стоит");
             board.demand(&Demand::Pause)?;
-            println!("очередь встанет через пару секунд; сессии продолжат работать");
+            println!("новых задач очередь не возьмёт, начатые доведёт до конца");
         }
         Command::Answer { issue, text } => {
             let board = Board::open(&root, &project)?;
@@ -570,7 +570,9 @@ fn show_queue(q: &Queue, running: bool) {
     }
     match &q.pause {
         None if running => {}
+        _ if !running && q.moving() => println!("очередь никто не ведёт. Продолжить: bdvr resume"),
         None => println!("очередь никто не ведёт. Продолжить: bdvr resume"),
+        Some(why) if q.moving() => println!("новых задач не берёт, начатые доводит: {}", words::pause(why)),
         Some(why) => println!("очередь стоит: {}", words::pause(why)),
     }
 }

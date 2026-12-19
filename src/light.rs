@@ -1,0 +1,107 @@
+//! Лёгкий старт: всё, что лежит в начале контекста, оплачивается в каждом запросе, поэтому
+//! сессии задач идут без личных плагинов и скиллов человека и без инструментов, которые им
+//! не нужны. Файлы настроек не меняются: это флаги одного запуска.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+/// Инструменты, которые задаче не нужны. Одно описание Artifact — половина всех описаний;
+/// worktree заводит `bdv worktree`, а не сама сессия.
+pub const IDLE_TOOLS: &str =
+    "--disallowedTools=Artifact,Workflow,ReportFindings,ScheduleWakeup,EnterWorktree,ExitWorktree";
+
+/// Плагины, которые остаются всегда: защитные хуки.
+const KEEP: [&str; 1] = ["security-guidance"];
+
+#[derive(Serialize)]
+struct Overrides {
+    #[serde(rename = "enabledPlugins", skip_serializing_if = "BTreeMap::is_empty")]
+    plugins: BTreeMap<String, bool>,
+    #[serde(rename = "skillOverrides", skip_serializing_if = "BTreeMap::is_empty")]
+    skills: BTreeMap<String, &'static str>,
+}
+
+/// Значение `--settings` для сессии с командой `prompt`; `None` — выключать нечего или
+/// неизвестно, из какого плагина команда: без него сессия не начнёт работу.
+pub fn settings(account: &Path, project: &Path, prompt: &str) -> Option<String> {
+    let on = enabled_plugins(&account.join("settings.json"));
+    let mut keep: Vec<String> = KEEP.map(String::from).to_vec();
+    if let Some(command) = prompt.strip_prefix('/').and_then(|p| p.split_whitespace().next()) {
+        if let Some((plugin, _)) = command.split_once(':') {
+            keep.push(plugin.to_owned());
+        } else if !has_command(account, command) && !has_command(&project.join(".claude"), command) {
+            keep.push(owner(account, &on, command)?);
+        }
+    }
+    // Включённое в самом проекте — часть проекта, а не личное.
+    let own: Vec<String> = ["settings.json", "settings.local.json"]
+        .iter()
+        .flat_map(|f| enabled_plugins(&project.join(".claude").join(f)))
+        .collect();
+    let plugins: BTreeMap<_, _> = on
+        .into_iter()
+        .filter(|p| !keep.iter().any(|k| k == short(p)) && !own.contains(p))
+        .map(|p| (p, false))
+        .collect();
+    let skills: BTreeMap<_, _> =
+        synced_skills(account).into_iter().map(|name| (format!("anthropic-skills:{name}"), "off")).collect();
+    if plugins.is_empty() && skills.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&Overrides { plugins, skills }).ok()
+}
+
+fn short(plugin: &str) -> &str {
+    plugin.split('@').next().unwrap_or(plugin)
+}
+
+/// Включённые плагины файла настроек. Остальное в нём не читается: там бывают ключи.
+fn enabled_plugins(path: &Path) -> Vec<String> {
+    #[derive(Default, Deserialize)]
+    struct Settings {
+        #[serde(rename = "enabledPlugins", default)]
+        plugins: BTreeMap<String, serde_json::Value>,
+    }
+    let settings: Settings = read_json(path).unwrap_or_default();
+    settings.plugins.into_iter().filter(|(_, v)| v == &serde_json::Value::Bool(true)).map(|(p, _)| p).collect()
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn has_command(dir: &Path, name: &str) -> bool {
+    dir.join("skills").join(name).join("SKILL.md").exists() || dir.join("commands").join(format!("{name}.md")).exists()
+}
+
+/// Имя включённого плагина, в котором лежит команда.
+fn owner(account: &Path, on: &[String], command: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Registry {
+        plugins: BTreeMap<String, Vec<Install>>,
+    }
+    #[derive(Deserialize)]
+    struct Install {
+        #[serde(rename = "installPath")]
+        path: std::path::PathBuf,
+    }
+    let registry: Registry = read_json(&account.join("plugins/installed_plugins.json"))?;
+    on.iter()
+        .find(|p| registry.plugins.get(*p).into_iter().flatten().any(|i| has_command(&i.path, command)))
+        .map(|p| short(p).to_owned())
+}
+
+/// Скиллы, которые Claude Code получает с claude.ai: `skills/synced/<набор>/<имя>/SKILL.md`.
+fn synced_skills(account: &Path) -> Vec<String> {
+    let dirs = |p: &Path| fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    dirs(&account.join("skills/synced"))
+        .iter()
+        .flat_map(|set| dirs(set))
+        .filter(|s| s.join("SKILL.md").exists())
+        .filter_map(|s| s.file_name()?.to_str().map(str::to_owned))
+        .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+        .collect()
+}

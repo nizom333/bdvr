@@ -1,0 +1,53 @@
+//! Правило сессии — конец её системного промпта.
+//!
+//! У всех задач очереди оно одинаково до байта, а номер задачи стоит в сообщении: начало
+//! запроса совпадает, и следующая сессия берёт его из кеша, а не записывает заново.
+
+use std::path::Path;
+
+/// Правило сессий очереди проекта `project`. `into` — общая ветка; `None` — ветки нет.
+pub fn session(project: &Path, into: Option<&str>) -> String {
+    let branch = match into {
+        Some(into) => include_str!("rules-branch.md").replace("{into}", into),
+        None => include_str!("rules-alone.md").to_owned(),
+    };
+    include_str!("rules.md")
+        .replace("{branch}", branch.trim())
+        .replace("{beads}", &quote(&project.join(".beads")))
+        .replace("{project}", &quote(project))
+        .trim()
+        .to_owned()
+}
+
+/// Имя общей ветки эпика или группы.
+pub fn integration_branch(owner: &str) -> String {
+    let name: String = owner
+        .replace("..", "-")
+        .chars()
+        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
+        .collect();
+    format!("{name}-integration")
+}
+
+fn quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_has_no_gaps_and_no_task() {
+        for into in [Some("shop-pay-integration"), None] {
+            let rule = session(Path::new("/p/it's"), into);
+            assert!(!rule.contains('{') && !rule.contains('}'), "не всё подставлено: {rule}");
+            assert!(rule.contains(r"BEADS_DIR='/p/it'\''s/.beads'"), "{rule}");
+        }
+    }
+
+    #[test]
+    fn branch_name_is_safe_for_git() {
+        assert_eq!(integration_branch("shop/pay v2..x"), "shop-pay-v2-x-integration");
+    }
+}

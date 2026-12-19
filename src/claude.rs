@@ -1,0 +1,218 @@
+//! Фоновые сессии Claude Code: запуск, продолжение и список.
+
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+
+use crate::engine::State;
+use crate::light;
+use crate::proc::{self, Cmd};
+
+const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// С какого размера сессия сжимает контекст. Меньше — не дешевле: после сжатия он пишется заново.
+const COMPACT_AT: &str = "200000";
+
+/// Сколько секунд ждать, пока остановленная сессия уйдёт из списка.
+const STOP_TRIES: u32 = 8;
+
+/// Сколько символов заголовка попадает в имя сессии.
+const TITLE: usize = 50;
+
+#[derive(Debug, Clone)]
+pub struct Claude {
+    /// Папка аккаунта, если не основная `~/.claude`.
+    pub account: Option<PathBuf>,
+    pub home: PathBuf,
+    pub project: PathBuf,
+    pub model: Option<String>,
+}
+
+/// Фоновая сессия из `claude agents --json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+#[derive(Default)]
+pub struct Agent {
+    pub id: String,
+    pub session_id: String,
+    pub kind: String,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub status: String,
+    pub state: String,
+}
+
+impl Agent {
+    pub fn state(&self) -> State {
+        match self.state.as_str() {
+            "blocked" => State::Waiting,
+            "working" => State::Working,
+            _ if self.status == "busy" => State::Working,
+            _ => State::Done,
+        }
+    }
+
+    /// Задача сессии: имя начинается с её ID.
+    pub fn issue(&self) -> &str {
+        self.name.split_whitespace().next().unwrap_or_default()
+    }
+}
+
+impl Claude {
+    /// Команда запуска сессии задачи `issue`.
+    pub fn launch_cmd(&self, issue: &str, title: &str, prompt: &str, rule: &str) -> Result<Cmd> {
+        check_text(prompt)?;
+        let mut args: Vec<String> = vec!["--bg".into(), "-n".into(), session_name(issue, title)];
+        args.extend(["--append-system-prompt".into(), rule.to_owned()]);
+        // У каждой сессии были бы свои процессы MCP-серверов человека и их описания в контексте.
+        args.extend(["--strict-mcp-config".into(), light::IDLE_TOOLS.into()]);
+        if let Some(settings) = light::settings(&self.account_dir(), &self.project, prompt) {
+            args.extend(["--settings".into(), settings]);
+        }
+        args.extend(["--autocompact".into(), COMPACT_AT.into()]);
+        if let Some(model) = &self.model {
+            check_text(model)?;
+            args.extend(["--model".into(), model.clone()]);
+        }
+        args.push(prompt.to_owned());
+        Ok(self.cmd(args))
+    }
+
+    /// Запускает сессию и возвращает её id.
+    pub fn launch(&self, issue: &str, title: &str, prompt: &str, rule: &str) -> Result<String> {
+        let out = proc::run(&self.launch_cmd(issue, title, prompt, rule)?)?;
+        session_id(&out)
+            .with_context(|| format!("claude не назвал сессию: {}", proc::first_line(&out).unwrap_or("пусто")))
+    }
+
+    /// Останавливает сессию; переписка остаётся. Её уже нет — не ошибка.
+    pub fn stop(&self, session: &str) -> Result<()> {
+        let stopped = proc::run(&self.cmd(vec!["stop".into(), session.to_owned()]));
+        for _ in 0..STOP_TRIES {
+            if !self.agents()?.iter().any(|a| a.id == session) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        stopped?;
+        bail!("сессия {session} не остановилась")
+    }
+
+    /// Продолжает сессию словами `text`, сначала остановив: живую Claude Code не продолжил
+    /// бы, а скопировал. Флагов здесь нет: без них Claude Code
+    /// будит её саму со всеми настройками и кешем, а с любым флагом заводит копию.
+    pub fn wake(&self, session: &str, text: &str) -> Result<String> {
+        check_text(text)?;
+        self.stop(session)?;
+        // Полный id: по короткому продолжается копия.
+        let full = self.full_id(session).with_context(|| format!("нет журнала сессии {session}"))?;
+        let out = proc::run(&self.cmd(vec!["--bg".into(), "--resume".into(), full, text.to_owned()]))?;
+        Ok(session_id(&out).unwrap_or_else(|| session.to_owned()))
+    }
+
+    /// Фоновые сессии аккаунта во всех проектах.
+    pub fn agents(&self) -> Result<Vec<Agent>> {
+        let out = proc::run(&self.cmd(vec!["agents".into(), "--json".into()]))?;
+        let all: Vec<Agent> = serde_json::from_str(&out).context("claude agents: непонятный ответ")?;
+        Ok(all.into_iter().filter(|a| a.kind == "background").collect())
+    }
+
+    fn account_dir(&self) -> PathBuf {
+        self.account.clone().unwrap_or_else(|| self.home.join(".claude"))
+    }
+
+    fn full_id(&self, session: &str) -> Option<String> {
+        let projects = std::fs::read_dir(self.account_dir().join("projects")).ok()?;
+        projects.flatten().filter_map(|p| std::fs::read_dir(p.path()).ok()).flatten().flatten().find_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            Some(name.strip_suffix(".jsonl")?.to_owned()).filter(|id| id.starts_with(session))
+        })
+    }
+
+    fn cmd(&self, args: Vec<String>) -> Cmd {
+        Cmd {
+            program: "claude".into(),
+            args,
+            // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
+            env: vec![(ACCOUNT_VAR.into(), self.account.as_ref().map(Into::into))],
+            dir: self.project.clone(),
+            timeout: Duration::from_secs(120),
+        }
+    }
+}
+
+/// Имя сессии: ID задачи и начало её заголовка, одной строкой.
+fn session_name(issue: &str, title: &str) -> String {
+    let title = title
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let short: String = title.chars().take(TITLE).collect();
+    format!("{issue} {short}").trim().to_owned()
+}
+
+/// Текст, который можно передать аргументом: не флаг и без управляющих символов.
+fn check_text(text: &str) -> Result<()> {
+    ensure!(
+        !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control),
+        "недопустимый текст: {text:?}"
+    );
+    Ok(())
+}
+
+/// Id из строки «backgrounded · d85dcc7a · имя».
+fn session_id(out: &str) -> Option<String> {
+    let out = strip_ansi(out);
+    let rest = out.split_once("backgrounded")?.1.trim_start().strip_prefix('·')?;
+    let id: String = rest.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// Убирает цвета терминала: ESC [ … буква.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            chars.by_ref().find(char::is_ascii_alphabetic);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Папка аккаунта по переменной окружения; основная — `None`.
+pub fn account_from_env(home: &Path) -> Option<PathBuf> {
+    std::env::var_os(ACCOUNT_VAR).map(PathBuf::from).filter(|d| d != &home.join(".claude"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_session_id() {
+        let out = "Starting background service…\n\u{1b}[2mbackgrounded\u{1b}[0m · d85dcc7a · shop-1 Оплата\n  claude agents\n";
+        assert_eq!(session_id(out).as_deref(), Some("d85dcc7a"));
+        assert_eq!(session_id("started\n"), None);
+    }
+
+    #[test]
+    fn name_is_one_short_line() {
+        assert_eq!(session_name("shop-1", "Оплата\n\u{1b}картой"), "shop-1 Оплата картой");
+        assert_eq!(session_name("shop-1", &"я".repeat(80)).chars().count(), 7 + TITLE);
+    }
+
+    #[test]
+    fn refuses_flags_and_control_characters() {
+        for bad in ["", "  ", "--bare", "a\nb", "a\u{1b}b"] {
+            assert!(check_text(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_text("/bdv-implement shop-1").is_ok());
+    }
+}

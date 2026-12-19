@@ -1,0 +1,156 @@
+//! Настоящая программа против поддельных bd и claude.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+/// Папка теста со своим домом, проектом и программами bd и claude в PATH.
+struct Stand {
+    root: PathBuf,
+}
+
+/// bd отдаёт tasks.json. claude --bg закрывает задачу, чей ID — последнее слово команды,
+/// и пишет свои аргументы в calls; сессий в списке нет: они заканчивают сразу.
+const BD: &str = r#"#!/bin/sh
+cat "$STAND/tasks.json"
+"#;
+const CLAUDE: &str = r#"#!/bin/sh
+if [ "$1" = agents ]; then cat "$STAND/agents.json"; exit; fi
+printf '%s\n' "$@" "--" >> "$STAND/calls"
+[ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
+for last; do :; done
+id=${last##* }
+[ -e "$STAND/lazy" ] || sed -i.bak "s/\"$id\",\"status\":\"open\"/\"$id\",\"status\":\"closed\"/" "$STAND/tasks.json"
+echo "backgrounded · s$id · $id"
+"#;
+
+impl Stand {
+    fn new(name: &str) -> Self {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["bin", "home", "project"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", "#!/bin/sh\necho '{\"queue\":null}'\n")] {
+            let path = root.join("bin").join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["group:rel"],
+ "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#;
+        fs::write(root.join("tasks.json"), tasks).unwrap();
+        fs::write(root.join("agents.json"), "[]").unwrap();
+        Self { root }
+    }
+
+    fn file(&self, name: &str, body: &str) {
+        fs::write(self.root.join(name), body).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let path = format!("{}:/usr/bin:/bin:/usr/sbin", self.root.join("bin").display());
+        Command::new(env!("CARGO_BIN_EXE_bdvr"))
+            .args(args)
+            .current_dir(self.root.join("project"))
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", self.root.join("home"))
+            .env("STAND", &self.root)
+            .output()
+            .unwrap()
+    }
+
+    /// Аргументы каждого запуска claude.
+    fn calls(&self) -> Vec<Vec<String>> {
+        let all = fs::read_to_string(self.root.join("calls")).unwrap_or_default();
+        all.split("--\n").filter(|c| !c.is_empty()).map(|c| c.lines().map(str::to_owned).collect()).collect()
+    }
+}
+
+fn text(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+}
+
+#[test]
+fn runs_the_group_to_the_end() {
+    let s = Stand::new("to_the_end");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
+    let calls = s.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].last().unwrap(), "/bdv-implement shop-1");
+    assert!(calls[0].iter().any(|a| a.starts_with("--disallowedTools=Artifact,")));
+    let rule = |c: &[String]| {
+        c.iter()
+            .skip_while(|a| *a != "--append-system-prompt")
+            .take_while(|a| *a != "--strict-mcp-config")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(rule(&calls[0]).len() > 5);
+    assert_eq!(rule(&calls[0]), rule(&calls[1]), "правило у задач одинаково: общий кеш");
+    assert!(text(&s.run(&["status"])).contains("очереди нет"));
+}
+
+#[test]
+fn failed_launch_stops_the_queue_and_resume_goes_on() {
+    let s = Stand::new("failed_launch");
+    s.file("broken", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(text(&out).contains("Workspace not trusted"), "{}", text(&out));
+    let again = s.run(&["run", "--group", "rel"]);
+    assert!(text(&again).contains("очередь уже есть"), "{}", text(&again));
+    fs::remove_file(s.root.join("broken")).unwrap();
+    assert_eq!(s.run(&["resume"]).status.code(), Some(0));
+}
+
+#[test]
+fn does_not_start_beside_a_session_of_the_task() {
+    let s = Stand::new("beside");
+    s.file("agents.json", r#"[{"id":"x1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(text(&out).contains("уже работает сессия x1"), "{}", text(&out));
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn does_not_start_beside_bdv() {
+    let s = Stand::new("beside_bdv");
+    s.file("bin/bdv", "#!/bin/sh\necho '{\"queue\":{\"state\":\"running\"}}'\n");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(text(&out).contains("очередь в bdv"), "{}", text(&out));
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn dry_run_starts_nothing() {
+    let s = Stand::new("dry");
+    let out = s.run(&["run", "--group", "rel", "--dry-run"]);
+    assert!(text(&out).contains("/bdv-implement shop-1"), "{}", text(&out));
+    assert!(s.calls().is_empty());
+    assert!(text(&s.run(&["status"])).contains("очереди нет"));
+    assert!(text(&s.run(&["next", "--group", "rel"])).contains("▶ shop-1"));
+}
+
+#[test]
+fn light_start_turns_personal_plugins_off() {
+    let s = Stand::new("light");
+    let claude = s.root.join("home/.claude");
+    fs::create_dir_all(claude.join("skills/bdv-implement")).unwrap();
+    fs::write(claude.join("skills/bdv-implement/SKILL.md"), "").unwrap();
+    fs::write(
+        claude.join("settings.json"),
+        r#"{"env":{"KEY":"k3y-value"},"enabledPlugins":{"design@m":true,"security-guidance@m":true,"off@m":false}}"#,
+    )
+    .unwrap();
+    let out = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(out.contains(r#"{"enabledPlugins":{"design@m":false}}"#), "{out}");
+    assert!(!out.contains("k3y-value"));
+    let unknown = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "/nobody {id}"]));
+    assert!(!unknown.contains("enabledPlugins"), "неизвестно, чья команда: плагины не трогаем: {unknown}");
+}

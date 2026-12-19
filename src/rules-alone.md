@@ -1,0 +1,1 @@
+Branch: work in the current folder on its current branch, commit your own changes with the full task id in every message, run only the tests of the part you changed, and close the task with `bd close <id>` when it is done. Push only when the user asks.

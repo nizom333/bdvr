@@ -1,0 +1,85 @@
+//! Задача beads, как её отдаёт `bd list --json`.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Deserializer};
+
+/// Метка задачи, которую делает человек: агенту её не дают.
+pub const HUMAN_LABEL: &str = "ready-for-human";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "String")]
+pub enum Status {
+    InProgress,
+    #[default]
+    Open,
+    Blocked,
+    Deferred,
+    /// Свой статус проекта, которого мы не знаем.
+    Other,
+    Closed,
+}
+
+impl From<String> for Status {
+    fn from(s: String) -> Self {
+        match s.as_str() {
+            "in_progress" => Self::InProgress,
+            "open" => Self::Open,
+            "blocked" => Self::Blocked,
+            "deferred" => Self::Deferred,
+            "closed" => Self::Closed,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Связь задачи с другой задачей.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Dep {
+    pub issue_id: String,
+    pub depends_on_id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Issue {
+    pub id: String,
+    pub title: String,
+    pub status: Status,
+    pub priority: i64,
+    #[serde(deserialize_with = "or_default")]
+    pub issue_type: String,
+    #[serde(deserialize_with = "or_default")]
+    pub labels: Vec<String>,
+    #[serde(deserialize_with = "or_default")]
+    pub parent: String,
+    #[serde(deserialize_with = "or_default")]
+    pub dependencies: Vec<Dep>,
+    pub created_at: Timestamp,
+    pub closed_at: Option<Timestamp>,
+    pub is_template: bool,
+}
+
+impl Issue {
+    pub fn closed(&self) -> bool {
+        self.status == Status::Closed
+    }
+
+    /// Блокеры задачи, закрытые и открытые.
+    pub fn blockers(&self) -> impl Iterator<Item = &str> {
+        self.dependencies
+            .iter()
+            .filter(|d| d.kind == "blocks" && d.issue_id == self.id && d.depends_on_id != self.id)
+            .map(|d| d.depends_on_id.as_str())
+    }
+}
+
+/// `null` в ответе bd — то же, что поля нет.
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}

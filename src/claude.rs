@@ -83,7 +83,7 @@ impl Claude {
         let mut args: Vec<String> = vec!["--bg".into(), "-n".into(), session_name(&is.id, &is.title)];
         args.extend(["--append-system-prompt".into(), rule.to_owned()]);
         // У каждой сессии были бы свои процессы MCP-серверов человека и их описания в контексте.
-        args.extend(["--strict-mcp-config".into(), light::IDLE_TOOLS.into()]);
+        args.extend(["--strict-mcp-config".into(), "--no-chrome".into(), light::tools(prompt).into()]);
         args.extend(["--settings".into(), light::settings(&self.account_dir(), &self.project, prompt, self.in_place)?]);
         args.extend(["--autocompact".into(), COMPACT_AT.into()]);
         if let Some(model) = model {

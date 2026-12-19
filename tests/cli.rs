@@ -116,7 +116,8 @@ fn runs_the_group_to_the_end() {
     let calls = s.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].last().unwrap(), "/bdvr-implement shop-1");
-    assert!(calls[0].iter().any(|a| a.starts_with("--disallowedTools=Artifact,")));
+    assert!(calls[0].iter().any(|a| a.starts_with("--tools=Bash,Read,Edit,Write,")));
+    assert!(calls[0].iter().any(|a| a == "--no-chrome"));
     let rule = |c: &[String]| {
         c.iter()
             .skip_while(|a| *a != "--append-system-prompt")
@@ -236,12 +237,17 @@ fn light_start_turns_personal_plugins_off() {
         out.contains(r#""enabledPlugins":{"design@m":false}}"#) && out.contains(r#""Bash(git -C * push *)""#),
         "{out}"
     );
+    assert!(out.contains("disableBundledSkills"), "{out}");
     assert!(!out.contains("k3y-value"));
     assert!(!out.contains("bgIsolation"), "в рабочей копии запрет Claude Code не мешает: {out}");
     let alone = text(&s.run(&["run", "--group", "rel", "--dry-run", "--no-branch", "--prompt", "/nobody {id}"]));
     assert!(alone.contains(r#""worktree":{"bgIsolation":"none"}}"#), "иначе сессия не сможет править: {alone}");
     let unknown = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "/nobody {id}"]));
     assert!(!unknown.contains("enabledPlugins"), "неизвестно, чья команда: плагины не трогаем: {unknown}");
+    assert!(
+        !unknown.contains("disableBundledSkills") && unknown.contains("--disallowedTools=Artifact,"),
+        "чужой команде может понадобиться любой инструмент: {unknown}"
+    );
 }
 
 #[test]

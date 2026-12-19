@@ -468,10 +468,10 @@ fn refuse_beside_bdv(project: &Path) -> Result<()> {
 /// Без своего скилла сессия начнётся, потратит деньги и ничего не сделает. Чужую команду не
 /// проверяем: она может быть встроенной в Claude Code.
 fn refuse_without_skill(world: &Real) -> Result<()> {
-    let name = world.prompt.strip_prefix('/').and_then(|p| p.split_whitespace().next()).unwrap_or_default();
+    let Some(name) = light::own_skill(&world.prompt) else { return Ok(()) };
     let places = [world.claude.account_dir(), world.claude.project.join(".claude")];
     ensure!(
-        setup::SKILLS.iter().all(|(own, _)| *own != name) || places.iter().any(|dir| light::has_command(dir, name)),
+        places.iter().any(|dir| light::has_command(dir, name)),
         "нет скилла {name}: поставьте его командой bdvr setup --skills"
     );
     Ok(())

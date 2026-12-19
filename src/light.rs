@@ -8,10 +8,17 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// Инструменты, которые задаче не нужны. Одно описание Artifact — половина всех описаний;
+use crate::setup::SKILLS;
+
+/// Инструменты сессии с нашим скиллом. 104 сессии ai-getaway за неделю до 20.12.2026 сделали
+/// 10,6 тысячи вызовов: Bash, Read, Write, Edit, 22 раза скилл проекта, один раз Agent. Со списком,
+/// без Chrome и встроенных скиллов фоновая сессия начинается с 19 696 токенов вместо 26 103.
+const TOOLS: &str = "--tools=Bash,Read,Edit,Write,Skill,Agent,TaskStop";
+
+/// Инструменты, которые не нужны и чужой команде. Одно описание Artifact — половина всех описаний;
 /// worktree заводит `bdv worktree`, а не сама сессия. Вопрос через AskUserQuestion в фоне ждал бы
 /// без срока и только в самой сессии: вопросы идут комментарием к задаче.
-pub const IDLE_TOOLS: &str =
+const IDLE_TOOLS: &str =
     "--disallowedTools=Artifact,AskUserQuestion,Workflow,ReportFindings,ScheduleWakeup,EnterWorktree,ExitWorktree";
 
 /// Команды, которые выносят работу наружу: в ветку и на сервера человека сессия сама ничего не
@@ -44,8 +51,21 @@ const ASK: &[&str] = &[
 /// Плагины, которые остаются всегда: защитные хуки.
 const KEEP: [&str; 1] = ["security-guidance"];
 
+/// Наш скилл, которым начинается сессия. `None` — команда чужая: что ей нужно, неизвестно.
+pub fn own_skill(prompt: &str) -> Option<&str> {
+    let name = prompt.strip_prefix('/')?.split_whitespace().next()?;
+    SKILLS.iter().any(|(own, _)| *own == name).then_some(name)
+}
+
+/// Флаг с инструментами сессии.
+pub fn tools(prompt: &str) -> &'static str {
+    if own_skill(prompt).is_some() { TOOLS } else { IDLE_TOOLS }
+}
+
 #[derive(Serialize)]
 struct Overrides {
+    #[serde(rename = "disableBundledSkills", skip_serializing_if = "std::ops::Not::not")]
+    no_bundled: bool,
     permissions: Permissions,
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree: Option<Worktree>,
@@ -71,7 +91,8 @@ struct Worktree {
 pub fn settings(account: &Path, project: &Path, prompt: &str, in_place: bool) -> serde_json::Result<String> {
     let worktree = in_place.then_some(Worktree { isolation: "none" });
     let (plugins, skills) = idle(account, project, prompt).unwrap_or_default();
-    serde_json::to_string(&Overrides { permissions: Permissions { ask: ASK }, worktree, plugins, skills })
+    let no_bundled = own_skill(prompt).is_some();
+    serde_json::to_string(&Overrides { no_bundled, permissions: Permissions { ask: ASK }, worktree, plugins, skills })
 }
 
 type Idle = (BTreeMap<String, bool>, BTreeMap<String, &'static str>);

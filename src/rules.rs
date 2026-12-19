@@ -6,13 +6,15 @@
 use std::path::Path;
 
 /// Правило сессий очереди проекта `project`. `into` — общая ветка; `None` — ветки нет.
-pub fn session(project: &Path, into: Option<&str>) -> String {
+/// `cap` — потолок цены задачи в долларах: один на очередь, поэтому начало запроса у её сессий общее.
+pub fn session(project: &Path, into: Option<&str>, cap: u32) -> String {
     let branch = match into {
         Some(into) => include_str!("rules-branch.md").replace("{into}", into),
         None => include_str!("rules-alone.md").to_owned(),
     };
     include_str!("rules.md")
         .replace("{branch}", branch.trim())
+        .replace("{cap}", &cap.to_string())
         .replace("{beads}", &quote(&project.join(".beads")))
         .replace("{project}", &quote(project))
         .trim()
@@ -40,9 +42,10 @@ mod tests {
     #[test]
     fn rule_has_no_gaps_and_no_task() {
         for into in [Some("shop-pay-integration"), None] {
-            let rule = session(Path::new("/p/it's"), into);
+            let rule = session(Path::new("/p/it's"), into, 40);
             assert!(!rule.contains('{') && !rule.contains('}'), "не всё подставлено: {rule}");
             assert!(rule.contains(r"BEADS_DIR='/p/it'\''s/.beads'"), "{rule}");
+            assert!(rule.contains("up to $40 "), "{rule}");
         }
     }
 

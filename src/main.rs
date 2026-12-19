@@ -627,7 +627,7 @@ impl Real {
             board,
             target: target.clone(),
             prompt: how.prompt.clone(),
-            rule: rules::session(project, into.as_deref()),
+            rule: rules::session(project, into.as_deref(), how.cap),
             model: how.model.clone(),
             unrated: false,
             journals: HashMap::new(),

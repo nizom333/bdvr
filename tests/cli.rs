@@ -16,6 +16,7 @@ struct Stand {
 /// и пишет свои аргументы в calls; сессий в списке нет: они заканчивают сразу.
 const BD: &str = r#"#!/bin/sh
 case "$1" in label|comments) echo "$*" >> "$STAND/written"; exit;; esac
+[ "$2" = comments ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
 "#;
 const CLAUDE: &str = r#"#!/bin/sh

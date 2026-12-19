@@ -292,13 +292,13 @@ fn limit_holds_everybody_until_the_reset() {
     let reset = t(3600);
     let cut = pulse(t(100), Some((HaltKind::Limit, Some(reset))), 0);
     e.sessions(busy(&["qa"]), t(110)); // Claude Code показывает оборванную занятой
-    assert_eq!(e.step(&with(view(&f, t(110), 1), "qa", cut.clone())), Decision::Wait);
-    assert_eq!(e.step(&with(view(&f, t(100) + QUIET, 1), "qa", cut)), Decision::Wait, "новых тоже не запускаем");
+    assert_eq!(step(&mut e, &with(view(&f, t(110), 1), "qa", cut.clone())), Decision::Wait);
+    assert_eq!(step(&mut e, &with(view(&f, t(100) + QUIET, 1), "qa", cut)), Decision::Wait, "новых тоже не запускаем");
     let until = reset + SignedDuration::from_mins(1);
     assert_eq!(why(&e, "a"), Some(&Why::Limit { until }));
-    assert_eq!(e.step(&view(&f, until - SignedDuration::from_secs(1), 1)), Decision::Wait);
+    assert_eq!(step(&mut e, &view(&f, until - SignedDuration::from_secs(1), 1)), Decision::Wait);
     e.sessions(busy(&[]), until);
-    assert_eq!(e.step(&view(&f, until, 1)), wake("a", Words::Halted), "начатая — раньше новых");
+    assert_eq!(step(&mut e, &view(&f, until, 1)), wake("a", Words::Halted), "начатая — раньше новых");
     assert!(e.queue().nudges.is_empty() && pause(&e).is_none());
 }
 
@@ -308,13 +308,13 @@ fn old_halt_does_not_count_after_the_wake() {
     let f = wide(&[("a", "in_progress")]);
     fill(&mut e, &view(&wide(&[]), t(0), 1));
     let cut = pulse(t(100), Some((HaltKind::Limit, None)), 0);
-    e.step(&with(view(&f, t(200), 1), "qa", cut.clone()));
+    step(&mut e, &with(view(&f, t(200), 1), "qa", cut.clone()));
     let until = t(100) + SignedDuration::from_mins(30);
     assert_eq!(why(&e, "a"), Some(&Why::Limit { until }), "срок неизвестен: пробуем через полчаса");
     e.sessions(busy(&[]), until);
-    assert_eq!(e.step(&view(&f, until, 1)), wake("a", Words::Halted));
+    assert_eq!(step(&mut e, &view(&f, until, 1)), wake("a", Words::Halted));
     e.launched("a", "qa".into(), until);
-    assert_eq!(e.step(&with(view(&f, until + QUIET, 1), "qa", cut)), Decision::Wait);
+    assert_eq!(step(&mut e, &with(view(&f, until + QUIET, 1), "qa", cut)), Decision::Wait);
     assert_eq!(jobs(&e), ["a"]);
 }
 
@@ -328,18 +328,18 @@ fn server_failures_are_retried_less_and_less_often() {
     for _ in 0..MAX_HALTS {
         now += SignedDuration::from_mins(5);
         let cut = pulse(now - QUIET, Some((HaltKind::Server, None)), 0);
-        e.step(&with(view(&f, now, 1), "qa", cut));
+        step(&mut e, &with(view(&f, now, 1), "qa", cut));
         let Some(&Why::Server { until }) = why(&e, "a") else { panic!("{:?}", e.queue()) };
         waits.push(until.duration_since(now).as_mins());
         now = until;
         e.sessions(busy(&[]), now);
-        assert_eq!(e.step(&view(&f, now, 1)), wake("a", Words::Halted));
+        assert_eq!(step(&mut e, &view(&f, now, 1)), wake("a", Words::Halted));
         e.launched("a", "qa".into(), now);
     }
     assert_eq!(waits[..5], [1, 5, 15, 30, 30]);
     now += SignedDuration::from_mins(5);
     let cut = pulse(now - QUIET, Some((HaltKind::Server, None)), 0);
-    assert_eq!(e.step(&with(view(&f, now, 1), "qa", cut)), Decision::Paused);
+    assert_eq!(step(&mut e, &with(view(&f, now, 1), "qa", cut)), Decision::Paused);
     assert_eq!(why(&e, "a"), Some(&Why::Broken));
 }
 
@@ -377,15 +377,15 @@ fn expensive_task_is_parked_until_the_user_allows_as_much_again() {
     fill(&mut e, &view(&pair("open", "open"), t(0), 1));
     e.sessions(busy(&["qa"]), t(60));
     let spent = |micros| pulse(t(60), None, micros);
-    assert_eq!(e.step(&with(view(&f, t(60), 1), "qa", spent(40_000_000))), Decision::Wait);
-    assert_eq!(e.step(&with(view(&f, t(60), 1), "qa", spent(41_000_000))), Decision::Paused);
+    assert_eq!(step(&mut e, &with(view(&f, t(60), 1), "qa", spent(40_000_000))), Decision::Wait);
+    assert_eq!(step(&mut e, &with(view(&f, t(60), 1), "qa", spent(41_000_000))), Decision::Paused);
     assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }));
     assert!(e.retry("a") && pause(&e).is_none());
     e.sessions(busy(&[]), t(90));
-    assert_eq!(e.step(&view(&f, t(90), 1)), wake("a", Words::GoOn));
+    assert_eq!(step(&mut e, &view(&f, t(90), 1)), wake("a", Words::GoOn));
     e.launched("a", "qa".into(), t(90));
-    assert_eq!(e.step(&with(view(&f, t(91), 1), "qa", spent(80_000_000))), Decision::Wait);
-    e.step(&with(view(&f, t(92), 1), "qa", spent(82_000_000)));
+    assert_eq!(step(&mut e, &with(view(&f, t(91), 1), "qa", spent(80_000_000))), Decision::Wait);
+    step(&mut e, &with(view(&f, t(92), 1), "qa", spent(82_000_000)));
     assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 82_000_000 }));
 }
 
@@ -394,13 +394,13 @@ fn two_stuck_tasks_in_a_row_stop_the_queue() {
     let mut e = engine();
     let f = wide(&[]);
     for id in ["a", "b"] {
-        assert_eq!(e.step(&view(&f, t(0), 1)), launch(id));
+        assert_eq!(step(&mut e, &view(&f, t(0), 1)), launch(id));
         e.launch_failed(id, "нет claude".into(), t(0));
     }
-    assert_eq!(e.step(&view(&f, t(0), 1)), Decision::Paused);
+    assert_eq!(step(&mut e, &view(&f, t(0), 1)), Decision::Paused);
     assert_eq!(pause(&e), Some(&Pause::Stuck { issues: vec!["a".into(), "b".into()] }));
     e.resume();
-    assert_eq!(e.step(&view(&f, t(1), 1)), launch("a"));
+    assert_eq!(step(&mut e, &view(&f, t(1), 1)), launch("a"));
 }
 
 #[test]
@@ -439,12 +439,12 @@ fn stopped_agent_is_continued_in_the_same_session() {
     e.halted("a");
     assert_eq!(pause(&e), Some(&Pause::Stopped));
     e.resume();
-    assert_eq!(e.step(&view(&f, t(60), 1)), Decision::ListSessions, "её могли уже продолжить в терминале");
+    assert_eq!(step(&mut e, &view(&f, t(60), 1)), Decision::ListSessions, "её могли уже продолжить в терминале");
     e.sessions(busy(&[]), t(61));
-    assert_eq!(e.step(&view(&f, t(61), 1)), wake("a", Words::GoOn));
+    assert_eq!(step(&mut e, &view(&f, t(61), 1)), wake("a", Words::GoOn));
     e.launched("a", "qa".into(), t(62));
     e.sessions(busy(&[]), t(63));
-    assert_eq!(e.step(&view(&f, t(63), 1)), Decision::Wait, "список ещё без неё");
+    assert_eq!(step(&mut e, &view(&f, t(63), 1)), Decision::Wait, "список ещё без неё");
 }
 
 #[test]
@@ -468,12 +468,12 @@ fn session_that_cannot_be_woken_is_replaced() {
     e.halted("a");
     e.resume();
     e.sessions(busy(&[]), t(61));
-    assert!(matches!(e.step(&view(&f, t(61), 1)), Decision::Wake { .. }));
+    assert!(matches!(step(&mut e, &view(&f, t(61), 1)), Decision::Wake { .. }));
     e.launch_failed("a", "журнала нет".into(), t(61));
     assert_eq!(why(&e, "a"), Some(&Why::NotLaunched { error: "журнала нет".into() }));
-    assert_eq!(e.step(&view(&f, t(61), 1)), Decision::Paused);
+    assert_eq!(step(&mut e, &view(&f, t(61), 1)), Decision::Paused);
     e.resume();
-    assert_eq!(e.step(&view(&f, t(62), 1)), launch("a"));
+    assert_eq!(step(&mut e, &view(&f, t(62), 1)), launch("a"));
 }
 
 #[test]
@@ -482,10 +482,10 @@ fn task_is_not_launched_forever() {
     let mut q = Queue::new(Target::Group("rel".into()), t(0));
     q.launches.insert("a".into(), MAX_LAUNCHES);
     let mut e = Engine::new(q);
-    assert_eq!(e.step(&view(&pair("open", "open"), t(0), 1)), Decision::Wait);
+    assert_eq!(step(&mut e, &view(&pair("open", "open"), t(0), 1)), Decision::Wait);
     assert_eq!(why(&e, "a"), Some(&Why::Launches));
     e.resume();
-    assert_eq!(e.step(&view(&f, t(0), 1)), launch("a"), "человек разрешил ещё");
+    assert_eq!(step(&mut e, &view(&f, t(0), 1)), launch("a"), "человек разрешил ещё");
 }
 
 #[test]
@@ -614,20 +614,20 @@ fn other_agents_are_not_doubled() {
     let f = wide(&[]);
     let mut e = engine();
     let v = View { later: HashSet::from(["a".into()]), ..view(&f, t(0), 1) };
-    assert_eq!(e.step(&v), launch("b"), "над a работает чужой агент");
+    assert_eq!(step(&mut e, &v), launch("b"), "над a работает чужой агент");
 
     let f = pair("open", "open");
     let mut e = engine();
     let v = View { later: HashSet::from(["a".into()]), ..view(&f, t(0), 1) };
-    assert_eq!((e.step(&v), pause(&e)), (Decision::Wait, None), "он закончит: ждём");
+    assert_eq!((step(&mut e, &v), pause(&e)), (Decision::Wait, None), "он закончит: ждём");
 
     let mut e = engine();
     let v = View { idle: HashSet::from(["a".into()]), ..view(&f, t(0), 1) };
-    e.step(&v);
+    step(&mut e, &v);
     assert_eq!(why(&e, "a"), Some(&Why::HasSession));
-    assert_eq!(e.step(&v), Decision::Paused);
+    assert_eq!(step(&mut e, &v), Decision::Paused);
     e.resume();
-    assert_eq!(e.step(&v), launch("a"), "человек разрешил новую");
+    assert_eq!(step(&mut e, &v), launch("a"), "человек разрешил новую");
 }
 
 #[test]
@@ -677,4 +677,33 @@ fn one_stopped_session_does_not_touch_the_others() {
     e.sessions(busy(&["qa"]), t(61));
     assert_eq!(fill(&mut e, &view(&f, t(61), 2)), ["c"]);
     assert_eq!(jobs(&e), ["a", "c"]);
+}
+
+#[test]
+fn cut_off_session_with_an_open_question_waits_for_the_answer() {
+    let mut e = engine();
+    let f = pair("in_progress", "open");
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    // Вопрос записан, а последние слова хода оборвал лимит.
+    let cut = pulse(t(100), Some((HaltKind::Limit, Some(t(3600)))), 0);
+    e.step(&with(view(&f, t(200), 1), "qa", cut));
+    let now = t(3700);
+    e.sessions(busy(&[]), now);
+    assert_eq!(e.step(&view(&f, now, 1)), Decision::ReadTalk { issue: "a".into() });
+    e.talk("a", Some("удалить данные?".into()));
+    assert_eq!(e.step(&view(&f, now, 1)), Decision::Wait);
+    assert_eq!(why(&e, "a"), Some(&Why::Question { text: "удалить данные?".into() }));
+    assert!(e.answered("a", Words::Answer("нет".into())));
+    assert_eq!(e.step(&view(&f, now, 1)), wake("a", Words::Answer("нет".into())), "ответ есть: не переспрашиваем");
+}
+
+#[test]
+fn yes_to_one_task_is_not_a_yes_to_the_next() {
+    let mut e = engine();
+    let f = wide(&[]);
+    let v = View { ask: true, ..view(&f, t(0), 1) };
+    assert_eq!(e.step(&v), launch("a"));
+    e.launch_failed("a", "сбой".into(), t(0));
+    assert_eq!(e.step(&v), Decision::Paused);
+    assert_eq!(pause(&e), Some(&Pause::Ask { issue: "b".into() }));
 }

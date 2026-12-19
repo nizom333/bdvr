@@ -15,16 +15,33 @@ pub const IDLE_TOOLS: &str =
 
 /// Команды, которые выносят работу наружу: в ветку и на сервера человека сессия сама ничего не
 /// отправляет, Claude Code спросит. Это защита от ошибки, а не от умысла: скрипт её обойдёт.
-const ASK: [&str; 9] = [
+/// `git * push *` не годится: остановит и `git commit -m "fix push button"`.
+const ASK: &[&str] = &[
     "Bash(git push)",
     "Bash(git push *)",
+    "Bash(git -C * push)",
     "Bash(git -C * push *)",
+    "Bash(git -c * push)",
     "Bash(git -c * push *)",
+    "Bash(git --git-dir* push *)",
+    "Bash(git --work-tree* push *)",
+    "Bash(git --no-pager push *)",
+    "Bash(gh pr create)",
     "Bash(gh pr create *)",
+    "Bash(gh pr merge)",
     "Bash(gh pr merge *)",
     "Bash(gh release *)",
+    "Bash(gh repo *)",
+    "Bash(gh workflow run *)",
+    "Bash(gh api *)",
     "Bash(npm publish)",
     "Bash(npm publish *)",
+    "Bash(pnpm publish)",
+    "Bash(pnpm publish *)",
+    "Bash(yarn publish *)",
+    "Bash(yarn npm publish *)",
+    "Bash(bun publish)",
+    "Bash(bun publish *)",
 ];
 
 /// Плагины, которые остаются всегда: защитные хуки.
@@ -43,7 +60,7 @@ struct Overrides {
 
 #[derive(Serialize)]
 struct Permissions {
-    ask: [&'static str; 9],
+    ask: &'static [&'static str],
 }
 
 #[derive(Serialize)]

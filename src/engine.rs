@@ -538,6 +538,8 @@ impl Engine {
     /// Откладывает задачу: её место свободно, остальные идут дальше.
     fn park(&mut self, issue: &str, session: Option<String>, why: Why, now: Timestamp) -> Decision {
         self.forget(issue);
+        // «Дальше» было сказано об этой задаче, а не о той, что займёт её место.
+        self.told = false;
         if !why.waits() && why != Why::HasSession || why == Why::Silent {
             self.queue.stuck.insert(issue.to_owned());
         }
@@ -636,13 +638,8 @@ impl Engine {
         if done && v.now.duration_since(ended) < QUIET {
             return Decision::Wait;
         }
-        // Спросившего не торопим: «продолжай» он примет за разрешение решать самому.
-        match seen.talk.take() {
-            None => return Decision::ReadTalk { issue: job.issue.clone() },
-            Some(Some(text)) => {
-                return self.park(&job.issue, job.session.clone(), Why::Question { text }, v.now);
-            }
-            Some(None) => {}
+        if let Some(d) = self.asks(job, v.now) {
+            return d;
         }
         self.queue.halts.remove(&job.issue);
         let n = self.queue.nudges.entry(job.issue.clone()).or_default();
@@ -654,6 +651,16 @@ impl Engine {
             j.stopped = true;
         }
         self.wake(job, v.now)
+    }
+
+    /// Спросившего не торопим: «продолжай» он примет за разрешение решать самому. `None` —
+    /// вопроса без ответа нет.
+    fn asks(&mut self, job: &Job, now: Timestamp) -> Option<Decision> {
+        match self.seen.entry(job.issue.clone()).or_default().talk.clone() {
+            None => Some(Decision::ReadTalk { issue: job.issue.clone() }),
+            Some(Some(text)) => Some(self.park(&job.issue, job.session.clone(), Why::Question { text }, now)),
+            Some(None) => None,
+        }
     }
 
     /// Ход оборвал отказ API: вернуть задачу, когда он пройдёт.
@@ -685,22 +692,31 @@ impl Engine {
         if self.limited(now) {
             return Decision::Wait;
         }
-        let Some(session) = job.session.clone() else {
-            return self.launch(&job.issue, now);
-        };
-        if self.live.is_none() {
-            return Decision::ListSessions;
-        }
-        match self.session_of(job) {
-            None => Decision::Wait,
-            Some(Some(s)) if s != State::Done => {
-                // Её уже продолжили: вторая копия правила бы то же самое.
-                if let Some(j) = self.queue.job_mut(&job.issue) {
-                    j.stopped = false;
-                }
-                Decision::Wait
+        if job.session.is_some() {
+            if self.live.is_none() {
+                return Decision::ListSessions;
             }
-            Some(_) => Decision::Wake { issue: job.issue.clone(), session, words: job.words.clone() },
+            match self.session_of(job) {
+                None => return Decision::Wait,
+                Some(Some(s)) if s != State::Done => {
+                    // Её уже продолжили: вторая копия правила бы то же самое.
+                    if let Some(j) = self.queue.job_mut(&job.issue) {
+                        j.stopped = false;
+                    }
+                    return Decision::Wait;
+                }
+                Some(_) => {}
+            }
+        }
+        // Вопрос мог остаться и у той, чей ход оборвали лимит, потолок или человек.
+        if !matches!(job.words, Words::Answer(_) | Words::Hint)
+            && let Some(d) = self.asks(job, now)
+        {
+            return d;
+        }
+        match job.session.clone() {
+            Some(session) => Decision::Wake { issue: job.issue.clone(), session, words: job.words.clone() },
+            None => self.launch(&job.issue, now),
         }
     }
 

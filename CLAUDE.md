@@ -19,8 +19,9 @@
 
 ## Команды
 
-- Тесты одной части: `cargo test --offline --test engine` (имя файла из `tests/`).
-- Перед коммитом: `cargo fmt && cargo clippy --offline --all-targets && cargo test --offline`. Предупреждений быть не должно.
+- Тесты одной части: `make test T=engine` (имя файла из `tests/`).
+- Перед коммитом: `make check` — формат, линтер, все тесты. Печатает одну строку; полный вывод в `target/check.log`, читайте его только при провале.
+- Поставить программу: `make install`. Остальное — `make help`.
 - `tests/cli.rs` идёт 20 секунд: запускайте его, когда меняли `main.rs`.
 
 ## Правила

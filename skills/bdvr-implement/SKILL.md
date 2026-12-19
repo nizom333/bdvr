@@ -16,7 +16,7 @@ Everything you print stays in the context and is paid for again on every later r
 
 1. `bd show <id>`, then its parent: the decisions and `Notes on the code`.
 2. Start from `Where to look`. Open what it names and go outwards only when the work needs it.
-3. No such section, or it no longer matches the code: send **one** `Explore` subagent with the question "which files and classes does this task change, what is the closest example and its test, what is the trap", and ask for at most 15 lines. Its search stays out of your context.
+3. No such section, or it no longer matches the code: find the place yourself when a few `grep -n` calls will do. When the search is broad (several modules, no name to search for), an `Explore` subagent is worth it: ask it which files and classes the task changes, the closest example with its test and the trap, in at most 15 lines. Its search then stays out of your context; do not repeat it yourself.
 
 Read parts, not files: `grep -n` first, then the lines around the match. A long document: its headings, then one section.
 
@@ -36,9 +36,9 @@ Run tests, linters and builds quietly: the full output goes to a file, you see t
 <command> > "$TMPDIR/check.log" 2>&1; echo "exit $?"; tail -n 5 "$TMPDIR/check.log"
 ```
 
-Only when it failed: `grep -n -E "FAIL|Error|error:" "$TMPDIR/check.log" | head -20`, then the lines around the first hit. Never print a passing run.
+Only when it failed: `grep -n -E "FAIL|Error|error:" "$TMPDIR/check.log" | head -20`, then the lines around the first hit. A passing run needs no reading: its output would be paid for again on every later request.
 
-Read your whole diff once, as a reviewer: does it meet every acceptance criterion, what breaks at the edges (empty, repeated, someone else's access), what is left over.
+Done when, for every acceptance criterion, you can name the command whose output shows it. The criteria name the awkward cases (empty, repeated, someone else's access); those count too.
 
 Something fails: fix it here, in this session, which already holds the code. The task's acceptance checks run when you merge: they were written before your code, and you do not read or edit them. The same thing fails three times: stop guessing, record what you tried as a `QUESTION:` comment.
 

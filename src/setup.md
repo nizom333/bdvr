@@ -1,41 +1,37 @@
 # Set up this project for task sessions
 
-Task sessions here are started by `bdvr`, one beads task per session. Everything loaded at the start of a session is paid for again on every request of every session. Your job: make that start small and sufficient, so a session can do a task without exploring the project first.
+Task sessions here are started by `bdvr`, one beads task per session, with nobody watching. Everything loaded at the start of a session is paid for again on every request of every session, and each session starts empty. Your job: make that start small, and make sure a session can check its own work.
 
-Read narrowly yourself: list directories, read the build files and the head of the README, `grep -n` before opening a file.
+You have a budget of {budget} US dollars for this whole job and no shell: you read and edit files. Spend it on reading the build files, the head of the README and the existing instructions, not on the code base.
 
-## 1. Study
+## 1. The instructions: `CLAUDE.md`
 
-Find out, and keep only what you verified in the files:
+One file at the project root, at most 60 lines, in the language the project's documents use. It holds only what a session cannot see from the code:
 
-- what the project is and its stack, in one or two sentences;
-- where code, tests, migrations and configuration live;
-- the exact command that runs the tests of one part, the linter and the type check;
+- the exact command for the tests of one part, the linter and the type check;
 - what a finished task looks like here (tests, docs, migrations);
-- traps a newcomer hits (generated files, required services, slow suites).
+- traps: a service that must be running, a generated file, a slow suite, a rule from outside the code;
+- which document explains a part, when the project has such documents: a pointer to the path and section, never a copy.
 
-## 2. Write the map: `CLAUDE.md`
+Leave out what the code shows: the folder structure, the stack, the list of modules. A session reads the code anyway, and a description goes stale. Where to start for a given task is written in the task itself (`Where to look`), by the session that knew the code when it created the task.
 
-One file at the project root, at most 60 lines, in the language the project's documents use.
+For every rule you keep, say when it applies and why, in a plain sentence without capitals for emphasis: "use the auth helper in API routes, because it refreshes expired tokens" also tells a session where the helper is not needed. A rule that must never be broken is not a sentence: name it in your answer as a candidate for a deny rule, a hook or the merge check.
 
-- Sections: what it is, where things live, commands, what counts as done.
-- A table "part → what is in it → where its document is" replaces prose about modules. Point to documents by path and section; do not copy them.
-- Every line must hold for every task. If a line matters for one part of the code or one step of the work, it does not belong here.
-- If `AGENTS.md` exists for other tools, keep it and import it from `CLAUDE.md` with `@AGENTS.md`; remove from it what repeats `CLAUDE.md`.
-- Remove generic tracker manuals (`Why bd?`, issue types, priorities): the session gets its task and the tracker rule from `bdvr`.
+If `AGENTS.md` exists for other tools, keep it and import it from `CLAUDE.md` with `@AGENTS.md`; remove from it what repeats `CLAUDE.md` and the generic tracker manual (`Why bd?`, issue types, priorities): the session gets its task and the tracker rule from `bdvr`.
 
-## 3. Move the rest to where it is needed
+## 2. What is needed only sometimes
 
 - A rule for part of the code: `.claude/rules/<name>.md` with `paths:` in the frontmatter, so it loads only when those files are opened.
-- A procedure (release, migration, live run with real models): a skill in `.claude/skills/<name>/SKILL.md` with `disable-model-invocation: true` unless the model must pick it itself.
-- Anything a script can do, a script does: the instruction then is one line naming the script.
+- A real procedure (release, migration, live run with real models): a skill in `.claude/skills/<name>/SKILL.md`, with `disable-model-invocation: true` when only a person starts it.
+- Anything a script can do, a script does: the instruction is then one line naming the script.
 
-## 4. The merge check: `.bdv/check`
+## 3. How a session checks its work
 
-If it is missing, write it: an executable script that runs the linter and the tests the merge needs. It prints one line (`ok` or what failed and the path of the log) and writes the full output to a file. A session never needs the log unless the check failed.
+- `.bdv/check`, the merge check. If it is missing, write it: an executable script that runs every check the merge needs, stays fast, prints a short list of what failed with the path of the log, and exits with an error if anything did. The full output goes to a file: a session reads it only after a failure. If it exists, do not change it; say in your answer what it lacks.
+- `.claude/skills/verify/SKILL.md`, how to check a change by really running the project the way someone uses it: the exact commands to start it and get test data in, then go through the part that changed and try something that should fail. If it is missing, write it from what the README and the build files say, and mark every command you could not confirm.
 
-## 5. Verify
+## 4. Finish
 
-Run `bdvr setup` again. Done when it reports no `Stop` and no `Fix`, or you can say why a remaining one is right for this project.
+Done when the findings below are fixed, or you can say why a remaining one is right for this project. You cannot run `bdvr setup` yourself: the person runs it after you.
 
-Answer in a few lines: what you wrote, what you moved and where, what you left and why. Do not commit: the person reads the diff first.
+Answer in a few lines: what you wrote, what you moved and where, what you left and why, what you could not confirm. Do not commit: the person reads the diff first.

@@ -314,9 +314,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("очередь забыта");
         }
         Command::Setup { json, skills, prompt, apply, model, budget } => {
-            let report = setup::check(&project);
+            let account = claude::account_from_env(&home).unwrap_or_else(|| home.join(".claude"));
             if skills {
-                let account = claude::account_from_env(&home).unwrap_or_else(|| home.join(".claude"));
                 let changed = setup::install(&account)?;
                 match changed.is_empty() {
                     true => println!("скиллы потока уже стоят"),
@@ -324,10 +323,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
+            let mut report = setup::check(&project);
+            report.findings.extend(setup::environment(&account));
+            report.findings.sort_by_key(|f| f.level);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else if prompt {
-                println!("{}", setup::prompt(&report));
+                println!("{}", setup::prompt(&report, 3.0));
             } else if apply {
                 return apply_setup(&project, &report, &model, budget);
             } else {
@@ -790,7 +792,7 @@ fn show_setup(report: &Report) {
 fn apply_setup(project: &Path, report: &Report, model: &str, budget: f64) -> Result<ExitCode> {
     let status = process::Command::new("claude")
         .current_dir(project)
-        .args(["-p", &setup::prompt(report), "--model", model])
+        .args(["-p", &setup::prompt(report, budget), "--model", model])
         .args(["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"])
         .args(["--strict-mcp-config", "--no-session-persistence", "--max-budget-usd", &budget.to_string()])
         // Настройки проекта могут запускать команды (хуки, apiKeyHelper): сессия настройки берёт

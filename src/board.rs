@@ -34,11 +34,29 @@ const QUEUE: &str = "queue";
 /// Сколько раз пробовать замок: экран проверяет, жива ли очередь, и на миг берёт его сам.
 const LOCK_TRIES: u32 = 10;
 
+/// Сколько раз пробовать включить WAL: рядом новую доску может создавать другой процесс.
+const WAL_TRIES: u32 = 250;
+
 /// Поручение человека очереди.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Demand {
     Pause,
+    /// Продолжить очередь и вернуть всё, что застряло.
+    Resume {
+        parallel: Option<u8>,
+    },
+    /// Забыть очередь.
+    Stop,
+    /// Вернуть отложенную задачу.
+    Retry {
+        issue: String,
+    },
+    /// Ответ на вопрос задачи.
+    Answer {
+        issue: String,
+        text: String,
+    },
     /// Убрать задачу из очереди или вернуть убранную.
     Drop {
         issue: String,
@@ -108,8 +126,7 @@ impl Board {
         let path = dir.join("board.db");
         let mut db = Connection::open(&path).with_context(|| format!("не открыть {}", path.display()))?;
         db.busy_timeout(Duration::from_secs(10))?;
-        // WAL: экран читает, пока очередь пишет.
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        use_wal(&db)?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
             0 => {
@@ -261,6 +278,24 @@ impl Board {
     pub fn settle(&self, id: i64) -> Result<()> {
         self.db.execute("DELETE FROM demand WHERE id = ?1", [id])?;
         Ok(())
+    }
+}
+
+/// WAL: экран читает, пока очередь пишет. Режим хранит сам файл, поэтому включается он один раз, а
+/// занятую базу его смена не ждёт, а отказывает — ждём сами.
+fn use_wal(db: &Connection) -> rusqlite::Result<()> {
+    let mut tries = 0;
+    loop {
+        let done = db
+            .pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+            .and_then(|mode| if mode == "wal" { Ok(()) } else { db.pragma_update(None, "journal_mode", "WAL") });
+        match done {
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) && tries < WAL_TRIES => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(20));
+            }
+            other => return other,
+        }
     }
 }
 

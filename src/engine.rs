@@ -7,6 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::forest::{Forest, Set, Target};
+use crate::journal::{Halt, HaltKind, Pulse};
 use crate::model::HUMAN_LABEL;
 
 /// Сколько после запуска отсутствие сессии в списке не значит, что она закончила.
@@ -15,16 +16,39 @@ pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
 /// Сколько место закрытой задачи ждёт, пока её сессия доделает слияние и уборку.
 pub const CLOSED_HOLD: SignedDuration = SignedDuration::from_mins(10);
 
-/// Сколько раз очередь запускает одну задачу, прежде чем позвать человека: каждый запуск
-/// платит за начало заново, а задача, которая ждёт человека, от них не сдвинется.
+/// Сколько раз очередь запускает одну задачу, прежде чем отложить её: каждый запуск платит
+/// за начало заново, а задача, которая ждёт человека, от них не сдвинется.
 pub const MAX_LAUNCHES: u32 = 3;
 
 /// Сколько раз подряд очередь сама продолжает сессию, которая закончила ход, не закрыв
 /// задачу: дальше та, похоже, не может.
 pub const MAX_NUDGES: u32 = 2;
 
-/// Сколько молчит закончившая сессия, прежде чем её продолжать: с ней мог говорить человек.
+/// Сколько молчит закончившая или ждущая сессия, прежде чем её трогать: с ней мог говорить
+/// человек.
 pub const QUIET: SignedDuration = SignedDuration::from_mins(1);
+
+/// Сколько занятая сессия не пишет в журнал, прежде чем её место отдают: дольше молчит
+/// только зависшая или очень долгая команда.
+pub const SILENCE: SignedDuration = SignedDuration::from_mins(60);
+
+/// Через сколько минут продолжать после сбоя сети или сервера; дальше — раз в последние.
+const RETRY_AFTER: [i64; 4] = [1, 5, 15, 30];
+
+/// Сколько сбоев подряд — уже поломка, а не сбой: это около четырёх часов.
+pub const MAX_HALTS: u32 = 10;
+
+/// Через сколько пробовать, если лимит не сказал, когда сбросится.
+const LIMIT_RETRY: SignedDuration = SignedDuration::from_mins(30);
+
+/// Сколько ждать после сброса лимита: часы сервера и компьютера расходятся.
+const AFTER_RESET: SignedDuration = SignedDuration::from_mins(1);
+
+/// Сколько разных задач подряд должно застрять, чтобы винить общую причину, а не их.
+pub const MAX_STUCK: usize = 2;
+
+/// Сколько открытых сессий терпит память сверх одновременных задач.
+const SPARE: usize = 2;
 
 /// Почему очередь стоит.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,24 +58,105 @@ pub enum Pause {
     User,
     /// Человек остановил агента очереди.
     Stopped,
-    /// Сессия раз за разом заканчивает, а задача открыта.
-    SessionEnded { issue: String },
-    /// Открытые задачи есть, но все чего-то ждут.
+    /// Открытые задачи есть, но без человека ни одну не сдвинуть.
     NothingReady,
-    /// Сессия не запустилась.
-    LaunchFailed { issue: String, error: String },
+    /// Несколько задач подряд застряли, и ни одна между ними не сделана: причина, похоже, общая.
+    Stuck { issues: Vec<String> },
     /// Оркестратор закрылся посреди запуска: неизвестно, появилась ли сессия.
     LaunchLost { issue: String },
-    /// Задачу запускали `MAX_LAUNCHES` раз, а она всё открыта.
-    TooManyLaunches { issue: String },
     /// Эпика или группы больше нет.
     TargetGone,
-    /// Над задачей `issue` уже работает агент `by` не из очереди.
-    Busy { issue: String, by: String },
-    /// У задачи уже есть свободная сессия: нужна ли новая?
-    HasSession { issue: String },
     /// Просили спрашивать перед каждой следующей задачей.
     Ask { issue: String },
+}
+
+/// Почему задача отложена и что вернёт её в работу.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Why {
+    /// Лимит подписки: сама, после сброса.
+    Limit {
+        until: Timestamp,
+    },
+    /// Сбой сети или сервера: сама, по времени.
+    Server {
+        until: Timestamp,
+    },
+    /// Человек ответил или вернул её: как только будет место.
+    Ready,
+    /// Вопрос записан комментарием задачи: вернёт ответ.
+    Question {
+        text: String,
+    },
+    /// Открыт диалог разрешения: ответить можно только в самой сессии.
+    Dialog,
+    /// Сессия занята, но давно ничего не пишет.
+    Silent,
+    /// Раз за разом заканчивает, а задача открыта.
+    Ended,
+    /// Запускали `MAX_LAUNCHES` раз, а задача всё открыта.
+    Launches,
+    NotLaunched {
+        error: String,
+    },
+    /// Сбои не проходят.
+    Broken,
+    /// Claude Code не пускают: вход или оплата.
+    NoAccess,
+    /// Сессия стоила больше потолка.
+    Cost {
+        micros: u64,
+    },
+    /// У задачи уже есть чужая свободная сессия: нужна ли новая?
+    HasSession,
+}
+
+impl Why {
+    /// Вернётся сама или после ответа; остальное возвращает `retry`.
+    pub fn waits(&self) -> bool {
+        matches!(
+            self,
+            Self::Limit { .. }
+                | Self::Server { .. }
+                | Self::Ready
+                | Self::Question { .. }
+                | Self::Dialog
+                | Self::Silent
+        )
+    }
+
+    /// Сессия живёт, пока задача отложена; остальные останавливают, чтобы не держать память.
+    pub fn open(&self) -> bool {
+        matches!(self, Self::Dialog | Self::Silent)
+    }
+}
+
+/// Что сказать сессии, когда её продолжают.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Words {
+    /// Закончила, не закрыв задачу.
+    #[default]
+    GoOn,
+    /// Ход оборвал лимит или сбой.
+    Halted,
+    /// Человек ответил через `bdvr`.
+    Answer(String),
+    /// Ответ появился в комментариях; кто его написал, неизвестно.
+    Hint,
+}
+
+/// Отложенная задача: места в очереди не занимает.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parked {
+    pub issue: String,
+    #[serde(default)]
+    pub session: Option<String>,
+    pub since: Timestamp,
+    #[serde(flatten)]
+    pub why: Why,
+    #[serde(default)]
+    pub words: Words,
 }
 
 /// Задача в работе и её сессия.
@@ -65,6 +170,8 @@ pub struct Job {
     /// Сессия остановлена или закончила, а задача открыта: её надо продолжить.
     #[serde(default)]
     pub stopped: bool,
+    #[serde(default)]
+    pub words: Words,
 }
 
 /// Очередь проекта — всё, что переживает перезапуск.
@@ -78,6 +185,8 @@ pub struct Queue {
     #[serde(default)]
     pub jobs: Vec<Job>,
     #[serde(default)]
+    pub parked: Vec<Parked>,
+    #[serde(default)]
     pub done: Vec<String>,
     /// Задачи, убранные из очереди.
     #[serde(default)]
@@ -88,6 +197,18 @@ pub struct Queue {
     /// Сколько раз очередь сама продолжала сессию каждой задачи.
     #[serde(default)]
     pub nudges: BTreeMap<String, u32>,
+    /// Сколько сбоев подряд обрывали каждую задачу.
+    #[serde(default)]
+    pub halts: BTreeMap<String, u32>,
+    /// Сколько уже разрешено потратить сверх потолка: столько стоила задача, когда её вернули.
+    #[serde(default)]
+    pub paid: BTreeMap<String, u64>,
+    /// Застрявшие подряд задачи, между которыми ничего не сделано.
+    #[serde(default)]
+    pub stuck: BTreeSet<String>,
+    /// Лимит подписки потрачен: до этого времени никого не запускать и не будить.
+    #[serde(default)]
+    pub limit: Option<Timestamp>,
 }
 
 impl Queue {
@@ -97,15 +218,24 @@ impl Queue {
             started: now,
             pause: None,
             jobs: Vec::new(),
+            parked: Vec::new(),
             done: Vec::new(),
             dropped: BTreeSet::new(),
             launches: BTreeMap::new(),
             nudges: BTreeMap::new(),
+            halts: BTreeMap::new(),
+            paid: BTreeMap::new(),
+            stuck: BTreeSet::new(),
+            limit: None,
         }
     }
 
     pub fn job(&self, issue: &str) -> Option<&Job> {
         self.jobs.iter().find(|j| j.issue == issue)
+    }
+
+    pub fn parked(&self, issue: &str) -> Option<&Parked> {
+        self.parked.iter().find(|p| p.issue == issue)
     }
 
     fn job_mut(&mut self, issue: &str) -> Option<&mut Job> {
@@ -123,9 +253,9 @@ pub struct Session {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Working,
-    /// Ждёт человека: вопрос или разрешение.
+    /// Открыт диалог: ждёт человека в самой сессии.
     Waiting,
-    /// Закончила ход. Из списка Claude Code такая сессия не пропадает.
+    /// Закончила ход, в том числе вопросом на словах. Из списка Claude Code такая сессия не пропадает.
     Done,
 }
 
@@ -141,12 +271,19 @@ pub struct View<'a> {
     pub ask: bool,
     /// Компьютер перегружен: новых сессий пока не запускать.
     pub hold: bool,
-    /// Задачи, над которыми работают агенты не из очереди: задача → её агент.
-    pub busy: HashMap<String, String>,
+    /// Задачи, за которые пока не браться: над ними работает чужой агент или потрачен лимит
+    /// их модели.
+    pub later: HashSet<String>,
     /// Задачи, у которых уже есть свободная сессия.
     pub idle: HashSet<String>,
     /// У задач нет общей ветки: их агент работает прямо в папке проекта, по одному.
     pub alone: bool,
+    /// Что видно в журналах сессий очереди.
+    pub pulses: HashMap<String, Pulse>,
+    /// С какого времени компьютер не спал: во сне молчат все.
+    pub awake: Timestamp,
+    /// Потолок цены задачи в миллионных долях доллара.
+    pub cap: u64,
 }
 
 /// Что сделать. После каждого решения, кроме `Wait`, `Paused` и `Finished`, движок
@@ -162,6 +299,11 @@ pub enum Decision {
     Wake {
         issue: String,
         session: String,
+        words: Words,
+    },
+    /// Узнать, нет ли у задачи вопроса без ответа; ответ — `talk`.
+    ReadTalk {
+        issue: String,
     },
     /// Получить список сессий и отдать его `sessions`.
     ListSessions,
@@ -183,6 +325,10 @@ struct Listing {
 struct Seen {
     closed: Option<Timestamp>,
     ended: Option<Timestamp>,
+    /// С какого времени открыт диалог.
+    dialog: Option<Timestamp>,
+    /// Разговор прочитан после конца хода: вопрос без ответа, если он есть.
+    talk: Option<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -192,8 +338,6 @@ pub struct Engine {
     seen: HashMap<String, Seen>,
     /// Человек только что сказал «дальше»: не спрашивать.
     told: bool,
-    /// Задача, которой человек разрешил новую сессию рядом со свободной.
-    anyway: Option<String>,
 }
 
 impl Engine {
@@ -204,7 +348,7 @@ impl Engine {
         {
             queue.pause = Some(Pause::LaunchLost { issue: lost.issue.clone() });
         }
-        Self { queue, live: None, seen: HashMap::new(), told: true, anyway: None }
+        Self { queue, live: None, seen: HashMap::new(), told: true }
     }
 
     pub fn queue(&self) -> &Queue {
@@ -216,24 +360,60 @@ impl Engine {
         self.stop_at(Pause::User);
     }
 
-    /// Человек продолжает очередь.
+    /// Человек продолжает очередь: всё, что застряло, пробуем снова.
     pub fn resume(&mut self) {
-        match self.queue.pause.take() {
-            Some(Pause::HasSession { issue }) => self.anyway = Some(issue),
-            Some(Pause::TooManyLaunches { issue }) => {
-                self.queue.launches.remove(&issue);
-            }
-            Some(Pause::SessionEnded { issue }) => {
-                self.queue.nudges.remove(&issue);
-            }
-            _ => {}
-        }
+        self.queue.pause = None;
         // Запуск, чей ответ потерян: задача снова ждёт в очереди.
         self.queue.jobs.retain(|j| j.session.is_some() || j.stopped);
+        let stuck: Vec<_> = self.queue.parked.iter().filter(|p| !p.why.waits()).map(|p| p.issue.clone()).collect();
+        for issue in stuck {
+            self.retry(&issue);
+        }
+        self.queue.stuck.clear();
         self.seen.clear();
         // Остановленную сессию могли продолжить в терминале: будить — только по свежему списку.
         self.live = None;
         self.told = true;
+    }
+
+    /// Человек возвращает отложенную задачу. `false` — она не отложена или ждёт ответа.
+    pub fn retry(&mut self, issue: &str) -> bool {
+        let q = &mut self.queue;
+        let Some(p) = q.parked.iter_mut().find(|p| p.issue == issue) else { return false };
+        match p.why {
+            Why::Question { .. } | Why::Dialog => return false,
+            Why::Limit { .. } => q.limit = None,
+            Why::Cost { micros } => {
+                q.paid.insert(issue.to_owned(), micros);
+            }
+            _ => {}
+        }
+        p.why = Why::Ready;
+        q.launches.remove(issue);
+        q.nudges.remove(issue);
+        q.halts.remove(issue);
+        q.stuck.remove(issue);
+        if matches!(q.pause, Some(Pause::NothingReady | Pause::Stuck { .. })) {
+            q.pause = None;
+        }
+        true
+    }
+
+    /// На вопрос задачи ответили. `false` — она ни о чём не спрашивает.
+    pub fn answered(&mut self, issue: &str, words: Words) -> bool {
+        let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue) else { return false };
+        if !matches!(p.why, Why::Question { .. }) {
+            return false;
+        }
+        p.why = Why::Ready;
+        p.words = words;
+        self.queue.nudges.remove(issue);
+        true
+    }
+
+    /// Ответ на `ReadTalk`: вопрос без ответа, если он есть.
+    pub fn talk(&mut self, issue: &str, question: Option<String>) {
+        self.seen.entry(issue.to_owned()).or_default().talk = Some(question);
     }
 
     /// Убирает задачу из очереди, а убранную возвращает. `false` — её делает живой агент.
@@ -245,6 +425,7 @@ impl Engine {
             return false;
         }
         self.forget(issue);
+        self.queue.parked.retain(|p| p.issue != issue);
         self.queue.dropped.insert(issue.to_owned());
         true
     }
@@ -265,17 +446,20 @@ impl Engine {
     /// Сессия задачи появилась или продолжена.
     pub fn launched(&mut self, issue: &str, session: String, now: Timestamp) {
         if let Some(j) = self.queue.job_mut(issue) {
-            *j = Job { issue: j.issue.clone(), session: Some(session), since: now, stopped: false };
+            *j = Job {
+                issue: j.issue.clone(),
+                session: Some(session),
+                since: now,
+                stopped: false,
+                words: Words::default(),
+            };
         }
+        self.seen.remove(issue);
     }
 
-    /// Сессия не запустилась. Не разбудить старую — следующая попытка начнёт новую.
-    pub fn launch_failed(&mut self, issue: &str, error: String) {
-        match self.queue.job_mut(issue) {
-            Some(j) if j.stopped => j.session = None,
-            _ => self.forget(issue),
-        }
-        self.stop_at(Pause::LaunchFailed { issue: issue.to_owned(), error });
+    /// Сессия не запустилась или не разбужена: следующая попытка начнёт новую.
+    pub fn launch_failed(&mut self, issue: &str, error: String, now: Timestamp) {
+        self.park(issue, None, Why::NotLaunched { error }, now);
     }
 
     pub fn step(&mut self, v: &View) -> Decision {
@@ -290,13 +474,84 @@ impl Engine {
         let Some(set) = set else {
             return self.stop_at(Pause::TargetGone);
         };
-        for job in self.queue.jobs.clone() {
-            match self.follow(&job, v) {
-                Decision::Wait => {}
-                d => return d,
+        // Сначала освобождаются места, потом возвращаются отложенные и лишь затем берутся новые.
+        for recover in [false, true] {
+            if recover {
+                for parked in self.queue.parked.clone() {
+                    self.recover(&parked, v);
+                }
+            }
+            for job in self.queue.jobs.clone() {
+                match self.follow(&job, v) {
+                    Decision::Wait => {}
+                    d => return d,
+                }
             }
         }
+        // Пока застрявшие подряд задачи отложены, остальные ждёт то же самое.
+        if self.queue.stuck.len() >= MAX_STUCK {
+            let issues = std::mem::take(&mut self.queue.stuck).into_iter().collect();
+            return self.stop_at(Pause::Stuck { issues });
+        }
         self.take(&self.left(&set), v)
+    }
+
+    /// Возвращает отложенную задачу, если её причина прошла.
+    fn recover(&mut self, p: &Parked, v: &View) {
+        let Some(is) = v.forest.get(&p.issue) else {
+            self.queue.parked.retain(|x| x.issue != p.issue); // задачу удалили
+            return;
+        };
+        let state = self
+            .live
+            .as_ref()
+            .filter(|l| l.at > p.since)
+            .and_then(|l| l.sessions.as_ref())
+            .map(|all| all.iter().find(|s| Some(&s.id) == p.session.as_ref()).map(|s| s.state));
+        let came_back = match &p.why {
+            Why::Dialog => state.is_some_and(|s| s != Some(State::Waiting)),
+            Why::Silent => {
+                let pulse = p.session.as_ref().and_then(|s| v.pulses.get(s));
+                pulse.is_some_and(|x| x.last > p.since) || state.is_some_and(|s| s != Some(State::Working))
+            }
+            _ => false,
+        };
+        if is.closed() || came_back {
+            return self.unpark(p, v.now, false);
+        }
+        let due = match p.why {
+            Why::Limit { until } | Why::Server { until } => until <= v.now,
+            Why::Ready => true,
+            _ => false,
+        };
+        if due && !self.limited(v.now) && self.queue.jobs.len() < places(v) {
+            self.unpark(p, v.now, true);
+        }
+    }
+
+    fn unpark(&mut self, p: &Parked, now: Timestamp, stopped: bool) {
+        self.queue.parked.retain(|x| x.issue != p.issue);
+        let words = p.words.clone();
+        self.queue.jobs.push(Job { issue: p.issue.clone(), session: p.session.clone(), since: now, stopped, words });
+    }
+
+    /// Откладывает задачу: её место свободно, остальные идут дальше.
+    fn park(&mut self, issue: &str, session: Option<String>, why: Why, now: Timestamp) -> Decision {
+        self.forget(issue);
+        if !why.waits() && why != Why::HasSession || why == Why::Silent {
+            self.queue.stuck.insert(issue.to_owned());
+        }
+        let words = match why {
+            Why::Limit { .. } | Why::Server { .. } | Why::Broken | Why::NoAccess => Words::Halted,
+            _ => Words::GoOn,
+        };
+        self.queue.parked.retain(|p| p.issue != issue);
+        self.queue.parked.push(Parked { issue: issue.to_owned(), session, since: now, why, words });
+        Decision::Wait
+    }
+
+    fn limited(&self, now: Timestamp) -> bool {
+        self.queue.limit.is_some_and(|until| until > now)
     }
 
     /// Набор без убранных задач.
@@ -312,7 +567,7 @@ impl Engine {
             return Decision::Wait;
         };
         if !is.closed() {
-            return if job.stopped { self.wake(job) } else { self.check_alive(job, v) };
+            return if job.stopped { self.wake(job, v.now) } else { self.check_alive(job, v) };
         }
         if job.session.is_some() {
             let noticed = *self.seen.entry(issue.to_owned()).or_default().closed.get_or_insert(v.now);
@@ -331,19 +586,48 @@ impl Engine {
         }
         self.forget(issue);
         self.queue.done.push(issue.to_owned());
+        self.queue.stuck.clear();
         Decision::Wait
     }
 
-    /// Задача открыта: её сессия ещё есть?
+    /// Задача открыта: что с её сессией?
     fn check_alive(&mut self, job: &Job, v: &View) -> Decision {
+        let pulse = job.session.as_ref().and_then(|s| v.pulses.get(s));
+        if let Some(pulse) = pulse {
+            // Оборванную Claude Code показывает и ждущей, и занятой: верим журналу.
+            if let Some(halt) = &pulse.halt
+                && halt.at > job.since
+                && v.now.duration_since(halt.at) >= QUIET
+            {
+                return self.halted_by(job, halt, v.now);
+            }
+            if pulse.micros > v.cap + self.queue.paid.get(&job.issue).copied().unwrap_or_default() {
+                return self.park(&job.issue, job.session.clone(), Why::Cost { micros: pulse.micros }, v.now);
+            }
+        }
         let fresh = self.live.as_ref().is_some_and(|l| l.at.duration_since(job.since) >= LAUNCH_GRACE);
         let session = self.session_of(job).filter(|_| fresh);
-        let done = session == Some(Some(State::Done));
         let seen = self.seen.entry(job.issue.clone()).or_default();
-        if !done && session != Some(None) {
-            seen.ended = None;
-            return Decision::Wait;
-        }
+        let done = match session {
+            Some(Some(State::Done)) => true,
+            Some(None) => false,
+            Some(Some(State::Waiting)) => {
+                seen.ended = None;
+                let since = *seen.dialog.get_or_insert(v.now);
+                if v.now.duration_since(since) >= QUIET {
+                    return self.park(&job.issue, job.session.clone(), Why::Dialog, v.now);
+                }
+                return Decision::Wait;
+            }
+            Some(Some(State::Working)) | None => {
+                (seen.ended, seen.dialog, seen.talk) = (None, None, None);
+                let last = pulse.map_or(job.since, |p| p.last).max(job.since).max(v.awake);
+                if session.is_some() && pulse.is_some() && v.now.duration_since(last) >= SILENCE {
+                    return self.park(&job.issue, job.session.clone(), Why::Silent, v.now);
+                }
+                return Decision::Wait;
+            }
+        };
         let ended = *seen.ended.get_or_insert(v.now);
         // Закрытие могло ещё не дойти: решаем по задачам, прочитанным после конца сессии.
         if v.listed < ended {
@@ -352,21 +636,57 @@ impl Engine {
         if done && v.now.duration_since(ended) < QUIET {
             return Decision::Wait;
         }
+        // Спросившего не торопим: «продолжай» он примет за разрешение решать самому.
+        match seen.talk.take() {
+            None => return Decision::ReadTalk { issue: job.issue.clone() },
+            Some(Some(text)) => {
+                return self.park(&job.issue, job.session.clone(), Why::Question { text }, v.now);
+            }
+            Some(None) => {}
+        }
+        self.queue.halts.remove(&job.issue);
+        let n = self.queue.nudges.entry(job.issue.clone()).or_default();
+        if *n >= MAX_NUDGES {
+            return self.park(&job.issue, job.session.clone(), Why::Ended, v.now);
+        }
+        *n += 1;
         if let Some(j) = self.queue.job_mut(&job.issue) {
             j.stopped = true;
         }
-        let n = self.queue.nudges.entry(job.issue.clone()).or_default();
-        if *n >= MAX_NUDGES {
-            return self.stop_at(Pause::SessionEnded { issue: job.issue.clone() });
-        }
-        *n += 1;
-        self.wake(job)
+        self.wake(job, v.now)
+    }
+
+    /// Ход оборвал отказ API: вернуть задачу, когда он пройдёт.
+    fn halted_by(&mut self, job: &Job, halt: &Halt, now: Timestamp) -> Decision {
+        let why = match halt.kind {
+            HaltKind::Access => Why::NoAccess,
+            HaltKind::Limit => {
+                let until = halt.until.map_or(halt.at + LIMIT_RETRY, |at| at + AFTER_RESET);
+                // Лимит общий: новым и остальным ждать того же.
+                self.queue.limit = self.queue.limit.max(Some(until));
+                Why::Limit { until }
+            }
+            HaltKind::Server => {
+                let n = self.queue.halts.entry(job.issue.clone()).or_default();
+                *n += 1;
+                if *n > MAX_HALTS {
+                    Why::Broken
+                } else {
+                    let step = RETRY_AFTER[(*n as usize).min(RETRY_AFTER.len()) - 1];
+                    Why::Server { until: now + SignedDuration::from_mins(step) }
+                }
+            }
+        };
+        self.park(&job.issue, job.session.clone(), why, now)
     }
 
     /// Продолжает остановленную сессию; её не стало — начинает новую.
-    fn wake(&mut self, job: &Job) -> Decision {
+    fn wake(&mut self, job: &Job, now: Timestamp) -> Decision {
+        if self.limited(now) {
+            return Decision::Wait;
+        }
         let Some(session) = job.session.clone() else {
-            return self.launch(&job.issue);
+            return self.launch(&job.issue, now);
         };
         if self.live.is_none() {
             return Decision::ListSessions;
@@ -380,24 +700,33 @@ impl Engine {
                 }
                 Decision::Wait
             }
-            Some(_) => Decision::Wake { issue: job.issue.clone(), session },
+            Some(_) => Decision::Wake { issue: job.issue.clone(), session, words: job.words.clone() },
         }
     }
 
     /// Берёт следующую задачу, если есть место.
     fn take(&mut self, set: &Set, v: &View) -> Decision {
-        let jobs = &self.queue.jobs;
-        let places = if v.alone { 1 } else { v.parallel.max(1) };
-        if jobs.len() >= places {
+        let q = &self.queue;
+        let opened = q.parked.iter().filter(|p| p.why.open()).count();
+        // Без общей ветки все сессии правят одну папку: начатое в ней сначала заканчивают.
+        let begun = v.alone && q.parked.iter().any(|p| p.session.is_some());
+        if begun && q.jobs.is_empty() && !q.parked.iter().any(|p| p.why.waits()) {
+            return self.stop_at(Pause::NothingReady);
+        }
+        if q.jobs.len() >= places(v) || q.jobs.len() + opened >= places(v) + SPARE || begun {
             return self.settled();
         }
         // Рядом идут только независимые задачи: не вложенные друг в друга.
+        let taken: Vec<&str> =
+            q.jobs.iter().map(|j| j.issue.as_str()).chain(q.parked.iter().map(|p| p.issue.as_str())).collect();
         let free = set.without(|id| {
-            jobs.iter().any(|j| v.forest.within(id, &j.issue) || v.forest.within(&j.issue, id))
+            taken.iter().any(|t| v.forest.within(id, t) || v.forest.within(t, id))
                 || v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL))
         });
-        let Some(next) = free.next().map(str::to_owned) else {
-            return if !jobs.is_empty() {
+        // Чужой агент закончит, лимит сбросится: до тех пор берём другие.
+        let Some(next) = free.without(|id| v.later.contains(id)).next().map(str::to_owned) else {
+            let waits = !q.jobs.is_empty() || q.parked.iter().any(|p| p.why.waits()) || free.next().is_some();
+            return if waits {
                 self.settled()
             } else if set.0.is_empty() || set.all_closed() {
                 Decision::Finished
@@ -405,20 +734,24 @@ impl Engine {
                 self.stop_at(Pause::NothingReady)
             };
         };
-        if let Some(by) = v.busy.get(&next) {
-            return self.stop_at(Pause::Busy { issue: next, by: by.clone() });
+        // Вернувший задачу человек уже разрешил ей новую сессию: сюда она не попадёт.
+        if v.idle.contains(&next) {
+            return self.park(&next, None, Why::HasSession, v.now);
         }
-        if v.idle.contains(&next) && self.anyway.as_ref() != Some(&next) {
-            return self.stop_at(Pause::HasSession { issue: next });
-        }
-        if v.hold {
+        if v.hold || self.limited(v.now) {
             return Decision::Wait;
         }
         if v.ask && !self.told {
             return self.stop_at(Pause::Ask { issue: next });
         }
-        self.queue.jobs.push(Job { issue: next.clone(), session: None, since: v.now, stopped: false });
-        self.launch(&next)
+        self.queue.jobs.push(Job {
+            issue: next.clone(),
+            session: None,
+            since: v.now,
+            stopped: false,
+            words: Words::default(),
+        });
+        self.launch(&next, v.now)
     }
 
     /// Больше брать нечего или некуда. «Дальше» от человека было обо всех местах, свободных
@@ -430,14 +763,12 @@ impl Engine {
         Decision::Wait
     }
 
-    fn launch(&mut self, issue: &str) -> Decision {
+    fn launch(&mut self, issue: &str, now: Timestamp) -> Decision {
         let n = self.queue.launches.entry(issue.to_owned()).or_default();
         if *n >= MAX_LAUNCHES {
-            self.forget(issue);
-            return self.stop_at(Pause::TooManyLaunches { issue: issue.to_owned() });
+            return self.park(issue, None, Why::Launches, now);
         }
         *n += 1;
-        self.anyway = None;
         Decision::Launch { issue: issue.to_owned() }
     }
 
@@ -456,4 +787,9 @@ impl Engine {
         self.queue.pause = Some(why);
         Decision::Paused
     }
+}
+
+/// Сколько задач идёт сразу.
+fn places(v: &View) -> usize {
+    if v.alone { 1 } else { v.parallel.max(1) }
 }

@@ -46,6 +46,7 @@ pub struct Dep {
 pub struct Issue {
     pub id: String,
     pub title: String,
+    pub description: String,
     pub status: Status,
     pub priority: i64,
     #[serde(deserialize_with = "or_default")]
@@ -56,6 +57,8 @@ pub struct Issue {
     pub parent: String,
     #[serde(deserialize_with = "or_default")]
     pub dependencies: Vec<Dep>,
+    /// Растёт с каждым комментарием: по нему видно, что ответили.
+    pub comment_count: u64,
     pub created_at: Timestamp,
     pub closed_at: Option<Timestamp>,
     pub is_template: bool,

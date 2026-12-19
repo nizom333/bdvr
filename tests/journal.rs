@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use bdvr::journal::{Call, Journal, Spend};
+use bdvr::journal::{Call, Halt, HaltKind, Journal, Spend};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -77,4 +77,35 @@ fn counts_subagents_and_other_folders() {
     j.read(dir.path(), ID);
     assert_eq!(j.spend().output, 3);
     assert_eq!(j.steps().iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Начал", "Готово"]);
+}
+
+/// Записи настоящих отказов Claude Code 2.1.353.
+#[test]
+fn sees_the_failure_that_cut_the_turn() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let cut = |sec: u32, error: &str, text: &str| {
+        let message =
+            json!({"id": format!("e{sec}"), "model": "<synthetic>", "content": [{"type": "text", "text": text}]});
+        json!({"type": "assistant", "timestamp": format!("2026-12-20T00:00:{sec:02}Z"), "isApiErrorMessage": true,
+               "error": error, "message": message})
+        .to_string()
+            + "\n{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"2026-12-20T00:00:59Z\"}\n"
+    };
+    let mut j = Journal::default();
+    let mut halt = |text: &str| {
+        add(&path, text);
+        j.read(dir.path(), ID);
+        j.pulse().unwrap().halt
+    };
+    let at = |sec: u32| format!("2026-12-20T00:00:{sec:02}Z").parse().unwrap();
+    assert_eq!(halt(&says(1, "m1", &json!({"type": "text", "text": "Работаю"}), 1)), None);
+    let weekly = "You've hit your weekly limit · resets 11am (Asia/Tashkent) · out of usage credits";
+    let until = Some("2026-12-20T06:00:00Z".parse().unwrap());
+    assert_eq!(halt(&cut(2, "rate_limit", weekly)), Some(Halt { kind: HaltKind::Limit, at: at(2), until }));
+    assert_eq!(halt(&result(3, "c1", false)), None, "ход пошёл дальше");
+    let slept = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+    assert_eq!(halt(&cut(4, "server_error", slept)).unwrap().kind, HaltKind::Server);
+    assert_eq!(halt(&cut(5, "unknown", "Request timed out")).unwrap().kind, HaltKind::Server);
+    assert_eq!(halt(&cut(6, "authentication_failed", "Please run /login")).unwrap().kind, HaltKind::Access);
 }

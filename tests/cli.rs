@@ -12,13 +12,20 @@ struct Stand {
     root: PathBuf,
 }
 
-/// bd отдаёт tasks.json. claude --bg закрывает задачу, чей ID — последнее слово команды,
+/// bd отдаёт tasks.json и запоминает, что в него писали. claude --bg закрывает задачу, чей ID — последнее слово команды,
 /// и пишет свои аргументы в calls; сессий в списке нет: они заканчивают сразу.
 const BD: &str = r#"#!/bin/sh
+case "$1" in label|comments) echo "$*" >> "$STAND/written"; exit;; esac
 cat "$STAND/tasks.json"
 "#;
 const CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = agents ]; then cat "$STAND/agents.json"; exit; fi
+if [ "$2" = /usage ]; then
+  echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'; exit
+fi
+if [ "$1" = -p ]; then
+  echo '{"structured_output":{"tasks":[{"id":"shop-1","level":"simple"},{"id":"shop-2","level":"hard"}]},"total_cost_usd":0.03}'; exit
+fi
 printf '%s\n' "$@" "--" >> "$STAND/calls"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
@@ -116,6 +123,9 @@ fn runs_the_group_to_the_end() {
     };
     assert!(rule(&calls[0]).len() > 5);
     assert_eq!(rule(&calls[0]), rule(&calls[1]), "правило у задач одинаково: общий кеш");
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.starts_with("label add shop-1 complexity:simple\nlabel add shop-2 complexity:hard\n"), "{written}");
+    assert!(calls[0].join(" ").contains("--model haiku"), "первая запущена сразу по новой оценке: {:?}", calls[0]);
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     let spend = text(&s.run(&["spend"]));
     assert!(spend.contains("shop-1  $0.50 · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"), "{spend}");
@@ -137,7 +147,7 @@ fn killed_queue_goes_on_without_a_second_session() {
 
     let out = s.run(&["resume", "--detach"]);
     assert!(text(&out).contains("идёт в фоне"), "{}", text(&out));
-    assert!(text(&s.run(&["resume"])).contains("уже ведёт другой"));
+    assert!(text(&s.run(&["run", "--group", "rel"])).contains("уже ведёт другой"));
     assert!(text(&s.run(&["drop", "1"])).contains("передано очереди"));
     s.until(&["log", "1"], "осталась в очереди");
     assert_eq!(s.calls().len(), 1, "вторая сессия той же задачи не нужна");
@@ -154,9 +164,12 @@ fn killed_queue_goes_on_without_a_second_session() {
             .replace(r#""shop-1","status":"open""#, r#""shop-1","status":"closed""#),
     );
     let out = s.run(&["resume"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("передано очереди"), "на паузе она жива и ждёт: {}", text(&out));
+    s.until(&["log"], "всё сделано");
+    s.until(&["status"], "очереди нет");
     assert_eq!(s.calls().len(), 2);
-    assert!(text(&s.run(&["spend"])).contains("сессий 2, $1.00 по прайсу API"));
+    let spend = text(&s.run(&["spend"]));
+    assert!(spend.contains("сессий 2, $1.00 по прайсу API"), "{spend}");
 }
 
 #[test]
@@ -166,6 +179,9 @@ fn failed_launch_stops_the_queue_and_resume_goes_on() {
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     assert!(text(&out).contains("Workspace not trusted"), "{}", text(&out));
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("bdvr retry shop-1") && status.contains("лимит «неделя»: 20% потрачено"), "{status}");
+    assert!(text(&s.run(&["answer", "1", "синий"])).contains("записано; очередь стоит"));
     let again = s.run(&["run", "--group", "rel"]);
     assert!(text(&again).contains("очередь уже есть"), "{}", text(&again));
     fs::remove_file(s.root.join("broken")).unwrap();
@@ -176,10 +192,12 @@ fn failed_launch_stops_the_queue_and_resume_goes_on() {
 fn does_not_start_beside_a_session_of_the_task() {
     let s = Stand::new("beside");
     s.file("agents.json", r#"[{"id":"x1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
-    let out = s.run(&["run", "--group", "rel"]);
-    assert_eq!(out.status.code(), Some(3));
-    assert!(text(&out).contains("уже работает сессия x1"), "{}", text(&out));
-    assert!(s.calls().is_empty());
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["log"], "уже работает сессия x1");
+    let stop = s.run(&["stop"]);
+    assert!(stop.status.success() && text(&stop).contains("очередь забыта"), "{}", text(&stop));
+    assert!(queue.wait().unwrap().success());
+    assert!(text(&s.run(&["status"])).contains("очереди нет") && s.calls().is_empty());
 }
 
 #[test]
@@ -213,11 +231,14 @@ fn light_start_turns_personal_plugins_off() {
     )
     .unwrap();
     let out = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
-    assert!(out.contains(r#"{"enabledPlugins":{"design@m":false}}"#), "{out}");
+    assert!(
+        out.contains(r#""enabledPlugins":{"design@m":false}}"#) && out.contains(r#""Bash(git -C * push *)""#),
+        "{out}"
+    );
     assert!(!out.contains("k3y-value"));
     assert!(!out.contains("bgIsolation"), "в рабочей копии запрет Claude Code не мешает: {out}");
     let alone = text(&s.run(&["run", "--group", "rel", "--dry-run", "--no-branch", "--prompt", "/nobody {id}"]));
-    assert!(alone.contains(r#"{"worktree":{"bgIsolation":"none"}}"#), "иначе сессия не сможет править: {alone}");
+    assert!(alone.contains(r#""worktree":{"bgIsolation":"none"}}"#), "иначе сессия не сможет править: {alone}");
     let unknown = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "/nobody {id}"]));
     assert!(!unknown.contains("enabledPlugins"), "неизвестно, чья команда: плагины не трогаем: {unknown}");
 }

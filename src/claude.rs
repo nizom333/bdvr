@@ -5,10 +5,14 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use jiff::Timestamp;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::engine::State;
 use crate::light;
+use crate::model::Issue;
+use crate::pace::{self, Limits};
 use crate::proc::{self, Cmd};
 
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
@@ -28,7 +32,6 @@ pub struct Claude {
     pub account: Option<PathBuf>,
     pub home: PathBuf,
     pub project: PathBuf,
-    pub model: Option<String>,
     /// Сессии правят саму папку проекта, а не рабочую копию.
     pub in_place: bool,
 }
@@ -45,11 +48,15 @@ pub struct Agent {
     pub cwd: PathBuf,
     pub status: String,
     pub state: String,
+    /// Какой диалог открыт: `permission prompt`, `input needed`…
+    pub waiting_for: String,
 }
 
 impl Agent {
     pub fn state(&self) -> State {
         match self.state.as_str() {
+            // Без диалога это вопрос на словах: ход закончен.
+            "blocked" if self.waiting_for.is_empty() => State::Done,
             "blocked" => State::Waiting,
             "working" => State::Working,
             _ if self.status == "busy" => State::Working,
@@ -64,28 +71,26 @@ impl Agent {
 }
 
 impl Claude {
-    /// Команда запуска сессии задачи `issue`.
-    pub fn launch_cmd(&self, issue: &str, title: &str, prompt: &str, rule: &str) -> Result<Cmd> {
+    /// Команда запуска сессии задачи; без `model` — модель аккаунта.
+    pub fn launch_cmd(&self, is: &Issue, prompt: &str, rule: &str, model: Option<&str>) -> Result<Cmd> {
         check_text(prompt)?;
-        let mut args: Vec<String> = vec!["--bg".into(), "-n".into(), session_name(issue, title)];
+        let mut args: Vec<String> = vec!["--bg".into(), "-n".into(), session_name(&is.id, &is.title)];
         args.extend(["--append-system-prompt".into(), rule.to_owned()]);
         // У каждой сессии были бы свои процессы MCP-серверов человека и их описания в контексте.
         args.extend(["--strict-mcp-config".into(), light::IDLE_TOOLS.into()]);
-        if let Some(settings) = light::settings(&self.account_dir(), &self.project, prompt, self.in_place) {
-            args.extend(["--settings".into(), settings]);
-        }
+        args.extend(["--settings".into(), light::settings(&self.account_dir(), &self.project, prompt, self.in_place)?]);
         args.extend(["--autocompact".into(), COMPACT_AT.into()]);
-        if let Some(model) = &self.model {
+        if let Some(model) = model {
             check_text(model)?;
-            args.extend(["--model".into(), model.clone()]);
+            args.extend(["--model".into(), model.to_owned()]);
         }
         args.push(prompt.to_owned());
         Ok(self.cmd(args))
     }
 
     /// Запускает сессию и возвращает её id.
-    pub fn launch(&self, issue: &str, title: &str, prompt: &str, rule: &str) -> Result<String> {
-        let out = proc::run(&self.launch_cmd(issue, title, prompt, rule)?)?;
+    pub fn launch(&self, is: &Issue, prompt: &str, rule: &str, model: Option<&str>) -> Result<String> {
+        let out = proc::run(&self.launch_cmd(is, prompt, rule, model)?)?;
         session_id(&out)
             .with_context(|| format!("claude не назвал сессию: {}", proc::first_line(&out).unwrap_or("пусто")))
     }
@@ -120,6 +125,35 @@ impl Claude {
         let out = proc::run(&self.cmd(vec!["agents".into(), "--json".into()]))?;
         let all: Vec<Agent> = serde_json::from_str(&out).context("claude agents: непонятный ответ")?;
         Ok(all.into_iter().filter(|a| a.kind == "background").collect())
+    }
+
+    /// Лимиты подписки. Это команда самой программы: до модели она не доходит.
+    pub fn limits(&self, now: Timestamp) -> Result<Limits> {
+        pace::parse(&proc::run(&self.quick(&["/usage"]))?, now)
+    }
+
+    /// Спрашивает модель `model` о проекте, давая только читать; ответ — по схеме `schema`, с
+    /// ценой в долларах.
+    pub fn ask(&self, prompt: &str, schema: &str, model: &str) -> Result<(Value, f64)> {
+        #[derive(Deserialize)]
+        struct Answer {
+            structured_output: Option<Value>,
+            #[serde(default)]
+            total_cost_usd: f64,
+        }
+        let cmd = self.quick(&[prompt, "--model", model, "--tools", "Read,Grep,Glob", "--json-schema", schema]);
+        let out = proc::run(&Cmd { timeout: Duration::from_secs(600), ..cmd })?;
+        let answer: Answer = serde_json::from_str(&out).context("claude -p: непонятный ответ")?;
+        Ok((answer.structured_output.context("claude -p: ответа нет")?, answer.total_cost_usd))
+    }
+
+    /// Короткий запрос без следов: ни сессии в списке, ни журнала, ни хуков.
+    fn quick(&self, args: &[&str]) -> Cmd {
+        let mut all = vec!["-p"];
+        all.extend(args);
+        all.extend(["--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]);
+        all.extend(["--settings", r#"{"disableAllHooks":true}"#]);
+        self.cmd(all.into_iter().map(String::from).collect())
     }
 
     pub fn account_dir(&self) -> PathBuf {

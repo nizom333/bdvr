@@ -1,14 +1,17 @@
 //! Цикл очереди в поддельном мире с виртуальными часами: час работы — миллисекунды.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use bdvr::board::Demand;
 use bdvr::claude::Agent;
 use bdvr::driver::{self, Options, Outcome, World};
-use bdvr::engine::{Engine, Pause, Queue};
+use bdvr::engine::{Engine, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
+use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::model::{Issue, Status};
+use bdvr::pace::{Limits, Span, Window};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -21,8 +24,14 @@ enum Plan {
     ClosesWhenWoken,
     /// Всегда заканчивает, не закрыв.
     NeverCloses,
-    /// Спрашивает человека и стоит; на второй минуте человек ответил.
+    /// Открывает диалог; на пятой минуте человек ответил в самой сессии.
     Asks,
+    /// Пишет вопрос комментарием и заканчивает; после ответа закрывает.
+    Questions,
+    /// На первом ходу упирается в лимит, который сбросится через три часа.
+    Limited,
+    /// Пишет одну запись и молчит.
+    Hangs,
 }
 
 struct Fake {
@@ -37,7 +46,21 @@ struct Fake {
     /// Поручения и секунда, на которой человек их оставил.
     demands: Vec<(i64, Demand)>,
     finished: Vec<String>,
+    pulses: HashMap<String, Pulse>,
+    /// Вопросы без ответа.
+    questions: HashMap<String, String>,
+    answers: Vec<String>,
+    words: Vec<Words>,
+    limits: Limits,
+    retired: Vec<String>,
+    awake: bool,
+    /// Секунды, в которые `bd` не отвечает.
+    tasks_fail: std::ops::Range<i64>,
+    /// claude запускает сессию, но не успевает ответить.
+    slow_launch: bool,
 }
+
+const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
 
 impl Fake {
     fn new(plans: &[Plan]) -> Self {
@@ -55,7 +78,20 @@ impl Fake {
             list_fails: false,
             demands: Vec::new(),
             finished: Vec::new(),
+            pulses: HashMap::new(),
+            questions: HashMap::new(),
+            answers: Vec::new(),
+            words: Vec::new(),
+            limits: Limits::default(),
+            retired: Vec::new(),
+            awake: false,
+            tasks_fail: 0..0,
+            slow_launch: false,
         }
+    }
+
+    fn secs(&self) -> i64 {
+        self.now.duration_since("2026-12-19T12:00:00Z".parse().unwrap()).as_secs()
     }
 
     /// Мир живёт: сессии работают 30 секунд.
@@ -67,21 +103,39 @@ impl Fake {
                 Plan::Closes => true,
                 Plan::ClosesWhenWoken => self.wakes > 0,
                 Plan::NeverCloses => false,
-                Plan::Asks => age >= SignedDuration::from_secs(120),
+                Plan::Asks => age >= SignedDuration::from_mins(5),
+                Plan::Questions => self.words.iter().any(|w| matches!(w, Words::Answer(_) | Words::Hint)),
+                Plan::Limited => self.words.contains(&Words::Halted),
+                Plan::Hangs => continue,
             };
             if agent.state == "done" || age < SignedDuration::from_secs(30) {
                 continue;
             }
             if closes {
                 self.issues[n].status = Status::Closed;
+                (agent.state, agent.waiting_for) = ("done".into(), String::new());
+                continue;
             }
-            agent.state = if matches!(self.plans[n], Plan::Asks) && !closes { "blocked" } else { "done" }.into();
+            match self.plans[n] {
+                Plan::Asks => (agent.state, agent.waiting_for) = ("blocked".into(), "permission prompt".into()),
+                Plan::Limited => {
+                    let until = Some(self.now + SignedDuration::from_hours(3));
+                    let halt = Halt { kind: HaltKind::Limit, at: self.now, until };
+                    let cut = Pulse { last: self.now, halt: Some(halt), micros: 0 };
+                    self.pulses.entry(agent.id.clone()).or_insert(cut);
+                }
+                Plan::Questions => {
+                    self.questions.entry(format!("t-{n}")).or_insert("синий?".into());
+                    agent.state = "done".into();
+                }
+                _ => agent.state = "done".into(),
+            }
         }
     }
 
     fn run(&mut self, parallel: usize) -> (Outcome, Queue) {
         let mut engine = Engine::new(Queue::new(Target::Project, self.now));
-        let out = driver::run(&mut engine, self, Options { parallel, ask: false, alone: false }).unwrap();
+        let out = driver::run(&mut engine, self, Options { parallel, ..OPT }).unwrap();
         (out, engine.queue().clone())
     }
 }
@@ -93,9 +147,12 @@ impl World for Fake {
     fn sleep(&mut self, d: Duration) {
         self.now += SignedDuration::try_from(d).unwrap();
         self.live();
-        assert!(self.now < "2026-12-20T12:00:00Z".parse().unwrap(), "очередь зависла");
+        assert!(self.secs() < 24 * 3600, "очередь зависла");
     }
     fn tasks(&mut self) -> Result<Vec<Issue>> {
+        if self.tasks_fail.contains(&self.secs()) {
+            bail!("bd не отвечает");
+        }
         Ok(self.issues.clone())
     }
     fn agents(&mut self) -> Result<Vec<Agent>> {
@@ -114,10 +171,39 @@ impl World for Fake {
             ..Agent::default()
         };
         self.agents.push((agent, self.now));
+        if matches!(self.plans[id[1..].parse::<usize>()?], Plan::Hangs) {
+            self.pulses.insert(id.clone(), Pulse { last: self.now, halt: None, micros: 0 });
+        }
+        if self.slow_launch {
+            bail!("claude не ответил за 120 с");
+        }
         Ok(id)
     }
+    fn pulse(&mut self, session: &str) -> Option<Pulse> {
+        self.pulses.get(session).cloned()
+    }
+    fn limits(&mut self) -> Result<Limits> {
+        Ok(self.limits.clone())
+    }
+    fn question(&mut self, issue: &str) -> Result<Option<String>> {
+        Ok(self.questions.get(issue).cloned())
+    }
+    fn answer(&mut self, issue: &str, text: &str) -> Result<()> {
+        self.questions.remove(issue);
+        self.answers.push(text.to_owned());
+        Ok(())
+    }
+    fn model(&self, _: &Issue) -> Option<String> {
+        Some("opus".into())
+    }
+    fn started(&mut self, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn keep_awake(&mut self, on: bool) {
+        self.awake = on;
+    }
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>> {
-        let secs = self.now.duration_since("2026-12-19T12:00:00Z".parse().unwrap()).as_secs();
+        let secs = self.secs();
         Ok(self.demands.iter().filter(|(at, _)| *at <= secs).cloned().collect())
     }
     fn settle(&mut self, demand: i64) -> Result<()> {
@@ -129,8 +215,13 @@ impl World for Fake {
         self.finished.push(issue.to_owned());
         Ok(())
     }
-    fn wake(&mut self, _: &str, session: &str) -> Result<String> {
+    fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {
         self.wakes += 1;
+        self.words.push(words.clone());
+        if !self.agents.iter().any(|(a, _)| a.id == session) {
+            let agent = Agent { id: session.into(), name: issue.into(), ..Agent::default() };
+            self.agents.push((agent, self.now));
+        }
         let now = self.now;
         for (a, since) in self.agents.iter_mut().filter(|(a, _)| a.id == session) {
             (a.state, *since) = ("working".into(), now);
@@ -139,6 +230,7 @@ impl World for Fake {
     }
     fn retire(&mut self, session: &str) -> Result<()> {
         self.agents.retain(|(a, _)| a.id != session);
+        self.retired.push(session.to_owned());
         Ok(())
     }
     fn overloaded(&mut self) -> bool {
@@ -171,20 +263,112 @@ fn continues_a_session_that_stopped_halfway() {
 }
 
 #[test]
-fn calls_the_user_when_continuing_does_not_help() {
-    let mut w = Fake::new(&[Plan::NeverCloses]);
+fn parks_the_task_when_continuing_does_not_help() {
+    let mut w = Fake::new(&[Plan::NeverCloses, Plan::Closes]);
     let (out, q) = w.run(1);
-    assert_eq!(out, Outcome::Paused);
-    assert_eq!(q.pause, Some(Pause::SessionEnded { issue: "t-0".into() }));
-    assert_eq!((w.launches, w.wakes), (1, 2));
+    assert_eq!((out, &q.pause), (Outcome::Paused, &Some(Pause::NothingReady)));
+    assert_eq!((q.parked("t-0").map(|p| &p.why), q.done.len()), (Some(&Why::Ended), 1), "вторая сделана");
+    assert_eq!((w.launches, w.wakes), (2, 2));
+    assert!(w.retired.contains(&"s0".into()), "отложенная не держит память");
 }
 
 #[test]
-fn tells_about_a_question_once() {
-    let mut w = Fake::new(&[Plan::Asks]);
-    let (out, _) = w.run(1);
+fn tells_about_a_dialog_once_and_goes_on_beside_it() {
+    let mut w = Fake::new(&[Plan::Asks, Plan::Closes]);
+    let (out, q) = w.run(1);
     assert_eq!((out, w.wakes), (Outcome::Finished, 0));
-    assert_eq!(w.said.iter().filter(|s| s.contains("ждёт вашего ответа")).count(), 1, "{:?}", w.said);
+    assert_eq!(q.done, ["t-1", "t-0"], "вторая не ждала ответа");
+    assert_eq!(w.said.iter().filter(|s| s.contains("claude attach s0")).count(), 1, "{:?}", w.said);
+    assert_eq!(w.retired, ["s1", "s0"], "сессию с открытым диалогом не закрывают");
+}
+
+#[test]
+fn answer_goes_to_the_session_that_asked() {
+    let mut w = Fake::new(&[Plan::Questions, Plan::Closes]);
+    w.demands = vec![(1000, Demand::Answer { issue: "t-0".into(), text: "синий".into() })];
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done.len()), (Outcome::Finished, 2));
+    assert_eq!((w.words, w.answers), (vec![Words::Answer("синий".into())], vec!["синий".to_owned()]));
+    assert!(w.said.iter().any(|s| s.contains("спрашивает: синий?")), "{:?}", w.said);
+}
+
+#[test]
+fn answer_left_in_the_comments_is_noticed() {
+    let mut w = Fake::new(&[Plan::Questions]);
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    w.demands = vec![(600, Demand::Pause)];
+    assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Paused);
+    w.questions.remove("t-0");
+    w.issues[0].comment_count = 2;
+    engine.resume();
+    assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Finished);
+    assert_eq!(w.words, [Words::Hint], "чьи это слова, неизвестно");
+}
+
+#[test]
+fn night_goes_on_after_the_limit_resets() {
+    let mut w = Fake::new(&[Plan::Limited, Plan::Closes]);
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done), (Outcome::Finished, vec!["t-0".to_owned(), "t-1".into()]));
+    assert_eq!((w.launches, w.words), (2, vec![Words::Halted]));
+    assert!(w.now > "2026-12-19T15:00:00Z".parse().unwrap());
+}
+
+#[test]
+fn says_when_a_session_goes_quiet_then_gives_its_place() {
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    w.demands = vec![(2 * 3600, Demand::Stop)];
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done), (Outcome::Stopped, vec!["t-1".to_owned()]));
+    let said = |what: &str| w.said.iter().filter(|s| s.contains(what)).count();
+    assert_eq!((said("полчаса ничего не пишет"), said("час ничего не пишет")), (1, 1), "{:?}", w.said);
+    assert!(!w.retired.contains(&"s0".into()), "вдруг там долгая команда");
+}
+
+#[test]
+fn spent_limit_delays_new_tasks_and_pace_only_when_asked() {
+    for (used, pace, starts_at) in [(100.0, false, 3600), (60.0, false, 0), (60.0, true, 1800)] {
+        let mut w = Fake::new(&[Plan::Closes]);
+        // До конца пятичасового окна час: по времени прошло 80%.
+        let resets = w.now + SignedDuration::from_hours(if pace { 4 } else { 1 });
+        w.limits = Limits(vec![Window { span: Span::Session, model: None, used, resets }]);
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        driver::run(&mut engine, &mut w, Options { pace, ..OPT }).unwrap();
+        assert!(w.secs() >= starts_at && (starts_at > 0 || w.secs() < 300), "{used} {pace}: {}", w.secs());
+        assert_eq!(w.said.iter().filter(|s| s.contains("лимит")).count(), usize::from(starts_at > 0), "{:?}", w.said);
+    }
+}
+
+#[test]
+fn failed_reading_does_not_end_the_queue() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.tasks_fail = 20..200;
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done.len()), (Outcome::Finished, 2));
+    assert_eq!(w.said.iter().filter(|s| s.contains("bd не отвечает")).count(), 1, "{:?}", w.said);
+}
+
+#[test]
+fn session_of_a_failed_launch_is_found() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.slow_launch = true;
+    let (out, _) = w.run(1);
+    assert_eq!((out, w.launches), (Outcome::Finished, 1), "{:?}", w.said);
+}
+
+#[test]
+fn paused_queue_waits_for_the_word_and_lets_the_computer_sleep() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.demands = vec![(10, Demand::Pause), (5000, Demand::Resume { parallel: Some(2) })];
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    let out = driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
+    assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2));
+    assert!(w.secs() > 5000, "{:?}", w.said);
+
+    let mut w = Fake::new(&[Plan::Questions]);
+    w.demands = vec![(900, Demand::Stop)];
+    assert_eq!(w.run(1).0, Outcome::Stopped);
+    assert!(!w.awake, "ждём только человека: компьютер может спать");
 }
 
 #[test]
@@ -192,7 +376,7 @@ fn does_not_start_blind() {
     let mut w = Fake::new(&[Plan::Closes]);
     w.list_fails = true;
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
-    assert!(driver::run(&mut engine, &mut w, Options { parallel: 1, ask: false, alone: false }).is_err());
+    assert!(driver::run(&mut engine, &mut w, OPT).is_err());
     assert_eq!(w.launches, 0);
 }
 

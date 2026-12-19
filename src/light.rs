@@ -13,11 +13,26 @@ use serde::{Deserialize, Serialize};
 pub const IDLE_TOOLS: &str =
     "--disallowedTools=Artifact,Workflow,ReportFindings,ScheduleWakeup,EnterWorktree,ExitWorktree";
 
+/// Команды, которые выносят работу наружу: в ветку и на сервера человека сессия сама ничего не
+/// отправляет, Claude Code спросит. Это защита от ошибки, а не от умысла: скрипт её обойдёт.
+const ASK: [&str; 9] = [
+    "Bash(git push)",
+    "Bash(git push *)",
+    "Bash(git -C * push *)",
+    "Bash(git -c * push *)",
+    "Bash(gh pr create *)",
+    "Bash(gh pr merge *)",
+    "Bash(gh release *)",
+    "Bash(npm publish)",
+    "Bash(npm publish *)",
+];
+
 /// Плагины, которые остаются всегда: защитные хуки.
 const KEEP: [&str; 1] = ["security-guidance"];
 
 #[derive(Serialize)]
 struct Overrides {
+    permissions: Permissions,
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree: Option<Worktree>,
     #[serde(rename = "enabledPlugins", skip_serializing_if = "BTreeMap::is_empty")]
@@ -27,20 +42,22 @@ struct Overrides {
 }
 
 #[derive(Serialize)]
+struct Permissions {
+    ask: [&'static str; 9],
+}
+
+#[derive(Serialize)]
 struct Worktree {
     #[serde(rename = "bgIsolation")]
     isolation: &'static str,
 }
 
-/// Значение `--settings` для сессии с командой `prompt`; `None` — менять нечего. `in_place` —
-/// сессия правит саму папку проекта: без разрешения Claude Code фоновой этого не даёт.
-pub fn settings(account: &Path, project: &Path, prompt: &str, in_place: bool) -> Option<String> {
+/// Значение `--settings` для сессии с командой `prompt`. `in_place` — сессия правит саму папку
+/// проекта: без разрешения Claude Code фоновой этого не даёт.
+pub fn settings(account: &Path, project: &Path, prompt: &str, in_place: bool) -> serde_json::Result<String> {
     let worktree = in_place.then_some(Worktree { isolation: "none" });
     let (plugins, skills) = idle(account, project, prompt).unwrap_or_default();
-    if worktree.is_none() && plugins.is_empty() && skills.is_empty() {
-        return None;
-    }
-    serde_json::to_string(&Overrides { worktree, plugins, skills }).ok()
+    serde_json::to_string(&Overrides { permissions: Permissions { ask: ASK }, worktree, plugins, skills })
 }
 
 type Idle = (BTreeMap<String, bool>, BTreeMap<String, &'static str>);

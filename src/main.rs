@@ -1,9 +1,10 @@
 //! Команды `bdvr` — первый клиент ядра.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, ExitCode, Stdio};
+use std::process::{self, Child, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -11,11 +12,14 @@ use anyhow::{Context, Result, bail, ensure};
 use bdvr::board::{Board, Demand, Total};
 use bdvr::claude::{self, Agent, Claude};
 use bdvr::driver::{self, Options, Outcome, World};
-use bdvr::engine::{Engine, Pause, Queue};
+use bdvr::engine::{Engine, Queue, Words};
 use bdvr::forest::{Forest, Target};
-use bdvr::journal::Journal;
-use bdvr::model::Issue;
+use bdvr::journal::{Journal, Pulse};
+use bdvr::model::{HUMAN_LABEL, Issue};
+use bdvr::pace::Limits;
 use bdvr::proc::{self, Cmd};
+use bdvr::rate::{self, Level};
+use bdvr::words::{self, dollars};
 use bdvr::{bd, machine, rules};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
@@ -27,6 +31,12 @@ const WAITS: u8 = 3;
 
 /// Запись доски: как вести очередь.
 const HOW: &str = "how";
+
+/// Запись доски: лимиты подписки и когда их узнали.
+const LIMITS: &str = "limits";
+
+/// Сколько раз по 200 мс ждать, пока очередь остановится.
+const STOP_TRIES: u32 = 150;
 
 /// Сколько событий показывает `bdvr log`.
 const LOG: u32 = 50;
@@ -59,7 +69,7 @@ enum Command {
         #[arg(short, long, conflicts_with = "dry_run")]
         detach: bool,
     },
-    /// Продолжить очередь, которая встала, — с теми же настройками
+    /// Продолжить очередь, которая встала, и вернуть всё, что застряло
     Resume {
         /// Сколько задач делать сразу
         #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3))]
@@ -67,7 +77,14 @@ enum Command {
         /// Вести очередь в фоне: терминал можно закрыть
         #[arg(short, long)]
         detach: bool,
+        /// На паузе ждать поручений, а не выходить
+        #[arg(long, hide = true)]
+        stay: bool,
     },
+    /// Ответить на вопрос задачи
+    Answer { issue: String, text: String },
+    /// Вернуть отложенную задачу в работу
+    Retry { issue: String },
     /// Попросить очередь встать; сессии продолжат работать
     Pause,
     /// Показать очередь
@@ -110,7 +127,7 @@ struct How {
     /// Команда сессии; {id} — задача
     #[arg(long, default_value = "/bdv-implement {id}")]
     prompt: String,
-    /// Модель сессий; по умолчанию — модель аккаунта
+    /// Модель всех сессий; по умолчанию — по сложности задачи (haiku, sonnet, opus)
     #[arg(long)]
     model: Option<String>,
     /// Общая ветка готовых задач; по умолчанию — ИМЯ-integration
@@ -119,6 +136,21 @@ struct How {
     /// Без общей ветки: по одной задаче, прямо в папке проекта
     #[arg(long)]
     no_branch: bool,
+    /// Не начинать новых задач, пока лимит подписки тратится быстрее времени
+    #[arg(long)]
+    #[serde(default)]
+    pace: bool,
+    /// Отложить задачу, которая стоит больше: доллары по прайсу API
+    #[arg(long, default_value_t = CAP, value_name = "ДОЛЛАРЫ")]
+    #[serde(default = "cap")]
+    cap: u32,
+}
+
+/// Потолок цены задачи: из четырёхсот сессий ai-getaway дороже были единицы.
+const CAP: u32 = 40;
+
+fn cap() -> u32 {
+    CAP
 }
 
 fn main() -> ExitCode {
@@ -160,10 +192,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 drop(lock);
                 return in_background(&project, &world.board);
             }
-            return drive(Engine::new(queue), world, &how);
+            return drive(Engine::new(queue), world, &how, false);
         }
-        Command::Resume { parallel, detach } => {
+        Command::Resume { parallel, detach, stay } => {
             let board = Board::open(&root, &project)?;
+            if board.running() {
+                board.demand(&Demand::Resume { parallel })?;
+                println!("передано очереди: она идёт дальше");
+                return Ok(ExitCode::SUCCESS);
+            }
             let lock = board.lock()?;
             let queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
             let mut how: How = board.note(HOW)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
@@ -175,13 +212,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return in_background(&project, &board);
             }
             // Пауза, которую просили до остановки, уже не нужна.
-            for (id, _) in board.demands()?.iter().filter(|(_, d)| *d == Demand::Pause) {
+            for (id, _) in board.demands()?.iter().filter(|(_, d)| matches!(d, Demand::Pause | Demand::Stop)) {
                 board.settle(*id)?;
             }
             let world = Real::new(&project, &home, board, &how, &queue.target)?;
             let mut engine = Engine::new(queue);
             engine.resume();
-            return drive(engine, world, &how);
+            return drive(engine, world, &how, stay);
         }
         Command::Pause => {
             let board = Board::open(&root, &project)?;
@@ -189,11 +226,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
             board.demand(&Demand::Pause)?;
             println!("очередь встанет через пару секунд; сессии продолжат работать");
         }
+        Command::Answer { issue, text } => {
+            let board = Board::open(&root, &project)?;
+            let issue = find(&project, &issue)?;
+            pass(&board, &Demand::Answer { issue, text })?;
+        }
+        Command::Retry { issue } => {
+            let board = Board::open(&root, &project)?;
+            let issue = find(&project, &issue)?;
+            pass(&board, &Demand::Retry { issue })?;
+        }
         Command::Status { json } => {
             let board = Board::open(&root, &project)?;
             match board.queue()? {
                 Some(q) if json => println!("{}", serde_json::to_string_pretty(&q)?),
-                Some(q) => show_queue(&q, board.running()),
+                Some(q) => {
+                    show_queue(&q, board.running());
+                    show_limits(&board)?;
+                }
                 None if json => println!("null"),
                 None => println!("очереди нет"),
             }
@@ -205,7 +255,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Spend => {
             let board = Board::open(&root, &project)?;
             let account = claude::account_from_env(&home);
-            show_spend(&board, &Claude { account, home, project, model: None, in_place: false })?;
+            show_spend(&board, &Claude { account, home, project, in_place: false })?;
         }
         Command::Drop { issue } => {
             let board = Board::open(&root, &project)?;
@@ -224,12 +274,41 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Stop => {
             let board = Board::open(&root, &project)?;
-            let _lock = board.lock().context("сначала остановите её: bdvr pause")?;
+            if board.running() {
+                board.demand(&Demand::Stop)?;
+                // Она прочтёт поручение после шага, а запуск сессии бывает долгим.
+                for _ in 0..STOP_TRIES {
+                    if !board.running() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                if board.running() {
+                    println!("передано: очередь закончит шаг и остановится");
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+            let _lock = board.lock()?;
             board.clear()?;
             println!("очередь забыта");
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Передаёт поручение очереди; если её никто не ведёт — она прочтёт его, когда продолжится.
+fn pass(board: &Board, demand: &Demand) -> Result<()> {
+    ensure!(board.queue()?.is_some(), "очереди нет");
+    board.demand(demand)?;
+    println!(
+        "{}",
+        if board.running() {
+            "передано очереди"
+        } else {
+            "записано; очередь стоит: bdvr resume"
+        }
+    );
+    Ok(())
 }
 
 /// Задача по её номеру, можно коротко.
@@ -244,7 +323,7 @@ fn in_background(project: &Path, board: &Board) -> Result<ExitCode> {
     let mut child = process::Command::new(std::env::current_exe()?)
         .arg("-C")
         .arg(project)
-        .arg("resume")
+        .args(["resume", "--stay"])
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
@@ -265,9 +344,16 @@ fn in_background(project: &Path, board: &Board) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn drive(mut engine: Engine, mut world: Real, how: &How) -> Result<ExitCode> {
+fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<ExitCode> {
     world.save(engine.queue())?;
-    let opt = Options { parallel: how.parallel.into(), ask: how.ask, alone: how.no_branch };
+    let opt = Options {
+        parallel: how.parallel.into(),
+        ask: how.ask,
+        alone: how.no_branch,
+        pace: how.pace,
+        cap: u64::from(how.cap) * 1_000_000,
+        stay,
+    };
     let outcome = match driver::run(&mut engine, &mut world, opt) {
         Ok(o) => o,
         Err(e) => {
@@ -283,12 +369,11 @@ fn drive(mut engine: Engine, mut world: Real, how: &How) -> Result<ExitCode> {
             world.board.clear()?;
             ExitCode::SUCCESS
         }
-        Outcome::Paused => {
-            if let Some(why) = &engine.queue().pause {
-                world.board.tell(Timestamp::now(), None, &format!("очередь встала: {}", explain(why)))?;
-            }
-            ExitCode::from(WAITS)
+        Outcome::Stopped => {
+            world.board.clear()?;
+            ExitCode::SUCCESS
         }
+        Outcome::Paused => ExitCode::from(WAITS),
     })
 }
 
@@ -355,10 +440,6 @@ fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn dollars(micros: u64) -> f64 {
-    micros as f64 / 1e6
-}
-
 /// Расход задач. Итог незаконченной сессии обновляется из её журнала.
 fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     for r in board.runs(Timestamp::UNIX_EPOCH)?.iter().filter(|r| r.ended.is_none()) {
@@ -399,6 +480,9 @@ fn measure(board: &Board, claude: &Claude, session: &str, ended: Option<Timestam
 }
 
 fn show_queue(q: &Queue, running: bool) {
+    for p in &q.parked {
+        println!("{}: {}", p.issue, plain(&words::parked(p)));
+    }
     for j in &q.jobs {
         let state = if j.stopped { "остановлена" } else { "в работе" };
         println!("{}: {state}, сессия {}", j.issue, j.session.as_deref().unwrap_or("—"));
@@ -409,43 +493,41 @@ fn show_queue(q: &Queue, running: bool) {
     match &q.pause {
         None if running => {}
         None => println!("очередь никто не ведёт. Продолжить: bdvr resume"),
-        Some(why) => println!("очередь стоит: {}", explain(why)),
+        Some(why) => println!("очередь стоит: {}", words::pause(why)),
     }
 }
 
-/// Что случилось и что сделать человеку.
-fn explain(why: &Pause) -> String {
-    match why {
-        Pause::User => "вы поставили её на паузу. Дальше: bdvr resume".into(),
-        Pause::Stopped => "агента остановили. Продолжить его: bdvr resume".into(),
-        Pause::SessionEnded { issue } => {
-            format!(
-                "сессия {issue} раз за разом заканчивает, а задача открыта. Посмотрите её; bdvr resume продолжит ту же сессию"
-            )
-        }
-        Pause::NothingReady => "открытые задачи ждут другие задачи или человека. Смотрите bdvr next".into(),
-        Pause::LaunchFailed { issue, error } => format!("{issue} не запустилась: {error}. Повторить: bdvr resume"),
-        Pause::LaunchLost { issue } => {
-            format!("bdvr закрылся посреди запуска {issue}. Проверьте claude agents, затем bdvr resume")
-        }
-        Pause::TooManyLaunches { issue } => {
-            format!(
-                "{issue} запускали несколько раз, а она всё открыта: похоже, ей нужны вы. Убрать её: bdvr drop {issue}; попробовать ещё: bdvr resume"
-            )
-        }
-        Pause::TargetGone => "эпика или группы больше нет. Забыть очередь: bdvr stop".into(),
-        Pause::Busy { issue, by } => format!("над {issue} уже работает сессия {by}. Когда закончит: bdvr resume"),
-        Pause::HasSession { issue } => format!("у {issue} уже есть сессия. Начать новую: bdvr resume"),
-        Pause::Ask { issue } => format!("следующая — {issue}. Начать: bdvr resume"),
+/// Сколько лимита потрачено и сколько его прошло по времени.
+fn show_limits(board: &Board) -> Result<()> {
+    let Some((at, limits)) = board.note::<(Timestamp, Limits)>(LIMITS)? else { return Ok(()) };
+    for w in limits.0.iter().filter(|w| w.resets > Timestamp::now()) {
+        println!(
+            "лимит «{}»: {:.0}% потрачено, {:.0}% времени прошло, сброс {} (на {})",
+            w.name(),
+            w.used,
+            w.line(Timestamp::now()),
+            words::clock(w.resets),
+            words::clock(at)
+        );
     }
+    Ok(())
 }
 
 /// Настоящий мир: bd, claude и диск.
 struct Real {
     claude: Claude,
     board: Board,
+    target: Target,
     prompt: String,
     rule: String,
+    /// Модель, которую назвал человек.
+    model: Option<String>,
+    /// Оценить сложность не вышло: второй раз не спрашиваем.
+    unrated: bool,
+    /// Журналы сессий с их полными id.
+    journals: HashMap<String, (String, Journal)>,
+    /// `caffeinate`, пока есть работа.
+    awake: Option<Child>,
 }
 
 impl Real {
@@ -462,17 +544,44 @@ impl Real {
                 account: claude::account_from_env(home),
                 home: home.to_owned(),
                 project: project.to_owned(),
-                model: how.model.clone(),
                 in_place: how.no_branch,
             },
             board,
+            target: target.clone(),
             prompt: how.prompt.clone(),
             rule: rules::session(project, into.as_deref()),
+            model: how.model.clone(),
+            unrated: false,
+            journals: HashMap::new(),
+            awake: None,
         })
     }
 
     fn prompt(&self, issue: &str) -> String {
         self.prompt.replace("{id}", issue)
+    }
+
+    /// Узнаёт сложность задачи `issue` и заодно остальных задач очереди без метки: одна
+    /// короткая сессия читает, метки ставим мы.
+    fn rate(&mut self, issue: &str) -> Result<Option<Level>> {
+        let all = bd::list(&self.claude.project)?;
+        let forest = Forest::new(all);
+        let set = forest.set(&self.target).map(|s| s.0).unwrap_or_default();
+        let mut tasks: Vec<&Issue> = set
+            .iter()
+            .filter(|r| !r.closed)
+            .filter_map(|r| forest.get(&r.id))
+            .filter(|is| Level::of(is).is_none() && !is.labels.iter().any(|l| l == HUMAN_LABEL))
+            .collect();
+        tasks.sort_by_key(|is| is.id != issue);
+        tasks.truncate(rate::BATCH);
+        let (answer, cost) = self.claude.ask(&rate::prompt(&tasks), rate::SCHEMA, rate::MODEL)?;
+        let levels = rate::parse(answer, &tasks)?;
+        for (id, level) in &levels {
+            bd::label(&self.claude.project, id, &level.label())?;
+        }
+        self.say(None, &format!("сложность оценена: задач {}, ${cost:.2}", levels.len()));
+        Ok(levels.get(issue).copied())
     }
 
     fn show_first(&self, forest: &Forest, target: &Target) -> Result<ExitCode> {
@@ -481,7 +590,7 @@ impl Real {
             println!("готовых задач нет");
             return Ok(ExitCode::from(WAITS));
         };
-        let cmd = self.claude.launch_cmd(&is.id, &is.title, &self.prompt(&is.id), &self.rule)?;
+        let cmd = self.claude.launch_cmd(is, &self.prompt(&is.id), &self.rule, self.model(is).as_deref())?;
         println!("{}", cmd.program);
         for a in &cmd.args {
             println!("  {a}");
@@ -508,16 +617,54 @@ impl World for Real {
     }
 
     fn launch(&mut self, is: &Issue) -> Result<String> {
-        let session = self.claude.launch(&is.id, &is.title, &self.prompt(&is.id), &self.rule)?;
-        self.board.started(&session, &is.id, Timestamp::now())?;
-        Ok(session)
+        let mut model = self.model(is);
+        if model.is_none() && !self.unrated {
+            match self.rate(&is.id) {
+                Ok(level) => model = level.map(|l| l.model().to_owned()),
+                Err(e) => {
+                    self.unrated = true;
+                    self.say(None, &format!("{e:#}. Задачи без метки сложности пойдут на модели аккаунта"));
+                }
+            }
+        }
+        self.claude.launch(is, &self.prompt(&is.id), &self.rule, model.as_deref())
     }
 
-    fn wake(&mut self, issue: &str, session: &str) -> Result<String> {
-        let words = format!("Continue the task {issue} from where you stopped and finish it.");
-        let session = self.claude.wake(session, &words)?;
-        self.board.started(&session, issue, Timestamp::now())?;
-        Ok(session)
+    fn model(&self, is: &Issue) -> Option<String> {
+        self.model.clone().or_else(|| Level::of(is).map(|l| l.model().to_owned()))
+    }
+
+    fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {
+        self.claude.wake(session, &words::wake(issue, words))
+    }
+
+    fn started(&mut self, issue: &str, session: &str) -> Result<()> {
+        self.board.started(session, issue, Timestamp::now())
+    }
+
+    fn pulse(&mut self, session: &str) -> Option<Pulse> {
+        if !self.journals.contains_key(session) {
+            let full = self.claude.full_id(session)?;
+            self.journals.insert(session.to_owned(), (full, Journal::default()));
+        }
+        let (full, journal) = self.journals.get_mut(session)?;
+        journal.read(&self.claude.account_dir(), full);
+        journal.pulse()
+    }
+
+    fn limits(&mut self) -> Result<Limits> {
+        let now = Timestamp::now();
+        let limits = self.claude.limits(now)?;
+        self.board.put(LIMITS, &(now, &limits))?;
+        Ok(limits)
+    }
+
+    fn question(&mut self, issue: &str) -> Result<Option<String>> {
+        bd::question(&self.claude.project, issue)
+    }
+
+    fn answer(&mut self, issue: &str, text: &str) -> Result<()> {
+        bd::answer(&self.claude.project, issue, text)
     }
 
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>> {
@@ -535,7 +682,21 @@ impl World for Real {
     }
 
     fn retire(&mut self, session: &str) -> Result<()> {
+        measure(&self.board, &self.claude, session, None)?;
+        self.journals.remove(session);
         self.claude.stop(session)
+    }
+
+    fn keep_awake(&mut self, on: bool) {
+        if on && self.awake.is_none() {
+            // -w: закончится вместе с нами, даже если нас убьют. Не запустился — просто уснём.
+            let pid = process::id().to_string();
+            self.awake = process::Command::new("caffeinate").args(["-i", "-w", &pid]).stdin(Stdio::null()).spawn().ok();
+        } else if !on && let Some(mut child) = self.awake.take() {
+            // Мог закончиться и сам.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     fn overloaded(&mut self) -> bool {

@@ -4,9 +4,11 @@
 use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
-    CLOSED_HOLD, Decision, Engine, LAUNCH_GRACE, MAX_LAUNCHES, MAX_NUDGES, Pause, QUIET, Queue, Session, State, View,
+    CLOSED_HOLD, Decision, Engine, LAUNCH_GRACE, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Pause, QUIET, Queue, SILENCE,
+    Session, State, View, Why, Words,
 };
 use bdvr::forest::{Forest, Target};
+use bdvr::journal::{Halt, HaltKind, Pulse};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -50,9 +52,12 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         parallel,
         ask: false,
         hold: false,
-        busy: HashMap::new(),
+        later: HashSet::new(),
         idle: HashSet::new(),
         alone: false,
+        pulses: HashMap::new(),
+        awake: t(0),
+        cap: 40_000_000,
     }
 }
 
@@ -81,6 +86,38 @@ fn fill(e: &mut Engine, v: &View) -> Vec<String> {
 
 fn jobs(e: &Engine) -> Vec<&str> {
     e.queue().jobs.iter().map(|j| j.issue.as_str()).collect()
+}
+
+fn wake(issue: &str, words: Words) -> Decision {
+    Decision::Wake { issue: issue.into(), session: format!("q{issue}"), words }
+}
+
+fn state(id: &str, state: State) -> Option<Vec<Session>> {
+    Some(vec![Session { id: id.into(), state }])
+}
+
+/// Журнал сессии: последняя запись, отказ и цена.
+fn pulse(last: Timestamp, halt: Option<(HaltKind, Option<Timestamp>)>, micros: u64) -> Pulse {
+    Pulse { last, halt: halt.map(|(kind, until)| Halt { kind, at: last, until }), micros }
+}
+
+fn with<'a>(v: View<'a>, session: &str, p: Pulse) -> View<'a> {
+    View { pulses: HashMap::from([(session.to_owned(), p)]), ..v }
+}
+
+/// Отвечает движку, что вопросов у задачи нет.
+fn step(e: &mut Engine, v: &View) -> Decision {
+    match e.step(v) {
+        Decision::ReadTalk { issue } => {
+            e.talk(&issue, None);
+            e.step(v)
+        }
+        d => d,
+    }
+}
+
+fn why<'a>(e: &'a Engine, issue: &str) -> Option<&'a Why> {
+    e.queue().parked(issue).map(|p| &p.why)
 }
 
 fn pause(e: &Engine) -> Option<&Pause> {
@@ -150,7 +187,7 @@ fn deleted_task_frees_the_place() {
 }
 
 #[test]
-fn ended_session_of_an_open_task_calls_the_user() {
+fn ended_session_of_an_open_task_is_parked() {
     let mut e = engine();
     let f = pair("in_progress", "open");
     fill(&mut e, &view(&pair("open", "open"), t(0), 1));
@@ -161,21 +198,20 @@ fn ended_session_of_an_open_task_calls_the_user() {
     let mut v = view(&f, gone, 1);
     v.listed = t(5);
     assert_eq!(e.step(&v), Decision::ReloadTasks, "закрытие могло не дойти");
-    let wake = Decision::Wake { issue: "a".into(), session: "qa".into() };
     let mut now = gone;
     for _ in 0..MAX_NUDGES {
         now += SignedDuration::from_secs(1);
         e.sessions(busy(&[]), now);
-        assert_eq!(e.step(&view(&f, now, 1)), wake);
+        assert_eq!(step(&mut e, &view(&f, now, 1)), wake("a", Words::GoOn));
         e.launched("a", "qa".into(), now);
         now += LAUNCH_GRACE;
     }
     e.sessions(busy(&[]), now);
-    assert_eq!(e.step(&view(&f, now, 1)), Decision::Paused);
-    assert_eq!(pause(&e), Some(&Pause::SessionEnded { issue: "a".into() }));
+    assert_eq!(step(&mut e, &view(&f, now, 1)), Decision::Paused, "b ждёт a: больше брать нечего");
+    assert_eq!((why(&e, "a"), pause(&e)), (Some(&Why::Ended), Some(&Pause::NothingReady)));
     e.resume();
     e.sessions(busy(&[]), now);
-    assert_eq!(e.step(&view(&f, now, 1)), wake, "человек разрешил ещё");
+    assert_eq!(step(&mut e, &view(&f, now, 1)), wake("a", Words::GoOn), "человек разрешил ещё");
 }
 
 #[test]
@@ -183,23 +219,202 @@ fn finished_turn_is_continued_after_a_quiet_minute() {
     let mut e = engine();
     let f = pair("in_progress", "open");
     fill(&mut e, &view(&pair("open", "open"), t(0), 1));
-    let done = || Some(vec![Session { id: "qa".into(), state: State::Done }]);
+    let done = || state("qa", State::Done);
     e.sessions(done(), t(60));
     assert_eq!(e.step(&view(&f, t(60), 1)), Decision::Wait, "с ней мог говорить человек");
     let later = t(60) + QUIET;
     e.sessions(done(), later);
-    assert_eq!(e.step(&view(&f, later, 1)), Decision::Wake { issue: "a".into(), session: "qa".into() });
+    assert_eq!(e.step(&view(&f, later, 1)), Decision::ReadTalk { issue: "a".into() }, "спросившего не торопим");
+    e.talk("a", None);
+    assert_eq!(e.step(&view(&f, later, 1)), wake("a", Words::GoOn));
 }
 
 #[test]
-fn question_to_the_user_is_not_an_end() {
+fn question_gives_the_place_to_the_next_task() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    e.sessions(state("qa", State::Done), t(60));
+    e.step(&view(&f, t(60), 1));
+    let now = t(60) + QUIET;
+    assert_eq!(e.step(&view(&f, now, 1)), Decision::ReadTalk { issue: "a".into() });
+    e.talk("a", Some("синий?".into()));
+    assert_eq!(e.step(&view(&f, now, 1)), launch("b"));
+    e.launched("b", "qb".into(), now);
+    assert_eq!(why(&e, "a"), Some(&Why::Question { text: "синий?".into() }));
+    assert!(!e.retry("a"), "ей нужен ответ, а не ещё одна попытка");
+
+    // Ответ ждёт места, а не новой задачи.
+    assert!(e.answered("a", Words::Answer("да".into())) && !e.answered("a", Words::Hint));
+    let f = wide(&[("a", "in_progress"), ("b", "closed")]);
+    e.sessions(busy(&[]), now);
+    assert_eq!(e.step(&view(&f, now, 1)), wake("a", Words::Answer("да".into())), "начатая — раньше новых");
+}
+
+#[test]
+fn open_dialog_is_parked_and_comes_back_when_answered() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    e.sessions(state("qa", State::Waiting), t(60));
+    assert_eq!(e.step(&view(&f, t(60), 1)), Decision::Wait, "человек мог отвечать прямо сейчас");
+    assert_eq!(fill(&mut e, &view(&f, t(60) + QUIET, 1)), ["b"]);
+    assert_eq!(why(&e, "a"), Some(&Why::Dialog));
+    e.sessions(busy(&["qa", "qb"]), t(300));
+    e.step(&view(&f, t(300), 1));
+    assert_eq!((jobs(&e), why(&e, "a")), (vec!["b", "a"], None), "сессия жива: её не будят, а берут обратно");
+}
+
+#[test]
+fn open_dialogs_do_not_eat_the_memory() {
+    let mut e = engine();
+    let f = wide(&[]);
+    let mut now = t(0);
+    for id in ["qa", "qb", "qc"] {
+        assert_eq!(fill(&mut e, &view(&f, now, 1)).len(), 1);
+        now += SignedDuration::from_mins(1);
+        let all = ["qa", "qb", "qc"].map(|id| Session { id: id.into(), state: State::Waiting });
+        e.sessions(Some(all.to_vec()), now);
+        e.step(&view(&f, now, 1));
+        now += QUIET;
+        assert!(why(&e, &id[1..]).is_none());
+    }
+    e.step(&view(&f, now, 1));
+    assert_eq!((e.queue().parked.len(), jobs(&e).len()), (3, 0), "три открытые сессии — предел при одной задаче");
+    assert_eq!(e.step(&view(&f, now, 1)), Decision::Wait);
+}
+
+#[test]
+fn limit_holds_everybody_until_the_reset() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    let reset = t(3600);
+    let cut = pulse(t(100), Some((HaltKind::Limit, Some(reset))), 0);
+    e.sessions(busy(&["qa"]), t(110)); // Claude Code показывает оборванную занятой
+    assert_eq!(e.step(&with(view(&f, t(110), 1), "qa", cut.clone())), Decision::Wait);
+    assert_eq!(e.step(&with(view(&f, t(100) + QUIET, 1), "qa", cut)), Decision::Wait, "новых тоже не запускаем");
+    let until = reset + SignedDuration::from_mins(1);
+    assert_eq!(why(&e, "a"), Some(&Why::Limit { until }));
+    assert_eq!(e.step(&view(&f, until - SignedDuration::from_secs(1), 1)), Decision::Wait);
+    e.sessions(busy(&[]), until);
+    assert_eq!(e.step(&view(&f, until, 1)), wake("a", Words::Halted), "начатая — раньше новых");
+    assert!(e.queue().nudges.is_empty() && pause(&e).is_none());
+}
+
+#[test]
+fn old_halt_does_not_count_after_the_wake() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    let cut = pulse(t(100), Some((HaltKind::Limit, None)), 0);
+    e.step(&with(view(&f, t(200), 1), "qa", cut.clone()));
+    let until = t(100) + SignedDuration::from_mins(30);
+    assert_eq!(why(&e, "a"), Some(&Why::Limit { until }), "срок неизвестен: пробуем через полчаса");
+    e.sessions(busy(&[]), until);
+    assert_eq!(e.step(&view(&f, until, 1)), wake("a", Words::Halted));
+    e.launched("a", "qa".into(), until);
+    assert_eq!(e.step(&with(view(&f, until + QUIET, 1), "qa", cut)), Decision::Wait);
+    assert_eq!(jobs(&e), ["a"]);
+}
+
+#[test]
+fn server_failures_are_retried_less_and_less_often() {
     let mut e = engine();
     let f = pair("in_progress", "open");
     fill(&mut e, &view(&pair("open", "open"), t(0), 1));
-    for now in [t(60), t(7200)] {
-        e.sessions(Some(vec![Session { id: "qa".into(), state: State::Waiting }]), now);
-        assert_eq!(e.step(&view(&f, now, 1)), Decision::Wait);
+    let mut now = t(0);
+    let mut waits = Vec::new();
+    for _ in 0..MAX_HALTS {
+        now += SignedDuration::from_mins(5);
+        let cut = pulse(now - QUIET, Some((HaltKind::Server, None)), 0);
+        e.step(&with(view(&f, now, 1), "qa", cut));
+        let Some(&Why::Server { until }) = why(&e, "a") else { panic!("{:?}", e.queue()) };
+        waits.push(until.duration_since(now).as_mins());
+        now = until;
+        e.sessions(busy(&[]), now);
+        assert_eq!(e.step(&view(&f, now, 1)), wake("a", Words::Halted));
+        e.launched("a", "qa".into(), now);
     }
+    assert_eq!(waits[..5], [1, 5, 15, 30, 30]);
+    now += SignedDuration::from_mins(5);
+    let cut = pulse(now - QUIET, Some((HaltKind::Server, None)), 0);
+    assert_eq!(e.step(&with(view(&f, now, 1), "qa", cut)), Decision::Paused);
+    assert_eq!(why(&e, "a"), Some(&Why::Broken));
+}
+
+#[test]
+fn lost_login_calls_the_user() {
+    let mut e = engine();
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    let cut = pulse(t(10), Some((HaltKind::Access, None)), 0);
+    let f = pair("in_progress", "open");
+    assert_eq!(e.step(&with(view(&f, t(100), 1), "qa", cut)), Decision::Paused);
+    assert_eq!(why(&e, "a"), Some(&Why::NoAccess));
+}
+
+#[test]
+fn silent_session_gives_its_place_but_not_after_sleep() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    let now = t(10) + SILENCE;
+    let quiet = pulse(t(10), None, 0);
+    e.sessions(busy(&["qa"]), now);
+    let slept = View { awake: now - QUIET, ..with(view(&f, now, 1), "qa", quiet.clone()) };
+    assert_eq!(e.step(&slept), Decision::Wait, "спал весь компьютер, а не сессия");
+    assert_eq!(fill(&mut e, &with(view(&f, now, 1), "qa", quiet)), ["b"]);
+    assert_eq!(why(&e, "a"), Some(&Why::Silent));
+    let woke = pulse(now + QUIET, None, 0);
+    e.step(&with(view(&f, now + QUIET, 1), "qa", woke));
+    assert_eq!(jobs(&e), ["b", "a"], "снова пишет: взяли обратно");
+}
+
+#[test]
+fn expensive_task_is_parked_until_the_user_allows_as_much_again() {
+    let mut e = engine();
+    let f = pair("in_progress", "open");
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    e.sessions(busy(&["qa"]), t(60));
+    let spent = |micros| pulse(t(60), None, micros);
+    assert_eq!(e.step(&with(view(&f, t(60), 1), "qa", spent(40_000_000))), Decision::Wait);
+    assert_eq!(e.step(&with(view(&f, t(60), 1), "qa", spent(41_000_000))), Decision::Paused);
+    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }));
+    assert!(e.retry("a") && pause(&e).is_none());
+    e.sessions(busy(&[]), t(90));
+    assert_eq!(e.step(&view(&f, t(90), 1)), wake("a", Words::GoOn));
+    e.launched("a", "qa".into(), t(90));
+    assert_eq!(e.step(&with(view(&f, t(91), 1), "qa", spent(80_000_000))), Decision::Wait);
+    e.step(&with(view(&f, t(92), 1), "qa", spent(82_000_000)));
+    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 82_000_000 }));
+}
+
+#[test]
+fn two_stuck_tasks_in_a_row_stop_the_queue() {
+    let mut e = engine();
+    let f = wide(&[]);
+    for id in ["a", "b"] {
+        assert_eq!(e.step(&view(&f, t(0), 1)), launch(id));
+        e.launch_failed(id, "нет claude".into(), t(0));
+    }
+    assert_eq!(e.step(&view(&f, t(0), 1)), Decision::Paused);
+    assert_eq!(pause(&e), Some(&Pause::Stuck { issues: vec!["a".into(), "b".into()] }));
+    e.resume();
+    assert_eq!(e.step(&view(&f, t(1), 1)), launch("a"));
+}
+
+#[test]
+fn finished_task_between_stuck_ones_clears_the_count() {
+    let mut e = engine();
+    e.step(&view(&wide(&[]), t(0), 1));
+    e.launch_failed("a", "сбой".into(), t(0));
+    assert_eq!(fill(&mut e, &view(&wide(&[]), t(0), 1)), ["b"]);
+    let f = wide(&[("b", "closed")]);
+    e.step(&view(&f, t(60), 1));
+    e.sessions(busy(&[]), t(61));
+    assert_eq!(e.step(&view(&f, t(61), 1)), launch("c"));
+    e.launch_failed("c", "сбой".into(), t(61));
+    assert_eq!(e.step(&view(&f, t(61), 1)), launch("d"), "застряли не подряд");
 }
 
 #[test]
@@ -226,7 +441,7 @@ fn stopped_agent_is_continued_in_the_same_session() {
     e.resume();
     assert_eq!(e.step(&view(&f, t(60), 1)), Decision::ListSessions, "её могли уже продолжить в терминале");
     e.sessions(busy(&[]), t(61));
-    assert_eq!(e.step(&view(&f, t(61), 1)), Decision::Wake { issue: "a".into(), session: "qa".into() });
+    assert_eq!(e.step(&view(&f, t(61), 1)), wake("a", Words::GoOn));
     e.launched("a", "qa".into(), t(62));
     e.sessions(busy(&[]), t(63));
     assert_eq!(e.step(&view(&f, t(63), 1)), Decision::Wait, "список ещё без неё");
@@ -254,23 +469,21 @@ fn session_that_cannot_be_woken_is_replaced() {
     e.resume();
     e.sessions(busy(&[]), t(61));
     assert!(matches!(e.step(&view(&f, t(61), 1)), Decision::Wake { .. }));
-    e.launch_failed("a", "журнала нет".into());
-    assert_eq!(pause(&e), Some(&Pause::LaunchFailed { issue: "a".into(), error: "журнала нет".into() }));
+    e.launch_failed("a", "журнала нет".into(), t(61));
+    assert_eq!(why(&e, "a"), Some(&Why::NotLaunched { error: "журнала нет".into() }));
+    assert_eq!(e.step(&view(&f, t(61), 1)), Decision::Paused);
     e.resume();
     assert_eq!(e.step(&view(&f, t(62), 1)), launch("a"));
 }
 
 #[test]
 fn task_is_not_launched_forever() {
-    let mut e = engine();
-    let f = pair("open", "open");
-    for _ in 0..MAX_LAUNCHES {
-        assert_eq!(e.step(&view(&f, t(0), 1)), launch("a"));
-        e.launch_failed("a", "нет claude".into());
-        e.resume();
-    }
-    assert_eq!(e.step(&view(&f, t(0), 1)), Decision::Paused);
-    assert_eq!(pause(&e), Some(&Pause::TooManyLaunches { issue: "a".into() }));
+    let f = pair("in_progress", "open");
+    let mut q = Queue::new(Target::Group("rel".into()), t(0));
+    q.launches.insert("a".into(), MAX_LAUNCHES);
+    let mut e = Engine::new(q);
+    assert_eq!(e.step(&view(&pair("open", "open"), t(0), 1)), Decision::Wait);
+    assert_eq!(why(&e, "a"), Some(&Why::Launches));
     e.resume();
     assert_eq!(e.step(&view(&f, t(0), 1)), launch("a"), "человек разрешил ещё");
 }
@@ -398,18 +611,34 @@ fn only_the_user_drops_and_not_under_a_live_agent() {
 
 #[test]
 fn other_agents_are_not_doubled() {
+    let f = wide(&[]);
+    let mut e = engine();
+    let v = View { later: HashSet::from(["a".into()]), ..view(&f, t(0), 1) };
+    assert_eq!(e.step(&v), launch("b"), "над a работает чужой агент");
+
     let f = pair("open", "open");
     let mut e = engine();
-    let v = View { busy: HashMap::from([("a".into(), "x1".into())]), ..view(&f, t(0), 1) };
-    assert_eq!(e.step(&v), Decision::Paused);
-    assert_eq!(pause(&e), Some(&Pause::Busy { issue: "a".into(), by: "x1".into() }));
+    let v = View { later: HashSet::from(["a".into()]), ..view(&f, t(0), 1) };
+    assert_eq!((e.step(&v), pause(&e)), (Decision::Wait, None), "он закончит: ждём");
 
     let mut e = engine();
     let v = View { idle: HashSet::from(["a".into()]), ..view(&f, t(0), 1) };
+    e.step(&v);
+    assert_eq!(why(&e, "a"), Some(&Why::HasSession));
     assert_eq!(e.step(&v), Decision::Paused);
-    assert_eq!(pause(&e), Some(&Pause::HasSession { issue: "a".into() }));
     e.resume();
     assert_eq!(e.step(&v), launch("a"), "человек разрешил новую");
+}
+
+#[test]
+fn begun_task_keeps_the_project_folder() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress")]);
+    fill(&mut e, &View { alone: true, ..view(&wide(&[]), t(0), 1) });
+    e.sessions(state("qa", State::Waiting), t(60));
+    e.step(&View { alone: true, ..view(&f, t(60), 1) });
+    let v = View { alone: true, ..view(&f, t(60) + QUIET, 1) };
+    assert_eq!((e.step(&v), jobs(&e).len()), (Decision::Wait, 0), "две задачи смешались бы в одной папке");
 }
 
 #[test]

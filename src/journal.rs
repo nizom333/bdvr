@@ -2,7 +2,7 @@
 //!
 //! Формат журнала внутренний и может поменяться с любым обновлением, поэтому о нём знает
 //! только этот файл, а непонятная запись — не ошибка: её просто нет на экране. Решений по
-//! журналу очередь не принимает.
+//! журналу очередь не принимает, кроме одного: отказ API виден только здесь (`Halt`).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::price;
+use crate::{pace, price};
 
 /// Токены: вход, выход, запись в кеш и чтение из него.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +39,32 @@ impl AddAssign for Spend {
         self.read += o.read;
         self.micros += o.micros;
     }
+}
+
+/// Отказ API, на котором оборвался ход.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Halt {
+    pub kind: HaltKind,
+    pub at: Timestamp,
+    /// Лимит: когда сбросится, если сказано.
+    pub until: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HaltKind {
+    Limit,
+    /// Сеть, сервер или сон компьютера: пройдёт само.
+    Server,
+    /// Вход или оплата: сам не пройдёт.
+    Access,
+}
+
+/// Жива ли сессия и чего стоит.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pulse {
+    pub last: Timestamp,
+    pub halt: Option<Halt>,
+    pub micros: u64,
 }
 
 /// Слова агента и вызовы инструментов, которые шли за ними.
@@ -76,6 +102,7 @@ pub struct Journal {
     last: Option<Timestamp>,
     compactions: u32,
     model: String,
+    halt: Option<Halt>,
 }
 
 impl Journal {
@@ -138,6 +165,10 @@ impl Journal {
         let Some(at) = r["timestamp"].as_str().and_then(|t| t.parse().ok()) else { return };
         self.started.get_or_insert(at);
         self.last = Some(at);
+        // Любые следующие слова человека или модели значат, что ход пошёл дальше.
+        if r["type"] == "user" || r["type"] == "assistant" {
+            self.halt = (r["isApiErrorMessage"] == true).then(|| halt(r, at));
+        }
         for part in message["content"].as_array().into_iter().flatten() {
             match part["type"].as_str() {
                 Some("text") if r["type"] == "assistant" => {
@@ -209,6 +240,11 @@ impl Journal {
         self.last
     }
 
+    /// `None` — журнала ещё нет.
+    pub fn pulse(&self) -> Option<Pulse> {
+        Some(Pulse { last: self.last?, halt: self.halt.clone(), micros: self.spend().micros })
+    }
+
     /// Модель последнего ответа.
     pub fn model(&self) -> &str {
         &self.model
@@ -225,6 +261,18 @@ impl Journal {
             all
         })
     }
+}
+
+/// Отказ API из записи журнала: вид — отдельным полем, время сброса лимита — в тексте.
+fn halt(r: &Value, at: Timestamp) -> Halt {
+    let kind = match r["error"].as_str().unwrap_or_default() {
+        "rate_limit" => HaltKind::Limit,
+        "server_error" | "unknown" | "" => HaltKind::Server,
+        _ => HaltKind::Access,
+    };
+    let text = r["message"]["content"][0]["text"].as_str().unwrap_or_default();
+    let until = text.split_once("resets ").filter(|_| kind == HaltKind::Limit).and_then(|(_, t)| pace::reset(t, at));
+    Halt { kind, at, until }
 }
 
 /// Файлы сессии: ушедшая в другую папку продолжает журнал там, субагенты пишут рядом.

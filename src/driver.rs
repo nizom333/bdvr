@@ -1,20 +1,30 @@
 //! Цикл очереди: смотрит на мир, спрашивает движок и выполняет его решения.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::board::Demand;
 use crate::claude::Agent;
-use crate::engine::{Decision, Engine, Queue, Session, State, View};
+use crate::engine::{Decision, Engine, Queue, Session, State, View, Why, Words};
 use crate::forest::Forest;
+use crate::journal::Pulse;
 use crate::model::Issue;
+use crate::pace::Limits;
+use crate::words;
 
 const TICK: Duration = Duration::from_secs(2);
 const TASKS_EVERY: SignedDuration = SignedDuration::from_secs(10);
 const SESSIONS_EVERY: SignedDuration = SignedDuration::from_secs(5);
+const LIMITS_EVERY: SignedDuration = SignedDuration::from_mins(10);
+
+/// Шаг длиннее этого — компьютер спал.
+const SLEPT: SignedDuration = SignedDuration::from_mins(1);
+
+/// Сколько занятая сессия не пишет в журнал, прежде чем сказать об этом.
+const QUIET_TOO_LONG: SignedDuration = SignedDuration::from_mins(30);
 
 /// Сколько решений подряд возможно на одном шаге: больше — ошибка в движке, а не работа.
 const MAX_DECISIONS: usize = 100;
@@ -25,16 +35,29 @@ pub trait World {
     fn sleep(&mut self, d: Duration);
     fn tasks(&mut self) -> Result<Vec<Issue>>;
     fn agents(&mut self) -> Result<Vec<Agent>>;
+    /// Что видно в журнале сессии; `None` — журнала ещё нет.
+    fn pulse(&mut self, session: &str) -> Option<Pulse>;
+    fn limits(&mut self) -> Result<Limits>;
+    /// Вопрос задачи, на который не ответили.
+    fn question(&mut self, issue: &str) -> Result<Option<String>>;
+    /// Записать ответ человека к задаче.
+    fn answer(&mut self, issue: &str, text: &str) -> Result<()>;
     /// Поручения человека, которые ещё не выполнены.
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>>;
     fn settle(&mut self, demand: i64) -> Result<()>;
+    /// Модель, на которой пойдёт задача; `None` — ещё неизвестна.
+    fn model(&self, issue: &Issue) -> Option<String>;
     fn launch(&mut self, issue: &Issue) -> Result<String>;
-    fn wake(&mut self, issue: &str, session: &str) -> Result<String>;
+    fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String>;
+    /// У задачи появилась сессия `session` или продолжена прежняя.
+    fn started(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
     fn finished(&mut self, issue: &str, session: &str) -> Result<()>;
-    /// Закрыть сессию сделанной задачи: она держит память.
+    /// Закрыть сессию, которая пока не нужна: она держит память.
     fn retire(&mut self, session: &str) -> Result<()>;
     fn overloaded(&mut self) -> bool;
+    /// Не давать компьютеру уснуть — или больше не мешать.
+    fn keep_awake(&mut self, on: bool);
     fn save(&mut self, queue: &Queue) -> Result<()>;
     /// Сказать человеку, что произошло с задачей, а без неё — с очередью.
     fn say(&mut self, issue: Option<&str>, text: &str);
@@ -46,6 +69,12 @@ pub struct Options {
     pub ask: bool,
     /// Общей ветки нет: задачи идут по одной, прямо в папке проекта.
     pub alone: bool,
+    /// Не начинать новых задач, пока лимит тратится быстрее времени.
+    pub pace: bool,
+    /// Потолок цены задачи в миллионных долях доллара.
+    pub cap: u64,
+    /// На паузе ждать поручения, а не выходить.
+    pub stay: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,67 +82,43 @@ pub enum Outcome {
     Finished,
     /// Причина — в `Queue::pause`.
     Paused,
+    /// Человек велел забыть очередь.
+    Stopped,
 }
 
-/// Ведёт очередь, пока она не закончится или не встанет на паузу.
-pub fn run(engine: &mut Engine, world: &mut impl World, opt: Options) -> Result<Outcome> {
-    let mut eyes = Eyes::open(world)?;
+/// Ведёт очередь, пока она не закончится. Сбой чтения её не останавливает: она работает по
+/// прежним данным и спрашивает снова.
+pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Result<Outcome> {
+    let mut eyes = Eyes::open(world, engine.queue())?;
     engine.sessions(eyes.sessions(), eyes.agents_at);
     loop {
-        eyes.obey(engine, world)?;
-        for n in 0.. {
-            if n == MAX_DECISIONS {
-                bail!("движок очереди зациклился: {:?}", engine.queue());
-            }
-            let before = engine.queue().clone();
-            let view = eyes.view(world, engine.queue(), opt);
-            let decision = engine.step(&view);
-            // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
-            if engine.queue() != &before {
-                world.save(engine.queue())?;
-                eyes.close_done(world, &before, engine.queue());
-            }
-            match decision {
-                Decision::Wait => break,
-                Decision::Finished => return Ok(Outcome::Finished),
-                Decision::Paused => return Ok(Outcome::Paused),
-                Decision::ReloadTasks => eyes.read_tasks(world)?,
-                Decision::ListSessions => {
-                    eyes.read_agents(world);
-                    engine.sessions(eyes.sessions(), eyes.agents_at);
-                }
-                Decision::Launch { issue } => {
-                    let Some(is) = eyes.forest.get(&issue) else { break };
-                    let answer = world.launch(is);
-                    settle(engine, world, &issue, "запущена", answer)?;
-                }
-                Decision::Wake { issue, session } => {
-                    let answer = world.wake(&issue, &session);
-                    settle(engine, world, &issue, "продолжена", answer)?;
-                }
-            }
+        if eyes.obey(engine, world, &mut opt)? {
+            return Ok(Outcome::Stopped);
         }
-        if engine.queue().pause.is_some() {
+        eyes.listen(engine, world)?;
+        if eyes.advance(engine, world, opt)? {
+            return Ok(Outcome::Finished);
+        }
+        let queue = engine.queue();
+        if queue.pause.is_some() && !opt.stay {
             return Ok(Outcome::Paused);
         }
-        eyes.tell_waiting(world, engine.queue());
+        world.keep_awake(works(queue));
+        let before = world.now();
         world.sleep(TICK);
-        if eyes.refresh(world) {
+        if world.now().duration_since(before) >= SLEPT {
+            eyes.awake = world.now();
+        }
+        if eyes.refresh(world, queue) {
             engine.sessions(eyes.sessions(), eyes.agents_at);
         }
     }
 }
 
-/// Отдаёт движку ответ запуска и записывает очередь.
-fn settle(engine: &mut Engine, world: &mut impl World, issue: &str, done: &str, answer: Result<String>) -> Result<()> {
-    match answer {
-        Ok(session) => {
-            world.say(Some(issue), &format!("сессия {session} {done}"));
-            engine.launched(issue, session, world.now());
-        }
-        Err(e) => engine.launch_failed(issue, format!("{e:#}")),
-    }
-    world.save(engine.queue())
+/// Есть ли работа, ради которой компьютеру нельзя спать: агент занят или задача вернётся сама.
+fn works(queue: &Queue) -> bool {
+    let returns = |why: &Why| matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready);
+    !queue.jobs.is_empty() || queue.pause.is_none() && queue.parked.iter().any(|p| returns(&p.why))
 }
 
 /// Последнее увиденное — с временем, когда его запросили.
@@ -123,60 +128,135 @@ struct Eyes {
     /// `None` — список сессий не прочитался.
     agents: Option<Vec<Agent>>,
     agents_at: Timestamp,
-    /// Сессии, о вопросе которых человеку уже сказано.
+    pulses: HashMap<String, Pulse>,
+    limits: Limits,
+    limits_at: Timestamp,
+    awake: Timestamp,
+    /// Сколько комментариев было у спросившей задачи, когда их читали.
+    talks: HashMap<String, u64>,
+    /// О чём человеку уже сказано, чтобы не повторять.
     told: HashSet<String>,
+    /// Из-за чего новые задачи ждут сейчас; сказано об этом тоже один раз.
+    waits: HashSet<String>,
+    /// Последний сбой каждого источника.
+    failed: HashMap<&'static str, String>,
 }
 
 impl Eyes {
-    fn open(world: &mut impl World) -> Result<Self> {
+    fn open(world: &mut impl World, queue: &Queue) -> Result<Self> {
+        let now = world.now();
         let mut eyes = Self {
-            forest: Forest::default(),
-            tasks_at: Timestamp::MIN,
-            agents: None,
-            agents_at: Timestamp::MIN,
-            told: HashSet::new(),
-        };
-        eyes.read_tasks(world)?;
-        eyes.read_agents(world);
-        if eyes.agents.is_none() {
             // Вслепую не начинаем: у задачи уже может быть сессия.
-            bail!("claude agents не отвечает: без списка сессий очередь не запускается");
-        }
+            forest: Forest::new(world.tasks()?),
+            tasks_at: now,
+            agents: Some(world.agents().context("без списка сессий очередь не запускается")?),
+            agents_at: now,
+            pulses: HashMap::new(),
+            limits: Limits::default(),
+            limits_at: Timestamp::MIN,
+            awake: now,
+            talks: HashMap::new(),
+            told: HashSet::new(),
+            waits: HashSet::new(),
+            failed: HashMap::new(),
+        };
+        eyes.read_pulses(world, queue);
+        eyes.read_limits(world);
         Ok(eyes)
     }
 
-    fn read_tasks(&mut self, world: &mut impl World) -> Result<()> {
-        let at = world.now();
-        self.forest = Forest::new(world.tasks()?);
+    /// Значение или сбой, о котором говорится один раз, пока он не пройдёт.
+    fn heard<T>(&mut self, world: &mut impl World, what: &'static str, answer: Result<T>) -> Option<T> {
+        match answer {
+            Ok(value) => {
+                self.failed.remove(what);
+                Some(value)
+            }
+            Err(e) => {
+                let text = format!("{e:#}");
+                if self.failed.get(what) != Some(&text) {
+                    world.say(None, &text);
+                    self.failed.insert(what, text);
+                }
+                None
+            }
+        }
+    }
+
+    fn read_tasks(&mut self, world: &mut impl World) -> bool {
+        let (at, answer) = (world.now(), world.tasks());
+        let Some(issues) = self.heard(world, "задачи", answer) else { return false };
+        self.forest = Forest::new(issues);
         self.tasks_at = at;
-        Ok(())
+        true
     }
 
     fn read_agents(&mut self, world: &mut impl World) {
         self.agents_at = world.now();
-        self.agents = world.agents().map_err(|e| world.say(None, &format!("{e:#}"))).ok();
+        let answer = world.agents();
+        self.agents = self.heard(world, "сессии", answer);
     }
 
-    /// Перечитывает устаревшее; `true` — список сессий новый. Сбой чтения задач не
-    /// останавливает очередь: она работает по прежнему списку и спросит снова.
-    fn refresh(&mut self, world: &mut impl World) -> bool {
-        if world.now().duration_since(self.tasks_at) >= TASKS_EVERY
-            && let Err(e) = self.read_tasks(world)
-        {
-            world.say(None, &format!("{e:#}"));
+    fn read_pulses(&mut self, world: &mut impl World, queue: &Queue) {
+        let parked = queue.parked.iter().filter(|p| p.why.open()).filter_map(|p| p.session.as_ref());
+        let sessions: Vec<_> = queue.jobs.iter().filter_map(|j| j.session.as_ref()).chain(parked).cloned().collect();
+        self.pulses = sessions.into_iter().filter_map(|s| world.pulse(&s).map(|p| (s, p))).collect();
+    }
+
+    fn read_limits(&mut self, world: &mut impl World) {
+        self.limits_at = world.now();
+        let answer = world.limits();
+        // Не узнали — запускать можно: настоящий отказ виден в журнале сессии.
+        self.limits = self.heard(world, "лимиты", answer).unwrap_or_default();
+    }
+
+    /// Перечитывает устаревшее; `true` — список сессий новый.
+    fn refresh(&mut self, world: &mut impl World, queue: &Queue) -> bool {
+        let now = world.now();
+        if now.duration_since(self.tasks_at) >= TASKS_EVERY {
+            self.read_tasks(world);
         }
-        let stale = world.now().duration_since(self.agents_at) >= SESSIONS_EVERY;
+        if queue.pause.is_none() && now.duration_since(self.limits_at) >= LIMITS_EVERY {
+            self.read_limits(world);
+        }
+        let stale = now.duration_since(self.agents_at) >= SESSIONS_EVERY;
         if stale {
             self.read_agents(world);
+            self.read_pulses(world, queue);
+            self.tell_quiet(world, queue);
         }
         stale
     }
 
-    /// Выполняет поручения человека.
-    fn obey(&self, engine: &mut Engine, world: &mut impl World) -> Result<()> {
-        for (id, demand) in world.demands()? {
+    /// Выполняет поручения человека; `true` — забыть очередь.
+    fn obey(&mut self, engine: &mut Engine, world: &mut impl World, opt: &mut Options) -> Result<bool> {
+        let answer = world.demands();
+        for (id, demand) in self.heard(world, "поручения", answer).unwrap_or_default() {
             match demand {
                 Demand::Pause => engine.pause(),
+                Demand::Resume { parallel } => {
+                    opt.parallel = parallel.map_or(opt.parallel, usize::from);
+                    engine.resume();
+                    world.say(None, "очередь идёт дальше");
+                }
+                Demand::Stop => return Ok(true),
+                Demand::Retry { issue } => {
+                    let text = if engine.retry(&issue) {
+                        "вернётся, как будет место"
+                    } else {
+                        "вернуть нечего"
+                    };
+                    world.say(Some(&issue), text);
+                }
+                Demand::Answer { issue, text } => {
+                    if engine.answered(&issue, Words::Answer(text.clone())) {
+                        let written = world.answer(&issue, &text);
+                        self.heard(world, "ответ", written);
+                        world.say(Some(&issue), "ответ принят");
+                    } else {
+                        world.say(Some(&issue), "сейчас ни о чём не спрашивает: ответ не передан");
+                    }
+                }
                 Demand::Drop { issue } => {
                     let text = match (engine.toggle_drop(&issue), engine.queue().dropped.contains(&issue)) {
                         (false, _) => "осталась в очереди: её сейчас делает агент",
@@ -190,6 +270,142 @@ impl Eyes {
             world.save(engine.queue())?;
             world.settle(id)?;
         }
+        Ok(false)
+    }
+
+    /// Замечает ответы, которые оставили прямо в комментариях задач.
+    fn listen(&mut self, engine: &mut Engine, world: &mut impl World) -> Result<()> {
+        let asked = engine.queue().parked.iter().filter(|p| matches!(p.why, Why::Question { .. }));
+        for issue in asked.map(|p| p.issue.clone()).collect::<Vec<_>>() {
+            let Some(count) = self.forest.get(&issue).map(|is| is.comment_count) else { continue };
+            if self.talks.get(&issue) == Some(&count) {
+                continue;
+            }
+            let answer = world.question(&issue);
+            match self.heard(world, "комментарии", answer) {
+                Some(Some(_)) => {
+                    self.talks.insert(issue, count);
+                }
+                Some(None) => {
+                    self.talks.remove(&issue);
+                    engine.answered(&issue, Words::Hint);
+                    world.say(Some(&issue), "на вопрос ответили в комментариях");
+                    world.save(engine.queue())?;
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Выполняет решения движка, пока ему есть что решать; `true` — всё сделано.
+    fn advance(&mut self, engine: &mut Engine, world: &mut impl World, opt: Options) -> Result<bool> {
+        for _ in 0..MAX_DECISIONS {
+            let before = engine.queue().clone();
+            let later = self.later(world, &before, opt.pace);
+            let view = self.view(world, &before, opt, later);
+            let decision = engine.step(&view);
+            // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
+            self.record(world, &before, engine.queue())?;
+            match decision {
+                Decision::Wait | Decision::Paused => return Ok(false),
+                Decision::Finished => return Ok(true),
+                Decision::ReloadTasks => {
+                    if !self.read_tasks(world) {
+                        return Ok(false);
+                    }
+                }
+                Decision::ListSessions => {
+                    self.read_agents(world);
+                    engine.sessions(self.sessions(), self.agents_at);
+                }
+                Decision::ReadTalk { issue } => {
+                    let answer = world.question(&issue);
+                    match self.heard(world, "комментарии", answer) {
+                        Some(question) => engine.talk(&issue, question),
+                        None => return Ok(false),
+                    }
+                }
+                Decision::Launch { issue } => {
+                    let Some(is) = self.forest.get(&issue).cloned() else { return Ok(false) };
+                    let answer = self.launch(world, &is);
+                    self.settle(engine, world, &issue, "запущена", answer)?;
+                }
+                Decision::Wake { issue, session, words } => {
+                    let answer = world.wake(&issue, &session, &words);
+                    self.settle(engine, world, &issue, "продолжена", answer)?;
+                }
+            }
+        }
+        bail!("движок очереди зациклился: {:?}", engine.queue())
+    }
+
+    /// Запускает сессию. Отказ ещё не значит, что её нет: claude мог не успеть ответить.
+    fn launch(&mut self, world: &mut impl World, is: &Issue) -> Result<String> {
+        let known: HashSet<String> = self.agents.iter().flatten().map(|a| a.id.clone()).collect();
+        world.launch(is).or_else(|e| {
+            self.read_agents(world);
+            let new = self.agents.iter().flatten().find(|a| a.issue() == is.id && !known.contains(&a.id));
+            new.map(|a| a.id.clone()).ok_or(e)
+        })
+    }
+
+    /// Отдаёт движку ответ запуска и записывает очередь.
+    fn settle(
+        &mut self,
+        engine: &mut Engine,
+        world: &mut impl World,
+        issue: &str,
+        done: &str,
+        answer: Result<String>,
+    ) -> Result<()> {
+        let before = engine.queue().clone();
+        match answer {
+            Ok(session) => {
+                world.started(issue, &session)?;
+                world.say(Some(issue), &format!("сессия {session} {done}"));
+                engine.launched(issue, session, world.now());
+            }
+            Err(e) => engine.launch_failed(issue, format!("{e:#}"), world.now()),
+        }
+        self.record(world, &before, engine.queue())
+    }
+
+    /// Записывает изменившуюся очередь, говорит, что изменилось, и закрывает ненужные сессии.
+    fn record(&self, world: &mut impl World, before: &Queue, after: &Queue) -> Result<()> {
+        if before == after {
+            return Ok(());
+        }
+        world.save(after)?;
+        let sessions = before.jobs.iter().map(|j| (&j.issue, &j.session));
+        for (issue, session) in sessions.chain(before.parked.iter().map(|p| (&p.issue, &p.session))) {
+            let Some(session) = session else { continue };
+            if !after.done.contains(issue) || before.done.contains(issue) {
+                continue;
+            }
+            let mut closed = world.finished(issue, session);
+            // Занятую не трогаем: в ней человек.
+            if self.state_of(session) == Some(State::Done) {
+                closed = closed.and(world.retire(session));
+            }
+            if let Err(e) = closed {
+                world.say(Some(issue), &format!("{e:#}"));
+            }
+        }
+        for p in &after.parked {
+            if p.why == Why::Ready || before.parked(&p.issue).is_some_and(|old| old.why == p.why) {
+                continue;
+            }
+            world.say(Some(&p.issue), &words::parked(p));
+            if let Some(session) = p.session.as_ref().filter(|_| !p.why.open())
+                && let Err(e) = world.retire(session)
+            {
+                world.say(Some(&p.issue), &format!("{e:#}"));
+            }
+        }
+        if let Some(why) = after.pause.as_ref().filter(|_| before.pause.is_none()) {
+            world.say(None, &format!("очередь стоит: {}", words::pause(why)));
+        }
         Ok(())
     }
 
@@ -197,31 +413,51 @@ impl Eyes {
         self.agents.iter().flatten().find(|a| a.id == session).map(Agent::state)
     }
 
-    /// Записывает цену только что сделанных задач и закрывает их сессии. Занятую не трогает:
-    /// в ней человек.
-    fn close_done(&self, world: &mut impl World, before: &Queue, after: &Queue) {
-        for job in before.jobs.iter().filter(|j| after.job(&j.issue).is_none() && after.done.contains(&j.issue)) {
-            let Some(session) = job.session.as_deref() else { continue };
-            let mut closed = world.finished(&job.issue, session);
-            if self.state_of(session) == Some(State::Done) {
-                closed = closed.and(world.retire(session));
-            }
-            if let Err(e) = closed {
-                world.say(Some(&job.issue), &format!("{e:#}"));
+    /// Говорит о занятых сессиях, которые давно ничего не пишут, — один раз на каждое молчание.
+    fn tell_quiet(&mut self, world: &mut impl World, queue: &Queue) {
+        for job in &queue.jobs {
+            let Some(session) = &job.session else { continue };
+            let Some(pulse) = self.pulses.get(session) else { continue };
+            let last = pulse.last.max(job.since).max(self.awake);
+            let quiet = world.now().duration_since(last) >= QUIET_TOO_LONG;
+            if !quiet || self.state_of(session) != Some(State::Working) {
+                self.told.remove(session);
+            } else if self.told.insert(session.clone()) {
+                world.say(Some(&job.issue), &format!("полчаса ничего не пишет. Посмотреть: claude attach {session}"));
             }
         }
     }
 
-    /// Говорит о сессиях, которые ждут ответа, — один раз на каждый вопрос.
-    fn tell_waiting(&mut self, world: &mut impl World, queue: &Queue) {
-        for job in &queue.jobs {
-            let Some(session) = &job.session else { continue };
-            if self.state_of(session) != Some(State::Waiting) {
-                self.told.remove(session);
-            } else if self.told.insert(session.clone()) {
-                world.say(Some(&job.issue), &format!("агент ждёт вашего ответа. Открыть: claude attach {session}"));
+    /// Задачи, за которые пока не браться, — с объяснением, один раз на причину.
+    fn later(&mut self, world: &mut impl World, queue: &Queue, pace: bool) -> HashSet<String> {
+        let now = world.now();
+        let mut later = HashSet::new();
+        let mut why = BTreeMap::new();
+        for a in self.agents.iter().flatten().filter(|a| a.state() != State::Done && !ours(queue, &a.id)) {
+            if self.forest.get(a.issue()).is_some_and(|is| !is.closed()) {
+                later.insert(a.issue().to_owned());
+                let text = format!("над ней уже работает сессия {}: подожду", a.id);
+                why.insert(a.id.clone(), (Some(a.issue().to_owned()), text));
             }
         }
+        for row in self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready) {
+            let Some(is) = self.forest.get(&row.id) else { continue };
+            let limits = self.limits.of_model(world.model(is).as_deref());
+            let spent = limits.spent_until(now).map(|(w, at)| (w, at, "потрачен"));
+            let ahead = limits.ahead_until(now).filter(|_| pace).map(|(w, at)| (w, at, "тратится быстрее времени"));
+            if let Some((window, until, how)) = spent.or(ahead) {
+                // Срок сдвигается с каждым чтением лимитов: повтором это не считается.
+                let key = format!("{} {how}", window.name());
+                let text = format!("лимит «{}» {how}: новые задачи — с {}", window.name(), words::clock(until));
+                why.insert(key, (None, text));
+                later.insert(row.id);
+            }
+        }
+        for (_, (issue, text)) in why.iter().filter(|(key, _)| !self.waits.contains(*key)) {
+            world.say(issue.as_deref(), text);
+        }
+        self.waits = why.into_keys().collect();
+        later
     }
 
     fn sessions(&self) -> Option<Vec<Session>> {
@@ -229,32 +465,28 @@ impl Eyes {
         Some(all.iter().map(|a| Session { id: a.id.clone(), state: a.state() }).collect())
     }
 
-    fn view(&self, world: &mut impl World, queue: &Queue, opt: Options) -> View<'_> {
-        let now = world.now();
-        let mut busy = HashMap::new();
-        let mut idle = HashSet::new();
-        for a in self.agents.iter().flatten() {
-            let ours = queue.jobs.iter().any(|j| j.session.as_ref() == Some(&a.id));
-            if ours || self.forest.get(a.issue()).is_none() {
-                continue;
-            }
-            if a.state() == State::Done {
-                idle.insert(a.issue().to_owned());
-            } else {
-                busy.insert(a.issue().to_owned(), a.id.clone());
-            }
-        }
+    fn view(&self, world: &mut impl World, queue: &Queue, opt: Options, later: HashSet<String>) -> View<'_> {
+        let idle = self.agents.iter().flatten().filter(|a| a.state() == State::Done && !ours(queue, &a.id));
         View {
             forest: &self.forest,
             listed: self.tasks_at,
-            now,
+            now: world.now(),
             parallel: opt.parallel,
             ask: opt.ask,
             // Без списка сессий неизвестно, нет ли у задачи уже своей.
             hold: self.agents.is_none() || world.overloaded(),
-            busy,
-            idle,
+            later,
+            idle: idle.map(|a| a.issue().to_owned()).collect(),
             alone: opt.alone,
+            pulses: self.pulses.clone(),
+            awake: self.awake,
+            cap: opt.cap,
         }
     }
+}
+
+/// Сессия очереди, а не чужая.
+fn ours(queue: &Queue, session: &str) -> bool {
+    let jobs = queue.jobs.iter().filter_map(|j| j.session.as_deref());
+    jobs.chain(queue.parked.iter().filter_map(|p| p.session.as_deref())).any(|s| s == session)
 }

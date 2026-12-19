@@ -93,3 +93,15 @@ fn board_of_another_version_is_refused() {
     let e = Board::open(dir.path(), Path::new("/p/shop")).unwrap_err();
     assert!(e.to_string().contains("версии 99"), "{e}");
 }
+
+#[test]
+fn many_open_a_new_board_at_once() {
+    for _ in 0..20 {
+        let dir = TempDir::new().unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| Board::open(dir.path(), Path::new("/p")).unwrap().demands().unwrap());
+            }
+        });
+    }
+}

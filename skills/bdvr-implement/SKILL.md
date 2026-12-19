@@ -46,7 +46,7 @@ Something fails: fix it here, in this session, which already holds the code. The
 
 Only if you met a trap or built something the next task will need: add it to the open task this one blocks (its id is in the `bd show <id>` you already ran): `bd update <that id> --append-notes "Where to look: <1-3 lines>"`.
 
-Then merge and close as the session rule says. End with this report and nothing else, one to three lines under each heading, "none" where there is nothing:
+Then merge and close as the session rule says. Run the merge command as it is, not through the quiet wrapper of step 3: its last line is the verdict. Exit code 0 is the proof that the merge and the acceptance checks passed, and the task's folder is gone after it, so run nothing more. End with this report and nothing else, one to three lines under each heading, "none" where there is nothing:
 
 ```markdown
 ## Changed

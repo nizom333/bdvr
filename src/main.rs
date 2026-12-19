@@ -1,5 +1,7 @@
 //! Команды `bdvr` — первый клиент ядра.
 
+mod ui;
+
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::os::unix::process::CommandExt;
@@ -49,12 +51,15 @@ struct Cli {
     /// Папка проекта; по умолчанию — текущая
     #[arg(short = 'C', long, global = true, value_name = "ПАПКА")]
     project: Option<PathBuf>,
+    /// Без команды открывается экран
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Открыть экран: что ждёт вас, что в работе, что дальше
+    Ui,
     /// Показать задачи по порядку выполнения
     Next(TargetArgs),
     /// Начать очередь и вести её, пока она не закончится или не позовёт человека
@@ -194,7 +199,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let home = std::env::home_dir().context("нет домашней папки")?;
     let root = home.join(".config/bdvr");
-    match cli.command {
+    match cli.command.unwrap_or(Command::Ui) {
+        Command::Ui => ui::run(&project, &home, &root)?,
         Command::Next(target) => {
             let forest = Forest::new(bd::list(&project)?);
             show_next(&forest, &target.resolve(&forest)?)?;
@@ -286,17 +292,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Drop { issue } => {
             let board = Board::open(&root, &project)?;
             let id = find(&project, &issue)?;
-            if board.running() {
-                board.demand(&Demand::Drop { issue: id.clone() })?;
-                println!("{id}: передано очереди");
-                return Ok(ExitCode::SUCCESS);
-            }
-            let _lock = board.lock()?;
-            let mut engine = Engine::new(board.queue()?.context("очереди нет")?);
-            ensure!(engine.toggle_drop(&id), "{id} сейчас делает агент");
-            board.save(engine.queue())?;
-            let gone = engine.queue().dropped.contains(&id);
-            println!("{id}: {}", if gone { "убрана из очереди" } else { "снова в очереди" });
+            println!("{id}: {}", drop_task(&board, &id)?);
         }
         Command::Stop => {
             let board = Board::open(&root, &project)?;
@@ -377,8 +373,35 @@ fn find(project: &Path, issue: &str) -> Result<String> {
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
 }
 
-/// Запускает `bdvr resume` отдельно от терминала и ждёт, пока он возьмёт очередь.
+/// Убирает задачу из очереди или возвращает убранную; отвечает, что вышло.
+fn drop_task(board: &Board, id: &str) -> Result<&'static str> {
+    if board.running() {
+        board.demand(&Demand::Drop { issue: id.to_owned() })?;
+        return Ok("передано очереди");
+    }
+    let _lock = board.lock()?;
+    let mut engine = Engine::new(board.queue()?.context("очереди нет")?);
+    ensure!(engine.toggle_drop(id), "{id} сейчас делает агент");
+    board.save(engine.queue())?;
+    Ok(if engine.queue().dropped.contains(id) {
+        "убрана из очереди"
+    } else {
+        "снова в очереди"
+    })
+}
+
 fn in_background(project: &Path, board: &Board) -> Result<ExitCode> {
+    if let Some((code, said)) = start_in_background(project, board)? {
+        println!("{said}");
+        return Ok(ExitCode::from(code));
+    }
+    println!("очередь идёт в фоне. Смотреть: bdvr, остановить: bdvr pause");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Запускает `bdvr resume` отдельно от терминала и ждёт, пока он возьмёт очередь. Если он
+/// сразу закончил, отдаёт его код и последние слова.
+fn start_in_background(project: &Path, board: &Board) -> Result<Option<(u8, String)>> {
     let log = OpenOptions::new().create(true).append(true).open(board.log())?;
     let mut child = process::Command::new(std::env::current_exe()?)
         .arg("-C")
@@ -396,12 +419,11 @@ fn in_background(project: &Path, board: &Board) -> Result<ExitCode> {
         thread::sleep(Duration::from_millis(100));
         if let Some(end) = child.try_wait()? {
             let said = fs::read_to_string(board.log()).unwrap_or_default();
-            println!("{}", said.lines().last().unwrap_or("очередь ничего не сказала"));
-            return Ok(ExitCode::from(end.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)));
+            let code = end.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1);
+            return Ok(Some((code, said.lines().last().unwrap_or("очередь ничего не сказала").to_owned())));
         }
     }
-    println!("очередь идёт в фоне. Что происходит: bdvr log, остановить: bdvr pause");
-    Ok(ExitCode::SUCCESS)
+    Ok(None)
 }
 
 fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<ExitCode> {
@@ -524,8 +546,11 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
         measure(board, claude, &r.session, None)?;
     }
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    let queue = board.queue()?;
     for r in &runs {
         let t = &r.total;
+        // Сессию забытой очереди никто не закрыл, но и ждать её нечего.
+        let goes = queue.as_ref().is_some_and(|q| q.job(&r.issue).is_some() || q.parked(&r.issue).is_some());
         println!(
             "{}  ${:.2} · вызовов {}, с ошибкой {} · сжатий {} · {}{}",
             r.issue,
@@ -534,7 +559,7 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
             t.failed,
             t.compactions,
             if t.model.is_empty() { "журнала нет".into() } else { plain(&t.model) },
-            if r.ended.is_none() { " · не закончена" } else { "" }
+            if goes && r.ended.is_none() { " · не закончена" } else { "" }
         );
     }
     println!("сессий {}, ${:.2} по прайсу API", runs.len(), dollars(runs.iter().map(|r| r.total.spend.micros).sum()));

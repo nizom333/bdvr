@@ -23,16 +23,25 @@ pub struct Cmd {
     pub timeout: Duration,
 }
 
+impl Cmd {
+    /// Команда с её папкой и окружением; ввод и вывод — как у нас.
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&self.args).current_dir(&self.dir);
+        for (key, value) in &self.env {
+            match value {
+                Some(v) => cmd.env(key, v),
+                None => cmd.env_remove(key),
+            };
+        }
+        cmd
+    }
+}
+
 /// Выполняет команду и возвращает её stdout. Ошибка несёт первую строку stderr.
 pub fn run(c: &Cmd) -> Result<String> {
-    let mut cmd = Command::new(&c.program);
-    cmd.args(&c.args).current_dir(&c.dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for (key, value) in &c.env {
-        match value {
-            Some(v) => cmd.env(key, v),
-            None => cmd.env_remove(key),
-        };
-    }
+    let mut cmd = c.command();
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().with_context(|| format!("не запускается {}", c.program))?;
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());

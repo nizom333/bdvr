@@ -1,0 +1,287 @@
+//! Экран на готовом снимке: что видно и что делают клавиши.
+
+use bdvr::board::{Event, Run, Total};
+use bdvr::claude::Agent;
+use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
+use bdvr::forest::{Forest, Target};
+use bdvr::journal::Spend;
+use bdvr::pace::{Limits, Span, Window};
+use bdvr::screen::{Action, Group, Shot, Ui, draw};
+use jiff::{SignedDuration, Timestamp};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde_json::json;
+
+fn t(mins: i64) -> Timestamp {
+    "2026-12-20T09:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_mins(mins)
+}
+
+/// a делает агент, b спрашивает, c можно брать, d ждёт c, e — для человека, f убрана, g сделана.
+fn shot() -> Shot {
+    let task = |id: &str, status: &str, labels: &[&str], deps: serde_json::Value| {
+        json!({"id": id, "title": format!("Задача {id}"), "status": status, "labels": labels, "dependencies": deps,
+               "created_at": t(0), "description": format!("## Что сделать\nОписание {id}")})
+    };
+    let on_c = json!([{"issue_id": "d", "depends_on_id": "c", "type": "blocks"}]);
+    let all = json!([
+        task("a", "in_progress", &[], json!([])),
+        task("b", "in_progress", &[], json!([])),
+        task("c", "open", &[], json!([])),
+        task("d", "open", &[], on_c),
+        task("e", "open", &["ready-for-human"], json!([])),
+        task("f", "open", &[], json!([])),
+        task("g", "closed", &[], json!([])),
+    ]);
+    let mut q = Queue::new(Target::Project, t(0));
+    q.jobs.push(Job { issue: "a".into(), session: Some("sa".into()), since: t(1), stopped: false, words: Words::GoOn });
+    q.parked.push(parked("b", Why::Question { text: "Синий или зелёный?\nСоветую синий".into() }));
+    q.dropped.insert("f".into());
+    q.done.push("g".into());
+    let total = Total {
+        model: "claude-opus-5-5".into(),
+        calls: 48,
+        spend: Spend { micros: 3_400_000, ..Spend::default() },
+        report: "## Changed\nГотово".into(),
+        ..Total::default()
+    };
+    Shot {
+        now: t(30),
+        today: t(0),
+        running: true,
+        forest: Some(Forest::new(serde_json::from_value(all).unwrap())),
+        agents: vec![Agent {
+            id: "sa".into(), name: "a Задача".into(), state: "working".into(), ..Agent::default()
+        }],
+        events: vec![
+            Event { at: t(1), issue: Some("a".into()), text: "сессия sa запущена".into() },
+            Event {
+                at: t(5), issue: Some("b".into()), text: "спрашивает: Синий?\n  ответить: bdvr answer b".into()
+            },
+        ],
+        runs: vec![Run { session: "sg".into(), issue: "g".into(), started: t(2), ended: Some(t(9)), total }],
+        limits: Some((
+            t(29),
+            Limits(vec![Window { span: Span::Week, model: None, used: 30.0, resets: t(60 * 24 * 6) }]),
+        )),
+        queue: Some(q),
+        ..Shot::default()
+    }
+}
+
+fn parked(issue: &str, why: Why) -> Parked {
+    Parked { issue: issue.into(), session: Some(format!("s{issue}")), since: t(5), why, words: Words::GoOn }
+}
+
+fn seen_at(shot: &Shot, ui: &mut Ui, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| draw(f, shot, ui)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let lines = buffer.content().chunks(usize::from(width));
+    lines.map(|l| l.iter().map(|c| c.symbol()).collect::<String>() + "\n").collect()
+}
+
+fn seen(shot: &Shot, ui: &mut Ui) -> String {
+    seen_at(shot, ui, 140, 40)
+}
+
+fn on(issue: &str) -> Ui {
+    Ui { selected: Some(issue.into()), ..Ui::default() }
+}
+
+fn press(ui: &mut Ui, shot: &Shot, c: char) -> Option<Action> {
+    ui.press(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), shot)
+}
+
+#[test]
+fn what_needs_a_person_comes_first() {
+    let rows = shot().rows();
+    let rows: Vec<_> = rows.iter().map(|r| (r.group, r.issue.as_str())).collect();
+    assert_eq!(
+        rows,
+        [
+            (Group::Waits, "b"),
+            (Group::Waits, "e"),
+            (Group::Works, "a"),
+            (Group::Next, "c"),
+            (Group::Later, "d"),
+            (Group::Dropped, "f"),
+            (Group::Done, "g")
+        ]
+    );
+}
+
+#[test]
+fn question_is_seen_whole_and_answered_in_place() {
+    let (shot, mut ui) = (shot(), Ui::default());
+    let text = seen(&shot, &mut ui);
+    assert!(text.contains("Спрашивает: Синий или зелёный?") && text.contains("Советую синий"), "{text}");
+    assert!(text.contains("a ответить") && !text.contains("bdvr answer"), "{text}");
+
+    assert_eq!(press(&mut ui, &shot, 'ф'), None, "русская раскладка");
+    for c in "синийq".chars() {
+        assert_eq!(press(&mut ui, &shot, c), None, "q здесь — буква");
+    }
+    assert!(seen(&shot, &mut ui).contains("› синийq"));
+    ui.press(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE), &shot);
+    let sent = ui.press(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &shot);
+    assert_eq!(sent, Some(Action::Answer { issue: "b".into(), text: "синий".into() }));
+    assert!(ui.input.is_none());
+}
+
+#[test]
+fn answer_goes_to_the_task_it_was_written_for() {
+    let (mut shot, mut ui) = (shot(), Ui::default());
+    press(&mut ui, &shot, 'a');
+    press(&mut ui, &shot, 'д');
+    // Пока человек печатал, задачу вернули, и первой на экране стала другая.
+    shot.queue.as_mut().unwrap().parked.clear();
+    let sent = ui.press(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &shot);
+    assert_eq!(sent, Some(Action::Answer { issue: "b".into(), text: "д".into() }));
+}
+
+#[test]
+fn unstarted_task_shows_its_text_and_what_it_waits_for() {
+    let text = seen(&shot(), &mut on("d"));
+    assert!(text.contains("ждёт c Задача c") && text.contains("Описание d"), "{text}");
+    let text = seen(&shot(), &mut on("e"));
+    assert!(text.contains("Эту задачу делает человек"), "{text}");
+}
+
+#[test]
+fn done_task_shows_its_price_and_last_words() {
+    let text = seen(&shot(), &mut on("g"));
+    assert!(text.contains("$3.40 · вызовов 48 · opus-5-5") && text.contains("Готово"), "{text}");
+    assert!(text.contains("закрыто 1 из 7 · сегодня $3.40"), "{text}");
+    assert!(text.contains("неделя 30% при норме 15%"), "{text}");
+}
+
+#[test]
+fn keys_do_only_what_makes_sense() {
+    let shot = shot();
+    assert_eq!(press(&mut on("a"), &shot, 'o'), Some(Action::Open { session: "sa".into() }));
+    assert_eq!(press(&mut on("f"), &shot, 'x'), Some(Action::Drop { issue: "f".into() }));
+    assert_eq!(press(&mut on("a"), &shot, 'p'), Some(Action::Pause));
+    assert_eq!(press(&mut on("a"), &shot, 'й'), Some(Action::Quit));
+    for (issue, key, why) in [
+        ("a", 'x', "её сейчас делает агент"),
+        ("a", 'a', "ни о чём не спрашивает"),
+        ("b", 'r', "ждёт ответа"),
+        ("c", 'o', "нет работающей сессии"),
+        ("g", 'x', "уже сделана"),
+    ] {
+        let mut ui = on(issue);
+        assert_eq!(press(&mut ui, &shot, key), None, "{issue} {key}");
+        assert!(ui.flash.as_ref().is_some_and(|f| f.contains(why)), "{issue} {key}: {:?}", ui.flash);
+    }
+    let c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let mut typing = Ui { input: Some(("b".into(), String::new())), ..Ui::default() };
+    assert_eq!(typing.press(c, &shot), Some(Action::Quit));
+}
+
+#[test]
+fn stuck_task_is_returned_and_a_limited_one_is_not_bothered() {
+    let mut shot = shot();
+    shot.queue.as_mut().unwrap().parked =
+        vec![parked("b", Why::Cost { micros: 41_000_000 }), parked("c", Why::Limit { until: t(90) })];
+    assert_eq!(press(&mut on("b"), &shot, 'r'), Some(Action::Retry { issue: "b".into() }));
+    assert_eq!(press(&mut on("c"), &shot, 'r'), None);
+    let row = shot.rows().into_iter().find(|r| r.issue == "c").unwrap();
+    assert_eq!(row.group, Group::Works, "вернётся сама");
+    assert!(seen(&shot, &mut on("b")).contains("Стоит уже $41.00, больше потолка"));
+}
+
+#[test]
+fn standing_queue_says_why_and_how_to_go_on() {
+    let mut shot = shot();
+    let q = shot.queue.as_mut().unwrap();
+    q.jobs.clear();
+    q.pause = Some(Pause::Ask { issue: "c".into() });
+    let text = seen(&shot, &mut Ui::default());
+    assert!(text.contains("Очередь стоит: следующая — c") && text.contains("p продолжить очередь"), "{text}");
+    assert_eq!(press(&mut Ui::default(), &shot, 'p'), Some(Action::Resume));
+    shot.queue.as_mut().unwrap().pause = None;
+    shot.running = false;
+    assert!(seen(&shot, &mut Ui::default()).contains("Очередь никто не ведёт"));
+}
+
+#[test]
+fn paused_queue_finishes_what_it_began() {
+    let mut shot = shot();
+    shot.queue.as_mut().unwrap().pause = Some(Pause::User);
+    let text = seen(&shot, &mut Ui::default());
+    assert!(text.contains("начатые доводит") && text.contains("‖ доводит начатое"), "{text}");
+}
+
+#[test]
+fn queue_without_a_driver_is_noticed() {
+    let shot = Shot { running: false, ..shot() };
+    assert!(seen(&shot, &mut Ui::default()).contains("Очередь никто не ведёт"));
+}
+
+#[test]
+fn without_a_queue_the_project_is_seen() {
+    let shot = Shot { queue: None, running: false, ..shot() };
+    let text = seen(&shot, &mut on("c"));
+    assert!(text.contains("Задачи проекта") && text.contains("Описание c") && text.contains("очереди нет"), "{text}");
+    let mut ui = on("c");
+    assert_eq!(press(&mut ui, &shot, 'p'), None);
+    assert!(ui.flash.unwrap().contains("bdvr run"));
+    assert!(seen(&Shot::default(), &mut Ui::default()).contains("Читаю задачи"));
+}
+
+#[test]
+fn foreign_words_do_not_move_the_cursor() {
+    let mut shot = shot();
+    shot.events[0].text = "\u{1b}[2Jстёрто\u{7}\tтабуляция".into();
+    shot.troubles = [("bd", "bd: \u{1b}[31mошибка".to_owned())].into();
+    let text = seen(&shot, &mut on("a"));
+    assert!(!text.contains('\u{1b}') && !text.contains('\u{7}') && text.contains("стёрто"), "{text}");
+}
+
+#[test]
+fn any_size_is_drawn_and_long_text_scrolls() {
+    let mut shot = shot();
+    let long = (0..300).map(|i| format!("строка {i}")).collect::<Vec<_>>().join("\n");
+    let task = json!([{"id": "c", "title": "Длинная", "status": "open", "created_at": t(0), "description": long}]);
+    shot.forest = Some(Forest::new(serde_json::from_value(task).unwrap()));
+    for (w, h) in [(1, 1), (10, 4), (40, 10), (80, 24), (300, 90)] {
+        for issue in ["a", "b", "c", "g"] {
+            seen_at(&shot, &mut on(issue), w, h);
+        }
+    }
+    let mut ui = on("c");
+    assert!(seen(&shot, &mut ui).contains("строка 0 "));
+    for _ in 0..99 {
+        ui.press(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &shot);
+        seen(&shot, &mut ui);
+    }
+    assert!(seen(&shot, &mut ui).contains("строка 299"));
+    ui.press(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &shot);
+    assert!(!seen(&shot, &mut ui).contains("строка 299"), "от конца отматывается сразу");
+}
+
+#[test]
+fn project_name_is_not_repeated_in_the_list() {
+    let task = |id: &str| json!({"id": id, "title": "Чат", "status": "open", "created_at": t(0)});
+    let all = json!([task("my-shop-2.1"), task("my-shop-3")]);
+    let shot = Shot { forest: Some(Forest::new(serde_json::from_value(all).unwrap())), ..Shot::default() };
+    let text = seen(&shot, &mut Ui::default());
+    assert!(text.contains("○ 2.1 Чат") && text.contains("○ 3 Чат") && text.contains(" my-shop-2.1 Чат "), "{text}");
+}
+
+#[test]
+fn finished_queue_says_how_it_ended() {
+    let mut shot = Shot { queue: None, running: false, ..shot() };
+    shot.events.push(Event { at: t(20), issue: None, text: "всё сделано".into() });
+    assert!(seen(&shot, &mut Ui::default()).contains("Всё сделано"));
+    shot.today = t(25);
+    assert!(!seen(&shot, &mut Ui::default()).contains("Всё сделано"), "вчерашнее не новость");
+}
+
+#[test]
+fn fresh_session_is_not_called_finished() {
+    let mut shot = shot();
+    shot.agents.clear();
+    assert!(seen(&shot, &mut on("a")).contains("Сессия запускается"));
+}

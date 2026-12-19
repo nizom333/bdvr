@@ -175,6 +175,11 @@ impl Claude {
         })
     }
 
+    /// Открывает сессию в этом терминале.
+    pub fn attach(&self, session: &str) -> std::process::Command {
+        self.cmd(vec!["attach".into(), session.to_owned()]).command()
+    }
+
     fn cmd(&self, args: Vec<String>) -> Cmd {
         Cmd {
             program: "claude".into(),

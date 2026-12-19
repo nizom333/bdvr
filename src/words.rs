@@ -6,45 +6,69 @@ use jiff::tz::TimeZone;
 use crate::engine::{Parked, Pause, Why, Words};
 
 /// Почему очередь стоит.
-pub fn pause(why: &Pause) -> String {
+pub fn stands(why: &Pause) -> String {
     match why {
-        Pause::User => "вы поставили её на паузу. Дальше: bdvr resume".into(),
-        Pause::Stopped => "агента остановили. Продолжить его: bdvr resume".into(),
-        Pause::NothingReady => "остальные задачи ждут вас или другие задачи. Вернуть отложенные: bdvr resume".into(),
-        Pause::Stuck { issues } => {
-            format!("подряд застряли {}: похоже, причина общая. Исправьте её, затем bdvr resume", issues.join(", "))
-        }
-        Pause::LaunchLost { issue } => {
-            format!("bdvr закрылся посреди запуска {issue}. Проверьте claude agents, затем bdvr resume")
-        }
-        Pause::TargetGone => "эпика или группы больше нет. Забыть очередь: bdvr stop".into(),
-        Pause::Ask { issue } => format!("следующая — {issue}. Начать: bdvr resume"),
+        Pause::User => "вы поставили её на паузу".into(),
+        Pause::Stopped => "агента остановили".into(),
+        Pause::NothingReady => "остальные задачи ждут вас или другие задачи".into(),
+        Pause::Stuck { issues } => format!("подряд застряли {}: похоже, причина общая", issues.join(", ")),
+        Pause::LaunchLost { issue } => format!("bdvr закрылся посреди запуска {issue}"),
+        Pause::TargetGone => "эпика или группы больше нет".into(),
+        Pause::Ask { issue } => format!("следующая — {issue}"),
     }
 }
 
+/// Почему очередь стоит и какой командой продолжить.
+pub fn pause(why: &Pause) -> String {
+    let how = match why {
+        Pause::User => "Дальше: bdvr resume",
+        Pause::Stopped => "Продолжить его: bdvr resume",
+        Pause::NothingReady => "Вернуть отложенные: bdvr resume",
+        Pause::Stuck { .. } => "Исправьте её, затем bdvr resume",
+        Pause::LaunchLost { .. } => "Проверьте claude agents, затем bdvr resume",
+        Pause::TargetGone => "Забыть очередь: bdvr stop",
+        Pause::Ask { .. } => "Начать: bdvr resume",
+    };
+    format!("{}. {how}", stands(why))
+}
+
 /// Почему задача отложена.
-pub fn parked(p: &Parked) -> String {
-    let id = &p.issue;
-    let session = p.session.as_deref().unwrap_or("—");
-    match &p.why {
+pub fn trouble(why: &Why) -> String {
+    match why {
         Why::Limit { until } => format!("лимит подписки потрачен, продолжу в {}", clock(*until)),
         Why::Server { until } => format!("сбой сети или сервера, продолжу в {}", clock(*until)),
         Why::Ready => "ждёт свободного места".into(),
-        Why::Question { text } => format!("спрашивает: {text}\n  ответить: bdvr answer {id} \"…\""),
-        Why::Dialog => format!("просит разрешения. Ответить: claude attach {session}"),
-        Why::Silent => format!("час ничего не пишет. Посмотреть: claude attach {session}, вернуть: bdvr retry {id}"),
-        Why::Ended => format!(
-            "раз за разом заканчивает, а задача открыта. Что сказал агент: bdvr log {id}, вернуть: bdvr retry {id}"
-        ),
-        Why::Launches => format!("запускали несколько раз, а она всё открыта. Вернуть: bdvr retry {id}"),
-        Why::NotLaunched { error } => format!("не запустилась: {error}. Вернуть: bdvr retry {id}"),
-        Why::Broken => format!("сбои сети или сервера не проходят. Вернуть: bdvr retry {id}"),
-        Why::NoAccess => format!("Claude Code не пускают: проверьте вход и оплату. Вернуть: bdvr retry {id}"),
-        Why::Cost { micros } => format!(
-            "стоит уже ${:.2}, больше потолка. Что сказал агент: bdvr log {id}, разрешить ещё столько же: bdvr retry {id}",
-            dollars(*micros)
-        ),
-        Why::HasSession => format!("у неё уже есть сессия не из очереди. Начать новую: bdvr retry {id}"),
+        Why::Question { text } => format!("спрашивает: {text}"),
+        Why::Dialog => "просит разрешения".into(),
+        Why::Silent => "час ничего не пишет".into(),
+        Why::Ended => "раз за разом заканчивает, а задача открыта".into(),
+        Why::Launches => "запускали несколько раз, а она всё открыта".into(),
+        Why::NotLaunched { error } => format!("не запустилась: {error}"),
+        Why::Broken => "сбои сети или сервера не проходят".into(),
+        Why::NoAccess => "Claude Code не пускают: проверьте вход и оплату".into(),
+        Why::Cost { micros } => format!("стоит уже ${:.2}, больше потолка", dollars(*micros)),
+        Why::HasSession => "у неё уже есть сессия не из очереди".into(),
+    }
+}
+
+/// Почему задача отложена и какой командой ей помочь.
+pub fn parked(p: &Parked) -> String {
+    let id = &p.issue;
+    let session = p.session.as_deref().unwrap_or("—");
+    let what = trouble(&p.why);
+    match &p.why {
+        Why::Limit { .. } | Why::Server { .. } | Why::Ready => what,
+        Why::Question { .. } => format!("{what}\n  ответить: bdvr answer {id} \"…\""),
+        Why::Dialog => format!("{what}. Ответить: claude attach {session}"),
+        Why::Silent => format!("{what}. Посмотреть: claude attach {session}, вернуть: bdvr retry {id}"),
+        Why::Ended => format!("{what}. Что сказал агент: bdvr log {id}, вернуть: bdvr retry {id}"),
+        Why::Cost { .. } => {
+            format!("{what}. Что сказал агент: bdvr log {id}, разрешить ещё столько же: bdvr retry {id}")
+        }
+        Why::HasSession => format!("{what}. Начать новую: bdvr retry {id}"),
+        Why::Launches | Why::NotLaunched { .. } | Why::Broken | Why::NoAccess => {
+            format!("{what}. Вернуть: bdvr retry {id}")
+        }
     }
 }
 

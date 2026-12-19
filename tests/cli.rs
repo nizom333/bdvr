@@ -271,3 +271,10 @@ fn does_not_start_without_its_skill() {
     let own = s.run(&["run", "--group", "rel", "--prompt", "/nobody {id}"]);
     assert_eq!(own.status.code(), Some(0), "{}", text(&own));
 }
+
+#[test]
+fn screen_needs_a_terminal() {
+    let s = Stand::new("no_terminal");
+    let out = s.run(&[]);
+    assert!(!out.status.success() && text(&out).contains("bdvr status"), "{}", text(&out));
+}

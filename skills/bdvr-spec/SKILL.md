@@ -48,4 +48,4 @@ Written at commit <sha>.
 
 Notes are 5-15 lines: only what you had to search for. No line numbers (they go stale), no retelling of the code, no passwords or keys.
 
-Then read `${CLAUDE_SKILL_DIR}/../bdvr-tickets/SKILL.md` and split the epic by it in this same session: it already holds the code.
+Then read `${CLAUDE_SKILL_DIR}/../bdvr-tickets/SKILL.md` and split the epic by it in this same session: it already holds the code. You read that file instead of starting it, so nothing is filled in for you: its `$ARGUMENTS` is the epic you just created, and its `${CLAUDE_SKILL_DIR}` is the folder it lies in.

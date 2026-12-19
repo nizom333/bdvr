@@ -204,3 +204,36 @@ fn drafts_move_into_place_and_never_replace_a_file() {
     assert!(p.join(".claude/skills/verify/SKILL.md").is_file() && !p.join(".bdv/setup/skills").exists());
     assert!(p.join(".bdv/setup/rules/api.md").is_file(), "неперенесённый черновик остаётся");
 }
+
+#[test]
+fn links_out_of_the_project_are_neither_moved_nor_made_runnable() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let outside = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (o, p) = (outside.path(), dir.path());
+    let mode = |f: &std::path::Path| std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
+
+    // Черновики лежат за ссылкой: чужой файл в проект не переезжает.
+    write(o, "rules/theirs.md", "чужое\n");
+    std::fs::create_dir_all(p.join(".bdv/setup")).unwrap();
+    symlink(o.join("rules"), p.join(".bdv/setup/rules")).unwrap();
+    // Папка назначения — ссылка наружу: свой файл из проекта не уезжает.
+    write(p, ".bdv/setup/skills/verify/SKILL.md", "своё\n");
+    std::fs::create_dir_all(o.join("claude")).unwrap();
+    symlink(o.join("claude"), p.join(".claude")).unwrap();
+    let done = setup::accept(p).unwrap();
+    assert!(done.moved.is_empty(), "{:?}", done.moved);
+    assert!(o.join("rules/theirs.md").is_file() && !o.join("claude/skills").exists());
+
+    // Проверка слияния — ссылка на чужой файл: его права не меняются.
+    write(o, "tool", "echo\n");
+    let before = mode(&o.join("tool"));
+    symlink(o.join("tool"), p.join(".bdv/check")).unwrap();
+    setup::runnable_gate(p);
+    assert_eq!(mode(&o.join("tool")), before);
+
+    std::fs::remove_file(p.join(".bdv/check")).unwrap();
+    write(p, ".bdv/check", "echo ok\n");
+    setup::runnable_gate(p);
+    assert_eq!(mode(&p.join(".bdv/check")) & 0o111, 0o111, "обычный файл становится запускаемым");
+}

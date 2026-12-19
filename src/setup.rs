@@ -370,6 +370,29 @@ fn committed(project: &Path, file: &str) -> bool {
     !git(&["rev-parse", "--verify", "-q", "HEAD"]) || git(&["cat-file", "-e", &format!("HEAD:./{file}")])
 }
 
+/// В папках пути нет ссылок: настоящий путь ближайшей существующей папки совпадает с написанным.
+/// `file` строится от настоящего пути проекта, поэтому любая ссылка по дороге даёт расхождение.
+fn plain(file: &Path) -> bool {
+    let dir = file.ancestors().skip(1).find(|d| d.symlink_metadata().is_ok());
+    dir.is_some_and(|d| d.canonicalize().is_ok_and(|real| real == d))
+}
+
+/// Даёт проверке слияния право запуска: у сессии настройки нет оболочки, выставить его ей нечем.
+/// Ссылку не трогает: за ней может стоять чужой файл.
+pub fn runnable_gate(project: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(project) = project.canonicalize() else { return };
+    let file = project.join(".bdv/check");
+    let Ok(meta) = fs::symlink_metadata(&file) else { return };
+    if !meta.is_file() || !plain(&file) {
+        return;
+    }
+    let mut rights = meta.permissions();
+    rights.set_mode(rights.mode() | 0o111);
+    // Не вышло — человек увидит это по первому же запуску проверки.
+    let _ = fs::set_permissions(&file, rights);
+}
+
 fn drafts(project: &Path) -> Vec<PathBuf> {
     let from = project.join(DRAFTS);
     ["rules", "skills"].iter().flat_map(|part| files(&from.join(part), "md")).collect()
@@ -385,14 +408,17 @@ pub struct Accepted {
 /// Переносит черновики правил и скиллов из `.bdv/setup` в `.claude`. Запускает это человек,
 /// прочитав черновики: так согласие на правку `.claude` остаётся за ним. Готовый файл не трогает.
 pub fn accept(project: &Path) -> io::Result<Accepted> {
+    let project = &project.canonicalize()?;
     let from = project.join(DRAFTS);
     let mut out = Accepted::default();
     for file in drafts(project) {
         let Ok(rest) = file.strip_prefix(&from) else { continue };
         let to = project.join(".claude").join(rest);
         let name = relative(project, &to);
-        // Ссылку не переносим: за ней может стоять файл вне проекта.
-        if to.exists() || !fs::symlink_metadata(&file)?.is_file() {
+        // В чужом проекте `.bdv` или `.claude` могут быть ссылками наружу: тогда перенос взял бы
+        // чужой файл или положил бы свой вне проекта.
+        let safe = fs::symlink_metadata(&file)?.is_file() && plain(&file) && plain(&to);
+        if !safe || to.symlink_metadata().is_ok() {
             out.kept.push(name);
             continue;
         }

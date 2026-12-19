@@ -831,8 +831,7 @@ fn apply_setup(
         .status()
         .context("не запустился claude")?;
     ensure!(status.success(), "сессия настройки закончилась ошибкой");
-    // У сессии нет оболочки, выставить права ей нечем.
-    make_executable(&project.join(".bdv/check"));
+    setup::runnable_gate(project);
     println!();
     let after = setup_report(project, account);
     show_setup(&after);
@@ -846,13 +845,4 @@ fn setup_report(project: &Path, account: &Path) -> Report {
     report.findings.extend(setup::environment(account));
     report.findings.sort_by_key(|f| f.level);
     report
-}
-
-fn make_executable(file: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = std::fs::metadata(file) else { return };
-    let mut rights = meta.permissions();
-    rights.set_mode(rights.mode() | 0o111);
-    // Не вышло — человек увидит это по первому же запуску проверки.
-    let _ = std::fs::set_permissions(file, rights);
 }

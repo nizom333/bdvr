@@ -6,7 +6,7 @@ You have a budget of {budget} US dollars for this whole job and no shell: you re
 
 ## 1. The instructions: `CLAUDE.md`
 
-One file at the project root, at most 60 lines, in the language the project's documents use. It holds only what a session cannot see from the code:
+One file at the project root, in the language the project's documents use. With everything it imports it is at most 60 lines: an imported file is loaded whole. It holds only what a session cannot see from the code:
 
 - the exact command for the tests of one part, the linter and the type check;
 - what a finished task looks like here (tests, docs, migrations);
@@ -17,7 +17,7 @@ Leave out what the code shows: the folder structure, the stack, the list of modu
 
 For every rule you keep, say when it applies and why, in a plain sentence without capitals for emphasis: "use the auth helper in API routes, because it refreshes expired tokens" also tells a session where the helper is not needed. A rule that must never be broken is not a sentence: name it in your answer as a candidate for a deny rule, a hook or the merge check.
 
-If `AGENTS.md` exists for other tools, keep it and import it from `CLAUDE.md` with `@AGENTS.md`; remove from it what repeats `CLAUDE.md` and the generic tracker manual (`Why bd?`, issue types, priorities): the session gets its task and the tracker rule from `bdvr`.
+If `AGENTS.md` exists for other tools and already is such a file, keep it and write no `CLAUDE.md`: Claude Code reads it by itself when there is no `CLAUDE.md`. If you write `CLAUDE.md` next to it, import it with `@AGENTS.md`. Either way remove from it what repeats `CLAUDE.md` and the generic tracker manual (`Why bd?`, issue types, priorities): the session gets its task and the tracker rule from `bdvr`.
 
 ## 2. What is needed only sometimes
 

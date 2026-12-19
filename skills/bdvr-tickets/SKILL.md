@@ -44,6 +44,6 @@ Complexity decides the model that builds the task, so rate it honestly: `complex
 
 ## 3. Checks before the code
 
-You know the code and have not seen the solution: the right moment to say how each task will be accepted. For every task that is not `complexity:simple`, read `${CLAUDE_SKILL_DIR}/../bdvr-checks/SKILL.md` and write its acceptance checks.
+You know the code and have not seen the solution: the right moment to say how each task will be accepted. For every task that is not `complexity:simple`, read `${CLAUDE_SKILL_DIR}/../bdvr-checks/SKILL.md` and write its acceptance checks; in that file `$ARGUMENTS` is the task you write them for.
 
 Done when `bdv check` exits with code 0, every task has `Where to look`, and `bdv accept list` shows the tasks that got checks.

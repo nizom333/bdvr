@@ -963,7 +963,7 @@ impl Real {
                     bd::label(&self.claude.project, &is.id, rate::RISK)?;
                     risky.push(is.id.as_str());
                 }
-                let risk = if new.risky { Risk::High } else { Risk::Low };
+                let risk = if new.risky || rate::risky(is) { Risk::High } else { Risk::Low };
                 self.board.put(&risk_note(&is.id), &risk)?;
             }
         }

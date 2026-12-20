@@ -41,6 +41,7 @@ esac
 if [ "$1" = -p ]; then
   echo rate >> "$STAND/rates"
   risky=false; hard=hard; [ -e "$STAND/risky" ] && { risky=true; hard=medium; }
+  [ -e "$STAND/calm" ] && hard=medium
   tasks=
   for id in $(grep -o '"id":"shop-[0-9]*"' | cut -d'"' -f4); do
     level=simple; [ "$id" = shop-2 ] && level=$hard
@@ -248,7 +249,7 @@ fn risky_task_is_looked_at_whatever_its_level() {
     let tasks = r#"[{"id":"shop-1","status":"open","title":"Вход","labels":["complexity:simple","group:rel"]},
 {"id":"shop-2","status":"open","title":"Цены","labels":["group:rel"],
  "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#;
-    let run = |name: &str, files: &[&str]| {
+    let run_with = |tasks: &str, name: &str, files: &[&str]| {
         let s = Stand::new(name);
         s.file("tasks.json", tasks);
         s.file("looked", ""); // взгляд со стороны дефектов не найдёт
@@ -259,6 +260,7 @@ fn risky_task_is_looked_at_whatever_its_level() {
         let looked = |id: &str| text(&out).contains(&format!("{id}: взгляд со стороны, 1 из 2"));
         (looked("shop-1"), looked("shop-2"), text(&out), fs::read_to_string(s.root.join("written")).unwrap_or_default())
     };
+    let run = |name: &str, files: &[&str]| run_with(tasks, name, files);
     // Свою метку агент снял, а посмотрели всё равно. Сложность, которую поставил человек, не тронута.
     let (first, second, said, written) = run("risky", &["risky"]);
     assert!(first && second && said.contains("задачи оценены: 2, рискованные: shop-1, shop-2, $0.03"), "{said}");
@@ -267,6 +269,10 @@ fn risky_task_is_looked_at_whatever_its_level() {
     // До запуска метку снял человек: она не возвращается.
     let (first, second, said, _) = run("calm", &["risky", "calm"]);
     assert!(first && !second && said.contains("shop-2: метку risk:high сняли"), "{said}");
+    // То же с меткой человека, хотя оценка сочла задачу спокойной.
+    let own = tasks.replace(r#""labels":["group:rel"]"#, r#""labels":["risk:high","group:rel"]"#);
+    let (first, second, said, _) = run_with(&own, "own", &["calm"]);
+    assert!(!first && !second && said.contains("shop-2: метку risk:high сняли"), "{said}");
     let (first, second, said, _) = run("safe", &[]);
     assert!(!first && second && !said.contains("сняли"), "спокойная простая — нет, сложная — да: {said}");
     // Оценка не ответила: риск неизвестен, и это не повод не смотреть.

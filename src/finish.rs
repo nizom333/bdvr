@@ -194,6 +194,7 @@ impl Finish {
             }
             if work.forward(&tips)? {
                 out.say(&format!("влита в {}", work.into));
+                self.unseen(work, &tips, out);
                 return Ok(());
             }
         }
@@ -249,9 +250,7 @@ impl Finish {
 
     /// Взгляд со стороны — последним: смотреть то, что не прошло проверок, рано.
     fn look(&self, work: &Work, tips: &Tips, copy: &Path, out: &dyn Outside) -> Result<(), Flaw> {
-        // Не прочиталось — смотрим заново.
-        let read = fs::read(self.past()).ok().and_then(|b| serde_json::from_slice::<Past>(&b).ok());
-        let mut past = read.unwrap_or_default();
+        let mut past = self.seen();
         // После второго взгляда исправленное вливается без третьего: так решено.
         if !self.review || past.rounds >= review::ROUNDS || self.agreed.iter().any(|a| a == review::UNSEEN) {
             return Ok(());
@@ -279,6 +278,24 @@ impl Finish {
             }
         }
         if ours.is_empty() { Ok(()) } else { Err(Flaw::Review { findings: ours.iter().map(Finding::text).collect() }) }
+    }
+
+    /// Что правили после последнего взгляда, видел только автор: человеку сказано, куда смотреть.
+    fn unseen(&self, work: &Work, tips: &Tips, out: &dyn Outside) {
+        let past = self.seen();
+        let Some(commit) = past.commit.filter(|_| past.rounds >= review::ROUNDS) else { return };
+        match work.touched(tips, &commit) {
+            Ok(files) if files.is_empty() => {}
+            Ok(files) => {
+                out.say(&format!("после последнего взгляда исправлено, со стороны не смотрели: {}", files.join(", ")));
+            }
+            Err(e) => out.say(&format!("не узнать, что исправлено после последнего взгляда: {e:#}")),
+        }
+    }
+
+    /// Не прочиталось — как будто не смотрели.
+    fn seen(&self) -> Past {
+        fs::read(self.past()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     fn remember(&self, past: &Past) -> Result<()> {

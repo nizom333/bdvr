@@ -240,6 +240,22 @@ impl Work {
         Ok(all)
     }
 
+    /// Какие файлы задачи изменились после коммита `since`.
+    pub fn touched(&self, tips: &Tips, since: &str) -> Result<Vec<String>> {
+        let files: Vec<_> = self
+            .changed(&format!("{}..{}", tips.into, tips.task))?
+            .into_iter()
+            .flat_map(|(_, old, new)| [old, new])
+            .collect();
+        if files.is_empty() {
+            return Ok(files); // без имён git показал бы и чужое
+        }
+        let range = format!("{since}..{}", tips.task);
+        let mut args = vec!["--literal-pathspecs", "diff", "--no-renames", "--name-only", "-z", &range, "--"];
+        args.extend(files.iter().map(String::as_str));
+        Ok(self.git(&self.project, &args)?.split_terminator('\0').map(str::to_owned).collect())
+    }
+
     /// Весь ли код ветки задачи в общей ветке. Ветки нет — ошибка: куда делся код, неизвестно.
     pub fn landed(&self, issue: &str) -> Result<bool> {
         let tips = self.tips(issue)?;

@@ -405,8 +405,13 @@ fn someone_else_looks_at_the_work_before_it_is_merged() {
     let second = p.shown.borrow()[1].clone();
     assert!(second.contains("+2, но не минус") && !second.contains("чужое") && !second.contains("+б"), "{second}");
 
-    // Третьего взгляда нет: новое нашлось бы всегда.
+    // Третьего взгляда нет: новое нашлось бы всегда. Но человек знает, чего никто не видел.
+    p.shared(&[("d.txt", "чужое\n")]);
+    p.commit(&at, &[("b.txt", "исправлено\n")]);
     assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.shown.borrow().len(), 2);
+    let unseen = "после последнего взгляда исправлено, со стороны не смотрели: b.txt";
+    assert!(p.said.borrow().iter().any(|s| s == unseen), "{:?}", p.said.borrow());
     assert!(!p.dir.path().join("logs/review.json").exists(), "о следующей работе эта память не говорит");
 }
 
@@ -424,6 +429,7 @@ fn clean_look_is_about_what_was_seen() {
     git(&p.main(), &["checkout", "-q", "--", "a.txt"]);
     assert_eq!(p.finish(), Ok(()));
     assert!(p.shown.borrow()[1].contains("+новое"), "правку после взгляда смотрят тоже");
+    assert!(!p.said.borrow().iter().any(|s| s.contains("не смотрели")), "всё видели");
 }
 
 #[test]

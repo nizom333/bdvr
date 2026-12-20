@@ -1174,8 +1174,9 @@ impl World for Real {
         }
     }
 
-    fn guarded(&mut self, agent: &Agent) -> bool {
-        agent.pid.is_some_and(|pid| proc::under(pid, light::GUARD))
+    fn guarded(&mut self, agent: &Agent) -> Result<bool> {
+        // Без процесса сессии нет и проверки.
+        agent.pid.map_or(Ok(false), |pid| proc::under(pid, light::GUARD))
     }
 
     fn overloaded(&mut self) -> bool {

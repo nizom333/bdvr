@@ -27,6 +27,9 @@ const SLEPT: SignedDuration = SignedDuration::from_mins(1);
 /// Сколько занятая сессия не пишет в журнал, прежде чем сказать об этом.
 const QUIET_TOO_LONG: SignedDuration = SignedDuration::from_mins(30);
 
+/// Сколько ждать проверку безопасности: самая долгая за 20.12.2026 заняла полторы минуты.
+const GUARD_TIME: SignedDuration = SignedDuration::from_mins(5);
+
 /// Сколько решений подряд возможно на одном шаге: больше — ошибка в движке, а не работа.
 const MAX_DECISIONS: usize = 100;
 
@@ -66,7 +69,7 @@ pub trait World {
     /// Закрыть сессию, которая пока не нужна: она держит память.
     fn retire(&mut self, session: &str) -> Result<()>;
     /// Идёт ли ещё проверка безопасности того, что закоммитила сессия.
-    fn guarded(&mut self, agent: &Agent) -> bool;
+    fn guarded(&mut self, agent: &Agent) -> Result<bool>;
     fn overloaded(&mut self) -> bool;
     /// Не давать компьютеру уснуть — или больше не мешать.
     fn keep_awake(&mut self, on: bool);
@@ -159,6 +162,17 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
     }
 }
 
+/// Проверка безопасности того, что закоммитила сессия.
+#[derive(Debug, PartialEq, Eq)]
+enum Guard {
+    /// Идёт с этого времени.
+    Runs(Timestamp),
+    /// Только что закончилась: её слов в журнале может ещё не быть.
+    Ended,
+    /// Не закончилась в срок: больше не ждём.
+    Late,
+}
+
 /// Последнее увиденное — с временем, когда его запросили.
 struct Eyes {
     forest: Forest,
@@ -167,9 +181,8 @@ struct Eyes {
     agents: Option<Vec<Agent>>,
     agents_at: Timestamp,
     pulses: HashMap<String, Pulse>,
-    /// Закончившие ход сессии, чьи коммиты проверяют на безопасность; `false` — проверка
-    /// только что закончилась, и её слов в журнале может ещё не быть.
-    guards: HashMap<String, bool>,
+    /// Закончившие ход сессии, чьи коммиты проверяют на безопасность.
+    guards: HashMap<String, Guard>,
     limits: Limits,
     limits_at: Timestamp,
     awake: Timestamp,
@@ -250,15 +263,28 @@ impl Eyes {
         let mut guards = HashMap::new();
         for job in &queue.jobs {
             let mine = |a: &&Agent| Some(&a.id) == job.session.as_ref() && a.state() == State::Done;
-            let Some(agent) = self.agents.iter().flatten().find(mine) else { continue };
-            let before = self.guards.get(&agent.id);
-            let runs = world.guarded(agent);
-            if runs && before.is_none() {
-                world.say(Some(&job.issue), "агент закончил: жду проверку безопасности его коммита");
-            }
-            if runs || before == Some(&true) {
-                guards.insert(agent.id.clone(), runs);
-            }
+            let Some(agent) = self.agents.iter().flatten().find(mine).cloned() else { continue };
+            let answer = world.guarded(&agent);
+            // Не узнали — ждём, как идущую: срок у ожидания всё равно есть.
+            let runs = self.heard(world, "проверка безопасности", answer).unwrap_or(true);
+            let next = match (runs, self.guards.get(&agent.id)) {
+                (true, Some(Guard::Runs(since)))
+                    if world.now().duration_since(*since.max(&self.awake)) >= GUARD_TIME =>
+                {
+                    world.say(Some(&job.issue), words::UNGUARDED);
+                    Guard::Late
+                }
+                (true, Some(Guard::Runs(since))) => Guard::Runs(*since),
+                (true, Some(Guard::Late)) => Guard::Late,
+                (true, Some(Guard::Ended)) => Guard::Runs(world.now()),
+                (true, None) => {
+                    world.say(Some(&job.issue), words::GUARDED);
+                    Guard::Runs(world.now())
+                }
+                (false, Some(Guard::Runs(_))) => Guard::Ended,
+                (false, _) => continue,
+            };
+            guards.insert(agent.id, next);
         }
         self.guards = guards;
     }
@@ -554,6 +580,7 @@ impl Eyes {
         let closed = begun.filter(|id| self.forest.get(id).is_some_and(Issue::closed));
         // Git не ответил — считаем, что код не дошёл: лучше лишний раз спросить.
         let unmerged = closed.filter(|id| !world.landed(id).unwrap_or(false)).cloned().collect();
+        let waits = self.guards.iter().filter(|(_, g)| **g != Guard::Late);
         View {
             forest: &self.forest,
             listed: self.tasks_at,
@@ -567,7 +594,7 @@ impl Eyes {
             alone: opt.alone,
             unmerged,
             pulses: self.pulses.clone(),
-            guarded: self.guards.keys().cloned().collect(),
+            guarded: waits.map(|(session, _)| session.clone()).collect(),
             awake: self.awake,
             cap: opt.cap,
         }

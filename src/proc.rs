@@ -15,6 +15,8 @@ use anyhow::{Context, Result, bail};
 /// Сколько ждать вывода после выхода программы: её потомок может держать трубу открытой.
 const DRAIN: Duration = Duration::from_millis(500);
 
+const PS_TIME: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Clone)]
 pub struct Cmd {
     pub program: String,
@@ -54,9 +56,14 @@ pub fn alive(pid: u32) -> bool {
 }
 
 /// Есть ли среди потомков процесса `pid` команда, в строке запуска которой встречается `what`.
-pub fn under(pid: u32, what: &str) -> bool {
-    let Ok(list) = Command::new("ps").args(["-axwwo", "pid=,ppid=,command="]).output() else { return false };
-    let list = String::from_utf8_lossy(&list.stdout).into_owned();
+pub fn under(pid: u32, what: &str) -> Result<bool> {
+    let list = run(&Cmd {
+        program: "ps".into(),
+        args: vec!["-axwwo".into(), "pid=,ppid=,command=".into()],
+        env: Vec::new(),
+        dir: "/".into(),
+        timeout: PS_TIME,
+    })?;
     let all: Vec<(u32, u32, &str)> = list
         .lines()
         .filter_map(|l| {
@@ -70,7 +77,7 @@ pub fn under(pid: u32, what: &str) -> bool {
     while let Some(&parent) = family.get(at) {
         for (child, _, command) in all.iter().filter(|(_, p, _)| *p == parent) {
             if command.contains(what) {
-                return true;
+                return Ok(true);
             }
             // Процесс 0 у некоторых систем — родитель самому себе.
             if !family.contains(child) {
@@ -79,7 +86,7 @@ pub fn under(pid: u32, what: &str) -> bool {
         }
         at += 1;
     }
-    false
+    Ok(false)
 }
 
 /// Выполняет команду и возвращает её stdout. Ошибка несёт первую строку stderr.
@@ -184,14 +191,14 @@ mod tests {
             Command::new("sh").args(["-c", "sh -c 'sleep 30; :' bdvr-marker; :"]).process_group(0).spawn().unwrap();
         // Внук появляется не сразу.
         let since = Instant::now();
-        while !under(child.id(), "bdvr-marker") && since.elapsed() < Duration::from_secs(10) {
+        while !under(child.id(), "bdvr-marker").unwrap() && since.elapsed() < Duration::from_secs(10) {
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(under(std::process::id(), "sleep 30"), "внук виден");
-        assert!(!under(child.id(), "нет такой команды"));
+        assert!(under(std::process::id(), "sleep 30").unwrap(), "внук виден");
+        assert!(!under(child.id(), "нет такой команды").unwrap());
         let group = format!("-{}", child.id());
         Command::new("kill").args(["-KILL", "--", &group]).status().unwrap();
         child.wait().unwrap();
-        assert!(!under(std::process::id(), "bdvr-marker"), "убитых нет");
+        assert!(!under(std::process::id(), "bdvr-marker").unwrap(), "убитых нет");
     }
 }

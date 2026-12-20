@@ -74,6 +74,8 @@ struct Fake {
     ends: Vec<End>,
     /// Сколько секунд после конца хода идёт проверка безопасности, а потом нашла ли она что-то.
     guard: Option<(i64, bool)>,
+    /// Список процессов не читается.
+    ps_fails: bool,
 }
 
 const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
@@ -109,6 +111,7 @@ impl Fake {
             lost: false,
             ends: Vec::new(),
             guard: None,
+            ps_fails: false,
         }
     }
 
@@ -291,11 +294,14 @@ impl World for Fake {
         self.retired.push(session.to_owned());
         Ok(())
     }
-    fn guarded(&mut self, agent: &Agent) -> bool {
-        let Some((secs, finds)) = self.guard else { return false };
+    fn guarded(&mut self, agent: &Agent) -> Result<bool> {
+        if self.ps_fails {
+            bail!("ps упал");
+        }
+        let Some((secs, finds)) = self.guard else { return Ok(false) };
         let pulse = self.pulses.get_mut(&agent.id).unwrap();
         if self.now.duration_since(pulse.last).as_secs() < secs {
-            return true;
+            return Ok(true);
         }
         // Слова проверки попадают в журнал чуть позже, чем она заканчивается.
         if finds {
@@ -305,7 +311,7 @@ impl World for Fake {
             }
         }
         self.guard = None;
-        false
+        Ok(false)
     }
     fn overloaded(&mut self) -> bool {
         false
@@ -355,11 +361,16 @@ fn work_waits_for_the_security_review_of_its_commit() {
     assert!((120..145).contains(&w.secs()), "{}", w.secs());
     assert_eq!((w.checks, w.wakes), (1, 0));
 
-    // Зависшая не держит работу вечно.
-    let mut w = Fake::new(&[Plan::Ready]);
-    w.guard = Some((10 * 3600, false));
-    assert_eq!(w.run(1).0, Outcome::Finished);
-    assert!((330..350).contains(&w.secs()), "{}", w.secs());
+    // Зависшая и неизвестная не держат работу вечно, но и молча её не вливают.
+    let late = |w: &Fake| w.said.iter().filter(|s| s.contains("продолжаю без неё")).count();
+    for ps_fails in [false, true] {
+        let mut w = Fake::new(&[Plan::Ready]);
+        (w.guard, w.ps_fails) = (Some((10 * 3600, false)), ps_fails);
+        assert_eq!(w.run(1).0, Outcome::Finished);
+        assert!((330..350).contains(&w.secs()), "{}", w.secs());
+        assert_eq!((late(&w), waits(&w)), (1, 1));
+        assert_eq!(w.said.iter().filter(|s| s.contains("ps упал")).count(), usize::from(ps_fails));
+    }
 }
 
 #[test]

@@ -50,9 +50,6 @@ const LIMIT_RETRY: SignedDuration = SignedDuration::from_mins(30);
 /// Сколько ждать после сброса лимита: часы сервера и компьютера расходятся.
 const AFTER_RESET: SignedDuration = SignedDuration::from_mins(1);
 
-/// Сколько ждать проверку безопасности: самая долгая за 20.12.2026 заняла полторы минуты.
-const GUARD_TIME: SignedDuration = SignedDuration::from_mins(5);
-
 /// Сколько разных задач подряд должно застрять, чтобы винить общую причину, а не их.
 pub const MAX_STUCK: usize = 2;
 
@@ -772,8 +769,7 @@ impl Engine {
         };
         let ended = *seen.ended.get_or_insert(v.now);
         // Вместе с сессией закрылась бы и проверка, а найденное ею пропало бы.
-        let guarded = job.session.as_ref().is_some_and(|s| v.guarded.contains(s));
-        if guarded && v.now.duration_since(ended) < GUARD_TIME {
+        if job.session.as_ref().is_some_and(|s| v.guarded.contains(s)) {
             return Decision::Wait;
         }
         // Закрытие могло ещё не дойти: решаем по задачам, прочитанным после конца сессии.

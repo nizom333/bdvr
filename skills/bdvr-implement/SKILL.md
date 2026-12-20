@@ -16,7 +16,7 @@ Everything you print stays in the context and is paid for again on every later r
 
 1. `bd show <id>`, then its parent: the decisions and `Notes on the code`.
 2. Start from `Where to look`. Open what it names and go outwards only when the work needs it.
-3. No such section, or it no longer matches the code: find the place yourself when a few `grep -n` calls will do. When the search is broad (several modules, no name to search for), an `Explore` subagent is worth it: ask it which files and classes the task changes, the closest example with its test and the trap, in at most 15 lines. Its search then stays out of your context; do not repeat it yourself.
+3. No such section, or it no longer matches the code: find the place yourself with `grep -n` for a name from the task, then for the callers of what you found. Print match lines, not files: a broad search is paid for on every later request.
 
 Read parts, not files: `grep -n` first, then the lines around the match. A long document: its headings, then one section.
 

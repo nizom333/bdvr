@@ -111,6 +111,17 @@ pub fn flaw(flaw: &Flaw) -> String {
     }
 }
 
+/// Что очередь сделает с задачей, которую вернул человек.
+pub fn retried(why: &Why) -> &'static str {
+    match why {
+        Why::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } } => {
+            "согласие принято: проверю остальное и волью"
+        }
+        Why::Check { .. } | Why::NoReview { .. } => "проверю работу ещё раз",
+        _ => "вернётся, как будет место",
+    }
+}
+
 /// Почему задача отложена и какой командой ей помочь.
 pub fn parked(p: &Parked) -> String {
     let id = &p.issue;
@@ -283,6 +294,14 @@ pub fn clock(at: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consent_is_confirmed_in_words() {
+        let check = |flaw| retried(&Why::Check { flaw });
+        assert!(check(Flaw::TestsCut { tests: vec![] }).contains("согласие принято"));
+        assert!(!check(Flaw::CheckChanged).contains("согласие"));
+        assert!(retried(&Why::Silent).contains("вернётся"));
+    }
 
     #[test]
     fn words_to_a_session_are_one_line() {

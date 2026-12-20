@@ -343,6 +343,11 @@ impl Journal {
         Some(Pulse { last: self.last?, halt: self.halt.clone(), micros: self.spend().micros, ready: self.ready })
     }
 
+    /// Сессия сказала, что работа готова, и больше её ни о чём не просили.
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
     /// Модель последнего ответа.
     pub fn model(&self) -> &str {
         &self.model

@@ -328,12 +328,9 @@ impl Eyes {
                 }
                 Demand::Stop => return Ok(true),
                 Demand::Retry { issue } => {
-                    let text = if engine.retry(&issue) {
-                        "вернётся, как будет место"
-                    } else {
-                        "вернуть нечего"
-                    };
-                    world.say(Some(&issue), text);
+                    let why = engine.queue().parked(&issue).map(|p| p.why.clone());
+                    let why = why.filter(|_| engine.retry(&issue));
+                    world.say(Some(&issue), why.as_ref().map_or("вернуть нечего", words::retried));
                 }
                 Demand::Answer { issue, text } => {
                     if engine.answered(&issue, Words::Answer(text.clone())) {

@@ -79,7 +79,7 @@ impl Group {
             Self::Next => "Дальше",
             Self::Later => "Ждёт другие задачи",
             Self::Dropped => "Убраны из очереди",
-            Self::Done => "Сделано",
+            Self::Done => "Сделано очередью",
         }
     }
 
@@ -183,10 +183,11 @@ impl Shot {
         rows
     }
 
-    /// Цена сессий, начатых сегодня; у идущей — по журналу.
-    fn spent_today(&self) -> u64 {
-        let today = self.runs.iter().filter(|r| r.started >= self.today);
-        today.map(|r| self.journals.get(&r.session).map_or(r.total.spend.micros, |j| j.spend().micros)).sum()
+    /// Цена сессий этой очереди, а без неё — начатых сегодня; у идущей — по журналу.
+    fn spent(&self) -> u64 {
+        let from = self.queue.as_ref().map_or(self.today, |q| q.started);
+        let runs = self.runs.iter().filter(|r| r.started >= from);
+        runs.map(|r| self.journals.get(&r.session).map_or(r.total.spend.micros, |j| j.spend().micros)).sum()
     }
 }
 
@@ -367,7 +368,9 @@ fn draw_side(f: &mut Frame, area: Rect, shot: &Shot, rows: &[Row], current: Opti
                 items.push(ListItem::new(""));
             }
             let n = rows.iter().filter(|r| r.group == row.group).count();
-            items.push(ListItem::new(format!("{} {n}", row.group.title()).bold()));
+            let all = shot.queue.as_ref().filter(|_| row.group == Group::Done).map_or(n, |q| q.done.len());
+            let more = if all > n { format!(", последние {n}") } else { String::new() };
+            items.push(ListItem::new(format!("{} {all}{more}", row.group.title()).bold()));
         }
         if Some(row) == current {
             at = Some(items.len());
@@ -426,6 +429,7 @@ fn draw_task(f: &mut Frame, area: Rect, shot: &Shot, row: &Row, ui: &mut Ui) {
 fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
     let parked = shot.parked(&row.issue).map(|p| &p.why);
     let agent = shot.agent(&row.issue);
+    let handed = shot.journal(&row.issue).is_some_and(Journal::ready);
     let state = match (row.group, parked) {
         (_, Some(why)) => capital(&clean(&words::trouble(why))),
         (Group::Waits, _) if agent.is_some() => "Просит разрешения: откройте сессию — o".into(),
@@ -434,6 +438,7 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
         (Group::Works, _) if shot.session(&row.issue).is_none() => "В работе не из этой очереди".into(),
         (Group::Works, _) => match agent.map(Agent::state) {
             Some(State::Working) => "Работает".into(),
+            _ if handed => "Работа сдана: очередь проверяет её и вливает".into(),
             Some(_) => "Сессия закончила ход".into(),
             None => "Сессия запускается".into(),
         },
@@ -458,7 +463,12 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
             facts.push(format!(" · с ошибкой {}", j.failed()).fg(Color::Red));
         }
         if let (Some(from), Some(last)) = (j.started(), j.last()) {
-            facts.push(format!(" · тихо {} · идёт {}", ago(shot.now, last), ago(shot.now, from)).into());
+            let time = if handed {
+                format!(" · работала {}", ago(last, from))
+            } else {
+                format!(" · тихо {} · идёт {}", ago(shot.now, last), ago(shot.now, from))
+            };
+            facts.push(time.into());
         }
         if !j.model().is_empty() {
             facts.push(format!(" · {}", short(j.model())).into());
@@ -623,7 +633,8 @@ fn status_line(shot: &Shot) -> Line<'static> {
     if let Some(set) = shot.set().filter(|_| shot.queue.is_some()) {
         line.push(format!(" · закрыто {} из {}", set.closed(), set.0.len()).into());
     }
-    line.push(format!(" · сегодня ${:.2} по прайсу API", dollars(shot.spent_today())).into());
+    let whose = if shot.queue.is_some() { "за очередь" } else { "сегодня" };
+    line.push(format!(" · {whose} ${:.2} по прайсу API", dollars(shot.spent())).into());
     for w in shot.limits.iter().flat_map(|(_, l)| &l.0).filter(|w| w.resets > shot.now) {
         let norm = w.line(shot.now);
         let used = format!("{:.0}%", w.used);

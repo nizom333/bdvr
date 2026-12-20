@@ -4,7 +4,7 @@ use bdvr::board::{Event, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::forest::{Forest, Target};
-use bdvr::journal::Spend;
+use bdvr::journal::{Journal, Spend};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::{Action, Group, Shot, Ui, draw};
 use jiff::{SignedDuration, Timestamp};
@@ -152,7 +152,7 @@ fn unstarted_task_shows_its_text_and_what_it_waits_for() {
 fn done_task_shows_its_price_and_last_words() {
     let text = seen(&shot(), &mut on("g"));
     assert!(text.contains("$3.40 · вызовов 48 · opus-5-5") && text.contains("Готово"), "{text}");
-    assert!(text.contains("закрыто 1 из 7 · сегодня $3.40"), "{text}");
+    assert!(text.contains("закрыто 1 из 7 · за очередь $3.40"), "{text}");
     assert!(text.contains("неделя 30% при норме 15%"), "{text}");
 }
 
@@ -284,4 +284,46 @@ fn fresh_session_is_not_called_finished() {
     let mut shot = shot();
     shot.agents.clear();
     assert!(seen(&shot, &mut on("a")).contains("Сессия запускается"));
+}
+
+#[test]
+fn handed_over_work_is_not_called_starting() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    let says = |at: Timestamp, text: &str| {
+        let message = json!({"id": at, "model": "claude-opus-5-5", "content": [{"type": "text", "text": text}]});
+        json!({"type": "assistant", "timestamp": at, "message": message}).to_string() + "\n"
+    };
+    std::fs::write(at.join("full.jsonl"), says(t(1), "Смотрю") + &says(t(11), "Готово\nREADY")).unwrap();
+    let mut journal = Journal::default();
+    journal.read(dir.path(), "full");
+    let mut shot = shot();
+    shot.agents.clear();
+    shot.journals.insert("sa".into(), journal);
+    let text = seen(&shot, &mut on("a"));
+    assert!(text.contains("Работа сдана") && !text.contains("Сессия запускается"), "{text}");
+    assert!(text.contains("работала 10 мин") && !text.contains("тихо"), "{text}");
+}
+
+#[test]
+fn done_is_counted_whole_though_only_the_last_are_shown() {
+    let mut shot = shot();
+    shot.queue.as_mut().unwrap().done = (0..11).map(|i| format!("g{i}")).collect();
+    let text = seen(&shot, &mut on("a"));
+    assert!(text.contains("Сделано очередью 11, последние 8"), "{text}");
+    shot.queue.as_mut().unwrap().done.truncate(2);
+    assert!(seen(&shot, &mut on("a")).contains("Сделано очередью 2 "));
+}
+
+#[test]
+fn price_of_the_queue_does_not_vanish_at_midnight() {
+    let mut shot = shot();
+    shot.today = t(20);
+    assert!(seen(&shot, &mut on("a")).contains("за очередь $3.40"));
+    // Сессия прошлой очереди — не её расход.
+    shot.queue.as_mut().unwrap().started = t(5);
+    assert!(seen(&shot, &mut on("a")).contains("за очередь $0.00"));
+    let shot = Shot { queue: None, today: t(0), ..shot };
+    assert!(seen(&shot, &mut Ui::default()).contains("сегодня $3.40"));
 }

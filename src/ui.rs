@@ -181,7 +181,7 @@ impl App {
         match act {
             Action::Quit => Ok(String::new()),
             Action::Answer { issue, text } => self.pass(&Demand::Answer { issue, text }, "ответ передан очереди"),
-            Action::Retry { issue } => self.pass(&Demand::Retry { issue }, "задача вернётся, как будет место"),
+            Action::Retry { issue } => self.pass(&Demand::Retry { issue }, "передано очереди"),
             Action::Pause => self.pass(&Demand::Pause, "новых задач очередь не возьмёт, начатые доведёт до конца"),
             Action::Resume if self.board.running() => {
                 self.pass(&Demand::Resume { parallel: None }, "очередь идёт дальше")

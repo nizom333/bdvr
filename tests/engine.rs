@@ -902,6 +902,8 @@ fn person_decides_what_the_agent_may_not() {
     e.checked("a", Err(flaw.clone()));
     step(&mut e, &v);
     assert_eq!(why(&e, "a"), Some(&Why::Check { flaw }));
+    e.resume();
+    assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
     // Согласие — не новая работа агента: ту же работу проверяют ещё раз.
     assert!(e.retry("a"));
     step(&mut e, &v);

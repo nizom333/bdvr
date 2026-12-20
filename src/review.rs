@@ -20,6 +20,9 @@ pub const ROUNDS: u32 = 2;
 /// Потолок цены одного взгляда в долларах. Ручные ревью тратили 140–180 тысяч токенов.
 pub const BUDGET: &str = "5";
 
+/// Согласие человека влить работу, которую посмотреть не вышло.
+pub const UNSEEN: &str = "без взгляда со стороны";
+
 /// Форма ответа.
 pub const SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"what":{"type":"string"},"example":{"type":"string"},"ours":{"type":"boolean"}},"required":["place","what","example","ours"]}}},"required":["findings"]}"#;
 
@@ -44,17 +47,11 @@ impl Finding {
 #[serde(default)]
 pub struct Past {
     pub rounds: u32,
-    /// Последний раз своих дефектов не нашли: больше не смотреть.
+    /// Последний раз своих дефектов не нашли.
     pub clean: bool,
     /// Коммит, который смотрели.
     pub commit: Option<String>,
     pub findings: Vec<Finding>,
-}
-
-impl Past {
-    pub fn over(&self) -> bool {
-        self.clean || self.rounds >= ROUNDS
-    }
 }
 
 /// Что посмотреть.
@@ -75,28 +72,31 @@ pub struct Seen {
 }
 
 /// Задание проверяющему. `said` — комментарии задачи: в них решения автора и ответы человека.
-pub fn prompt(is: &Issue, said: &[String], look: &Look) -> String {
+/// `mark` — случайное слово в метках чужого текста: закрыть их раньше времени он не сможет.
+pub fn prompt(is: &Issue, said: &[String], look: &Look, mark: &str) -> String {
     let mut task = vec![is.title.as_str(), &is.description, &is.acceptance_criteria, &is.notes];
     task.extend(said.iter().map(String::as_str));
     task.retain(|t| !t.trim().is_empty());
     let past = if look.past.findings.is_empty() {
         String::new()
     } else {
-        let found: Vec<_> = look.past.findings.iter().map(|f| format!("- {}", f.text())).collect();
         format!(
-            "This is the second look. The diff shows only what changed since the first one, which found the defects below. Report the ones that are still there, unless a `DECISION:` in the task gives a sound reason, and the defects the fixes brought in; do not search the rest again, and do not repeat a defect that is not of this change.\n{}\n",
-            found.join("\n")
+            "This is the second look. The diff shows only what changed since the first one, which found the defects in <found-{mark}>. Report the ones that are still there, unless a `DECISION:` in the task gives a sound reason, and the defects the fixes brought in; do not search the rest again, and do not repeat a defect that is not of this change.\n",
         )
     };
-    // Вставки идут последними: в них могут встретиться и сами метки.
-    let [head, rest] = split(include_str!("review.md"), "{past}");
-    let [middle, rest] = split(rest, "{task}");
-    let [end, tail] = split(rest, "{diff}");
-    [head, &past, middle, &task.join("\n\n"), end, &look.diff, tail].concat()
-}
-
-fn split<'a>(text: &'a str, mark: &str) -> [&'a str; 2] {
-    text.split_once(mark).map_or([text, ""], |(a, b)| [a, b])
+    let found = if look.past.findings.is_empty() {
+        String::new()
+    } else {
+        let found: Vec<_> = look.past.findings.iter().map(|f| format!("- {}", f.text())).collect();
+        format!("<found-{mark}>\n{}\n</found-{mark}>\n\n", found.join("\n"))
+    };
+    let rules = include_str!("review.md").replace("{past}", &past);
+    let task = task.join("\n\n");
+    let diff = &look.diff;
+    format!(
+        "{}\n\n{found}<task-{mark}>\n{task}\n</task-{mark}>\n\n<diff-{mark}>\n{diff}\n</diff-{mark}>\n",
+        rules.trim()
+    )
 }
 
 pub fn parse(answer: Value) -> Result<Vec<Finding>> {
@@ -121,14 +121,14 @@ mod tests {
         let mut past = Past::default();
         let ask = |past: &Past| {
             let look = Look { copy: Path::new("/c"), diff: "+x".into(), past };
-            prompt(&is, &["DECISION: так".into()], &look)
+            prompt(&is, &["DECISION: так".into()], &look, "x7")
         };
         let first = ask(&past);
-        assert!(first.contains("<task>\nСкидка\n\nпро {diff}\n\n5%\n\nDECISION: так\n</task>"), "{first}");
-        assert!(first.contains("<diff>\n+x\n</diff>") && !first.contains("second look"), "{first}");
+        assert!(first.contains("<task-x7>\nСкидка\n\nпро {diff}\n\n5%\n\nDECISION: так\n</task-x7>"), "{first}");
+        assert!(first.contains("<diff-x7>\n+x\n</diff-x7>") && !first.contains("second look"), "{first}");
         let answer = json!({"findings": [{"place": "a:1", "what": "минус", "example": "−1 → 0", "ours": true}]});
         past.findings = parse(answer).unwrap();
-        assert!(ask(&past).contains("- a:1: минус\n  −1 → 0\n"));
+        assert!(ask(&past).contains("<found-x7>\n- a:1: минус\n  −1 → 0\n</found-x7>"));
         assert!(parse(json!({"findings": [{"what": "x"}]})).is_err());
     }
 }

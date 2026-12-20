@@ -11,6 +11,7 @@ use crate::forest::{Forest, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::model::HUMAN_LABEL;
 use crate::pace;
+use crate::review::UNSEEN;
 
 /// Сколько после запуска отсутствие сессии в списке не значит, что она закончила.
 pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
@@ -145,6 +146,11 @@ impl Why {
         )
     }
 
+    /// Вернуть такую значит согласиться: это говорят о каждой задаче отдельно, а не обо всей очереди.
+    pub fn consent(&self) -> bool {
+        matches!(self, Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } })
+    }
+
     /// Сессия живёт, пока задача отложена; остальные останавливают, чтобы не держать память.
     pub fn open(&self) -> bool {
         matches!(self, Self::Dialog | Self::Silent)
@@ -228,7 +234,7 @@ pub struct Queue {
     /// Задачи, чью работу влила сама очередь.
     #[serde(default)]
     pub merged: BTreeSet<String>,
-    /// Удалённые и пропущенные тесты каждой задачи, на которые человек согласился.
+    /// На что человек согласился в каждой задаче: тесты, которых не станет, и работа без взгляда со стороны.
     #[serde(default)]
     pub agreed: BTreeMap<String, Vec<String>>,
     /// Сколько уже разрешено потратить сверх потолка: столько стоила задача, когда её вернули.
@@ -359,7 +365,7 @@ pub enum Decision {
     /// Проверить и влить готовую работу, не задерживая остальных; ответ — `checked`.
     Check {
         issue: String,
-        /// Удалённые тесты, на которые человек согласился.
+        /// На что человек согласился.
         agreed: Vec<String>,
     },
     /// Узнать, нет ли у задачи вопроса без ответа; ответ — `talk`.
@@ -435,7 +441,8 @@ impl Engine {
         self.queue.pause = None;
         // Запуск, чей ответ потерян: задача снова ждёт в очереди.
         self.queue.jobs.retain(|j| j.session.is_some() || j.stopped);
-        let stuck: Vec<_> = self.queue.parked.iter().filter(|p| !p.why.waits()).map(|p| p.issue.clone()).collect();
+        let stuck: Vec<_> =
+            self.queue.parked.iter().filter(|p| !p.why.waits() && !p.why.consent()).map(|p| p.issue.clone()).collect();
         for issue in stuck {
             self.retry(&issue);
         }
@@ -458,6 +465,9 @@ impl Engine {
             }
             Why::Check { flaw: Flaw::TestsCut { ref tests } } => {
                 q.agreed.entry(issue.to_owned()).or_default().extend(tests.iter().cloned());
+            }
+            Why::Check { flaw: Flaw::Unseen { .. } } => {
+                q.agreed.entry(issue.to_owned()).or_default().push(UNSEEN.to_owned());
             }
             _ => {}
         }
@@ -943,6 +953,7 @@ impl Engine {
         *n += 1;
         // Задачу открыли снова: прежнее слияние — не о новой работе.
         self.queue.merged.remove(issue);
+        self.queue.agreed.remove(issue);
         Decision::Launch { issue: issue.to_owned() }
     }
 

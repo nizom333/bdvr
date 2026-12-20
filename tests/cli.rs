@@ -171,7 +171,7 @@ fn runs_the_group_to_the_end() {
     assert!(log.contains("возвращаю агенту: взгляд со стороны нашёл дефекты\nshop-2.txt:1: --минус"), "{log}");
     assert!(log.contains("отложен в shop-9: b:1: давнее"), "{log}");
     let looks = fs::read_to_string(s.root.join("looks")).unwrap();
-    assert!(looks.contains("<task>\nAPI\n</task>") && looks.contains("+shop-2"), "{looks}");
+    assert!(looks.contains(">\nAPI\n</task-") && looks.contains("+shop-2"), "{looks}");
     assert!(looks.contains("second look") && looks.contains("/.claude/worktrees/shop-2\n"), "{looks}");
     let args = fs::read_to_string(s.root.join("look-args")).unwrap();
     for flags in ["--tools\nRead,Grep,Glob\n", "--setting-sources\nuser\n", "--max-budget-usd\n5\n", "--model\nopus\n"]

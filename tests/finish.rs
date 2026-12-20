@@ -7,7 +7,7 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 use bdvr::finish::{Finish, Flaw, Outside};
-use bdvr::review::{Finding, Look, Seen};
+use bdvr::review::{Finding, Look, Seen, UNSEEN};
 use bdvr::work::Work;
 use tempfile::TempDir;
 
@@ -355,7 +355,11 @@ fn someone_else_looks_at_the_work_before_it_is_merged() {
     assert!(p.said.borrow().iter().any(|s| s.starts_with("был и до этой работы, отложен в t-9 a.txt:1")));
     let first = p.shown.borrow()[0].clone();
     assert!(first.contains("+2\n") && first.contains("+б\n"), "{first}");
-    assert!(first.contains("lock: changed, too long to show here") && first.len() < 2000, "{}", first.len());
+    assert!(
+        first.contains("lock: changed, but its changes are not shown here") && first.len() < 2000,
+        "{}",
+        first.len()
+    );
 
     // Во второй раз — только новое, и без чужого кода, который влили между взглядами.
     p.shared(&[("c.txt", "чужое\n")]);
@@ -371,31 +375,43 @@ fn someone_else_looks_at_the_work_before_it_is_merged() {
 }
 
 #[test]
-fn clean_look_is_not_paid_for_twice() {
+fn clean_look_is_about_what_was_seen() {
     let p = Project::new();
     let at = p.task(&[("a.txt", "2\n")]);
-    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("давнее", false)])]);
+    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("давнее", false)]), Ok(vec![])]);
     git(&p.main(), &["checkout", "-q", "rel"]);
     fs::write(p.main().join("a.txt"), "моё\n").unwrap();
     assert_eq!(p.finish(), Err(Flaw::UserFiles));
+    assert_eq!(p.finish(), Err(Flaw::UserFiles));
+    assert_eq!(p.shown.borrow().len(), 1, "за то же самое второй раз не платят");
+    p.commit(&at, &[("a.txt", "2\nновое\n")]);
     git(&p.main(), &["checkout", "-q", "--", "a.txt"]);
     assert_eq!(p.finish(), Ok(()));
-    assert!(!at.exists() && p.shown.borrow().len() == 1);
+    assert!(p.shown.borrow()[1].contains("+новое"), "правку после взгляда смотрят тоже");
 }
 
 #[test]
-fn failed_look_never_merges_the_work_unseen() {
+fn work_is_merged_unseen_only_with_a_persons_word() {
     let p = Project::new();
     p.task(&[("a.txt", "2\n")]);
-    let later = Flaw::NoReview { error: "лимит".into() };
-    let broken = Flaw::Failed { error: "дорого".into() };
-    let looks = [&later, &later, &broken, &broken];
-    *p.looks.borrow_mut() = Some(looks.iter().map(|f| Err((*f).clone())).collect());
-    for flaw in looks {
+    let flaws = [Flaw::NoReview { error: "лимит".into() }, Flaw::Unseen { error: "дорого".into() }];
+    *p.looks.borrow_mut() = Some(flaws.iter().cycle().take(6).map(|f| Err(f.clone())).collect());
+    for flaw in flaws.iter().cycle().take(6) {
         assert!(!flaw.for_agent());
         assert_eq!(p.finish(), Err(flaw.clone()));
         assert_eq!(p.rel("a.txt"), "1");
     }
-    // Дважды заплачено впустую, и человек оба раза сказал «ещё раз»: дальше без взгляда.
+    assert_eq!(p.finish_with(&[UNSEEN.to_owned()]), Ok(()));
+}
+
+#[test]
+fn changes_cannot_be_hidden_from_the_look() {
+    let p = Project::new();
+    p.task(&[(".gitattributes", "pay.php -diff\n"), ("pay.php", "<?php\n"), ("lock.php", "v1\n")]);
+    // Атрибуты задачи git здесь не читает, а те, что стоят в папке проекта, — да.
+    fs::write(p.main().join(".gitattributes"), "lock.php -diff\n").unwrap();
+    *p.looks.borrow_mut() = Some(vec![Ok(vec![])]);
     assert_eq!(p.finish(), Ok(()));
+    let shown = p.shown.borrow()[0].clone();
+    assert!(shown.contains("+<?php") && shown.contains("lock.php: changed, but its changes are not shown"), "{shown}");
 }

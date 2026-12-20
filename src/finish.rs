@@ -61,6 +61,10 @@ pub enum Flaw {
     Review {
         findings: Vec<String>,
     },
+    /// Взгляд со стороны стоил денег, но ответа не дал: влить без него или нет, решает человек.
+    Unseen {
+        error: String,
+    },
     /// Посмотреть со стороны не вышло из-за лимита, сети или сервера: попробовать позже.
     NoReview {
         error: String,
@@ -88,6 +92,7 @@ impl Flaw {
                 | Self::CheckChanged
                 | Self::UserFiles
                 | Self::AcceptBroken { .. }
+                | Self::Unseen { .. }
                 | Self::NoReview { .. }
                 | Self::Failed { .. }
         )
@@ -124,7 +129,7 @@ pub struct Finish {
     pub accept: PathBuf,
     /// Куда писать полный вывод шагов.
     pub logs: PathBuf,
-    /// Удалённые и пропущенные тесты, на которые человек уже согласился.
+    /// На что человек уже согласился: удалённые и пропущенные тесты, работа без взгляда со стороны.
     pub agreed: Vec<String>,
     /// Смотреть ли работу со стороны, прежде чем влить.
     pub review: bool,
@@ -240,28 +245,19 @@ impl Finish {
         // Не прочиталось — смотрим заново.
         let read = fs::read(self.past()).ok().and_then(|b| serde_json::from_slice::<Past>(&b).ok());
         let mut past = read.unwrap_or_default();
-        if !self.review || past.over() {
+        // После второго взгляда исправленное вливается без третьего: так решено.
+        if !self.review || past.rounds >= review::ROUNDS || self.agreed.iter().any(|a| a == review::UNSEEN) {
             return Ok(());
         }
         let diff = work.diff(tips, past.commit.as_deref())?;
-        if diff.is_empty() && past.rounds == 0 {
+        // Чисто было то, что смотрели: правки после этого смотрят тоже.
+        if diff.is_empty() && (past.clean || past.rounds == 0) {
             return Ok(());
         }
         out.say(&format!("взгляд со стороны, {} из {}", past.rounds + 1, review::ROUNDS));
         let since = Instant::now();
-        let seen = out.review(&Look { copy, diff, past: &past });
-        if matches!(seen, Err(Flaw::NoReview { .. })) {
-            return seen.map(drop);
-        }
-        // Неудачный взгляд тоже стоил денег: без счёта он повторялся бы вечно.
+        let Seen { findings, cost } = out.review(&Look { copy, diff, past: &past })?;
         past.rounds += 1;
-        let Seen { findings, cost } = match seen {
-            Ok(seen) => seen,
-            Err(flaw) => {
-                self.remember(&past)?;
-                return Err(flaw);
-            }
-        };
         let (ours, others): (Vec<_>, Vec<_>) = findings.iter().cloned().partition(|f| f.ours);
         past.clean = ours.is_empty();
         past.commit = Some(tips.task.clone());

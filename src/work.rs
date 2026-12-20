@@ -211,11 +211,10 @@ impl Work {
         for (_, old, new) in self.changed(&format!("{}..{}", tips.into, tips.task))? {
             let args = ["--literal-pathspecs", "diff", "-M", "-D", "--no-color", "--no-ext-diff", "--no-textconv"];
             let one = self.git(&self.project, &[&args[..], &[&range, "--", &old, &new]].concat())?;
-            if one.len() > FILE_MAX || all.len() + one.len() > DIFF_MAX {
-                all.push_str(&format!(
-                    "{new}: changed, too long to show here: {} lines of diff\n",
-                    one.lines().count()
-                ));
+            // Изменения прячет и .gitattributes: о таком файле нужно сказать.
+            let hidden = !one.contains("\n@@") && one.contains("\nBinary files ");
+            if hidden || one.len() > FILE_MAX || all.len() + one.len() > DIFF_MAX {
+                all.push_str(&format!("{new}: changed, but its changes are not shown here; if it is text, read it\n"));
             } else {
                 all.push_str(&one);
             }

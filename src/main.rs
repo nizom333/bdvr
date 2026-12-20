@@ -45,6 +45,11 @@ const HOW: &str = "how";
 /// Запись доски: лимиты подписки и когда их узнали.
 const LIMITS: &str = "limits";
 
+/// Запись доски: с какой сложностью запустили задачу.
+fn level_note(issue: &str) -> String {
+    format!("level {issue}")
+}
+
 /// Сколько раз ещё пробовать закрыть задачу.
 const CLOSE_TRIES: u32 = 5;
 
@@ -680,22 +685,23 @@ impl Outside for Hands {
 
     fn review(&self, look: &Look) -> Result<Seen, Flaw> {
         let said = bd::comments(&self.claude.project, &self.issue.id)?;
+        // Время до наносекунды заранее не угадать, а больше от этого слова ничего не нужно.
+        let mark = format!("{:x}", Timestamp::now().as_nanosecond());
         let question = Question {
-            prompt: review::prompt(&self.issue, &said, look),
+            prompt: review::prompt(&self.issue, &said, look, &mark),
             schema: review::SCHEMA,
             model: review::MODEL,
             stranger: Some((look.copy, review::BUDGET)),
         };
         // Без ответа неизвестно, сколько потрачено: сам по себе такой взгляд не повторяется.
-        let Reply { answer, cost } = self.claude.ask(&question)?;
+        let unseen = |e: anyhow::Error| Flaw::Unseen { error: format!("{e:#}") };
+        let Reply { answer, cost } = self.claude.ask(&question).map_err(unseen)?;
         let _ = self.news.send(News::Reviewed { issue: self.issue.id.clone(), cost });
         match answer {
-            Ok(answer) => Ok(Seen { findings: review::parse(answer)?, cost }),
+            Ok(answer) => Ok(Seen { findings: review::parse(answer).map_err(unseen)?, cost }),
             // Лимит и сбой проходят сами, а потраченное впустую повторять без человека нельзя.
             Err(error) if cost == 0.0 || error.contains("resets ") => Err(Flaw::NoReview { error }),
-            Err(error) => {
-                Err(Flaw::Failed { error: format!("взгляд со стороны не вышел: {error}") })
-            }
+            Err(error) => Err(Flaw::Unseen { error }),
         }
     }
 
@@ -827,16 +833,18 @@ impl World for Real {
     }
 
     fn launch(&mut self, is: &Issue) -> Result<String> {
-        let mut model = self.model(is);
-        if model.is_none() && !self.unrated {
+        let mut level = Level::of(is);
+        if self.model(is).is_none() && !self.unrated {
             match self.rate(&is.id) {
-                Ok(level) => model = level.map(|l| l.model().to_owned()),
+                Ok(rated) => level = rated,
                 Err(e) => {
                     self.unrated = true;
                     self.say(None, &format!("{e:#}. Задачи без метки сложности пойдут на модели аккаунта"));
                 }
             }
         }
+        let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
+        self.board.put(&level_note(&is.id), &level)?;
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
@@ -851,6 +859,9 @@ impl World for Real {
         if !self.checking.insert(is.id.clone()) {
             return;
         }
+        // Метку агент мог снять: верим и той, с которой задачу запускали.
+        let begun = self.board.note::<Option<Level>>(&level_note(&is.id)).ok().flatten().flatten();
+        let hard = [Level::of(is), begun].contains(&Some(Level::Hard));
         let finish = Finish {
             project: self.claude.project.clone(),
             work: self.work.clone(),
@@ -858,7 +869,7 @@ impl World for Real {
             accept: self.accept.clone(),
             logs: self.board.checks(&is.id),
             agreed,
-            review: Level::of(is) == Some(Level::Hard),
+            review: hard,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let hands = Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone() };

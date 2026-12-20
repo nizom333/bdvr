@@ -14,6 +14,7 @@ Every task pays for its own start, reading, tests, review and merge. So cut **as
 
 - Split only where a part can be accepted on its own and the whole does not fit one session (about 150k tokens of context).
 - Each task goes through all layers, from the database to the screen, and works by itself. "First all the tables, then the whole API" is not a split.
+- A task is one session's work: at most about six acceptance criteria and one module. More than that, or a title that joins several things with "and" or commas, is several tasks: split it along the things it names. An oversized task fills the session's context, which is then compacted and paid for again: the two tasks of this size in one real epic (11 criteria over two modules; "buttons, product cards, photos and phone") were compacted two and three times and cost 2-4 times the others.
 - Two tasks that touch the same files one after another are one task.
 - An edge (`bd dep add <task> --blocked-by <blocker>`) only where the task cannot start without the other's result. Tasks without edges run in parallel, so they must not edit the same files.
 

@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Answer};
 use crate::proc::{self, Cmd};
+use crate::review::{self, Finding, Look, Past, Seen};
 use crate::rules;
-use crate::work::Work;
+use crate::work::{Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
 const CHECK: &str = ".bdv/check";
@@ -56,6 +57,14 @@ pub enum Flaw {
     Accept {
         what: String,
     },
+    /// Взгляд со стороны нашёл дефекты.
+    Review {
+        findings: Vec<String>,
+    },
+    /// Посмотреть со стороны не вышло из-за лимита, сети или сервера: попробовать позже.
+    NoReview {
+        error: String,
+    },
     /// Задача меняет проверку проекта: проверяемый не правит проверку себе.
     CheckChanged,
     /// Общая ветка открыта у человека, и его незакоммиченные файлы мешают.
@@ -79,6 +88,7 @@ impl Flaw {
                 | Self::CheckChanged
                 | Self::UserFiles
                 | Self::AcceptBroken { .. }
+                | Self::NoReview { .. }
                 | Self::Failed { .. }
         )
     }
@@ -97,6 +107,10 @@ pub trait Outside {
     fn close(&self, issue: &str) -> Result<()>;
     /// Убрать Docker рабочей копии; возвращает имена убранного.
     fn undock(&self, copy: &Path) -> Result<Vec<String>>;
+    /// Посмотреть работу со стороны.
+    fn review(&self, look: &Look) -> Result<Seen, Flaw>;
+    /// Завести задачу о дефекте, который был и до этой работы; возвращает её ID.
+    fn found(&self, finding: &Finding) -> Result<String>;
 }
 
 /// Работа одной задачи, которую пора довести до конца.
@@ -112,6 +126,8 @@ pub struct Finish {
     pub logs: PathBuf,
     /// Удалённые и пропущенные тесты, на которые человек уже согласился.
     pub agreed: Vec<String>,
+    /// Смотреть ли работу со стороны, прежде чем влить.
+    pub review: bool,
 }
 
 impl Finish {
@@ -125,6 +141,8 @@ impl Finish {
         };
         self.merge(work, out)?;
         out.close(&self.issue)?;
+        // Откроют задачу снова — это будет другая работа.
+        let _ = fs::remove_file(self.past());
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
         match out.undock(&work.dir(&self.issue)) {
             Ok(names) if names.is_empty() => {}
@@ -156,6 +174,7 @@ impl Finish {
                 self.check(&script, &copy, &work.into, out)?;
             }
             self.accept(&copy, Some(&work.into), out)?;
+            self.look(work, &tips, &copy, out)?;
             // Проверки шли минуты: вливается только то, что они видели.
             let files = work.dirty(&copy)?;
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
@@ -210,6 +229,58 @@ impl Finish {
             return Err(Flaw::AcceptBroken { what: broken.join("\n") });
         }
         if missing.is_empty() { Ok(()) } else { Err(Flaw::Accept { what: missing.join("\n") }) }
+    }
+
+    fn past(&self) -> PathBuf {
+        self.logs.join("review.json")
+    }
+
+    /// Взгляд со стороны — последним: смотреть то, что не прошло проверок, рано.
+    fn look(&self, work: &Work, tips: &Tips, copy: &Path, out: &dyn Outside) -> Result<(), Flaw> {
+        // Не прочиталось — смотрим заново.
+        let read = fs::read(self.past()).ok().and_then(|b| serde_json::from_slice::<Past>(&b).ok());
+        let mut past = read.unwrap_or_default();
+        if !self.review || past.over() {
+            return Ok(());
+        }
+        let diff = work.diff(tips, past.commit.as_deref())?;
+        if diff.is_empty() && past.rounds == 0 {
+            return Ok(());
+        }
+        out.say(&format!("взгляд со стороны, {} из {}", past.rounds + 1, review::ROUNDS));
+        let since = Instant::now();
+        let seen = out.review(&Look { copy, diff, past: &past });
+        if matches!(seen, Err(Flaw::NoReview { .. })) {
+            return seen.map(drop);
+        }
+        // Неудачный взгляд тоже стоил денег: без счёта он повторялся бы вечно.
+        past.rounds += 1;
+        let Seen { findings, cost } = match seen {
+            Ok(seen) => seen,
+            Err(flaw) => {
+                self.remember(&past)?;
+                return Err(flaw);
+            }
+        };
+        let (ours, others): (Vec<_>, Vec<_>) = findings.iter().cloned().partition(|f| f.ours);
+        past.clean = ours.is_empty();
+        past.commit = Some(tips.task.clone());
+        past.findings = findings;
+        self.remember(&past)?;
+        let secs = since.elapsed().as_secs();
+        out.say(&format!("взгляд со стороны: дефектов {}, ${cost:.2}, {secs} с", ours.len()));
+        for f in &others {
+            match out.found(f) {
+                Ok(id) => out.say(&format!("был и до этой работы, отложен в {id}: {}", f.text())),
+                Err(e) => out.say(&format!("был и до этой работы, но задача о нём не создана ({e:#}): {}", f.text())),
+            }
+        }
+        if ours.is_empty() { Ok(()) } else { Err(Flaw::Review { findings: ours.iter().map(Finding::text).collect() }) }
+    }
+
+    fn remember(&self, past: &Past) -> Result<()> {
+        let body = serde_json::to_vec(past)?;
+        fs::write(self.past(), body).context("не записать, что нашёл взгляд со стороны")
     }
 
     /// Имена переменных — от bdv: их знают уже написанные проверки.

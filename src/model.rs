@@ -47,6 +47,10 @@ pub struct Issue {
     pub id: String,
     pub title: String,
     pub description: String,
+    #[serde(deserialize_with = "or_default")]
+    pub acceptance_criteria: String,
+    #[serde(deserialize_with = "or_default")]
+    pub notes: String,
     pub status: Status,
     pub priority: i64,
     #[serde(deserialize_with = "or_default")]

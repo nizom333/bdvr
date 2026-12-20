@@ -51,7 +51,7 @@ pub trait World {
     fn launch(&mut self, issue: &Issue) -> Result<String>;
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String>;
     /// Начать проверку и слияние готовой работы, не дожидаясь их конца. Уже начатую не повторяет.
-    fn check(&mut self, issue: &str, agreed: Vec<String>);
+    fn check(&mut self, issue: &Issue, agreed: Vec<String>);
     /// Дошёл ли код закрытой задачи до общей ветки.
     fn landed(&mut self, issue: &str) -> Result<bool>;
     /// Проверки, которые закончились с прошлого раза: работа влита, а задача закрыта — или что
@@ -340,8 +340,9 @@ impl Eyes {
                     self.settle(engine, world, &issue, "запущена", answer)?;
                 }
                 Decision::Check { issue, agreed } => {
+                    let Some(is) = self.forest.get(&issue) else { return Ok(false) };
                     world.say(Some(&issue), "агент закончил: проверяю и вливаю");
-                    world.check(&issue, agreed);
+                    world.check(is, agreed);
                 }
                 Decision::Wake { issue, session, words } => {
                     if let Words::Fix(flaw) = &words {

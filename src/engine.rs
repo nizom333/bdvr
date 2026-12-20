@@ -10,6 +10,7 @@ use crate::finish::Flaw;
 use crate::forest::{Forest, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::model::HUMAN_LABEL;
+use crate::pace;
 
 /// Сколько после запуска отсутствие сессии в списке не значит, что она закончила.
 pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
@@ -119,6 +120,11 @@ pub enum Why {
     Check {
         flaw: Flaw,
     },
+    /// Посмотреть готовую работу со стороны не вышло: сама, по времени.
+    NoReview {
+        until: Timestamp,
+        error: String,
+    },
     /// Человек велел проверить работу ещё раз: как только будет место.
     Recheck,
 }
@@ -132,6 +138,7 @@ impl Why {
                 | Self::Server { .. }
                 | Self::Ready
                 | Self::Recheck
+                | Self::NoReview { .. }
                 | Self::Question { .. }
                 | Self::Dialog
                 | Self::Silent
@@ -238,7 +245,9 @@ pub struct Queue {
 impl Queue {
     /// Есть ли что вести: агент занят или задача вернётся сама. На паузе — только начатое.
     pub fn moving(&self) -> bool {
-        let returns = |why: &Why| matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck);
+        let returns = |why: &Why| {
+            matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::NoReview { .. } | Why::Ready | Why::Recheck)
+        };
         self.jobs.iter().any(|j| self.leads(j))
             || self.parked.iter().any(|p| returns(&p.why) && (self.pause.is_none() || p.session.is_some()))
     }
@@ -443,7 +452,7 @@ impl Engine {
         let Some(p) = q.parked.iter_mut().find(|p| p.issue == issue) else { return false };
         match p.why {
             Why::Question { .. } | Why::Dialog => return false,
-            Why::Limit { .. } => q.limit = None,
+            Why::Limit { .. } | Why::NoReview { .. } => q.limit = None,
             Why::Cost { micros } => {
                 q.paid.insert(issue.to_owned(), micros);
             }
@@ -453,7 +462,7 @@ impl Engine {
             _ => {}
         }
         // Причину человек мог устранить сам: сначала проверка, а не агент.
-        p.why = if matches!(p.why, Why::Check { .. }) { Why::Recheck } else { Why::Ready };
+        p.why = if matches!(p.why, Why::Check { .. } | Why::NoReview { .. }) { Why::Recheck } else { Why::Ready };
         q.launches.remove(issue);
         q.nudges.remove(issue);
         q.halts.remove(issue);
@@ -610,13 +619,15 @@ impl Engine {
         }
         // Проверке лимит подписки не нужен.
         let due = match p.why {
-            Why::Limit { until } | Why::Server { until } => until <= v.now && !self.limited(v.now),
+            Why::Limit { until } | Why::Server { until } | Why::NoReview { until, .. } => {
+                until <= v.now && !self.limited(v.now)
+            }
             Why::Ready => !self.limited(v.now),
             Why::Recheck => true,
             _ => false,
         };
         if due && self.queue.jobs.len() < places(v) {
-            self.unpark(p, v.now, p.why != Why::Recheck);
+            self.unpark(p, v.now, !matches!(p.why, Why::Recheck | Why::NoReview { .. }));
         }
     }
 
@@ -744,10 +755,10 @@ impl Engine {
         if let Some(d) = self.asks(job, v.now) {
             return d;
         }
-        self.queue.halts.remove(&job.issue);
         if ready {
             return self.check(job, v.now);
         }
+        self.queue.halts.remove(&job.issue);
         let n = self.queue.nudges.entry(job.issue.clone()).or_default();
         if *n >= MAX_NUDGES {
             return self.park(&job.issue, job.session.clone(), Why::Ended, v.now);
@@ -772,9 +783,20 @@ impl Engine {
             Some(Check::Running | Check::Merged) => return Decision::Wait,
             Some(Check::Failed(flaw)) => flaw.clone(),
         };
+        if let Flaw::NoReview { error } = &flaw {
+            // Лимит называет время сброса и касается всех.
+            let reset = error.split_once("resets ").and_then(|(_, t)| pace::reset(t, now)).map(|at| at + AFTER_RESET);
+            self.queue.limit = self.queue.limit.max(reset);
+            let why = match self.retry_at(&job.issue, now) {
+                Some(at) => Why::NoReview { until: reset.unwrap_or(at), error: error.clone() },
+                None => Why::Check { flaw },
+            };
+            return self.park(&job.issue, job.session.clone(), why, now);
+        }
+        self.queue.halts.remove(&job.issue);
         let n = self.queue.fixes.entry(job.issue.clone()).or_default();
-        // Чужой новый код — не ошибка агента.
-        *n += u32::from(flaw != Flaw::NewCode);
+        // Чужой новый код — не ошибка агента, а у взгляда со стороны свой счёт.
+        *n += u32::from(!matches!(flaw, Flaw::NewCode | Flaw::Review { .. }));
         if !flaw.for_agent() || *n > MAX_FIXES {
             return self.park(&job.issue, job.session.clone(), Why::Check { flaw }, now);
         }
@@ -806,18 +828,17 @@ impl Engine {
                 self.queue.limit = self.queue.limit.max(Some(until));
                 Why::Limit { until }
             }
-            HaltKind::Server => {
-                let n = self.queue.halts.entry(job.issue.clone()).or_default();
-                *n += 1;
-                if *n > MAX_HALTS {
-                    Why::Broken
-                } else {
-                    let step = RETRY_AFTER[(*n as usize).min(RETRY_AFTER.len()) - 1];
-                    Why::Server { until: now + SignedDuration::from_mins(step) }
-                }
-            }
+            HaltKind::Server => self.retry_at(&job.issue, now).map_or(Why::Broken, |until| Why::Server { until }),
         };
         self.park(&job.issue, job.session.clone(), why, now)
+    }
+
+    /// Когда повторить после ещё одного сбоя подряд; `None` — это уже поломка.
+    fn retry_at(&mut self, issue: &str, now: Timestamp) -> Option<Timestamp> {
+        let n = self.queue.halts.entry(issue.to_owned()).or_default();
+        *n += 1;
+        let step = RETRY_AFTER[(*n as usize).min(RETRY_AFTER.len()) - 1];
+        (*n <= MAX_HALTS).then(|| now + SignedDuration::from_mins(step))
     }
 
     /// Продолжает остановленную сессию; её не стало — начинает новую.

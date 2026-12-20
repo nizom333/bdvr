@@ -192,7 +192,7 @@ impl Shot {
 
 /// Задача вернётся сама: от человека ничего не нужно.
 fn returns(why: &Why) -> bool {
-    matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck)
+    matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::NoReview { .. } | Why::Ready | Why::Recheck)
 }
 
 /// Что выбрано и набрано на экране.
@@ -477,7 +477,7 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
         return out;
     }
     let runs: Vec<&Run> = shot.runs.iter().filter(|r| r.issue == row.issue).collect();
-    if let Some(last) = runs.last() {
+    if let Some(last) = runs.iter().rfind(|r| !r.review()) {
         let micros = runs.iter().map(|r| r.total.spend.micros).sum();
         let calls: usize = runs.iter().map(|r| r.total.calls).sum();
         let model = short(&last.total.model);

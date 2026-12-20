@@ -30,6 +30,11 @@ const SKIPS: [&str; 12] = [
     "@Disabled",
 ];
 
+/// Сколько байт изменений показывать из одного файла и всего: длиннее бывают списки версий и
+/// созданные программой файлы.
+const FILE_MAX: usize = 60_000;
+const DIFF_MAX: usize = 400_000;
+
 /// Проект и его общая ветка.
 #[derive(Debug, Clone)]
 pub struct Work {
@@ -153,11 +158,8 @@ impl Work {
     /// Какие тесты задача удалила или пропустила; пусто — никаких.
     pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<String>> {
         let range = format!("{}..{}", tips.into, tips.task);
-        let list = self.git(&self.project, &["diff", "-z", "-M", "--name-status", &range])?;
         let mut cut = Vec::new();
-        let mut parts = list.split('\0').filter(|p| !p.is_empty());
-        while let (Some(kind), Some(old)) = (parts.next(), parts.next()) {
-            let new = if kind.starts_with(['R', 'C']) { parts.next().unwrap_or(old) } else { old };
+        for (kind, old, new) in &self.changed(&range)? {
             if kind == "D" && is_test(old) {
                 cut.push(format!("{old}: файл удалён"));
             } else if kind.starts_with('R') && is_test(old) && !still_test(old, new) {
@@ -184,6 +186,41 @@ impl Work {
             }
         }
         Ok(cut)
+    }
+
+    /// Изменённые файлы: вид изменения, прежнее имя и новое.
+    fn changed(&self, range: &str) -> Result<Vec<(String, String, String)>> {
+        let list = self.git(&self.project, &["diff", "-z", "-M", "--name-status", range])?;
+        let mut all = Vec::new();
+        let mut parts = list.split('\0').filter(|p| !p.is_empty());
+        while let (Some(kind), Some(old)) = (parts.next(), parts.next()) {
+            let new = if kind.starts_with(['R', 'C']) { parts.next().unwrap_or(old) } else { old };
+            all.push((kind.to_owned(), old.to_owned(), new.to_owned()));
+        }
+        Ok(all)
+    }
+
+    /// Изменения задачи текстом, а с `since` — только новые после этого коммита. Файл, который не
+    /// поместился, назван: его прочтут сами.
+    pub fn diff(&self, tips: &Tips, since: Option<&str>) -> Result<String> {
+        let known = |c: &&str| self.ask(&self.project, &["cat-file", "-e", c]).is_ok_and(|yes| yes);
+        let from = since.filter(known).unwrap_or(&tips.into);
+        let range = format!("{from}..{}", tips.task);
+        let mut all = String::new();
+        // Файлы — только самой задачи: после прошлого раза в неё могли влить чужой код.
+        for (_, old, new) in self.changed(&format!("{}..{}", tips.into, tips.task))? {
+            let args = ["--literal-pathspecs", "diff", "-M", "-D", "--no-color", "--no-ext-diff", "--no-textconv"];
+            let one = self.git(&self.project, &[&args[..], &[&range, "--", &old, &new]].concat())?;
+            if one.len() > FILE_MAX || all.len() + one.len() > DIFF_MAX {
+                all.push_str(&format!(
+                    "{new}: changed, too long to show here: {} lines of diff\n",
+                    one.lines().count()
+                ));
+            } else {
+                all.push_str(&one);
+            }
+        }
+        Ok(all)
     }
 
     /// Весь ли код ветки задачи в общей ветке. Ветки нет — ошибка: куда делся код, неизвестно.

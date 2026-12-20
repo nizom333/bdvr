@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -83,9 +83,19 @@ pub fn logged(c: &Cmd, log: &Path) -> Result<Option<i32>> {
 
 /// Выполняет команду до конца; ненулевой код — не ошибка.
 pub fn output(c: &Cmd) -> Result<Done> {
+    fed(c, None)
+}
+
+/// То же, но с вводом: длинный текст аргументом не передать.
+pub fn fed(c: &Cmd, input: Option<String>) -> Result<Done> {
     let mut cmd = c.command();
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().with_context(|| format!("не запускается {}", c.program))?;
+    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), input) {
+        // В своём потоке: программа может начать отвечать, не дочитав. Не дочитала — её дело.
+        thread::spawn(move || pipe.write_all(text.as_bytes()));
+    }
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let deadline = Instant::now() + c.timeout;

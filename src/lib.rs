@@ -22,6 +22,7 @@ pub mod pace;
 pub mod price;
 pub mod proc;
 pub mod rate;
+pub mod review;
 pub mod rules;
 pub mod screen;
 pub mod setup;

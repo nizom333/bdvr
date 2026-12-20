@@ -7,8 +7,11 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 use bdvr::finish::{Finish, Flaw, Outside};
+use bdvr::review::{Finding, Look, Seen};
 use bdvr::work::Work;
 use tempfile::TempDir;
+
+type Answer = Result<Vec<Finding>, Flaw>;
 
 /// Проект с общей веткой `rel`; задача — `t-1`. Вместо bd — запись о том, что закрыто.
 struct Project {
@@ -16,6 +19,10 @@ struct Project {
     said: RefCell<Vec<String>>,
     closed: RefCell<Vec<String>>,
     bd_fails: bool,
+    /// Ответы взгляда со стороны по порядку; `None` — работу не смотрят.
+    looks: RefCell<Option<Vec<Answer>>>,
+    /// Какие изменения ему показали.
+    shown: RefCell<Vec<String>>,
 }
 
 impl Outside for Project {
@@ -33,6 +40,15 @@ impl Outside for Project {
         assert!(copy.exists(), "файлы compose ещё на месте");
         Ok(Vec::new())
     }
+    fn review(&self, look: &Look) -> Result<Seen, Flaw> {
+        assert!(look.copy.exists());
+        self.shown.borrow_mut().push(look.diff.clone());
+        let findings = self.looks.borrow_mut().as_mut().expect("смотреть не просили").remove(0)?;
+        Ok(Seen { findings, cost: 1.5 })
+    }
+    fn found(&self, finding: &Finding) -> Result<String> {
+        Ok(format!("t-9 {}", finding.place))
+    }
 }
 
 fn git(at: &Path, args: &[&str]) -> String {
@@ -48,6 +64,8 @@ impl Project {
             said: RefCell::default(),
             closed: RefCell::default(),
             bd_fails: false,
+            looks: RefCell::default(),
+            shown: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -116,6 +134,7 @@ impl Project {
             accept: self.dir.path().join("accept"),
             logs: self.dir.path().join("logs"),
             agreed: agreed.to_vec(),
+            review: self.looks.borrow().is_some(),
         };
         finish.run(self)
     }
@@ -311,4 +330,72 @@ fn merged_but_not_closed_is_finished_by_a_repeat() {
     p.bd_fails = false;
     assert_eq!(p.finish(), Ok(()));
     assert!(!at.exists());
+}
+
+fn finding(what: &str, ours: bool) -> Finding {
+    Finding { place: "a.txt:1".into(), what: what.into(), example: "0 → 1".into(), ours }
+}
+
+#[test]
+fn someone_else_looks_at_the_work_before_it_is_merged() {
+    let p = Project::new();
+    p.accept("цена", "grep -q 2 a.txt\n");
+    let at = p.task(&[("a.txt", "1\n"), ("lock", &"x\n".repeat(50_000))]);
+    git(&at, &["rm", "-q", "tests/a_test.sh"]);
+    p.commit(&at, &[("tests/a_test.sh", "true\n"), ("b.txt", "б\n")]);
+    let looks = vec![Ok(vec![finding("минус", true), finding("давнее", false)]), Ok(vec![finding("ещё", true)])];
+    *p.looks.borrow_mut() = Some(looks);
+    assert!(matches!(p.finish(), Err(Flaw::Accept { .. })));
+    assert!(p.shown.borrow().is_empty(), "не прошедшее проверки смотреть рано");
+
+    p.commit(&at, &[("a.txt", "2\n")]);
+    let flaw = Flaw::Review { findings: vec!["a.txt:1: минус\n  0 → 1".into()] };
+    assert!(flaw.for_agent());
+    assert_eq!(p.finish(), Err(flaw), "чужой дефект агенту не достаётся");
+    assert!(p.said.borrow().iter().any(|s| s.starts_with("был и до этой работы, отложен в t-9 a.txt:1")));
+    let first = p.shown.borrow()[0].clone();
+    assert!(first.contains("+2\n") && first.contains("+б\n"), "{first}");
+    assert!(first.contains("lock: changed, too long to show here") && first.len() < 2000, "{}", first.len());
+
+    // Во второй раз — только новое, и без чужого кода, который влили между взглядами.
+    p.shared(&[("c.txt", "чужое\n")]);
+    assert_eq!(p.finish(), Err(Flaw::NewCode));
+    p.commit(&at, &[("a.txt", "2, но не минус\n")]);
+    assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
+    let second = p.shown.borrow()[1].clone();
+    assert!(second.contains("+2, но не минус") && !second.contains("чужое") && !second.contains("+б"), "{second}");
+
+    // Третьего взгляда нет: новое нашлось бы всегда.
+    assert_eq!(p.finish(), Ok(()));
+    assert!(!p.dir.path().join("logs/review.json").exists(), "о следующей работе эта память не говорит");
+}
+
+#[test]
+fn clean_look_is_not_paid_for_twice() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("давнее", false)])]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    fs::write(p.main().join("a.txt"), "моё\n").unwrap();
+    assert_eq!(p.finish(), Err(Flaw::UserFiles));
+    git(&p.main(), &["checkout", "-q", "--", "a.txt"]);
+    assert_eq!(p.finish(), Ok(()));
+    assert!(!at.exists() && p.shown.borrow().len() == 1);
+}
+
+#[test]
+fn failed_look_never_merges_the_work_unseen() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    let later = Flaw::NoReview { error: "лимит".into() };
+    let broken = Flaw::Failed { error: "дорого".into() };
+    let looks = [&later, &later, &broken, &broken];
+    *p.looks.borrow_mut() = Some(looks.iter().map(|f| Err((*f).clone())).collect());
+    for flaw in looks {
+        assert!(!flaw.for_agent());
+        assert_eq!(p.finish(), Err(flaw.clone()));
+        assert_eq!(p.rel("a.txt"), "1");
+    }
+    // Дважды заплачено впустую, и человек оба раза сказал «ещё раз»: дальше без взгляда.
+    assert_eq!(p.finish(), Ok(()));
 }

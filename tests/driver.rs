@@ -206,8 +206,8 @@ impl World for Fake {
     fn landed(&mut self, _: &str) -> Result<bool> {
         Ok(!self.lost)
     }
-    fn check(&mut self, issue: &str, _: Vec<String>) {
-        self.checking.push(issue.to_owned());
+    fn check(&mut self, is: &Issue, _: Vec<String>) {
+        self.checking.push(is.id.clone());
         self.checks += 1;
     }
     fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)> {

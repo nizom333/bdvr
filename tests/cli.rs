@@ -16,7 +16,8 @@ struct Stand {
 /// задачи, чей ID — последнее слово команды, говорит READY и пишет свои аргументы в calls; сессий в списке нет: они
 /// заканчивают сразу.
 const BD: &str = r#"#!/bin/sh
-case "$1" in label|comments) echo "$*" >> "$STAND/written"; exit;;
+case "$1" in create) echo "$*" >> "$STAND/written"; echo shop-9; exit;; label|comments|defer) echo "$*" >> "$STAND/written"
+  [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
 close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"; exit;; esac
 [ "$2" = comments ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
@@ -26,16 +27,24 @@ if [ "$1" = agents ]; then cat "$STAND/agents.json"; exit; fi
 if [ "$2" = /usage ]; then
   echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'; exit
 fi
+case "$*" in *findings*)
+  cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
+  found='{"place":"shop-2.txt:1","what":"--минус","example":"0","ours":true},{"place":"b:1","what":"давнее","example":"1","ours":false}'
+  [ -e "$STAND/looked" ] && found=; touch "$STAND/looked"
+  echo "{\"structured_output\":{\"findings\":[$found]},\"total_cost_usd\":1.25}"; exit;;
+esac
 if [ "$1" = -p ]; then
   echo '{"structured_output":{"tasks":[{"id":"shop-1","level":"simple"},{"id":"shop-2","level":"hard"}]},"total_cost_usd":0.03}'; exit
 fi
+if [ "$1" = stop ]; then exit; fi
 printf '%s\n' "$@" "--" >> "$STAND/calls"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
 id=${last##* }
 ready='\nREADY'
+if [ "$2" = --resume ]; then id=$(basename "$3" -full); id=${id#s}; fi
 if [ -e "$STAND/lazy" ]; then ready=; else
-  (cd ".claude/worktrees/$id" && echo "$id" > "$id.txt" && git add -A && git commit -qm "$id") || exit 1
+  (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
 fi
 p="$HOME/.claude/projects/p"
 mkdir -p "$p"
@@ -137,7 +146,7 @@ fn runs_the_group_to_the_end() {
     assert_eq!(s.git(&["ls-tree", "--name-only", "rel-integration"]), "shop-1.txt\nshop-2.txt\n", "работа влита");
     assert!(!s.git(&["branch"]).contains("shop-") && !s.git(&["worktree", "list"]).contains("shop-"));
     let calls = s.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3, "две задачи и исправление по взгляду со стороны");
     assert_eq!(calls[0].last().unwrap(), "/bdvr-implement shop-1");
     assert!(calls[0].iter().any(|a| a.starts_with("--tools=Bash,Read,Edit,Write,")));
     assert!(calls[0].iter().any(|a| a == "--no-chrome"));
@@ -156,15 +165,29 @@ fn runs_the_group_to_the_end() {
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     let spend = text(&s.run(&["spend"]));
     assert!(spend.contains("shop-1  $0.50 · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"), "{spend}");
-    assert!(spend.contains("сессий 2, $1.00 по прайсу API"), "{spend}");
+    assert!(spend.contains("сессий 4, $3.50 по прайсу API"), "{spend}");
+    assert!(spend.contains("shop-2  $1.25 · взгляд со стороны\n"), "{spend}");
     let log = text(&s.run(&["log", "2"]));
-    assert!(log.contains("сделана, $0.50") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
+    assert!(log.contains("возвращаю агенту: взгляд со стороны нашёл дефекты\nshop-2.txt:1: --минус"), "{log}");
+    assert!(log.contains("отложен в shop-9: b:1: давнее"), "{log}");
+    let looks = fs::read_to_string(s.root.join("looks")).unwrap();
+    assert!(looks.contains("<task>\nAPI\n</task>") && looks.contains("+shop-2"), "{looks}");
+    assert!(looks.contains("second look") && looks.contains("/.claude/worktrees/shop-2\n"), "{looks}");
+    let args = fs::read_to_string(s.root.join("look-args")).unwrap();
+    for flags in ["--tools\nRead,Grep,Glob\n", "--setting-sources\nuser\n", "--max-budget-usd\n5\n", "--model\nopus\n"]
+    {
+        assert!(args.contains(flags), "{args}");
+    }
+    assert!(calls[2].last().is_some() && calls[2].join("\n").contains("Prove each one yourself"), "{:?}", calls[2]);
+    assert!(written.contains("--deps=discovered-from:shop-2 --type=bug --silent\ndefer shop-9\n"), "{written}");
+    assert!(log.contains("сделана, $3.00") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
 }
 
 #[test]
 fn killed_queue_goes_on_without_a_second_session() {
     let s = Stand::new("killed");
     s.file("lazy", "");
+    s.file("looked", ""); // взгляд со стороны дефектов не найдёт
     let mut queue = s.command(&["run", "--group", "rel", "--parallel", "2"]).spawn().unwrap();
     s.until(&["status"], "сессия sshop-1");
     queue.kill().unwrap(); // kill -9: попрощаться с доской он не успеет
@@ -196,7 +219,7 @@ fn killed_queue_goes_on_without_a_second_session() {
     s.until(&["status"], "очереди нет");
     assert_eq!(s.calls().len(), 2);
     let spend = text(&s.run(&["spend"]));
-    assert!(spend.contains("сессий 2, $1.00 по прайсу API"), "{spend}");
+    assert!(spend.contains("сессий 3, $2.25 по прайсу API"), "{spend}");
 }
 
 #[test]

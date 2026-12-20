@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::board::{Board, Demand, Total};
-use bdvr::claude::{self, Agent, Claude};
+use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::driver::{self, Options, Outcome, World};
 use bdvr::engine::{Engine, Queue, Words};
 use bdvr::finish::{Finish, Flaw, Outside};
@@ -25,6 +25,7 @@ use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
 use bdvr::proc::{self, Cmd};
 use bdvr::rate::{self, Level};
+use bdvr::review::{self, Finding, Look, Seen};
 use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
 use bdvr::work::Work;
@@ -49,6 +50,9 @@ const CLOSE_TRIES: u32 = 5;
 
 /// Сколько раз по 200 мс ждать, пока очередь остановится.
 const STOP_TRIES: u32 = 150;
+
+/// Сколько знаков находки идёт в заголовок её задачи.
+const FOUND_TITLE: usize = 100;
 
 /// Сколько событий показывает `bdvr log`.
 const LOG: u32 = 50;
@@ -536,7 +540,8 @@ fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
         let about = e.issue.filter(|_| issue.is_none()).map(|i| format!("{i}: ")).unwrap_or_default();
         println!("{at}  {about}{}", plain(&e.text));
     }
-    if let Some(run) = board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue)
+    if let Some(run) =
+        board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue && !r.review())
         && !run.total.report.is_empty()
     {
         println!("\nАгент в конце: {}", plain(&run.total.report));
@@ -553,6 +558,10 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     let queue = board.queue()?;
     for r in &runs {
         let t = &r.total;
+        if r.review() {
+            println!("{}  ${:.2} · взгляд со стороны", r.issue, dollars(t.spend.micros));
+            continue;
+        }
         // Сессию забытой очереди никто не закрыл, но и ждать её нечего.
         let goes = queue.as_ref().is_some_and(|q| q.job(&r.issue).is_some() || q.parked(&r.issue).is_some());
         println!(
@@ -624,38 +633,76 @@ fn show_limits(board: &Board) -> Result<()> {
 
 /// Что приходит из потока проверки.
 enum News {
-    Said { issue: String, text: String },
-    Done { issue: String, result: Result<(), Flaw> },
+    Said {
+        issue: String,
+        text: String,
+    },
+    /// Взгляд со стороны стоил столько долларов.
+    Reviewed {
+        issue: String,
+        cost: f64,
+    },
+    Done {
+        issue: String,
+        result: Result<(), Flaw>,
+    },
 }
 
 /// Руки проверки, которая идёт в своём потоке.
 struct Hands {
-    project: PathBuf,
-    issue: String,
+    claude: Claude,
+    issue: Issue,
     news: Sender<News>,
 }
 
 impl Outside for Hands {
     fn say(&self, text: &str) {
         // Очередь уже закрылась — сказать некому.
-        let _ = self.news.send(News::Said { issue: self.issue.clone(), text: text.to_owned() });
+        let _ = self.news.send(News::Said { issue: self.issue.id.clone(), text: text.to_owned() });
     }
 
     fn close(&self, issue: &str) -> Result<()> {
-        let mut closed = bd::close(&self.project, issue);
+        let mut closed = bd::close(&self.claude.project, issue);
         for _ in 0..CLOSE_TRIES {
             if closed.is_ok() {
                 break;
             }
             // Базу на мгновение могла занять другая сессия.
             thread::sleep(Duration::from_secs(2));
-            closed = bd::close(&self.project, issue);
+            closed = bd::close(&self.claude.project, issue);
         }
         closed
     }
 
     fn undock(&self, copy: &Path) -> Result<Vec<String>> {
-        dock::clean(copy, &self.project)
+        dock::clean(copy, &self.claude.project)
+    }
+
+    fn review(&self, look: &Look) -> Result<Seen, Flaw> {
+        let said = bd::comments(&self.claude.project, &self.issue.id)?;
+        let question = Question {
+            prompt: review::prompt(&self.issue, &said, look),
+            schema: review::SCHEMA,
+            model: review::MODEL,
+            stranger: Some((look.copy, review::BUDGET)),
+        };
+        // Без ответа неизвестно, сколько потрачено: сам по себе такой взгляд не повторяется.
+        let Reply { answer, cost } = self.claude.ask(&question)?;
+        let _ = self.news.send(News::Reviewed { issue: self.issue.id.clone(), cost });
+        match answer {
+            Ok(answer) => Ok(Seen { findings: review::parse(answer)?, cost }),
+            // Лимит и сбой проходят сами, а потраченное впустую повторять без человека нельзя.
+            Err(error) if cost == 0.0 || error.contains("resets ") => Err(Flaw::NoReview { error }),
+            Err(error) => {
+                Err(Flaw::Failed { error: format!("взгляд со стороны не вышел: {error}") })
+            }
+        }
+    }
+
+    fn found(&self, f: &Finding) -> Result<String> {
+        let text = format!("{}\n\n{}\n\n{}", f.place, f.what, f.example);
+        let title: String = f.what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(FOUND_TITLE).collect();
+        bd::found(&self.claude.project, &self.issue.id, &title, &text)
     }
 }
 
@@ -735,7 +782,10 @@ impl Real {
             .collect();
         tasks.sort_by_key(|is| is.id != issue);
         tasks.truncate(rate::BATCH);
-        let (answer, cost) = self.claude.ask(&rate::prompt(&tasks), rate::SCHEMA, rate::MODEL)?;
+        let question =
+            Question { prompt: rate::prompt(&tasks), schema: rate::SCHEMA, model: rate::MODEL, stranger: None };
+        let Reply { answer, cost } = self.claude.ask(&question)?;
+        let answer = answer.map_err(|e| anyhow!("оценка сложности: {e}"))?;
         let levels = rate::parse(answer, &tasks)?;
         for (id, level) in &levels {
             bd::label(&self.claude.project, id, &level.label())?;
@@ -797,21 +847,22 @@ impl World for Real {
         self.work.as_ref().map_or(Ok(true), |w| w.landed(issue))
     }
 
-    fn check(&mut self, issue: &str, agreed: Vec<String>) {
-        if !self.checking.insert(issue.to_owned()) {
+    fn check(&mut self, is: &Issue, agreed: Vec<String>) {
+        if !self.checking.insert(is.id.clone()) {
             return;
         }
         let finish = Finish {
             project: self.claude.project.clone(),
             work: self.work.clone(),
-            issue: issue.to_owned(),
+            issue: is.id.clone(),
             accept: self.accept.clone(),
-            logs: self.board.checks(issue),
+            logs: self.board.checks(&is.id),
             agreed,
+            review: Level::of(is) == Some(Level::Hard),
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
+        let hands = Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone() };
         thread::spawn(move || {
-            let hands = Hands { project: finish.project.clone(), issue: finish.issue.clone(), news: news.clone() };
             // Поток другой проверки мог упасть: её беда — не наша.
             let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
             let run = panic::catch_unwind(AssertUnwindSafe(|| finish.run(&hands)));
@@ -826,6 +877,12 @@ impl World for Real {
         while let Ok(news) = self.news.1.try_recv() {
             match news {
                 News::Said { issue, text } => self.say(Some(&issue), &text),
+                News::Reviewed { issue, cost } => {
+                    let micros = (cost * 1e6).round() as u64;
+                    if let Err(e) = self.board.reviewed(&issue, micros, Timestamp::now()) {
+                        self.say(Some(&issue), &format!("{e:#}"));
+                    }
+                }
                 News::Done { issue, result } => {
                     self.checking.remove(&issue);
                     done.push((issue, result));
@@ -881,8 +938,11 @@ impl World for Real {
     }
 
     fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
-        let total = measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
-        self.say(Some(issue), &format!("сделана, ${:.2}", dollars(total.spend.micros)));
+        measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
+        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
+        // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
+        let micros = runs.iter().filter(|r| r.issue == issue).map(|r| r.total.spend.micros).sum();
+        self.say(Some(issue), &format!("сделана, ${:.2}", dollars(micros)));
         Ok(())
     }
 

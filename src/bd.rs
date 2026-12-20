@@ -22,13 +22,18 @@ pub fn list(project: &Path) -> Result<Vec<Issue>> {
 
 /// Последний вопрос задачи, если на него ещё не ответили.
 pub fn question(project: &Path, issue: &str) -> Result<Option<String>> {
+    Ok(unanswered(comments(project, issue)?.iter().map(String::as_str)))
+}
+
+/// Комментарии задачи от старых к новым.
+pub fn comments(project: &Path, issue: &str) -> Result<Vec<String>> {
     #[derive(Deserialize)]
     struct Comment {
         text: String,
     }
     let out = bd(project, &["--readonly", "comments", issue, "--json"])?;
     let all: Option<Vec<Comment>> = serde_json::from_str(&out).context("bd comments: непонятный ответ")?;
-    Ok(unanswered(all.iter().flatten().map(|c| c.text.as_str())))
+    Ok(all.into_iter().flatten().map(|c| c.text).collect())
 }
 
 fn unanswered<'a>(texts: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -46,6 +51,17 @@ pub fn answer(project: &Path, issue: &str, text: &str) -> Result<()> {
 
 pub fn close(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["close", issue]).map(drop)
+}
+
+/// Заводит задачу о дефекте, который нашли рядом с `from`, и откладывает её: браться ли за неё,
+/// решает человек. Возвращает её ID.
+pub fn found(project: &Path, from: &str, title: &str, text: &str) -> Result<String> {
+    let (title, text) = (format!("--title={title}"), format!("--description={text}"));
+    let link = format!("--deps=discovered-from:{from}");
+    let out = bd(project, &["create", &title, &text, &link, "--type=bug", "--silent"])?;
+    let id = proc::first_line(&out).context("bd create не назвал задачу")?.to_owned();
+    bd(project, &["defer", &id])?;
+    Ok(id)
 }
 
 pub fn label(project: &Path, issue: &str, label: &str) -> Result<()> {

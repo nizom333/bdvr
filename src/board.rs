@@ -31,6 +31,9 @@ const TABLES: &str = "
 
 const QUEUE: &str = "queue";
 
+/// Начало имени взгляда со стороны: в id сессий Claude Code пробелов нет.
+const REVIEW: &str = "review ";
+
 /// Сколько раз пробовать замок: экран проверяет, жива ли очередь, и на миг берёт его сам.
 const LOCK_TRIES: u32 = 10;
 
@@ -105,6 +108,13 @@ impl From<&Journal> for Total {
             spend: j.spend(),
             report: j.steps().last().map(|s| report(&s.text).to_owned()).unwrap_or_default(),
         }
+    }
+}
+
+impl Run {
+    /// Это взгляд со стороны, а не сессия, которая делала задачу.
+    pub fn review(&self) -> bool {
+        self.session.starts_with(REVIEW)
     }
 }
 
@@ -240,6 +250,14 @@ impl Board {
             params![session, serde_json::to_string(total)?, ended.map(Timestamp::as_millisecond)],
         )?;
         Ok(())
+    }
+
+    /// Записывает, чего стоил взгляд со стороны: журнала у него нет.
+    pub fn reviewed(&self, issue: &str, micros: u64, at: Timestamp) -> Result<()> {
+        let session = format!("{REVIEW}{issue} {}", at.as_nanosecond());
+        self.started(&session, issue, at)?;
+        let total = Total { spend: Spend { micros, ..Spend::default() }, ..Total::default() };
+        self.measured(&session, &total, Some(at))
     }
 
     /// Сессии, начатые с `since`, от старых к новым.

@@ -26,6 +26,27 @@ const STOP_TRIES: u32 = 8;
 /// Сколько символов заголовка попадает в имя сессии.
 const TITLE: usize = 50;
 
+/// Сколько ждать ответа: пока оценивают сложность, стоит вся очередь, а работу читают рядом с ней.
+const ASK_TIME: Duration = Duration::from_secs(10 * 60);
+const READ_TIME: Duration = Duration::from_secs(20 * 60);
+
+/// Вопрос модели, на который она отвечает по схеме.
+#[derive(Debug)]
+pub struct Question<'a> {
+    pub prompt: String,
+    pub schema: &'a str,
+    pub model: &'a str,
+    /// Читать не проект, а рабочую копию агента, и не дороже стольких долларов.
+    pub stranger: Option<(&'a Path, &'a str)>,
+}
+
+/// Ответ на вопрос. Отказ модели — тоже ответ: деньги за него уже потрачены.
+#[derive(Debug)]
+pub struct Reply {
+    pub answer: Result<Value, String>,
+    pub cost: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Claude {
     /// Папка аккаунта, если не основная `~/.claude`.
@@ -138,19 +159,32 @@ impl Claude {
         pace::parse(&proc::run(&self.quick(&["/usage"]))?, now)
     }
 
-    /// Спрашивает модель `model` о проекте, давая только читать; ответ — по схеме `schema`, с
-    /// ценой в долларах.
-    pub fn ask(&self, prompt: &str, schema: &str, model: &str) -> Result<(Value, f64)> {
-        #[derive(Deserialize)]
+    /// Спрашивает модель о проекте, давая только читать.
+    pub fn ask(&self, q: &Question) -> Result<Reply> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
         struct Answer {
             structured_output: Option<Value>,
-            #[serde(default)]
             total_cost_usd: f64,
+            result: Option<String>,
+            errors: Vec<String>,
         }
-        let cmd = self.quick(&[prompt, "--model", model, "--tools", "Read,Grep,Glob", "--json-schema", schema]);
-        let out = proc::run(&Cmd { timeout: Duration::from_secs(600), ..cmd })?;
-        let answer: Answer = serde_json::from_str(&out).context("claude -p: непонятный ответ")?;
-        Ok((answer.structured_output.context("claude -p: ответа нет")?, answer.total_cost_usd))
+        let mut cmd = self.quick(&["--model", q.model, "--tools", "Read,Grep,Glob", "--json-schema", q.schema]);
+        cmd.timeout = ASK_TIME;
+        if let Some((copy, budget)) = q.stranger {
+            // Настройки копии мог поменять агент, а они запускают программы: берём только личные.
+            cmd.args.extend(["--setting-sources", "user", "--max-budget-usd", budget].map(String::from));
+            cmd.dir = copy.to_owned();
+            cmd.timeout = READ_TIME;
+        }
+        let done = proc::fed(&cmd, Some(q.prompt.clone()))?;
+        let Ok(a) = serde_json::from_str::<Answer>(&done.out) else {
+            let line = proc::first_line(&done.err).or_else(|| proc::first_line(&done.out));
+            bail!("claude -p: {}", line.unwrap_or("непонятный ответ"));
+        };
+        let refusal = || a.result.filter(|r| !r.trim().is_empty()).or(a.errors.into_iter().next());
+        let answer = a.structured_output.ok_or_else(|| refusal().unwrap_or_else(|| "ответа нет".into()));
+        Ok(Reply { answer, cost: a.total_cost_usd })
     }
 
     /// Короткий запрос без следов: ни сессии в списке, ни журнала, ни хуков.
@@ -158,7 +192,8 @@ impl Claude {
         let mut all = vec!["-p"];
         all.extend(args);
         all.extend(["--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]);
-        all.extend(["--settings", r#"{"disableAllHooks":true}"#]);
+        // Час кеша дороже, а запрос живёт минуты.
+        all.extend(["--settings", r#"{"disableAllHooks":true,"promptCacheTtl":"5m"}"#]);
         self.cmd(all.into_iter().map(String::from).collect())
     }
 

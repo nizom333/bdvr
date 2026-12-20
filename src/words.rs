@@ -52,6 +52,9 @@ pub fn trouble(why: &Why) -> String {
         Why::Cost { micros } => format!("стоит уже ${:.2}, больше потолка", dollars(*micros)),
         Why::HasSession => "у неё уже есть сессия не из очереди".into(),
         Why::Check { flaw } => format!("работа готова, но не влита: {}", self::flaw(flaw)),
+        Why::NoReview { until, error } => {
+            format!("взгляд со стороны не вышел ({error}), повторю в {}", clock(*until))
+        }
         Why::Recheck => "проверю её работу ещё раз".into(),
     }
 }
@@ -68,6 +71,8 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::Check { code: None, .. } => "проверка проекта не уложилась в 20 минут".into(),
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),
         Flaw::Accept { what } => format!("не прошла приёмка\n{what}"),
+        Flaw::Review { findings } => format!("взгляд со стороны нашёл дефекты\n{}", findings.join("\n")),
+        Flaw::NoReview { error } => format!("взгляд со стороны не выходит: {error}"),
         Flaw::CheckChanged => "задача меняет проверку проекта .bdv/check: внесите эту правку в общую ветку сами".into(),
         Flaw::UserFiles => "общая ветка открыта у вас, и мешают ваши незакоммиченные файлы".into(),
         Flaw::AcceptBroken { what } => format!("сломана приёмочная проверка\n{what}"),
@@ -81,7 +86,7 @@ pub fn parked(p: &Parked) -> String {
     let session = p.session.as_deref().unwrap_or("—");
     let what = trouble(&p.why);
     match &p.why {
-        Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck => what,
+        Why::Limit { .. } | Why::Server { .. } | Why::NoReview { .. } | Why::Ready | Why::Recheck => what,
         Why::Question { .. } => format!("{what}\n  ответить: bdvr answer {id} \"…\""),
         Why::Dialog => format!("{what}. Ответить: claude attach {session}"),
         Why::Silent => format!("{what}. Посмотреть: claude attach {session}, вернуть: bdvr retry {id}"),
@@ -137,8 +142,9 @@ fn fix(flaw: &Flaw) -> String {
         Flaw::Check { code: None, .. } => "The project's check did not finish in 20 minutes: find what hangs.".into(),
         Flaw::Check { tail, .. } => format!("The project's check failed, the end of its output:\n{tail}"),
         Flaw::Accept { what } => format!("Acceptance checks, written from the task's criteria before the code, failed. Fix the behaviour for every input, not for the one example a check uses. Does not work:\n{what}"),
+        Flaw::Review { findings } => format!("The checks passed, but a reviewer who only read the code reports these defects. Prove each one yourself first: fix a real one together with a test that fails without the fix. If one is wrong, leave the code as it is and record why in a `DECISION:` comment.\n{}", findings.join("\n")),
         // Это решает человек, и до агента оно не доходит.
-        Flaw::TestsCut { .. } | Flaw::CheckChanged | Flaw::UserFiles | Flaw::AcceptBroken { .. } | Flaw::Failed { .. } => self::flaw(flaw),
+        Flaw::TestsCut { .. } | Flaw::CheckChanged | Flaw::UserFiles | Flaw::AcceptBroken { .. } | Flaw::NoReview { .. } | Flaw::Failed { .. } => self::flaw(flaw),
     };
     what.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
 }

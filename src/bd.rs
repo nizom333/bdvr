@@ -1,5 +1,5 @@
-//! Задачи через `bd`. Код и статусы меняют сами сессии; очередь пишет только ответы
-//! человека и метки сложности.
+//! Задачи через `bd`. Код и комментарии пишут сами сессии; очередь — ответы человека, метки
+//! сложности и закрытие задачи, чья работа влита.
 
 use std::path::Path;
 use std::time::Duration;
@@ -42,6 +42,10 @@ fn unanswered<'a>(texts: impl Iterator<Item = &'a str>) -> Option<String> {
 /// Записывает ответ человека к задаче.
 pub fn answer(project: &Path, issue: &str, text: &str) -> Result<()> {
     bd(project, &["comments", "add", issue, &format!("{ANSWER} {text}")]).map(drop)
+}
+
+pub fn close(project: &Path, issue: &str) -> Result<()> {
+    bd(project, &["close", issue]).map(drop)
 }
 
 pub fn label(project: &Path, issue: &str, label: &str) -> Result<()> {

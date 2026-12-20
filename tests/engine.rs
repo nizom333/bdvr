@@ -4,9 +4,10 @@
 use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
-    CLOSED_HOLD, Decision, Engine, LAUNCH_GRACE, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Pause, QUIET, Queue, SILENCE,
-    Session, State, View, Why, Words,
+    CLOSED_HOLD, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Pause, QUIET, Queue,
+    SILENCE, Session, State, View, Why, Words,
 };
+use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use jiff::{SignedDuration, Timestamp};
@@ -98,7 +99,12 @@ fn state(id: &str, state: State) -> Option<Vec<Session>> {
 
 /// Журнал сессии: последняя запись, отказ и цена.
 fn pulse(last: Timestamp, halt: Option<(HaltKind, Option<Timestamp>)>, micros: u64) -> Pulse {
-    Pulse { last, halt: halt.map(|(kind, until)| Halt { kind, at: last, until }), micros }
+    Pulse { last, halt: halt.map(|(kind, until)| Halt { kind, at: last, until }), micros, ready: false }
+}
+
+/// Журнал сессии, которая закончила отчёт словом READY.
+fn ready(last: Timestamp) -> Pulse {
+    Pulse { ready: true, ..pulse(last, None, 0) }
 }
 
 fn with<'a>(v: View<'a>, session: &str, p: Pulse) -> View<'a> {
@@ -780,4 +786,113 @@ fn stopped_agent_stays_stopped_while_the_others_go_on() {
     assert_eq!(step(&mut e, &view(&f, t(61), 2)), Decision::Wait);
     assert_eq!((e.queue().done.clone(), jobs(&e)), (vec!["b".to_owned()], vec!["a"]));
     assert!(!e.queue().moving());
+}
+
+/// Задача a сделана, её сессия закончила: движок просит проверить работу.
+fn checking<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
+    fill(e, &view(f, t(0), 1));
+    e.sessions(state("qa", State::Done), t(100));
+    let v = with(view(f, t(100), 1), "qa", ready(t(99)));
+    assert_eq!(step(e, &v), Decision::Check { issue: "a".into(), fewer_tests: false });
+    assert_eq!(step(e, &v), Decision::Wait, "второй раз не просят");
+    v
+}
+
+fn failed(tail: &str) -> Flaw {
+    Flaw::Check { code: Some(1), tail: tail.into() }
+}
+
+#[test]
+fn ready_work_is_checked_at_once_and_the_task_closes() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    e.checked("a", Ok(()));
+    assert_eq!(step(&mut e, &v), Decision::Wait, "задачи перечитает цикл");
+    let f = pair("closed", "open");
+    assert_eq!(step(&mut e, &view(&f, t(105), 1)), Decision::ListSessions);
+    e.sessions(busy(&[]), t(106));
+    assert_eq!(step(&mut e, &view(&f, t(107), 1)), launch("b"));
+}
+
+#[test]
+fn quick_session_is_checked_without_waiting_for_the_list_to_settle() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    fill(&mut e, &view(&f, t(0), 1));
+    e.sessions(state("qa", State::Done), t(3));
+    let v = |last| with(view(&f, t(3), 1), "qa", ready(t(last)));
+    assert_eq!(step(&mut e, &v(-5)), Decision::Wait, "это слова до продолжения");
+    assert!(matches!(step(&mut e, &v(2)), Decision::Check { .. }));
+}
+
+#[test]
+fn failed_check_goes_back_to_the_same_session() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let mut v = checking(&mut e, &f);
+    for n in 1..=MAX_FIXES + 1 {
+        e.checked("a", Err(failed("нет скидки")));
+        if step(&mut e, &v) != Decision::ListSessions {
+            assert_eq!(n, MAX_FIXES + 1);
+            break;
+        }
+        assert_eq!(step(&mut e, &v), wake("a", Words::Fix(failed("нет скидки"))));
+        let at = v.now + SignedDuration::from_mins(5);
+        e.launched("a", "qa".into(), at);
+        e.sessions(state("qa", State::Done), at + LAUNCH_GRACE);
+        v = with(view(&f, at + LAUNCH_GRACE, 1), "qa", ready(at));
+        assert!(matches!(step(&mut e, &v), Decision::Check { .. }), "исправленное проверяют снова");
+    }
+    assert_eq!(why(&e, "a"), Some(&Why::Check { flaw: failed("нет скидки") }), "дальше решает человек");
+}
+
+#[test]
+fn new_code_of_others_is_not_counted_as_a_mistake() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    e.checked("a", Err(Flaw::NewCode));
+    step(&mut e, &v);
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(Flaw::NewCode)));
+    assert_eq!(e.queue().fixes["a"], 0);
+}
+
+#[test]
+fn person_decides_what_the_agent_may_not() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    let flaw = Flaw::TestsCut { what: "tests/a: файл удалён".into() };
+    e.checked("a", Err(flaw.clone()));
+    step(&mut e, &v);
+    assert_eq!(why(&e, "a"), Some(&Why::Check { flaw }));
+    // Согласие — не новая работа агента: ту же работу проверяют ещё раз.
+    assert!(e.retry("a"));
+    step(&mut e, &v);
+    let at = t(100) + LAUNCH_GRACE;
+    e.sessions(state("qa", State::Done), at);
+    let v = with(view(&f, at, 1), "qa", ready(t(99)));
+    assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), fewer_tests: true });
+}
+
+#[test]
+fn persons_word_about_unmerged_work_reaches_the_agent() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    e.checked("a", Err(Flaw::CheckChanged));
+    step(&mut e, &v);
+    let words = Words::Answer("верни .bdv/check".into());
+    assert!(e.answered("a", words.clone()));
+    let mut d = step(&mut e, &v);
+    for _ in 0..3 {
+        if d == Decision::Wait || d == Decision::ListSessions {
+            d = step(&mut e, &v);
+        }
+    }
+    assert_eq!(d, wake("a", words));
+}
+
+#[test]
+fn ready_work_is_merged_even_when_it_cost_too_much() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    fill(&mut e, &view(&f, t(0), 1));
+    e.sessions(state("qa", State::Done), t(100));
+    let v = with(view(&f, t(100), 1), "qa", Pulse { micros: 90_000_000, ..ready(t(99)) });
+    assert!(matches!(step(&mut e, &v), Decision::Check { .. }));
 }

@@ -12,10 +12,12 @@ struct Stand {
     root: PathBuf,
 }
 
-/// bd отдаёт tasks.json и запоминает, что в него писали. claude --bg закрывает задачу, чей ID — последнее слово команды,
-/// и пишет свои аргументы в calls; сессий в списке нет: они заканчивают сразу.
+/// bd отдаёт tasks.json, закрывает задачи и запоминает, что в него писали. claude --bg коммитит файл в рабочей копии
+/// задачи, чей ID — последнее слово команды, говорит READY и пишет свои аргументы в calls; сессий в списке нет: они
+/// заканчивают сразу.
 const BD: &str = r#"#!/bin/sh
-case "$1" in label|comments) echo "$*" >> "$STAND/written"; exit;; esac
+case "$1" in label|comments) echo "$*" >> "$STAND/written"; exit;;
+close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"; exit;; esac
 [ "$2" = comments ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
 "#;
@@ -31,12 +33,16 @@ printf '%s\n' "$@" "--" >> "$STAND/calls"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
 id=${last##* }
-[ -e "$STAND/lazy" ] || sed -i.bak "s/\"$id\",\"status\":\"open\"/\"$id\",\"status\":\"closed\"/" "$STAND/tasks.json"
+ready='\nREADY'
+if [ -e "$STAND/lazy" ]; then ready=; else
+  (cd ".claude/worktrees/$id" && echo "$id" > "$id.txt" && git add -A && git commit -qm "$id") || exit 1
+fi
 p="$HOME/.claude/projects/p"
 mkdir -p "$p"
+now=$(date -u -v+1S +%FT%TZ 2>/dev/null || date -u -d +1sec +%FT%TZ)
 cat > "$p/s$id-full.jsonl" <<END
-{"type":"assistant","timestamp":"2026-12-20T00:00:01Z","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30}}}
-{"type":"assistant","timestamp":"2026-12-20T00:00:02Z","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id"}]}}
+{"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30}}}
+{"type":"assistant","timestamp":"$now","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id$ready"}]}}
 END
 echo "backgrounded · s$id · $id"
 "#;
@@ -60,11 +66,26 @@ impl Stand {
  "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#;
         fs::write(root.join("tasks.json"), tasks).unwrap();
         fs::write(root.join("agents.json"), "[]").unwrap();
-        Self { root }
+        let s = Self { root };
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@t"],
+            &["commit", "-q", "--allow-empty", "-m", "начало"],
+        ] {
+            s.git(args);
+        }
+        s
     }
 
     fn file(&self, name: &str, body: &str) {
         fs::write(self.root.join(name), body).unwrap();
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git").current_dir(self.root.join("project")).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", text(&out));
+        text(&out)
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -113,6 +134,8 @@ fn runs_the_group_to_the_end() {
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
+    assert_eq!(s.git(&["ls-tree", "--name-only", "rel-integration"]), "shop-1.txt\nshop-2.txt\n", "работа влита");
+    assert!(!s.git(&["branch"]).contains("shop-") && !s.git(&["worktree", "list"]).contains("shop-"));
     let calls = s.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].last().unwrap(), "/bdvr-implement shop-1");
@@ -252,12 +275,11 @@ fn light_start_turns_personal_plugins_off() {
 }
 
 #[test]
-fn does_not_start_without_bdv() {
+fn works_without_bdv() {
     let s = Stand::new("without_bdv");
     fs::remove_file(s.root.join("bin/bdv")).unwrap();
     let out = s.run(&["run", "--group", "rel"]);
-    assert!(text(&out).contains("нужен bdv"), "{}", text(&out));
-    assert!(s.calls().is_empty() && text(&s.run(&["status"])).contains("очереди нет"));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
 #[test]

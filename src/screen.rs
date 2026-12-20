@@ -192,7 +192,7 @@ impl Shot {
 
 /// Задача вернётся сама: от человека ничего не нужно.
 fn returns(why: &Why) -> bool {
-    matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready)
+    matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck)
 }
 
 /// Что выбрано и набрано на экране.
@@ -302,7 +302,7 @@ fn pause(shot: &Shot) -> Asked {
 
 fn ask(shot: &Shot, row: &Row) -> Result<(), &'static str> {
     match shot.parked(&row.issue).map(|p| &p.why) {
-        Some(Why::Question { .. }) => Ok(()),
+        Some(Why::Question { .. } | Why::Check { .. }) => Ok(()),
         _ => Err("эта задача ни о чём не спрашивает"),
     }
 }

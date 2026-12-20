@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::engine::Queue;
-use crate::journal::{Journal, Spend};
+use crate::journal::{Journal, Spend, report};
 
 /// Версия таблиц. Доску другой версии не открываем: молча испортить чужую хуже, чем отказать.
 const VERSION: i64 = 1;
@@ -103,7 +103,7 @@ impl From<&Journal> for Total {
             failed: j.failed(),
             compactions: j.compactions(),
             spend: j.spend(),
-            report: j.steps().last().map(|s| s.text.clone()).unwrap_or_default(),
+            report: j.steps().last().map(|s| report(&s.text).to_owned()).unwrap_or_default(),
         }
     }
 }
@@ -168,6 +168,11 @@ impl Board {
     /// Куда пишет очередь, запущенная без терминала.
     pub fn log(&self) -> PathBuf {
         self.dir.join("run.log")
+    }
+
+    /// Куда пишут проверки задачи: полный вывод последнего раза.
+    pub fn checks(&self, issue: &str) -> PathBuf {
+        self.dir.join("checks").join(crate::rules::task_branch(issue))
     }
 
     pub fn queue(&self) -> Result<Option<Queue>> {

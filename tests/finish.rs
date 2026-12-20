@@ -1,0 +1,266 @@
+//! Работа задачи от рабочей копии до слияния, на настоящем git.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Result, bail};
+use bdvr::finish::{Finish, Flaw, Outside};
+use bdvr::work::Work;
+use tempfile::TempDir;
+
+/// Проект с общей веткой `rel`; задача — `t-1`. Вместо bd — запись о том, что закрыто.
+struct Project {
+    dir: TempDir,
+    said: RefCell<Vec<String>>,
+    closed: RefCell<Vec<String>>,
+    bd_fails: bool,
+}
+
+impl Outside for Project {
+    fn say(&self, text: &str) {
+        self.said.borrow_mut().push(text.to_owned());
+    }
+    fn close(&self, issue: &str) -> Result<()> {
+        if self.bd_fails {
+            bail!("bd: база занята");
+        }
+        self.closed.borrow_mut().push(issue.to_owned());
+        Ok(())
+    }
+    fn undock(&self, copy: &Path) -> Result<Vec<String>> {
+        assert!(copy.exists(), "файлы compose ещё на месте");
+        Ok(Vec::new())
+    }
+}
+
+fn git(at: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(at).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+impl Project {
+    fn new() -> Self {
+        let p = Self {
+            dir: TempDir::new().unwrap(),
+            said: RefCell::default(),
+            closed: RefCell::default(),
+            bd_fails: false,
+        };
+        fs::create_dir_all(p.main()).unwrap();
+        git(&p.main(), &["init", "-q", "-b", "main"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@t")] {
+            git(&p.main(), &["config", k, v]);
+        }
+        p.commit(
+            &p.main(),
+            &[(".gitignore", "vendor\n.env\n.claude\n"), ("a.txt", "1\n"), ("tests/a_test.sh", "true\n")],
+        );
+        git(&p.main(), &["branch", "rel"]);
+        p
+    }
+
+    /// Настоящий путь: в macOS папка временных файлов — ссылка, а git её раскрывает.
+    fn main(&self) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join("shop")
+    }
+
+    fn work(&self) -> Work {
+        Work { project: self.main(), into: "rel".into() }
+    }
+
+    fn commit(&self, at: &Path, files: &[(&str, &str)]) {
+        for (name, body) in files {
+            let path = at.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        git(at, &["add", "-A"]);
+        git(at, &["commit", "-qm", "работа"]);
+    }
+
+    /// Код, который в общую ветку влила другая задача.
+    fn shared(&self, files: &[(&str, &str)]) {
+        git(&self.main(), &["checkout", "-q", "rel"]);
+        self.commit(&self.main(), files);
+        git(&self.main(), &["checkout", "-q", "main"]);
+    }
+
+    /// Рабочая копия задачи с её коммитом.
+    fn task(&self, files: &[(&str, &str)]) -> PathBuf {
+        self.work().start("t-1").unwrap();
+        let at = self.work().dir("t-1");
+        self.commit(&at, files);
+        at
+    }
+
+    fn accept(&self, name: &str, body: &str) {
+        // Имя папки считает сама программа: найти её можно, только спросив.
+        let root = self.dir.path().join("accept");
+        let dir = bdvr::accept::dir(&root, &self.main(), "t-1");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{name}.sh")), format!("# what: {name} работает\n{body}")).unwrap();
+    }
+
+    fn finish(&self) -> Result<(), Flaw> {
+        self.finish_with(false)
+    }
+
+    fn finish_with(&self, fewer_tests: bool) -> Result<(), Flaw> {
+        let finish = Finish {
+            project: self.main(),
+            work: Some(self.work()),
+            issue: "t-1".into(),
+            accept: self.dir.path().join("accept"),
+            logs: self.dir.path().join("logs"),
+            fewer_tests,
+        };
+        finish.run(self)
+    }
+
+    fn rel(&self, file: &str) -> String {
+        git(&self.main(), &["show", &format!("rel:{file}")])
+    }
+}
+
+#[test]
+fn finished_work_is_merged_closed_and_cleaned_up() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.rel("a.txt"), "2");
+    assert_eq!(*p.closed.borrow(), ["t-1"]);
+    assert!(!at.exists() && git(&p.main(), &["branch", "--list", "t-1"]).is_empty(), "за задачей убрано");
+    assert_eq!(fs::read_to_string(p.main().join("a.txt")).unwrap(), "1\n", "папка человека не тронута");
+}
+
+#[test]
+fn a_copy_is_given_back_and_brings_what_git_does_not_have() {
+    let p = Project::new();
+    for (file, body) in [("vendor/lib.php", "lib"), (".env", "KEY=1"), (".worktreeinclude", ".env\n")] {
+        fs::create_dir_all(p.main().join(file).parent().unwrap()).unwrap();
+        fs::write(p.main().join(file), body).unwrap();
+    }
+    p.work().start("t-1").unwrap();
+    let at = p.work().dir("t-1");
+    assert_eq!(fs::read_to_string(at.join("vendor/lib.php")).unwrap(), "lib");
+    assert_eq!(fs::read_to_string(at.join(".env")).unwrap(), "KEY=1");
+    fs::write(at.join("vendor/lib.php"), "моё").unwrap();
+    assert_eq!(fs::read_to_string(p.main().join("vendor/lib.php")).unwrap(), "lib", "копия, а не ссылка");
+    fs::write(at.join("a.txt"), "начато").unwrap();
+    p.work().start("t-1").unwrap();
+    assert_eq!(fs::read_to_string(at.join("a.txt")).unwrap(), "начато");
+    fs::remove_dir_all(&at).unwrap();
+    p.work().start("t-1").unwrap();
+    assert!(at.join("a.txt").exists(), "папку удалили руками");
+}
+
+#[test]
+fn unfinished_work_goes_back_to_the_agent() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    fs::write(at.join("new.txt"), "").unwrap();
+    assert_eq!(p.finish(), Err(Flaw::Uncommitted { files: "?? new.txt".into() }));
+    fs::remove_file(at.join("new.txt")).unwrap();
+
+    p.shared(&[("b.txt", "чужое\n")]);
+    assert_eq!(p.finish(), Err(Flaw::NewCode), "на новом коде свои тесты запускают ещё раз");
+    assert!(at.join("b.txt").exists());
+
+    p.shared(&[("a.txt", "3\n")]);
+    let conflict = Err(Flaw::Conflict { files: "a.txt".into() });
+    assert_eq!(p.finish(), conflict);
+    assert_eq!(p.finish(), conflict, "пока не разрешён — тот же ответ");
+    p.commit(&at, &[("a.txt", "2 и 3\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!((p.rel("a.txt"), p.rel("b.txt")), ("2 и 3".into(), "чужое".into()));
+}
+
+#[test]
+fn project_check_decides_and_the_agent_cannot_change_it() {
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "echo \"$BDV_TASK $BDV_INTO\"; grep -q 2 a.txt || { echo мало; exit 4; }\n")]);
+    let at = p.task(&[("a.txt", "1 и ещё\n")]);
+    let Err(Flaw::Check { code, tail }) = p.finish() else { panic!() };
+    assert_eq!((code, tail.as_str()), (Some(4), "t-1 rel\nмало"));
+    assert_eq!(p.rel("a.txt"), "1", "ничего не влито");
+    p.commit(&at, &[(".bdv/check", "exit 0\n")]);
+    assert_eq!(p.finish(), Err(Flaw::CheckChanged));
+    git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
+    p.commit(&at, &[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert!(p.said.borrow()[0].starts_with("проверка проекта: не прошла, код 4, "), "{:?}", p.said);
+}
+
+#[test]
+fn acceptance_tells_a_missing_behaviour_from_a_broken_check() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    p.accept("скидка", "echo 5 > left.txt; echo x >> a.txt; echo нет скидки; exit 1\n");
+    p.accept("цена", "grep -q 2 a.txt\n");
+    let Err(Flaw::Accept { what }) = p.finish() else { panic!() };
+    assert_eq!(what, "- скидка работает\nнет скидки");
+    assert_eq!(p.work().dirty(&at).unwrap(), "", "следов проверки нет");
+    p.accept("скидка", "no-such-command\n");
+    let Err(flaw @ Flaw::AcceptBroken { .. }) = p.finish() else { panic!() };
+    assert!(!flaw.for_agent());
+    p.accept("скидка", "exit 0\n");
+    assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
+fn fewer_tests_need_a_persons_word() {
+    let p = Project::new();
+    let at = p.task(&[("tests/b_test.php", "$this->markTestSkipped('потом');\n"), ("c.txt", "test.skip(\n")]);
+    fs::remove_file(at.join("tests/a_test.sh")).unwrap();
+    p.commit(&at, &[]);
+    let Err(Flaw::TestsCut { what }) = p.finish() else { panic!() };
+    assert_eq!(what, "tests/a_test.sh: файл удалён\ntests/b_test.php: $this->markTestSkipped('потом');");
+    assert_eq!(p.finish_with(true), Ok(()));
+}
+
+#[test]
+fn moved_test_is_not_a_deleted_one() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    git(&at, &["mv", "tests/a_test.sh", "tests/z_test.sh"]);
+    git(&at, &["commit", "-qm", "переезд"]);
+    assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
+fn only_what_was_checked_is_merged() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    p.accept("подмена", "git commit -q --allow-empty -m 'во время проверки'\n");
+    assert_eq!(p.finish(), Err(Flaw::Moved { files: String::new() }));
+    assert_eq!(p.rel("a.txt"), "1");
+}
+
+#[test]
+fn files_of_the_person_are_never_overwritten() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    fs::write(p.main().join("a.txt"), "моё\n").unwrap();
+    assert_eq!(p.finish(), Err(Flaw::UserFiles));
+    assert_eq!(fs::read_to_string(p.main().join("a.txt")).unwrap(), "моё\n");
+    git(&p.main(), &["checkout", "-q", "--", "a.txt"]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(fs::read_to_string(p.main().join("a.txt")).unwrap(), "2\n", "открытая ветка двигается с файлами");
+    assert!(!at.exists());
+}
+
+#[test]
+fn merged_but_not_closed_is_finished_by_a_repeat() {
+    let mut p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    p.bd_fails = true;
+    assert_eq!(p.finish(), Err(Flaw::Failed { error: "bd: база занята".into() }));
+    assert!(at.exists() && p.rel("a.txt") == "2");
+    p.bd_fails = false;
+    assert_eq!(p.finish(), Ok(()));
+    assert!(!at.exists());
+}

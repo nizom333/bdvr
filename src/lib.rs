@@ -5,11 +5,14 @@
 //! через `World`: настоящий мир — `bd` и `claude`, в тестах — поддельный. С человеком очередь
 //! говорит через `board`.
 
+pub mod accept;
 pub mod bd;
 pub mod board;
 pub mod claude;
+pub mod dock;
 pub mod driver;
 pub mod engine;
+pub mod finish;
 pub mod forest;
 pub mod journal;
 pub mod light;
@@ -23,3 +26,4 @@ pub mod rules;
 pub mod screen;
 pub mod setup;
 pub mod words;
+pub mod work;

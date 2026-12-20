@@ -16,7 +16,7 @@ use crate::setup::SKILLS;
 const TOOLS: &str = "--tools=Bash,Read,Edit,Write,Skill,Agent,TaskStop";
 
 /// Инструменты, которые не нужны и чужой команде. Одно описание Artifact — половина всех описаний;
-/// worktree заводит `bdv worktree`, а не сама сессия. Вопрос через AskUserQuestion в фоне ждал бы
+/// worktree заводит очередь, а не сама сессия. Вопрос через AskUserQuestion в фоне ждал бы
 /// без срока и только в самой сессии: вопросы идут комментарием к задаче.
 const IDLE_TOOLS: &str =
     "--disallowedTools=Artifact,AskUserQuestion,Workflow,ReportFindings,ScheduleWakeup,EnterWorktree,ExitWorktree";
@@ -47,6 +47,10 @@ const ASK: &[&str] = &[
     "Bash(yarn npm publish *)",
     "Bash(bun publish *)",
 ];
+
+/// Задачу закрывает очередь — после проверок и слияния. Закрытая самой сессией открыла бы дорогу
+/// следующим задачам без своего кода.
+const DENY: &[&str] = &["Bash(bd close *)"];
 
 /// Сколько живёт кеш запроса. По подписке Claude Code берёт час, но запись на час стоит ×2 цены
 /// входа, а на пять минут — ×1,25; дольше пяти минут сессия задачи молчит редко.
@@ -85,6 +89,7 @@ struct Overrides {
 #[derive(Serialize)]
 struct Permissions {
     ask: &'static [&'static str],
+    deny: &'static [&'static str],
 }
 
 #[derive(Serialize)]
@@ -102,7 +107,7 @@ pub fn settings(account: &Path, project: &Path, prompt: &str, in_place: bool) ->
     serde_json::to_string(&Overrides {
         cache: CACHE,
         no_bundled,
-        permissions: Permissions { ask: ASK },
+        permissions: Permissions { ask: ASK, deny: DENY },
         worktree,
         plugins,
         skills,

@@ -1,2 +1,2 @@
 Branch: work in the current folder on its current branch, commit your own changes with the full task id in every message and run only the tests of the part you changed. Push only when the user asks.
-Finish: run `bdv accept run <id>`, the acceptance checks of the task; you do not read or change them. Exit code 0: close the task with `bd close <id>`. Exit code 3: fix what it reports and run it again. Any other code: record its message as a `QUESTION:` comment and stop.
+Finish: when everything is committed, end your turn with your report, its last line the single word READY. The queue then runs the task's acceptance checks and closes the task: do neither yourself. If a check fails, it comes to this session as a message. Without READY the task counts as unfinished.

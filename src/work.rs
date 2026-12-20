@@ -1,0 +1,313 @@
+//! Ветка и рабочая копия задачи: создать, довести до общей ветки, убрать за собой. Всё, что
+//! здесь делает git, раньше делали сессии — за токены и с ошибками.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Result, bail, ensure};
+
+use crate::finish::Flaw;
+use crate::proc::{self, Cmd, Done};
+use crate::rules;
+
+/// Папки зависимостей: в git их нет, и каждая сессия ставила бы их заново.
+const DEPS: [&str; 2] = ["vendor", "node_modules"];
+
+/// Знаки того, что тест пропущен, а не починен.
+const SKIPS: [&str; 12] = [
+    "markTestSkipped",
+    "markTestIncomplete",
+    "->skip(",
+    "->todo(",
+    ".skip(",
+    ".only(",
+    "xit(",
+    "xdescribe(",
+    "t.Skip(",
+    "#[ignore",
+    "@pytest.mark.skip",
+    "@Disabled",
+];
+
+/// Проект и его общая ветка.
+#[derive(Debug, Clone)]
+pub struct Work {
+    pub project: PathBuf,
+    pub into: String,
+}
+
+/// Коммиты задачи и общей ветки: сливается ровно то, что проверено, даже если ветки сдвинут.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tips {
+    pub task: String,
+    pub into: String,
+}
+
+struct Tree {
+    path: PathBuf,
+    branch: Option<String>,
+}
+
+impl Work {
+    /// Где лежит рабочая копия задачи: сессия узнаёт эту папку из своего правила.
+    pub fn dir(&self, issue: &str) -> PathBuf {
+        self.project.join(".claude/worktrees").join(rules::task_branch(issue))
+    }
+
+    /// Готовит ветку и рабочую копию задачи; начатые раньше отдаёт как есть.
+    pub fn start(&self, issue: &str) -> Result<()> {
+        let (branch, at) = (rules::task_branch(issue), self.dir(issue));
+        if !self.has(&self.into)? {
+            self.git(&self.project, &["branch", &self.into, "HEAD"])?;
+        }
+        if let Some(tree) = self.trees()?.into_iter().find(|t| t.branch.as_ref() == Some(&branch)) {
+            if tree.path == at && at.exists() {
+                return Ok(());
+            }
+            ensure!(!tree.path.exists(), "ветка {branch} открыта в другой папке: {}", tree.path.display());
+            // Папку удалили руками, а запись о ней у git осталась.
+            self.git(&self.project, &["worktree", "prune"])?;
+        }
+        let path = at.display().to_string();
+        if self.has(&branch)? {
+            self.git(&self.project, &["worktree", "add", "-q", &path, &branch])?;
+        } else {
+            self.git(&self.project, &["worktree", "add", "-q", "-b", &branch, &path, &self.into])?;
+        }
+        self.bring(&at);
+        Ok(())
+    }
+
+    /// Приносит в новую копию то, чего нет в git: зависимости и файлы из `.worktreeinclude`.
+    /// Не вышло — сессия поставит их сама.
+    fn bring(&self, at: &Path) {
+        let inner = fs::read_dir(&self.project).into_iter().flatten().flatten().map(|e| e.path());
+        let parents = inner.filter(|p| p.is_dir() && !p.ends_with(".claude")).chain([self.project.clone()]);
+        let deps = parents.flat_map(|p| DEPS.map(|d| p.join(d))).filter(|p| p.is_dir());
+        let mut found: Vec<PathBuf> =
+            deps.filter_map(|p| p.strip_prefix(&self.project).ok().map(Path::to_owned)).collect();
+        if self.project.join(".worktreeinclude").exists() {
+            let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-from=.worktreeinclude"];
+            let listed = self.git(&self.project, &args).unwrap_or_default();
+            found.extend(listed.split('\0').filter(|f| !f.is_empty() && !f.starts_with(".claude/")).map(Into::into));
+        }
+        for path in found {
+            let (from, to) = (self.project.join(&path), at.join(&path));
+            let ignored = self.ask(&self.project, &["check-ignore", "-q", &path.display().to_string()]);
+            if to.exists() || !ignored.is_ok_and(|yes| yes) {
+                continue;
+            }
+            if path.is_relative() && path.components().count() > 1 && !DEPS.iter().any(|d| path.ends_with(d)) {
+                let _ = to.parent().map(fs::create_dir_all);
+            }
+            if clone(&from, &to).is_err() {
+                let _ = fs::remove_dir_all(&to);
+            }
+        }
+    }
+
+    /// Готова ли работа к проверке: закоммичена и содержит весь код общей ветки. Новый код
+    /// вливается здесь же, и сессия проверяет свою часть ещё раз.
+    pub fn settle(&self, issue: &str) -> Result<Tips, Flaw> {
+        let (branch, at) = (rules::task_branch(issue), self.dir(issue));
+        let open = self.trees()?.iter().any(|t| t.path.exists() && t.branch.as_ref() == Some(&branch) && t.path == at);
+        if !open {
+            return Err(Flaw::Failed { error: format!("нет рабочей копии {}", at.display()) });
+        }
+        if self.merging(&at)? {
+            return Err(Flaw::Conflict { files: self.unmerged(&at)? });
+        }
+        let dirty = self.dirty(&at)?;
+        if !dirty.is_empty() {
+            return Err(Flaw::Uncommitted { files: dirty });
+        }
+        let tips = self.tips(issue)?;
+        if self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.into, &tips.task])? {
+            return Ok(tips);
+        }
+        let text = format!("Merge branch '{}' into {branch}", self.into);
+        let merge = self.raw(&at, &["merge", "-q", "-m", &text, &format!("refs/heads/{}", self.into)])?;
+        if merge.code == Some(0) {
+            return Err(Flaw::NewCode);
+        }
+        if self.merging(&at)? {
+            return Err(Flaw::Conflict { files: self.unmerged(&at)? });
+        }
+        Err(Flaw::Failed { error: reason(&merge) })
+    }
+
+    pub fn tips(&self, issue: &str) -> Result<Tips> {
+        let commit = |name: &str| {
+            let out = self.git(&self.project, &["rev-parse", "--verify", &format!("refs/heads/{name}^{{commit}}")])?;
+            anyhow::Ok(out.trim().to_owned())
+        };
+        Ok(Tips { task: commit(&rules::task_branch(issue))?, into: commit(&self.into)? })
+    }
+
+    /// Незакоммиченное в папке; пусто — чисто.
+    pub fn dirty(&self, at: &Path) -> Result<String> {
+        Ok(self.git(at, &["status", "--porcelain"])?.trim_end().to_owned())
+    }
+
+    /// Какие тесты задача удалила или пропустила; пусто — никаких.
+    pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<String>> {
+        let range = format!("{}..{}", tips.into, tips.task);
+        let gone = self.git(&self.project, &["diff", "-z", "-M", "--diff-filter=D", "--name-only", &range])?;
+        let mut cut: Vec<String> =
+            gone.split('\0').filter(|f| is_test(f)).map(|f| format!("{f}: файл удалён")).collect();
+        let diff = self.git(&self.project, &["diff", "-M", "-U0", "--no-color", "--no-ext-diff", &range])?;
+        let mut file = "";
+        for line in diff.lines() {
+            if let Some(name) = line.strip_prefix("+++ b/") {
+                file = name;
+            } else if let Some(added) = line.strip_prefix('+').filter(|_| is_test(file))
+                && SKIPS.iter().any(|s| added.contains(s))
+            {
+                cut.push(format!("{file}: {}", added.trim()));
+            }
+        }
+        Ok(cut)
+    }
+
+    /// Текст файла `path` в общей ветке; `None` — его там нет. Ошибка — задача его меняет.
+    pub fn shared_file(&self, tips: &Tips, path: &str) -> Result<Result<Option<String>, ()>> {
+        let blob = |commit: &str| -> Result<Option<String>> {
+            let out = self.git(&self.project, &["ls-tree", commit, "--", path])?;
+            Ok(out.split_whitespace().nth(2).map(str::to_owned))
+        };
+        let shared = blob(&tips.into)?;
+        if blob(&tips.task)? != shared {
+            return Ok(Err(()));
+        }
+        Ok(Ok(shared.map(|id| self.git(&self.project, &["cat-file", "blob", &id])).transpose()?))
+    }
+
+    /// Двигает общую ветку на работу задачи. `false` — её сдвинул кто-то другой: проверить заново.
+    pub fn forward(&self, tips: &Tips) -> Result<bool, Flaw> {
+        let open = self.trees()?.into_iter().find(|t| t.branch.as_ref() == Some(&self.into)).map(|t| t.path);
+        let moved = |work: &Self| -> Result<bool> {
+            let now = work.git(&work.project, &["rev-parse", "--verify", &format!("refs/heads/{}", work.into)])?;
+            Ok(now.trim() != tips.into)
+        };
+        if moved(self)? {
+            return Ok(false);
+        }
+        let Some(open) = open else {
+            let name = format!("refs/heads/{}", self.into);
+            let done = self.raw(&self.project, &["update-ref", "-m", "bdvr", &name, &tips.task, &tips.into])?;
+            return match done.code {
+                Some(0) => Ok(true),
+                _ if moved(self)? => Ok(false),
+                _ => Err(Flaw::Failed { error: reason(&done) }),
+            };
+        };
+        // Ветка открыта у человека: его файлы двигаются вместе с ней, а незакоммиченное git не тронет.
+        let done = self.raw(&open, &["merge", "--ff-only", "-q", &tips.task])?;
+        let said = format!("{}{}", done.out, done.err);
+        match done.code {
+            Some(0) => Ok(true),
+            _ if said.contains("would be overwritten") || said.contains("untracked working tree files") => {
+                Err(Flaw::UserFiles)
+            }
+            _ if moved(self)? => Ok(false),
+            _ => Err(Flaw::Failed { error: reason(&done) }),
+        }
+    }
+
+    /// Убирает копию и ветку задачи, код которой уже в общей ветке. Несохранённое git удалить не даст.
+    pub fn tidy(&self, issue: &str) -> Result<()> {
+        let branch = rules::task_branch(issue);
+        let tips = self.tips(issue)?;
+        let merged = self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.task, &tips.into])?;
+        ensure!(merged, "код ветки {branch} не влит: оставляю её");
+        let at = self.dir(issue);
+        if at.exists() {
+            self.git(&self.project, &["worktree", "remove", &at.display().to_string()])?;
+        }
+        // Влито — проверено выше; -d сверял бы с веткой папки проекта.
+        self.git(&self.project, &["branch", "-D", &branch]).map(drop)
+    }
+
+    fn unmerged(&self, at: &Path) -> Result<String> {
+        Ok(self.git(at, &["diff", "--name-only", "--diff-filter=U"])?.trim_end().to_owned())
+    }
+
+    fn merging(&self, at: &Path) -> Result<bool> {
+        self.ask(at, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+    }
+
+    fn has(&self, branch: &str) -> Result<bool> {
+        self.ask(&self.project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+    }
+
+    fn trees(&self) -> Result<Vec<Tree>> {
+        let out = self.git(&self.project, &["worktree", "list", "--porcelain"])?;
+        let trees = out.split("\n\n").filter_map(|block| {
+            let field = |name: &str| block.lines().find_map(|l| l.strip_prefix(name));
+            Some(Tree { path: field("worktree ")?.into(), branch: field("branch refs/heads/").map(str::to_owned) })
+        });
+        Ok(trees.collect())
+    }
+
+    /// Вопрос, на который git отвечает кодом: 0 — да, 1 — нет.
+    fn ask(&self, at: &Path, args: &[&str]) -> Result<bool> {
+        let done = self.raw(at, args)?;
+        match done.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => bail!("git {}: {}", args[0], reason(&done)),
+        }
+    }
+
+    fn git(&self, at: &Path, args: &[&str]) -> Result<String> {
+        let done = self.raw(at, args)?;
+        ensure!(done.code == Some(0), "git {}: {}", args[0], reason(&done));
+        Ok(done.out)
+    }
+
+    fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
+        let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
+        proc::output(&Cmd {
+            program: "git".into(),
+            args: args.iter().map(ToString::to_string).collect(),
+            env: quiet.iter().map(|(k, v)| ((*k).into(), Some((*v).into()))).collect(),
+            dir: at.to_owned(),
+            timeout: Duration::from_secs(300),
+        })
+    }
+}
+
+/// Клон копированием при записи: места почти не занимает, а правки не доходят до оригинала.
+/// Где так нельзя, не копируем ничего: полная копия съела бы диск.
+fn clone(from: &Path, to: &Path) -> Result<()> {
+    let flags: &[&str] = if cfg!(target_os = "macos") { &["-cR"] } else { &["-a", "--reflink=always"] };
+    let paths = [from, to].map(|p| p.display().to_string());
+    proc::run(&Cmd {
+        program: "cp".into(),
+        args: flags.iter().map(ToString::to_string).chain(paths).collect(),
+        env: Vec::new(),
+        dir: PathBuf::from("/"),
+        timeout: Duration::from_secs(120),
+    })
+    .map(drop)
+}
+
+/// Похож ли путь на тест: по имени папки или файла.
+fn is_test(path: &str) -> bool {
+    path.split('/').any(|part| {
+        let part = part.to_lowercase();
+        let words: Vec<&str> = part.split(['.', '_', '-']).collect();
+        words.iter().any(|w| matches!(*w, "test" | "tests" | "spec" | "specs" | "__tests__"))
+            || part.ends_with("test.php")
+            || part.ends_with("tests.swift")
+    })
+}
+
+/// Главная строка отказа git.
+fn reason(done: &Done) -> String {
+    let all = format!("{}\n{}", done.out, done.err);
+    let lines = || all.lines().map(str::trim).filter(|l| !l.is_empty());
+    let main = lines().find(|l| ["CONFLICT", "error:", "fatal:"].iter().any(|s| l.starts_with(s)));
+    main.or_else(|| lines().next_back()).unwrap_or("без сообщения").to_owned()
+}

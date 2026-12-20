@@ -109,3 +109,25 @@ fn sees_the_failure_that_cut_the_turn() {
     assert_eq!(halt(&cut(5, "unknown", "Request timed out")).unwrap().kind, HaltKind::Server);
     assert_eq!(halt(&cut(6, "authentication_failed", "Please run /login")).unwrap().kind, HaltKind::Access);
 }
+
+#[test]
+fn ready_is_the_last_word_of_the_session_itself() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let mut j = Journal::default();
+    let mut ready = |line: &str| {
+        add(&path, line);
+        j.read(dir.path(), ID);
+        j.pulse().unwrap().ready
+    };
+    let text = |sec, id, text: &str| says(sec, id, &json!({"type": "text", "text": text}), 1);
+    assert!(!ready(&text(1, "m1", "READY — так закончу отчёт")));
+    assert!(ready(&text(2, "m2", "Сделал.\n\n**READY**\n")));
+    let helper = dir.path().join("projects/p").join(ID).join("subagents/agent-1.jsonl");
+    add(&helper, &text(3, "m3", "READY"));
+    let asked = json!({"type": "user", "timestamp": "2026-12-20T00:00:04Z", "message": {"content": "Исправь"}});
+    assert!(!ready(&format!("{asked}\n")), "сказано новое — работа снова идёт, а помощник не в счёт");
+    assert!(ready(&text(5, "m4", "Исправил.\nREADY")));
+    assert!(!ready(&says(6, "m5", &json!({"type": "tool_use", "id": "c1", "name": "Bash", "input": {}}), 1)));
+    assert!(!ready(&result(7, "c1", false)));
+}

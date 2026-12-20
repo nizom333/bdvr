@@ -65,6 +65,8 @@ pub struct Pulse {
     pub last: Timestamp,
     pub halt: Option<Halt>,
     pub micros: u64,
+    /// Сессия сказала, что работа готова.
+    pub ready: bool,
 }
 
 /// Слова агента и вызовы инструментов, которые шли за ними.
@@ -103,6 +105,21 @@ pub struct Journal {
     compactions: u32,
     model: String,
     halt: Option<Halt>,
+    /// Последние слова сессии — отчёт с `READY`.
+    ready: bool,
+}
+
+/// Последняя строка отчёта, которой сессия объявляет работу готовой. Без неё замолчавшая на
+/// полпути сессия выглядела бы закончившей.
+pub const READY: &str = "READY";
+
+fn says_ready(text: &str) -> bool {
+    text.lines().next_back().is_some_and(|l| l.trim_matches(|c: char| !c.is_alphanumeric()) == READY)
+}
+
+/// Отчёт без служебной строки.
+pub fn report(text: &str) -> &str {
+    if says_ready(text) { text.rsplit_once('\n').map_or("", |(report, _)| report.trim_end()) } else { text }
 }
 
 impl Journal {
@@ -169,11 +186,15 @@ impl Journal {
         if r["type"] == "user" || r["type"] == "assistant" {
             self.halt = (r["isApiErrorMessage"] == true).then(|| halt(r, at));
         }
+        // Новое сообщение сессии: прежнее «готово» было о прежней работе.
+        self.ready &= !(r["type"] == "user" && message["content"].is_string());
         for part in message["content"].as_array().into_iter().flatten() {
             match part["type"].as_str() {
+                Some("text") if r["type"] == "user" => self.ready = false,
                 Some("text") if r["type"] == "assistant" => {
                     let text = part["text"].as_str().unwrap_or_default().trim();
                     if !text.is_empty() {
+                        self.ready = says_ready(text);
                         self.steps.push(Step { at, until: at, text: text.to_owned(), calls: 0, failed: 0 });
                     }
                 }
@@ -185,6 +206,7 @@ impl Journal {
     }
 
     fn begin(&mut self, at: Timestamp, part: &Value) {
+        self.ready = false;
         if self.steps.is_empty() {
             self.steps.push(Step { at, until: at, text: String::new(), calls: 0, failed: 0 });
         }
@@ -242,7 +264,7 @@ impl Journal {
 
     /// `None` — журнала ещё нет.
     pub fn pulse(&self) -> Option<Pulse> {
-        Some(Pulse { last: self.last?, halt: self.halt.clone(), micros: self.spend().micros })
+        Some(Pulse { last: self.last?, halt: self.halt.clone(), micros: self.spend().micros, ready: self.ready })
     }
 
     /// Модель последнего ответа.

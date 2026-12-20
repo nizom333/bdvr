@@ -23,12 +23,13 @@ pub fn session(project: &Path, into: Option<&str>, cap: u32) -> String {
 
 /// Имя общей ветки эпика или группы.
 pub fn integration_branch(owner: &str) -> String {
-    let name: String = owner
-        .replace("..", "-")
-        .chars()
-        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
-        .collect();
-    format!("{name}-integration")
+    format!("{}-integration", task_branch(owner))
+}
+
+/// Ветка задачи: её номер без знаков, которых git не терпит.
+pub fn task_branch(issue: &str) -> String {
+    let allowed = |c: char| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' };
+    issue.replace("..", "-").chars().map(allowed).collect()
 }
 
 fn quote(path: &Path) -> String {

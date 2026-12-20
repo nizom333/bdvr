@@ -203,10 +203,10 @@ fn session_name(issue: &str, title: &str) -> String {
     format!("{issue} {short}").trim().to_owned()
 }
 
-/// Текст, который можно передать аргументом: не флаг и без управляющих символов.
+/// Текст, который можно передать аргументом: не флаг и без управляющих символов, кроме конца строки.
 fn check_text(text: &str) -> Result<()> {
     ensure!(
-        !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control),
+        !text.trim().is_empty() && !text.starts_with('-') && !text.contains(|c: char| c.is_control() && c != '\n'),
         "недопустимый текст: {text:?}"
     );
     Ok(())
@@ -258,9 +258,9 @@ mod tests {
 
     #[test]
     fn refuses_flags_and_control_characters() {
-        for bad in ["", "  ", "--bare", "a\nb", "a\u{1b}b"] {
+        for bad in ["", "  ", "--bare", "a\tb", "a\u{1b}b"] {
             assert!(check_text(bad).is_err(), "{bad:?}");
         }
-        assert!(check_text("/bdv-implement shop-1").is_ok());
+        assert!(check_text("/bdv-implement shop-1\nи ещё").is_ok());
     }
 }

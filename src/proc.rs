@@ -1,8 +1,10 @@
 //! Запуск внешних программ: с окружением, папкой и сроком.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::Read;
-use std::path::PathBuf;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -38,8 +40,49 @@ impl Cmd {
     }
 }
 
+/// Чем закончилась программа; `code: None` — её убил сигнал.
+#[derive(Debug)]
+pub struct Done {
+    pub code: Option<i32>,
+    pub out: String,
+    pub err: String,
+}
+
 /// Выполняет команду и возвращает её stdout. Ошибка несёт первую строку stderr.
 pub fn run(c: &Cmd) -> Result<String> {
+    let done = output(c)?;
+    if done.code != Some(0) {
+        let line = first_line(&done.err).or_else(|| first_line(&done.out)).unwrap_or("без сообщения");
+        bail!("{}: {line}", c.program);
+    }
+    Ok(done.out)
+}
+
+/// Выполняет команду, вывод которой идёт в файл `log`; возвращает код выхода, а с `None` — срок
+/// вышел. Тогда убивается и всё, что она запустила: иначе оно держало бы порты и базу.
+pub fn logged(c: &Cmd, log: &Path) -> Result<Option<i32>> {
+    let file = File::create(log).with_context(|| format!("не создать {}", log.display()))?;
+    let mut cmd = c.command();
+    cmd.stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file).process_group(0);
+    let mut child = cmd.spawn().with_context(|| format!("не запускается {}", c.program))?;
+    let deadline = Instant::now() + c.timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            // Убитая сигналом — тоже провал: коды выше 128 так и читаются.
+            return Ok(Some(status.code().unwrap_or(128)));
+        }
+        if Instant::now() >= deadline {
+            let group = format!("-{}", child.id());
+            Command::new("kill").args(["-KILL", "--", &group]).stderr(Stdio::null()).status()?;
+            child.wait()?;
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Выполняет команду до конца; ненулевой код — не ошибка.
+pub fn output(c: &Cmd) -> Result<Done> {
     let mut cmd = c.command();
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().with_context(|| format!("не запускается {}", c.program))?;
@@ -57,12 +100,7 @@ pub fn run(c: &Cmd) -> Result<String> {
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let (out, err) = (collect(&out), collect(&err));
-    if !status.success() {
-        let line = first_line(&err).or_else(|| first_line(&out)).unwrap_or("без сообщения").to_owned();
-        bail!("{}: {line}", c.program);
-    }
-    Ok(out)
+    Ok(Done { code: status.code(), out: collect(&out), err: collect(&err) })
 }
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {

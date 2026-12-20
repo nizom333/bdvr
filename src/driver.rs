@@ -9,6 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::board::Demand;
 use crate::claude::Agent;
 use crate::engine::{Decision, Engine, Queue, Session, State, View, Why, Words};
+use crate::finish::Flaw;
 use crate::forest::Forest;
 use crate::journal::Pulse;
 use crate::model::Issue;
@@ -49,6 +50,11 @@ pub trait World {
     fn model(&self, issue: &Issue) -> Option<String>;
     fn launch(&mut self, issue: &Issue) -> Result<String>;
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String>;
+    /// Начать проверку и слияние готовой работы, не дожидаясь их конца. Уже начатую не повторяет.
+    fn check(&mut self, issue: &str, fewer_tests: bool);
+    /// Проверки, которые закончились с прошлого раза: работа влита, а задача закрыта — или что
+    /// помешало.
+    fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)>;
     /// У задачи появилась сессия `session` или продолжена прежняя.
     fn started(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
@@ -96,6 +102,12 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             return Ok(Outcome::Stopped);
         }
         eyes.listen(engine, world)?;
+        for (issue, result) in world.checked() {
+            if result.is_ok() {
+                eyes.read_tasks(world);
+            }
+            engine.checked(&issue, result);
+        }
         if eyes.advance(engine, world, opt)? {
             return Ok(Outcome::Finished);
         }
@@ -325,7 +337,14 @@ impl Eyes {
                     let answer = self.launch(world, &is);
                     self.settle(engine, world, &issue, "запущена", answer)?;
                 }
+                Decision::Check { issue, fewer_tests } => {
+                    world.say(Some(&issue), "агент закончил: проверяю и вливаю");
+                    world.check(&issue, fewer_tests);
+                }
                 Decision::Wake { issue, session, words } => {
+                    if let Words::Fix(flaw) = &words {
+                        world.say(Some(&issue), &format!("возвращаю агенту: {}", words::flaw(flaw)));
+                    }
                     let answer = world.wake(&issue, &session, &words);
                     self.settle(engine, world, &issue, "продолжена", answer)?;
                 }

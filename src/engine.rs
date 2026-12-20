@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::finish::Flaw;
 use crate::forest::{Forest, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::model::HUMAN_LABEL;
@@ -23,6 +24,9 @@ pub const MAX_LAUNCHES: u32 = 3;
 /// Сколько раз подряд очередь сама продолжает сессию, которая закончила ход, не закрыв
 /// задачу: дальше та, похоже, не может.
 pub const MAX_NUDGES: u32 = 2;
+
+/// Сколько раз агент исправляет то, что не прошло проверку: дальше он чинит наугад.
+pub const MAX_FIXES: u32 = 3;
 
 /// Сколько молчит закончившая или ждущая сессия, прежде чем её трогать: с ней мог говорить
 /// человек.
@@ -109,6 +113,12 @@ pub enum Why {
     },
     /// У задачи уже есть чужая свободная сессия: нужна ли новая?
     HasSession,
+    /// Работа готова, но влить её без человека нельзя.
+    Check {
+        flaw: Flaw,
+    },
+    /// Человек велел проверить работу ещё раз: как только будет место.
+    Recheck,
 }
 
 impl Why {
@@ -119,6 +129,7 @@ impl Why {
             Self::Limit { .. }
                 | Self::Server { .. }
                 | Self::Ready
+                | Self::Recheck
                 | Self::Question { .. }
                 | Self::Dialog
                 | Self::Silent
@@ -144,6 +155,8 @@ pub enum Words {
     Answer(String),
     /// Ответ появился в комментариях; кто его написал, неизвестно.
     Hint,
+    /// Работа не прошла проверку.
+    Fix(Flaw),
 }
 
 /// Отложенная задача: места в очереди не занимает.
@@ -200,6 +213,12 @@ pub struct Queue {
     /// Сколько сбоев подряд обрывали каждую задачу.
     #[serde(default)]
     pub halts: BTreeMap<String, u32>,
+    /// Сколько раз агент каждой задачи исправлял то, что не прошло проверку.
+    #[serde(default)]
+    pub fixes: BTreeMap<String, u32>,
+    /// Задачи, после которых тестов станет меньше, и человек с этим согласен.
+    #[serde(default)]
+    pub fewer_tests: BTreeSet<String>,
     /// Сколько уже разрешено потратить сверх потолка: столько стоила задача, когда её вернули.
     #[serde(default)]
     pub paid: BTreeMap<String, u64>,
@@ -214,7 +233,7 @@ pub struct Queue {
 impl Queue {
     /// Есть ли что вести: агент занят или задача вернётся сама. На паузе — только начатое.
     pub fn moving(&self) -> bool {
-        let returns = |why: &Why| matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready);
+        let returns = |why: &Why| matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck);
         self.jobs.iter().any(|j| self.leads(j))
             || self.parked.iter().any(|p| returns(&p.why) && (self.pause.is_none() || p.session.is_some()))
     }
@@ -241,6 +260,8 @@ impl Queue {
             launches: BTreeMap::new(),
             nudges: BTreeMap::new(),
             halts: BTreeMap::new(),
+            fixes: BTreeMap::new(),
+            fewer_tests: BTreeSet::new(),
             paid: BTreeMap::new(),
             stuck: BTreeSet::new(),
             limit: None,
@@ -318,6 +339,11 @@ pub enum Decision {
         session: String,
         words: Words,
     },
+    /// Проверить и влить готовую работу, не задерживая остальных; ответ — `checked`.
+    Check {
+        issue: String,
+        fewer_tests: bool,
+    },
     /// Узнать, нет ли у задачи вопроса без ответа; ответ — `talk`.
     ReadTalk {
         issue: String,
@@ -346,6 +372,15 @@ struct Seen {
     dialog: Option<Timestamp>,
     /// Разговор прочитан после конца хода: вопрос без ответа, если он есть.
     talk: Option<Option<String>>,
+    check: Option<Check>,
+}
+
+/// Проверка готовой работы.
+#[derive(Debug)]
+enum Check {
+    Running,
+    Merged,
+    Failed(Flaw),
 }
 
 #[derive(Debug)]
@@ -403,12 +438,17 @@ impl Engine {
             Why::Cost { micros } => {
                 q.paid.insert(issue.to_owned(), micros);
             }
+            Why::Check { flaw: Flaw::TestsCut { .. } } => {
+                q.fewer_tests.insert(issue.to_owned());
+            }
             _ => {}
         }
-        p.why = Why::Ready;
+        // Причину человек мог устранить сам: сначала проверка, а не агент.
+        p.why = if matches!(p.why, Why::Check { .. }) { Why::Recheck } else { Why::Ready };
         q.launches.remove(issue);
         q.nudges.remove(issue);
         q.halts.remove(issue);
+        q.fixes.remove(issue);
         q.stuck.remove(issue);
         if matches!(q.pause, Some(Pause::NothingReady | Pause::Stuck { .. })) {
             q.pause = None;
@@ -416,21 +456,31 @@ impl Engine {
         true
     }
 
-    /// На вопрос задачи ответили. `false` — она ни о чём не спрашивает.
+    /// На вопрос задачи ответили или сказали, что делать с её работой. `false` — она этого не ждёт.
     pub fn answered(&mut self, issue: &str, words: Words) -> bool {
         let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue) else { return false };
-        if !matches!(p.why, Why::Question { .. }) {
+        if !matches!(p.why, Why::Question { .. } | Why::Check { .. }) {
             return false;
         }
         p.why = Why::Ready;
         p.words = words;
         self.queue.nudges.remove(issue);
+        self.queue.fixes.remove(issue);
+        self.queue.stuck.remove(issue);
         true
     }
 
     /// Ответ на `ReadTalk`: вопрос без ответа, если он есть.
     pub fn talk(&mut self, issue: &str, question: Option<String>) {
         self.seen.entry(issue.to_owned()).or_default().talk = Some(question);
+    }
+
+    /// Ответ на `Check`: работа влита, а задача закрыта — или что помешало.
+    pub fn checked(&mut self, issue: &str, result: Result<(), Flaw>) {
+        if self.queue.job(issue).is_some() {
+            let check = result.map_or_else(Check::Failed, |()| Check::Merged);
+            self.seen.entry(issue.to_owned()).or_default().check = Some(check);
+        }
     }
 
     /// Убирает задачу из очереди, а убранную возвращает. `false` — её делает живой агент.
@@ -545,13 +595,15 @@ impl Engine {
         if is.closed() || came_back {
             return self.unpark(p, v.now, false);
         }
+        // Проверке лимит подписки не нужен.
         let due = match p.why {
-            Why::Limit { until } | Why::Server { until } => until <= v.now,
-            Why::Ready => true,
+            Why::Limit { until } | Why::Server { until } => until <= v.now && !self.limited(v.now),
+            Why::Ready => !self.limited(v.now),
+            Why::Recheck => true,
             _ => false,
         };
-        if due && !self.limited(v.now) && self.queue.jobs.len() < places(v) {
-            self.unpark(p, v.now, true);
+        if due && self.queue.jobs.len() < places(v) {
+            self.unpark(p, v.now, p.why != Why::Recheck);
         }
     }
 
@@ -619,6 +671,7 @@ impl Engine {
     /// Задача открыта: что с её сессией?
     fn check_alive(&mut self, job: &Job, v: &View) -> Decision {
         let pulse = job.session.as_ref().and_then(|s| v.pulses.get(s));
+        let ready = pulse.is_some_and(|p| p.ready);
         if let Some(pulse) = pulse {
             // Оборванную Claude Code показывает и ждущей, и занятой: верим журналу.
             if let Some(halt) = &pulse.halt
@@ -627,11 +680,17 @@ impl Engine {
             {
                 return self.halted_by(job, halt, v.now);
             }
-            if pulse.micros > v.cap + self.queue.paid.get(&job.issue).copied().unwrap_or_default() {
+            // Готовую работу осталось влить, а это бесплатно.
+            if !ready && pulse.micros > v.cap + self.queue.paid.get(&job.issue).copied().unwrap_or_default() {
                 return self.park(&job.issue, job.session.clone(), Why::Cost { micros: pulse.micros }, v.now);
             }
         }
-        let fresh = self.live.as_ref().is_some_and(|l| l.at.duration_since(job.since) >= LAUNCH_GRACE);
+        // Список может отставать от запуска; журнал с «готово» доказывает, что сессия уже отработала.
+        let said = pulse.filter(|p| p.ready && p.last > job.since).map(|p| p.last);
+        let fresh = self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.at.duration_since(job.since) >= LAUNCH_GRACE || said.is_some_and(|at| l.at > at));
         let session = self.session_of(job).filter(|_| fresh);
         let seen = self.seen.entry(job.issue.clone()).or_default();
         let done = match session {
@@ -659,13 +718,16 @@ impl Engine {
         if v.listed < ended {
             return Decision::ReloadTasks;
         }
-        if done && v.now.duration_since(ended) < QUIET {
+        if done && !ready && v.now.duration_since(ended) < QUIET {
             return Decision::Wait;
         }
         if let Some(d) = self.asks(job, v.now) {
             return d;
         }
         self.queue.halts.remove(&job.issue);
+        if ready {
+            return self.check(job, v.now);
+        }
         let n = self.queue.nudges.entry(job.issue.clone()).or_default();
         if *n >= MAX_NUDGES {
             return self.park(&job.issue, job.session.clone(), Why::Ended, v.now);
@@ -675,6 +737,33 @@ impl Engine {
             j.stopped = true;
         }
         self.wake(job, v.now)
+    }
+
+    /// Готовая работа: проверить её, а если не прошла — вернуть агенту или позвать человека.
+    fn check(&mut self, job: &Job, now: Timestamp) -> Decision {
+        let check = &mut self.seen.entry(job.issue.clone()).or_default().check;
+        let flaw = match check {
+            None => {
+                *check = Some(Check::Running);
+                let fewer_tests = self.queue.fewer_tests.contains(&job.issue);
+                return Decision::Check { issue: job.issue.clone(), fewer_tests };
+            }
+            // Влитую закроет ближайшее чтение задач.
+            Some(Check::Running | Check::Merged) => return Decision::Wait,
+            Some(Check::Failed(flaw)) => flaw.clone(),
+        };
+        let n = self.queue.fixes.entry(job.issue.clone()).or_default();
+        // Чужой новый код — не ошибка агента.
+        *n += u32::from(flaw != Flaw::NewCode);
+        if !flaw.for_agent() || *n > MAX_FIXES {
+            return self.park(&job.issue, job.session.clone(), Why::Check { flaw }, now);
+        }
+        self.queue.nudges.remove(&job.issue);
+        let Some(j) = self.queue.job_mut(&job.issue) else { return Decision::Wait };
+        (j.stopped, j.words) = (true, Words::Fix(flaw));
+        // Счёт уже сделан: ответ проверки второй раз не читать.
+        self.seen.entry(job.issue.clone()).or_default().check = None;
+        Decision::ListSessions
     }
 
     /// Спросившего не торопим: «продолжай» он примет за разрешение решать самому. `None` —

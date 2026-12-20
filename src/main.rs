@@ -2,11 +2,14 @@
 
 mod ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::os::unix::process::CommandExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ExitCode, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -15,6 +18,7 @@ use bdvr::board::{Board, Demand, Total};
 use bdvr::claude::{self, Agent, Claude};
 use bdvr::driver::{self, Options, Outcome, World};
 use bdvr::engine::{Engine, Queue, Words};
+use bdvr::finish::{Finish, Flaw, Outside};
 use bdvr::forest::{Forest, Target};
 use bdvr::journal::{Journal, Pulse};
 use bdvr::model::{HUMAN_LABEL, Issue};
@@ -23,6 +27,8 @@ use bdvr::proc::{self, Cmd};
 use bdvr::rate::{self, Level};
 use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
+use bdvr::work::Work;
+use bdvr::{accept, dock};
 use bdvr::{bd, light, machine, rules};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
@@ -37,6 +43,9 @@ const HOW: &str = "how";
 
 /// Запись доски: лимиты подписки и когда их узнали.
 const LIMITS: &str = "limits";
+
+/// Сколько раз ещё пробовать закрыть задачу.
+const CLOSE_TRIES: u32 = 5;
 
 /// Сколько раз по 200 мс ждать, пока очередь остановится.
 const STOP_TRIES: u32 = 150;
@@ -473,12 +482,7 @@ fn refuse_beside_bdv(project: &Path) -> Result<()> {
         timeout: Duration::from_secs(60),
     };
     let out = proc::run(&cmd);
-    let missing = |e: &anyhow::Error| {
-        e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    };
-    // Иначе об этом узнает сессия — уже за деньги.
-    ensure!(!out.as_ref().is_err_and(missing), "нужен bdv: рабочие копии, приёмку и слияние пока делает он");
-    // bdv не знает проект — мешать некому.
+    // bdv нет или он не знает проект — мешать некому.
     let status = out.ok().and_then(|out| serde_json::from_str::<Status>(&out).ok());
     ensure!(
         status.and_then(|s| s.queue).is_none(),
@@ -618,6 +622,43 @@ fn show_limits(board: &Board) -> Result<()> {
     Ok(())
 }
 
+/// Что приходит из потока проверки.
+enum News {
+    Said { issue: String, text: String },
+    Done { issue: String, result: Result<(), Flaw> },
+}
+
+/// Руки проверки, которая идёт в своём потоке.
+struct Hands {
+    project: PathBuf,
+    issue: String,
+    news: Sender<News>,
+}
+
+impl Outside for Hands {
+    fn say(&self, text: &str) {
+        // Очередь уже закрылась — сказать некому.
+        let _ = self.news.send(News::Said { issue: self.issue.clone(), text: text.to_owned() });
+    }
+
+    fn close(&self, issue: &str) -> Result<()> {
+        let mut closed = bd::close(&self.project, issue);
+        for _ in 0..CLOSE_TRIES {
+            if closed.is_ok() {
+                break;
+            }
+            // Базу на мгновение могла занять другая сессия.
+            thread::sleep(Duration::from_secs(2));
+            closed = bd::close(&self.project, issue);
+        }
+        closed
+    }
+
+    fn undock(&self, copy: &Path) -> Result<Vec<String>> {
+        dock::clean(copy, &self.project)
+    }
+}
+
 /// Настоящий мир: bd, claude и диск.
 struct Real {
     claude: Claude,
@@ -633,6 +674,15 @@ struct Real {
     journals: HashMap<String, (String, Journal)>,
     /// `caffeinate`, пока есть работа.
     awake: Option<Child>,
+    /// `None` — общей ветки нет.
+    work: Option<Work>,
+    /// Папка приёмочных проверок.
+    accept: PathBuf,
+    /// Чьи проверки сейчас идут.
+    checking: HashSet<String>,
+    /// Проверки идут по одной: каждая вливает в общую ветку и занимает компьютер целиком.
+    turn: Arc<Mutex<()>>,
+    news: (Sender<News>, Receiver<News>),
 }
 
 impl Real {
@@ -659,6 +709,11 @@ impl Real {
             unrated: false,
             journals: HashMap::new(),
             awake: None,
+            work: into.map(|into| Work { project: project.to_owned(), into }),
+            accept: accept::root(home),
+            checking: HashSet::new(),
+            turn: Arc::default(),
+            news: mpsc::channel(),
         })
     }
 
@@ -732,7 +787,48 @@ impl World for Real {
                 }
             }
         }
+        if let Some(work) = &self.work {
+            work.start(&is.id).context("рабочая копия задачи не создана")?;
+        }
         self.claude.launch(is, &self.prompt(&is.id), &self.rule, model.as_deref())
+    }
+
+    fn check(&mut self, issue: &str, fewer_tests: bool) {
+        if !self.checking.insert(issue.to_owned()) {
+            return;
+        }
+        let finish = Finish {
+            project: self.claude.project.clone(),
+            work: self.work.clone(),
+            issue: issue.to_owned(),
+            accept: self.accept.clone(),
+            logs: self.board.checks(issue),
+            fewer_tests,
+        };
+        let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
+        thread::spawn(move || {
+            let hands = Hands { project: finish.project.clone(), issue: finish.issue.clone(), news: news.clone() };
+            // Поток другой проверки мог упасть: её беда — не наша.
+            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let run = panic::catch_unwind(AssertUnwindSafe(|| finish.run(&hands)));
+            let result =
+                run.unwrap_or_else(|_| Err(Flaw::Failed { error: "проверка упала сама".into() }));
+            let _ = news.send(News::Done { issue: finish.issue, result });
+        });
+    }
+
+    fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)> {
+        let mut done = Vec::new();
+        while let Ok(news) = self.news.1.try_recv() {
+            match news {
+                News::Said { issue, text } => self.say(Some(&issue), &text),
+                News::Done { issue, result } => {
+                    self.checking.remove(&issue);
+                    done.push((issue, result));
+                }
+            }
+        }
+        done
     }
 
     fn model(&self, is: &Issue) -> Option<String> {

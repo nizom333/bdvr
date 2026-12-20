@@ -8,6 +8,7 @@ use bdvr::board::Demand;
 use bdvr::claude::Agent;
 use bdvr::driver::{self, Options, Outcome, World};
 use bdvr::engine::{Engine, Pause, Queue, Why, Words};
+use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::model::{Issue, Status};
@@ -18,7 +19,9 @@ use serde_json::json;
 /// Что делает сессия задачи: через сколько секунд после запуска меняет состояние.
 #[derive(Clone, Copy)]
 enum Plan {
-    /// Закрывает задачу и заканчивает.
+    /// Говорит READY: задачу закрывает очередь.
+    Ready,
+    /// Закрывает задачу сама и заканчивает: так работали сессии bdv.
     Closes,
     /// Первый раз заканчивает, не закрыв; после продолжения закрывает.
     ClosesWhenWoken,
@@ -58,6 +61,11 @@ struct Fake {
     tasks_fail: std::ops::Range<i64>,
     /// claude запускает сессию, но не успевает ответить.
     slow_launch: bool,
+    /// Что найдут ближайшие проверки; дальше работа проходит.
+    flaws: Vec<Flaw>,
+    /// Идущие проверки.
+    checking: Vec<String>,
+    checks: usize,
 }
 
 const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
@@ -87,6 +95,9 @@ impl Fake {
             awake: false,
             tasks_fail: 0..0,
             slow_launch: false,
+            flaws: Vec::new(),
+            checking: Vec::new(),
+            checks: 0,
         }
     }
 
@@ -102,7 +113,7 @@ impl Fake {
             let closes = match self.plans[n] {
                 Plan::Closes => true,
                 Plan::ClosesWhenWoken => self.wakes > 0,
-                Plan::NeverCloses => false,
+                Plan::NeverCloses | Plan::Ready => false,
                 Plan::Asks => age >= SignedDuration::from_mins(5),
                 Plan::Questions => self.words.iter().any(|w| matches!(w, Words::Answer(_) | Words::Hint)),
                 Plan::Limited => self.words.contains(&Words::Halted),
@@ -117,11 +128,15 @@ impl Fake {
                 continue;
             }
             match self.plans[n] {
+                Plan::Ready => {
+                    agent.state = "done".into();
+                    self.pulses.insert(agent.id.clone(), Pulse { last: self.now, halt: None, micros: 0, ready: true });
+                }
                 Plan::Asks => (agent.state, agent.waiting_for) = ("blocked".into(), "permission prompt".into()),
                 Plan::Limited => {
                     let until = Some(self.now + SignedDuration::from_hours(3));
                     let halt = Halt { kind: HaltKind::Limit, at: self.now, until };
-                    let cut = Pulse { last: self.now, halt: Some(halt), micros: 0 };
+                    let cut = Pulse { last: self.now, halt: Some(halt), micros: 0, ready: false };
                     self.pulses.entry(agent.id.clone()).or_insert(cut);
                 }
                 Plan::Questions => {
@@ -172,7 +187,7 @@ impl World for Fake {
         };
         self.agents.push((agent, self.now));
         if matches!(self.plans[id[1..].parse::<usize>()?], Plan::Hangs) {
-            self.pulses.insert(id.clone(), Pulse { last: self.now, halt: None, micros: 0 });
+            self.pulses.insert(id.clone(), Pulse { last: self.now, halt: None, micros: 0, ready: false });
         }
         if self.slow_launch {
             bail!("claude не ответил за 120 с");
@@ -181,6 +196,21 @@ impl World for Fake {
     }
     fn pulse(&mut self, session: &str) -> Option<Pulse> {
         self.pulses.get(session).cloned()
+    }
+    fn check(&mut self, issue: &str, _: bool) {
+        self.checking.push(issue.to_owned());
+        self.checks += 1;
+    }
+    fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)> {
+        let mut done = Vec::new();
+        for issue in std::mem::take(&mut self.checking) {
+            let flaw = if self.flaws.is_empty() { None } else { Some(self.flaws.remove(0)) };
+            if flaw.is_none() {
+                self.issues.iter_mut().filter(|i| i.id == issue).for_each(|i| i.status = Status::Closed);
+            }
+            done.push((issue, flaw.map_or(Ok(()), Err)));
+        }
+        done
     }
     fn limits(&mut self) -> Result<Limits> {
         Ok(self.limits.clone())
@@ -218,6 +248,7 @@ impl World for Fake {
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {
         self.wakes += 1;
         self.words.push(words.clone());
+        self.pulses.remove(session);
         if !self.agents.iter().any(|(a, _)| a.id == session) {
             let agent = Agent { id: session.into(), name: issue.into(), ..Agent::default() };
             self.agents.push((agent, self.now));
@@ -253,6 +284,18 @@ fn does_every_task_once_and_closes_the_sessions() {
         assert!(w.agents.is_empty(), "остались сессии: {:?}", w.agents);
         assert_eq!(w.finished.len(), 5);
     }
+}
+
+#[test]
+fn ready_work_is_merged_by_the_queue() {
+    let mut w = Fake::new(&[Plan::Ready; 3]);
+    let flaw = Flaw::Accept { what: "- скидка".into() };
+    w.flaws = vec![flaw.clone()];
+    let (out, q) = w.run(2);
+    assert_eq!((out, q.done.len(), w.launches, w.checks), (Outcome::Finished, 3, 3, 4));
+    assert_eq!(w.words, [Words::Fix(flaw)], "непрошедшую исправляет та же сессия");
+    assert!(w.said.iter().any(|s| s == "t-0 возвращаю агенту: не прошла приёмка\n- скидка"), "{:?}", w.said);
+    assert!(w.agents.is_empty());
 }
 
 #[test]

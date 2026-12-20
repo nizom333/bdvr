@@ -1,0 +1,229 @@
+//! Что происходит с работой, когда агент закончил: проверить, влить, закрыть задачу, убрать.
+//! Модель здесь не нужна, поэтому агенту возвращается только то, что он должен исправить.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::accept::{self, Answer};
+use crate::proc::{self, Cmd};
+use crate::rules;
+use crate::work::Work;
+
+/// Проверка проекта перед слиянием: её пишет человек.
+const CHECK: &str = ".bdv/check";
+
+const CHECK_TIME: Duration = Duration::from_secs(20 * 60);
+
+/// Сколько последних строк вывода видит агент: ошибка в конце, а остальное он оплатил бы.
+const CHECK_TAIL: usize = 40;
+const ACCEPT_TAIL: usize = 15;
+
+/// Сколько раз начинать заново, если общую ветку сдвинули, пока шла проверка.
+const RACES: usize = 3;
+
+/// Что не дало влить работу.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "flaw", rename_all = "snake_case")]
+pub enum Flaw {
+    Uncommitted {
+        files: String,
+    },
+    /// Общая ветка влита в работу с конфликтами; слияние оставлено в рабочей копии.
+    Conflict {
+        files: String,
+    },
+    /// В работу влит новый код общей ветки.
+    NewCode,
+    /// Пока шла проверка, работа изменилась: проверено не то.
+    Moved {
+        files: String,
+    },
+    /// Тестов станет меньше. Бывает нужно, но решать это не тому, кого они проверяют: за два
+    /// месяца в ai-getaway тесты удаляли 2 коммита из 767.
+    TestsCut {
+        what: String,
+    },
+    /// Не прошла проверка проекта; `code: None` — не уложилась в срок.
+    Check {
+        code: Option<i32>,
+        tail: String,
+    },
+    /// Нет поведения, которое обещает задача.
+    Accept {
+        what: String,
+    },
+    /// Задача меняет проверку проекта: проверяемый не правит проверку себе.
+    CheckChanged,
+    /// Общая ветка открыта у человека, и его незакоммиченные файлы мешают.
+    UserFiles,
+    /// Сломана сама приёмочная проверка.
+    AcceptBroken {
+        what: String,
+    },
+    /// Не смог git, bd или диск.
+    Failed {
+        error: String,
+    },
+}
+
+impl Flaw {
+    /// Исправит ли это агент; остальное решает человек.
+    pub fn for_agent(&self) -> bool {
+        !matches!(
+            self,
+            Self::TestsCut { .. }
+                | Self::CheckChanged
+                | Self::UserFiles
+                | Self::AcceptBroken { .. }
+                | Self::Failed { .. }
+        )
+    }
+}
+
+impl From<anyhow::Error> for Flaw {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Failed { error: format!("{e:#}") }
+    }
+}
+
+/// Всё, что вне git и проверок.
+pub trait Outside {
+    /// Сказать человеку, чем закончился шаг.
+    fn say(&self, text: &str);
+    fn close(&self, issue: &str) -> Result<()>;
+    /// Убрать Docker рабочей копии; возвращает имена убранного.
+    fn undock(&self, copy: &Path) -> Result<Vec<String>>;
+}
+
+/// Работа одной задачи, которую пора довести до конца.
+#[derive(Debug, Clone)]
+pub struct Finish {
+    pub project: PathBuf,
+    /// `None` — общей ветки нет, задачу делали прямо в папке проекта.
+    pub work: Option<Work>,
+    pub issue: String,
+    /// Папка приёмочных проверок всех проектов.
+    pub accept: PathBuf,
+    /// Куда писать полный вывод шагов.
+    pub logs: PathBuf,
+    /// Человек уже согласился, что тестов станет меньше.
+    pub fewer_tests: bool,
+}
+
+impl Finish {
+    /// Доводит работу до закрытой задачи. Повтор после сбоя безопасен: влитое вливается снова
+    /// без следа.
+    pub fn run(&self, out: &dyn Outside) -> Result<(), Flaw> {
+        fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
+        let Some(work) = &self.work else {
+            self.accept(&self.project, None, out)?;
+            return Ok(out.close(&self.issue)?);
+        };
+        self.merge(work, out)?;
+        out.close(&self.issue)?;
+        // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
+        match out.undock(&work.dir(&self.issue)) {
+            Ok(names) if names.is_empty() => {}
+            Ok(names) => out.say(&format!("убран Docker задачи: {}", names.join(", "))),
+            Err(e) => out.say(&format!("Docker задачи не убран: {e:#}")),
+        }
+        if let Err(e) = work.tidy(&self.issue) {
+            out.say(&format!("рабочая копия осталась: {e:#}"));
+        }
+        Ok(())
+    }
+
+    fn merge(&self, work: &Work, out: &dyn Outside) -> Result<(), Flaw> {
+        let copy = work.dir(&self.issue);
+        for _ in 0..RACES {
+            let tips = work.settle(&self.issue)?;
+            let cut = if self.fewer_tests { Vec::new() } else { work.cut_tests(&tips)? };
+            if !cut.is_empty() {
+                return Err(Flaw::TestsCut { what: cut.join("\n") });
+            }
+            let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
+            if let Some(script) = check {
+                self.check(&script, &copy, &work.into, out)?;
+            }
+            self.accept(&copy, Some(&work.into), out)?;
+            // Проверки шли минуты: вливается только то, что они видели.
+            let files = work.dirty(&copy)?;
+            if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
+                return Err(Flaw::Moved { files });
+            }
+            if work.forward(&tips)? {
+                out.say(&format!("влита в {}", work.into));
+                return Ok(());
+            }
+        }
+        Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
+    }
+
+    /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
+    fn check(&self, script: &str, at: &Path, into: &str, out: &dyn Outside) -> Result<(), Flaw> {
+        // Вне рабочей копии: там файл подменили бы, пока он выполняется.
+        let file = self.logs.join("check.sh");
+        fs::write(&file, script).context("не записать проверку проекта")?;
+        let log = self.logs.join("check.log");
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec![file.display().to_string()],
+            env: self.env(Some(into)).into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
+            dir: at.to_owned(),
+            timeout: CHECK_TIME,
+        };
+        let since = Instant::now();
+        let code = proc::logged(&cmd, &log)?;
+        out.say(&format!("проверка проекта: {}, {} с", verdict(code), since.elapsed().as_secs()));
+        if code == Some(0) { Ok(()) } else { Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL) }) }
+    }
+
+    fn accept(&self, at: &Path, into: Option<&str>, out: &dyn Outside) -> Result<(), Flaw> {
+        let checks = accept::list(&self.accept, &self.project, &self.issue)?;
+        if checks.is_empty() {
+            return Ok(());
+        }
+        let since = Instant::now();
+        let (mut missing, mut broken) = (Vec::new(), Vec::new());
+        for c in &checks {
+            let log = self.logs.join(format!("accept-{}.log", c.name));
+            let said = |why: &str| format!("- {}{why}\n{}", c.what, tail(&log, ACCEPT_TAIL));
+            match c.run(at, &self.env(into), &log, into.is_some())? {
+                Answer::Works => {}
+                Answer::Missing => missing.push(said("")),
+                Answer::Broken(code) => broken.push(said(&format!(" ({}: {})", c.name, verdict(code)))),
+            }
+        }
+        let passed = checks.len() - missing.len() - broken.len();
+        out.say(&format!("приёмка: прошло {passed} из {}, {} с", checks.len(), since.elapsed().as_secs()));
+        if !broken.is_empty() {
+            return Err(Flaw::AcceptBroken { what: broken.join("\n") });
+        }
+        if missing.is_empty() { Ok(()) } else { Err(Flaw::Accept { what: missing.join("\n") }) }
+    }
+
+    /// Имена переменных — от bdv: их знают уже написанные проверки.
+    fn env(&self, into: Option<&str>) -> Vec<(String, String)> {
+        let into = into.map(|b| ("BDV_INTO".to_owned(), b.to_owned()));
+        into.into_iter().chain([("BDV_TASK".to_owned(), rules::task_branch(&self.issue))]).collect()
+    }
+}
+
+fn verdict(code: Option<i32>) -> String {
+    match code {
+        Some(0) => "прошла".into(),
+        Some(code) => format!("не прошла, код {code}"),
+        None => "не уложилась в срок".into(),
+    }
+}
+
+/// Последние строки вывода.
+fn tail(log: &Path, most: usize) -> String {
+    let all = fs::read(log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let lines: Vec<&str> = all.trim_end().lines().collect();
+    lines[lines.len().saturating_sub(most)..].join("\n")
+}

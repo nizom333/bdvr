@@ -14,6 +14,7 @@ pub fn stands(why: &Pause) -> String {
         Pause::NothingReady => "остальные задачи ждут вас или другие задачи".into(),
         Pause::Stuck { issues } => format!("подряд застряли {}: похоже, причина общая", issues.join(", ")),
         Pause::LaunchLost { issue } => format!("bdvr закрылся посреди запуска {issue}"),
+        Pause::Unmerged { issue } => format!("{issue} закрыта, но её код не влит: он остался в её ветке"),
         Pause::TargetGone => "эпика или группы больше нет".into(),
         Pause::Ask { issue } => format!("следующая — {issue}"),
     }
@@ -27,6 +28,7 @@ pub fn pause(why: &Pause) -> String {
         Pause::NothingReady => "Вернуть отложенные: bdvr resume",
         Pause::Stuck { .. } => "Исправьте её, затем bdvr resume",
         Pause::LaunchLost { .. } => "Проверьте claude agents, затем bdvr resume",
+        Pause::Unmerged { .. } => "Чтобы влить, сначала откройте задачу снова: bd reopen. Затем bdvr resume",
         Pause::TargetGone => "Забыть очередь: bdvr stop",
         Pause::Ask { .. } => "Начать: bdvr resume",
     };
@@ -62,7 +64,7 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::NewCode => "в общей ветке появился новый код, свои тесты нужно повторить".into(),
         Flaw::Moved { files } if files.is_empty() => "работа изменилась, пока шла проверка".into(),
         Flaw::Moved { files } => format!("пока шла проверка, появились файлы\n{files}"),
-        Flaw::TestsCut { what } => format!("тестов стало меньше\n{what}"),
+        Flaw::TestsCut { tests } => format!("тестов стало меньше\n{}", tests.join("\n")),
         Flaw::Check { code: None, .. } => "проверка проекта не уложилась в 20 минут".into(),
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),
         Flaw::Accept { what } => format!("не прошла приёмка\n{what}"),

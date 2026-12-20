@@ -793,7 +793,11 @@ impl World for Real {
         self.claude.launch(is, &self.prompt(&is.id), &self.rule, model.as_deref())
     }
 
-    fn check(&mut self, issue: &str, fewer_tests: bool) {
+    fn landed(&mut self, issue: &str) -> Result<bool> {
+        self.work.as_ref().map_or(Ok(true), |w| w.landed(issue))
+    }
+
+    fn check(&mut self, issue: &str, agreed: Vec<String>) {
         if !self.checking.insert(issue.to_owned()) {
             return;
         }
@@ -803,7 +807,7 @@ impl World for Real {
             issue: issue.to_owned(),
             accept: self.accept.clone(),
             logs: self.board.checks(issue),
-            fewer_tests,
+            agreed,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         thread::spawn(move || {

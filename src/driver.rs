@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::board::Demand;
 use crate::claude::Agent;
-use crate::engine::{Decision, Engine, Queue, Session, State, View, Why, Words};
+use crate::engine::{Decision, Engine, Pause, Queue, Session, State, View, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::Forest;
 use crate::journal::Pulse;
@@ -51,7 +51,9 @@ pub trait World {
     fn launch(&mut self, issue: &Issue) -> Result<String>;
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String>;
     /// Начать проверку и слияние готовой работы, не дожидаясь их конца. Уже начатую не повторяет.
-    fn check(&mut self, issue: &str, fewer_tests: bool);
+    fn check(&mut self, issue: &str, agreed: Vec<String>);
+    /// Дошёл ли код закрытой задачи до общей ветки.
+    fn landed(&mut self, issue: &str) -> Result<bool>;
     /// Проверки, которые закончились с прошлого раза: работа влита, а задача закрыта — или что
     /// помешало.
     fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)>;
@@ -337,9 +339,9 @@ impl Eyes {
                     let answer = self.launch(world, &is);
                     self.settle(engine, world, &issue, "запущена", answer)?;
                 }
-                Decision::Check { issue, fewer_tests } => {
+                Decision::Check { issue, agreed } => {
                     world.say(Some(&issue), "агент закончил: проверяю и вливаю");
-                    world.check(&issue, fewer_tests);
+                    world.check(&issue, agreed);
                 }
                 Decision::Wake { issue, session, words } => {
                     if let Words::Fix(flaw) = &words {
@@ -416,7 +418,9 @@ impl Eyes {
                 world.say(Some(&p.issue), &format!("{e:#}"));
             }
         }
-        if let Some(why) = after.pause.as_ref().filter(|_| before.pause.is_none()) {
+        if let Some(why) =
+            after.pause.as_ref().filter(|p| before.pause.is_none() || matches!(p, Pause::Unmerged { .. }))
+        {
             world.say(None, &format!("очередь стоит: {}", words::pause(why)));
         }
         Ok(())
@@ -489,6 +493,10 @@ impl Eyes {
 
     fn view(&self, world: &mut impl World, queue: &Queue, opt: Options, later: HashSet<String>) -> View<'_> {
         let idle = self.agents.iter().flatten().filter(|a| a.state() == State::Done && !ours(queue, &a.id));
+        let begun = queue.jobs.iter().map(|j| &j.issue).chain(queue.parked.iter().map(|p| &p.issue));
+        let closed = begun.filter(|id| self.forest.get(id).is_some_and(Issue::closed));
+        // Git не ответил — считаем, что код не дошёл: лучше лишний раз спросить.
+        let unmerged = closed.filter(|id| !world.landed(id).unwrap_or(false)).cloned().collect();
         View {
             forest: &self.forest,
             listed: self.tasks_at,
@@ -500,6 +508,7 @@ impl Eyes {
             later,
             idle: idle.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             alone: opt.alone,
+            unmerged,
             pulses: self.pulses.clone(),
             awake: self.awake,
             cap: opt.cap,

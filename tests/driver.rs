@@ -197,7 +197,10 @@ impl World for Fake {
     fn pulse(&mut self, session: &str) -> Option<Pulse> {
         self.pulses.get(session).cloned()
     }
-    fn check(&mut self, issue: &str, _: bool) {
+    fn landed(&mut self, _: &str) -> Result<bool> {
+        Ok(true)
+    }
+    fn check(&mut self, issue: &str, _: Vec<String>) {
         self.checking.push(issue.to_owned());
         self.checks += 1;
     }

@@ -45,7 +45,7 @@ pub enum Flaw {
     /// Тестов станет меньше. Бывает нужно, но решать это не тому, кого они проверяют: за два
     /// месяца в ai-getaway тесты удаляли 2 коммита из 767.
     TestsCut {
-        what: String,
+        tests: Vec<String>,
     },
     /// Не прошла проверка проекта; `code: None` — не уложилась в срок.
     Check {
@@ -110,8 +110,8 @@ pub struct Finish {
     pub accept: PathBuf,
     /// Куда писать полный вывод шагов.
     pub logs: PathBuf,
-    /// Человек уже согласился, что тестов станет меньше.
-    pub fewer_tests: bool,
+    /// Удалённые и пропущенные тесты, на которые человек уже согласился.
+    pub agreed: Vec<String>,
 }
 
 impl Finish {
@@ -141,9 +141,15 @@ impl Finish {
         let copy = work.dir(&self.issue);
         for _ in 0..RACES {
             let tips = work.settle(&self.issue)?;
-            let cut = if self.fewer_tests { Vec::new() } else { work.cut_tests(&tips)? };
+            let mut cut = work.cut_tests(&tips)?;
+            // Согласие — на эти тесты, а не на любые следующие.
+            for known in &self.agreed {
+                if let Some(i) = cut.iter().position(|c| c == known) {
+                    cut.remove(i);
+                }
+            }
             if !cut.is_empty() {
-                return Err(Flaw::TestsCut { what: cut.join("\n") });
+                return Err(Flaw::TestsCut { tests: cut });
             }
             let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
             if let Some(script) = check {

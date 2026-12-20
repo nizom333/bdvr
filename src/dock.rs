@@ -2,10 +2,12 @@
 //! без уборки базы и тома каждой задачи остались бы навсегда. Удаляются данные, поэтому только
 //! то, что точно принадлежит этой копии.
 
+use std::fs;
 use std::path::{Component, Path};
 use std::time::Duration;
 
 use anyhow::Result;
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 use crate::proc::{self, Cmd};
@@ -19,29 +21,49 @@ struct Project {
     files: String,
 }
 
-/// Останавливает compose-проекты рабочей копии `copy` и удаляет их тома; возвращает имена.
+/// Останавливает compose-проект рабочей копии `copy` и удаляет его тома; возвращает, что убрано.
 /// Docker нет или он не отвечает — убирать нечего.
+///
+/// Свой только проект, названный по папке копии. Общее имя из `compose.yml` или `.env` копия
+/// делит с основным проектом, и вместе с ней ушла бы его база.
 pub fn clean(copy: &Path, project: &Path) -> Result<Vec<String>> {
+    let own = compose_name(copy);
+    // Знаки в имени теряются: shop-1.2 и shop-12 для compose одно и то же.
+    let beside = fs::read_dir(copy.parent().unwrap_or(copy)).into_iter().flatten().flatten().map(|e| e.path());
+    let shared = beside.filter(|p| p != copy).chain([project.to_owned()]).any(|p| compose_name(&p) == own);
+    if own.is_empty() || shared {
+        return Ok(Vec::new());
+    }
     let Ok(out) = docker(copy, &["compose", "ls", "-a", "--format", "json"]) else { return Ok(Vec::new()) };
     let all: Vec<Project> = if out.trim().is_empty() { Vec::new() } else { serde_json::from_str(&out)? };
-    let own = compose_name(copy);
-    let mut names: Vec<String> = all.iter().filter(|p| inside(&p.files, copy)).map(|p| p.name.clone()).collect();
-    // Контейнеры сессия могла убрать сама, а тома оставить. Проект с тем же именем, но с чужими
-    // файлами — не наш.
-    if !all.iter().any(|p| p.name == own) && !volumes(copy, &own)?.is_empty() {
-        names.push(own);
+    let running = all.iter().find(|p| p.name == own);
+    if running.is_some_and(|p| !inside(&p.files, copy)) {
+        return Ok(Vec::new());
     }
-    let keep = compose_name(project);
-    names.retain(|n| !n.is_empty() && *n != keep);
-    for name in &names {
-        docker(copy, &["compose", "-p", name, "down", "-v", "--remove-orphans"])?;
-        let left = volumes(copy, name)?;
-        if !left.is_empty() {
-            let args: Vec<&str> = ["volume", "rm"].into_iter().chain(left.iter().map(String::as_str)).collect();
-            docker(copy, &args)?;
-        }
+    let volumes = volumes(copy, &own)?;
+    if running.is_none() && volumes.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(names)
+    // Том старше копии подняла не она.
+    let born = Timestamp::try_from(fs::metadata(copy)?.created()?)?;
+    let mut ours = true;
+    for v in &volumes {
+        let made = docker(copy, &["volume", "inspect", "--format", "{{.CreatedAt}}", v])?;
+        ours &= made.trim().parse::<Timestamp>()? >= born - SignedDuration::from_secs(2);
+    }
+    if running.is_some() {
+        let down = ["compose", "-p", &own, "down", "--remove-orphans", "-v"];
+        docker(copy, &down[..if ours { 6 } else { 5 }])?;
+    }
+    if !ours {
+        return Ok(Vec::new());
+    }
+    let left = self::volumes(copy, &own)?;
+    if !left.is_empty() {
+        let args: Vec<&str> = ["volume", "rm"].into_iter().chain(left.iter().map(String::as_str)).collect();
+        docker(copy, &args)?;
+    }
+    Ok(vec![own])
 }
 
 fn volumes(at: &Path, name: &str) -> Result<Vec<String>> {
@@ -100,19 +122,37 @@ mod tests {
     /// Нужен живой Docker: cargo test --lib dock -- --ignored
     #[test]
     #[ignore = "нужен живой Docker"]
-    fn left_volume_of_the_copy_is_removed_and_a_foreign_one_stays() {
-        let copy = std::env::temp_dir().join("bdvr-dock-check-1");
+    fn only_fresh_volumes_of_the_copy_are_removed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let copy = dir.path().join("bdvr-dock-check.1");
+        let data = |name: &str| format!("{name}_data");
         let make = |name: &str| {
             let label = format!("com.docker.compose.project={name}");
-            docker(&copy, &["volume", "create", "--label", &label, &format!("{name}_data")]).unwrap();
+            docker(&copy, &["volume", "create", "--label", &label, &data(name)]).unwrap();
         };
-        make("bdvr-dock-check-1");
-        make("bdvr-dock-check-12");
-        assert_eq!(clean(&copy, &copy).unwrap(), Vec::<String>::new(), "тома самого проекта не трогаются");
-        assert_eq!(clean(&copy, Path::new("/p/shop")).unwrap(), ["bdvr-dock-check-1"]);
-        let foreign = volumes(&copy, "bdvr-dock-check-12").unwrap();
-        docker(&copy, &["volume", "rm", "bdvr-dock-check-12_data"]).unwrap();
-        assert_eq!(foreign, ["bdvr-dock-check-12_data"]);
-        assert!(volumes(&copy, "bdvr-dock-check-1").unwrap().is_empty());
+        let exists = |name: &str| !volumes(&copy, name).unwrap().is_empty();
+        let none = Vec::<String>::new();
+        let shop = Path::new("/p/shop");
+        make("bdvr-dock-check1");
+        std::thread::sleep(Duration::from_secs(4));
+        fs::create_dir(&copy).unwrap();
+        let old = clean(&copy, shop).unwrap();
+        let old_stays = exists("bdvr-dock-check1");
+        docker(&copy, &["volume", "rm", &data("bdvr-dock-check1")]).unwrap();
+
+        make("bdvr-dock-check1");
+        make("bdvr-dock-check12");
+        let of_project = clean(&copy, &copy).unwrap();
+        let twin = dir.path().join("bdvr-dock-check1");
+        fs::create_dir(&twin).unwrap();
+        let of_twin = clean(&copy, shop).unwrap();
+        fs::remove_dir(&twin).unwrap();
+        let own = clean(&copy, shop).unwrap();
+        let (own_stays, foreign_stays) = (exists("bdvr-dock-check1"), exists("bdvr-dock-check12"));
+        docker(&copy, &["volume", "rm", &data("bdvr-dock-check12")]).unwrap();
+
+        assert_eq!((old, old_stays), (none.clone(), true), "том был до копии");
+        assert_eq!((of_project, of_twin), (none.clone(), none), "имя общее с проектом или другой копией");
+        assert_eq!((own, own_stays, foreign_stays), (vec!["bdvr-dock-check1".into()], false, true));
     }
 }

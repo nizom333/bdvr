@@ -68,6 +68,8 @@ pub enum Pause {
     Stuck { issues: Vec<String> },
     /// Оркестратор закрылся посреди запуска: неизвестно, появилась ли сессия.
     LaunchLost { issue: String },
+    /// Задачу закрыли мимо очереди: следующие не увидят её кода.
+    Unmerged { issue: String },
     /// Эпика или группы больше нет.
     TargetGone,
     /// Просили спрашивать перед каждой следующей задачей.
@@ -216,9 +218,9 @@ pub struct Queue {
     /// Сколько раз агент каждой задачи исправлял то, что не прошло проверку.
     #[serde(default)]
     pub fixes: BTreeMap<String, u32>,
-    /// Задачи, после которых тестов станет меньше, и человек с этим согласен.
+    /// Удалённые и пропущенные тесты каждой задачи, на которые человек согласился.
     #[serde(default)]
-    pub fewer_tests: BTreeSet<String>,
+    pub agreed: BTreeMap<String, Vec<String>>,
     /// Сколько уже разрешено потратить сверх потолка: столько стоила задача, когда её вернули.
     #[serde(default)]
     pub paid: BTreeMap<String, u64>,
@@ -261,7 +263,7 @@ impl Queue {
             nudges: BTreeMap::new(),
             halts: BTreeMap::new(),
             fixes: BTreeMap::new(),
-            fewer_tests: BTreeSet::new(),
+            agreed: BTreeMap::new(),
             paid: BTreeMap::new(),
             stuck: BTreeSet::new(),
             limit: None,
@@ -316,6 +318,8 @@ pub struct View<'a> {
     pub idle: HashSet<String>,
     /// У задач нет общей ветки: их агент работает прямо в папке проекта, по одному.
     pub alone: bool,
+    /// Закрытые задачи, чей код не дошёл до общей ветки.
+    pub unmerged: HashSet<String>,
     /// Что видно в журналах сессий очереди.
     pub pulses: HashMap<String, Pulse>,
     /// С какого времени компьютер не спал: во сне молчат все.
@@ -342,7 +346,8 @@ pub enum Decision {
     /// Проверить и влить готовую работу, не задерживая остальных; ответ — `checked`.
     Check {
         issue: String,
-        fewer_tests: bool,
+        /// Удалённые тесты, на которые человек согласился.
+        agreed: Vec<String>,
     },
     /// Узнать, нет ли у задачи вопроса без ответа; ответ — `talk`.
     ReadTalk {
@@ -438,8 +443,8 @@ impl Engine {
             Why::Cost { micros } => {
                 q.paid.insert(issue.to_owned(), micros);
             }
-            Why::Check { flaw: Flaw::TestsCut { .. } } => {
-                q.fewer_tests.insert(issue.to_owned());
+            Why::Check { flaw: Flaw::TestsCut { ref tests } } => {
+                q.agreed.entry(issue.to_owned()).or_default().extend(tests.iter().cloned());
             }
             _ => {}
         }
@@ -562,7 +567,8 @@ impl Engine {
         let Some(set) = set.filter(|_| !paused) else {
             // Задачи могли закрыть и без очереди.
             let all = v.forest.set(&self.queue.target).is_some_and(|s| self.left(&s).all_closed());
-            return if all && self.queue.jobs.is_empty() { Decision::Finished } else { Decision::Wait };
+            let said = matches!(self.queue.pause, Some(Pause::Unmerged { .. }));
+            return if all && !said && self.queue.jobs.is_empty() { Decision::Finished } else { Decision::Wait };
         };
         // Пока застрявшие подряд задачи отложены, остальные ждёт то же самое.
         if self.queue.stuck.len() >= MAX_STUCK {
@@ -665,6 +671,9 @@ impl Engine {
         self.forget(issue);
         self.queue.done.push(issue.to_owned());
         self.queue.stuck.clear();
+        if v.unmerged.contains(issue) {
+            return self.stop_at(Pause::Unmerged { issue: issue.to_owned() });
+        }
         Decision::Wait
     }
 
@@ -745,8 +754,8 @@ impl Engine {
         let flaw = match check {
             None => {
                 *check = Some(Check::Running);
-                let fewer_tests = self.queue.fewer_tests.contains(&job.issue);
-                return Decision::Check { issue: job.issue.clone(), fewer_tests };
+                let agreed = self.queue.agreed.get(&job.issue).cloned().unwrap_or_default();
+                return Decision::Check { issue: job.issue.clone(), agreed };
             }
             // Влитую закроет ближайшее чтение задач.
             Some(Check::Running | Check::Merged) => return Decision::Wait,

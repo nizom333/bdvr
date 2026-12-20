@@ -153,21 +153,39 @@ impl Work {
     /// Какие тесты задача удалила или пропустила; пусто — никаких.
     pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<String>> {
         let range = format!("{}..{}", tips.into, tips.task);
-        let gone = self.git(&self.project, &["diff", "-z", "-M", "--diff-filter=D", "--name-only", &range])?;
-        let mut cut: Vec<String> =
-            gone.split('\0').filter(|f| is_test(f)).map(|f| format!("{f}: файл удалён")).collect();
-        let diff = self.git(&self.project, &["diff", "-M", "-U0", "--no-color", "--no-ext-diff", &range])?;
-        let mut file = "";
-        for line in diff.lines() {
-            if let Some(name) = line.strip_prefix("+++ b/") {
-                file = name;
-            } else if let Some(added) = line.strip_prefix('+').filter(|_| is_test(file))
-                && SKIPS.iter().any(|s| added.contains(s))
-            {
-                cut.push(format!("{file}: {}", added.trim()));
+        let list = self.git(&self.project, &["diff", "-z", "-M", "--name-status", &range])?;
+        let mut cut = Vec::new();
+        let mut parts = list.split('\0').filter(|p| !p.is_empty());
+        while let (Some(kind), Some(old)) = (parts.next(), parts.next()) {
+            let new = if kind.starts_with(['R', 'C']) { parts.next().unwrap_or(old) } else { old };
+            if kind == "D" && is_test(old) {
+                cut.push(format!("{old}: файл удалён"));
+            } else if kind.starts_with('R') && is_test(old) && !is_test(new) {
+                cut.push(format!("{old}: больше не тест, теперь это {new}"));
             }
+            if kind == "D" || !is_test(new) {
+                continue;
+            }
+            // По одному файлу: имя из вывода git можно подделать строкой самого файла, а
+            // .gitattributes — спрятать изменения.
+            let args =
+                ["--literal-pathspecs", "diff", "-M", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv"];
+            let paths = [range.as_str(), "--", old, new];
+            let diff = self.git(&self.project, &[&args[..], &paths[..]].concat())?;
+            let added = diff.lines().skip_while(|l| !l.starts_with("@@")).filter_map(|l| l.strip_prefix('+'));
+            let skipped = added.filter(|l| SKIPS.iter().any(|s| l.contains(s)));
+            cut.extend(skipped.map(|l| format!("{new}: {}", l.trim())));
         }
         Ok(cut)
+    }
+
+    /// Нет ли у задачи кода, который не дошёл до общей ветки. Ветку влитой задачи убирают.
+    pub fn landed(&self, issue: &str) -> Result<bool> {
+        if !self.has(&rules::task_branch(issue))? {
+            return Ok(true);
+        }
+        let tips = self.tips(issue)?;
+        self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.task, &tips.into])
     }
 
     /// Текст файла `path` в общей ветке; `None` — его там нет. Ошибка — задача его меняет.
@@ -218,9 +236,7 @@ impl Work {
     /// Убирает копию и ветку задачи, код которой уже в общей ветке. Несохранённое git удалить не даст.
     pub fn tidy(&self, issue: &str) -> Result<()> {
         let branch = rules::task_branch(issue);
-        let tips = self.tips(issue)?;
-        let merged = self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.task, &tips.into])?;
-        ensure!(merged, "код ветки {branch} не влит: оставляю её");
+        ensure!(self.landed(issue)?, "код ветки {branch} не влит: оставляю её");
         let at = self.dir(issue);
         if at.exists() {
             self.git(&self.project, &["worktree", "remove", &at.display().to_string()])?;

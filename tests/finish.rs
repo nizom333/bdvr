@@ -105,17 +105,17 @@ impl Project {
     }
 
     fn finish(&self) -> Result<(), Flaw> {
-        self.finish_with(false)
+        self.finish_with(&[])
     }
 
-    fn finish_with(&self, fewer_tests: bool) -> Result<(), Flaw> {
+    fn finish_with(&self, agreed: &[String]) -> Result<(), Flaw> {
         let finish = Finish {
             project: self.main(),
             work: Some(self.work()),
             issue: "t-1".into(),
             accept: self.dir.path().join("accept"),
             logs: self.dir.path().join("logs"),
-            fewer_tests,
+            agreed: agreed.to_vec(),
         };
         finish.run(self)
     }
@@ -216,9 +216,46 @@ fn fewer_tests_need_a_persons_word() {
     let at = p.task(&[("tests/b_test.php", "$this->markTestSkipped('потом');\n"), ("c.txt", "test.skip(\n")]);
     fs::remove_file(at.join("tests/a_test.sh")).unwrap();
     p.commit(&at, &[]);
-    let Err(Flaw::TestsCut { what }) = p.finish() else { panic!() };
-    assert_eq!(what, "tests/a_test.sh: файл удалён\ntests/b_test.php: $this->markTestSkipped('потом');");
-    assert_eq!(p.finish_with(true), Ok(()));
+    let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
+    assert_eq!(tests, ["tests/a_test.sh: файл удалён", "tests/b_test.php: $this->markTestSkipped('потом');"]);
+    // Согласие не распространяется на то, чего человек не видел.
+    p.commit(&at, &[("tests/c_test.php", "it('x')->skip();\n")]);
+    let more = ["tests/c_test.php: it('x')->skip();".to_owned()];
+    assert_eq!(p.finish_with(&tests), Err(Flaw::TestsCut { tests: more.to_vec() }));
+    assert_eq!(p.finish_with(&[tests, more.to_vec()].concat()), Ok(()));
+}
+
+#[test]
+fn cut_tests_cannot_be_hidden() {
+    let p = Project::new();
+    let at = p.task(&[
+        (".gitattributes", "*.php -diff\n"),
+        // Строка, похожая на заголовок git, и имя, которое git берёт в кавычки.
+        ("tests/b_test.php", "++ b/src/a.php\n$this->markTestSkipped();\n"),
+        ("tests/скидка_test.php", "$this->markTestSkipped();\n"),
+    ]);
+    git(&at, &["mv", "tests/a_test.sh", "old.sh"]);
+    git(&at, &["commit", "-qm", "уже не тест"]);
+    let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
+    let skip = "$this->markTestSkipped();";
+    let mut want = vec![
+        "tests/a_test.sh: больше не тест, теперь это old.sh".to_owned(),
+        format!("tests/b_test.php: {skip}"),
+        format!("tests/скидка_test.php: {skip}"),
+    ];
+    let mut tests = tests;
+    want.sort();
+    tests.sort();
+    assert_eq!(tests, want);
+}
+
+#[test]
+fn unmerged_code_of_a_closed_task_is_seen() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    assert!(!p.work().landed("t-1").unwrap());
+    p.finish().unwrap();
+    assert!(p.work().landed("t-1").unwrap(), "ветку влитой задачи убрали");
 }
 
 #[test]

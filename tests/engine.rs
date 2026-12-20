@@ -56,6 +56,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         later: HashSet::new(),
         idle: HashSet::new(),
         alone: false,
+        unmerged: HashSet::new(),
         pulses: HashMap::new(),
         awake: t(0),
         cap: 40_000_000,
@@ -793,7 +794,7 @@ fn checking<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
     fill(e, &view(f, t(0), 1));
     e.sessions(state("qa", State::Done), t(100));
     let v = with(view(f, t(100), 1), "qa", ready(t(99)));
-    assert_eq!(step(e, &v), Decision::Check { issue: "a".into(), fewer_tests: false });
+    assert_eq!(step(e, &v), Decision::Check { issue: "a".into(), agreed: vec![] });
     assert_eq!(step(e, &v), Decision::Wait, "второй раз не просят");
     v
 }
@@ -858,7 +859,7 @@ fn new_code_of_others_is_not_counted_as_a_mistake() {
 fn person_decides_what_the_agent_may_not() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);
-    let flaw = Flaw::TestsCut { what: "tests/a: файл удалён".into() };
+    let flaw = Flaw::TestsCut { tests: vec!["tests/a: файл удалён".into()] };
     e.checked("a", Err(flaw.clone()));
     step(&mut e, &v);
     assert_eq!(why(&e, "a"), Some(&Why::Check { flaw }));
@@ -868,7 +869,7 @@ fn person_decides_what_the_agent_may_not() {
     let at = t(100) + LAUNCH_GRACE;
     e.sessions(state("qa", State::Done), at);
     let v = with(view(&f, at, 1), "qa", ready(t(99)));
-    assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), fewer_tests: true });
+    assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: vec!["tests/a: файл удалён".into()] });
 }
 
 #[test]
@@ -895,4 +896,21 @@ fn ready_work_is_merged_even_when_it_cost_too_much() {
     e.sessions(state("qa", State::Done), t(100));
     let v = with(view(&f, t(100), 1), "qa", Pulse { micros: 90_000_000, ..ready(t(99)) });
     assert!(matches!(step(&mut e, &v), Decision::Check { .. }));
+}
+
+#[test]
+fn task_closed_past_the_queue_stops_it() {
+    for (b, goes_on) in [("open", launch("b")), ("closed", Decision::Finished)] {
+        let mut e = engine();
+        fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+        let f = pair("closed", b);
+        let v = View { unmerged: HashSet::from(["a".to_owned()]), ..view(&f, t(30), 1) };
+        assert_eq!(e.step(&v), Decision::ListSessions);
+        e.sessions(busy(&[]), t(31));
+        assert_eq!(e.step(&v), Decision::Paused);
+        assert_eq!(pause(&e), Some(&Pause::Unmerged { issue: "a".into() }));
+        assert_eq!(e.step(&v), Decision::Wait, "без человека дальше не идёт");
+        e.resume();
+        assert_eq!(e.step(&v), goes_on, "сказано один раз");
+    }
 }

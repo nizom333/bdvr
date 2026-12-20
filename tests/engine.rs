@@ -914,3 +914,19 @@ fn task_closed_past_the_queue_stops_it() {
         assert_eq!(e.step(&v), goes_on, "сказано один раз");
     }
 }
+
+#[test]
+fn own_merge_is_remembered_and_its_cleanup_is_waited_for() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    checking(&mut e, &f);
+    let f = pair("closed", "open");
+    // Ветку уже убрали: по git не видно, куда делся код.
+    let v = |at| View { unmerged: HashSet::from(["a".to_owned()]), ..view(&f, t(at), 1) };
+    e.sessions(busy(&[]), t(104));
+    assert_eq!(e.step(&v(105)), Decision::Wait, "задача закрыта, но проверка ещё убирает за ней");
+    e.checked("a", Ok(()));
+    assert_eq!(e.step(&v(106)), Decision::ListSessions);
+    e.sessions(busy(&[]), t(107));
+    assert_eq!(e.step(&v(108)), launch("b"));
+    assert!(e.queue().merged.contains("a"));
+}

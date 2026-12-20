@@ -54,6 +54,9 @@ const ASK: &[&str] = &[
 /// Обойти это можно, поэтому очередь ещё и сама смотрит, влит ли код закрытой задачи.
 const DENY: &[&str] = &[
     "Bash(bd close *)",
+    "Bash(bd update --status closed*)",
+    "Bash(bd update --status=closed*)",
+    "Bash(bd update -s closed*)",
     "Bash(bd update * --status closed*)",
     "Bash(bd update * --status=closed*)",
     "Bash(bd update * -s closed*)",

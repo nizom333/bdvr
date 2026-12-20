@@ -218,6 +218,9 @@ pub struct Queue {
     /// Сколько раз агент каждой задачи исправлял то, что не прошло проверку.
     #[serde(default)]
     pub fixes: BTreeMap<String, u32>,
+    /// Задачи, чью работу влила сама очередь.
+    #[serde(default)]
+    pub merged: BTreeSet<String>,
     /// Удалённые и пропущенные тесты каждой задачи, на которые человек согласился.
     #[serde(default)]
     pub agreed: BTreeMap<String, Vec<String>>,
@@ -263,6 +266,7 @@ impl Queue {
             nudges: BTreeMap::new(),
             halts: BTreeMap::new(),
             fixes: BTreeMap::new(),
+            merged: BTreeSet::new(),
             agreed: BTreeMap::new(),
             paid: BTreeMap::new(),
             stuck: BTreeSet::new(),
@@ -483,6 +487,9 @@ impl Engine {
     /// Ответ на `Check`: работа влита, а задача закрыта — или что помешало.
     pub fn checked(&mut self, issue: &str, result: Result<(), Flaw>) {
         if self.queue.job(issue).is_some() {
+            if result.is_ok() {
+                self.queue.merged.insert(issue.to_owned());
+            }
             let check = result.map_or_else(Check::Failed, |()| Check::Merged);
             self.seen.entry(issue.to_owned()).or_default().check = Some(check);
         }
@@ -653,6 +660,10 @@ impl Engine {
         if !is.closed() {
             return if job.stopped { self.wake(job, v.now) } else { self.check_alive(job, v) };
         }
+        // Закрыла её проверка, и она ещё убирает за задачей.
+        if matches!(self.seen.get(issue).and_then(|s| s.check.as_ref()), Some(Check::Running)) {
+            return Decision::Wait;
+        }
         if job.session.is_some() {
             let noticed = *self.seen.entry(issue.to_owned()).or_default().closed.get_or_insert(v.now);
             if self.live.as_ref().is_none_or(|l| l.at < noticed) {
@@ -671,7 +682,7 @@ impl Engine {
         self.forget(issue);
         self.queue.done.push(issue.to_owned());
         self.queue.stuck.clear();
-        if v.unmerged.contains(issue) {
+        if v.unmerged.contains(issue) && !self.queue.merged.contains(issue) {
             return self.stop_at(Pause::Unmerged { issue: issue.to_owned() });
         }
         Decision::Wait

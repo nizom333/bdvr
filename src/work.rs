@@ -160,7 +160,7 @@ impl Work {
             let new = if kind.starts_with(['R', 'C']) { parts.next().unwrap_or(old) } else { old };
             if kind == "D" && is_test(old) {
                 cut.push(format!("{old}: файл удалён"));
-            } else if kind.starts_with('R') && is_test(old) && !is_test(new) {
+            } else if kind.starts_with('R') && is_test(old) && !still_test(old, new) {
                 cut.push(format!("{old}: больше не тест, теперь это {new}"));
             }
             if kind == "D" || !is_test(new) {
@@ -172,18 +172,22 @@ impl Work {
                 ["--literal-pathspecs", "diff", "-M", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv"];
             let paths = [range.as_str(), "--", old, new];
             let diff = self.git(&self.project, &[&args[..], &paths[..]].concat())?;
-            let added = diff.lines().skip_while(|l| !l.starts_with("@@")).filter_map(|l| l.strip_prefix('+'));
-            let skipped = added.filter(|l| SKIPS.iter().any(|s| l.contains(s)));
-            cut.extend(skipped.map(|l| format!("{new}: {}", l.trim())));
+            // Вместе с тестом, в котором стоит пропуск: согласие — на него, а не на любой такой же.
+            let mut test = "";
+            for line in diff.lines().skip_while(|l| !l.starts_with("@@")) {
+                if let Some(hunk) = line.strip_prefix("@@") {
+                    test = hunk.split_once("@@").map_or("", |(_, test)| test.trim());
+                } else if let Some(added) = line.strip_prefix('+').filter(|l| SKIPS.iter().any(|s| l.contains(s))) {
+                    let place = if test.is_empty() { String::new() } else { format!(" (в {test})") };
+                    cut.push(format!("{new}: {}{place}", added.trim()));
+                }
+            }
         }
         Ok(cut)
     }
 
-    /// Нет ли у задачи кода, который не дошёл до общей ветки. Ветку влитой задачи убирают.
+    /// Весь ли код ветки задачи в общей ветке. Ветки нет — ошибка: куда делся код, неизвестно.
     pub fn landed(&self, issue: &str) -> Result<bool> {
-        if !self.has(&rules::task_branch(issue))? {
-            return Ok(true);
-        }
         let tips = self.tips(issue)?;
         self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.task, &tips.into])
     }
@@ -318,6 +322,14 @@ fn is_test(path: &str) -> bool {
             || part.ends_with("test.php")
             || part.ends_with("tests.swift")
     })
+}
+
+/// Запустится ли переименованный тест: в папке тестов остаются и файлы, которые никто не запускает.
+fn still_test(old: &str, new: &str) -> bool {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    let (from, to) = (name(old), name(new));
+    let same_kind = Path::new(&from).extension() == Path::new(&to).extension();
+    is_test(new) && same_kind && (is_test(&to) || !is_test(&from))
 }
 
 /// Главная строка отказа git.

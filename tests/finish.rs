@@ -228,18 +228,23 @@ fn fewer_tests_need_a_persons_word() {
 #[test]
 fn cut_tests_cannot_be_hidden() {
     let p = Project::new();
+    p.shared(&[("tests/d_test.sh", "echo d\n"), ("tests/e_test.php", "it('цена', function () {\n    ok();\n});\n")]);
     let at = p.task(&[
         (".gitattributes", "*.php -diff\n"),
         // Строка, похожая на заголовок git, и имя, которое git берёт в кавычки.
         ("tests/b_test.php", "++ b/src/a.php\n$this->markTestSkipped();\n"),
         ("tests/скидка_test.php", "$this->markTestSkipped();\n"),
+        ("tests/e_test.php", "it('цена', function () {\n    $this->markTestSkipped();\n    ok();\n});\n"),
     ]);
     git(&at, &["mv", "tests/a_test.sh", "old.sh"]);
+    git(&at, &["mv", "tests/d_test.sh", "tests/d_test.txt"]);
     git(&at, &["commit", "-qm", "уже не тест"]);
     let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
     let skip = "$this->markTestSkipped();";
     let mut want = vec![
         "tests/a_test.sh: больше не тест, теперь это old.sh".to_owned(),
+        "tests/d_test.sh: больше не тест, теперь это tests/d_test.txt".to_owned(),
+        format!("tests/e_test.php: {skip} (в it('цена', function () {{)"),
         format!("tests/b_test.php: {skip}"),
         format!("tests/скидка_test.php: {skip}"),
     ];
@@ -255,7 +260,7 @@ fn unmerged_code_of_a_closed_task_is_seen() {
     p.task(&[("a.txt", "2\n")]);
     assert!(!p.work().landed("t-1").unwrap());
     p.finish().unwrap();
-    assert!(p.work().landed("t-1").unwrap(), "ветку влитой задачи убрали");
+    assert!(p.work().landed("t-1").is_err(), "ветки нет — догадываться нельзя");
 }
 
 #[test]

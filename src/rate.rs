@@ -1,5 +1,5 @@
-//! Сложность задач: по ней очередь выбирает модель. Уровень — это насколько ясен подход, а не
-//! насколько важна тема: цену ошибки закрывают ревью и проверки перед слиянием.
+//! Сложность и риск задач. Сложность — насколько ясен подход: по ней очередь выбирает модель.
+//! Риск — насколько дорога ошибка: по нему работу смотрят со стороны при любой сложности.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +10,9 @@ use serde_json::Value;
 use crate::model::Issue;
 
 const LABEL: &str = "complexity:";
+
+/// Метка задачи, ошибка в которой дорого стоит.
+pub const RISK: &str = "risk:high";
 
 /// Модель, которая оценивает: читает задачи и код, ничего не меняя.
 pub const MODEL: &str = "sonnet";
@@ -58,8 +61,19 @@ impl Level {
     }
 }
 
+pub fn risky(is: &Issue) -> bool {
+    is.labels.iter().any(|l| l == RISK)
+}
+
+/// Что оценщик сказал о задаче.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Rated {
+    pub level: Level,
+    pub risky: bool,
+}
+
 /// Форма ответа оценщика.
-pub const SCHEMA: &str = r#"{"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"level":{"enum":["simple","medium","hard"]}},"required":["id","level"]}}},"required":["tasks"]}"#;
+pub const SCHEMA: &str = r#"{"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"level":{"enum":["simple","medium","hard"]},"risky":{"type":"boolean"}},"required":["id","level","risky"]}}},"required":["tasks"]}"#;
 
 pub fn prompt(tasks: &[&Issue]) -> String {
     #[derive(Serialize)]
@@ -80,19 +94,20 @@ pub fn prompt(tasks: &[&Issue]) -> String {
     format!(include_str!("rate.md"), tasks = tasks)
 }
 
-/// Уровни из ответа — только для задач, о которых спрашивали.
-pub fn parse(answer: Value, asked: &[&Issue]) -> Result<BTreeMap<String, Level>> {
+/// Оценки из ответа — только для задач, о которых спрашивали.
+pub fn parse(answer: Value, asked: &[&Issue]) -> Result<BTreeMap<String, Rated>> {
     #[derive(Deserialize)]
     struct Answer {
-        tasks: Vec<Rated>,
+        tasks: Vec<One>,
     }
     #[derive(Deserialize)]
-    struct Rated {
+    struct One {
         id: String,
-        level: Level,
+        #[serde(flatten)]
+        rated: Rated,
     }
     let answer: Answer = serde_json::from_value(answer).context("оценка сложности: непонятный ответ")?;
-    Ok(answer.tasks.into_iter().filter(|t| asked.iter().any(|is| is.id == t.id)).map(|t| (t.id, t.level)).collect())
+    Ok(answer.tasks.into_iter().filter(|t| asked.iter().any(|is| is.id == t.id)).map(|t| (t.id, t.rated)).collect())
 }
 
 #[cfg(test)]
@@ -110,9 +125,14 @@ mod tests {
         assert_eq!(Level::of(&is), Some(Level::Hard));
         let text = prompt(&[&is]);
         assert!(text.contains(r#"[{"id":"a-1","title":"Т""#) && text.chars().count() < 5000, "{text}");
-        let answer = json!({"tasks": [{"id": "a-1", "level": "simple"}, {"id": "z", "level": "hard"}]});
-        assert_eq!(parse(answer, &[&is]).unwrap(), BTreeMap::from([("a-1".into(), Level::Simple)]));
-        assert!(parse(json!({"tasks": [{"id": "a-1", "level": "huge"}]}), &[&is]).is_err());
+        let answer = json!({"tasks": [{"id": "a-1", "level": "simple", "risky": true}, {"id": "z", "level": "hard", "risky": false}]});
+        assert_eq!(
+            parse(answer, &[&is]).unwrap(),
+            BTreeMap::from([("a-1".into(), Rated { level: Level::Simple, risky: true })])
+        );
+        for bad in [json!({"id": "a-1", "level": "huge", "risky": true}), json!({"id": "a-1", "level": "hard"})] {
+            assert!(parse(json!({"tasks": [bad]}), &[&is]).is_err());
+        }
         assert_eq!(Level::Simple.label(), "complexity:simple");
     }
 }

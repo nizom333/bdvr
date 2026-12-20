@@ -25,7 +25,7 @@ use bdvr::journal::{Journal, Pulse};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
 use bdvr::proc::{self, Cmd};
-use bdvr::rate::{self, Level};
+use bdvr::rate::{self, Level, Rated};
 use bdvr::review::{self, Finding, Look, Seen};
 use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
@@ -49,6 +49,11 @@ const LIMITS: &str = "limits";
 /// Запись доски: с какой сложностью запустили задачу.
 fn level_note(issue: &str) -> String {
     format!("level {issue}")
+}
+
+/// Запись доски: риск задачи уже оценили; `true` — её запустили рискованной.
+fn risk_note(issue: &str) -> String {
+    format!("risk {issue}")
 }
 
 /// Запись доски: сколько раз подряд полный прогон эпика заводил задачу об ошибке.
@@ -911,13 +916,27 @@ impl Real {
         self.board.note::<Option<Level>>(&level_note(issue)).ok().flatten().flatten()
     }
 
+    /// Запускали ли задачу рискованной; `None` — её риск ещё не оценивали.
+    fn risk(&self, issue: &str) -> Option<bool> {
+        self.board.note(&risk_note(issue)).ok().flatten()
+    }
+
+    /// Очереди не хватает метки. Сложную задачу смотрят со стороны и без оценки риска.
+    fn unjudged(&self, is: &Issue) -> bool {
+        match Level::of(is) {
+            None => true,
+            Some(Level::Hard) => false,
+            Some(_) => !rate::risky(is) && self.risk(&is.id).is_none(),
+        }
+    }
+
     fn prompt(&self, issue: &str) -> String {
         self.prompt.replace("{id}", issue)
     }
 
-    /// Узнаёт сложность задачи `issue` и заодно остальных задач очереди без метки: одна
-    /// короткая сессия читает, метки ставим мы.
-    fn rate(&mut self, issue: &str) -> Result<Option<Level>> {
+    /// Узнаёт сложность и риск задачи `issue` и заодно остальных неоценённых задач очереди: одна
+    /// короткая сессия читает, метки ставим мы. Что поставил человек, не меняем.
+    fn rate(&mut self, issue: &str) -> Result<Option<Rated>> {
         let all = bd::list(&self.claude.project)?;
         let forest = Forest::new(all);
         let set = forest.set(&self.target).map(|s| s.0).unwrap_or_default();
@@ -925,7 +944,7 @@ impl Real {
             .iter()
             .filter(|r| !r.closed)
             .filter_map(|r| forest.get(&r.id))
-            .filter(|is| Level::of(is).is_none() && !is.labels.iter().any(|l| l == HUMAN_LABEL))
+            .filter(|is| self.unjudged(is) && !is.labels.iter().any(|l| l == HUMAN_LABEL))
             .collect();
         tasks.sort_by_key(|is| is.id != issue);
         tasks.truncate(rate::BATCH);
@@ -933,12 +952,25 @@ impl Real {
             Question { prompt: rate::prompt(&tasks), schema: rate::SCHEMA, model: rate::MODEL, stranger: None };
         let Reply { answer, cost } = self.claude.ask(&question)?;
         let answer = answer.map_err(|e| anyhow!("оценка сложности: {e}"))?;
-        let levels = rate::parse(answer, &tasks)?;
-        for (id, level) in &levels {
-            bd::label(&self.claude.project, id, &level.label())?;
+        let rated = rate::parse(answer, &tasks)?;
+        let mut risky = Vec::new();
+        for (is, new) in tasks.iter().filter_map(|is| Some((is, rated.get(&is.id)?))) {
+            if Level::of(is).is_none() {
+                bd::label(&self.claude.project, &is.id, &new.level.label())?;
+            }
+            // Уже оценённую оставил без метки человек.
+            if self.risk(&is.id).is_none() {
+                if new.risky && !rate::risky(is) {
+                    bd::label(&self.claude.project, &is.id, rate::RISK)?;
+                    risky.push(is.id.as_str());
+                }
+                self.board.put(&risk_note(&is.id), &false)?;
+            }
         }
-        self.say(None, &format!("сложность оценена: задач {}, ${cost:.2}", levels.len()));
-        Ok(levels.get(issue).copied())
+        let risky =
+            if risky.is_empty() { String::new() } else { format!(", рискованные: {}", risky.join(", ")) };
+        self.say(None, &format!("задачи оценены: {}{risky}, ${cost:.2}", rated.len()));
+        Ok(rated.get(issue).copied())
     }
 
     fn show_first(&self, forest: &Forest, target: &Target) -> Result<ExitCode> {
@@ -974,19 +1006,26 @@ impl World for Real {
     }
 
     fn launch(&mut self, is: &Issue) -> Result<String> {
-        let mut level = Level::of(is);
-        if self.model(is).is_none() && !self.unrated {
+        let (mut level, mut risky) = (Level::of(is), rate::risky(is));
+        if self.unjudged(is) && !self.unrated {
+            let known = self.risk(&is.id).is_some();
             match self.rate(&is.id) {
-                Ok(rated) => level = rated,
+                Ok(rated) => {
+                    level = level.or(rated.map(|r| r.level));
+                    risky |= !known && rated.is_some_and(|r| r.risky);
+                }
                 Err(e) => {
                     self.unrated = true;
-                    self.say(None, &format!("{e:#}. Задачи без метки сложности пойдут на модели аккаунта"));
+                    self.say(None, &format!("{e:#}. {}", words::UNRATED));
                 }
             }
         }
         let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
-        // Записанное только растёт, даже у открытой заново: метку мог поменять агент.
+        // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
         self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;
+        if risky {
+            self.board.put(&risk_note(&is.id), &true)?;
+        }
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
@@ -1001,7 +1040,7 @@ impl World for Real {
         if !self.checking.insert(is.id.clone()) {
             return;
         }
-        // Метку агент мог снять: верим и той, с которой задачу запускали.
+        // Метки агент мог снять: верим и тем, с которыми задачу запускали.
         let hard = Level::of(is).max(self.begun(&is.id)) == Some(Level::Hard);
         let finish = Finish {
             project: self.claude.project.clone(),
@@ -1010,7 +1049,7 @@ impl World for Real {
             accept: self.accept.clone(),
             logs: self.board.checks(&is.id),
             agreed,
-            review: hard,
+            review: hard || rate::risky(is) || self.risk(&is.id) == Some(true),
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let hands = Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone() };

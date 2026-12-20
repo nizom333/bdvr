@@ -39,7 +39,9 @@ case "$*" in *findings*)
   echo "{\"structured_output\":{\"findings\":[$found]},\"total_cost_usd\":1.25}"; exit;;
 esac
 if [ "$1" = -p ]; then
-  echo '{"structured_output":{"tasks":[{"id":"shop-1","level":"simple"},{"id":"shop-2","level":"hard"}]},"total_cost_usd":0.03}'; exit
+  echo rate >> "$STAND/rates"
+  risky=false; level=hard; [ -e "$STAND/risky" ] && { risky=true; level=medium; }
+  echo "{\"structured_output\":{\"tasks\":[{\"id\":\"shop-1\",\"level\":\"simple\",\"risky\":$risky},{\"id\":\"shop-2\",\"level\":\"$level\",\"risky\":$risky}]},\"total_cost_usd\":0.03}"; exit
 fi
 if [ "$1" = stop ]; then
   echo "$2" >> "$STAND/stops"
@@ -60,8 +62,10 @@ id=${last##* }
 ready='\nREADY'
 if [ "$2" = --resume ]; then id=$(basename "$3" -full); id=${id#s}; fi
 if [ -e "$STAND/lazy" ]; then ready=; else
-  # Агент снимает с задачи метку сложности.
-  sed -i.bak "/\"id\":\"$id\"/s/\"complexity:hard\",//" "$STAND/tasks.json"
+  # Агент снимает с задачи метки сложности и риска.
+  sed -i.bak "/\"id\":\"$id\"/s/\"complexity:hard\",//;/\"id\":\"$id\"/s/\"risk:high\",//" "$STAND/tasks.json"
+  # А пока он работает, человек снимает риск со всех остальных.
+  [ -e "$STAND/calm" ] && sed -i.bak 's/"risk:high",//' "$STAND/tasks.json"
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
 fi
 p="$HOME/.claude/projects/p"
@@ -231,6 +235,34 @@ fn returned_task_goes_on_in_its_own_session() {
         assert_eq!(stops.contains("copy1"), !slow, "{stops}");
         assert!(!text(&s.run(&["spend"])).contains("copy1"));
     }
+}
+
+#[test]
+fn risky_task_is_looked_at_whatever_its_level() {
+    let tasks = r#"[{"id":"shop-1","status":"open","title":"Вход","labels":["complexity:simple","group:rel"]},
+{"id":"shop-2","status":"open","title":"Цены","labels":["group:rel"],
+ "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#;
+    let run = |name: &str, files: &[&str]| {
+        let s = Stand::new(name);
+        s.file("tasks.json", tasks);
+        s.file("looked", ""); // взгляд со стороны дефектов не найдёт
+        files.iter().for_each(|f| s.file(f, ""));
+        let out = s.run(&["run", "--group", "rel"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(fs::read_to_string(s.root.join("rates")).unwrap(), "rate\n", "обе оценены за один раз");
+        let looked = |id: &str| text(&out).contains(&format!("{id}: взгляд со стороны, 1 из 2"));
+        (looked("shop-1"), looked("shop-2"), text(&out), fs::read_to_string(s.root.join("written")).unwrap())
+    };
+    // Свою метку агент снял, а посмотрели всё равно. Сложность, которую поставил человек, не тронута.
+    let (first, second, said, written) = run("risky", &["risky"]);
+    assert!(first && second && said.contains("задачи оценены: 2, рискованные: shop-1, shop-2, $0.03"), "{said}");
+    let labels = "label add shop-1 risk:high\nlabel add shop-2 complexity:medium\nlabel add shop-2 risk:high\n";
+    assert!(written.starts_with(labels), "{written}");
+    // До запуска метку снял человек: она не возвращается.
+    let (first, second, said, _) = run("calm", &["risky", "calm"]);
+    assert!(first && !second, "{said}");
+    let (first, second, said, _) = run("safe", &[]);
+    assert!(!first && second, "спокойная простая — нет, сложная — да: {said}");
 }
 
 #[test]

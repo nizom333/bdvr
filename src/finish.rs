@@ -37,8 +37,11 @@ pub enum Flaw {
     Conflict {
         files: String,
     },
-    /// В работу влит новый код общей ветки.
-    NewCode,
+    /// В работу влит новый код общей ветки, и он менял те же файлы.
+    NewCode {
+        #[serde(default)]
+        files: String,
+    },
     /// Пока шла проверка, работа изменилась: проверено не то.
     Moved {
         files: String,

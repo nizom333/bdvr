@@ -850,9 +850,9 @@ fn failed_check_goes_back_to_the_same_session() {
 fn new_code_of_others_is_not_counted_as_a_mistake() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);
-    e.checked("a", Err(Flaw::NewCode));
+    e.checked("a", Err(Flaw::NewCode { files: "a".into() }));
     step(&mut e, &v);
-    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(Flaw::NewCode)));
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(Flaw::NewCode { files: "a".into() })));
     assert_eq!(e.queue().fixes["a"], 0);
 }
 

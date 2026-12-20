@@ -36,7 +36,18 @@ esac
 if [ "$1" = -p ]; then
   echo '{"structured_output":{"tasks":[{"id":"shop-1","level":"simple"},{"id":"shop-2","level":"hard"}]},"total_cost_usd":0.03}'; exit
 fi
-if [ "$1" = stop ]; then exit; fi
+if [ "$1" = stop ]; then
+  echo "$2" >> "$STAND/stops"
+  # Из списка сессия уходит сразу, а её процесс живёт ещё немного.
+  [ -e "$STAND/slow" ] && { echo '[]' > "$STAND/agents.json"; (sleep 0.5; kill "$(cat "$STAND/slow")") >/dev/null 2>&1 & }
+  exit
+fi
+if [ "$2" = --resume ]; then
+  if [ -e "$STAND/copy" ] || kill -0 "$(cat "$STAND/slow" 2>/dev/null)" 2>/dev/null; then
+    rm -f "$STAND/copy"; echo "backgrounded · copy1"; exit
+  fi
+  rm -f "$STAND/slow"
+fi
 printf '%s\n' "$@" "--" >> "$STAND/calls"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
@@ -55,6 +66,10 @@ cat > "$p/s$id-full.jsonl" <<END
 {"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30}}}
 {"type":"assistant","timestamp":"$now","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id$ready"}]}}
 END
+if [ -s "$STAND/slow" ] || [ ! -e "$STAND/slow" ]; then :; else
+  sleep 60 >/dev/null 2>&1 & echo $! > "$STAND/slow"
+  echo "[{\"id\":\"s$id\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
+fi
 echo "backgrounded · s$id · $id"
 "#;
 
@@ -196,6 +211,21 @@ fn runs_the_group_to_the_end() {
     assert!(calls[2].last().is_some() && calls[2].join("\n").contains("Prove each one yourself"), "{:?}", calls[2]);
     assert!(written.contains("--deps=discovered-from:shop-2 --type=bug --silent\ndefer shop-9\n"), "{written}");
     assert!(log.contains("сделана, $3.00") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
+}
+
+#[test]
+fn returned_task_goes_on_in_its_own_session() {
+    // Процесс остановленной сессии ещё жив, а копию Claude Code продолжил бы без наших настроек.
+    for (name, slow) in [("slow_stop", true), ("copied", false)] {
+        let s = Stand::new(name);
+        s.file("tasks.json", r#"[{"id":"shop-2","status":"open","title":"API","labels":["group:rel"]}]"#);
+        s.file(if slow { "slow" } else { "copy" }, "");
+        let out = s.run(&["run", "--group", "rel"]);
+        assert!(out.status.success() && text(&out).contains("сессия sshop-2 продолжена"), "{}", text(&out));
+        let stops = fs::read_to_string(s.root.join("stops")).unwrap();
+        assert_eq!(stops.contains("copy1"), !slow, "{stops}");
+        assert!(!text(&s.run(&["spend"])).contains("copy1"));
+    }
 }
 
 #[test]

@@ -810,7 +810,7 @@ impl Engine {
         self.queue.halts.remove(&job.issue);
         let n = self.queue.fixes.entry(job.issue.clone()).or_default();
         // Чужой новый код — не ошибка агента, а у взгляда со стороны свой счёт.
-        *n += u32::from(!matches!(flaw, Flaw::NewCode | Flaw::Review { .. }));
+        *n += u32::from(!matches!(flaw, Flaw::NewCode { .. } | Flaw::Review { .. }));
         if !flaw.for_agent() || *n > MAX_FIXES {
             return self.park(&job.issue, job.session.clone(), Why::Check { flaw }, now);
         }

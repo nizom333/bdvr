@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use jiff::Timestamp;
@@ -20,8 +20,11 @@ const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 /// С какого размера сессия сжимает контекст. Меньше — не дешевле: после сжатия он пишется заново.
 const COMPACT_AT: &str = "200000";
 
-/// Сколько секунд ждать, пока остановленная сессия уйдёт из списка.
-const STOP_TRIES: u32 = 8;
+/// Сколько ждать, пока остановленная сессия закончится.
+const STOP_TIME: Duration = Duration::from_secs(20);
+
+/// Сколько раз пробовать разбудить саму сессию, а не копию.
+const WAKE_TRIES: u32 = 2;
 
 /// Сколько символов заголовка попадает в имя сессии.
 const TITLE: usize = 50;
@@ -63,6 +66,8 @@ pub struct Claude {
 #[derive(Default)]
 pub struct Agent {
     pub id: String,
+    /// Процесс; у закрытой сессии его нет.
+    pub pid: Option<u32>,
     pub session_id: String,
     pub kind: String,
     pub name: String,
@@ -123,13 +128,19 @@ impl Claude {
     }
 
     /// Останавливает сессию; переписка остаётся. Её уже нет — не ошибка.
+    ///
+    /// Из списка сессия уходит раньше, чем заканчивается её процесс, а пока он жив, Claude Code
+    /// считает её занятой [замер 20.12.2026: до секунды с лишним].
     pub fn stop(&self, session: &str) -> Result<()> {
+        let listed = self.agents().unwrap_or_default();
+        let pid = listed.iter().find(|a| a.id == session).and_then(|a| a.pid);
         let stopped = proc::run(&self.cmd(vec!["stop".into(), session.to_owned()]));
-        for _ in 0..STOP_TRIES {
-            if !self.agents()?.iter().any(|a| a.id == session) {
+        let since = Instant::now();
+        while since.elapsed() < STOP_TIME {
+            if !pid.is_some_and(proc::alive) && !self.agents()?.iter().any(|a| a.id == session) {
                 return Ok(());
             }
-            thread::sleep(Duration::from_secs(1));
+            thread::sleep(Duration::from_millis(100));
         }
         stopped?;
         bail!("сессия {session} не остановилась")
@@ -138,13 +149,22 @@ impl Claude {
     /// Продолжает сессию словами `text`, сначала остановив: живую Claude Code не продолжил
     /// бы, а скопировал. Флагов здесь нет: без них Claude Code
     /// будит её саму со всеми настройками и кешем, а с любым флагом заводит копию.
+    ///
+    /// Копия идёт без наших настроек, на модели аккаунта и мимо кеша: в ai-getaway-213.1.8 она
+    /// стоила $2,10 при $1,49 за всю работу до неё. Поэтому её не ведём, а закрываем.
     pub fn wake(&self, session: &str, text: &str) -> Result<String> {
         check_text(text)?;
         self.stop(session)?;
         // Полный id: по короткому продолжается копия.
         let full = self.full_id(session).with_context(|| format!("нет журнала сессии {session}"))?;
-        let out = proc::run(&self.cmd(vec!["--bg".into(), "--resume".into(), full, text.to_owned()]))?;
-        Ok(session_id(&out).unwrap_or_else(|| session.to_owned()))
+        for _ in 0..WAKE_TRIES {
+            let args = vec!["--bg".into(), "--resume".into(), full.clone(), text.to_owned()];
+            match session_id(&proc::run(&self.cmd(args))?) {
+                Some(copy) if copy != session => self.stop(&copy)?,
+                _ => return Ok(session.to_owned()),
+            }
+        }
+        bail!("вместо сессии {session} Claude Code продолжает её копию")
     }
 
     /// Фоновые сессии аккаунта во всех проектах.

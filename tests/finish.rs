@@ -177,6 +177,18 @@ fn a_copy_is_given_back_and_brings_what_git_does_not_have() {
 }
 
 #[test]
+fn new_code_goes_to_the_agent_only_when_it_touched_the_same_files() {
+    let p = Project::new();
+    p.shared(&[("m.txt", "1\n2\n3\n4\n5\n6\n7\n"), ("README.md", "1\n2\n3\n4\n5\n6\n7\n")]);
+    p.task(&[("m.txt", "один\n2\n3\n4\n5\n6\n7\n"), ("README.md", "один\n2\n3\n4\n5\n6\n7\n")]);
+    p.shared(&[("m.txt", "1\n2\n3\n4\n5\n6\nсемь\n")]);
+    assert_eq!(p.finish(), Err(Flaw::NewCode { files: "m.txt".into() }));
+    p.shared(&[("b.txt", "чужое\n"), ("README.md", "1\n2\n3\n4\n5\n6\nсемь\n")]);
+    assert_eq!(p.finish(), Ok(()), "файлов задачи он не задел");
+    assert_eq!((p.rel("m.txt"), p.rel("b.txt")), ("один\n2\n3\n4\n5\n6\nсемь".into(), "чужое".into()));
+}
+
+#[test]
 fn unfinished_work_goes_back_to_the_agent() {
     let p = Project::new();
     let at = p.task(&[("a.txt", "2\n")]);
@@ -184,11 +196,7 @@ fn unfinished_work_goes_back_to_the_agent() {
     assert_eq!(p.finish(), Err(Flaw::Uncommitted { files: "?? new.txt".into() }));
     fs::remove_file(at.join("new.txt")).unwrap();
 
-    p.shared(&[("b.txt", "чужое\n")]);
-    assert_eq!(p.finish(), Err(Flaw::NewCode), "на новом коде свои тесты запускают ещё раз");
-    assert!(at.join("b.txt").exists());
-
-    p.shared(&[("a.txt", "3\n")]);
+    p.shared(&[("a.txt", "3\n"), ("b.txt", "чужое\n")]);
     let conflict = Err(Flaw::Conflict { files: "a.txt".into() });
     assert_eq!(p.finish(), conflict);
     assert_eq!(p.finish(), conflict, "пока не разрешён — тот же ответ");
@@ -363,7 +371,6 @@ fn someone_else_looks_at_the_work_before_it_is_merged() {
 
     // Во второй раз — только новое, и без чужого кода, который влили между взглядами.
     p.shared(&[("c.txt", "чужое\n")]);
-    assert_eq!(p.finish(), Err(Flaw::NewCode));
     p.commit(&at, &[("a.txt", "2, но не минус\n")]);
     assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
     let second = p.shown.borrow()[1].clone();

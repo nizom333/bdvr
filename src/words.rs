@@ -69,7 +69,7 @@ pub fn flaw(flaw: &Flaw) -> String {
     match flaw {
         Flaw::Uncommitted { files } => format!("не всё закоммичено\n{files}"),
         Flaw::Conflict { files } => format!("конфликт с общей веткой\n{files}"),
-        Flaw::NewCode => "в общей ветке появился новый код, свои тесты нужно повторить".into(),
+        Flaw::NewCode { files } => format!("новый код общей ветки менял те же файлы: {files}"),
         Flaw::Moved { files } if files.is_empty() => "работа изменилась, пока шла проверка".into(),
         Flaw::Moved { files } => format!("пока шла проверка, появились файлы\n{files}"),
         Flaw::TestsCut { tests } => format!("тестов стало меньше\n{}", tests.join("\n")),
@@ -141,16 +141,35 @@ pub fn wake(issue: &str, words: &Words) -> String {
 /// Что агенту исправить.
 fn fix(flaw: &Flaw) -> String {
     let what = match flaw {
-        Flaw::Uncommitted { files } => format!("These changes are not committed: commit what belongs to the task, remove the rest.\n{files}"),
-        Flaw::Conflict { files } => format!("Merging the shared branch into your branch left conflicts in your worktree: resolve them keeping both sides' intent, commit, and run the tests of your part.\n{files}"),
-        Flaw::NewCode => "New code of the shared branch was merged into your branch: run the tests of your part once more and fix what broke.".into(),
-        Flaw::Moved { files } => format!("The worktree changed while the checks were running. Commit what is yours; files the checks write belong in .gitignore.\n{files}"),
+        Flaw::Uncommitted { files } => {
+            format!("These changes are not committed: commit what belongs to the task, remove the rest.\n{files}")
+        }
+        Flaw::Conflict { files } => format!(
+            "Merging the shared branch into your branch left conflicts in your worktree: resolve them keeping both sides' intent, commit, and run the tests of your part.\n{files}"
+        ),
+        Flaw::NewCode { files } => format!(
+            "New code of the shared branch was merged into your branch, and it changed files you changed too: {files}. Check that both changes work together, run only the test files that cover these files, and fix what broke."
+        ),
+        Flaw::Moved { files } => format!(
+            "The worktree changed while the checks were running. Commit what is yours; files the checks write belong in .gitignore.\n{files}"
+        ),
         Flaw::Check { code: None, .. } => "The project's check did not finish in 20 minutes: find what hangs.".into(),
         Flaw::Check { tail, .. } => format!("The project's check failed, the end of its output:\n{tail}"),
-        Flaw::Accept { what } => format!("Acceptance checks, written from the task's criteria before the code, failed. Fix the behaviour for every input, not for the one example a check uses. Does not work:\n{what}"),
-        Flaw::Review { findings } => format!("The checks passed, but a reviewer who only read the code reports these defects. Prove each one yourself first: fix a real one together with a test that fails without the fix. If one is wrong, leave the code as it is and record why in a `DECISION:` comment.\n{}", findings.join("\n")),
+        Flaw::Accept { what } => format!(
+            "Acceptance checks, written from the task's criteria before the code, failed. Fix the behaviour for every input, not for the one example a check uses. Does not work:\n{what}"
+        ),
+        Flaw::Review { findings } => format!(
+            "The checks passed, but a reviewer who only read the code reports these defects. Prove each one yourself first: fix a real one together with a test that fails without the fix. If one is wrong, leave the code as it is and record why in a `DECISION:` comment.\n{}",
+            findings.join("\n")
+        ),
         // Это решает человек, и до агента оно не доходит.
-        Flaw::TestsCut { .. } | Flaw::CheckChanged | Flaw::UserFiles | Flaw::AcceptBroken { .. } | Flaw::Unseen { .. } | Flaw::NoReview { .. } | Flaw::Failed { .. } => self::flaw(flaw),
+        Flaw::TestsCut { .. }
+        | Flaw::CheckChanged
+        | Flaw::UserFiles
+        | Flaw::AcceptBroken { .. }
+        | Flaw::Unseen { .. }
+        | Flaw::NoReview { .. }
+        | Flaw::Failed { .. } => self::flaw(flaw),
     };
     what.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
 }

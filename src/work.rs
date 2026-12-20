@@ -1,6 +1,7 @@
 //! Ветка и рабочая копия задачи: создать, довести до общей ветки, убрать за собой. Всё, что
 //! здесь делает git, раньше делали сессии — за токены и с ошибками.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -113,7 +114,8 @@ impl Work {
     }
 
     /// Готова ли работа к проверке: закоммичена и содержит весь код общей ветки. Новый код
-    /// вливается здесь же, и сессия проверяет свою часть ещё раз.
+    /// вливается здесь же. Задел он файлы задачи — сессия проверяет их ещё раз; не задел — хватит
+    /// проверок очереди: возврат стоит дороже, чем находит.
     pub fn settle(&self, issue: &str) -> Result<Tips, Flaw> {
         let (branch, at) = (rules::task_branch(issue), self.dir(issue));
         let open = self.trees()?.iter().any(|t| t.path.exists() && t.branch.as_ref() == Some(&branch) && t.path == at);
@@ -131,10 +133,11 @@ impl Work {
         if self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.into, &tips.task])? {
             return Ok(tips);
         }
+        let both = self.both(&tips)?;
         let text = format!("Merge branch '{}' into {branch}", self.into);
         let merge = self.raw(&at, &["merge", "-q", "-m", &text, &format!("refs/heads/{}", self.into)])?;
         if merge.code == Some(0) {
-            return Err(Flaw::NewCode);
+            return if both.is_empty() { Ok(self.tips(issue)?) } else { Err(Flaw::NewCode { files: both.join(", ") }) };
         }
         if self.merging(&at)? {
             return Err(Flaw::Conflict { files: self.unmerged(&at)? });
@@ -186,6 +189,17 @@ impl Work {
             }
         }
         Ok(cut)
+    }
+
+    /// Файлы, которые с общего начала изменили и задача, и общая ветка. Тексты не в счёт: тестов
+    /// они не ломают, а README правит почти каждая задача.
+    fn both(&self, tips: &Tips) -> Result<Vec<String>> {
+        let base = self.git(&self.project, &["merge-base", &tips.into, &tips.task])?;
+        let names = |tip: &str| -> Result<BTreeSet<String>> {
+            let all = self.changed(&format!("{}..{tip}", base.trim()))?;
+            Ok(all.into_iter().flat_map(|(_, old, new)| [old, new]).filter(|f| !f.ends_with(".md")).collect())
+        };
+        Ok(names(&tips.task)?.intersection(&names(&tips.into)?).cloned().collect())
     }
 
     /// Изменённые файлы: вид изменения, прежнее имя и новое.

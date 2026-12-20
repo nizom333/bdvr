@@ -48,6 +48,11 @@ pub struct Done {
     pub err: String,
 }
 
+/// Идёт ли процесс.
+pub fn alive(pid: u32) -> bool {
+    Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
 /// Выполняет команду и возвращает её stdout. Ошибка несёт первую строку stderr.
 pub fn run(c: &Cmd) -> Result<String> {
     let done = output(c)?;

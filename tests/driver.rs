@@ -66,6 +66,8 @@ struct Fake {
     /// Идущие проверки.
     checking: Vec<String>,
     checks: usize,
+    /// Код закрытых задач не дошёл до общей ветки.
+    lost: bool,
 }
 
 const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
@@ -98,6 +100,7 @@ impl Fake {
             flaws: Vec::new(),
             checking: Vec::new(),
             checks: 0,
+            lost: false,
         }
     }
 
@@ -198,7 +201,7 @@ impl World for Fake {
         self.pulses.get(session).cloned()
     }
     fn landed(&mut self, _: &str) -> Result<bool> {
-        Ok(true)
+        Ok(!self.lost)
     }
     fn check(&mut self, issue: &str, _: Vec<String>) {
         self.checking.push(issue.to_owned());
@@ -457,4 +460,16 @@ fn pause_leaves_after_the_begun_task_is_done() {
     assert_eq!((out, &q.pause), (Outcome::Paused, &Some(Pause::User)));
     assert_eq!((q.done, w.launches), (vec!["t-0".to_owned()], 1), "{:?}", w.said);
     assert_eq!(w.finished.len(), 1, "расход задачи записан");
+}
+
+#[test]
+fn closed_past_the_queue_without_its_code_stops_the_queue() {
+    let mut w = Fake::new(&[Plan::Closes, Plan::Closes]);
+    w.lost = true;
+    let (out, q) = w.run(1);
+    assert_ne!(out, Outcome::Finished);
+    assert_eq!((q.pause, w.launches), (Some(Pause::Unmerged { issue: "t-0".into() }), 1));
+    let mut w = Fake::new(&[Plan::Ready]);
+    w.lost = true;
+    assert_eq!(w.run(1).0, Outcome::Finished, "своё слияние очередь помнит");
 }

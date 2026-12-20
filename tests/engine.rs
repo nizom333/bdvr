@@ -929,4 +929,9 @@ fn own_merge_is_remembered_and_its_cleanup_is_waited_for() {
     e.sessions(busy(&[]), t(107));
     assert_eq!(e.step(&v(108)), launch("b"));
     assert!(e.queue().merged.contains("a"));
+
+    // Задачу открыли снова: о новой работе прежняя запись ничего не говорит.
+    e.launched("b", "qb".into(), t(109));
+    assert_eq!(e.step(&view(&pair("open", "open"), t(110), 2)), launch("a"));
+    assert!(!e.queue().merged.contains("a"));
 }

@@ -920,6 +920,8 @@ impl Engine {
             return self.park(issue, None, Why::Launches, now);
         }
         *n += 1;
+        // Задачу открыли снова: прежнее слияние — не о новой работе.
+        self.queue.merged.remove(issue);
         Decision::Launch { issue: issue.to_owned() }
     }
 

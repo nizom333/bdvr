@@ -228,7 +228,11 @@ fn fewer_tests_need_a_persons_word() {
 #[test]
 fn cut_tests_cannot_be_hidden() {
     let p = Project::new();
-    p.shared(&[("tests/d_test.sh", "echo d\n"), ("tests/e_test.php", "it('цена', function () {\n    ok();\n});\n")]);
+    p.shared(&[
+        ("tests/d_test.sh", "echo d\n"),
+        ("tests/CartIT.java", "class CartIT\n"),
+        ("tests/e_test.php", "it('цена', function () {\n    ok();\n});\n"),
+    ]);
     let at = p.task(&[
         (".gitattributes", "*.php -diff\n"),
         // Строка, похожая на заголовок git, и имя, которое git берёт в кавычки.
@@ -238,11 +242,13 @@ fn cut_tests_cannot_be_hidden() {
     ]);
     git(&at, &["mv", "tests/a_test.sh", "old.sh"]);
     git(&at, &["mv", "tests/d_test.sh", "tests/d_test.txt"]);
+    git(&at, &["mv", "tests/CartIT.java", "tests/CartHelper.java"]);
     git(&at, &["commit", "-qm", "уже не тест"]);
     let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
     let skip = "$this->markTestSkipped();";
     let mut want = vec![
         "tests/a_test.sh: больше не тест, теперь это old.sh".to_owned(),
+        "tests/CartIT.java: больше не тест, теперь это tests/CartHelper.java".to_owned(),
         "tests/d_test.sh: больше не тест, теперь это tests/d_test.txt".to_owned(),
         format!("tests/e_test.php: {skip} (в it('цена', function () {{)"),
         format!("tests/b_test.php: {skip}"),

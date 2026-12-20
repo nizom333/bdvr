@@ -329,7 +329,8 @@ fn still_test(old: &str, new: &str) -> bool {
     let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
     let (from, to) = (name(old), name(new));
     let same_kind = Path::new(&from).extension() == Path::new(&to).extension();
-    is_test(new) && same_kind && (is_test(&to) || !is_test(&from))
+    // Имя, по которому тест не узнать, менять нельзя: запускалка могла искать именно его.
+    is_test(new) && same_kind && (from == to || is_test(&from) && is_test(&to))
 }
 
 /// Главная строка отказа git.

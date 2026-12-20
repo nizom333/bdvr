@@ -870,14 +870,14 @@ impl Real {
     /// Закрывает проверенный эпик, а об ошибке заводит в нём задачу: её возьмёт эта же очередь.
     fn finish_whole(&mut self, epic: &str, whole: Whole) -> Result<End> {
         let (note, log) = (whole_note(epic), self.whole_log(epic).display().to_string());
-        let (code, tail) = match whole {
+        let code = match whole {
             Whole::Passed => {
                 self.board.put(&note, &0)?;
                 self.close_epic(epic)?;
                 return Ok(End::Done);
             }
             Whole::Late => return Ok(End::Stuck(format!("полный прогон не уложился в срок. Вывод: {log}"))),
-            Whole::Failed { code, tail } => (code, tail),
+            Whole::Failed { code } => code,
         };
         let tries = self.board.note::<u32>(&note)?.unwrap_or(0);
         if tries >= WHOLE_TRIES {
@@ -885,12 +885,7 @@ impl Real {
             self.board.put(&note, &0)?;
             return Ok(End::Stuck(format!("полный прогон не проходит и после исправлений, код {code}. Вывод: {log}")));
         }
-        let id = bd::add(
-            &self.claude.project,
-            epic,
-            "Полный прогон эпика не проходит",
-            &words::whole(code, &plain(&tail), &log),
-        )?;
+        let id = bd::add(&self.claude.project, epic, "Полный прогон эпика не проходит", &words::whole(code, &log))?;
         self.board.put(&note, &(tries + 1))?;
         self.say(Some(epic), &format!("об ошибке полного прогона заведена {id}"));
         Ok(End::More)

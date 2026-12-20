@@ -302,7 +302,7 @@ fn verdict(code: Option<i32>) -> String {
 }
 
 /// Последние строки вывода.
-pub fn tail(log: &Path, most: usize) -> String {
+fn tail(log: &Path, most: usize) -> String {
     let all = fs::read(log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let lines: Vec<&str> = all.trim_end().lines().collect();
     lines[lines.len().saturating_sub(most)..].join("\n")

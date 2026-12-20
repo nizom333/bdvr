@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::finish::{Outside, tail};
+use crate::finish::Outside;
 use crate::proc::{self, Cmd};
 use crate::work::Work;
 
@@ -17,9 +17,6 @@ pub const SCRIPT: &str = ".bdv/final";
 /// Полный набор ai-getaway без браузера шёл 33 минуты [213.1.8, 20.12.2026].
 const TIME: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// Сколько последних строк вывода попадает в задачу об ошибке.
-const TAIL: usize = 60;
-
 /// Сколько раз начинать заново, если общую ветку сдвинули, пока шёл прогон.
 const RACES: usize = 3;
 
@@ -28,7 +25,6 @@ pub enum Whole {
     Passed,
     Failed {
         code: i32,
-        tail: String,
     },
     /// Не уложился в срок.
     Late,
@@ -48,7 +44,7 @@ impl Ending {
         for _ in 0..RACES {
             let tip = self.work.tip()?;
             let at = self.work.lay(&self.epic, &tip)?;
-            let whole = self.check(&at, out);
+            let whole = self.check(&tip, &at, out);
             if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at)) {
                 out.say(&format!("папка полного прогона осталась: {e:#}"));
             }
@@ -61,13 +57,21 @@ impl Ending {
         bail!("ветку {} всё время кто-то двигает", self.work.into)
     }
 
-    fn check(&self, at: &Path, out: &dyn Outside) -> Result<Whole> {
+    fn check(&self, tip: &str, at: &Path, out: &dyn Outside) -> Result<Whole> {
         if let Some(dir) = self.log.parent() {
             fs::create_dir_all(dir).with_context(|| format!("не создать {}", dir.display()))?;
         }
+        // Из самого коммита и вне папки прогона: там файл могли бы подменить.
+        let script = self.log.with_extension("sh");
+        fs::write(&script, self.work.read(tip, SCRIPT)?).context("не записать полный прогон")?;
         out.say("все задачи влиты: запускаю полный прогон");
-        let cmd =
-            Cmd { program: "sh".into(), args: vec![SCRIPT.into()], env: Vec::new(), dir: at.to_owned(), timeout: TIME };
+        let cmd = Cmd {
+            program: "sh".into(),
+            args: vec![script.display().to_string()],
+            env: Vec::new(),
+            dir: at.to_owned(),
+            timeout: TIME,
+        };
         let since = Instant::now();
         let code = proc::logged(&cmd, &self.log)?;
         let verdict = match code {
@@ -78,7 +82,7 @@ impl Ending {
         out.say(&format!("полный прогон {verdict}, {} мин", since.elapsed().as_secs().div_ceil(60)));
         Ok(match code {
             Some(0) => Whole::Passed,
-            Some(code) => Whole::Failed { code, tail: tail(&self.log, TAIL) },
+            Some(code) => Whole::Failed { code },
             None => Whole::Late,
         })
     }

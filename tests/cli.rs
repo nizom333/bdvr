@@ -257,8 +257,10 @@ fn epic_is_closed_after_the_full_run() {
     }
     let written = fs::read_to_string(s.root.join("written")).unwrap();
     assert_eq!(written.matches("reopen shop-5").count(), 2, "закрытым эпик выглядит только проверенный: {written}");
-    assert!(written.contains("с кодом 7") && written.contains("скидка: 0 вместо 5"), "{written}");
+    assert!(written.contains("с кодом 7") && !written.contains("скидка"), "{written}");
     assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("open"));
+    let log = written.split("последних строк: ").nth(1).and_then(|t| t.lines().next()).unwrap();
+    assert!(fs::metadata(log).is_ok(), "по этому пути агент найдёт вывод: {log}");
     assert_eq!(s.git(&["worktree", "list"]).lines().count(), 1, "папка прогона убрана");
 }
 

@@ -317,6 +317,11 @@ impl Work {
         Ok(!self.git(&self.project, &["ls-tree", "--name-only", &self.tip()?, "--", file])?.is_empty())
     }
 
+    /// Файл, каким он был в коммите.
+    pub fn read(&self, commit: &str, file: &str) -> Result<String> {
+        self.git(&self.project, &["cat-file", "blob", &format!("{commit}:{file}")])
+    }
+
     /// Раскладывает коммит в отдельную папку без ветки. Папку, которая осталась от прерванного
     /// прогона, заменяет: своего в ней ничего нет.
     pub fn lay(&self, epic: &str, commit: &str) -> Result<PathBuf> {

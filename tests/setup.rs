@@ -20,7 +20,7 @@ fn empty_project_is_not_ready() {
     let dir = tempfile::tempdir().unwrap();
     let r = setup::check(dir.path());
     assert!(!r.ready());
-    assert_eq!(kinds(&r), [Kind::NoTasks, Kind::NoGate, Kind::NoMap, Kind::NoVerify]);
+    assert_eq!(kinds(&r), [Kind::NoTasks, Kind::NoGate, Kind::NoFinal, Kind::NoMap, Kind::NoVerify]);
     let text = setup::prompt(&r, 2.5);
     assert!(text.contains("Stop: нет задач"));
     assert!(text.contains("budget of 2.5 US dollars") && !text.contains('{'), "сессия видит свой потолок");
@@ -32,6 +32,7 @@ fn counts_everything_a_session_gets_at_start() {
     let p = dir.path();
     fs::create_dir_all(p.join(".beads")).unwrap();
     write(p, ".bdv/check", "#!/bin/sh\n");
+    write(p, ".bdv/final", "#!/bin/sh\n");
     write(p, "CLAUDE.md", "@AGENTS.md\n\n# Проект\n\n```\n@not/a.file\n```\n");
     write(p, "AGENTS.md", "# Agents\n\nсм. @docs/more.md и @человек\n\n### Why bd?\n");
     write(p, "docs/more.md", "ещё\n");

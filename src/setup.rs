@@ -66,6 +66,8 @@ pub enum Level {
 pub enum Kind {
     NoTasks,
     NoGate,
+    /// Нет проверки всего эпика `.bdv/final`.
+    NoFinal,
     NoMap,
     TooLong,
     LongLine,
@@ -123,7 +125,9 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
         // Проверку слияния очередь берёт из общей ветки: незакоммиченной для неё нет.
         Kind::NoTasks | Kind::NoGate | Kind::NoProgram | Kind::GateLoose => Level::Stop,
         // Без инструкций каждая сессия выясняет команды проекта заново — это дорого, но работает.
-        Kind::NoMap | Kind::Drafts => Level::Fix,
+        // Без проверки эпика очередь закрывает его, не прогнав весь проект целиком: задачи
+        // проверены каждая отдельно, а вместе — нет.
+        Kind::NoMap | Kind::Drafts | Kind::NoFinal => Level::Fix,
         Kind::TooLong | Kind::Skills if over >= 1.0 => Level::Fix,
         // Заглавные IMPORTANT и MUST новые модели применяют шире, чем нужно: так в рекомендациях
         // Anthropic от 16.12.2026. Без скилла verify сессии нечем проверить работу запуском.
@@ -183,6 +187,14 @@ pub fn check(project: &Path) -> Report {
             1.0,
             "проверка слияния .bdv/check не закоммичена: в рабочих копиях задач её не будет".into(),
             "git add .bdv/check и коммит в общую ветку",
+        ));
+    }
+    if !project.join(".bdv/final").is_file() {
+        r.findings.push(found(
+            Kind::NoFinal,
+            1.0,
+            "нет проверки эпика .bdv/final: эпик закроется без прогона всего проекта".into(),
+            "скрипт с полным набором тестов; очередь запускает его один раз, когда влиты все задачи",
         ));
     }
     let drafts = drafts(project).len();

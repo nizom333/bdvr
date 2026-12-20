@@ -8,13 +8,15 @@ disable-model-invocation: true
 
 Task: $ARGUMENTS
 
-The session that builds a task tests what it understood, so it cannot see its own misreading. You write the checks now, from the task's acceptance criteria, before any code. `bdv worktree finish` runs them before the merge.
+The session that builds a task tests what it understood, so it cannot see its own misreading. You write the checks now, from the task's acceptance criteria, before any code. The queue runs them before the merge.
 
 Skip a task that is `complexity:simple`, a refactoring covered by existing tests, or something judged by eye (layout, wording). `bdv accept --help` is the source of truth for the command.
 
 ## 1. Choose what to check
 
 One check per acceptance criterion that a command can decide: usually 3-7 for a task. Cover the main behaviour and the awkward case the criteria name (empty, repeated, someone else's access).
+
+Give each check several inputs, not one: the example from the criterion, a neighbour of it (another wording, another case form, the other language the product speaks), and one input that must not pass. A builder closes a criterion with the single example it was given: in six reviews of finished tasks the test proved one phrase while its neighbours failed ("operator" was recognised and "manager" was not; a laugh counted as "yes").
 
 Use only names the task itself gives: its command, route or public method. A check that needs a name you would have to guess means the criterion is vague: put the name into the task's `Acceptance criteria` first (`bd update`), then check it. The builder reads the criteria, so the two of you agree on what is checked.
 

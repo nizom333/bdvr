@@ -17,6 +17,9 @@ use serde_json::Value;
 use crate::study::{self, Output, Part, Study, Tool};
 use crate::{pace, price};
 
+/// Программы, которые только читают файлы: по их доводам видно, что раздуло контекст.
+const READERS: [&str; 8] = ["cat", "sed", "head", "tail", "ls", "find", "wc", "nl"];
+
 /// Сколько знаков команды показывать.
 const COMMAND: usize = 100;
 
@@ -403,11 +406,20 @@ fn find(account: &Path, session: &str) -> Vec<PathBuf> {
     all
 }
 
-/// Начало команды, без перехода в папку: он есть почти у каждой.
+/// Команда для сводки, без перехода в папку: он есть почти у каждой. Сводка хранится дольше журнала,
+/// а в команде может быть ключ, поэтому целиком видна только первая команда чтения, у прочих — имя
+/// программы.
 fn short(command: &str) -> String {
     let line = command.lines().next().unwrap_or_default();
     let line = line.strip_prefix("cd ").and_then(|l| l.split_once("&& ")).map_or(line, |(_, rest)| rest);
-    line.trim().chars().take(COMMAND).collect()
+    let first = line.split([';', '|', '&']).next().unwrap_or_default().trim();
+    let assigned = |w: &&str| w.split_once('=').is_some_and(|(name, _)| !name.contains('/'));
+    let program = first.split_whitespace().find(|w| !assigned(w)).unwrap_or_default();
+    if first.starts_with(program) && READERS.contains(&program) {
+        first.chars().take(COMMAND).collect()
+    } else {
+        program.rsplit('/').next().unwrap_or_default().to_owned()
+    }
 }
 
 /// Вызов словами: описание команды, файл или имя инструмента.

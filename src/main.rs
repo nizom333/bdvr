@@ -899,7 +899,7 @@ impl World for Real {
             }
         }
         let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
-        // Пока задача не сделана, записанное только растёт: метку мог поменять агент.
+        // Записанное только растёт, даже у открытой заново: метку мог поменять агент.
         self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
@@ -1005,7 +1005,6 @@ impl World for Real {
 
     fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
         measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
-        self.board.put(&level_note(issue), &None::<Level>)?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
         let micros = runs.iter().filter(|r| r.issue == issue).map(|r| r.total.spend.micros).sum();

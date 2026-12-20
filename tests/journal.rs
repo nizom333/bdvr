@@ -183,3 +183,34 @@ fn shows_where_the_requests_went() {
     assert_eq!(s.tools["Bash"], Tool { calls: 2, failed: 0 });
     assert_eq!(s.biggest[0], Output { what: "cat big.php".into(), chars: 5000, request: 1 });
 }
+
+#[test]
+fn keys_from_commands_are_not_kept() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let commands = [
+        ("TOKEN=s3cret curl -H 'Authorization: s3cret' https://x", "curl"),
+        ("cd /p && /usr/bin/mysql -ps3cret shop", "mysql"),
+        ("sed -n '1,9p' a.php; curl -u me:s3cret https://x", "sed -n '1,9p' a.php"),
+    ];
+    for (n, (command, _)) in commands.iter().enumerate() {
+        let part = json!({"type": "tool_use", "id": format!("c{n}"), "name": "Bash", "input": {"command": command}});
+        let usage = json!({"input_tokens": 1, "output_tokens": 1});
+        let message = json!({"id": format!("m{n}"), "model": "claude-sonnet-5-5", "content": [part], "usage": usage});
+        add(
+            &path,
+            &(json!({"type": "assistant", "timestamp": "2026-12-20T00:00:01Z", "message": message}).to_string() + "\n"),
+        );
+        let result = json!({"type": "tool_result", "tool_use_id": format!("c{n}"), "content": "я".repeat(9 - n)});
+        add(
+            &path,
+            &(json!({"type": "user", "timestamp": "2026-12-20T00:00:02Z", "message": {"content": [result]}})
+                .to_string()
+                + "\n"),
+        );
+    }
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    let kept: Vec<_> = j.study().biggest.into_iter().map(|o| o.what).collect();
+    assert_eq!(kept, commands.map(|(_, what)| what));
+}

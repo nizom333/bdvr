@@ -40,8 +40,14 @@ case "$*" in *findings*)
 esac
 if [ "$1" = -p ]; then
   echo rate >> "$STAND/rates"
-  risky=false; level=hard; [ -e "$STAND/risky" ] && { risky=true; level=medium; }
-  echo "{\"structured_output\":{\"tasks\":[{\"id\":\"shop-1\",\"level\":\"simple\",\"risky\":$risky},{\"id\":\"shop-2\",\"level\":\"$level\",\"risky\":$risky}]},\"total_cost_usd\":0.03}"; exit
+  risky=false; hard=hard; [ -e "$STAND/risky" ] && { risky=true; hard=medium; }
+  tasks=
+  for id in $(grep -o '"id":"shop-[0-9]*"' | cut -d'"' -f4); do
+    level=simple; [ "$id" = shop-2 ] && level=$hard
+    tasks="$tasks${tasks:+,}{\"id\":\"$id\",\"level\":\"$level\",\"risky\":$risky}"
+  done
+  [ -e "$STAND/mute" ] && tasks=
+  echo "{\"structured_output\":{\"tasks\":[$tasks]},\"total_cost_usd\":0.03}"; exit
 fi
 if [ "$1" = stop ]; then
   echo "$2" >> "$STAND/stops"
@@ -251,7 +257,7 @@ fn risky_task_is_looked_at_whatever_its_level() {
         assert!(out.status.success(), "{}", text(&out));
         assert_eq!(fs::read_to_string(s.root.join("rates")).unwrap(), "rate\n", "обе оценены за один раз");
         let looked = |id: &str| text(&out).contains(&format!("{id}: взгляд со стороны, 1 из 2"));
-        (looked("shop-1"), looked("shop-2"), text(&out), fs::read_to_string(s.root.join("written")).unwrap())
+        (looked("shop-1"), looked("shop-2"), text(&out), fs::read_to_string(s.root.join("written")).unwrap_or_default())
     };
     // Свою метку агент снял, а посмотрели всё равно. Сложность, которую поставил человек, не тронута.
     let (first, second, said, written) = run("risky", &["risky"]);
@@ -260,9 +266,12 @@ fn risky_task_is_looked_at_whatever_its_level() {
     assert!(written.starts_with(labels), "{written}");
     // До запуска метку снял человек: она не возвращается.
     let (first, second, said, _) = run("calm", &["risky", "calm"]);
-    assert!(first && !second, "{said}");
+    assert!(first && !second && said.contains("shop-2: метку risk:high сняли"), "{said}");
     let (first, second, said, _) = run("safe", &[]);
-    assert!(!first && second, "спокойная простая — нет, сложная — да: {said}");
+    assert!(!first && second && !said.contains("сняли"), "спокойная простая — нет, сложная — да: {said}");
+    // Оценка не ответила: риск неизвестен, и это не повод не смотреть.
+    let (first, second, said, _) = run("mute", &["mute"]);
+    assert!(first && second && said.contains("о shop-1 ничего не сказано"), "{said}");
 }
 
 #[test]

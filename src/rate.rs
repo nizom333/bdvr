@@ -65,6 +65,17 @@ pub fn risky(is: &Issue) -> bool {
     is.labels.iter().any(|l| l == RISK)
 }
 
+/// Что доска помнит о риске задачи. Нет записи — он неизвестен, и работу смотрят, как рискованную.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    Low,
+    /// Оценена рискованной и ещё не запущена: метку может снять человек.
+    High,
+    /// Запущена рискованной: снятая метка взгляд уже не отменяет.
+    Started,
+}
+
 /// Что оценщик сказал о задаче.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Rated {

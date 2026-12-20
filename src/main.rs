@@ -25,7 +25,7 @@ use bdvr::journal::{Journal, Pulse};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
 use bdvr::proc::{self, Cmd};
-use bdvr::rate::{self, Level, Rated};
+use bdvr::rate::{self, Level, Rated, Risk};
 use bdvr::review::{self, Finding, Look, Seen};
 use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
@@ -51,7 +51,7 @@ fn level_note(issue: &str) -> String {
     format!("level {issue}")
 }
 
-/// Запись доски: риск задачи уже оценили; `true` — её запустили рискованной.
+/// Запись доски: риск задачи.
 fn risk_note(issue: &str) -> String {
     format!("risk {issue}")
 }
@@ -916,8 +916,7 @@ impl Real {
         self.board.note::<Option<Level>>(&level_note(issue)).ok().flatten().flatten()
     }
 
-    /// Запускали ли задачу рискованной; `None` — её риск ещё не оценивали.
-    fn risk(&self, issue: &str) -> Option<bool> {
+    fn risk(&self, issue: &str) -> Option<Risk> {
         self.board.note(&risk_note(issue)).ok().flatten()
     }
 
@@ -936,7 +935,7 @@ impl Real {
 
     /// Узнаёт сложность и риск задачи `issue` и заодно остальных неоценённых задач очереди: одна
     /// короткая сессия читает, метки ставим мы. Что поставил человек, не меняем.
-    fn rate(&mut self, issue: &str) -> Result<Option<Rated>> {
+    fn rate(&mut self, issue: &str) -> Result<Rated> {
         let all = bd::list(&self.claude.project)?;
         let forest = Forest::new(all);
         let set = forest.set(&self.target).map(|s| s.0).unwrap_or_default();
@@ -964,13 +963,14 @@ impl Real {
                     bd::label(&self.claude.project, &is.id, rate::RISK)?;
                     risky.push(is.id.as_str());
                 }
-                self.board.put(&risk_note(&is.id), &false)?;
+                let risk = if new.risky { Risk::High } else { Risk::Low };
+                self.board.put(&risk_note(&is.id), &risk)?;
             }
         }
         let risky =
             if risky.is_empty() { String::new() } else { format!(", рискованные: {}", risky.join(", ")) };
         self.say(None, &format!("задачи оценены: {}{risky}, ${cost:.2}", rated.len()));
-        Ok(rated.get(issue).copied())
+        rated.get(issue).copied().with_context(|| format!("оценка сложности: о {issue} ничего не сказано"))
     }
 
     fn show_first(&self, forest: &Forest, target: &Target) -> Result<ExitCode> {
@@ -1011,8 +1011,8 @@ impl World for Real {
             let known = self.risk(&is.id).is_some();
             match self.rate(&is.id) {
                 Ok(rated) => {
-                    level = level.or(rated.map(|r| r.level));
-                    risky |= !known && rated.is_some_and(|r| r.risky);
+                    level = level.or(Some(rated.level));
+                    risky |= !known && rated.risky;
                 }
                 Err(e) => {
                     self.unrated = true;
@@ -1024,7 +1024,11 @@ impl World for Real {
         // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
         self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;
         if risky {
-            self.board.put(&risk_note(&is.id), &true)?;
+            self.board.put(&risk_note(&is.id), &Risk::Started)?;
+        } else if self.risk(&is.id) == Some(Risk::High) {
+            // Метку мог снять и агент другой задачи: человек должен об этом узнать.
+            self.board.put(&risk_note(&is.id), &Risk::Low)?;
+            self.say(Some(&is.id), words::CALMED);
         }
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
@@ -1049,7 +1053,7 @@ impl World for Real {
             accept: self.accept.clone(),
             logs: self.board.checks(&is.id),
             agreed,
-            review: hard || rate::risky(is) || self.risk(&is.id) == Some(true),
+            review: hard || rate::risky(is) || self.risk(&is.id) != Some(Risk::Low),
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let hands = Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone() };

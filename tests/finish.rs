@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -186,6 +187,34 @@ fn new_code_goes_to_the_agent_only_when_it_touched_the_same_files() {
     p.shared(&[("b.txt", "чужое\n"), ("README.md", "1\n2\n3\n4\n5\n6\nсемь\n")]);
     assert_eq!(p.finish(), Ok(()), "файлов задачи он не задел");
     assert_eq!((p.rel("m.txt"), p.rel("b.txt")), ("один\n2\n3\n4\n5\n6\nсемь".into(), "чужое".into()));
+}
+
+#[test]
+fn code_merged_by_others_meanwhile_is_not_lost() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    p.shared(&[("b.txt", "чужое\n")]);
+    // Сразу после слияния в общую ветку попадает ещё один коммит.
+    let hook = p.main().join(".git/hooks/post-merge");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let body = "#!/bin/sh\nonce=$(git rev-parse --git-common-dir)/once\n[ -e \"$once\" ] && exit\ntouch \"$once\"\n\
+        git update-ref refs/heads/rel \"$(git commit-tree -p rel -m успел 'rel^{tree}')\"\n";
+    fs::write(&hook, body).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(p.finish(), Ok(()));
+    assert!(p.main().join(".git/once").exists(), "гонка случилась");
+    assert!(git(&p.main(), &["log", "--format=%s", "rel"]).contains("успел"));
+    assert_eq!((p.rel("a.txt"), p.rel("b.txt")), ("2".into(), "чужое".into()));
+}
+
+#[test]
+fn shared_branch_moves_only_to_work_that_contains_it() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    p.shared(&[("b.txt", "чужое\n")]);
+    let tips = p.work().tips("t-1").unwrap();
+    assert_eq!(p.work().forward(&tips), Ok(false));
+    assert_eq!(p.rel("b.txt"), "чужое");
 }
 
 #[test]

@@ -135,9 +135,13 @@ impl Work {
         }
         let both = self.both(&tips)?;
         let text = format!("Merge branch '{}' into {branch}", self.into);
-        let merge = self.raw(&at, &["merge", "-q", "-m", &text, &format!("refs/heads/{}", self.into)])?;
+        let merge = self.raw(&at, &["merge", "-q", "-m", &text, &tips.into])?;
         if merge.code == Some(0) {
-            return if both.is_empty() { Ok(self.tips(issue)?) } else { Err(Flaw::NewCode { files: both.join(", ") }) };
+            if !both.is_empty() {
+                return Err(Flaw::NewCode { files: both.join(", ") });
+            }
+            // Общая ветка — та, что влита: за это время её могли сдвинуть, и `forward` это увидит.
+            return Ok(Tips { task: self.tips(issue)?.task, into: tips.into });
         }
         if self.merging(&at)? {
             return Err(Flaw::Conflict { files: self.unmerged(&at)? });
@@ -262,7 +266,9 @@ impl Work {
             let now = work.git(&work.project, &["rev-parse", "--verify", &format!("refs/heads/{}", work.into)])?;
             Ok(now.trim() != tips.into)
         };
-        if moved(self)? {
+        // Без кода общей ветки работа стёрла бы то, что влили другие.
+        let whole = self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.into, &tips.task])?;
+        if !whole || moved(self)? {
             return Ok(false);
         }
         let Some(open) = open else {

@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::engine::Queue;
-use crate::journal::{Journal, Spend, report};
+use crate::journal::{Journal, Spend};
 use crate::study::Study;
 
 /// Версия таблиц. Доску другой версии не открываем: молча испортить чужую хуже, чем отказать.
@@ -109,7 +109,7 @@ impl From<&Journal> for Total {
             compactions: j.compactions(),
             spend: j.spend(),
             study: j.study(),
-            report: j.steps().last().map(|s| report(&s.text).to_owned()).unwrap_or_default(),
+            report: j.report(),
         }
     }
 }

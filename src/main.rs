@@ -1174,6 +1174,10 @@ impl World for Real {
         }
     }
 
+    fn guarded(&mut self, agent: &Agent) -> bool {
+        agent.pid.is_some_and(|pid| proc::under(pid, light::GUARD))
+    }
+
     fn overloaded(&mut self) -> bool {
         machine::overloaded()
     }

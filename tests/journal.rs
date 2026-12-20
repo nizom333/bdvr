@@ -133,6 +133,36 @@ fn ready_is_the_last_word_of_the_session_itself() {
     assert!(!ready(&result(7, "c1", false)));
 }
 
+/// Проверка безопасности будит сессию уже после отчёта, и READY в ответе ей часто забывают.
+#[test]
+fn an_answer_to_a_notice_does_not_undo_the_report() {
+    let text = |sec, id, text: &str| says(sec, id, &json!({"type": "text", "text": text}), 1);
+    let call = says(4, "m3", &json!({"type": "tool_use", "id": "c1", "name": "Bash", "input": {}}), 1);
+    let said = |text: &str| {
+        let r = json!({"type": "user", "timestamp": "2026-12-20T00:00:02Z", "message": {"content": text}});
+        format!("{r}\n")
+    };
+    let notice = said("<task-notification>дыра</task-notification>");
+    let done = text(1, "m1", "Сделал.\nREADY");
+    let seen = text(3, "m2", "Так велела задача.");
+    let error = seen.replacen('{', r#"{"isApiErrorMessage":true,"#, 1);
+    let read = |lines: &[&str]| {
+        let dir = TempDir::new().unwrap();
+        add(&file(&dir, "p"), &lines.concat());
+        let mut j = Journal::default();
+        j.read(dir.path(), ID);
+        (j.pulse().unwrap().ready, j.report())
+    };
+    assert_eq!(read(&[&done, &notice, &notice, &seen]), (true, "Сделал.\n\nТак велела задача.".into()));
+    assert!(!read(&[&done, &notice]).0, "ещё не ответила");
+    assert!(!read(&[&done, &notice, &error]).0, "отказ API — не ответ");
+    assert!(!read(&[&done, &notice, &seen, &call, &seen]).0, "взялась исправлять — сдаёт заново");
+    assert!(!read(&[&done, &said("Исправь"), &seen]).0);
+    assert!(!read(&[&seen, &notice, &seen]).0, "и до уведомления не было готово");
+    let fixed = text(5, "m4", "Исправил.\nREADY");
+    assert_eq!(read(&[&done, &notice, &seen, &call, &fixed]), (true, "Исправил.".into()));
+}
+
 #[test]
 fn shows_where_the_requests_went() {
     let dir = TempDir::new().unwrap();

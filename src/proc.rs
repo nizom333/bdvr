@@ -53,6 +53,35 @@ pub fn alive(pid: u32) -> bool {
     Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
+/// Есть ли среди потомков процесса `pid` команда, в строке запуска которой встречается `what`.
+pub fn under(pid: u32, what: &str) -> bool {
+    let Ok(list) = Command::new("ps").args(["-axwwo", "pid=,ppid=,command="]).output() else { return false };
+    let list = String::from_utf8_lossy(&list.stdout).into_owned();
+    let all: Vec<(u32, u32, &str)> = list
+        .lines()
+        .filter_map(|l| {
+            let (pid, rest) = l.trim_start().split_once(' ')?;
+            let (parent, command) = rest.trim_start().split_once(' ')?;
+            Some((pid.parse().ok()?, parent.parse().ok()?, command))
+        })
+        .collect();
+    let mut family = vec![pid];
+    let mut at = 0;
+    while let Some(&parent) = family.get(at) {
+        for (child, _, command) in all.iter().filter(|(_, p, _)| *p == parent) {
+            if command.contains(what) {
+                return true;
+            }
+            // Процесс 0 у некоторых систем — родитель самому себе.
+            if !family.contains(child) {
+                family.push(*child);
+            }
+        }
+        at += 1;
+    }
+    false
+}
+
 /// Выполняет команду и возвращает её stdout. Ошибка несёт первую строку stderr.
 pub fn run(c: &Cmd) -> Result<String> {
     let done = output(c)?;
@@ -143,4 +172,26 @@ fn collect(rx: &Receiver<Vec<u8>>) -> String {
 
 pub fn first_line(s: &str) -> Option<&str> {
     s.lines().map(str::trim).find(|l| !l.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_command_among_descendants_only() {
+        let mut child =
+            Command::new("sh").args(["-c", "sh -c 'sleep 30; :' bdvr-marker; :"]).process_group(0).spawn().unwrap();
+        // Внук появляется не сразу.
+        let since = Instant::now();
+        while !under(child.id(), "bdvr-marker") && since.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(under(std::process::id(), "sleep 30"), "внук виден");
+        assert!(!under(child.id(), "нет такой команды"));
+        let group = format!("-{}", child.id());
+        Command::new("kill").args(["-KILL", "--", &group]).status().unwrap();
+        child.wait().unwrap();
+        assert!(!under(std::process::id(), "bdvr-marker"), "убитых нет");
+    }
 }

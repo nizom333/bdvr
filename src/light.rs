@@ -71,6 +71,16 @@ const CACHE: &str = "5m";
 /// Плагины, которые остаются всегда: защитные хуки.
 const KEEP: [&str; 1] = ["security-guidance"];
 
+/// Процесс, которым `security-guidance` проверяет коммит. Он живёт внутри сессии до полутора минут
+/// после READY и умирает вместе с ней [проба 20.12.2026: закрытая сразу сессия не узнала ни об одной
+/// из шести дыр, дождавшаяся — обо всех].
+pub const GUARD: &str = "security_reminder_hook.py";
+
+/// Встроенный в Claude Code плагин с графиками. Его инструмент то есть, то нет: в побудке
+/// ai-getaway-213.1.13 он не успел подняться, начало запроса изменилось, и 145 тысяч токенов
+/// записались в кеш заново.
+const CHARTS: &str = "cc-plugin-easel@builtin";
+
 /// Наш скилл, которым начинается сессия. `None` — команда чужая: что ей нужно, неизвестно.
 pub fn own_skill(prompt: &str) -> Option<&str> {
     let name = prompt.strip_prefix('/')?.split_whitespace().next()?;
@@ -146,6 +156,7 @@ fn idle(account: &Path, project: &Path, prompt: &str) -> Option<Idle> {
         .collect();
     let plugins: BTreeMap<_, _> = on
         .into_iter()
+        .chain([CHARTS.to_owned()])
         .filter(|p| !keep.iter().any(|k| k == short(p)) && !own.contains(p))
         .map(|p| (p, false))
         .collect();

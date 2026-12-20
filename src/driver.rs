@@ -65,6 +65,8 @@ pub trait World {
     fn finished(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Закрыть сессию, которая пока не нужна: она держит память.
     fn retire(&mut self, session: &str) -> Result<()>;
+    /// Идёт ли ещё проверка безопасности того, что закоммитила сессия.
+    fn guarded(&mut self, agent: &Agent) -> bool;
     fn overloaded(&mut self) -> bool;
     /// Не давать компьютеру уснуть — или больше не мешать.
     fn keep_awake(&mut self, on: bool);
@@ -165,6 +167,9 @@ struct Eyes {
     agents: Option<Vec<Agent>>,
     agents_at: Timestamp,
     pulses: HashMap<String, Pulse>,
+    /// Закончившие ход сессии, чьи коммиты проверяют на безопасность; `false` — проверка
+    /// только что закончилась, и её слов в журнале может ещё не быть.
+    guards: HashMap<String, bool>,
     limits: Limits,
     limits_at: Timestamp,
     awake: Timestamp,
@@ -188,6 +193,7 @@ impl Eyes {
             agents: Some(world.agents().context("без списка сессий очередь не запускается")?),
             agents_at: now,
             pulses: HashMap::new(),
+            guards: HashMap::new(),
             limits: Limits::default(),
             limits_at: Timestamp::MIN,
             awake: now,
@@ -197,6 +203,7 @@ impl Eyes {
             failed: HashMap::new(),
         };
         eyes.read_pulses(world, queue);
+        eyes.read_guards(world, queue);
         eyes.read_limits(world);
         Ok(eyes)
     }
@@ -239,6 +246,23 @@ impl Eyes {
         self.pulses = sessions.into_iter().filter_map(|s| world.pulse(&s).map(|p| (s, p))).collect();
     }
 
+    fn read_guards(&mut self, world: &mut impl World, queue: &Queue) {
+        let mut guards = HashMap::new();
+        for job in &queue.jobs {
+            let mine = |a: &&Agent| Some(&a.id) == job.session.as_ref() && a.state() == State::Done;
+            let Some(agent) = self.agents.iter().flatten().find(mine) else { continue };
+            let before = self.guards.get(&agent.id);
+            let runs = world.guarded(agent);
+            if runs && before.is_none() {
+                world.say(Some(&job.issue), "агент закончил: жду проверку безопасности его коммита");
+            }
+            if runs || before == Some(&true) {
+                guards.insert(agent.id.clone(), runs);
+            }
+        }
+        self.guards = guards;
+    }
+
     fn read_limits(&mut self, world: &mut impl World) {
         self.limits_at = world.now();
         let answer = world.limits();
@@ -259,6 +283,7 @@ impl Eyes {
         if stale {
             self.read_agents(world);
             self.read_pulses(world, queue);
+            self.read_guards(world, queue);
             self.tell_quiet(world, queue);
         }
         stale
@@ -542,6 +567,7 @@ impl Eyes {
             alone: opt.alone,
             unmerged,
             pulses: self.pulses.clone(),
+            guarded: self.guards.keys().cloned().collect(),
             awake: self.awake,
             cap: opt.cap,
         }

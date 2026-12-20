@@ -59,6 +59,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         alone: false,
         unmerged: HashSet::new(),
         pulses: HashMap::new(),
+        guarded: HashSet::new(),
         awake: t(0),
         cap: 40_000_000,
     }

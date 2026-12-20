@@ -214,7 +214,7 @@ pub fn study(t: &Total) -> Vec<String> {
         None => "файлы не правила".into(),
     });
     if s.after.requests > 0 {
-        out.push(format!("впустую, уже после READY: {}", part(&s.after)));
+        out.push(format!("после READY, без просьбы очереди: {}", part(&s.after)));
     }
     if s.helpers.requests > 0 {
         out.push(format!("субагенты: {}", part(&s.helpers)));

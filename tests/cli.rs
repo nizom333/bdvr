@@ -418,7 +418,8 @@ fn light_start_turns_personal_plugins_off() {
     let out = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
     assert!(out.contains(r#""skillOverrides":{"notes":"off"}"#), "скилл проекта и наш остаются: {out}");
     assert!(
-        out.contains(r#""enabledPlugins":{"design@m":false}"#) && out.contains(r#""Bash(git -C * push *)""#),
+        out.contains(r#""enabledPlugins":{"cc-plugin-easel@builtin":false,"design@m":false}"#)
+            && out.contains(r#""Bash(git -C * push *)""#),
         "{out}"
     );
     assert!(out.contains("disableBundledSkills"), "{out}");

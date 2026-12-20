@@ -72,6 +72,8 @@ struct Fake {
     lost: bool,
     /// Чем отвечает проверка целого; дальше всё готово.
     ends: Vec<End>,
+    /// Сколько секунд после конца хода идёт проверка безопасности, а потом нашла ли она что-то.
+    guard: Option<(i64, bool)>,
 }
 
 const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
@@ -106,6 +108,7 @@ impl Fake {
             checks: 0,
             lost: false,
             ends: Vec::new(),
+            guard: None,
         }
     }
 
@@ -288,6 +291,22 @@ impl World for Fake {
         self.retired.push(session.to_owned());
         Ok(())
     }
+    fn guarded(&mut self, agent: &Agent) -> bool {
+        let Some((secs, finds)) = self.guard else { return false };
+        let pulse = self.pulses.get_mut(&agent.id).unwrap();
+        if self.now.duration_since(pulse.last).as_secs() < secs {
+            return true;
+        }
+        // Слова проверки попадают в журнал чуть позже, чем она заканчивается.
+        if finds {
+            pulse.ready = false;
+            for (a, since) in self.agents.iter_mut().filter(|(a, _)| a.id == agent.id) {
+                (a.state, *since) = ("working".into(), self.now);
+            }
+        }
+        self.guard = None;
+        false
+    }
     fn overloaded(&mut self) -> bool {
         false
     }
@@ -316,6 +335,31 @@ fn finished_set_is_checked_as_a_whole() {
     engine.resume();
     assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Finished);
     assert_eq!(w.launches, 1);
+}
+
+/// Закрытая сессия уносит с собой идущую проверку безопасности и всё, что та нашла бы.
+#[test]
+fn work_waits_for_the_security_review_of_its_commit() {
+    let waits = |w: &Fake| w.said.iter().filter(|s| s.contains("проверку безопасности")).count();
+
+    let mut w = Fake::new(&[Plan::Ready]);
+    w.guard = Some((60, false));
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert!((90..110).contains(&w.secs()), "{}", w.secs());
+    assert_eq!((w.checks, w.wakes, waits(&w)), (1, 0, 1));
+
+    // Нашла: агент исправляет и сдаёт снова, и вливается уже исправленное.
+    let mut w = Fake::new(&[Plan::Ready]);
+    w.guard = Some((60, true));
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert!((120..145).contains(&w.secs()), "{}", w.secs());
+    assert_eq!((w.checks, w.wakes), (1, 0));
+
+    // Зависшая не держит работу вечно.
+    let mut w = Fake::new(&[Plan::Ready]);
+    w.guard = Some((10 * 3600, false));
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert!((330..350).contains(&w.secs()), "{}", w.secs());
 }
 
 #[test]

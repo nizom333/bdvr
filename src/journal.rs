@@ -134,6 +134,8 @@ pub struct Journal {
     halt: Option<Halt>,
     /// Последние слова сессии — отчёт с `READY`.
     ready: bool,
+    /// После отчёта пришло уведомление, и сессия с тех пор ничего не делала.
+    noted: bool,
 }
 
 /// Последняя строка отчёта, которой сессия объявляет работу готовой. Без неё замолчавшая на
@@ -145,7 +147,7 @@ fn says_ready(text: &str) -> bool {
 }
 
 /// Отчёт без служебной строки.
-pub fn report(text: &str) -> &str {
+fn report(text: &str) -> &str {
     if says_ready(text) { text.rsplit_once('\n').map_or("", |(report, _)| report.trim_end()) } else { text }
 }
 
@@ -219,20 +221,24 @@ impl Journal {
         if r["type"] == "user" || r["type"] == "assistant" {
             self.halt = (r["isApiErrorMessage"] == true).then(|| halt(r, at));
         }
-        // Новое сообщение сессии: прежнее «готово» было о прежней работе.
-        self.ready &= !(r["type"] == "user" && message["content"].is_string());
-        // Уведомление самой программы — не просьба продолжать.
-        if r["type"] == "user" && message["content"].as_str().is_some_and(|t| !t.starts_with("<task-notification>")) {
-            self.over = false;
+        if let Some(text) = message["content"].as_str().filter(|_| r["type"] == "user") {
+            // Уведомление самой программы — не просьба продолжать.
+            let notice = text.starts_with("<task-notification>");
+            self.over &= notice;
+            self.noted = notice && (self.ready || self.noted);
+            // Прежнее «готово» было о прежней работе.
+            self.ready = false;
         }
+        // Отказ API — не ответ на уведомление.
+        self.noted &= r["isApiErrorMessage"] != true;
         for part in message["content"].as_array().into_iter().flatten() {
             match part["type"].as_str() {
                 Some("text") if r["type"] == "user" => self.ready = false,
                 Some("text") if r["type"] == "assistant" => {
                     let text = part["text"].as_str().unwrap_or_default().trim();
                     if !text.is_empty() {
-                        self.ready = says_ready(text);
-                        self.over |= self.ready;
+                        self.over |= says_ready(text);
+                        self.ready = says_ready(text) || self.noted;
                         self.steps.push(Step { at, until: at, text: text.to_owned(), calls: 0, failed: 0 });
                     }
                 }
@@ -244,7 +250,7 @@ impl Journal {
     }
 
     fn begin(&mut self, at: Timestamp, part: &Value) {
-        self.ready = false;
+        (self.ready, self.noted) = (false, false);
         if self.steps.is_empty() {
             self.steps.push(Step { at, until: at, text: String::new(), calls: 0, failed: 0 });
         }
@@ -302,6 +308,13 @@ impl Journal {
 
     pub fn steps(&self) -> &[Step] {
         &self.steps
+    }
+
+    /// Чем сессия закончила: отчёт и всё, что она сказала после него.
+    pub fn report(&self) -> String {
+        let last = self.steps.len().saturating_sub(1);
+        let from = self.steps.iter().rposition(|s| says_ready(&s.text)).filter(|_| self.ready).unwrap_or(last);
+        self.steps[from.min(self.steps.len())..].iter().map(|s| report(&s.text)).collect::<Vec<_>>().join("\n\n")
     }
 
     pub fn calls(&self) -> &[Call] {

@@ -493,9 +493,10 @@ impl Eyes {
 
     fn view(&self, world: &mut impl World, queue: &Queue, opt: Options, later: HashSet<String>) -> View<'_> {
         let idle = self.agents.iter().flatten().filter(|a| a.state() == State::Done && !ours(queue, &a.id));
-        let ids = queue.jobs.iter().map(|j| &j.issue).chain(queue.parked.iter().map(|p| &p.issue));
-        // Начатую узнаём по запуску: сессия могла и потеряться, а код остаться.
-        let begun = ids.filter(|id| queue.launches.contains_key(*id) && !queue.merged.contains(*id));
+        // Очередь не начинала только те, у которых нашлась чужая сессия.
+        let parked = queue.parked.iter().filter(|p| p.why != Why::HasSession).map(|p| &p.issue);
+        let ids = queue.jobs.iter().map(|j| &j.issue).chain(parked);
+        let begun = ids.filter(|id| !queue.merged.contains(*id));
         let closed = begun.filter(|id| self.forest.get(id).is_some_and(Issue::closed));
         // Git не ответил — считаем, что код не дошёл: лучше лишний раз спросить.
         let unmerged = closed.filter(|id| !world.landed(id).unwrap_or(false)).cloned().collect();

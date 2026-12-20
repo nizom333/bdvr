@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use bdvr::board::Demand;
 use bdvr::claude::Agent;
 use bdvr::driver::{self, Options, Outcome, World};
-use bdvr::engine::{Engine, Pause, Queue, Why, Words};
+use bdvr::engine::{Engine, MAX_NUDGES, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
@@ -25,6 +25,8 @@ enum Plan {
     Closes,
     /// Первый раз заканчивает, не закрыв; после продолжения закрывает.
     ClosesWhenWoken,
+    /// Закрывает, только когда её вернул человек: «продолжай» очереди не помогают.
+    ClosesAfterRetry,
     /// Всегда заканчивает, не закрыв.
     NeverCloses,
     /// Открывает диалог; на пятой минуте человек ответил в самой сессии.
@@ -116,6 +118,7 @@ impl Fake {
             let closes = match self.plans[n] {
                 Plan::Closes => true,
                 Plan::ClosesWhenWoken => self.wakes > 0,
+                Plan::ClosesAfterRetry => self.wakes > MAX_NUDGES as usize,
                 Plan::NeverCloses | Plan::Ready => false,
                 Plan::Asks => age >= SignedDuration::from_mins(5),
                 Plan::Questions => self.words.iter().any(|w| matches!(w, Words::Answer(_) | Words::Hint)),
@@ -469,6 +472,12 @@ fn closed_past_the_queue_without_its_code_stops_the_queue() {
     let (out, q) = w.run(1);
     assert_ne!(out, Outcome::Finished);
     assert_eq!((q.pause, w.launches), (Some(Pause::Unmerged { issue: "t-0".into() }), 1));
+    // Вернули отложенную — счётчики обнулились, но начатой она быть не перестала.
+    let mut w = Fake::new(&[Plan::ClosesAfterRetry, Plan::Hangs]);
+    w.lost = true;
+    w.demands = vec![(1200, Demand::Retry { issue: "t-0".into() })];
+    let (_, q) = w.run(1);
+    assert_eq!((q.pause, w.demands.len()), (Some(Pause::Unmerged { issue: "t-0".into() }), 0));
     let mut w = Fake::new(&[Plan::Ready]);
     w.lost = true;
     assert_eq!(w.run(1).0, Outcome::Finished, "своё слияние очередь помнит");

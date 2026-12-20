@@ -282,6 +282,17 @@ fn fewer_tests_need_a_persons_word() {
 }
 
 #[test]
+fn exit_is_not_a_skipped_test() {
+    let p = Project::new();
+    p.task(&[
+        ("tests/help.php", "if ($bad) {\n    exit(1);\n}\n"),
+        ("tests/b.test.js", "  xit('цена', f);\nxit('x')\n"),
+    ]);
+    let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
+    assert_eq!(tests, ["tests/b.test.js: xit('цена', f);", "tests/b.test.js: xit('x')"]);
+}
+
+#[test]
 fn cut_tests_cannot_be_hidden() {
     let p = Project::new();
     p.shared(&[

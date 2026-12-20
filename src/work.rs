@@ -16,20 +16,21 @@ use crate::rules;
 const DEPS: [&str; 2] = ["vendor", "node_modules"];
 
 /// Знаки того, что тест пропущен, а не починен.
-const SKIPS: [&str; 12] = [
+const SKIPS: [&str; 10] = [
     "markTestSkipped",
     "markTestIncomplete",
     "->skip(",
     "->todo(",
     ".skip(",
     ".only(",
-    "xit(",
-    "xdescribe(",
     "t.Skip(",
     "#[ignore",
     "@pytest.mark.skip",
     "@Disabled",
 ];
+
+/// То же, но отдельным словом: `xit(` есть и в `exit(`.
+const SKIP_WORDS: [&str; 2] = ["xit(", "xdescribe("];
 
 /// Сколько байт изменений показывать из одного файла и всего: длиннее бывают списки версий и
 /// созданные программой файлы.
@@ -186,7 +187,7 @@ impl Work {
             for line in diff.lines().skip_while(|l| !l.starts_with("@@")) {
                 if let Some(hunk) = line.strip_prefix("@@") {
                     test = hunk.split_once("@@").map_or("", |(_, test)| test.trim());
-                } else if let Some(added) = line.strip_prefix('+').filter(|l| SKIPS.iter().any(|s| l.contains(s))) {
+                } else if let Some(added) = line.strip_prefix('+').filter(|l| skips(l)) {
                     let place = if test.is_empty() { String::new() } else { format!(" (в {test})") };
                     cut.push(format!("{new}: {}{place}", added.trim()));
                 }
@@ -418,6 +419,12 @@ fn clone(from: &Path, to: &Path) -> Result<()> {
         timeout: Duration::from_secs(120),
     })
     .map(drop)
+}
+
+/// Выключает ли строка тест.
+fn skips(line: &str) -> bool {
+    let word = |at: usize| !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+    SKIPS.iter().any(|s| line.contains(s)) || SKIP_WORDS.iter().any(|s| line.match_indices(s).any(|(at, _)| word(at)))
 }
 
 /// Похож ли путь на тест: по имени папки или файла.

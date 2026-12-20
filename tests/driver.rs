@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use bdvr::board::Demand;
 use bdvr::claude::Agent;
-use bdvr::driver::{self, Options, Outcome, World};
+use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::engine::{Engine, MAX_NUDGES, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
@@ -70,6 +70,8 @@ struct Fake {
     checks: usize,
     /// Код закрытых задач не дошёл до общей ветки.
     lost: bool,
+    /// Чем отвечает проверка целого; дальше всё готово.
+    ends: Vec<End>,
 }
 
 const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
@@ -103,6 +105,7 @@ impl Fake {
             checking: Vec::new(),
             checks: 0,
             lost: false,
+            ends: Vec::new(),
         }
     }
 
@@ -221,6 +224,18 @@ impl World for Fake {
         }
         done
     }
+    fn end(&mut self) -> End {
+        assert!(self.issues.iter().all(Issue::closed), "целое проверяют, когда всё сделано");
+        let end = if self.ends.is_empty() { End::Done } else { self.ends.remove(0) };
+        if end == End::More {
+            let id = format!("t-{}", self.issues.len());
+            self.issues.push(serde_json::from_value(json!({"id": id, "status": "open", "title": "ошибка"})).unwrap());
+            self.plans.push(Plan::Ready);
+            // Сразу после этого bd не отвечает: прежний список не должен начать проверку заново.
+            self.tasks_fail = self.secs()..self.secs() + 60;
+        }
+        end
+    }
     fn limits(&mut self) -> Result<Limits> {
         Ok(self.limits.clone())
     }
@@ -282,6 +297,25 @@ impl World for Fake {
     fn say(&mut self, issue: Option<&str>, text: &str) {
         self.said.push(format!("{} {text}", issue.unwrap_or("-")));
     }
+}
+
+#[test]
+fn finished_set_is_checked_as_a_whole() {
+    let mut w = Fake::new(&[Plan::Ready]);
+    w.ends = vec![End::Running, End::Running, End::More, End::Running, End::Done];
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done, w.launches), (Outcome::Finished, vec!["t-0".to_owned(), "t-1".into()], 2));
+    assert!(w.ends.is_empty());
+
+    let mut w = Fake::new(&[Plan::Ready]);
+    w.ends = vec![End::Running, End::Stuck("нет Docker".into()), End::Running];
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Paused);
+    assert_eq!(engine.queue().pause, Some(Pause::Whole { error: "нет Docker".into() }));
+    assert_eq!(w.ends.len(), 1, "без человека проверка не повторяется");
+    engine.resume();
+    assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Finished);
+    assert_eq!(w.launches, 1);
 }
 
 #[test]

@@ -120,6 +120,12 @@ impl Forest {
         Some(self.in_order(list.into_iter().filter(|&i| !self.deferred(i)).collect()))
     }
 
+    /// Незакрытое внутри `top`, отложенное тоже.
+    pub fn open_in(&self, top: &str) -> Vec<&str> {
+        let open = self.issues.iter().filter(|x| !x.closed() && x.issue_type != "event" && x.id != top);
+        open.map(|x| x.id.as_str()).filter(|id| self.within(id, top)).collect()
+    }
+
     /// `id` — это `top` или лежит внутри него.
     pub fn within(&self, id: &str, top: &str) -> bool {
         let (Some(&i), Some(&top)) = (self.index.get(id), self.index.get(top)) else {

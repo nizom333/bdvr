@@ -53,6 +53,10 @@ pub fn close(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["close", issue]).map(drop)
 }
 
+pub fn reopen(project: &Path, issue: &str) -> Result<()> {
+    bd(project, &["reopen", issue]).map(drop)
+}
+
 /// Заводит задачу о дефекте, который нашли рядом с `from`, и откладывает её: браться ли за неё,
 /// решает человек. Возвращает её ID.
 pub fn found(project: &Path, from: &str, title: &str, text: &str) -> Result<String> {
@@ -62,6 +66,14 @@ pub fn found(project: &Path, from: &str, title: &str, text: &str) -> Result<Stri
     let id = proc::first_line(&out).context("bd create не назвал задачу")?.to_owned();
     bd(project, &["defer", &id])?;
     Ok(id)
+}
+
+/// Заводит в эпике задачу и возвращает её ID.
+pub fn add(project: &Path, epic: &str, title: &str, text: &str) -> Result<String> {
+    let (title, text, parent) =
+        (format!("--title={title}"), format!("--description={text}"), format!("--parent={epic}"));
+    let out = bd(project, &["create", &title, &text, &parent, "--type=bug", "--silent"])?;
+    Ok(proc::first_line(&out).context("bd create не назвал задачу")?.to_owned())
 }
 
 pub fn label(project: &Path, issue: &str, label: &str) -> Result<()> {

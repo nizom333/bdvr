@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Answer};
+use crate::ending::SCRIPT;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Finding, Look, Past, Seen};
 use crate::rules;
@@ -178,6 +179,9 @@ impl Finish {
                 return Err(Flaw::TestsCut { tests: cut });
             }
             let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
+            if work.shared_file(&tips, SCRIPT)?.is_err() {
+                return Err(Flaw::CheckChanged);
+            }
             if let Some(script) = check {
                 self.check(&script, &copy, &work.into, out)?;
             }
@@ -298,7 +302,7 @@ fn verdict(code: Option<i32>) -> String {
 }
 
 /// Последние строки вывода.
-fn tail(log: &Path, most: usize) -> String {
+pub fn tail(log: &Path, most: usize) -> String {
     let all = fs::read(log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let lines: Vec<&str> = all.trim_end().lines().collect();
     lines[lines.len().saturating_sub(most)..].join("\n")

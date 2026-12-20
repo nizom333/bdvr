@@ -20,6 +20,7 @@ pub fn stands(why: &Pause) -> String {
         Pause::Stuck { issues } => format!("подряд застряли {}: похоже, причина общая", issues.join(", ")),
         Pause::LaunchLost { issue } => format!("bdvr закрылся посреди запуска {issue}"),
         Pause::Unmerged { issue } => format!("{issue} закрыта, но её код не влит: он остался в её ветке"),
+        Pause::Whole { error } => format!("задачи сделаны, а эпик нет: {error}"),
         Pause::TargetGone => "эпика или группы больше нет".into(),
         Pause::Ask { issue } => format!("следующая — {issue}"),
     }
@@ -34,10 +35,22 @@ pub fn pause(why: &Pause) -> String {
         Pause::Stuck { .. } => "Исправьте её, затем bdvr resume",
         Pause::LaunchLost { .. } => "Проверьте claude agents, затем bdvr resume",
         Pause::Unmerged { .. } => "Чтобы влить, сначала откройте задачу снова: bd reopen. Затем bdvr resume",
+        Pause::Whole { .. } => "Запустить полный прогон ещё раз: bdvr resume",
         Pause::TargetGone => "Забыть очередь: bdvr stop",
         Pause::Ask { .. } => "Начать: bdvr resume",
     };
     format!("{}. {how}", stands(why))
+}
+
+/// Текст задачи об упавшем полном прогоне.
+pub fn whole(code: i32, tail: &str, log: &str) -> String {
+    format!(
+        "Все задачи эпика влиты, но `sh {}` на общей ветке закончился с кодом {code}: вместе они что-то сломали.\n\n\
+         Найти причину и исправить её. Запускать только упавшие проверки: весь прогон очередь повторит сама. \
+         Если устарело само ожидание теста, исправить тест и записать `DECISION:` почему.\n\n\
+         Полный вывод: {log}\n\nКонец вывода:\n\n{tail}",
+        crate::ending::SCRIPT
+    )
 }
 
 /// Почему задача отложена.
@@ -79,7 +92,9 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::Review { findings } => format!("взгляд со стороны нашёл дефекты\n{}", findings.join("\n")),
         Flaw::Unseen { error } => format!("взгляд со стороны не вышел: {error}"),
         Flaw::NoReview { error } => format!("взгляд со стороны не выходит: {error}"),
-        Flaw::CheckChanged => "задача меняет проверку проекта .bdv/check: внесите эту правку в общую ветку сами".into(),
+        Flaw::CheckChanged => {
+            "задача меняет проверку проекта (.bdv/check или .bdv/final): внесите эту правку в общую ветку сами".into()
+        }
         Flaw::UserFiles => "общая ветка открыта у вас, и мешают ваши незакоммиченные файлы".into(),
         Flaw::AcceptBroken { what } => format!("сломана приёмочная проверка\n{what}"),
         Flaw::Failed { error } => error.clone(),

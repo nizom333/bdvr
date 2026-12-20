@@ -16,7 +16,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::board::{Board, Demand, Run, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
-use bdvr::driver::{self, Options, Outcome, World};
+use bdvr::driver::{self, End, Options, Outcome, World};
+use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Engine, Queue, Words};
 use bdvr::finish::{Finish, Flaw, Outside};
 use bdvr::forest::{Forest, Target};
@@ -49,6 +50,14 @@ const LIMITS: &str = "limits";
 fn level_note(issue: &str) -> String {
     format!("level {issue}")
 }
+
+/// Запись доски: сколько раз подряд полный прогон эпика заводил задачу об ошибке.
+fn whole_note(epic: &str) -> String {
+    format!("whole {epic}")
+}
+
+/// Сколько задач об ошибке полного прогона заводить подряд, прежде чем звать человека.
+const WHOLE_TRIES: u32 = 2;
 
 /// Сколько раз ещё пробовать закрыть задачу.
 const CLOSE_TRIES: u32 = 5;
@@ -701,6 +710,17 @@ enum News {
         issue: String,
         result: Result<(), Flaw>,
     },
+    /// Полный прогон эпика закончился.
+    Whole(Result<Whole>),
+}
+
+/// Полный прогон эпика.
+#[derive(Default)]
+enum Final {
+    #[default]
+    Ahead,
+    Goes,
+    Over(Result<Whole>),
 }
 
 /// Руки проверки, которая идёт в своём потоке.
@@ -786,6 +806,7 @@ struct Real {
     /// Проверки идут по одной: каждая вливает в общую ветку и занимает компьютер целиком.
     turn: Arc<Mutex<()>>,
     news: (Sender<News>, Receiver<News>),
+    whole: Final,
 }
 
 impl Real {
@@ -817,7 +838,77 @@ impl Real {
             checking: HashSet::new(),
             turn: Arc::default(),
             news: mpsc::channel(),
+            whole: Final::default(),
         })
+    }
+
+    fn start_whole(&mut self, work: Work, epic: &str) -> Result<End> {
+        if !work.holds(ending::SCRIPT)? {
+            self.say(Some(epic), &format!("целиком не проверен: в общей ветке нет {}", ending::SCRIPT));
+            return Ok(End::Done);
+        }
+        let issue = Forest::new(bd::list(&self.claude.project)?).get(epic).cloned().context("эпика больше нет")?;
+        // bd закрывает эпик сам, вместе с последней задачей, а он ещё не проверен.
+        if issue.closed() {
+            bd::reopen(&self.claude.project, epic)?;
+        }
+        let ending = Ending { work, epic: epic.to_owned(), log: self.whole_log(epic) };
+        let news = self.news.0.clone();
+        let hands = Hands { claude: self.claude.clone(), issue, news: news.clone() };
+        thread::spawn(move || {
+            let run = panic::catch_unwind(AssertUnwindSafe(|| ending.run(&hands)));
+            let _ = news.send(News::Whole(run.unwrap_or_else(|_| Err(anyhow!("полный прогон упал сам")))));
+        });
+        self.whole = Final::Goes;
+        Ok(End::Running)
+    }
+
+    fn whole_log(&self, epic: &str) -> PathBuf {
+        self.board.checks(epic).join("final.log")
+    }
+
+    /// Закрывает проверенный эпик, а об ошибке заводит в нём задачу: её возьмёт эта же очередь.
+    fn finish_whole(&mut self, epic: &str, whole: Whole) -> Result<End> {
+        let (note, log) = (whole_note(epic), self.whole_log(epic).display().to_string());
+        let (code, tail) = match whole {
+            Whole::Passed => {
+                self.board.put(&note, &0)?;
+                self.close_epic(epic)?;
+                return Ok(End::Done);
+            }
+            Whole::Late => return Ok(End::Stuck(format!("полный прогон не уложился в срок. Вывод: {log}"))),
+            Whole::Failed { code, tail } => (code, tail),
+        };
+        let tries = self.board.note::<u32>(&note)?.unwrap_or(0);
+        if tries >= WHOLE_TRIES {
+            // Человек вернёт очередь, когда разберётся: счёт начинается заново.
+            self.board.put(&note, &0)?;
+            return Ok(End::Stuck(format!("полный прогон не проходит и после исправлений, код {code}. Вывод: {log}")));
+        }
+        let id = bd::add(
+            &self.claude.project,
+            epic,
+            "Полный прогон эпика не проходит",
+            &words::whole(code, &plain(&tail), &log),
+        )?;
+        self.board.put(&note, &(tries + 1))?;
+        self.say(Some(epic), &format!("об ошибке полного прогона заведена {id}"));
+        Ok(End::More)
+    }
+
+    fn close_epic(&mut self, epic: &str) -> Result<()> {
+        let forest = Forest::new(bd::list(&self.claude.project)?);
+        let open = forest.open_in(epic);
+        if !open.is_empty() {
+            self.say(
+                Some(epic),
+                &format!("проверен целиком, но остаётся открытым: в нём не закрыты {}", open.join(", ")),
+            );
+        } else {
+            bd::close(&self.claude.project, epic)?;
+            self.say(Some(epic), "проверен целиком и закрыт");
+        }
+        Ok(())
     }
 
     /// С какой сложностью задачу запускали.
@@ -949,6 +1040,7 @@ impl World for Real {
                         self.say(Some(&issue), &format!("{e:#}"));
                     }
                 }
+                News::Whole(result) => self.whole = Final::Over(result),
                 News::Done { issue, result } => {
                     self.checking.remove(&issue);
                     done.push((issue, result));
@@ -956,6 +1048,20 @@ impl World for Real {
             }
         }
         done
+    }
+
+    fn end(&mut self) -> End {
+        // Без общей ветки целое — это папка человека: прогон в ней за ним. Группа — не целое.
+        let (Some(work), Target::Epic(epic)) = (self.work.clone(), self.target.clone()) else { return End::Done };
+        let next = match std::mem::take(&mut self.whole) {
+            Final::Ahead => self.start_whole(work, &epic),
+            Final::Goes => {
+                self.whole = Final::Goes;
+                Ok(End::Running)
+            }
+            Final::Over(whole) => whole.and_then(|w| self.finish_whole(&epic, w)),
+        };
+        next.unwrap_or_else(|e| End::Stuck(format!("{e:#}")))
     }
 
     fn model(&self, is: &Issue) -> Option<String> {

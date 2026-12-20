@@ -16,9 +16,14 @@ struct Stand {
 /// задачи, чей ID — последнее слово команды, говорит READY и пишет свои аргументы в calls; сессий в списке нет: они
 /// заканчивают сразу.
 const BD: &str = r#"#!/bin/sh
-case "$1" in create) echo "$*" >> "$STAND/written"; echo shop-9; exit;; label|comments|defer) echo "$*" >> "$STAND/written"
+case "$1" in create) echo "$*" >> "$STAND/written"
+  case "$*" in *--parent=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
+  echo shop-9; exit;; label|comments|defer) echo "$*" >> "$STAND/written"
   [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
-close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"; exit;; esac
+close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
+  # С последней задачей bd закрывает и её эпик.
+  case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;
+reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;; esac
 [ "$2" = comments ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
 "#;
@@ -226,6 +231,35 @@ fn returned_task_goes_on_in_its_own_session() {
         assert_eq!(stops.contains("copy1"), !slow, "{stops}");
         assert!(!text(&s.run(&["spend"])).contains("copy1"));
     }
+}
+
+#[test]
+fn epic_is_closed_after_the_full_run() {
+    let s = Stand::new("epic");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    // Сломано, пока не сделают задачу об ошибке.
+    fs::write(dir.join("final"), "touch мусор\n[ -e shop-7.txt ] || { echo 'скидка: 0 вместо 5'; exit 7; }\n").unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    let epic = r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#;
+    s.file("tasks.json", epic);
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    assert!(out.status.success(), "{}", text(&out));
+    for line in [
+        "shop-5: полный прогон не прошёл, код 7",
+        "shop-5: об ошибке полного прогона заведена shop-7",
+        "shop-5: полный прогон прошёл",
+        "shop-5: проверен целиком и закрыт",
+    ] {
+        assert!(text(&out).contains(line), "нет {line}: {}", text(&out));
+    }
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert_eq!(written.matches("reopen shop-5").count(), 2, "закрытым эпик выглядит только проверенный: {written}");
+    assert!(written.contains("с кодом 7") && written.contains("скидка: 0 вместо 5"), "{written}");
+    assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("open"));
+    assert_eq!(s.git(&["worktree", "list"]).lines().count(), 1, "папка прогона убрана");
 }
 
 #[test]

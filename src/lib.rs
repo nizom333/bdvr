@@ -11,6 +11,7 @@ pub mod board;
 pub mod claude;
 pub mod dock;
 pub mod driver;
+pub mod ending;
 pub mod engine;
 pub mod finish;
 pub mod forest;

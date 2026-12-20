@@ -57,6 +57,8 @@ pub trait World {
     /// Проверки, которые закончились с прошлого раза: работа влита, а задача закрыта — или что
     /// помешало.
     fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)>;
+    /// Все задачи сделаны: проверить целое и закрыть эпик, не дожидаясь конца проверки.
+    fn end(&mut self) -> End;
     /// У задачи появилась сессия `session` или продолжена прежняя.
     fn started(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
@@ -85,6 +87,18 @@ pub struct Options {
     pub stay: bool,
 }
 
+/// Чем кончается набор, все задачи которого сделаны.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    Done,
+    /// Проверка целого идёт.
+    Running,
+    /// В наборе появилась новая задача.
+    More,
+    /// Дальше решает человек.
+    Stuck(String),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Finished,
@@ -99,6 +113,8 @@ pub enum Outcome {
 pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Result<Outcome> {
     let mut eyes = Eyes::open(world, engine.queue())?;
     engine.sessions(eyes.sessions(), eyes.agents_at);
+    // Появилась новая задача, а список задач ещё прежний.
+    let mut stale = false;
     loop {
         if eyes.obey(engine, world, &mut opt)? {
             return Ok(Outcome::Stopped);
@@ -110,14 +126,26 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             }
             engine.checked(&issue, result);
         }
-        if eyes.advance(engine, world, opt)? {
-            return Ok(Outcome::Finished);
+        stale = stale && !eyes.read_tasks(world);
+        let mut ending = stale;
+        if !stale && eyes.advance(engine, world, opt)? {
+            match world.end() {
+                End::Done => return Ok(Outcome::Finished),
+                End::Running => ending = true,
+                End::More => (stale, ending) = (true, true),
+                End::Stuck(error) => {
+                    let before = engine.queue().clone();
+                    engine.not_whole(error);
+                    eyes.record(world, &before, engine.queue())?;
+                }
+            }
         }
         let queue = engine.queue();
-        if queue.pause.is_some() && !opt.stay && !queue.moving() {
+        let moving = queue.moving() || ending;
+        if queue.pause.is_some() && !opt.stay && !moving {
             return Ok(Outcome::Paused);
         }
-        world.keep_awake(queue.moving());
+        world.keep_awake(moving);
         let before = world.now();
         world.sleep(TICK);
         if world.now().duration_since(before) >= SLEPT {

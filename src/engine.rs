@@ -72,6 +72,8 @@ pub enum Pause {
     LaunchLost { issue: String },
     /// Задачу закрыли мимо очереди: следующие не увидят её кода.
     Unmerged { issue: String },
+    /// Задачи сделаны, а с эпиком целиком что-то не так.
+    Whole { error: String },
     /// Эпика или группы больше нет.
     TargetGone,
     /// Просили спрашивать перед каждой следующей задачей.
@@ -436,6 +438,11 @@ impl Engine {
         self.stop_at(Pause::User);
     }
 
+    /// Эпик целиком не проверен, и дальше решает человек.
+    pub fn not_whole(&mut self, error: String) {
+        self.stop_at(Pause::Whole { error });
+    }
+
     /// Человек продолжает очередь: всё, что застряло, пробуем снова.
     pub fn resume(&mut self) {
         self.queue.pause = None;
@@ -597,7 +604,7 @@ impl Engine {
         let Some(set) = set.filter(|_| !paused) else {
             // Задачи могли закрыть и без очереди.
             let all = v.forest.set(&self.queue.target).is_some_and(|s| self.left(&s).all_closed());
-            let said = matches!(self.queue.pause, Some(Pause::Unmerged { .. }));
+            let said = matches!(self.queue.pause, Some(Pause::Unmerged { .. } | Pause::Whole { .. }));
             return if all && !said && self.queue.jobs.is_empty() { Decision::Finished } else { Decision::Wait };
         };
         // Пока застрявшие подряд задачи отложены, остальные ждёт то же самое.

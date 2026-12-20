@@ -1,0 +1,85 @@
+//! Конец эпика: каждая задача прошла свои проверки, а целое ещё никто не запускал. Полный прогон
+//! идёт на вершине общей ветки в отдельной папке, чтобы не мешать человеку.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+
+use crate::finish::{Outside, tail};
+use crate::proc::{self, Cmd};
+use crate::work::Work;
+
+/// Полный прогон проекта: его пишет человек.
+pub const SCRIPT: &str = ".bdv/final";
+
+/// Полный набор ai-getaway без браузера шёл 33 минуты [213.1.8, 20.12.2026].
+const TIME: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// Сколько последних строк вывода попадает в задачу об ошибке.
+const TAIL: usize = 60;
+
+/// Сколько раз начинать заново, если общую ветку сдвинули, пока шёл прогон.
+const RACES: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whole {
+    Passed,
+    Failed {
+        code: i32,
+        tail: String,
+    },
+    /// Не уложился в срок.
+    Late,
+}
+
+/// Эпик, все задачи которого влиты.
+#[derive(Debug, Clone)]
+pub struct Ending {
+    pub work: Work,
+    pub epic: String,
+    /// Куда писать полный вывод.
+    pub log: PathBuf,
+}
+
+impl Ending {
+    pub fn run(&self, out: &dyn Outside) -> Result<Whole> {
+        for _ in 0..RACES {
+            let tip = self.work.tip()?;
+            let at = self.work.lay(&self.epic, &tip)?;
+            let whole = self.check(&at, out);
+            if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at)) {
+                out.say(&format!("папка полного прогона осталась: {e:#}"));
+            }
+            let whole = whole?;
+            // Иначе ответ был бы о прежнем коде.
+            if self.work.tip()? == tip {
+                return Ok(whole);
+            }
+        }
+        bail!("ветку {} всё время кто-то двигает", self.work.into)
+    }
+
+    fn check(&self, at: &Path, out: &dyn Outside) -> Result<Whole> {
+        if let Some(dir) = self.log.parent() {
+            fs::create_dir_all(dir).with_context(|| format!("не создать {}", dir.display()))?;
+        }
+        out.say("все задачи влиты: запускаю полный прогон");
+        let cmd =
+            Cmd { program: "sh".into(), args: vec![SCRIPT.into()], env: Vec::new(), dir: at.to_owned(), timeout: TIME };
+        let since = Instant::now();
+        let code = proc::logged(&cmd, &self.log)?;
+        let verdict = match code {
+            Some(0) => "прошёл".into(),
+            Some(code) => format!("не прошёл, код {code}"),
+            None => "не уложился в срок".into(),
+        };
+        out.say(&format!("полный прогон {verdict}, {} мин", since.elapsed().as_secs().div_ceil(60)));
+        Ok(match code {
+            Some(0) => Whole::Passed,
+            Some(code) => Whole::Failed { code, tail: tail(&self.log, TAIL) },
+            None => Whole::Late,
+        })
+    }
+}

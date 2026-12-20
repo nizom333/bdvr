@@ -305,6 +305,36 @@ impl Work {
         self.git(&self.project, &["branch", "-D", &branch]).map(drop)
     }
 
+    /// Вершина общей ветки.
+    pub fn tip(&self) -> Result<String> {
+        let out =
+            self.git(&self.project, &["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", self.into)])?;
+        Ok(out.trim().to_owned())
+    }
+
+    /// Есть ли файл в общей ветке.
+    pub fn holds(&self, file: &str) -> Result<bool> {
+        Ok(!self.git(&self.project, &["ls-tree", "--name-only", &self.tip()?, "--", file])?.is_empty())
+    }
+
+    /// Раскладывает коммит в отдельную папку без ветки. Папку, которая осталась от прерванного
+    /// прогона, заменяет: своего в ней ничего нет.
+    pub fn lay(&self, epic: &str, commit: &str) -> Result<PathBuf> {
+        let at = self.project.join(".claude/worktrees").join(format!("{}-final", rules::task_branch(epic)));
+        if self.trees()?.iter().any(|t| t.path == at && t.branch.is_none()) {
+            self.lift(&at)?;
+        }
+        ensure!(!at.exists(), "папка {} занята", at.display());
+        self.git(&self.project, &["worktree", "add", "-q", "--detach", &at.display().to_string(), commit])?;
+        self.bring(&at);
+        Ok(at)
+    }
+
+    /// Убирает папку прогона вместе с тем, что он в ней создал.
+    pub fn lift(&self, at: &Path) -> Result<()> {
+        self.git(&self.project, &["worktree", "remove", "--force", &at.display().to_string()]).map(drop)
+    }
+
     fn unmerged(&self, at: &Path) -> Result<String> {
         Ok(self.git(at, &["diff", "--name-only", "--diff-filter=U"])?.trim_end().to_owned())
     }

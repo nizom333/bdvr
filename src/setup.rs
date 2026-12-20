@@ -120,17 +120,17 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
     match kind {
         // Без задач очереди нечего вести; без проверки слияния в общую ветку уйдёт что угодно.
         // Без `bd` и `claude` не запустится ни одна сессия.
-        // Проверку слияния bdv берёт из общей ветки: незакоммиченной для него нет.
+        // Проверку слияния очередь берёт из общей ветки: незакоммиченной для неё нет.
         Kind::NoTasks | Kind::NoGate | Kind::NoProgram | Kind::GateLoose => Level::Stop,
         // Без инструкций каждая сессия выясняет команды проекта заново — это дорого, но работает.
-        // Без `bdv` работает только очередь без общей ветки, по одной задаче.
-        Kind::NoMap | Kind::NoBdv | Kind::Drafts => Level::Fix,
+        Kind::NoMap | Kind::Drafts => Level::Fix,
         Kind::TooLong | Kind::Skills if over >= 1.0 => Level::Fix,
         // Заглавные IMPORTANT и MUST новые модели применяют шире, чем нужно: так в рекомендациях
         // Anthropic от 16.12.2026. Без скилла verify сессии нечем проверить работу запуском.
         Kind::TrackerManual | Kind::LongLine | Kind::Shout | Kind::NoVerify => Level::Fix,
         // Очередь пока вызывает прежний скилл, поэтому свои скиллы — к сведению.
-        Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills => Level::Note,
+        // Очередь обходится без `bdv`: он нужен скиллам нарезки, которые пишут приёмочные проверки.
+        Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills | Kind::NoBdv => Level::Note,
     }
 }
 
@@ -328,8 +328,8 @@ pub fn environment(account: &Path) -> Vec<Finding> {
         out.push(found(
             Kind::NoBdv,
             1.0,
-            "не найден bdv: рабочие копии задач и слияние пока делает он".into(),
-            "установите bdv или ведите очередь с --no-branch, по одной задаче",
+            "не найден bdv: без него скиллы нарезки не запишут приёмочные проверки".into(),
+            "очередь работает и так; установите bdv, когда будете нарезать задачи скиллами",
         ));
     }
     let stale: Vec<&str> = SKILLS

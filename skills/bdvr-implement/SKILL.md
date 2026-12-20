@@ -1,6 +1,6 @@
 ---
 name: bdvr-implement
-description: Do one beads task from start to merge, reading as little code as it needs.
+description: Do one beads task from start to a checked commit, reading as little code as it needs.
 disable-model-invocation: true
 ---
 
@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 Task: $ARGUMENTS
 
-The session rule (system prompt) says where to work, which tests to run and how to merge and close: it wins over this file. Without one: work on the current branch, run the tests of your part, commit, run `bdv accept run <id>` (the task's acceptance checks; exit code 3: fix and run again, 4: ask the user), then `bd close <id>`.
+The session rule (system prompt) says where to work, which tests to run and how to finish: it wins over this file. Under a queue the rule ends your work at a commit and the word READY; the queue then checks, merges and closes. Without a rule: work on the current branch, run the tests of your part, commit, run `bdv accept run <id>` (the task's acceptance checks; exit code 3: fix and run again, 4: ask the user), then `bd close <id>`.
 
 Everything you print stays in the context and is paid for again on every later request. Read narrowly, and keep command output out of the conversation.
 
@@ -40,13 +40,13 @@ Run tests, linters and builds quietly: the full output goes to a file, you see t
 
 Done when, for every acceptance criterion, you can name the command whose output shows it. The criteria name the awkward cases (empty, repeated, someone else's access); those count too.
 
-Something fails: fix it here, in this session, which already holds the code. The task's acceptance checks were written before your code, and you do not read or edit them. `bdv worktree finish` runs them at the merge; when the task is closed with a plain `bd close` and no merge, run `bdv accept run <id>` before it (exit code 3: fix and run again, 4: a person decides). The same thing fails three times: stop guessing, record what you tried as a `QUESTION:` comment.
+Something fails: fix it here, in this session, which already holds the code. The task's acceptance checks were written before your code, and you do not read or edit them. Under a queue it runs them after READY and sends a failure back to you; without a queue, run `bdv accept run <id>` before `bd close` (exit code 3: fix and run again, 4: a person decides). The same thing fails three times: stop guessing, record what you tried as a `QUESTION:` comment.
 
 ## 4. Hand over
 
 Only if you met a trap or built something the next task will need: add it to the open task this one blocks (its id is in the `bd show <id>` you already ran): `bd update <that id> --append-notes "Where to look: <1-3 lines>"`.
 
-Then merge and close as the session rule says. Run the merge command as it is, not through the quiet wrapper of step 3: its last line is the verdict. Exit code 0 is the proof that the merge and the acceptance checks passed, and the task's folder is gone after it, so run nothing more. End with this report and nothing else, one to three lines under each heading, "none" where there is nothing:
+Then finish as the session rule says: comments and new tasks first, since nothing runs after the report. End with this report and nothing else, one to three lines under each heading, "none" where there is nothing. Under a queue the word READY follows it on a line of its own: the checks, the merge and `bd close` are the queue's, and a failure comes back to you as a message.
 
 ```markdown
 ## Changed

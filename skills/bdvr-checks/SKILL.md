@@ -10,7 +10,7 @@ Task: $ARGUMENTS
 
 The session that builds a task tests what it understood, so it cannot see its own misreading. You write the checks now, from the task's acceptance criteria, before any code. The queue runs them before the merge.
 
-Skip a task that is `complexity:simple`, a refactoring covered by existing tests, or something judged by eye (layout, wording). `bdv accept --help` is the source of truth for the command.
+Skip a task that is `complexity:simple` without `risk:high`, a refactoring covered by existing tests, or something judged by eye (layout, wording). A `risk:high` task gets checks whatever its complexity, and among them the request that must be refused (someone else's token, a repeated payment, a missing sign-in). `bdv accept --help` is the source of truth for the command.
 
 ## 1. Choose what to check
 

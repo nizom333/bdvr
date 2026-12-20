@@ -18,9 +18,13 @@ Every task pays for its own start, reading, tests, review and merge. So cut **as
 - Two tasks that touch the same files one after another are one task.
 - An edge (`bd dep add <task> --blocked-by <blocker>`) only where the task cannot start without the other's result. Tasks without edges run in parallel, so they must not edit the same files.
 
-Show a table: number, task, what can be shown when it is done, what it waits for, complexity.
+Show a table: number, task, what can be shown when it is done, what it waits for, complexity, risk.
 
-Complexity decides the model that builds the task, so rate it honestly: `complexity:simple` — one place, a clear example to follow, a mistake is seen at once; `complexity:hard` — several parts, money, access rights, a migration or no example; the rest is `complexity:medium`. The queue does not move a failed task to a stronger model: a task rated lower than it is stays on the cheap one and ends up waiting for a person, while one rated higher only costs more. When unsure, rate higher. Ask what to merge. Create the tasks once the user agrees.
+Complexity decides the model that builds the task, so rate it honestly: `complexity:simple` — you can name the files and the change before you start, and the code has an example to follow; `complexity:hard` — the approach has to be found (a new seam, a migration of live data, concurrency, an API the project has not used, a bug with an unknown cause); the rest is `complexity:medium`. The topic alone does not make a task hard: payment or access code changed by an existing pattern is medium. The queue does not move a failed task to a stronger model: a task rated lower than it is stays on the cheap one and ends up waiting for a person, while one rated higher only costs more. When unsure, rate higher.
+
+Risk is a separate label, whatever the complexity: add `risk:high` when a mistake in the code the task changes can let someone see or do what they must not, lose or damage data, or charge or promise the wrong money. That is sign-in, access rights, tokens and limits against abuse; prices, payments, discounts and totals; migrations of existing data and deleting data; code that runs on someone else's page or answers requests without sign-in. Judge by what the task changes: a text or a layout beside such code is not risky. The queue has a `risk:high` task reviewed by a second model before the merge even when it is simple; in one real epic such reviews found defects in medium tasks that had passed their own tests. No label means "not rated yet", and the queue then rates the task itself.
+
+Ask what to merge. Create the tasks once the user agrees.
 
 ## 2. Create
 
@@ -45,6 +49,6 @@ Complexity decides the model that builds the task, so rate it honestly: `complex
 
 ## 3. Checks before the code
 
-You know the code and have not seen the solution: the right moment to say how each task will be accepted. For every task that is not `complexity:simple`, read `${CLAUDE_SKILL_DIR}/../bdvr-checks/SKILL.md` and write its acceptance checks; in that file `$ARGUMENTS` is the task you write them for.
+You know the code and have not seen the solution: the right moment to say how each task will be accepted. For every task that is not `complexity:simple`, and for every `risk:high` task, read `${CLAUDE_SKILL_DIR}/../bdvr-checks/SKILL.md` and write its acceptance checks; in that file `$ARGUMENTS` is the task you write them for.
 
 Done when `bdv check` exits with code 0, every task has `Where to look`, and `bdv accept list` shows the tasks that got checks.

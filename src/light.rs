@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,8 +12,9 @@ use crate::setup::SKILLS;
 
 /// Инструменты сессии с нашим скиллом. 104 сессии ai-getaway за неделю до 20.12.2026 сделали
 /// 10,6 тысячи вызовов: Bash, Read, Write, Edit, 22 раза скилл проекта, один раз Agent. Со списком,
-/// без Chrome и встроенных скиллов фоновая сессия начинается с 19 696 токенов вместо 26 103.
-const TOOLS: &str = "--tools=Bash,Read,Edit,Write,Skill,Agent,TaskStop";
+/// без Chrome и встроенных скиллов фоновая сессия начиналась с 19 696 токенов вместо 26 103;
+/// без Agent, TaskStop и личных скиллов — ещё на 4 103 меньше [замер `claude -p`: 17 568 → 13 465].
+const TOOLS: &str = "--tools=Bash,Read,Edit,Write,Skill";
 
 /// Инструменты, которые не нужны и чужой команде. Одно описание Artifact — половина всех описаний;
 /// worktree заводит очередь, а не сама сессия. Вопрос через AskUserQuestion в фоне ждал бы
@@ -148,8 +149,16 @@ fn idle(account: &Path, project: &Path, prompt: &str) -> Option<Idle> {
         .filter(|p| !keep.iter().any(|k| k == short(p)) && !own.contains(p))
         .map(|p| (p, false))
         .collect();
-    let skills: BTreeMap<_, _> =
+    let mut skills: BTreeMap<_, _> =
         synced_skills(account).into_iter().map(|name| (format!("anthropic-skills:{name}"), "off")).collect();
+    // Чужой команде может понадобиться любой личный скилл. Выключение действует по имени, поэтому
+    // скилл проекта с тем же именем пропал бы тоже.
+    if own_skill(prompt).is_some() {
+        let idle = skills_in(&account.join("skills"))
+            .into_iter()
+            .filter(|name| !SKILLS.iter().any(|(own, _)| own == name) && !has_command(&project.join(".claude"), name));
+        skills.extend(idle.map(|name| (name, "off")));
+    }
     Some((plugins, skills))
 }
 
@@ -186,7 +195,7 @@ fn owner(account: &Path, on: &[String], command: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct Install {
         #[serde(rename = "installPath")]
-        path: std::path::PathBuf,
+        path: PathBuf,
     }
     let registry: Registry = read_json(&account.join("plugins/installed_plugins.json"))?;
     on.iter()
@@ -196,10 +205,17 @@ fn owner(account: &Path, on: &[String], command: &str) -> Option<String> {
 
 /// Скиллы, которые Claude Code получает с claude.ai: `skills/synced/<набор>/<имя>/SKILL.md`.
 fn synced_skills(account: &Path) -> Vec<String> {
-    let dirs = |p: &Path| fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    dirs(&account.join("skills/synced"))
-        .iter()
-        .flat_map(|set| dirs(set))
+    dirs(&account.join("skills/synced")).iter().flat_map(|set| skills_in(set)).collect()
+}
+
+fn dirs(p: &Path) -> Vec<PathBuf> {
+    fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect()
+}
+
+/// Имена скиллов папки `dir`.
+fn skills_in(dir: &Path) -> Vec<String> {
+    dirs(dir)
+        .into_iter()
         .filter(|s| s.join("SKILL.md").exists())
         .filter_map(|s| s.file_name()?.to_str().map(str::to_owned))
         .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))

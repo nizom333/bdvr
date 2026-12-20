@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -293,9 +293,19 @@ fn light_start_turns_personal_plugins_off() {
         r#"{"env":{"KEY":"k3y-value"},"enabledPlugins":{"design@m":true,"security-guidance@m":true,"off@m":false}}"#,
     )
     .unwrap();
+    let skill = |dir: &Path, name: &str| {
+        let dir = dir.join("skills").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+    };
+    for name in ["notes", "deploy", "bdvr-spec"] {
+        skill(&claude, name);
+    }
+    skill(&s.root.join("project/.claude"), "deploy");
     let out = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(out.contains(r#""skillOverrides":{"notes":"off"}"#), "скилл проекта и наш остаются: {out}");
     assert!(
-        out.contains(r#""enabledPlugins":{"design@m":false}}"#) && out.contains(r#""Bash(git -C * push *)""#),
+        out.contains(r#""enabledPlugins":{"design@m":false}"#) && out.contains(r#""Bash(git -C * push *)""#),
         "{out}"
     );
     assert!(out.contains("disableBundledSkills"), "{out}");
@@ -305,6 +315,7 @@ fn light_start_turns_personal_plugins_off() {
     let alone = text(&s.run(&["run", "--group", "rel", "--dry-run", "--no-branch", "--prompt", "/nobody {id}"]));
     assert!(alone.contains(r#""worktree":{"bgIsolation":"none"}}"#), "иначе сессия не сможет править: {alone}");
     let unknown = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "/nobody {id}"]));
+    assert!(!unknown.contains("skillOverrides"), "чужой команде может понадобиться любой скилл: {unknown}");
     assert!(!unknown.contains("enabledPlugins"), "неизвестно, чья команда: плагины не трогаем: {unknown}");
     assert!(
         !unknown.contains("disableBundledSkills") && unknown.contains("--disallowedTools=Artifact,"),

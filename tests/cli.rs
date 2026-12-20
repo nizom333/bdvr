@@ -44,6 +44,8 @@ id=${last##* }
 ready='\nREADY'
 if [ "$2" = --resume ]; then id=$(basename "$3" -full); id=${id#s}; fi
 if [ -e "$STAND/lazy" ]; then ready=; else
+  # Агент снимает с задачи метку сложности.
+  sed -i.bak "/\"id\":\"$id\"/s/\"complexity:hard\",//" "$STAND/tasks.json"
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
 fi
 p="$HOME/.claude/projects/p"
@@ -165,6 +167,19 @@ fn runs_the_group_to_the_end() {
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     let spend = text(&s.run(&["spend"]));
     assert!(spend.contains("shop-1  $0.50 · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"), "{spend}");
+    let study = text(&s.run(&["spend", "2"]));
+    for line in [
+        "всего: запросов 1, $0.50 (100%)",
+        "файлы не правила",
+        "вызовы: Bash 1",
+        "взгляд со стороны: 2 за $2.50",
+        "возврат от очереди: взгляд со стороны нашёл дефекты\n",
+    ] {
+        assert!(study.contains(line), "нет {line}: {study}");
+    }
+    fs::remove_dir_all(s.root.join("home/.claude/projects")).unwrap();
+    assert_eq!(text(&s.run(&["spend", "2"])), study, "журнал удалён, а разбор остался");
+    assert!(text(&s.run(&["spend", "--json"])).contains("\"reading\": null"));
     assert!(spend.contains("сессий 4, $3.50 по прайсу API"), "{spend}");
     assert!(spend.contains("shop-2  $1.25 · взгляд со стороны\n"), "{spend}");
     let log = text(&s.run(&["log", "2"]));

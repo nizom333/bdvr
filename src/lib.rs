@@ -26,5 +26,6 @@ pub mod review;
 pub mod rules;
 pub mod screen;
 pub mod setup;
+pub mod study;
 pub mod words;
 pub mod work;

@@ -552,6 +552,10 @@ impl Engine {
                 words: Words::default(),
             };
         }
+        // Согласие влить без взгляда было о прежней работе, а сейчас её меняют.
+        if let Some(agreed) = self.queue.agreed.get_mut(issue) {
+            agreed.retain(|a| a != UNSEEN);
+        }
         self.seen.remove(issue);
     }
 

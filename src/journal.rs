@@ -4,7 +4,7 @@
 //! только этот файл, а непонятная запись — не ошибка: её просто нет на экране. Решений по
 //! журналу очередь не принимает, кроме одного: отказ API виден только здесь (`Halt`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::ops::AddAssign;
@@ -14,7 +14,11 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::study::{self, Output, Part, Study, Tool};
 use crate::{pace, price};
+
+/// Сколько знаков команды показывать.
+const COMMAND: usize = 100;
 
 /// Токены: вход, выход, запись в кеш и чтение из него.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +92,15 @@ pub enum Call {
     Failed,
 }
 
+/// Начатый вызов: его место в `calls`, шаг, инструмент и что он делает.
+#[derive(Debug, Clone)]
+struct Open {
+    call: usize,
+    step: usize,
+    tool: String,
+    what: String,
+}
+
 /// Журнал одной сессии; дочитывается с того места, где остановились.
 #[derive(Debug, Clone, Default)]
 pub struct Journal {
@@ -96,13 +109,24 @@ pub struct Journal {
     spend: HashMap<String, Spend>,
     steps: Vec<Step>,
     calls: Vec<Call>,
-    /// Незаконченные вызовы: id → место в `calls` и шаг.
-    open: HashMap<String, (usize, usize)>,
+    /// Незаконченные вызовы по id.
+    open: HashMap<String, Open>,
     /// Последнее начатое действие.
     doing: String,
     started: Option<Timestamp>,
     last: Option<Timestamp>,
-    compactions: u32,
+    /// Запросы самой сессии по порядку; остальные расходы — субагентов.
+    asked: Vec<String>,
+    /// Сколько запросов было до первой правки файла.
+    reading: Option<usize>,
+    /// Сессия отчиталась, и с тех пор её никто не просил продолжать.
+    over: bool,
+    /// Запросы после отчёта.
+    after: HashSet<String>,
+    /// После скольких запросов сжимали контекст.
+    compacted: Vec<u32>,
+    tools: BTreeMap<String, Tool>,
+    biggest: Vec<Output>,
     model: String,
     halt: Option<Halt>,
     /// Последние слова сессии — отчёт с `READY`.
@@ -168,12 +192,18 @@ impl Journal {
         if let Some(usage) = message.get("usage") {
             let id = message["id"].as_str().or(r["uuid"].as_str()).unwrap_or_default();
             self.count(id, message["model"].as_str().unwrap_or_default(), usage);
+            if !helper && r["isSidechain"] != true && !self.asked.iter().any(|a| a == id) {
+                self.asked.push(id.to_owned());
+                if self.over {
+                    self.after.insert(id.to_owned());
+                }
+            }
         }
         if helper || r["isSidechain"] == true {
             return;
         }
         if r["subtype"] == "compact_boundary" {
-            self.compactions += 1;
+            self.compacted.push(self.asked.len() as u32);
         }
         // «<synthetic>» — слова самой программы, а не модели.
         if let Some(model) = message["model"].as_str().filter(|m| !m.starts_with('<')) {
@@ -188,6 +218,10 @@ impl Journal {
         }
         // Новое сообщение сессии: прежнее «готово» было о прежней работе.
         self.ready &= !(r["type"] == "user" && message["content"].is_string());
+        // Уведомление самой программы — не просьба продолжать.
+        if r["type"] == "user" && message["content"].as_str().is_some_and(|t| !t.starts_with("<task-notification>")) {
+            self.over = false;
+        }
         for part in message["content"].as_array().into_iter().flatten() {
             match part["type"].as_str() {
                 Some("text") if r["type"] == "user" => self.ready = false,
@@ -195,6 +229,7 @@ impl Journal {
                     let text = part["text"].as_str().unwrap_or_default().trim();
                     if !text.is_empty() {
                         self.ready = says_ready(text);
+                        self.over |= self.ready;
                         self.steps.push(Step { at, until: at, text: text.to_owned(), calls: 0, failed: 0 });
                     }
                 }
@@ -213,16 +248,41 @@ impl Journal {
         let step = self.steps.len() - 1;
         self.steps[step].calls += 1;
         self.calls.push(Call::Running);
-        self.open.insert(part["id"].as_str().unwrap_or_default().to_owned(), (self.calls.len() - 1, step));
-        self.doing = doing(part["name"].as_str().unwrap_or_default(), &part["input"]);
+        let tool = part["name"].as_str().unwrap_or_default();
+        self.doing = doing(tool, &part["input"]);
+        self.tools.entry(tool.to_owned()).or_default().calls += 1;
+        if self.reading.is_none() && study::edits(tool, part["input"]["command"].as_str().unwrap_or_default()) {
+            self.reading = Some(self.asked.len().saturating_sub(1));
+        }
+        let what = match part["input"]["command"].as_str() {
+            // Без описания имя инструмента ничего не говорит: показываем саму команду.
+            Some(command) if self.doing == tool => short(command),
+            _ => self.doing.clone(),
+        };
+        let open = Open { call: self.calls.len() - 1, step, tool: tool.to_owned(), what };
+        self.open.insert(part["id"].as_str().unwrap_or_default().to_owned(), open);
     }
 
     fn end(&mut self, at: Timestamp, part: &Value) {
-        let Some((call, step)) = self.open.remove(part["tool_use_id"].as_str().unwrap_or_default()) else { return };
+        let Some(open) = self.open.remove(part["tool_use_id"].as_str().unwrap_or_default()) else { return };
         let failed = part["is_error"] == true;
-        self.calls[call] = if failed { Call::Failed } else { Call::Ok };
-        self.steps[step].failed += u32::from(failed);
-        self.steps[step].until = at;
+        self.calls[open.call] = if failed { Call::Failed } else { Call::Ok };
+        self.steps[open.step].failed += u32::from(failed);
+        self.steps[open.step].until = at;
+        self.tools.entry(open.tool).or_default().failed += u32::from(failed);
+        let chars = match &part["content"] {
+            Value::String(text) => text.chars().count(),
+            parts => parts
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p["text"].as_str())
+                .map(|t| t.chars().count())
+                .sum(),
+        };
+        self.biggest.push(Output { what: open.what, chars, request: self.asked.len() as u32 });
+        self.biggest.sort_by_key(|o| std::cmp::Reverse(o.chars));
+        self.biggest.truncate(study::BIGGEST);
     }
 
     fn count(&mut self, id: &str, model: &str, usage: &Value) {
@@ -274,7 +334,38 @@ impl Journal {
 
     /// Сколько раз сжимали контекст: после каждого он записывается заново.
     pub fn compactions(&self) -> u32 {
-        self.compactions
+        self.compacted.len() as u32
+    }
+
+    /// На что ушли запросы.
+    pub fn study(&self) -> Study {
+        let spend = |id: &String| self.spend.get(id).copied().unwrap_or_default();
+        let part = |ids: &mut dyn Iterator<Item = &String>| {
+            ids.fold(Part::default(), |p, id| Part { requests: p.requests + 1, micros: p.micros + spend(id).micros })
+        };
+        let context = |s: &Spend| s.input + s.written + s.read;
+        let all: Vec<Spend> = self.asked.iter().map(spend).collect();
+        let (mut misses, mut missed) = (0, 0);
+        for (i, pair) in all.windows(2).enumerate() {
+            // После сжатия контекст новый, и прежнего в кеше быть не может.
+            if pair[1].read < pair[0].read && !self.compacted.contains(&(i as u32 + 1)) {
+                misses += 1;
+                missed += pair[0].read + pair[0].written - pair[1].read;
+            }
+        }
+        Study {
+            all: part(&mut self.asked.iter()),
+            reading: self.reading.map(|n| part(&mut self.asked.iter().take(n))),
+            after: part(&mut self.asked.iter().filter(|id| self.after.contains(*id))),
+            helpers: part(&mut self.spend.keys().filter(|id| !self.asked.contains(id))),
+            misses,
+            missed,
+            compacted: self.compacted.clone(),
+            first: all.first().map(context).unwrap_or_default(),
+            peak: all.iter().map(context).max().unwrap_or_default(),
+            tools: self.tools.clone(),
+            biggest: self.biggest.clone(),
+        }
     }
 
     pub fn spend(&self) -> Spend {
@@ -310,6 +401,13 @@ fn find(account: &Path, session: &str) -> Vec<PathBuf> {
         all.extend(helpers.map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")));
     }
     all
+}
+
+/// Начало команды, без перехода в папку: он есть почти у каждой.
+fn short(command: &str) -> String {
+    let line = command.lines().next().unwrap_or_default();
+    let line = line.strip_prefix("cd ").and_then(|l| l.split_once("&& ")).map_or(line, |(_, rest)| rest);
+    line.trim().chars().take(COMMAND).collect()
 }
 
 /// Вызов словами: описание команды, файл или имя инструмента.

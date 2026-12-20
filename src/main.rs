@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use bdvr::board::{Board, Demand, Total};
+use bdvr::board::{Board, Demand, Run, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::driver::{self, Options, Outcome, World};
 use bdvr::engine::{Engine, Queue, Words};
@@ -118,8 +118,13 @@ enum Command {
     },
     /// Показать события очереди или одной задачи
     Log { issue: Option<String> },
-    /// Показать, чего стоила каждая задача
-    Spend,
+    /// Показать, чего стоила каждая задача, а с ID — на что ушли запросы её сессий
+    Spend {
+        issue: Option<String>,
+        /// Все итоги целиком: для скриптов и агентов
+        #[arg(long)]
+        json: bool,
+    },
     /// Убрать задачу из очереди или вернуть убранную
     Drop { issue: String },
     /// Забыть очередь; сессии продолжат работать
@@ -302,10 +307,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let id = issue.map(|i| find(&project, &i)).transpose()?;
             show_log(&Board::open(&root, &project)?, id.as_deref())?;
         }
-        Command::Spend => {
+        Command::Spend { issue, json } => {
+            let id = issue.map(|i| find(&project, &i)).transpose()?;
             let board = Board::open(&root, &project)?;
             let account = claude::account_from_env(&home);
-            show_spend(&board, &Claude { account, home, project, in_place: false })?;
+            let claude = Claude { account, home, project, in_place: false };
+            match id {
+                _ if json => {
+                    let runs = spent(&board, &claude, id.as_deref())?;
+                    println!("{}", serde_json::to_string_pretty(&runs)?);
+                }
+                Some(id) => show_study(&board, &claude, &id)?,
+                None => show_spend(&board, &claude)?,
+            }
         }
         Command::Drop { issue } => {
             let board = Board::open(&root, &project)?;
@@ -554,12 +568,45 @@ fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Расход задач. Итог незаконченной сессии обновляется из её журнала.
-fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
-    for r in board.runs(Timestamp::UNIX_EPOCH)?.iter().filter(|r| r.ended.is_none()) {
+/// Сессии задачи или всех задач. Итог обновляется из журнала, если сессия не закончена или разбора
+/// у неё ещё нет.
+fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>> {
+    let runs = || -> Result<Vec<Run>> {
+        let mut all = board.runs(Timestamp::UNIX_EPOCH)?;
+        all.retain(|r| issue.is_none_or(|i| r.issue == i));
+        Ok(all)
+    };
+    for r in runs()?.iter().filter(|r| !r.review() && (r.ended.is_none() || r.total.study.all.requests == 0)) {
         measure(board, claude, &r.session, None)?;
     }
-    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    runs()
+}
+
+/// На что ушли запросы каждой сессии задачи.
+fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<()> {
+    let runs = spent(board, claude, Some(issue))?;
+    ensure!(!runs.is_empty(), "{issue}: сессий из очереди не было");
+    for r in runs.iter().filter(|r| !r.review()) {
+        println!("сессия {} · {} · ${:.2}", r.session, plain(&r.total.model), dollars(r.total.spend.micros));
+        for line in words::study(&r.total) {
+            println!("  {}", plain(&line));
+        }
+    }
+    let looks: Vec<_> = runs.iter().filter(|r| r.review()).map(|r| r.total.spend.micros).collect();
+    if !looks.is_empty() {
+        println!("взгляд со стороны: {} за ${:.2}", looks.len(), dollars(looks.iter().sum()));
+    }
+    for e in board.events(Some(issue), u32::MAX)? {
+        if let Some(why) = e.text.strip_prefix(words::RETURNED) {
+            println!("возврат от очереди: {}", plain(why.lines().next().unwrap_or_default()));
+        }
+    }
+    Ok(())
+}
+
+/// Расход задач.
+fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
+    let runs = spent(board, claude, None)?;
     let queue = board.queue()?;
     for r in &runs {
         let t = &r.total;
@@ -570,13 +617,16 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
         // Сессию забытой очереди никто не закрыл, но и ждать её нечего.
         let goes = queue.as_ref().is_some_and(|q| q.job(&r.issue).is_some() || q.parked(&r.issue).is_some());
         println!(
-            "{}  ${:.2} · вызовов {}, с ошибкой {} · сжатий {} · {}{}",
+            "{}  ${:.2} · вызовов {}, с ошибкой {} · сжатий {} · {}{}{}",
             r.issue,
             dollars(t.spend.micros),
             t.calls,
             t.failed,
             t.compactions,
             if t.model.is_empty() { "журнала нет".into() } else { plain(&t.model) },
+            t.study.reading.map_or_else(String::new, |p| {
+                format!(" · до первой правки {}", words::share(p.micros, t.spend.micros))
+            }),
             if goes && r.ended.is_none() { " · не закончена" } else { "" }
         );
     }
@@ -770,6 +820,11 @@ impl Real {
         })
     }
 
+    /// С какой сложностью задачу запускали.
+    fn begun(&self, issue: &str) -> Option<Level> {
+        self.board.note::<Option<Level>>(&level_note(issue)).ok().flatten().flatten()
+    }
+
     fn prompt(&self, issue: &str) -> String {
         self.prompt.replace("{id}", issue)
     }
@@ -844,7 +899,8 @@ impl World for Real {
             }
         }
         let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
-        self.board.put(&level_note(&is.id), &level)?;
+        // Пока задача не сделана, записанное только растёт: метку мог поменять агент.
+        self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
@@ -860,8 +916,7 @@ impl World for Real {
             return;
         }
         // Метку агент мог снять: верим и той, с которой задачу запускали.
-        let begun = self.board.note::<Option<Level>>(&level_note(&is.id)).ok().flatten().flatten();
-        let hard = [Level::of(is), begun].contains(&Some(Level::Hard));
+        let hard = Level::of(is).max(self.begun(&is.id)) == Some(Level::Hard);
         let finish = Finish {
             project: self.claude.project.clone(),
             work: self.work.clone(),
@@ -950,6 +1005,7 @@ impl World for Real {
 
     fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
         measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
+        self.board.put(&level_note(issue), &None::<Level>)?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
         let micros = runs.iter().filter(|r| r.issue == issue).map(|r| r.total.spend.micros).sum();

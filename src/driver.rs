@@ -346,7 +346,7 @@ impl Eyes {
                 }
                 Decision::Wake { issue, session, words } => {
                     if let Words::Fix(flaw) = &words {
-                        world.say(Some(&issue), &format!("возвращаю агенту: {}", words::flaw(flaw)));
+                        world.say(Some(&issue), &format!("{}{}", words::RETURNED, words::flaw(flaw)));
                     }
                     let answer = world.wake(&issue, &session, &words);
                     self.settle(engine, world, &issue, "продолжена", answer)?;

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::engine::Queue;
 use crate::journal::{Journal, Spend, report};
+use crate::study::Study;
 
 /// Версия таблиц. Доску другой версии не открываем: молча испортить чужую хуже, чем отказать.
 const VERSION: i64 = 1;
@@ -75,7 +76,7 @@ pub struct Event {
 }
 
 /// Сессия задачи. Журналы Claude Code удаляет через месяц, поэтому итог хранится здесь.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Run {
     pub session: String,
     pub issue: String,
@@ -94,6 +95,7 @@ pub struct Total {
     pub failed: u32,
     pub compactions: u32,
     pub spend: Spend,
+    pub study: Study,
     /// Последние слова агента: что сделал, что решил сам, чего не проверил.
     pub report: String,
 }
@@ -106,6 +108,7 @@ impl From<&Journal> for Total {
             failed: j.failed(),
             compactions: j.compactions(),
             spend: j.spend(),
+            study: j.study(),
             report: j.steps().last().map(|s| report(&s.text).to_owned()).unwrap_or_default(),
         }
     }

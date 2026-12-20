@@ -20,7 +20,7 @@ pub const BATCH: usize = 40;
 /// Сколько знаков описания видит оценщик: остальное он решит и по началу.
 const DESCRIPTION: usize = 3000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     Simple,

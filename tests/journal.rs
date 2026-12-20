@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use bdvr::journal::{Call, Halt, HaltKind, Journal, Spend};
+use bdvr::study::{Output, Part, Tool};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -130,4 +131,55 @@ fn ready_is_the_last_word_of_the_session_itself() {
     assert!(ready(&text(5, "m4", "Исправил.\nREADY")));
     assert!(!ready(&says(6, "m5", &json!({"type": "tool_use", "id": "c1", "name": "Bash", "input": {}}), 1)));
     assert!(!ready(&result(7, "c1", false)));
+}
+
+#[test]
+fn shows_where_the_requests_went() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let request = |n: u32, written: u64, read: u64, part: Value| {
+        let usage = json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": written,
+            "cache_read_input_tokens": read});
+        let message = json!({"id": format!("m{n}"), "model": "claude-sonnet-5-5", "content": [part], "usage": usage});
+        json!({"type": "assistant", "timestamp": format!("2026-12-20T00:00:{n:02}Z"), "message": message}).to_string()
+            + "\n"
+    };
+    let bash =
+        |id: &str, command: &str| json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}});
+    let output = |id: &str, text: &str| {
+        let part = json!({"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": text}]});
+        json!({"type": "user", "timestamp": "2026-12-20T00:00:30Z", "message": {"content": [part]}}).to_string() + "\n"
+    };
+    let said = |text: &str| {
+        json!({"type": "user", "timestamp": "2026-12-20T00:00:31Z", "message": {"content": text}}).to_string() + "\n"
+    };
+    let text = |text: &str| json!({"type": "text", "text": text});
+    for line in [
+        request(1, 20_000, 0, bash("c1", "cd /p/shop && cat big.php\necho")),
+        request(1, 20_000, 0, text("Одна запись в двух строках")),
+        output("c1", &"я".repeat(5000)),
+        request(2, 10_000, 20_000, bash("c2", "cat > a.php <<EOF")),
+        output("c2", ""),
+        // Кеш остыл: всё записано заново.
+        request(3, 31_000, 0, text("Сделал.\nREADY")),
+        said("<task-notification>проверка</task-notification>"),
+        request(4, 1_000, 31_000, text("Видел.\nREADY")),
+        said("The work on the task is not merged yet."),
+        "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n".to_owned(),
+        request(5, 9_000, 10_000, text("Исправил.\nREADY")),
+    ] {
+        add(&path, &line);
+    }
+    let helper = dir.path().join("projects/p").join(ID).join("subagents/agent-1.jsonl");
+    add(&helper, &request(9, 1_000, 0, text("Помог")));
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    let s = j.study();
+    assert_eq!((s.all.requests, s.helpers.requests), (5, 1));
+    assert_eq!(s.reading, Some(Part { requests: 1, micros: 50_000 }), "первая правка — во втором запросе");
+    assert_eq!(s.after.requests, 1, "ответ на уведомление никому не нужен, а исправление просила очередь");
+    assert_eq!((s.misses, s.missed), (1, 30_000), "после сжатия чтение падает законно");
+    assert_eq!((s.first, s.peak, s.compacted), (20_000, 32_000, vec![4]));
+    assert_eq!(s.tools["Bash"], Tool { calls: 2, failed: 0 });
+    assert_eq!(s.biggest[0], Output { what: "cat big.php".into(), chars: 5000, request: 1 });
 }

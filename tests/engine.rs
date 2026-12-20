@@ -10,6 +10,7 @@ use bdvr::engine::{
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
+use bdvr::review::UNSEEN;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -911,6 +912,19 @@ fn person_decides_what_the_agent_may_not() {
     e.sessions(state("qa", State::Done), at);
     let v = with(view(&f, at, 1), "qa", ready(t(99)));
     assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: vec!["tests/a: файл удалён".into()] });
+}
+
+#[test]
+fn word_to_merge_unseen_is_about_this_work_only() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    e.checked("a", Err(Flaw::Unseen { error: "дорого".into() }));
+    step(&mut e, &v);
+    assert!(e.retry("a"));
+    assert_eq!(e.queue().agreed["a"], [UNSEEN]);
+    step(&mut e, &v);
+    e.launched("a", "qa".into(), t(200));
+    assert!(e.queue().agreed["a"].is_empty(), "агент снова правит: согласие было о прежнем");
 }
 
 #[test]

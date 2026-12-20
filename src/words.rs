@@ -3,8 +3,13 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use crate::board::Total;
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
+use crate::study::Part;
+
+/// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
+pub const RETURNED: &str = "возвращаю агенту: ";
 
 /// Почему очередь стоит.
 pub fn stands(why: &Pause) -> String {
@@ -152,6 +157,72 @@ fn fix(flaw: &Flaw) -> String {
 
 fn one_line(text: &str) -> String {
     text.split(|c: char| c.is_control()).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Разбор расхода сессии по строкам.
+pub fn study(t: &Total) -> Vec<String> {
+    let s = &t.study;
+    if s.all.requests == 0 {
+        return vec!["разбора нет: журнал сессии уже удалён".into()];
+    }
+    let part =
+        |p: &Part| format!("запросов {}, ${:.2} ({})", p.requests, dollars(p.micros), share(p.micros, t.spend.micros));
+    let mut out = vec![format!("всего: {}", part(&s.all))];
+    out.push(match &s.reading {
+        Some(p) => format!("до первой правки: {}", part(p)),
+        None => "файлы не правила".into(),
+    });
+    if s.after.requests > 0 {
+        out.push(format!("впустую, уже после READY: {}", part(&s.after)));
+    }
+    if s.helpers.requests > 0 {
+        out.push(format!("субагенты: {}", part(&s.helpers)));
+    }
+    let short = t.spend.written - t.spend.hour.min(t.spend.written);
+    out.push(format!(
+        "кеш: записано {} на 5 минут и {} на час, прочитано {}",
+        tokens(short),
+        tokens(t.spend.hour),
+        tokens(t.spend.read)
+    ));
+    if s.misses > 0 {
+        out.push(format!("мимо кеша: запросов {}, записано заново {}", s.misses, tokens(s.missed)));
+    }
+    out.push(format!("контекст: в начале {}, самый большой {}", tokens(s.first), tokens(s.peak)));
+    if !s.compacted.is_empty() {
+        let after: Vec<_> = s.compacted.iter().map(u32::to_string).collect();
+        out.push(format!("сжатий {}: после запросов {}", after.len(), after.join(", ")));
+    }
+    let mut tools: Vec<_> = s.tools.iter().collect();
+    tools.sort_by_key(|(_, t)| std::cmp::Reverse(t.calls));
+    let tools: Vec<_> = tools
+        .iter()
+        .map(|(name, t)| {
+            if t.failed > 0 {
+                format!("{name} {} (ошибок {})", t.calls, t.failed)
+            } else {
+                format!("{name} {}", t.calls)
+            }
+        })
+        .collect();
+    out.push(format!("вызовы: {}", tools.join(", ")));
+    out.extend(
+        s.biggest
+            .iter()
+            .filter(|o| o.chars > 0)
+            .map(|o| format!("большой вывод: {} знаков, запрос {} — {}", o.chars, o.request, one_line(&o.what))),
+    );
+    out
+}
+
+/// Доля в процентах.
+pub fn share(part: u64, all: u64) -> String {
+    format!("{:.0}%", part as f64 * 100.0 / all.max(1) as f64)
+}
+
+/// Токены в тысячах.
+fn tokens(n: u64) -> String {
+    if n < 1000 { n.to_string() } else { format!("{:.1} тыс.", n as f64 / 1e3) }
 }
 
 pub fn dollars(micros: u64) -> f64 {

@@ -310,6 +310,41 @@ fn exit_is_not_a_skipped_test() {
 }
 
 #[test]
+fn guard_counts_tests_inside_a_file_and_knows_more_ways_to_skip() {
+    let p = Project::new();
+    p.shared(&[
+        ("tests/a.test.js", "it('один', f);\nit('два', g);\n"),
+        ("tests/CartTest.php", "    public function testA(): void {}\n    public function testB(): void {}\n"),
+        ("tests/m.test.js", "it('м', f);\n"),
+        ("tests/q_test.rs", "#[test]\nfn a() {}\n"),
+    ]);
+    let at = p.task(&[
+        ("tests/a.test.js", "it('один', f);\n// it('два', g);\n"),
+        ("tests/CartTest.php", "    public function testA(): void {}\n"),
+        ("tests/q_test.rs", "#[test]\nfn a() {}\n#[test]\nfn b() {}\n"),
+        ("tests/n.test.js", "test.todo('потом');\nfit('только это', f);\nconst benefit = profit(1);\n"),
+        ("tests/w_test.go", "\tt.Skipf(\"нет сети\")\n"),
+        ("tests/QueryTest.php", "$rows->skip(10)->take(5);\n$all->skip($n);\n"),
+        ("app/Latest.php", "$this->markTestSkipped('не тест');\n"),
+    ]);
+    git(&at, &["mv", "tests/m.test.js", "tests/m.test.skip.js"]);
+    p.commit(&at, &[]);
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    tests.sort();
+    assert_eq!(
+        tests,
+        [
+            "tests/CartTest.php: тестов стало меньше на 1",
+            "tests/a.test.js: тестов стало меньше на 1",
+            "tests/m.test.js: больше не тест, теперь это tests/m.test.skip.js",
+            "tests/n.test.js: fit('только это', f);",
+            "tests/n.test.js: test.todo('потом');",
+            "tests/w_test.go: t.Skipf(\"нет сети\")",
+        ]
+    );
+}
+
+#[test]
 fn cut_tests_cannot_be_hidden() {
     let p = Project::new();
     p.shared(&[

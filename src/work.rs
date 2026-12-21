@@ -16,21 +16,47 @@ use crate::rules;
 const DEPS: [&str; 2] = ["vendor", "node_modules"];
 
 /// Знаки того, что тест пропущен, а не починен.
-const SKIPS: [&str; 10] = [
+const SKIPS: [&str; 15] = [
     "markTestSkipped",
     "markTestIncomplete",
-    "->skip(",
     "->todo(",
-    ".skip(",
+    ".todo(",
+    "->only(",
     ".only(",
+    ".skip.each(",
     "t.Skip(",
+    "t.Skipf(",
+    "t.SkipNow(",
+    "self.skipTest(",
     "#[ignore",
     "@pytest.mark.skip",
+    "@pytest.mark.xfail",
     "@Disabled",
 ];
 
-/// То же, но отдельным словом: `xit(` есть и в `exit(`.
-const SKIP_WORDS: [&str; 2] = ["xit(", "xdescribe("];
+/// То же, но отдельным словом: `xit(` есть и в `exit(`, `fit(` — в `profit(`.
+const SKIP_WORDS: [&str; 5] = ["xit(", "xtest(", "xdescribe(", "fit(", "fdescribe("];
+
+/// Пропуск теста, если за скобкой — причина или тело, а не число: `->skip(10)` у запроса к базе
+/// и `.skip(1)` у списка тест не выключают.
+const SKIP_CALLS: [&str; 2] = ["->skip(", ".skip("];
+
+/// Начало строки, которое объявляет тест: Jest и Pest, PHPUnit, Rust, Go, Python, Swift, JUnit.
+const DECLARES: [&str; 13] = [
+    "it(",
+    "test(",
+    "it.each",
+    "test.each",
+    "#[test]",
+    "#[tokio::test",
+    "#[Test]",
+    "@Test",
+    "func Test",
+    "func test",
+    "def test_",
+    "async def test_",
+    "public function test",
+];
 
 /// Сколько байт изменений показывать из одного файла и всего: длиннее бывают списки версий и
 /// созданные программой файлы.
@@ -184,13 +210,23 @@ impl Work {
             let diff = self.git(&self.project, &[&args[..], &paths[..]].concat())?;
             // Вместе с тестом, в котором стоит пропуск: согласие — на него, а не на любой такой же.
             let mut test = "";
+            // Объявлений тестов убрано и добавлено: удалённый посреди файла тест виден только так.
+            let (mut gone, mut came) = (0, 0);
             for line in diff.lines().skip_while(|l| !l.starts_with("@@")) {
                 if let Some(hunk) = line.strip_prefix("@@") {
                     test = hunk.split_once("@@").map_or("", |(_, test)| test.trim());
-                } else if let Some(added) = line.strip_prefix('+').filter(|l| skips(l)) {
-                    let place = if test.is_empty() { String::new() } else { format!(" (в {test})") };
-                    cut.push(format!("{new}: {}{place}", added.trim()));
+                } else if let Some(removed) = line.strip_prefix('-') {
+                    gone += usize::from(declares(removed));
+                } else if let Some(added) = line.strip_prefix('+') {
+                    came += usize::from(declares(added));
+                    if skips(added) {
+                        let place = if test.is_empty() { String::new() } else { format!(" (в {test})") };
+                        cut.push(format!("{new}: {}{place}", added.trim()));
+                    }
                 }
+            }
+            if gone > came {
+                cut.push(format!("{new}: тестов стало меньше на {}", gone - came));
             }
         }
         Ok(cut)
@@ -424,18 +460,37 @@ fn clone(from: &Path, to: &Path) -> Result<()> {
 /// Выключает ли строка тест.
 fn skips(line: &str) -> bool {
     let word = |at: usize| !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
-    SKIPS.iter().any(|s| line.contains(s)) || SKIP_WORDS.iter().any(|s| line.match_indices(s).any(|(at, _)| word(at)))
+    let reason = |rest: &str| {
+        rest.starts_with(['\'', '"', '`', ')']) || ["fn", "function", "static"].iter().any(|w| rest.starts_with(w))
+    };
+    SKIPS.iter().any(|s| line.contains(s))
+        || SKIP_WORDS.iter().any(|s| line.match_indices(s).any(|(at, _)| word(at)))
+        || SKIP_CALLS.iter().any(|s| line.match_indices(s).any(|(at, _)| reason(&line[at + s.len()..])))
+}
+
+/// Объявляет ли строка тест. Закомментированная — нет: так тест тоже выключают.
+fn declares(line: &str) -> bool {
+    let line = line.trim_start();
+    DECLARES.iter().any(|d| line.starts_with(d))
 }
 
 /// Похож ли путь на тест: по имени папки или файла.
 fn is_test(path: &str) -> bool {
     path.split('/').any(|part| {
-        let part = part.to_lowercase();
-        let words: Vec<&str> = part.split(['.', '_', '-']).collect();
+        let lower = part.to_lowercase();
+        let words: Vec<&str> = lower.split(['.', '_', '-']).collect();
+        // CartTest.php — тест, а Latest.php — нет: слово видно только по заглавной букве.
         words.iter().any(|w| matches!(*w, "test" | "tests" | "spec" | "specs" | "__tests__"))
-            || part.ends_with("test.php")
-            || part.ends_with("tests.swift")
+            || part.ends_with("Test.php")
+            || part.ends_with("Tests.swift")
     })
+}
+
+/// Что стоит в имени после слова test или spec: `.js` у `a.test.js`, `.skip.js` у `a.test.skip.js`.
+fn after_test_word(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let at = ["test", "spec"].iter().filter_map(|w| lower.rfind(w).map(|i| i + w.len())).max().unwrap_or(0);
+    lower[at..].to_owned()
 }
 
 /// Запустится ли переименованный тест: в папке тестов остаются и файлы, которые никто не запускает.
@@ -444,7 +499,10 @@ fn still_test(old: &str, new: &str) -> bool {
     let (from, to) = (name(old), name(new));
     let same_kind = Path::new(&from).extension() == Path::new(&to).extension();
     // Имя, по которому тест не узнать, менять нельзя: запускалка могла искать именно его.
-    is_test(new) && same_kind && (from == to || is_test(&from) && is_test(&to))
+    // a.test.js → a.test.skip.js: слово test осталось, а запускалка по *.test.js файл не найдёт.
+    is_test(new)
+        && same_kind
+        && (from == to || is_test(&from) && is_test(&to) && after_test_word(&from) == after_test_word(&to))
 }
 
 /// Главная строка отказа git.

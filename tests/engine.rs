@@ -56,6 +56,8 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         hold: false,
         later: HashSet::new(),
         idle: HashSet::new(),
+        busy: HashSet::new(),
+        fresh_above: None,
         alone: false,
         unmerged: HashSet::new(),
         pulses: HashMap::new(),
@@ -105,7 +107,8 @@ fn state(id: &str, state: State) -> Option<Vec<Session>> {
 
 /// Журнал сессии: последняя запись, отказ и цена.
 fn pulse(last: Timestamp, halt: Option<(HaltKind, Option<Timestamp>)>, micros: u64) -> Pulse {
-    Pulse { last, halt: halt.map(|(kind, until)| Halt { kind, at: last, until }), micros, ready: false, ended: false }
+    let halt = halt.map(|(kind, until)| Halt { kind, at: last, until });
+    Pulse { last, halt, micros, context: 0, ready: false, ended: false }
 }
 
 /// Журнал сессии, которая закончила отчёт словом READY.
@@ -1240,4 +1243,110 @@ fn limits_read_half_an_hour_ago_are_still_trusted() {
     let f = wide(&[("a", "open")]);
     let v = View { limits_seen: t(3600) - SignedDuration::from_mins(29), ..view(&f, t(3600), 1) };
     assert_eq!(step(&mut e, &v), launch("a"));
+}
+
+/// Вид с порогом 100 тыс. токенов, где у сессии задачи a такой контекст и такая цена.
+fn sized<'a>(v: View<'a>, session: &str, context: u64, micros: u64) -> View<'a> {
+    let p = Pulse { context, micros, ..ready(t(99)) };
+    View { fresh_above: Some(100_000), ..with(v, session, p) }
+}
+
+fn renew(words: Words, flaw: Option<Flaw>, context: u64) -> Decision {
+    Decision::Renew { issue: "a".into(), session: "qa".into(), words, flaw, context }
+}
+
+/// Работа задачи a не прошла проверку; сессия закончила ход.
+fn returned<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
+    let v = checking(e, f);
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(step(e, &v), Decision::ListSessions);
+    v
+}
+
+#[test]
+fn returned_work_goes_to_a_new_session_only_above_the_threshold() {
+    let f = pair("open", "open");
+    let fix = || Words::Fix(failed("нет скидки"));
+    for (context, expected) in [(100_000, wake("a", fix())), (100_001, renew(fix(), None, 100_001))] {
+        let mut e = engine();
+        let v = returned(&mut e, &f);
+        assert_eq!(step(&mut e, &sized(v, "qa", context, 0)), expected);
+    }
+    let mut e = engine();
+    let v = returned(&mut e, &f);
+    let v = View { fresh_above: None, ..sized(v, "qa", 900_000, 0) };
+    assert_eq!(step(&mut e, &v), wake("a", fix()), "без флага — прежняя");
+}
+
+#[test]
+fn second_session_waits_until_nobody_can_write_to_the_worktree() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    returned(&mut e, &f);
+    let v = || sized(view(&f, t(101), 1), "qa", 157_000, 0);
+    // Очередь упала, начав новую сессию и не успев её записать.
+    assert_eq!(step(&mut e, &View { busy: ["a".to_owned()].into(), ..v() }), Decision::Wait);
+    // Прежнюю продолжили в терминале.
+    e.sessions(busy(&["qa"]), t(101));
+    assert_eq!(step(&mut e, &v()), Decision::Wait);
+    assert_eq!(e.queue().job("a").unwrap().session.as_deref(), Some("qa"));
+}
+
+#[test]
+fn answer_goes_to_a_new_session_with_what_the_last_check_found() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = returned(&mut e, &f);
+    let v = fixed(&mut e, &f, &v, failed("нет скидки"));
+    e.checked("a", Err(failed("нет скидки")));
+    step(&mut e, &v);
+    assert_eq!(why(&e, "a").cloned(), stopped(failed("нет скидки"), true));
+    assert!(e.answered("a", Words::Answer("скидка 5%".into())));
+    e.resume();
+    e.sessions(busy(&[]), t(900));
+    let v = sized(view(&f, t(901), 1), "qa", 157_000, 0);
+    let words = Words::Answer("скидка 5%".into());
+    assert_eq!(step(&mut e, &v), renew(words, Some(failed("нет скидки")), 157_000));
+}
+
+#[test]
+fn silent_and_cut_off_sessions_are_continued_whatever_their_context() {
+    let (mut e, f) = (engine(), pair("in_progress", "open"));
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    e.halted("a");
+    e.resume();
+    e.sessions(busy(&[]), t(61));
+    assert_eq!(step(&mut e, &sized(view(&f, t(61), 1), "qa", 157_000, 0)), wake("a", Words::GoOn));
+}
+
+#[test]
+fn both_sessions_share_the_count_of_fixes_and_the_cost_limit() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = returned(&mut e, &f);
+    let v = sized(v, "qa", 157_000, 30_000_000);
+    assert!(matches!(step(&mut e, &v), Decision::Renew { .. }));
+    let fixes = e.queue().fixes.clone();
+    e.launched("a", "qa2".into(), t(101));
+    assert_eq!((&e.queue().fixes, fixes["a"]), (&fixes, 1));
+    assert_eq!(e.queue().job("a").unwrap().session.as_deref(), Some("qa2"), "ведём новую");
+    // После перезапуска счёт тот же.
+    let mut e = Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap());
+    e.sessions(busy(&["qa2"]), t(160));
+    let v = |micros| with(view(&f, t(160), 1), "qa2", pulse(t(160), None, micros));
+    assert_eq!(step(&mut e, &v(10_000_000)), Decision::Wait);
+    step(&mut e, &v(11_000_000));
+    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }));
+}
+
+#[test]
+fn failed_change_of_sessions_keeps_the_old_one_and_its_errand() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = returned(&mut e, &f);
+    let v = sized(v, "qa", 157_000, 0);
+    let first = step(&mut e, &v);
+    assert!(matches!(first, Decision::Renew { .. }));
+    e.launch_failed("a", "сессия qa не остановилась".into(), t(101));
+    assert!(matches!(why(&e, "a"), Some(Why::NotLaunched { .. })));
+    assert!(e.queue().earlier.is_empty(), "цена прежней не посчитана дважды");
+    e.resume();
+    e.sessions(busy(&[]), t(110));
+    assert_eq!(step(&mut e, &sized(view(&f, t(111), 1), "qa", 157_000, 0)), first);
 }

@@ -294,6 +294,11 @@ struct How {
     #[arg(long, default_value_t = MIN_FREE, value_name = "ГБ")]
     #[serde(default = "min_free")]
     min_free: u32,
+    /// Опытный режим: если контекст сессии больше, исправления и ответ человека получает не она, а
+    /// новая сессия в той же рабочей копии. Без флага — всегда прежняя
+    #[arg(long, value_name = "ТЫС. ТОКЕНОВ", value_parser = clap::value_parser!(u32).range(1..))]
+    #[serde(default)]
+    fresh_above: Option<u32>,
 }
 
 /// Свободное место для рабочей копии задачи, ГБ.
@@ -758,6 +763,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
         pace: how.pace,
         cap: u64::from(how.cap) * 1_000_000,
         min_free: u64::from(how.min_free) * 1_000_000_000,
+        fresh_above: how.fresh_above.map(|thousands| u64::from(thousands) * 1000),
         stay,
     };
     let outcome = match driver::run(&mut engine, &mut world, opt) {
@@ -1444,6 +1450,32 @@ impl Real {
         rated.get(issue).copied().with_context(|| format!("оценка сложности: о {issue} ничего не сказано"))
     }
 
+    /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
+    fn start(&mut self, is: &Issue, level: Option<Level>, prompt: &str) -> Result<String> {
+        let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
+        if let Some(work) = &self.work {
+            work.start(&is.id).context("рабочая копия задачи не создана")?;
+        }
+        let effort = effort(self.effort.as_deref(), level).map(str::to_owned);
+        // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
+        // могла поправить прежняя сессия.
+        if self.sealed(&is.id)?.is_none() {
+            let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
+            self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
+        }
+        let mut advisor = rate::advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
+        if let Some(asked) = advisor.as_deref().filter(|_| !self.advisor_taken) {
+            match self.claude.refuses_advisor(asked)? {
+                Some(why) => {
+                    self.say(Some(&is.id), &words::no_advisor(&why));
+                    (self.advisor, advisor) = (None, None);
+                }
+                None => self.advisor_taken = true,
+            }
+        }
+        self.claude.launch(is, prompt, &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
+    }
+
     fn show_first(&self, forest: &Forest, target: &Target) -> Result<ExitCode> {
         let set = forest.set(target).context("нет такой цели")?;
         for (id, n) in oversized(forest, target) {
@@ -1520,7 +1552,6 @@ impl World for Real {
         if self.unrated {
             level = level.or(Some(Level::Medium));
         }
-        let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
         // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
         self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;
         if risky {
@@ -1530,34 +1561,20 @@ impl World for Real {
             self.board.put(&risk_note(&is.id), &Risk::Low)?;
             self.say(Some(&is.id), words::CALMED);
         }
-        if let Some(work) = &self.work {
-            work.start(&is.id).context("рабочая копия задачи не создана")?;
-        }
-        let effort = effort(self.effort.as_deref(), level).map(str::to_owned);
-        // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
-        // могла поправить прежняя сессия.
-        if self.sealed(&is.id)?.is_none() {
-            let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
-            self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
-        }
-        let mut advisor = rate::advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
-        if let Some(asked) = advisor.as_deref().filter(|_| !self.advisor_taken) {
-            match self.claude.refuses_advisor(asked)? {
-                Some(why) => {
-                    self.say(Some(&is.id), &words::no_advisor(&why));
-                    (self.advisor, advisor) = (None, None);
-                }
-                None => self.advisor_taken = true,
-            }
-        }
-        self.claude.launch(
-            is,
-            &self.prompt(&is.id),
-            &self.rule,
-            model.as_deref(),
-            effort.as_deref(),
-            advisor.as_deref(),
-        )
+        self.start(is, level, &self.prompt(&is.id))
+    }
+
+    fn renew(&mut self, is: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String> {
+        let tips = self.work.as_ref().map(|w| w.tips(&is.id)).transpose()?;
+        let range = tips.as_ref().map(|t| (t.into.as_str(), t.task.as_str()));
+        let prompt = format!("{}\n\n{}", self.prompt(&is.id), words::renew(&is.id, range, words, flaw));
+        // Метку мог снять агент: новая сессия не слабее прежней.
+        let level = Level::of(is).max(self.begun(&is.id));
+        // Две сессии правили бы одну рабочую копию: новая — только после конца прежней.
+        self.retire(old)?;
+        // Для неё задача кончилась: дальше считается новая.
+        measure(&self.board, &self.claude, old, Some(Timestamp::now()))?;
+        self.start(is, level, &prompt)
     }
 
     fn landed(&mut self, issue: &str) -> Result<bool> {

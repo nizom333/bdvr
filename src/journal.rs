@@ -130,6 +130,8 @@ pub struct Pulse {
     pub last: Timestamp,
     pub halt: Option<Halt>,
     pub micros: u64,
+    /// Контекст последнего запроса самой сессии, в токенах; сразу после сжатия — ноль.
+    pub context: u64,
     /// Сессия сказала, что работа готова.
     pub ready: bool,
     /// Последнее в журнале — конец хода.
@@ -480,9 +482,17 @@ impl Journal {
             last: self.last?,
             halt: self.halt.clone(),
             micros: self.spend().micros,
+            context: self.context(),
             ready: self.ready,
             ended: self.ended,
         })
+    }
+
+    fn context(&self) -> u64 {
+        if self.compacted.last().is_some_and(|n| *n as usize == self.asked.len()) {
+            return 0;
+        }
+        self.asked.last().and_then(|id| self.spend.get(id)).map_or(0, |s| s.input + s.written + s.read)
     }
 
     /// Сессия сказала, что работа готова, и больше её ни о чём не просили.

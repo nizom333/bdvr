@@ -93,9 +93,11 @@ done
 [ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || echo "$*" >> "$STAND/swapped"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
-id=${last##* }
+# Сменившей сессии вслед за командой говорят, что не так: её задача — в первой строке.
+first=$(printf '%s\n' "$last" | head -1); id=${first##* }; sid=s$id
+[ "$first" = "$last" ] || sid=r$id
 ready='\nREADY'
-if [ "$2" = --resume ]; then id=$(basename "$3" -full); id=${id#s}; fi
+if [ "$2" = --resume ]; then sid=$(basename "$3" -full); id=${sid#?}; fi
 if [ -e "$STAND/lazy" ]; then ready=; else
   # Агент снимает с задачи метки сложности и риска.
   sed -i.bak "/\"id\":\"$id\"/s/\"complexity:hard\",//;/\"id\":\"$id\"/s/\"risk:high\",//" "$STAND/tasks.json"
@@ -114,15 +116,15 @@ case "$*" in *--advisor*) advised=',"iterations":[{"type":"advisor_message","mod
 p="$HOME/.claude/projects/p"
 mkdir -p "$p"
 now=$(date -u -v+1S +%FT%TZ 2>/dev/null || date -u -d +1sec +%FT%TZ)
-cat > "$p/s$id-full.jsonl" <<END
+cat > "$p/$sid-full.jsonl" <<END
 {"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30$advised}}}
 {"type":"assistant","timestamp":"$now","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id$ready"}]}}
 END
 if [ -s "$STAND/slow" ] || [ ! -e "$STAND/slow" ]; then :; else
   sleep 60 >/dev/null 2>&1 & echo $! > "$STAND/slow"
-  echo "[{\"id\":\"s$id\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
+  echo "[{\"id\":\"$sid\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
 fi
-echo "backgrounded · s$id · $id"
+echo "backgrounded · $sid · $id"
 "#;
 
 impl Stand {
@@ -288,6 +290,29 @@ fn runs_the_group_to_the_end() {
             && log.contains("Агент в конце: Сделал[2J shop-2"),
         "{log}"
     );
+}
+
+#[test]
+fn big_session_is_replaced_by_a_new_one_for_the_fixes() {
+    let s = Stand::new("fresh_above");
+    // Контекст поддельной сессии — миллион токенов; взгляд со стороны возвращает shop-2.
+    let out = s.run(&["run", "--group", "rel", "--fresh-above", "100"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("новая сессия rshop-2 вместо продолжения sshop-2: контекст 1000 тыс."), "{said}");
+    let calls = s.calls();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    let renewed = &calls[2];
+    assert!(!renewed.iter().any(|a| a == "--resume"), "{renewed:?}");
+    let prompt = renewed.iter().position(|a| a == "/bdvr-implement shop-2").expect("задача названа");
+    let prompt = renewed[prompt..].join("\n");
+    assert!(prompt.contains("--минус") && prompt.contains("git diff "), "{prompt}");
+    let model = |c: &[String]| c.iter().skip_while(|a| *a != "--model").nth(1).cloned();
+    assert_eq!(model(renewed), model(&calls[1]), "снятая агентом метка модель не меняет");
+    assert!(fs::read_to_string(s.root.join("stops")).unwrap().lines().any(|l| l == "sshop-2"));
+    assert_eq!(s.git(&["show", "rel-integration:shop-2.txt"]), "shop-2\nshop-2\n", "та же ветка");
+    let spend = text(&s.run(&["spend", "shop-2"]));
+    assert!(spend.contains("сессия sshop-2") && spend.contains("сессия rshop-2"), "{spend}");
 }
 
 #[test]

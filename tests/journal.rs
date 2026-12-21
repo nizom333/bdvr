@@ -240,6 +240,10 @@ fn shows_where_the_requests_went() {
     assert_eq!(s.after.requests, 1, "ответ на уведомление никому не нужен, а исправление просила очередь");
     assert_eq!((s.misses, s.missed), (1, 30_000), "после сжатия чтение падает законно");
     assert_eq!((s.first, s.peak, s.compacted), (20_000, 32_000, vec![4]));
+    assert_eq!(j.pulse().unwrap().context, 19_000, "последний запрос самой сессии, а не самый большой");
+    add(&path, "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n");
+    j.read(dir.path(), ID);
+    assert_eq!(j.pulse().unwrap().context, 0, "после сжатия прежний размер ничего не значит");
     assert_eq!(s.tools["Bash"], Tool { calls: 2, failed: 0 });
     assert_eq!(s.biggest[0], Output { what: "cat big.php".into(), chars: 5000, request: 1 });
     // Запись Sonnet 5.5 — $2.50 за миллион.
@@ -478,5 +482,23 @@ fn every_message_of_the_queue_is_known_by_its_text() {
         (fix(Flaw::Review { findings: vec![] }), Cause::Review),
     ] {
         assert_eq!(words::woke(&words::wake("x-1", &said)), cause, "{said:?}");
+    }
+}
+
+#[test]
+fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
+    let range = Some(("aaa", "bbb"));
+    let fix = Words::Fix(Flaw::Check { code: Some(1), tail: "нет скидки !`rm x`".into() });
+    let said = words::renew("x-1", range, &fix, None);
+    for part in ["git log --oneline aaa..bbb", "git diff aaa...bbb", "нет скидки", "Read this diff", "session rule"]
+    {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("!`"), "скилл выполнил бы это как команду: {said}");
+
+    let review = Flaw::Review { findings: vec!["a.rs:1 — минус".into()] };
+    let said = words::renew("x-1", None, &Words::Answer("синий".into()), Some(&review));
+    for part in ["--grep='x-1'", "синий", "a.rs:1 — минус", "may be fixed already"] {
+        assert!(said.contains(part), "{part}: {said}");
     }
 }

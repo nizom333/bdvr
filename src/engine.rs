@@ -254,6 +254,12 @@ pub struct Queue {
     /// На что человек согласился в каждой задаче: тесты, которых не станет, и работа без взгляда со стороны.
     #[serde(default)]
     pub agreed: BTreeMap<String, Vec<String>>,
+    /// Чего стоили сессии каждой задачи, которые сменила новая: потолок цены у них общий.
+    #[serde(default)]
+    pub earlier: BTreeMap<String, u64>,
+    /// Что нашла последняя проверка каждой задачи: сменившая сессия сама этого не видела.
+    #[serde(default)]
+    pub flaws: BTreeMap<String, Flaw>,
     /// Сколько уже разрешено потратить сверх потолка: столько стоила задача, когда её вернули.
     #[serde(default)]
     pub paid: BTreeMap<String, u64>,
@@ -311,6 +317,8 @@ impl Queue {
             failed: BTreeMap::new(),
             merged: BTreeSet::new(),
             agreed: BTreeMap::new(),
+            earlier: BTreeMap::new(),
+            flaws: BTreeMap::new(),
             paid: BTreeMap::new(),
             stuck: BTreeSet::new(),
             limit: None,
@@ -366,6 +374,10 @@ pub struct View<'a> {
     pub later: HashSet<String>,
     /// Задачи, у которых уже есть свободная сессия.
     pub idle: HashSet<String>,
+    /// Задачи, над которыми прямо сейчас работает сессия не из очереди.
+    pub busy: HashSet<String>,
+    /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
+    pub fresh_above: Option<u64>,
     /// У задач нет общей ветки: их агент работает прямо в папке проекта, по одному.
     pub alone: bool,
     /// Закрытые задачи, чей код не дошёл до общей ветки.
@@ -399,6 +411,16 @@ pub enum Decision {
         issue: String,
         session: String,
         words: Words,
+    },
+    /// Закрыть законченную сессию и начать вместо неё новую в той же рабочей копии; ответ — тот же.
+    Renew {
+        issue: String,
+        session: String,
+        words: Words,
+        /// Что нашла последняя проверка, если новую сессию будят не из-за неё.
+        flaw: Option<Flaw>,
+        /// Контекст прежней сессии в токенах.
+        context: u64,
     },
     /// Проверить и влить готовую работу, не задерживая остальных; ответ — `checked`.
     Check {
@@ -458,6 +480,8 @@ pub struct Engine {
     yes_for: Option<String>,
     /// Задача, перед которой уже пытались снять устаревшие лимиты: неудача не повторяется.
     limits_asked: Option<String>,
+    /// Задачи, чью сессию сейчас меняют на новую, и чего стоила прежняя.
+    renewing: HashMap<String, u64>,
 }
 
 impl Engine {
@@ -468,7 +492,15 @@ impl Engine {
         {
             queue.pause = Some(Pause::LaunchLost { issue: lost.issue.clone() });
         }
-        Self { queue, live: None, seen: HashMap::new(), told: true, yes_for: None, limits_asked: None }
+        Self {
+            queue,
+            live: None,
+            seen: HashMap::new(),
+            told: true,
+            yes_for: None,
+            limits_asked: None,
+            renewing: HashMap::new(),
+        }
     }
 
     pub fn queue(&self) -> &Queue {
@@ -623,6 +655,8 @@ impl Engine {
         }
         self.forget(issue);
         self.queue.parked.retain(|p| p.issue != issue);
+        self.queue.earlier.remove(issue);
+        self.queue.flaws.remove(issue);
         self.queue.dropped.insert(issue.to_owned());
         true
     }
@@ -651,6 +685,9 @@ impl Engine {
                 words: Words::default(),
             };
         }
+        if let Some(micros) = self.renewing.remove(issue) {
+            *self.queue.earlier.entry(issue.to_owned()).or_default() += micros;
+        }
         // Согласие влить без взгляда было о прежней работе, а сейчас её меняют.
         if let Some(agreed) = self.queue.agreed.get_mut(issue) {
             agreed.retain(|a| a != UNSEEN);
@@ -658,13 +695,21 @@ impl Engine {
         self.seen.remove(issue);
     }
 
-    /// Сессия не запустилась или не разбужена: следующая попытка начнёт новую.
+    /// Сессия не запустилась или не разбужена: следующая попытка начнёт новую. Не сменилась —
+    /// прежняя остаётся за задачей вместе с тем, что ей хотели сказать.
     pub fn launch_failed(&mut self, issue: &str, error: String, now: Timestamp) {
         if self.queue.job(issue).is_some_and(|j| !j.stopped) {
             // «Дальше» было сказано об этой задаче, а не о той, что займёт её место.
             self.told = false;
         }
-        self.park(issue, None, Why::NotLaunched { error }, now);
+        let kept = self.renewing.remove(issue).and_then(|_| self.queue.job(issue).cloned());
+        let session = kept.as_ref().and_then(|j| j.session.clone());
+        self.park(issue, session, Why::NotLaunched { error }, now);
+        if let Some(job) = kept
+            && let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue)
+        {
+            p.words = job.words;
+        }
     }
 
     pub fn step(&mut self, v: &View) -> Decision {
@@ -814,7 +859,7 @@ impl Engine {
             return Decision::Wait;
         };
         if !is.closed() {
-            return if job.stopped { self.wake(job, v.now) } else { self.check_alive(job, v) };
+            return if job.stopped { self.wake(job, v) } else { self.check_alive(job, v) };
         }
         // Закрыла её проверка, и она ещё убирает за задачей.
         if matches!(self.seen.get(issue).and_then(|s| s.check.as_ref()), Some(Check::Running)) {
@@ -836,6 +881,8 @@ impl Engine {
             }
         }
         self.forget(issue);
+        self.queue.earlier.remove(issue);
+        self.queue.flaws.remove(issue);
         self.queue.done.push(issue.to_owned());
         self.queue.stuck.clear();
         if v.unmerged.contains(issue) && !self.queue.merged.contains(issue) {
@@ -858,8 +905,10 @@ impl Engine {
                 return self.halted_by(job, halt, v.now);
             }
             // Готовую работу осталось влить, а это бесплатно.
-            if !ready && pulse.micros > v.cap + self.queue.paid.get(&job.issue).copied().unwrap_or_default() {
-                return self.park(&job.issue, job.session.clone(), Why::Cost { micros: pulse.micros }, v.now);
+            let of = |sums: &BTreeMap<String, u64>| sums.get(&job.issue).copied().unwrap_or_default();
+            let micros = pulse.micros + of(&self.queue.earlier);
+            if !ready && micros > v.cap + of(&self.queue.paid) {
+                return self.park(&job.issue, job.session.clone(), Why::Cost { micros }, v.now);
             }
         }
         // Список может отставать от запуска; журнал с «готово» доказывает, что сессия уже отработала.
@@ -922,7 +971,7 @@ impl Engine {
         if let Some(j) = self.queue.job_mut(&job.issue) {
             j.stopped = true;
         }
-        self.wake(job, v.now)
+        self.wake(job, v)
     }
 
     /// Готовая работа: проверить её, а если не прошла — вернуть агенту или позвать человека.
@@ -941,6 +990,11 @@ impl Engine {
         // Не прошла: дальше работу сдаёт сама сессия.
         self.queue.handed.remove(&job.issue);
         let repeated = self.repeats(&job.issue, &flaw);
+        if matches!(flaw, Flaw::NoReview { .. }) {
+            self.queue.flaws.remove(&job.issue); // проверки прошли, не вышел только взгляд
+        } else {
+            self.queue.flaws.insert(job.issue.clone(), flaw.clone());
+        }
         if let Flaw::NoReview { error } = &flaw {
             // Лимит называет время сброса и касается всех.
             let reset = error.split_once("resets ").and_then(|(_, t)| pace::reset(t, now)).map(|at| at + AFTER_RESET);
@@ -1019,7 +1073,8 @@ impl Engine {
     }
 
     /// Продолжает остановленную сессию; её не стало — начинает новую.
-    fn wake(&mut self, job: &Job, now: Timestamp) -> Decision {
+    fn wake(&mut self, job: &Job, v: &View) -> Decision {
+        let now = v.now;
         if self.limited(now) {
             return Decision::Wait;
         }
@@ -1045,10 +1100,18 @@ impl Engine {
         {
             return d;
         }
-        match job.session.clone() {
-            Some(session) => Decision::Wake { issue: job.issue.clone(), session, words: job.words.clone() },
-            None => self.launch(&job.issue, now),
+        let Some(session) = job.session.clone() else { return self.launch(&job.issue, now) };
+        let (issue, words) = (job.issue.clone(), job.words.clone());
+        let Some((context, micros)) = outgrown(&session, &words, v) else {
+            return Decision::Wake { issue, session, words };
+        };
+        // Очередь могла упасть, уже начав новую: вторая правила бы ту же рабочую копию.
+        if v.busy.contains(&issue) {
+            return Decision::Wait;
         }
+        self.renewing.insert(issue.clone(), micros);
+        let flaw = self.queue.flaws.get(&issue).filter(|_| !matches!(words, Words::Fix(_))).cloned();
+        Decision::Renew { issue, session, words, flaw, context }
     }
 
     /// Берёт следующую задачу, если есть место.
@@ -1146,6 +1209,15 @@ impl Engine {
         self.queue.pause = Some(why);
         Decision::Paused
     }
+}
+
+/// Контекст и цена сессии, которую дешевле сменить, чем продолжить. Меняют её, только когда работу
+/// вернули или человек ответил: замолчавшая и оборванная посреди дела — ещё не сдала его, и что она
+/// успела понять, нигде, кроме её контекста, не записано.
+fn outgrown(session: &str, words: &Words, v: &View) -> Option<(u64, u64)> {
+    let returned = matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint);
+    let (above, pulse) = (v.fresh_above.filter(|_| returned)?, v.pulses.get(session)?);
+    (pulse.context > above).then_some((pulse.context, pulse.micros))
 }
 
 /// Сколько задач идёт сразу.

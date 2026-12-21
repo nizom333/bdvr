@@ -365,6 +365,10 @@ fn failed_launch_stops_the_queue_and_resume_goes_on() {
     assert!(text(&out).contains("Workspace not trusted"), "{}", text(&out));
     let status = text(&s.run(&["status"]));
     assert!(status.contains("bdvr retry shop-1") && status.contains("лимит «неделя»: 20% потрачено"), "{status}");
+    let sub = s.root.join("project/sub");
+    fs::create_dir_all(&sub).unwrap();
+    let inner = text(&s.command(&["status"]).current_dir(&sub).output().unwrap());
+    assert!(inner.contains("bdvr retry shop-1"), "из подпапки та же очередь: {inner}");
     let answer = s.run(&["answer", "1", "синий"]);
     assert!(!answer.status.success() && text(&answer).contains("ни о чём не спрашивает"), "{}", text(&answer));
     assert!(text(&s.run(&["retry", "1"])).contains("записано; очередь стоит"));

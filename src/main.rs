@@ -242,10 +242,11 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    let project = match cli.project {
+    let here = match cli.project {
         Some(p) => p.canonicalize().with_context(|| format!("нет папки {}", p.display()))?,
         None => std::env::current_dir()?,
     };
+    let project = project_root(&here);
     let home = std::env::home_dir().context("нет домашней папки")?;
     let root = home.join(".config/bdvr");
     match cli.command.unwrap_or(Command::Ui) {
@@ -408,6 +409,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Папка проекта, в которой бы ни запустили: доска очереди названа по ней, и из подпапки видна
+/// та же очередь. Ближайшая сверху с `.beads`, но не выше корня git; без неё — корень git.
+fn project_root(here: &Path) -> PathBuf {
+    let git = process::Command::new("git").arg("-C").arg(here).args(["rev-parse", "--show-toplevel"]).output();
+    let top = git
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|top| PathBuf::from(top.trim_end()))
+        .filter(|top| !top.as_os_str().is_empty());
+    let inside = |a: &Path| top.as_ref().is_none_or(|top| a.starts_with(top));
+    let beads = here.ancestors().take_while(|a| inside(a)).find(|a| a.join(".beads").is_dir());
+    beads.map(Path::to_owned).or(top).unwrap_or_else(|| here.to_owned())
 }
 
 /// Передаёт поручение очереди; если её никто не ведёт — она прочтёт его, когда продолжится.

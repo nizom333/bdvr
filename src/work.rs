@@ -491,6 +491,8 @@ fn clone(from: &Path, to: &Path) -> Result<()> {
 
 /// Настраивает ли файл тесты, линтер или CI: ослабив их, упавшую проверку «чинят» без кода.
 fn is_settings(path: &str) -> bool {
+    // Без учёта регистра: на macOS `PHPUnit.xml` читается как `phpunit.xml`.
+    let path = path.to_ascii_lowercase();
     let name = path.rsplit('/').next().unwrap_or_default();
     let names = [
         "phpunit.xml",

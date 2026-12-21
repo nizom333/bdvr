@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 
 use crate::engine::Queue;
 use crate::journal::{Journal, Spend};
@@ -136,6 +137,27 @@ impl Run {
     }
 }
 
+/// Имя папки доски: конец пути, чтобы читалось, и короткий хеш всего пути, чтобы `/w/app.rs`
+/// и `/w/app-rs` не сошлись. Так же называются папки приёмочных проверок (`accept::dir`).
+fn folder(project: &Path) -> String {
+    let last = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let last: String = last.chars().map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect();
+    let last = match last.trim_matches(['.', '-']) {
+        "" => "project",
+        name => name,
+    };
+    let digest = Sha256::digest(project.display().to_string().as_bytes());
+    let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{last}-{hash}")
+}
+
+/// Имя папки до перехода на `folder`: весь путь, где всё, кроме букв и цифр, заменено на «-».
+fn legacy(project: &Path) -> String {
+    let name: String =
+        project.display().to_string().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    name.trim_matches('-').to_owned()
+}
+
 #[derive(Debug)]
 pub struct Board {
     db: Connection,
@@ -145,9 +167,13 @@ pub struct Board {
 impl Board {
     /// Доска проекта `project` внутри `root`; новую создаёт.
     pub fn open(root: &Path, project: &Path) -> Result<Self> {
-        let name: String =
-            project.display().to_string().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-        let dir = root.join(name.trim_matches('-'));
+        let dir = root.join(folder(project));
+        // Старая папка могла принадлежать другому проекту с таким же старым именем; её имя не
+        // говорит, чья она. Берём её только тогда, когда новой ещё нет: первый открывший забирает.
+        let old = root.join(legacy(project));
+        if old != dir && old.is_dir() && !dir.exists() {
+            fs::rename(&old, &dir).with_context(|| format!("не переименовать {}", old.display()))?;
+        }
         // Только хозяину, даже если папка уже была: в словах агента бывает чужое.
         let made = fs::create_dir_all(&dir).and_then(|()| fs::set_permissions(&dir, Permissions::from_mode(0o700)));
         made.with_context(|| format!("не создать {}", dir.display()))?;

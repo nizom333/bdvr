@@ -47,7 +47,55 @@ fn only_the_owner_reads_it() {
     fs::create_dir(&ours).unwrap();
     fs::set_permissions(&ours, fs::Permissions::from_mode(0o755)).unwrap();
     open(&dir);
-    assert_eq!(fs::metadata(&ours).unwrap().permissions().mode() & 0o777, 0o700);
+    let [name] = folders(&dir).try_into().unwrap();
+    let mode = fs::metadata(dir.path().join(name)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+/// Имена папок досок в `dir`, по алфавиту.
+fn folders(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn similar_paths_get_their_own_folders() {
+    let dir = TempDir::new().unwrap();
+    Board::open(dir.path(), Path::new("/work/app.rs")).unwrap();
+    Board::open(dir.path(), Path::new("/work/app-rs")).unwrap();
+    let names = folders(&dir);
+    assert_eq!(names.len(), 2, "две папки, а не одна: {names:?}");
+    assert!(names.iter().any(|n| n.starts_with("app.rs-")), "{names:?}");
+    assert!(names.iter().any(|n| n.starts_with("app-rs-")), "{names:?}");
+}
+
+#[test]
+fn folder_name_is_stable_for_one_path() {
+    let dir = TempDir::new().unwrap();
+    Board::open(dir.path(), Path::new("/work/app.rs")).unwrap();
+    let first = folders(&dir);
+    Board::open(dir.path(), Path::new("/work/app.rs")).unwrap();
+    assert_eq!(folders(&dir), first);
+}
+
+#[test]
+fn old_folder_is_renamed_on_first_open() {
+    let dir = TempDir::new().unwrap();
+    let path = Path::new("/work/app-rs");
+    let b = Board::open(dir.path(), path).unwrap();
+    let q = Queue::new(Target::Epic("app-1".into()), t("2026-12-20T00:00:00Z"));
+    b.save(&q).unwrap();
+    drop(b);
+    // Так выглядела папка раньше: путь, где всё, кроме букв и цифр, заменено на «-».
+    let [now] = folders(&dir).try_into().unwrap();
+    fs::rename(dir.path().join(&now), dir.path().join("work-app-rs")).unwrap();
+
+    let again = Board::open(dir.path(), path).unwrap();
+    assert_eq!(again.queue().unwrap(), Some(q), "очередь на месте");
+    let names = folders(&dir);
+    assert_eq!(names, vec![now], "старая папка переименована в новую");
 }
 
 #[test]
@@ -88,7 +136,8 @@ fn one_queue_per_project() {
 fn board_of_another_version_is_refused() {
     let dir = TempDir::new().unwrap();
     drop(open(&dir));
-    let file = dir.path().join("p-shop/board.db");
+    let [name] = folders(&dir).try_into().unwrap();
+    let file = dir.path().join(name).join("board.db");
     rusqlite::Connection::open(file).unwrap().pragma_update(None, "user_version", 99).unwrap();
     let e = Board::open(dir.path(), Path::new("/p/shop")).unwrap_err();
     assert!(e.to_string().contains("версии 99"), "{e}");

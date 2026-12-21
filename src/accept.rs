@@ -20,6 +20,11 @@ use crate::proc::{self, Cmd};
 
 const ONE: Duration = Duration::from_secs(5 * 60);
 
+/// Срок одной проверки в минутах: справка берёт число отсюда, а не пишет его вторым.
+pub fn limit_minutes() -> u64 {
+    ONE.as_secs() / 60
+}
+
 /// Первая строка проверки: поведение словами.
 const WHAT: &str = "# what: ";
 

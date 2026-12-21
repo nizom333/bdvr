@@ -23,6 +23,19 @@ pub fn accept_saved(name: &str, tail: &str) -> String {
     )
 }
 
+/// Справка `bdvr accept add`: что значат коды скрипта и какие переменные он получает.
+pub fn accept_add_help(minutes: u64) -> String {
+    format!(
+        "Записать проверку: скрипт из stdin или --file запускается здесь же и сохраняется, \
+         только если упал с кодом 1 — поведения ещё нет.\n\
+         Код скрипта: 0 — поведение есть, проверка не нужна (не сохраняется); \
+         1 — поведения нет (сохраняется); любой другой — проверка сломана (не сохраняется, \
+         исправить и записать снова).\n\
+         Срок одной проверки — {minutes} минут.\n\
+         Переменные: BDV_TASK — ветка задачи; BDV_TMP — папка для временных файлов."
+    )
+}
+
 pub const ACCEPT_PROVES: &str = "not saved: the check passes before the task is done, so it proves nothing";
 
 pub fn accept_broken(code: Option<i32>, tail: &str) -> String {

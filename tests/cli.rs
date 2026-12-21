@@ -555,6 +555,19 @@ fn acceptance_checks_are_kept_by_bdvr_and_old_ones_come_over() {
 }
 
 #[test]
+fn accept_help_names_codes_limit_and_variables() {
+    let s = Stand::new("accept-help");
+    let add = text(&s.run(&["accept", "add", "--help"]));
+    assert!(add.contains("BDV_TASK") && add.contains("BDV_TMP"), "{add}");
+    assert!(add.contains("0 —") && add.contains("1 —") && add.contains("любой другой"), "{add}");
+    assert!(add.contains("Срок одной проверки — 5 минут"), "{add}");
+    let run = text(&s.run(&["accept", "run", "--help"]));
+    assert!(run.contains("3 —") && run.contains("4 —"), "{run}");
+    let top = text(&s.run(&["accept", "--help"]));
+    assert!(top.contains("bdvr/accept") && top.contains("XDG_STATE_HOME"), "{top}");
+}
+
+#[test]
 fn spec_gets_a_readable_id_without_overwriting_a_task() {
     let s = Stand::new("spec");
     let out = s.run(&["spec", "Оплата", "--name", "pay", "--body-file", "-"]);

@@ -346,10 +346,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             for (id, _) in board.demands()?.iter().filter(|(_, d)| matches!(d, Demand::Pause | Demand::Stop)) {
                 board.settle(*id)?;
             }
-            let world = Real::new(&project, &home, board, &how, &queue.target)?;
+            let mut world = Real::new(&project, &home, board, &how, &queue.target)?;
             refuse_without_skill(&world)?;
             let mut engine = Engine::new(queue);
             engine.resume();
+            // Первое слово в ленте: по нему `--detach` видит, что очередь взята. Продолженная очередь
+            // с уже идущей задачей иначе молчала бы, и запуск ждал бы весь DETACH_WAIT.
+            world.say(None, "очередь продолжена");
             return drive(engine, world, &how, stay);
         }
         Command::Pause => {

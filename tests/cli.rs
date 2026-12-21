@@ -160,7 +160,8 @@ impl Stand {
             if said.contains(what) {
                 return;
             }
-            assert!(since.elapsed() < Duration::from_secs(60), "не дождались {what:?}: {said}");
+            // Срок ловит зависание, а не медленную машину: без нагрузки ждут секунды.
+            assert!(since.elapsed() < Duration::from_secs(120), "не дождались {what:?}: {said}");
             thread::sleep(Duration::from_millis(200));
         }
     }
@@ -335,8 +336,10 @@ fn killed_queue_goes_on_without_a_second_session() {
     s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
     assert!(text(&s.run(&["status"])).contains("никто не ведёт"));
 
+    let since = Instant::now();
     let out = s.run(&["resume", "--detach"]);
     assert!(text(&out).contains("идёт в фоне"), "{}", text(&out));
+    assert!(since.elapsed() < Duration::from_secs(15), "очередь взята сразу, а не по истечении ожидания");
     assert!(text(&s.run(&["run", "--group", "rel"])).contains("уже ведёт другой"));
     assert!(text(&s.run(&["drop", "1"])).contains("передано очереди"));
     s.until(&["log", "1"], "осталась в очереди");

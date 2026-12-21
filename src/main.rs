@@ -1078,6 +1078,10 @@ impl World for Real {
                 }
             }
         }
+        // Оценить не вышло — считаем обычной, а не отдаём модели аккаунта, которая бывает самой дорогой.
+        if self.unrated {
+            level = level.or(Some(Level::Medium));
+        }
         let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
         // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
         self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;

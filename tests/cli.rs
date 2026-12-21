@@ -385,6 +385,21 @@ fn does_not_start_beside_a_session_of_the_task() {
 }
 
 #[test]
+fn unrated_task_goes_as_a_medium_one() {
+    let s = Stand::new("unrated");
+    s.file("mute", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("пойдут как обычные"), "{}", text(&out));
+    let calls = s.calls();
+    // Продолжение сессии модель не называет: она остаётся прежней.
+    let launches = calls.iter().filter(|c| c.iter().any(|a| a == "-n"));
+    let models: Vec<_> =
+        launches.map(|c| c.iter().skip_while(|a| *a != "--model").nth(1).cloned().unwrap_or_default()).collect();
+    assert!(models.iter().all(|m| m == "sonnet"), "{models:?}");
+}
+
+#[test]
 fn two_places_are_rated_once() {
     let s = Stand::new("two_places");
     s.file(

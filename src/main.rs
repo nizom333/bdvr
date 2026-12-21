@@ -65,8 +65,8 @@ fn whole_note(epic: &str) -> String {
 /// Сколько задач об ошибке полного прогона заводить подряд, прежде чем звать человека.
 const WHOLE_TRIES: u32 = 2;
 
-/// Остановленный прогон ждёт своих trap 30 с, затем снимает папку.
-const HALT_WAIT: Duration = Duration::from_secs(120);
+/// Сколько ждать при остановке очереди: проверку задачи (до 20 мин) и уборку полного прогона.
+const HALT_WAIT: Duration = Duration::from_secs(30 * 60);
 
 /// Сколько раз ещё пробовать закрыть задачу.
 const CLOSE_TRIES: u32 = 5;
@@ -502,7 +502,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
             ExitCode::SUCCESS
         }
         Outcome::Stopped => {
-            world.halt_whole();
+            world.wind_down();
             world.board.clear()?;
             ExitCode::SUCCESS
         }
@@ -803,6 +803,8 @@ struct Real {
     model: Option<String>,
     /// Оценить сложность не вышло: второй раз не спрашиваем.
     unrated: bool,
+    /// Оценки этого прохода: список задач у очереди старый, меток в нём ещё нет.
+    rated: HashMap<String, Rated>,
     /// Журналы сессий с их полными id.
     journals: HashMap<String, (String, Journal)>,
     /// `caffeinate`, пока есть работа.
@@ -843,6 +845,7 @@ impl Real {
             rule: rules::session(project, into.as_deref(), how.cap),
             model: how.model.clone(),
             unrated: false,
+            rated: HashMap::new(),
             journals: HashMap::new(),
             awake: None,
             work: into.map(|into| Work { project: project.to_owned(), into }),
@@ -876,22 +879,42 @@ impl Real {
         Ok(End::Running)
     }
 
-    /// Очередь забывают: идущий полный прогон уберёт за собой стенд и папку, прежде чем мы выйдем.
-    fn halt_whole(&mut self) {
-        if !matches!(self.whole, Final::Goes) {
-            return;
+    /// Очередь забывают. Идущий полный прогон уберёт за собой стенд и папку, а начатую проверку
+    /// задачи доводим до конца: между слиянием и закрытием работа осталась бы влитой в открытой
+    /// задаче, и следующая очередь заплатила бы за неё новой сессией.
+    fn wind_down(&mut self) {
+        if matches!(self.whole, Final::Goes) {
+            self.halt.store(true, Ordering::SeqCst);
+            self.say(None, "останавливаю полный прогон");
         }
-        self.halt.store(true, Ordering::SeqCst);
-        self.say(None, "останавливаю полный прогон");
+        if !self.checking.is_empty() {
+            let mut ids: Vec<_> = self.checking.iter().cloned().collect();
+            ids.sort();
+            self.say(None, &format!("жду конца проверки {}: она вливает работу", ids.join(", ")));
+        }
         let until = Instant::now() + HALT_WAIT;
-        while let Some(left) = until.checked_duration_since(Instant::now()) {
+        while !self.checking.is_empty() || matches!(self.whole, Final::Goes) {
+            let Some(left) = until.checked_duration_since(Instant::now()) else { break };
             match self.news.1.recv_timeout(left) {
-                Ok(News::Whole(_)) => return self.say(None, "полный прогон остановлен"),
-                Ok(_) => {}
+                Ok(News::Whole(_)) => {
+                    self.whole = Final::Ahead;
+                    self.say(None, "полный прогон остановлен");
+                }
+                Ok(News::Done { issue, result }) => {
+                    self.checking.remove(&issue);
+                    let how = result.map_or_else(|f| format!("не влита: {}", words::flaw(&f)), |()| "влита".into());
+                    self.say(Some(&issue), &how);
+                }
+                Ok(News::Said { issue, text }) => self.say(Some(&issue), &text),
+                Ok(News::Reviewed { issue, cost }) => {
+                    let _ = self.board.reviewed(&issue, (cost * 1e6).round() as u64, Timestamp::now());
+                }
                 Err(_) => break,
             }
         }
-        self.say(None, "полный прогон не остановился в срок");
+        if !self.checking.is_empty() || matches!(self.whole, Final::Goes) {
+            self.say(None, "проверки не кончились в срок: очередь выходит без них");
+        }
     }
 
     fn whole_log(&self, epic: &str) -> PathBuf {
@@ -996,6 +1019,7 @@ impl Real {
         let risky =
             if risky.is_empty() { String::new() } else { format!(", рискованные: {}", risky.join(", ")) };
         self.say(None, &format!("задачи оценены: {}{risky}, ${cost:.2}", rated.len()));
+        self.rated.extend(rated.iter().filter(|(id, _)| *id != issue).map(|(id, r)| (id.clone(), *r)));
         rated.get(issue).copied().with_context(|| format!("оценка сложности: о {issue} ничего не сказано"))
     }
 
@@ -1033,7 +1057,10 @@ impl World for Real {
 
     fn launch(&mut self, is: &Issue) -> Result<String> {
         let (mut level, mut risky) = (Level::of(is), rate::risky(is));
-        if self.unjudged(is) && !self.unrated {
+        if let Some(rated) = self.rated.remove(&is.id) {
+            level = level.or(Some(rated.level));
+            risky |= rated.risky;
+        } else if self.unjudged(is) && !self.unrated {
             let known = self.risk(&is.id).is_some();
             match self.rate(&is.id) {
                 Ok(rated) => {

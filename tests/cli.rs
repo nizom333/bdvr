@@ -379,6 +379,41 @@ fn does_not_start_beside_a_session_of_the_task() {
 }
 
 #[test]
+fn two_places_are_rated_once() {
+    let s = Stand::new("two_places");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["group:rel"]}]"#,
+    );
+    let out = s.run(&["run", "--group", "rel", "--parallel", "2"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(text(&out).matches("задачи оценены").count(), 1, "{}", text(&out));
+    assert!(!text(&out).contains("метку") && !text(&out).contains("оценка сложности"), "{}", text(&out));
+    let calls = s.calls();
+    assert!(calls.iter().any(|c| c.join(" ").contains("/bdvr-implement shop-2") && c.join(" ").contains("--model")));
+}
+
+#[test]
+fn stop_waits_for_the_check_that_merges() {
+    let s = Stand::new("stop_mid_check");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("check"), "sleep 3\n").unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["log"], "проверяю и вливаю");
+    let stop = s.run(&["stop"]);
+    assert!(stop.status.success(), "{}", text(&stop));
+    assert!(queue.wait().unwrap().success());
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("жду конца проверки shop-1") && log.contains("shop-1: влита"), "{log}");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(tasks.contains(r#""shop-1","status":"closed""#), "влитая работа не осталась в открытой задаче: {tasks}");
+}
+
+#[test]
 fn does_not_start_beside_bdv() {
     let s = Stand::new("beside_bdv");
     s.file("bin/bdv", "#!/bin/sh\necho '{\"queue\":{\"state\":\"running\"}}'\n");

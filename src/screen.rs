@@ -489,7 +489,7 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
         return out;
     }
     let runs: Vec<&Run> = shot.runs.iter().filter(|r| r.issue == row.issue).collect();
-    if let Some(last) = runs.iter().rfind(|r| !r.review()) {
+    if let Some(last) = runs.iter().rfind(|r| !r.side()) {
         let mut spend = Spend::default();
         runs.iter().for_each(|r| spend += r.total.spend);
         let calls: usize = runs.iter().map(|r| r.total.calls).sum();

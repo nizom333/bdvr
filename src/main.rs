@@ -578,8 +578,7 @@ fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
         let about = e.issue.filter(|_| issue.is_none()).map(|i| format!("{i}: ")).unwrap_or_default();
         println!("{at}  {about}{}", plain(&e.text));
     }
-    if let Some(run) =
-        board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue && !r.review())
+    if let Some(run) = board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue && !r.side())
         && !run.total.report.is_empty()
     {
         println!("\nАгент в конце: {}", plain(&run.total.report));
@@ -595,7 +594,7 @@ fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>
         all.retain(|r| issue.is_none_or(|i| r.issue == i));
         Ok(all)
     };
-    for r in runs()?.iter().filter(|r| !r.review() && (r.ended.is_none() || r.total.study.all.requests == 0)) {
+    for r in runs()?.iter().filter(|r| !r.side() && (r.ended.is_none() || r.total.study.all.requests == 0)) {
         measure(board, claude, &r.session, None)?;
     }
     runs()
@@ -605,7 +604,7 @@ fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>
 fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<()> {
     let runs = spent(board, claude, Some(issue))?;
     ensure!(!runs.is_empty(), "{issue}: сессий из очереди не было");
-    for r in runs.iter().filter(|r| !r.review()) {
+    for r in runs.iter().filter(|r| !r.side()) {
         println!("сессия {} · {} · ${:.2}", r.session, plain(&r.total.model), dollars(r.total.spend.micros));
         for line in words::study(&r.total) {
             println!("  {}", plain(&line));
@@ -629,6 +628,10 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     let queue = board.queue()?;
     for r in &runs {
         let t = &r.total;
+        if r.rating() {
+            println!("оценка задач  ${:.2}", dollars(t.spend.micros));
+            continue;
+        }
         if r.review() {
             // Токенов взгляда журнал не знает: известна только цена.
             println!("{}  ${:.2} · взгляд со стороны", r.issue, dollars(t.spend.micros));
@@ -1021,6 +1024,9 @@ impl Real {
         let risky =
             if risky.is_empty() { String::new() } else { format!(", рискованные: {}", risky.join(", ")) };
         self.say(None, &format!("задачи оценены: {}{risky}, ${cost:.2}", rated.len()));
+        if let Err(e) = self.board.rated((cost * 1e6).round() as u64, Timestamp::now()) {
+            self.say(None, &format!("цена оценки не записана: {e:#}"));
+        }
         self.rated.extend(rated.iter().filter(|(id, _)| *id != issue).map(|(id, r)| (id.clone(), *r)));
         rated.get(issue).copied().with_context(|| format!("оценка сложности: о {issue} ничего не сказано"))
     }

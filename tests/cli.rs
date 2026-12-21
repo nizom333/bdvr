@@ -217,7 +217,7 @@ fn runs_the_group_to_the_end() {
     fs::remove_dir_all(s.root.join("home/.claude/projects")).unwrap();
     assert_eq!(text(&s.run(&["spend", "2"])), study, "журнал удалён, а разбор остался");
     assert!(text(&s.run(&["spend", "--json"])).contains("\"reading\": null"));
-    assert!(spend.contains("сессий 4, $3.50 по прайсу API"), "{spend}");
+    assert!(spend.contains("оценка задач  $0.03\n") && spend.contains("сессий 5, $3.53 по прайсу API"), "{spend}");
     assert!(spend.contains("shop-2  $1.25 · взгляд со стороны\n"), "{spend}");
     let log = text(&s.run(&["log", "2"]));
     assert!(log.contains("возвращаю агенту: взгляд со стороны нашёл дефекты\nshop-2.txt:1: --минус"), "{log}");
@@ -353,7 +353,7 @@ fn killed_queue_goes_on_without_a_second_session() {
     s.until(&["status"], "очереди нет");
     assert_eq!(s.calls().len(), 2);
     let spend = text(&s.run(&["spend"]));
-    assert!(spend.contains("сессий 3, $2.25 по прайсу API"), "{spend}");
+    assert!(spend.contains("сессий 4, $2.28 по прайсу API"), "{spend}");
 }
 
 #[test]

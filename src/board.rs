@@ -34,6 +34,8 @@ const QUEUE: &str = "queue";
 
 /// Начало имени взгляда со стороны: в id сессий Claude Code пробелов нет.
 const REVIEW: &str = "review ";
+/// Оценка сложности задач очереди: одна на несколько задач, поэтому ни одной из них.
+const RATE: &str = "rate ";
 
 /// Сколько раз пробовать замок: экран проверяет, жива ли очередь, и на миг берёт его сам.
 const LOCK_TRIES: u32 = 10;
@@ -118,6 +120,15 @@ impl Run {
     /// Это взгляд со стороны, а не сессия, которая делала задачу.
     pub fn review(&self) -> bool {
         self.session.starts_with(REVIEW)
+    }
+
+    pub fn rating(&self) -> bool {
+        self.session.starts_with(RATE)
+    }
+
+    /// Без сессии, которая делала задачу: ни журнала, ни разбора у такой нет.
+    pub fn side(&self) -> bool {
+        self.review() || self.rating()
     }
 }
 
@@ -259,6 +270,14 @@ impl Board {
     pub fn reviewed(&self, issue: &str, micros: u64, at: Timestamp) -> Result<()> {
         let session = format!("{REVIEW}{issue} {}", at.as_nanosecond());
         self.started(&session, issue, at)?;
+        let total = Total { spend: Spend { micros, ..Spend::default() }, ..Total::default() };
+        self.measured(&session, &total, Some(at))
+    }
+
+    /// Оценка задач стоила `micros`.
+    pub fn rated(&self, micros: u64, at: Timestamp) -> Result<()> {
+        let session = format!("{RATE}{}", at.as_nanosecond());
+        self.started(&session, "", at)?;
         let total = Total { spend: Spend { micros, ..Spend::default() }, ..Total::default() };
         self.measured(&session, &total, Some(at))
     }

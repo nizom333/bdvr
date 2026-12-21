@@ -6,7 +6,9 @@
 //! `bdv accept add`, переносятся к себе при первом обращении к задаче: от bdv ничего не зависит.
 //!
 //! До файла проверки сессия с Bash всё же дотягивается, поэтому при записи снимается отпечаток
-//! (SHA-256), и скрипт с другим содержимым или вовсе без отпечатка не запускается.
+//! (SHA-256), и скрипт с другим содержимым или вовсе без отпечатка не запускается. Отпечаток лежит
+//! в той же папке состояния: от случайной правки он защищает, от умышленной — нет, её переписали
+//! бы вместе с ним. Проверкам, записанным до отпечатков, он снимается при первом чтении.
 
 use std::collections::HashMap;
 use std::fs;
@@ -68,6 +70,8 @@ pub fn list(root: &Path, project: &Path, issue: &str) -> Result<Vec<Check>> {
         return Ok(Vec::new());
     }
     let seals = seals(root, project, issue);
+    // Папки отпечатков нет — проверки записаны до них: снять один раз, чтобы не счесть изменёнными.
+    let unsealed = !seals.exists();
     let mut all = Vec::new();
     for entry in fs::read_dir(&dir).with_context(|| format!("не прочитать {}", dir.display()))? {
         let path = entry?.path();
@@ -75,9 +79,12 @@ pub fn list(root: &Path, project: &Path, issue: &str) -> Result<Vec<Check>> {
         if path.extension().is_none_or(|e| e != "sh") || name.starts_with('.') {
             continue;
         }
-        let body = fs::read(&path).with_context(|| format!("не прочитать {}", path.display()))?;
-        let body = String::from_utf8_lossy(&body);
+        let raw = fs::read(&path).with_context(|| format!("не прочитать {}", path.display()))?;
+        let body = String::from_utf8_lossy(&raw);
         let what = body.lines().next().and_then(|l| l.strip_prefix(WHAT)).unwrap_or(&name).to_owned();
+        if unsealed {
+            seal(&seals, &name, &fingerprint(&raw))?;
+        }
         let seal = fs::read_to_string(seals.join(&name)).unwrap_or_default();
         all.push(Check { name, what, path, seal });
     }

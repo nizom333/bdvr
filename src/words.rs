@@ -35,6 +35,8 @@ pub fn accept_broken(code: Option<i32>, tail: &str) -> String {
 
 pub const ACCEPT_BROKEN_RUN: &str = "an acceptance check cannot run: it failed for a reason other than the behaviour. If this folder lacks what the project needs (dependencies, containers), set it up and run again; otherwise record a `QUESTION:` comment on the task with the output below and wait for the user.";
 
+pub const ACCEPT_CHANGED_RUN: &str = "an acceptance check was not run: its file is not the one that was recorded. Running again or setting up the folder will not help, and the file is not yours to edit or re-record: record a `QUESTION:` comment on the task with the lines below and wait for the user.";
+
 /// Пометка в `bdvr accept list`.
 pub const ACCEPT_CHANGED_MARK: &str = "  — изменена";
 

@@ -501,6 +501,19 @@ impl Work {
         Ok(trees.collect())
     }
 
+    /// `core.hooksPath` человека. По областям, от сильной к слабой: без области git ответил бы
+    /// тем, чем очередь сама выключает хуки.
+    fn hooks_path(&self) -> Result<Option<String>> {
+        for scope in ["--local", "--global", "--system"] {
+            let args = ["config", scope, "--includes", "--type=path", "--get", "core.hooksPath"];
+            let done = self.raw(&self.project, &args)?;
+            if done.code == Some(0) {
+                return Ok(Some(done.out.trim_end_matches('\n').to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Вопрос, на который git отвечает кодом: 0 — да, 1 — нет.
     fn ask(&self, at: &Path, args: &[&str]) -> Result<bool> {
         let done = self.raw(at, args)?;
@@ -534,13 +547,21 @@ impl Work {
 }
 
 /// Отпечатки того, что git выполняет на компьютере человека и чего нет ни в одном diff: файлов
-/// `.git/hooks` и `.git/config` основного репозитория.
+/// `.git/hooks` и `.git/config` основного репозитория, а ещё папки из `core.hooksPath`.
 pub fn git_prints(project: &Path) -> Result<Prints> {
     let work = Work { project: project.to_owned(), into: String::new() };
     let common = project.join(work.git(project, &["rev-parse", "--git-common-dir"])?.trim_end());
     let mut prints = Prints::new();
-    for name in ["config", "hooks"] {
+    for name in ["config", "config.worktree", "hooks"] {
         stamp(&common.join(name), &format!(".git/{name}"), true, &mut prints)?;
+    }
+    if let Some(dir) = work.hooks_path()? {
+        // Относительный путь git считает от корня копии; человек коммитит в основной.
+        let at = project.join(&dir);
+        // Папку, в которой лежит весь проект, отпечатком не снять.
+        if !dir.is_empty() && !project.starts_with(&at) {
+            stamp(&at, &dir, true, &mut prints)?;
+        }
     }
     Ok(prints)
 }

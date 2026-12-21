@@ -1127,3 +1127,17 @@ fn a_hook_planted_by_the_tasks_code_during_the_check_stops_the_merge() {
     assert_eq!(names, [".git/hooks/pre-push"]);
     assert_eq!(p.rel("a.txt"), "1");
 }
+
+#[test]
+fn hooks_from_the_folder_named_in_the_config_are_guarded_too() {
+    let p = Project::new();
+    // Так делает husky: папка хуков в проекте, но не в git, и в diff её нет.
+    git(&p.main(), &["config", "core.hooksPath", "vendor/hooks"]);
+    fs::create_dir_all(p.main().join("vendor/hooks")).unwrap();
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    fs::write(p.main().join("vendor/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+    fs::write(p.main().join(".git/config.worktree"), "[alias]\n").unwrap();
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, [".git/config.worktree", "vendor/hooks/pre-commit"]);
+}

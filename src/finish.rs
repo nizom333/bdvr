@@ -165,7 +165,8 @@ pub struct Finish {
     /// На что человек уже согласился: удалённые и пропущенные тесты, изменённые настройки проверок,
     /// работа без взгляда со стороны.
     pub agreed: Vec<String>,
-    /// Смотреть ли работу со стороны, прежде чем влить.
+    /// Просят ли метки задачи смотреть работу со стороны, прежде чем влить. Без них смотрят ту,
+    /// что тронула путь входа, доступа или миграции.
     pub review: bool,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
@@ -362,13 +363,22 @@ impl Finish {
     fn look(&self, work: &Work, tips: &Tips, copy: &Path, out: &dyn Outside) -> Result<(), Flaw> {
         let mut past = self.seen();
         // После второго взгляда исправленное вливается без третьего: так решено.
-        if !self.review || past.rounds >= review::ROUNDS || self.agreed.iter().any(|a| a == review::UNSEEN) {
+        if past.rounds >= review::ROUNDS || self.agreed.iter().any(|a| a == review::UNSEEN) {
+            return Ok(());
+        }
+        // Метки взгляда не просят — решают пути. Начатый взгляд доводится и без них: исправление
+        // могло убрать тот самый файл.
+        let risky = if self.review { None } else { work.risky(tips)? };
+        if !self.review && risky.is_none() && past.rounds == 0 {
             return Ok(());
         }
         let diff = work.diff(tips, past.commit.as_deref())?;
         // Чисто было то, что смотрели: правки после этого смотрят тоже.
         if diff.is_empty() && (past.clean || past.rounds == 0) {
             return Ok(());
+        }
+        if let Some(path) = risky {
+            out.say(&crate::words::risky_path(&path));
         }
         out.say(&format!("взгляд со стороны, {} из {}", past.rounds + 1, review::ROUNDS));
         let since = Instant::now();

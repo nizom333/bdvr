@@ -61,6 +61,10 @@ pub fn accept_changed(name: &str) -> String {
     format!("{name}: проверка изменена после записи")
 }
 
+pub fn risky_path(path: &str) -> String {
+    format!("{path}: путь входа, доступа или миграции — смотрим со стороны")
+}
+
 pub fn accept_missing(failed: usize, all: usize) -> String {
     format!(
         "acceptance checks failed: {failed} of {all}. They were written from the task's acceptance criteria before the code. \

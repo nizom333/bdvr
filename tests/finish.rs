@@ -11,7 +11,7 @@ use bdvr::accept::{self, Added, Prints};
 use bdvr::ending::{Ending, Whole};
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::review::{Finding, Look, Seen, UNSEEN};
-use bdvr::work::Work;
+use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
 
 type Answer = Result<Vec<Finding>, Flaw>;
@@ -24,6 +24,8 @@ struct Project {
     bd_fails: bool,
     /// Ответы взгляда со стороны по порядку; `None` — работу не смотрят.
     looks: RefCell<Option<Vec<Answer>>>,
+    /// Метки задачи взгляда не просят: `Finish::review` выключен, хотя ответы заготовлены.
+    unmarked: bool,
     /// Какие изменения ему показали.
     shown: RefCell<Vec<String>>,
     /// Чем кончались проверки: что проверяли, в какой задаче, прошло ли.
@@ -83,6 +85,7 @@ impl Project {
             closed: RefCell::default(),
             bd_fails: false,
             looks: RefCell::default(),
+            unmarked: false,
             shown: RefCell::default(),
             proofs: RefCell::default(),
             sealed: RefCell::default(),
@@ -166,7 +169,7 @@ impl Project {
             accept: self.dir.path().join("accept"),
             logs: self.dir.path().join("logs"),
             agreed: agreed.to_vec(),
-            review: self.looks.borrow().is_some(),
+            review: self.looks.borrow().is_some() && !self.unmarked,
             sealed: self.sealed.borrow().clone(),
         };
         finish.run(self)
@@ -717,6 +720,82 @@ fn merged_but_not_closed_is_finished_by_a_repeat() {
 
 fn finding(what: &str, ours: bool) -> Finding {
     Finding { place: "a.txt:1".into(), what: what.into(), example: "0 → 1".into(), ours }
+}
+
+#[test]
+fn login_access_and_migration_paths_are_risky() {
+    for path in [
+        "src/auth.rs",
+        "app/Auth/Guard.php",
+        "src/oauth/token.ts",
+        "app/authorize.php",
+        "src/authorization.rs",
+        "app/Http/Middleware/Authenticate.php",
+        "config/Security.yaml",
+        "lib/secrets/vault.go",
+        "src/credentials.py",
+        "resources/views/password/reset.blade.php",
+        "src/Permissions.kt",
+        "database/migrations/x.php",
+        "db/Migration/V1__init.sql",
+        "db/migrate/20260101_add.rb",
+    ] {
+        assert!(is_risky(path), "{path}");
+    }
+    for path in [
+        "src/cart.rs",
+        "docs/authors.md",
+        "docs/author.md",
+        "app/Http/Controllers/AuthorController.php",
+        "README.md",
+        "Cargo.lock",
+        "config/app.php",
+        "src/migrate.rs",
+        "docs/immigration/a.md",
+    ] {
+        assert!(!is_risky(path), "{path}");
+    }
+}
+
+#[test]
+fn a_touched_risky_path_is_looked_at_whatever_the_marks_say() {
+    let mut p = Project::new();
+    p.unmarked = true;
+    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("минус", true)]), Ok(Vec::new())]);
+    let at = p.task(&[("src/cart.rs", "1\n"), ("database/migrations/x.php", "1\n")]);
+    assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
+    let line = "database/migrations/x.php: путь входа, доступа или миграции — смотрим со стороны";
+    assert!(p.said.borrow().iter().any(|s| s == line), "{:?}", p.said.borrow());
+
+    // Исправление убрало миграцию: начатый взгляд всё равно смотрит исправленное.
+    git(&at, &["rm", "-q", "database/migrations/x.php"]);
+    p.commit(&at, &[("src/cart.rs", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.shown.borrow().len(), 2);
+}
+
+#[test]
+fn ordinary_paths_are_merged_without_a_look() {
+    let mut p = Project::new();
+    p.unmarked = true;
+    *p.looks.borrow_mut() = Some(Vec::new());
+    p.task(&[("src/cart.rs", "1\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert!(p.shown.borrow().is_empty());
+}
+
+#[test]
+fn a_moved_away_risky_file_is_looked_at_and_a_person_may_still_waive_it() {
+    let mut p = Project::new();
+    p.unmarked = true;
+    p.shared(&[("src/auth.rs", "fn check() {}\n")]);
+    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("минус", true)])]);
+    let at = p.task(&[("src/cart.rs", "1\n")]);
+    git(&at, &["mv", "src/auth.rs", "src/gate.rs"]);
+    p.commit(&at, &[]);
+    assert!(matches!(p.finish(), Err(Flaw::Review { .. })), "прежнее имя тоже считается");
+    assert_eq!(p.finish_with(&[UNSEEN.to_owned()]), Ok(()));
+    assert_eq!(p.shown.borrow().len(), 1);
 }
 
 #[test]

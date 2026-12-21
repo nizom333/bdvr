@@ -275,6 +275,13 @@ impl Work {
         Ok(cut)
     }
 
+    /// Первый изменённый задачей путь входа, доступа или миграции. Переименование считается по
+    /// обоим именам: увести проверку доступа в файл с обычным именем — тоже изменить её.
+    pub fn risky(&self, tips: &Tips) -> Result<Option<String>> {
+        let changed = self.changed(&format!("{}..{}", tips.into, tips.task))?;
+        Ok(changed.into_iter().flat_map(|(_, old, new)| [old, new]).find(|path| is_risky(path)))
+    }
+
     /// Файлы, которые с общего начала изменили и задача, и общая ветка. Тексты не в счёт: тестов
     /// они не ломают, а README правит почти каждая задача.
     fn both(&self, tips: &Tips) -> Result<Vec<String>> {
@@ -521,6 +528,23 @@ fn clone(from: &Path, to: &Path) -> Result<()> {
         timeout: Duration::from_secs(120),
     })
     .map(drop)
+}
+
+/// Похоже ли по пути, что файл решает, кто входит и что кому можно, или меняет схему базы. Такую
+/// работу смотрят со стороны при любой метке: метку ставит модель по тексту задачи, а он может не
+/// сказать, что задача дойдёт до этих файлов. Lock-файлов и `config` здесь нет нарочно: они меняются
+/// почти в каждой задаче.
+pub fn is_risky(path: &str) -> bool {
+    let path = path.to_uppercase().to_lowercase();
+    let words = ["security", "secret", "credential", "password", "permission"];
+    // `author` — не `auth`, а `authorize` и `authorization` — да.
+    let auth = path
+        .match_indices("auth")
+        .map(|(at, s)| &path[at + s.len()..])
+        .any(|rest| !rest.starts_with("or") || rest.starts_with("oriz") || rest.starts_with("oris"));
+    let folders = path.rsplit_once('/').map_or("", |(folders, _)| folders);
+    auth || words.iter().any(|w| path.contains(w))
+        || folders.split('/').any(|f| ["migrations", "migration", "migrate"].contains(&f))
 }
 
 /// Настраивает ли файл тесты, линтер или CI: ослабив их, упавшую проверку «чинят» без кода.

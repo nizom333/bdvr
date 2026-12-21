@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::accept::{self, Answer};
+use crate::accept::{self, Answer, Prints};
 use crate::ending::SCRIPT;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Finding, Look, Past, Seen};
@@ -78,6 +78,11 @@ pub enum Flaw {
     CheckChanged,
     /// Общая ветка открыта у человека, и его незакоммиченные файлы мешают.
     UserFiles,
+    /// Приёмочные проверки не те, что были при запуске сессии; `mark` — каковы они теперь.
+    ChecksChanged {
+        names: Vec<String>,
+        mark: String,
+    },
     /// Сломана сама приёмочная проверка.
     AcceptBroken {
         what: String,
@@ -100,6 +105,7 @@ impl Flaw {
             Self::TestsCut { .. }
                 | Self::CheckChanged
                 | Self::UserFiles
+                | Self::ChecksChanged { .. }
                 | Self::AcceptBroken { .. }
                 | Self::Unseen { .. }
                 | Self::NoReview { .. }
@@ -141,6 +147,8 @@ pub trait Outside {
     fn proven(&self, proof: &Proof) -> Option<String>;
     /// Записать, чем кончился запуск.
     fn prove(&self, proof: &Proof, passed: bool);
+    /// Человек согласился с новыми проверками: впредь сверять с этими отпечатками.
+    fn reseal(&self, prints: &Prints);
 }
 
 /// Работа одной задачи, которую пора довести до конца.
@@ -159,6 +167,8 @@ pub struct Finish {
     pub agreed: Vec<String>,
     /// Смотреть ли работу со стороны, прежде чем влить.
     pub review: bool,
+    /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
+    pub sealed: Option<Prints>,
 }
 
 impl Finish {
@@ -261,6 +271,18 @@ impl Finish {
 
     fn accept(&self, at: &Path, into: Option<&str>, out: &dyn Outside) -> Result<(), Flaw> {
         let checks = accept::list(&self.accept, &self.project, &self.issue)?;
+        // До пустоты списка: удалённые все до одной — тоже правка.
+        if let Some(sealed) = &self.sealed {
+            let now = accept::prints(&checks);
+            let names = accept::differ(sealed, &now);
+            if !names.is_empty() {
+                let mark = accept::mark(&now);
+                if !self.agreed.contains(&mark) {
+                    return Err(Flaw::ChecksChanged { names, mark });
+                }
+                out.reseal(&now);
+            }
+        }
         if checks.is_empty() {
             return Ok(());
         }

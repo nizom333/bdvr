@@ -1015,6 +1015,19 @@ fn person_decides_what_the_agent_may_not() {
 }
 
 #[test]
+fn touched_checks_are_accepted_only_by_retry() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    let flaw = Flaw::ChecksChanged { names: vec!["price".into()], mark: "проверки abc".into() };
+    e.checked("a", Err(flaw));
+    step(&mut e, &v);
+    e.resume();
+    assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
+    assert!(e.retry("a") && why(&e, "a") == Some(&Why::Recheck));
+    assert_eq!(e.queue().agreed["a"], ["проверки abc"]);
+}
+
+#[test]
 fn word_to_merge_unseen_is_about_this_work_only() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);

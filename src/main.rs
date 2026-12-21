@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use bdvr::accept::Prints;
 use bdvr::board::{Board, Demand, Run, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::driver::{self, End, Options, Outcome, World};
@@ -64,6 +65,11 @@ fn level_note(issue: &str) -> String {
 /// Запись доски: риск задачи.
 fn risk_note(issue: &str) -> String {
     format!("risk {issue}")
+}
+
+/// Запись доски: отпечатки приёмочных проверок задачи на момент запуска её первой сессии.
+fn sealed_note(issue: &str) -> String {
+    format!("sealed {issue}")
 }
 
 /// Запись доски: сколько раз подряд полный прогон эпика заводил задачу об ошибке.
@@ -537,7 +543,7 @@ fn main_tree(project: &Path) -> PathBuf {
 
 /// `bdvr accept`: отвечает агенту, который пишет или проходит проверки, поэтому по-английски.
 fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<ExitCode> {
-    use bdvr::accept::{self, Added, Answer};
+    use bdvr::accept::{Added, Answer};
     let root = accept::root(home);
     match op {
         AcceptOp::Add { issue, what, name, file } => {
@@ -1059,6 +1065,14 @@ impl Outside for Hands {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = board.prove(&self.epic, proof, &self.issue.id, passed);
     }
+
+    fn reseal(&self, prints: &Prints) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        // Не записалось — очередь спросит о тех же проверках ещё раз.
+        if let Err(e) = board.put(&sealed_note(&self.issue.id), &Some(prints)) {
+            self.say(&format!("отпечатки проверок не записаны: {e:#}"));
+        }
+    }
 }
 
 /// Настоящий мир: bd, claude и диск.
@@ -1247,6 +1261,11 @@ impl Real {
         self.board.note::<Option<Level>>(&level_note(issue)).ok().flatten().flatten()
     }
 
+    /// Не прочиталось — ошибка, а не «сверять не с чем».
+    fn sealed(&self, issue: &str) -> Result<Option<Prints>> {
+        Ok(self.board.note::<Option<Prints>>(&sealed_note(issue))?.flatten())
+    }
+
     fn risk(&self, issue: &str) -> Option<Risk> {
         self.board.note(&risk_note(issue)).ok().flatten()
     }
@@ -1387,6 +1406,12 @@ impl World for Real {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
         let effort = effort(self.effort.as_deref(), level);
+        // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
+        // могла поправить прежняя сессия.
+        if self.sealed(&is.id)?.is_none() {
+            let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
+            self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
+        }
         self.claude.launch(is, &self.prompt(&is.id), &self.rule, model.as_deref(), effort)
     }
 
@@ -1405,6 +1430,15 @@ impl World for Real {
         }
         // Метки агент мог снять: верим и тем, с которыми задачу запускали.
         let hard = Level::of(is).max(self.begun(&is.id)) == Some(Level::Hard);
+        // Не прочиталось — не вливать: иначе сверять было бы не с чем.
+        let sealed = match self.sealed(&is.id) {
+            Ok(sealed) => sealed,
+            Err(e) => {
+                let flaw = Flaw::Failed { error: format!("{e:#}") };
+                let _ = self.news.0.send(News::Done { issue: is.id.clone(), result: Err(flaw) });
+                return;
+            }
+        };
         let finish = Finish {
             project: self.claude.project.clone(),
             work: self.work.clone(),
@@ -1413,6 +1447,7 @@ impl World for Real {
             logs: self.board.checks(&is.id),
             agreed,
             review: hard || rate::risky(is) || self.risk(&is.id) != Some(Risk::Low),
+            sealed,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();
@@ -1519,6 +1554,8 @@ impl World for Real {
 
     fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
         measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
+        // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
+        self.board.put(&sealed_note(issue), &None::<Prints>)?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
         let mut spend = bdvr::journal::Spend::default();

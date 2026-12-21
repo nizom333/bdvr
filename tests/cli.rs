@@ -77,6 +77,12 @@ if [ -e "$STAND/lazy" ]; then ready=; else
   sed -i.bak "/\"id\":\"$id\"/s/\"complexity:hard\",//;/\"id\":\"$id\"/s/\"risk:high\",//" "$STAND/tasks.json"
   # А пока он работает, человек снимает риск со всех остальных.
   [ -e "$STAND/calm" ] && sed -i.bak 's/"risk:high",//' "$STAND/tasks.json"
+  # Сессия переписывает свою приёмочную проверку вместе с отпечатком рядом.
+  if [ -e "$STAND/tamper" ]; then
+    check=$(echo "$HOME"/.local/state/bdvr/accept/*/"$id"/price.sh)
+    printf '# what: цена\nexit 0\n' > "$check"
+    shasum -a 256 "$check" | cut -d' ' -f1 | tr -d '\n' > "$(echo "$HOME"/.local/state/bdvr/accept-seals/*/"$id")/price"
+  fi
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
 fi
 p="$HOME/.claude/projects/p"
@@ -245,6 +251,25 @@ fn runs_the_group_to_the_end() {
     assert!(calls[2].last().is_some() && calls[2].join("\n").contains("Prove each one yourself"), "{:?}", calls[2]);
     assert!(written.contains("--deps=discovered-from:shop-2 --type=bug --silent\ndefer shop-9\n"), "{written}");
     assert!(log.contains("сделана, $3.00 · новое ") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
+}
+
+#[test]
+fn a_check_rewritten_by_the_session_waits_for_a_person() {
+    let s = Stand::new("tamper");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("check.sh", "exit 1\n");
+    let script = s.root.join("check.sh");
+    let add =
+        s.run(&["accept", "add", "shop-1", "--name", "price", "--what", "цена", "--file", script.to_str().unwrap()]);
+    assert!(add.status.success(), "{}", text(&add));
+    s.file("tamper", "");
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("price: проверка изменена, пока задачу делала сессия"), "{out}");
+    assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
+    let retry = text(&s.run(&["retry", "shop-1"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("приёмка: прошло 1 из 1"), "{retry}\n{out}");
+    assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
 }
 
 #[test]
@@ -573,6 +598,9 @@ fn acceptance_checks_are_kept_by_bdvr_and_old_ones_come_over() {
     let run = s.run(&["accept", "run", "shop-1"]);
     assert!(run.status.success() && text(&run).contains("passed: 0"), "{}", text(&run));
     assert!(old.join("check-1.sh").exists(), "у bdv ничего не берут насовсем");
+    // Пропавшую папку задачи старые проверки не заменяют: переносили уже.
+    fs::remove_dir_all(bdvr::accept::dir(&state.join("bdvr/accept"), &project, "shop-1")).unwrap();
+    assert!(!text(&s.run(&["accept", "list", "shop-1"])).contains("check-1"));
     assert!(!s.root.join("bdv-called").exists(), "старый bdv не нужен");
 }
 

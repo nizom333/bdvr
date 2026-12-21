@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Result, bail};
-use bdvr::accept::{self, Added};
+use bdvr::accept::{self, Added, Prints};
 use bdvr::ending::{Ending, Whole};
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::review::{Finding, Look, Seen, UNSEEN};
@@ -28,6 +28,8 @@ struct Project {
     shown: RefCell<Vec<String>>,
     /// Чем кончались проверки: что проверяли, в какой задаче, прошло ли.
     proofs: RefCell<Vec<(Proof, String, bool)>>,
+    /// Отпечатки приёмочных проверок, запомненные при запуске сессии.
+    sealed: RefCell<Option<Prints>>,
 }
 
 impl Outside for Project {
@@ -62,6 +64,9 @@ impl Outside for Project {
     fn prove(&self, proof: &Proof, passed: bool) {
         self.proofs.borrow_mut().push((proof.clone(), "t-1".into(), passed));
     }
+    fn reseal(&self, prints: &Prints) {
+        *self.sealed.borrow_mut() = Some(prints.clone());
+    }
 }
 
 fn git(at: &Path, args: &[&str]) -> String {
@@ -80,6 +85,7 @@ impl Project {
             looks: RefCell::default(),
             shown: RefCell::default(),
             proofs: RefCell::default(),
+            sealed: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -161,6 +167,7 @@ impl Project {
             logs: self.dir.path().join("logs"),
             agreed: agreed.to_vec(),
             review: self.looks.borrow().is_some(),
+            sealed: self.sealed.borrow().clone(),
         };
         finish.run(self)
     }
@@ -309,6 +316,50 @@ fn acceptance_tells_a_missing_behaviour_from_a_broken_check() {
     assert_eq!(p.finish(), Ok(()));
 }
 
+/// Отпечатки, какие очередь запоминает, запуская сессию.
+fn launched(p: &Project) {
+    let checks = accept::list(&p.dir.path().join("accept"), &p.main(), "t-1").unwrap();
+    *p.sealed.borrow_mut() = Some(accept::prints(&checks));
+}
+
+#[test]
+fn checks_touched_while_the_session_worked_stop_the_acceptance() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    p.accept("discount", "exit 0\n");
+    p.accept("price", "exit 0\n");
+    launched(&p);
+    let ran = p.dir.path().join("ran");
+    // Переписаны и скрипт, и отпечаток рядом с ним; одна проверка убрана, одна добавлена.
+    p.accept("price", &format!("touch '{}'\n", ran.display()));
+    p.accept("tax", "exit 0\n");
+    accept::remove(&p.dir.path().join("accept"), &p.main(), "t-1", Some("discount")).unwrap();
+    let Err(flaw @ Flaw::ChecksChanged { .. }) = p.finish() else { panic!() };
+    assert!(!flaw.for_agent() && !ran.exists() && p.closed.borrow().is_empty());
+    let told = ["discount", "price", "tax"].map(|n| format!("{n}: проверка изменена, пока задачу делала сессия"));
+    assert_eq!(bdvr::words::flaw(&flaw), told.join("\n"));
+    let Flaw::ChecksChanged { mark, .. } = flaw else { unreachable!() };
+    // Согласие — на то, что человек видел: правка после него спрашивается заново.
+    let seen = p.sealed.borrow().clone();
+    p.accept("tax", "true\n");
+    let Err(Flaw::ChecksChanged { mark: again, .. }) = p.finish_with(std::slice::from_ref(&mark)) else { panic!() };
+    assert!(again != mark && *p.sealed.borrow() == seen);
+    assert_eq!(p.finish_with(&[mark, again]), Ok(()));
+    assert_eq!(p.sealed.borrow().as_ref().unwrap().keys().collect::<Vec<_>>(), ["price", "tax"]);
+}
+
+#[test]
+fn removing_every_check_does_not_pass_silently() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    p.accept("price", "exit 0\n");
+    launched(&p);
+    let checks = accept::dir(&p.dir.path().join("accept"), &p.main(), "t-1");
+    fs::remove_dir_all(checks).unwrap();
+    let Err(Flaw::ChecksChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, ["price"]);
+}
+
 #[test]
 fn a_check_changed_after_it_was_written_is_not_run_and_goes_to_a_person() {
     let p = Project::new();
@@ -350,6 +401,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         logs: p.dir.path().join("logs"),
         agreed: Vec::new(),
         review: false,
+        sealed: None,
     };
     assert_eq!(finish.run(&p), Ok(()));
     assert!(p.main().join("mine.txt").exists(), "папка человека: новый файл может быть его");

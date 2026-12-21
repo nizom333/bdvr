@@ -9,8 +9,12 @@
 //! (SHA-256), и скрипт с другим содержимым или вовсе без отпечатка не запускается. Отпечаток лежит
 //! в той же папке состояния: от случайной правки он защищает, от умышленной — нет, её переписали
 //! бы вместе с ним. Проверкам, записанным до отпечатков, он снимается при первом чтении.
+//!
+//! Поэтому отпечатки всех проверок задачи очередь ещё и запоминает на доске, запуская её сессию,
+//! и сверяет с ними перед приёмкой (`Prints`). Это защита от правки по ходу работы: доска — тоже
+//! файл пользователя, и от умысла с полными правами спасает только отдельный пользователь.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -38,6 +42,28 @@ pub struct Check {
     /// Отпечаток, снятый при записи; пусто — записи не было. Читается вместе со списком, до
     /// запусков: проверка, которая гоняет код задачи, не должна переписать соседнюю вместе с ним.
     seal: String,
+}
+
+/// Отпечатки всех проверок задачи по именам: то, что очередь запоминает при запуске сессии.
+pub type Prints = BTreeMap<String, String>;
+
+/// Отпечатки проверок, какие они сейчас на диске.
+pub fn prints(checks: &[Check]) -> Prints {
+    let print = |c: &Check| fs::read(&c.path).map(|body| fingerprint(&body)).unwrap_or_default();
+    checks.iter().map(|c| (c.name.clone(), print(c))).collect()
+}
+
+/// Проверки, изменённые, удалённые или добавленные между двумя снимками.
+pub fn differ(sealed: &Prints, now: &Prints) -> Vec<String> {
+    let names: BTreeSet<&String> = sealed.keys().chain(now.keys()).collect();
+    names.into_iter().filter(|n| sealed.get(*n) != now.get(*n)).cloned().collect()
+}
+
+/// Один отпечаток всего снимка: согласие человека относится к тому, что есть сейчас, а не ко всякой
+/// правке впредь.
+pub fn mark(now: &Prints) -> String {
+    let all: String = now.iter().map(|(name, print)| format!("{name} {print}\n")).collect();
+    format!("проверки {}", fingerprint(all.as_bytes()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +161,10 @@ impl Check {
 fn adopt(root: &Path, project: &Path, issue: &str) -> Result<()> {
     let Some(old) = old_root(root).map(|old| dir(&old, project, issue)) else { return Ok(()) };
     let Ok(entries) = fs::read_dir(&old) else { return Ok(()) };
+    // Отпечатки задачи уже есть — переносили или записывали: пропавшую папку старое не заменяет.
+    if seals(root, project, issue).exists() {
+        return Ok(());
+    }
     let scripts: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())

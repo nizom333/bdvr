@@ -153,7 +153,11 @@ impl Why {
     /// Вернуть такую значит согласиться — на удалённые тесты, на работу без взгляда со стороны,
     /// на ещё один потолок цены: это говорят о каждой задаче отдельно, а не обо всей очереди.
     pub fn consent(&self) -> bool {
-        matches!(self, Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } } | Self::Cost { .. })
+        matches!(
+            self,
+            Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. } }
+                | Self::Cost { .. }
+        )
     }
 
     /// Сессия живёт, пока задача отложена; остальные останавливают, чтобы не держать память.
@@ -490,6 +494,9 @@ impl Engine {
             }
             Why::Check { flaw: Flaw::TestsCut { ref tests } } => {
                 q.agreed.entry(issue.to_owned()).or_default().extend(tests.iter().cloned());
+            }
+            Why::Check { flaw: Flaw::ChecksChanged { ref mark, .. } } => {
+                q.agreed.entry(issue.to_owned()).or_default().push(mark.clone());
             }
             Why::Check { flaw: Flaw::Unseen { .. } } => {
                 q.agreed.entry(issue.to_owned()).or_default().push(UNSEEN.to_owned());

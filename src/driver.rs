@@ -573,9 +573,14 @@ impl Eyes {
         let before = engine.queue().clone();
         match answer {
             Ok(session) => {
-                world.started(issue, &session)?;
+                engine.launched(issue, session.clone(), world.now());
+                // Сначала очередь: сессию, о которой она не знает, запустили бы второй раз.
+                self.record(world, &before, engine.queue())?;
                 world.say(Some(issue), &format!("сессия {session} {done}"));
-                engine.launched(issue, session, world.now());
+                if let Err(e) = world.started(issue, &session) {
+                    world.say(Some(issue), &format!("расход сессии не записывается: {e:#}"));
+                }
+                return Ok(());
             }
             Err(e) => engine.launch_failed(issue, format!("{e:#}"), world.now()),
         }

@@ -31,9 +31,10 @@ use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::{Limits, STALE};
 use bdvr::proc;
-use bdvr::rate::{self, Level, Rated, Risk};
-use bdvr::review::{self, Finding, Look, Seen};
+use bdvr::rate::{self, Level, Rated};
+use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
 use bdvr::setup::{self, Report};
+use bdvr::study;
 use bdvr::words::{self, dollars};
 use bdvr::work::Work;
 use bdvr::{accept, dock};
@@ -63,7 +64,7 @@ fn level_note(issue: &str) -> String {
     format!("level {issue}")
 }
 
-/// Запись доски: риск задачи.
+/// Запись доски: задачу запускали рискованной; метку агент мог потом снять.
 fn risk_note(issue: &str) -> String {
     format!("risk {issue}")
 }
@@ -73,12 +74,12 @@ fn sealed_note(issue: &str) -> String {
     format!("sealed {issue}")
 }
 
-/// Запись доски: сколько раз подряд полный прогон эпика заводил задачу об ошибке.
+/// Запись доски: сколько раз подряд целое не прошло прогон или не слилось.
 fn whole_note(epic: &str) -> String {
     format!("whole {epic}")
 }
 
-/// Сколько задач об ошибке полного прогона заводить подряд, прежде чем звать человека.
+/// Сколько задач об этом заводить подряд, прежде чем звать человека.
 const WHOLE_TRIES: u32 = 2;
 
 /// Сколько ждать при остановке очереди: проверку задачи (до 20 мин) и уборку полного прогона.
@@ -89,6 +90,9 @@ const CLOSE_TRIES: u32 = 5;
 
 /// Сколько раз по 200 мс ждать, пока очередь остановится.
 const STOP_TRIES: u32 = 150;
+
+/// Сколько файлов рискованной задачи назвать человеку: длинный список никто не прочтёт.
+const RISKY_FILES: usize = 5;
 
 /// Сколько знаков находки идёт в заголовок её задачи.
 const FOUND_TITLE: usize = 100;
@@ -161,6 +165,9 @@ enum Command {
         parallel: Option<u8>,
         #[command(flatten)]
         budget: Budget,
+        /// Влить готовое без ревью
+        #[arg(long)]
+        no_review: bool,
         /// Вести очередь в фоне: терминал можно закрыть
         #[arg(short, long)]
         detach: bool,
@@ -265,8 +272,7 @@ struct How {
     /// Модель всех сессий; по умолчанию — по сложности задачи (haiku, sonnet, opus)
     #[arg(long)]
     model: Option<String>,
-    /// Уровень усилия сессий; auto — по сложности задачи (простой low, средней medium, сложной —
-    /// как у модели). Без флага — как у модели
+    /// Уровень усилия всех сессий; по умолчанию (auto) — по сложности задачи: простой low, остальным medium
     #[arg(long, value_parser = ["auto", "low", "medium", "high", "xhigh", "max"])]
     #[serde(default)]
     effort: Option<String>,
@@ -278,6 +284,15 @@ struct How {
     /// Общая ветка готовых задач; по умолчанию — ИМЯ-integration
     #[arg(long, conflicts_with = "no_branch")]
     branch: Option<String>,
+    /// Основная ветка: от неё начинается ветка спецификации и в неё же вливается готовая.
+    /// По умолчанию — develop, если она есть; нет — готовое остаётся в общей ветке
+    #[arg(long, value_name = "ВЕТКА", conflicts_with = "no_branch")]
+    #[serde(default)]
+    base: Option<String>,
+    /// Не делать ревью готовой спецификации или группы
+    #[arg(long)]
+    #[serde(default)]
+    no_review: bool,
     /// Без общей ветки: по одной задаче, прямо в папке проекта
     #[arg(long)]
     no_branch: bool,
@@ -378,8 +393,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             return drive(Engine::new(queue), world, &how, false);
         }
-        Command::Resume { parallel, budget, detach, stay } => {
+        Command::Resume { parallel, budget, no_review, detach, stay } => {
             let board = Board::open(&root, &project)?;
+            if no_review && let Some(how) = board.note::<How>(HOW)? {
+                board.put(HOW, &How { no_review, ..how })?;
+            }
             if board.running() {
                 let Budget { budget, day_budget } = budget;
                 board.demand(&Demand::Resume { parallel, budget, day_budget })?;
@@ -566,7 +584,6 @@ fn pass(board: &Board, demand: &Demand) -> Result<()> {
     Ok(())
 }
 
-/// Задача по её номеру, можно коротко.
 /// Основная папка проекта, даже из его worktree: проверки задачи хранятся по ней.
 fn main_tree(project: &Path) -> PathBuf {
     let out = process::Command::new("git")
@@ -665,6 +682,7 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
     Ok(ExitCode::SUCCESS)
 }
 
+/// Задача по её номеру, можно коротко.
 fn find(project: &Path, issue: &str) -> Result<String> {
     let forest = Forest::new(bd::list(project)?);
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
@@ -751,7 +769,9 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
         Ok(o) => o,
         Err(e) => {
             // Из фона об этом узнают только с доски.
-            world.board.tell(Timestamp::now(), None, &format!("очередь упала: {e:#}"))?;
+            world.say(None, &format!("очередь упала: {e:#}"));
+            // Проверка, оборванная между слиянием и закрытием, стоила бы ещё одной сессии.
+            world.wind_down();
             return Err(e);
         }
     };
@@ -889,7 +909,7 @@ fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<()> {
     let looks: Vec<_> = runs.iter().filter(|r| r.review()).collect();
     if !looks.is_empty() {
         let all: Sum = looks.iter().copied().collect();
-        println!("взгляд со стороны: {}, {}", looks.len(), words::amount(&all.spend));
+        println!("ревью: {}, {}", looks.len(), words::amount(&all.spend));
     }
     for e in board.events(Some(issue), u32::MAX)? {
         if let Some(why) = e.text.strip_prefix(words::RETURNED) {
@@ -1013,23 +1033,23 @@ fn show_limits(board: &Board) -> Result<()> {
 /// Что приходит из потока проверки.
 enum News {
     Said {
-        issue: String,
+        issue: Option<String>,
         text: String,
     },
-    /// Во что обошёлся взгляд со стороны.
+    /// Во что обошлось ревью.
     Reviewed {
-        issue: String,
+        name: String,
         spend: Spend,
     },
     Done {
         issue: String,
         result: Result<(), Flaw>,
     },
-    /// Полный прогон эпика закончился.
+    /// Прогон и ревью всего сделанного закончились.
     Whole(Result<Whole>),
 }
 
-/// Полный прогон эпика.
+/// Прогон, ревью и слияние всего сделанного.
 #[derive(Default)]
 enum Final {
     #[default]
@@ -1037,6 +1057,14 @@ enum Final {
     Goes,
     /// С вершиной общей ветки, на которой он шёл: `None` — её не прочесть, тогда верим ответу.
     Over(Result<Whole>, Option<String>),
+    /// Ревью помешал лимит или сбой: начать снова в это время.
+    Later(Timestamp),
+}
+
+/// Какие файлы изменила влитая задача.
+fn touched(board: &Board, issue: &str) -> Vec<String> {
+    let files = fs::read_to_string(board.checks(issue).join("touched")).unwrap_or_default();
+    files.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
 /// Дописывает тем, кто ждал задачу, что она сделала и где; отдаёт, кому дописал. Повтор не
@@ -1044,9 +1072,7 @@ enum Final {
 fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result<Vec<String>> {
     let forest = Forest::new(bd::list(project)?);
     let title = forest.get(issue).map(|x| x.title.clone()).unwrap_or_default();
-    let files = fs::read_to_string(board.checks(issue).join("touched")).unwrap_or_default();
-    let files: Vec<String> = files.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
-    let Some(note) = handoff::note(issue, &title, report, &files) else { return Ok(Vec::new()) };
+    let Some(note) = handoff::note(issue, &title, report, &touched(board, issue)) else { return Ok(Vec::new()) };
     let mut told = Vec::new();
     for heir in handoff::heirs(&forest, issue) {
         if forest.get(heir).is_some_and(|x| x.notes.contains(&handoff::mark(issue))) {
@@ -1058,18 +1084,21 @@ fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result
     Ok(told)
 }
 
-/// Уровень усилия по `run --effort`; `None` — как у модели.
+/// Уровень усилия задачи; `None` — сложность ещё не известна.
 fn effort(asked: Option<&str>, level: Option<Level>) -> Option<&str> {
     match asked {
-        Some("auto") => level.and_then(Level::effort),
-        other => other,
+        None | Some("auto") => level.map(Level::effort),
+        named => named,
     }
 }
 
 /// Руки проверки, которая идёт в своём потоке.
 struct Hands {
     claude: Claude,
-    issue: Issue,
+    /// Задача; у конца группы её нет.
+    issue: Option<String>,
+    /// Имя задачи, эпика или группы — для записей о расходе и прошедших проверках.
+    name: String,
     news: Sender<News>,
     /// Своя связь с доской: записи о прошедших проверках нужны прямо посреди проверки.
     board: Arc<Mutex<Board>>,
@@ -1080,7 +1109,7 @@ struct Hands {
 impl Outside for Hands {
     fn say(&self, text: &str) {
         // Очередь уже закрылась — сказать некому.
-        let _ = self.news.send(News::Said { issue: self.issue.id.clone(), text: text.to_owned() });
+        let _ = self.news.send(News::Said { issue: self.issue.clone(), text: text.to_owned() });
     }
 
     fn close(&self, issue: &str) -> Result<()> {
@@ -1100,33 +1129,38 @@ impl Outside for Hands {
         dock::clean(copy, &self.claude.project)
     }
 
-    fn review(&self, look: &Look) -> Result<Seen, Flaw> {
-        let said = bd::comments(&self.claude.project, &self.issue.id)?;
+    fn review(&self, look: &Look) -> Result<Seen, Blind> {
+        // Из переписки нужны решения: остальное в комментариях — рассказ автора о своей работе.
+        let said = |is: &Issue| {
+            let all = bd::comments(&self.claude.project, &is.id).unwrap_or_default();
+            all.into_iter().filter(|c| bd::decides(c)).collect()
+        };
         // Время до наносекунды заранее не угадать, а больше от этого слова ничего не нужно.
         let mark = format!("{:x}", Timestamp::now().as_nanosecond());
         let question = Question {
-            prompt: review::prompt(&self.issue, &said, look, &mark),
+            prompt: review::prompt(look, said, &mark),
             schema: review::SCHEMA,
             model: review::MODEL,
+            effort: if look.fixes.is_some() { review::FIXES_EFFORT } else { review::EFFORT },
             stranger: Some((look.copy, review::BUDGET)),
         };
-        // Без ответа неизвестно, сколько потрачено: сам по себе такой взгляд не повторяется.
-        let unseen = |e: anyhow::Error| Flaw::Unseen { error: format!("{e:#}") };
-        let Reply { answer, spend } = self.claude.ask(&question).map_err(unseen)?;
+        // Без ответа неизвестно, сколько потрачено: сам по себе такой запрос не повторяется.
+        let lost = |e: anyhow::Error| Blind::Lost(format!("{e:#}"));
+        let Reply { answer, spend } = self.claude.ask(&question).map_err(lost)?;
         let cost = dollars(spend.micros);
-        let _ = self.news.send(News::Reviewed { issue: self.issue.id.clone(), spend });
+        let _ = self.news.send(News::Reviewed { name: self.name.clone(), spend });
         match answer {
-            Ok(answer) => Ok(Seen { findings: review::parse(answer).map_err(unseen)?, cost }),
+            Ok(answer) => Ok(Seen { found: review::parse(answer).map_err(lost)?, cost }),
             // Лимит и сбой проходят сами, а потраченное впустую повторять без человека нельзя.
-            Err(error) if cost == 0.0 || error.contains("resets ") => Err(Flaw::NoReview { error }),
-            Err(error) => Err(Flaw::Unseen { error }),
+            Err(error) if cost == 0.0 || error.contains("resets ") => Err(Blind::Later(error)),
+            Err(error) => Err(Blind::Lost(error)),
         }
     }
 
     fn found(&self, f: &Finding) -> Result<String> {
         let text = format!("{}\n\n{}\n\n{}", f.place, f.what, f.example);
         let title: String = f.what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(FOUND_TITLE).collect();
-        bd::found(&self.claude.project, &self.issue.id, &title, &text)
+        bd::found(&self.claude.project, self.issue.as_deref(), &title, &text)
     }
 
     // Не прочиталось или не записалось — проверка просто запустится ещё раз.
@@ -1137,13 +1171,13 @@ impl Outside for Hands {
 
     fn prove(&self, proof: &Proof, passed: bool) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = board.prove(&self.epic, proof, &self.issue.id, passed);
+        let _ = board.prove(&self.epic, proof, &self.name, passed);
     }
 
     fn reseal(&self, prints: &Prints) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         // Не записалось — очередь спросит о тех же проверках ещё раз.
-        if let Err(e) = board.put(&sealed_note(&self.issue.id), &Some(prints)) {
+        if let Err(e) = board.put(&sealed_note(&self.name), &Some(prints)) {
             self.say(&format!("отпечатки проверок не записаны: {e:#}"));
         }
     }
@@ -1159,7 +1193,7 @@ struct Real {
     rule: String,
     /// Модель, которую назвал человек.
     model: Option<String>,
-    /// `run --effort`: уровень, `auto` или ничего.
+    /// `run --effort`: уровень всех сессий; `auto` и ничего — по сложности.
     effort: Option<String>,
     /// `run --advisor`; `None` и после отказа Claude Code.
     advisor: Option<String>,
@@ -1185,6 +1219,8 @@ struct Real {
     turn: Arc<Mutex<()>>,
     news: (Sender<News>, Receiver<News>),
     whole: Final,
+    /// Сколько раз подряд ревью помешал лимит или сбой.
+    blind: usize,
     /// Останавливает полный прогон.
     halt: Arc<AtomicBool>,
     /// Пришёл SIGINT, SIGTERM или SIGHUP.
@@ -1199,6 +1235,24 @@ impl Real {
             (_, _, Target::Epic(name) | Target::Group(name)) => Some(rules::integration_branch(name)),
             (_, _, Target::Project) => bail!("для всех задач проекта назовите ветку: --branch ИМЯ или --no-branch"),
         };
+        // Группа — не целое: её ветка остаётся человеку.
+        let base = match (&how.base, target) {
+            (_, Target::Group(_) | Target::Project) => None,
+            (Some(named), _) => Some(named.clone()),
+            (None, _) => Some(setup::BASE.to_owned()),
+        };
+        let mut work = into.clone().map(|into| Work { project: project.to_owned(), into, base });
+        if let Some(w) = &mut work
+            && let Some(base) = &w.base
+            && !w.has(base)?
+        {
+            ensure!(how.base.is_none(), "нет ветки {base}");
+            w.base = None;
+        }
+        ensure!(
+            work.as_ref().is_none_or(|w| w.base.as_ref() != Some(&w.into)),
+            "общая и основная ветка — одна и та же"
+        );
         ensure!(how.prompt.contains("{id}"), "в --prompt нет {{id}}: сессия не узнает свою задачу");
         Ok(Self {
             proofs: Arc::new(Mutex::new(board.twin()?)),
@@ -1221,36 +1275,62 @@ impl Real {
             journals: HashMap::new(),
             priced: HashMap::new(),
             awake: None,
-            work: into.map(|into| Work { project: project.to_owned(), into }),
+            work,
             accept: accept::root(home),
             checking: HashSet::new(),
             turn: Arc::default(),
             news: mpsc::channel(),
             whole: Final::default(),
+            blind: 0,
             halt: Arc::default(),
             signal: Arc::default(),
         })
     }
 
-    fn start_whole(&mut self, work: Work, epic: &str) -> Result<End> {
-        if !work.holds(ending::SCRIPT)? {
-            self.say(Some(epic), &format!("целиком не проверен: в общей ветке нет {}", ending::SCRIPT));
-            return Ok(End::Done);
-        }
+    /// Всё, что сделано под этой целью. Прочитано заново: метки и задачи могли смениться.
+    fn ending(&self, work: Work) -> Result<Ending> {
         let forest = Forest::new(bd::list(&self.claude.project)?);
-        let issue = forest.get(epic).cloned().context("эпика больше нет")?;
+        let spec = match &self.target {
+            Target::Epic(id) => Some(forest.get(id).cloned().context("эпика больше нет")?),
+            Target::Group(_) | Target::Project => None,
+        };
+        let name = self.target.name().to_owned();
+        let rows = forest.set(&self.target).map(|s| s.0).unwrap_or_default();
+        let tasks: Vec<Issue> = rows.iter().filter(|r| r.closed).filter_map(|r| forest.get(&r.id)).cloned().collect();
+        let mut risky = Vec::new();
+        for is in tasks.iter().filter(|is| rate::risky(is) || self.was_risky(&is.id)) {
+            let why = words::risky_task(&is.id, &is.title);
+            let code = touched(&self.board, &is.id).into_iter().filter(|f| !f.ends_with(".md") && !study::is_test(f));
+            risky.extend(code.take(RISKY_FILES).map(|place| Place { place, why: why.clone() }));
+        }
+        // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
+        let unseen = self.board.note::<How>(HOW)?.is_some_and(|how| how.no_review);
+        let logs = self.board.checks(&name);
+        Ok(Ending { work, name, spec, tasks, risky, unseen, logs, stop: self.halt.clone() })
+    }
+
+    fn start_whole(&mut self, work: Work) -> Result<End> {
+        let ending = self.ending(work)?;
         // bd закрывает эпик сам, вместе с последней задачей, а он ещё не проверен. Цель из одной
         // задачи закрыла сама очередь, влив её: открытую снова она взяла бы второй раз.
-        if issue.closed() && !forest.children(epic).is_empty() {
-            bd::reopen(&self.claude.project, epic)?;
+        if let Some(spec) = &ending.spec
+            && spec.closed()
+            && !Forest::new(bd::list(&self.claude.project)?).children(&spec.id).is_empty()
+        {
+            bd::reopen(&self.claude.project, &spec.id)?;
         }
-        let ending = Ending { work, epic: epic.to_owned(), log: self.whole_log(epic), stop: self.halt.clone() };
         let news = self.news.0.clone();
-        let proofs = Arc::clone(&self.proofs);
-        let hands = Hands { claude: self.claude.clone(), issue, news: news.clone(), board: proofs, epic: epic.into() };
+        let hands = Hands {
+            claude: self.claude.clone(),
+            issue: ending.spec.as_ref().map(|s| s.id.clone()),
+            name: ending.name.clone(),
+            news: news.clone(),
+            board: Arc::clone(&self.proofs),
+            epic: ending.name.clone(),
+        };
         thread::spawn(move || {
             let run = panic::catch_unwind(AssertUnwindSafe(|| ending.run(&hands)));
-            let _ = news.send(News::Whole(run.unwrap_or_else(|_| Err(anyhow!("полный прогон упал сам")))));
+            let _ = news.send(News::Whole(run.unwrap_or_else(|_| Err(anyhow!("проверка целого упала сама")))));
         });
         self.whole = Final::Goes;
         Ok(End::Running)
@@ -1273,18 +1353,25 @@ impl Real {
         while !self.checking.is_empty() || matches!(self.whole, Final::Goes) {
             let Some(left) = until.checked_duration_since(Instant::now()) else { break };
             match self.news.1.recv_timeout(left) {
-                Ok(News::Whole(_)) => {
+                Ok(News::Whole(result)) => {
                     self.whole = Final::Ahead;
-                    self.say(None, "полный прогон остановлен");
+                    // Успело влиться — закрыть: иначе код уже в основной ветке, а эпик открыт.
+                    let done = matches!(result, Ok(Whole::Passed));
+                    let closed = if done { self.finish_whole(Whole::Passed).map(drop) } else { Ok(()) };
+                    match closed {
+                        Err(e) => self.say(None, &format!("{e:#}")),
+                        Ok(()) if !done => self.say(None, "полный прогон остановлен"),
+                        Ok(()) => {}
+                    }
                 }
                 Ok(News::Done { issue, result }) => {
                     self.checking.remove(&issue);
                     let how = result.map_or_else(|f| format!("не влита: {}", words::flaw(&f)), |()| "влита".into());
                     self.say(Some(&issue), &how);
                 }
-                Ok(News::Said { issue, text }) => self.say(Some(&issue), &text),
-                Ok(News::Reviewed { issue, spend }) => {
-                    let _ = self.board.reviewed(&issue, spend, Timestamp::now());
+                Ok(News::Said { issue, text }) => self.say(issue.as_deref(), &text),
+                Ok(News::Reviewed { name, spend }) => {
+                    let _ = self.board.reviewed(&name, spend, Timestamp::now());
                 }
                 Err(_) => break,
             }
@@ -1294,31 +1381,66 @@ impl Real {
         }
     }
 
-    fn whole_log(&self, epic: &str) -> PathBuf {
-        self.board.checks(epic).join("final.log")
-    }
-
-    /// Закрывает проверенный эпик, а об ошибке заводит в нём задачу: её возьмёт эта же очередь.
-    fn finish_whole(&mut self, epic: &str, whole: Whole) -> Result<End> {
-        let (note, log) = (whole_note(epic), self.whole_log(epic).display().to_string());
-        let code = match whole {
+    /// Закрывает готовое, а о том, что исправит агент, заводит задачу: её возьмёт эта же очередь.
+    fn finish_whole(&mut self, whole: Whole) -> Result<End> {
+        let work = self.work.clone().context("общей ветки нет")?;
+        let ending = self.ending(work)?;
+        let note = whole_note(&ending.name);
+        let log = ending.log().display().to_string();
+        if !matches!(whole, Whole::Blind(_)) {
+            self.blind = 0;
+        }
+        let (title, text) = match whole {
             Whole::Passed => {
                 self.board.put(&note, &0)?;
-                self.close_epic(epic)?;
+                if let Some(spec) = &ending.spec {
+                    self.close_epic(&spec.id)?;
+                }
+                if ending.work.base.is_none() {
+                    self.say(None, &format!("готовое — в ветке {}", ending.work.into));
+                }
+                if let Err(e) = ending.tidy() {
+                    self.say(None, &format!("ветка {} осталась: {e:#}", ending.work.into));
+                }
                 return Ok(End::Done);
             }
             Whole::Late => return Ok(End::Stuck(format!("полный прогон не уложился в срок. Вывод: {log}"))),
-            Whole::Failed { code } => code,
+            Whole::Read { places, code } => {
+                ending.shown(code)?;
+                let base = ending.work.base.as_deref().unwrap_or(setup::BASE);
+                return Ok(End::Stuck(words::read_first(&places, base, &ending.work.into)));
+            }
+            Whole::Blind(Blind::Lost(error)) => return Ok(End::Stuck(words::review_lost(&error))),
+            Whole::Blind(Blind::Later(error)) => {
+                let at = ending::again(&error, self.blind, Timestamp::now());
+                self.blind += 1;
+                self.whole = Final::Later(at);
+                self.say(None, &format!("ревью не вышло ({error}), повторю в {}", words::clock(at)));
+                return Ok(End::Running);
+            }
+            Whole::Defects { findings, last: true } => return Ok(End::Stuck(words::review_stuck(&findings))),
+            // У ревью свой счёт кругов.
+            Whole::Defects { findings, last: false } => {
+                let (title, text) = words::defects(&findings);
+                return self.open_task(&title, &text);
+            }
+            Whole::Conflict { base, files } => words::conflict(&base, &files),
+            Whole::Failed { code } => ("Полный прогон не проходит".into(), words::whole(code, &log)),
         };
         let tries = self.board.note::<u32>(&note)?.unwrap_or(0);
         if tries >= WHOLE_TRIES {
             // Человек вернёт очередь, когда разберётся: счёт начинается заново.
             self.board.put(&note, &0)?;
-            return Ok(End::Stuck(format!("полный прогон не проходит и после исправлений, код {code}. Вывод: {log}")));
+            return Ok(End::Stuck(format!("и после исправлений не выходит: {title}. Вывод прогона: {log}")));
         }
-        let id = bd::add(&self.claude.project, epic, "Полный прогон эпика не проходит", &words::whole(code, &log))?;
+        let end = self.open_task(&title, &text)?;
         self.board.put(&note, &(tries + 1))?;
-        self.say(Some(epic), &format!("об ошибке полного прогона заведена {id}"));
+        Ok(end)
+    }
+
+    fn open_task(&mut self, title: &str, text: &str) -> Result<End> {
+        let id = bd::add(&self.claude.project, &self.target, title, text)?;
+        self.say(None, &format!("заведена {id}: {title}"));
         Ok(End::More)
     }
 
@@ -1349,17 +1471,8 @@ impl Real {
         Ok(self.board.note::<Option<Prints>>(&sealed_note(issue))?.flatten())
     }
 
-    fn risk(&self, issue: &str) -> Option<Risk> {
-        self.board.note(&risk_note(issue)).ok().flatten()
-    }
-
-    /// Очереди не хватает метки. Сложную задачу смотрят со стороны и без оценки риска.
-    fn unjudged(&self, is: &Issue) -> bool {
-        match Level::of(is) {
-            None => true,
-            Some(Level::Hard) => false,
-            Some(_) => !rate::risky(is) && self.risk(&is.id).is_none(),
-        }
+    fn was_risky(&self, issue: &str) -> bool {
+        self.board.note::<String>(&risk_note(issue)).ok().flatten().is_some_and(|risk| risk != "low")
     }
 
     /// Советник, с которым задачу запустят; `None` — это решит оценка сложности.
@@ -1385,28 +1498,26 @@ impl Real {
             .iter()
             .filter(|r| !r.closed)
             .filter_map(|r| forest.get(&r.id))
-            .filter(|is| self.unjudged(is) && !is.labels.iter().any(|l| l == HUMAN_LABEL))
+            .filter(|is| Level::of(is).is_none() && !is.labels.iter().any(|l| l == HUMAN_LABEL))
             .collect();
         tasks.sort_by_key(|is| is.id != issue);
         tasks.truncate(rate::BATCH);
-        let question =
-            Question { prompt: rate::prompt(&tasks), schema: rate::SCHEMA, model: rate::MODEL, stranger: None };
+        let question = Question {
+            prompt: rate::prompt(&tasks),
+            schema: rate::SCHEMA,
+            model: rate::MODEL,
+            effort: rate::EFFORT,
+            stranger: None,
+        };
         let Reply { answer, spend } = self.claude.ask(&question)?;
         let answer = answer.map_err(|e| anyhow!("оценка сложности: {e}"))?;
         let rated = rate::parse(answer, &tasks)?;
         let mut risky = Vec::new();
         for (is, new) in tasks.iter().filter_map(|is| Some((is, rated.get(&is.id)?))) {
-            if Level::of(is).is_none() {
-                bd::label(&self.claude.project, &is.id, &new.level.label())?;
-            }
-            // Уже оценённую оставил без метки человек.
-            if self.risk(&is.id).is_none() {
-                if new.risky && !rate::risky(is) {
-                    bd::label(&self.claude.project, &is.id, rate::RISK)?;
-                    risky.push(is.id.as_str());
-                }
-                let risk = if new.risky || rate::risky(is) { Risk::High } else { Risk::Low };
-                self.board.put(&risk_note(&is.id), &risk)?;
+            bd::label(&self.claude.project, &is.id, &new.level.label())?;
+            if new.risky && !rate::risky(is) {
+                bd::label(&self.claude.project, &is.id, rate::RISK)?;
+                risky.push(is.id.as_str());
             }
         }
         let risky =
@@ -1456,7 +1567,8 @@ impl World for Real {
     }
 
     fn sleep(&mut self, d: Duration) {
-        std::thread::sleep(d);
+        // Тесты гоняют отладочную сборку, а почти всё их время уходило на это ожидание.
+        std::thread::sleep(if cfg!(debug_assertions) { d / 10 } else { d });
     }
 
     fn tasks(&mut self) -> Result<Vec<Issue>> {
@@ -1475,12 +1587,11 @@ impl World for Real {
         if let Some(rated) = self.rated.remove(&is.id) {
             level = level.or(Some(rated.level));
             risky |= rated.risky;
-        } else if self.unjudged(is) && !self.unrated {
-            let known = self.risk(&is.id).is_some();
+        } else if level.is_none() && !self.unrated {
             match self.rate(&is.id) {
                 Ok(rated) => {
-                    level = level.or(Some(rated.level));
-                    risky |= !known && rated.risky;
+                    level = Some(rated.level);
+                    risky |= rated.risky;
                 }
                 Err(e) => {
                     self.unrated = true;
@@ -1496,11 +1607,7 @@ impl World for Real {
         // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
         self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;
         if risky {
-            self.board.put(&risk_note(&is.id), &Risk::Started)?;
-        } else if self.risk(&is.id) == Some(Risk::High) {
-            // Метку мог снять и агент другой задачи: человек должен об этом узнать.
-            self.board.put(&risk_note(&is.id), &Risk::Low)?;
-            self.say(Some(&is.id), words::CALMED);
+            self.board.put(&risk_note(&is.id), &"high")?;
         }
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
@@ -1545,8 +1652,6 @@ impl World for Real {
         if !self.checking.insert(is.id.clone()) {
             return;
         }
-        // Метки агент мог снять: верим и тем, с которыми задачу запускали.
-        let hard = Level::of(is).max(self.begun(&is.id)) == Some(Level::Hard);
         // Не прочиталось — не вливать: иначе сверять было бы не с чем.
         let sealed = match self.sealed(&is.id) {
             Ok(sealed) => sealed,
@@ -1563,13 +1668,19 @@ impl World for Real {
             accept: self.accept.clone(),
             logs: self.board.checks(&is.id),
             agreed,
-            review: hard || rate::risky(is) || self.risk(&is.id) != Some(Risk::Low),
             sealed,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();
         let proofs = Arc::clone(&self.proofs);
-        let hands = Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone(), board: proofs, epic };
+        let hands = Hands {
+            claude: self.claude.clone(),
+            issue: Some(is.id.clone()),
+            name: is.id.clone(),
+            news: news.clone(),
+            board: proofs,
+            epic,
+        };
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
             let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1584,10 +1695,10 @@ impl World for Real {
         let mut done = Vec::new();
         while let Ok(news) = self.news.1.try_recv() {
             match news {
-                News::Said { issue, text } => self.say(Some(&issue), &text),
-                News::Reviewed { issue, spend } => {
-                    if let Err(e) = self.board.reviewed(&issue, spend, Timestamp::now()) {
-                        self.say(Some(&issue), &format!("{e:#}"));
+                News::Said { issue, text } => self.say(issue.as_deref(), &text),
+                News::Reviewed { name, spend } => {
+                    if let Err(e) = self.board.reviewed(&name, spend, Timestamp::now()) {
+                        self.say(None, &format!("{e:#}"));
                     }
                 }
                 News::Whole(result) => {
@@ -1605,20 +1716,25 @@ impl World for Real {
     }
 
     fn end(&mut self) -> End {
-        // Без общей ветки целое — это папка человека: прогон в ней за ним. Группа — не целое.
-        let (Some(work), Target::Epic(epic)) = (self.work.clone(), self.target.clone()) else { return End::Done };
+        // Без общей ветки целое — это папка человека: проверка и ревью в ней за ним.
+        let Some(work) = self.work.clone() else { return End::Done };
         let next = match std::mem::take(&mut self.whole) {
-            Final::Ahead => self.start_whole(work, &epic),
+            Final::Ahead => self.start_whole(work),
             Final::Goes => {
                 self.whole = Final::Goes;
                 Ok(End::Running)
             }
-            // Пока он шёл, в эпик влили ещё задачу: его ответ — о прежнем коде.
-            Final::Over(_, tip) if tip.is_some() && work.tip().ok() != tip => {
-                self.say(Some(&epic), "после полного прогона общую ветку сдвинули: проверяю заново");
-                self.start_whole(work, &epic)
+            Final::Later(at) if Timestamp::now() < at => {
+                self.whole = Final::Later(at);
+                Ok(End::Running)
             }
-            Final::Over(whole, _) => whole.and_then(|w| self.finish_whole(&epic, w)),
+            Final::Later(_) => self.start_whole(work),
+            // Пока он шёл, влили ещё задачу: его ответ — о прежнем коде.
+            Final::Over(_, tip) if tip.is_some() && work.tip().ok() != tip => {
+                self.say(None, "после полного прогона общую ветку сдвинули: проверяю заново");
+                self.start_whole(work)
+            }
+            Final::Over(whole, _) => whole.and_then(|w| self.finish_whole(w)),
         };
         next.unwrap_or_else(|e| End::Stuck(format!("{e:#}")))
     }
@@ -1684,7 +1800,7 @@ impl World for Real {
         // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
         self.board.put(&sealed_note(issue), &None::<Prints>)?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
-        // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
+        // Вместе с прежними сессиями: столько стоила задача.
         let sum: Sum = runs.iter().filter(|r| r.issue == issue).collect();
         let time = sum.from.map(|from| Timestamp::now().duration_since(from));
         self.say(Some(issue), &words::done(time, &sum));
@@ -1814,11 +1930,13 @@ fn apply_setup(
         .status()
         .context("не запустился claude")?;
     ensure!(status.success(), "сессия настройки закончилась ошибкой");
-    setup::runnable_gate(project);
+    setup::runnable(project);
     println!();
     let after = setup_report(project, account);
     show_setup(&after);
-    println!("\nправки не закоммичены: посмотрите git status и git diff, новые файлы и .bdv/check — тоже");
+    println!(
+        "\nправки не закоммичены: посмотрите git status и git diff и закоммитьте: сессии задач видят только коммит"
+    );
     Ok(if after.ready() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 

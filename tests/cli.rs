@@ -17,7 +17,7 @@ struct Stand {
 /// заканчивают сразу.
 const BD: &str = r#"#!/bin/sh
 case "$1" in create) echo "$*" >> "$STAND/written"
-  case "$*" in *--parent=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
+  case "$*" in *--parent=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple","group:rel"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
 close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
@@ -50,7 +50,7 @@ case "$*" in *findings*)
   cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
   found='{"place":"shop-2.txt:1","what":"--минус","example":"0","ours":true},{"place":"b:1","what":"давнее","example":"1","ours":false}'
   [ -e "$STAND/looked" ] && found=; touch "$STAND/looked"
-  echo "{\"structured_output\":{\"findings\":[$found]},\"total_cost_usd\":1.25,\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000}}"; exit;;
+  echo "{\"structured_output\":{\"findings\":[$found],\"read\":[]},\"total_cost_usd\":1.25,\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000}}"; exit;;
 esac
 # Проверка, принимает ли программа советника: без промпта она отвечает сразу.
 if [ "$1 $2" = "-p --advisor" ]; then
@@ -220,10 +220,14 @@ fn runs_the_group_to_the_end() {
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
-    assert_eq!(s.git(&["ls-tree", "--name-only", "rel-integration"]), ".bdv\nshop-1.txt\nshop-2.txt\n", "работа влита");
+    assert_eq!(
+        s.git(&["ls-tree", "--name-only", "rel-integration"]),
+        ".bdv\nshop-1.txt\nshop-2.txt\nshop-7.txt\n",
+        "работа влита"
+    );
     assert!(!s.git(&["branch"]).contains("shop-") && !s.git(&["worktree", "list"]).contains("shop-"));
     let calls = s.calls();
-    assert_eq!(calls.len(), 3, "две задачи и исправление по взгляду со стороны");
+    assert_eq!(calls.len(), 3, "две задачи и исправление по ревью");
     assert_eq!(calls[0].last().unwrap(), "/bdvr-implement shop-1");
     assert!(calls[0].iter().any(|a| a.starts_with("--tools=Bash,Read,Edit,Write,")));
     assert!(calls[0].iter().any(|a| a == "--no-chrome"));
@@ -247,6 +251,7 @@ fn runs_the_group_to_the_end() {
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     let spend = text(&s.run(&["spend"]));
     assert!(spend.contains("claude-haiku-5-5    $0,50\n"), "{spend}");
+    assert!(spend.lines().any(|l| l.starts_with("rel ") && l.ends_with("$2,50")), "ревью — на всю группу: {spend}");
     let study = text(&s.run(&["spend", "2"]));
     for line in [
         "всего: запросов 1, 1,0 млн токенов, 100% ($0,50)",
@@ -254,9 +259,6 @@ fn runs_the_group_to_the_end() {
         "файлы не правила",
         "вызовы: Bash 1",
         "токены: вход ",
-        "взгляд со стороны: 2, 4 тыс. токенов ($2,50)",
-        "из них взгляд со стороны 4 тыс.",
-        "возврат от очереди: взгляд со стороны нашёл дефекты\n",
     ] {
         assert!(study.contains(line), "нет {line}: {study}");
     }
@@ -266,24 +268,30 @@ fn runs_the_group_to_the_end() {
     let row = |name: &str| spend.lines().find(|l| l.starts_with(name)).unwrap_or_default().to_owned();
     assert!(row("задача").ends_with("по прайсу API"), "{spend}");
     assert!(row("оценка задач").ends_with("$0,03"), "{spend}");
-    assert!(row("всего").contains("сессий 5") && row("всего").ends_with("$3,53"), "{spend}");
-    let log = text(&s.run(&["log", "2"]));
-    assert!(log.contains("возвращаю агенту: взгляд со стороны нашёл дефекты\nshop-2.txt:1: --минус"), "{log}");
+    assert!(row("всего").contains("сессий 6") && row("всего").ends_with("$4,03"), "{spend}");
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("ревью: дефектов 1, $1.25") && log.contains("заведена shop-7: Исправить замечания"), "{log}");
     assert!(log.contains("отложен в shop-9: b:1: давнее"), "{log}");
     let looks = fs::read_to_string(s.root.join("looks")).unwrap();
-    assert!(looks.contains(">\nAPI\n</task-") && looks.contains("+shop-2"), "{looks}");
-    assert!(looks.contains("second look") && looks.contains("/.claude/worktrees/shop-2\n"), "{looks}");
+    assert!(looks.contains("shop-2: API\n</task-") && looks.contains("+shop-2"), "{looks}");
+    assert!(looks.contains("reviewed before") && looks.contains("/.claude/worktrees/rel-final\n"), "{looks}");
     let args = fs::read_to_string(s.root.join("look-args")).unwrap();
-    for flags in ["--tools\nRead,Grep,Glob\n", "--setting-sources\nuser\n", "--max-budget-usd\n5\n", "--model\nopus\n"]
-    {
+    for flags in [
+        "--tools\nRead,Grep,Glob\n",
+        "--setting-sources\nuser\n",
+        "--max-budget-usd\n10\n",
+        "--effort\nmedium\n",
+        "--model\nopus\n",
+    ] {
         assert!(args.contains(flags), "{args}");
     }
-    assert!(calls[2].last().is_some() && calls[2].join("\n").contains("Prove each one yourself"), "{:?}", calls[2]);
-    assert!(written.contains("--deps=discovered-from:shop-2 --type=bug --silent\ndefer shop-9\n"), "{written}");
+    assert_eq!(calls[2].last().unwrap(), "/bdvr-implement shop-7");
+    assert!(written.contains("shop-2.txt:1: --минус") && written.contains("--labels=group:rel"), "{written}");
+    assert!(written.contains("--type=bug --silent\ndefer shop-9\n"), "давнее отложено: {written}");
+    let log = text(&s.run(&["log", "2"]));
     assert!(
         log.contains("сделана за ")
-            && log.contains("из них взгляд со стороны 4 тыс. · ")
-            && log.contains("по прайсу API $3,00")
+            && log.contains("по прайсу API $0,50")
             && log.contains("Агент в конце: Сделал[2J shop-2"),
         "{log}"
     );
@@ -309,54 +317,55 @@ fn a_check_rewritten_by_the_session_waits_for_a_person() {
 }
 
 #[test]
-fn returned_task_goes_on_in_its_own_session() {
-    // Процесс остановленной сессии ещё жив, а копию Claude Code продолжил бы без наших настроек.
-    for (name, slow) in [("slow_stop", true), ("copied", false)] {
-        let s = Stand::new(name);
-        s.file("tasks.json", r#"[{"id":"shop-2","status":"open","title":"API","labels":["group:rel"]}]"#);
-        s.file(if slow { "slow" } else { "copy" }, "");
-        let out = s.run(&["run", "--group", "rel"]);
-        assert!(out.status.success() && text(&out).contains("сессия sshop-2 продолжена"), "{}", text(&out));
-        let stops = fs::read_to_string(s.root.join("stops")).unwrap();
-        assert_eq!(stops.contains("copy1"), !slow, "{stops}");
-        assert!(!text(&s.run(&["spend"])).contains("copy1"));
-    }
+fn returned_task_waits_for_the_end_of_its_stopped_session() {
+    returned_task_goes_on_in_its_own_session("slow_stop", true);
 }
 
 #[test]
-fn risky_task_is_looked_at_whatever_its_level() {
-    let tasks = r#"[{"id":"shop-1","status":"open","title":"Вход","labels":["complexity:simple","group:rel"]},
-{"id":"shop-2","status":"open","title":"Цены","labels":["group:rel"],
- "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#;
-    let run_with = |tasks: &str, name: &str, files: &[&str]| {
-        let s = Stand::new(name);
-        s.file("tasks.json", tasks);
-        s.file("looked", ""); // взгляд со стороны дефектов не найдёт
-        files.iter().for_each(|f| s.file(f, ""));
-        let out = s.run(&["run", "--group", "rel"]);
-        assert!(out.status.success(), "{}", text(&out));
-        assert_eq!(fs::read_to_string(s.root.join("rates")).unwrap(), "rate\n", "обе оценены за один раз");
-        let looked = |id: &str| text(&out).contains(&format!("{id}: взгляд со стороны, 1 из 2"));
-        (looked("shop-1"), looked("shop-2"), text(&out), fs::read_to_string(s.root.join("written")).unwrap_or_default())
-    };
-    let run = |name: &str, files: &[&str]| run_with(tasks, name, files);
-    // Свою метку агент снял, а посмотрели всё равно. Сложность, которую поставил человек, не тронута.
-    let (first, second, said, written) = run("risky", &["risky"]);
-    assert!(first && second && said.contains("задачи оценены: 2, рискованные: shop-1, shop-2, $0.03"), "{said}");
-    let labels = "label add shop-1 risk:high\nlabel add shop-2 complexity:medium\nlabel add shop-2 risk:high\n";
-    assert!(written.starts_with(labels), "{written}");
-    // До запуска метку снял человек: она не возвращается.
-    let (first, second, said, _) = run("calm", &["risky", "calm"]);
-    assert!(first && !second && said.contains("shop-2: метку risk:high сняли"), "{said}");
-    // То же с меткой человека, хотя оценка сочла задачу спокойной.
-    let own = tasks.replace(r#""labels":["group:rel"]"#, r#""labels":["risk:high","group:rel"]"#);
-    let (first, second, said, _) = run_with(&own, "own", &["calm"]);
-    assert!(!first && !second && said.contains("shop-2: метку risk:high сняли"), "{said}");
-    let (first, second, said, _) = run("safe", &[]);
-    assert!(!first && second && !said.contains("сняли"), "спокойная простая — нет, сложная — да: {said}");
-    // Оценка не ответила: риск неизвестен, и это не повод не смотреть.
-    let (first, second, said, _) = run("mute", &["mute"]);
-    assert!(first && second && said.contains("о shop-1 ничего не сказано"), "{said}");
+fn returned_task_goes_on_without_a_copy_of_its_session() {
+    returned_task_goes_on_in_its_own_session("copied", false);
+}
+
+/// Процесс остановленной сессии ещё жив (`slow`), или Claude Code продолжает её копию без наших настроек.
+fn returned_task_goes_on_in_its_own_session(name: &str, slow: bool) {
+    let s = Stand::new(name);
+    s.file("tasks.json", r#"[{"id":"shop-2","status":"open","title":"API","labels":["group:rel"]}]"#);
+    s.file("looked", ""); // ревью дефектов не найдёт
+    s.file(if slow { "slow" } else { "copy" }, "");
+    s.file("project/.bdv/check", "[ -e \"$STAND/fixed\" ] || { touch \"$STAND/fixed\"; exit 1; }\n");
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success() && text(&out).contains("сессия sshop-2 продолжена"), "{}", text(&out));
+    let stops = fs::read_to_string(s.root.join("stops")).unwrap();
+    assert_eq!(stops.contains("copy1"), !slow, "{stops}");
+    assert!(!text(&s.run(&["spend"])).contains("copy1"));
+}
+
+/// Метку риска ставит оценка, а агент её снимает: человек всё равно увидит этот код до слияния.
+#[test]
+fn risky_code_waits_for_a_person_before_develop() {
+    let s = Stand::new("risky");
+    s.git(&["branch", "develop"]);
+    s.file("looked", ""); // ревью дефектов не найдёт
+    s.file("risky", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Вход","labels":["group:rel"],"parent":"shop-5"}]"#,
+    );
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("рискованные: shop-6"), "{said}");
+    assert!(said.contains("shop-6.txt — рискованная задача shop-6 «Вход»"), "{said}");
+    assert!(said.contains("git diff develop...shop-5-integration") && said.contains("bdvr resume"), "{said}");
+    assert!(!s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-6.txt"));
+    let more = s.run(&["resume"]);
+    assert!(more.status.success(), "{}", text(&more));
+    assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-6.txt"));
+    assert_eq!(fs::read_to_string(s.root.join("looks")).unwrap().matches("rel-final").count(), 0);
+    assert_eq!(text(&s.run(&["log"])).matches("ревью всей работы").count(), 1, "второй раз за ревью не платят");
 }
 
 #[test]
@@ -368,6 +377,8 @@ fn epic_is_closed_after_the_full_run() {
     fs::write(dir.join("final"), "touch мусор\n[ -e shop-7.txt ] || { echo 'скидка: 0 вместо 5'; exit 7; }\n").unwrap();
     s.git(&["add", "-A"]);
     s.git(&["commit", "-qm", "прогон"]);
+    s.git(&["branch", "develop"]);
+    s.file("looked", ""); // ревью дефектов не найдёт
     let epic = r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
 {"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#;
     s.file("tasks.json", epic);
@@ -375,7 +386,7 @@ fn epic_is_closed_after_the_full_run() {
     assert!(out.status.success(), "{}", text(&out));
     for line in [
         "shop-5: полный прогон не прошёл, код 7",
-        "shop-5: об ошибке полного прогона заведена shop-7",
+        "заведена shop-7: Полный прогон не проходит",
         "shop-5: полный прогон прошёл",
         "shop-5: проверен целиком и закрыт",
     ] {
@@ -388,6 +399,8 @@ fn epic_is_closed_after_the_full_run() {
     let log = written.split("последних строк: ").nth(1).and_then(|t| t.lines().next()).unwrap();
     assert!(fs::metadata(log).is_ok(), "по этому пути агент найдёт вывод: {log}");
     assert_eq!(s.git(&["worktree", "list"]).lines().count(), 1, "папка прогона убрана");
+    assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-7.txt"), "готовое влито в develop");
+    assert!(!s.git(&["branch"]).contains("integration"), "ветка спецификации убрана");
 }
 
 /// Цель очереди — одна задача: она и есть «эпик», и влитая закрытой остаётся до конца.
@@ -399,6 +412,7 @@ fn a_single_task_target_is_not_reopened_for_the_full_run() {
     fs::write(dir.join("final"), "true\n").unwrap();
     s.git(&["add", "-A"]);
     s.git(&["commit", "-qm", "прогон"]);
+    s.file("looked", ""); // ревью дефектов не найдёт
     let epic = r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
 {"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"},
 {"id":"shop-8","status":"open","title":"Другая","labels":["complexity:simple"],"parent":"shop-5"}]"#;
@@ -416,7 +430,7 @@ fn a_single_task_target_is_not_reopened_for_the_full_run() {
 fn killed_queue_goes_on_without_a_second_session() {
     let s = Stand::new("killed");
     s.file("lazy", "");
-    s.file("looked", ""); // взгляд со стороны дефектов не найдёт
+    s.file("looked", ""); // ревью дефектов не найдёт
     let mut queue = s.command(&["run", "--group", "rel", "--parallel", "2"]).spawn().unwrap();
     s.until(&["status"], "сессия sshop-1");
     queue.kill().unwrap(); // kill -9: попрощаться с доской он не успеет
@@ -586,6 +600,7 @@ fn session_and_check_get_only_the_listed_variables() {
 fn unrated_task_goes_as_a_medium_one() {
     let s = Stand::new("unrated");
     s.file("mute", "");
+    s.file("looked", ""); // ревью дефектов не найдёт
     let mut run = s.command(&["run", "--group", "rel"]);
     let out = run.env("ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-4-6").output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
@@ -761,7 +776,7 @@ fn a_put_off_epic_is_named_instead_of_silence() {
 }
 
 #[test]
-fn effort_follows_the_complexity_only_when_asked() {
+fn effort_follows_the_complexity_unless_named() {
     let s = Stand::new("effort");
     let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
     s.file(
@@ -769,17 +784,16 @@ fn effort_follows_the_complexity_only_when_asked() {
         &tasks.replace(r#""labels":["group:rel"]},"#, r#""labels":["group:rel","complexity:simple"]},"#),
     );
     let dry = |extra: &[&str]| text(&s.run(&[&["run", "--group", "rel", "--dry-run"][..], extra].concat()));
-    assert!(dry(&["--effort", "auto"]).contains("  --effort\n  low\n"), "простой — низкий");
+    assert!(dry(&[]).contains("  --effort\n  low\n"), "простой — низкий");
     assert!(dry(&["--effort", "high"]).contains("  --effort\n  high\n"));
-    assert!(!dry(&[]).contains("--effort"), "без флага — как у модели, пока не померили");
     assert!(!s.run(&["run", "--group", "rel", "--effort", "huge"]).status.success());
 }
 
 #[test]
 fn advisor_goes_to_medium_tasks_is_counted_and_survives_resume() {
     let s = Stand::new("advisor");
-    // Взгляд со стороны за $1.25 упирает первый запуск в предел после первой задачи.
     s.file("risky", "");
+    s.file("looked", ""); // ревью дефектов не найдёт
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "opus", "--model", "sonnet"]));
     assert!(dry.contains("  --advisor\n  opus\n") && dry.contains("shop-2: советник opus"), "{dry}");
     let same = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "opus", "--model", "opus"]));
@@ -796,9 +810,9 @@ fn advisor_goes_to_medium_tasks_is_counted_and_survives_resume() {
     let never = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "auto", "--model", "opus"]));
     assert!(never.contains("shop-2: без советника"), "при любой оценке: {never}");
 
-    let out = s.run(&["run", "--group", "rel", "--advisor", "auto", "--budget", "1"]);
+    let out = s.run(&["run", "--group", "rel", "--advisor", "auto", "--ask"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
-    let more = s.run(&["resume", "--budget", "100"]);
+    let more = s.run(&["resume"]);
     assert_eq!(more.status.code(), Some(0), "{}", text(&more));
     let advised = |id: &str| {
         let call = s.calls().into_iter().find(|c| c.last().is_some_and(|p| p.ends_with(id))).unwrap();

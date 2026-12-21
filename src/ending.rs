@@ -1,85 +1,204 @@
-//! Конец эпика: каждая задача прошла свои проверки, а целое ещё никто не запускал. Полный прогон
-//! идёт на вершине общей ветки в отдельной папке, чтобы не мешать человеку.
+//! Конец спецификации или группы, когда все её задачи влиты в общую ветку: свежая `develop`, полный
+//! прогон, одно ревью на всё сразу и слияние. Каждую задачу до этого проверял только скрипт.
+//! Всё идёт в отдельной папке, чтобы не мешать человеку.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
 
 use crate::environ;
-use crate::finish::{self, Outside, Proof};
+use crate::finish::{self, CHECK, Flaw, Outside, Proof};
+use crate::model::Issue;
+use crate::pace;
 use crate::proc::{self, Cmd};
-use crate::work::Work;
+use crate::review::{Blind, Finding, Look, Place};
+use crate::words;
+use crate::work::{Tips, Work};
 
-/// Полный прогон проекта: его пишет человек.
+/// Полный прогон проекта: его пишет человек. Нет его — целое проверяет `.bdv/check`.
 pub const SCRIPT: &str = ".bdv/final";
 
 /// Полный набор ai-getaway без браузера шёл 33 минуты [213.1.8, 20.12.2026].
 const TIME: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// Сколько раз начинать заново, если общую ветку сдвинули, пока шёл прогон.
+/// Сколько раз начинать заново, если ветку сдвинули, пока шли прогон и ревью.
 const RACES: usize = 3;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Больше кругов «ревью — исправление» на одну работу не бывает: новое найдётся всегда.
+const ROUNDS: u32 = 3;
+
+/// Через сколько минут повторять ревью, которому помешали сеть или сервер; дальше — как последнее.
+const AGAIN: [i64; 4] = [1, 5, 15, 30];
+
+/// Чем кончилось.
+#[derive(Debug, PartialEq, Eq)]
 pub enum Whole {
+    /// Проверено, просмотрено и, если у общей ветки есть основная, влито в неё.
     Passed,
-    Failed {
-        code: i32,
-    },
+    /// Полный прогон не прошёл.
+    Failed { code: i32 },
     /// Не уложился в срок.
     Late,
+    /// Общая ветка не сливается с основной.
+    Conflict { base: String, files: String },
+    /// Ревью нашло дефекты; `last` — кругов больше не будет, дальше решает человек.
+    Defects { findings: Vec<Finding>, last: bool },
+    /// Ревью не состоялось.
+    Blind(Blind),
+    /// Перед слиянием эти места читает человек; `code` — каков в них код. Показал их — запомни
+    /// через `shown`: очередь продолжат, значит, человек согласен.
+    Read { places: Vec<Place>, code: String },
 }
 
-/// Эпик, все задачи которого влиты.
+/// Спецификация или группа, все задачи которой влиты.
 #[derive(Debug, Clone)]
 pub struct Ending {
     pub work: Work,
-    pub epic: String,
-    /// Куда писать полный вывод.
-    pub log: PathBuf,
+    /// ID эпика или имя группы.
+    pub name: String,
+    /// Сам эпик; у группы его нет, и целым она не считается: ни прогона, ни слияния.
+    pub spec: Option<Issue>,
+    /// Сделанные задачи.
+    pub tasks: Vec<Issue>,
+    /// Что в рискованных задачах прочесть человеку.
+    pub risky: Vec<Place>,
+    /// Человек велел обойтись без ревью.
+    pub unseen: bool,
+    /// Папка журналов прогона и памяти о ревью.
+    pub logs: PathBuf,
     /// Очередь забывают: прогон убирает за собой и кончается.
     pub stop: Arc<AtomicBool>,
+}
+
+/// Что ревью уже видело и сказало.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Past {
+    /// Который это круг.
+    rounds: u32,
+    /// Последний просмотренный коммит.
+    commit: Option<String>,
+    tasks: BTreeSet<String>,
+    /// Ещё не исправленное.
+    findings: Vec<Finding>,
+    /// Что советовали прочитать человеку.
+    read: Vec<Place>,
+    /// Какое содержимое рискованных мест человеку уже показали.
+    shown: Option<String>,
+}
+
+/// Что делать с ревью.
+enum Due {
+    /// Всё видели, замечаний не осталось — или смотреть не велено.
+    Nothing,
+    /// Замечания прежние: с тех пор ничего не сделано, и платить за тот же ответ незачем.
+    Same(Vec<Finding>),
+    Look(String),
 }
 
 impl Ending {
     pub fn run(&self, out: &dyn Outside) -> Result<Whole> {
         // Прогон, брошенный убитой очередью, ещё идёт в папке, которую lay сейчас уберёт.
-        let script = self.log.with_extension("sh");
-        if proc::end_orphan(&self.log, &script.display().to_string())? {
+        if proc::end_orphan(&self.log(), &self.script().display().to_string())? {
             out.say("остановлен полный прогон, оставшийся от прежней очереди");
         }
         for _ in 0..RACES {
             let tip = self.work.tip()?;
-            let proof = Proof { tree: self.work.tree(&tip)?, script: self.work.read(&tip, SCRIPT)? };
-            // Свежая копия коммита ничем от него не отличается, поэтому папку не раскладываем.
-            let whole = if let Some(done) = out.proven(&proof) {
-                out.say(&finish::again("полный прогон", &done));
-                Whole::Passed
-            } else {
-                let at = self.work.lay(&self.epic, &tip)?;
-                let whole = self.check(&proof, &at, out);
-                if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at)) {
-                    out.say(&format!("папка полного прогона осталась: {e:#}"));
+            let tips = match self.work.joined(&tip)? {
+                Ok(tips) => tips,
+                Err(files) => {
+                    let base = self.work.base.clone().unwrap_or_default();
+                    return Ok(Whole::Conflict { base, files });
                 }
-                whole?
             };
-            // Иначе ответ был бы о прежнем коде.
-            if self.work.tip()? == tip {
+            if let Some(whole) = self.judge(&tips, out)? {
                 return Ok(whole);
+            }
+            ensure!(!self.stop.load(Ordering::SeqCst), "остановлено до слияния");
+            // Иначе ответ был бы о прежнем коде.
+            if self.work.tip()? != tip {
+                continue;
+            }
+            if let Some(whole) = self.unread(&tips, out)? {
+                return Ok(whole);
+            }
+            if self.land(&tips, out)? {
+                return Ok(Whole::Passed);
             }
         }
         bail!("ветку {} всё время кто-то двигает", self.work.into)
     }
 
-    fn check(&self, proof: &Proof, at: &Path, out: &dyn Outside) -> Result<Whole> {
-        if let Some(dir) = self.log.parent() {
-            fs::create_dir_all(dir).with_context(|| format!("не создать {}", dir.display()))?;
+    /// Проверяет и смотрит коммит; `None` — замечаний нет.
+    fn judge(&self, tips: &Tips, out: &dyn Outside) -> Result<Option<Whole>> {
+        let proof = self.proof(&tips.task, out)?;
+        let proof = proof.filter(|p| {
+            // Свежая копия коммита ничем от него не отличается: прошедшее дерево не проверяют снова.
+            let done = out.proven(p);
+            done.iter().for_each(|at| out.say(&finish::again("полный прогон", at)));
+            done.is_none()
+        });
+        let due = self.due(tips)?;
+        if proof.is_none() && matches!(due, Due::Nothing) {
+            return Ok(None);
         }
+        let at = self.work.lay(&self.name, &tips.task)?;
+        let whole = self.judge_in(&at, tips, proof.as_ref(), due, out);
+        if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at)) {
+            out.say(&format!("папка полного прогона осталась: {e:#}"));
+        }
+        whole
+    }
+
+    fn judge_in(
+        &self,
+        at: &Path,
+        tips: &Tips,
+        proof: Option<&Proof>,
+        due: Due,
+        out: &dyn Outside,
+    ) -> Result<Option<Whole>> {
+        // Ревью — последним: смотреть то, что не проходит проверок, рано.
+        if let Some(proof) = proof
+            && let Some(whole) = self.check(proof, at, out)?
+        {
+            return Ok(Some(whole));
+        }
+        match due {
+            Due::Nothing => Ok(None),
+            Due::Same(findings) => Ok(Some(Whole::Defects { findings, last: false })),
+            Due::Look(diff) => {
+                ensure!(!self.stop.load(Ordering::SeqCst), "остановлено до ревью");
+                self.review(at, tips, diff, out)
+            }
+        }
+    }
+
+    /// Чем проверять целое; `None` — нечем или это группа.
+    fn proof(&self, commit: &str, out: &dyn Outside) -> Result<Option<Proof>> {
+        if self.spec.is_none() {
+            return Ok(None);
+        }
+        for file in [SCRIPT, CHECK] {
+            if let Some(script) = self.work.find(commit, file)? {
+                return Ok(Some(Proof { tree: self.work.tree(commit)?, script }));
+            }
+        }
+        out.say(&format!("целиком не проверено: в общей ветке нет ни {SCRIPT}, ни {CHECK}"));
+        Ok(None)
+    }
+
+    fn check(&self, proof: &Proof, at: &Path, out: &dyn Outside) -> Result<Option<Whole>> {
+        fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
         // Из самого коммита и вне папки прогона: там файл могли бы подменить.
-        let script = self.log.with_extension("sh");
+        let script = self.script();
         fs::write(&script, &proof.script).context("не записать полный прогон")?;
         out.say("все задачи влиты: запускаю полный прогон");
         let cmd = Cmd {
@@ -91,7 +210,7 @@ impl Ending {
             timeout: TIME,
         };
         let since = Instant::now();
-        let code = proc::stoppable(&cmd, &self.log, &self.stop)?;
+        let code = proc::stoppable(&cmd, &self.log(), &self.stop)?;
         let verdict = match code {
             Some(0) => "прошёл".into(),
             Some(code) => format!("не прошёл, код {code}"),
@@ -100,9 +219,147 @@ impl Ending {
         out.say(&format!("полный прогон {verdict}, {} мин", since.elapsed().as_secs().div_ceil(60)));
         out.prove(proof, code == Some(0));
         Ok(match code {
-            Some(0) => Whole::Passed,
-            Some(code) => Whole::Failed { code },
-            None => Whole::Late,
+            Some(0) => None,
+            Some(code) => Some(Whole::Failed { code }),
+            None => Some(Whole::Late),
         })
     }
+
+    /// Всё сразу смотрят один раз, а потом — только то, что сделано после.
+    fn due(&self, tips: &Tips) -> Result<Due> {
+        if self.unseen {
+            return Ok(Due::Nothing);
+        }
+        let past = self.past();
+        if past.commit.is_some() && self.tasks.iter().all(|t| past.tasks.contains(&t.id)) {
+            return Ok(if past.findings.is_empty() { Due::Nothing } else { Due::Same(past.findings) });
+        }
+        let diff = self.work.diff(tips, past.commit.as_deref())?;
+        // Замечание могли и отклонить, ничего не меняя: доводы — в комментариях задачи.
+        Ok(if diff.is_empty() && past.findings.is_empty() { Due::Nothing } else { Due::Look(diff) })
+    }
+
+    fn review(&self, copy: &Path, tips: &Tips, diff: String, out: &dyn Outside) -> Result<Option<Whole>> {
+        let mut past = self.past();
+        let tasks: Vec<&Issue> = self.tasks.iter().filter(|t| !past.tasks.contains(&t.id)).collect();
+        let fixes = past.commit.is_some().then_some(past.findings.as_slice());
+        out.say(&match fixes {
+            None => format!("ревью всей работы сразу, задач: {}", tasks.len()),
+            Some(_) => "ревью: только то, что изменилось после прошлого".to_owned(),
+        });
+        let since = Instant::now();
+        let look = Look { copy, diff, spec: self.spec.as_ref(), tasks: &tasks, fixes };
+        let seen = match out.review(&look) {
+            Ok(seen) => seen,
+            Err(blind) => return Ok(Some(Whole::Blind(blind))),
+        };
+        let (ours, others): (Vec<_>, Vec<_>) = seen.found.findings.into_iter().partition(|f| f.ours);
+        past.tasks.extend(tasks.iter().map(|t| t.id.clone()));
+        past.commit = Some(tips.task.clone());
+        past.findings = ours.clone();
+        past.rounds += 1;
+        let last = past.rounds >= ROUNDS && !ours.is_empty();
+        if last {
+            // Человек вернёт очередь, когда разберётся: счёт начинается заново.
+            past.rounds = 0;
+        }
+        past.read.extend(seen.found.read);
+        self.remember(&past)?;
+        let secs = since.elapsed().as_secs();
+        out.say(&format!("ревью: дефектов {}, ${:.2}, {secs} с", ours.len(), seen.cost));
+        for f in &others {
+            match out.found(f) {
+                Ok(id) => out.say(&format!("был и до этой работы, отложен в {id}: {}", f.text())),
+                Err(e) => out.say(&format!("был и до этой работы, но задача о нём не создана ({e:#}): {}", f.text())),
+            }
+        }
+        Ok((!ours.is_empty()).then_some(Whole::Defects { findings: ours, last }))
+    }
+
+    /// Рискованные места, которые человек ещё не читал. Вливать некуда — о них только сказано.
+    fn unread(&self, tips: &Tips, out: &dyn Outside) -> Result<Option<Whole>> {
+        let past = self.past();
+        let paths = self.work.risky(tips)?.into_iter().map(|place| Place { place, why: words::RISKY_PATH.into() });
+        // Совет ревью точнее метки, а метка — пути: об одном файле говорим один раз.
+        let mut places: Vec<Place> = past.read.clone();
+        for p in self.risky.iter().cloned().chain(paths) {
+            if !places.iter().any(|known| known.place.starts_with(&p.place)) {
+                places.push(p);
+            }
+        }
+        if places.is_empty() {
+            return Ok(None);
+        }
+        // Согласие — на то, что показали: другой код в тех же местах показывают снова.
+        let mut code = String::new();
+        for p in &places {
+            let file = p.place.rsplit_once(':').filter(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()));
+            code += &self.work.entry(&tips.task, file.map_or(p.place.as_str(), |(file, _)| file))?;
+        }
+        if past.shown.as_ref() == Some(&code) {
+            return Ok(None);
+        }
+        if self.work.base.is_some() {
+            return Ok(Some(Whole::Read { places, code }));
+        }
+        out.say(&words::read_places(&places));
+        self.shown(code)?;
+        Ok(None)
+    }
+
+    /// Человеку показали рискованные места с этим кодом.
+    pub fn shown(&self, code: String) -> Result<()> {
+        self.remember(&Past { shown: Some(code), ..self.past() })
+    }
+
+    /// Вливает проверенный коммит в основную ветку. `false` — её сдвинули: проверить заново.
+    fn land(&self, tips: &Tips, out: &dyn Outside) -> Result<bool> {
+        let Some(base) = &self.work.base else { return Ok(true) };
+        match self.work.land(base, tips) {
+            Ok(true) if tips.into != tips.task => {
+                out.say(&format!("влито в {base}: {}..{}", &tips.into[..8], &tips.task[..8]));
+                Ok(true)
+            }
+            Ok(moved) => Ok(moved),
+            Err(Flaw::UserFiles) => bail!("{}", words::base_busy(base)),
+            Err(flaw) => bail!("не влить в {base}: {}", words::flaw(&flaw)),
+        }
+    }
+
+    /// Всё закончено: следующая работа под этим именем будет другой. Влитая ветка больше не нужна.
+    pub fn tidy(&self) -> Result<()> {
+        let _ = fs::remove_file(self.memory());
+        self.work.drop_shared()
+    }
+
+    pub fn log(&self) -> PathBuf {
+        self.logs.join("final.log")
+    }
+
+    fn script(&self) -> PathBuf {
+        self.logs.join("final.sh")
+    }
+
+    fn memory(&self) -> PathBuf {
+        self.logs.join("review.json")
+    }
+
+    /// Не прочиталось — как будто не смотрели.
+    fn past(&self) -> Past {
+        fs::read(self.memory()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn remember(&self, past: &Past) -> Result<()> {
+        fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
+        fs::write(self.memory(), serde_json::to_vec(past)?).context("не записать, что видело ревью")
+    }
+}
+
+/// Когда повторить ревью, которому помешал лимит или сбой: `tries` — сколько раз уже не вышло.
+pub fn again(error: &str, tries: usize, now: Timestamp) -> Timestamp {
+    // Лимит сам называет время сброса.
+    if let Some(at) = error.split_once("resets ").and_then(|(_, t)| pace::reset(t, now)) {
+        return at + SignedDuration::from_mins(1);
+    }
+    now + SignedDuration::from_mins(AGAIN[tries.min(AGAIN.len() - 1)])
 }

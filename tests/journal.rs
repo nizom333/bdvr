@@ -115,6 +115,9 @@ fn sees_the_failure_that_cut_the_turn() {
     let slept = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
     assert_eq!(halt(&cut(4, "server_error", slept)).unwrap().kind, HaltKind::Server);
     assert_eq!(halt(&cut(5, "unknown", "Request timed out")).unwrap().kind, HaltKind::Server);
+    for kind in ["max_output_tokens", "invalid_request", "ещё неизвестный"] {
+        assert_eq!(halt(&cut(5, kind, "")).unwrap().kind, HaltKind::Server, "{kind}: остальным задачам не мешает");
+    }
     assert_eq!(halt(&cut(6, "authentication_failed", "Please run /login")).unwrap().kind, HaltKind::Access);
 }
 

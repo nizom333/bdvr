@@ -7,10 +7,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+use crate::forest::{GROUP_PREFIX, Target};
 use crate::model::Issue;
 use crate::proc::{self, Cmd};
 
-/// Метки комментариев: вопрос сессии и ответ на него.
+/// Метки комментариев: решение сессии, её вопрос и ответ на него.
+const DECISION: &str = "DECISION:";
 const QUESTION: &str = "QUESTION:";
 const ANSWER: &str = "ANSWER:";
 
@@ -57,22 +59,36 @@ pub fn reopen(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["reopen", issue]).map(drop)
 }
 
+/// Записано ли в комментарии решение, вопрос или ответ.
+pub fn decides(comment: &str) -> bool {
+    [DECISION, QUESTION, ANSWER].iter().any(|mark| comment.trim_start().starts_with(mark))
+}
+
 /// Заводит задачу о дефекте, который нашли рядом с `from`, и откладывает её: браться ли за неё,
 /// решает человек. Возвращает её ID.
-pub fn found(project: &Path, from: &str, title: &str, text: &str) -> Result<String> {
-    let (title, text) = (format!("--title={title}"), format!("--description={text}"));
-    let link = format!("--deps=discovered-from:{from}");
-    let out = bd(project, &["create", &title, &text, &link, "--type=bug", "--silent"])?;
-    let id = proc::first_line(&out).context("bd create не назвал задачу")?.to_owned();
+pub fn found(project: &Path, from: Option<&str>, title: &str, text: &str) -> Result<String> {
+    let link = from.map(|id| format!("--deps=discovered-from:{id}"));
+    let id = create(project, title, text, link)?;
     bd(project, &["defer", &id])?;
     Ok(id)
 }
 
-/// Заводит в эпике задачу и возвращает её ID.
-pub fn add(project: &Path, epic: &str, title: &str, text: &str) -> Result<String> {
-    let (title, text, parent) =
-        (format!("--title={title}"), format!("--description={text}"), format!("--parent={epic}"));
-    let out = bd(project, &["create", &title, &text, &parent, "--type=bug", "--silent"])?;
+/// Заводит задачу под целью очереди и возвращает её ID.
+pub fn add(project: &Path, target: &Target, title: &str, text: &str) -> Result<String> {
+    let place = match target {
+        Target::Epic(id) => Some(format!("--parent={id}")),
+        Target::Group(name) => Some(format!("--labels={GROUP_PREFIX}{name}")),
+        Target::Project => None,
+    };
+    create(project, title, text, place)
+}
+
+fn create(project: &Path, title: &str, text: &str, place: Option<String>) -> Result<String> {
+    let (title, text) = (format!("--title={title}"), format!("--description={text}"));
+    let mut args = vec!["create", &title, &text];
+    args.extend(place.as_deref());
+    args.extend(["--type=bug", "--silent"]);
+    let out = bd(project, &args)?;
     Ok(proc::first_line(&out).context("bd create не назвал задачу")?.to_owned())
 }
 

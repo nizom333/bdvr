@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::environ;
 
@@ -124,22 +124,20 @@ pub fn stoppable(c: &Cmd, log: &Path, stop: &AtomicBool) -> Result<Option<i32>> 
     // Своя группа переживёт убитую очередь: следующая найдёт её по этому файлу.
     let _ = std::fs::write(pid_file(log), child.id().to_string());
     let deadline = Instant::now() + c.timeout;
+    // При ошибке файл остаётся: по нему программу остановит следующая очередь.
     let ended = loop {
         if let Some(status) = child.try_wait()? {
-            break Ok(Some(code(status)));
+            break Some(code(status));
         }
-        let stopped = stop.load(Ordering::SeqCst);
-        if stopped || Instant::now() >= deadline {
+        if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
             end_group(&mut child, GRACE)?;
-            if stopped {
-                break Err(anyhow::anyhow!("{} остановлен", c.program));
-            }
-            break Ok(None);
+            break None;
         }
         thread::sleep(Duration::from_millis(50));
     };
     let _ = std::fs::remove_file(pid_file(log));
-    ended
+    ensure!(ended.is_some() || !stop.load(Ordering::SeqCst), "{} остановлен", c.program);
+    Ok(ended)
 }
 
 fn pid_file(log: &Path) -> PathBuf {
@@ -246,7 +244,9 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
 
 fn collect(rx: &Receiver<Vec<u8>>) -> String {
     let mut all = Vec::new();
-    while let Ok(part) = rx.recv_timeout(DRAIN) {
+    // Срок общий: потомок, который всё время пишет, иначе держал бы нас вечно.
+    let until = Instant::now() + DRAIN;
+    while let Ok(part) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
         all.extend(part);
     }
     String::from_utf8_lossy(&all).into_owned()
@@ -356,5 +356,14 @@ mod tests {
         assert!(stoppable(&c, &dir.path().join("log"), &stop).is_err(), "остановленный прогон — не ответ о коде");
         assert!(since.elapsed() < Duration::from_secs(10));
         assert!(mark.exists(), "свои trap он успел выполнить");
+    }
+
+    #[test]
+    fn a_descendant_that_keeps_writing_does_not_hold_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let since = Instant::now();
+        let script = "(for i in $(seq 60); do echo x; sleep 0.1; done) & echo готово";
+        assert!(output(&sh(dir.path(), script, 30)).unwrap().out.contains("готово"));
+        assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
     }
 }

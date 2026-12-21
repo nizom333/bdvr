@@ -8,6 +8,7 @@ use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
+use crate::review::{Finding, Place};
 use crate::study::{Edited, Part};
 
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
@@ -63,8 +64,66 @@ pub fn accept_changed(name: &str) -> String {
     format!("{name}: проверка изменена после записи")
 }
 
-pub fn risky_path(path: &str) -> String {
-    format!("{path}: путь входа, доступа или миграции — смотрим со стороны")
+/// Почему файл нужно прочитать человеку.
+pub const RISKY_PATH: &str = "вход, доступ или схема базы";
+
+/// Почему файл рискованной задачи нужно прочитать человеку.
+pub fn risky_task(issue: &str, title: &str) -> String {
+    format!("рискованная задача {issue} «{title}»")
+}
+
+/// Что человеку прочитать самому, прежде чем работа уйдёт дальше.
+pub fn read_places(places: &[Place]) -> String {
+    let lines: Vec<_> = places.iter().map(|p| format!("  {} — {}", p.place, p.why)).collect();
+    format!("прочтите сами:\n{}", lines.join("\n"))
+}
+
+/// То же перед слиянием в основную ветку: продолжить очередь — значит согласиться.
+pub fn read_first(places: &[Place], base: &str, branch: &str) -> String {
+    format!(
+        "всё проверено, осталось влить в {base}. Перед этим {}\nВсе изменения: git diff {base}...{branch}\nСогласны — bdvr resume",
+        read_places(places)
+    )
+}
+
+/// Незакоммиченное человека мешает сдвинуть основную ветку.
+pub fn base_busy(base: &str) -> String {
+    format!("ветка {base} открыта у вас, и мешают незакоммиченные файлы: закоммитьте или уберите их")
+}
+
+/// Ревью потратило деньги и не ответило.
+pub fn review_lost(error: &str) -> String {
+    format!("ревью не ответило: {error}. Повторить — bdvr resume, обойтись без него — bdvr resume --no-review")
+}
+
+/// Круги ревью кончились, а замечания остались.
+pub fn review_stuck(findings: &[Finding]) -> String {
+    format!(
+        "после трёх кругов ревью замечания остались:\n{}\nПоручить исправить ещё раз — bdvr resume, влить как есть — bdvr resume --no-review",
+        points(findings)
+    )
+}
+
+fn points(findings: &[Finding]) -> String {
+    findings.iter().map(|f| format!("- {}", f.text())).collect::<Vec<_>>().join("\n")
+}
+
+/// Название и текст задачи о замечаниях ревью.
+pub fn defects(findings: &[Finding]) -> (String, String) {
+    let text = format!(
+        "Все задачи влиты и проверены, а ревью нашло дефекты. Каждый сначала докажите сами. Настоящий исправьте вместе с тестом, который без исправления падает. Неверный оставьте и запишите комментарием `DECISION:` почему: ревью это прочтёт.\n\n\
+         Если такую ошибку может поймать линтер проекта, добавьте правило, а в его сообщении скажите, как исправить: следующая сессия её не повторит.\n\n{}",
+        points(findings)
+    );
+    ("Исправить замечания ревью".into(), text)
+}
+
+/// Название и текст задачи о слиянии с основной веткой.
+pub fn conflict(base: &str, files: &str) -> (String, String) {
+    let text = format!(
+        "Общая ветка не сливается с `{base}`. В своей рабочей копии выполните `git merge {base}`, разрешите конфликты, сохранив смысл обеих сторон, и закоммитьте. Запустите тесты этих файлов.\n\nФайлы:\n{files}"
+    );
+    (format!("Слить {base} в общую ветку"), text)
 }
 
 pub fn accept_missing(failed: usize, all: usize) -> String {
@@ -80,12 +139,8 @@ pub const ASKS: &str = "спрашивает";
 pub const HANDED: &str = "работа принята как есть: очередь проверит и вольёт её без этой сессии";
 
 /// Что будет с задачами, которые не вышло оценить.
-pub const UNRATED: &str = "Задачи без метки сложности пойдут как обычные, а неоценённый риск считается высоким";
+pub const UNRATED: &str = "Задачи без метки сложности пойдут как обычные";
 
-/// Задачу оценили рискованной, а к запуску метки нет.
-pub const CALMED: &str = "метку risk:high сняли: со стороны работу не посмотрят. Если это не вы, верните её, пока задача в работе: bd label add";
-
-/// Почему очередь стоит.
 /// Почему очередь не возьмёт задачу, словами.
 pub fn hold(hold: &Hold) -> String {
     match hold {
@@ -112,7 +167,7 @@ pub fn stands(why: &Pause) -> String {
         Pause::Stuck { issues } => format!("подряд застряли {}: похоже, причина общая", issues.join(", ")),
         Pause::LaunchLost { issue } => format!("bdvr закрылся посреди запуска {issue}"),
         Pause::Unmerged { issue } => format!("{issue} закрыта, но её код не влит: он остался в её ветке"),
-        Pause::Whole { error } => format!("задачи сделаны, а эпик нет: {error}"),
+        Pause::Whole { error } => format!("задачи сделаны, но не всё: {error}"),
         Pause::TargetGone => "эпика или группы больше нет".into(),
         Pause::Ask { issue } => format!("следующая — {issue}"),
         Pause::Closed => "все задачи закрыты".into(),
@@ -137,10 +192,11 @@ pub fn pause(why: &Pause) -> String {
         Pause::Stuck { .. } => "Исправьте её, затем bdvr resume",
         Pause::LaunchLost { .. } => "Проверьте claude agents, затем bdvr resume",
         Pause::Unmerged { .. } => "Чтобы влить, сначала откройте задачу снова: bd reopen. Затем bdvr resume",
-        Pause::Whole { .. } => "Запустить полный прогон ещё раз: bdvr resume",
+        Pause::Whole { error } if error.contains("bdvr resume") => return stands(why),
+        Pause::Whole { .. } => "Повторить: bdvr resume",
         Pause::TargetGone => "Забыть очередь: bdvr stop",
         Pause::Ask { .. } => "Начать: bdvr resume",
-        Pause::Closed => "Закончить, у эпика — полным прогоном: bdvr resume",
+        Pause::Closed => "Проверить целое и закончить: bdvr resume",
         Pause::Budget { .. } => unreachable!("сказано выше"),
     };
     format!("{}. {how}", stands(why))
@@ -217,9 +273,6 @@ pub fn trouble(why: &Why) -> String {
             let again = if *repeated { "та же ошибка второй раз подряд, " } else { "" };
             format!("работа готова, но не влита: {again}{}", self::flaw(flaw))
         }
-        Why::NoReview { until, error } => {
-            format!("взгляд со стороны не вышел ({error}), повторю в {}", clock(*until))
-        }
         Why::Recheck => "проверю её работу ещё раз".into(),
     }
 }
@@ -248,9 +301,6 @@ pub fn flaw(flaw: &Flaw) -> String {
         }
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),
         Flaw::Accept { what } => format!("не прошла приёмка\n{what}"),
-        Flaw::Review { findings } => format!("взгляд со стороны нашёл дефекты\n{}", findings.join("\n")),
-        Flaw::Unseen { error } => format!("взгляд со стороны не вышел: {error}"),
-        Flaw::NoReview { error } => format!("взгляд со стороны не выходит: {error}"),
         Flaw::CheckChanged => {
             "задача меняет проверку проекта (.bdv/check, .bdv/final или .bdv/env): внесите эту правку в общую ветку сами".into()
         }
@@ -264,10 +314,10 @@ pub fn flaw(flaw: &Flaw) -> String {
 /// Что очередь сделает с задачей, которую вернул человек.
 pub fn retried(why: &Why) -> &'static str {
     match why {
-        Why::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. }, .. } => {
+        Why::Check { flaw: Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. }, .. } => {
             "согласие принято: проверю остальное и волью"
         }
-        Why::Check { .. } | Why::NoReview { .. } => "проверю работу ещё раз",
+        Why::Check { .. } => "проверю работу ещё раз",
         _ => "вернётся, как будет место",
     }
 }
@@ -297,7 +347,7 @@ pub fn parked(p: &Parked) -> String {
     let session = p.session.as_deref().unwrap_or("—");
     let what = trouble(&p.why);
     match &p.why {
-        Why::Limit { .. } | Why::Server { .. } | Why::NoReview { .. } | Why::Ready | Why::Recheck => what,
+        Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck => what,
         Why::Question { .. } => format!(
             "{what}\n  ответить: bdvr answer {id} \"…\", принять работу как есть, не будя сессию: bdvr retry {id} --checks"
         ),
@@ -310,7 +360,6 @@ pub fn parked(p: &Parked) -> String {
         Why::Check { flaw, .. } => {
             let again = match flaw {
                 Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } => "согласиться",
-                Flaw::Unseen { .. } => "влить без него",
                 _ => "проверить ещё раз",
             };
             format!("{what}\n  {again}: bdvr retry {id}, сказать агенту, что делать: bdvr answer {id} \"…\"")
@@ -365,18 +414,12 @@ fn fix(flaw: &Flaw) -> String {
         Flaw::Accept { what } => format!(
             "Acceptance checks, written from the task's criteria before the code, failed. Fix the behaviour for every input, not for the one example a check uses. Does not work:\n{what}"
         ),
-        Flaw::Review { findings } => format!(
-            "The checks passed, but a reviewer who only read the code reports these defects. Prove each one yourself first: fix a real one together with a test that fails without the fix. If one is wrong, leave the code as it is and record why in a `DECISION:` comment.\n{}",
-            findings.join("\n")
-        ),
         // Это решает человек, и до агента оно не доходит.
         Flaw::TestsCut { .. }
         | Flaw::ChecksChanged { .. }
         | Flaw::CheckChanged
         | Flaw::UserFiles
         | Flaw::AcceptBroken { .. }
-        | Flaw::Unseen { .. }
-        | Flaw::NoReview { .. }
         | Flaw::Failed { .. } => self::flaw(flaw),
     };
     what.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
@@ -533,7 +576,7 @@ fn total(sum: &Sum) -> String {
             tokens(s.read)
         ));
     }
-    let mut of_them: Vec<_> = [("взгляд со стороны", sum.looked), ("возвраты", sum.returned)]
+    let mut of_them: Vec<_> = [("ревью", sum.looked), ("возвраты", sum.returned)]
         .into_iter()
         .filter(|(_, n)| *n > 0)
         .map(|(name, n)| format!("{name} {}", tokens(n)))
@@ -682,7 +725,7 @@ mod tests {
         );
         let both = Sum { looked: 210_000, returned: 90_000, ..sum.clone() };
         let line = done(twelve, &both);
-        assert!(line.contains("из кеша 1,3 млн · из них взгляд со стороны 210 тыс., возвраты 90 тыс. · "), "{line}");
+        assert!(line.contains("из кеша 1,3 млн · из них ревью 210 тыс., возвраты 90 тыс. · "), "{line}");
         let unknown = Sum { spend: Spend { micros: 680_000, ..Spend::default() }, ..Sum::default() };
         assert_eq!(done(None, &unknown), "сделана · по прайсу API $0,68", "без журнала нулей не пишем");
         assert!(summary("a", twelve, &sum).starts_with("a: 12 мин · 1,4 млн токенов: "));

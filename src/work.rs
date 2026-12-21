@@ -68,7 +68,10 @@ const DIFF_MAX: usize = 400_000;
 #[derive(Debug, Clone)]
 pub struct Work {
     pub project: PathBuf,
+    /// Общая ветка спецификации или группы: сюда вливаются готовые задачи.
     pub into: String,
+    /// Основная ветка: от неё начинается общая и в неё же вливается готовая. `None` — такой нет.
+    pub base: Option<String>,
 }
 
 /// Коммиты задачи и общей ветки: сливается ровно то, что проверено, даже если ветки сдвинут.
@@ -107,7 +110,11 @@ impl Work {
     pub fn start(&self, issue: &str) -> Result<()> {
         let (branch, at) = (rules::task_branch(issue), self.dir(issue));
         if !self.has(&self.into)? {
-            self.git(&self.project, &["branch", &self.into, "HEAD"])?;
+            let from = self.base.as_deref().unwrap_or("HEAD");
+            let commit = self.git(&self.project, &["rev-parse", "--verify", &format!("{from}^{{commit}}")])?;
+            self.git(&self.project, &["branch", "--no-track", &self.into, commit.trim()])?;
+            // Вместе с веткой git уберёт и эту запись.
+            self.git(&self.project, &["config", &self.fork_key(), commit.trim()])?;
         }
         if let Some(tree) = self.trees()?.into_iter().find(|t| t.branch.as_ref() == Some(&branch)) {
             if tree.path == at && at.exists() {
@@ -192,11 +199,7 @@ impl Work {
     }
 
     pub fn tips(&self, issue: &str) -> Result<Tips> {
-        let commit = |name: &str| {
-            let out = self.git(&self.project, &["rev-parse", "--verify", &format!("refs/heads/{name}^{{commit}}")])?;
-            anyhow::Ok(out.trim().to_owned())
-        };
-        Ok(Tips { task: commit(&rules::task_branch(issue))?, into: commit(&self.into)? })
+        Ok(Tips { task: self.commit(&rules::task_branch(issue))?, into: self.tip()? })
     }
 
     /// Незакоммиченное в папке; пусто — чисто.
@@ -275,11 +278,12 @@ impl Work {
         Ok(cut)
     }
 
-    /// Первый изменённый задачей путь входа, доступа или миграции. Переименование считается по
-    /// обоим именам: увести проверку доступа в файл с обычным именем — тоже изменить её.
-    pub fn risky(&self, tips: &Tips) -> Result<Option<String>> {
+    /// Изменённые пути входа, доступа и миграций. Переименование считается по обоим именам: увести
+    /// проверку доступа в файл с обычным именем — тоже изменить её.
+    pub fn risky(&self, tips: &Tips) -> Result<Vec<String>> {
         let changed = self.changed(&format!("{}..{}", tips.into, tips.task))?;
-        Ok(changed.into_iter().flat_map(|(_, old, new)| [old, new]).find(|path| is_risky(path)))
+        let all: BTreeSet<_> = changed.into_iter().flat_map(|(_, old, new)| [old, new]).collect();
+        Ok(all.into_iter().filter(|path| is_risky(path)).collect())
     }
 
     /// Файлы, которые с общего начала изменили и задача, и общая ветка. Тексты не в счёт: тестов
@@ -387,18 +391,24 @@ impl Work {
 
     /// Двигает общую ветку на работу задачи. `false` — её сдвинул кто-то другой: проверить заново.
     pub fn forward(&self, tips: &Tips) -> Result<bool, Flaw> {
-        let open = self.trees()?.into_iter().find(|t| t.branch.as_ref() == Some(&self.into)).map(|t| t.path);
-        let moved = |work: &Self| -> Result<bool> {
-            let now = work.git(&work.project, &["rev-parse", "--verify", &format!("refs/heads/{}", work.into)])?;
-            Ok(now.trim() != tips.into)
-        };
-        // Без кода общей ветки работа стёрла бы то, что влили другие.
+        self.advance(&self.into, tips)
+    }
+
+    /// Двигает основную ветку на готовое из `joined`. `false` — её сдвинули: проверить заново.
+    pub fn land(&self, base: &str, tips: &Tips) -> Result<bool, Flaw> {
+        self.advance(base, tips)
+    }
+
+    fn advance(&self, branch: &str, tips: &Tips) -> Result<bool, Flaw> {
+        let open = self.trees()?.into_iter().find(|t| t.branch.as_deref() == Some(branch)).map(|t| t.path);
+        let moved = |work: &Self| work.commit(branch).map(|now| now != tips.into);
+        // Без кода ветки работа стёрла бы то, что влили другие.
         let whole = self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.into, &tips.task])?;
         if !whole || moved(self)? {
             return Ok(false);
         }
         let Some(open) = open else {
-            let name = format!("refs/heads/{}", self.into);
+            let name = format!("refs/heads/{branch}");
             let done = self.raw(&self.project, &["update-ref", "-m", "bdvr", &name, &tips.task, &tips.into])?;
             return match done.code {
                 Some(0) => Ok(true),
@@ -433,25 +443,81 @@ impl Work {
 
     /// Вершина общей ветки.
     pub fn tip(&self) -> Result<String> {
-        let out =
-            self.git(&self.project, &["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", self.into)])?;
+        self.commit(&self.into)
+    }
+
+    /// Вершина общей ветки `tip` вместе со свежим кодом основной: `task` — что проверять, `into` — от
+    /// чего считать изменения. Ошибка — файлы, которые не слились. Рабочая копия не нужна.
+    pub fn joined(&self, tip: &str) -> Result<Result<Tips, String>> {
+        let Some(base) = &self.base else {
+            return Ok(Ok(Tips { task: tip.to_owned(), into: self.fork(tip)? }));
+        };
+        let into = self.commit(base)?;
+        let holds = |old: &str, new: &str| self.ask(&self.project, &["merge-base", "--is-ancestor", old, new]);
+        if holds(&into, tip)? {
+            return Ok(Ok(Tips { task: tip.to_owned(), into }));
+        }
+        // Влито раньше, а закрыть не успели.
+        if holds(tip, &into)? {
+            return Ok(Ok(Tips { task: into.clone(), into }));
+        }
+        let merge =
+            self.raw(&self.project, &["merge-tree", "--write-tree", "--name-only", "--no-messages", tip, &into])?;
+        let mut lines = merge.out.lines();
+        let tree = lines.next().unwrap_or_default();
+        match merge.code {
+            Some(0) => {
+                let text = format!("Merge branch '{base}' into {}", self.into);
+                let commit = ["commit-tree", tree, "-p", tip, "-p", &into, "-m", &text];
+                Ok(Ok(Tips { task: self.git(&self.project, &commit)?.trim().to_owned(), into }))
+            }
+            Some(1) => Ok(Err(lines.collect::<Vec<_>>().join("\n"))),
+            _ => bail!("git merge-tree: {}", reason(&merge)),
+        }
+    }
+
+    /// С какого коммита началась общая ветка. Старые ветки его не помнят: тогда — где она разошлась
+    /// с тем, что открыто в папке проекта.
+    fn fork(&self, tip: &str) -> Result<String> {
+        let known = self.raw(&self.project, &["config", "--get", &self.fork_key()])?;
+        if known.code == Some(0) {
+            return Ok(known.out.trim().to_owned());
+        }
+        Ok(self.git(&self.project, &["merge-base", "HEAD", tip])?.trim().to_owned())
+    }
+
+    fn fork_key(&self) -> String {
+        format!("branch.{}.bdvrfork", self.into)
+    }
+
+    /// Убирает общую ветку, влитую в основную.
+    pub fn drop_shared(&self) -> Result<()> {
+        let Some(base) = &self.base else { return Ok(()) };
+        if !self.has(&self.into)? {
+            return Ok(());
+        }
+        let landed = self.ask(&self.project, &["merge-base", "--is-ancestor", &self.tip()?, &self.commit(base)?])?;
+        ensure!(landed, "её код не влит в {base}");
+        // Открытую в рабочей копии git не удалит и скажет где.
+        self.git(&self.project, &["branch", "-D", &self.into]).map(drop)
+    }
+
+    fn commit(&self, branch: &str) -> Result<String> {
+        let out = self.git(&self.project, &["rev-parse", "--verify", &format!("refs/heads/{branch}^{{commit}}")])?;
         Ok(out.trim().to_owned())
     }
 
-    /// Есть ли файл в общей ветке.
-    pub fn holds(&self, file: &str) -> Result<bool> {
-        Ok(!self.git(&self.project, &["ls-tree", "--name-only", &self.tip()?, "--", file])?.is_empty())
-    }
-
-    /// Файл, каким он был в коммите.
-    pub fn read(&self, commit: &str, file: &str) -> Result<String> {
-        self.git(&self.project, &["cat-file", "blob", &format!("{commit}:{file}")])
+    /// Файл, каким он был в коммите; `None` — его там нет.
+    pub fn find(&self, commit: &str, file: &str) -> Result<Option<String>> {
+        let listed = self.git(&self.project, &["ls-tree", commit, "--", file])?;
+        let blob = listed.split_whitespace().nth(2);
+        blob.map(|id| self.git(&self.project, &["cat-file", "blob", id])).transpose()
     }
 
     /// Раскладывает коммит в отдельную папку без ветки. Папку, которая осталась от прерванного
     /// прогона, заменяет: своего в ней ничего нет.
-    pub fn lay(&self, epic: &str, commit: &str) -> Result<PathBuf> {
-        let at = self.project.join(".claude/worktrees").join(format!("{}-final", rules::task_branch(epic)));
+    pub fn lay(&self, name: &str, commit: &str) -> Result<PathBuf> {
+        let at = self.project.join(".claude/worktrees").join(format!("{}-final", rules::task_branch(name)));
         if self.trees()?.iter().any(|t| t.path == at && t.branch.is_none()) {
             self.lift(&at)?;
         }
@@ -474,7 +540,7 @@ impl Work {
         self.ask(at, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
     }
 
-    fn has(&self, branch: &str) -> Result<bool> {
+    pub fn has(&self, branch: &str) -> Result<bool> {
         self.ask(&self.project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
     }
 
@@ -532,10 +598,9 @@ fn clone(from: &Path, to: &Path) -> Result<()> {
     .map(drop)
 }
 
-/// Похоже ли по пути, что файл решает, кто входит и что кому можно, или меняет схему базы. Такую
-/// работу смотрят со стороны при любой метке: метку ставит модель по тексту задачи, а он может не
-/// сказать, что задача дойдёт до этих файлов. Lock-файлов и `config` здесь нет нарочно: они меняются
-/// почти в каждой задаче.
+/// Похоже ли по пути, что файл решает, кто входит и что кому можно, или меняет схему базы. Такой код
+/// перед слиянием читает человек. Lock-файлов и `config` здесь нет нарочно: они меняются почти в
+/// каждой задаче.
 pub fn is_risky(path: &str) -> bool {
     let path = path.to_uppercase().to_lowercase();
     let words = ["security", "secret", "credential", "password", "permission"];

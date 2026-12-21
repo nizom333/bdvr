@@ -552,8 +552,15 @@ fn advised(usage: &Value) -> Advisor {
 fn halt(r: &Value, at: Timestamp) -> Halt {
     let kind = match r["error"].as_str().unwrap_or_default() {
         "rate_limit" => HaltKind::Limit,
-        "server_error" | "unknown" | "" => HaltKind::Server,
-        _ => HaltKind::Access,
+        // Виды — из code.claude.com/docs/en/hooks, 22.12.2026. С этими не пойдёт ни одна задача.
+        "authentication_failed"
+        | "oauth_org_not_allowed"
+        | "account_on_hold"
+        | "billing_error"
+        | "model_not_found"
+        | "cloud_credential_error" => HaltKind::Access,
+        // Остальное касается одной сессии: её будят, а после нескольких неудач зовут человека.
+        _ => HaltKind::Server,
     };
     let text = r["message"]["content"][0]["text"].as_str().unwrap_or_default();
     let until = text.split_once("resets ").filter(|_| kind == HaltKind::Limit).and_then(|(_, t)| pace::reset(t, at));

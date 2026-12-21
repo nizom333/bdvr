@@ -10,7 +10,6 @@ use bdvr::engine::{
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
-use bdvr::review::UNSEEN;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -1058,45 +1057,6 @@ fn new_code_of_others_is_not_counted_as_a_mistake() {
 }
 
 #[test]
-fn look_from_outside_has_its_own_count() {
-    let (mut e, f) = (engine(), pair("open", "open"));
-    let v = checking(&mut e, &f);
-    let flaw = Flaw::Review { findings: vec!["минус".into()] };
-    e.checked("a", Err(flaw.clone()));
-    step(&mut e, &v);
-    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(flaw)));
-    assert_eq!(e.queue().fixes["a"], 0, "правки по проверкам у агента ещё впереди");
-}
-
-#[test]
-fn look_that_failed_is_repeated_without_waking_the_agent() {
-    let (mut e, f) = (engine(), wide(&[]));
-    let v = checking(&mut e, &f);
-    let error = "нет сети".to_owned();
-    e.checked("a", Err(Flaw::NoReview { error: error.clone() }));
-    assert_eq!(step(&mut e, &v), launch("b"), "место свободно");
-    let until = t(100) + SignedDuration::from_mins(1);
-    assert_eq!(why(&e, "a"), Some(&Why::NoReview { until, error }));
-    assert!(e.queue().moving());
-
-    // Повтор сбоя ждёт дольше, а лимит — своего сброса, и вместе с ним остальные.
-    e.launched("b", "qb".into(), t(100));
-    let at = until + LAUNCH_GRACE;
-    e.sessions(busy(&["qb"]), at);
-    let v = |at| with(view(&f, at, 2), "qa", ready(t(99)));
-    step(&mut e, &v(at));
-    let at = at + LAUNCH_GRACE;
-    e.sessions(busy(&["qb"]), at);
-    assert_eq!(step(&mut e, &v(at)), Decision::Check { issue: "a".into(), agreed: vec![] });
-    let reset: Timestamp = "2026-11-28T06:00:00Z".parse().unwrap();
-    e.checked("a", Err(Flaw::NoReview { error: "You've hit your limit · resets 11am (Asia/Tashkent)".into() }));
-    step(&mut e, &v(at));
-    let Some(Why::NoReview { until, .. }) = why(&e, "a") else { panic!("{:?}", why(&e, "a")) };
-    assert_eq!((*until, e.queue().limit), (reset + SignedDuration::from_mins(1), Some(*until)));
-    assert!(e.retry("a") && why(&e, "a") == Some(&Why::Recheck));
-}
-
-#[test]
 fn person_decides_what_the_agent_may_not() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);
@@ -1126,19 +1086,6 @@ fn touched_checks_are_accepted_only_by_retry() {
     assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
     assert!(e.retry("a") && why(&e, "a") == Some(&Why::Recheck));
     assert_eq!(e.queue().agreed["a"], ["проверки abc"]);
-}
-
-#[test]
-fn word_to_merge_unseen_is_about_this_work_only() {
-    let (mut e, f) = (engine(), pair("open", "open"));
-    let v = checking(&mut e, &f);
-    e.checked("a", Err(Flaw::Unseen { error: "дорого".into() }));
-    step(&mut e, &v);
-    assert!(e.retry("a"));
-    assert_eq!(e.queue().agreed["a"], [UNSEEN]);
-    step(&mut e, &v);
-    e.launched("a", "qa".into(), t(200));
-    assert!(e.queue().agreed["a"].is_empty(), "агент снова правит: согласие было о прежнем");
 }
 
 #[test]

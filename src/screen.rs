@@ -246,7 +246,7 @@ impl Shot {
 
 /// Задача вернётся сама: от человека ничего не нужно.
 fn returns(why: &Why) -> bool {
-    matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::NoReview { .. } | Why::Ready | Why::Recheck)
+    matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck)
 }
 
 /// Что выбрано и набрано на экране.

@@ -13,12 +13,12 @@ use crate::accept::{self, Answer, Prints};
 use crate::ending::SCRIPT;
 use crate::environ;
 use crate::proc::{self, Cmd};
-use crate::review::{self, Finding, Look, Past, Seen};
+use crate::review::{Blind, Finding, Look, Seen};
 use crate::rules;
 use crate::work::{Cut, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
-const CHECK: &str = ".bdv/check";
+pub const CHECK: &str = ".bdv/check";
 
 const CHECK_TIME: Duration = Duration::from_secs(20 * 60);
 
@@ -63,18 +63,6 @@ pub enum Flaw {
     Accept {
         what: String,
     },
-    /// Взгляд со стороны нашёл дефекты.
-    Review {
-        findings: Vec<String>,
-    },
-    /// Взгляд со стороны стоил денег, но ответа не дал: влить без него или нет, решает человек.
-    Unseen {
-        error: String,
-    },
-    /// Посмотреть со стороны не вышло из-за лимита, сети или сервера: попробовать позже.
-    NoReview {
-        error: String,
-    },
     /// Задача меняет проверку проекта: проверяемый не правит проверку себе.
     CheckChanged,
     /// Общая ветка открыта у человека, и его незакоммиченные файлы мешают.
@@ -108,8 +96,6 @@ impl Flaw {
                 | Self::UserFiles
                 | Self::ChecksChanged { .. }
                 | Self::AcceptBroken { .. }
-                | Self::Unseen { .. }
-                | Self::NoReview { .. }
                 | Self::Failed { .. }
         )
     }
@@ -140,8 +126,8 @@ pub trait Outside {
     fn close(&self, issue: &str) -> Result<()>;
     /// Убрать Docker рабочей копии; возвращает имена убранного.
     fn undock(&self, copy: &Path) -> Result<Vec<String>>;
-    /// Посмотреть работу со стороны.
-    fn review(&self, look: &Look) -> Result<Seen, Flaw>;
+    /// Показать всё сделанное тому, кто этого не писал.
+    fn review(&self, look: &Look) -> Result<Seen, Blind>;
     /// Завести задачу о дефекте, который был и до этой работы; возвращает её ID.
     fn found(&self, finding: &Finding) -> Result<String>;
     /// В какой задаче это уже прошло. Не прошедшее не вспоминают.
@@ -163,12 +149,8 @@ pub struct Finish {
     pub accept: PathBuf,
     /// Куда писать полный вывод шагов.
     pub logs: PathBuf,
-    /// На что человек уже согласился: удалённые и пропущенные тесты, изменённые настройки проверок,
-    /// работа без взгляда со стороны.
+    /// На что человек уже согласился: удалённые и пропущенные тесты, изменённые настройки проверок.
     pub agreed: Vec<String>,
-    /// Просят ли метки задачи смотреть работу со стороны, прежде чем влить. Без них смотрят ту,
-    /// что тронула путь входа, доступа или миграции.
-    pub review: bool,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
 }
@@ -185,7 +167,6 @@ impl Finish {
         self.merge(work, out)?;
         out.close(&self.issue)?;
         // Откроют задачу снова — это будет другая работа.
-        let _ = fs::remove_file(self.past());
         let _ = fs::remove_file(self.shown());
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
         match out.undock(&work.dir(&self.issue)) {
@@ -216,7 +197,6 @@ impl Finish {
                 self.check(work, &script, &copy, out)?;
             }
             self.accept(&copy, Some(&work.into), out)?;
-            self.look(work, &tips, &copy, out)?;
             // Проверки шли минуты: вливается только то, что они видели.
             let files = work.dirty(&copy)?;
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
@@ -232,7 +212,6 @@ impl Finish {
                 if let Ok(files) = work.by_size(&tips) {
                     let _ = fs::write(self.touched(), files.join("\n"));
                 }
-                self.unseen(work, &tips, out);
                 return Ok(());
             }
         }
@@ -316,10 +295,6 @@ impl Finish {
         self.logs.join("touched")
     }
 
-    fn past(&self) -> PathBuf {
-        self.logs.join("review.json")
-    }
-
     fn shown(&self) -> PathBuf {
         self.logs.join("settings.json")
     }
@@ -360,74 +335,6 @@ impl Finish {
             fs::write(self.shown(), body).context("не записать показанные настройки")?;
         }
         Ok(left)
-    }
-
-    /// Взгляд со стороны — последним: смотреть то, что не прошло проверок, рано.
-    fn look(&self, work: &Work, tips: &Tips, copy: &Path, out: &dyn Outside) -> Result<(), Flaw> {
-        let mut past = self.seen();
-        // После второго взгляда исправленное вливается без третьего: так решено.
-        if past.rounds >= review::ROUNDS || self.agreed.iter().any(|a| a == review::UNSEEN) {
-            return Ok(());
-        }
-        // Метки взгляда не просят — решают пути. Начатый взгляд доводится и без них: исправление
-        // могло убрать тот самый файл.
-        let risky = if self.review { None } else { work.risky(tips)? };
-        if !self.review && risky.is_none() && past.rounds == 0 {
-            return Ok(());
-        }
-        let diff = work.diff(tips, past.commit.as_deref())?;
-        // Чисто было то, что смотрели: правки после этого смотрят тоже.
-        if diff.is_empty() && (past.clean || past.rounds == 0) {
-            return Ok(());
-        }
-        if let Some(path) = risky {
-            out.say(&crate::words::risky_path(&path));
-        }
-        out.say(&format!("взгляд со стороны, {} из {}", past.rounds + 1, review::ROUNDS));
-        let since = Instant::now();
-        let Seen { findings, cost } = out.review(&Look { copy, diff, past: &past })?;
-        past.rounds += 1;
-        let (ours, others): (Vec<_>, Vec<_>) = findings.iter().cloned().partition(|f| f.ours);
-        past.clean = ours.is_empty();
-        past.commit = Some(tips.task.clone());
-        past.findings = findings;
-        self.remember(&past)?;
-        let secs = since.elapsed().as_secs();
-        out.say(&format!("взгляд со стороны: дефектов {}, ${cost:.2}, {secs} с", ours.len()));
-        for f in &others {
-            match out.found(f) {
-                Ok(id) => out.say(&format!("был и до этой работы, отложен в {id}: {}", f.text())),
-                Err(e) => out.say(&format!("был и до этой работы, но задача о нём не создана ({e:#}): {}", f.text())),
-            }
-        }
-        if ours.is_empty() { Ok(()) } else { Err(Flaw::Review { findings: ours.iter().map(Finding::text).collect() }) }
-    }
-
-    /// Что правили после последнего взгляда, видел только автор: человеку сказано, куда смотреть.
-    fn unseen(&self, work: &Work, tips: &Tips, out: &dyn Outside) {
-        let past = self.seen();
-        let Some(commit) = past.commit.filter(|_| past.rounds >= review::ROUNDS) else { return };
-        match work.touched(tips, &commit) {
-            Ok(files) if files.is_empty() && !past.clean => {
-                let ours = past.findings.iter().filter(|f| f.ours).count();
-                out.say(&format!("влито без правок после последнего взгляда, а он нашёл дефектов: {ours}"));
-            }
-            Ok(files) if files.is_empty() => {}
-            Ok(files) => {
-                out.say(&format!("после последнего взгляда исправлено, со стороны не смотрели: {}", files.join(", ")));
-            }
-            Err(e) => out.say(&format!("не узнать, что исправлено после последнего взгляда: {e:#}")),
-        }
-    }
-
-    /// Не прочиталось — как будто не смотрели.
-    fn seen(&self) -> Past {
-        fs::read(self.past()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-    }
-
-    fn remember(&self, past: &Past) -> Result<()> {
-        let body = serde_json::to_vec(past)?;
-        fs::write(self.past(), body).context("не записать, что нашёл взгляд со стороны")
     }
 
     /// Имена переменных — от bdv: их знают уже написанные проверки.

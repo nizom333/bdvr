@@ -1,6 +1,7 @@
 //! Работа задачи от рабочей копии до слияния, на настоящем git.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -8,13 +9,12 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
-use bdvr::ending::{Ending, Whole};
+use bdvr::ending::{self, Ending, Whole};
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
-use bdvr::review::{Finding, Look, Seen, UNSEEN};
+use bdvr::model::Issue;
+use bdvr::review::{Blind, Finding, Found, Look, Place, Seen};
 use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
-
-type Answer = Result<Vec<Finding>, Flaw>;
 
 /// Проект с общей веткой `rel`; задача — `t-1`. Вместо bd — запись о том, что закрыто.
 struct Project {
@@ -22,12 +22,10 @@ struct Project {
     said: RefCell<Vec<String>>,
     closed: RefCell<Vec<String>>,
     bd_fails: bool,
-    /// Ответы взгляда со стороны по порядку; `None` — работу не смотрят.
-    looks: RefCell<Option<Vec<Answer>>>,
-    /// Метки задачи взгляда не просят: `Finish::review` выключен, хотя ответы заготовлены.
-    unmarked: bool,
-    /// Какие изменения ему показали.
-    shown: RefCell<Vec<String>>,
+    /// Ответы ревью по порядку; кончились — замечаний нет.
+    looks: RefCell<VecDeque<Result<Found, Blind>>>,
+    /// Что ему показали: изменения, задачи, исправления ли это.
+    shown: RefCell<Vec<(String, Vec<String>, bool)>>,
     /// Чем кончались проверки: что проверяли, в какой задаче, прошло ли.
     proofs: RefCell<Vec<(Proof, String, bool)>>,
     /// Отпечатки приёмочных проверок, запомненные при запуске сессии.
@@ -49,11 +47,12 @@ impl Outside for Project {
         assert!(copy.exists(), "файлы compose ещё на месте");
         Ok(Vec::new())
     }
-    fn review(&self, look: &Look) -> Result<Seen, Flaw> {
+    fn review(&self, look: &Look) -> Result<Seen, Blind> {
         assert!(look.copy.exists());
-        self.shown.borrow_mut().push(look.diff.clone());
-        let findings = self.looks.borrow_mut().as_mut().expect("смотреть не просили").remove(0)?;
-        Ok(Seen { findings, cost: 1.5 })
+        let tasks = look.tasks.iter().map(|t| t.id.clone()).collect();
+        self.shown.borrow_mut().push((look.diff.clone(), tasks, look.fixes.is_some()));
+        let found = self.looks.borrow_mut().pop_front().unwrap_or_else(|| Ok(Found::default()))?;
+        Ok(Seen { found, cost: 1.5 })
     }
     fn found(&self, finding: &Finding) -> Result<String> {
         Ok(format!("t-9 {}", finding.place))
@@ -85,7 +84,6 @@ impl Project {
             closed: RefCell::default(),
             bd_fails: false,
             looks: RefCell::default(),
-            unmarked: false,
             shown: RefCell::default(),
             proofs: RefCell::default(),
             sealed: RefCell::default(),
@@ -109,7 +107,7 @@ impl Project {
     }
 
     fn work(&self) -> Work {
-        Work { project: self.main(), into: "rel".into() }
+        Work { project: self.main(), into: "rel".into(), base: None }
     }
 
     fn commit(&self, at: &Path, files: &[(&str, &str)]) {
@@ -169,7 +167,6 @@ impl Project {
             accept: self.dir.path().join("accept"),
             logs: self.dir.path().join("logs"),
             agreed: agreed.to_vec(),
-            review: self.looks.borrow().is_some() && !self.unmarked,
             sealed: self.sealed.borrow().clone(),
         };
         finish.run(self)
@@ -406,7 +403,6 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         accept: p.dir.path().join("accept"),
         logs: p.dir.path().join("logs"),
         agreed: Vec::new(),
-        review: false,
         sealed: None,
     };
     assert_eq!(finish.run(&p), Ok(()));
@@ -760,143 +756,8 @@ fn login_access_and_migration_paths_are_risky() {
     }
 }
 
-#[test]
-fn a_touched_risky_path_is_looked_at_whatever_the_marks_say() {
-    let mut p = Project::new();
-    p.unmarked = true;
-    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("минус", true)]), Ok(Vec::new())]);
-    let at = p.task(&[("src/cart.rs", "1\n"), ("database/migrations/x.php", "1\n")]);
-    assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
-    let line = "database/migrations/x.php: путь входа, доступа или миграции — смотрим со стороны";
-    assert!(p.said.borrow().iter().any(|s| s == line), "{:?}", p.said.borrow());
-
-    // Исправление убрало миграцию: начатый взгляд всё равно смотрит исправленное.
-    git(&at, &["rm", "-q", "database/migrations/x.php"]);
-    p.commit(&at, &[("src/cart.rs", "2\n")]);
-    assert_eq!(p.finish(), Ok(()));
-    assert_eq!(p.shown.borrow().len(), 2);
-}
-
-#[test]
-fn ordinary_paths_are_merged_without_a_look() {
-    let mut p = Project::new();
-    p.unmarked = true;
-    *p.looks.borrow_mut() = Some(Vec::new());
-    p.task(&[("src/cart.rs", "1\n")]);
-    assert_eq!(p.finish(), Ok(()));
-    assert!(p.shown.borrow().is_empty());
-}
-
-#[test]
-fn a_moved_away_risky_file_is_looked_at_and_a_person_may_still_waive_it() {
-    let mut p = Project::new();
-    p.unmarked = true;
-    p.shared(&[("src/auth.rs", "fn check() {}\n")]);
-    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("минус", true)])]);
-    let at = p.task(&[("src/cart.rs", "1\n")]);
-    git(&at, &["mv", "src/auth.rs", "src/gate.rs"]);
-    p.commit(&at, &[]);
-    assert!(matches!(p.finish(), Err(Flaw::Review { .. })), "прежнее имя тоже считается");
-    assert_eq!(p.finish_with(&[UNSEEN.to_owned()]), Ok(()));
-    assert_eq!(p.shown.borrow().len(), 1);
-}
-
-#[test]
-fn someone_else_looks_at_the_work_before_it_is_merged() {
-    let p = Project::new();
-    p.accept("price", "grep -q 2 a.txt\n");
-    let at = p.task(&[("a.txt", "1\n"), ("lock", &"x\n".repeat(50_000))]);
-    git(&at, &["rm", "-q", "tests/a_test.sh"]);
-    p.commit(&at, &[("tests/a_test.sh", "true\n"), ("b.txt", "б\n")]);
-    let looks = vec![Ok(vec![finding("минус", true), finding("давнее", false)]), Ok(vec![finding("ещё", true)])];
-    *p.looks.borrow_mut() = Some(looks);
-    assert!(matches!(p.finish(), Err(Flaw::Accept { .. })));
-    assert!(p.shown.borrow().is_empty(), "не прошедшее проверки смотреть рано");
-
-    p.commit(&at, &[("a.txt", "2\n")]);
-    let flaw = Flaw::Review { findings: vec!["a.txt:1: минус\n  0 → 1".into()] };
-    assert!(flaw.for_agent());
-    assert_eq!(p.finish(), Err(flaw), "чужой дефект агенту не достаётся");
-    assert!(p.said.borrow().iter().any(|s| s.starts_with("был и до этой работы, отложен в t-9 a.txt:1")));
-    let first = p.shown.borrow()[0].clone();
-    assert!(first.contains("+2\n") && first.contains("+б\n"), "{first}");
-    assert!(
-        first.contains("lock: changed, but its changes are not shown here") && first.len() < 2000,
-        "{}",
-        first.len()
-    );
-
-    // Во второй раз — только новое, и без чужого кода, который влили между взглядами.
-    p.shared(&[("c.txt", "чужое\n")]);
-    p.commit(&at, &[("a.txt", "2, но не минус\n")]);
-    assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
-    let second = p.shown.borrow()[1].clone();
-    assert!(second.contains("+2, но не минус") && !second.contains("чужое") && !second.contains("+б"), "{second}");
-
-    // Третьего взгляда нет: новое нашлось бы всегда. Но человек знает, чего никто не видел.
-    p.shared(&[("d.txt", "чужое\n")]);
-    p.commit(&at, &[("b.txt", "исправлено\n")]);
-    assert_eq!(p.finish(), Ok(()));
-    assert_eq!(p.shown.borrow().len(), 2);
-    let unseen = "после последнего взгляда исправлено, со стороны не смотрели: b.txt";
-    assert!(p.said.borrow().iter().any(|s| s == unseen), "{:?}", p.said.borrow());
-    assert!(!p.dir.path().join("logs/review.json").exists(), "о следующей работе эта память не говорит");
-}
-
-#[test]
-fn defects_left_after_the_last_look_are_named() {
-    let p = Project::new();
-    let at = p.task(&[("a.txt", "2\n")]);
-    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("минус", true)]), Ok(vec![finding("ещё", true)])]);
-    assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
-    p.commit(&at, &[("a.txt", "3\n")]);
-    assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
-    assert_eq!(p.finish(), Ok(()), "третьего взгляда нет");
-    let left = "влито без правок после последнего взгляда, а он нашёл дефектов: 1";
-    assert!(p.said.borrow().iter().any(|s| s == left), "{:?}", p.said.borrow());
-}
-
-#[test]
-fn clean_look_is_about_what_was_seen() {
-    let p = Project::new();
-    let at = p.task(&[("a.txt", "2\n")]);
-    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("давнее", false)]), Ok(vec![])]);
-    git(&p.main(), &["checkout", "-q", "rel"]);
-    fs::write(p.main().join("a.txt"), "моё\n").unwrap();
-    assert_eq!(p.finish(), Err(Flaw::UserFiles));
-    assert_eq!(p.finish(), Err(Flaw::UserFiles));
-    assert_eq!(p.shown.borrow().len(), 1, "за то же самое второй раз не платят");
-    p.commit(&at, &[("a.txt", "2\nновое\n")]);
-    git(&p.main(), &["checkout", "-q", "--", "a.txt"]);
-    assert_eq!(p.finish(), Ok(()));
-    assert!(p.shown.borrow()[1].contains("+новое"), "правку после взгляда смотрят тоже");
-    assert!(!p.said.borrow().iter().any(|s| s.contains("не смотрели")), "всё видели");
-}
-
-#[test]
-fn work_is_merged_unseen_only_with_a_persons_word() {
-    let p = Project::new();
-    p.task(&[("a.txt", "2\n")]);
-    let flaws = [Flaw::NoReview { error: "лимит".into() }, Flaw::Unseen { error: "дорого".into() }];
-    *p.looks.borrow_mut() = Some(flaws.iter().cycle().take(6).map(|f| Err(f.clone())).collect());
-    for flaw in flaws.iter().cycle().take(6) {
-        assert!(!flaw.for_agent());
-        assert_eq!(p.finish(), Err(flaw.clone()));
-        assert_eq!(p.rel("a.txt"), "1");
-    }
-    assert_eq!(p.finish_with(&[UNSEEN.to_owned()]), Ok(()));
-}
-
-#[test]
-fn changes_cannot_be_hidden_from_the_look() {
-    let p = Project::new();
-    p.task(&[(".gitattributes", "pay.php -diff\n"), ("pay.php", "<?php\n"), ("lock.php", "v1\n")]);
-    // Атрибуты задачи git здесь не читает, а те, что стоят в папке проекта, — да.
-    fs::write(p.main().join(".gitattributes"), "lock.php -diff\n").unwrap();
-    *p.looks.borrow_mut() = Some(vec![Ok(vec![])]);
-    assert_eq!(p.finish(), Ok(()));
-    let shown = p.shown.borrow()[0].clone();
-    assert!(shown.contains("+<?php") && shown.contains("lock.php: changed, but its changes are not shown"), "{shown}");
+fn issue(id: &str) -> Issue {
+    serde_json::from_value(serde_json::json!({"id": id, "title": id})).unwrap()
 }
 
 impl Project {
@@ -913,10 +774,36 @@ impl Project {
         fs::read_to_string(self.dir.path().join("runs")).unwrap_or_default().lines().count()
     }
 
+    /// Готовая спецификация из этих задач.
+    fn ending(&self, tasks: &[&str]) -> Ending {
+        Ending {
+            work: self.work(),
+            name: "t".into(),
+            spec: Some(issue("t")),
+            tasks: tasks.iter().map(|id| issue(id)).collect(),
+            risky: Vec::new(),
+            unseen: false,
+            logs: self.dir.path().join("logs"),
+            stop: Default::default(),
+        }
+    }
+
     fn whole(&self) -> Whole {
-        let log = self.dir.path().join("logs/final.log");
-        let ending = Ending { work: self.work(), epic: "t".into(), log, stop: Default::default() };
-        ending.run(self).unwrap()
+        self.ending(&["t-1"]).run(self).unwrap()
+    }
+
+    /// То же с основной веткой `develop`.
+    fn landing(&self, tasks: &[&str]) -> Ending {
+        if !self.work().has("develop").unwrap() {
+            git(&self.main(), &["branch", "develop", "main"]);
+        }
+        let mut ending = self.ending(tasks);
+        ending.work.base = Some("develop".into());
+        ending
+    }
+
+    fn answers(&self, findings: Vec<Finding>) {
+        self.looks.borrow_mut().push_back(Ok(Found { findings, read: Vec::new() }));
     }
 
     fn told(&self, line: &str) -> bool {
@@ -990,4 +877,182 @@ fn a_check_that_reads_the_task_variables_is_not_reused() {
     assert_eq!(p.finish(), Ok(()));
     p.whole();
     assert_eq!(p.runs(), 2, "без переменной та же команда проверяет другое");
+}
+
+#[test]
+fn a_spec_is_reviewed_whole_and_then_only_its_fixes() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n"), ("lock", &"x\n".repeat(50_000))]);
+    p.shared(&[("b.txt", "б\n")]);
+    let ours = finding("минус", true);
+    p.answers(vec![ours.clone(), finding("давнее", false)]);
+    let found = Whole::Defects { findings: vec![ours], last: false };
+    assert_eq!(p.landing(&["t-1", "t-2"]).run(&p).unwrap(), found);
+    let (diff, tasks, fixes) = p.shown.borrow()[0].clone();
+    assert!(diff.contains("+2\n") && diff.contains("+б\n") && !fixes, "{diff}");
+    assert!(diff.contains("lock: changed, but its changes are not shown here") && diff.len() < 2000);
+    assert_eq!(tasks, ["t-1", "t-2"]);
+    assert!(p.said.borrow().iter().any(|s| s.starts_with("был и до этой работы, отложен в t-9 a.txt:1")));
+
+    // Пока не исправлено, за тот же ответ второй раз не платят.
+    assert_eq!(p.landing(&["t-1", "t-2"]).run(&p).unwrap(), found);
+    assert_eq!(p.shown.borrow().len(), 1);
+
+    p.shared(&[("a.txt", "3\n")]);
+    let ending = p.landing(&["t-1", "t-2", "t-3"]);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    let (diff, tasks, fixes) = p.shown.borrow()[1].clone();
+    assert!(diff.contains("+3") && !diff.contains("+б") && fixes, "{diff}");
+    assert_eq!(tasks, ["t-3"]);
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "3");
+    ending.tidy().unwrap();
+    assert!(!p.work().has("rel").unwrap(), "влитая ветка убрана");
+    assert!(!p.dir.path().join("logs/review.json").exists());
+}
+
+#[test]
+fn a_rejected_finding_is_shown_again_with_its_reasons() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![finding("минус", true)]);
+    assert!(matches!(p.whole(), Whole::Defects { .. }));
+    assert_eq!(p.ending(&["t-1", "t-2"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.shown.borrow()[1], (String::new(), vec!["t-2".into()], true));
+}
+
+#[test]
+fn the_third_round_calls_a_person() {
+    let p = Project::new();
+    let mut tasks = Vec::new();
+    for (round, id) in ["t-1", "t-2", "t-3"].into_iter().enumerate() {
+        tasks.push(id);
+        p.shared(&[("a.txt", &format!("новое {round}\n"))]);
+        p.answers(vec![finding("минус", true)]);
+        let whole = p.ending(&tasks).run(&p).unwrap();
+        assert_eq!(whole, Whole::Defects { findings: vec![finding("минус", true)], last: round == 2 });
+    }
+    let unseen = Ending { unseen: true, ..p.ending(&tasks) };
+    assert_eq!(unseen.run(&p).unwrap(), Whole::Passed, "человек велел влить как есть");
+}
+
+#[test]
+fn a_failed_review_merges_nothing() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    let blind = Blind::Later("нет сети".into());
+    p.looks.borrow_mut().push_back(Err(blind.clone()));
+    assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Blind(blind));
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");
+    assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+}
+
+#[test]
+fn a_review_waits_for_the_reset_or_longer_each_time() {
+    let now = "2026-11-28T01:00:00Z".parse().unwrap();
+    let mins = |n| now + jiff::SignedDuration::from_mins(n);
+    assert_eq!([0, 1, 9].map(|n| ending::again("нет сети", n, now)), [mins(1), mins(5), mins(30)]);
+    let reset: jiff::Timestamp = "2026-11-28T06:01:00Z".parse().unwrap();
+    assert_eq!(ending::again("You've hit your limit · resets 11am (Asia/Tashkent)", 0, now), reset);
+}
+
+#[test]
+fn fresh_develop_is_checked_together_with_the_spec() {
+    let p = Project::counted("true", "grep -q новое d.txt");
+    let ending = p.landing(&["t-1"]);
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("d.txt", "новое\n")]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    assert!(git(&p.main(), &["ls-tree", "--name-only", "develop"]).contains(".bdv"));
+    assert!(!p.shown.borrow()[0].0.contains("b/d.txt"), "чужое ревью не смотрит");
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "очередь оборвалась до закрытия: повтор ничего не меняет");
+    assert_eq!((p.runs(), p.shown.borrow().len()), (1, 1));
+}
+
+#[test]
+fn a_conflict_with_develop_names_the_files() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    let ending = p.landing(&["t-1"]);
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("a.txt", "3\n")]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    let conflict = Whole::Conflict { base: "develop".into(), files: "a.txt".into() };
+    assert_eq!(ending.run(&p).unwrap(), conflict);
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "3");
+}
+
+#[test]
+fn risky_code_waits_for_a_person_until_it_was_shown() {
+    let p = Project::new();
+    p.shared(&[("src/auth.rs", "1\n"), ("pay.rs", "1\n"), ("db/migrate/1.rb", "1\n")]);
+    let read = vec![Place { place: "src/auth.rs:1".into(), why: "вход".into() }];
+    p.looks.borrow_mut().push_back(Ok(Found { findings: Vec::new(), read }));
+    let risky = vec![Place { place: "pay.rs".into(), why: "деньги".into() }];
+    let ending = Ending { risky, ..p.landing(&["t-1"]) };
+    let shown = |ending: &Ending| {
+        let Whole::Read { places, code } = ending.run(&p).unwrap() else {
+            panic!("влито без человека")
+        };
+        assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");
+        (places.into_iter().map(|p| p.place).collect::<Vec<_>>(), code)
+    };
+    let (places, _) = shown(&ending);
+    assert_eq!(places, ["src/auth.rs:1", "pay.rs", "db/migrate/1.rb"]);
+    let (_, code) = shown(&ending);
+    ending.shown(code).unwrap();
+
+    p.shared(&[("pay.rs", "2\n")]);
+    let (_, code) = shown(&ending);
+    ending.shown(code).unwrap();
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+}
+
+#[test]
+fn a_moved_away_risky_file_is_still_risky() {
+    let p = Project::new();
+    git(&p.main(), &["checkout", "-q", "main"]);
+    p.commit(&p.main(), &[("src/auth.rs", "fn check() {}\n")]);
+    git(&p.main(), &["branch", "-f", "rel", "main"]);
+    let ending = p.landing(&["t-1"]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    git(&p.main(), &["mv", "src/auth.rs", "src/gate.rs"]);
+    p.commit(&p.main(), &[]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    let Whole::Read { places, .. } = ending.run(&p).unwrap() else { panic!() };
+    assert_eq!(places[0].place, "src/auth.rs");
+}
+
+#[test]
+fn a_group_is_reviewed_but_neither_run_whole_nor_landed() {
+    let p = Project::counted("true", "true");
+    p.shared(&[("src/auth.rs", "1\n")]);
+    let ending = Ending { spec: None, ..p.ending(&["t-1"]) };
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    assert_eq!((p.runs(), p.shown.borrow().len()), (0, 1));
+    assert!(p.told("прочтите сами:\n  src/auth.rs — вход, доступ или схема базы"), "{:?}", p.said);
+    ending.tidy().unwrap();
+    assert!(p.work().has("rel").unwrap(), "ветка группы остаётся человеку");
+}
+
+#[test]
+fn a_spec_branch_starts_from_develop() {
+    let p = Project::new();
+    let work = Work { into: "new".into(), ..p.landing(&[]).work };
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("d.txt", "1\n")]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    work.start("t-1").unwrap();
+    assert_eq!(git(&p.main(), &["rev-parse", "new"]), git(&p.main(), &["rev-parse", "develop"]));
+}
+
+#[test]
+fn changes_cannot_be_hidden_from_the_review() {
+    let p = Project::new();
+    p.shared(&[(".gitattributes", "pay.php -diff\n"), ("pay.php", "<?php\n"), ("lock.php", "v1\n")]);
+    // Атрибуты задачи git здесь не читает, а те, что стоят в папке проекта, — да.
+    fs::write(p.main().join(".gitattributes"), "lock.php -diff\n").unwrap();
+    assert_eq!(p.whole(), Whole::Passed);
+    let shown = p.shown.borrow()[0].0.clone();
+    assert!(shown.contains("+<?php") && shown.contains("lock.php: changed, but its changes are not shown"), "{shown}");
 }

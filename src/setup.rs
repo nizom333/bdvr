@@ -42,6 +42,13 @@ pub const SKILLS: [(&str, &str); 4] = [
 /// Claude Code ей не даёт [замер 20.12.2026: «sensitive file», и правило `--allowedTools` не помогает].
 pub const DRAFTS: &str = ".bdv/setup";
 
+/// Основная ветка, в которую вливается готовая спецификация.
+pub const BASE: &str = "develop";
+
+/// Настройки, которые сессия и очередь берут из коммита. Проверка слияния — отдельно: без неё очередь
+/// не начинают.
+const SHARED: [&str; 5] = ["CLAUDE.md", "AGENTS.md", ".bdv/final", ".bdv/env", ".claude/skills/verify/SKILL.md"];
+
 /// Слова, которыми инструкцию «усиливают».
 const SHOUTS: [&str; 5] = ["IMPORTANT", "MUST", "NEVER", "ALWAYS", "CRITICAL"];
 
@@ -79,6 +86,10 @@ pub enum Kind {
     NoProgram,
     OldSkills,
     GateLoose,
+    /// Настройка есть в папке, но не в коммите: рабочие копии задач её не получат.
+    Loose,
+    /// Нет основной ветки, в которую вливается готовая спецификация.
+    NoBase,
     Drafts,
 }
 
@@ -126,11 +137,13 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
         // Без инструкций каждая сессия выясняет команды проекта заново — это дорого, но работает.
         // Без проверки эпика очередь закрывает его, не прогнав весь проект целиком: задачи
         // проверены каждая отдельно, а вместе — нет.
-        Kind::NoMap | Kind::Drafts | Kind::NoFinal => Level::Fix,
+        Kind::NoMap | Kind::Drafts | Kind::NoFinal | Kind::Loose => Level::Fix,
         Kind::TooLong | Kind::Skills if over >= 1.0 => Level::Fix,
         // Заглавные IMPORTANT и MUST новые модели применяют шире, чем нужно: так в рекомендациях
         // Anthropic от 16.12.2026. Без скилла verify сессии нечем проверить работу запуском.
         Kind::TrackerManual | Kind::LongLine | Kind::Shout | Kind::NoVerify => Level::Fix,
+        // Без основной ветки очередь работает, а готовую спецификацию вливает человек.
+        Kind::NoBase => Level::Note,
         // Очередь пока вызывает прежний скилл, поэтому свои скиллы — к сведению.
         Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills => Level::Note,
     }
@@ -193,6 +206,25 @@ pub fn check(project: &Path) -> Report {
             1.0,
             "нет проверки эпика .bdv/final: эпик закроется без прогона всего проекта".into(),
             "скрипт с полным набором тестов; очередь запускает его один раз, когда влиты все задачи",
+        ));
+    }
+    let loose: Vec<&str> = SHARED.into_iter().filter(|f| project.join(f).is_file() && !committed(project, f)).collect();
+    if !loose.is_empty() {
+        r.findings.push(found(
+            Kind::Loose,
+            1.0,
+            format!("не закоммичены, поэтому сессии задач их не увидят: {}", loose.join(", ")),
+            "git add этих файлов и коммит в общую ветку",
+        ));
+    }
+    if git(project, &["rev-parse", "--verify", "-q", "HEAD"])
+        && !git(project, &["rev-parse", "--verify", "-q", &format!("refs/heads/{BASE}")])
+    {
+        r.findings.push(found(
+            Kind::NoBase,
+            1.0,
+            format!("нет ветки {BASE}: готовая спецификация останется в своей ветке, влить её придётся вам"),
+            "git branch develop; другая основная ветка — bdvr run --base <ветка>",
         ));
     }
     let drafts = drafts(project).len();
@@ -364,12 +396,15 @@ fn tracker_manual(line: &str) -> Option<&'static str> {
 
 /// Лежит ли файл в последнем коммите. Вне git и до первого коммита — «да»: судить не по чему.
 fn committed(project: &Path, file: &str) -> bool {
-    let git = |args: &[&str]| {
-        let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(project).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        cmd.status().is_ok_and(|s| s.success())
-    };
-    !git(&["rev-parse", "--verify", "-q", "HEAD"]) || git(&["cat-file", "-e", &format!("HEAD:./{file}")])
+    !git(project, &["rev-parse", "--verify", "-q", "HEAD"])
+        || git(project, &["cat-file", "-e", &format!("HEAD:./{file}")])
+}
+
+/// Согласился ли git: код 0.
+fn git(project: &Path, args: &[&str]) -> bool {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(project).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.status().is_ok_and(|s| s.success())
 }
 
 /// В папках пути нет ссылок: настоящий путь ближайшей существующей папки совпадает с написанным.
@@ -379,20 +414,22 @@ fn plain(file: &Path) -> bool {
     dir.is_some_and(|d| d.canonicalize().is_ok_and(|real| real == d))
 }
 
-/// Даёт проверке слияния право запуска: у сессии настройки нет оболочки, выставить его ей нечем.
+/// Даёт проверкам право запуска: у сессии настройки нет оболочки, выставить его ей нечем.
 /// Ссылку не трогает: за ней может стоять чужой файл.
-pub fn runnable_gate(project: &Path) {
+pub fn runnable(project: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(project) = project.canonicalize() else { return };
-    let file = project.join(".bdv/check");
-    let Ok(meta) = fs::symlink_metadata(&file) else { return };
-    if !meta.is_file() || !plain(&file) {
-        return;
+    for name in [".bdv/check", ".bdv/final"] {
+        let file = project.join(name);
+        let Ok(meta) = fs::symlink_metadata(&file) else { continue };
+        if !meta.is_file() || !plain(&file) {
+            continue;
+        }
+        let mut rights = meta.permissions();
+        rights.set_mode(rights.mode() | 0o111);
+        // Не вышло — человек увидит это по первому же запуску проверки.
+        let _ = fs::set_permissions(&file, rights);
     }
-    let mut rights = meta.permissions();
-    rights.set_mode(rights.mode() | 0o111);
-    // Не вышло — человек увидит это по первому же запуску проверки.
-    let _ = fs::set_permissions(&file, rights);
 }
 
 fn drafts(project: &Path) -> Vec<PathBuf> {

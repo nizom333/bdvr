@@ -230,11 +230,38 @@ fn links_out_of_the_project_are_neither_moved_nor_made_runnable() {
     write(o, "tool", "echo\n");
     let before = mode(&o.join("tool"));
     symlink(o.join("tool"), p.join(".bdv/check")).unwrap();
-    setup::runnable_gate(p);
+    setup::runnable(p);
     assert_eq!(mode(&o.join("tool")), before);
 
     std::fs::remove_file(p.join(".bdv/check")).unwrap();
     write(p, ".bdv/check", "echo ok\n");
-    setup::runnable_gate(p);
+    setup::runnable(p);
     assert_eq!(mode(&p.join(".bdv/check")) & 0o111, 0o111, "обычный файл становится запускаемым");
+}
+
+#[test]
+fn settings_outside_the_commit_and_a_missing_base_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        assert!(
+            std::process::Command::new("git").arg("-C").arg(p).args(identity).args(args).status().unwrap().success()
+        );
+    };
+    write(p, "CLAUDE.md", "Тесты: make test\n");
+    write(p, ".bdv/final", "make test\n");
+    assert!(!kinds(&setup::check(p)).contains(&Kind::NoBase), "вне git веток нет");
+    git(&["init", "-q"]);
+    git(&["add", "CLAUDE.md"]);
+    git(&["commit", "-q", "-m", "начало"]);
+    let r = setup::check(p);
+    let loose = r.findings.iter().find(|f| f.kind == Kind::Loose).unwrap();
+    assert!(loose.what.contains(".bdv/final") && !loose.what.contains("CLAUDE.md"), "{}", loose.what);
+    assert!(kinds(&r).contains(&Kind::NoBase));
+    git(&["add", ".bdv/final"]);
+    git(&["commit", "-q", "-m", "прогон"]);
+    git(&["branch", setup::BASE]);
+    let r = kinds(&setup::check(p));
+    assert!(!r.contains(&Kind::Loose) && !r.contains(&Kind::NoBase), "{r:?}");
 }

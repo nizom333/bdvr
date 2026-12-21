@@ -1,5 +1,5 @@
 //! Сложность и риск задач. Сложность — насколько ясен подход: по ней очередь выбирает модель.
-//! Риск — насколько дорога ошибка: по нему работу смотрят со стороны при любой сложности.
+//! Риск — насколько дорога ошибка: такой код перед слиянием спецификации читает человек.
 
 use std::collections::BTreeMap;
 
@@ -11,11 +11,14 @@ use crate::model::Issue;
 
 const LABEL: &str = "complexity:";
 
-/// Метка задачи, ошибка в которой дорого стоит.
+/// Метка задачи, ошибка в которой дорого стоит: её код перед слиянием читает человек.
 pub const RISK: &str = "risk:high";
 
 /// Модель, которая оценивает: читает задачи и код, ничего не меняя.
 pub const MODEL: &str = "sonnet";
+
+/// Уровень оценки: обычный для ясной работы.
+pub const EFFORT: &str = "medium";
 
 /// Сколько задач оценивают за раз.
 pub const BATCH: usize = 40;
@@ -52,13 +55,14 @@ impl Level {
         format!("{LABEL}{}", self.name())
     }
 
-    /// Уровень усилия для `run --effort auto`. У моделей 5.5 по умолчанию medium
-    /// (code.claude.com/docs/en/model-config, 21.12.2026): сложной оставляем его, простой — ниже.
-    pub fn effort(self) -> Option<&'static str> {
+    /// Уровень усилия (code.claude.com/docs/en/model-config, 22.12.2026): `low` — мелкие правки,
+    /// `medium` — обычная работа и начало для моделей 5.6. Sonnet 5.6 на обычных уровнях тратит на
+    /// 10% больше, чем 5.5 (anthropic.com/claude-opus-5-6-and-sonnet-5-6), поэтому выше не ставим:
+    /// краевые случаи ловит ревью на всю спецификацию.
+    pub fn effort(self) -> &'static str {
         match self {
-            Self::Simple => Some("low"),
-            Self::Medium => Some("medium"),
-            Self::Hard => None,
+            Self::Simple => "low",
+            Self::Medium | Self::Hard => "medium",
         }
     }
 
@@ -73,17 +77,6 @@ impl Level {
 
 pub fn risky(is: &Issue) -> bool {
     is.labels.iter().any(|l| l == RISK)
-}
-
-/// Что доска помнит о риске задачи. Нет записи — он неизвестен, и работу смотрят, как рискованную.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Risk {
-    Low,
-    /// Оценена рискованной и ещё не запущена: метку может снять человек.
-    High,
-    /// Запущена рискованной: снятая метка взгляд уже не отменяет.
-    Started,
 }
 
 /// Что оценщик сказал о задаче.

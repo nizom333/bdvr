@@ -1,8 +1,9 @@
-//! Взгляд со стороны: одна новая сессия только читает готовую работу и ищет то, что пропустили
-//! проверки. Чинит найденное тот, кто писал: у него уже есть контекст.
+//! Ревью: одна новая сессия только читает готовую спецификацию или группу целиком и ищет то, что
+//! пропустили проверки. Каждую задачу отдельно не смотрят: проверка скриптом модели не стоит, а
+//! дефекты на стыке задач видны только вместе. Чинит найденное обычная задача очереди.
 //!
-//! Смотрят сложное и рискованное. Две сложные задачи ai-getaway прошли все проверки, а ручное ревью
-//! нашло в них пять и четыре дефекта; в средних оно нашло дефекты доступа и лимитов.
+//! Автор свою работу проверяет плохо: две сложные задачи ai-getaway прошли все проверки, а ревью
+//! нашло в них пять и четыре дефекта.
 
 use std::path::Path;
 
@@ -11,20 +12,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::Issue;
+use crate::rate;
 
 pub const MODEL: &str = "opus";
 
-/// Сколько раз смотрят одну работу: новое найдётся всегда, а каждый взгляд и правка стоят денег.
-pub const ROUNDS: u32 = 2;
+/// Уровень для работы, где важны проверка и краевые случаи
+/// (code.claude.com/docs/en/model-config, 22.12.2026). Ревью одно на все задачи.
+pub const EFFORT: &str = "high";
 
-/// Потолок цены одного взгляда в долларах. Ручные ревью тратили 140–180 тысяч токенов.
-pub const BUDGET: &str = "5";
+/// Исправлений мало, и смотрят только их: хватает обычного уровня.
+pub const FIXES_EFFORT: &str = "medium";
 
-/// Согласие человека влить работу, которую посмотреть не вышло.
-pub const UNSEEN: &str = "без взгляда со стороны";
+/// Потолок цены в долларах. Ручное ревью одной задачи тратило 140–180 тысяч токенов, а здесь их
+/// несколько; контекст в 200 тысяч, прочитанный 40 раз из кеша Opus 5.6 по $0,20, — $1,6.
+pub const BUDGET: &str = "10";
 
 /// Форма ответа.
-pub const SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"what":{"type":"string"},"example":{"type":"string"},"ours":{"type":"boolean"}},"required":["place","what","example","ours"]}}},"required":["findings"]}"#;
+pub const SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"what":{"type":"string"},"example":{"type":"string"},"ours":{"type":"boolean"}},"required":["place","what","example","ours"]}},"read":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"why":{"type":"string"}},"required":["place","why"]}}},"required":["findings","read"]}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
@@ -42,70 +46,74 @@ impl Finding {
     }
 }
 
-/// Что уже смотрели в этой работе. Живёт, пока она не влита.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Past {
-    pub rounds: u32,
-    /// Последний раз своих дефектов не нашли.
-    pub clean: bool,
-    /// Коммит, который смотрели.
-    pub commit: Option<String>,
-    pub findings: Vec<Finding>,
+/// Место, которое перед слиянием стоит прочитать человеку.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub place: String,
+    pub why: String,
 }
 
 /// Что посмотреть.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Look<'a> {
-    /// Рабочая копия с этой работой.
+    /// Папка с этим кодом.
     pub copy: &'a Path,
-    /// Изменения: все или, если работу уже смотрели, только новые.
     pub diff: String,
-    pub past: &'a Past,
+    pub spec: Option<&'a Issue>,
+    pub tasks: &'a [&'a Issue],
+    /// `Some` — всё остальное уже видели, в `diff` только исправления; здесь — что тогда нашли.
+    pub fixes: Option<&'a [Finding]>,
+}
+
+/// Ответ проверяющего.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Found {
+    pub findings: Vec<Finding>,
+    pub read: Vec<Place>,
 }
 
 /// Что нашли и во что это обошлось в долларах.
 #[derive(Debug, Clone, Default)]
 pub struct Seen {
-    pub findings: Vec<Finding>,
+    pub found: Found,
     pub cost: f64,
 }
 
-/// Задание проверяющему. `said` — комментарии задачи: в них решения автора и ответы человека.
-/// `mark` — случайное слово в метках чужого текста: закрыть их раньше времени он не сможет.
-pub fn prompt(is: &Issue, said: &[String], look: &Look, mark: &str) -> String {
-    let mut task = vec![is.title.as_str(), &is.description, &is.acceptance_criteria, &is.notes];
-    task.extend(said.iter().map(String::as_str));
-    task.retain(|t| !t.trim().is_empty());
-    let past = if look.past.findings.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "This is the second look. The diff shows only what changed since the first one, which found the defects in <found-{mark}>. Report the ones that are still there, unless a `DECISION:` in the task gives a sound reason, and the defects the fixes brought in; do not search the rest again, and do not repeat a defect that is not of this change.\n",
-        )
-    };
-    let found = if look.past.findings.is_empty() {
-        String::new()
-    } else {
-        let found: Vec<_> = look.past.findings.iter().map(|f| format!("- {}", f.text())).collect();
-        format!("<found-{mark}>\n{}\n</found-{mark}>\n\n", found.join("\n"))
-    };
-    let rules = include_str!("review.md").replace("{past}", &past);
-    let task = task.join("\n\n");
-    let diff = &look.diff;
-    format!(
-        "{}\n\n{found}<task-{mark}>\n{task}\n</task-{mark}>\n\n<diff-{mark}>\n{diff}\n</diff-{mark}>\n",
-        rules.trim()
-    )
+const FIXES: &str = "The rest of this work was reviewed before. The diff shows only what was changed since then, and the tasks are the ones that changed it. Report the earlier defects that are still there, unless a `DECISION:` in a task gives a sound reason, and the defects these changes brought in. Do not search the rest again.";
+
+/// Почему ревью не состоялось.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blind {
+    /// Лимит, сеть или сервер: пройдёт само.
+    Later(String),
+    /// Деньги потрачены, а ответа нет: платить ли ещё раз, решает человек.
+    Lost(String),
 }
 
-pub fn parse(answer: Value) -> Result<Vec<Finding>> {
-    #[derive(Deserialize)]
-    struct Answer {
-        findings: Vec<Finding>,
+/// Задание проверяющему. `said` — записанные в задаче решения и ответы человека. `mark` — случайное
+/// слово в метках чужого текста: закрыть их раньше времени он не сможет.
+pub fn prompt(look: &Look, said: impl Fn(&Issue) -> Vec<String>, mark: &str) -> String {
+    let text = |is: &Issue| {
+        let risk = if rate::risky(is) { "(a mistake here is costly: look here first)" } else { "" };
+        let mut parts = vec![format!("{}: {}", is.id, is.title), risk.into(), is.description.clone()];
+        parts.extend([is.acceptance_criteria.clone(), is.notes.clone()]);
+        parts.extend(said(is));
+        parts.retain(|p| !p.trim().is_empty());
+        parts.join("\n\n")
+    };
+    let mut out = include_str!("review.md").trim().to_owned();
+    if let Some(found) = look.fixes {
+        let found: Vec<_> = found.iter().map(|f| format!("- {}", f.text())).collect();
+        out += &format!("\n\n{FIXES}\n\n<found-{mark}>\n{}\n</found-{mark}>", found.join("\n"));
     }
-    let answer: Answer = serde_json::from_value(answer).context("взгляд со стороны: непонятный ответ")?;
-    Ok(answer.findings)
+    for (name, is) in look.spec.map(|s| ("spec", s)).into_iter().chain(look.tasks.iter().map(|t| ("task", *t))) {
+        out += &format!("\n\n<{name}-{mark}>\n{}\n</{name}-{mark}>", text(is));
+    }
+    out + &format!("\n\n<diff-{mark}>\n{}\n</diff-{mark}>\n", look.diff)
+}
+
+pub fn parse(answer: Value) -> Result<Found> {
+    serde_json::from_value(answer).context("ревью: непонятный ответ")
 }
 
 #[cfg(test)]
@@ -115,20 +123,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompt_holds_the_task_the_diff_and_the_first_look() {
-        let is = json!({"id": "a-1", "title": "Скидка", "description": "про {diff}", "acceptance_criteria": "5%"});
-        let is: Issue = serde_json::from_value(is).unwrap();
-        let mut past = Past::default();
-        let ask = |past: &Past| {
-            let look = Look { copy: Path::new("/c"), diff: "+x".into(), past };
-            prompt(&is, &["DECISION: так".into()], &look, "x7")
-        };
-        let first = ask(&past);
-        assert!(first.contains("<task-x7>\nСкидка\n\nпро {diff}\n\n5%\n\nDECISION: так\n</task-x7>"), "{first}");
-        assert!(first.contains("<diff-x7>\n+x\n</diff-x7>") && !first.contains("second look"), "{first}");
-        let answer = json!({"findings": [{"place": "a:1", "what": "минус", "example": "−1 → 0", "ours": true}]});
-        past.findings = parse(answer).unwrap();
-        assert!(ask(&past).contains("<found-x7>\n- a:1: минус\n  −1 → 0\n</found-x7>"));
-        assert!(parse(json!({"findings": [{"what": "x"}]})).is_err());
+    fn prompt_holds_the_spec_every_task_and_the_diff() {
+        let issue = |v| serde_json::from_value::<Issue>(v).unwrap();
+        let spec = issue(json!({"id": "a", "title": "Оплата"}));
+        let one = issue(json!({"id": "a-1", "title": "Скидка", "acceptance_criteria": "5%"}));
+        let two = issue(json!({"id": "a-2", "title": "Вход", "labels": ["risk:high"]}));
+        let look =
+            Look { copy: Path::new("/c"), diff: "+x".into(), spec: Some(&spec), tasks: &[&one, &two], fixes: None };
+        let said = |is: &Issue| if is.id == "a-1" { vec!["DECISION: так".into()] } else { Vec::new() };
+        let text = prompt(&look, said, "x7");
+        for part in [
+            "<spec-x7>\na: Оплата\n</spec-x7>",
+            "<task-x7>\na-1: Скидка\n\n5%\n\nDECISION: так\n</task-x7>",
+            "a-2: Вход\n\n(a mistake here is costly",
+            "<diff-x7>\n+x\n</diff-x7>",
+        ] {
+            assert!(text.contains(part), "нет {part}: {text}");
+        }
+        assert!(!text.contains("reviewed before"));
+        let found =
+            json!({"findings": [{"place": "a:1", "what": "минус", "example": "−1 → 0", "ours": true}], "read": []});
+        let found = parse(found).unwrap().findings;
+        let text = prompt(&Look { fixes: Some(&found), ..look }, said, "x7");
+        assert!(text.contains("<found-x7>\n- a:1: минус\n  −1 → 0\n</found-x7>"), "{text}");
+        assert!(parse(json!({"findings": [{"what": "x"}], "read": []})).is_err());
     }
 }

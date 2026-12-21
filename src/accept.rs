@@ -153,13 +153,13 @@ impl Check {
             timeout: ONE,
         };
         let code = proc::logged(&cmd, log);
+        let _ = fs::remove_dir_all(&tmp);
         if clean {
             for left in untracked(at).iter().filter(|f| !before.contains(f)) {
                 let _ = fs::remove_file(at.join(left));
             }
             git(at, &["checkout", "--", "."])?;
         }
-        let _ = fs::remove_dir_all(&tmp);
         Ok(match code? {
             Some(0) => Answer::Works,
             Some(1) => Answer::Missing,

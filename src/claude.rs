@@ -60,6 +60,7 @@ pub struct Question<'a> {
     pub prompt: String,
     pub schema: &'a str,
     pub model: &'a str,
+    pub effort: &'a str,
     /// Читать не проект, а рабочую копию агента, и не дороже стольких долларов.
     pub stranger: Option<(&'a Path, &'a str)>,
 }
@@ -199,8 +200,7 @@ impl Claude {
         let mut cmd = self.launch_cmd(is, prompt, rule, model, effort, advisor)?;
         self.hand_over_added(&mut cmd)?;
         let out = proc::run(&cmd)?;
-        session_id(&out)
-            .with_context(|| format!("claude не назвал сессию: {}", proc::first_line(&out).unwrap_or("пусто")))
+        named(&out)
     }
 
     /// Значения имён из `.bdv/env` — в настройки сессии: окружение запуска до неё не доходит, а у
@@ -285,10 +285,12 @@ impl Claude {
         let full = self.full_id(session).with_context(|| format!("нет журнала сессии {session}"))?;
         for _ in 0..WAKE_TRIES {
             let args = vec!["--bg".into(), "--resume".into(), full.clone(), text.to_owned()];
-            match session_id(&proc::run(&self.cmd(args))?) {
-                Some(copy) if copy != session => self.stop(&copy)?,
-                _ => return Ok(session.to_owned()),
+            let out = proc::run(&self.cmd(args))?;
+            let woken = named(&out)?;
+            if woken == session {
+                return Ok(woken);
             }
+            self.stop(&woken)?;
         }
         bail!("вместо сессии {session} Claude Code продолжает её копию")
     }
@@ -328,7 +330,16 @@ impl Claude {
             result: Option<String>,
             errors: Vec<String>,
         }
-        let mut cmd = self.quick(&["--model", q.model, "--tools", "Read,Grep,Glob", "--json-schema", q.schema]);
+        let mut cmd = self.quick(&[
+            "--model",
+            q.model,
+            "--effort",
+            q.effort,
+            "--tools",
+            "Read,Grep,Glob",
+            "--json-schema",
+            q.schema,
+        ]);
         cmd.timeout = ASK_TIME;
         if let Some((copy, budget)) = q.stranger {
             // Настройки копии мог поменять агент, а они запускают программы: берём только личные.
@@ -422,6 +433,11 @@ fn check_text(text: &str) -> Result<()> {
 }
 
 /// Id из строки «backgrounded · d85dcc7a · имя».
+/// Сессия, которую назвал `claude --bg`; без имени неизвестно, работает ли она.
+fn named(out: &str) -> Result<String> {
+    session_id(out).with_context(|| format!("claude не назвал сессию: {}", proc::first_line(out).unwrap_or("пусто")))
+}
+
 fn session_id(out: &str) -> Option<String> {
     let out = strip_ansi(out);
     let rest = out.split_once("backgrounded")?.1.trim_start().strip_prefix('·')?;

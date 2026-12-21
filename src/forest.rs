@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Issue, Status};
 
-const GROUP_PREFIX: &str = "group:";
+pub const GROUP_PREFIX: &str = "group:";
 
 /// Что ведёт очередь.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +16,16 @@ pub enum Target {
     Epic(String),
     Group(String),
     Project,
+}
+
+impl Target {
+    /// Под каким именем о ней помнят: ID эпика или имя группы.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Epic(name) | Self::Group(name) => name,
+            Self::Project => "",
+        }
+    }
 }
 
 #[derive(Debug, Default)]

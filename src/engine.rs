@@ -11,7 +11,6 @@ use crate::forest::{Forest, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::model::HUMAN_LABEL;
 use crate::pace;
-use crate::review::UNSEEN;
 
 /// Сколько после запуска отсутствие сессии в списке не значит, что она закончила.
 pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
@@ -130,11 +129,6 @@ pub enum Why {
         #[serde(default)]
         repeated: bool,
     },
-    /// Посмотреть готовую работу со стороны не вышло: сама, по времени.
-    NoReview {
-        until: Timestamp,
-        error: String,
-    },
     /// Человек велел проверить работу ещё раз: как только будет место.
     Recheck,
 }
@@ -148,21 +142,16 @@ impl Why {
                 | Self::Server { .. }
                 | Self::Ready
                 | Self::Recheck
-                | Self::NoReview { .. }
                 | Self::Question { .. }
                 | Self::Dialog
                 | Self::Silent
         )
     }
 
-    /// Вернуть такую значит согласиться — на удалённые тесты, на работу без взгляда со стороны,
-    /// на ещё один потолок цены: это говорят о каждой задаче отдельно, а не обо всей очереди.
+    /// Вернуть такую значит согласиться — на удалённые тесты, на ещё один потолок цены: это говорят
+    /// о каждой задаче отдельно, а не обо всей очереди.
     pub fn consent(&self) -> bool {
-        matches!(
-            self,
-            Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. }, .. }
-                | Self::Cost { .. }
-        )
+        matches!(self, Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. }, .. } | Self::Cost { .. })
     }
 
     /// Сессия живёт, пока задача отложена; остальные останавливают, чтобы не держать память.
@@ -251,7 +240,7 @@ pub struct Queue {
     /// Задачи, чью работу влила сама очередь.
     #[serde(default)]
     pub merged: BTreeSet<String>,
-    /// На что человек согласился в каждой задаче: тесты, которых не станет, и работа без взгляда со стороны.
+    /// На что человек согласился в каждой задаче: тесты, которых не станет, и правки проверок.
     #[serde(default)]
     pub agreed: BTreeMap<String, Vec<String>>,
     /// Сколько уже разрешено потратить сверх потолка: столько стоила задача, когда её вернули.
@@ -278,9 +267,7 @@ pub struct Queue {
 impl Queue {
     /// Есть ли что вести: агент занят или задача вернётся сама. На паузе — только начатое.
     pub fn moving(&self) -> bool {
-        let returns = |why: &Why| {
-            matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::NoReview { .. } | Why::Ready | Why::Recheck)
-        };
+        let returns = |why: &Why| matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck);
         self.jobs.iter().any(|j| self.leads(j))
             || self.parked.iter().any(|p| returns(&p.why) && (self.pause.is_none() || p.session.is_some()))
     }
@@ -521,7 +508,7 @@ impl Engine {
         let Some(p) = q.parked.iter_mut().find(|p| p.issue == issue) else { return false };
         match p.why {
             Why::Question { .. } | Why::Dialog => return false,
-            Why::Limit { .. } | Why::NoReview { .. } => q.limit = None,
+            Why::Limit { .. } => q.limit = None,
             Why::Cost { micros } => {
                 q.paid.insert(issue.to_owned(), micros);
             }
@@ -531,13 +518,10 @@ impl Engine {
             Why::Check { flaw: Flaw::ChecksChanged { ref mark, .. }, .. } => {
                 q.agreed.entry(issue.to_owned()).or_default().push(mark.clone());
             }
-            Why::Check { flaw: Flaw::Unseen { .. }, .. } => {
-                q.agreed.entry(issue.to_owned()).or_default().push(UNSEEN.to_owned());
-            }
             _ => {}
         }
         // Причину человек мог устранить сам: сначала проверка, а не агент.
-        p.why = if matches!(p.why, Why::Check { .. } | Why::NoReview { .. }) { Why::Recheck } else { Why::Ready };
+        p.why = if matches!(p.why, Why::Check { .. }) { Why::Recheck } else { Why::Ready };
         q.launches.remove(issue);
         q.nudges.remove(issue);
         q.halts.remove(issue);
@@ -651,10 +635,6 @@ impl Engine {
                 words: Words::default(),
             };
         }
-        // Согласие влить без взгляда было о прежней работе, а сейчас её меняют.
-        if let Some(agreed) = self.queue.agreed.get_mut(issue) {
-            agreed.retain(|a| a != UNSEEN);
-        }
         self.seen.remove(issue);
     }
 
@@ -764,15 +744,13 @@ impl Engine {
         }
         // Проверке лимит подписки не нужен.
         let due = match p.why {
-            Why::Limit { until } | Why::Server { until } | Why::NoReview { until, .. } => {
-                until <= v.now && !self.limited(v.now)
-            }
+            Why::Limit { until } | Why::Server { until } => until <= v.now && !self.limited(v.now),
             Why::Ready => !self.limited(v.now),
             Why::Recheck => true,
             _ => false,
         };
         if due && self.queue.jobs.len() < places(v) {
-            self.unpark(p, v.now, !matches!(p.why, Why::Recheck | Why::NoReview { .. }));
+            self.unpark(p, v.now, !matches!(p.why, Why::Recheck));
         }
     }
 
@@ -937,20 +915,10 @@ impl Engine {
         // Не прошла: дальше работу сдаёт сама сессия.
         self.queue.handed.remove(&job.issue);
         let repeated = self.repeats(&job.issue, &flaw);
-        if let Flaw::NoReview { error } = &flaw {
-            // Лимит называет время сброса и касается всех.
-            let reset = error.split_once("resets ").and_then(|(_, t)| pace::reset(t, now)).map(|at| at + AFTER_RESET);
-            self.queue.limit = self.queue.limit.max(reset);
-            let why = match self.retry_at(&job.issue, now) {
-                Some(at) => Why::NoReview { until: reset.unwrap_or(at), error: error.clone() },
-                None => Why::Check { flaw, repeated },
-            };
-            return self.park(&job.issue, job.session.clone(), why, now);
-        }
         self.queue.halts.remove(&job.issue);
         let n = self.queue.fixes.entry(job.issue.clone()).or_default();
-        // Чужой новый код — не ошибка агента, а у взгляда со стороны свой счёт.
-        *n += u32::from(!matches!(flaw, Flaw::NewCode { .. } | Flaw::Review { .. }));
+        // Чужой новый код — не ошибка агента.
+        *n += u32::from(!matches!(flaw, Flaw::NewCode { .. }));
         if repeated || !flaw.for_agent() || *n > MAX_FIXES {
             return self.park(&job.issue, job.session.clone(), Why::Check { flaw, repeated }, now);
         }

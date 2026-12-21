@@ -34,7 +34,7 @@ const TABLES: &str = "
 
 const QUEUE: &str = "queue";
 
-/// Начало имени взгляда со стороны: в id сессий Claude Code пробелов нет.
+/// Начало имени ревью: в id сессий Claude Code пробелов нет.
 const REVIEW: &str = "review ";
 /// Оценка сложности задач очереди: одна на несколько задач, поэтому ни одной из них.
 const RATE: &str = "rate ";
@@ -127,12 +127,12 @@ impl From<&Journal> for Total {
     }
 }
 
-/// Сколько стоили сессии одной задачи, вместе со взглядом со стороны.
+/// Сколько стоили сессии одной задачи, вместе с ревью.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sum {
     pub spend: Spend,
     pub requests: u32,
-    /// Из них токенов у взгляда со стороны.
+    /// Из них токенов у ревью.
     pub looked: u64,
     /// И после возвратов.
     pub returned: u64,
@@ -161,7 +161,7 @@ impl<'a> FromIterator<&'a Run> for Sum {
 }
 
 impl Run {
-    /// Это взгляд со стороны, а не сессия, которая делала задачу.
+    /// Это ревью, а не сессия, которая делала задачу.
     pub fn review(&self) -> bool {
         self.session.starts_with(REVIEW)
     }
@@ -365,7 +365,7 @@ impl Board {
         Ok(())
     }
 
-    /// Записывает, чего стоил взгляд со стороны: журнала у него нет.
+    /// Записывает, чего стоил ревью: журнала у него нет.
     pub fn reviewed(&self, issue: &str, spend: Spend, at: Timestamp) -> Result<()> {
         let session = format!("{REVIEW}{issue} {}", at.as_nanosecond());
         self.started(&session, issue, at)?;
@@ -399,7 +399,7 @@ impl Board {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Сколько стоили сессии, начатые с `since`, вместе с оценкой и взглядом со стороны.
+    /// Сколько стоили сессии, начатые с `since`, вместе с оценкой и ревью.
     pub fn spent(&self, since: Timestamp) -> Result<u64> {
         Ok(self.runs(since)?.iter().map(|r| r.total.spend.micros).sum())
     }

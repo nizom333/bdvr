@@ -78,7 +78,7 @@ struct Tasks {
     at: PathBuf,
 }
 
-/// Цена каждой задачи за всё время: сессии и взгляды со стороны, без оценки сложности.
+/// Цена каждой задачи за всё время: сессии и ревью, без оценки сложности.
 fn spent_by(board: &Board) -> Result<HashMap<String, u64>> {
     let mut all = HashMap::new();
     for r in board.runs(Timestamp::UNIX_EPOCH)?.iter().filter(|r| !r.rating()) {

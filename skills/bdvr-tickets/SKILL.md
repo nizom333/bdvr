@@ -45,6 +45,8 @@ The task rules in the project's AGENTS.md, if it has them, win over this file. T
 - Trap: <what the code does not show at once>
 ```
 
+A criterion names what will be compared: the status code, the route, the exact text the user sees, the order of a list. The checks are written from the criteria by one session and the code by another, and the criteria are all the two share.
+
 `Where to look` is what saves the next session its search: 3-8 lines, names of files and classes, no line numbers. You know the code now; look up what is missing instead of writing "find the right place".
 
 ## 3. Checks before the code

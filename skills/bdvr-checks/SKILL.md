@@ -27,7 +27,8 @@ A check is an sh script run in the task's folder with the project's own tools:
 - exit 0: the behaviour is there; exit 1: it is missing; anything else: the check itself is broken. So guard the setup (`cmd || exit 2`) and end the assertion with `|| { echo "got: $out"; exit 1; }`.
 - Print what you got and what you wanted: the builder sees the last lines when it fails.
 - Leave nothing behind: temporary files go to `$BDV_TMP`; no changes to the database you did not undo.
-- It must run in a fresh worktree of the project, where only committed files exist.
+- It must run in a fresh worktree of the project, where only committed files exist, and finish within five minutes: a slower check counts as broken.
+- Behaviour that needs the project's test helpers: the check writes a test file of the project's framework into the tree, removes it with `trap 'rm -f "$f"' EXIT`, and runs it with the project's command for one test file. Exit 2 when the runner printed no verdict (it did not start), 1 when a test failed.
 
 ```sh
 bdvr accept add <id> --what "a second use of a coupon is refused" <<'SH'

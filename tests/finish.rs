@@ -847,3 +847,13 @@ fn a_check_that_left_new_files_is_not_recorded() {
     assert!(matches!(p.finish(), Err(Flaw::Moved { .. })));
     assert_eq!(p.runs(), 2);
 }
+
+#[test]
+fn a_check_that_reads_the_task_variables_is_not_reused() {
+    let script = "[ -n \"$BDV_TASK\" ] && echo быстрая";
+    let p = Project::counted(script, script);
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    p.whole();
+    assert_eq!(p.runs(), 2, "без переменной та же команда проверяет другое");
+}

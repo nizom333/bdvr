@@ -228,7 +228,10 @@ impl Finish {
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
     fn check(&self, work: &Work, script: &str, at: &Path, out: &dyn Outside) -> Result<(), Flaw> {
-        let proof = work.clean_tree(at)?.map(|tree| Proof { tree, script: script.to_owned() });
+        // Скрипт, читающий BDV_TASK или BDV_INTO, при том же тексте проверяет разное: полный
+        // прогон этих переменных не получает. Такую проверку не записываем и не вспоминаем.
+        let tree = if script.contains("BDV_") { None } else { work.clean_tree(at)? };
+        let proof = tree.map(|tree| Proof { tree, script: script.to_owned() });
         if let Some(done) = proof.as_ref().and_then(|p| out.proven(p)) {
             out.say(&again("проверка проекта", &done));
             return Ok(());

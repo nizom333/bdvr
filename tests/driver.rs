@@ -63,6 +63,8 @@ struct Fake {
     tasks_fail: std::ops::Range<i64>,
     /// claude запускает сессию, но не успевает ответить.
     slow_launch: bool,
+    /// С этой секунды первое чтение задач длится час: закрыли крышку.
+    nap: Option<i64>,
     /// Что найдут ближайшие проверки; дальше работа проходит.
     flaws: Vec<Flaw>,
     /// Идущие проверки.
@@ -105,6 +107,7 @@ impl Fake {
             awake: false,
             tasks_fail: 0..0,
             slow_launch: false,
+            nap: None,
             flaws: Vec::new(),
             checking: Vec::new(),
             checks: 0,
@@ -182,6 +185,10 @@ impl World for Fake {
     fn tasks(&mut self) -> Result<Vec<Issue>> {
         if self.tasks_fail.contains(&self.secs()) {
             bail!("bd не отвечает");
+        }
+        if self.nap.is_some_and(|at| self.secs() >= at) {
+            self.nap = None;
+            self.now += SignedDuration::from_hours(1);
         }
         Ok(self.issues.clone())
     }
@@ -464,6 +471,25 @@ fn says_when_a_session_goes_quiet_then_gives_its_place() {
     let said = |what: &str| w.said.iter().filter(|s| s.contains(what)).count();
     assert_eq!((said("полчаса ничего не пишет"), said("час ничего не пишет")), (1, 1), "{:?}", w.said);
     assert!(!w.retired.contains(&"s0".into()), "вдруг там долгая команда");
+}
+
+#[test]
+fn sleep_during_a_read_is_not_silence() {
+    let mut w = Fake::new(&[Plan::Hangs]);
+    w.nap = Some(600);
+    w.demands = vec![(4500, Demand::Stop)];
+    let (_, q) = w.run(1);
+    assert!(!w.said.iter().any(|s| s.contains("ничего не пишет")), "{:?}", w.said);
+    assert!(q.stuck.is_empty());
+}
+
+#[test]
+fn dropped_quiet_task_stops_its_session() {
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    w.demands = vec![(5400, Demand::Drop { issue: "t-0".into() }), (5400, Demand::Stop)];
+    let (_, q) = w.run(1);
+    assert!(q.dropped.contains("t-0"));
+    assert!(w.retired.contains(&"s0".into()), "убранная задача не тратит дальше: {:?}", w.said);
 }
 
 #[test]

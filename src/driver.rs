@@ -239,8 +239,16 @@ impl Eyes {
         }
     }
 
+    /// Вызов, начатый в `since`, длился дольше минуты: компьютер мог уснуть и посреди него.
+    fn woke(&mut self, world: &impl World, since: Timestamp) {
+        if world.now().duration_since(since) >= SLEPT {
+            self.awake = world.now();
+        }
+    }
+
     fn read_tasks(&mut self, world: &mut impl World) -> bool {
         let (at, answer) = (world.now(), world.tasks());
+        self.woke(world, at);
         let Some(issues) = self.heard(world, "задачи", answer) else { return false };
         self.forest = Forest::new(issues);
         self.tasks_at = at;
@@ -250,6 +258,7 @@ impl Eyes {
     fn read_agents(&mut self, world: &mut impl World) {
         self.agents_at = world.now();
         let answer = world.agents();
+        self.woke(world, self.agents_at);
         self.agents = self.heard(world, "сессии", answer);
     }
 
@@ -292,6 +301,7 @@ impl Eyes {
     fn read_limits(&mut self, world: &mut impl World) {
         self.limits_at = world.now();
         let answer = world.limits();
+        self.woke(world, self.limits_at);
         // Не узнали — запускать можно: настоящий отказ виден в журнале сессии.
         self.limits = self.heard(world, "лимиты", answer).unwrap_or_default();
     }
@@ -342,12 +352,19 @@ impl Eyes {
                     }
                 }
                 Demand::Drop { issue } => {
+                    // Молчащую и ждущую ответа очередь держит живыми нарочно: убранной это не нужно.
+                    let kept = engine.queue().parked(&issue).and_then(|p| p.session.clone());
                     let text = match (engine.toggle_drop(&issue), engine.queue().dropped.contains(&issue)) {
                         (false, _) => "осталась в очереди: её сейчас делает агент",
                         (true, true) => "убрана из очереди",
                         (true, false) => "снова в очереди",
                     };
                     world.say(Some(&issue), text);
+                    if let Some(session) = kept.filter(|_| engine.queue().dropped.contains(&issue))
+                        && let Err(e) = world.retire(&session)
+                    {
+                        world.say(Some(&issue), &format!("{e:#}"));
+                    }
                 }
             }
             // Сначала дело, потом снятие: упавшая посреди очередь выполнит его ещё раз.
@@ -472,7 +489,9 @@ impl Eyes {
         let sessions = before.jobs.iter().map(|j| (&j.issue, &j.session));
         for (issue, session) in sessions.chain(before.parked.iter().map(|p| (&p.issue, &p.session))) {
             let Some(session) = session else { continue };
-            if !after.done.contains(issue) || before.done.contains(issue) {
+            // Открытую заново и сделанную снова список сделанных называет второй раз.
+            let times = |q: &Queue| q.done.iter().filter(|d| *d == issue).count();
+            if times(after) <= times(before) {
                 continue;
             }
             let mut closed = world.finished(issue, session);

@@ -377,6 +377,7 @@ fn silent_session_gives_its_place_but_not_after_sleep() {
     let woke = pulse(now + QUIET, None, 0);
     e.step(&with(view(&f, now + QUIET, 1), "qa", woke));
     assert_eq!(jobs(&e), ["b", "a"], "снова пишет: взяли обратно");
+    assert!(e.queue().stuck.is_empty(), "вернувшаяся не застряла: следующая застрявшая будет первой");
 }
 
 #[test]

@@ -646,6 +646,7 @@ impl Engine {
             _ => false,
         };
         if is.closed() || came_back {
+            self.queue.stuck.remove(&p.issue);
             return self.unpark(p, v.now, false);
         }
         // Проверке лимит подписки не нужен.

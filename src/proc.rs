@@ -121,7 +121,7 @@ pub fn stoppable(c: &Cmd, log: &Path, stop: &AtomicBool) -> Result<Option<i32>> 
         }
         let stopped = stop.load(Ordering::SeqCst);
         if stopped || Instant::now() >= deadline {
-            end_group(&mut child)?;
+            end_group(&mut child, GRACE)?;
             if stopped {
                 break Err(anyhow::anyhow!("{} остановлен", c.program));
             }
@@ -170,12 +170,15 @@ fn code(status: ExitStatus) -> i32 {
 /// Сколько ждать, пока остановленная программа уберёт за собой: стенды Docker снимают её trap.
 const GRACE: Duration = Duration::from_secs(30);
 
+/// То же для команды, не ответившей в срок: `claude` и `bd` стендов не снимают, а очередь их ждёт.
+const SHORT_GRACE: Duration = Duration::from_secs(2);
+
 /// Просит всю группу закончить, а не успевшую — убивает.
-fn end_group(child: &mut std::process::Child) -> Result<()> {
+fn end_group(child: &mut std::process::Child, grace: Duration) -> Result<()> {
     let group = format!("-{}", child.id());
     let signal = |s: &str| Command::new("kill").args([s, "--", &group]).stderr(Stdio::null()).status();
     signal("-TERM")?;
-    let until = Instant::now() + GRACE;
+    let until = Instant::now() + grace;
     while child.try_wait()?.is_none() && Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
@@ -194,7 +197,8 @@ pub fn output(c: &Cmd) -> Result<Done> {
 pub fn fed(c: &Cmd, input: Option<String>) -> Result<Done> {
     let mut cmd = c.command();
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Своя группа: по сроку вместе с программой снимается всё, что она запустила.
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = cmd.spawn().with_context(|| format!("не запускается {}", c.program))?;
     if let (Some(mut pipe), Some(text)) = (child.stdin.take(), input) {
         // В своём потоке: программа может начать отвечать, не дочитав. Не дочитала — её дело.
@@ -208,8 +212,7 @@ pub fn fed(c: &Cmd, input: Option<String>) -> Result<Done> {
             break status;
         }
         if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
+            end_group(&mut child, SHORT_GRACE)?;
             bail!("{} не ответила за {} с", c.program, c.timeout.as_secs());
         }
         thread::sleep(Duration::from_millis(10));
@@ -283,6 +286,42 @@ mod tests {
         assert!(!reaper.join().unwrap().unwrap().success());
         assert!(mark.exists(), "свои trap он успел выполнить");
         assert!(!end_orphan(&log, "final.sh").unwrap(), "файла больше нет");
+    }
+
+    fn sh(dir: &Path, script: &str, timeout: u64) -> Cmd {
+        Cmd {
+            program: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: Vec::new(),
+            dir: dir.to_owned(),
+            timeout: Duration::from_secs(timeout),
+        }
+    }
+
+    #[test]
+    fn late_command_is_ended_with_its_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        // Потомок TERM не слушает: его снимает только KILL.
+        let script = "trap 'echo да > убрано; exit 1' TERM; (trap '' TERM; exec sleep 30) & echo $! > pid; wait";
+        let since = Instant::now();
+        let error = output(&sh(dir.path(), script, 1)).unwrap_err();
+        assert_eq!(error.to_string(), "sh не ответила за 1 с");
+        assert!(since.elapsed() < Duration::from_secs(10), "долгий срок стендов здесь не годится");
+        assert!(dir.path().join("убрано").exists(), "сначала просят закончить");
+        let pid: u32 = std::fs::read_to_string(dir.path().join("pid")).unwrap().trim().parse().unwrap();
+        // Убитого сироту система убирает не сразу.
+        let killed = Instant::now();
+        while alive(pid) && killed.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "потомок пережил срок");
+    }
+
+    #[test]
+    fn answer_in_time_comes_with_its_code_and_both_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let done = fed(&sh(dir.path(), "cat; echo беда >&2; exit 3", 30), Some("ответ\n".into())).unwrap();
+        assert_eq!((done.code, done.out.as_str(), done.err.as_str()), (Some(3), "ответ\n", "беда\n"));
     }
 
     #[test]

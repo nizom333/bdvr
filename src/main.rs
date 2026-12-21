@@ -412,7 +412,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 /// Папка проекта, в которой бы ни запустили: доска очереди названа по ней, и из подпапки видна
-/// та же очередь. Ближайшая сверху с `.beads`, но не выше корня git; без неё — корень git.
+/// та же очередь. Ближайшая сверху с `.beads`, но не выше корня git; без неё — корень git;
+/// вне git — эта папка.
 fn project_root(here: &Path) -> PathBuf {
     let git = process::Command::new("git").arg("-C").arg(here).args(["rev-parse", "--show-toplevel"]).output();
     let top = git
@@ -421,9 +422,10 @@ fn project_root(here: &Path) -> PathBuf {
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|top| PathBuf::from(top.trim_end()))
         .filter(|top| !top.as_os_str().is_empty());
-    let inside = |a: &Path| top.as_ref().is_none_or(|top| a.starts_with(top));
-    let beads = here.ancestors().take_while(|a| inside(a)).find(|a| a.join(".beads").is_dir());
-    beads.map(Path::to_owned).or(top).unwrap_or_else(|| here.to_owned())
+    // Без git — эта папка как есть: выше неё может лежать чужое.
+    let Some(top) = top else { return here.to_owned() };
+    let beads = here.ancestors().take_while(|a| a.starts_with(&top)).find(|a| a.join(".beads").is_dir());
+    beads.map_or(top, Path::to_owned)
 }
 
 /// Передаёт поручение очереди; если её никто не ведёт — она прочтёт его, когда продолжится.

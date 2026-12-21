@@ -37,6 +37,8 @@ enum Plan {
     Limited,
     /// Пишет одну запись и молчит.
     Hangs,
+    /// Говорит READY и кончает ход, а список Claude Code так и держит её занятой.
+    ReadyBusy,
 }
 
 struct Fake {
@@ -134,7 +136,7 @@ impl Fake {
                 Plan::Closes => true,
                 Plan::ClosesWhenWoken => self.wakes > 0,
                 Plan::ClosesAfterRetry => self.wakes > MAX_NUDGES as usize,
-                Plan::NeverCloses | Plan::Ready => false,
+                Plan::NeverCloses | Plan::Ready | Plan::ReadyBusy => false,
                 Plan::Asks => age >= SignedDuration::from_mins(5),
                 Plan::Questions => self.words.iter().any(|w| matches!(w, Words::Answer(_) | Words::Hint)),
                 Plan::Limited => self.words.contains(&Words::Halted),
@@ -155,6 +157,10 @@ impl Fake {
                         agent.id.clone(),
                         Pulse { last: self.now, halt: None, micros: 0, ready: true, ended: true },
                     );
+                }
+                Plan::ReadyBusy => {
+                    let ended = Pulse { last: self.now, halt: None, micros: 0, ready: true, ended: true };
+                    self.pulses.entry(agent.id.clone()).or_insert(ended);
                 }
                 Plan::Asks => (agent.state, agent.waiting_for) = ("blocked".into(), "permission prompt".into()),
                 Plan::Limited => {
@@ -378,6 +384,12 @@ fn work_waits_for_the_security_review_of_its_commit() {
     assert_eq!(w.run(1).0, Outcome::Finished);
     assert!((120..145).contains(&w.secs()), "{}", w.secs());
     assert_eq!((w.checks, w.wakes), (1, 0));
+
+    // Список держит законченную сессию занятой: её проверку безопасности всё равно ждут.
+    let mut w = Fake::new(&[Plan::ReadyBusy]);
+    w.guard = Some((180, false));
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert_eq!((w.checks, waits(&w)), (1, 1), "{:?}", w.said);
 
     // Хук разбудил сессию посреди проверки: ждём той же, второй строки о ней нет.
     let mut w = Fake::new(&[Plan::Ready]);

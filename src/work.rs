@@ -535,7 +535,7 @@ fn is_settings(path: &str) -> bool {
 fn skips(line: &str, path: &str) -> bool {
     let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
     let known = LANGS.iter().any(|(_, exts)| exts.contains(&ext));
-    let ours = |marker: &&&str| !known || lang(marker).contains(&ext);
+    let ours = |marker: &&&str| !known || langs(marker).iter().any(|l| exts(l).contains(&ext));
     let word = |at: usize| !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
     let reason = |rest: &str| {
         rest.starts_with(['\'', '"', '`', ')']) || ["fn", "function", "static"].iter().any(|w| rest.starts_with(w))
@@ -555,17 +555,23 @@ const LANGS: [(&str, &[&str]); 6] = [
     ("js", &["js", "jsx", "ts", "tsx", "mjs", "cjs", "vue", "svelte"]),
 ];
 
-/// Расширения файлов, где пишут такой пропуск.
-fn lang(marker: &str) -> &'static [&'static str] {
-    let name = match marker {
-        "#[ignore" => "rust",
-        "t.Skip(" | "t.Skipf(" | "t.SkipNow(" => "go",
-        "self.skipTest(" | "@pytest.mark.skip" | "@pytest.mark.xfail" => "python",
-        "@Disabled" => "jvm",
-        "markTestSkipped" | "markTestIncomplete" | "->todo(" | "->only(" | "->skip(" => "php",
-        _ => "js",
-    };
-    LANGS.iter().find(|(n, _)| *n == name).map_or(&[], |(_, exts)| exts)
+/// На каких языках так пропускают тест. `.skip(` — и в Python: `pytest.skip("…")`, `@unittest.skip("…")`.
+fn langs(marker: &str) -> &'static [&'static str] {
+    match marker {
+        "#[ignore" => &["rust"],
+        "t.Skip(" | "t.Skipf(" | "t.SkipNow(" => &["go"],
+        "self.skipTest(" | "@pytest.mark.skip" | "@pytest.mark.xfail" => &["python"],
+        "@Disabled" => &["jvm"],
+        "markTestSkipped" | "markTestIncomplete" | "->todo(" | "->only(" | "->skip(" => &["php"],
+        ".skip(" => &["js", "python"],
+        // Новый маркер без языка считается везде: лишний вопрос лучше пропущенного теста.
+        ".todo(" | ".only(" | ".skip.each(" | "xit(" | "xtest(" | "xdescribe(" | "fit(" | "fdescribe(" => &["js"],
+        _ => &["rust", "go", "python", "jvm", "php", "js"],
+    }
+}
+
+fn exts(lang: &str) -> &'static [&'static str] {
+    LANGS.iter().find(|(n, _)| *n == lang).map_or(&[], |(_, exts)| exts)
 }
 
 /// Объявляет ли строка тест. Закомментированная — нет: так тест тоже выключают.

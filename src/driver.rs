@@ -282,7 +282,9 @@ impl Eyes {
         for job in &queue.jobs {
             let mine = |a: &&Agent| Some(&a.id) == job.session.as_ref();
             let Some(agent) = self.agents.iter().flatten().find(mine).cloned() else { continue };
-            if agent.state() != State::Done {
+            // Законченный по журналу ход движок проверяет и при «занятой» в списке: ждать надо и её.
+            let ended = self.pulses.get(&agent.id).is_some_and(|p| p.ready && p.ended);
+            if agent.state() != State::Done && !ended {
                 // Хук проверки будит сессию, а проверка та же: забытая, она прозвучала бы снова.
                 if let Some(guard) = self.guards.remove(&agent.id) {
                     guards.insert(agent.id, guard);

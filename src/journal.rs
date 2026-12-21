@@ -206,6 +206,8 @@ pub struct Journal {
     returned: HashSet<String>,
     /// После скольких запросов сжимали контекст.
     compacted: Vec<u32>,
+    /// С чего начался первый ход: сессия могла сменить прежнюю ради исправлений.
+    start: Cause,
     /// Начала ходов после запуска.
     turns: Vec<Began>,
     /// Когда сессия сделала последний запрос: от него остывает кеш.
@@ -353,15 +355,19 @@ impl Journal {
     /// Начинает новый ход, если запись — слова сессии или сжатие контекста. Результаты
     /// инструментов тоже приходят от `user`, но ход начинает только текст.
     fn turn(&mut self, at: Timestamp, r: &Value) {
-        // Всё до первого запроса — это запуск.
-        if self.asked.is_empty() {
-            return;
-        }
         let content = &r["message"]["content"];
         let text = content
             .as_str()
             .or_else(|| content.as_array()?.iter().find(|p| p["type"] == "text")?["text"].as_str())
             .unwrap_or_default();
+        // Всё до первого запроса — это запуск.
+        if self.asked.is_empty() {
+            if let Some((cause, handed)) = words::took_over(text) {
+                self.start = cause;
+                self.handed = handed;
+            }
+            return;
+        }
         let from = self.asked.len();
         if r["isCompactSummary"] == true {
             match self.turns.last_mut() {
@@ -545,7 +551,7 @@ impl Journal {
 
     /// `all` — расход запросов `asked` по порядку.
     fn turns(&self, all: &[Spend], misses: &[(usize, Spend)]) -> Vec<Turn> {
-        let start = Began { cause: Cause::Start, from: 0, pause: None, compacted: false };
+        let start = Began { cause: self.start, from: 0, pause: None, compacted: false };
         let began: Vec<Began> = std::iter::once(start).chain(self.turns.iter().copied()).collect();
         let ends = began.iter().skip(1).map(|b| b.from).chain([all.len()]);
         began

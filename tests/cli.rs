@@ -116,7 +116,13 @@ case "$*" in *--advisor*) advised=',"iterations":[{"type":"advisor_message","mod
 p="$HOME/.claude/projects/p"
 mkdir -p "$p"
 now=$(date -u -v+1S +%FT%TZ 2>/dev/null || date -u -d +1sec +%FT%TZ)
-cat > "$p/$sid-full.jsonl" <<END
+# Задание сменившей сессии — первой строкой журнала, как у настоящей.
+: > "$p/$sid-full.jsonl"
+if [ "$first" != "$last" ]; then
+  said=$(printf '%s' "$last" | sed 's/\\/\\\\/g;s/"/\\"/g' | awk '{printf "%s\\n", $0}')
+  printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"$now\",\"message\":{\"content\":\"$said\"}}" > "$p/$sid-full.jsonl"
+fi
+cat >> "$p/$sid-full.jsonl" <<END
 {"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30$advised}}}
 {"type":"assistant","timestamp":"$now","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id$ready"}]}}
 END
@@ -313,6 +319,8 @@ fn big_session_is_replaced_by_a_new_one_for_the_fixes() {
     assert_eq!(s.git(&["show", "rel-integration:shop-2.txt"]), "shop-2\nshop-2\n", "та же ветка");
     let spend = text(&s.run(&["spend", "shop-2"]));
     assert!(spend.contains("сессия sshop-2") && spend.contains("сессия rshop-2"), "{spend}");
+    assert!(spend.contains("ход 1 (возврат: замечания ревью)"), "{spend}");
+    assert!(said.contains("возвраты 1,0 млн"), "итог задачи: {said}");
 }
 
 #[test]

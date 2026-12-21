@@ -246,6 +246,8 @@ impl Finish {
                 Answer::Works => {}
                 Answer::Missing => missing.push(said("")),
                 Answer::Broken(code) => broken.push(said(&format!(" ({}: {})", c.name, verdict(code)))),
+                // Тоже к человеку: верить такой проверке нельзя, а чинить её агенту не дают.
+                Answer::Changed => broken.push(crate::words::accept_changed(&c.name)),
             }
         }
         let passed = checks.len() - missing.len() - broken.len();

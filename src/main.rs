@@ -565,7 +565,8 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
                 println!("no checks");
             }
             for c in checks {
-                println!("{}  {}\n    {}", c.name, c.what, c.path.display());
+                let mark = if c.changed() { words::ACCEPT_CHANGED_MARK } else { "" };
+                println!("{}  {}{mark}\n    {}", c.name, c.what, c.path.display());
             }
         }
         AcceptOp::Rm { issue, name } => {
@@ -589,6 +590,7 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
                     Answer::Works => {}
                     Answer::Missing => missing.push(said),
                     Answer::Broken(_) => broken.push(said),
+                    Answer::Changed => broken.push(words::accept_changed(&c.name)),
                 }
             }
             if !broken.is_empty() {

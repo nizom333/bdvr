@@ -73,6 +73,10 @@ pub trait World {
     fn overloaded(&mut self) -> bool;
     /// Не давать компьютеру уснуть — или больше не мешать.
     fn keep_awake(&mut self, on: bool);
+    /// Процесс просят закончиться: Ctrl+C, kill, закрытый терминал.
+    fn interrupted(&self) -> bool {
+        false
+    }
     fn save(&mut self, queue: &Queue) -> Result<()>;
     /// Сказать человеку, что произошло с задачей, а без неё — с очередью.
     fn say(&mut self, issue: Option<&str>, text: &str);
@@ -111,6 +115,8 @@ pub enum Outcome {
     Paused,
     /// Человек велел забыть очередь.
     Stopped,
+    /// Процесс прервали, а очередь осталась: её продолжит resume.
+    Interrupted,
 }
 
 /// Ведёт очередь, пока она не закончится. Сбой чтения её не останавливает: она работает по
@@ -121,6 +127,9 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
     // Появилась новая задача, а список задач ещё прежний.
     let mut stale = false;
     loop {
+        if world.interrupted() {
+            return Ok(Outcome::Interrupted);
+        }
         if eyes.obey(engine, world, &mut opt)? {
             return Ok(Outcome::Stopped);
         }

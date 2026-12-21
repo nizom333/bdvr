@@ -435,6 +435,23 @@ fn stop_waits_for_the_check_that_merges() {
 }
 
 #[test]
+fn killed_queue_finishes_its_check_and_stays() {
+    let s = Stand::new("term_mid_check");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("check"), "sleep 3\n").unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["log"], "проверяю и вливаю");
+    Command::new("kill").args(["-TERM", &queue.id().to_string()]).status().unwrap();
+    assert_eq!(queue.wait().unwrap().code(), Some(130));
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("жду конца проверки shop-1") && log.contains("shop-1: влита"), "{log}");
+    assert!(!text(&s.run(&["status"])).contains("очереди нет"), "очередь не забыта: её продолжат resume");
+}
+
+#[test]
 fn does_not_start_beside_bdv() {
     let s = Stand::new("beside_bdv");
     s.file("bin/bdv", "#!/bin/sh\necho '{\"queue\":{\"state\":\"running\"}}'\n");

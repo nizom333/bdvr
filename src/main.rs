@@ -9,6 +9,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -40,6 +42,9 @@ use serde::{Deserialize, Serialize};
 
 /// Код выхода очереди, которая ждёт человека.
 const WAITS: u8 = 3;
+
+/// Код выхода прерванной очереди: как у оболочки после Ctrl+C.
+const INTERRUPTED: u8 = 130;
 
 /// Запись доски: как вести очередь.
 const HOW: &str = "how";
@@ -478,6 +483,11 @@ fn start_in_background(project: &Path, board: &Board) -> Result<Option<(u8, Stri
 
 fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<ExitCode> {
     world.save(engine.queue())?;
+    // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу.
+    for signal in [SIGINT, SIGTERM, SIGHUP] {
+        signal_hook::flag::register_conditional_shutdown(signal, INTERRUPTED.into(), Arc::clone(&world.signal))?;
+        signal_hook::flag::register(signal, Arc::clone(&world.signal))?;
+    }
     let opt = Options {
         parallel: how.parallel.into(),
         ask: how.ask,
@@ -507,6 +517,11 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
             ExitCode::SUCCESS
         }
         Outcome::Paused => ExitCode::from(WAITS),
+        Outcome::Interrupted => {
+            world.wind_down();
+            world.say(None, "очередь прервана; продолжить: bdvr resume");
+            ExitCode::from(INTERRUPTED)
+        }
     })
 }
 
@@ -827,6 +842,8 @@ struct Real {
     whole: Final,
     /// Останавливает полный прогон.
     halt: Arc<AtomicBool>,
+    /// Пришёл SIGINT, SIGTERM или SIGHUP.
+    signal: Arc<AtomicBool>,
 }
 
 impl Real {
@@ -861,6 +878,7 @@ impl Real {
             news: mpsc::channel(),
             whole: Final::default(),
             halt: Arc::default(),
+            signal: Arc::default(),
         })
     }
 
@@ -1239,6 +1257,10 @@ impl World for Real {
         measure(&self.board, &self.claude, session, None)?;
         self.journals.remove(session);
         self.claude.stop(session)
+    }
+
+    fn interrupted(&self) -> bool {
+        self.signal.load(Ordering::SeqCst)
     }
 
     fn keep_awake(&mut self, on: bool) {

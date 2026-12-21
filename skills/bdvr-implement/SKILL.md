@@ -38,6 +38,18 @@ Run tests, linters and builds quietly: the full output goes to a file, you see t
 
 `<id>` is your task: sessions of one queue run side by side and would overwrite a shared log. Only when it failed: `grep -n -E "FAIL|Error|error:" "${TMPDIR:-/tmp}/check-<id>.log" | head -20`, then the lines around the first hit. A passing run needs no reading: its output would be paid for again on every later request.
 
+A run that may take longer than four minutes goes to the background, and you wait for it in steps. Five minutes without a request and the next one pays for the whole context again at full price; a waiting step only reads it from the cache.
+
+```sh
+L="${TMPDIR:-/tmp}/check-<id>.log"; ( <command> > "$L" 2>&1; echo "exit $?" >> "$L" ) > /dev/null 2>&1 &
+```
+
+```sh
+L="${TMPDIR:-/tmp}/check-<id>.log"; i=0; until grep -q '^exit ' "$L" || [ $i -ge 48 ]; do sleep 5; i=$((i+1)); done; tail -n 5 "$L"
+```
+
+Give the second command a Bash timeout of 250000 and repeat it until the log ends with `exit`. Do not end your turn to wait for a notification: that wait is the pause.
+
 Done when, for every acceptance criterion, you can name the command whose output shows it. The criteria name the awkward cases (empty, repeated, someone else's access); those count too.
 
 Something fails: fix it here, in this session, which already holds the code. The task's acceptance checks were written before your code, and you do not read or edit them. Under a queue it runs them after READY and sends a failure back to you; without a queue, run `bdv accept run <id>` before `bd close` (exit code 3: fix and run again, 4: a person decides). The same thing fails three times: stop guessing, record what you tried as a `QUESTION:` comment.

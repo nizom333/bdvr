@@ -427,12 +427,17 @@ fn every_known_settings_name_is_guarded_and_cannot_be_hidden() {
 fn check_settings_are_recognised_in_any_letter_case() {
     let p = Project::new();
     // На macOS инструмент откроет такой файл вместо phpunit.xml.
-    p.task(&[("PHPUnit.XML", "x\n"), (".GitHub/Workflows/ci.yml", "x\n")]);
+    // Длинную «ſ» macOS тоже считает буквой «s».
+    p.task(&[("PHPUnit.XML", "x\n"), (".GitHub/Workflows/ci.yml", "x\n"), ("php\u{17f}tan.neon", "x\n")]);
     let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
     tests.sort();
     assert_eq!(
         tests,
-        [".GitHub/Workflows/ci.yml: изменены настройки проверок", "PHPUnit.XML: изменены настройки проверок"]
+        [
+            ".GitHub/Workflows/ci.yml: изменены настройки проверок",
+            "PHPUnit.XML: изменены настройки проверок",
+            "php\u{17f}tan.neon: изменены настройки проверок",
+        ]
     );
 }
 

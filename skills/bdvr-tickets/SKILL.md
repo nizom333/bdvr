@@ -1,56 +1,51 @@
 ---
 name: bdvr-tickets
-description: Split an agreed spec (a beads epic) into a few large tasks, each ready for a fresh agent session.
+description: Split an agreed spec (a beads epic) into a few tasks, each ready for a fresh agent session.
 disable-model-invocation: true
 ---
 
 # Tickets
 
-Spec: $ARGUMENTS. Not in this conversation yet: read it with `bd show <id>`.
+Spec: $ARGUMENTS. Not in this conversation yet: `bd show <id>`.
 
 ## 1. Cut
 
-Every task pays for its own start, reading, tests, review and merge. So cut **as few as possible: usually 2-5**.
+- As few as possible, usually 2-5: every task pays for its own start, reading and checks.
+- Each works by itself, from the database to the screen, and can be accepted on its own.
+- One session's work: at most six acceptance criteria and one module. A title joined with "and" is two tasks.
+- Two tasks that touch the same files one after another are one task. An edge (`bd dep add <task> --blocked-by <blocker>`) only where one cannot start without the other; tasks without edges run in parallel.
+- A database schema or a new seam in the architecture is agreed with the user now, before any code: write the decision into the epic. A small task needs no plan beyond its criteria.
+- A choice the code does not answer is a question to the user. If it can wait, make it a task with the label `ready-for-human` that blocks the ones that need it.
 
-- Split only where a part can be accepted on its own and the whole does not fit one session (about 150k tokens of context).
-- Each task goes through all layers, from the database to the screen, and works by itself. "First all the tables, then the whole API" is not a split.
-- A task is one session's work: at most about six acceptance criteria and one module. More than that, or a title that joins several things with "and" or commas, is several tasks: split it along the things it names. An oversized task fills the session's context, which is then compacted and paid for again: the two tasks of this size in one real epic (11 criteria over two modules; "buttons, product cards, photos and phone") were compacted two and three times and cost 2-4 times the others.
-- Two tasks that touch the same files one after another are one task.
-- An edge (`bd dep add <task> --blocked-by <blocker>`) only where the task cannot start without the other's result. Tasks without edges run in parallel, so they must not edit the same files.
+Two labels:
 
-Show a table: number, task, what can be shown when it is done, what it waits for, complexity, risk.
+- `complexity:simple`: you can name the files and the change now, and there is an example to follow. `complexity:hard`: the approach has to be found. Everything else is `complexity:medium`. It picks the model, and a failed task does not move to a stronger one: when unsure, rate higher.
+- `risk:high`: a mistake could let someone see or do what they must not, lose data, or charge the wrong money. Judge by what the task changes, not by its topic. The queue shows this code to the user before the spec is merged.
 
-Complexity decides the model that builds the task, so rate it honestly: `complexity:simple` — you can name the files and the change before you start, and the code has an example to follow; `complexity:hard` — the approach has to be found (a new seam, a migration of live data, concurrency, an API the project has not used, a bug with an unknown cause); the rest is `complexity:medium`. The topic alone does not make a task hard: payment or access code changed by an existing pattern is medium. The queue does not move a failed task to a stronger model: a task rated lower than it is stays on the cheap one and ends up waiting for a person, while one rated higher only costs more. When unsure, rate higher.
-
-Risk is a separate label, whatever the complexity: add `risk:high` when a mistake in the code the task changes can let someone see or do what they must not, lose or damage data, or charge or promise the wrong money. That is sign-in, access rights, tokens and limits against abuse; prices, payments, discounts and totals; migrations of existing data and deleting data; code that runs on someone else's page or answers requests without sign-in. Judge by what the task changes: a text or a layout beside such code is not risky. The queue has a `risk:high` task reviewed by a second model before the merge even when it is simple; in one real epic such reviews found defects in medium tasks that had passed their own tests. No label means "not rated yet", and the queue then rates the task itself.
-
-Ask what to merge. Create the tasks once the user agrees.
+Show a table: number, task, what can be shown when it is done, what it waits for, complexity, risk. Create the tasks once the user agrees.
 
 ## 2. Create
 
-The task rules in the project's AGENTS.md, if it has them, win over this file. The body of each task:
+Rules for tasks in the project's AGENTS.md win over this file.
 
 ```markdown
 ## What to build
 <what will work for the user, 1-3 sentences>
 
 ## Acceptance criteria
-- [ ] <behaviour that can be checked, and through what: a command, an address, a screen; for speed, size or a limit, the number>
+- [ ] <behaviour and how it is seen: the command, the route, the status code, the exact text>
 
 ## Where to look
-- Start with: `<path or class>`: <what is there>
-- Example to follow: `<path or class>`, its test `<path>`
-- Docs: <file and section>, if the project has them
-- Evidence, for a bug: <the exact error text, the log lines or the path of a screenshot>
+- Start with: `<path>`: <what is there>
+- Example to follow: `<path>`, its test `<path>`
+- Evidence, for a bug: <exact error text, log lines>
 - Trap: <what the code does not show at once>
 ```
 
-A criterion names what will be compared: the status code, the route, the exact text the user sees, the order of a list. The checks are written from the criteria by one session and the code by another, and the criteria are all the two share.
-
-`Where to look` is what saves the next session its search: 3-8 lines, names of files and classes, no line numbers. You know the code now; look up what is missing instead of writing "find the right place".
+`Where to look` saves the next session its search: 3-8 lines, real paths, no line numbers. Look up what is missing now, while you know the code.
 
 ## 3. Checks before the code
 
-You know the code and have not seen the solution: the right moment to say how each task will be accepted. For every task that is not `complexity:simple`, and for every `risk:high` task, read `${CLAUDE_SKILL_DIR}/../bdvr-checks/SKILL.md` and write its acceptance checks; in that file `$ARGUMENTS` is the task you write them for.
+For every task that is not `complexity:simple`, and every `risk:high` one, read `${CLAUDE_SKILL_DIR}/../bdvr-checks/SKILL.md` and write its acceptance checks; `$ARGUMENTS` there is that task.
 
-Done when every task has acceptance criteria, `Where to look` and its complexity label, and `bdvr accept list` shows the tasks that got checks.
+Done when every task has criteria, `Where to look` and a complexity label, and `bdvr accept list` shows the checks.

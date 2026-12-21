@@ -534,6 +534,18 @@ fn acceptance_checks_are_kept_by_bdvr_and_old_ones_come_over() {
     let run = s.run(&["accept", "run", "1"]);
     assert_eq!(run.status.code(), Some(3), "{}", text(&run));
     assert!(text(&run).contains("failed: 2 of 2") && text(&run).contains("- поле есть"), "{}", text(&run));
+
+    // Переписанная мимо add не запускается, и в списке это видно.
+    let own = bdvr::accept::dir(&state.join("bdvr/accept"), &project, "shop-1").join("check-1.sh");
+    fs::write(own, "# what: старое поведение\nexit 0\n").unwrap();
+    let list = text(&s.run(&["accept", "list", "shop-1"]));
+    assert!(list.contains("старое поведение  — изменена") && !list.contains("поле есть  —"), "{list}");
+    let run = s.run(&["accept", "run", "shop-1"]);
+    assert_eq!(run.status.code(), Some(4), "{}", text(&run));
+    assert!(text(&run).contains("check-1: проверка изменена после записи"), "{}", text(&run));
+    // Настройка папки тут не поможет: не чинить и перезапускать, а спросить человека.
+    let said = text(&run);
+    assert!(said.contains("QUESTION:") && !said.contains("set it up and run again"), "{said}");
     assert!(text(&s.run(&["accept", "rm", "shop-1", "check-1"])).contains("removed: 1"));
     assert!(text(&s.run(&["accept", "rm", "shop-1"])).contains("removed: 1"));
     let run = s.run(&["accept", "run", "shop-1"]);

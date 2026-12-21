@@ -565,7 +565,8 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
                 println!("no checks");
             }
             for c in checks {
-                println!("{}  {}\n    {}", c.name, c.what, c.path.display());
+                let mark = if c.changed() { words::ACCEPT_CHANGED_MARK } else { "" };
+                println!("{}  {}{mark}\n    {}", c.name, c.what, c.path.display());
             }
         }
         AcceptOp::Rm { issue, name } => {
@@ -576,7 +577,7 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
             let issue = find(project, &issue)?;
             let checks = accept::list(&root, project, &issue)?;
             let env = [("BDV_TASK".to_owned(), bdvr::rules::task_branch(&issue))];
-            let (mut missing, mut broken) = (Vec::new(), Vec::new());
+            let (mut missing, mut broken, mut changed) = (Vec::new(), Vec::new(), Vec::new());
             for c in &checks {
                 // Рядом с самой проверкой: папка своя, а не общая /tmp, где имя можно подложить заранее.
                 let log = accept::dir(&root, project, &issue).join(format!(".{}.run.log", c.name));
@@ -588,11 +589,18 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
                 match answer? {
                     Answer::Works => {}
                     Answer::Missing => missing.push(said),
+                    Answer::Broken(_) if c.changed() => changed.push(words::accept_changed(&c.name)),
                     Answer::Broken(_) => broken.push(said),
                 }
             }
+            // Совет свой у каждой беды: сломанную чинят настройкой папки, изменённую — только человек.
+            if !changed.is_empty() {
+                eprintln!("{}\n{}", words::ACCEPT_CHANGED_RUN, changed.join("\n"));
+            }
             if !broken.is_empty() {
                 eprintln!("{}\n{}", words::ACCEPT_BROKEN_RUN, broken.join("\n"));
+            }
+            if !changed.is_empty() || !broken.is_empty() {
                 return Ok(ExitCode::from(4));
             }
             if !missing.is_empty() {

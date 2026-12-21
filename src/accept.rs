@@ -4,6 +4,9 @@
 //! и это вопрос к человеку. Пишет их `bdvr accept add`, и лежат они в папке состояния bdvr, вне
 //! проекта: тот, кого проверяют, их не правит и не коммитит. Проверки, записанные прежде
 //! `bdv accept add`, переносятся к себе при первом обращении к задаче: от bdv ничего не зависит.
+//!
+//! До файла проверки сессия с Bash всё же дотягивается, поэтому при записи снимается отпечаток
+//! (SHA-256), и скрипт с другим содержимым или вовсе без отпечатка не запускается.
 
 use std::collections::HashMap;
 use std::fs;
@@ -11,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 
 use crate::proc::{self, Cmd};
 
@@ -24,13 +28,17 @@ pub struct Check {
     pub name: String,
     pub what: String,
     pub path: PathBuf,
+    /// Отпечаток, снятый при записи; пусто — записи не было. Читается вместе со списком, до
+    /// запусков: проверка, которая гоняет код задачи, не должна переписать соседнюю вместе с ним.
+    seal: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Works,
     Missing,
-    /// Проверка не смогла проверить; `None` — не уложилась в срок.
+    /// Проверка не смогла проверить; `None` — кода нет: не уложилась в срок или не запускалась,
+    /// потому что файл не тот, что записывали (см. `Check::changed`).
     Broken(Option<i32>),
 }
 
@@ -54,6 +62,7 @@ pub fn list(root: &Path, project: &Path, issue: &str) -> Result<Vec<Check>> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
+    let seals = seals(root, project, issue);
     let mut all = Vec::new();
     for entry in fs::read_dir(&dir).with_context(|| format!("не прочитать {}", dir.display()))? {
         let path = entry?.path();
@@ -64,16 +73,25 @@ pub fn list(root: &Path, project: &Path, issue: &str) -> Result<Vec<Check>> {
         let body = fs::read(&path).with_context(|| format!("не прочитать {}", path.display()))?;
         let body = String::from_utf8_lossy(&body);
         let what = body.lines().next().and_then(|l| l.strip_prefix(WHAT)).unwrap_or(&name).to_owned();
-        all.push(Check { name, what, path });
+        let seal = fs::read_to_string(seals.join(&name)).unwrap_or_default();
+        all.push(Check { name, what, path, seal });
     }
     all.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(all)
 }
 
 impl Check {
+    /// Не тот ли теперь файл, что записывали.
+    pub fn changed(&self) -> bool {
+        fs::read(&self.path).map_or(true, |body| fingerprint(&body) != self.seal)
+    }
+
     /// Запускает проверку в папке `at`; вывод — в `log`. `clean` — это копия задачи, а не папка
     /// человека: оставленные проверкой файлы и правки снимаются, иначе их сочли бы работой задачи.
     pub fn run(&self, at: &Path, env: &[(String, String)], log: &Path, clean: bool) -> Result<Answer> {
+        if self.changed() {
+            return Ok(Answer::Broken(None));
+        }
         let before = untracked(at);
         let tmp = log.with_extension("tmp");
         fs::create_dir_all(&tmp)?;
@@ -120,7 +138,10 @@ fn adopt(root: &Path, project: &Path, issue: &str) -> Result<()> {
     fs::create_dir_all(&to).with_context(|| format!("не создать {}", to.display()))?;
     for from in scripts {
         let name = from.file_name().unwrap_or_default();
-        fs::copy(&from, to.join(name)).with_context(|| format!("не перенести {}", from.display()))?;
+        let body = fs::read(&from).with_context(|| format!("не перенести {}", from.display()))?;
+        fs::write(to.join(name), &body).with_context(|| format!("не перенести {}", from.display()))?;
+        let stem = from.file_stem().unwrap_or_default().to_string_lossy();
+        seal(&seals(root, project, issue), &stem, &fingerprint(&body))?;
     }
     Ok(())
 }
@@ -166,8 +187,11 @@ pub fn add(
     let dir = dir(root, project, issue);
     fs::create_dir_all(&dir).with_context(|| format!("не создать {}", dir.display()))?;
     // Негодная проверка не должна остаться среди годных даже на миг: сначала — под точкой.
-    let draft = Check { name: name.clone(), what: what.clone(), path: dir.join(format!(".{name}.draft")) };
-    fs::write(&draft.path, format!("{WHAT}{what}\n{script}"))?;
+    let body = format!("{WHAT}{what}\n{script}");
+    let print = fingerprint(body.as_bytes());
+    let path = dir.join(format!(".{name}.draft"));
+    let draft = Check { name: name.clone(), what: what.clone(), path, seal: print.clone() };
+    fs::write(&draft.path, body)?;
     let log = dir.join(format!(".{name}.log"));
     let env = [("BDV_TASK".to_owned(), crate::rules::task_branch(issue))];
     let answer = draft.run(at, &env, &log, false);
@@ -179,7 +203,8 @@ pub fn add(
         Ok(Answer::Missing) => {
             let path = dir.join(format!("{name}.sh"));
             fs::rename(&draft.path, &path)?;
-            return Ok(Added::Saved { check: Check { name, what, path }, tail });
+            seal(&seals(root, project, issue), &name, &print)?;
+            return Ok(Added::Saved { check: Check { name, what, path, seal: print }, tail });
         }
         Ok(Answer::Works) => Added::Proves,
         Ok(Answer::Broken(code)) => Added::Broken { code, tail },
@@ -191,12 +216,30 @@ pub fn add(
 
 /// Убирает проверку задачи по имени, а без имени — все. Сколько убрано.
 pub fn remove(root: &Path, project: &Path, issue: &str, name: Option<&str>) -> Result<usize> {
+    let seals = seals(root, project, issue);
     let mut n = 0;
     for c in list(root, project, issue)?.into_iter().filter(|c| name.is_none_or(|name| c.name == name)) {
         fs::remove_file(&c.path).with_context(|| format!("не убрать {}", c.path.display()))?;
+        let _ = fs::remove_file(seals.join(&c.name));
         n += 1;
     }
     Ok(n)
+}
+
+/// Папка отпечатков задачи: та же раскладка, но в соседней папке, не рядом с проверками.
+fn seals(root: &Path, project: &Path, issue: &str) -> PathBuf {
+    dir(&root.with_file_name("accept-seals"), project, issue)
+}
+
+fn seal(seals: &Path, name: &str, print: &str) -> Result<()> {
+    let at = seals.join(name);
+    fs::create_dir_all(seals)
+        .and_then(|()| fs::write(&at, print))
+        .with_context(|| format!("не записать отпечаток {}", at.display()))
+}
+
+fn fingerprint(body: &[u8]) -> String {
+    Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Задачи проекта, у которых есть проверки: свои и ещё не перенесённые из bdv.

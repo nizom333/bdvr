@@ -242,6 +242,8 @@ impl Finish {
             match c.run(at, &self.env(into), &log, into.is_some())? {
                 Answer::Works => {}
                 Answer::Missing => missing.push(said("")),
+                // Тоже к человеку: верить такой проверке нельзя, а чинить её агенту не дают.
+                Answer::Broken(_) if c.changed() => broken.push(crate::words::accept_changed(&c.name)),
                 Answer::Broken(code) => broken.push(said(&format!(" ({}: {})", c.name, verdict(code)))),
             }
         }

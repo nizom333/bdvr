@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Result, bail};
+use bdvr::accept::{self, Added};
 use bdvr::finish::{Finish, Flaw, Outside};
 use bdvr::review::{Finding, Look, Seen, UNSEEN};
 use bdvr::work::Work;
@@ -116,11 +117,23 @@ impl Project {
     }
 
     fn accept(&self, name: &str, body: &str) {
-        // Имя папки считает сама программа: найти её можно, только спросив.
+        // Записать можно только проверку, что сейчас падает: пока нет затвора, она падает.
+        let gate = self.dir.path().join("gate");
+        let _ = fs::remove_file(&gate);
+        let script = format!("[ -e '{}' ] || exit 1\n{body}", gate.display());
         let root = self.dir.path().join("accept");
-        let dir = bdvr::accept::dir(&root, &self.main(), "t-1");
+        let what = format!("{name} работает");
+        let added = accept::add(&root, &self.main(), "t-1", Some(name), &what, &script, &self.main()).unwrap();
+        assert!(matches!(added, Added::Saved { .. }), "{added:?}");
+        fs::write(gate, "").unwrap();
+    }
+
+    /// Пишет файл проверки мимо `add`, как это сделала бы сессия с Bash.
+    fn plant(&self, name: &str, body: &str) {
+        // Имя папки считает сама программа: найти её можно, только спросив.
+        let dir = accept::dir(&self.dir.path().join("accept"), &self.main(), "t-1");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(format!("{name}.sh")), format!("# what: {name} работает\n{body}")).unwrap();
+        fs::write(dir.join(format!("{name}.sh")), body).unwrap();
     }
 
     fn finish(&self) -> Result<(), Flaw> {
@@ -272,22 +285,51 @@ fn project_check_decides_and_the_agent_cannot_change_it() {
 fn acceptance_tells_a_missing_behaviour_from_a_broken_check() {
     let p = Project::new();
     let at = p.task(&[("a.txt", "2\n")]);
-    p.accept("скидка", "echo 5 > left.txt; echo x >> a.txt; echo нет скидки; exit 1\n");
-    p.accept("цена", "grep -q 2 a.txt\n");
+    p.accept("discount", "echo 5 > left.txt; echo x >> a.txt; echo нет скидки; exit 1\n");
+    p.accept("price", "grep -q 2 a.txt\n");
     let Err(Flaw::Accept { what }) = p.finish() else { panic!() };
-    assert_eq!(what, "- скидка работает\nнет скидки");
+    assert_eq!(what, "- discount работает\nнет скидки");
     assert_eq!(p.work().dirty(&at).unwrap(), "", "следов проверки нет");
-    p.accept("скидка", "no-such-command\n");
+    p.accept("discount", "no-such-command\n");
     let Err(flaw @ Flaw::AcceptBroken { .. }) = p.finish() else { panic!() };
     assert!(!flaw.for_agent());
-    p.accept("скидка", "exit 0\n");
+    p.accept("discount", "exit 0\n");
     assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
+fn a_check_changed_after_it_was_written_is_not_run_and_goes_to_a_person() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    p.accept("price", "exit 0\n");
+    let ran = p.dir.path().join("ran");
+    let forged = format!("touch '{}'; exit 0\n", ran.display());
+    let told = |name: &str| {
+        let Err(flaw @ Flaw::AcceptBroken { .. }) = p.finish() else { panic!("{name}") };
+        assert!(!flaw.for_agent());
+        let said = bdvr::words::flaw(&flaw);
+        assert!(said.contains(&format!("{name}: проверка изменена после записи")), "{said}");
+        assert!(!ran.exists(), "скрипт не выполнялся");
+    };
+    p.plant("price", &forged);
+    told("price");
+    // Запись под тем же именем берёт новый отпечаток.
+    p.accept("price", "true\n");
+    p.plant("discount", &forged);
+    told("discount");
+    // Убранная проверка уносит отпечаток: тот же файл, положенный обратно, уже подложен.
+    let root = p.dir.path().join("accept");
+    let file = accept::dir(&root, &p.main(), "t-1").join("price.sh");
+    let written = fs::read_to_string(&file).unwrap();
+    assert_eq!(accept::remove(&root, &p.main(), "t-1", None).unwrap(), 2);
+    p.plant("price", &written);
+    told("price");
 }
 
 #[test]
 fn acceptance_in_the_users_folder_deletes_nothing() {
     let p = Project::new();
-    p.accept("скидка", "echo 5 > mine.txt; exit 0\n");
+    p.accept("discount", "echo 5 > mine.txt; exit 0\n");
     let finish = Finish {
         project: p.main(),
         work: None,
@@ -540,7 +582,7 @@ fn moved_test_is_not_a_deleted_one() {
 fn only_what_was_checked_is_merged() {
     let p = Project::new();
     p.task(&[("a.txt", "2\n")]);
-    p.accept("подмена", "git commit -q --allow-empty -m 'во время проверки'\n");
+    p.accept("swap", "git commit -q --allow-empty -m 'во время проверки'\n");
     assert_eq!(p.finish(), Err(Flaw::Moved { files: String::new() }));
     assert_eq!(p.rel("a.txt"), "1");
 }
@@ -578,7 +620,7 @@ fn finding(what: &str, ours: bool) -> Finding {
 #[test]
 fn someone_else_looks_at_the_work_before_it_is_merged() {
     let p = Project::new();
-    p.accept("цена", "grep -q 2 a.txt\n");
+    p.accept("price", "grep -q 2 a.txt\n");
     let at = p.task(&[("a.txt", "1\n"), ("lock", &"x\n".repeat(50_000))]);
     git(&at, &["rm", "-q", "tests/a_test.sh"]);
     p.commit(&at, &[("tests/a_test.sh", "true\n"), ("b.txt", "б\n")]);

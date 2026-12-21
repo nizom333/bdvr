@@ -564,7 +564,8 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
             let env = [("BDV_TASK".to_owned(), bdvr::rules::task_branch(&issue))];
             let (mut missing, mut broken) = (Vec::new(), Vec::new());
             for c in &checks {
-                let log = std::env::temp_dir().join(format!("bdvr-accept-{}-{}.log", process::id(), c.name));
+                // Рядом с самой проверкой: папка своя, а не общая /tmp, где имя можно подложить заранее.
+                let log = accept::dir(&root, project, &issue).join(format!(".{}.run.log", c.name));
                 let answer = c.run(here, &env, &log, false);
                 let out = fs::read_to_string(&log).unwrap_or_default();
                 let _ = fs::remove_file(&log);

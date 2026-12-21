@@ -153,6 +153,8 @@ impl Stand {
         // Поддельному claude и проверкам нужна эта переменная, а сессия получает только список.
         fs::create_dir_all(s.root.join("project/.bdv")).unwrap();
         s.file("project/.bdv/env", "STAND\n");
+        s.git(&["add", ".bdv/env"]);
+        s.git(&["commit", "-qm", "переменные"]);
         s
     }
 
@@ -213,7 +215,7 @@ fn runs_the_group_to_the_end() {
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
-    assert_eq!(s.git(&["ls-tree", "--name-only", "rel-integration"]), "shop-1.txt\nshop-2.txt\n", "работа влита");
+    assert_eq!(s.git(&["ls-tree", "--name-only", "rel-integration"]), ".bdv\nshop-1.txt\nshop-2.txt\n", "работа влита");
     assert!(!s.git(&["branch"]).contains("shop-") && !s.git(&["worktree", "list"]).contains("shop-"));
     let calls = s.calls();
     assert_eq!(calls.len(), 3, "две задачи и исправление по взгляду со стороны");
@@ -516,8 +518,10 @@ fn session_and_check_get_only_the_listed_variables() {
     let s = Stand::new("environment");
     s.file("project/.bdv/env", "STAND\n# для сборки\nCARGO_HOME\n");
     s.file("project/.bdv/check", "env | cut -d= -f1 > \"$STAND/check-env\"\n");
-    s.git(&["add", ".bdv/check"]);
+    s.git(&["add", ".bdv/env", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
+    // Незакоммиченная строка ничего не добавляет: её могла вписать сама сессия.
+    s.file("project/.bdv/env", "STAND\nCARGO_HOME\nGITHUB_TOKEN\n");
     let passed = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_X", "DOCKER_HOST", "BEADS_DIR", "LC_CTYPE", "CARGO_HOME"];
     let kept = ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "ANTHROPIC_DEFAULT_OPUS_MODEL"];
     let with = |args: &[&str]| {
@@ -529,7 +533,7 @@ fn session_and_check_get_only_the_listed_variables() {
         c.output().unwrap()
     };
     let dry = text(&with(&["run", "--group", "rel", "--dry-run"]));
-    let line = dry.lines().find(|l| l.starts_with("окружение сессии: ")).expect("имена в --dry-run");
+    let line = dry.lines().find(|l| l.starts_with("bdvr передаёт сессии: ")).expect("имена в --dry-run");
     let names: Vec<&str> = line.split_once(": ").unwrap().1.split(", ").collect();
     for name in passed.iter().chain(&["PATH", "HOME", "CLAUDE_CODE_DISABLE_AUTO_MEMORY"]) {
         assert!(names.contains(name), "{name}: {line}");

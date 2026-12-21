@@ -285,6 +285,10 @@ impl Finish {
         let past = self.seen();
         let Some(commit) = past.commit.filter(|_| past.rounds >= review::ROUNDS) else { return };
         match work.touched(tips, &commit) {
+            Ok(files) if files.is_empty() && !past.clean => {
+                let ours = past.findings.iter().filter(|f| f.ours).count();
+                out.say(&format!("влито без правок после последнего взгляда, а он нашёл дефектов: {ours}"));
+            }
             Ok(files) if files.is_empty() => {}
             Ok(files) => {
                 out.say(&format!("после последнего взгляда исправлено, со стороны не смотрели: {}", files.join(", ")));

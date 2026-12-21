@@ -194,7 +194,9 @@ impl Journal {
     /// `helper` — запись субагента: в ленту не идёт, но стоит денег.
     fn take(&mut self, r: &Value, helper: bool) {
         let message = &r["message"];
-        if let Some(usage) = message.get("usage") {
+        // «<synthetic>» — слова самой программы: запроса к модели не было, нули в usage — не расход.
+        let synthetic = message["model"].as_str().is_some_and(|m| m.starts_with('<'));
+        if let Some(usage) = message.get("usage").filter(|_| !synthetic) {
             let id = message["id"].as_str().or(r["uuid"].as_str()).unwrap_or_default();
             self.count(id, message["model"].as_str().unwrap_or_default(), usage);
             if !helper && r["isSidechain"] != true && !self.asked.iter().any(|a| a == id) {

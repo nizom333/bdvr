@@ -267,6 +267,23 @@ fn acceptance_tells_a_missing_behaviour_from_a_broken_check() {
 }
 
 #[test]
+fn acceptance_in_the_users_folder_deletes_nothing() {
+    let p = Project::new();
+    p.accept("скидка", "echo 5 > mine.txt; exit 0\n");
+    let finish = Finish {
+        project: p.main(),
+        work: None,
+        issue: "t-1".into(),
+        accept: p.dir.path().join("accept"),
+        logs: p.dir.path().join("logs"),
+        agreed: Vec::new(),
+        review: false,
+    };
+    assert_eq!(finish.run(&p), Ok(()));
+    assert!(p.main().join("mine.txt").exists(), "папка человека: новый файл может быть его");
+}
+
+#[test]
 fn fewer_tests_need_a_persons_word() {
     let p = Project::new();
     let at = p.task(&[("tests/b_test.php", "$this->markTestSkipped('потом');\n"), ("c.txt", "test.skip(\n")]);
@@ -424,6 +441,19 @@ fn someone_else_looks_at_the_work_before_it_is_merged() {
     let unseen = "после последнего взгляда исправлено, со стороны не смотрели: b.txt";
     assert!(p.said.borrow().iter().any(|s| s == unseen), "{:?}", p.said.borrow());
     assert!(!p.dir.path().join("logs/review.json").exists(), "о следующей работе эта память не говорит");
+}
+
+#[test]
+fn defects_left_after_the_last_look_are_named() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    *p.looks.borrow_mut() = Some(vec![Ok(vec![finding("минус", true)]), Ok(vec![finding("ещё", true)])]);
+    assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
+    p.commit(&at, &[("a.txt", "3\n")]);
+    assert!(matches!(p.finish(), Err(Flaw::Review { .. })));
+    assert_eq!(p.finish(), Ok(()), "третьего взгляда нет");
+    let left = "влито без правок после последнего взгляда, а он нашёл дефектов: 1";
+    assert!(p.said.borrow().iter().any(|s| s == left), "{:?}", p.said.borrow());
 }
 
 #[test]

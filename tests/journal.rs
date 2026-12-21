@@ -215,6 +215,32 @@ fn shows_where_the_requests_went() {
 }
 
 #[test]
+fn words_of_the_program_itself_are_not_requests() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let line = |n: u32, model: &str, written: u64, read: u64| {
+        let usage = json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": written,
+            "cache_read_input_tokens": read});
+        let message = json!({"id": format!("m{n}"), "model": model, "content": [{"type": "text", "text": "…"}],
+            "usage": usage});
+        json!({"type": "assistant", "timestamp": format!("2026-12-20T00:00:{n:02}Z"), "message": message}).to_string()
+            + "\n"
+    };
+    // Такие записи с нулями в журналах ai-getaway: «No response requested.», ошибки API, лимит.
+    for l in [
+        line(1, "claude-sonnet-5-5", 20_000, 0),
+        line(2, "<synthetic>", 0, 0),
+        line(3, "claude-sonnet-5-5", 1_000, 20_000),
+    ] {
+        add(&path, &l);
+    }
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    let s = j.study();
+    assert_eq!((s.all.requests, s.misses), (2, 0));
+}
+
+#[test]
 fn keys_from_commands_are_not_kept() {
     let dir = TempDir::new().unwrap();
     let path = file(&dir, "p");

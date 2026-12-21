@@ -61,8 +61,8 @@ pub fn list(root: &Path, project: &Path, issue: &str) -> Result<Vec<Check>> {
 }
 
 impl Check {
-    /// Запускает проверку в папке `at`; вывод — в `log`. Файлы, которые она оставила, убираются:
-    /// иначе их сочли бы работой задачи. `clean` — папка чистая, и правки проверки снимаются тоже.
+    /// Запускает проверку в папке `at`; вывод — в `log`. `clean` — это копия задачи, а не папка
+    /// человека: оставленные проверкой файлы и правки снимаются, иначе их сочли бы работой задачи.
     pub fn run(&self, at: &Path, env: &[(String, String)], log: &Path, clean: bool) -> Result<Answer> {
         let before = untracked(at);
         let tmp = log.with_extension("tmp");
@@ -76,10 +76,10 @@ impl Check {
             timeout: ONE,
         };
         let code = proc::logged(&cmd, log);
-        for left in untracked(at).iter().filter(|f| !before.contains(f)) {
-            let _ = fs::remove_file(at.join(left));
-        }
         if clean {
+            for left in untracked(at).iter().filter(|f| !before.contains(f)) {
+                let _ = fs::remove_file(at.join(left));
+            }
             git(at, &["checkout", "--", "."])?;
         }
         let _ = fs::remove_dir_all(&tmp);

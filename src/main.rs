@@ -735,7 +735,8 @@ enum Final {
     #[default]
     Ahead,
     Goes,
-    Over(Result<Whole>),
+    /// С вершиной общей ветки, на которой он шёл: `None` — её не прочесть, тогда верим ответу.
+    Over(Result<Whole>, Option<String>),
 }
 
 /// Руки проверки, которая идёт в своём потоке.
@@ -1146,7 +1147,11 @@ impl World for Real {
                         self.say(Some(&issue), &format!("{e:#}"));
                     }
                 }
-                News::Whole(result) => self.whole = Final::Over(result),
+                News::Whole(result) => {
+                    // Прогон отвечает о вершине на свой конец, а она та же, что сейчас.
+                    let tip = self.work.as_ref().and_then(|w| w.tip().ok());
+                    self.whole = Final::Over(result, tip);
+                }
                 News::Done { issue, result } => {
                     self.checking.remove(&issue);
                     done.push((issue, result));
@@ -1165,7 +1170,12 @@ impl World for Real {
                 self.whole = Final::Goes;
                 Ok(End::Running)
             }
-            Final::Over(whole) => whole.and_then(|w| self.finish_whole(&epic, w)),
+            // Пока он шёл, в эпик влили ещё задачу: его ответ — о прежнем коде.
+            Final::Over(_, tip) if tip.is_some() && work.tip().ok() != tip => {
+                self.say(Some(&epic), "после полного прогона общую ветку сдвинули: проверяю заново");
+                self.start_whole(work, &epic)
+            }
+            Final::Over(whole, _) => whole.and_then(|w| self.finish_whole(&epic, w)),
         };
         next.unwrap_or_else(|e| End::Stuck(format!("{e:#}")))
     }

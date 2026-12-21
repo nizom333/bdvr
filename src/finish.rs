@@ -196,8 +196,12 @@ impl Finish {
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
                 return Err(Flaw::Moved { files });
             }
+            let before = tips.into.clone();
             if work.forward(&tips)? {
-                out.say(&format!("влита в {}", work.into));
+                // Повтор после обрыва: общая ветка уже на работе, второй строки о слиянии не нужно.
+                if before != tips.task {
+                    out.say(&format!("влита в {}: {}..{}", work.into, &before[..8], &tips.task[..8]));
+                }
                 // Для записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
                 if let Ok(files) = work.by_size(&tips) {
                     let _ = fs::write(self.touched(), files.join("\n"));

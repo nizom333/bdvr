@@ -157,6 +157,24 @@ fn finished_work_is_merged_closed_and_cleaned_up() {
 }
 
 #[test]
+fn merge_line_names_the_range_the_work_brought_in_once() {
+    let mut p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    let before = git(&p.main(), &["rev-parse", "rel"]);
+    let task = git(&at, &["rev-parse", "HEAD"]);
+    p.bd_fails = true;
+    assert!(p.finish().is_err());
+    p.bd_fails = false;
+    assert_eq!(p.finish(), Ok(()));
+    let after = git(&p.main(), &["rev-parse", "rel"]);
+    assert_eq!(after, task, "общая ветка стала на работу задачи");
+    let line = format!("влита в rel: {}..{}", &before[..8], &after[..8]);
+    let lines: Vec<String> = p.said.borrow().iter().filter(|s| s.starts_with("влита в ")).cloned().collect();
+    assert_eq!(lines, [line], "после повтора строка не повторяется");
+    assert!(!git(&p.main(), &["log", "--format=%H", &format!("{before}..{after}")]).is_empty());
+}
+
+#[test]
 fn a_copy_is_given_back_and_brings_what_git_does_not_have() {
     let p = Project::new();
     for (file, body) in [("vendor/lib.php", "lib"), (".env", "KEY=1"), (".worktreeinclude", ".env\n")] {

@@ -63,6 +63,7 @@ if [ "$2" = --resume ]; then
   rm -f "$STAND/slow"
 fi
 printf '%s\n' "$@" "--" >> "$STAND/calls"
+[ -n "$ANTHROPIC_DEFAULT_HAIKU_MODEL$ANTHROPIC_DEFAULT_SONNET_MODEL" ] && echo "$*" >> "$STAND/swapped"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
 id=${last##* }
@@ -394,9 +395,12 @@ fn does_not_start_beside_a_session_of_the_task() {
 fn unrated_task_goes_as_a_medium_one() {
     let s = Stand::new("unrated");
     s.file("mute", "");
-    let out = s.run(&["run", "--group", "rel"]);
+    let mut run = s.command(&["run", "--group", "rel"]);
+    let out = run.env("ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-4-6").output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("пойдут как обычные"), "{}", text(&out));
+    let swapped = fs::read_to_string(s.root.join("swapped")).unwrap_or_default();
+    assert!(swapped.is_empty(), "подмена модели дошла до сессий:\n{swapped}");
     let calls = s.calls();
     // Продолжение сессии модель не называет: она остаётся прежней.
     let launches = calls.iter().filter(|c| c.iter().any(|a| a == "-n"));

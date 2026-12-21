@@ -1160,6 +1160,11 @@ impl World for Real {
     }
 
     fn landed(&mut self, issue: &str) -> Result<bool> {
+        // Проверка ещё идёт: задачу она уже закрыла, а ветку, может, уже убрала. Чем кончилось —
+        // скажет сама.
+        if self.checking.contains(issue) {
+            return Ok(true);
+        }
         self.work.as_ref().map_or(Ok(true), |w| w.landed(issue))
     }
 
@@ -1371,6 +1376,9 @@ fn apply_setup(
     if main_account {
         // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
         claude.env_remove("CLAUDE_CONFIG_DIR");
+    }
+    for var in bdvr::claude::SWAPS {
+        claude.env_remove(var);
     }
     let status = claude
         .current_dir(project)

@@ -17,6 +17,11 @@ use crate::proc::{self, Cmd};
 
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 
+/// Подмены моделей из окружения: с ними «haiku» простой задачи станет любой другой моделью, и
+/// цена уровня — тоже. Сессиям очереди их не передаём.
+pub const SWAPS: [&str; 3] =
+    ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"];
+
 /// С какого размера сессия сжимает контекст. Меньше — не дешевле: после сжатия он пишется заново.
 const COMPACT_AT: &str = "200000";
 
@@ -240,7 +245,10 @@ impl Claude {
             program: "claude".into(),
             args,
             // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
-            env: vec![(ACCOUNT_VAR.into(), self.account.as_ref().map(Into::into))],
+            env: [(ACCOUNT_VAR.into(), self.account.as_ref().map(Into::into))]
+                .into_iter()
+                .chain(SWAPS.iter().map(|var| ((*var).to_owned(), None)))
+                .collect(),
             dir: self.project.clone(),
             timeout: Duration::from_secs(120),
         }

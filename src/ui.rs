@@ -8,19 +8,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use bdvr::bd;
 use bdvr::board::{Board, Demand};
 use bdvr::claude::{self, Claude};
 use bdvr::forest::Forest;
 use bdvr::journal::Journal;
-use bdvr::screen::{self, Action, Shot, Ui};
+use bdvr::screen::{self, Action, Shot, Tab, Ui};
+use bdvr::tree;
+use bdvr::{accept, bd};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 
-use crate::{LIMITS, drop_task, start_in_background};
+use crate::{LIMITS, drop_task, main_tree, plain, start_in_background};
 
 /// Как часто перерисовывать; клавиша будит сразу.
 const FRAME: Duration = Duration::from_millis(500);
@@ -43,7 +44,8 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
     };
     let shot = Shared::default();
     watch_board(Arc::clone(&shot), Board::open(root, project)?, claude.clone());
-    watch_world(Arc::clone(&shot), claude.clone());
+    let tasks = Tasks { board: Board::open(root, project)?, checks: accept::root(home), at: main_tree(project) };
+    watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
     let mut app = App { project: project.to_owned(), board, claude, shot, ui: Ui::default() };
     ratatui::run(|terminal| app.run(terminal))
@@ -68,12 +70,36 @@ fn heard<T>(shot: &Shared, what: &'static str, answer: Result<T>) -> Option<T> {
     }
 }
 
+/// Откуда дереву брать цену задач и их проверки.
+struct Tasks {
+    board: Board,
+    checks: std::path::PathBuf,
+    /// Основная папка проекта: проверки хранятся по ней.
+    at: PathBuf,
+}
+
+/// Цена каждой задачи за всё время: сессии и взгляды со стороны, без оценки сложности.
+fn spent_by(board: &Board) -> Result<HashMap<String, u64>> {
+    let mut all = HashMap::new();
+    for r in board.runs(Timestamp::UNIX_EPOCH)?.iter().filter(|r| !r.rating()) {
+        *all.entry(r.issue.clone()).or_default() += r.total.spend.micros;
+    }
+    Ok(all)
+}
+
 /// Задачи и сессии: каждый ответ ждут до нескольких секунд, поэтому отдельно от доски.
-fn watch_world(shot: Shared, claude: Claude) {
+fn watch_world(shot: Shared, claude: Claude, tasks: Tasks) {
     thread::spawn(move || {
         let (mut agents_at, mut tasks_at) = (None::<Instant>, None::<Instant>);
         let mut queue = None;
         loop {
+            // Комментарии — только у задачи, которую смотрят в дереве, и сразу, как её выбрали.
+            let looking = see(&shot).looking.clone();
+            let have = see(&shot).comments.as_ref().map(|(id, _)| id.clone());
+            if let Some(id) = looking.filter(|id| have.as_ref() != Some(id) || tasks_at.is_none()) {
+                let said = heard(&shot, "bd", bd::comments(&claude.project, &id)).unwrap_or_default();
+                see(&shot).comments = Some((id, said.iter().map(|c| plain(c)).collect()));
+            }
             let moved = {
                 let s = see(&shot);
                 let moved = s.queue != queue;
@@ -91,6 +117,14 @@ fn watch_world(shot: Shared, claude: Claude) {
                 if let Some(all) = heard(&shot, "bd", bd::list(&claude.project)) {
                     see(&shot).forest = Some(Forest::new(all));
                 }
+                let spent = heard(&shot, "цена задач", spent_by(&tasks.board));
+                let checks = accept::counts(&tasks.checks, &tasks.at);
+                let mut s = see(&shot);
+                s.spent_by = spent.unwrap_or_default();
+                s.checks = checks;
+                // Комментарии могли прибавиться: перечитать их со следующим кругом.
+                s.comments = None;
+                drop(s);
                 tasks_at = Some(Instant::now());
             }
             thread::sleep(QUEUE_EVERY);
@@ -181,6 +215,7 @@ impl App {
                 continue;
             }
             let act = self.ui.press(key, &see(&self.shot));
+            self.look();
             match act {
                 None => {}
                 Some(Action::Quit) => return Ok(()),
@@ -211,7 +246,32 @@ impl App {
             }
             Action::Drop { issue } => Ok(format!("{issue}: {}", drop_task(&self.board, &issue)?)),
             Action::Open { session } => self.open(&session, terminal),
+            Action::Run { epic } => self.start(&epic),
         }
+    }
+
+    /// Сообщает потоку задач, чьи комментарии нужны.
+    fn look(&self) {
+        let mut s = see(&self.shot);
+        let picked = (self.ui.tab == Tab::Tasks)
+            .then(|| s.forest.as_ref().map(|f| tree::rows(f, &self.ui.tree)))
+            .flatten()
+            .and_then(|nodes| self.ui.looking(&nodes).map(|i| nodes[i].id.clone()));
+        s.looking = picked;
+    }
+
+    /// Та же очередь, что `bdvr run --epic <id> --ask --detach`: этой же программой.
+    fn start(&self, epic: &str) -> Result<String> {
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .arg("-C")
+            .arg(&self.project)
+            .args(["run", "--epic", epic, "--ask", "--detach"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .context("очередь не запустилась")?;
+        let said = String::from_utf8_lossy(if out.status.success() { &out.stdout } else { &out.stderr }).into_owned();
+        let last = said.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("очередь идёт в фоне");
+        Ok(plain(last))
     }
 
     fn pass(&self, demand: &Demand, done: &str) -> Result<String> {

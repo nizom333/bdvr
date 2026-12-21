@@ -365,3 +365,72 @@ fn question_tells_what_the_answer_costs() {
     assert!(text.contains("ответ разбудит сессию: около $0.25"), "{text}");
     assert!(text.contains("c проверить как есть"), "{text}");
 }
+
+fn key(ui: &mut Ui, shot: &Shot, code: KeyCode) -> Option<Action> {
+    ui.press(KeyEvent::new(code, KeyModifiers::NONE), shot)
+}
+
+/// Эпик p-1 с двумя задачами: одна готова, другая ждёт первую; отложенный эпик p-2.
+fn project() -> Shot {
+    let all = json!([
+        {"id": "p-1", "title": "Оплата", "issue_type": "epic", "status": "open"},
+        {"id": "p-1.1", "title": "Схема", "parent": "p-1", "status": "open", "priority": 1,
+         "labels": ["complexity:hard", "risk:high"], "acceptance_criteria": "1. **total** считается",
+         "description": "## Where to look\n- `app/Pay.php`"},
+        {"id": "p-1.2", "title": "Экран", "parent": "p-1", "status": "open",
+         "dependencies": [{"issue_id": "p-1.2", "depends_on_id": "p-1.1", "type": "blocks"}]},
+        {"id": "p-2", "title": "Потом", "issue_type": "epic", "status": "deferred"},
+        {"id": "p-2.1", "title": "Внутри", "parent": "p-2", "status": "open"},
+    ]);
+    let mut shot = Shot { now: t(30), today: t(0), ..Shot::default() };
+    shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    shot.spent_by.insert("p-1.1".into(), 1_250_000);
+    shot.checks.insert("p-1.1".into(), 2);
+    shot.comments = Some(("p-1.1".into(), vec!["QUESTION: какая валюта?".into()]));
+    shot
+}
+
+#[test]
+fn all_tasks_are_seen_as_a_tree_with_reasons() {
+    let shot = project();
+    let mut ui = Ui::default();
+    assert_eq!(key(&mut ui, &shot, KeyCode::Tab), None);
+    let screen = seen_at(&shot, &mut ui, 140, 30);
+    assert!(screen.contains("▸ ○ 1") && screen.contains("▸ ‖ 2"), "{screen}");
+    assert!(screen.contains("Очередь берёт задачи внутри"), "{screen}");
+    key(&mut ui, &shot, KeyCode::Right);
+    key(&mut ui, &shot, KeyCode::Down);
+    let screen = seen_at(&shot, &mut ui, 140, 30);
+    assert!(screen.contains("▶ 1.1 P1 █!"), "сложность и риск значками: {screen}");
+    assert!(screen.contains("Готова: очередь её возьмёт · P1 · hard · рискованная"), "{screen}");
+    assert!(screen.contains("$1.25 по прайсу API · приёмочных проверок: 2"), "{screen}");
+    assert!(screen.contains("блокирует   p-1.2"), "{screen}");
+    assert!(screen.contains("Критерии приёмки") && screen.contains("1. total считается"), "{screen}");
+    assert!(screen.contains("Комментарии · 1") && screen.contains("какая валюта"), "{screen}");
+    key(&mut ui, &shot, KeyCode::Down);
+    assert!(seen_at(&shot, &mut ui, 140, 30).contains("Ждёт p-1.1"), "причина словами");
+}
+
+#[test]
+fn tree_is_searched_and_a_queue_starts_only_when_confirmed() {
+    let shot = project();
+    let mut ui = Ui::default();
+    key(&mut ui, &shot, KeyCode::Tab);
+    for c in "/экран".chars() {
+        key(&mut ui, &shot, KeyCode::Char(c));
+    }
+    key(&mut ui, &shot, KeyCode::Enter);
+    let screen = seen_at(&shot, &mut ui, 140, 30);
+    assert!(screen.contains("1.2") && !screen.contains("1.1 "), "{screen}");
+    key(&mut ui, &shot, KeyCode::Esc);
+    assert_eq!(press(&mut ui, &shot, 's'), None);
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("с вопросом")), "{:?}", ui.flash);
+    assert_eq!(press(&mut ui, &shot, 's'), Some(Action::Run { epic: "p-1".into() }));
+    assert_eq!(press(&mut ui, &shot, 'j'), None);
+    assert_eq!(press(&mut ui, &shot, 's'), None, "отложенный эпик не запускается");
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("отложена")), "{:?}", ui.flash);
+    let busy = Shot { queue: Some(Queue::new(Target::Project, t(0))), ..project() };
+    let mut ui = Ui { tab: bdvr::screen::Tab::Tasks, ..Ui::default() };
+    assert_eq!(press(&mut ui, &busy, 's'), None);
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("очередь уже есть")), "{:?}", ui.flash);
+}

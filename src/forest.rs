@@ -38,6 +38,25 @@ pub struct Row {
 #[derive(Debug, Clone, Default)]
 pub struct Set(pub Vec<Row>);
 
+/// Почему очередь не возьмёт задачу сейчас.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hold {
+    Closed,
+    Working,
+    /// Отложена сама (`None`) или вместе с тем, в чём лежит.
+    Deferred(Option<String>),
+    /// Ждёт открытый блокер.
+    Waits(String),
+    /// Блокер ждёт тот, в чём она лежит: `(родитель, его блокер)`.
+    ParentWaits(String, String),
+    /// Её делает человек.
+    Human,
+    /// Эпик или задача с подзадачами: очередь берёт то, что внутри.
+    Container,
+    /// Свой статус проекта или «blocked» без блокера.
+    Status,
+}
+
 impl Set {
     pub fn without(&self, drop: impl Fn(&str) -> bool) -> Self {
         Self(self.0.iter().filter(|r| !drop(&r.id)).cloned().collect())
@@ -81,6 +100,72 @@ impl Forest {
         self.issues.iter()
     }
 
+    /// Задачи верхнего уровня, по ID с числами по порядку: 2 раньше 10.
+    pub fn roots(&self) -> Vec<&str> {
+        let top = (0..self.issues.len()).filter(|i| !self.parent.contains_key(i) && self.shown(*i));
+        self.sorted(top.collect())
+    }
+
+    /// Что лежит прямо в задаче, в том же порядке.
+    pub fn children(&self, id: &str) -> Vec<&str> {
+        let Some(&i) = self.index.get(id) else { return Vec::new() };
+        self.sorted(self.kids(i).filter(|&c| self.shown(c)).collect())
+    }
+
+    /// Задачи, которые ждут эту.
+    pub fn blocks(&self, id: &str) -> Vec<&str> {
+        let waiting = self.issues.iter().filter(|x| x.blockers().any(|b| b == id));
+        self.sorted(waiting.filter_map(|x| self.index.get(&x.id).copied()).collect())
+    }
+
+    /// Почему очередь не возьмёт задачу; `None` — возьмёт: открыта и ничего не ждёт.
+    pub fn hold(&self, id: &str) -> Option<Hold> {
+        let &i = self.index.get(id)?;
+        let x = &self.issues[i];
+        if x.closed() {
+            return Some(Hold::Closed);
+        }
+        if x.status == Status::Deferred {
+            return Some(Hold::Deferred(None));
+        }
+        if let Some(p) =
+            self.ancestors(i).find(|&p| self.issues[p].status == Status::Deferred && !self.issues[p].closed())
+        {
+            return Some(Hold::Deferred(Some(self.issues[p].id.clone())));
+        }
+        if x.status == Status::InProgress {
+            return Some(Hold::Working);
+        }
+        if let Some(b) = self.open_blocker(i) {
+            return Some(Hold::Waits(b.to_owned()));
+        }
+        let parents = self.ancestors(i).take_while(|&p| !self.issues[p].closed());
+        if let Some((p, b)) = parents.filter_map(|p| Some((p, self.open_blocker(p)?))).next() {
+            return Some(Hold::ParentWaits(self.issues[p].id.clone(), b.to_owned()));
+        }
+        if !self.is_work(i) {
+            return Some(Hold::Container);
+        }
+        if x.labels.iter().any(|l| l == crate::model::HUMAN_LABEL) {
+            return Some(Hold::Human);
+        }
+        (x.status != Status::Open).then_some(Hold::Status)
+    }
+
+    fn open_blocker(&self, i: usize) -> Option<&str> {
+        self.issues[i].blockers().find(|b| self.get(b).is_none_or(|b| !b.closed()))
+    }
+
+    /// Не служебная запись и не шаблон.
+    fn shown(&self, i: usize) -> bool {
+        self.issues[i].issue_type != "event" && !self.issues[i].is_template
+    }
+
+    fn sorted(&self, mut list: Vec<usize>) -> Vec<&str> {
+        list.sort_by(|&a, &b| natural(&self.issues[a].id).cmp(&natural(&self.issues[b].id)));
+        list.into_iter().map(|i| self.issues[i].id.as_str()).collect()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Issue> {
         self.index.get(id).map(|&i| &self.issues[i])
     }
@@ -103,8 +188,13 @@ impl Forest {
         let list: Vec<usize> = match target {
             Target::Project => (0..self.issues.len()).filter(|&i| self.is_work(i)).collect(),
             Target::Epic(id) => {
+                let top = *self.index.get(id)?;
                 let mut out = Vec::new();
-                self.collect_work(*self.index.get(id)?, &mut out);
+                self.collect_work(top, &mut out);
+                // Одна задача без подзадач — сама себе набор: её можно запустить отдельно.
+                if out.is_empty() && self.is_work(top) {
+                    out.push(top);
+                }
                 out
             }
             Target::Group(name) => {
@@ -239,6 +329,24 @@ impl Forest {
         known.insert(i, d);
         d
     }
+}
+
+/// Ключ для порядка ID: числа сравниваются как числа, «213.1.2» раньше «213.1.10».
+fn natural(id: &str) -> Vec<(u64, String)> {
+    let mut out = Vec::new();
+    let mut rest = id;
+    while !rest.is_empty() {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 {
+            out.push((rest[..digits].parse().unwrap_or(u64::MAX), String::new()));
+            rest = &rest[digits..];
+        } else {
+            let text = rest.chars().take_while(|c| !c.is_ascii_digit()).map(char::len_utf8).sum();
+            out.push((0, rest[..text].to_owned()));
+            rest = &rest[text..];
+        }
+    }
+    out
 }
 
 /// Разрывает круги родителей: задача круга с наименьшим ID становится корнем.

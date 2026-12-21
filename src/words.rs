@@ -6,6 +6,7 @@ use jiff::tz::TimeZone;
 use crate::board::Total;
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
+use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
 use crate::study::Part;
 
@@ -13,6 +14,7 @@ use crate::study::Part;
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
 pub const RETURNED: &str = "возвращаю агенту: ";
+
 /// Проверку сохранили: автору — конец её вывода, чтобы видеть, отчего она упала.
 pub fn accept_saved(name: &str, tail: &str) -> String {
     format!(
@@ -52,6 +54,21 @@ pub const UNRATED: &str = "Задачи без метки сложности п�
 pub const CALMED: &str = "метку risk:high сняли: со стороны работу не посмотрят. Если это не вы, верните её, пока задача в работе: bd label add";
 
 /// Почему очередь стоит.
+/// Почему очередь не возьмёт задачу, словами.
+pub fn hold(hold: &Hold) -> String {
+    match hold {
+        Hold::Closed => "закрыта".into(),
+        Hold::Working => "в работе".into(),
+        Hold::Deferred(None) => "отложена".into(),
+        Hold::Deferred(Some(top)) => format!("лежит в отложенном {top}"),
+        Hold::Waits(b) => format!("ждёт {b}"),
+        Hold::ParentWaits(p, b) => format!("{p} ждёт {b}"),
+        Hold::Human => "её делает человек".into(),
+        Hold::Container => "очередь берёт задачи внутри".into(),
+        Hold::Status => "статус в bd не «open»".into(),
+    }
+}
+
 pub fn stands(why: &Pause) -> String {
     match why {
         Pause::User => "вы поставили её на паузу".into(),

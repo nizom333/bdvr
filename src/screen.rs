@@ -1,4 +1,5 @@
-//! Экран в терминале: слева задачи, справа выбранная, внизу строка ответа и клавиши.
+//! Экран в терминале: слева задачи, справа выбранная, внизу строка ответа и клавиши. Две
+//! вкладки: очередь — то, что идёт и ждёт человека, и все задачи проекта деревом.
 //!
 //! `Shot` — снимок всего, что видно. Рисование и клавиши зависят только от него, поэтому
 //! проверяются без терминала. Очередью экран не управляет: он просит о действии, а выполняет
@@ -18,11 +19,13 @@ use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, 
 use crate::board::{Event, Run};
 use crate::claude::Agent;
 use crate::engine::{Parked, Pause, Queue, State, Why};
-use crate::forest::{Forest, Set, Target};
+use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Call, Journal, Spend};
 use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::pace::{Limits, SLACK};
 use crate::page;
+use crate::rate::{self, Level};
+use crate::tree::{self, Node, View};
 use crate::words::{self, dollars};
 
 /// Сколько сделанных задач показывать: остальные — в `bdvr spend`.
@@ -60,6 +63,14 @@ pub struct Shot {
     pub runs: Vec<Run>,
     /// Что не прочиталось: откуда и почему.
     pub troubles: BTreeMap<&'static str, String>,
+    /// Чего стоила каждая задача за всё время, по прайсу API.
+    pub spent_by: HashMap<String, u64>,
+    /// Сколько приёмочных проверок у задачи.
+    pub checks: HashMap<String, usize>,
+    /// Комментарии задачи, выбранной в дереве.
+    pub comments: Option<(String, Vec<String>)>,
+    /// Какую задачу смотрят в дереве: её комментарии и читать.
+    pub looking: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -124,6 +135,17 @@ pub enum Action {
     Drop {
         issue: String,
     },
+    /// Начать очередь на задаче или эпике, с вопросом перед каждой задачей.
+    Run {
+        epic: String,
+    },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Queue,
+    Tasks,
 }
 
 impl Shot {
@@ -220,6 +242,14 @@ pub struct Ui {
     pub back: u16,
     /// Итог последнего действия.
     pub flash: Option<String>,
+    pub tab: Tab,
+    pub tree: View,
+    /// Выбранная в дереве.
+    pub picked: Option<String>,
+    /// Набирают, что искать в дереве.
+    pub finding: bool,
+    /// Ждёт подтверждения запуск очереди на этой задаче.
+    pub confirm: Option<String>,
 }
 
 impl Ui {
@@ -247,6 +277,14 @@ impl Ui {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control {
             return matches!(key.code, KeyCode::Char('c' | 'с')).then_some(Action::Quit);
+        }
+        if key.code == KeyCode::Tab && self.input.is_none() && !self.finding {
+            self.tab = if self.tab == Tab::Queue { Tab::Tasks } else { Tab::Queue };
+            (self.flash, self.confirm, self.back) = (None, None, 0);
+            return None;
+        }
+        if self.tab == Tab::Tasks {
+            return self.press_tree(key, shot);
         }
         let rows = shot.rows();
         let row = self.current(&rows).cloned();
@@ -288,6 +326,79 @@ impl Ui {
                 };
                 return self.asked(act);
             }
+            _ => {}
+        }
+        None
+    }
+
+    /// Задача, выбранная в дереве; пропавшая заменяется первой.
+    pub fn looking(&self, nodes: &[Node]) -> Option<usize> {
+        let at = nodes.iter().position(|n| Some(&n.id) == self.picked.as_ref());
+        at.or((!nodes.is_empty()).then_some(0))
+    }
+
+    fn press_tree(&mut self, key: KeyEvent, shot: &Shot) -> Option<Action> {
+        if self.finding {
+            match key.code {
+                KeyCode::Esc => (self.finding, self.tree.find) = (false, String::new()),
+                KeyCode::Enter => self.finding = false,
+                KeyCode::Backspace => drop(self.tree.find.pop()),
+                KeyCode::Char(c) => self.tree.find.push(c),
+                _ => {}
+            }
+            return None;
+        }
+        match key.code {
+            KeyCode::PageUp => self.back = self.back.saturating_sub(PAGE),
+            KeyCode::PageDown => self.back += PAGE,
+            _ => {}
+        }
+        let nodes = shot.forest.as_ref().map(|f| tree::rows(f, &self.tree)).unwrap_or_default();
+        let at = self.looking(&nodes);
+        let node = at.map(|i| nodes[i].clone());
+        let confirm = self.confirm.take();
+        self.flash = None;
+        let mut go = |to: usize| {
+            self.picked = nodes.get(to).map(|n| n.id.clone());
+            self.back = 0;
+        };
+        let at = at.unwrap_or(0);
+        match key.code {
+            KeyCode::Esc if !self.tree.find.is_empty() => self.tree.find.clear(),
+            KeyCode::Char('q' | 'й') | KeyCode::Esc => return Some(Action::Quit),
+            KeyCode::Down | KeyCode::Char('j' | 'о') => go((at + 1).min(nodes.len().saturating_sub(1))),
+            KeyCode::Up | KeyCode::Char('k' | 'л') => go(at.saturating_sub(1)),
+            KeyCode::Char('/' | '.') => self.finding = true,
+            KeyCode::Char('z' | 'я') => self.tree.closed = !self.tree.closed,
+            KeyCode::Char('g' | 'п') => self.tree.ready = !self.tree.ready,
+            _ => {}
+        }
+        let node = node?;
+        match key.code {
+            KeyCode::Right | KeyCode::Enter | KeyCode::Char('l' | 'д') if node.kids && !node.open => {
+                self.tree.open.insert(node.id);
+            }
+            KeyCode::Right | KeyCode::Char('l' | 'д') if node.open => go(at + 1),
+            KeyCode::Left | KeyCode::Char('h' | 'р') if node.open => drop(self.tree.open.remove(&node.id)),
+            KeyCode::Left | KeyCode::Char('h' | 'р') => {
+                let parent = nodes[..at].iter().rposition(|n| n.depth + 1 == node.depth);
+                if let Some(p) = parent {
+                    go(p);
+                }
+            }
+            KeyCode::Char('s' | 'ы') if confirm.as_ref() == Some(&node.id) => {
+                return Some(Action::Run { epic: node.id });
+            }
+            KeyCode::Char('s' | 'ы') => match run(shot, &node.id) {
+                Ok(()) => {
+                    self.flash = Some(format!(
+                        "Начать очередь на {} с вопросом перед каждой задачей? s — да, другая клавиша — нет",
+                        node.id
+                    ));
+                    self.confirm = Some(node.id);
+                }
+                Err(e) => self.flash = Some(e),
+            },
             _ => {}
         }
         None
@@ -364,6 +475,22 @@ fn drop_or_return(shot: &Shot, row: &Row) -> Asked {
     Ok(Action::Drop { issue: row.issue.clone() })
 }
 
+/// Можно ли начать очередь на задаче: другой очереди нет, и в ней есть что делать.
+fn run(shot: &Shot, id: &str) -> Result<(), String> {
+    if shot.queue.is_some() {
+        return Err("очередь уже есть: её видно на вкладке очереди (Tab); новую — после bdvr stop".into());
+    }
+    let forest = shot.forest.as_ref().ok_or("задачи ещё не прочитаны")?;
+    match forest.hold(id) {
+        Some(Hold::Container) | None => {}
+        Some(h) => return Err(format!("{id} {}: очереди здесь нечего делать", words::hold(&h))),
+    }
+    match forest.set(&Target::Epic(id.to_owned())) {
+        Some(set) if set.next().is_some() => Ok(()),
+        _ => Err(format!("в {id} нет готовых задач: g покажет только готовые")),
+    }
+}
+
 /// Справа лента: читают с конца. Иначе — то, что ждёт человека, или описание задачи, с начала.
 fn reads_up(shot: &Shot, row: &Row) -> bool {
     (row.group == Group::Done || shot.session(&row.issue).is_some()) && need(shot, row).is_none()
@@ -374,6 +501,12 @@ pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     let [main, news, keys, status] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
             .areas(f.area());
+    if ui.tab == Tab::Tasks {
+        draw_tree(f, main, shot, ui);
+        draw_tree_bottom(f, news, keys, shot, ui);
+        f.render_widget(status_line(shot), status);
+        return;
+    }
     let side = (main.width * 2 / 5).min(44);
     let [side, body] = Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(main);
     let current = ui.current(&rows).cloned();
@@ -423,9 +556,193 @@ fn draw_side(f: &mut Frame, area: Rect, shot: &Shot, rows: &[Row], current: Opti
 
 /// Сколько байт в начале номеров одинаково: имя проекта занимало бы место названия задачи.
 fn same_start(rows: &[Row]) -> usize {
-    let Some(first) = rows.first() else { return 0 };
-    let starts = first.issue.rmatch_indices('-').map(|(i, _)| i + 1);
-    starts.into_iter().find(|&i| rows.iter().all(|r| r.issue.starts_with(&first.issue[..i]))).unwrap_or(0)
+    same_prefix(&rows.iter().map(|r| r.issue.as_str()).collect::<Vec<_>>())
+}
+
+fn same_prefix(ids: &[&str]) -> usize {
+    let Some(first) = ids.first() else { return 0 };
+    let starts = first.rmatch_indices('-').map(|(i, _)| i + 1);
+    starts.into_iter().find(|&i| ids.iter().all(|id| id.starts_with(&first[..i]))).unwrap_or(0)
+}
+
+/// Значок задачи в дереве: что с ней сейчас для очереди.
+fn hold_mark(hold: Option<&Hold>) -> Span<'static> {
+    match hold {
+        None => "▶".fg(Color::Green),
+        Some(Hold::Closed) => "✓".fg(Color::Green),
+        Some(Hold::Working) => "●".fg(Color::Cyan),
+        Some(Hold::Deferred(_)) => "‖".dim(),
+        Some(Hold::Waits(_) | Hold::ParentWaits(..)) => "⊘".fg(Color::Yellow),
+        Some(Hold::Human) => "◆".fg(Color::Yellow),
+        Some(Hold::Container) => "○".into(),
+        Some(Hold::Status) => "?".dim(),
+    }
+}
+
+/// Сложность столбиком, риск — восклицательным знаком.
+fn badges(is: &Issue) -> Vec<Span<'static>> {
+    let level = match Level::of(is) {
+        Some(Level::Simple) => "▁",
+        Some(Level::Medium) => "▄",
+        Some(Level::Hard) => "█",
+        None => " ",
+    };
+    let risk = if rate::risky(is) { "!".fg(Color::Red) } else { " ".into() };
+    vec![format!(" P{}", is.priority).dim(), " ".into(), level.dim(), risk]
+}
+
+fn draw_tree(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui) {
+    let Some(forest) = &shot.forest else { return draw_empty(f, area, shot) };
+    let nodes = tree::rows(forest, &ui.tree);
+    let side = (area.width / 2).min(72);
+    let [side, body] = Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(area);
+    let at = ui.looking(&nodes);
+    let same = same_prefix(&nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>());
+    let mut items = Vec::new();
+    for n in &nodes {
+        let Some(is) = forest.get(&n.id) else { continue };
+        let fold = match (n.kids, n.open) {
+            (false, _) => "  ",
+            (true, false) => "▸ ",
+            (true, true) => "▾ ",
+        };
+        let id = &n.id[same.min(n.id.len())..];
+        let mut line = vec![format!(" {}{fold}", "  ".repeat(n.depth)).into(), hold_mark(forest.hold(&n.id).as_ref())];
+        line.push(format!(" {id}").into());
+        line.extend(badges(is));
+        let used: usize = line.iter().map(|s| s.content.chars().count()).sum();
+        line.push(format!(" {}", cut(&is.title, usize::from(side.width).saturating_sub(used + 3))).dim());
+        items.push(ListItem::new(Line::from(line)));
+    }
+    let mut title = format!(" Задачи · {} ", nodes.len());
+    if ui.tree.ready {
+        title.push_str("· только готовые ");
+    }
+    if ui.tree.closed {
+        title.push_str("· с закрытыми ");
+    }
+    if !ui.tree.find.is_empty() {
+        title.push_str(&format!("· «{}» ", cut(&ui.tree.find, 20)));
+    }
+    let list = List::new(items).block(frame().title(title)).highlight_style(Style::new().reversed());
+    f.render_stateful_widget(list, side, &mut ListState::default().with_selected(at));
+    let Some(node) = at.map(|i| &nodes[i]) else {
+        let text = if ui.tree.find.is_empty() && !ui.tree.ready {
+            "Открытых задач нет."
+        } else {
+            "Ничего не найдено."
+        };
+        return f.render_widget(Paragraph::new(text).block(frame()), body);
+    };
+    let room = usize::from(body.width).saturating_sub(node.id.chars().count() + 6);
+    let block = frame().title(format!(" {} {} ", node.id, cut(shot.title(&node.id), room)));
+    let inside = block.inner(body);
+    f.render_widget(block, body);
+    let lines = about(shot, forest, &node.id, usize::from(inside.width));
+    ui.back = ui.back.min((lines.len() as u16).saturating_sub(inside.height));
+    f.render_widget(Paragraph::new(lines).scroll((ui.back, 0)), inside);
+}
+
+/// Карточка задачи в дереве: что с ней, сколько стоила, связи, текст и комментарии.
+fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'static>> {
+    let Some(is) = forest.get(id) else { return Vec::new() };
+    let hold = forest.hold(id);
+    let state = hold.as_ref().map_or_else(|| "готова: очередь её возьмёт".to_owned(), words::hold);
+    let mut facts = vec![format!("P{}", is.priority)];
+    if !is.issue_type.is_empty() {
+        facts.push(is.issue_type.clone());
+    }
+    facts.extend(Level::of(is).map(|l| l.label().trim_start_matches("complexity:").to_owned()));
+    if rate::risky(is) {
+        facts.push("рискованная".into());
+    }
+    let mut out = vec![Line::from(vec![
+        hold_mark(hold.as_ref()),
+        format!(" {} · {}", capital(&state), facts.join(" · ")).into(),
+    ])];
+    let mut queue = Vec::new();
+    if let Some(q) = &shot.queue {
+        let said = if q.job(id).is_some() {
+            Some("в очереди: делается")
+        } else if q.parked(id).is_some() {
+            Some("в очереди: отложена, подробности на вкладке очереди")
+        } else if q.done.iter().any(|d| d == id) {
+            Some("сделана этой очередью")
+        } else if q.dropped.contains(id) {
+            Some("убрана из очереди")
+        } else {
+            None
+        };
+        queue.extend(said.map(str::to_owned));
+    }
+    if let Some(&m) = shot.spent_by.get(id).filter(|m| **m > 0) {
+        queue.push(format!("${:.2} по прайсу API", dollars(m)));
+    }
+    if let Some(&n) = shot.checks.get(id).filter(|n| **n > 0) {
+        queue.push(format!("приёмочных проверок: {n}"));
+    }
+    if !queue.is_empty() {
+        out.push(Line::from(format!("  {}", queue.join(" · "))).dim());
+    }
+    out.push(Line::default());
+    let link = |word: &'static str, other: &str| {
+        let done = forest.get(other).is_some_and(Issue::closed);
+        let mark = if done { "✓ ".fg(Color::Green) } else { "  ".into() };
+        Line::from(vec![
+            format!("{word} ").dim(),
+            mark,
+            other.to_owned().into(),
+            format!(" {}", cut(shot.title(other), width.saturating_sub(other.len() + 16))).dim(),
+        ])
+    };
+    let before = out.len();
+    out.extend(is.blockers().map(|b| link("ждёт     ", b)));
+    out.extend(forest.blocks(id).into_iter().map(|b| link("блокирует", b)));
+    let kids = forest.children(id);
+    if !kids.is_empty() {
+        let closed = kids.iter().filter(|k| forest.get(k).is_some_and(Issue::closed)).count();
+        out.push(Line::from(format!("внутри {} задач, закрыто {closed}", kids.len())).dim());
+    }
+    if out.len() > before {
+        out.push(Line::default());
+    }
+    let mut text = clean(&is.description);
+    for (title, part) in [("Критерии приёмки", &is.acceptance_criteria), ("Заметки", &is.notes)] {
+        if !part.trim().is_empty() {
+            text.push_str(&format!("\n\n## {title}\n\n{}", clean(part)));
+        }
+    }
+    out.extend(page::lines(&text, width));
+    if let Some((_, said)) = shot.comments.as_ref().filter(|(of, said)| of == id && !said.is_empty()) {
+        out.push(Line::default());
+        out.push(Line::from(format!("Комментарии · {}", said.len())).fg(Color::LightBlue).bold());
+        for c in said {
+            out.push(Line::default());
+            out.extend(page::lines(&clean(c), width));
+        }
+    }
+    out
+}
+
+fn draw_tree_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui) {
+    if ui.finding {
+        f.render_widget(Line::from(" Поиск по ID и заголовку · Enter — оставить, Esc — сбросить").dim(), news);
+        f.render_widget(
+            Line::from(vec![" / ".fg(Color::Yellow), ui.tree.find.clone().into(), "▏".fg(Color::Yellow)]),
+            keys,
+        );
+        return;
+    }
+    let text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).unwrap_or_default();
+    f.render_widget(
+        Line::from(format!(" {}", cut(&text, usize::from(news.width).saturating_sub(2)))).fg(Color::Yellow),
+        news,
+    );
+    let closed = if ui.tree.closed { "z скрыть закрытые" } else { "z закрытые" };
+    let ready = if ui.tree.ready { "g все" } else { "g только готовые" };
+    let hints =
+        ["Tab очередь", "→← раскрыть", "/ поиск", closed, ready, "s начать очередь", "PgUp PgDn текст", "q выход"];
+    f.render_widget(Line::from(format!(" {}", hints.join(" · "))).dim(), keys);
 }
 
 fn draw_empty(f: &mut Frame, area: Rect, shot: &Shot) {
@@ -756,7 +1073,7 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
         hints.extend(drop_or_return(shot, row).map(|_| if gone { "x вернуть в очередь" } else { "x убрать" }));
     }
     hints.extend(pause(shot).map(|a| if a == Action::Pause { "p пауза" } else { "p продолжить очередь" }));
-    hints.extend(["↑↓ выбор", "PgUp PgDn текст", "q выход"]);
+    hints.extend(["↑↓ выбор", "Tab все задачи", "PgUp PgDn текст", "q выход"]);
     f.render_widget(Line::from(format!(" {}", hints.join(" · "))).dim(), keys);
 }
 

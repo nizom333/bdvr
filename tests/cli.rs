@@ -520,6 +520,28 @@ fn spec_gets_a_readable_id_without_overwriting_a_task() {
 }
 
 #[test]
+fn a_put_off_epic_is_named_instead_of_silence() {
+    let s = Stand::new("put_off");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"deferred","title":"Оплата","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","parent":"shop-5"},
+{"id":"shop-1","status":"open","title":"Сейчас"},
+{"id":"shop-2","status":"open","title":"Потом","dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#,
+    );
+    let next = text(&s.run(&["next", "--epic", "shop-5"]));
+    assert!(next.contains("shop-5: отложена") && next.contains("bd undefer shop-5"), "{next}");
+    assert!(next.contains("‖ shop-6  Схема  — лежит в отложенном shop-5"), "{next}");
+    let run = s.run(&["run", "--epic", "shop-5"]);
+    assert!(!run.status.success() && text(&run).contains("bd undefer shop-5"), "{}", text(&run));
+    assert!(s.calls().is_empty());
+    let all = text(&s.run(&["next", "--all"]));
+    assert!(all.contains("⊘ shop-2  Потом  — ждёт shop-1"), "{all}");
+    let one = text(&s.run(&["run", "--epic", "shop-1", "--dry-run"]));
+    assert!(one.contains("/bdvr-implement shop-1"), "одну задачу тоже можно запустить: {one}");
+}
+
+#[test]
 fn dry_run_starts_nothing() {
     let s = Stand::new("dry");
     let out = s.run(&["run", "--group", "rel", "--dry-run"]);

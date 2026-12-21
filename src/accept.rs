@@ -5,6 +5,7 @@
 //! проекта: тот, кого проверяют, их не правит и не коммитит. Проверки, записанные прежде
 //! `bdv accept add`, переносятся к себе при первом обращении к задаче: от bdv ничего не зависит.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -213,6 +214,28 @@ pub fn tasks(root: &Path, project: &Path) -> Vec<String> {
         .collect();
     all.sort();
     all.dedup();
+    all
+}
+
+/// Сколько проверок у задач проекта, по имени папки задачи; ещё не перенесённые из bdv тоже.
+/// Только читает: перенос делает `list`.
+pub fn counts(root: &Path, project: &Path) -> HashMap<String, usize> {
+    let mut all = HashMap::new();
+    for r in [Some(root.to_owned()), old_root(root)].into_iter().flatten() {
+        let Some(folder) = dir(&r, project, "x").parent().map(Path::to_owned) else { continue };
+        for task in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = task.file_name().to_string_lossy().into_owned();
+            if all.contains_key(&name) {
+                continue;
+            }
+            let shell = |e: &fs::DirEntry| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.ends_with(".sh") && !n.starts_with('.')
+            };
+            let n = fs::read_dir(task.path()).into_iter().flatten().flatten().filter(shell).count();
+            all.insert(name, n);
+        }
+    }
     all
 }
 

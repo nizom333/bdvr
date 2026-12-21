@@ -23,7 +23,7 @@ use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Engine, Queue, Words};
 use bdvr::finish::{Finish, Flaw, Outside};
-use bdvr::forest::{Forest, Target};
+use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::{Journal, Pulse};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
@@ -305,6 +305,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Run { target, how, dry_run, detach } => {
             let forest = Forest::new(bd::list(&project)?);
             let target = target.resolve(&forest)?;
+            if let Target::Epic(top) = &target
+                && let Some(said) = deferred_epic(&forest, top)
+            {
+                bail!(said);
+            }
             let world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
             if dry_run {
                 return world.show_first(&forest, &target);
@@ -726,11 +731,37 @@ impl TargetArgs {
 fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     let set = forest.set(target).context("нет такой цели")?;
     for row in set.0.iter().filter(|r| !r.closed) {
-        let title = forest.get(&row.id).map(|x| x.title.as_str()).unwrap_or_default();
-        println!("{} {}  {title}", if row.ready { "▶" } else { "⊘" }, row.id);
+        let title = plain(forest.get(&row.id).map(|x| x.title.as_str()).unwrap_or_default());
+        let why = forest.hold(&row.id).map(|h| format!("  — {}", words::hold(&h))).unwrap_or_default();
+        println!("{} {}  {title}{why}", if row.ready { "▶" } else { "⊘" }, row.id);
+    }
+    for line in put_off(forest, target) {
+        println!("{line}");
     }
     println!("закрыто {} из {}", set.closed(), set.0.len());
     Ok(())
+}
+
+/// Отложенное в цели: в наборе его нет, а без этих строк молчание читалось бы как «всё готово».
+fn put_off(forest: &Forest, target: &Target) -> Vec<String> {
+    let Target::Epic(top) = target else { return Vec::new() };
+    let set: HashSet<String> = forest.set(target).into_iter().flat_map(|s| s.0).map(|r| r.id).collect();
+    let mut out: Vec<String> = deferred_epic(forest, top).into_iter().collect();
+    for id in forest.open_in(top).into_iter().filter(|id| !set.contains(*id)) {
+        if let Some(h @ Hold::Deferred(_)) = forest.hold(id) {
+            let title = plain(forest.get(id).map(|x| x.title.as_str()).unwrap_or_default());
+            out.push(format!("‖ {id}  {title}  — {}", words::hold(&h)));
+        }
+    }
+    out
+}
+
+/// Эпик отложен сам или вместе с тем, в чём лежит: очередь не возьмёт ничего из него.
+fn deferred_epic(forest: &Forest, top: &str) -> Option<String> {
+    let h = forest.hold(top)?;
+    let Hold::Deferred(whose) = &h else { return None };
+    let back = whose.as_deref().unwrap_or(top);
+    Some(format!("{top}: {} — очередь не возьмёт из него ничего. Вернуть: bd undefer {back}", words::hold(&h)))
 }
 
 /// Чужой текст для терминала: управляющие знаки могли бы стереть экран или подделать вывод.
@@ -1205,6 +1236,13 @@ impl Real {
         let set = forest.set(target).context("нет такой цели")?;
         let Some(is) = set.next().and_then(|id| forest.get(id)) else {
             println!("готовых задач нет");
+            for line in put_off(forest, target) {
+                println!("{line}");
+            }
+            for row in set.0.iter().filter(|r| !r.closed) {
+                let why = forest.hold(&row.id).map(|h| words::hold(&h)).unwrap_or_default();
+                println!("⊘ {}  — {why}", row.id);
+            }
             return Ok(ExitCode::from(WAITS));
         };
         let cmd = self.claude.launch_cmd(is, &self.prompt(&is.id), &self.rule, self.model(is).as_deref())?;

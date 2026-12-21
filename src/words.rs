@@ -178,7 +178,10 @@ pub fn trouble(why: &Why) -> String {
         Why::NoAccess => "Claude Code не пускают: проверьте вход и оплату".into(),
         Why::Cost { micros } => format!("стоит уже ${:.2}, больше потолка", dollars(*micros)),
         Why::HasSession => "у неё уже есть сессия не из очереди".into(),
-        Why::Check { flaw } => format!("работа готова, но не влита: {}", self::flaw(flaw)),
+        Why::Check { flaw, repeated } => {
+            let again = if *repeated { "та же ошибка второй раз подряд, " } else { "" };
+            format!("работа готова, но не влита: {again}{}", self::flaw(flaw))
+        }
         Why::NoReview { until, error } => {
             format!("взгляд со стороны не вышел ({error}), повторю в {}", clock(*until))
         }
@@ -226,7 +229,7 @@ pub fn flaw(flaw: &Flaw) -> String {
 /// Что очередь сделает с задачей, которую вернул человек.
 pub fn retried(why: &Why) -> &'static str {
     match why {
-        Why::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. } } => {
+        Why::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. }, .. } => {
             "согласие принято: проверю остальное и волью"
         }
         Why::Check { .. } | Why::NoReview { .. } => "проверю работу ещё раз",
@@ -269,7 +272,7 @@ pub fn parked(p: &Parked) -> String {
         Why::Cost { .. } => {
             format!("{what}. Что сказал агент: bdvr log {id}, разрешить ещё столько же: bdvr retry {id}")
         }
-        Why::Check { flaw } => {
+        Why::Check { flaw, .. } => {
             let again = match flaw {
                 Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } => "согласиться",
                 Flaw::Unseen { .. } => "влить без него",
@@ -673,7 +676,7 @@ mod tests {
 
     #[test]
     fn consent_is_confirmed_in_words() {
-        let check = |flaw| retried(&Why::Check { flaw });
+        let check = |flaw| retried(&Why::Check { flaw, repeated: false });
         assert!(check(Flaw::TestsCut { tests: vec![] }).contains("согласие принято"));
         assert!(!check(Flaw::CheckChanged).contains("согласие"));
         assert!(retried(&Why::Silent).contains("вернётся"));

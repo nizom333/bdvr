@@ -126,6 +126,9 @@ pub enum Why {
     /// Работа готова, но влить её без человека нельзя.
     Check {
         flaw: Flaw,
+        /// Проверка проекта упала с той же ошибкой второй раз подряд.
+        #[serde(default)]
+        repeated: bool,
     },
     /// Посмотреть готовую работу со стороны не вышло: сама, по времени.
     NoReview {
@@ -157,7 +160,7 @@ impl Why {
     pub fn consent(&self) -> bool {
         matches!(
             self,
-            Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. } }
+            Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. }, .. }
                 | Self::Cost { .. }
         )
     }
@@ -242,6 +245,9 @@ pub struct Queue {
     /// Сколько раз агент каждой задачи исправлял то, что не прошло проверку.
     #[serde(default)]
     pub fixes: BTreeMap<String, u32>,
+    /// Прошлая ошибка проверки проекта каждой задачи: код и хвост вывода без цифр.
+    #[serde(default)]
+    pub failed: BTreeMap<String, (Option<i32>, String)>,
     /// Задачи, чью работу влила сама очередь.
     #[serde(default)]
     pub merged: BTreeSet<String>,
@@ -302,6 +308,7 @@ impl Queue {
             nudges: BTreeMap::new(),
             halts: BTreeMap::new(),
             fixes: BTreeMap::new(),
+            failed: BTreeMap::new(),
             merged: BTreeSet::new(),
             agreed: BTreeMap::new(),
             paid: BTreeMap::new(),
@@ -512,13 +519,13 @@ impl Engine {
             Why::Cost { micros } => {
                 q.paid.insert(issue.to_owned(), micros);
             }
-            Why::Check { flaw: Flaw::TestsCut { ref tests } } => {
+            Why::Check { flaw: Flaw::TestsCut { ref tests }, .. } => {
                 q.agreed.entry(issue.to_owned()).or_default().extend(tests.iter().cloned());
             }
-            Why::Check { flaw: Flaw::ChecksChanged { ref mark, .. } } => {
+            Why::Check { flaw: Flaw::ChecksChanged { ref mark, .. }, .. } => {
                 q.agreed.entry(issue.to_owned()).or_default().push(mark.clone());
             }
-            Why::Check { flaw: Flaw::Unseen { .. } } => {
+            Why::Check { flaw: Flaw::Unseen { .. }, .. } => {
                 q.agreed.entry(issue.to_owned()).or_default().push(UNSEEN.to_owned());
             }
             _ => {}
@@ -529,6 +536,7 @@ impl Engine {
         q.nudges.remove(issue);
         q.halts.remove(issue);
         q.fixes.remove(issue);
+        q.failed.remove(issue);
         q.stuck.remove(issue);
         if matches!(q.pause, Some(Pause::NothingReady | Pause::Stuck { .. })) {
             q.pause = None;
@@ -564,6 +572,7 @@ impl Engine {
         q.handed.insert(issue.to_owned());
         q.nudges.remove(issue);
         q.fixes.remove(issue);
+        q.failed.remove(issue);
         q.stuck.remove(issue);
         true
     }
@@ -577,6 +586,7 @@ impl Engine {
         p.words = words;
         self.queue.nudges.remove(issue);
         self.queue.fixes.remove(issue);
+        self.queue.failed.remove(issue);
         self.queue.stuck.remove(issue);
         true
     }
@@ -924,13 +934,14 @@ impl Engine {
         };
         // Не прошла: дальше работу сдаёт сама сессия.
         self.queue.handed.remove(&job.issue);
+        let repeated = self.repeats(&job.issue, &flaw);
         if let Flaw::NoReview { error } = &flaw {
             // Лимит называет время сброса и касается всех.
             let reset = error.split_once("resets ").and_then(|(_, t)| pace::reset(t, now)).map(|at| at + AFTER_RESET);
             self.queue.limit = self.queue.limit.max(reset);
             let why = match self.retry_at(&job.issue, now) {
                 Some(at) => Why::NoReview { until: reset.unwrap_or(at), error: error.clone() },
-                None => Why::Check { flaw },
+                None => Why::Check { flaw, repeated },
             };
             return self.park(&job.issue, job.session.clone(), why, now);
         }
@@ -938,8 +949,8 @@ impl Engine {
         let n = self.queue.fixes.entry(job.issue.clone()).or_default();
         // Чужой новый код — не ошибка агента, а у взгляда со стороны свой счёт.
         *n += u32::from(!matches!(flaw, Flaw::NewCode { .. } | Flaw::Review { .. }));
-        if !flaw.for_agent() || *n > MAX_FIXES {
-            return self.park(&job.issue, job.session.clone(), Why::Check { flaw }, now);
+        if repeated || !flaw.for_agent() || *n > MAX_FIXES {
+            return self.park(&job.issue, job.session.clone(), Why::Check { flaw, repeated }, now);
         }
         self.queue.nudges.remove(&job.issue);
         let Some(j) = self.queue.job_mut(&job.issue) else { return Decision::Wait };
@@ -947,6 +958,25 @@ impl Engine {
         // Счёт уже сделан: ответ проверки второй раз не читать.
         self.seen.entry(job.issue.clone()).or_default().check = None;
         Decision::ListSessions
+    }
+
+    /// Упала ли проверка проекта так же, как в прошлый раз: после такой же ошибки следующая
+    /// попытка обычно пустая, а стоит целого хода сессии. Цифры не в счёт: время и длительности
+    /// меняются от запуска к запуску.
+    fn repeats(&mut self, issue: &str, flaw: &Flaw) -> bool {
+        let Flaw::Check { code, tail } = flaw else {
+            self.queue.failed.remove(issue);
+            return false;
+        };
+        // Начало обрезанного хвоста — кусок строки: он сдвигается вместе с длиной цифр ниже.
+        let whole = tail.strip_prefix('…').and_then(|t| t.split_once('\n')).map_or(tail.as_str(), |(_, rest)| rest);
+        let mut said = whole.replace(|c: char| c.is_ascii_digit(), "0");
+        // Одна длительность бывает и в одну цифру, и в две.
+        while said.contains("00") {
+            said = said.replace("00", "0");
+        }
+        let now = (*code, said);
+        self.queue.failed.insert(issue.to_owned(), now.clone()) == Some(now)
     }
 
     /// Спросившего не торопим: «продолжай» он примет за разрешение решать самому. `None` —

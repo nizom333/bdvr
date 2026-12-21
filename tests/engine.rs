@@ -928,24 +928,91 @@ fn finished_turn_is_checked_though_the_list_still_says_busy() {
     assert!(matches!(step(&mut e, &at(later)), Decision::Check { .. }));
 }
 
-#[test]
-fn failed_check_goes_back_to_the_same_session() {
+/// Проваливает проверку задачи, которую вернули сессии, и доводит до следующей проверки.
+fn fixed<'a>(e: &mut Engine, f: &'a Forest, v: &View<'a>, flaw: Flaw) -> View<'a> {
+    assert_eq!(step(e, v), wake("a", Words::Fix(flaw)));
+    let at = v.now + SignedDuration::from_mins(5);
+    e.launched("a", "qa".into(), at);
+    e.sessions(state("qa", State::Done), at + LAUNCH_GRACE);
+    let v = with(view(f, at + LAUNCH_GRACE, 1), "qa", ready(at));
+    assert!(matches!(step(e, &v), Decision::Check { .. }), "исправленное проверяют снова");
+    v
+}
+
+/// Отдаёт задаче провалы по порядку: все, кроме последнего, возвращаются сессии.
+fn parked_after(flaws: &[Flaw]) -> Option<Why> {
     let (mut e, f) = (engine(), pair("open", "open"));
     let mut v = checking(&mut e, &f);
-    for n in 1..=MAX_FIXES + 1 {
-        e.checked("a", Err(failed("нет скидки")));
-        if step(&mut e, &v) != Decision::ListSessions {
-            assert_eq!(n, MAX_FIXES + 1);
-            break;
-        }
-        assert_eq!(step(&mut e, &v), wake("a", Words::Fix(failed("нет скидки"))));
-        let at = v.now + SignedDuration::from_mins(5);
-        e.launched("a", "qa".into(), at);
-        e.sessions(state("qa", State::Done), at + LAUNCH_GRACE);
-        v = with(view(&f, at + LAUNCH_GRACE, 1), "qa", ready(at));
-        assert!(matches!(step(&mut e, &v), Decision::Check { .. }), "исправленное проверяют снова");
+    let (last, returned) = flaws.split_last().unwrap();
+    for flaw in returned {
+        e.checked("a", Err(flaw.clone()));
+        assert_eq!(step(&mut e, &v), Decision::ListSessions, "{flaw:?} — агенту");
+        v = fixed(&mut e, &f, &v, flaw.clone());
     }
-    assert_eq!(why(&e, "a"), Some(&Why::Check { flaw: failed("нет скидки") }), "дальше решает человек");
+    e.checked("a", Err(last.clone()));
+    assert_ne!(step(&mut e, &v), Decision::ListSessions, "{last:?} — человеку");
+    why(&e, "a").cloned()
+}
+
+fn stopped(flaw: Flaw, repeated: bool) -> Option<Why> {
+    Some(Why::Check { flaw, repeated })
+}
+
+#[test]
+fn failed_check_goes_back_to_the_same_session() {
+    let flaws: Vec<_> = ["нет скидки", "нет налога", "нет доставки", "нет итога"].map(failed).into();
+    assert_eq!(flaws.len(), MAX_FIXES as usize + 1);
+    assert_eq!(parked_after(&flaws), stopped(failed("нет итога"), false), "дальше решает человек");
+}
+
+#[test]
+fn same_error_twice_in_a_row_waits_for_the_person() {
+    let flaws = [failed("test a ... 9.8s FAILED at 12:59"), failed("test a ... 10.25s FAILED at 13:00")];
+    assert_eq!(parked_after(&flaws), stopped(flaws[1].clone(), true));
+}
+
+#[test]
+fn shifted_cut_of_a_long_output_is_the_same_error() {
+    let flaws = [failed("…ng 9s\ntest a FAILED"), failed("…g 10s\ntest a FAILED")];
+    assert_eq!(parked_after(&flaws), stopped(flaws[1].clone(), true));
+}
+
+#[test]
+fn other_exit_code_is_another_error() {
+    let other = Flaw::Check { code: Some(2), tail: "нет скидки".into() };
+    let flaws = [failed("нет скидки"), other.clone(), failed("нет скидки"), other.clone()];
+    assert_eq!(parked_after(&flaws), stopped(other, false));
+}
+
+#[test]
+fn another_flaw_between_breaks_the_row() {
+    let accept = Flaw::Accept { what: "нет скидки".into() };
+    let flaws = [failed("нет скидки"), accept, failed("нет скидки"), failed("нет скидки")];
+    assert_eq!(parked_after(&flaws), stopped(failed("нет скидки"), true));
+}
+
+#[test]
+fn other_flaws_are_counted_as_before() {
+    let accept = Flaw::Accept { what: "нет скидки".into() };
+    let flaws = vec![accept.clone(); MAX_FIXES as usize + 1];
+    assert_eq!(parked_after(&flaws), stopped(accept, false));
+}
+
+#[test]
+fn retried_task_forgets_the_last_error_and_a_restart_does_not() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    e.checked("a", Err(failed("нет скидки")));
+    step(&mut e, &v);
+    let saved = serde_json::to_string(e.queue()).unwrap();
+    let mut e = Engine::new(serde_json::from_str(&saved).unwrap());
+    e.sessions(state("qa", State::Done), v.now);
+    let v = fixed(&mut e, &f, &v, failed("нет скидки"));
+    e.checked("a", Err(failed("нет скидки")));
+    step(&mut e, &v);
+    assert_eq!(why(&e, "a"), stopped(failed("нет скидки"), true).as_ref());
+    assert!(e.retry("a"));
+    assert!(e.queue().failed.is_empty());
 }
 
 #[test]
@@ -1004,7 +1071,7 @@ fn person_decides_what_the_agent_may_not() {
     let flaw = Flaw::TestsCut { tests: vec!["tests/a: файл удалён".into()] };
     e.checked("a", Err(flaw.clone()));
     step(&mut e, &v);
-    assert_eq!(why(&e, "a"), Some(&Why::Check { flaw }));
+    assert_eq!(why(&e, "a"), Some(&Why::Check { flaw, repeated: false }));
     e.resume();
     assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
     // Согласие — не новая работа агента: ту же работу проверяют ещё раз.

@@ -76,6 +76,8 @@ pub enum Pause {
     Whole { error: String },
     /// Эпика или группы больше нет.
     TargetGone,
+    /// Дошли до предела расходов на этот запуск или, с `day`, на сутки.
+    Budget { spent: u64, limit: u64, day: bool },
     /// Просили спрашивать перед каждой следующей задачей.
     Ask { issue: String },
     /// Все задачи закрыли, пока очередь ждала «да»: конец тоже ждёт его.
@@ -258,6 +260,13 @@ pub struct Queue {
     /// Работу сдал человек, а не сессия: проверить её без READY, а будить сессию, только если не прошла.
     #[serde(default)]
     pub handed: BTreeSet<String>,
+    /// Предел расходов на этот запуск очереди, миллионные доли доллара. Живёт в очереди, чтобы
+    /// `resume` после прерывания не начинал счёт заново.
+    #[serde(default)]
+    pub budget: Option<u64>,
+    /// Предел расходов на сутки по всем запускам проекта.
+    #[serde(default)]
+    pub day_budget: Option<u64>,
 }
 
 impl Queue {
@@ -299,6 +308,8 @@ impl Queue {
             stuck: BTreeSet::new(),
             limit: None,
             handed: BTreeSet::new(),
+            budget: None,
+            day_budget: None,
         }
     }
 
@@ -360,6 +371,9 @@ pub struct View<'a> {
     pub awake: Timestamp,
     /// Потолок цены задачи в миллионных долях доллара.
     pub cap: u64,
+    /// Потрачено с начала этой очереди и за сегодня; считается, только когда есть такой предел.
+    pub spent: u64,
+    pub spent_today: u64,
 }
 
 /// Что сделать. После каждого решения, кроме `Wait`, `Paused` и `Finished`, движок
@@ -456,6 +470,12 @@ impl Engine {
     /// Эпик целиком не проверен, и дальше решает человек.
     pub fn not_whole(&mut self, error: String) {
         self.stop_at(Pause::Whole { error });
+    }
+
+    /// Человек меняет пределы расходов; `None` — оставить прежний.
+    pub fn set_budget(&mut self, run: Option<u64>, day: Option<u64>) {
+        self.queue.budget = run.or(self.queue.budget);
+        self.queue.day_budget = day.or(self.queue.day_budget);
     }
 
     /// Человек продолжает очередь: всё, что застряло, пробуем снова.
@@ -674,7 +694,32 @@ impl Engine {
             let issues = std::mem::take(&mut self.queue.stuck).into_iter().collect();
             return self.stop_at(Pause::Stuck { issues });
         }
-        self.take(&self.left(&set), v)
+        let set = self.left(&set);
+        // Только когда есть что не брать: иначе очередь, дошедшая до конца, встала бы из-за денег.
+        if let Some(why) = self.over(v).filter(|_| self.untaken(&set, v.forest)) {
+            return self.stop_at(why);
+        }
+        self.take(&set, v)
+    }
+
+    /// Предел расходов, до которого дошли.
+    fn over(&self, v: &View) -> Option<Pause> {
+        let q = &self.queue;
+        [(q.budget, v.spent, false), (q.day_budget, v.spent_today, true)].into_iter().find_map(|(limit, spent, day)| {
+            let limit = limit.filter(|limit| spent >= *limit)?;
+            Some(Pause::Budget { spent, limit, day })
+        })
+    }
+
+    /// Есть ли задача, за которую очередь ещё не бралась.
+    fn untaken(&self, set: &Set, forest: &Forest) -> bool {
+        let q = &self.queue;
+        set.0.iter().any(|r| {
+            !r.closed
+                && q.job(&r.id).is_none()
+                && q.parked(&r.id).is_none()
+                && forest.get(&r.id).is_some_and(|x| !x.labels.iter().any(|l| l == HUMAN_LABEL))
+        })
     }
 
     /// Возвращает отложенную задачу, если её причина прошла.

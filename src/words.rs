@@ -107,11 +107,18 @@ pub fn stands(why: &Pause) -> String {
         Pause::TargetGone => "эпика или группы больше нет".into(),
         Pause::Ask { issue } => format!("следующая — {issue}"),
         Pause::Closed => "все задачи закрыты".into(),
+        Pause::Budget { spent, limit, .. } => {
+            format!("предел расходов: ${:.2} из ${:.2} — новых задач не беру", dollars(*spent), dollars(*limit))
+        }
     }
 }
 
 /// Почему очередь стоит и какой командой продолжить.
 pub fn pause(why: &Pause) -> String {
+    if let Pause::Budget { day, .. } = why {
+        let flag = if *day { "--day-budget" } else { "--budget" };
+        return format!("{}; продолжить: bdvr resume {flag} …", stands(why));
+    }
     let how = match why {
         Pause::User => "Дальше: bdvr resume",
         Pause::Stopped => "Продолжить его: bdvr resume",
@@ -125,8 +132,15 @@ pub fn pause(why: &Pause) -> String {
         Pause::TargetGone => "Забыть очередь: bdvr stop",
         Pause::Ask { .. } => "Начать: bdvr resume",
         Pause::Closed => "Закончить, у эпика — полным прогоном: bdvr resume",
+        Pause::Budget { .. } => unreachable!("сказано выше"),
     };
     format!("{}. {how}", stands(why))
+}
+
+/// Действующие пределы расходов, в долларах.
+pub fn limits(cap: u32, run: Option<u32>, day: Option<u32>) -> String {
+    let said = |limit: Option<u32>| limit.map_or("нет".to_owned(), |l| format!("${l}"));
+    format!("пределы: задача ${cap}, запуск {}, сутки {}", said(run), said(day))
 }
 
 /// Текст задачи об упавшем полном прогоне. Самого вывода в нём нет: там бывают ключи, а трекер

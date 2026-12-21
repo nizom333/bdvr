@@ -62,6 +62,8 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         guarded: HashSet::new(),
         awake: t(0),
         cap: 40_000_000,
+        spent: 0,
+        spent_today: 0,
     }
 }
 
@@ -1102,4 +1104,49 @@ fn own_merge_is_remembered_and_its_cleanup_is_waited_for() {
     e.launched("b", "qb".into(), t(109));
     assert_eq!(e.step(&view(&pair("open", "open"), t(110), 2)), launch("a"));
     assert!(!e.queue().merged.contains("a"));
+}
+
+#[test]
+fn a_spent_budget_takes_no_new_tasks_and_finishes_the_started_ones() {
+    let mut q = Queue::new(Target::Group("rel".into()), t(0));
+    q.budget = Some(10_000_000);
+    let mut e = Engine::new(q);
+    let f = wide(&[]);
+    let v = view(&f, t(0), 2);
+    assert_eq!(e.step(&v), launch("a"));
+    e.launched("a", "qa".into(), t(0));
+
+    // Дошли ровно до предела: второе место свободно, но новую задачу не берут.
+    let v = View { spent: 10_000_000, ..view(&f, t(10), 2) };
+    assert_eq!(e.step(&v), Decision::Paused);
+    assert_eq!(e.queue().pause, Some(Pause::Budget { spent: 10_000_000, limit: 10_000_000, day: false }));
+    assert!(e.queue().moving(), "начатую доводят");
+
+    // Без нового предела resume тут же встаёт снова, с новым — берёт дальше.
+    e.resume();
+    assert_eq!(e.step(&v), Decision::Paused);
+    e.set_budget(Some(20_000_000), None);
+    e.resume();
+    assert_eq!(e.step(&v), launch("b"));
+}
+
+#[test]
+fn the_day_budget_counts_what_was_spent_today() {
+    let mut q = Queue::new(Target::Group("rel".into()), t(0));
+    q.day_budget = Some(5_000_000);
+    let mut e = Engine::new(q);
+    let f = wide(&[]);
+    let v = View { spent: 100_000_000, spent_today: 6_000_000, ..view(&f, t(0), 1) };
+    assert_eq!(e.step(&v), Decision::Paused);
+    assert_eq!(e.queue().pause, Some(Pause::Budget { spent: 6_000_000, limit: 5_000_000, day: true }));
+}
+
+#[test]
+fn a_spent_budget_does_not_hold_the_end_of_the_queue() {
+    let mut q = Queue::new(Target::Group("rel".into()), t(0));
+    q.budget = Some(1);
+    let mut e = Engine::new(q);
+    let f = wide(&[("a", "closed"), ("b", "closed"), ("c", "closed"), ("d", "closed"), ("e", "closed")]);
+    let v = View { spent: 2, ..view(&f, t(0), 1) };
+    assert_eq!(e.step(&v), Decision::Finished);
 }

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::board::Demand;
@@ -42,6 +43,8 @@ pub trait World {
     /// Что видно в журнале сессии; `None` — журнала ещё нет.
     fn pulse(&mut self, session: &str) -> Option<Pulse>;
     fn limits(&mut self) -> Result<Limits>;
+    /// Сколько стоили сессии проекта, начатые с `since`, в миллионных долях доллара.
+    fn spent(&mut self, since: Timestamp) -> Result<u64>;
     /// Вопрос задачи, на который не ответили.
     fn question(&mut self, issue: &str) -> Result<Option<String>>;
     /// Записать ответ человека к задаче.
@@ -349,8 +352,9 @@ impl Eyes {
         for (id, demand) in self.heard(world, "поручения", answer).unwrap_or_default() {
             match demand {
                 Demand::Pause => engine.pause(),
-                Demand::Resume { parallel } => {
+                Demand::Resume { parallel, budget, day_budget } => {
                     opt.parallel = parallel.map_or(opt.parallel, usize::from);
+                    engine.set_budget(budget.map(micros), day_budget.map(micros));
                     engine.resume();
                     world.say(None, "очередь идёт дальше");
                 }
@@ -435,7 +439,10 @@ impl Eyes {
         for _ in 0..MAX_DECISIONS {
             let before = engine.queue().clone();
             let later = self.later(world, &before, opt.pace);
-            let view = self.view(world, &before, opt, later);
+            let spent = self.spent(world, &before);
+            let mut view = self.view(world, &before, opt, later);
+            view.hold |= spent.is_none();
+            [view.spent, view.spent_today] = spent.unwrap_or_default();
             let decision = engine.step(&view);
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
             self.record(world, &before, engine.queue())?;
@@ -481,6 +488,21 @@ impl Eyes {
             }
         }
         bail!("движок очереди зациклился: {:?}", engine.queue())
+    }
+
+    /// Расходы с начала очереди и за сегодня — только те, на которые есть предел. `None` — не
+    /// прочитались: тогда новых сессий не начинать, иначе предел молча перестал бы держать.
+    fn spent(&mut self, world: &mut impl World, queue: &Queue) -> Option<[u64; 2]> {
+        let now = world.now();
+        let today = now.to_zoned_datetime(TimeZone::system()).start_of_day().map_or(now, |z| z.timestamp());
+        let mut spent = [0; 2];
+        for (out, (limit, since)) in spent.iter_mut().zip([(queue.budget, queue.started), (queue.day_budget, today)]) {
+            if limit.is_some() {
+                let answer = world.spent(since);
+                *out = self.heard(world, "расходы", answer)?;
+            }
+        }
+        Some(spent)
     }
 
     /// Запускает сессию. Отказ ещё не значит, что её нет: claude мог не успеть ответить.
@@ -553,7 +575,11 @@ impl Eyes {
             .as_ref()
             .filter(|p| before.pause.is_none() || matches!(p, Pause::Unmerged { .. } | Pause::Closed))
         {
-            world.say(None, &format!("очередь стоит: {}", words::pause(why)));
+            let said = match why {
+                Pause::Budget { .. } => words::pause(why),
+                _ => format!("очередь стоит: {}", words::pause(why)),
+            };
+            world.say(None, &said);
         }
         Ok(())
     }
@@ -649,8 +675,15 @@ impl Eyes {
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             awake: self.awake,
             cap: opt.cap,
+            spent: 0,
+            spent_today: 0,
         }
     }
+}
+
+/// Доллары из командной строки в миллионные доли.
+pub fn micros(dollars: u32) -> u64 {
+    u64::from(dollars) * 1_000_000
 }
 
 /// Сессия очереди, а не чужая.

@@ -22,7 +22,7 @@ use bdvr::board::{Board, Demand, Run, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
-use bdvr::engine::{Engine, Queue, Words};
+use bdvr::engine::{Engine, Pause, Queue, Words};
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::handoff;
@@ -144,6 +144,8 @@ enum Command {
         target: TargetArgs,
         #[command(flatten)]
         how: How,
+        #[command(flatten)]
+        budget: Budget,
         /// Только показать команду первой сессии, ничего не запуская
         #[arg(long)]
         dry_run: bool,
@@ -156,6 +158,8 @@ enum Command {
         /// Сколько задач делать сразу
         #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3))]
         parallel: Option<u8>,
+        #[command(flatten)]
+        budget: Budget,
         /// Вести очередь в фоне: терминал можно закрыть
         #[arg(short, long)]
         detach: bool,
@@ -281,6 +285,17 @@ struct How {
     cap: u32,
 }
 
+/// Пределы расходов очереди. Дойдя до них, она доводит начатое и новых задач не берёт.
+#[derive(Args, Clone, Copy)]
+struct Budget {
+    /// Предел на этот запуск очереди: доллары по прайсу API
+    #[arg(long, value_name = "ДОЛЛАРЫ", value_parser = clap::value_parser!(u32).range(1..))]
+    budget: Option<u32>,
+    /// Предел на сутки по всем запускам проекта
+    #[arg(long, value_name = "ДОЛЛАРЫ", value_parser = clap::value_parser!(u32).range(1..))]
+    day_budget: Option<u32>,
+}
+
 /// Потолок цены задачи: из четырёхсот сессий ai-getaway дороже были единицы.
 const CAP: u32 = 40;
 
@@ -317,7 +332,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let forest = Forest::new(bd::list(&project)?);
             show_next(&forest, &target.resolve(&forest)?)?;
         }
-        Command::Run { target, how, dry_run, detach } => {
+        Command::Run { target, how, budget, dry_run, detach } => {
             let forest = Forest::new(bd::list(&project)?);
             let target = target.resolve(&forest)?;
             if let Target::Epic(top) = &target
@@ -327,13 +342,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
             if dry_run {
-                return world.show_first(&forest, &target);
+                let code = world.show_first(&forest, &target)?;
+                println!("{}", words::limits(how.cap, budget.budget, budget.day_budget));
+                return Ok(code);
             }
             let lock = world.board.lock()?;
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
             refuse_without_skill(&world)?;
             world.board.put(HOW, &how)?;
-            let queue = Queue::new(target, Timestamp::now());
+            let mut queue = Queue::new(target, Timestamp::now());
+            queue.budget = budget.budget.map(driver::micros);
+            queue.day_budget = budget.day_budget.map(driver::micros);
             if detach {
                 world.board.save(&queue)?;
                 drop(lock);
@@ -341,18 +360,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             return drive(Engine::new(queue), world, &how, false);
         }
-        Command::Resume { parallel, detach, stay } => {
+        Command::Resume { parallel, budget, detach, stay } => {
             let board = Board::open(&root, &project)?;
             if board.running() {
-                board.demand(&Demand::Resume { parallel })?;
+                let Budget { budget, day_budget } = budget;
+                board.demand(&Demand::Resume { parallel, budget, day_budget })?;
                 println!("передано очереди: она идёт дальше");
                 return Ok(ExitCode::SUCCESS);
             }
             let lock = board.lock()?;
-            let queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
+            let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
             let mut how: How = board.note(HOW)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
             how.parallel = parallel.unwrap_or(how.parallel);
             board.put(HOW, &how)?;
+            // Сразу на доску: фоновый запуск прочтёт пределы оттуда.
+            queue.budget = budget.budget.map(driver::micros).or(queue.budget);
+            queue.day_budget = budget.day_budget.map(driver::micros).or(queue.day_budget);
+            board.save(&queue)?;
             if detach {
                 drop(lock);
                 return in_background(&project, &board);
@@ -914,6 +938,7 @@ fn show_queue(q: &Queue, running: bool) {
     }
     match &q.pause {
         None if running => {}
+        Some(why @ Pause::Budget { .. }) => println!("{}", words::pause(why)),
         _ if !running && q.moving() => println!("очередь никто не ведёт. Продолжить: bdvr resume"),
         None => println!("очередь никто не ведёт. Продолжить: bdvr resume"),
         Some(why) if q.moving() => println!("новых задач не берёт, начатые доводит: {}", words::pause(why)),
@@ -1093,6 +1118,8 @@ struct Real {
     rated: HashMap<String, Rated>,
     /// Журналы сессий с их полными id.
     journals: HashMap<String, (String, Journal)>,
+    /// Цена каждой сессии, уже записанная на доску.
+    priced: HashMap<String, u64>,
     /// `caffeinate`, пока есть работа.
     awake: Option<Child>,
     /// `None` — общей ветки нет.
@@ -1137,6 +1164,7 @@ impl Real {
             unrated: false,
             rated: HashMap::new(),
             journals: HashMap::new(),
+            priced: HashMap::new(),
             awake: None,
             work: into.map(|into| Work { project: project.to_owned(), into }),
             accept: accept::root(home),
@@ -1526,7 +1554,18 @@ impl World for Real {
         }
         let (full, journal) = self.journals.get_mut(session)?;
         journal.read(&self.claude.account_dir(), full);
-        journal.pulse()
+        let pulse = journal.pulse()?;
+        // Пределы расходов считаются по доске, а итог сессии записывается только в её конце.
+        if self.priced.get(session) != Some(&pulse.micros)
+            && self.board.measured(session, &Total::from(&*journal), None).is_ok()
+        {
+            self.priced.insert(session.to_owned(), pulse.micros);
+        }
+        Some(pulse)
+    }
+
+    fn spent(&mut self, since: Timestamp) -> Result<u64> {
+        self.board.spent(since)
     }
 
     fn limits(&mut self) -> Result<Limits> {

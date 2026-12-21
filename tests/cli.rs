@@ -676,11 +676,34 @@ fn effort_follows_the_complexity_only_when_asked() {
 }
 
 #[test]
+fn a_spent_budget_outlives_the_queue_process() {
+    let s = Stand::new("budget");
+    // Рискованную смотрит рецензент за $1.25: его цена тоже входит в расходы.
+    s.file("risky", "");
+    let out = s.run(&["run", "--group", "rel", "--budget", "1"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let line = "— новых задач не беру; продолжить: bdvr resume --budget …";
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains(" из $1.00 ") && status.contains(line), "{status}");
+    assert!(text(&s.run(&["log"])).contains(line));
+
+    // Счёт не начинается заново: без нового предела очередь встаёт тут же.
+    let again = s.run(&["resume"]);
+    assert_eq!(again.status.code(), Some(3), "{}", text(&again));
+    let more = s.run(&["resume", "--budget", "100"]);
+    assert_eq!(more.status.code(), Some(0), "{}", text(&more));
+    assert!(text(&more).contains("shop-2"), "{}", text(&more));
+}
+
+#[test]
 fn dry_run_starts_nothing() {
     let s = Stand::new("dry");
     let out = s.run(&["run", "--group", "rel", "--dry-run"]);
     assert!(text(&out).contains("/bdvr-implement shop-1"), "{}", text(&out));
     assert!(s.calls().is_empty());
+    assert!(text(&out).contains("пределы: задача $40, запуск нет, сутки нет"), "{}", text(&out));
+    let limited = text(&s.run(&["run", "--group", "rel", "--dry-run", "--budget", "10", "--day-budget", "25"]));
+    assert!(limited.contains("пределы: задача $40, запуск $10, сутки $25"), "{limited}");
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     assert!(text(&s.run(&["next", "--group", "rel"])).contains("▶ shop-1"));
 }

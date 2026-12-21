@@ -82,6 +82,8 @@ struct Fake {
     ps_fails: bool,
     /// Пока идёт проверка безопасности, сессия разок берётся за работу: так её будит хук.
     flicker: bool,
+    /// Расходы с доски не читаются.
+    spent_fails: bool,
 }
 
 const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
@@ -120,6 +122,7 @@ impl Fake {
             guard: None,
             ps_fails: false,
             flicker: false,
+            spent_fails: false,
         }
     }
 
@@ -186,6 +189,13 @@ impl Fake {
 }
 
 impl World for Fake {
+    /// Каждая запущенная сессия стоит доллар.
+    fn spent(&mut self, _: Timestamp) -> Result<u64> {
+        if self.spent_fails {
+            bail!("доска занята");
+        }
+        Ok(self.launches as u64 * 1_000_000)
+    }
     fn now(&self) -> Timestamp {
         self.now
     }
@@ -555,7 +565,7 @@ fn session_of_a_failed_launch_is_found() {
 #[test]
 fn paused_queue_waits_for_the_word_and_lets_the_computer_sleep() {
     let mut w = Fake::new(&[Plan::Closes; 2]);
-    w.demands = vec![(10, Demand::Pause), (5000, Demand::Resume { parallel: Some(2) })];
+    w.demands = vec![(10, Demand::Pause), (5000, Demand::Resume { parallel: Some(2), budget: None, day_budget: None })];
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     let out = driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
     assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2));
@@ -565,6 +575,33 @@ fn paused_queue_waits_for_the_word_and_lets_the_computer_sleep() {
     w.demands = vec![(900, Demand::Stop)];
     assert_eq!(w.run(1).0, Outcome::Stopped);
     assert!(!w.awake, "ждём только человека: компьютер может спать");
+}
+
+#[test]
+fn a_spent_budget_is_told_and_a_new_one_goes_on() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    let mut queue = Queue::new(Target::Project, w.now);
+    queue.budget = Some(1_000_000);
+    let mut engine = Engine::new(queue);
+    let out = driver::run(&mut engine, &mut w, OPT).unwrap();
+    assert_eq!((out, engine.queue().done.len(), w.launches), (Outcome::Paused, 1, 1));
+    let line = "предел расходов: $1.00 из $1.00 — новых задач не беру; продолжить: bdvr resume --budget …";
+    assert!(w.said.iter().any(|s| s.ends_with(line)), "{:?}", w.said);
+
+    w.demands = vec![(0, Demand::Resume { parallel: None, budget: Some(5), day_budget: None })];
+    let out = driver::run(&mut engine, &mut w, OPT).unwrap();
+    assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2));
+}
+
+#[test]
+fn unread_spend_starts_nothing_under_a_budget() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.spent_fails = true;
+    w.demands = vec![(900, Demand::Stop)];
+    let mut queue = Queue::new(Target::Project, w.now);
+    queue.day_budget = Some(1_000_000);
+    let out = driver::run(&mut Engine::new(queue), &mut w, OPT).unwrap();
+    assert_eq!((out, w.launches), (Outcome::Stopped, 0), "{:?}", w.said);
 }
 
 #[test]

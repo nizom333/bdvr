@@ -238,7 +238,7 @@ impl App {
             }
             Action::Pause => self.pass(&Demand::Pause, "новых задач очередь не возьмёт, начатые доведёт до конца"),
             Action::Resume if self.board.running() => {
-                self.pass(&Demand::Resume { parallel: None }, "очередь идёт дальше")
+                self.pass(&Demand::Resume { parallel: None, budget: None, day_budget: None }, "очередь идёт дальше")
             }
             Action::Resume => {
                 let refused = start_in_background(&self.project, &self.board)?;

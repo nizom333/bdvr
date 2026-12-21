@@ -53,6 +53,11 @@ pub enum Demand {
     /// Продолжить очередь и вернуть всё, что застряло.
     Resume {
         parallel: Option<u8>,
+        /// Новые пределы расходов в долларах.
+        #[serde(default)]
+        budget: Option<u32>,
+        #[serde(default)]
+        day_budget: Option<u32>,
     },
     /// Забыть очередь.
     Stop,
@@ -359,6 +364,11 @@ impl Board {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Сколько стоили сессии, начатые с `since`, вместе с оценкой и взглядом со стороны.
+    pub fn spent(&self, since: Timestamp) -> Result<u64> {
+        Ok(self.runs(since)?.iter().map(|r| r.total.spend.micros).sum())
     }
 
     pub fn demand(&self, what: &Demand) -> Result<()> {

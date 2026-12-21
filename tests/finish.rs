@@ -924,12 +924,17 @@ fn code_changed_by_a_reopened_task_is_reviewed_again() {
 
 #[test]
 fn a_spoiled_start_of_the_branch_hides_nothing_from_the_review() {
-    let p = Project::new();
-    p.shared(&[("a.txt", "2\n")]);
-    let tip = git(&p.main(), &["rev-parse", "rel"]);
-    git(&p.main(), &["config", "branch.rel.bdvrfork", &tip]);
-    assert_eq!(p.whole(), Whole::Passed);
-    assert!(p.shown.borrow()[0].0.contains("+2"));
+    // Запись сдвинули на вершину ветки или на коммит посередине.
+    for later in ["rel", "rel~1"] {
+        let p = Project::new();
+        p.shared(&[("a.txt", "2\n")]);
+        p.shared(&[("b.txt", "б\n")]);
+        let at = git(&p.main(), &["rev-parse", later]);
+        git(&p.main(), &["config", "branch.rel.bdvrfork", &at]);
+        assert_eq!(p.whole(), Whole::Passed);
+        let diff = p.shown.borrow()[0].0.clone();
+        assert!(diff.contains("+2") && diff.contains("+б"), "{later}: {diff}");
+    }
 }
 
 #[test]

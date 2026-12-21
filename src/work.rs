@@ -248,7 +248,7 @@ impl Work {
                     gone += usize::from(declares(removed));
                 } else if let Some(added) = line.strip_prefix('+') {
                     came += usize::from(declares(added));
-                    if skips(added) {
+                    if skips(added, new) {
                         let place = if test.is_empty() { String::new() } else { format!(" (в {test})") };
                         cut.push(Cut::test(format!("{new}: {}{place}", added.trim())));
                     }
@@ -530,15 +530,42 @@ fn is_settings(path: &str) -> bool {
     path.starts_with(".github/workflows/") || names.contains(&name) || starts.iter().any(|s| name.starts_with(s))
 }
 
-/// Выключает ли строка тест.
-fn skips(line: &str) -> bool {
+/// Выключает ли строка теста `path` тест. Пропуск считается только на своём языке: в Rust-тесте
+/// `test.skip(` — это строка. У файла незнакомого языка — любой.
+fn skips(line: &str, path: &str) -> bool {
+    let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
+    let known = LANGS.iter().any(|(_, exts)| exts.contains(&ext));
+    let ours = |marker: &&&str| !known || lang(marker).contains(&ext);
     let word = |at: usize| !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
     let reason = |rest: &str| {
         rest.starts_with(['\'', '"', '`', ')']) || ["fn", "function", "static"].iter().any(|w| rest.starts_with(w))
     };
-    SKIPS.iter().any(|s| line.contains(s))
-        || SKIP_WORDS.iter().any(|s| line.match_indices(s).any(|(at, _)| word(at)))
-        || SKIP_CALLS.iter().any(|s| line.match_indices(s).any(|(at, _)| reason(&line[at + s.len()..])))
+    SKIPS.iter().filter(ours).any(|s| line.contains(s))
+        || SKIP_WORDS.iter().filter(ours).any(|s| line.match_indices(s).any(|(at, _)| word(at)))
+        || SKIP_CALLS.iter().filter(ours).any(|s| line.match_indices(s).any(|(at, _)| reason(&line[at + s.len()..])))
+}
+
+/// Языки, чьи пропуски знает сторож, и расширения их файлов.
+const LANGS: [(&str, &[&str]); 6] = [
+    ("rust", &["rs"]),
+    ("go", &["go"]),
+    ("python", &["py"]),
+    ("jvm", &["java", "kt"]),
+    ("php", &["php"]),
+    ("js", &["js", "jsx", "ts", "tsx", "mjs", "cjs", "vue", "svelte"]),
+];
+
+/// Расширения файлов, где пишут такой пропуск.
+fn lang(marker: &str) -> &'static [&'static str] {
+    let name = match marker {
+        "#[ignore" => "rust",
+        "t.Skip(" | "t.Skipf(" | "t.SkipNow(" => "go",
+        "self.skipTest(" | "@pytest.mark.skip" | "@pytest.mark.xfail" => "python",
+        "@Disabled" => "jvm",
+        "markTestSkipped" | "markTestIncomplete" | "->todo(" | "->only(" | "->skip(" => "php",
+        _ => "js",
+    };
+    LANGS.iter().find(|(n, _)| *n == name).map_or(&[], |(_, exts)| exts)
 }
 
 /// Объявляет ли строка тест. Закомментированная — нет: так тест тоже выключают.

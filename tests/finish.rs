@@ -386,6 +386,8 @@ fn guard_counts_tests_inside_a_file_and_knows_more_ways_to_skip() {
         ("tests/w_test.go", "\tt.Skipf(\"нет сети\")\n"),
         ("tests/QueryTest.php", "$rows->skip(10)->take(5);\n$all->skip($n);\n"),
         ("app/Latest.php", "$this->markTestSkipped('не тест');\n"),
+        // Пропуск чужого языка в Rust-тесте — строка, а не пропуск.
+        ("tests/s_test.rs", "let skip = \"test.skip('a') $this->markTestSkipped();\";\n#[ignore = \"медленно\"]\n"),
     ]);
     git(&at, &["mv", "tests/m.test.js", "tests/m.test.skip.js"]);
     p.commit(&at, &[]);
@@ -399,6 +401,7 @@ fn guard_counts_tests_inside_a_file_and_knows_more_ways_to_skip() {
             "tests/m.test.js: больше не тест, теперь это tests/m.test.skip.js",
             "tests/n.test.js: fit('только это', f);",
             "tests/n.test.js: test.todo('потом');",
+            "tests/s_test.rs: #[ignore = \"медленно\"]",
             "tests/w_test.go: t.Skipf(\"нет сети\")",
         ]
     );

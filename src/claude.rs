@@ -16,6 +16,7 @@ use crate::model::Issue;
 use crate::pace::{self, Limits};
 use crate::price;
 use crate::proc::{self, Cmd};
+use crate::words;
 
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 
@@ -73,6 +74,18 @@ pub struct Claude {
     /// Сессии правят саму папку проекта, а не рабочую копию.
     pub in_place: bool,
 }
+
+/// `claude agents --json` ответил `null` или ничем: это не пустой список, а никакой.
+#[derive(Debug)]
+pub struct Unlisted;
+
+impl std::fmt::Display for Unlisted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(words::UNLISTED)
+    }
+}
+
+impl std::error::Error for Unlisted {}
 
 /// Фоновая сессия из `claude agents --json`.
 #[derive(Debug, Clone, Deserialize)]
@@ -194,7 +207,14 @@ impl Claude {
         let stopped = proc::run(&self.cmd(vec!["stop".into(), session.to_owned()]));
         let since = Instant::now();
         while since.elapsed() < STOP_TIME {
-            if !pid.is_some_and(proc::alive) && !self.agents()?.iter().any(|a| a.id == session) {
+            // Недоступный сейчас список мог стать доступным к следующему опросу.
+            let gone = !pid.is_some_and(proc::alive)
+                && match self.agents() {
+                    Ok(all) => !all.iter().any(|a| a.id == session),
+                    Err(e) if e.is::<Unlisted>() && since.elapsed() + Duration::from_secs(1) < STOP_TIME => false,
+                    Err(e) => return Err(e),
+                };
+            if gone {
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(100));
@@ -227,8 +247,12 @@ impl Claude {
     /// Фоновые сессии аккаунта во всех проектах.
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let out = proc::run(&self.cmd(vec!["agents".into(), "--json".into()]))?;
-        let all: Vec<Agent> = serde_json::from_str(&out).context("claude agents: непонятный ответ")?;
-        Ok(all.into_iter().filter(|a| a.kind == "background").collect())
+        if out.trim().is_empty() {
+            return Err(Unlisted.into());
+        }
+        // Запись `null` или без полей — не наша сессия: у той есть хотя бы вид и ID.
+        let all: Option<Vec<Option<Agent>>> = serde_json::from_str(&out).context("claude agents: непонятный ответ")?;
+        Ok(all.ok_or(Unlisted)?.into_iter().flatten().filter(|a| a.kind == "background").collect())
     }
 
     /// Лимиты подписки. Это команда самой программы: до модели она не доходит.

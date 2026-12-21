@@ -27,10 +27,22 @@ reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
 [ "$2" = comments ] && { echo '[]'; exit; }
 [ "$2" = show ] && { grep -q "\"id\":\"$3\"" "$STAND/tasks.json"; exit; }
+[ -e "$STAND/forgetful" ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
 "#;
+const DF: &str = r#"#!/bin/sh
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "disk 100 1 $(cat "$STAND/free" 2>/dev/null || echo 999999999) 1% /"
+"#;
 const CLAUDE: &str = r#"#!/bin/sh
-if [ "$1" = agents ]; then cat "$STAND/agents.json"; exit; fi
+if [ "$1" = agents ]; then
+  # По разу на каждый вид непонятного ответа, дальше — настоящий список.
+  for odd in null empty bare; do
+    [ -e "$STAND/$odd" ] || continue
+    rm "$STAND/$odd"; [ $odd = null ] && echo null; [ $odd = bare ] && echo '[null,{}]'; exit 0
+  done
+  cat "$STAND/agents.json"; exit
+fi
 if [ "$2" = /usage ]; then
   echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'; exit
 fi
@@ -118,7 +130,7 @@ impl Stand {
         fs::write(root.join(skill).join("SKILL.md"), "").unwrap();
         // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
         let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
-        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv)] {
+        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF)] {
             let path = root.join("bin").join(name);
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -838,4 +850,26 @@ fn screen_needs_a_terminal() {
     let s = Stand::new("no_terminal");
     let out = s.run(&[]);
     assert!(!out.status.success() && text(&out).contains("bdvr status"), "{}", text(&out));
+}
+
+#[test]
+fn odd_answers_of_claude_and_bd_and_a_full_disk() {
+    let s = Stand::new("odd");
+    for name in ["looked", "null", "empty", "bare"] {
+        s.file(name, "");
+    }
+    s.file("free", "1000");
+    let out = s.run(&["run", "--group", "rel", "--detach"]);
+    assert!(out.status.success(), "{}", text(&out));
+    s.until(&["log"], "на диске свободно 0.0 ГБ, а для рабочей копии задачи нужно 5.0");
+    s.file("forgetful", "");
+    s.until(&["log"], "bd list вернул пусто");
+    assert!(s.calls().is_empty(), "сессий не было: {:?}", s.calls());
+    assert!(!text(&s.run(&["status"])).contains("очереди нет"), "пустой список — не конец работы");
+    fs::remove_file(s.root.join("forgetful")).unwrap();
+    fs::remove_file(s.root.join("free")).unwrap();
+    s.until(&["status"], "очереди нет");
+    assert_eq!(s.calls().len(), 2);
+    let log = text(&s.run(&["log"]));
+    assert_eq!(log.matches("список сессий недоступен").count(), 1, "{log}");
 }

@@ -3,15 +3,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::board::Demand;
-use crate::claude::Agent;
+use crate::claude::{Agent, Unlisted};
 use crate::engine::{Decision, Engine, Pause, Queue, Session, State, View, Why, Words};
 use crate::finish::Flaw;
-use crate::forest::Forest;
+use crate::forest::{Forest, Target};
 use crate::journal::Pulse;
 use crate::model::Issue;
 use crate::pace::Limits;
@@ -74,6 +74,9 @@ pub trait World {
     /// Идёт ли ещё проверка безопасности того, что закоммитила сессия.
     fn guarded(&mut self, agent: &Agent) -> Result<bool>;
     fn overloaded(&mut self) -> bool;
+    /// Свободное место в байтах там, где создаётся рабочая копия задачи; `None` — копии не будет
+    /// или узнать не вышло.
+    fn free_space(&mut self) -> Option<u64>;
     /// Не давать компьютеру уснуть — или больше не мешать.
     fn keep_awake(&mut self, on: bool);
     /// Процесс просят закончиться: Ctrl+C, kill, закрытый терминал.
@@ -95,6 +98,8 @@ pub struct Options {
     pub pace: bool,
     /// Потолок цены задачи в миллионных долях доллара.
     pub cap: u64,
+    /// Со свободным местом меньше этого, в байтах, новую задачу не начинать.
+    pub min_free: u64,
     /// На паузе ждать поручения, а не выходить.
     pub stay: bool,
 }
@@ -211,11 +216,15 @@ struct Eyes {
 impl Eyes {
     fn open(world: &mut impl World, queue: &Queue) -> Result<Self> {
         let now = world.now();
+        // Вслепую не начинаем: у задачи уже может быть сессия. А по пустому списку движок забыл бы
+        // начатое и назвал эпик законченным.
+        let issues = world.tasks()?;
+        let begun = !(queue.jobs.is_empty() && queue.parked.is_empty() && queue.done.is_empty());
+        ensure!(!issues.is_empty() || !(begun || queue.target != Target::Project), words::NO_TASKS);
         let mut eyes = Self {
-            // Вслепую не начинаем: у задачи уже может быть сессия.
-            forest: Forest::new(world.tasks()?),
+            forest: Forest::new(issues),
             tasks_at: now,
-            agents: Some(world.agents().context("без списка сессий очередь не запускается")?),
+            agents: None,
             agents_at: now,
             pulses: HashMap::new(),
             guards: HashMap::new(),
@@ -227,6 +236,11 @@ impl Eyes {
             waits: HashSet::new(),
             failed: HashMap::new(),
         };
+        match world.agents() {
+            // Не сломанный claude, а пустой ответ: ждём следующего опроса, ничего не запуская.
+            Err(e) if e.is::<Unlisted>() => eyes.agents = eyes.heard(world, "сессии", Err(e)),
+            answer => eyes.agents = Some(answer.context("без списка сессий очередь не запускается")?),
+        }
         eyes.read_pulses(world, queue);
         eyes.read_guards(world, queue);
         eyes.read_limits(world);
@@ -261,6 +275,12 @@ impl Eyes {
     fn read_tasks(&mut self, world: &mut impl World) -> bool {
         let (at, answer) = (world.now(), world.tasks());
         self.woke(world, at);
+        // С `--all` в списке и закрытые: непустой проект пустым не становится.
+        let known = self.forest.issues().next().is_some();
+        let answer = answer.and_then(|all| {
+            ensure!(!all.is_empty() || !known, words::NO_TASKS);
+            Ok(all)
+        });
         let Some(issues) = self.heard(world, "задачи", answer) else { return false };
         self.forest = Forest::new(issues);
         self.tasks_at = at;
@@ -438,7 +458,7 @@ impl Eyes {
     fn advance(&mut self, engine: &mut Engine, world: &mut impl World, opt: Options) -> Result<bool> {
         for _ in 0..MAX_DECISIONS {
             let before = engine.queue().clone();
-            let later = self.later(world, &before, opt.pace);
+            let later = self.later(world, &before, opt);
             let spent = self.spent(world, &before);
             let mut view = self.view(world, &before, opt, later);
             view.hold |= spent.is_none();
@@ -613,7 +633,7 @@ impl Eyes {
     }
 
     /// Задачи, за которые пока не браться, — с объяснением, один раз на причину.
-    fn later(&mut self, world: &mut impl World, queue: &Queue, pace: bool) -> HashSet<String> {
+    fn later(&mut self, world: &mut impl World, queue: &Queue, opt: Options) -> HashSet<String> {
         let now = world.now();
         let mut later = HashSet::new();
         let mut why = BTreeMap::new();
@@ -624,11 +644,18 @@ impl Eyes {
                 why.insert(format!("{} {id}", a.id), (Some(id.to_owned()), text));
             }
         }
-        for row in self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready) {
+        let ready: Vec<_> = self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready).collect();
+        // Место спрашиваем, только когда есть что начинать.
+        let free = ready.iter().any(|r| !ours_issue(queue, &r.id)).then(|| world.free_space()).flatten();
+        if let Some(free) = free.filter(|free| *free < opt.min_free) {
+            why.insert("место".to_owned(), (None, words::cramped(free, opt.min_free)));
+            later.extend(ready.iter().map(|r| r.id.clone()));
+        }
+        for row in ready {
             let Some(is) = self.forest.get(&row.id) else { continue };
             let limits = self.limits.of_model(world.model(is).as_deref());
             let spent = limits.spent_until(now).map(|(w, at)| (w, at, "потрачен"));
-            let ahead = limits.ahead_until(now).filter(|_| pace).map(|(w, at)| (w, at, "тратится быстрее времени"));
+            let ahead = limits.ahead_until(now).filter(|_| opt.pace).map(|(w, at)| (w, at, "тратится быстрее времени"));
             if let Some((window, until, how)) = spent.or(ahead) {
                 // Срок сдвигается с каждым чтением лимитов: повтором это не считается.
                 let key = format!("{} {how}", window.name());
@@ -684,6 +711,11 @@ impl Eyes {
 /// Доллары из командной строки в миллионные доли.
 pub fn micros(dollars: u32) -> u64 {
     u64::from(dollars) * 1_000_000
+}
+
+/// Задача уже взята очередью: ждёт она не места на диске.
+fn ours_issue(queue: &Queue, issue: &str) -> bool {
+    queue.jobs.iter().any(|j| j.issue == issue) || queue.parked.iter().any(|p| p.issue == issue)
 }
 
 /// Сессия очереди, а не чужая.

@@ -288,6 +288,18 @@ struct How {
     #[arg(long, default_value_t = CAP, value_name = "ДОЛЛАРЫ")]
     #[serde(default = "cap")]
     cap: u32,
+    /// Не начинать задачу, пока для рабочей копии свободно меньше: гигабайты, 0 — не проверять.
+    /// Диск Docker не проверяется
+    #[arg(long, default_value_t = MIN_FREE, value_name = "ГБ")]
+    #[serde(default = "min_free")]
+    min_free: u32,
+}
+
+/// Свободное место для рабочей копии задачи, ГБ.
+const MIN_FREE: u32 = 5;
+
+fn min_free() -> u32 {
+    MIN_FREE
 }
 
 /// Пределы расходов очереди. Дойдя до них, она доводит начатое и новых задач не берёт.
@@ -730,6 +742,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
         alone: how.no_branch,
         pace: how.pace,
         cap: u64::from(how.cap) * 1_000_000,
+        min_free: u64::from(how.min_free) * 1_000_000_000,
         stay,
     };
     let outcome = match driver::run(&mut engine, &mut world, opt) {
@@ -1720,6 +1733,10 @@ impl World for Real {
 
     fn overloaded(&mut self) -> bool {
         machine::overloaded()
+    }
+
+    fn free_space(&mut self) -> Option<u64> {
+        self.work.as_ref().and_then(|_| machine::free(&self.claude.project))
     }
 
     fn save(&mut self, queue: &Queue) -> Result<()> {

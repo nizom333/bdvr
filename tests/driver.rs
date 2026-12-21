@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use bdvr::board::Demand;
 use bdvr::claude::Agent;
+use bdvr::claude::Unlisted;
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::engine::{Engine, MAX_NUDGES, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
@@ -84,9 +85,25 @@ struct Fake {
     flicker: bool,
     /// Расходы с доски не читаются.
     spent_fails: bool,
+    /// Секунды, в которые `claude agents` отвечает `null`.
+    unlisted: std::ops::Range<i64>,
+    /// Секунды, в которые `bd list` отвечает пустым списком.
+    no_tasks: std::ops::Range<i64>,
+    /// Секунды, в которые на диске тесно.
+    cramped: std::ops::Range<i64>,
+    /// На какой секунде запущена первая сессия.
+    first_launch: Option<i64>,
 }
 
-const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
+const OPT: Options = Options {
+    parallel: 1,
+    ask: false,
+    alone: false,
+    pace: false,
+    cap: 40_000_000,
+    min_free: 5_000_000_000,
+    stay: false,
+};
 
 impl Fake {
     fn new(plans: &[Plan]) -> Self {
@@ -123,6 +140,10 @@ impl Fake {
             ps_fails: false,
             flicker: false,
             spent_fails: false,
+            unlisted: 0..0,
+            no_tasks: 0..0,
+            cramped: 0..0,
+            first_launch: None,
         }
     }
 
@@ -212,15 +233,22 @@ impl World for Fake {
             self.nap = None;
             self.now += SignedDuration::from_hours(1);
         }
+        if self.no_tasks.contains(&self.secs()) {
+            return Ok(Vec::new());
+        }
         Ok(self.issues.clone())
     }
     fn agents(&mut self) -> Result<Vec<Agent>> {
         if self.list_fails {
             bail!("claude agents упал");
         }
+        if self.unlisted.contains(&self.secs()) {
+            return Err(Unlisted.into());
+        }
         Ok(self.agents.iter().map(|(a, _)| a.clone()).collect())
     }
     fn launch(&mut self, is: &Issue) -> Result<String> {
+        self.first_launch.get_or_insert(self.secs());
         self.launches += 1;
         let id = is.id.replace("t-", "s");
         let agent = Agent {
@@ -349,6 +377,9 @@ impl World for Fake {
     }
     fn overloaded(&mut self) -> bool {
         false
+    }
+    fn free_space(&mut self) -> Option<u64> {
+        Some(if self.cramped.contains(&self.secs()) { 1_200_000_000 } else { 100_000_000_000 })
     }
     fn save(&mut self, _: &Queue) -> Result<()> {
         Ok(())
@@ -611,6 +642,54 @@ fn does_not_start_blind() {
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     assert!(driver::run(&mut engine, &mut w, OPT).is_err());
     assert_eq!(w.launches, 0);
+}
+
+/// Сколько раз в ленте сказано о `what`.
+fn told(w: &Fake, what: &str) -> usize {
+    w.said.iter().filter(|s| s.contains(what)).count()
+}
+
+#[test]
+fn unlisted_sessions_are_waited_for_and_said_once() {
+    // И при старте, и посреди работы.
+    for blind in [0..60, 10..100] {
+        let mut w = Fake::new(&[Plan::Closes; 2]);
+        w.unlisted = blind.clone();
+        let (out, q) = w.run(1);
+        assert_eq!((out, q.done.len(), w.launches), (Outcome::Finished, 2, 2), "{blind:?}: {:?}", w.said);
+        assert_eq!(told(&w, "список сессий недоступен"), 1, "{:?}", w.said);
+        assert!(blind.start > 0 || w.first_launch >= Some(blind.end), "{:?}", w.first_launch);
+    }
+}
+
+#[test]
+fn empty_task_list_does_not_finish_the_queue() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.no_tasks = 10..100;
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done.len(), w.launches), (Outcome::Finished, 2, 2), "{:?}", w.said);
+    assert!(w.secs() >= 100, "{:?}", w.said);
+    assert_eq!(told(&w, "bd list вернул пусто"), 1, "{:?}", w.said);
+}
+
+#[test]
+fn queue_with_work_does_not_start_on_an_empty_task_list() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.no_tasks = 0..60;
+    let mut queue = Queue::new(Target::Project, w.now);
+    queue.done.push("t-9".into());
+    let e = driver::run(&mut Engine::new(queue), &mut w, OPT).unwrap_err();
+    assert!(e.to_string().contains("bd list вернул пусто"), "{e}");
+}
+
+#[test]
+fn task_waits_for_free_disk_space() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.cramped = 0..300;
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done.len()), (Outcome::Finished, 2), "{:?}", w.said);
+    assert!(w.first_launch >= Some(300), "{:?}", w.first_launch);
+    assert_eq!(told(&w, "на диске свободно 1.2 ГБ, а для рабочей копии задачи нужно 5.0"), 1, "{:?}", w.said);
 }
 
 #[test]

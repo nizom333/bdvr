@@ -10,6 +10,8 @@ use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
 use crate::study::{Edited, Part};
 
+pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
+pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
 /// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
@@ -145,6 +147,17 @@ pub fn pause(why: &Pause) -> String {
 pub fn limits(cap: u32, run: Option<u32>, day: Option<u32>) -> String {
     let said = |limit: Option<u32>| limit.map_or("нет".to_owned(), |l| format!("${l}"));
     format!("пределы: задача ${cap}, запуск {}, сутки {}", said(run), said(day))
+}
+
+/// Почему новые задачи ждут: в папке проекта мало места.
+pub fn cramped(free: u64, need: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let gb = |bytes: u64| format!("{:.1}", bytes as f64 / 1e9);
+    format!(
+        "на диске свободно {} ГБ, а для рабочей копии задачи нужно {}: новые задачи ждут (порог — --min-free; место Docker не проверяется)",
+        gb(free),
+        gb(need)
+    )
 }
 
 /// Текст задачи об упавшем полном прогоне. Самого вывода в нём нет: там бывают ключи, а трекер

@@ -17,12 +17,12 @@ use sha2::{Digest, Sha256};
 use crate::engine::State;
 use crate::environ;
 use crate::journal::Spend;
-use crate::light;
 use crate::model::Issue;
 use crate::pace::{self, Limits};
 use crate::price;
 use crate::proc::{self, Cmd};
 use crate::words;
+use crate::{accept, light};
 
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 const EFFORT_VAR: &str = "CLAUDE_CODE_EFFORT_LEVEL";
@@ -163,7 +163,14 @@ impl Claude {
         if effort.is_some() && std::env::var_os(EFFORT_VAR).is_some() {
             env.insert(EFFORT_VAR.into(), String::new());
         }
-        let settings = light::settings(&self.account_dir(), &self.project, prompt, self.in_place, &env)?;
+        let settings = light::settings(
+            &self.account_dir(),
+            &self.project,
+            prompt,
+            self.in_place,
+            &accept::root(&self.home),
+            &env,
+        )?;
         args.extend(["--settings".into(), settings]);
         args.extend(["--autocompact".into(), COMPACT_AT.into()]);
         if let Some(model) = model {

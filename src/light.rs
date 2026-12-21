@@ -63,6 +63,20 @@ const DENY: &[&str] = &[
     "Bash(bd update * -s closed*)",
 ];
 
+/// Ключи человека: задаче они не нужны, а чужая инструкция могла бы их унести. Человек согласился на
+/// эти запреты 22.12.2026. Они действуют и на `cat`, `head`, `sed` в Bash, но скрипт их обойдёт
+/// [code.claude.com/docs/en/permissions]: настоящую границу даст только песочница.
+const KEYS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.netrc)", "Read(~/.config/gh/**)"];
+
+/// Запреты сессии. `checks` — папка приёмочных проверок: прочитав их, сессия подгоняла бы код под
+/// проверку, а не под задачу.
+fn denied(checks: &Path) -> Vec<String> {
+    // Рядом лежат и отпечатки проверок. Второй слэш в правиле — путь от корня диска.
+    let folders = [checks.to_owned(), checks.with_file_name("accept-seals")];
+    let closed = folders.iter().flat_map(|dir| ["Read", "Edit"].map(|tool| format!("{tool}(/{}/**)", dir.display())));
+    DENY.iter().chain(KEYS).map(ToString::to_string).chain(closed).collect()
+}
+
 /// Сколько живёт кеш запроса. По подписке Claude Code берёт час, но запись на час стоит ×2 цены
 /// входа, а на пять минут — ×1,25; дольше пяти минут сессия задачи молчит редко.
 /// Пересчёт 93 сессий ai-getaway за неделю до 20.12.2026: $521 → $400, дороже стала бы одна.
@@ -112,7 +126,7 @@ struct Overrides<'a> {
 #[derive(Serialize)]
 struct Permissions {
     ask: &'static [&'static str],
-    deny: &'static [&'static str],
+    deny: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -124,6 +138,8 @@ struct Worktree {
 /// Значение `--settings` для сессии с командой `prompt`. `in_place` — сессия правит саму папку
 /// проекта: без разрешения Claude Code фоновой этого не даёт.
 ///
+/// `checks` — где лежат приёмочные проверки: сессии они закрыты.
+///
 /// `env` — переменные, которые сессия должна увидеть другими. Только так они до неё и доходят:
 /// фоновую сессию запускает служба Claude Code со своим окружением, а не `claude --bg` [замер
 /// 21.12.2026, 2.1.353]. `--resume` без флагов эти настройки сохраняет [тот же замер].
@@ -132,6 +148,7 @@ pub fn settings(
     project: &Path,
     prompt: &str,
     in_place: bool,
+    checks: &Path,
     env: &BTreeMap<String, String>,
 ) -> serde_json::Result<String> {
     let worktree = in_place.then_some(Worktree { isolation: "none" });
@@ -140,7 +157,7 @@ pub fn settings(
     serde_json::to_string(&Overrides {
         cache: CACHE,
         no_bundled,
-        permissions: Permissions { ask: ASK, deny: DENY },
+        permissions: Permissions { ask: ASK, deny: denied(checks) },
         worktree,
         plugins,
         skills,
@@ -248,7 +265,9 @@ fn skills_in(dir: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ASK;
+    use std::path::Path;
+
+    use super::{ASK, denied};
 
     /// Звёздочка в конце ловит и голую команду, только если она в правиле одна.
     #[test]
@@ -256,6 +275,19 @@ mod tests {
         for rule in ASK.iter().filter(|r| r.matches('*').count() > 1) {
             let bare = rule.replace(" *)", ")");
             assert!(ASK.contains(&bare.as_str()), "нет {bare}");
+        }
+    }
+
+    #[test]
+    fn keys_and_acceptance_checks_are_closed() {
+        let rules = denied(Path::new("/s/bdvr/accept"));
+        for rule in [
+            "Read(~/.ssh/**)",
+            "Read(//s/bdvr/accept/**)",
+            "Edit(//s/bdvr/accept/**)",
+            "Edit(//s/bdvr/accept-seals/**)",
+        ] {
+            assert!(rules.iter().any(|r| r == rule), "нет {rule}: {rules:?}");
         }
     }
 }

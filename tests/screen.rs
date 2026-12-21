@@ -101,7 +101,7 @@ fn what_needs_a_person_comes_first() {
         rows,
         [
             (Group::Waits, "b"),
-            (Group::Waits, "e"),
+            (Group::Yours, "e"),
             (Group::Works, "a"),
             (Group::Next, "c"),
             (Group::Later, "d"),
@@ -150,8 +150,17 @@ fn answer_goes_to_the_task_it_was_written_for() {
 fn unstarted_task_shows_its_text_and_what_it_waits_for() {
     let text = seen(&shot(), &mut on("d"));
     assert!(text.contains("ждёт c Задача c") && text.contains("Описание d"), "{text}");
-    let text = seen(&shot(), &mut on("e"));
-    assert!(text.contains("Эту задачу делает человек"), "{text}");
+}
+
+/// Задача с меткой для человека — не вопрос агента: клавиши очереди ей не помогут, а что делать — видно.
+#[test]
+fn a_task_for_a_person_says_what_to_do() {
+    let (shot, mut ui) = (shot(), on("e"));
+    let text = seen(&shot, &mut ui);
+    assert!(text.contains("Делаете вы") && text.contains("Эту задачу делаете вы"), "{text}");
+    assert!(text.contains("сделайте и закройте: bd close e"), "{text}");
+    assert_eq!(press(&mut ui, &shot, 'r'), None);
+    assert!(seen(&shot, &mut ui).contains("задача для вас: сделайте её и закройте командой bd close"));
 }
 
 #[test]

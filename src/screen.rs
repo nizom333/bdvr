@@ -76,6 +76,8 @@ pub struct Shot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     Waits,
+    /// Задача с меткой для человека: агент её не берёт.
+    Yours,
     Works,
     Next,
     Later,
@@ -87,6 +89,7 @@ impl Group {
     fn title(self) -> &'static str {
         match self {
             Self::Waits => "Ждёт вас",
+            Self::Yours => "Делаете вы",
             Self::Works => "В работе",
             Self::Next => "Дальше",
             Self::Later => "Ждёт другие задачи",
@@ -97,7 +100,7 @@ impl Group {
 
     fn mark(self) -> Span<'static> {
         match self {
-            Self::Waits => "●".fg(Color::Yellow),
+            Self::Waits | Self::Yours => "●".fg(Color::Yellow),
             Self::Works => "●".fg(Color::Cyan),
             Self::Next | Self::Later => "○".into(),
             Self::Dropped => "×".dim(),
@@ -206,7 +209,7 @@ impl Shot {
             } else if !r.ready {
                 Group::Later
             } else if is.is_some_and(|is| is.labels.iter().any(|l| l == HUMAN_LABEL)) {
-                Group::Waits
+                Group::Yours
             } else {
                 Group::Next
             };
@@ -429,6 +432,9 @@ impl Ui {
 
 type Asked = Result<Action, &'static str>;
 
+/// Ответ клавиши очереди на задачу для человека: вернуть её некуда, она и так ваша.
+const YOURS: &str = "задача для вас: сделайте её и закройте командой bd close";
+
 fn pause(shot: &Shot) -> Asked {
     match &shot.queue {
         None => Err("очереди нет: начните её командой bdvr run"),
@@ -450,6 +456,9 @@ fn open(shot: &Shot, row: &Row) -> Asked {
 }
 
 fn retry(shot: &Shot, row: &Row) -> Asked {
+    if row.group == Group::Yours {
+        return Err(YOURS);
+    }
     match shot.parked(&row.issue).map(|p| &p.why) {
         Some(Why::Question { .. }) => Err("задача ждёт ответа: клавиша a"),
         Some(why) if !returns(why) => Ok(Action::Retry { issue: row.issue.clone() }),
@@ -809,7 +818,8 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
         (_, Some(why)) => capital(&clean(words::trouble(why).lines().next().unwrap_or_default())),
         (Group::Waits, _) if agent.is_some() => "Просит разрешения: откройте сессию — o".into(),
         (Group::Waits, _) if shot.session(&row.issue).is_some() => "Агента остановили".into(),
-        (Group::Waits, _) => "Эту задачу делает человек".into(),
+        (Group::Waits, _) => "Ждёт вас".into(),
+        (Group::Yours, _) => "Эту задачу делаете вы".into(),
         (Group::Works, _) if shot.session(&row.issue).is_none() => "В работе не из этой очереди".into(),
         (Group::Works, _) => match agent.map(Agent::state) {
             Some(State::Working) => "Работает".into(),
@@ -1062,8 +1072,10 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
     let text = cut(&news_text.unwrap_or_default(), usize::from(news.width).saturating_sub(2));
     f.render_widget(Line::from(format!(" {text}")).fg(Color::Yellow), news);
 
-    // Только то, что сейчас сработает.
-    let mut hints = Vec::new();
+    // Только то, что сейчас сработает; для задачи человека — что делать ему.
+    let close =
+        current.filter(|r| r.group == Group::Yours).map(|r| format!("сделайте и закройте: bd close {}", r.issue));
+    let mut hints: Vec<&str> = close.iter().map(String::as_str).collect();
     if let Some(row) = current {
         hints.extend(ask(shot, row).map(|()| "a ответить"));
         hints.extend(open(shot, row).map(|_| "o открыть сессию (назад — Ctrl+Z)"));

@@ -251,6 +251,9 @@ pub struct Queue {
     /// Лимит подписки потрачен: до этого времени никого не запускать и не будить.
     #[serde(default)]
     pub limit: Option<Timestamp>,
+    /// Работу сдал человек, а не сессия: проверить её без READY, а будить сессию, только если не прошла.
+    #[serde(default)]
+    pub handed: BTreeSet<String>,
 }
 
 impl Queue {
@@ -291,6 +294,7 @@ impl Queue {
             paid: BTreeMap::new(),
             stuck: BTreeSet::new(),
             limit: None,
+            handed: BTreeSet::new(),
         }
     }
 
@@ -514,6 +518,27 @@ impl Engine {
     /// Можно ли вернуть задачу: отложена, а не ждёт ответа.
     pub fn takes_retry(&self, issue: &str) -> bool {
         self.queue.parked(issue).is_some_and(|p| !matches!(p.why, Why::Question { .. } | Why::Dialog))
+    }
+
+    /// Можно ли проверить работу задачи как есть: сессия остановилась, не сдав её словом READY.
+    pub fn takes_recheck(&self, issue: &str) -> bool {
+        self.queue.parked(issue).is_some_and(|p| matches!(p.why, Why::Question { .. } | Why::Ended | Why::Cost { .. }))
+    }
+
+    /// Человек сдаёт работу задачи за сессию: её проверят и вольют, не будя сессию. Ответ разбудил
+    /// бы её, а через пять минут ожидания это перезапись всего контекста в кеш. `false` — нечего.
+    pub fn recheck(&mut self, issue: &str) -> bool {
+        if !self.takes_recheck(issue) {
+            return false;
+        }
+        let q = &mut self.queue;
+        let Some(p) = q.parked.iter_mut().find(|p| p.issue == issue) else { return false };
+        (p.why, p.words) = (Why::Recheck, Words::GoOn);
+        q.handed.insert(issue.to_owned());
+        q.nudges.remove(issue);
+        q.fixes.remove(issue);
+        q.stuck.remove(issue);
+        true
     }
 
     pub fn answered(&mut self, issue: &str, words: Words) -> bool {
@@ -754,7 +779,8 @@ impl Engine {
     /// Задача открыта: что с её сессией?
     fn check_alive(&mut self, job: &Job, v: &View) -> Decision {
         let pulse = job.session.as_ref().and_then(|s| v.pulses.get(s));
-        let ready = pulse.is_some_and(|p| p.ready);
+        let handed = self.queue.handed.contains(&job.issue);
+        let ready = handed || pulse.is_some_and(|p| p.ready);
         if let Some(pulse) = pulse {
             // Оборванную Claude Code показывает и ждущей, и занятой: верим журналу.
             if let Some(halt) = &pulse.halt
@@ -808,7 +834,8 @@ impl Engine {
         if done && !ready && v.now.duration_since(ended) < QUIET {
             return Decision::Wait;
         }
-        if let Some(d) = self.asks(job, v.now) {
+        // Вопрос сессии закрыл человек, сдав её работу.
+        if !handed && let Some(d) = self.asks(job, v.now) {
             return d;
         }
         if ready {
@@ -839,6 +866,8 @@ impl Engine {
             Some(Check::Running | Check::Merged) => return Decision::Wait,
             Some(Check::Failed(flaw)) => flaw.clone(),
         };
+        // Не прошла: дальше работу сдаёт сама сессия.
+        self.queue.handed.remove(&job.issue);
         if let Flaw::NoReview { error } = &flaw {
             // Лимит называет время сброса и касается всех.
             let reset = error.split_once("resets ").and_then(|(_, t)| pace::reset(t, now)).map(|at| at + AFTER_RESET);
@@ -1013,6 +1042,7 @@ impl Engine {
 
     fn forget(&mut self, issue: &str) {
         self.queue.jobs.retain(|j| j.issue != issue);
+        self.queue.handed.remove(issue);
         self.seen.remove(issue);
     }
 

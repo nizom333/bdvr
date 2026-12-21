@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::ops::AddAssign;
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -35,6 +35,22 @@ pub struct Spend {
     pub read: u64,
     /// Цена по прайсу API в миллионных долях доллара.
     pub micros: u64,
+    /// Сколько из `written` записано заново: кеш остыл, пока сессия ждала, и контекст оплачен ещё раз.
+    pub again: u64,
+    pub paid: Paid,
+}
+
+/// Цена по видам токенов, в миллионных долях доллара. Чтение кеша обычно больше всего по счёту
+/// токенов и меньше всего по цене: без цен рядом миллионы токенов пугают зря.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Paid {
+    /// Новое в контексте: вход и запись в кеш.
+    pub new: u64,
+    pub output: u64,
+    pub read: u64,
+    /// Часть `new` за запись заново.
+    pub again: u64,
 }
 
 impl AddAssign for Spend {
@@ -45,6 +61,11 @@ impl AddAssign for Spend {
         self.hour += o.hour;
         self.read += o.read;
         self.micros += o.micros;
+        self.again += o.again;
+        self.paid.new += o.paid.new;
+        self.paid.output += o.paid.output;
+        self.paid.read += o.paid.read;
+        self.paid.again += o.paid.again;
     }
 }
 
@@ -305,7 +326,8 @@ impl Journal {
         s.written = s.written.max(n("cache_creation_input_tokens"));
         s.read = s.read.max(n("cache_read_input_tokens"));
         s.hour = s.hour.max(usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or_default());
-        s.micros = price::micros(model, s);
+        s.paid = price::paid(model, s);
+        s.micros = s.paid.new + s.paid.output + s.paid.read;
     }
 
     pub fn steps(&self) -> &[Step] {
@@ -368,14 +390,9 @@ impl Journal {
         };
         let context = |s: &Spend| s.input + s.written + s.read;
         let all: Vec<Spend> = self.asked.iter().map(spend).collect();
-        let (mut misses, mut missed) = (0, 0);
-        for (i, pair) in all.windows(2).enumerate() {
-            // После сжатия контекст новый, и прежнего в кеше быть не может.
-            if pair[1].read < pair[0].read && !self.compacted.contains(&(i as u32 + 1)) {
-                misses += 1;
-                missed += pair[0].read + pair[0].written - pair[1].read;
-            }
-        }
+        let misses = self.misses();
+        let missed = misses.iter().map(|m| m.written).sum();
+        let misses = misses.len() as u32;
         Study {
             all: part(&mut self.asked.iter()),
             reading: self.reading.map(|n| part(&mut self.asked.iter().take(n))),
@@ -392,10 +409,43 @@ impl Journal {
     }
 
     pub fn spend(&self) -> Spend {
-        self.spend.values().fold(Spend::default(), |mut all, s| {
+        let mut all = self.spend.values().fold(Spend::default(), |mut all, s| {
             all += *s;
             all
-        })
+        });
+        for again in self.misses() {
+            all.again += again.written;
+            all.paid.again += price::paid(&self.model, &again).new;
+        }
+        all
+    }
+
+    /// Запросы, которым кеш не достался: что из прочитанного прежде пришлось записать заново.
+    fn misses(&self) -> Vec<Spend> {
+        let all: Vec<Spend> = self.asked.iter().map(|id| self.spend.get(id).copied().unwrap_or_default()).collect();
+        let mut out = Vec::new();
+        for (i, pair) in all.windows(2).enumerate() {
+            // После сжатия контекст новый, и прежнего в кеше быть не может.
+            if pair[1].read < pair[0].read && !self.compacted.contains(&(i as u32 + 1)) {
+                let written = (pair[0].read + pair[0].written - pair[1].read).min(pair[1].written);
+                out.push(Spend { written, hour: written.min(pair[1].hour), ..Spend::default() });
+            }
+        }
+        out
+    }
+
+    /// Во что обойдётся разбудить сессию сейчас: остывший кеш записывается заново весь. `None` —
+    /// кеш ещё тёплый. Кеш живёт 5 минут или час с последнего обращения:
+    /// <https://platform.claude.com/docs/en/build-with-claude/prompt-caching>.
+    pub fn wake(&self, now: Timestamp) -> Option<u64> {
+        let s = self.spend.get(self.asked.last()?)?;
+        let lives = if s.hour > 0 { SignedDuration::from_hours(1) } else { SignedDuration::from_mins(5) };
+        if now.duration_since(self.last?) < lives {
+            return None;
+        }
+        let all = s.input + s.written + s.read + s.output;
+        let again = Spend { written: all, hour: if s.hour > 0 { all } else { 0 }, ..Spend::default() };
+        Some(price::paid(&self.model, &again).new)
     }
 }
 

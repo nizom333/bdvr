@@ -58,6 +58,10 @@ pub enum Demand {
     Retry {
         issue: String,
     },
+    /// Проверить работу задачи как есть и влить, не будя её сессию.
+    Check {
+        issue: String,
+    },
     /// Ответ на вопрос задачи.
     Answer {
         issue: String,

@@ -104,12 +104,25 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Quit,
-    Answer { issue: String, text: String },
-    Open { session: String },
+    Answer {
+        issue: String,
+        text: String,
+    },
+    Open {
+        session: String,
+    },
     Pause,
     Resume,
-    Retry { issue: String },
-    Drop { issue: String },
+    Retry {
+        issue: String,
+    },
+    /// Проверить работу как есть, не будя сессию.
+    Check {
+        issue: String,
+    },
+    Drop {
+        issue: String,
+    },
 }
 
 impl Shot {
@@ -265,6 +278,7 @@ impl Ui {
                     },
                     'o' | 'щ' => open(shot, &row),
                     'r' | 'к' => retry(shot, &row),
+                    'c' | 'с' => check(shot, &row),
                     'x' | 'ч' => drop_or_return(shot, &row),
                     _ => return None,
                 };
@@ -325,6 +339,13 @@ fn retry(shot: &Shot, row: &Row) -> Asked {
         Some(Why::Question { .. }) => Err("задача ждёт ответа: клавиша a"),
         Some(why) if !returns(why) => Ok(Action::Retry { issue: row.issue.clone() }),
         _ => Err("возвращать нечего: задача не отложена"),
+    }
+}
+
+fn check(shot: &Shot, row: &Row) -> Asked {
+    match shot.parked(&row.issue).map(|p| &p.why) {
+        Some(Why::Question { .. } | Why::Ended | Why::Cost { .. }) => Ok(Action::Check { issue: row.issue.clone() }),
+        _ => Err("проверять нечего: задача не ждёт ни ответа, ни решения"),
     }
 }
 
@@ -458,6 +479,10 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
     for (i, text) in wrap(&state, width.saturating_sub(2)).into_iter().enumerate() {
         let mark = if i == 0 { row.group.mark() } else { " ".into() };
         out.push(Line::from(vec![mark, " ".into(), text.bold()]));
+    }
+    let asked = matches!(parked, Some(Why::Question { .. }));
+    if let Some(micros) = shot.journal(&row.issue).and_then(|j| j.wake(shot.now)).filter(|_| asked) {
+        out.push(Line::from(format!("  {}", words::wake_price(micros))).fg(Color::Yellow));
     }
     if let Some(j) = shot.journal(&row.issue) {
         if !j.doing().is_empty() {
@@ -626,6 +651,7 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
         hints.extend(ask(shot, row).map(|()| "a ответить"));
         hints.extend(open(shot, row).map(|_| "o открыть сессию (назад — Ctrl+Z)"));
         hints.extend(retry(shot, row).map(|_| "r вернуть в работу"));
+        hints.extend(check(shot, row).map(|_| "c проверить как есть"));
         let gone = row.group == Group::Dropped;
         hints.extend(drop_or_return(shot, row).map(|_| if gone { "x вернуть в очередь" } else { "x убрать" }));
     }

@@ -64,6 +64,7 @@ if [ "$2" = --resume ]; then
 fi
 printf '%s\n' "$@" "--" >> "$STAND/calls"
 [ -n "$ANTHROPIC_DEFAULT_HAIKU_MODEL$ANTHROPIC_DEFAULT_SONNET_MODEL" ] && echo "$*" >> "$STAND/swapped"
+[ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || echo "$*" >> "$STAND/swapped"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
 id=${last##* }
@@ -200,7 +201,7 @@ fn runs_the_group_to_the_end() {
     let spend = text(&s.run(&["spend"]));
     assert!(
         spend.contains(
-            "shop-1  $0.50 · токенов 1.0 млн, новых 1.0 млн · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"
+            "shop-1  $0.50 · новое 1.0 млн ($0.50) · ответ 2 ($0.00) · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"
         ),
         "{spend}"
     );
@@ -233,7 +234,7 @@ fn runs_the_group_to_the_end() {
     }
     assert!(calls[2].last().is_some() && calls[2].join("\n").contains("Prove each one yourself"), "{:?}", calls[2]);
     assert!(written.contains("--deps=discovered-from:shop-2 --type=bug --silent\ndefer shop-9\n"), "{written}");
-    assert!(log.contains("сделана, $3.00 · токенов ") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
+    assert!(log.contains("сделана, $3.00 · новое ") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
 }
 
 #[test]
@@ -372,6 +373,8 @@ fn failed_launch_stops_the_queue_and_resume_goes_on() {
     assert!(inner.contains("bdvr retry shop-1"), "из подпапки та же очередь: {inner}");
     let answer = s.run(&["answer", "1", "синий"]);
     assert!(!answer.status.success() && text(&answer).contains("ни о чём не спрашивает"), "{}", text(&answer));
+    let checks = s.run(&["retry", "1", "--checks"]);
+    assert!(!checks.status.success() && text(&checks).contains("проверять нечего"), "{}", text(&checks));
     assert!(text(&s.run(&["retry", "1"])).contains("записано; очередь стоит"));
     let again = s.run(&["run", "--group", "rel"]);
     assert!(text(&again).contains("очередь уже есть"), "{}", text(&again));
@@ -400,7 +403,7 @@ fn unrated_task_goes_as_a_medium_one() {
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("пойдут как обычные"), "{}", text(&out));
     let swapped = fs::read_to_string(s.root.join("swapped")).unwrap_or_default();
-    assert!(swapped.is_empty(), "подмена модели дошла до сессий:\n{swapped}");
+    assert!(swapped.is_empty(), "подмена модели или память аккаунта дошли до сессий:\n{swapped}");
     let calls = s.calls();
     // Продолжение сессии модель не называет: она остаётся прежней.
     let launches = calls.iter().filter(|c| c.iter().any(|a| a == "-n"));

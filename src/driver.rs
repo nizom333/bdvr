@@ -351,6 +351,19 @@ impl Eyes {
                     let why = why.filter(|_| engine.retry(&issue));
                     world.say(Some(&issue), why.as_ref().map_or("вернуть нечего", words::retried));
                 }
+                Demand::Check { issue } => {
+                    let asked = matches!(engine.queue().parked(&issue).map(|p| &p.why), Some(Why::Question { .. }));
+                    if !engine.recheck(&issue) {
+                        world.say(Some(&issue), "проверять нечего: задача не ждёт ни ответа, ни решения");
+                    } else {
+                        // Иначе проснувшаяся ради исправления сессия снова увидела бы вопрос открытым.
+                        if asked {
+                            let written = world.answer(&issue, words::HANDED);
+                            self.heard(world, "ответ", written);
+                        }
+                        world.say(Some(&issue), "проверю работу как есть, сессию не бужу");
+                    }
+                }
                 Demand::Answer { issue, text } => {
                     if engine.answered(&issue, Words::Answer(text.clone())) {
                         let written = world.answer(&issue, &text);

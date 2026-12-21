@@ -198,6 +198,9 @@ impl App {
             Action::Quit => Ok(String::new()),
             Action::Answer { issue, text } => self.pass(&Demand::Answer { issue, text }, "ответ передан очереди"),
             Action::Retry { issue } => self.pass(&Demand::Retry { issue }, "передано очереди"),
+            Action::Check { issue } => {
+                self.pass(&Demand::Check { issue }, "очередь проверит работу как есть, сессию не будит")
+            }
             Action::Pause => self.pass(&Demand::Pause, "новых задач очередь не возьмёт, начатые доведёт до конца"),
             Action::Resume if self.board.running() => {
                 self.pass(&Demand::Resume { parallel: None }, "очередь идёт дальше")

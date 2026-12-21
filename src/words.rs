@@ -6,13 +6,15 @@ use jiff::tz::TimeZone;
 use crate::board::Total;
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
-use crate::journal::Spend;
+use crate::journal::{Paid, Spend};
 use crate::study::Part;
 
 /// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
 pub const RETURNED: &str = "возвращаю агенту: ";
+/// Ответ на вопрос сессии, когда её работу сдал человек: так он виден и в bd.
+pub const HANDED: &str = "работа принята как есть: очередь проверит и вольёт её без этой сессии";
 
 /// Что будет с задачами, которые не вышло оценить.
 pub const UNRATED: &str = "Задачи без метки сложности пойдут как обычные, а неоценённый риск считается высоким";
@@ -137,6 +139,14 @@ pub fn retried(why: &Why) -> &'static str {
     }
 }
 
+/// Цена ответа на вопрос: сессия ждала дольше, чем живёт кеш, и перечитает всё заново.
+pub fn wake_price(micros: u64) -> String {
+    format!(
+        "ответ разбудит сессию: около ${:.2} за остывший кеш; если работа уже в коммите, c проверит её без сессии",
+        dollars(micros)
+    )
+}
+
 /// Почему задача отложена и какой командой ей помочь.
 pub fn parked(p: &Parked) -> String {
     let id = &p.issue;
@@ -144,7 +154,9 @@ pub fn parked(p: &Parked) -> String {
     let what = trouble(&p.why);
     match &p.why {
         Why::Limit { .. } | Why::Server { .. } | Why::NoReview { .. } | Why::Ready | Why::Recheck => what,
-        Why::Question { .. } => format!("{what}\n  ответить: bdvr answer {id} \"…\""),
+        Why::Question { .. } => format!(
+            "{what}\n  ответить: bdvr answer {id} \"…\", принять работу как есть, не будя сессию: bdvr retry {id} --checks"
+        ),
         Why::Dialog => format!("{what}. Ответить: claude attach {session}"),
         Why::Silent => format!("{what}. Посмотреть: claude attach {session}, вернуть: bdvr retry {id}"),
         Why::Ended => format!("{what}. Что сказал агент: bdvr log {id}, вернуть: bdvr retry {id}"),
@@ -302,11 +314,22 @@ fn tokens(n: u64) -> String {
     }
 }
 
-/// Токены задачи одной строкой. Чтение кеша обычно в десятки раз больше остального и стоит
-/// вдесятеро дешевле: без «новых» одна сумма вводила бы в заблуждение.
+/// Токены задачи по видам и с ценой. Чтение кеша обычно в десятки раз больше остального и стоит
+/// в десятки раз дешевле записи: одна сумма токенов пугала бы зря.
 pub fn volume(s: &Spend) -> String {
-    let new = s.input + s.output + s.written;
-    format!("токенов {}, новых {}", tokens(new + s.read), tokens(new))
+    // Записи на доске до цен по видам: без цены, чем с нулём.
+    let priced = s.paid != Paid::default();
+    let part = |n: u64, micros: u64| {
+        if priced { format!("{} (${:.2})", tokens(n), dollars(micros)) } else { tokens(n) }
+    };
+    let mut new = format!("новое {}", part(s.input + s.written, s.paid.new));
+    if s.again > 0 {
+        new += &format!(", из них {} заново: кеш остыл", part(s.again, s.paid.again));
+    }
+    let rest = [("ответ", s.output, s.paid.output), ("из кеша", s.read, s.paid.read)];
+    let rest =
+        rest.into_iter().filter(|(_, n, _)| *n > 0).map(|(name, n, micros)| format!(" · {name} {}", part(n, micros)));
+    new + &rest.collect::<String>()
 }
 
 /// То же после точки, а без журнала — ничего: нули сказали бы неправду.
@@ -349,9 +372,14 @@ mod tests {
 
     #[test]
     fn tokens_of_a_task_are_told_with_the_new_ones_apart() {
-        let s = Spend { input: 2_000, output: 30_000, written: 180_000, hour: 0, read: 2_100_000, micros: 0 };
-        assert_eq!(volume(&s), "токенов 2.3 млн, новых 212.0 тыс.");
-        assert_eq!(volume(&Spend { output: 900, ..Spend::default() }), "токенов 900, новых 900");
+        let s = Spend { input: 2_000, output: 30_000, written: 180_000, read: 2_100_000, ..Spend::default() };
+        assert_eq!(volume(&s), "новое 182.0 тыс. · ответ 30.0 тыс. · из кеша 2.1 млн", "старая запись — без цен");
+        let paid = Paid { new: 520_000, output: 300_000, read: 200_000, again: 260_000 };
+        let s = Spend { again: 103_000, paid, ..s };
+        assert_eq!(
+            volume(&s),
+            "новое 182.0 тыс. ($0.52), из них 103.0 тыс. ($0.26) заново: кеш остыл · ответ 30.0 тыс. ($0.30) · из кеша 2.1 млн ($0.20)"
+        );
         assert_eq!(parts(&s), "вход 2.0 тыс., ответ 30.0 тыс., запись в кеш 180.0 тыс., чтение кеша 2.1 млн");
     }
 

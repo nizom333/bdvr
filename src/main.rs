@@ -134,7 +134,12 @@ enum Command {
     /// Ответить на вопрос задачи
     Answer { issue: String, text: String },
     /// Вернуть отложенную задачу в работу
-    Retry { issue: String },
+    Retry {
+        issue: String,
+        /// Не будить сессию, а проверить и влить то, что она уже закоммитила; будит, только если не прошло
+        #[arg(long)]
+        checks: bool,
+    },
     /// Попросить очередь встать; сессии продолжат работать
     Pause,
     /// Показать очередь
@@ -313,10 +318,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let issue = find(&project, &issue)?;
             pass(&board, &Demand::Answer { issue, text })?;
         }
-        Command::Retry { issue } => {
+        Command::Retry { issue, checks } => {
             let board = Board::open(&root, &project)?;
             let issue = find(&project, &issue)?;
-            pass(&board, &Demand::Retry { issue })?;
+            pass(&board, &if checks { Demand::Check { issue } } else { Demand::Retry { issue } })?;
         }
         Command::Status { json } => {
             let board = Board::open(&root, &project)?;
@@ -437,6 +442,9 @@ fn pass(board: &Board, demand: &Demand) -> Result<()> {
         }
         Demand::Retry { issue } => {
             ensure!(engine.takes_retry(issue), "{issue} не отложена или ждёт ответа: вернуть нечего")
+        }
+        Demand::Check { issue } => {
+            ensure!(engine.takes_recheck(issue), "{issue} не ждёт ни ответа, ни решения: проверять нечего")
         }
         _ => {}
     }
@@ -1380,6 +1388,7 @@ fn apply_setup(
     for var in bdvr::claude::SWAPS {
         claude.env_remove(var);
     }
+    claude.env(bdvr::claude::NO_MEMORY.0, bdvr::claude::NO_MEMORY.1);
     let status = claude
         .current_dir(project)
         .args(["-p", &setup::prompt(report, budget), "--model", model])

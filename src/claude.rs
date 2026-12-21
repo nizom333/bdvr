@@ -22,6 +22,12 @@ const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 pub const SWAPS: [&str; 3] =
     ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"];
 
+/// Память аккаунта Claude Code: её инструменты и правила добавляют к старту каждой сессии около
+/// 2,9 тыс. токенов (замер 21.12.2026: 24 338 с ней, 21 434 без неё) и проходят мимо
+/// `--strict-mcp-config` и `--tools`. Сессии задачи она не нужна: всё о задаче — в bd.
+/// <https://code.claude.com/docs/en/memory.md>
+pub const NO_MEMORY: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
 /// С какого размера сессия сжимает контекст. Меньше — не дешевле: после сжатия он пишется заново.
 const COMPACT_AT: &str = "200000";
 
@@ -248,6 +254,7 @@ impl Claude {
             env: [(ACCOUNT_VAR.into(), self.account.as_ref().map(Into::into))]
                 .into_iter()
                 .chain(SWAPS.iter().map(|var| ((*var).to_owned(), None)))
+                .chain([(NO_MEMORY.0.to_owned(), Some(NO_MEMORY.1.into()))])
                 .collect(),
             dir: self.project.clone(),
             timeout: Duration::from_secs(120),

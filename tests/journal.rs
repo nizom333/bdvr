@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use bdvr::journal::{Call, Halt, HaltKind, Journal, Spend};
+use bdvr::journal::{Call, Halt, HaltKind, Journal, Paid, Spend};
 use bdvr::study::{Output, Part, Tool};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -63,7 +63,12 @@ fn reads_on_from_where_it_stopped() {
     j.read(dir.path(), ID);
     assert_eq!((j.doing(), j.calls(), j.failed(), j.compactions()), ("", &[Call::Failed][..], 1, 1));
     // Один ответ в двух строках — один расход, выход берётся больший.
-    assert_eq!(j.spend(), Spend { input: 1, output: 9, written: 100, hour: 60, read: 1000, micros: 532 });
+    let s = j.spend();
+    assert_eq!(
+        Spend { again: 0, paid: Paid::default(), ..s },
+        Spend { input: 1, output: 9, written: 100, hour: 60, read: 1000, micros: 532, ..Spend::default() }
+    );
+    assert_eq!(s.paid, Paid { new: 342, output: 90, read: 100, again: 0 });
     assert_eq!(j.model(), "claude-sonnet-5-5");
 }
 
@@ -212,6 +217,15 @@ fn shows_where_the_requests_went() {
     assert_eq!((s.first, s.peak, s.compacted), (20_000, 32_000, vec![4]));
     assert_eq!(s.tools["Bash"], Tool { calls: 2, failed: 0 });
     assert_eq!(s.biggest[0], Output { what: "cat big.php".into(), chars: 5000, request: 1 });
+    // Запись Sonnet 5.5 — $2.50 за миллион.
+    let spend = j.spend();
+    assert_eq!((spend.again, spend.paid.again), (30_000, 75_000), "остывший кеш оплачен заново");
+    assert_eq!(spend.micros, spend.paid.new + spend.paid.output + spend.paid.read);
+
+    let last: jiff::Timestamp = "2026-12-20T00:00:31Z".parse().unwrap();
+    assert_eq!(j.wake(last + jiff::SignedDuration::from_mins(4)), None, "кеш ещё тёплый");
+    let cold = j.wake(last + jiff::SignedDuration::from_mins(6));
+    assert_eq!(cold, Some(47_500), "весь контекст последнего запроса — записью заново");
 }
 
 #[test]

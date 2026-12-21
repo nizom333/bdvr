@@ -261,6 +261,34 @@ fn question_gives_the_place_to_the_next_task() {
 }
 
 #[test]
+fn question_after_the_commit_is_settled_by_the_checks_without_waking() {
+    let mut e = engine();
+    let f = pair("in_progress", "open");
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    e.sessions(state("qa", State::Done), t(60));
+    e.step(&view(&f, t(60), 1));
+    let now = t(60) + QUIET;
+    e.sessions(state("qa", State::Done), now);
+    assert_eq!(e.step(&view(&f, now, 1)), Decision::ReadTalk { issue: "a".into() });
+    e.talk("a", Some("можно поправить приёмку?".into()));
+    e.step(&view(&f, now, 1));
+    assert!(matches!(why(&e, "a"), Some(Why::Question { .. })));
+    assert!(!e.recheck("b"), "b не отложена");
+    assert!(e.recheck("a") && !e.recheck("a"), "второй раз нечего");
+
+    e.step(&view(&f, now, 1));
+    let later = now + LAUNCH_GRACE;
+    e.sessions(state("qa", State::Done), later);
+    let v = view(&f, later, 1);
+    assert_eq!(e.step(&v), Decision::Check { issue: "a".into(), agreed: vec![] }, "без READY и без вопроса");
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(e.step(&v), Decision::ListSessions);
+    // Сдавая работу, очередь записала ответ на вопрос в комментарии: вопроса больше нет.
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(failed("нет скидки"))), "не прошла — тогда будят");
+    assert!(e.queue().handed.is_empty(), "дальше работу сдаёт сама сессия");
+}
+
+#[test]
 fn open_dialog_is_parked_and_comes_back_when_answered() {
     let mut e = engine();
     let f = wide(&[("a", "in_progress")]);

@@ -3,7 +3,7 @@
 //! Подписка считает иначе и формулу не раскрывает, но доллары позволяют сравнить сессии
 //! разных моделей одной цифрой.
 
-use crate::journal::Spend;
+use crate::journal::{Paid, Spend};
 
 /// Семейство с версией, цена миллиона токенов входа и доля от неё за чтение кеша. Неизвестная
 /// младшая версия считается по ближайшей известной ниже, неизвестная старшая — по семейству.
@@ -27,6 +27,12 @@ const LONG: u64 = 100_000;
 
 /// Цена одного запроса в миллионных долях доллара.
 pub fn micros(model: &str, s: &Spend) -> u64 {
+    let p = paid(model, s);
+    p.new + p.output + p.read
+}
+
+/// Цена одного запроса по видам токенов.
+pub fn paid(model: &str, s: &Spend) -> Paid {
     let known =
         names(model).find_map(|n| PRICES.iter().find(|(name, ..)| *name == n)).map(|&(_, input, read)| (input, read));
     let (input, read) = known.unwrap_or_else(|| match model.contains("haiku") {
@@ -36,7 +42,13 @@ pub fn micros(model: &str, s: &Spend) -> u64 {
     });
     let n = |tokens: u64| tokens as f64;
     let short = n(s.written.saturating_sub(s.hour));
-    (input * (n(s.input) + n(s.output) * 5.0 + short * 1.25 + n(s.hour) * 2.0 + n(s.read) * read)).round() as u64
+    let part = |tokens: f64| (input * tokens).round() as u64;
+    Paid {
+        new: part(n(s.input) + short * 1.25 + n(s.hour) * 2.0),
+        output: part(n(s.output) * 5.0),
+        read: part(n(s.read) * read),
+        again: 0,
+    }
 }
 
 /// Имена, под которыми модель может стоять в прайсе, от частного к общему: `opus-5-6` даёт

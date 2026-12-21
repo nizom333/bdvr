@@ -162,12 +162,14 @@ fn keys_do_only_what_makes_sense() {
     assert_eq!(press(&mut on("a"), &shot, 'o'), Some(Action::Open { session: "sa".into() }));
     assert_eq!(press(&mut on("f"), &shot, 'x'), Some(Action::Drop { issue: "f".into() }));
     assert_eq!(press(&mut on("a"), &shot, 'p'), Some(Action::Pause));
+    assert_eq!(press(&mut on("b"), &shot, 'с'), Some(Action::Check { issue: "b".into() }), "вопрос закрывает проверка");
     assert_eq!(press(&mut on("a"), &shot, 'й'), Some(Action::Quit));
     for (issue, key, why) in [
         ("a", 'x', "её сейчас делает агент"),
         ("a", 'a', "ни о чём не спрашивает"),
         ("b", 'r', "ждёт ответа"),
         ("c", 'o', "нет работающей сессии"),
+        ("a", 'c', "проверять нечего"),
         ("g", 'x', "уже сделана"),
     ] {
         let mut ui = on(issue);
@@ -336,4 +338,24 @@ fn price_of_the_queue_does_not_vanish_at_midnight() {
     assert!(seen(&shot, &mut on("a")).contains("за очередь $0.00"));
     let shot = Shot { queue: None, today: t(0), ..shot };
     assert!(seen(&shot, &mut Ui::default()).contains("сегодня $3.40"));
+}
+
+#[test]
+fn question_tells_what_the_answer_costs() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    let usage = json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 100_000});
+    let message = json!({"id": "m1", "model": "claude-sonnet-5-5", "content": [{"type": "text", "text": "Синий?"}],
+                         "usage": usage});
+    let line = json!({"type": "assistant", "timestamp": t(5), "message": message}).to_string() + "\n";
+    std::fs::write(at.join("full.jsonl"), line).unwrap();
+    let mut journal = Journal::default();
+    journal.read(dir.path(), "full");
+    let mut shot = shot();
+    shot.journals.insert("sb".into(), journal);
+    // Кеш остыл за 25 минут: 100 тыс. токенов записью Sonnet 5.5 по $2.50 за миллион.
+    let text = seen(&shot, &mut on("b"));
+    assert!(text.contains("ответ разбудит сессию: около $0.25"), "{text}");
+    assert!(text.contains("c проверить как есть"), "{text}");
 }

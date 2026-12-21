@@ -76,6 +76,9 @@ pub enum Answer {
     Broken(Option<i32>),
 }
 
+/// Папка отпечатков, рядом с проверками.
+const SEALS: &str = "accept-seals";
+
 /// Папка проверок всех проектов.
 pub fn root(home: &Path) -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty());
@@ -85,6 +88,11 @@ pub fn root(home: &Path) -> PathBuf {
 /// Где их держал bdv: рядом, `…/bdv/accept`.
 fn old_root(root: &Path) -> Option<PathBuf> {
     Some(root.parent()?.parent()?.join("bdv/accept"))
+}
+
+/// Все папки, где лежат проверки: сами, их отпечатки и прежние, которые ещё переносятся из bdv.
+pub fn folders(root: &Path) -> Vec<PathBuf> {
+    [root.to_owned(), root.with_file_name(SEALS)].into_iter().chain(old_root(root)).collect()
 }
 
 /// Проверки задачи по имени. Их нет — пусто; не читаются — ошибка, а не «проверять нечего».
@@ -281,7 +289,7 @@ pub fn remove(root: &Path, project: &Path, issue: &str, name: Option<&str>) -> R
 
 /// Папка отпечатков задачи: та же раскладка, но в соседней папке, не рядом с проверками.
 fn seals(root: &Path, project: &Path, issue: &str) -> PathBuf {
-    dir(&root.with_file_name("accept-seals"), project, issue)
+    dir(&root.with_file_name(SEALS), project, issue)
 }
 
 fn seal(seals: &Path, name: &str, print: &str) -> Result<()> {

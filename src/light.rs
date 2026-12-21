@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::accept;
 use crate::setup::SKILLS;
 
 /// Инструменты сессии с нашим скиллом. 104 сессии ai-getaway за неделю до 20.12.2026 сделали
@@ -71,8 +72,8 @@ const KEYS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.netrc)", "Read(~/.config/gh/
 /// Запреты сессии. `checks` — папка приёмочных проверок: прочитав их, сессия подгоняла бы код под
 /// проверку, а не под задачу.
 fn denied(checks: &Path) -> Vec<String> {
-    // Рядом лежат и отпечатки проверок. Второй слэш в правиле — путь от корня диска.
-    let folders = [checks.to_owned(), checks.with_file_name("accept-seals")];
+    let folders = accept::folders(checks);
+    // Второй слэш в правиле — путь от корня диска.
     let closed = folders.iter().flat_map(|dir| ["Read", "Edit"].map(|tool| format!("{tool}(/{}/**)", dir.display())));
     DENY.iter().chain(KEYS).map(ToString::to_string).chain(closed).collect()
 }
@@ -286,6 +287,8 @@ mod tests {
             "Read(//s/bdvr/accept/**)",
             "Edit(//s/bdvr/accept/**)",
             "Edit(//s/bdvr/accept-seals/**)",
+            "Read(//s/bdv/accept/**)",
+            "Edit(//s/bdv/accept/**)",
         ] {
             assert!(rules.iter().any(|r| r == rule), "нет {rule}: {rules:?}");
         }

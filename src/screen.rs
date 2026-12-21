@@ -756,6 +756,9 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
         hold_mark(hold.as_ref()),
         format!(" {} · {}", capital(&state), facts.join(" · ")).into(),
     ])];
+    if let Some(n) = rate::oversized(is) {
+        out.push(Line::from(capital(&words::oversized(n)).fg(Color::Yellow)));
+    }
     let mut queue = Vec::new();
     if let Some(q) = &shot.queue {
         let said = if q.job(id).is_some() {

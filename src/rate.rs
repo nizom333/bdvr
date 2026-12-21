@@ -23,6 +23,21 @@ pub const BATCH: usize = 40;
 /// Сколько знаков описания видит оценщик: остальное он решит и по началу.
 const DESCRIPTION: usize = 3000;
 
+/// Больше критериев — задача велика для одной сессии. Шесть — предел нарезки (`skills/bdvr-spec`).
+/// Замер 21.12.2026: ai-getaway-311.3, 10 критериев — контекст до 165,5 тыс. и 11,4 млн токенов.
+/// Но 311.4 с 9 критериями по готовому образцу стоила 1,4 млн, поэтому это сигнал, а не запрет.
+pub const CRITERIA: usize = 6;
+
+/// Сколько критериев у слишком большой задачи: строк `- [ ]` в описании. У эпика и закрытой
+/// задачи не считаются: их уже не делать одной сессией.
+pub fn oversized(is: &Issue) -> Option<usize> {
+    if is.closed() || is.issue_type == "epic" {
+        return None;
+    }
+    let count = is.description.lines().filter(|l| l.trim_start().starts_with("- [ ]")).count();
+    (count > CRITERIA).then_some(count)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
@@ -169,6 +184,22 @@ mod tests {
         for (asked, own) in [("claude-opus-5-5", "claude-opus-4-8"), ("claude-opus-5-5", "sonnet")] {
             assert_eq!(advisor(Some(asked), hard, Some(own)), Some(asked), "{asked} для {own}");
         }
+    }
+
+    #[test]
+    fn more_than_six_criteria_are_too_many_for_one_session() {
+        let task = |n: usize, status: &str, kind: &str| -> Issue {
+            let lines = "- [ ] критерий\n".repeat(n);
+            serde_json::from_value(
+                json!({"id": "a", "status": status, "issue_type": kind, "created_at": "2026-12-21T00:00:00Z",
+                "description": format!("## Acceptance criteria\n\n{lines}- пункт\nв тексте - [ ] не строка")}),
+            )
+            .unwrap()
+        };
+        assert_eq!(oversized(&task(6, "open", "task")), None);
+        assert_eq!(oversized(&task(7, "open", "task")), Some(7));
+        assert_eq!(oversized(&task(10, "closed", "task")), None);
+        assert_eq!(oversized(&task(10, "open", "epic")), None);
     }
 
     #[test]

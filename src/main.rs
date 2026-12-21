@@ -358,7 +358,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             {
                 bail!(said);
             }
-            let world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
+            let mut world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
             if dry_run {
                 let code = world.show_first(&forest, &target)?;
                 println!("{}", words::limits(how.cap, budget.budget, budget.day_budget));
@@ -368,6 +368,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
             refuse_without_skill(&world)?;
             world.board.put(HOW, &how)?;
+            let big = oversized(&forest, &target);
+            if !big.is_empty() {
+                world.say(None, &words::oversized_list(&big));
+            }
             let mut queue = Queue::new(target, Timestamp::now());
             queue.budget = budget.budget.map(driver::micros);
             queue.day_budget = budget.day_budget.map(driver::micros);
@@ -805,13 +809,22 @@ fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     for row in set.0.iter().filter(|r| !r.closed) {
         let title = plain(forest.get(&row.id).map(|x| x.title.as_str()).unwrap_or_default());
         let why = forest.hold(&row.id).map(|h| format!("  — {}", words::hold(&h))).unwrap_or_default();
-        println!("{} {}  {title}{why}", if row.ready { "▶" } else { "⊘" }, row.id);
+        let size = forest.get(&row.id).and_then(rate::oversized);
+        let size = size.map(|n| format!("  — {}", words::oversized(n))).unwrap_or_default();
+        println!("{} {}  {title}{why}{size}", if row.ready { "▶" } else { "⊘" }, row.id);
     }
     for line in put_off(forest, target) {
         println!("{line}");
     }
     println!("закрыто {} из {}", set.closed(), set.0.len());
     Ok(())
+}
+
+/// Открытые задачи цели, в которых критериев больше, чем на одну сессию.
+fn oversized<'a>(forest: &'a Forest, target: &Target) -> Vec<(&'a str, usize)> {
+    let rows = forest.set(target).map(|s| s.0).unwrap_or_default();
+    let tasks = rows.iter().filter_map(|r| forest.get(&r.id));
+    tasks.filter_map(|is| Some((is.id.as_str(), rate::oversized(is)?))).collect()
 }
 
 /// Отложенное в эпике или группе: в наборе его нет, а без этих строк молчание читалось бы как
@@ -1421,6 +1434,9 @@ impl Real {
 
     fn show_first(&self, forest: &Forest, target: &Target) -> Result<ExitCode> {
         let set = forest.set(target).context("нет такой цели")?;
+        for (id, n) in oversized(forest, target) {
+            println!("{id}: {}", words::oversized(n));
+        }
         let Some(is) = set.next().and_then(|id| forest.get(id)) else {
             println!("готовых задач нет");
             for line in put_off(forest, target) {

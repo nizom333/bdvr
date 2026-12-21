@@ -4,11 +4,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use bdvr::board::{Board, Demand, Total};
+use bdvr::board::{Board, Demand, Run, Sum, Total};
 use bdvr::engine::Queue;
 use bdvr::finish::Proof;
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
+use bdvr::study::Study;
+use bdvr::words;
 use jiff::Timestamp;
 use tempfile::TempDir;
 
@@ -18,6 +20,24 @@ fn t(s: &str) -> Timestamp {
 
 fn open(dir: &TempDir) -> Board {
     Board::open(dir.path(), Path::new("/p/shop")).unwrap()
+}
+
+#[test]
+fn done_line_says_when_the_task_outgrew_one_session() {
+    let run = |session: &str, peak, compactions| Run {
+        session: session.into(),
+        issue: "shop-1".into(),
+        started: t("2026-12-21T00:00:00Z"),
+        ended: None,
+        total: Total { compactions, study: Study { peak, ..Study::default() }, ..Total::default() },
+    };
+    let done = |runs: &[Run]| words::done(None, &runs.iter().collect::<Sum>());
+    assert!(!done(&[run("a", 100_000, 0)]).contains("велика"), "ровно порог — ещё не выше");
+    let big = done(&[run("a", 165_500, 0), run("b", 20_000, 0)]);
+    assert!(big.ends_with(" · контекст до 166 тыс.: задача была велика"), "{big}");
+    let squeezed = done(&[run("a", 90_000, 1)]);
+    assert!(squeezed.ends_with(" · контекст до 90 тыс.: задача была велика"), "{squeezed}");
+    assert!(!done(&[run("review a", 165_500, 1)]).contains("велика"), "взгляд со стороны — не размер задачи");
 }
 
 #[test]

@@ -845,6 +845,27 @@ fn a_spent_budget_outlives_the_queue_process() {
 }
 
 #[test]
+fn a_task_with_too_many_criteria_is_named_but_still_runs() {
+    let s = Stand::new("oversized");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    let criteria = "- [ ] x\\n".repeat(7);
+    // Описание — после названия: поддельный bd ищет статус сразу за ID.
+    let title = r#""title":"Схема","#;
+    s.file("tasks.json", &tasks.replacen(title, &format!(r#"{title}"description":"{criteria}","#), 1));
+    let next = text(&s.run(&["next", "--group", "rel"]));
+    let mark = "велика для одной сессии: 7 критериев";
+    assert!(next.lines().any(|l| l.contains("shop-1") && l.ends_with(mark)), "{next}");
+    assert!(next.lines().all(|l| !l.contains("shop-2") || !l.contains("велика")), "{next}");
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains(&format!("shop-1: {mark}")), "{dry}");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let said = text(&out);
+    assert_eq!(said.matches("велики для одной сессии: shop-1 (7 критериев)").count(), 1, "{said}");
+    assert!(said.contains("сделано: shop-1, shop-2"), "{said}");
+}
+
+#[test]
 fn dry_run_starts_nothing() {
     let s = Stand::new("dry");
     let out = s.run(&["run", "--group", "rel", "--dry-run"]);

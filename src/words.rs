@@ -552,10 +552,41 @@ fn total(sum: &Sum) -> String {
     out.join(" · ")
 }
 
+fn criteria(n: usize) -> String {
+    let word = match (n % 10, n % 100) {
+        (_, 11..=14) => "критериев",
+        (1, _) => "критерий",
+        (2..=4, _) => "критерия",
+        _ => "критериев",
+    };
+    format!("{n} {word}")
+}
+
+/// Пометка задачи, в которой критериев больше, чем помещается в одну сессию.
+pub fn oversized(n: usize) -> String {
+    format!("велика для одной сессии: {}", criteria(n))
+}
+
+/// Строка ленты при запуске очереди: все такие задачи разом.
+pub fn oversized_list(tasks: &[(&str, usize)]) -> String {
+    let list: Vec<_> = tasks.iter().map(|(id, n)| format!("{id} ({})", criteria(*n))).collect();
+    format!("велики для одной сессии: {}", list.join(", "))
+}
+
 /// Строка ленты о сделанной задаче.
 pub fn done(time: Option<SignedDuration>, sum: &Sum) -> String {
     let time = time.map_or_else(String::new, |t| format!(" за {}", lasted(t)));
-    format!("сделана{time} · {}", total(sum))
+    let mut line = format!("сделана{time} · {}", total(sum));
+    if sum.outgrown() {
+        // Журнала с размером контекста может не быть, а о сжатии известно.
+        let upto = if sum.peak > 0 {
+            format!("контекст до {}", tokens(sum.peak))
+        } else {
+            "было сжатие".into()
+        };
+        line.push_str(&format!(" · {upto}: задача была велика"));
+    }
+    line
 }
 
 /// Первая строка разбора задачи.

@@ -271,9 +271,9 @@ impl Finish {
     /// Урезанные тесты и изменённые настройки, на которые человек ещё не согласился.
     fn unagreed(&self, work: &Work, tips: &Tips) -> Result<Vec<String>> {
         // Строка о настройках не меняется от правки к правке, поэтому рядом записано, какое
-        // содержимое показано человеку и которое по счёту согласие на строку к нему относится.
-        // Не прочиталось — спросить заново.
-        let mut shown: BTreeMap<String, (String, usize)> =
+        // содержимое показано человеку, которое по счёту согласие на строку к нему относится и
+        // получено ли оно. Не прочиталось — спросить заново.
+        let mut shown: BTreeMap<String, (String, usize, bool)> =
             fs::read(self.shown()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut known = self.agreed.clone();
         let mut left = Vec::new();
@@ -281,11 +281,15 @@ impl Finish {
             if let Some(path) = settings {
                 let now = work.entry(&tips.task, &path)?;
                 let said = self.agreed.iter().filter(|a| **a == line).count();
-                let seen = shown.entry(line.clone()).or_insert_with(|| (now.clone(), said + 1));
+                let seen = shown.entry(line.clone()).or_insert_with(|| (now.clone(), said + 1, false));
                 if seen.0 != now {
-                    *seen = (now, said + 1);
+                    *seen = (now, said + 1, false);
                 }
-                if said < seen.1 {
+                // Перед новой сессией очередь забывает согласия: прежний номер уже не набрать, а
+                // одобренное содержимое остаётся одобренным.
+                seen.1 = seen.1.min(said + 1);
+                seen.2 |= said >= seen.1;
+                if !seen.2 {
                     left.push(line);
                 }
             // Согласие — на эти тесты, а не на любые следующие.

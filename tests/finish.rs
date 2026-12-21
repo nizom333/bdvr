@@ -460,6 +460,38 @@ fn consent_covers_only_the_settings_the_person_saw() {
 }
 
 #[test]
+fn a_new_session_does_not_ask_again_about_unchanged_settings() {
+    let p = Project::new();
+    p.shared(&[("phpunit.xml", "<phpunit/>\n")]);
+    let at = p.task(&[("phpunit.xml", "<testsuite/>\n")]);
+    let line = "phpunit.xml: изменены настройки проверок".to_owned();
+    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()] });
+    assert_eq!(p.finish(), stop);
+    p.commit(&at, &[("phpunit.xml", "<exclude/>\n")]);
+    assert_eq!(p.finish_with(std::slice::from_ref(&line)), stop);
+    // Согласие получено, но дальше не прошла проверка: задачу получит новая сессия.
+    p.accept("price", "grep -q 2 a.txt\n");
+    assert!(matches!(p.finish_with(&[line.clone(), line.clone()]), Err(Flaw::Accept { .. })));
+    // Очередь при запуске сессии забывает согласия, а файл настроек тот же.
+    p.commit(&at, &[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
+fn consent_forgotten_before_it_was_used_is_asked_once() {
+    let p = Project::new();
+    let at = p.task(&[("tox.ini", "a\n")]);
+    let line = "tox.ini: изменены настройки проверок".to_owned();
+    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()] });
+    assert_eq!(p.finish(), stop);
+    p.commit(&at, &[("tox.ini", "b\n")]);
+    assert_eq!(p.finish_with(std::slice::from_ref(&line)), stop);
+    // Вместо согласия человек ответил агенту: новая сессия, согласия забыты, файл тот же.
+    assert_eq!(p.finish(), stop);
+    assert_eq!(p.finish_with(&[line]), Ok(()));
+}
+
+#[test]
 fn a_skip_line_that_looks_like_a_settings_line_is_agreed_one_at_a_time() {
     let p = Project::new();
     let skip = "test.skip('a') // x: изменены настройки проверок\n";

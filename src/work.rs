@@ -11,6 +11,7 @@ use anyhow::{Result, bail, ensure};
 use crate::finish::Flaw;
 use crate::proc::{self, Cmd, Done};
 use crate::rules;
+use crate::study::is_test;
 
 /// Папки зависимостей: в git их нет, и каждая сессия ставила бы их заново.
 const DEPS: [&str; 2] = ["vendor", "node_modules"];
@@ -495,18 +496,6 @@ fn skips(line: &str) -> bool {
 fn declares(line: &str) -> bool {
     let line = line.trim_start();
     DECLARES.iter().any(|d| line.starts_with(d))
-}
-
-/// Похож ли путь на тест: по имени папки или файла.
-fn is_test(path: &str) -> bool {
-    path.split('/').any(|part| {
-        let lower = part.to_lowercase();
-        let words: Vec<&str> = lower.split(['.', '_', '-']).collect();
-        // CartTest.php — тест, а Latest.php — нет: слово видно только по заглавной букве.
-        words.iter().any(|w| matches!(*w, "test" | "tests" | "spec" | "specs" | "__tests__"))
-            || part.ends_with("Test.php")
-            || part.ends_with("Tests.swift")
-    })
 }
 
 /// Что стоит в имени после слова test или spec: `.js` у `a.test.js`, `.skip.js` у `a.test.skip.js`.

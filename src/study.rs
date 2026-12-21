@@ -4,12 +4,19 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Сколько самых больших выводов помнить.
 pub const BIGGEST: usize = 3;
 
 /// Программы, которыми сессия пишет файлы из командной строки.
 const WRITERS: [&str; 4] = ["cat", "echo", "printf", "tee"];
+
+/// Расширения файлов, по которым имя без папки узнаётся как путь.
+const EXTENSIONS: [&str; 32] = [
+    "c", "cpp", "cs", "css", "go", "h", "html", "java", "js", "json", "jsx", "kt", "md", "mjs", "php", "py", "rb",
+    "rs", "scss", "sh", "sql", "svelte", "swift", "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml", "patch",
+];
 
 /// Часть запросов и её цена.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +31,20 @@ pub struct Part {
 pub struct Tool {
     pub calls: u32,
     pub failed: u32,
+}
+
+/// Что сессия меняла в первом запросе с правкой.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Edited {
+    Test,
+    Code,
+    Both,
+}
+
+impl Edited {
+    pub fn and(self, other: Self) -> Self {
+        if self == other { self } else { Self::Both }
+    }
 }
 
 /// Вывод, который остался в контексте: за него платит каждый следующий запрос.
@@ -43,6 +64,8 @@ pub struct Study {
     pub all: Part,
     /// До первой правки файла; `None` — правок не было.
     pub reading: Option<Part>,
+    /// С чего начала править; `None` — правок не было.
+    pub first_edit: Option<Edited>,
     /// После отчёта с READY, без просьбы очереди или человека: выброшенные деньги.
     pub after: Part,
     pub helpers: Part,
@@ -72,17 +95,84 @@ pub fn edits(tool: &str, command: &str) -> bool {
         || command.lines().any(writes)
 }
 
+/// Что меняет вызов, для которого [`edits`] сказал «да»: тест или код. `cwd` — папка сессии: папка
+/// `test` выше проекта не делает тестом все его файлы.
+pub fn edited(tool: &str, input: &Value, cwd: &str) -> Edited {
+    let inside = |path: &str| {
+        let path = path.strip_prefix(cwd).filter(|p| !cwd.is_empty() && p.starts_with('/')).unwrap_or(path);
+        // Команда из основной папки называет рабочую копию задачи полным путём.
+        let path = path.split_once(".claude/worktrees/").and_then(|(_, p)| p.split_once('/')).map_or(path, |(_, p)| p);
+        path.trim_start_matches('/').to_owned()
+    };
+    let kind = |path: &str| if is_test(&inside(path)) { Edited::Test } else { Edited::Code };
+    if tool != "Bash" {
+        let path = input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or_default();
+        return kind(path);
+    }
+    let command = input["command"].as_str().unwrap_or_default();
+    // Ни одного узнанного пути (`sed -i s/a/b/ Makefile`) — это код: тест узнаётся по имени.
+    paths(command, cwd).iter().map(|p| kind(p)).reduce(Edited::and).unwrap_or(Edited::Code)
+}
+
+/// Пути файлов в тексте команды. То, что `cat` или `tee` получают через heredoc, — содержимое файла:
+/// названные в нём пути никто не меняет. Скрипт для `python3` читается весь.
+fn paths<'a>(command: &'a str, cwd: &str) -> Vec<&'a str> {
+    let mut found = Vec::new();
+    let mut body: Option<&str> = None;
+    for line in command.lines() {
+        if let Some(end) = body {
+            if line.trim() == end {
+                body = None;
+            }
+            continue;
+        }
+        if let Some((_, after)) = line.split_once("<<").filter(|(left, right)| writer(left) && !right.starts_with('<'))
+        {
+            let end = after.trim_start_matches('-').trim_start().split([' ', '>', '|', ';', ')']).next();
+            body = end.map(|e| e.trim_matches(['"', '\'', '\\'])).filter(|e| !e.is_empty());
+        }
+        let words = line.split(|c: char| c.is_whitespace() || "\"'`();|&<>=,[]".contains(c));
+        found.extend(words.filter(|w| (!cwd.is_empty() && w.starts_with(cwd) || !temporary(w)) && is_file(w)));
+    }
+    found
+}
+
+/// Есть ли у последней части пути расширение. Без `/` годятся только знакомые: иначе файлом
+/// выглядит и вызов метода `s.replace`.
+fn is_file(word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or_default();
+    let Some((_, extension)) = name.rsplit_once('.') else { return false };
+    let plain = extension.chars().all(|c| c.is_ascii_alphanumeric()) && extension.contains(char::is_alphabetic);
+    plain && (word.contains('/') || EXTENSIONS.contains(&extension))
+}
+
+/// Похож ли путь на тест: по имени папки или файла.
+pub fn is_test(path: &str) -> bool {
+    path.split('/').any(|part| {
+        let lower = part.to_lowercase();
+        let words: Vec<&str> = lower.split(['.', '_', '-']).collect();
+        // CartTest.php — тест, а Latest.php — нет: слово видно только по заглавной букве.
+        words.iter().any(|w| matches!(*w, "test" | "tests" | "spec" | "specs" | "__tests__"))
+            || part.ends_with("Test.php")
+            || part.ends_with("Tests.swift")
+    })
+}
+
+fn temporary(path: &str) -> bool {
+    ["/dev/", "/tmp", "/private/tmp", "/var/", "$TMPDIR", "${TMPDIR"].iter().any(|t| path.starts_with(t))
+}
+
+/// Начата ли последняя команда в тексте программой, которая пишет файлы.
+fn writer(text: &str) -> bool {
+    let last = text.rsplit(['|', ';', '&', '(']).next().unwrap_or_default();
+    last.split_whitespace().next().is_some_and(|w| WRITERS.contains(&w))
+}
+
 /// Пишет ли строка команды в файл, который не временный.
 fn writes(line: &str) -> bool {
-    let temporary =
-        |to: &str| ["/dev/", "/tmp", "/private/tmp", "/var/", "$TMPDIR", "${TMPDIR"].iter().any(|t| to.starts_with(t));
     let target = |text: &str| {
         let word = text.split_whitespace().next().unwrap_or_default().trim_matches(['"', '\'']);
         !word.is_empty() && !word.starts_with(['&', '-', '<']) && !temporary(word)
-    };
-    let writer = |text: &str| {
-        let last = text.rsplit(['|', ';', '&', '(']).next().unwrap_or_default();
-        last.split_whitespace().next().is_some_and(|w| WRITERS.contains(&w))
     };
     let tee = line
         .split('|')

@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::study::{self, Output, Part, Study, Tool};
+use crate::study::{self, Edited, Output, Part, Study, Tool};
 use crate::{pace, price};
 
 /// Программы, которые только читают файлы: по их доводам видно, что раздуло контекст.
@@ -143,6 +143,8 @@ pub struct Journal {
     asked: Vec<String>,
     /// Сколько запросов было до первой правки файла.
     reading: Option<usize>,
+    /// Что меняли все вызовы того запроса вместе.
+    first_edit: Option<Edited>,
     /// Сессия отчиталась, и с тех пор её никто не просил продолжать.
     over: bool,
     /// Запросы после отчёта.
@@ -265,14 +267,14 @@ impl Journal {
                         self.steps.push(Step { at, until: at, text: text.to_owned(), calls: 0, failed: 0 });
                     }
                 }
-                Some("tool_use") => self.begin(at, part),
+                Some("tool_use") => self.begin(at, part, r["cwd"].as_str().unwrap_or_default()),
                 Some("tool_result") => self.end(at, part),
                 _ => {}
             }
         }
     }
 
-    fn begin(&mut self, at: Timestamp, part: &Value) {
+    fn begin(&mut self, at: Timestamp, part: &Value, cwd: &str) {
         (self.ready, self.noted) = (false, false);
         if self.steps.is_empty() {
             self.steps.push(Step { at, until: at, text: String::new(), calls: 0, failed: 0 });
@@ -283,8 +285,12 @@ impl Journal {
         let tool = part["name"].as_str().unwrap_or_default();
         self.doing = doing(tool, &part["input"]);
         self.tools.entry(tool.to_owned()).or_default().calls += 1;
-        if self.reading.is_none() && study::edits(tool, part["input"]["command"].as_str().unwrap_or_default()) {
-            self.reading = Some(self.asked.len().saturating_sub(1));
+        if study::edits(tool, part["input"]["command"].as_str().unwrap_or_default()) {
+            let request = self.asked.len().saturating_sub(1);
+            if *self.reading.get_or_insert(request) == request {
+                let edited = study::edited(tool, &part["input"], cwd);
+                self.first_edit = Some(self.first_edit.map_or(edited, |first| first.and(edited)));
+            }
         }
         let what = match part["input"]["command"].as_str() {
             // Без описания имя инструмента ничего не говорит: показываем саму команду.
@@ -396,6 +402,7 @@ impl Journal {
         Study {
             all: part(&mut self.asked.iter()),
             reading: self.reading.map(|n| part(&mut self.asked.iter().take(n))),
+            first_edit: self.first_edit,
             after: part(&mut self.asked.iter().filter(|id| self.after.contains(*id))),
             helpers: part(&mut self.spend.keys().filter(|id| !self.asked.contains(id))),
             misses,

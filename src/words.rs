@@ -8,7 +8,7 @@ use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
-use crate::study::Part;
+use crate::study::{Edited, Part};
 
 /// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
@@ -313,6 +313,14 @@ pub fn study(t: &Total) -> Vec<String> {
         Some(p) => format!("до первой правки: {}", part(p)),
         None => "файлы не правила".into(),
     });
+    if let Some(edited) = s.first_edit {
+        let what = match edited {
+            Edited::Test => "тест",
+            Edited::Code => "код",
+            Edited::Both => "тест и код одним запросом",
+        };
+        out.push(format!("первая правка: {what}"));
+    }
     if s.after.requests > 0 {
         out.push(format!("после READY, без просьбы очереди: {}", part(&s.after)));
     }

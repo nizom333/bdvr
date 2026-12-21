@@ -4,8 +4,10 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use bdvr::board::Total;
 use bdvr::journal::{Call, Halt, HaltKind, Journal, Paid, Spend};
 use bdvr::study::{Output, Part, Tool};
+use bdvr::words;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -283,4 +285,52 @@ fn keys_from_commands_are_not_kept() {
     j.read(dir.path(), ID);
     let kept: Vec<_> = j.study().biggest.into_iter().map(|o| o.what).collect();
     assert_eq!(kept, commands.map(|(_, what)| what));
+}
+
+/// Строка `первая правка` из разбора сессии; вызовы сгруппированы по запросам модели.
+fn first_edit(requests: &[&[(&str, &str)]]) -> Option<String> {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    for (n, calls) in requests.iter().enumerate() {
+        for (i, (tool, arg)) in calls.iter().enumerate() {
+            let input = if *tool == "Bash" { json!({"command": arg}) } else { json!({"file_path": arg}) };
+            let part = json!({"type": "tool_use", "id": format!("c{n}-{i}"), "name": tool, "input": input});
+            // Claude Code пишет каждый вызов отдельной строкой с одним id запроса и папкой сессии.
+            let line = says(1, &format!("m{n}"), &part, 1);
+            add(&path, &line.replacen('{', "{\"cwd\":\"/work/test/shop\",", 1));
+        }
+    }
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    let lines = words::study(&Total::from(&j));
+    lines.into_iter().find_map(|l| l.strip_prefix("первая правка: ").map(str::to_owned))
+}
+
+#[test]
+fn names_what_the_session_edited_first() {
+    let cat_test = "cat > tests/Feature/Orders/CartTest.php <<'EOF'\n<?php require 'app/Cart.php';\nEOF";
+    let sed_code = "sed -i '' 's/a/b/' app/Models/Order.php";
+    for (requests, expected) in [
+        (vec![vec![("Edit", "/work/test/shop/tests/work.rs")]], Some("тест")),
+        (vec![vec![("Write", "/work/test/shop/src/work.rs")]], Some("код")),
+        (vec![vec![("Bash", cat_test)]], Some("тест")),
+        (vec![vec![("Bash", sed_code)]], Some("код")),
+        (vec![vec![("Bash", "sed -i 's/a/b/' tests/x_test.py app/x.py")]], Some("тест и код одним запросом")),
+        (vec![vec![("Write", "tests/x_test.py"), ("Edit", "app/x.py")]], Some("тест и код одним запросом")),
+        // Решает первый запрос с правкой, а не следующие.
+        (vec![vec![("Bash", sed_code)], vec![("Bash", cat_test)]], Some("код")),
+        (vec![vec![("Bash", "cat tests/a_test.sh")], vec![("Bash", sed_code)]], Some("код")),
+        (vec![vec![("Bash", "grep -n x tests/"), ("Bash", sed_code)]], Some("код")),
+        // Временный файл и папка самой сессии в пути не в счёт.
+        (vec![vec![("Bash", "cd /work/test/shop && cat > src/a.rs <<EOF\nx\nEOF\necho ok > /tmp/a.log")]], Some("код")),
+        (vec![vec![("Bash", "cat <<< x > tests/a.sh\nsed -i s/a/b/ src/a.rs")]], Some("тест и код одним запросом")),
+        (vec![vec![("Bash", "cat > tests/a.sh <<EOF\nx\nEOF\nmake > \"${TMPDIR:-/tmp}/a.log\"")]], Some("тест")),
+        (vec![vec![("Bash", "cat tests/a_test.sh")], vec![("Read", "src/a.rs")]], None),
+    ] {
+        assert_eq!(
+            first_edit(&requests.iter().map(Vec::as_slice).collect::<Vec<_>>()).as_deref(),
+            expected,
+            "{requests:?}"
+        );
+    }
 }

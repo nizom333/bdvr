@@ -49,6 +49,16 @@ pub const BASE: &str = "develop";
 /// не начинают.
 const SHARED: [&str; 5] = ["CLAUDE.md", "AGENTS.md", ".bdv/final", ".bdv/env", ".claude/skills/verify/SKILL.md"];
 
+/// Файл, который `bd prime` печатает вместо своей справки.
+const PRIME: &str = ".beads/PRIME.md";
+
+/// Короткая справка beads. Полная добавляла к старту сессии 1160 токенов [замер 22.12.2026, Haiku 5.5:
+/// 24 576 → 23 416] и спорила с правилом очереди о том, кто закрывает задачу.
+const PRIME_TEXT: &str = "Tasks live in beads: `bd show <id>`, `bd ready`, `bd search <words>`, \
+    `bd create --title=… --description=…`, `bd comments add <id> -f <file>`, `bd close <id>`. \
+    Do not use `bd edit`: it opens an editor. In a session started by the bdvr queue its rule decides how to finish: \
+    the queue closes the task, not the session.\n";
+
 /// Слова, которыми инструкцию «усиливают».
 const SHOUTS: [&str; 5] = ["IMPORTANT", "MUST", "NEVER", "ALWAYS", "CRITICAL"];
 
@@ -90,6 +100,8 @@ pub enum Kind {
     Loose,
     /// Нет основной ветки, в которую вливается готовая спецификация.
     NoBase,
+    /// Справка `bd prime` не сокращена.
+    LongPrime,
     Drafts,
 }
 
@@ -143,7 +155,7 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
         // Anthropic от 16.12.2026. Без скилла verify сессии нечем проверить работу запуском.
         Kind::TrackerManual | Kind::LongLine | Kind::Shout | Kind::NoVerify => Level::Fix,
         // Без основной ветки очередь работает, а готовую спецификацию вливает человек.
-        Kind::NoBase => Level::Note,
+        Kind::NoBase | Kind::LongPrime => Level::Note,
         // Очередь пока вызывает прежний скилл, поэтому свои скиллы — к сведению.
         Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills => Level::Note,
     }
@@ -184,6 +196,14 @@ pub fn check(project: &Path) -> Report {
 
     if !project.join(".beads").is_dir() {
         r.findings.push(found(Kind::NoTasks, 1.0, "нет задач: в проекте нет .beads".into(), "bd init"));
+    }
+    if project.join(".beads").is_dir() && !project.join(PRIME).is_file() {
+        r.findings.push(found(
+            Kind::LongPrime,
+            1.0,
+            "справка beads в начале сессии — около 6 тысяч знаков, и она велит закрывать задачу самой".into(),
+            "bdvr setup --apply положит короткую в .beads/PRIME.md: bd отдаёт её вместо своей",
+        ));
     }
     if !project.join(".bdv/check").is_file() {
         r.findings.push(found(
@@ -430,6 +450,16 @@ pub fn runnable(project: &Path) {
         // Не вышло — человек увидит это по первому же запуску проверки.
         let _ = fs::set_permissions(&file, rights);
     }
+}
+
+/// Кладёт в проект короткую справку beads; свою, если она уже есть, не трогает.
+pub fn prime(project: &Path) -> io::Result<()> {
+    let project = project.canonicalize()?;
+    let file = project.join(PRIME);
+    if !project.join(".beads").is_dir() || !plain(&file) || file.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    fs::write(file, PRIME_TEXT)
 }
 
 fn drafts(project: &Path) -> Vec<PathBuf> {

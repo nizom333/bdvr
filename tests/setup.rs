@@ -44,7 +44,7 @@ fn counts_everything_a_session_gets_at_start() {
     assert_eq!(loaded, ["CLAUDE.md", "AGENTS.md", "docs/more.md", ".claude/rules/all.md"]);
     assert_eq!(r.lines, 7 + 5 + 1 + 1);
     assert!(r.ready(), "{:?}", r.findings);
-    assert_eq!(kinds(&r), [Kind::TrackerManual, Kind::NoVerify, Kind::RuleForAll, Kind::TooLong]);
+    assert_eq!(kinds(&r), [Kind::TrackerManual, Kind::NoVerify, Kind::RuleForAll, Kind::LongPrime, Kind::TooLong]);
     assert_eq!(r.findings[3].level, Level::Note, "до предела — к сведению");
 }
 
@@ -264,4 +264,19 @@ fn settings_outside_the_commit_and_a_missing_base_are_named() {
     git(&["branch", setup::BASE]);
     let r = kinds(&setup::check(p));
     assert!(!r.contains(&Kind::Loose) && !r.contains(&Kind::NoBase), "{r:?}");
+}
+
+#[test]
+fn short_tracker_help_is_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    setup::prime(p).unwrap();
+    assert!(!p.join(".beads").exists(), "без задач справка не нужна");
+    write(p, ".beads/config.yaml", "");
+    assert!(kinds(&setup::check(p)).contains(&Kind::LongPrime));
+    setup::prime(p).unwrap();
+    assert!(!kinds(&setup::check(p)).contains(&Kind::LongPrime));
+    write(p, ".beads/PRIME.md", "своя");
+    setup::prime(p).unwrap();
+    assert_eq!(fs::read_to_string(p.join(".beads/PRIME.md")).unwrap(), "своя");
 }

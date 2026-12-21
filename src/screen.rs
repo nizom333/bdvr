@@ -284,7 +284,6 @@ impl Ui {
         self.back = 0;
     }
 
-    /// Разбирает клавишу. Буквы работают и в русской раскладке.
     /// Вставка из буфера: в поле ответа — целиком, одной строкой; вне его — ничего.
     pub fn paste(&mut self, pasted: &str) {
         if let Some((_, text)) = self.input.as_mut() {
@@ -292,6 +291,7 @@ impl Ui {
         }
     }
 
+    /// Разбирает клавишу. Буквы работают и в русской раскладке.
     pub fn press(&mut self, key: KeyEvent, shot: &Shot) -> Option<Action> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control {

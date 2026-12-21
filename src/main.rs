@@ -30,6 +30,7 @@ use bdvr::handoff;
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::{Limits, STALE};
+use bdvr::places;
 use bdvr::proc;
 use bdvr::rate::{self, Level, Rated};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
@@ -1484,8 +1485,15 @@ impl Real {
         }
     }
 
-    fn prompt(&self, issue: &str) -> String {
-        self.prompt.replace("{id}", issue)
+    /// Первое сообщение сессии. Свой скилл получает и файлы, если задача их не называет; чужой
+    /// команде лишняя строка может помешать.
+    fn prompt(&self, is: &Issue) -> String {
+        let prompt = self.prompt.replace("{id}", &is.id);
+        // В копии задачи — код её ветки; до запуска копии ещё нет.
+        let copy = self.work.as_ref().map(|w| w.dir(&is.id)).filter(|dir| dir.exists());
+        let at = copy.as_deref().unwrap_or(&self.claude.project);
+        let files = light::own_skill(&prompt).and_then(|_| places::hint(&places::find(at, is)));
+        files.map_or(prompt.clone(), |files| format!("{prompt}\n\n{files}"))
     }
 
     /// Узнаёт сложность и риск задачи `issue` и заодно остальных неоценённых задач очереди: одна
@@ -1546,7 +1554,7 @@ impl Real {
         let effort = effort(self.effort.as_deref(), Level::of(is));
         let model = self.model(is);
         let advisor = self.foreseen(is).flatten();
-        let cmd = self.claude.launch_cmd(is, &self.prompt(&is.id), &self.rule, model.as_deref(), effort, advisor)?;
+        let cmd = self.claude.launch_cmd(is, &self.prompt(is), &self.rule, model.as_deref(), effort, advisor)?;
         println!("{}", cmd.program);
         for a in &cmd.args {
             println!("  {a}");
@@ -1629,14 +1637,7 @@ impl World for Real {
                 None => self.advisor_taken = true,
             }
         }
-        self.claude.launch(
-            is,
-            &self.prompt(&is.id),
-            &self.rule,
-            model.as_deref(),
-            effort.as_deref(),
-            advisor.as_deref(),
-        )
+        self.claude.launch(is, &self.prompt(is), &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
     }
 
     fn landed(&mut self, issue: &str) -> Result<bool> {
@@ -1931,6 +1932,7 @@ fn apply_setup(
         .context("не запустился claude")?;
     ensure!(status.success(), "сессия настройки закончилась ошибкой");
     setup::runnable(project);
+    setup::prime(project).context("короткая справка beads не записана")?;
     println!();
     let after = setup_report(project, account);
     show_setup(&after);

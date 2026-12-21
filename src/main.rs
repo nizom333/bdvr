@@ -35,7 +35,7 @@ use bdvr::rate::{self, Level, Rated, Risk};
 use bdvr::review::{self, Finding, Look, Seen};
 use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
-use bdvr::work::Work;
+use bdvr::work::{self, Work};
 use bdvr::{accept, dock};
 use bdvr::{bd, light, machine, rules};
 use clap::{Args, Parser, Subcommand};
@@ -71,6 +71,11 @@ fn risk_note(issue: &str) -> String {
 /// Запись доски: отпечатки приёмочных проверок задачи на момент запуска её первой сессии.
 fn sealed_note(issue: &str) -> String {
     format!("sealed {issue}")
+}
+
+/// Запись доски: отпечатки `.git/hooks` и `.git/config` на тот же момент.
+fn git_note(issue: &str) -> String {
+    format!("git {issue}")
 }
 
 /// Запись доски: сколько раз подряд полный прогон эпика заводил задачу об ошибке.
@@ -1178,6 +1183,13 @@ impl Outside for Hands {
             self.say(&format!("отпечатки проверок не записаны: {e:#}"));
         }
     }
+
+    fn reseal_git(&self, prints: &Prints) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = board.put(&git_note(&self.issue.id), &Some(prints)) {
+            self.say(&format!("отпечатки .git не записаны: {e:#}"));
+        }
+    }
 }
 
 /// Настоящий мир: bd, claude и диск.
@@ -1380,6 +1392,10 @@ impl Real {
         Ok(self.board.note::<Option<Prints>>(&sealed_note(issue))?.flatten())
     }
 
+    fn sealed_git(&self, issue: &str) -> Result<Option<Prints>> {
+        Ok(self.board.note::<Option<Prints>>(&git_note(issue))?.flatten())
+    }
+
     fn risk(&self, issue: &str) -> Option<Risk> {
         self.board.note(&risk_note(issue)).ok().flatten()
     }
@@ -1462,6 +1478,13 @@ impl Real {
         if self.sealed(&is.id)?.is_none() {
             let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
             self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
+        }
+        // После подготовки копии: создавая её и ветку, git сам пишет в `.git/config`.
+        if self.sealed_git(&is.id)?.is_none() {
+            let prints = work::git_prints(&self.claude.project);
+            // Без общей ветки проект может быть и не репозиторием: сверять нечего.
+            let prints = if self.work.is_some() { Some(prints?) } else { prints.ok() };
+            self.board.put(&git_note(&is.id), &prints)?;
         }
         let mut advisor = rate::advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
         if let Some(asked) = advisor.as_deref().filter(|_| !self.advisor_taken) {
@@ -1596,8 +1619,9 @@ impl World for Real {
         // Метки агент мог снять: верим и тем, с которыми задачу запускали.
         let hard = Level::of(is).max(self.begun(&is.id)) == Some(Level::Hard);
         // Не прочиталось — не вливать: иначе сверять было бы не с чем.
-        let sealed = match self.sealed(&is.id) {
-            Ok(sealed) => sealed,
+        let prints = self.sealed(&is.id).and_then(|sealed| Ok((sealed, self.sealed_git(&is.id)?)));
+        let (sealed, git) = match prints {
+            Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
                 let _ = self.news.0.send(News::Done { issue: is.id.clone(), result: Err(flaw) });
@@ -1613,6 +1637,7 @@ impl World for Real {
             agreed,
             review: hard || rate::risky(is) || self.risk(&is.id) != Some(Risk::Low),
             sealed,
+            git,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();
@@ -1731,6 +1756,7 @@ impl World for Real {
         measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
         // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
         self.board.put(&sealed_note(issue), &None::<Prints>)?;
+        self.board.put(&git_note(issue), &None::<Prints>)?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
         let sum: Sum = runs.iter().filter(|r| r.issue == issue).collect();

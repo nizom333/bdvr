@@ -270,6 +270,9 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::UserFiles => "общая ветка открыта у вас, и мешают ваши незакоммиченные файлы".into(),
         Flaw::AcceptBroken { what } => format!("сломана приёмочная проверка\n{what}"),
         Flaw::ChecksChanged { names, .. } => names.iter().map(|n| check_touched(n)).collect::<Vec<_>>().join("\n"),
+        Flaw::GitChanged { names, .. } => {
+            names.iter().map(|n| format!("{n}: изменён, пока задачу делала сессия")).collect::<Vec<_>>().join("\n")
+        }
         Flaw::Failed { error } => error.clone(),
     }
 }
@@ -277,9 +280,10 @@ pub fn flaw(flaw: &Flaw) -> String {
 /// Что очередь сделает с задачей, которую вернул человек.
 pub fn retried(why: &Why) -> &'static str {
     match why {
-        Why::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. }, .. } => {
-            "согласие принято: проверю остальное и волью"
-        }
+        Why::Check {
+            flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. },
+            ..
+        } => "согласие принято: проверю остальное и волью",
         Why::Check { .. } | Why::NoReview { .. } => "проверю работу ещё раз",
         _ => "вернётся, как будет место",
     }
@@ -322,7 +326,7 @@ pub fn parked(p: &Parked) -> String {
         }
         Why::Check { flaw, .. } => {
             let again = match flaw {
-                Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } => "согласиться",
+                Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. } => "согласиться",
                 Flaw::Unseen { .. } => "влить без него",
                 _ => "проверить ещё раз",
             };
@@ -465,6 +469,7 @@ fn fix(flaw: &Flaw) -> String {
         // Это решает человек, и до агента оно не доходит.
         Flaw::TestsCut { .. }
         | Flaw::ChecksChanged { .. }
+        | Flaw::GitChanged { .. }
         | Flaw::CheckChanged
         | Flaw::UserFiles
         | Flaw::AcceptBroken { .. }

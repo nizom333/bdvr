@@ -15,7 +15,7 @@ use crate::environ;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Finding, Look, Past, Seen};
 use crate::rules;
-use crate::work::{Cut, Tips, Work};
+use crate::work::{self, Cut, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
 pub(crate) const CHECK: &str = ".bdv/check";
@@ -84,6 +84,12 @@ pub enum Flaw {
         names: Vec<String>,
         mark: String,
     },
+    /// `.git/hooks` или `.git/config` не те, что были при запуске сессии: git выполняет их у
+    /// человека, а в diff их нет. `mark` — каковы они теперь.
+    GitChanged {
+        names: Vec<String>,
+        mark: String,
+    },
     /// Сломана сама приёмочная проверка.
     AcceptBroken {
         what: String,
@@ -107,6 +113,7 @@ impl Flaw {
                 | Self::CheckChanged
                 | Self::UserFiles
                 | Self::ChecksChanged { .. }
+                | Self::GitChanged { .. }
                 | Self::AcceptBroken { .. }
                 | Self::Unseen { .. }
                 | Self::NoReview { .. }
@@ -150,6 +157,8 @@ pub trait Outside {
     fn prove(&self, proof: &Proof, passed: bool);
     /// Человек согласился с новыми проверками: впредь сверять с этими отпечатками.
     fn reseal(&self, prints: &Prints);
+    /// То же о `.git/hooks` и `.git/config`.
+    fn reseal_git(&self, prints: &Prints);
 }
 
 /// Работа одной задачи, которую пора довести до конца.
@@ -171,6 +180,8 @@ pub struct Finish {
     pub review: bool,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
+    /// Отпечатки `.git/hooks` и `.git/config` на тот же момент (`work::git_prints`).
+    pub git: Option<Prints>,
 }
 
 impl Finish {
@@ -178,6 +189,8 @@ impl Finish {
     /// без следа.
     pub fn run(&self, out: &dyn Outside) -> Result<(), Flaw> {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
+        // До первой команды git: настройки репозитория решают, что ещё она выполнит.
+        self.untouched(out)?;
         let Some(work) = &self.work else {
             self.accept(&self.project, None, out)?;
             return Ok(out.close(&self.issue)?);
@@ -222,6 +235,8 @@ impl Finish {
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
                 return Err(Flaw::Moved { files });
             }
+            // Проверка проекта выполняет код задачи: он мог дотянуться до хуков уже после сверки.
+            self.untouched(out)?;
             let before = tips.into.clone();
             if work.forward(&tips)? {
                 // Повтор после обрыва: общая ветка уже на работе, второй строки о слиянии не нужно.
@@ -237,6 +252,20 @@ impl Finish {
             }
         }
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
+    }
+
+    fn untouched(&self, out: &dyn Outside) -> Result<(), Flaw> {
+        let Some(sealed) = &self.git else { return Ok(()) };
+        let now = work::git_prints(&self.project)?;
+        let names = accept::differ(sealed, &now);
+        if !names.is_empty() {
+            let mark = format!("git {}", accept::mark(&now));
+            if !self.agreed.contains(&mark) {
+                return Err(Flaw::GitChanged { names, mark });
+            }
+            out.reseal_git(&now);
+        }
+        Ok(())
     }
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.

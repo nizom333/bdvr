@@ -110,6 +110,8 @@ if [ -e "$STAND/lazy" ]; then ready=; else
     shasum -a 256 "$check" | cut -d' ' -f1 | tr -d '\n' > "$(echo "$HOME"/.local/state/bdvr/accept-seals/*/"$id")/price"
   fi
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
+  # Сессия оставляет хук в общей папке репозитория: в diff он не попадает.
+  [ -e "$STAND/plant" ] && printf '#!/bin/sh\n' > .git/hooks/pre-commit
 fi
 advised=
 case "$*" in *--advisor*) advised=',"iterations":[{"type":"advisor_message","model":"claude-opus-5-5","input_tokens":90000,"output_tokens":9000}]';; esac
@@ -358,6 +360,19 @@ fn a_check_rewritten_by_the_session_waits_for_a_person() {
     let out = text(&s.run(&["resume"]));
     assert!(out.contains("приёмка: прошло 1 из 1"), "{retry}\n{out}");
     assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
+}
+
+#[test]
+fn a_hook_left_by_the_session_waits_for_a_person() {
+    let s = Stand::new("plant");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("plant", "");
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains(".git/hooks/pre-commit: изменён, пока задачу делала сессия"), "{out}");
+    assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
+    let retry = text(&s.run(&["retry", "shop-1"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{retry}\n{out}");
 }
 
 #[test]

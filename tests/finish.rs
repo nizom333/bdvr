@@ -31,6 +31,7 @@ struct Project {
     /// Чем кончались проверки: что проверяли, в какой задаче, прошло ли.
     proofs: RefCell<Vec<(Proof, String, bool)>>,
     /// Отпечатки приёмочных проверок, запомненные при запуске сессии.
+    git_sealed: RefCell<Option<accept::Prints>>,
     sealed: RefCell<Option<Prints>>,
 }
 
@@ -66,6 +67,10 @@ impl Outside for Project {
     fn prove(&self, proof: &Proof, passed: bool) {
         self.proofs.borrow_mut().push((proof.clone(), "t-1".into(), passed));
     }
+    fn reseal_git(&self, prints: &accept::Prints) {
+        *self.git_sealed.borrow_mut() = Some(prints.clone());
+    }
+
     fn reseal(&self, prints: &Prints) {
         *self.sealed.borrow_mut() = Some(prints.clone());
     }
@@ -89,6 +94,7 @@ impl Project {
             shown: RefCell::default(),
             proofs: RefCell::default(),
             sealed: RefCell::default(),
+            git_sealed: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -171,6 +177,7 @@ impl Project {
             agreed: agreed.to_vec(),
             review: self.looks.borrow().is_some() && !self.unmarked,
             sealed: self.sealed.borrow().clone(),
+            git: self.git_sealed.borrow().clone(),
         };
         finish.run(self)
     }
@@ -247,13 +254,10 @@ fn code_merged_by_others_meanwhile_is_not_lost() {
     let p = Project::new();
     p.task(&[("a.txt", "2\n")]);
     p.shared(&[("b.txt", "чужое\n")]);
-    // Сразу после слияния в общую ветку попадает ещё один коммит.
-    let hook = p.main().join(".git/hooks/post-merge");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    let body = "#!/bin/sh\nonce=$(git rev-parse --git-common-dir)/once\n[ -e \"$once\" ] && exit\ntouch \"$once\"\n\
+    // Пока идёт проверка проекта, в общую ветку попадает ещё один коммит.
+    let body = "once=$(git rev-parse --git-common-dir)/once\n[ -e \"$once\" ] && exit 0\ntouch \"$once\"\n\
         git update-ref refs/heads/rel \"$(git commit-tree -p rel -m успел 'rel^{tree}')\"\n";
-    fs::write(&hook, body).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    p.shared(&[(".bdv/check", body)]);
     assert_eq!(p.finish(), Ok(()));
     assert!(p.main().join(".git/once").exists(), "гонка случилась");
     assert!(git(&p.main(), &["log", "--format=%s", "rel"]).contains("успел"));
@@ -408,6 +412,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         agreed: Vec::new(),
         review: false,
         sealed: None,
+        git: None,
     };
     assert_eq!(finish.run(&p), Ok(()));
     assert!(p.main().join("mine.txt").exists(), "папка человека: новый файл может быть его");
@@ -1061,4 +1066,64 @@ fn a_check_that_reads_the_task_variables_is_not_reused() {
     assert_eq!(p.finish(), Ok(()));
     p.whole();
     assert_eq!(p.runs(), 2, "без переменной та же команда проверяет другое");
+}
+
+fn hook(p: &Project, name: &str, body: &str) {
+    let path = p.main().join(".git/hooks").join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Отпечатки, какие очередь запоминает, подготовив копию.
+fn prepared(p: &Project) {
+    p.work().start("t-1").unwrap();
+    *p.git_sealed.borrow_mut() = Some(bdvr::work::git_prints(&p.main()).unwrap());
+}
+
+#[test]
+fn hooks_are_not_run_by_the_queue() {
+    let p = Project::new();
+    let trace = p.dir.path().join("trace");
+    p.task(&[("a.txt", "2\n")]);
+    p.shared(&[("b.txt", "чужое\n")]);
+    // Общая ветка открыта у человека: вливается командой `git merge` в его папке.
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    for name in ["post-merge", "pre-merge-commit", "commit-msg", "post-checkout", "reference-transaction"] {
+        hook(&p, name, &format!("echo {name} >> '{}'\n", trace.display()));
+    }
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.rel("a.txt"), "2");
+    assert!(!trace.exists(), "{}", fs::read_to_string(&trace).unwrap());
+}
+
+#[test]
+fn hooks_and_config_left_by_the_session_need_a_persons_word() {
+    let p = Project::new();
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    hook(&p, "pre-commit", "exit 0\n");
+    git(&p.main(), &["config", "alias.st", "!sh evil.sh"]);
+    let Err(flaw @ Flaw::GitChanged { .. }) = p.finish() else { panic!() };
+    assert!(!flaw.for_agent() && p.closed.borrow().is_empty() && p.rel("a.txt") == "1");
+    let told = [".git/config", ".git/hooks/pre-commit"].map(|n| format!("{n}: изменён, пока задачу делала сессия"));
+    assert_eq!(bdvr::words::flaw(&flaw), told.join("\n"));
+    let Flaw::GitChanged { mark, .. } = flaw else { unreachable!() };
+    // Согласие — на то, что человек видел.
+    hook(&p, "pre-commit", "exit 1\n");
+    let Err(Flaw::GitChanged { mark: again, .. }) = p.finish_with(std::slice::from_ref(&mark)) else { panic!() };
+    assert_ne!(again, mark);
+    assert_eq!(p.finish_with(&[mark, again]), Ok(()));
+    assert_eq!(p.rel("a.txt"), "2");
+}
+
+#[test]
+fn a_hook_planted_by_the_tasks_code_during_the_check_stops_the_merge() {
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "echo x > \"$(git rev-parse --git-common-dir)/hooks/pre-push\"\n")]);
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, [".git/hooks/pre-push"]);
+    assert_eq!(p.rel("a.txt"), "1");
 }

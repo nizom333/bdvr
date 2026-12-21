@@ -1101,6 +1101,19 @@ fn touched_checks_are_accepted_only_by_retry() {
 }
 
 #[test]
+fn changed_hooks_are_accepted_only_by_retry() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    let flaw = Flaw::GitChanged { names: vec![".git/config".into()], mark: "git abc".into() };
+    e.checked("a", Err(flaw));
+    step(&mut e, &v);
+    e.resume();
+    assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
+    assert!(e.retry("a") && why(&e, "a") == Some(&Why::Recheck));
+    assert_eq!(e.queue().agreed["a"], ["git abc"]);
+}
+
+#[test]
 fn word_to_merge_unseen_is_about_this_work_only() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);

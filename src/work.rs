@@ -3,11 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
+use crate::accept::{self, Prints};
 use crate::finish::{self, Flaw};
 use crate::proc::{self, Cmd, Done};
 use crate::rules;
@@ -108,7 +111,7 @@ impl Work {
     pub fn start(&self, issue: &str) -> Result<()> {
         let (branch, at) = (rules::task_branch(issue), self.dir(issue));
         if !self.has(&self.into)? {
-            self.git(&self.project, &["branch", &self.into, "HEAD"])?;
+            self.git(&self.project, &["branch", "--no-track", &self.into, "HEAD"])?;
         }
         if let Some(tree) = self.trees()?.into_iter().find(|t| t.branch.as_ref() == Some(&branch)) {
             if tree.path == at && at.exists() {
@@ -122,7 +125,7 @@ impl Work {
         if self.has(&branch)? {
             self.git(&self.project, &["worktree", "add", "-q", &path, &branch])?;
         } else {
-            self.git(&self.project, &["worktree", "add", "-q", "-b", &branch, &path, &self.into])?;
+            self.git(&self.project, &["worktree", "add", "-q", "--no-track", "-b", &branch, &path, &self.into])?;
         }
         self.bring(&at);
         Ok(())
@@ -516,15 +519,60 @@ impl Work {
 
     fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
         let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
+        // Папка `.git/hooks` общая для всех копий и не попадает ни в один diff: положенное туда
+        // сессией выполнила бы сама очередь. `core.fsmonitor` из `.git/config` — такая же команда.
+        let inert = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
         proc::output(&Cmd {
             program: "git".into(),
-            args: args.iter().map(ToString::to_string).collect(),
+            args: inert.iter().chain(args).map(ToString::to_string).collect(),
             only: None,
             env: quiet.iter().map(|(k, v)| ((*k).into(), Some((*v).into()))).collect(),
             dir: at.to_owned(),
             timeout: Duration::from_secs(300),
         })
     }
+}
+
+/// Отпечатки того, что git выполняет на компьютере человека и чего нет ни в одном diff: файлов
+/// `.git/hooks` и `.git/config` основного репозитория.
+pub fn git_prints(project: &Path) -> Result<Prints> {
+    let work = Work { project: project.to_owned(), into: String::new() };
+    let common = project.join(work.git(project, &["rev-parse", "--git-common-dir"])?.trim_end());
+    let mut prints = Prints::new();
+    for name in ["config", "hooks"] {
+        stamp(&common.join(name), &format!(".git/{name}"), true, &mut prints)?;
+    }
+    Ok(prints)
+}
+
+/// Отпечаток файла или всех файлов папки. Права входят в него: хук включается и `chmod +x`.
+fn stamp(path: &Path, name: &str, top: bool, prints: &mut Prints) -> Result<()> {
+    let fail = || format!("не прочитать {}", path.display());
+    let found = match path.symlink_metadata() {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(fail),
+    };
+    let mut link = String::new();
+    let mut meta = Some(found);
+    if meta.as_ref().is_some_and(fs::Metadata::is_symlink) {
+        link = format!("ссылка на {} ", fs::read_link(path).with_context(fail)?.display());
+        meta = fs::metadata(path).ok();
+        prints.insert(name.to_owned(), link.clone());
+    }
+    let Some(meta) = meta else { return Ok(()) };
+    if meta.is_file() {
+        let body = accept::fingerprint(&fs::read(path).with_context(fail)?);
+        prints.insert(name.to_owned(), format!("{link}{:o} {body}", meta.permissions().mode()));
+    // Ссылку на папку внутри не обходим: по кругу из ссылок не выйти.
+    } else if meta.is_dir() && (top || link.is_empty()) {
+        for entry in fs::read_dir(path).with_context(fail)? {
+            let entry = entry.with_context(fail)?;
+            let inner = format!("{name}/{}", entry.file_name().to_string_lossy());
+            stamp(&entry.path(), &inner, false, prints)?;
+        }
+    }
+    Ok(())
 }
 
 /// Клон копированием при записи: места почти не занимает, а правки не доходят до оригинала.

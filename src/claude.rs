@@ -117,7 +117,8 @@ impl Agent {
 }
 
 impl Claude {
-    /// Команда запуска сессии задачи; без `model` — модель аккаунта, без `effort` — её уровень усилия.
+    /// Команда запуска сессии задачи; без `model` — модель аккаунта, без `effort` — её уровень усилия,
+    /// без `advisor` — без советника.
     pub fn launch_cmd(
         &self,
         is: &Issue,
@@ -125,6 +126,7 @@ impl Claude {
         rule: &str,
         model: Option<&str>,
         effort: Option<&str>,
+        advisor: Option<&str>,
     ) -> Result<Cmd> {
         check_text(prompt)?;
         let mut args: Vec<String> = vec!["--bg".into(), "-n".into(), session_name(&is.id, &is.title)];
@@ -140,6 +142,10 @@ impl Claude {
         if let Some(effort) = effort {
             check_text(effort)?;
             args.extend(["--effort".into(), effort.to_owned()]);
+        }
+        if let Some(advisor) = advisor {
+            check_text(advisor)?;
+            args.extend(["--advisor".into(), advisor.to_owned()]);
         }
         args.push(prompt.to_owned());
         let mut cmd = self.cmd(args);
@@ -158,10 +164,24 @@ impl Claude {
         rule: &str,
         model: Option<&str>,
         effort: Option<&str>,
+        advisor: Option<&str>,
     ) -> Result<String> {
-        let out = proc::run(&self.launch_cmd(is, prompt, rule, model, effort)?)?;
+        let out = proc::run(&self.launch_cmd(is, prompt, rule, model, effort, advisor)?)?;
         session_id(&out)
             .with_context(|| format!("claude не назвал сессию: {}", proc::first_line(&out).unwrap_or("пусто")))
+    }
+
+    /// Чем Claude Code отвечает на `--advisor model`, если не принимает его. По запуску этого не
+    /// узнать: `--bg` отвечает `backgrounded` на любой флаг, а сессия падает уже внутри [замер
+    /// 21.12.2026, 2.1.353]. Без промпта `-p` отказывает сразу и к модели не обращается.
+    pub fn refuses_advisor(&self, model: &str) -> Result<Option<String>> {
+        check_text(model)?;
+        let done = proc::output(&self.cmd(vec!["-p".into(), "--advisor".into(), model.to_owned()]))?;
+        let said = done.out.lines().chain(done.err.lines());
+        let refusal = |l: &&str| {
+            l.contains("unknown option") && l.contains("--advisor") || l.contains("cannot be used as an advisor")
+        };
+        Ok(said.into_iter().find(refusal).map(|l| l.trim().to_owned()))
     }
 
     /// Останавливает сессию; переписка остаётся. Её уже нет — не ошибка.

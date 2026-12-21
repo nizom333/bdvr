@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use bdvr::board::Total;
-use bdvr::journal::{Call, Halt, HaltKind, Journal, Paid, Spend};
+use bdvr::journal::{Advisor, Call, Halt, HaltKind, Journal, Paid, Spend};
 use bdvr::study::{Output, Part, Tool};
 use bdvr::words;
 use serde_json::{Value, json};
@@ -354,4 +354,30 @@ fn names_what_the_session_edited_first() {
             "{requests:?}"
         );
     }
+}
+
+#[test]
+fn advisor_tokens_are_taken_from_iterations_and_priced_as_its_model() {
+    let dir = TempDir::new().unwrap();
+    // Как в журнале Claude Code 2.1.353: верхний usage токенов советника не содержит.
+    let advised = json!({"type": "advisor_message", "model": "claude-opus-5-5", "input_tokens": 87_625,
+        "output_tokens": 8_415, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0});
+    let own = json!({"type": "message", "input_tokens": 2, "output_tokens": 103});
+    let usage = json!({"input_tokens": 4, "output_tokens": 834, "iterations": [own, advised, own]});
+    let message = json!({"id": "m", "model": "claude-sonnet-5-5", "content": [], "usage": usage});
+    let line = json!({"type": "assistant", "timestamp": "2026-12-20T00:00:00Z", "message": message}).to_string() + "\n";
+    // Ответ записан двумя строками с одним расходом: считается раз.
+    add(&file(&dir, "p"), &line.repeat(2));
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    let s = j.spend();
+    assert_eq!(s.advisor, Advisor { calls: 1, input: 87_625, output: 8_415, micros: 518_800, answer_micros: 168_300 });
+    // Sonnet 5.5: 4 × $2 + 834 × $10; Opus 5.5: 87 625 × $4 + 8 415 × $20 (за миллион).
+    assert_eq!(s.micros, 8 + 8_340 + 518_800);
+    assert_eq!((s.input, s.output), (4, 834), "контекст самой сессии без советника");
+    assert_eq!(s.tokens(), 4 + 834 + 87_625 + 8_415);
+    assert_eq!(s.paid.new + s.paid.output + s.paid.read, s.micros);
+    let total = Total::from(&j);
+    let said = words::study(&total).join("\n");
+    assert!(said.contains("советник: 1 вызов, вход 88 тыс., ответ 8 тыс."), "{said}");
 }

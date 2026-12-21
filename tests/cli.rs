@@ -40,6 +40,12 @@ case "$*" in *findings*)
   [ -e "$STAND/looked" ] && found=; touch "$STAND/looked"
   echo "{\"structured_output\":{\"findings\":[$found]},\"total_cost_usd\":1.25,\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000}}"; exit;;
 esac
+# Проверка, принимает ли программа советника: без промпта она отвечает сразу.
+if [ "$1 $2" = "-p --advisor" ]; then
+  echo "$3" >> "$STAND/probes"
+  [ -e "$STAND/old" ] && { echo "error: unknown option '--advisor'" >&2; exit 1; }
+  echo "Error: Input must be provided" >&2; exit 1
+fi
 if [ "$1" = -p ]; then
   echo rate >> "$STAND/rates"
   risky=false; hard=hard; [ -e "$STAND/risky" ] && { risky=true; hard=medium; }
@@ -85,11 +91,13 @@ if [ -e "$STAND/lazy" ]; then ready=; else
   fi
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
 fi
+advised=
+case "$*" in *--advisor*) advised=',"iterations":[{"type":"advisor_message","model":"claude-opus-5-5","input_tokens":90000,"output_tokens":9000}]';; esac
 p="$HOME/.claude/projects/p"
 mkdir -p "$p"
 now=$(date -u -v+1S +%FT%TZ 2>/dev/null || date -u -d +1sec +%FT%TZ)
 cat > "$p/s$id-full.jsonl" <<END
-{"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30}}}
+{"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30$advised}}}
 {"type":"assistant","timestamp":"$now","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id$ready"}]}}
 END
 if [ -s "$STAND/slow" ] || [ ! -e "$STAND/slow" ]; then :; else
@@ -678,6 +686,47 @@ fn effort_follows_the_complexity_only_when_asked() {
     assert!(dry(&["--effort", "high"]).contains("  --effort\n  high\n"));
     assert!(!dry(&[]).contains("--effort"), "без флага — как у модели, пока не померили");
     assert!(!s.run(&["run", "--group", "rel", "--effort", "huge"]).status.success());
+}
+
+#[test]
+fn advisor_goes_to_medium_tasks_is_counted_and_survives_resume() {
+    let s = Stand::new("advisor");
+    // Взгляд со стороны за $1.25 упирает первый запуск в предел после первой задачи.
+    s.file("risky", "");
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "opus", "--model", "sonnet"]));
+    assert!(dry.contains("  --advisor\n  opus\n") && dry.contains("shop-2: советник opus"), "{dry}");
+    let same = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "opus", "--model", "opus"]));
+    assert!(!same.contains("--advisor") && same.contains("shop-2: без советника"), "{same}");
+    let unrated = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "auto"]));
+    assert!(unrated.contains("shop-2: советник — после оценки сложности"), "{unrated}");
+    assert!(!text(&s.run(&["run", "--group", "rel", "--dry-run"])).contains("советник"), "без флага — off");
+
+    let out = s.run(&["run", "--group", "rel", "--advisor", "auto", "--budget", "1"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let more = s.run(&["resume", "--budget", "100"]);
+    assert_eq!(more.status.code(), Some(0), "{}", text(&more));
+    let advised = |id: &str| {
+        let call = s.calls().into_iter().find(|c| c.last().is_some_and(|p| p.ends_with(id))).unwrap();
+        call.windows(2).any(|w| w == ["--advisor", "opus"])
+    };
+    assert!(!advised("shop-1") && advised("shop-2"), "простой — без советника, средней — opus");
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("советник 99 тыс. ($0,54)"), "{log}");
+    let spend = text(&s.run(&["spend", "shop-2"]));
+    assert!(spend.contains("советник: 1 вызов, вход 90 тыс., ответ 9 тыс."), "{spend}");
+}
+
+#[test]
+fn a_claude_without_the_advisor_runs_the_queue_without_it() {
+    let s = Stand::new("advisor_old");
+    s.file("old", "");
+    let out = s.run(&["run", "--group", "rel", "--advisor", "opus", "--model", "sonnet"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(s.calls().iter().all(|c| !c.iter().any(|a| a == "--advisor")));
+    let log = text(&s.run(&["log"]));
+    assert_eq!(log.matches("советник не подключён").count(), 1, "{log}");
+    assert!(log.contains("unknown option '--advisor'"), "{log}");
+    assert_eq!(fs::read_to_string(s.root.join("probes")).unwrap(), "opus\n", "спрашивает один раз");
 }
 
 #[test]

@@ -269,6 +269,11 @@ struct How {
     #[arg(long, value_parser = ["auto", "low", "medium", "high", "xhigh", "max"])]
     #[serde(default)]
     effort: Option<String>,
+    /// Советник — сильная модель внутри сессии (claude --advisor): off, auto (только средней задаче,
+    /// opus) или имя модели. Без флага — off
+    #[arg(long, value_name = "off|auto|МОДЕЛЬ")]
+    #[serde(default)]
+    advisor: Option<String>,
     /// Общая ветка готовых задач; по умолчанию — ИМЯ-integration
     #[arg(long, conflicts_with = "no_branch")]
     branch: Option<String>,
@@ -1138,6 +1143,10 @@ struct Real {
     model: Option<String>,
     /// `run --effort`: уровень, `auto` или ничего.
     effort: Option<String>,
+    /// `run --advisor`; `None` и после отказа Claude Code.
+    advisor: Option<String>,
+    /// Claude Code уже ответил, что советника принимает.
+    advisor_taken: bool,
     /// Оценить сложность не вышло: второй раз не спрашиваем.
     unrated: bool,
     /// Оценки, полученные после последнего чтения задач: в прочитанном меток ещё нет.
@@ -1187,6 +1196,8 @@ impl Real {
             rule: rules::session(project, into.as_deref(), how.cap),
             model: how.model.clone(),
             effort: how.effort.clone(),
+            advisor: how.advisor.clone(),
+            advisor_taken: false,
             unrated: false,
             rated: HashMap::new(),
             journals: HashMap::new(),
@@ -1395,10 +1406,20 @@ impl Real {
             return Ok(ExitCode::from(WAITS));
         };
         let effort = effort(self.effort.as_deref(), Level::of(is));
-        let cmd = self.claude.launch_cmd(is, &self.prompt(&is.id), &self.rule, self.model(is).as_deref(), effort)?;
+        let model = self.model(is);
+        let advisor = rate::advisor(self.advisor.as_deref(), Level::of(is), model.as_deref());
+        let cmd = self.claude.launch_cmd(is, &self.prompt(&is.id), &self.rule, model.as_deref(), effort, advisor)?;
         println!("{}", cmd.program);
         for a in &cmd.args {
             println!("  {a}");
+        }
+        if self.advisor.as_deref().is_some_and(|a| a != "off") {
+            for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {
+                let model = self.model(is);
+                let advisor = rate::advisor(self.advisor.as_deref(), Level::of(is), model.as_deref());
+                let unrated = self.advisor.as_deref() == Some("auto") && model.is_none();
+                println!("{}", words::advised(&is.id, advisor, unrated));
+            }
         }
         Ok(ExitCode::SUCCESS)
     }
@@ -1459,14 +1480,31 @@ impl World for Real {
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
-        let effort = effort(self.effort.as_deref(), level);
+        let effort = effort(self.effort.as_deref(), level).map(str::to_owned);
         // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
         // могла поправить прежняя сессия.
         if self.sealed(&is.id)?.is_none() {
             let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
             self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
         }
-        self.claude.launch(is, &self.prompt(&is.id), &self.rule, model.as_deref(), effort)
+        let mut advisor = rate::advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
+        if let Some(asked) = advisor.as_deref().filter(|_| !self.advisor_taken) {
+            match self.claude.refuses_advisor(asked)? {
+                Some(why) => {
+                    self.say(Some(&is.id), &words::no_advisor(&why));
+                    (self.advisor, advisor) = (None, None);
+                }
+                None => self.advisor_taken = true,
+            }
+        }
+        self.claude.launch(
+            is,
+            &self.prompt(&is.id),
+            &self.rule,
+            model.as_deref(),
+            effort.as_deref(),
+            advisor.as_deref(),
+        )
     }
 
     fn landed(&mut self, issue: &str) -> Result<bool> {

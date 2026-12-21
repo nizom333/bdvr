@@ -38,6 +38,21 @@ pub struct Spend {
     /// Сколько из `written` записано заново: кеш остыл, пока сессия ждала, и контекст оплачен ещё раз.
     pub again: u64,
     pub paid: Paid,
+    /// Советник — сильная модель, которую сессия зовёт внутри своего ответа. Его токены отдельно:
+    /// это не контекст сессии. В `micros` и `paid` его цена уже есть.
+    pub advisor: Advisor,
+}
+
+/// Вызовы советника: вход (вместе с кешем), ответ и цена по прайсу его модели.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Advisor {
+    pub calls: u32,
+    pub input: u64,
+    pub output: u64,
+    pub micros: u64,
+    /// Часть `micros` за ответ.
+    pub answer_micros: u64,
 }
 
 /// Цена по видам токенов, в миллионных долях доллара. Чтение кеша обычно больше всего по счёту
@@ -54,9 +69,19 @@ pub struct Paid {
 }
 
 impl Spend {
+    /// Всё новое, что прочитали модели: вход, запись в кеш и вход советника.
+    pub fn fresh(&self) -> u64 {
+        self.input + self.written + self.advisor.input
+    }
+
+    /// Всё, что ответили модели, вместе с советником.
+    pub fn answered(&self) -> u64 {
+        self.output + self.advisor.output
+    }
+
     /// Все токены, вместе с чтением из кеша.
     pub fn tokens(&self) -> u64 {
-        self.input + self.output + self.written + self.read
+        self.fresh() + self.answered() + self.read
     }
 }
 
@@ -73,6 +98,11 @@ impl AddAssign for Spend {
         self.paid.output += o.paid.output;
         self.paid.read += o.paid.read;
         self.paid.again += o.paid.again;
+        self.advisor.calls += o.advisor.calls;
+        self.advisor.input += o.advisor.input;
+        self.advisor.output += o.advisor.output;
+        self.advisor.micros += o.advisor.micros;
+        self.advisor.answer_micros += o.advisor.answer_micros;
     }
 }
 
@@ -353,6 +383,14 @@ impl Journal {
         s.read = s.read.max(n("cache_read_input_tokens"));
         s.hour = s.hour.max(usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or_default());
         s.paid = price::paid(model, s);
+        // Строки одного ответа повторяют расход, а у первой он бывает неполным.
+        let advisor = advised(usage);
+        let size = |a: &Advisor| (a.calls, a.input + a.output);
+        if size(&advisor) >= size(&s.advisor) {
+            s.advisor = advisor;
+        }
+        s.paid.new += s.advisor.micros - s.advisor.answer_micros;
+        s.paid.output += s.advisor.answer_micros;
         s.micros = s.paid.new + s.paid.output + s.paid.read;
     }
 
@@ -484,6 +522,30 @@ impl Journal {
         let again = Spend { written: all, hour: if s.hour > 0 { all } else { 0 }, ..Spend::default() };
         Some(price::paid(&self.model, &again).new)
     }
+}
+
+/// Вызовы советника в ответе. Верхний `usage` их токенов не содержит: они только в записях
+/// `advisor_message` внутри `iterations`, со своей моделью.
+fn advised(usage: &Value) -> Advisor {
+    let mut all = Advisor::default();
+    for i in usage["iterations"].as_array().into_iter().flatten().filter(|i| i["type"] == "advisor_message") {
+        let n = |key: &str| i[key].as_u64().unwrap_or_default();
+        let s = Spend {
+            input: n("input_tokens"),
+            output: n("output_tokens"),
+            written: n("cache_creation_input_tokens"),
+            read: n("cache_read_input_tokens"),
+            hour: i["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or_default(),
+            ..Spend::default()
+        };
+        let paid = price::paid(i["model"].as_str().unwrap_or_default(), &s);
+        all.calls += 1;
+        all.input += s.input + s.written + s.read;
+        all.output += s.output;
+        all.micros += paid.new + paid.read + paid.output;
+        all.answer_micros += paid.output;
+    }
+    all
 }
 
 /// Отказ API из записи журнала: вид — отдельным полем, время сброса лимита — в тексте.

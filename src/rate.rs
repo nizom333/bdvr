@@ -131,6 +131,19 @@ pub fn parse(answer: Value, asked: &[&Issue]) -> Result<BTreeMap<String, Rated>>
     Ok(answer.tasks.into_iter().filter(|t| asked.iter().any(|is| is.id == t.id)).map(|t| (t.id, t.rated)).collect())
 }
 
+/// Советник сессии по `run --advisor`: `off`, `auto` или имя модели. `auto` — только средней
+/// задаче: простая и без него справится, а сложную и так ведёт opus. Своя же модель не советник.
+pub fn advisor<'a>(asked: Option<&'a str>, level: Option<Level>, model: Option<&str>) -> Option<&'a str> {
+    let advisor = match asked? {
+        "off" => return None,
+        "auto" => (level? == Level::Medium).then_some("opus")?,
+        name => name,
+    };
+    // Имя семейства («opus») и полное («claude-opus-5-5») — одна модель.
+    let same = |own: &str| own == advisor || own.starts_with(&format!("claude-{advisor}-"));
+    (!model.is_some_and(same)).then_some(advisor)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

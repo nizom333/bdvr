@@ -378,6 +378,21 @@ pub fn study(t: &Total) -> Vec<String> {
         out.push(format!("субагенты: {}", part(&s.helpers)));
     }
     out.push(format!("токены: {}", parts(&t.spend)));
+    let advisor = t.spend.advisor;
+    if advisor.calls > 0 {
+        let calls = match (advisor.calls % 10, advisor.calls % 100) {
+            (_, 11..=14) => "вызовов",
+            (1, _) => "вызов",
+            (2..=4, _) => "вызова",
+            _ => "вызовов",
+        };
+        out.push(format!(
+            "советник: {} {calls}, вход {}, ответ {}",
+            advisor.calls,
+            tokens(advisor.input),
+            tokens(advisor.output)
+        ));
+    }
     let short = t.spend.written - t.spend.hour.min(t.spend.written);
     out.push(format!(
         "кеш: записано {} на 5 минут и {} на час, прочитано {}",
@@ -463,16 +478,20 @@ fn total(sum: &Sum) -> String {
         out.push(format!(
             "{} токенов: новое {}, ответ {}, из кеша {}",
             tokens(s.tokens()),
-            tokens(s.input + s.written),
-            tokens(s.output),
+            tokens(s.fresh()),
+            tokens(s.answered()),
             tokens(s.read)
         ));
     }
-    let of_them: Vec<_> = [("взгляд со стороны", sum.looked), ("возвраты", sum.returned)]
+    let mut of_them: Vec<_> = [("взгляд со стороны", sum.looked), ("возвраты", sum.returned)]
         .into_iter()
         .filter(|(_, n)| *n > 0)
         .map(|(name, n)| format!("{name} {}", tokens(n)))
         .collect();
+    let advisor = s.advisor;
+    if advisor.calls > 0 {
+        of_them.push(format!("советник {} ({})", tokens(advisor.input + advisor.output), money(advisor.micros)));
+    }
     if !of_them.is_empty() {
         out.push(format!("из них {}", of_them.join(", ")));
     }
@@ -524,11 +543,11 @@ pub fn volume(s: &Spend) -> String {
     let part = |n: u64, micros: u64| {
         if priced { format!("{} (${:.2})", tokens(n), dollars(micros)) } else { tokens(n) }
     };
-    let mut new = format!("новое {}", part(s.input + s.written, s.paid.new));
+    let mut new = format!("новое {}", part(s.fresh(), s.paid.new));
     if s.again > 0 {
         new += &format!(", из них {} заново: кеш остыл", part(s.again, s.paid.again));
     }
-    let rest = [("ответ", s.output, s.paid.output), ("из кеша", s.read, s.paid.read)];
+    let rest = [("ответ", s.answered(), s.paid.output), ("из кеша", s.read, s.paid.read)];
     let rest =
         rest.into_iter().filter(|(_, n, _)| *n > 0).map(|(name, n, micros)| format!(" · {name} {}", part(n, micros)));
     new + &rest.collect::<String>()
@@ -547,6 +566,20 @@ pub fn parts(s: &Spend) -> String {
 
 pub fn dollars(micros: u64) -> f64 {
     micros as f64 / 1e6
+}
+
+/// Claude Code не принял `--advisor`: `why` — его слова.
+pub fn no_advisor(why: &str) -> String {
+    format!("советник не подключён, сессии идут без него: {why}")
+}
+
+/// Строка `--dry-run` о советнике задачи; `None` — без него.
+pub fn advised(issue: &str, advisor: Option<&str>, unrated: bool) -> String {
+    match advisor {
+        Some(model) => format!("{issue}: советник {model}"),
+        None if unrated => format!("{issue}: советник — после оценки сложности"),
+        None => format!("{issue}: без советника"),
+    }
 }
 
 /// Местное время, а не сегодня — с датой.

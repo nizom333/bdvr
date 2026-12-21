@@ -84,6 +84,11 @@ if [ "$2" = --resume ]; then
 fi
 printf '%s\n' "$@" "--" >> "$STAND/calls"
 env | cut -d= -f1 | sort > "$STAND/session-env"
+# Настоящей сессии окружение запуска не достаётся: из своего до неё доходят только настройки.
+want=; for a; do
+  if [ "$want" ]; then if [ -f "$a" ]; then cat "$a"; ls -l "$a" | cut -c1-10 >&2; else echo "$a"; fi > "$STAND/session-settings" 2> "$STAND/settings-mode"; break; fi
+  [ "$a" = --settings ] && want=1
+done
 [ -n "$ANTHROPIC_DEFAULT_HAIKU_MODEL$ANTHROPIC_DEFAULT_SONNET_MODEL" ] && echo "$*" >> "$STAND/swapped"
 [ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || echo "$*" >> "$STAND/swapped"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
@@ -560,6 +565,12 @@ fn session_and_check_get_only_the_listed_variables() {
 
     let out = with(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    // Значение имени из `.bdv/env` есть только в настройках: у службы такой переменной может не быть.
+    let settings = fs::read_to_string(s.root.join("session-settings")).unwrap();
+    assert!(settings.contains(r#""CARGO_HOME":"s3cret-value""#), "{settings}");
+    assert_eq!(fs::read_to_string(s.root.join("settings-mode")).unwrap().trim(), "-rw-------");
+    let args = fs::read_to_string(s.root.join("calls")).unwrap();
+    assert!(!args.contains("s3cret-value"), "аргументы видны в ps: {args}");
     for file in ["session-env", "check-env"] {
         let got = fs::read_to_string(s.root.join(file)).unwrap();
         for name in passed {

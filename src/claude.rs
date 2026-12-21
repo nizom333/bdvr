@@ -1,6 +1,9 @@
 //! Фоновые сессии Claude Code: запуск, продолжение и список.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,6 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::engine::State;
 use crate::environ;
@@ -192,9 +196,41 @@ impl Claude {
         effort: Option<&str>,
         advisor: Option<&str>,
     ) -> Result<String> {
-        let out = proc::run(&self.launch_cmd(is, prompt, rule, model, effort, advisor)?)?;
+        let mut cmd = self.launch_cmd(is, prompt, rule, model, effort, advisor)?;
+        self.hand_over_added(&mut cmd)?;
+        let out = proc::run(&cmd)?;
         session_id(&out)
             .with_context(|| format!("claude не назвал сессию: {}", proc::first_line(&out).unwrap_or("пусто")))
+    }
+
+    /// Значения имён из `.bdv/env` — в настройки сессии: окружение запуска до неё не доходит, а у
+    /// службы Claude Code этих переменных может не быть. Настройки тогда идут файлом: аргументы
+    /// видны в `ps`. Файл назван по содержимому и остаётся: `--resume` читает его снова.
+    fn hand_over_added(&self, cmd: &mut Cmd) -> Result<()> {
+        let values: Vec<(String, String)> = environ::added(&self.project)
+            .into_iter()
+            .filter_map(|name| std::env::var(&name).ok().map(|value| (name, value)))
+            .collect();
+        let at = cmd.args.iter().position(|a| a == "--settings");
+        let Some(arg) = at.and_then(|at| cmd.args.get_mut(at + 1)).filter(|_| !values.is_empty()) else {
+            return Ok(());
+        };
+        let mut settings: Value = serde_json::from_str(arg)?;
+        let env = settings.as_object_mut().context("настройки сессии — не объект")?;
+        let env = env.entry("env").or_insert_with(|| Value::Object(Default::default()));
+        let env = env.as_object_mut().context("env настроек — не объект")?;
+        for (name, value) in values {
+            // Пустое, которым очередь уже перекрыла переменную, сильнее.
+            env.entry(name).or_insert(Value::String(value));
+        }
+        let text = settings.to_string();
+        let dir = self.account_dir().join("bdvr-env");
+        let file = dir.join(format!("{:x}.json", Sha256::digest(text.as_bytes())));
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        let mut out = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file)?;
+        out.write_all(text.as_bytes()).with_context(|| format!("не записать {}", file.display()))?;
+        *arg = file.display().to_string();
+        Ok(())
     }
 
     /// Чем Claude Code отвечает на `--advisor model`, если не принимает его. По запуску этого не

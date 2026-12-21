@@ -376,6 +376,8 @@ pub struct View<'a> {
     pub guarded: HashSet<String>,
     /// С какого времени компьютер не спал: во сне молчат все.
     pub awake: Timestamp,
+    /// Когда снято последнее показание лимитов, которое очередь приняла.
+    pub limits_seen: Timestamp,
     /// Потолок цены задачи в миллионных долях доллара.
     pub cap: u64,
     /// Потрачено с начала этой очереди и за сегодня; считается, только когда есть такой предел.
@@ -412,6 +414,8 @@ pub enum Decision {
     ListSessions,
     /// Перечитать задачи.
     ReloadTasks,
+    /// Снять показание лимитов заново перед новой задачей; ответа движку не нужно — он спросит снова.
+    ReadLimits,
     Paused,
     Finished,
 }
@@ -452,6 +456,8 @@ pub struct Engine {
     told: bool,
     /// «Дальше» сказано о ней: другую задачу на её месте оно не разрешает.
     yes_for: Option<String>,
+    /// Задача, перед которой уже пытались снять устаревшие лимиты: неудача не повторяется.
+    limits_asked: Option<String>,
 }
 
 impl Engine {
@@ -462,7 +468,7 @@ impl Engine {
         {
             queue.pause = Some(Pause::LaunchLost { issue: lost.issue.clone() });
         }
-        Self { queue, live: None, seen: HashMap::new(), told: true, yes_for: None }
+        Self { queue, live: None, seen: HashMap::new(), told: true, yes_for: None, limits_asked: None }
     }
 
     pub fn queue(&self) -> &Queue {
@@ -1082,6 +1088,10 @@ impl Engine {
         }
         if v.hold || self.limited(v.now) {
             return Decision::Wait;
+        }
+        if v.now.duration_since(v.limits_seen) >= pace::STALE && self.limits_asked.as_deref() != Some(next.as_str()) {
+            self.limits_asked = Some(next);
+            return Decision::ReadLimits;
         }
         if v.ask && (!self.told || self.yes_for.as_ref().is_some_and(|y| *y != next)) {
             (self.told, self.yes_for) = (false, None);

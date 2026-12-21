@@ -29,7 +29,7 @@ use bdvr::forest::{Forest, Hold, Target};
 use bdvr::handoff;
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::model::{HUMAN_LABEL, Issue};
-use bdvr::pace::Limits;
+use bdvr::pace::{Limits, STALE};
 use bdvr::proc;
 use bdvr::rate::{self, Level, Rated, Risk};
 use bdvr::review::{self, Finding, Look, Seen};
@@ -994,12 +994,15 @@ fn show_queue(q: &Queue, running: bool) {
 /// Сколько лимита потрачено и сколько его прошло по времени.
 fn show_limits(board: &Board) -> Result<()> {
     let Some((at, limits)) = board.note::<(Timestamp, Limits)>(LIMITS)? else { return Ok(()) };
-    for w in limits.0.iter().filter(|w| w.resets > Timestamp::now()) {
+    let now = Timestamp::now();
+    let age = now.duration_since(at);
+    let old = if age >= STALE { format!(", {}", words::stale(age)) } else { String::new() };
+    for w in limits.0.iter().filter(|w| w.resets > now) {
         println!(
-            "лимит «{}»: {:.0}% потрачено, {:.0}% времени прошло, сброс {} (на {})",
+            "лимит «{}»: {:.0}% потрачено, {:.0}% времени прошло, сброс {} (на {}){old}",
             w.name(),
             w.used,
-            w.line(Timestamp::now()),
+            w.line(now),
             words::clock(w.resets),
             words::clock(at)
         );

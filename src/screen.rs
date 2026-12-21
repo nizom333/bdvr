@@ -22,7 +22,7 @@ use crate::engine::{Parked, Pause, Queue, State, Why};
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Call, Journal, Spend};
 use crate::model::{HUMAN_LABEL, Issue, Status};
-use crate::pace::{Limits, SLACK};
+use crate::pace::{Limits, SLACK, STALE};
 use crate::page;
 use crate::rate::{self, Level};
 use crate::tree::{self, Node, View};
@@ -1119,6 +1119,9 @@ fn status_line(shot: &Shot) -> Line<'static> {
         line.push(format!(" │ {} ", w.name()).into());
         line.push(if w.used > norm + SLACK { used.fg(Color::Red) } else { used.into() });
         line.push(format!(" при норме {norm:.0}%").dim());
+    }
+    if let Some((at, _)) = shot.limits.as_ref().filter(|(at, _)| shot.now.duration_since(*at) >= STALE) {
+        line.push(format!(" │ {}", words::stale(shot.now.duration_since(*at))).fg(Color::Yellow));
     }
     // Доллары — справка: в узком окне обрезаются они, а не лимиты.
     line.push(format!(" │ {} по прайсу API", words::money(spend.micros)).dim());

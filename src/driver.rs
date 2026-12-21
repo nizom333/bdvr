@@ -202,6 +202,8 @@ struct Eyes {
     guards: HashMap<String, Guard>,
     limits: Limits,
     limits_at: Timestamp,
+    /// Когда лимиты в последний раз сняли удачно.
+    limits_seen: Timestamp,
     awake: Timestamp,
     /// Сколько комментариев было у спросившей задачи, когда их читали.
     talks: HashMap<String, u64>,
@@ -230,6 +232,7 @@ impl Eyes {
             guards: HashMap::new(),
             limits: Limits::default(),
             limits_at: Timestamp::MIN,
+            limits_seen: Timestamp::MIN,
             awake: now,
             talks: HashMap::new(),
             told: HashSet::new(),
@@ -344,7 +347,29 @@ impl Eyes {
         let answer = world.limits();
         self.woke(world, self.limits_at);
         // Не узнали — запускать можно: настоящий отказ виден в журнале сессии.
-        self.limits = self.heard(world, "лимиты", answer).unwrap_or_default();
+        match self.heard(world, "лимиты", answer) {
+            Some(limits) => {
+                self.limits = limits;
+                self.limits_seen = self.limits_at;
+            }
+            None => self.limits = Limits::default(),
+        }
+    }
+
+    /// Устаревшее показание перед новой задачей. Не снялось — задача идёт по старому, и об этом
+    /// одна строка.
+    fn refresh_limits(&mut self, world: &mut impl World) {
+        let at = world.now();
+        self.limits_at = at;
+        let answer = world.limits();
+        self.woke(world, at);
+        match answer {
+            Ok(limits) => {
+                self.limits = limits;
+                self.limits_seen = at;
+            }
+            Err(_) => world.say(None, words::LIMITS_KEPT),
+        }
     }
 
     /// Перечитывает устаревшее; `true` — список сессий новый.
@@ -469,6 +494,7 @@ impl Eyes {
             match decision {
                 Decision::Wait | Decision::Paused => return Ok(false),
                 Decision::Finished => return Ok(true),
+                Decision::ReadLimits => self.refresh_limits(world),
                 Decision::ReloadTasks => {
                     if !self.read_tasks(world) {
                         return Ok(false);
@@ -701,6 +727,7 @@ impl Eyes {
             pulses: self.pulses.clone(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             awake: self.awake,
+            limits_seen: self.limits_seen,
             cap: opt.cap,
             spent: 0,
             spent_today: 0,

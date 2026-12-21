@@ -490,6 +490,14 @@ pub fn money(micros: u64) -> String {
     format!("${:.2}", dollars(micros)).replace('.', ",")
 }
 
+/// Показание лимитов старше получаса: сколько минут назад его сняли.
+pub fn stale(age: SignedDuration) -> String {
+    format!("устарело, {} мин назад", age.as_secs().max(0) / 60)
+}
+
+/// Перед новой задачей показание не удалось снять заново: она пойдёт по старому.
+pub const LIMITS_KEPT: &str = "лимиты не обновились: новую задачу начинаю по прежнему показанию";
+
 /// Сколько длилось.
 pub fn lasted(time: SignedDuration) -> String {
     let secs = time.as_secs().max(0);

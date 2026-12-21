@@ -61,6 +61,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         pulses: HashMap::new(),
         guarded: HashSet::new(),
         awake: t(0),
+        limits_seen: now,
         cap: 40_000_000,
         spent: 0,
         spent_today: 0,
@@ -1216,4 +1217,27 @@ fn a_spent_budget_does_not_hold_the_end_of_the_queue() {
     let f = wide(&[("a", "closed"), ("b", "closed"), ("c", "closed"), ("d", "closed"), ("e", "closed")]);
     let v = View { spent: 2, ..view(&f, t(0), 1) };
     assert_eq!(e.step(&v), Decision::Finished);
+}
+
+#[test]
+fn stale_limits_are_read_again_before_each_new_task() {
+    let mut e = engine();
+    let f = wide(&[("a", "open"), ("b", "open")]);
+    let stale = t(3600) - SignedDuration::from_mins(31);
+    let v = View { limits_seen: stale, ..view(&f, t(3600), 2) };
+    assert_eq!(step(&mut e, &v), Decision::ReadLimits, "показание старше получаса — снимаем заново");
+    // Не снялось: задача идёт по старому и второй раз за неё не просим.
+    assert_eq!(step(&mut e, &v), launch("a"));
+    e.launched("a", "qa".into(), t(3600));
+    assert_eq!(step(&mut e, &v), Decision::ReadLimits, "перед следующей задачей — снова");
+    let fresh = View { limits_seen: t(3600), ..view(&f, t(3600), 2) };
+    assert_eq!(step(&mut e, &fresh), launch("b"), "после удачного чтения ничего не спрашиваем");
+}
+
+#[test]
+fn limits_read_half_an_hour_ago_are_still_trusted() {
+    let mut e = engine();
+    let f = wide(&[("a", "open")]);
+    let v = View { limits_seen: t(3600) - SignedDuration::from_mins(29), ..view(&f, t(3600), 1) };
+    assert_eq!(step(&mut e, &v), launch("a"));
 }

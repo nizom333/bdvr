@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -115,8 +115,7 @@ pub fn stoppable(c: &Cmd, log: &Path, stop: &AtomicBool) -> Result<Option<i32>> 
     let deadline = Instant::now() + c.timeout;
     loop {
         if let Some(status) = child.try_wait()? {
-            // Убитая сигналом — тоже провал: коды выше 128 так и читаются.
-            return Ok(Some(status.code().unwrap_or(128)));
+            return Ok(Some(code(status)));
         }
         let stopped = stop.load(Ordering::SeqCst);
         if stopped || Instant::now() >= deadline {
@@ -128,6 +127,11 @@ pub fn stoppable(c: &Cmd, log: &Path, stop: &AtomicBool) -> Result<Option<i32>> 
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Код выхода; убитая сигналом — как в оболочке, 128 + сигнал: 137 — SIGKILL, 139 — SIGSEGV.
+fn code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
 /// Сколько ждать, пока остановленная программа уберёт за собой: стенды Docker снимают её trap.

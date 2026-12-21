@@ -102,6 +102,16 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::Moved { files } => format!("пока шла проверка, появились файлы\n{files}"),
         Flaw::TestsCut { tests } => format!("тестов стало меньше\n{}", tests.join("\n")),
         Flaw::Check { code: None, .. } => "проверка проекта не уложилась в 20 минут".into(),
+        Flaw::Check { code: Some(code), tail } if *code > 128 => {
+            let how = match code - 128 {
+                9 => "её убили, чаще всего — от нехватки памяти".to_owned(),
+                11 => "упал процесс тестов (segfault)".to_owned(),
+                signal => format!("её остановил сигнал {signal}"),
+            };
+            format!(
+                "проверка проекта оборвалась с кодом {code}: {how}. Тесты не провалены; поправьте стенд и верните: bdvr retry\n{tail}"
+            )
+        }
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),
         Flaw::Accept { what } => format!("не прошла приёмка\n{what}"),
         Flaw::Review { findings } => format!("взгляд со стороны нашёл дефекты\n{}", findings.join("\n")),
@@ -343,6 +353,14 @@ mod tests {
         assert_eq!(volume(&s), "токенов 2.3 млн, новых 212.0 тыс.");
         assert_eq!(volume(&Spend { output: 900, ..Spend::default() }), "токенов 900, новых 900");
         assert_eq!(parts(&s), "вход 2.0 тыс., ответ 30.0 тыс., запись в кеш 180.0 тыс., чтение кеша 2.1 млн");
+    }
+
+    #[test]
+    fn crashed_check_is_told_apart_from_failed_tests() {
+        let crashed = Flaw::Check { code: Some(137), tail: "Killed".into() };
+        assert!(!crashed.for_agent());
+        assert!(flaw(&crashed).contains("нехватки памяти"), "{}", flaw(&crashed));
+        assert!(Flaw::Check { code: Some(1), tail: String::new() }.for_agent());
     }
 
     #[test]

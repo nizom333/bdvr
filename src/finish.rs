@@ -90,6 +90,10 @@ pub enum Flaw {
 impl Flaw {
     /// Исправит ли это агент; остальное решает человек.
     pub fn for_agent(&self) -> bool {
+        // Код выше 128 — проверку оборвал сигнал: память, сбой, kill. Кода агента это не судит.
+        if let Self::Check { code: Some(code), .. } = self {
+            return *code <= 128;
+        }
         !matches!(
             self,
             Self::TestsCut { .. }
@@ -326,5 +330,13 @@ fn verdict(code: Option<i32>) -> String {
 fn tail(log: &Path, most: usize) -> String {
     let all = fs::read(log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let lines: Vec<&str> = all.trim_end().lines().collect();
-    lines[lines.len().saturating_sub(most)..].join("\n")
+    let end = lines[lines.len().saturating_sub(most)..].join("\n");
+    // Одна строка бывает в мегабайт — дамп или минифицированный файл: от неё — только конец.
+    match end.char_indices().nth_back(TAIL_CHARS) {
+        Some((at, _)) => format!("…{}", &end[at..]),
+        None => end,
+    }
 }
+
+/// Больше скольких знаков хвост вывода в задачу не идёт.
+const TAIL_CHARS: usize = 4_000;

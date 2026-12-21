@@ -610,9 +610,9 @@ impl Engine {
             let all = v.forest.set(&self.queue.target).is_some_and(|s| self.left(&s).all_closed());
             let said = matches!(self.queue.pause, Some(Pause::Unmerged { .. } | Pause::Whole { .. } | Pause::Closed));
             let done = all && !said && self.queue.jobs.is_empty();
-            // Очередь ждала «да» на задачу: конец эпика — полный прогон, на него «да» тоже нужно.
+            // Очередь стоит, а с --ask каждый шаг ждёт «да»: конец эпика — полный прогон, ему тоже.
             return match self.queue.pause {
-                Some(Pause::Ask { .. }) if done => self.stop_at(Pause::Closed),
+                Some(_) if done && v.ask => self.stop_at(Pause::Closed),
                 _ if done => Decision::Finished,
                 _ => Decision::Wait,
             };

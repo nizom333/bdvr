@@ -735,6 +735,21 @@ fn tasks_closed_by_hand_do_not_start_the_end_without_a_yes() {
 }
 
 #[test]
+fn queue_paused_for_another_reason_also_waits_for_a_yes() {
+    let mut e = engine();
+    let open = wide(&[]);
+    e.step(&View { ask: true, ..view(&open, t(0), 1) });
+    e.pause();
+    let closed = wide(&[("a", "closed"), ("b", "closed"), ("c", "closed"), ("d", "closed"), ("e", "closed")]);
+    assert_ne!(e.step(&View { ask: true, ..view(&closed, t(60), 1) }), Decision::Finished);
+    assert_eq!(pause(&e), Some(&Pause::Closed));
+    let mut e = engine();
+    e.step(&view(&open, t(0), 1));
+    e.pause();
+    assert_eq!(e.step(&view(&closed, t(60), 1)), Decision::Finished, "без --ask закрытое руками и есть конец");
+}
+
+#[test]
 fn yes_survives_the_trouble_of_a_neighbour() {
     let mut e = engine();
     fill(&mut e, &view(&wide(&[]), t(0), 2));

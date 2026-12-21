@@ -427,6 +427,9 @@ impl Eyes {
                 }
                 Decision::ListSessions => {
                     self.read_agents(world);
+                    // Новый список без стражей: законченная сессия с идущей проверкой безопасности
+                    // сошла бы за сдавшую работу.
+                    self.read_guards(world, engine.queue());
                     engine.sessions(self.sessions(), self.agents_at);
                 }
                 Decision::ReadTalk { issue } => {

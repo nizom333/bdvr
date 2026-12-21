@@ -10,9 +10,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::engine::State;
+use crate::journal::Spend;
 use crate::light;
 use crate::model::Issue;
 use crate::pace::{self, Limits};
+use crate::price;
 use crate::proc::{self, Cmd};
 
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
@@ -58,7 +60,8 @@ pub struct Question<'a> {
 #[derive(Debug)]
 pub struct Reply {
     pub answer: Result<Value, String>,
-    pub cost: f64,
+    /// Токены запроса с ценой по прайсу API, какую назвала сама программа.
+    pub spend: Spend,
 }
 
 #[derive(Debug, Clone)]
@@ -217,9 +220,18 @@ impl Claude {
     pub fn ask(&self, q: &Question) -> Result<Reply> {
         #[derive(Default, Deserialize)]
         #[serde(default)]
+        struct Usage {
+            input_tokens: u64,
+            output_tokens: u64,
+            cache_creation_input_tokens: u64,
+            cache_read_input_tokens: u64,
+        }
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
         struct Answer {
             structured_output: Option<Value>,
             total_cost_usd: f64,
+            usage: Usage,
             result: Option<String>,
             errors: Vec<String>,
         }
@@ -238,7 +250,17 @@ impl Claude {
         };
         let refusal = || a.result.filter(|r| !r.trim().is_empty()).or(a.errors.into_iter().next());
         let answer = a.structured_output.ok_or_else(|| refusal().unwrap_or_else(|| "ответа нет".into()));
-        Ok(Reply { answer, cost: a.total_cost_usd })
+        let u = a.usage;
+        let mut spend = Spend {
+            input: u.input_tokens,
+            output: u.output_tokens,
+            written: u.cache_creation_input_tokens,
+            read: u.cache_read_input_tokens,
+            ..Spend::default()
+        };
+        spend.paid = price::paid(q.model, &spend);
+        spend.micros = (a.total_cost_usd * 1e6).round() as u64;
+        Ok(Reply { answer, spend })
     }
 
     /// Короткий запрос без следов: ни сессии в списке, ни журнала, ни хуков.

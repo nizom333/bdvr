@@ -53,6 +53,13 @@ pub struct Paid {
     pub again: u64,
 }
 
+impl Spend {
+    /// Все токены, вместе с чтением из кеша.
+    pub fn tokens(&self) -> u64 {
+        self.input + self.output + self.written + self.read
+    }
+}
+
 impl AddAssign for Spend {
     fn add_assign(&mut self, o: Self) {
         self.input += o.input;
@@ -151,6 +158,10 @@ pub struct Journal {
     over: bool,
     /// Запросы после отчёта.
     after: HashSet<String>,
+    /// Отчёт уже был: всё, что сессию просят делать дальше, — возврат.
+    handed: bool,
+    /// Запросы после возвратов.
+    returned: HashSet<String>,
     /// После скольких запросов сжимали контекст.
     compacted: Vec<u32>,
     tools: BTreeMap<String, Tool>,
@@ -230,6 +241,8 @@ impl Journal {
                 self.asked.push(id.to_owned());
                 if self.over {
                     self.after.insert(id.to_owned());
+                } else if self.handed {
+                    self.returned.insert(id.to_owned());
                 }
             }
         }
@@ -269,6 +282,7 @@ impl Journal {
                     let text = part["text"].as_str().unwrap_or_default().trim();
                     if !text.is_empty() {
                         self.over |= says_ready(text);
+                        self.handed |= says_ready(text);
                         self.ready = says_ready(text) || self.noted;
                         self.steps.push(Step { at, until: at, text: text.to_owned(), calls: 0, failed: 0 });
                     }
@@ -404,7 +418,10 @@ impl Journal {
     pub fn study(&self) -> Study {
         let spend = |id: &String| self.spend.get(id).copied().unwrap_or_default();
         let part = |ids: &mut dyn Iterator<Item = &String>| {
-            ids.fold(Part::default(), |p, id| Part { requests: p.requests + 1, micros: p.micros + spend(id).micros })
+            ids.fold(Part::default(), |p, id| {
+                let s = spend(id);
+                Part { requests: p.requests + 1, micros: p.micros + s.micros, tokens: p.tokens + s.tokens() }
+            })
         };
         let context = |s: &Spend| s.input + s.written + s.read;
         let all: Vec<Spend> = self.asked.iter().map(spend).collect();
@@ -417,6 +434,7 @@ impl Journal {
             first_edit: self.first_edit,
             after: part(&mut self.asked.iter().filter(|id| self.after.contains(*id))),
             helpers: part(&mut self.spend.keys().filter(|id| !self.asked.contains(id))),
+            returned: part(&mut self.asked.iter().filter(|id| self.returned.contains(*id))).tokens,
             misses,
             missed,
             compacted: self.compacted.clone(),

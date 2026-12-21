@@ -41,7 +41,7 @@ fn shot() -> Shot {
     let total = Total {
         model: "claude-opus-5-5".into(),
         calls: 48,
-        spend: Spend { micros: 3_400_000, ..Spend::default() },
+        spend: Spend { micros: 3_400_000, read: 1_400_000, ..Spend::default() },
         report: "## Changed\nГотово".into(),
         ..Total::default()
     };
@@ -166,9 +166,13 @@ fn a_task_for_a_person_says_what_to_do() {
 #[test]
 fn done_task_shows_its_price_and_last_words() {
     let text = seen(&shot(), &mut on("g"));
-    assert!(text.contains("$3.40 · вызовов 48 · opus-5-5") && text.contains("Готово"), "{text}");
-    assert!(text.contains("закрыто 1 из 7 · за очередь $3.40"), "{text}");
+    assert!(
+        text.contains("$3.40 · новое 0 · из кеша 1,4 млн · вызовов 48 · opus-5-5") && text.contains("Готово"),
+        "{text}"
+    );
+    assert!(text.contains("закрыто 1 из 7 · за очередь 1,4 млн токенов, 7 мин работы сессий │"), "{text}");
     assert!(text.contains("неделя 30% при норме 15%"), "{text}");
+    assert!(text.contains("при норме 15% │ $3,40 по прайсу API"), "{text}");
 }
 
 #[test]
@@ -347,12 +351,12 @@ fn done_is_counted_whole_though_only_the_last_are_shown() {
 fn price_of_the_queue_does_not_vanish_at_midnight() {
     let mut shot = shot();
     shot.today = t(20);
-    assert!(seen(&shot, &mut on("a")).contains("за очередь $3.40"));
+    assert!(seen(&shot, &mut on("a")).contains("│ $3,40 по прайсу"));
     // Сессия прошлой очереди — не её расход.
     shot.queue.as_mut().unwrap().started = t(5);
-    assert!(seen(&shot, &mut on("a")).contains("за очередь $0.00"));
+    assert!(seen(&shot, &mut on("a")).contains("за очередь 0 токенов, 0 с работы сессий"));
     let shot = Shot { queue: None, today: t(0), ..shot };
-    assert!(seen(&shot, &mut Ui::default()).contains("сегодня $3.40"));
+    assert!(seen(&shot, &mut Ui::default()).contains("сегодня 1,4 млн токенов, 7 мин работы сессий"));
 }
 
 #[test]

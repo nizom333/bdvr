@@ -1,9 +1,9 @@
 //! Слова очереди: человеку — что случилось и что сделать, сессии — почему её продолжают.
 
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 
-use crate::board::Total;
+use crate::board::{Sum, Total};
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::Hold;
@@ -350,8 +350,14 @@ pub fn study(t: &Total) -> Vec<String> {
     if s.all.requests == 0 {
         return vec!["разбора нет: журнал сессии уже удалён".into()];
     }
-    let part =
-        |p: &Part| format!("запросов {}, ${:.2} ({})", p.requests, dollars(p.micros), share(p.micros, t.spend.micros));
+    let part = |p: &Part| {
+        // Разбор прежней версии токенов не считал, а журнала уже нет: доля остаётся по цене.
+        if s.all.tokens == 0 {
+            return format!("запросов {}, {} ({})", p.requests, money(p.micros), share(p.micros, t.spend.micros));
+        }
+        let share = share(p.tokens, t.spend.tokens());
+        format!("запросов {}, {} токенов, {share} ({})", p.requests, tokens(p.tokens), money(p.micros))
+    };
     let mut out = vec![format!("всего: {}", part(&s.all))];
     out.push(match &s.reading {
         Some(p) => format!("до первой правки: {}", part(p)),
@@ -414,15 +420,100 @@ pub fn share(part: u64, all: u64) -> String {
     format!("{:.0}%", part as f64 * 100.0 / all.max(1) as f64)
 }
 
-/// Токены в тысячах.
-fn tokens(n: u64) -> String {
+/// Токены в тысячах и миллионах.
+pub fn tokens(n: u64) -> String {
     if n < 1_000 {
         n.to_string()
-    } else if n < 1_000_000 {
-        format!("{:.1} тыс.", n as f64 / 1e3)
+    } else if n < 999_500 {
+        format!("{:.0} тыс.", n as f64 / 1e3)
     } else {
-        format!("{:.1} млн", n as f64 / 1e6)
+        format!("{:.1} млн", n as f64 / 1e6).replace('.', ",")
     }
+}
+
+/// Доллары по прайсу API.
+pub fn money(micros: u64) -> String {
+    format!("${:.2}", dollars(micros)).replace('.', ",")
+}
+
+/// Сколько длилось.
+pub fn lasted(time: SignedDuration) -> String {
+    let secs = time.as_secs().max(0);
+    match secs {
+        0..60 => format!("{secs} с"),
+        60..3600 => format!("{} мин", secs / 60),
+        _ => format!("{} ч {} мин", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+/// Токены, а цена справкой; без журнала токенов нет.
+pub fn amount(s: &Spend) -> String {
+    if s.tokens() == 0 {
+        money(s.micros)
+    } else {
+        format!("{} токенов ({})", tokens(s.tokens()), money(s.micros))
+    }
+}
+
+/// Расход задачи одной строкой: сначала токены, цена в конце.
+fn total(sum: &Sum) -> String {
+    let s = &sum.spend;
+    let mut out = Vec::new();
+    if s.tokens() > 0 {
+        out.push(format!(
+            "{} токенов: новое {}, ответ {}, из кеша {}",
+            tokens(s.tokens()),
+            tokens(s.input + s.written),
+            tokens(s.output),
+            tokens(s.read)
+        ));
+    }
+    let of_them: Vec<_> = [("взгляд со стороны", sum.looked), ("возвраты", sum.returned)]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(name, n)| format!("{name} {}", tokens(n)))
+        .collect();
+    if !of_them.is_empty() {
+        out.push(format!("из них {}", of_them.join(", ")));
+    }
+    if sum.requests > 0 {
+        out.push(format!("запросов {}", sum.requests));
+    }
+    out.push(format!("по прайсу API {}", money(s.micros)));
+    out.join(" · ")
+}
+
+/// Строка ленты о сделанной задаче.
+pub fn done(time: Option<SignedDuration>, sum: &Sum) -> String {
+    let time = time.map_or_else(String::new, |t| format!(" за {}", lasted(t)));
+    format!("сделана{time} · {}", total(sum))
+}
+
+/// Первая строка разбора задачи.
+pub fn summary(issue: &str, time: Option<SignedDuration>, sum: &Sum) -> String {
+    let time = time.map_or_else(String::new, |t| format!("{} · ", lasted(t)));
+    format!("{issue}: {time}{}", total(sum))
+}
+
+/// Заголовок `bdvr spend`.
+pub fn table_head() -> String {
+    columns(["задача", "время", "токенов", "запросов", "модель", "по прайсу API"])
+}
+
+/// Строка `bdvr spend`; прочерк — чего не знает ни журнал, ни доска.
+pub fn row(name: &str, time: Option<SignedDuration>, going: bool, sum: &Sum, model: &str) -> String {
+    let dash = || "—".to_owned();
+    let mut time = time.map_or_else(dash, lasted);
+    if going {
+        time += ", идёт";
+    }
+    let count = if sum.spend.tokens() == 0 { dash() } else { tokens(sum.spend.tokens()) };
+    let requests = if sum.requests == 0 { dash() } else { sum.requests.to_string() };
+    columns([name, &time, &count, &requests, model, &money(sum.spend.micros)])
+}
+
+fn columns([name, time, tokens, requests, model, money]: [&str; 6]) -> String {
+    format!("{name:<14}  {time:<14}  {tokens:>9}  {requests:>8}  {model:<18}  {money}")
 }
 
 /// Токены задачи по видам и с ценой. Чтение кеша обычно в десятки раз больше остального и стоит
@@ -441,11 +532,6 @@ pub fn volume(s: &Spend) -> String {
     let rest =
         rest.into_iter().filter(|(_, n, _)| *n > 0).map(|(name, n, micros)| format!(" · {name} {}", part(n, micros)));
     new + &rest.collect::<String>()
-}
-
-/// То же после точки, а без журнала — ничего: нули сказали бы неправду.
-pub fn and_volume(s: &Spend) -> String {
-    if s.input + s.output + s.written + s.read == 0 { String::new() } else { format!(" · {}", volume(s)) }
 }
 
 /// Токены задачи по видам.
@@ -473,6 +559,7 @@ pub fn clock(at: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::study::Study;
 
     #[test]
     fn failure_from_before_the_epic_is_not_fixed_inside_it() {
@@ -484,14 +571,59 @@ mod tests {
     #[test]
     fn tokens_of_a_task_are_told_with_the_new_ones_apart() {
         let s = Spend { input: 2_000, output: 30_000, written: 180_000, read: 2_100_000, ..Spend::default() };
-        assert_eq!(volume(&s), "новое 182.0 тыс. · ответ 30.0 тыс. · из кеша 2.1 млн", "старая запись — без цен");
+        assert_eq!(volume(&s), "новое 182 тыс. · ответ 30 тыс. · из кеша 2,1 млн", "старая запись — без цен");
         let paid = Paid { new: 520_000, output: 300_000, read: 200_000, again: 260_000 };
         let s = Spend { again: 103_000, paid, ..s };
         assert_eq!(
             volume(&s),
-            "новое 182.0 тыс. ($0.52), из них 103.0 тыс. ($0.26) заново: кеш остыл · ответ 30.0 тыс. ($0.30) · из кеша 2.1 млн ($0.20)"
+            "новое 182 тыс. ($0.52), из них 103 тыс. ($0.26) заново: кеш остыл · ответ 30 тыс. ($0.30) · из кеша 2,1 млн ($0.20)"
         );
-        assert_eq!(parts(&s), "вход 2.0 тыс., ответ 30.0 тыс., запись в кеш 180.0 тыс., чтение кеша 2.1 млн");
+        assert_eq!(parts(&s), "вход 2 тыс., ответ 30 тыс., запись в кеш 180 тыс., чтение кеша 2,1 млн");
+    }
+
+    #[test]
+    fn done_task_is_told_by_time_and_tokens_first() {
+        let spend = Spend {
+            input: 2_000,
+            written: 110_000,
+            output: 28_000,
+            read: 1_300_000,
+            micros: 680_000,
+            ..Spend::default()
+        };
+        let sum = Sum { spend, requests: 17, ..Sum::default() };
+        let twelve = Some(SignedDuration::from_mins(12));
+        assert_eq!(
+            done(twelve, &sum),
+            "сделана за 12 мин · 1,4 млн токенов: новое 112 тыс., ответ 28 тыс., из кеша 1,3 млн · запросов 17 · по прайсу API $0,68"
+        );
+        let both = Sum { looked: 210_000, returned: 90_000, ..sum.clone() };
+        let line = done(twelve, &both);
+        assert!(line.contains("из кеша 1,3 млн · из них взгляд со стороны 210 тыс., возвраты 90 тыс. · "), "{line}");
+        let unknown = Sum { spend: Spend { micros: 680_000, ..Spend::default() }, ..Sum::default() };
+        assert_eq!(done(None, &unknown), "сделана · по прайсу API $0,68", "без журнала нулей не пишем");
+        assert!(summary("a", twelve, &sum).starts_with("a: 12 мин · 1,4 млн токенов: "));
+        let row = row("a", twelve, true, &sum, "opus");
+        let cells: Vec<_> = row.split("  ").map(str::trim).filter(|c| !c.is_empty()).collect();
+        assert_eq!(cells, ["a", "12 мин, идёт", "1,4 млн", "17", "opus", "$0,68"]);
+    }
+
+    #[test]
+    fn shares_of_a_session_are_in_tokens() {
+        let spend = Spend { read: 2_000_000, micros: 1_000_000, ..Spend::default() };
+        let part = |requests, micros, tokens| Part { requests, micros, tokens };
+        let study = Study {
+            all: part(4, 1_000_000, 2_000_000),
+            reading: Some(part(1, 600_000, 500_000)),
+            after: part(1, 100_000, 200_000),
+            ..Study::default()
+        };
+        let lines = self::study(&Total { spend, study, ..Total::default() }).join("\n");
+        assert!(lines.contains("до первой правки: запросов 1, 500 тыс. токенов, 25% ($0,60)"), "{lines}");
+        assert!(
+            lines.contains("после READY, без просьбы очереди: запросов 1, 200 тыс. токенов, 10% ($0,10)"),
+            "{lines}"
+        );
     }
 
     #[test]

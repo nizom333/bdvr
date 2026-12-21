@@ -229,7 +229,12 @@ fn shows_where_the_requests_went() {
     j.read(dir.path(), ID);
     let s = j.study();
     assert_eq!((s.all.requests, s.helpers.requests), (5, 1));
-    assert_eq!(s.reading, Some(Part { requests: 1, micros: 50_000 }), "первая правка — во втором запросе");
+    assert_eq!(
+        s.reading,
+        Some(Part { requests: 1, micros: 50_000, tokens: 20_000 }),
+        "первая правка — во втором запросе"
+    );
+    assert_eq!(s.returned, 19_000, "исправление после уведомления и просьбы очереди — возврат");
     assert_eq!(s.after.requests, 1, "ответ на уведомление никому не нужен, а исправление просила очередь");
     assert_eq!((s.misses, s.missed), (1, 30_000), "после сжатия чтение падает законно");
     assert_eq!((s.first, s.peak, s.compacted), (20_000, 32_000, vec![4]));

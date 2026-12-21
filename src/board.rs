@@ -127,6 +127,39 @@ impl From<&Journal> for Total {
     }
 }
 
+/// Сколько стоили сессии одной задачи, вместе со взглядом со стороны.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sum {
+    pub spend: Spend,
+    pub requests: u32,
+    /// Из них токенов у взгляда со стороны.
+    pub looked: u64,
+    /// И после возвратов.
+    pub returned: u64,
+    /// Начало первой сессии, делавшей задачу.
+    pub from: Option<Timestamp>,
+    /// Последнее закрытие сессии.
+    pub to: Option<Timestamp>,
+}
+
+impl<'a> FromIterator<&'a Run> for Sum {
+    fn from_iter<I: IntoIterator<Item = &'a Run>>(runs: I) -> Self {
+        let mut all = Self::default();
+        for r in runs {
+            all.spend += r.total.spend;
+            all.requests += r.total.study.all.requests + r.total.study.helpers.requests;
+            all.returned += r.total.study.returned;
+            all.to = all.to.max(r.ended);
+            if r.review() {
+                all.looked += r.total.spend.tokens();
+            } else if !r.side() {
+                all.from = Some(all.from.map_or(r.started, |from| from.min(r.started)));
+            }
+        }
+        all
+    }
+}
+
 impl Run {
     /// Это взгляд со стороны, а не сессия, которая делала задачу.
     pub fn review(&self) -> bool {
@@ -333,18 +366,18 @@ impl Board {
     }
 
     /// Записывает, чего стоил взгляд со стороны: журнала у него нет.
-    pub fn reviewed(&self, issue: &str, micros: u64, at: Timestamp) -> Result<()> {
+    pub fn reviewed(&self, issue: &str, spend: Spend, at: Timestamp) -> Result<()> {
         let session = format!("{REVIEW}{issue} {}", at.as_nanosecond());
         self.started(&session, issue, at)?;
-        let total = Total { spend: Spend { micros, ..Spend::default() }, ..Total::default() };
+        let total = Total { spend, ..Total::default() };
         self.measured(&session, &total, Some(at))
     }
 
-    /// Оценка задач стоила `micros`.
-    pub fn rated(&self, micros: u64, at: Timestamp) -> Result<()> {
+    /// Оценка задач стоила `spend`.
+    pub fn rated(&self, spend: Spend, at: Timestamp) -> Result<()> {
         let session = format!("{RATE}{}", at.as_nanosecond());
         self.started(&session, "", at)?;
-        let total = Total { spend: Spend { micros, ..Spend::default() }, ..Total::default() };
+        let total = Total { spend, ..Total::default() };
         self.measured(&session, &total, Some(at))
     }
 

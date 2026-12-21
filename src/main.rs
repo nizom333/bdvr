@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
-use bdvr::board::{Board, Demand, Run, Total};
+use bdvr::board::{Board, Demand, Run, Sum, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
@@ -26,7 +26,7 @@ use bdvr::engine::{Engine, Pause, Queue, Words};
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::handoff;
-use bdvr::journal::{Journal, Pulse};
+use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
 use bdvr::proc;
@@ -38,8 +38,8 @@ use bdvr::work::Work;
 use bdvr::{accept, dock};
 use bdvr::{bd, light, machine, rules};
 use clap::{Args, Parser, Subcommand};
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Код выхода очереди, которая ждёт человека.
@@ -845,7 +845,9 @@ fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>
         all.retain(|r| issue.is_none_or(|i| r.issue == i));
         Ok(all)
     };
-    for r in runs()?.iter().filter(|r| !r.side() && (r.ended.is_none() || r.total.study.all.requests == 0)) {
+    // Разбор без токенов записан прежней версией.
+    let stale = |r: &&Run| !r.side() && (r.ended.is_none() || r.total.study.all.tokens == 0);
+    for r in runs()?.iter().filter(stale) {
         measure(board, claude, &r.session, None)?;
     }
     runs()
@@ -855,15 +857,19 @@ fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>
 fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<()> {
     let runs = spent(board, claude, Some(issue))?;
     ensure!(!runs.is_empty(), "{issue}: сессий из очереди не было");
+    let going = going(board.queue()?.as_ref(), &runs, issue);
+    let sum: Sum = runs.iter().collect();
+    println!("{}", words::summary(issue, took(&sum, going), &sum));
     for r in runs.iter().filter(|r| !r.side()) {
-        println!("сессия {} · {} · ${:.2}", r.session, plain(&r.total.model), dollars(r.total.spend.micros));
+        println!("сессия {} · {} · {}", r.session, plain(&r.total.model), words::amount(&r.total.spend));
         for line in words::study(&r.total) {
             println!("  {}", plain(&line));
         }
     }
-    let looks: Vec<_> = runs.iter().filter(|r| r.review()).map(|r| r.total.spend.micros).collect();
+    let looks: Vec<_> = runs.iter().filter(|r| r.review()).collect();
     if !looks.is_empty() {
-        println!("взгляд со стороны: {} за ${:.2}", looks.len(), dollars(looks.iter().sum()));
+        let all: Sum = looks.iter().copied().collect();
+        println!("взгляд со стороны: {}, {}", looks.len(), words::amount(&all.spend));
     }
     for e in board.events(Some(issue), u32::MAX)? {
         if let Some(why) = e.text.strip_prefix(words::RETURNED) {
@@ -873,39 +879,58 @@ fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<()> {
     Ok(())
 }
 
-/// Расход задач.
+/// Задачу ещё делают. Сессию забытой очереди никто не закрыл, но и ждать её нечего.
+fn going(queue: Option<&Queue>, runs: &[Run], issue: &str) -> bool {
+    queue.is_some_and(|q| q.job(issue).is_some() || q.parked(issue).is_some())
+        && runs.iter().any(|r| r.issue == issue && !r.side() && r.ended.is_none())
+}
+
+/// Время задачи: у идущей — до этой минуты; `None` — конец неизвестен.
+fn took(sum: &Sum, going: bool) -> Option<SignedDuration> {
+    let to = if going { Some(Timestamp::now()) } else { sum.to };
+    Some(to?.duration_since(sum.from?))
+}
+
+/// Расход задач: строка на задачу и итог.
 fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     let runs = spent(board, claude, None)?;
     let queue = board.queue()?;
+    let mut issues: Vec<&str> = Vec::new();
     for r in &runs {
-        let t = &r.total;
-        if r.rating() {
-            println!("оценка задач  ${:.2}", dollars(t.spend.micros));
-            continue;
+        if !issues.contains(&r.issue.as_str()) {
+            issues.push(&r.issue);
         }
-        if r.review() {
-            // Токенов взгляда журнал не знает: известна только цена.
-            println!("{}  ${:.2} · взгляд со стороны", r.issue, dollars(t.spend.micros));
-            continue;
-        }
-        // Сессию забытой очереди никто не закрыл, но и ждать её нечего.
-        let goes = queue.as_ref().is_some_and(|q| q.job(&r.issue).is_some() || q.parked(&r.issue).is_some());
-        println!(
-            "{}  ${:.2}{} · вызовов {}, с ошибкой {} · сжатий {} · {}{}{}",
-            r.issue,
-            dollars(t.spend.micros),
-            words::and_volume(&t.spend),
-            t.calls,
-            t.failed,
-            t.compactions,
-            if t.model.is_empty() { "журнала нет".into() } else { plain(&t.model) },
-            t.study.reading.map_or_else(String::new, |p| {
-                format!(" · до первой правки {}", words::share(p.micros, t.spend.micros))
-            }),
-            if goes && r.ended.is_none() { " · не закончена" } else { "" }
-        );
     }
-    println!("сессий {}, ${:.2} по прайсу API", runs.len(), dollars(runs.iter().map(|r| r.total.spend.micros).sum()));
+    let mut rows = Vec::new();
+    let mut time = SignedDuration::ZERO;
+    for issue in issues {
+        let own = || runs.iter().filter(|r| r.issue == issue);
+        let sum: Sum = own().collect();
+        let going = going(queue.as_ref(), &runs, issue);
+        let took = took(&sum, going);
+        time += took.unwrap_or_default();
+        let mut models: Vec<String> = Vec::new();
+        for r in own().filter(|r| !r.side() && !r.total.model.is_empty()) {
+            let model = plain(&r.total.model);
+            if !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        // У оценки задачи своей нет: одна сессия на все.
+        let rating = own().all(Run::rating);
+        let name = if rating { "оценка задач" } else { issue };
+        let model = match models.join(", ") {
+            none if none.is_empty() && own().any(|r| !r.side()) => "журнала нет".into(),
+            all => all,
+        };
+        rows.push(words::row(name, took, going, &sum, &model));
+    }
+    let all: Sum = runs.iter().collect();
+    println!("{}", words::table_head());
+    for row in rows {
+        println!("{row}");
+    }
+    println!("{}", words::row("всего", Some(time), false, &all, &format!("сессий {}", runs.len())));
     Ok(())
 }
 
@@ -968,10 +993,10 @@ enum News {
         issue: String,
         text: String,
     },
-    /// Взгляд со стороны стоил столько долларов.
+    /// Во что обошёлся взгляд со стороны.
     Reviewed {
         issue: String,
-        cost: f64,
+        spend: Spend,
     },
     Done {
         issue: String,
@@ -1064,8 +1089,9 @@ impl Outside for Hands {
         };
         // Без ответа неизвестно, сколько потрачено: сам по себе такой взгляд не повторяется.
         let unseen = |e: anyhow::Error| Flaw::Unseen { error: format!("{e:#}") };
-        let Reply { answer, cost } = self.claude.ask(&question).map_err(unseen)?;
-        let _ = self.news.send(News::Reviewed { issue: self.issue.id.clone(), cost });
+        let Reply { answer, spend } = self.claude.ask(&question).map_err(unseen)?;
+        let cost = dollars(spend.micros);
+        let _ = self.news.send(News::Reviewed { issue: self.issue.id.clone(), spend });
         match answer {
             Ok(answer) => Ok(Seen { findings: review::parse(answer).map_err(unseen)?, cost }),
             // Лимит и сбой проходят сами, а потраченное впустую повторять без человека нельзя.
@@ -1228,8 +1254,8 @@ impl Real {
                     self.say(Some(&issue), &how);
                 }
                 Ok(News::Said { issue, text }) => self.say(Some(&issue), &text),
-                Ok(News::Reviewed { issue, cost }) => {
-                    let _ = self.board.reviewed(&issue, (cost * 1e6).round() as u64, Timestamp::now());
+                Ok(News::Reviewed { issue, spend }) => {
+                    let _ = self.board.reviewed(&issue, spend, Timestamp::now());
                 }
                 Err(_) => break,
             }
@@ -1327,7 +1353,7 @@ impl Real {
         tasks.truncate(rate::BATCH);
         let question =
             Question { prompt: rate::prompt(&tasks), schema: rate::SCHEMA, model: rate::MODEL, stranger: None };
-        let Reply { answer, cost } = self.claude.ask(&question)?;
+        let Reply { answer, spend } = self.claude.ask(&question)?;
         let answer = answer.map_err(|e| anyhow!("оценка сложности: {e}"))?;
         let rated = rate::parse(answer, &tasks)?;
         let mut risky = Vec::new();
@@ -1347,8 +1373,8 @@ impl Real {
         }
         let risky =
             if risky.is_empty() { String::new() } else { format!(", рискованные: {}", risky.join(", ")) };
-        self.say(None, &format!("задачи оценены: {}{risky}, ${cost:.2}", rated.len()));
-        if let Err(e) = self.board.rated((cost * 1e6).round() as u64, Timestamp::now()) {
+        self.say(None, &format!("задачи оценены: {}{risky}, ${:.2}", rated.len(), dollars(spend.micros)));
+        if let Err(e) = self.board.rated(spend, Timestamp::now()) {
             self.say(None, &format!("цена оценки не записана: {e:#}"));
         }
         self.rated.extend(rated.iter().filter(|(id, _)| *id != issue).map(|(id, r)| (id.clone(), *r)));
@@ -1496,9 +1522,8 @@ impl World for Real {
         while let Ok(news) = self.news.1.try_recv() {
             match news {
                 News::Said { issue, text } => self.say(Some(&issue), &text),
-                News::Reviewed { issue, cost } => {
-                    let micros = (cost * 1e6).round() as u64;
-                    if let Err(e) = self.board.reviewed(&issue, micros, Timestamp::now()) {
+                News::Reviewed { issue, spend } => {
+                    if let Err(e) = self.board.reviewed(&issue, spend, Timestamp::now()) {
                         self.say(Some(&issue), &format!("{e:#}"));
                     }
                 }
@@ -1597,9 +1622,9 @@ impl World for Real {
         self.board.put(&sealed_note(issue), &None::<Prints>)?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
-        let mut spend = bdvr::journal::Spend::default();
-        runs.iter().filter(|r| r.issue == issue).for_each(|r| spend += r.total.spend);
-        self.say(Some(issue), &format!("сделана, ${:.2}{}", dollars(spend.micros), words::and_volume(&spend)));
+        let sum: Sum = runs.iter().filter(|r| r.issue == issue).collect();
+        let time = sum.from.map(|from| Timestamp::now().duration_since(from));
+        self.say(Some(issue), &words::done(time, &sum));
         let report = runs.iter().rfind(|r| r.session == session).map(|r| r.total.report.clone()).unwrap_or_default();
         // Очередь убили между закрытием задачи и уборкой: влитое убирается сейчас.
         if let Some(w) = self.work.clone().filter(|w| w.dir(issue).exists() && w.landed(issue).unwrap_or(false)) {

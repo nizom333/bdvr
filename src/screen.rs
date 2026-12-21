@@ -222,11 +222,21 @@ impl Shot {
         rows
     }
 
-    /// Цена сессий этой очереди, а без неё — начатых сегодня; у идущей — по журналу.
-    fn spent(&self) -> u64 {
+    /// Токены и цена сессий этой очереди, а без неё — начатых сегодня, и сколько работали сами
+    /// сессии; у идущей — по журналу.
+    fn spent(&self) -> (Spend, SignedDuration) {
         let from = self.queue.as_ref().map_or(self.today, |q| q.started);
-        let runs = self.runs.iter().filter(|r| r.started >= from);
-        runs.map(|r| self.journals.get(&r.session).map_or(r.total.spend.micros, |j| j.spend().micros)).sum()
+        let mut all = Spend::default();
+        let mut time = SignedDuration::ZERO;
+        for r in self.runs.iter().filter(|r| r.started >= from) {
+            let journal = self.journals.get(&r.session);
+            all += journal.map_or(r.total.spend, Journal::spend);
+            if !r.side() {
+                let to = r.ended.or_else(|| journal.and_then(Journal::last)).unwrap_or(r.started);
+                time += to.duration_since(r.started).max(SignedDuration::ZERO);
+            }
+        }
+        (all, time)
     }
 }
 
@@ -1100,7 +1110,9 @@ fn status_line(shot: &Shot) -> Line<'static> {
         line.push(format!(" · закрыто {} из {}", set.closed(), set.0.len()).into());
     }
     let whose = if shot.queue.is_some() { "за очередь" } else { "сегодня" };
-    line.push(format!(" · {whose} ${:.2} по прайсу API", dollars(shot.spent())).into());
+    let (spend, time) = shot.spent();
+    let (tokens, time) = (words::tokens(spend.tokens()), words::lasted(time));
+    line.push(format!(" · {whose} {tokens} токенов, {time} работы сессий").into());
     for w in shot.limits.iter().flat_map(|(_, l)| &l.0).filter(|w| w.resets > shot.now) {
         let norm = w.line(shot.now);
         let used = format!("{:.0}%", w.used);
@@ -1108,6 +1120,8 @@ fn status_line(shot: &Shot) -> Line<'static> {
         line.push(if w.used > norm + SLACK { used.fg(Color::Red) } else { used.into() });
         line.push(format!(" при норме {norm:.0}%").dim());
     }
+    // Доллары — справка: в узком окне обрезаются они, а не лимиты.
+    line.push(format!(" │ {} по прайсу API", words::money(spend.micros)).dim());
     Line::from(line)
 }
 
@@ -1135,12 +1149,7 @@ fn short(model: &str) -> String {
 }
 
 fn ago(now: Timestamp, then: Timestamp) -> String {
-    let secs = now.duration_since(then).max(SignedDuration::ZERO).as_secs();
-    match secs {
-        0..60 => format!("{secs} с"),
-        60..3600 => format!("{} мин", secs / 60),
-        _ => format!("{} ч {} мин", secs / 3600, secs % 3600 / 60),
-    }
+    words::lasted(now.duration_since(then))
 }
 
 #[cfg(test)]

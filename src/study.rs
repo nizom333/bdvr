@@ -18,12 +18,13 @@ const EXTENSIONS: [&str; 32] = [
     "rs", "scss", "sh", "sql", "svelte", "swift", "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml", "patch",
 ];
 
-/// Часть запросов и её цена.
+/// Часть запросов, её цена и токены.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Part {
     pub requests: u32,
     pub micros: u64,
+    pub tokens: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +70,8 @@ pub struct Study {
     /// После отчёта с READY, без просьбы очереди или человека: выброшенные деньги.
     pub after: Part,
     pub helpers: Part,
+    /// Токены запросов, сделанных после отчёта по просьбе очереди или человека.
+    pub returned: u64,
     /// Запросы, которые не нашли в кеше то, что читал предыдущий, и сколько токенов записали заново.
     pub misses: u32,
     pub missed: u64,

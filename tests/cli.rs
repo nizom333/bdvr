@@ -38,7 +38,7 @@ case "$*" in *findings*)
   cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
   found='{"place":"shop-2.txt:1","what":"--минус","example":"0","ours":true},{"place":"b:1","what":"давнее","example":"1","ours":false}'
   [ -e "$STAND/looked" ] && found=; touch "$STAND/looked"
-  echo "{\"structured_output\":{\"findings\":[$found]},\"total_cost_usd\":1.25}"; exit;;
+  echo "{\"structured_output\":{\"findings\":[$found]},\"total_cost_usd\":1.25,\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000}}"; exit;;
 esac
 if [ "$1" = -p ]; then
   echo rate >> "$STAND/rates"
@@ -215,19 +215,16 @@ fn runs_the_group_to_the_end() {
     assert!(calls[0].join(" ").contains("--model haiku"), "первая запущена сразу по новой оценке: {:?}", calls[0]);
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     let spend = text(&s.run(&["spend"]));
-    assert!(
-        spend.contains(
-            "shop-1  $0.50 · новое 1.0 млн ($0.50) · ответ 2 ($0.00) · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"
-        ),
-        "{spend}"
-    );
+    assert!(spend.contains("claude-haiku-5-5    $0,50\n"), "{spend}");
     let study = text(&s.run(&["spend", "2"]));
     for line in [
-        "всего: запросов 1, $0.50 (100%)",
+        "всего: запросов 1, 1,0 млн токенов, 100% ($0,50)",
+        "shop-2: ",
         "файлы не правила",
         "вызовы: Bash 1",
         "токены: вход ",
-        "взгляд со стороны: 2 за $2.50",
+        "взгляд со стороны: 2, 4 тыс. токенов ($2,50)",
+        "из них взгляд со стороны 4 тыс.",
         "возврат от очереди: взгляд со стороны нашёл дефекты\n",
     ] {
         assert!(study.contains(line), "нет {line}: {study}");
@@ -235,8 +232,10 @@ fn runs_the_group_to_the_end() {
     fs::remove_dir_all(s.root.join("home/.claude/projects")).unwrap();
     assert_eq!(text(&s.run(&["spend", "2"])), study, "журнал удалён, а разбор остался");
     assert!(text(&s.run(&["spend", "--json"])).contains("\"reading\": null"));
-    assert!(spend.contains("оценка задач  $0.03\n") && spend.contains("сессий 5, $3.53 по прайсу API"), "{spend}");
-    assert!(spend.contains("shop-2  $1.25 · взгляд со стороны\n"), "{spend}");
+    let row = |name: &str| spend.lines().find(|l| l.starts_with(name)).unwrap_or_default().to_owned();
+    assert!(row("задача").ends_with("по прайсу API"), "{spend}");
+    assert!(row("оценка задач").ends_with("$0,03"), "{spend}");
+    assert!(row("всего").contains("сессий 5") && row("всего").ends_with("$3,53"), "{spend}");
     let log = text(&s.run(&["log", "2"]));
     assert!(log.contains("возвращаю агенту: взгляд со стороны нашёл дефекты\nshop-2.txt:1: --минус"), "{log}");
     assert!(log.contains("отложен в shop-9: b:1: давнее"), "{log}");
@@ -250,7 +249,13 @@ fn runs_the_group_to_the_end() {
     }
     assert!(calls[2].last().is_some() && calls[2].join("\n").contains("Prove each one yourself"), "{:?}", calls[2]);
     assert!(written.contains("--deps=discovered-from:shop-2 --type=bug --silent\ndefer shop-9\n"), "{written}");
-    assert!(log.contains("сделана, $3.00 · новое ") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
+    assert!(
+        log.contains("сделана за ")
+            && log.contains("из них взгляд со стороны 4 тыс. · ")
+            && log.contains("по прайсу API $3,00")
+            && log.contains("Агент в конце: Сделал[2J shop-2"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -414,7 +419,7 @@ fn killed_queue_goes_on_without_a_second_session() {
     s.until(&["status"], "очереди нет");
     assert_eq!(s.calls().len(), 2);
     let spend = text(&s.run(&["spend"]));
-    assert!(spend.contains("сессий 4, $2.28 по прайсу API"), "{spend}");
+    assert!(spend.contains("сессий 4") && spend.contains("$2,28\n"), "{spend}");
 }
 
 #[test]

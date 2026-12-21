@@ -1121,9 +1121,11 @@ impl Real {
             self.say(Some(epic), &format!("целиком не проверен: в общей ветке нет {}", ending::SCRIPT));
             return Ok(End::Done);
         }
-        let issue = Forest::new(bd::list(&self.claude.project)?).get(epic).cloned().context("эпика больше нет")?;
-        // bd закрывает эпик сам, вместе с последней задачей, а он ещё не проверен.
-        if issue.closed() {
+        let forest = Forest::new(bd::list(&self.claude.project)?);
+        let issue = forest.get(epic).cloned().context("эпика больше нет")?;
+        // bd закрывает эпик сам, вместе с последней задачей, а он ещё не проверен. Цель из одной
+        // задачи закрыла сама очередь, влив её: открытую снова она взяла бы второй раз.
+        if issue.closed() && !forest.children(epic).is_empty() {
             bd::reopen(&self.claude.project, epic)?;
         }
         let ending = Ending { work, epic: epic.to_owned(), log: self.whole_log(epic), stop: self.halt.clone() };
@@ -1206,7 +1208,9 @@ impl Real {
     fn close_epic(&mut self, epic: &str) -> Result<()> {
         let forest = Forest::new(bd::list(&self.claude.project)?);
         let open = forest.open_in(epic);
-        if !open.is_empty() {
+        if forest.get(epic).is_some_and(Issue::closed) {
+            self.say(Some(epic), "проверен целиком и закрыт");
+        } else if !open.is_empty() {
             self.say(
                 Some(epic),
                 &format!("проверен целиком, но остаётся открытым: в нём не закрыты {}", open.join(", ")),

@@ -329,6 +329,28 @@ fn epic_is_closed_after_the_full_run() {
     assert_eq!(s.git(&["worktree", "list"]).lines().count(), 1, "папка прогона убрана");
 }
 
+/// Цель очереди — одна задача: она и есть «эпик», и влитая закрытой остаётся до конца.
+#[test]
+fn a_single_task_target_is_not_reopened_for_the_full_run() {
+    let s = Stand::new("single");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("final"), "true\n").unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    let epic = r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"},
+{"id":"shop-8","status":"open","title":"Другая","labels":["complexity:simple"],"parent":"shop-5"}]"#;
+    s.file("tasks.json", epic);
+    let out = s.run(&["run", "--epic", "shop-6"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("shop-6: проверен целиком и закрыт"), "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap_or_default();
+    assert!(!written.contains("reopen"), "{written}");
+    let calls = fs::read_to_string(s.root.join("calls")).unwrap();
+    assert_eq!(calls.lines().filter(|l| *l == "--").count(), 1, "одна сессия: {calls}");
+}
+
 #[test]
 fn killed_queue_goes_on_without_a_second_session() {
     let s = Stand::new("killed");

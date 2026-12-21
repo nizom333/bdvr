@@ -37,10 +37,9 @@ pub struct Check {
 pub enum Answer {
     Works,
     Missing,
-    /// Проверка не смогла проверить; `None` — не уложилась в срок.
+    /// Проверка не смогла проверить; `None` — кода нет: не уложилась в срок или не запускалась,
+    /// потому что файл не тот, что записывали (см. `Check::changed`).
     Broken(Option<i32>),
-    /// Файл не тот, что записывали: скрипт не запускался.
-    Changed,
 }
 
 /// Папка проверок всех проектов.
@@ -91,7 +90,7 @@ impl Check {
     /// человека: оставленные проверкой файлы и правки снимаются, иначе их сочли бы работой задачи.
     pub fn run(&self, at: &Path, env: &[(String, String)], log: &Path, clean: bool) -> Result<Answer> {
         if self.changed() {
-            return Ok(Answer::Changed);
+            return Ok(Answer::Broken(None));
         }
         let before = untracked(at);
         let tmp = log.with_extension("tmp");
@@ -209,7 +208,6 @@ pub fn add(
         }
         Ok(Answer::Works) => Added::Proves,
         Ok(Answer::Broken(code)) => Added::Broken { code, tail },
-        Ok(Answer::Changed) => Added::Broken { code: None, tail: crate::words::accept_changed(&name) },
         Err(e) => Added::Broken { code: None, tail: format!("{e:#}") },
     };
     let _ = fs::remove_file(&draft.path);

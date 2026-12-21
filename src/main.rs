@@ -589,8 +589,8 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
                 match answer? {
                     Answer::Works => {}
                     Answer::Missing => missing.push(said),
+                    Answer::Broken(_) if c.changed() => broken.push(words::accept_changed(&c.name)),
                     Answer::Broken(_) => broken.push(said),
-                    Answer::Changed => broken.push(words::accept_changed(&c.name)),
                 }
             }
             if !broken.is_empty() {

@@ -334,11 +334,8 @@ pub fn environment(account: &Path) -> Vec<Finding> {
             ));
         }
     }
-    let stale: Vec<&str> = SKILLS
-        .iter()
-        .filter(|(name, text)| read(&account.join("skills").join(name).join("SKILL.md")).as_deref() != Some(*text))
-        .map(|(name, _)| *name)
-        .collect();
+    let stale: Vec<&str> =
+        SKILLS.iter().filter(|(name, text)| differs(account, name, text)).map(|(name, _)| *name).collect();
     if !stale.is_empty() {
         out.push(found(
             Kind::OldSkills,
@@ -348,6 +345,16 @@ pub fn environment(account: &Path) -> Vec<Finding> {
         ));
     }
     out
+}
+
+/// Скилл потока в папке аккаунта не такой, как вшитый в программу: его нет или текст другой.
+/// Сессии читают именно эту копию, поэтому сверка идёт по папке того аккаунта, с которым они пойдут.
+pub fn skill_differs(account: &Path, name: &str) -> bool {
+    SKILLS.iter().find(|(own, _)| *own == name).is_some_and(|(_, text)| differs(account, name, text))
+}
+
+fn differs(account: &Path, name: &str, text: &str) -> bool {
+    read(&account.join("skills").join(name).join("SKILL.md")).as_deref() != Some(text)
 }
 
 fn on_path(program: &str) -> bool {

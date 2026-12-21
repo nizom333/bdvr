@@ -133,7 +133,8 @@ impl Stand {
         for dir in ["bin", "project", skill] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        fs::write(root.join(skill).join("SKILL.md"), "").unwrap();
+        // Копия такая же, как вшитая в программу: сверка при запуске молчит.
+        fs::write(root.join(skill).join("SKILL.md"), include_str!("../skills/bdvr-implement/SKILL.md")).unwrap();
         // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
         let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
         for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF)] {
@@ -939,6 +940,24 @@ fn does_not_start_without_its_skill() {
     // Чужую команду не проверяем: она может быть встроенной.
     let own = s.run(&["run", "--group", "rel", "--prompt", "/nobody {id}"]);
     assert_eq!(own.status.code(), Some(0), "{}", text(&own));
+}
+
+#[test]
+fn a_skill_copy_that_differs_is_named_and_the_queue_goes_on() {
+    let s = Stand::new("drift");
+    let copy = s.root.join("home/.claude/skills/bdvr-implement/SKILL.md");
+    fs::write(&copy, "текст прошлой версии").unwrap();
+    let line = "скилл bdvr-implement отличается от вшитого в программу: bdvr setup --skills";
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains(line), "проверка без запуска: {dry}");
+    assert!(s.calls().is_empty(), "dry-run ничего не запускает");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(text(&out).contains(line), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(0), "очередь продолжает работу: {}", text(&out));
+    assert!(!s.calls().is_empty(), "сессия запущена");
+    // Своя команда без скилла bdvr — сверки нет.
+    let own = s.run(&["run", "--group", "rel", "--prompt", "/nobody {id}"]);
+    assert!(!text(&own).contains("отличается от вшитого"), "{}", text(&own));
 }
 
 #[test]

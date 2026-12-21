@@ -359,14 +359,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 bail!(said);
             }
             let mut world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
+            let drift = skill_check(&world)?;
             if dry_run {
+                if let Some(line) = &drift {
+                    println!("{line}");
+                }
                 let code = world.show_first(&forest, &target)?;
                 println!("{}", words::limits(how.cap, budget.budget, budget.day_budget));
                 return Ok(code);
             }
             let lock = world.board.lock()?;
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
-            refuse_without_skill(&world)?;
+            if let Some(line) = &drift {
+                world.say(None, line);
+            }
             world.board.put(HOW, &how)?;
             let big = oversized(&forest, &target);
             if !big.is_empty() {
@@ -408,12 +414,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 board.settle(*id)?;
             }
             let mut world = Real::new(&project, &home, board, &how, &queue.target)?;
-            refuse_without_skill(&world)?;
+            let drift = skill_check(&world)?;
             let mut engine = Engine::new(queue);
             engine.resume();
             // Первое слово в ленте: по нему `--detach` видит, что очередь взята. Продолженная очередь
             // с уже идущей задачей иначе молчала бы, и запуск ждал бы весь DETACH_WAIT.
             world.say(None, "очередь продолжена");
+            if let Some(line) = &drift {
+                world.say(None, line);
+            }
             return drive(engine, world, &how, stay);
         }
         Command::Pause => {
@@ -780,16 +789,18 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
     })
 }
 
-/// Без своего скилла сессия начнётся, потратит деньги и ничего не сделает. Чужую команду не
-/// проверяем: она может быть встроенной в Claude Code.
-fn refuse_without_skill(world: &Real) -> Result<()> {
-    let Some(name) = light::own_skill(&world.prompt) else { return Ok(()) };
+/// Перед первой сессией. Без своего скилла сессия начнётся, потратит деньги и ничего не сделает,
+/// поэтому его нет вовсе — ошибка. Копия в папке аккаунта, отличная от вшитой, — строка для ленты:
+/// очередь идёт дальше, потому что человек мог править её нарочно. Чужую команду не проверяем:
+/// она может быть встроенной в Claude Code.
+fn skill_check(world: &Real) -> Result<Option<String>> {
+    let Some(name) = light::own_skill(&world.prompt) else { return Ok(None) };
     let places = [world.claude.account_dir(), world.claude.project.join(".claude")];
     ensure!(
         places.iter().any(|dir| light::has_command(dir, name)),
         "нет скилла {name}: поставьте его командой bdvr setup --skills"
     );
-    Ok(())
+    Ok(setup::skill_differs(&world.claude.account_dir(), name).then(|| words::skill_drift(name)))
 }
 
 impl TargetArgs {

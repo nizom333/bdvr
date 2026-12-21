@@ -573,6 +573,12 @@ pub fn oversized_list(tasks: &[(&str, usize)]) -> String {
     format!("велики для одной сессии: {}", list.join(", "))
 }
 
+/// Строка ленты перед первой сессией: копия скилла в папке аккаунта не та, что вшита в программу.
+/// Очередь всё равно идёт: человек мог править копию нарочно.
+pub fn skill_drift(name: &str) -> String {
+    format!("скилл {name} отличается от вшитого в программу: bdvr setup --skills")
+}
+
 /// Строка ленты о сделанной задаче.
 pub fn done(time: Option<SignedDuration>, sum: &Sum) -> String {
     let time = time.map_or_else(String::new, |t| format!(" за {}", lasted(t)));

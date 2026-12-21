@@ -24,6 +24,8 @@ Complexity decides the model that builds the task, so rate it honestly: `complex
 
 Risk is a separate label, whatever the complexity: add `risk:high` when a mistake in the code the task changes can let someone see or do what they must not, lose or damage data, or charge or promise the wrong money. That is sign-in, access rights, tokens and limits against abuse; prices, payments, discounts and totals; migrations of existing data and deleting data; code that runs on someone else's page or answers requests without sign-in. Judge by what the task changes: a text or a layout beside such code is not risky. The queue has a `risk:high` task reviewed by a second model before the merge even when it is simple; in one real epic such reviews found defects in medium tasks that had passed their own tests. No label means "not rated yet", and the queue then rates the task itself.
 
+A choice the spec leaves open and the code cannot settle (what the customer reads, who may do what, what happens to data that already exists) is the user's. Ask it now, with the table. If they will decide later, make the choice a task of its own with the label `ready-for-human`, and make every task that needs the answer wait for it. Never write your own pick into a task as if it were decided: the builder cannot tell it from a requirement, and the user finds out after the merge.
+
 Ask what to merge. Create the tasks once the user agrees.
 
 ## 2. Create

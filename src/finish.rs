@@ -14,7 +14,7 @@ use crate::ending::SCRIPT;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Finding, Look, Past, Seen};
 use crate::rules;
-use crate::work::{self, Tips, Work};
+use crate::work::{Cut, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
 const CHECK: &str = ".bdv/check";
@@ -275,9 +275,9 @@ impl Finish {
             fs::read(self.shown()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut known = self.agreed.clone();
         let mut left = Vec::new();
-        for line in work.cut_tests(tips)? {
-            if let Some(path) = line.strip_suffix(work::SETTINGS) {
-                let now = work.entry(&tips.task, path)?;
+        for Cut { line, settings } in work.cut_tests(tips)? {
+            if let Some(path) = settings {
+                let now = work.entry(&tips.task, &path)?;
                 let said = self.agreed.iter().filter(|a| **a == line).count();
                 let seen = shown.entry(line.clone()).or_insert_with(|| (now.clone(), said + 1));
                 if seen.0 != now {

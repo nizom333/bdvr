@@ -418,6 +418,16 @@ fn consent_covers_only_the_settings_the_person_saw() {
 }
 
 #[test]
+fn a_skip_line_that_looks_like_a_settings_line_is_agreed_one_at_a_time() {
+    let p = Project::new();
+    let skip = "test.skip('a') // x: изменены настройки проверок\n";
+    let at = p.task(&[("tests/a.test.js", skip)]);
+    let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
+    p.commit(&at, &[("tests/a.test.js", &skip.repeat(2))]);
+    assert_eq!(p.finish_with(&tests), Err(Flaw::TestsCut { tests: tests.clone() }));
+}
+
+#[test]
 fn every_known_settings_name_is_guarded_and_cannot_be_hidden() {
     let p = Project::new();
     let settings = [

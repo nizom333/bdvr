@@ -78,8 +78,19 @@ pub struct Tips {
     pub into: String,
 }
 
-/// Конец строки о файле настроек, перед ним — путь.
-pub const SETTINGS: &str = ": изменены настройки проверок";
+/// То, на что нужно слово человека.
+pub struct Cut {
+    /// Строка для человека: по ней и сверяется согласие.
+    pub line: String,
+    /// Путь, если это файл настроек. Из строки его не вынуть: в строку о тесте попадает код задачи.
+    pub settings: Option<String>,
+}
+
+impl Cut {
+    fn test(line: String) -> Self {
+        Self { line, settings: None }
+    }
+}
 
 struct Tree {
     path: PathBuf,
@@ -199,7 +210,7 @@ impl Work {
     }
 
     /// Какие тесты задача удалила или пропустила и какие настройки проверок изменила; пусто — ничего.
-    pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<String>> {
+    pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<Cut>> {
         let range = format!("{}..{}", tips.into, tips.task);
         let mut cut = Vec::new();
         for (kind, old, new) in &self.changed(&range)? {
@@ -208,13 +219,14 @@ impl Work {
             // настроек за переезд того, на чей уход человек уже согласился.
             for path in [Some(old), (new != old).then_some(new)].into_iter().flatten() {
                 if is_settings(path) {
-                    cut.push(format!("{path}{SETTINGS}"));
+                    let line = format!("{path}: изменены настройки проверок");
+                    cut.push(Cut { line, settings: Some(path.clone()) });
                 }
             }
             if kind == "D" && is_test(old) {
-                cut.push(format!("{old}: файл удалён"));
+                cut.push(Cut::test(format!("{old}: файл удалён")));
             } else if kind.starts_with('R') && is_test(old) && !still_test(old, new) {
-                cut.push(format!("{old}: больше не тест, теперь это {new}"));
+                cut.push(Cut::test(format!("{old}: больше не тест, теперь это {new}")));
             }
             if kind == "D" || !is_test(new) {
                 continue;
@@ -238,12 +250,12 @@ impl Work {
                     came += usize::from(declares(added));
                     if skips(added) {
                         let place = if test.is_empty() { String::new() } else { format!(" (в {test})") };
-                        cut.push(format!("{new}: {}{place}", added.trim()));
+                        cut.push(Cut::test(format!("{new}: {}{place}", added.trim())));
                     }
                 }
             }
             if gone > came {
-                cut.push(format!("{new}: тестов стало меньше на {}", gone - came));
+                cut.push(Cut::test(format!("{new}: тестов стало меньше на {}", gone - came)));
             }
         }
         Ok(cut)

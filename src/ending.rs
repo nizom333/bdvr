@@ -231,17 +231,27 @@ impl Ending {
             return Ok(Due::Nothing);
         }
         let past = self.past();
-        if past.commit.is_some() && self.tasks.iter().all(|t| past.tasks.contains(&t.id)) {
-            return Ok(if past.findings.is_empty() { Due::Nothing } else { Due::Same(past.findings) });
-        }
+        // Решает код, а не список задач: задачу могли открыть заново и сделать иначе.
         let diff = self.work.diff(tips, past.commit.as_deref())?;
-        // Замечание могли и отклонить, ничего не меняя: доводы — в комментариях задачи.
-        Ok(if diff.is_empty() && past.findings.is_empty() { Due::Nothing } else { Due::Look(diff) })
+        Ok(if !diff.is_empty() {
+            Due::Look(diff)
+        } else if past.findings.is_empty() {
+            Due::Nothing
+        } else if self.tasks.iter().all(|t| past.tasks.contains(&t.id)) {
+            Due::Same(past.findings)
+        } else {
+            // Замечание отклонили, ничего не меняя: доводы — в комментариях новой задачи.
+            Due::Look(diff)
+        })
     }
 
     fn review(&self, copy: &Path, tips: &Tips, diff: String, out: &dyn Outside) -> Result<Option<Whole>> {
         let mut past = self.past();
-        let tasks: Vec<&Issue> = self.tasks.iter().filter(|t| !past.tasks.contains(&t.id)).collect();
+        let mut tasks: Vec<&Issue> = self.tasks.iter().filter(|t| !past.tasks.contains(&t.id)).collect();
+        if tasks.is_empty() {
+            // Новый код — у задачи, открытой заново: которая это, по коду не видно.
+            tasks = self.tasks.iter().collect();
+        }
         let fixes = past.commit.is_some().then_some(past.findings.as_slice());
         out.say(&match fixes {
             None => format!("ревью всей работы сразу, задач: {}", tasks.len()),
@@ -283,7 +293,7 @@ impl Ending {
         // Совет ревью точнее метки, а метка — пути: об одном файле говорим один раз.
         let mut places: Vec<Place> = past.read.clone();
         for p in self.risky.iter().cloned().chain(paths) {
-            if !places.iter().any(|known| known.place.starts_with(&p.place)) {
+            if !places.iter().any(|known| file(&known.place) == file(&p.place)) {
                 places.push(p);
             }
         }
@@ -293,8 +303,7 @@ impl Ending {
         // Согласие — на то, что показали: другой код в тех же местах показывают снова.
         let mut code = String::new();
         for p in &places {
-            let file = p.place.rsplit_once(':').filter(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()));
-            code += &self.work.entry(&tips.task, file.map_or(p.place.as_str(), |(file, _)| file))?;
+            code += &self.work.entry(&tips.task, file(&p.place))?;
         }
         if past.shown.as_ref() == Some(&code) {
             return Ok(None);
@@ -353,6 +362,12 @@ impl Ending {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
         fs::write(self.memory(), serde_json::to_vec(past)?).context("не записать, что видело ревью")
     }
+}
+
+/// Файл места `файл:строка`.
+fn file(place: &str) -> &str {
+    let line = place.rsplit_once(':').filter(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()));
+    line.map_or(place, |(file, _)| file)
 }
 
 /// Когда повторить ревью, которому помешал лимит или сбой: `tries` — сколько раз уже не вышло.

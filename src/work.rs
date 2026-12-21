@@ -476,12 +476,17 @@ impl Work {
         }
     }
 
-    /// С какого коммита началась общая ветка. Старые ветки его не помнят: тогда — где она разошлась
-    /// с тем, что открыто в папке проекта.
+    /// С какого коммита началась общая ветка. Старые ветки его не помнят, а запись мог испортить кто
+    /// угодно: тогда — где она разошлась с тем, что открыто в папке проекта.
     fn fork(&self, tip: &str) -> Result<String> {
         let known = self.raw(&self.project, &["config", "--get", &self.fork_key()])?;
-        if known.code == Some(0) {
-            return Ok(known.out.trim().to_owned());
+        let from = known.out.trim();
+        // С началом в самой вершине изменений нет, и ревью нечего было бы показать.
+        if known.code == Some(0)
+            && from != tip
+            && self.ask(&self.project, &["merge-base", "--is-ancestor", from, tip]).unwrap_or(false)
+        {
+            return Ok(from.to_owned());
         }
         Ok(self.git(&self.project, &["merge-base", "HEAD", tip])?.trim().to_owned())
     }

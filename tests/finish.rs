@@ -1141,3 +1141,37 @@ fn hooks_from_the_folder_named_in_the_config_are_guarded_too() {
     let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
     assert_eq!(names, [".git/config.worktree", "vendor/hooks/pre-commit"]);
 }
+
+#[test]
+fn the_hooks_folder_git_really_uses_is_guarded() {
+    let p = Project::new();
+    // Настройка копии сильнее настройки репозитория.
+    git(&p.main(), &["config", "extensions.worktreeConfig", "true"]);
+    git(&p.main(), &["config", "core.hooksPath", "vendor/old"]);
+    git(&p.main(), &["config", "--worktree", "core.hooksPath", "vendor/hooks"]);
+    fs::create_dir_all(p.main().join("vendor/hooks")).unwrap();
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    fs::write(p.main().join("vendor/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, ["vendor/hooks/pre-commit"]);
+}
+
+#[test]
+fn hooks_lying_in_the_project_folder_itself_are_guarded() {
+    let p = Project::new();
+    git(&p.main(), &["config", "core.hooksPath", "."]);
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    // Обычный файл человека git не выполнит, и спрашивать о нём незачем.
+    fs::write(p.main().join("notes.txt"), "заметки\n").unwrap();
+    let path = p.main().join("pre-commit");
+    fs::write(&path, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, ["./pre-commit"]);
+    // Родительская папка проекта — тоже не повод обходить всё, что под ней.
+    git(&p.main(), &["config", "core.hooksPath", ".."]);
+    let prints = bdvr::work::git_prints(&p.main()).unwrap();
+    assert!(!prints.keys().any(|k| k.starts_with("../")), "{prints:?}");
+}

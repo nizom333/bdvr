@@ -501,17 +501,15 @@ impl Work {
         Ok(trees.collect())
     }
 
-    /// `core.hooksPath` человека. По областям, от сильной к слабой: без области git ответил бы
-    /// тем, чем очередь сама выключает хуки.
+    /// `core.hooksPath`, каким его видит git человека: без того, чем очередь сама выключает хуки.
     fn hooks_path(&self) -> Result<Option<String>> {
-        for scope in ["--local", "--global", "--system"] {
-            let args = ["config", scope, "--includes", "--type=path", "--get", "core.hooksPath"];
-            let done = self.raw(&self.project, &args)?;
-            if done.code == Some(0) {
-                return Ok(Some(done.out.trim_end_matches('\n').to_owned()));
-            }
+        let args = ["config", "--includes", "--type=path", "--get", "core.hooksPath"];
+        let done = self.exec(&self.project, &args)?;
+        match done.code {
+            Some(0) => Ok(Some(done.out.trim_end_matches('\n').to_owned())),
+            Some(1) => Ok(None),
+            _ => bail!("git config: {}", reason(&done)),
         }
-        Ok(None)
     }
 
     /// Вопрос, на который git отвечает кодом: 0 — да, 1 — нет.
@@ -531,13 +529,18 @@ impl Work {
     }
 
     fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
-        let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
         // Папка `.git/hooks` общая для всех копий и не попадает ни в один diff: положенное туда
         // сессией выполнила бы сама очередь. `core.fsmonitor` из `.git/config` — такая же команда.
         let inert = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+        self.exec(at, &[&inert, args].concat())
+    }
+
+    /// git как есть: с хуками и настройками человека.
+    fn exec(&self, at: &Path, args: &[&str]) -> Result<Done> {
+        let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
         proc::output(&Cmd {
             program: "git".into(),
-            args: inert.iter().chain(args).map(ToString::to_string).collect(),
+            args: args.iter().map(ToString::to_string).collect(),
             only: None,
             env: quiet.iter().map(|(k, v)| ((*k).into(), Some((*v).into()))).collect(),
             dir: at.to_owned(),
@@ -556,10 +559,15 @@ pub fn git_prints(project: &Path) -> Result<Prints> {
         stamp(&common.join(name), &format!(".git/{name}"), true, &mut prints)?;
     }
     if let Some(dir) = work.hooks_path()? {
+        // Само значение — чтобы заметить, что хуки увели в другую папку.
+        prints.insert("core.hooksPath".to_owned(), dir.clone());
         // Относительный путь git считает от корня копии; человек коммитит в основной.
         let at = project.join(&dir);
-        // Папку, в которой лежит весь проект, отпечатком не снять.
-        if !dir.is_empty() && !project.starts_with(&at) {
+        let holds = |at: PathBuf| project.canonicalize().is_ok_and(|p| p.starts_with(at));
+        if dir.is_empty() {
+        } else if at.canonicalize().is_ok_and(holds) {
+            stamp_runnable(&at, &dir, &mut prints)?;
+        } else {
             stamp(&at, &dir, true, &mut prints)?;
         }
     }
@@ -591,6 +599,19 @@ fn stamp(path: &Path, name: &str, top: bool, prints: &mut Prints) -> Result<()> 
             let entry = entry.with_context(fail)?;
             let inner = format!("{name}/{}", entry.file_name().to_string_lossy());
             stamp(&entry.path(), &inner, false, prints)?;
+        }
+    }
+    Ok(())
+}
+
+/// Папку, в которой лежит весь проект, целиком не снять: только файлы, которые git может выполнить.
+fn stamp_runnable(dir: &Path, name: &str, prints: &mut Prints) -> Result<()> {
+    let fail = || format!("не прочитать {}", dir.display());
+    for entry in fs::read_dir(dir).with_context(fail)? {
+        let path = entry.with_context(fail)?.path();
+        if fs::metadata(&path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            stamp(&path, &format!("{name}/{file}"), false, prints)?;
         }
     }
     Ok(())

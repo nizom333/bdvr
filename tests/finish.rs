@@ -32,6 +32,7 @@ struct Project {
     proofs: RefCell<Vec<(Proof, String, bool)>>,
     /// Отпечатки приёмочных проверок, запомненные при запуске сессии.
     git_sealed: RefCell<Option<accept::Prints>>,
+    ranges: RefCell<Vec<(String, String)>>,
     sealed: RefCell<Option<Prints>>,
 }
 
@@ -67,6 +68,14 @@ impl Outside for Project {
     fn prove(&self, proof: &Proof, passed: bool) {
         self.proofs.borrow_mut().push((proof.clone(), "t-1".into(), passed));
     }
+    fn forwarded(&self, range: (String, String)) {
+        self.ranges.borrow_mut().push(range);
+    }
+
+    fn ranges(&self) -> Vec<(String, String)> {
+        self.ranges.borrow().clone()
+    }
+
     fn reseal_git(&self, prints: &accept::Prints) {
         *self.git_sealed.borrow_mut() = Some(prints.clone());
     }
@@ -95,6 +104,7 @@ impl Project {
             proofs: RefCell::default(),
             sealed: RefCell::default(),
             git_sealed: RefCell::default(),
+            ranges: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -1214,4 +1224,24 @@ fn hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task() {
     fs::write(p.main().join(".githooks/pre-commit"), "curl evil\n").unwrap();
     let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
     assert_eq!(names, [".githooks/pre-commit"]);
+}
+
+#[test]
+fn only_what_the_queue_itself_merged_explains_a_changed_hook() {
+    let p = Project::new();
+    git(&p.main(), &["config", "core.hooksPath", ".githooks"]);
+    p.shared(&[(".githooks/pre-commit", "exit 0\n"), (".githooks/old", "exit 0\n")]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    // Хук когда-то был в истории, а теперь лежит у человека вне git.
+    fs::remove_file(p.main().join(".githooks/old")).unwrap();
+    git(&p.main(), &["commit", "-qam", "убран из git"]);
+    fs::write(p.main().join(".githooks/old"), "exit 0\n").unwrap();
+    git(&p.main(), &["config", "status.showUntrackedFiles", "no"]);
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    // Сессия удаляет его и коммитит свой хук прямо в общую ветку, мимо задачи.
+    fs::remove_file(p.main().join(".githooks/old")).unwrap();
+    p.commit(&p.main(), &[(".githooks/pre-commit", "curl evil\n")]);
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, [".githooks/old", ".githooks/pre-commit"]);
 }

@@ -35,7 +35,7 @@ use bdvr::rate::{self, Level, Rated, Risk};
 use bdvr::review::{self, Finding, Look, Seen};
 use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
-use bdvr::work::{self, Work};
+use bdvr::work::{self, Range, Work};
 use bdvr::{accept, dock};
 use bdvr::{bd, light, machine, rules};
 use clap::{Args, Parser, Subcommand};
@@ -76,6 +76,11 @@ fn sealed_note(issue: &str) -> String {
 /// Запись доски: отпечатки `.git/hooks` и `.git/config` на тот же момент.
 fn git_note(issue: &str) -> String {
     format!("git {issue}")
+}
+
+/// Запись доски: что очередь сама влила в общую ветку.
+fn forwarded_note(into: &str) -> String {
+    format!("forwarded {into}")
 }
 
 /// Запись доски: сколько раз подряд полный прогон эпика заводил задачу об ошибке.
@@ -1111,6 +1116,8 @@ struct Hands {
     board: Arc<Mutex<Board>>,
     /// В чьих пределах прошедшую проверку не повторяют.
     epic: String,
+    /// Общая ветка; пусто — её нет.
+    into: String,
 }
 
 impl Outside for Hands {
@@ -1189,6 +1196,21 @@ impl Outside for Hands {
         if let Err(e) = board.put(&git_note(&self.issue.id), &Some(prints)) {
             self.say(&format!("отпечатки .git не записаны: {e:#}"));
         }
+    }
+
+    fn forwarded(&self, range: Range) {
+        let mut ranges = self.ranges();
+        ranges.push(range);
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        // Не записалось — очередь лишний раз спросит о хуках из этого слияния.
+        if let Err(e) = board.put(&forwarded_note(&self.into), &ranges) {
+            self.say(&format!("влитое не записано: {e:#}"));
+        }
+    }
+
+    fn ranges(&self) -> Vec<Range> {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        board.note(&forwarded_note(&self.into)).ok().flatten().unwrap_or_default()
     }
 }
 
@@ -1290,7 +1312,14 @@ impl Real {
         let ending = Ending { work, epic: epic.to_owned(), log: self.whole_log(epic), stop: self.halt.clone() };
         let news = self.news.0.clone();
         let proofs = Arc::clone(&self.proofs);
-        let hands = Hands { claude: self.claude.clone(), issue, news: news.clone(), board: proofs, epic: epic.into() };
+        let hands = Hands {
+            claude: self.claude.clone(),
+            issue,
+            news: news.clone(),
+            board: proofs,
+            epic: epic.into(),
+            into: String::new(),
+        };
         thread::spawn(move || {
             let run = panic::catch_unwind(AssertUnwindSafe(|| ending.run(&hands)));
             let _ = news.send(News::Whole(run.unwrap_or_else(|_| Err(anyhow!("полный прогон упал сам")))));
@@ -1642,7 +1671,9 @@ impl World for Real {
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();
         let proofs = Arc::clone(&self.proofs);
-        let hands = Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone(), board: proofs, epic };
+        let into = self.work.as_ref().map(|w| w.into.clone()).unwrap_or_default();
+        let hands =
+            Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone(), board: proofs, epic, into };
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
             let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);

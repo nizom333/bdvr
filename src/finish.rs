@@ -15,7 +15,7 @@ use crate::environ;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Finding, Look, Past, Seen};
 use crate::rules;
-use crate::work::{self, Cut, Tips, Work};
+use crate::work::{self, Cut, Range, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
 pub(crate) const CHECK: &str = ".bdv/check";
@@ -159,6 +159,10 @@ pub trait Outside {
     fn reseal(&self, prints: &Prints);
     /// То же о `.git/hooks` и `.git/config`.
     fn reseal_git(&self, prints: &Prints);
+    /// Очередь влила это в общую ветку.
+    fn forwarded(&self, range: Range);
+    /// Всё, что она влила раньше, от старого к новому.
+    fn ranges(&self) -> Vec<Range>;
 }
 
 /// Работа одной задачи, которую пора довести до конца.
@@ -241,6 +245,7 @@ impl Finish {
             if work.forward(&tips)? {
                 // Повтор после обрыва: общая ветка уже на работе, второй строки о слиянии не нужно.
                 if before != tips.task {
+                    out.forwarded((before.clone(), tips.task.clone()));
                     out.say(&format!("влита в {}: {}..{}", work.into, &before[..8], &tips.task[..8]));
                 }
                 // Для записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
@@ -258,9 +263,10 @@ impl Finish {
         let Some(sealed) = &self.git else { return Ok(()) };
         let now = work::git_prints(&self.project)?;
         let mut names = Vec::new();
+        let ranges = out.ranges();
         for name in accept::differ(sealed, &now) {
             // Хуки под git меняет и сама очередь, вливая соседнюю задачу.
-            if !self.work.as_ref().map_or(Ok(false), |w| w.merged(&name))? {
+            if !self.work.as_ref().map_or(Ok(false), |w| w.merged(&name, &ranges))? {
                 names.push(name);
             }
         }

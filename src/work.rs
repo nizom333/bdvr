@@ -82,6 +82,9 @@ pub struct Tips {
     pub into: String,
 }
 
+/// Что принесло в общую ветку одно слияние очереди: коммит до него и после.
+pub type Range = (String, String);
+
 /// То, на что нужно слово человека.
 pub struct Cut {
     /// Строка для человека: по ней и сверяется согласие.
@@ -517,9 +520,10 @@ impl Work {
         Ok(self.git(&self.project, &["rev-parse", "--show-toplevel"])?.trim_end_matches('\n').into())
     }
 
-    /// Такой ли файл папки хуков, каким он стал в общей ветке. Тогда в папку человека его принесло
-    /// слияние очереди: эта работа прошла проверки и есть в diff. `name` — имя из `git_prints`.
-    pub fn merged(&self, name: &str) -> Result<bool> {
+    /// Такой ли файл папки хуков, каким его сделало слияние самой очереди: эта работа прошла
+    /// проверки и есть в diff. Вершине общей ветки верить нельзя: сессия может сдвинуть её сама.
+    /// `name` — имя из `git_prints`, `ranges` — влитое очередью, от старого к новому.
+    pub fn merged(&self, name: &str, ranges: &[Range]) -> Result<bool> {
         if name.starts_with(".git/") || name == "core.hooksPath" {
             return Ok(false);
         }
@@ -527,19 +531,26 @@ impl Work {
         let path: PathBuf = root.join(name).components().collect();
         let Ok(inner) = path.strip_prefix(&root) else { return Ok(false) };
         let inner = inner.display().to_string();
-        let entry =
-            self.git(&self.project, &["--literal-pathspecs", "ls-tree", "--full-tree", &self.tip()?, "--", &inner])?;
-        let Ok(found) = path.symlink_metadata() else {
-            // Нет и в общей ветке, но прежде был: его удалило слияние.
-            let args = ["log", "--no-show-signature", "-1", "--format=%H", &self.tip()?, "--", &inner];
-            return Ok(entry.is_empty() && !self.git(&root, &args)?.is_empty());
+        let mut last = None;
+        for (from, to) in ranges.iter().rev() {
+            let args = ["--literal-pathspecs", "diff", "--name-only", from, to, "--", &inner];
+            if !self.git(&root, &args)?.is_empty() {
+                last = Some(to);
+                break;
+            }
+        }
+        let Some(to) = last else { return Ok(false) };
+        let entry = self.git(&root, &["--literal-pathspecs", "ls-tree", to, "--", &inner])?;
+        let found = match path.symlink_metadata() {
+            Ok(found) => found,
+            Err(e) => return Ok(e.kind() == io::ErrorKind::NotFound && entry.is_empty()),
         };
         if !found.is_file() {
             return Ok(false);
         }
         let mode = if found.permissions().mode() & 0o100 != 0 { "100755" } else { "100644" };
         // Без фильтров: они — команды из настроек, а их ещё не приняли.
-        let blob = self.git(&self.project, &["hash-object", "--no-filters", "--", &path.display().to_string()])?;
+        let blob = self.git(&root, &["hash-object", "--no-filters", "--", &inner])?;
         Ok(entry.starts_with(&format!("{mode} blob {}\t", blob.trim())))
     }
 

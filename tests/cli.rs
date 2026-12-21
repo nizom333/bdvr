@@ -365,7 +365,9 @@ fn failed_launch_stops_the_queue_and_resume_goes_on() {
     assert!(text(&out).contains("Workspace not trusted"), "{}", text(&out));
     let status = text(&s.run(&["status"]));
     assert!(status.contains("bdvr retry shop-1") && status.contains("лимит «неделя»: 20% потрачено"), "{status}");
-    assert!(text(&s.run(&["answer", "1", "синий"])).contains("записано; очередь стоит"));
+    let answer = s.run(&["answer", "1", "синий"]);
+    assert!(!answer.status.success() && text(&answer).contains("ни о чём не спрашивает"), "{}", text(&answer));
+    assert!(text(&s.run(&["retry", "1"])).contains("записано; очередь стоит"));
     let again = s.run(&["run", "--group", "rel"]);
     assert!(text(&again).contains("очередь уже есть"), "{}", text(&again));
     fs::remove_file(s.root.join("broken")).unwrap();

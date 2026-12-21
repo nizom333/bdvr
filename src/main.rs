@@ -409,7 +409,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 /// Передаёт поручение очереди; если её никто не ведёт — она прочтёт его, когда продолжится.
 fn pass(board: &Board, demand: &Demand) -> Result<()> {
-    ensure!(board.queue()?.is_some(), "очереди нет");
+    let engine = Engine::new(board.queue()?.context("очереди нет")?);
+    match demand {
+        Demand::Answer { issue, .. } => {
+            ensure!(engine.takes_answer(issue), "{issue} ни о чём не спрашивает: ответ не передан")
+        }
+        Demand::Retry { issue } => {
+            ensure!(engine.takes_retry(issue), "{issue} не отложена или ждёт ответа: вернуть нечего")
+        }
+        _ => {}
+    }
     board.demand(demand)?;
     println!(
         "{}",

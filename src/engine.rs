@@ -473,6 +473,9 @@ impl Engine {
 
     /// Человек возвращает отложенную задачу. `false` — она не отложена или ждёт ответа.
     pub fn retry(&mut self, issue: &str) -> bool {
+        if !self.takes_retry(issue) {
+            return false;
+        }
         let q = &mut self.queue;
         let Some(p) = q.parked.iter_mut().find(|p| p.issue == issue) else { return false };
         match p.why {
@@ -503,11 +506,21 @@ impl Engine {
     }
 
     /// На вопрос задачи ответили или сказали, что делать с её работой. `false` — она этого не ждёт.
+    /// Ждёт ли задача ответа человека: вопрос агента или работа, не прошедшая проверку.
+    pub fn takes_answer(&self, issue: &str) -> bool {
+        self.queue.parked(issue).is_some_and(|p| matches!(p.why, Why::Question { .. } | Why::Check { .. }))
+    }
+
+    /// Можно ли вернуть задачу: отложена, а не ждёт ответа.
+    pub fn takes_retry(&self, issue: &str) -> bool {
+        self.queue.parked(issue).is_some_and(|p| !matches!(p.why, Why::Question { .. } | Why::Dialog))
+    }
+
     pub fn answered(&mut self, issue: &str, words: Words) -> bool {
-        let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue) else { return false };
-        if !matches!(p.why, Why::Question { .. } | Why::Check { .. }) {
+        if !self.takes_answer(issue) {
             return false;
         }
+        let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue) else { return false };
         p.why = Why::Ready;
         p.words = words;
         self.queue.nudges.remove(issue);

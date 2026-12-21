@@ -13,6 +13,33 @@ use crate::study::Part;
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
 pub const RETURNED: &str = "возвращаю агенту: ";
+/// Проверку сохранили: автору — конец её вывода, чтобы видеть, отчего она упала.
+pub fn accept_saved(name: &str, tail: &str) -> String {
+    format!(
+        "saved {name}: it fails with code 1, as it should before the code. Make sure it fails because the behaviour is missing, \
+         not because of the check itself (a wrong query, a missing scope, a typo). Its last lines:\n{tail}"
+    )
+}
+
+pub const ACCEPT_PROVES: &str = "not saved: the check passes before the task is done, so it proves nothing";
+
+pub fn accept_broken(code: Option<i32>, tail: &str) -> String {
+    let code = code.map_or("it did not finish in 5 minutes".to_owned(), |c| format!("exit code {c}"));
+    format!(
+        "not saved: {code}. A check exits with 1 when the behaviour is missing; any other code means the check \
+         itself cannot run (a missing command, a script error, no server). Its last lines:\n{tail}"
+    )
+}
+
+pub const ACCEPT_BROKEN_RUN: &str = "an acceptance check cannot run: it failed for a reason other than the behaviour. If this folder lacks what the project needs (dependencies, containers), set it up and run again; otherwise record a `QUESTION:` comment on the task with the output below and wait for the user.";
+
+pub fn accept_missing(failed: usize, all: usize) -> String {
+    format!(
+        "acceptance checks failed: {failed} of {all}. They were written from the task's acceptance criteria before the code. \
+         Fix the behaviour for every input, not for the one example a check uses, commit, then run this again. Does not work:"
+    )
+}
+
 /// Начало события о вопросе: по нему экран узнаёт и не повторяет вопрос.
 pub const ASKS: &str = "спрашивает";
 /// Ответ на вопрос сессии, когда её работу сдал человек: так он виден и в bd.

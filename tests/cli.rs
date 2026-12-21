@@ -23,8 +23,10 @@ case "$1" in create) echo "$*" >> "$STAND/written"
 close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
   # С последней задачей bd закрывает и её эпик.
   case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;
-reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;; esac
+reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
+config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
 [ "$2" = comments ] && { echo '[]'; exit; }
+[ "$2" = show ] && { grep -q "\"id\":\"$3\"" "$STAND/tasks.json"; exit; }
 cat "$STAND/tasks.json"
 "#;
 const CLAUDE: &str = r#"#!/bin/sh
@@ -100,7 +102,9 @@ impl Stand {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         fs::write(root.join(skill).join("SKILL.md"), "").unwrap();
-        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", "#!/bin/sh\necho '{\"queue\":null}'\n")] {
+        // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
+        let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
+        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv)] {
             let path = root.join("bin").join(name);
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -465,12 +469,54 @@ fn killed_queue_finishes_its_check_and_stays() {
 }
 
 #[test]
-fn does_not_start_beside_bdv() {
-    let s = Stand::new("beside_bdv");
-    s.file("bin/bdv", "#!/bin/sh\necho '{\"queue\":{\"state\":\"running\"}}'\n");
-    let out = s.run(&["run", "--group", "rel"]);
-    assert!(text(&out).contains("очередь в bdv"), "{}", text(&out));
-    assert!(s.calls().is_empty());
+fn acceptance_checks_are_kept_by_bdvr_and_old_ones_come_over() {
+    let s = Stand::new("accept");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let state = s.root.join("home/.local/state");
+    // Проверка, записанная прежде `bdv accept add`: та же папка задачи в каталоге bdv.
+    let old = bdvr::accept::dir(&state.join("bdv/accept"), &project, "shop-1");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("check-1.sh"), "# what: старое поведение\nexit 1\n").unwrap();
+    let list = text(&s.run(&["accept", "list", "shop-1"]));
+    assert!(list.contains("check-1  старое поведение") && list.contains("bdvr/accept"), "{list}");
+
+    let script = s.root.join("check.sh");
+    let add = |body: &str| {
+        fs::write(&script, body).unwrap();
+        s.run(&["accept", "add", "shop-1", "--what", "поле есть", "--file", script.to_str().unwrap()])
+    };
+    let saved = add("echo 'нет поля total'\nexit 1\n");
+    assert!(saved.status.success() && text(&saved).contains("saved check-2"), "{}", text(&saved));
+    assert!(text(&saved).contains("нет поля total"), "автор видит, отчего она упала: {}", text(&saved));
+    let proves = add("exit 0\n");
+    assert!(proves.status.code() == Some(1) && text(&proves).contains("proves nothing"), "{}", text(&proves));
+    let broken = add("echo 'команда не найдена'\nexit 2\n");
+    assert!(broken.status.code() == Some(1) && text(&broken).contains("exit code 2"), "{}", text(&broken));
+    assert!(text(&broken).contains("команда не найдена"), "{}", text(&broken));
+
+    let run = s.run(&["accept", "run", "1"]);
+    assert_eq!(run.status.code(), Some(3), "{}", text(&run));
+    assert!(text(&run).contains("failed: 2 of 2") && text(&run).contains("- поле есть"), "{}", text(&run));
+    assert!(text(&s.run(&["accept", "rm", "shop-1", "check-1"])).contains("removed: 1"));
+    assert!(text(&s.run(&["accept", "rm", "shop-1"])).contains("removed: 1"));
+    let run = s.run(&["accept", "run", "shop-1"]);
+    assert!(run.status.success() && text(&run).contains("passed: 0"), "{}", text(&run));
+    assert!(old.join("check-1.sh").exists(), "у bdv ничего не берут насовсем");
+    assert!(!s.root.join("bdv-called").exists(), "старый bdv не нужен");
+}
+
+#[test]
+fn spec_gets_a_readable_id_without_overwriting_a_task() {
+    let s = Stand::new("spec");
+    let out = s.run(&["spec", "Оплата", "--name", "pay", "--body-file", "-"]);
+    assert_eq!(text(&out).trim(), "shop-pay", "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.contains("create --type=epic --title=Оплата --silent --body-file -"), "{written}");
+    assert!(written.contains("rename shop-9 shop-pay"), "сначала обычный ID, потом имя: {written}");
+    let taken = s.run(&["spec", "Схема", "--name", "1"]);
+    assert!(!taken.status.success() && text(&taken).contains("не годится"), "{}", text(&taken));
+    let own = s.run(&["spec", "Схема", "--id", "shop-1"]);
+    assert!(!own.status.success() && text(&own).contains("--id"), "{}", text(&own));
 }
 
 #[test]
@@ -526,6 +572,9 @@ fn light_start_turns_personal_plugins_off() {
 #[test]
 fn works_without_bdv() {
     let s = Stand::new("without_bdv");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(!s.root.join("bdv-called").exists(), "старый bdv не нужен ни за чем");
     fs::remove_file(s.root.join("bin/bdv")).unwrap();
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));

@@ -27,7 +27,7 @@ use bdvr::forest::{Forest, Target};
 use bdvr::journal::{Journal, Pulse};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
-use bdvr::proc::{self, Cmd};
+use bdvr::proc;
 use bdvr::rate::{self, Level, Rated, Risk};
 use bdvr::review::{self, Finding, Look, Seen};
 use bdvr::setup::{self, Report};
@@ -100,6 +100,30 @@ struct Cli {
     command: Option<Command>,
 }
 
+/// Код 0 — всё прошло; 3 — поведения нет: чинить и запустить снова; 4 — проверка сломана: решает человек.
+#[derive(Subcommand)]
+enum AcceptOp {
+    /// Записать проверку: скрипт из stdin или --file сразу запускается здесь и сохраняется,
+    /// только если упал с кодом 1 — поведения ещё нет
+    Add {
+        issue: String,
+        /// Поведение словами
+        #[arg(long)]
+        what: String,
+        /// Имя проверки; без него — check-N
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Проверки задачи; без задачи — у каких задач они есть
+    List { issue: Option<String> },
+    /// Запустить проверки задачи в этой папке
+    Run { issue: String },
+    /// Убрать проверку задачи; без имени — все
+    Rm { issue: String, name: Option<String> },
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Открыть экран: что ждёт вас, что в работе, что дальше
@@ -158,6 +182,19 @@ enum Command {
     },
     /// Убрать задачу из очереди или вернуть убранную
     Drop { issue: String },
+    /// Приёмочные проверки задачи: что должно работать, записано до кода
+    #[command(subcommand)]
+    Accept(AcceptOp),
+    /// Создать спеку — эпик верхнего уровня с ID <префикс>-<слово> — и напечатать её ID
+    Spec {
+        title: String,
+        /// Слово в ID спеки: строчные латинские буквы, цифры и дефис
+        #[arg(long)]
+        name: Option<String>,
+        /// Остальное передаётся bd create, например --body-file -
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        flags: Vec<String>,
+    },
     /// Забыть очередь; сессии продолжат работать
     Stop,
     /// Проверить, готов ли проект к очереди и что сессия получает в начале контекста
@@ -256,6 +293,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let root = home.join(".config/bdvr");
     match cli.command.unwrap_or(Command::Ui) {
         Command::Ui => ui::run(&project, &home, &root)?,
+        Command::Accept(op) => return accept_cmd(op, &home, &main_tree(&project), &here),
+        Command::Spec { title, name, flags } => {
+            let id = bd::spec(&main_tree(&project), &title, name.as_deref(), &flags)?;
+            println!("{id}");
+        }
         Command::Next(target) => {
             let forest = Forest::new(bd::list(&project)?);
             show_next(&forest, &target.resolve(&forest)?)?;
@@ -269,7 +311,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let lock = world.board.lock()?;
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
-            refuse_beside_bdv(&project)?;
             refuse_without_skill(&world)?;
             world.board.put(HOW, &how)?;
             let queue = Queue::new(target, Timestamp::now());
@@ -291,7 +332,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
             let mut how: How = board.note(HOW)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
             how.parallel = parallel.unwrap_or(how.parallel);
-            refuse_beside_bdv(&project)?;
             board.put(HOW, &how)?;
             if detach {
                 drop(lock);
@@ -461,6 +501,95 @@ fn pass(board: &Board, demand: &Demand) -> Result<()> {
 }
 
 /// Задача по её номеру, можно коротко.
+/// Основная папка проекта, даже из его worktree: проверки задачи хранятся по ней.
+fn main_tree(project: &Path) -> PathBuf {
+    let out = process::Command::new("git")
+        .args(["-C"])
+        .arg(project)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    let common = out.map(|o| PathBuf::from(o.trim_end()));
+    common
+        .filter(|c| c.ends_with(".git"))
+        .and_then(|c| c.parent().map(Path::to_owned))
+        .unwrap_or_else(|| project.to_owned())
+}
+
+/// `bdvr accept`: отвечает агенту, который пишет или проходит проверки, поэтому по-английски.
+fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<ExitCode> {
+    use bdvr::accept::{self, Added, Answer};
+    let root = accept::root(home);
+    match op {
+        AcceptOp::Add { issue, what, name, file } => {
+            let issue = find(project, &issue)?;
+            let script = match file {
+                Some(f) => fs::read_to_string(&f).with_context(|| format!("cannot read {}", f.display()))?,
+                None => std::io::read_to_string(std::io::stdin())?,
+            };
+            match accept::add(&root, project, &issue, name.as_deref(), &what, &script, here)? {
+                Added::Saved { check, tail } => println!("{}", words::accept_saved(&check.name, &tail)),
+                Added::Proves => {
+                    eprintln!("{}", words::ACCEPT_PROVES);
+                    return Ok(ExitCode::FAILURE);
+                }
+                Added::Broken { code, tail } => {
+                    eprintln!("{}", words::accept_broken(code, &tail));
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        AcceptOp::List { issue: None } => {
+            let tasks = accept::tasks(&root, project);
+            println!("{}", if tasks.is_empty() { "no checks".to_owned() } else { tasks.join("\n") });
+        }
+        AcceptOp::List { issue: Some(issue) } => {
+            let checks = accept::list(&root, project, &find(project, &issue)?)?;
+            if checks.is_empty() {
+                println!("no checks");
+            }
+            for c in checks {
+                println!("{}  {}\n    {}", c.name, c.what, c.path.display());
+            }
+        }
+        AcceptOp::Rm { issue, name } => {
+            let n = accept::remove(&root, project, &find(project, &issue)?, name.as_deref())?;
+            println!("removed: {n}");
+        }
+        AcceptOp::Run { issue } => {
+            let issue = find(project, &issue)?;
+            let checks = accept::list(&root, project, &issue)?;
+            let env = [("BDV_TASK".to_owned(), bdvr::rules::task_branch(&issue))];
+            let (mut missing, mut broken) = (Vec::new(), Vec::new());
+            for c in &checks {
+                let log = std::env::temp_dir().join(format!("bdvr-accept-{}-{}.log", process::id(), c.name));
+                let answer = c.run(here, &env, &log, false);
+                let out = fs::read_to_string(&log).unwrap_or_default();
+                let _ = fs::remove_file(&log);
+                let tail: Vec<&str> = out.trim_end().lines().collect();
+                let said = format!("- {}\n{}", c.what, tail[tail.len().saturating_sub(15)..].join("\n"));
+                match answer? {
+                    Answer::Works => {}
+                    Answer::Missing => missing.push(said),
+                    Answer::Broken(_) => broken.push(said),
+                }
+            }
+            if !broken.is_empty() {
+                eprintln!("{}\n{}", words::ACCEPT_BROKEN_RUN, broken.join("\n"));
+                return Ok(ExitCode::from(4));
+            }
+            if !missing.is_empty() {
+                eprintln!("{}\n{}", words::accept_missing(missing.len(), checks.len()), missing.join("\n"));
+                return Ok(ExitCode::from(3));
+            }
+            println!("acceptance checks passed: {}", checks.len());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn find(project: &Path, issue: &str) -> Result<String> {
     let forest = Forest::new(bd::list(project)?);
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
@@ -567,29 +696,6 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
             ExitCode::from(INTERRUPTED)
         }
     })
-}
-
-/// Две программы не ведут один проект: они запустили бы одну задачу дважды.
-fn refuse_beside_bdv(project: &Path) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct Status {
-        queue: Option<serde_json::Value>,
-    }
-    let cmd = Cmd {
-        program: "bdv".into(),
-        args: vec!["status".into(), "--json".into()],
-        env: Vec::new(),
-        dir: project.to_owned(),
-        timeout: Duration::from_secs(60),
-    };
-    let out = proc::run(&cmd);
-    // bdv нет или он не знает проект — мешать некому.
-    let status = out.ok().and_then(|out| serde_json::from_str::<Status>(&out).ok());
-    ensure!(
-        status.and_then(|s| s.queue).is_none(),
-        "у этого проекта есть очередь в bdv: сначала закончите или остановите её"
-    );
-    Ok(())
 }
 
 /// Без своего скилла сессия начнётся, потратит деньги и ничего не сделает. Чужую команду не

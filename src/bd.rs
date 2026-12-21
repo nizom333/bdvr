@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::model::Issue;
@@ -74,6 +74,53 @@ pub fn add(project: &Path, epic: &str, title: &str, text: &str) -> Result<String
         (format!("--title={title}"), format!("--description={text}"), format!("--parent={epic}"));
     let out = bd(project, &["create", &title, &text, &parent, "--type=bug", "--silent"])?;
     Ok(proc::first_line(&out).context("bd create не назвал задачу")?.to_owned())
+}
+
+/// Флаги bd create, которые решает сама спека: ID, тип и вывод.
+const SPEC_OWN: [&str; 9] =
+    ["--id", "--parent", "--type", "-t", "--title", "--json", "--silent", "--dry-run", "--graph"];
+
+/// Заводит спеку — эпик верхнего уровня — и возвращает её ID: `<префикс>-<name>`, а без
+/// `name` — какой даст bd. Не `bd create --id`: занятый ID он молча перезаписывает, и чужая
+/// задача пропадает. Поэтому эпик заводится с обычным ID, а `bd rename` на занятый откажет.
+/// Остальные флаги идут в `bd create`; ввод — тоже: `--body-file -` читает описание из него.
+pub fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -> Result<String> {
+    if let Some(own) = flags.iter().find(|f| SPEC_OWN.contains(&f.split('=').next().unwrap_or_default())) {
+        bail!("{own} решает сама спека: уберите его");
+    }
+    let to = match name {
+        Some(name) => {
+            let good = name.len() <= 24
+                && name.starts_with(|c: char| c.is_ascii_lowercase())
+                && !name.ends_with('-')
+                && !name.contains("--")
+                && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            ensure!(good, "слово «{name}» не годится: строчные латинские буквы, цифры и дефис, до 24 знаков");
+            let prefix = bd(project, &["config", "get", "issue_prefix"])?;
+            let prefix = prefix.trim();
+            ensure!(!prefix.is_empty(), "у проекта нет issue_prefix: bd config set issue_prefix <имя>");
+            let to = format!("{prefix}-{name}");
+            ensure!(bd(project, &["--readonly", "show", &to, "--json"]).is_err(), "ID {to} уже занят");
+            Some(to)
+        }
+        None => None,
+    };
+    let out = std::process::Command::new("bd")
+        .current_dir(project)
+        .args(["create", "--type=epic", &format!("--title={title}"), "--silent"])
+        .args(flags)
+        .stdin(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("bd create не запустился")?;
+    ensure!(out.status.success(), "bd create не завёл спеку");
+    let id = String::from_utf8_lossy(&out.stdout);
+    let id = proc::first_line(&id).context("bd create не назвал спеку")?.to_owned();
+    let Some(to) = to else { return Ok(id) };
+    if let Err(e) = bd(project, &["rename", &id, &to]) {
+        bail!("спека заведена как {id}, но переименовать её в {to} не вышло: {e:#}");
+    }
+    Ok(to)
 }
 
 pub fn label(project: &Path, issue: &str, label: &str) -> Result<()> {

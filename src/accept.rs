@@ -1,14 +1,15 @@
 //! Приёмочные проверки задачи: что должно работать, записано до кода и не тем, кто его пишет.
 //!
 //! Проверка — sh-скрипт. Код 0 — поведение есть, 1 — его нет, любой другой — сломана она сама,
-//! и это вопрос к человеку. Пишет их `bdv accept add`, и лежат они в папке bdv, вне проекта:
-//! тот, кого проверяют, их не правит и не коммитит.
+//! и это вопрос к человеку. Пишет их `bdvr accept add`, и лежат они в папке состояния bdvr, вне
+//! проекта: тот, кого проверяют, их не правит и не коммитит. Проверки, записанные прежде
+//! `bdv accept add`, переносятся к себе при первом обращении к задаче: от bdv ничего не зависит.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use crate::proc::{self, Cmd};
 
@@ -35,12 +36,20 @@ pub enum Answer {
 /// Папка проверок всех проектов.
 pub fn root(home: &Path) -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty());
-    state.map_or_else(|| home.join(".local/state"), PathBuf::from).join("bdv/accept")
+    state.map_or_else(|| home.join(".local/state"), PathBuf::from).join("bdvr/accept")
+}
+
+/// Где их держал bdv: рядом, `…/bdv/accept`.
+fn old_root(root: &Path) -> Option<PathBuf> {
+    Some(root.parent()?.parent()?.join("bdv/accept"))
 }
 
 /// Проверки задачи по имени. Их нет — пусто; не читаются — ошибка, а не «проверять нечего».
 pub fn list(root: &Path, project: &Path, issue: &str) -> Result<Vec<Check>> {
     let dir = dir(root, project, issue);
+    if !dir.exists() {
+        adopt(root, project, issue)?;
+    }
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -89,6 +98,122 @@ impl Check {
             other => Answer::Broken(other),
         })
     }
+}
+
+/// Переносит проверки задачи из папки bdv, пока своих у неё нет. Старые остаются на месте.
+fn adopt(root: &Path, project: &Path, issue: &str) -> Result<()> {
+    let Some(old) = old_root(root).map(|old| dir(&old, project, issue)) else { return Ok(()) };
+    let Ok(entries) = fs::read_dir(&old) else { return Ok(()) };
+    let scripts: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "sh")
+                && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
+        .collect();
+    if scripts.is_empty() {
+        return Ok(());
+    }
+    let to = dir(root, project, issue);
+    fs::create_dir_all(&to).with_context(|| format!("не создать {}", to.display()))?;
+    for from in scripts {
+        let name = from.file_name().unwrap_or_default();
+        fs::copy(&from, to.join(name)).with_context(|| format!("не перенести {}", from.display()))?;
+    }
+    Ok(())
+}
+
+/// Что вышло с новой проверкой.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Added {
+    /// Упала с кодом 1, как и должна до кода: сохранена. `tail` — конец её вывода: автору
+    /// видно, отчего она упала, — от отсутствия поведения или от собственной ошибки.
+    Saved { check: Check, tail: String },
+    /// Проходит ещё до кода: ничего не доказывает.
+    Proves,
+    /// Не смогла проверить; `None` — не уложилась в срок.
+    Broken { code: Option<i32>, tail: String },
+}
+
+/// Сколько последних строк вывода показать автору проверки.
+const TAIL: usize = 15;
+
+/// Записывает проверку задачи и сразу запускает её в папке `at`, где кода задачи ещё нет:
+/// годна та, что падает с кодом 1. Имя уже есть — проверка заменяется; `None` — следующее
+/// свободное `check-N`.
+pub fn add(
+    root: &Path,
+    project: &Path,
+    issue: &str,
+    name: Option<&str>,
+    what: &str,
+    script: &str,
+    at: &Path,
+) -> Result<Added> {
+    let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    ensure!(!what.is_empty() && !script.trim().is_empty(), "проверке нужны --what и скрипт");
+    let have = list(root, project, issue)?;
+    let name = match name {
+        Some(name) => name.to_owned(),
+        None => (1..).map(|n| format!("check-{n}")).find(|n| have.iter().all(|c| &c.name != n)).unwrap_or_default(),
+    };
+    let good = name.len() <= 41
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    ensure!(good, "имя проверки «{name}» не годится: строчные латинские буквы, цифры и дефис");
+    let dir = dir(root, project, issue);
+    fs::create_dir_all(&dir).with_context(|| format!("не создать {}", dir.display()))?;
+    // Негодная проверка не должна остаться среди годных даже на миг: сначала — под точкой.
+    let draft = Check { name: name.clone(), what: what.clone(), path: dir.join(format!(".{name}.draft")) };
+    fs::write(&draft.path, format!("{WHAT}{what}\n{script}"))?;
+    let log = dir.join(format!(".{name}.log"));
+    let env = [("BDV_TASK".to_owned(), crate::rules::task_branch(issue))];
+    let answer = draft.run(at, &env, &log, false);
+    let tail = fs::read_to_string(&log).unwrap_or_default();
+    let tail =
+        tail.trim_end().lines().rev().take(TAIL).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+    let _ = fs::remove_file(&log);
+    let added = match answer {
+        Ok(Answer::Missing) => {
+            let path = dir.join(format!("{name}.sh"));
+            fs::rename(&draft.path, &path)?;
+            return Ok(Added::Saved { check: Check { name, what, path }, tail });
+        }
+        Ok(Answer::Works) => Added::Proves,
+        Ok(Answer::Broken(code)) => Added::Broken { code, tail },
+        Err(e) => Added::Broken { code: None, tail: format!("{e:#}") },
+    };
+    let _ = fs::remove_file(&draft.path);
+    Ok(added)
+}
+
+/// Убирает проверку задачи по имени, а без имени — все. Сколько убрано.
+pub fn remove(root: &Path, project: &Path, issue: &str, name: Option<&str>) -> Result<usize> {
+    let mut n = 0;
+    for c in list(root, project, issue)?.into_iter().filter(|c| name.is_none_or(|name| c.name == name)) {
+        fs::remove_file(&c.path).with_context(|| format!("не убрать {}", c.path.display()))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Задачи проекта, у которых есть проверки: свои и ещё не перенесённые из bdv.
+pub fn tasks(root: &Path, project: &Path) -> Vec<String> {
+    let folder = |root: &Path| dir(root, project, "x").parent().map(Path::to_owned);
+    let mut all: Vec<String> = [Some(root.to_owned()), old_root(root)]
+        .into_iter()
+        .flatten()
+        .filter_map(|r| folder(&r))
+        .filter_map(|f| fs::read_dir(f).ok())
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// Файлы папки, которых git не знает.

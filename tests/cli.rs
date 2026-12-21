@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "
   case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
-[ "$2" = comments ] && { echo '[]'; exit; }
+[ "$2" = comments ] && { [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
 [ "$2" = show ] && { grep -q "\"id\":\"$3\"" "$STAND/tasks.json"; exit; }
 [ -e "$STAND/forgetful" ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
@@ -321,6 +321,24 @@ fn big_session_is_replaced_by_a_new_one_for_the_fixes() {
     assert!(spend.contains("сессия sshop-2") && spend.contains("сессия rshop-2"), "{spend}");
     assert!(spend.contains("ход 1 (возврат: замечания ревью)"), "{spend}");
     assert!(said.contains("возвраты 1,0 млн"), "итог задачи: {said}");
+}
+
+#[test]
+fn answer_after_ready_is_a_return_for_the_new_session_too() {
+    let s = Stand::new("fresh_answer");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    // Сессия сказала READY, но оставила вопрос: до проверки дело не дошло.
+    s.file("asked", "");
+    let run = s.command(&["run", "--group", "rel", "--fresh-above", "100"]).stdout(Stdio::piped()).spawn().unwrap();
+    s.until(&["status"], "какой цвет?");
+    fs::remove_file(s.root.join("asked")).unwrap();
+    let answer = s.run(&["answer", "1", "синий"]);
+    assert!(answer.status.success(), "{}", text(&answer));
+    let out = run.wait_with_output().unwrap();
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("новая сессия rshop-1 вместо продолжения sshop-1"), "{said}");
+    assert!(said.contains("возвраты 1,0 млн"), "{said}");
 }
 
 #[test]

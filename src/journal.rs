@@ -501,6 +501,11 @@ impl Journal {
         self.asked.last().and_then(|id| self.spend.get(id)).map_or(0, |s| s.input + s.written + s.read)
     }
 
+    /// Работу уже сдавали: эта сессия или та, которую она сменила. Дальше — возвраты.
+    pub fn handed(&self) -> bool {
+        self.handed
+    }
+
     /// Сессия сказала, что работа готова, и больше её ни о чём не просили.
     pub fn ready(&self) -> bool {
         self.ready

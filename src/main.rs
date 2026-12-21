@@ -1567,7 +1567,10 @@ impl World for Real {
     fn renew(&mut self, is: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String> {
         let tips = self.work.as_ref().map(|w| w.tips(&is.id)).transpose()?;
         let range = tips.as_ref().map(|t| (t.into.as_str(), t.task.as_str()));
-        let prompt = format!("{}\n\n{}", self.prompt(&is.id), words::renew(&is.id, range, words, flaw));
+        // Журнал мог ещё не читаться; после `retire` его уже не будет.
+        self.pulse(old);
+        let handed = self.journals.get(old).is_some_and(|(_, journal)| journal.handed());
+        let prompt = format!("{}\n\n{}", self.prompt(&is.id), words::renew(&is.id, range, words, flaw, handed));
         // Метку мог снять агент: новая сессия не слабее прежней.
         let level = Level::of(is).max(self.begun(&is.id));
         // Две сессии правили бы одну рабочую копию: новая — только после конца прежней.

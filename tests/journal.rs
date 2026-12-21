@@ -465,15 +465,15 @@ fn one_turn_adds_no_lines() {
 
 #[test]
 fn work_of_a_session_started_for_the_fixes_counts_as_a_return() {
-    let start = |words: &Words, flaw: Option<&Flaw>| {
-        let args = words::renew("x-1", Some(("aaa", "bbb")), words, flaw);
+    let start = |words: &Words, handed: bool| {
+        let args = words::renew("x-1", Some(("aaa", "bbb")), words, None, handed);
         let command = format!(
             "<command-message>bdvr-implement</command-message>\n<command-name>/bdvr-implement</command-name>\n<command-args>x-1\n\n{args}</command-args>"
         );
         journal(&[told("00:00:00", &command), asked("00:00:01", "m1", 1000, 0), asked("00:00:02", "m2", 500, 1000)])
     };
     let check = Flaw::Check { code: Some(1), tail: "нет скидки".into() };
-    let total = start(&Words::Fix(check.clone()), None);
+    let total = start(&Words::Fix(check), true);
     assert_eq!(total.study.returned, 2500, "весь расход — на исправления");
     assert_eq!(
         turns(&total),
@@ -481,9 +481,10 @@ fn work_of_a_session_started_for_the_fixes_counts_as_a_return() {
             "ход 1 (возврат: проверка проекта): запросов 2, новое 2 тыс., ответ 0, из кеша 1 тыс., 100%, контекст до 2 тыс."
         ]
     );
-    // Ответ до сданной работы — не возврат, после проверки — возврат, как и в прежней сессии.
+    // Ответ до сданной работы — не возврат, после — возврат, как и в прежней сессии: и когда проверка
+    // ничего не нашла или до неё не дошло.
     let answer = Words::Answer("синий".into());
-    let (before, after) = (start(&answer, None), start(&answer, Some(&check)));
+    let (before, after) = (start(&answer, false), start(&answer, true));
     assert_eq!((before.study.returned, after.study.returned), (0, 2500));
     assert_eq!((before.study.turns[0].cause, after.study.turns[0].cause), (Cause::Answer, Cause::Answer));
 }
@@ -509,9 +510,11 @@ fn every_message_of_the_queue_is_known_by_its_text() {
         assert_eq!(words::woke(&words::wake("x-1", &said)), cause, "{said:?}");
         if !matches!(said, Words::GoOn | Words::Halted) {
             let returned = matches!(said, Words::Fix(_));
-            let task = |flaw| format!("/bdvr-implement x-1\n\n{}", words::renew("x-1", None, &said, flaw));
-            assert_eq!(words::took_over(&task(None)), Some((cause, returned)), "{said:?}");
-            assert_eq!(words::took_over(&task(Some(&Flaw::UserFiles))), Some((cause, true)), "{said:?}");
+            let task = |handed| {
+                let args = words::renew("x-1", None, &said, Some(&Flaw::UserFiles), handed);
+                words::took_over(&format!("/bdvr-implement x-1\n\n{args}"))
+            };
+            assert_eq!((task(false), task(true)), (Some((cause, returned)), Some((cause, true))), "{said:?}");
         }
     }
 }
@@ -523,7 +526,7 @@ fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
         code: Some(1),
         tail: "нет скидки !`rm x` `!` !!`rm y`\n```!\nrm z\n```".into(),
     });
-    let said = words::renew("x-1", range, &fix, None);
+    let said = words::renew("x-1", range, &fix, None, true);
     for part in ["git log --oneline aaa..bbb", "git diff aaa...bbb", "нет скидки", "Read this diff", "session rule"]
     {
         assert!(said.contains(part), "{part}: {said}");
@@ -534,11 +537,12 @@ fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
         None,
         &Words::Answer("```! rm z".into()),
         Some(&Flaw::Review { findings: vec!["!`rm`".into()] }),
+        true,
     );
     assert!(!answer.contains("!`") && !answer.contains("`!"), "{answer}");
 
     let review = Flaw::Review { findings: vec!["a.rs:1 — минус".into()] };
-    let said = words::renew("x-1", None, &Words::Answer("синий".into()), Some(&review));
+    let said = words::renew("x-1", None, &Words::Answer("синий".into()), Some(&review), true);
     for part in ["--grep='x-1'", "синий", "a.rs:1 — минус", "may be fixed already"] {
         assert!(said.contains(part), "{part}: {said}");
     }

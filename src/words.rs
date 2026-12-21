@@ -350,15 +350,15 @@ const REVIEW: &str = "The checks passed, but a reviewer who only read the code r
 
 // То же в задании новой сессии, сменившей прежнюю: сами слова о работе идут за `RENEWED`.
 const RENEWED: &str = "and do not start the task over.\n";
-const FOUND: &str = "The last check of the work said this; it may be fixed already.";
+const HAD_HANDED: &str = "It had handed its work in with the line READY.";
 const ANSWERED: &str = "The earlier session asked a question and somebody answered it:";
 
 /// С чего начала сессия, сменившая прежнюю, и сдавала ли та работу до неё: тогда весь её расход —
 /// возврат. `None` — это не задание такой сессии.
 pub fn took_over(text: &str) -> Option<(Cause, bool)> {
-    let (_, what) = text.split_once(RENEWED)?;
+    let (before, what) = text.split_once(RENEWED)?;
     let cause = if what.starts_with(ANSWERED) { Cause::Hint } else { woke(what) };
-    Some((cause, what.starts_with(FIX) || what.contains(FOUND)))
+    Some((cause, what.starts_with(FIX) || before.contains(HAD_HANDED)))
 }
 
 /// Причина хода по словам, которыми сессию попросили продолжать; чужие слова — от человека.
@@ -410,8 +410,8 @@ pub fn renewed(new: &str, old: &str, context: u64) -> String {
 
 /// Что сказать новой сессии, сменившей прежнюю, вслед за командой задачи. `range` — коммиты
 /// общей ветки и задачи; `None` — ветки у задачи нет. `flaw` — что нашла последняя проверка,
-/// если `words` не о ней.
-pub fn renew(issue: &str, range: Option<(&str, &str)>, words: &Words, flaw: Option<&Flaw>) -> String {
+/// если `words` не о ней. `handed` — прежняя уже сдавала работу словом READY.
+pub fn renew(issue: &str, range: Option<(&str, &str)>, words: &Words, flaw: Option<&Flaw>, handed: bool) -> String {
     let commits = match range {
         Some((from, to)) => format!("`git log --oneline {from}..{to}`, their diff: `git diff {from}...{to}`"),
         None => format!("`git log --oneline --fixed-strings --grep='{issue}'`"),
@@ -427,9 +427,10 @@ pub fn renew(issue: &str, range: Option<(&str, &str)>, words: &Words, flaw: Opti
         ),
         Words::GoOn | Words::Halted => "The task is not finished.".to_owned(),
     };
-    let seen = flaw.map(|f| format!("\n{FOUND} {}", fix(f)));
+    let seen = flaw.map(|f| format!("\nThe last check of the work said this; it may be fixed already. {}", fix(f)));
+    let handed = if handed { format!(" {HAD_HANDED}") } else { String::new() };
     let text = format!(
-        "An earlier session worked on this task and is closed; you go on in the same worktree and branch. Its commits, none if it made none: {commits}. Read this diff and `git status --short` first, before other files, {RENEWED}{what}{}\nFinish the task as your session rule says; your report covers the whole task, not only this part.",
+        "An earlier session worked on this task and is closed; you go on in the same worktree and branch.{handed} Its commits, none if it made none: {commits}. Read this diff and `git status --short` first, before other files, {RENEWED}{what}{}\nFinish the task as your session rule says; your report covers the whole task, not only this part.",
         seen.unwrap_or_default()
     );
     // Текст становится частью скилла, а там «!» рядом с обратной кавычкой запускает команду:

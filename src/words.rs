@@ -419,8 +419,9 @@ pub fn renew(issue: &str, range: Option<(&str, &str)>, words: &Words, flaw: Opti
         "An earlier session worked on this task and is closed; you go on in the same worktree and branch. Its commits, none if it made none: {commits}. Read this diff and `git status --short` first, before other files, and do not start the task over.\n{what}{}\nFinish the task as your session rule says; your report covers the whole task, not only this part.",
         seen.unwrap_or_default()
     );
-    // Текст становится частью скилла, а там «!» перед обратной кавычкой запускает команду.
-    text.replace("!`", "! `")
+    // Текст становится частью скилла, а там «!» рядом с обратной кавычкой запускает команду:
+    // перед ней — в строке, после трёх — целым блоком. Пробел мог бы блоку не помешать.
+    text.replace("!`", "(!)`").replace("`!", "`(!)")
 }
 
 /// Что агенту исправить.

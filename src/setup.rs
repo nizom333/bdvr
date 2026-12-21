@@ -77,7 +77,6 @@ pub enum Kind {
     NoVerify,
     Shout,
     NoProgram,
-    NoBdv,
     OldSkills,
     GateLoose,
     Drafts,
@@ -133,8 +132,7 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
         // Anthropic от 16.12.2026. Без скилла verify сессии нечем проверить работу запуском.
         Kind::TrackerManual | Kind::LongLine | Kind::Shout | Kind::NoVerify => Level::Fix,
         // Очередь пока вызывает прежний скилл, поэтому свои скиллы — к сведению.
-        // Очередь обходится без `bdv`: он нужен скиллам нарезки, которые пишут приёмочные проверки.
-        Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills | Kind::NoBdv => Level::Note,
+        Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills => Level::Note,
     }
 }
 
@@ -335,14 +333,6 @@ pub fn environment(account: &Path) -> Vec<Finding> {
                 "установите её и проверьте PATH",
             ));
         }
-    }
-    if !on_path("bdv") {
-        out.push(found(
-            Kind::NoBdv,
-            1.0,
-            "не найден bdv: без него скиллы нарезки не запишут приёмочные проверки".into(),
-            "очередь работает и так; установите bdv, когда будете нарезать задачи скиллами",
-        ));
     }
     let stale: Vec<&str> = SKILLS
         .iter()

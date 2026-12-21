@@ -23,7 +23,7 @@ Done when no decision is left that you would make for the user silently.
 
 ## 3. Write the spec
 
-Show it to the user; after a yes, create it with `bdv spec "<title>" --name <word> --body-file -`.
+Show it to the user; after a yes, create it with `bdvr spec "<title>" --name <word> --body-file -`.
 
 ```markdown
 ## What will work

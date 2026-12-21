@@ -10,7 +10,7 @@ Task: $ARGUMENTS
 
 The session that builds a task tests what it understood, so it cannot see its own misreading. You write the checks now, from the task's acceptance criteria, before any code. The queue runs them before the merge.
 
-Skip a task that is `complexity:simple` without `risk:high`, a refactoring covered by existing tests, or something judged by eye (layout, wording). A `risk:high` task gets checks whatever its complexity, and among them the request that must be refused (someone else's token, a repeated payment, a missing sign-in). `bdv accept --help` is the source of truth for the command.
+Skip a task that is `complexity:simple` without `risk:high`, a refactoring covered by existing tests, or something judged by eye (layout, wording). A `risk:high` task gets checks whatever its complexity, and among them the request that must be refused (someone else's token, a repeated payment, a missing sign-in). `bdvr accept --help` is the source of truth for the command.
 
 ## 1. Choose what to check
 
@@ -30,12 +30,12 @@ A check is an sh script run in the task's folder with the project's own tools:
 - It must run in a fresh worktree of the project, where only committed files exist.
 
 ```sh
-bdv accept add <id> --what "a second use of a coupon is refused" <<'SH'
+bdvr accept add <id> --what "a second use of a coupon is refused" <<'SH'
 out=$(php artisan cart:apply SALE10 SALE10 2>&1) || exit 2
 echo "$out" | grep -q "already used" || { echo "got: $out"; exit 1; }
 SH
 ```
 
-`add` runs the check at once and keeps it only if it exits with 1. "Proves nothing": it already passes, so it checks no new behaviour. "Broken": read the output it shows and fix the script; if the project cannot run here at all, say so to the user instead of adding a check that cannot run.
+`add` runs the check at once and keeps it only if it exits with 1. It then prints the end of the check's output: read it and make sure the check failed because the behaviour is missing, not because of its own mistake (a wrong request, data prepared outside the organisation's scope, a typo). Where you can, put into the check one case that already works today: if that case fails too, the check is broken. "Proves nothing": it already passes, so it checks no new behaviour. "Broken": read the output it shows and fix the script; if the project cannot run here at all, say so to the user instead of adding a check that cannot run.
 
-Done when `bdv accept list <id>` shows a check for every criterion a command can decide.
+Done when `bdvr accept list <id>` shows a check for every criterion a command can decide.

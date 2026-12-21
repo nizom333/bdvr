@@ -28,7 +28,7 @@ Ask what to merge. Create the tasks once the user agrees.
 
 ## 2. Create
 
-`bdv rules show` first: its layout, steps and complexity labels win over this file. The body of each task:
+The task rules in the project's AGENTS.md, if it has them, win over this file. The body of each task:
 
 ```markdown
 ## What to build
@@ -51,4 +51,4 @@ Ask what to merge. Create the tasks once the user agrees.
 
 You know the code and have not seen the solution: the right moment to say how each task will be accepted. For every task that is not `complexity:simple`, and for every `risk:high` task, read `${CLAUDE_SKILL_DIR}/../bdvr-checks/SKILL.md` and write its acceptance checks; in that file `$ARGUMENTS` is the task you write them for.
 
-Done when `bdv check` exits with code 0, every task has `Where to look`, and `bdv accept list` shows the tasks that got checks.
+Done when every task has acceptance criteria, `Where to look` and its complexity label, and `bdvr accept list` shows the tasks that got checks.

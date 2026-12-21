@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 Task: $ARGUMENTS
 
-The session rule (system prompt) says where to work, which tests to run and how to finish: it wins over this file. Under a queue the rule ends your work at a commit and the word READY; the queue then checks, merges and closes. Without a rule: work on the current branch, run the tests of your part, commit, run `bdv accept run <id>` (the task's acceptance checks; exit code 3: fix and run again, 4: ask the user), then `bd close <id>`.
+The session rule (system prompt) says where to work, which tests to run and how to finish: it wins over this file. Under a queue the rule ends your work at a commit and the word READY; the queue then checks, merges and closes. Without a rule: work on the current branch, run the tests of your part, commit, run `bdvr accept run <id>` (the task's acceptance checks; exit code 3: fix and run again, 4: ask the user), then `bd close <id>`.
 
 Everything you print stays in the context and is paid for again on every later request. Read narrowly, and keep command output out of the conversation.
 
@@ -52,7 +52,7 @@ Give the second command a Bash timeout of 250000 and repeat it until the log end
 
 Done when, for every acceptance criterion, you can name the command whose output shows it. The criteria name the awkward cases (empty, repeated, someone else's access); those count too.
 
-Something fails: fix it here, in this session, which already holds the code. The task's acceptance checks were written before your code, and you do not read or edit them. Under a queue it runs them after READY and sends a failure back to you; without a queue, run `bdv accept run <id>` before `bd close` (exit code 3: fix and run again, 4: a person decides). The same thing fails three times: stop guessing, record what you tried as a `QUESTION:` comment.
+Something fails: fix it here, in this session, which already holds the code. The task's acceptance checks were written before your code, and you do not read or edit them. Under a queue it runs them after READY and sends a failure back to you; without a queue, run `bdvr accept run <id>` before `bd close` (exit code 3: fix and run again, 4: a person decides). The same thing fails three times: stop guessing, record what you tried as a `QUESTION:` comment.
 
 ## 4. Hand over
 

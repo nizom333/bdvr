@@ -150,7 +150,9 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::NewCode { files } => format!("новый код общей ветки менял те же файлы: {files}"),
         Flaw::Moved { files } if files.is_empty() => "работа изменилась, пока шла проверка".into(),
         Flaw::Moved { files } => format!("пока шла проверка, появились файлы\n{files}"),
-        Flaw::TestsCut { tests } => format!("тестов стало меньше\n{}", tests.join("\n")),
+        Flaw::TestsCut { tests } => {
+            format!("тестов стало меньше или изменены настройки проверок\n{}", tests.join("\n"))
+        }
         Flaw::Check { code: None, .. } => "проверка проекта не уложилась в 20 минут".into(),
         Flaw::Check { code: Some(code), tail } if *code > 128 => {
             let how = match code - 128 {

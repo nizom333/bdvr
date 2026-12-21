@@ -190,11 +190,19 @@ impl Work {
         Ok(self.git(at, &["status", "--porcelain"])?.trim_end().to_owned())
     }
 
-    /// Какие тесты задача удалила или пропустила; пусто — никаких.
+    /// Какие тесты задача удалила или пропустила и какие настройки проверок изменила; пусто — ничего.
     pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<String>> {
         let range = format!("{}..{}", tips.into, tips.task);
         let mut cut = Vec::new();
         for (kind, old, new) in &self.changed(&range)? {
+            // Строка без подробностей: согласие сверяется по ней целиком.
+            // Обе стороны переименования: git сам решает, что на что похоже, и может выдать новый файл
+            // настроек за переезд того, на чей уход человек уже согласился.
+            for path in [Some(old), (new != old).then_some(new)].into_iter().flatten() {
+                if is_settings(path) {
+                    cut.push(format!("{path}: изменены настройки проверок"));
+                }
+            }
             if kind == "D" && is_test(old) {
                 cut.push(format!("{old}: файл удалён"));
             } else if kind.starts_with('R') && is_test(old) && !still_test(old, new) {
@@ -479,6 +487,25 @@ fn clone(from: &Path, to: &Path) -> Result<()> {
         timeout: Duration::from_secs(120),
     })
     .map(drop)
+}
+
+/// Настраивает ли файл тесты, линтер или CI: ослабив их, упавшую проверку «чинят» без кода.
+fn is_settings(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let names = [
+        "phpunit.xml",
+        "phpunit.xml.dist",
+        "phpstan.neon",
+        "phpstan.neon.dist",
+        "pint.json",
+        "pytest.ini",
+        "tox.ini",
+        "clippy.toml",
+        "rustfmt.toml",
+        ".golangci.yml",
+    ];
+    let starts = [".eslintrc", "eslint.config.", "vitest.config.", "jest.config.", "playwright.config."];
+    path.starts_with(".github/workflows/") || names.contains(&name) || starts.iter().any(|s| name.starts_with(s))
 }
 
 /// Выключает ли строка тест.

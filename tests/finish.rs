@@ -363,6 +363,79 @@ fn guard_counts_tests_inside_a_file_and_knows_more_ways_to_skip() {
 }
 
 #[test]
+fn changed_check_settings_need_a_persons_word() {
+    let p = Project::new();
+    p.shared(&[
+        ("phpunit.xml", "<phpunit/>\n"),
+        ("web/.eslintrc.json", "{}\n"),
+        ("pytest.ini", "[pytest]\n"),
+        (".github/workflows/ci.yml", "on: push\n"),
+    ]);
+    let at = p.task(&[("phpunit.xml", "<phpunit colors=\"true\"/>\n"), ("app/tox.ini", "[tox]\n")]);
+    fs::remove_file(at.join("web/.eslintrc.json")).unwrap();
+    git(&at, &["mv", "pytest.ini", "old.ini"]);
+    git(&at, &["mv", ".github/workflows/ci.yml", ".github/ci.yml.off"]);
+    fs::remove_file(at.join("tests/a_test.sh")).unwrap();
+    p.commit(&at, &[]);
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    let agreed = tests.clone();
+    tests.sort();
+    let mut want = vec![
+        ".github/workflows/ci.yml: изменены настройки проверок",
+        "app/tox.ini: изменены настройки проверок",
+        "phpunit.xml: изменены настройки проверок",
+        "pytest.ini: изменены настройки проверок",
+        "tests/a_test.sh: файл удалён",
+        "web/.eslintrc.json: изменены настройки проверок",
+    ];
+    want.sort_unstable();
+    assert_eq!(tests, want);
+    // Согласие — на эти файлы, а не на настройки вообще.
+    p.commit(&at, &[("pint.json", "{}\n")]);
+    let more = "pint.json: изменены настройки проверок".to_owned();
+    assert_eq!(p.finish_with(&agreed), Err(Flaw::TestsCut { tests: vec![more.clone()] }));
+    assert_eq!(p.finish_with(&[agreed, vec![more]].concat()), Ok(()));
+}
+
+#[test]
+fn every_known_settings_name_is_guarded_and_cannot_be_hidden() {
+    let p = Project::new();
+    let settings = [
+        "phpunit.xml.dist",
+        "phpstan.neon",
+        "phpstan.neon.dist",
+        "clippy.toml",
+        "rustfmt.toml",
+        ".golangci.yml",
+        "eslint.config.mjs",
+        "a/b/vitest.config.ts",
+        "jest.config.js",
+        "playwright.config.ts",
+        ".github/workflows/nested/x.sh",
+    ];
+    let mut files: Vec<(&str, &str)> = settings.iter().map(|f| (*f, "x\n")).collect();
+    files.push((".gitattributes", "* -diff\n"));
+    p.task(&files);
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    tests.sort();
+    let mut want: Vec<String> = settings.iter().map(|f| format!("{f}: изменены настройки проверок")).collect();
+    want.sort();
+    assert_eq!(tests, want);
+}
+
+#[test]
+fn similar_names_are_not_check_settings() {
+    let p = Project::new();
+    p.task(&[
+        ("docs/phpunit.xml.md", "x\n"),
+        ("app/phpunit.php", "x\n"),
+        ("notes/clippy.toml.bak", "x\n"),
+        ("src/workflows/ci.yml", "x\n"),
+    ]);
+    assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
 fn cut_tests_cannot_be_hidden() {
     let p = Project::new();
     p.shared(&[

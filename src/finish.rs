@@ -257,9 +257,17 @@ impl Finish {
     fn untouched(&self, out: &dyn Outside) -> Result<(), Flaw> {
         let Some(sealed) = &self.git else { return Ok(()) };
         let now = work::git_prints(&self.project)?;
-        let names = accept::differ(sealed, &now);
+        let mut names = Vec::new();
+        for name in accept::differ(sealed, &now) {
+            // Хуки под git меняет и сама очередь, вливая соседнюю задачу.
+            if !self.work.as_ref().map_or(Ok(false), |w| w.merged(&name))? {
+                names.push(name);
+            }
+        }
         if !names.is_empty() {
-            let mark = format!("git {}", accept::mark(&now));
+            // Только о названных файлах: чужое слияние не должно отменять согласие.
+            let said = names.iter().map(|n| (n.clone(), now.get(n).cloned().unwrap_or_default())).collect();
+            let mark = format!("git {}", accept::mark(&said));
             if !self.agreed.contains(&mark) {
                 return Err(Flaw::GitChanged { names, mark });
             }

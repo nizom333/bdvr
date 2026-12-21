@@ -512,6 +512,37 @@ impl Work {
         }
     }
 
+    /// Корень копии, в которой лежит проект.
+    fn root(&self) -> Result<PathBuf> {
+        Ok(self.git(&self.project, &["rev-parse", "--show-toplevel"])?.trim_end_matches('\n').into())
+    }
+
+    /// Такой ли файл папки хуков, каким он стал в общей ветке. Тогда в папку человека его принесло
+    /// слияние очереди: эта работа прошла проверки и есть в diff. `name` — имя из `git_prints`.
+    pub fn merged(&self, name: &str) -> Result<bool> {
+        if name.starts_with(".git/") || name == "core.hooksPath" {
+            return Ok(false);
+        }
+        let root = self.root()?;
+        let path: PathBuf = root.join(name).components().collect();
+        let Ok(inner) = path.strip_prefix(&root) else { return Ok(false) };
+        let inner = inner.display().to_string();
+        let entry =
+            self.git(&self.project, &["--literal-pathspecs", "ls-tree", "--full-tree", &self.tip()?, "--", &inner])?;
+        let Ok(found) = path.symlink_metadata() else {
+            // Нет и в общей ветке, но прежде был: его удалило слияние.
+            let args = ["log", "--no-show-signature", "-1", "--format=%H", &self.tip()?, "--", &inner];
+            return Ok(entry.is_empty() && !self.git(&root, &args)?.is_empty());
+        };
+        if !found.is_file() {
+            return Ok(false);
+        }
+        let mode = if found.permissions().mode() & 0o100 != 0 { "100755" } else { "100644" };
+        // Без фильтров: они — команды из настроек, а их ещё не приняли.
+        let blob = self.git(&self.project, &["hash-object", "--no-filters", "--", &path.display().to_string()])?;
+        Ok(entry.starts_with(&format!("{mode} blob {}\t", blob.trim())))
+    }
+
     /// Вопрос, на который git отвечает кодом: 0 — да, 1 — нет.
     fn ask(&self, at: &Path, args: &[&str]) -> Result<bool> {
         let done = self.raw(at, args)?;
@@ -561,8 +592,8 @@ pub fn git_prints(project: &Path) -> Result<Prints> {
     if let Some(dir) = work.hooks_path()? {
         // Само значение — чтобы заметить, что хуки увели в другую папку.
         prints.insert("core.hooksPath".to_owned(), dir.clone());
-        // Относительный путь git считает от корня копии; человек коммитит в основной.
-        let at = project.join(&dir);
+        // Относительный путь git считает от корня копии, а проект бывает её подпапкой.
+        let at = work.root()?.join(&dir);
         let holds = |at: PathBuf| project.canonicalize().is_ok_and(|p| p.starts_with(at));
         if dir.is_empty() {
         } else if at.canonicalize().is_ok_and(holds) {

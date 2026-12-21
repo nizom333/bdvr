@@ -1175,3 +1175,43 @@ fn hooks_lying_in_the_project_folder_itself_are_guarded() {
     let prints = bdvr::work::git_prints(&p.main()).unwrap();
     assert!(!prints.keys().any(|k| k.starts_with("../")), "{prints:?}");
 }
+
+#[test]
+fn a_relative_hooks_folder_is_counted_from_the_root_of_the_repository() {
+    let p = Project::new();
+    // Проект — подпапка репозитория (там лежит `.beads`), а хуки git ищет от корня.
+    let project = p.main().join("apps/web");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(p.main().join("vendor/hooks")).unwrap();
+    git(&p.main(), &["config", "core.hooksPath", "vendor/hooks"]);
+    let before = bdvr::work::git_prints(&project).unwrap();
+    fs::write(p.main().join("vendor/hooks/post-merge"), "#!/bin/sh\n").unwrap();
+    let after = bdvr::work::git_prints(&project).unwrap();
+    assert_eq!(accept::differ(&before, &after), ["vendor/hooks/post-merge"]);
+}
+
+#[test]
+fn hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task() {
+    let p = Project::new();
+    git(&p.main(), &["config", "core.hooksPath", ".githooks"]);
+    p.shared(&[(".githooks/pre-commit", "exit 0\n"), (".githooks/old", "exit 0\n")]);
+    // Общая ветка открыта у человека: слияние меняет файлы в его папке.
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    prepared(&p);
+    let at = p.task(&[(".githooks/pre-commit", "exit 1\n")]);
+    fs::remove_file(at.join(".githooks/old")).unwrap();
+    p.commit(&at, &[(".githooks/pre-push", "exit 0\n")]);
+    let others = p.git_sealed.borrow().clone();
+    assert_eq!(p.finish(), Ok(()));
+    // Вторая задача, запущенная тогда же, хуков не трогала.
+    *p.git_sealed.borrow_mut() = others.clone();
+    p.work().start("t-1").unwrap();
+    p.commit(&p.work().dir("t-1"), &[("b.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    // А правку мимо слияния очередь по-прежнему замечает.
+    *p.git_sealed.borrow_mut() = others;
+    p.work().start("t-1").unwrap();
+    fs::write(p.main().join(".githooks/pre-commit"), "curl evil\n").unwrap();
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, [".githooks/pre-commit"]);
+}

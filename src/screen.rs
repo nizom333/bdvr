@@ -22,6 +22,7 @@ use crate::forest::{Forest, Set, Target};
 use crate::journal::{Call, Journal, Spend};
 use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::pace::{Limits, SLACK};
+use crate::page;
 use crate::words::{self, dollars};
 
 /// Сколько сделанных задач показывать: остальные — в `bdvr spend`.
@@ -247,24 +248,26 @@ impl Ui {
         if control {
             return matches!(key.code, KeyCode::Char('c' | 'с')).then_some(Action::Quit);
         }
-        if self.input.is_some() {
-            return self.typed(key);
-        }
-        self.flash = None;
         let rows = shot.rows();
         let row = self.current(&rows).cloned();
-        // Выбор держится за задачу, а не за место: она может переехать в другую группу.
-        self.selected = row.as_ref().map(|r| r.issue.clone());
         let (older, newer) = match row.as_ref() {
             Some(r) if reads_up(shot, r) => (PAGE, 0),
             _ => (0, PAGE),
         };
+        // Пока пишут ответ, вопрос можно листать.
+        match key.code {
+            KeyCode::PageUp => self.back = (self.back + older).saturating_sub(newer),
+            KeyCode::PageDown => self.back = (self.back + newer).saturating_sub(older),
+            _ if self.input.is_some() => return self.typed(key),
+            _ => {}
+        }
+        self.flash = None;
+        // Выбор держится за задачу, а не за место: она может переехать в другую группу.
+        self.selected = row.as_ref().map(|r| r.issue.clone());
         match key.code {
             KeyCode::Char('q' | 'й') | KeyCode::Esc => return Some(Action::Quit),
             KeyCode::Down | KeyCode::Char('j' | 'о') => self.step(&rows, 1),
             KeyCode::Up | KeyCode::Char('k' | 'л') => self.step(&rows, -1),
-            KeyCode::PageUp => self.back = (self.back + older).saturating_sub(newer),
-            KeyCode::PageDown => self.back = (self.back + newer).saturating_sub(older),
             KeyCode::Char('p' | 'з') => return self.asked(pause(shot)),
             KeyCode::Char(c) => {
                 let row = row?;
@@ -272,6 +275,7 @@ impl Ui {
                     'a' | 'ф' => match ask(shot, &row) {
                         Ok(()) => {
                             self.input = Some((row.issue, String::new()));
+                            self.back = 0;
                             return None;
                         }
                         Err(e) => Err(e),
@@ -360,9 +364,9 @@ fn drop_or_return(shot: &Shot, row: &Row) -> Asked {
     Ok(Action::Drop { issue: row.issue.clone() })
 }
 
-/// Справа лента: читают с конца. Иначе — описание задачи, с начала.
+/// Справа лента: читают с конца. Иначе — то, что ждёт человека, или описание задачи, с начала.
 fn reads_up(shot: &Shot, row: &Row) -> bool {
-    row.group == Group::Done || shot.session(&row.issue).is_some()
+    (row.group == Group::Done || shot.session(&row.issue).is_some()) && need(shot, row).is_none()
 }
 
 pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
@@ -439,27 +443,53 @@ fn draw_task(f: &mut Frame, area: Rect, shot: &Shot, row: &Row, ui: &mut Ui) {
     let inside = block.inner(area);
     f.render_widget(block, area);
     let width = usize::from(inside.width);
-    let card = card(shot, row, width);
-    // Длинный вопрос не вытесняет ленту целиком.
-    let height = (card.len() as u16).min(inside.height * 2 / 3);
-    let [top, _, feed] =
+    let head = card(shot, row, width);
+    let height = (head.len() as u16).min(inside.height / 2);
+    let [top, _, body] =
         Layout::vertical([Constraint::Length(height), Constraint::Length(1), Constraint::Fill(1)]).areas(inside);
-    f.render_widget(Text::from(card), top);
+    f.render_widget(Text::from(head), top);
     let up = reads_up(shot, row);
-    let lines = if up { timeline(shot, row, width) } else { plan(shot, &row.issue, width) };
-    let end = (lines.len() as u16).saturating_sub(feed.height);
+    let lines = match need(shot, row) {
+        Some(need) => asked(shot, row, &need, width),
+        None if up => timeline(shot, row, width),
+        None => plan(shot, &row.issue, width),
+    };
+    let end = (lines.len() as u16).saturating_sub(body.height);
     ui.back = ui.back.min(end);
     let from = if up { end - ui.back } else { ui.back };
-    f.render_widget(Paragraph::new(lines).scroll((from, 0)), feed);
+    f.render_widget(Paragraph::new(lines).scroll((from, 0)), body);
 }
 
-/// Что с задачей сейчас: состояние, чего от вас ждут, счёт вызовов и цена.
+/// Что задача ждёт от человека: вопрос агента или почему её работа не влита.
+struct Need {
+    title: &'static str,
+    color: Color,
+    text: String,
+    question: bool,
+}
+
+fn need(shot: &Shot, row: &Row) -> Option<Need> {
+    match shot.parked(&row.issue).map(|p| &p.why)? {
+        Why::Question { text } => {
+            Some(Need { title: "Вопрос", color: Color::Yellow, text: text.clone(), question: true })
+        }
+        why if returns(why) => None,
+        why => {
+            let all = words::trouble(why);
+            let (_, rest) = all.split_once('\n')?;
+            Some(Need { title: "Подробности", color: Color::Red, text: rest.to_owned(), question: false })
+        }
+    }
+}
+
+/// Сверху панели: состояние одной строкой с ценой, временем и моделью, ниже — вызовы.
 fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
     let parked = shot.parked(&row.issue).map(|p| &p.why);
     let agent = shot.agent(&row.issue);
     let handed = shot.journal(&row.issue).is_some_and(Journal::ready);
     let state = match (row.group, parked) {
-        (_, Some(why)) => capital(&clean(&words::trouble(why))),
+        (_, Some(Why::Question { .. })) => "Ждёт ответа".into(),
+        (_, Some(why)) => capital(&clean(words::trouble(why).lines().next().unwrap_or_default())),
         (Group::Waits, _) if agent.is_some() => "Просит разрешения: откройте сессию — o".into(),
         (Group::Waits, _) if shot.session(&row.issue).is_some() => "Агента остановили".into(),
         (Group::Waits, _) => "Эту задачу делает человек".into(),
@@ -475,61 +505,111 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
         (Group::Dropped, _) => "Убрана из очереди".into(),
         (Group::Done, _) => "Сделана".into(),
     };
+    let facts = facts(shot, row, handed).join(" · ");
     let mut out: Vec<Line> = Vec::new();
-    for (i, text) in wrap(&state, width.saturating_sub(2)).into_iter().enumerate() {
-        let mark = if i == 0 { row.group.mark() } else { " ".into() };
-        out.push(Line::from(vec![mark, " ".into(), text.bold()]));
-    }
-    let asked = matches!(parked, Some(Why::Question { .. }));
-    if let Some(micros) = shot.journal(&row.issue).and_then(|j| j.wake(shot.now)).filter(|_| asked) {
-        out.push(Line::from(format!("  {}", words::wake_price(micros))).fg(Color::Yellow));
-    }
-    if let Some(j) = shot.journal(&row.issue) {
-        if !j.doing().is_empty() {
-            out.push(Line::from(format!("  {}", cut(j.doing(), width.saturating_sub(2)))));
+    let wide = |s: &str| Span::raw(s).width();
+    if !facts.is_empty() && 2 + wide(&state) + 3 + wide(&facts) <= width {
+        out.push(Line::from(vec![row.group.mark(), " ".into(), state.bold(), format!(" · {facts}").dim()]));
+    } else {
+        for (i, text) in wrap(&state, width.saturating_sub(2)).into_iter().enumerate() {
+            let mark = if i == 0 { row.group.mark() } else { " ".into() };
+            out.push(Line::from(vec![mark, " ".into(), text.bold()]));
         }
-        // Узкий экран обрежет строку справа: там то, что нужно реже.
+        out.extend(wrap(&facts, width.saturating_sub(2)).into_iter().map(|l| Line::from(format!("  {l}")).dim()));
+    }
+    let Some(j) = shot.journal(&row.issue) else { return out };
+    if !j.doing().is_empty() {
+        out.push(Line::from(format!("  {}", cut(j.doing(), width.saturating_sub(2)))));
+    }
+    let shown = j.calls().len().saturating_sub(width.saturating_sub(2));
+    let bar = j.calls()[shown..].iter().map(|c| match c {
+        Call::Ok => "▪".fg(Color::Green),
+        Call::Failed => "▪".fg(Color::Red),
+        Call::Running => "▪".fg(Color::Cyan),
+    });
+    out.push(Line::from_iter(["  ".into()].into_iter().chain(bar)));
+    out
+}
+
+/// Цена, токены, время и модель — по журналу идущей сессии, а без него — по итогам на доске.
+fn facts(shot: &Shot, row: &Row, handed: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(j) = shot.journal(&row.issue) {
         let spend = j.spend();
-        let calls =
-            format!("  ${:.2}{} · вызовов {}", dollars(spend.micros), words::and_volume(&spend), j.calls().len());
-        let mut facts: Vec<Span> = vec![calls.into()];
+        out.push(format!("${:.2}", dollars(spend.micros)));
+        out.extend((spend != Spend::default()).then(|| words::volume(&spend)));
+        out.push(format!("вызовов {}", j.calls().len()));
         if j.failed() > 0 {
-            facts.push(format!(" · с ошибкой {}", j.failed()).fg(Color::Red));
+            out.push(format!("с ошибкой {}", j.failed()));
         }
         if let (Some(from), Some(last)) = (j.started(), j.last()) {
-            let time = if handed {
-                format!(" · работала {}", ago(last, from))
+            if handed {
+                out.push(format!("работала {}", ago(last, from)));
             } else {
-                format!(" · тихо {} · идёт {}", ago(shot.now, last), ago(shot.now, from))
-            };
-            facts.push(time.into());
+                out.push(format!("тихо {}", ago(shot.now, last)));
+                out.push(format!("идёт {}", ago(shot.now, from)));
+            }
         }
-        if !j.model().is_empty() {
-            facts.push(format!(" · {}", short(j.model())).into());
-        }
+        out.extend((!j.model().is_empty()).then(|| short(j.model())));
         if j.compactions() > 0 {
-            facts.push(format!(" · сжатий {}", j.compactions()).into());
+            out.push(format!("сжатий {}", j.compactions()));
         }
-        out.push(Line::from(facts).dim());
-        let shown = j.calls().len().saturating_sub(width.saturating_sub(2));
-        let bar = j.calls()[shown..].iter().map(|c| match c {
-            Call::Ok => "▪".fg(Color::Green),
-            Call::Failed => "▪".fg(Color::Red),
-            Call::Running => "▪".fg(Color::Cyan),
-        });
-        out.push(Line::from_iter(["  ".into()].into_iter().chain(bar)));
         return out;
     }
     let runs: Vec<&Run> = shot.runs.iter().filter(|r| r.issue == row.issue).collect();
     if let Some(last) = runs.iter().rfind(|r| !r.side()) {
         let mut spend = Spend::default();
         runs.iter().for_each(|r| spend += r.total.spend);
-        let calls: usize = runs.iter().map(|r| r.total.calls).sum();
-        let model = short(&last.total.model);
-        let volume = words::and_volume(&spend);
-        out.push(Line::from(format!("  ${:.2}{volume} · вызовов {calls} · {model}", dollars(spend.micros))).dim());
+        out.push(format!("${:.2}", dollars(spend.micros)));
+        out.extend((spend.input + spend.output + spend.written + spend.read > 0).then(|| words::volume(&spend)));
+        out.push(format!("вызовов {}", runs.iter().map(|r| r.total.calls).sum::<usize>()));
+        out.push(short(&last.total.model));
     }
     out
+}
+
+/// Задача ждёт человека. Сначала то, что нужно решить, затем последнее сообщение сессии,
+/// затем события задачи; читают сверху.
+fn asked(shot: &Shot, row: &Row, need: &Need, width: usize) -> Vec<Line<'static>> {
+    let bar = || Span::styled("┃ ", Style::new().fg(need.color));
+    let inner = width.saturating_sub(2);
+    let mut out = vec![Line::from(vec![bar(), need.title.fg(need.color).bold()])];
+    let text = if need.question {
+        page::lines(&clean(&need.text), inner)
+    } else {
+        wrap(&clean(&need.text), inner).into_iter().map(Line::from).collect()
+    };
+    let price = shot.journal(&row.issue).and_then(|j| j.wake(shot.now)).filter(|_| need.question);
+    let price = price.map(|micros| wrap(&words::wake_price(micros), inner)).unwrap_or_default();
+    for line in text.into_iter().chain(price.into_iter().map(|l| Line::from(l).dim())) {
+        out.push(Line::from([bar()].into_iter().chain(line.spans).collect::<Vec<_>>()).style(line.style));
+    }
+    if let Some((at, text)) = last_words(shot, row) {
+        // Раздел «нужно решение» повторил бы вопрос, показанный выше.
+        let text = if need.question { page::without(&text, "Needs a decision") } else { text };
+        let lines = page::lines(&clean(spoken(&text)), width);
+        if !lines.is_empty() {
+            out.push(Line::default());
+            out.push(Line::from(format!("Последнее сообщение сессии, {}", clock(at))).dim());
+            out.extend(lines);
+        }
+    }
+    let events: Vec<Line> =
+        shot.events.iter().filter(|e| e.issue.as_ref() == Some(&row.issue)).map(|e| event(e, width)).collect();
+    if !events.is_empty() {
+        out.push(Line::default());
+        out.extend(events);
+    }
+    out
+}
+
+/// Чем сессия закончила: по журналу, а без него — итог на доске.
+fn last_words(shot: &Shot, row: &Row) -> Option<(Timestamp, String)> {
+    if let Some(j) = shot.journal(&row.issue) {
+        return Some((j.steps().last()?.at, j.report()));
+    }
+    let run = shot.runs.iter().rfind(|r| r.issue == row.issue && !r.total.report.is_empty())?;
+    Some((run.ended.unwrap_or(run.started), run.total.report.clone()))
 }
 
 /// Неначатая задача: чего она ждёт и что в ней сказано.
@@ -543,24 +623,24 @@ fn plan(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
     if !out.is_empty() {
         out.push(Line::default());
     }
-    out.extend(wrap(&clean(&is.description), width).into_iter().map(Line::from));
+    out.extend(page::lines(&clean(&is.description), width));
     out
 }
 
-/// Лента задачи: события очереди и слова агента вперемешку, по времени. От события видна первая
-/// строка: вопрос целиком — в карточке, а подсказки для команд здесь не нужны.
+/// Лента задачи: события очереди и слова агента вперемешку, по времени. От события видна одна
+/// строка: подробности — в карточке, а подсказки для команд здесь не нужны.
 fn timeline(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
     let mut all: Vec<(Timestamp, Vec<Line>)> = shot
         .events
         .iter()
         .filter(|e| e.issue.as_ref() == Some(&row.issue))
-        .map(|e| (e.at, said(e.at, e.text.lines().next().unwrap_or_default(), TEXT_LINES, width, true)))
+        .map(|e| (e.at, vec![event(e, width)]))
         .collect();
     if let Some(j) = shot.journal(&row.issue) {
         let steps = &j.steps()[j.steps().len().saturating_sub(STEPS)..];
         for (i, s) in steps.iter().enumerate() {
             let last = i + 1 == steps.len();
-            let mut lines = said(s.at, &s.text, if last { LAST_LINES } else { TEXT_LINES }, width, false);
+            let mut lines = said(s.at, &s.text, if last { LAST_LINES } else { TEXT_LINES }, width);
             if s.calls > 0 {
                 let mut sum = vec![format!("       └ вызовов {} · {}", s.calls, ago(s.until, s.at)).dim()];
                 if s.failed > 0 {
@@ -570,28 +650,48 @@ fn timeline(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
             }
             all.push((s.at, lines));
         }
-    } else if let Some(run) = shot.runs.iter().rfind(|r| r.issue == row.issue && !r.total.report.is_empty()) {
+    } else if let Some((at, text)) = last_words(shot, row) {
         // Журнал законченной сессии не читаем: её последние слова есть на доске.
-        let at = run.ended.unwrap_or(run.started);
-        all.push((at, said(at, &run.total.report, LAST_LINES, width, false)));
+        all.push((at, said(at, &text, LAST_LINES, width)));
     }
     all.sort_by_key(|(at, _)| *at);
     all.into_iter().flat_map(|(_, l)| l).collect()
 }
 
-/// Слова со временем слева; длинные обрезаются.
-fn said(at: Timestamp, text: &str, most: usize, width: usize, quiet: bool) -> Vec<Line<'static>> {
-    let time = at.to_zoned_datetime(TimeZone::system()).strftime("%H:%M").to_string();
-    let mut text = wrap(&clean(text), width.saturating_sub(TIME));
+/// Событие очереди одной серой строкой. Вопрос целиком виден выше: здесь хватит «спрашивает».
+fn event(e: &Event, width: usize) -> Line<'static> {
+    let first = e.text.lines().next().unwrap_or_default();
+    let first = if first.strip_prefix(words::ASKS).is_some_and(|r| r.starts_with(':')) { words::ASKS } else { first };
+    Line::from(vec![format!("{:TIME$}", clock(e.at)).into(), cut(first, width.saturating_sub(TIME)).into()]).dim()
+}
+
+/// Слова агента со временем слева, в разметке; длинные обрезаются.
+fn said(at: Timestamp, text: &str, most: usize, width: usize) -> Vec<Line<'static>> {
+    let time = clock(at);
+    let mut text = page::lines(&clean(spoken(text)), width.saturating_sub(TIME));
     if text.len() > most {
         text.truncate(most);
-        text.push("…".into());
+        text.push(Line::from("…"));
     }
-    let lines = text.into_iter().enumerate().map(|(i, l)| {
+    let lines = text.into_iter().enumerate().map(|(i, line)| {
         let time = if i == 0 { time.as_str() } else { "" };
-        Line::from(vec![format!("{time:TIME$}").dim(), if quiet { l.dim() } else { l.into() }])
+        let spans = [format!("{time:TIME$}").dim()].into_iter().chain(line.spans);
+        Line::from(spans.collect::<Vec<_>>()).style(line.style)
     });
     lines.collect()
+}
+
+/// Без слова READY в конце: оно для очереди, а не для человека.
+fn spoken(text: &str) -> &str {
+    let text = text.trim_end();
+    match text.strip_suffix("READY") {
+        Some(rest) if rest.is_empty() || rest.ends_with('\n') => rest.trim_end(),
+        _ => text,
+    }
+}
+
+fn clock(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system()).strftime("%H:%M").to_string()
 }
 
 /// Строки не шире `width`: перенос по словам, отступ строки сохраняется.
@@ -623,7 +723,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, current: Option<&Row>) {
     if let Some((issue, text)) = &ui.input {
-        let hint = format!(" Ответ на вопрос {issue} · Enter — отправить, Esc — отмена");
+        let hint = format!(" Ответ на вопрос {issue} · Enter — отправить, Esc — отмена, PgUp PgDn — листать вопрос");
         f.render_widget(Line::from(hint).dim(), news);
         // Видно конец набранного: там курсор.
         let room = usize::from(keys.width).saturating_sub(4);

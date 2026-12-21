@@ -13,6 +13,8 @@ use crate::study::Part;
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
 pub const RETURNED: &str = "возвращаю агенту: ";
+/// Начало события о вопросе: по нему экран узнаёт и не повторяет вопрос.
+pub const ASKS: &str = "спрашивает";
 /// Ответ на вопрос сессии, когда её работу сдал человек: так он виден и в bd.
 pub const HANDED: &str = "работа принята как есть: очередь проверит и вольёт её без этой сессии";
 
@@ -76,7 +78,7 @@ pub fn trouble(why: &Why) -> String {
         Why::Limit { until } => format!("лимит подписки потрачен, продолжу в {}", clock(*until)),
         Why::Server { until } => format!("сбой сети или сервера, продолжу в {}", clock(*until)),
         Why::Ready => "ждёт свободного места".into(),
-        Why::Question { text } => format!("спрашивает: {text}"),
+        Why::Question { text } => format!("{ASKS}: {text}"),
         Why::Dialog => "просит разрешения".into(),
         Why::Silent => "час ничего не пишет".into(),
         Why::Ended => "раз за разом заканчивает, а задача открыта".into(),
@@ -136,6 +138,17 @@ pub fn retried(why: &Why) -> &'static str {
         }
         Why::Check { .. } | Why::NoReview { .. } => "проверю работу ещё раз",
         _ => "вернётся, как будет место",
+    }
+}
+
+/// Заголовки отчёта агента: правило сессии пишут по-английски, а читает отчёт человек.
+pub fn heading(title: &str) -> String {
+    match title.to_ascii_lowercase().as_str() {
+        "changed" => "Изменено".into(),
+        "verified" => "Проверено".into(),
+        "not verified" => "Не проверено".into(),
+        "needs a decision" => "Нужно решение".into(),
+        _ => title.to_owned(),
     }
 }
 

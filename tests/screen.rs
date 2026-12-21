@@ -113,10 +113,16 @@ fn what_needs_a_person_comes_first() {
 
 #[test]
 fn question_is_seen_whole_and_answered_in_place() {
-    let (shot, mut ui) = (shot(), Ui::default());
+    let (mut shot, mut ui) = (shot(), Ui::default());
+    let report = "Сделал фон.\n## Changed\n- **фон** в `bg_main.css`\n## Needs a decision\nСиний или зелёный?\n\nREADY";
+    let total = Total { model: "claude-opus-5-5".into(), report: report.into(), ..Total::default() };
+    shot.runs.push(Run { session: "sb".into(), issue: "b".into(), started: t(2), ended: Some(t(4)), total });
     let text = seen(&shot, &mut ui);
-    assert!(text.contains("Спрашивает: Синий или зелёный?") && text.contains("Советую синий"), "{text}");
-    assert!(text.contains("a ответить") && !text.contains("bdvr answer"), "{text}");
+    assert!(text.contains("● Ждёт ответа") && text.contains("┃ Вопрос") && text.contains("┃ Советую синий"), "{text}");
+    assert_eq!(text.matches("Синий").count(), 1, "вопрос — один раз: {text}");
+    assert!(text.contains("Изменено") && text.contains("• фон в bg_main.css") && !text.contains("**"), "{text}");
+    assert!(!text.contains("Нужно решение") && !text.contains("READY"), "{text}");
+    assert!(text.contains("спрашивает") && text.contains("a ответить") && !text.contains("bdvr answer"), "{text}");
 
     assert_eq!(press(&mut ui, &shot, 'ф'), None, "русская раскладка");
     for c in "синийq".chars() {

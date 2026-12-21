@@ -540,7 +540,13 @@ impl Work {
             }
         }
         let Some(to) = last else { return Ok(false) };
-        let entry = self.git(&root, &["--literal-pathspecs", "ls-tree", to, "--", &inner])?;
+        let entry_at = |commit: &str| self.git(&root, &["--literal-pathspecs", "ls-tree", commit, "--", &inner]);
+        let (entry, tip) = (entry_at(to)?, self.tip()?);
+        // Слияние, после которого путь в общей ветке меняли или которого в ней больше нет, о
+        // нынешнем файле не говорит.
+        if entry != entry_at(&tip)? || !self.ask(&root, &["merge-base", "--is-ancestor", to, &tip])? {
+            return Ok(false);
+        }
         let found = match path.symlink_metadata() {
             Ok(found) => found,
             Err(e) => return Ok(e.kind() == io::ErrorKind::NotFound && entry.is_empty()),

@@ -1245,3 +1245,21 @@ fn only_what_the_queue_itself_merged_explains_a_changed_hook() {
     let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
     assert_eq!(names, [".githooks/old", ".githooks/pre-commit"]);
 }
+
+#[test]
+fn an_old_merge_does_not_explain_a_hook_changed_since() {
+    let p = Project::new();
+    git(&p.main(), &["config", "core.hooksPath", ".githooks"]);
+    p.shared(&[(".githooks/pre-commit", "exit 0\n")]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    p.task(&[(".githooks/pre-commit", "old\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    // Человек переписал хук в общей ветке, а сессия следующей задачи вернула прежний.
+    p.commit(&p.main(), &[(".githooks/pre-commit", "fixed\n")]);
+    prepared(&p);
+    p.commit(&p.work().dir("t-1"), &[("b.txt", "2\n")]);
+    fs::write(p.main().join(".githooks/pre-commit"), "old\n").unwrap();
+    git(&p.main(), &["update-index", "--assume-unchanged", ".githooks/pre-commit"]);
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, [".githooks/pre-commit"]);
+}

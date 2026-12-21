@@ -398,6 +398,26 @@ fn changed_check_settings_need_a_persons_word() {
 }
 
 #[test]
+fn consent_covers_only_the_settings_the_person_saw() {
+    let p = Project::new();
+    p.shared(&[("phpunit.xml", "<phpunit/>\n")]);
+    let at = p.task(&[("phpunit.xml", "<testsuite/>\n")]);
+    let line = "phpunit.xml: изменены настройки проверок".to_owned();
+    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()] });
+    assert_eq!(p.finish(), stop);
+    p.commit(&at, &[("phpunit.xml", "<exclude/>\n")]);
+    let once = vec![line.clone()];
+    assert_eq!(p.finish_with(&once), stop);
+    // Повторная проверка без нового слова человека старое согласие не оживляет.
+    assert_eq!(p.finish_with(&once), stop);
+    fs::remove_file(at.join("phpunit.xml")).unwrap();
+    p.commit(&at, &[]);
+    let twice = vec![line.clone(), line.clone()];
+    assert_eq!(p.finish_with(&twice), stop);
+    assert_eq!(p.finish_with(&[line.clone(), line.clone(), line]), Ok(()));
+}
+
+#[test]
 fn every_known_settings_name_is_guarded_and_cannot_be_hidden() {
     let p = Project::new();
     let settings = [

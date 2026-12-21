@@ -1,6 +1,7 @@
 //! Что происходит с работой, когда агент закончил: проверить, влить, закрыть задачу, убрать.
 //! Модель здесь не нужна, поэтому агенту возвращается только то, что он должен исправить.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use crate::ending::SCRIPT;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Finding, Look, Past, Seen};
 use crate::rules;
-use crate::work::{Tips, Work};
+use crate::work::{self, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
 const CHECK: &str = ".bdv/check";
@@ -157,6 +158,7 @@ impl Finish {
         out.close(&self.issue)?;
         // Откроют задачу снова — это будет другая работа.
         let _ = fs::remove_file(self.past());
+        let _ = fs::remove_file(self.shown());
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
         match out.undock(&work.dir(&self.issue)) {
             Ok(names) if names.is_empty() => {}
@@ -173,13 +175,7 @@ impl Finish {
         let copy = work.dir(&self.issue);
         for _ in 0..RACES {
             let tips = work.settle(&self.issue)?;
-            let mut cut = work.cut_tests(&tips)?;
-            // Согласие — на эти строки, а не на любые следующие.
-            for known in &self.agreed {
-                if let Some(i) = cut.iter().position(|c| c == known) {
-                    cut.remove(i);
-                }
-            }
+            let cut = self.unagreed(work, &tips)?;
             if !cut.is_empty() {
                 return Err(Flaw::TestsCut { tests: cut });
             }
@@ -264,6 +260,44 @@ impl Finish {
 
     fn past(&self) -> PathBuf {
         self.logs.join("review.json")
+    }
+
+    fn shown(&self) -> PathBuf {
+        self.logs.join("settings.json")
+    }
+
+    /// Урезанные тесты и изменённые настройки, на которые человек ещё не согласился.
+    fn unagreed(&self, work: &Work, tips: &Tips) -> Result<Vec<String>> {
+        // Строка о настройках не меняется от правки к правке, поэтому рядом записано, какое
+        // содержимое показано человеку и которое по счёту согласие на строку к нему относится.
+        // Не прочиталось — спросить заново.
+        let mut shown: BTreeMap<String, (String, usize)> =
+            fs::read(self.shown()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut known = self.agreed.clone();
+        let mut left = Vec::new();
+        for line in work.cut_tests(tips)? {
+            if let Some(path) = line.strip_suffix(work::SETTINGS) {
+                let now = work.entry(&tips.task, path)?;
+                let said = self.agreed.iter().filter(|a| **a == line).count();
+                let seen = shown.entry(line.clone()).or_insert_with(|| (now.clone(), said + 1));
+                if seen.0 != now {
+                    *seen = (now, said + 1);
+                }
+                if said < seen.1 {
+                    left.push(line);
+                }
+            // Согласие — на эти тесты, а не на любые следующие.
+            } else if let Some(i) = known.iter().position(|k| *k == line) {
+                known.remove(i);
+            } else {
+                left.push(line);
+            }
+        }
+        if !shown.is_empty() {
+            let body = serde_json::to_vec(&shown).context("не записать показанные настройки")?;
+            fs::write(self.shown(), body).context("не записать показанные настройки")?;
+        }
+        Ok(left)
     }
 
     /// Взгляд со стороны — последним: смотреть то, что не прошло проверок, рано.

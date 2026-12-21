@@ -78,6 +78,9 @@ pub struct Tips {
     pub into: String,
 }
 
+/// Конец строки о файле настроек, перед ним — путь.
+pub const SETTINGS: &str = ": изменены настройки проверок";
+
 struct Tree {
     path: PathBuf,
     branch: Option<String>,
@@ -190,6 +193,11 @@ impl Work {
         Ok(self.git(at, &["status", "--porcelain"])?.trim_end().to_owned())
     }
 
+    /// Что лежит по пути в этом коммите: права и отпечаток содержимого; пусто — файла нет.
+    pub fn entry(&self, tip: &str, path: &str) -> Result<String> {
+        self.git(&self.project, &["--literal-pathspecs", "ls-tree", tip, "--", path])
+    }
+
     /// Какие тесты задача удалила или пропустила и какие настройки проверок изменила; пусто — ничего.
     pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<String>> {
         let range = format!("{}..{}", tips.into, tips.task);
@@ -200,7 +208,7 @@ impl Work {
             // настроек за переезд того, на чей уход человек уже согласился.
             for path in [Some(old), (new != old).then_some(new)].into_iter().flatten() {
                 if is_settings(path) {
-                    cut.push(format!("{path}: изменены настройки проверок"));
+                    cut.push(format!("{path}{SETTINGS}"));
                 }
             }
             if kind == "D" && is_test(old) {

@@ -550,7 +550,6 @@ impl Engine {
         true
     }
 
-    /// На вопрос задачи ответили или сказали, что делать с её работой. `false` — она этого не ждёт.
     /// Ждёт ли задача ответа человека: вопрос агента или работа, не прошедшая проверку.
     pub fn takes_answer(&self, issue: &str) -> bool {
         self.queue.parked(issue).is_some_and(|p| matches!(p.why, Why::Question { .. } | Why::Check { .. }))
@@ -583,6 +582,7 @@ impl Engine {
         true
     }
 
+    /// На вопрос задачи ответили или сказали, что делать с её работой. `false` — она этого не ждёт.
     pub fn answered(&mut self, issue: &str, words: Words) -> bool {
         if !self.takes_answer(issue) {
             return false;
@@ -814,7 +814,7 @@ impl Engine {
             return Decision::Wait;
         };
         if !is.closed() {
-            return if job.stopped { self.wake(job, v.now) } else { self.check_alive(job, v) };
+            return if job.stopped { self.wake(job, v) } else { self.check_alive(job, v) };
         }
         // Закрыла её проверка, и она ещё убирает за задачей.
         if matches!(self.seen.get(issue).and_then(|s| s.check.as_ref()), Some(Check::Running)) {
@@ -827,7 +827,7 @@ impl Engine {
             }
             // Отсчёт — от закрытия в bd: перезапуск его не начинает заново.
             let since = is.closed_at.map_or(noticed, |at| at.min(noticed));
-            match self.session_of(job) {
+            match self.session_of(job, v) {
                 None => return Decision::Wait, // список не прочитался
                 Some(Some(s)) if s != State::Done && v.now.duration_since(since) < CLOSED_HOLD => {
                     return Decision::Wait;
@@ -868,14 +868,10 @@ impl Engine {
             .live
             .as_ref()
             .is_some_and(|l| l.at.duration_since(job.since) >= LAUNCH_GRACE || said.is_some_and(|at| l.at > at));
-        let session = self.session_of(job).filter(|_| fresh);
-        // Законченный ход Claude Code бывает час показывает занятым, пока не спишет сессию за
-        // простой: журнал с концом хода и READY точнее списка.
-        let over = pulse.is_some_and(|p| p.ready && p.ended && v.now.duration_since(p.last) >= QUIET);
+        let session = self.session_of(job, v).filter(|_| fresh);
         let seen = self.seen.entry(job.issue.clone()).or_default();
         let done = match session {
             Some(Some(State::Done)) => true,
-            Some(Some(State::Working)) if over => true,
             Some(None) => false,
             Some(Some(State::Waiting)) => {
                 seen.ended = None;
@@ -922,7 +918,7 @@ impl Engine {
         if let Some(j) = self.queue.job_mut(&job.issue) {
             j.stopped = true;
         }
-        self.wake(job, v.now)
+        self.wake(job, v)
     }
 
     /// Готовая работа: проверить её, а если не прошла — вернуть агенту или позвать человека.
@@ -1019,15 +1015,15 @@ impl Engine {
     }
 
     /// Продолжает остановленную сессию; её не стало — начинает новую.
-    fn wake(&mut self, job: &Job, now: Timestamp) -> Decision {
-        if self.limited(now) {
+    fn wake(&mut self, job: &Job, v: &View) -> Decision {
+        if self.limited(v.now) {
             return Decision::Wait;
         }
         if job.session.is_some() {
             if self.live.is_none() {
                 return Decision::ListSessions;
             }
-            match self.session_of(job) {
+            match self.session_of(job, v) {
                 None => return Decision::Wait,
                 Some(Some(s)) if s != State::Done => {
                     // Её уже продолжили: вторая копия правила бы то же самое.
@@ -1041,13 +1037,13 @@ impl Engine {
         }
         // Вопрос мог остаться и у той, чей ход оборвали лимит, потолок или человек.
         if !matches!(job.words, Words::Answer(_) | Words::Hint)
-            && let Some(d) = self.asks(job, now)
+            && let Some(d) = self.asks(job, v.now)
         {
             return d;
         }
         match job.session.clone() {
             Some(session) => Decision::Wake { issue: job.issue.clone(), session, words: job.words.clone() },
-            None => self.launch(&job.issue, now),
+            None => self.launch(&job.issue, v.now),
         }
     }
 
@@ -1130,10 +1126,16 @@ impl Engine {
         Decision::Launch { issue: issue.to_owned() }
     }
 
-    /// Состояние сессии задачи в последнем списке: `None` — списка нет, `Some(None)` — её в нём нет.
-    fn session_of(&self, job: &Job) -> Option<Option<State>> {
+    /// Состояние сессии задачи: `None` — списка нет, `Some(None)` — её в нём нет.
+    ///
+    /// Законченный ход Claude Code бывает час показывает занятым, пока не спишет сессию за простой:
+    /// журнал с концом хода и READY точнее списка. Продолженная сессия READY в журнале теряет.
+    fn session_of(&self, job: &Job, v: &View) -> Option<Option<State>> {
         let all = self.live.as_ref()?.sessions.as_ref()?;
-        Some(all.iter().find(|s| Some(&s.id) == job.session.as_ref()).map(|s| s.state))
+        let listed = all.iter().find(|s| Some(&s.id) == job.session.as_ref()).map(|s| s.state);
+        let over = |p: &Pulse| p.ready && p.ended && v.now.duration_since(p.last) >= QUIET;
+        let pulse = job.session.as_ref().and_then(|s| v.pulses.get(s));
+        Some(listed.map(|s| if s == State::Working && pulse.is_some_and(over) { State::Done } else { s }))
     }
 
     fn forget(&mut self, issue: &str) {

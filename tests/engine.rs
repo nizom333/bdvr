@@ -929,6 +929,37 @@ fn finished_turn_is_checked_though_the_list_still_says_busy() {
     assert!(matches!(step(&mut e, &at(later)), Decision::Check { .. }));
 }
 
+/// Ход закончен по журналу, а список всё ещё показывает сессию занятой: движок просит проверить работу.
+fn checking_busy<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
+    fill(e, &view(f, t(0), 1));
+    let now = t(99) + QUIET;
+    e.sessions(busy(&["qa"]), now);
+    let v = with(view(f, now, 1), "qa", Pulse { ended: true, ..ready(t(99)) });
+    assert!(matches!(step(e, &v), Decision::Check { .. }));
+    v
+}
+
+#[test]
+fn flaw_reaches_the_agent_though_the_list_still_says_busy() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking_busy(&mut e, &f);
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    e.sessions(busy(&["qa"]), v.now);
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(failed("нет скидки"))));
+}
+
+#[test]
+fn answer_reaches_the_agent_though_the_list_still_says_busy() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking_busy(&mut e, &f);
+    e.checked("a", Err(Flaw::TestsCut { tests: vec!["price".into()] }));
+    step(&mut e, &v);
+    let answer = Words::Answer("верни как было".into());
+    assert!(e.answered("a", answer.clone()), "{:?}", why(&e, "a"));
+    assert_eq!(step(&mut e, &v), wake("a", answer));
+}
+
 /// Проваливает проверку задачи, которую вернули сессии, и доводит до следующей проверки.
 fn fixed<'a>(e: &mut Engine, f: &'a Forest, v: &View<'a>, flaw: Flaw) -> View<'a> {
     assert_eq!(step(e, v), wake("a", Words::Fix(flaw)));

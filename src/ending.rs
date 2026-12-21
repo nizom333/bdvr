@@ -45,6 +45,11 @@ pub struct Ending {
 
 impl Ending {
     pub fn run(&self, out: &dyn Outside) -> Result<Whole> {
+        // Прогон, брошенный убитой очередью, ещё идёт в папке, которую lay сейчас уберёт.
+        let script = self.log.with_extension("sh");
+        if proc::end_orphan(&self.log, &script.display().to_string())? {
+            out.say("остановлен полный прогон, оставшийся от прежней очереди");
+        }
         for _ in 0..RACES {
             let tip = self.work.tip()?;
             let at = self.work.lay(&self.epic, &tip)?;

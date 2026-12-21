@@ -112,21 +112,54 @@ pub fn stoppable(c: &Cmd, log: &Path, stop: &AtomicBool) -> Result<Option<i32>> 
     let mut cmd = c.command();
     cmd.stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file).process_group(0);
     let mut child = cmd.spawn().with_context(|| format!("не запускается {}", c.program))?;
+    // Своя группа переживёт убитую очередь: следующая найдёт её по этому файлу.
+    let _ = std::fs::write(pid_file(log), child.id().to_string());
     let deadline = Instant::now() + c.timeout;
-    loop {
+    let ended = loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(Some(code(status)));
+            break Ok(Some(code(status)));
         }
         let stopped = stop.load(Ordering::SeqCst);
         if stopped || Instant::now() >= deadline {
             end_group(&mut child)?;
             if stopped {
-                bail!("{} остановлен", c.program);
+                break Err(anyhow::anyhow!("{} остановлен", c.program));
             }
-            return Ok(None);
+            break Ok(None);
         }
         thread::sleep(Duration::from_millis(50));
+    };
+    let _ = std::fs::remove_file(pid_file(log));
+    ended
+}
+
+fn pid_file(log: &Path) -> PathBuf {
+    log.with_extension("pid")
+}
+
+/// Доводит до конца программу, брошенную прежним процессом очереди после kill -9: она в своей
+/// группе и его пережила. Номер группы — из файла рядом с логом; группу, чей вожак не `mark`,
+/// не трогает: номер мог достаться другой программе. `true` — было кого останавливать.
+pub fn end_orphan(log: &Path, mark: &str) -> Result<bool> {
+    let file = pid_file(log);
+    let Ok(text) = std::fs::read_to_string(&file) else { return Ok(false) };
+    let _ = std::fs::remove_file(&file);
+    let Ok(pid) = text.trim().parse::<u32>() else { return Ok(false) };
+    let pid = pid.to_string();
+    let leader = Command::new("ps").args(["-o", "command=", "-p", &pid]).output()?;
+    if !String::from_utf8_lossy(&leader.stdout).contains(mark) {
+        return Ok(false);
     }
+    let group = format!("-{pid}");
+    let signal = |s: &str| Command::new("kill").args([s, "--", &group]).stderr(Stdio::null()).status();
+    let alive = || Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    signal("-TERM")?;
+    let until = Instant::now() + GRACE;
+    while alive() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(50));
+    }
+    signal("-KILL")?;
+    Ok(true)
 }
 
 /// Код выхода; убитая сигналом — как в оболочке, 128 + сигнал: 137 — SIGKILL, 139 — SIGSEGV.
@@ -230,6 +263,26 @@ mod tests {
         Command::new("kill").args(["-KILL", "--", &group]).status().unwrap();
         child.wait().unwrap();
         assert!(!under(std::process::id(), "bdvr-marker").unwrap(), "убитых нет");
+    }
+
+    #[test]
+    fn run_left_by_a_killed_queue_is_ended_and_a_stranger_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let (log, mark) = (dir.path().join("final.log"), dir.path().join("убрано"));
+        let script = dir.path().join("final.sh");
+        std::fs::write(&script, format!("trap 'echo да > {}; exit 1' TERM; sleep 30 & wait", mark.display())).unwrap();
+        let mut orphan = Command::new("sh").arg(&script).process_group(0).spawn().unwrap();
+        let pid = orphan.id();
+        let reaper = thread::spawn(move || orphan.wait());
+        std::fs::write(pid_file(&log), format!("{pid}\n")).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(!end_orphan(&log, "другой.sh").unwrap(), "чужую группу не трогает");
+        assert!(!pid_file(&log).exists());
+        std::fs::write(pid_file(&log), pid.to_string()).unwrap();
+        assert!(end_orphan(&log, &script.display().to_string()).unwrap());
+        assert!(!reaper.join().unwrap().unwrap().success());
+        assert!(mark.exists(), "свои trap он успел выполнить");
+        assert!(!end_orphan(&log, "final.sh").unwrap(), "файла больше нет");
     }
 
     #[test]

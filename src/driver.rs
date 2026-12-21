@@ -514,8 +514,10 @@ impl Eyes {
                 world.say(Some(&p.issue), &format!("{e:#}"));
             }
         }
-        if let Some(why) =
-            after.pause.as_ref().filter(|p| before.pause.is_none() || matches!(p, Pause::Unmerged { .. }))
+        if let Some(why) = after
+            .pause
+            .as_ref()
+            .filter(|p| before.pause.is_none() || matches!(p, Pause::Unmerged { .. } | Pause::Closed))
         {
             world.say(None, &format!("очередь стоит: {}", words::pause(why)));
         }

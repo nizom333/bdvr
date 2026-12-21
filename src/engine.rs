@@ -150,9 +150,10 @@ impl Why {
         )
     }
 
-    /// Вернуть такую значит согласиться: это говорят о каждой задаче отдельно, а не обо всей очереди.
+    /// Вернуть такую значит согласиться — на удалённые тесты, на работу без взгляда со стороны,
+    /// на ещё один потолок цены: это говорят о каждой задаче отдельно, а не обо всей очереди.
     pub fn consent(&self) -> bool {
-        matches!(self, Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } })
+        matches!(self, Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::Unseen { .. } } | Self::Cost { .. })
     }
 
     /// Сессия живёт, пока задача отложена; остальные останавливают, чтобы не держать память.
@@ -420,6 +421,8 @@ pub struct Engine {
     seen: HashMap<String, Seen>,
     /// Человек только что сказал «дальше»: не спрашивать.
     told: bool,
+    /// «Дальше» сказано о ней: другую задачу на её месте оно не разрешает.
+    yes_for: Option<String>,
 }
 
 impl Engine {
@@ -430,7 +433,7 @@ impl Engine {
         {
             queue.pause = Some(Pause::LaunchLost { issue: lost.issue.clone() });
         }
-        Self { queue, live: None, seen: HashMap::new(), told: true }
+        Self { queue, live: None, seen: HashMap::new(), told: true, yes_for: None }
     }
 
     pub fn queue(&self) -> &Queue {
@@ -449,6 +452,10 @@ impl Engine {
 
     /// Человек продолжает очередь: всё, что застряло, пробуем снова.
     pub fn resume(&mut self) {
+        self.yes_for = match &self.queue.pause {
+            Some(Pause::Ask { issue }) => Some(issue.clone()),
+            _ => None,
+        };
         self.queue.pause = None;
         // Запуск, чей ответ потерян: задача снова ждёт в очереди.
         self.queue.jobs.retain(|j| j.session.is_some() || j.stopped);
@@ -948,9 +955,11 @@ impl Engine {
         if v.hold || self.limited(v.now) {
             return Decision::Wait;
         }
-        if v.ask && !self.told {
+        if v.ask && (!self.told || self.yes_for.as_ref().is_some_and(|y| *y != next)) {
+            (self.told, self.yes_for) = (false, None);
             return self.stop_at(Pause::Ask { issue: next });
         }
+        self.yes_for = None;
         self.queue.jobs.push(Job {
             issue: next.clone(),
             session: None,

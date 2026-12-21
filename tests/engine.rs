@@ -390,6 +390,8 @@ fn expensive_task_is_parked_until_the_user_allows_as_much_again() {
     assert_eq!(step(&mut e, &with(view(&f, t(60), 1), "qa", spent(40_000_000))), Decision::Wait);
     assert_eq!(step(&mut e, &with(view(&f, t(60), 1), "qa", spent(41_000_000))), Decision::Paused);
     assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }));
+    e.resume();
+    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }), "новый потолок — только своим словом");
     assert!(e.retry("a") && pause(&e).is_none());
     e.sessions(busy(&[]), t(90));
     assert_eq!(step(&mut e, &view(&f, t(90), 1)), wake("a", Words::GoOn));
@@ -733,6 +735,27 @@ fn tasks_closed_by_hand_do_not_start_the_end_without_a_yes() {
     assert_eq!(pause(&e), Some(&Pause::Closed));
     e.resume();
     assert_eq!(e.step(&v), Decision::Finished);
+}
+
+#[test]
+fn yes_to_one_task_does_not_start_another_after_it_was_closed() {
+    let mut e = engine();
+    fill(&mut e, &View { ask: true, ..view(&wide(&[]), t(0), 2) });
+    let f = wide(&[("a", "in_progress"), ("b", "closed")]);
+    let v = View { ask: true, ..view(&f, t(60), 2) };
+    e.step(&v);
+    e.sessions(busy(&["qa"]), t(61));
+    assert_eq!(e.step(&v), Decision::Paused);
+    assert_eq!(pause(&e), Some(&Pause::Ask { issue: "c".into() }));
+    e.resume();
+    e.sessions(busy(&["qa"]), t(62));
+    let c_closed = wide(&[("a", "in_progress"), ("b", "closed"), ("c", "closed")]);
+    let v = View { ask: true, ..view(&c_closed, t(62), 2) };
+    assert_eq!(e.step(&v), Decision::Paused, "«да» было о c, а не о d");
+    assert_eq!(pause(&e), Some(&Pause::Ask { issue: "d".into() }));
+    e.resume();
+    e.sessions(busy(&["qa"]), t(63));
+    assert_eq!(e.step(&View { ask: true, ..view(&c_closed, t(63), 2) }), launch("d"));
 }
 
 #[test]

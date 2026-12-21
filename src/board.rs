@@ -167,13 +167,14 @@ pub struct Board {
 impl Board {
     /// Доска проекта `project` внутри `root`; новую создаёт.
     pub fn open(root: &Path, project: &Path) -> Result<Self> {
-        let dir = root.join(folder(project));
-        // Старая папка могла принадлежать другому проекту с таким же старым именем; её имя не
-        // говорит, чья она. Берём её только тогда, когда новой ещё нет: первый открывший забирает.
-        let old = root.join(legacy(project));
-        if old != dir && old.is_dir() && !dir.exists() {
-            fs::rename(&old, &dir).with_context(|| format!("не переименовать {}", old.display()))?;
-        }
+        // Папка под старым именем не переименовывается: её может держать живой процесс прежней
+        // сборки, а на доске лежат абсолютные пути. Если она есть, работаем с ней; новое имя
+        // с хешем — только для проектов, у которых доски ещё нет.
+        let old = legacy(project);
+        let dir = match root.join(&old) {
+            old_dir if !old.is_empty() && old_dir.is_dir() => old_dir,
+            _ => root.join(folder(project)),
+        };
         // Только хозяину, даже если папка уже была: в словах агента бывает чужое.
         let made = fs::create_dir_all(&dir).and_then(|()| fs::set_permissions(&dir, Permissions::from_mode(0o700)));
         made.with_context(|| format!("не создать {}", dir.display()))?;

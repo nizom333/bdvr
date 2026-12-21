@@ -81,7 +81,7 @@ fn folder_name_is_stable_for_one_path() {
 }
 
 #[test]
-fn old_folder_is_renamed_on_first_open() {
+fn old_folder_is_used_and_never_renamed() {
     let dir = TempDir::new().unwrap();
     let path = Path::new("/work/app-rs");
     let b = Board::open(dir.path(), path).unwrap();
@@ -92,10 +92,10 @@ fn old_folder_is_renamed_on_first_open() {
     let [now] = folders(&dir).try_into().unwrap();
     fs::rename(dir.path().join(&now), dir.path().join("work-app-rs")).unwrap();
 
+    // Живой процесс прежней сборки пишет в старый путь: папку под ним не трогаем.
     let again = Board::open(dir.path(), path).unwrap();
     assert_eq!(again.queue().unwrap(), Some(q), "очередь на месте");
-    let names = folders(&dir);
-    assert_eq!(names, vec![now], "старая папка переименована в новую");
+    assert_eq!(folders(&dir), vec!["work-app-rs".to_owned()], "новая папка не создана, старая не переименована");
 }
 
 #[test]

@@ -101,6 +101,9 @@ pub fn hold(hold: &Hold) -> String {
     }
 }
 
+/// Название строки задач без метки `group:`.
+pub const NO_GROUP: &str = "Без группы";
+
 pub fn stands(why: &Pause) -> String {
     match why {
         Pause::User => "вы поставили её на паузу".into(),

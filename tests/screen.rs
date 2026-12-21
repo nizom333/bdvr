@@ -447,3 +447,40 @@ fn tree_is_searched_and_a_queue_starts_only_when_confirmed() {
     assert_eq!(press(&mut ui, &busy, 's'), None);
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("очередь уже есть")), "{:?}", ui.flash);
 }
+
+#[test]
+fn groups_are_seen_and_started_from_their_row() {
+    let all = json!([
+        {"id": "p-1", "title": "Оплата", "issue_type": "epic", "status": "open"},
+        {"id": "p-1.1", "title": "Схема", "parent": "p-1", "status": "open", "labels": ["group:rel"]},
+        {"id": "p-2", "title": "Вход", "issue_type": "epic", "status": "open"},
+        {"id": "p-2.1", "title": "Форма", "parent": "p-2", "status": "open", "labels": ["group:rel", "group:ui"]},
+        {"id": "p-2.2", "title": "Прочее", "parent": "p-2", "status": "open"},
+    ]);
+    let mut shot = Shot { now: t(30), today: t(0), ..Shot::default() };
+    shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    let mut ui = Ui { tab: bdvr::screen::Tab::Tasks, ..Ui::default() };
+    press(&mut ui, &shot, 'м');
+    let screen = seen_at(&shot, &mut ui, 140, 30);
+    assert!(screen.contains("▸ rel 0/2") && screen.contains("▸ Без группы 0/1"), "{screen}");
+    assert!(screen.contains("Схема") && screen.contains("Форма"), "в карточке группы — её задачи: {screen}");
+    assert_eq!(press(&mut ui, &shot, 's'), None);
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("группе rel с вопросом")), "{:?}", ui.flash);
+    assert_eq!(press(&mut ui, &shot, 's'), Some(Action::RunGroup { group: "rel".into() }));
+
+    // Задача в двух группах: курсор проходит обе её строки и не возвращается к первой.
+    for group in ["group:rel", "group:ui", "group:"] {
+        ui.tree.open.insert(group.into());
+    }
+    for _ in 0..4 {
+        press(&mut ui, &shot, 'j');
+    }
+    assert_eq!(ui.picked.as_deref(), Some("p-2.1"), "вторая строка задачи, под ui");
+    press(&mut ui, &shot, 'j');
+    assert_eq!(ui.picked.as_deref(), Some("group:"));
+    assert_eq!(press(&mut ui, &shot, 's'), None);
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("не группа")), "{:?}", ui.flash);
+
+    press(&mut ui, &shot, 'v');
+    assert!(seen_at(&shot, &mut ui, 140, 30).contains("▸ ○ 1"), "обратно по эпикам");
+}

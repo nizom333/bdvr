@@ -246,7 +246,8 @@ impl App {
             }
             Action::Drop { issue } => Ok(format!("{issue}: {}", drop_task(&self.board, &issue)?)),
             Action::Open { session } => self.open(&session, terminal),
-            Action::Run { epic } => self.start(&epic),
+            Action::Run { epic } => self.start("--epic", &epic),
+            Action::RunGroup { group } => self.start("--group", &group),
         }
     }
 
@@ -256,16 +257,18 @@ impl App {
         let picked = (self.ui.tab == Tab::Tasks)
             .then(|| s.forest.as_ref().map(|f| tree::rows(f, &self.ui.tree)))
             .flatten()
-            .and_then(|nodes| self.ui.looking(&nodes).map(|i| nodes[i].id.clone()));
+            .and_then(|nodes| self.ui.looking(&nodes).map(|i| nodes[i].id.clone()))
+            // У строки группы комментариев нет.
+            .filter(|id| tree::group_of(id).is_none());
         s.looking = picked;
     }
 
-    /// Та же очередь, что `bdvr run --epic <id> --ask --detach`: этой же программой.
-    fn start(&self, epic: &str) -> Result<String> {
+    /// Та же очередь, что `bdvr run --epic <id>` (или `--group <имя>`) `--ask --detach`: этой же программой.
+    fn start(&self, flag: &str, target: &str) -> Result<String> {
         let out = std::process::Command::new(std::env::current_exe()?)
             .arg("-C")
             .arg(&self.project)
-            .args(["run", "--epic", epic, "--ask", "--detach"])
+            .args(["run", flag, target, "--ask", "--detach"])
             .stdin(std::process::Stdio::null())
             .output()
             .context("очередь не запустилась")?;

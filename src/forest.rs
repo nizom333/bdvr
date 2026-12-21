@@ -1,7 +1,7 @@
 //! Лес задач: кто в ком лежит, кто кого ждёт и что брать следующим.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +94,34 @@ impl Forest {
             kids.sort_by(|&a, &b| issues[a].id.cmp(&issues[b].id));
         }
         Self { issues, index, parent, children }
+    }
+
+    /// Группы по именам и их задачи; последней, с пустым именем, — задачи без группы.
+    /// Задача с двумя метками есть в обеих.
+    pub fn groups(&self) -> Vec<(&str, Vec<&str>)> {
+        let mut named: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut rest = Vec::new();
+        for i in (0..self.issues.len()).filter(|&i| self.shown(i)) {
+            let mut names = self.issues[i]
+                .labels
+                .iter()
+                .filter_map(|l| l.strip_prefix(GROUP_PREFIX))
+                .filter(|n| !n.is_empty())
+                .peekable();
+            // Эпик без метки — не задача: его задачи уже здесь.
+            if names.peek().is_none() && self.is_work(i) {
+                rest.push(i);
+            }
+            for name in names {
+                named.entry(name).or_default().push(i);
+            }
+        }
+        if !rest.is_empty() {
+            named.insert("", rest);
+        }
+        let mut out: Vec<_> = named.into_iter().map(|(name, list)| (name, self.sorted(list))).collect();
+        out.sort_by_key(|(name, _)| name.is_empty());
+        out
     }
 
     pub fn issues(&self) -> impl Iterator<Item = &Issue> {

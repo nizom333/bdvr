@@ -142,6 +142,10 @@ pub enum Action {
     Run {
         epic: String,
     },
+    /// То же на группе.
+    RunGroup {
+        group: String,
+    },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +263,8 @@ pub struct Ui {
     pub tree: View,
     /// Выбранная в дереве.
     pub picked: Option<String>,
+    /// Под какой группой выбрана: задача с двумя метками стоит под обеими.
+    pub picked_under: String,
     /// Набирают, что искать в дереве.
     pub finding: bool,
     /// Ждёт подтверждения запуск очереди на этой задаче.
@@ -346,8 +352,9 @@ impl Ui {
 
     /// Задача, выбранная в дереве; пропавшая заменяется первой.
     pub fn looking(&self, nodes: &[Node]) -> Option<usize> {
-        let at = nodes.iter().position(|n| Some(&n.id) == self.picked.as_ref());
-        at.or((!nodes.is_empty()).then_some(0))
+        let same = |n: &Node| Some(&n.id) == self.picked.as_ref();
+        let at = nodes.iter().position(|n| same(n) && n.under == self.picked_under);
+        at.or_else(|| nodes.iter().position(same)).or((!nodes.is_empty()).then_some(0))
     }
 
     fn press_tree(&mut self, key: KeyEvent, shot: &Shot) -> Option<Action> {
@@ -373,6 +380,7 @@ impl Ui {
         self.flash = None;
         let mut go = |to: usize| {
             self.picked = nodes.get(to).map(|n| n.id.clone());
+            self.picked_under = nodes.get(to).map(|n| n.under.clone()).unwrap_or_default();
             self.back = 0;
         };
         let at = at.unwrap_or(0);
@@ -384,6 +392,10 @@ impl Ui {
             KeyCode::Char('/' | '.') => self.finding = true,
             KeyCode::Char('z' | 'я') => self.tree.closed = !self.tree.closed,
             KeyCode::Char('g' | 'п') => self.tree.ready = !self.tree.ready,
+            KeyCode::Char('v' | 'м') => {
+                (self.tree.groups, self.back) = (!self.tree.groups, 0);
+                return None;
+            }
             _ => {}
         }
         let node = node?;
@@ -400,13 +412,16 @@ impl Ui {
                 }
             }
             KeyCode::Char('s' | 'ы') if confirm.as_ref() == Some(&node.id) => {
-                return Some(Action::Run { epic: node.id });
+                return Some(match tree::group_of(&node.id) {
+                    Some(name) => Action::RunGroup { group: name.to_owned() },
+                    None => Action::Run { epic: node.id },
+                });
             }
             KeyCode::Char('s' | 'ы') => match run(shot, &node.id) {
                 Ok(()) => {
+                    let on = tree::group_of(&node.id).map_or_else(|| node.id.clone(), |name| format!("группе {name}"));
                     self.flash = Some(format!(
-                        "Начать очередь на {} с вопросом перед каждой задачей? s — да, другая клавиша — нет",
-                        node.id
+                        "Начать очередь на {on} с вопросом перед каждой задачей? s — да, другая клавиша — нет"
                     ));
                     self.confirm = Some(node.id);
                 }
@@ -500,13 +515,20 @@ fn run(shot: &Shot, id: &str) -> Result<(), String> {
         return Err("очередь уже есть: её видно на вкладке очереди (Tab); новую — после bdvr stop".into());
     }
     let forest = shot.forest.as_ref().ok_or("задачи ещё не прочитаны")?;
-    match forest.hold(id) {
-        Some(Hold::Container) | None => {}
-        Some(h) => return Err(format!("{id} {}: очереди здесь нечего делать", words::hold(&h))),
-    }
-    match forest.set(&Target::Epic(id.to_owned())) {
+    let (target, name) = match tree::group_of(id) {
+        Some("") => return Err("это не группа: запустите задачу или эпик".into()),
+        Some(name) => (Target::Group(name.to_owned()), format!("группе {name}")),
+        None => {
+            match forest.hold(id) {
+                Some(Hold::Container) | None => {}
+                Some(h) => return Err(format!("{id} {}: очереди здесь нечего делать", words::hold(&h))),
+            }
+            (Target::Epic(id.to_owned()), id.to_owned())
+        }
+    };
+    match forest.set(&target) {
         Some(set) if set.next().is_some() => Ok(()),
-        _ => Err(format!("в {id} нет готовых задач: g покажет только готовые")),
+        _ => Err(format!("в {name} нет готовых задач: g покажет только готовые")),
     }
 }
 
@@ -616,15 +638,23 @@ fn draw_tree(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui) {
     let side = (area.width / 2).min(72);
     let [side, body] = Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(area);
     let at = ui.looking(&nodes);
-    let same = same_prefix(&nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>());
+    let issues = nodes.iter().map(|n| n.id.as_str()).filter(|id| tree::group_of(id).is_none());
+    let same = same_prefix(&issues.collect::<Vec<_>>());
+    let groups = if ui.tree.groups { forest.groups() } else { Vec::new() };
     let mut items = Vec::new();
     for n in &nodes {
-        let Some(is) = forest.get(&n.id) else { continue };
         let fold = match (n.kids, n.open) {
             (false, _) => "  ",
             (true, false) => "▸ ",
             (true, true) => "▾ ",
         };
+        if let Some(name) = tree::group_of(&n.id) {
+            let tasks = group_tasks(&groups, name);
+            let head = format!(" {fold}{} {}/{}", group_title(name), closed_among(forest, tasks), tasks.len());
+            items.push(ListItem::new(Line::from(head).bold()));
+            continue;
+        }
+        let Some(is) = forest.get(&n.id) else { continue };
         let id = &n.id[same.min(n.id.len())..];
         let mut line = vec![format!(" {}{fold}", "  ".repeat(n.depth)).into(), hold_mark(forest.hold(&n.id).as_ref())];
         line.push(format!(" {id}").into());
@@ -634,6 +664,9 @@ fn draw_tree(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui) {
         items.push(ListItem::new(Line::from(line)));
     }
     let mut title = format!(" Задачи · {} ", nodes.len());
+    if ui.tree.groups {
+        title = " Задачи по группам ".into();
+    }
     if ui.tree.ready {
         title.push_str("· только готовые ");
     }
@@ -653,13 +686,57 @@ fn draw_tree(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui) {
         };
         return f.render_widget(Paragraph::new(text).block(frame()), body);
     };
-    let room = usize::from(body.width).saturating_sub(node.id.chars().count() + 6);
-    let block = frame().title(format!(" {} {} ", node.id, cut(shot.title(&node.id), room)));
+    let group = tree::group_of(&node.id);
+    let title = match group {
+        Some(name) => format!(" {} ", cut(group_title(name), usize::from(body.width).saturating_sub(4))),
+        None => {
+            let room = usize::from(body.width).saturating_sub(node.id.chars().count() + 6);
+            format!(" {} {} ", node.id, cut(shot.title(&node.id), room))
+        }
+    };
+    let block = frame().title(title);
     let inside = block.inner(body);
     f.render_widget(block, body);
-    let lines = about(shot, forest, &node.id, usize::from(inside.width));
+    let width = usize::from(inside.width);
+    let lines = match group {
+        Some(name) => about_group(forest, name, group_tasks(&groups, name), width),
+        None => about(shot, forest, &node.id, width),
+    };
     ui.back = ui.back.min((lines.len() as u16).saturating_sub(inside.height));
     f.render_widget(Paragraph::new(lines).scroll((ui.back, 0)), inside);
+}
+
+fn group_title(name: &str) -> &str {
+    if name.is_empty() { words::NO_GROUP } else { name }
+}
+
+fn group_tasks<'a>(groups: &'a [(&str, Vec<&'a str>)], name: &str) -> &'a [&'a str] {
+    groups.iter().find(|g| g.0 == name).map_or(&[], |g| &g.1)
+}
+
+fn closed_among(forest: &Forest, ids: &[&str]) -> usize {
+    ids.iter().filter(|id| forest.get(id).is_some_and(Issue::closed)).count()
+}
+
+/// Карточка группы: сколько сделано и что в ней, у настоящей группы — в порядке очереди.
+fn about_group(forest: &Forest, name: &str, tasks: &[&str], width: usize) -> Vec<Line<'static>> {
+    let count = format!("задач {}, закрыто {}", tasks.len(), closed_among(forest, tasks));
+    let mut out = vec![Line::from(count).dim(), Line::default()];
+    let queued = forest.set(&Target::Group(name.to_owned())).filter(|_| !name.is_empty());
+    // Отложенных в наборе очереди нет: они идут после него.
+    let mut order: Vec<&str> =
+        queued.iter().flat_map(|s| s.0.iter().map(|r| r.id.as_str())).filter(|id| tasks.contains(id)).collect();
+    let rest: Vec<&str> = tasks.iter().copied().filter(|id| !order.contains(id)).collect();
+    order.extend(rest);
+    for id in order {
+        let title = forest.get(id).map_or("", |is| is.title.as_str());
+        out.push(Line::from(vec![
+            hold_mark(forest.hold(id).as_ref()),
+            format!(" {id}").into(),
+            format!(" {}", cut(title, width.saturating_sub(id.chars().count() + 4))).dim(),
+        ]));
+    }
+    out
 }
 
 /// Карточка задачи в дереве: что с ней, сколько стоила, связи, текст и комментарии.
@@ -759,8 +836,18 @@ fn draw_tree_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui)
     );
     let closed = if ui.tree.closed { "z скрыть закрытые" } else { "z закрытые" };
     let ready = if ui.tree.ready { "g все" } else { "g только готовые" };
-    let hints =
-        ["Tab очередь", "→← раскрыть", "/ поиск", closed, ready, "s начать очередь", "PgUp PgDn текст", "q выход"];
+    let view = if ui.tree.groups { "v по эпикам" } else { "v по группам" };
+    let hints = [
+        "Tab очередь",
+        "→← раскрыть",
+        view,
+        "/ поиск",
+        closed,
+        ready,
+        "s начать очередь",
+        "PgUp PgDn текст",
+        "q выход",
+    ];
     f.render_widget(Line::from(format!(" {}", hints.join(" · "))).dim(), keys);
 }
 

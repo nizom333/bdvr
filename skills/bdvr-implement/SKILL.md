@@ -38,7 +38,7 @@ Run tests, linters and builds quietly: the full output goes to a file, you see t
 
 `<id>` is your task: sessions of one queue run side by side and would overwrite a shared log. Only when it failed: `grep -n -E "FAIL|Error|error:" "${TMPDIR:-/tmp}/check-<id>.log" | head -20`, then the lines around the first hit. A passing run needs no reading: its output would be paid for again on every later request.
 
-A run that may take longer than four minutes goes to the background, and you wait for it in steps. Five minutes without a request and the next one pays for the whole context again at full price; a waiting step only reads it from the cache.
+Only a run you know to be short goes in the foreground: one test file, a linter, a type check. Everything else (a folder of tests, the whole suite, a build) goes to the background, and you wait for it in steps; do not guess its length. Five minutes without a request and the next one pays for the whole context again at full price, while a waiting step only reads it from the cache: in one real task a folder of tests ran 5.5 minutes in the foreground and cost $0.20 of the session's $0.68.
 
 ```sh
 L="${TMPDIR:-/tmp}/check-<id>.log"; ( <command> > "$L" 2>&1; echo "exit $?" >> "$L" ) > /dev/null 2>&1 &

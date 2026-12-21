@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "server",
+  "dolt_database": "bdvr",
+  "project_id": "e17972a3-ef04-4ea6-a01f-10d9e406c11b"
+}

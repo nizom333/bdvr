@@ -1,3 +1,7 @@
 /target
 # Чужая переписка и запросы дословно: в git не попадают.
 /docs/private
+
+# Dolt database files (added by bd init)
+.dolt/
+*.db

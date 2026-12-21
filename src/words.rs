@@ -6,6 +6,7 @@ use jiff::tz::TimeZone;
 use crate::board::Total;
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
+use crate::journal::Spend;
 use crate::study::Part;
 
 /// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
@@ -237,6 +238,7 @@ pub fn study(t: &Total) -> Vec<String> {
     if s.helpers.requests > 0 {
         out.push(format!("субагенты: {}", part(&s.helpers)));
     }
+    out.push(format!("токены: {}", parts(&t.spend)));
     let short = t.spend.written - t.spend.hour.min(t.spend.written);
     out.push(format!(
         "кеш: записано {} на 5 минут и {} на час, прочитано {}",
@@ -281,7 +283,36 @@ pub fn share(part: u64, all: u64) -> String {
 
 /// Токены в тысячах.
 fn tokens(n: u64) -> String {
-    if n < 1000 { n.to_string() } else { format!("{:.1} тыс.", n as f64 / 1e3) }
+    if n < 1_000 {
+        n.to_string()
+    } else if n < 1_000_000 {
+        format!("{:.1} тыс.", n as f64 / 1e3)
+    } else {
+        format!("{:.1} млн", n as f64 / 1e6)
+    }
+}
+
+/// Токены задачи одной строкой. Чтение кеша обычно в десятки раз больше остального и стоит
+/// вдесятеро дешевле: без «новых» одна сумма вводила бы в заблуждение.
+pub fn volume(s: &Spend) -> String {
+    let new = s.input + s.output + s.written;
+    format!("токенов {}, новых {}", tokens(new + s.read), tokens(new))
+}
+
+/// То же после точки, а без журнала — ничего: нули сказали бы неправду.
+pub fn and_volume(s: &Spend) -> String {
+    if s.input + s.output + s.written + s.read == 0 { String::new() } else { format!(" · {}", volume(s)) }
+}
+
+/// Токены задачи по видам.
+pub fn parts(s: &Spend) -> String {
+    format!(
+        "вход {}, ответ {}, запись в кеш {}, чтение кеша {}",
+        tokens(s.input),
+        tokens(s.output),
+        tokens(s.written),
+        tokens(s.read)
+    )
 }
 
 pub fn dollars(micros: u64) -> f64 {
@@ -304,6 +335,14 @@ mod tests {
         let text = whole(1, "/tmp/final.log");
         assert!(text.contains("на ветке, от которой начат эпик"), "{text}");
         assert!(text.contains("`QUESTION:`"), "{text}");
+    }
+
+    #[test]
+    fn tokens_of_a_task_are_told_with_the_new_ones_apart() {
+        let s = Spend { input: 2_000, output: 30_000, written: 180_000, hour: 0, read: 2_100_000, micros: 0 };
+        assert_eq!(volume(&s), "токенов 2.3 млн, новых 212.0 тыс.");
+        assert_eq!(volume(&Spend { output: 900, ..Spend::default() }), "токенов 900, новых 900");
+        assert_eq!(parts(&s), "вход 2.0 тыс., ответ 30.0 тыс., запись в кеш 180.0 тыс., чтение кеша 2.1 млн");
     }
 
     #[test]

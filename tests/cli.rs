@@ -197,12 +197,18 @@ fn runs_the_group_to_the_end() {
     assert!(calls[0].join(" ").contains("--model haiku"), "первая запущена сразу по новой оценке: {:?}", calls[0]);
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     let spend = text(&s.run(&["spend"]));
-    assert!(spend.contains("shop-1  $0.50 · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"), "{spend}");
+    assert!(
+        spend.contains(
+            "shop-1  $0.50 · токенов 1.0 млн, новых 1.0 млн · вызовов 1, с ошибкой 0 · сжатий 0 · claude-haiku-5-5\n"
+        ),
+        "{spend}"
+    );
     let study = text(&s.run(&["spend", "2"]));
     for line in [
         "всего: запросов 1, $0.50 (100%)",
         "файлы не правила",
         "вызовы: Bash 1",
+        "токены: вход ",
         "взгляд со стороны: 2 за $2.50",
         "возврат от очереди: взгляд со стороны нашёл дефекты\n",
     ] {
@@ -226,7 +232,7 @@ fn runs_the_group_to_the_end() {
     }
     assert!(calls[2].last().is_some() && calls[2].join("\n").contains("Prove each one yourself"), "{:?}", calls[2]);
     assert!(written.contains("--deps=discovered-from:shop-2 --type=bug --silent\ndefer shop-9\n"), "{written}");
-    assert!(log.contains("сделана, $3.00") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
+    assert!(log.contains("сделана, $3.00 · токенов ") && log.contains("Агент в конце: Сделал[2J shop-2"), "{log}");
 }
 
 #[test]

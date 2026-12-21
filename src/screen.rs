@@ -19,7 +19,7 @@ use crate::board::{Event, Run};
 use crate::claude::Agent;
 use crate::engine::{Parked, Pause, Queue, State, Why};
 use crate::forest::{Forest, Set, Target};
-use crate::journal::{Call, Journal};
+use crate::journal::{Call, Journal, Spend};
 use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::pace::{Limits, SLACK};
 use crate::words::{self, dollars};
@@ -457,7 +457,9 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
             out.push(Line::from(format!("  {}", cut(j.doing(), width.saturating_sub(2)))));
         }
         // Узкий экран обрежет строку справа: там то, что нужно реже.
-        let calls = format!("  ${:.2} · вызовов {}", dollars(j.spend().micros), j.calls().len());
+        let spend = j.spend();
+        let calls =
+            format!("  ${:.2}{} · вызовов {}", dollars(spend.micros), words::and_volume(&spend), j.calls().len());
         let mut facts: Vec<Span> = vec![calls.into()];
         if j.failed() > 0 {
             facts.push(format!(" · с ошибкой {}", j.failed()).fg(Color::Red));
@@ -488,10 +490,12 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
     }
     let runs: Vec<&Run> = shot.runs.iter().filter(|r| r.issue == row.issue).collect();
     if let Some(last) = runs.iter().rfind(|r| !r.review()) {
-        let micros = runs.iter().map(|r| r.total.spend.micros).sum();
+        let mut spend = Spend::default();
+        runs.iter().for_each(|r| spend += r.total.spend);
         let calls: usize = runs.iter().map(|r| r.total.calls).sum();
         let model = short(&last.total.model);
-        out.push(Line::from(format!("  ${:.2} · вызовов {calls} · {model}", dollars(micros))).dim());
+        let volume = words::and_volume(&spend);
+        out.push(Line::from(format!("  ${:.2}{volume} · вызовов {calls} · {model}", dollars(spend.micros))).dim());
     }
     out
 }

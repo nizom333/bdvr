@@ -630,15 +630,17 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     for r in &runs {
         let t = &r.total;
         if r.review() {
+            // Токенов взгляда журнал не знает: известна только цена.
             println!("{}  ${:.2} · взгляд со стороны", r.issue, dollars(t.spend.micros));
             continue;
         }
         // Сессию забытой очереди никто не закрыл, но и ждать её нечего.
         let goes = queue.as_ref().is_some_and(|q| q.job(&r.issue).is_some() || q.parked(&r.issue).is_some());
         println!(
-            "{}  ${:.2} · вызовов {}, с ошибкой {} · сжатий {} · {}{}{}",
+            "{}  ${:.2}{} · вызовов {}, с ошибкой {} · сжатий {} · {}{}{}",
             r.issue,
             dollars(t.spend.micros),
+            words::and_volume(&t.spend),
             t.calls,
             t.failed,
             t.compactions,
@@ -1207,8 +1209,9 @@ impl World for Real {
         measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
-        let micros = runs.iter().filter(|r| r.issue == issue).map(|r| r.total.spend.micros).sum();
-        self.say(Some(issue), &format!("сделана, ${:.2}", dollars(micros)));
+        let mut spend = bdvr::journal::Spend::default();
+        runs.iter().filter(|r| r.issue == issue).for_each(|r| spend += r.total.spend);
+        self.say(Some(issue), &format!("сделана, ${:.2}{}", dollars(spend.micros), words::and_volume(&spend)));
         Ok(())
     }
 

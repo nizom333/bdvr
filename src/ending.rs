@@ -3,6 +3,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -37,6 +39,8 @@ pub struct Ending {
     pub epic: String,
     /// Куда писать полный вывод.
     pub log: PathBuf,
+    /// Очередь забывают: прогон убирает за собой и кончается.
+    pub stop: Arc<AtomicBool>,
 }
 
 impl Ending {
@@ -73,7 +77,7 @@ impl Ending {
             timeout: TIME,
         };
         let since = Instant::now();
-        let code = proc::logged(&cmd, &self.log)?;
+        let code = proc::stoppable(&cmd, &self.log, &self.stop)?;
         let verdict = match code {
             Some(0) => "прошёл".into(),
             Some(code) => format!("не прошёл, код {code}"),

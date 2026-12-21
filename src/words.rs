@@ -31,6 +31,7 @@ pub fn stands(why: &Pause) -> String {
         Pause::Whole { error } => format!("задачи сделаны, а эпик нет: {error}"),
         Pause::TargetGone => "эпика или группы больше нет".into(),
         Pause::Ask { issue } => format!("следующая — {issue}"),
+        Pause::Closed => "все задачи закрыты".into(),
     }
 }
 
@@ -46,6 +47,7 @@ pub fn pause(why: &Pause) -> String {
         Pause::Whole { .. } => "Запустить полный прогон ещё раз: bdvr resume",
         Pause::TargetGone => "Забыть очередь: bdvr stop",
         Pause::Ask { .. } => "Начать: bdvr resume",
+        Pause::Closed => "Закончить, у эпика — полным прогоном: bdvr resume",
     };
     format!("{}. {how}", stands(why))
 }

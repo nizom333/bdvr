@@ -8,10 +8,11 @@ use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::board::{Board, Demand, Run, Total};
@@ -63,6 +64,9 @@ fn whole_note(epic: &str) -> String {
 
 /// Сколько задач об ошибке полного прогона заводить подряд, прежде чем звать человека.
 const WHOLE_TRIES: u32 = 2;
+
+/// Остановленный прогон ждёт своих trap 30 с, затем снимает папку.
+const HALT_WAIT: Duration = Duration::from_secs(120);
 
 /// Сколько раз ещё пробовать закрыть задачу.
 const CLOSE_TRIES: u32 = 5;
@@ -498,6 +502,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
             ExitCode::SUCCESS
         }
         Outcome::Stopped => {
+            world.halt_whole();
             world.board.clear()?;
             ExitCode::SUCCESS
         }
@@ -812,6 +817,8 @@ struct Real {
     turn: Arc<Mutex<()>>,
     news: (Sender<News>, Receiver<News>),
     whole: Final,
+    /// Останавливает полный прогон.
+    halt: Arc<AtomicBool>,
 }
 
 impl Real {
@@ -844,6 +851,7 @@ impl Real {
             turn: Arc::default(),
             news: mpsc::channel(),
             whole: Final::default(),
+            halt: Arc::default(),
         })
     }
 
@@ -857,7 +865,7 @@ impl Real {
         if issue.closed() {
             bd::reopen(&self.claude.project, epic)?;
         }
-        let ending = Ending { work, epic: epic.to_owned(), log: self.whole_log(epic) };
+        let ending = Ending { work, epic: epic.to_owned(), log: self.whole_log(epic), stop: self.halt.clone() };
         let news = self.news.0.clone();
         let hands = Hands { claude: self.claude.clone(), issue, news: news.clone() };
         thread::spawn(move || {
@@ -866,6 +874,24 @@ impl Real {
         });
         self.whole = Final::Goes;
         Ok(End::Running)
+    }
+
+    /// Очередь забывают: идущий полный прогон уберёт за собой стенд и папку, прежде чем мы выйдем.
+    fn halt_whole(&mut self) {
+        if !matches!(self.whole, Final::Goes) {
+            return;
+        }
+        self.halt.store(true, Ordering::SeqCst);
+        self.say(None, "останавливаю полный прогон");
+        let until = Instant::now() + HALT_WAIT;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match self.news.1.recv_timeout(left) {
+                Ok(News::Whole(_)) => return self.say(None, "полный прогон остановлен"),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        self.say(None, "полный прогон не остановился в срок");
     }
 
     fn whole_log(&self, epic: &str) -> PathBuf {

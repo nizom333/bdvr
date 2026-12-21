@@ -78,6 +78,8 @@ pub enum Pause {
     TargetGone,
     /// Просили спрашивать перед каждой следующей задачей.
     Ask { issue: String },
+    /// Все задачи закрыли, пока очередь ждала «да»: конец тоже ждёт его.
+    Closed,
 }
 
 /// Почему задача отложена и что вернёт её в работу.
@@ -606,8 +608,14 @@ impl Engine {
         let Some(set) = set.filter(|_| !paused) else {
             // Задачи могли закрыть и без очереди.
             let all = v.forest.set(&self.queue.target).is_some_and(|s| self.left(&s).all_closed());
-            let said = matches!(self.queue.pause, Some(Pause::Unmerged { .. } | Pause::Whole { .. }));
-            return if all && !said && self.queue.jobs.is_empty() { Decision::Finished } else { Decision::Wait };
+            let said = matches!(self.queue.pause, Some(Pause::Unmerged { .. } | Pause::Whole { .. } | Pause::Closed));
+            let done = all && !said && self.queue.jobs.is_empty();
+            // Очередь ждала «да» на задачу: конец эпика — полный прогон, на него «да» тоже нужно.
+            return match self.queue.pause {
+                Some(Pause::Ask { .. }) if done => self.stop_at(Pause::Closed),
+                _ if done => Decision::Finished,
+                _ => Decision::Wait,
+            };
         };
         // Пока застрявшие подряд задачи отложены, остальные ждёт то же самое.
         if self.queue.stuck.len() >= MAX_STUCK {

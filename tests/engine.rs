@@ -718,6 +718,23 @@ fn yes_to_one_task_is_not_a_yes_to_the_next() {
 }
 
 #[test]
+fn tasks_closed_by_hand_do_not_start_the_end_without_a_yes() {
+    let mut e = engine();
+    let open = wide(&[]);
+    let v = View { ask: true, ..view(&open, t(0), 1) };
+    assert_eq!(e.step(&v), launch("a"));
+    e.launch_failed("a", "сбой".into(), t(0));
+    assert_eq!(e.step(&v), Decision::Paused);
+    assert_eq!(pause(&e), Some(&Pause::Ask { issue: "b".into() }));
+    let closed = wide(&[("a", "closed"), ("b", "closed"), ("c", "closed"), ("d", "closed"), ("e", "closed")]);
+    let v = View { ask: true, ..view(&closed, t(60), 1) };
+    assert_ne!(e.step(&v), Decision::Finished, "конец эпика — это полный прогон: на него тоже нужно «да»");
+    assert_eq!(pause(&e), Some(&Pause::Closed));
+    e.resume();
+    assert_eq!(e.step(&v), Decision::Finished);
+}
+
+#[test]
 fn yes_survives_the_trouble_of_a_neighbour() {
     let mut e = engine();
     fill(&mut e, &view(&wide(&[]), t(0), 2));

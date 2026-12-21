@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -102,6 +103,11 @@ pub fn run(c: &Cmd) -> Result<String> {
 /// Выполняет команду, вывод которой идёт в файл `log`; возвращает код выхода, а с `None` — срок
 /// вышел. Тогда убивается и всё, что она запустила: иначе оно держало бы порты и базу.
 pub fn logged(c: &Cmd, log: &Path) -> Result<Option<i32>> {
+    stoppable(c, log, &AtomicBool::new(false))
+}
+
+/// То же, но её можно остановить флагом `stop`: тогда ошибка.
+pub fn stoppable(c: &Cmd, log: &Path, stop: &AtomicBool) -> Result<Option<i32>> {
     let file = File::create(log).with_context(|| format!("не создать {}", log.display()))?;
     let mut cmd = c.command();
     cmd.stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file).process_group(0);
@@ -112,14 +118,34 @@ pub fn logged(c: &Cmd, log: &Path) -> Result<Option<i32>> {
             // Убитая сигналом — тоже провал: коды выше 128 так и читаются.
             return Ok(Some(status.code().unwrap_or(128)));
         }
-        if Instant::now() >= deadline {
-            let group = format!("-{}", child.id());
-            Command::new("kill").args(["-KILL", "--", &group]).stderr(Stdio::null()).status()?;
-            child.wait()?;
+        let stopped = stop.load(Ordering::SeqCst);
+        if stopped || Instant::now() >= deadline {
+            end_group(&mut child)?;
+            if stopped {
+                bail!("{} остановлен", c.program);
+            }
             return Ok(None);
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Сколько ждать, пока остановленная программа уберёт за собой: стенды Docker снимают её trap.
+const GRACE: Duration = Duration::from_secs(30);
+
+/// Просит всю группу закончить, а не успевшую — убивает.
+fn end_group(child: &mut std::process::Child) -> Result<()> {
+    let group = format!("-{}", child.id());
+    let signal = |s: &str| Command::new("kill").args([s, "--", &group]).stderr(Stdio::null()).status();
+    signal("-TERM")?;
+    let until = Instant::now() + GRACE;
+    while child.try_wait()?.is_none() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(50));
+    }
+    // Вожак мог выйти, а его потомки — нет.
+    signal("-KILL")?;
+    child.wait()?;
+    Ok(())
 }
 
 /// Выполняет команду до конца; ненулевой код — не ошибка.
@@ -200,5 +226,28 @@ mod tests {
         Command::new("kill").args(["-KILL", "--", &group]).status().unwrap();
         child.wait().unwrap();
         assert!(!under(std::process::id(), "bdvr-marker").unwrap(), "убитых нет");
+    }
+
+    #[test]
+    fn stopped_run_cleans_up_after_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("убрано");
+        let c = Cmd {
+            program: "sh".into(),
+            args: vec!["-c".into(), format!("trap 'echo да > {}; exit 1' TERM; sleep 30 & wait", mark.display())],
+            env: Vec::new(),
+            dir: dir.path().to_owned(),
+            timeout: Duration::from_secs(60),
+        };
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let since = Instant::now();
+        assert!(stoppable(&c, &dir.path().join("log"), &stop).is_err(), "остановленный прогон — не ответ о коде");
+        assert!(since.elapsed() < Duration::from_secs(10));
+        assert!(mark.exists(), "свои trap он успел выполнить");
     }
 }

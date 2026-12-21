@@ -81,6 +81,55 @@ pub struct Study {
     pub peak: u64,
     pub tools: BTreeMap<String, Tool>,
     pub biggest: Vec<Output>,
+    /// Ходы самой сессии по порядку; вместе они дают `all`.
+    pub turns: Vec<Turn>,
+}
+
+/// С чего начался ход сессии.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cause {
+    /// Запуск сессии.
+    #[default]
+    Start,
+    /// Возврат: сессия замолчала без READY.
+    NoReady,
+    /// Продолжение после лимита или сбоя.
+    Halted,
+    /// Слова человека.
+    Answer,
+    /// Ответ нашёлся в комментариях задачи.
+    Hint,
+    /// Сжатие контекста.
+    Compaction,
+    // Возвраты после проверок очереди.
+    Uncommitted,
+    Conflict,
+    NewCode,
+    Moved,
+    Check,
+    Accept,
+    Review,
+    /// Возврат, причину которого по тексту не узнать.
+    Returned,
+}
+
+/// Ход: от просьбы продолжать (или сжатия) до следующей.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Turn {
+    pub cause: Cause,
+    /// Контекст сжали раньше, чем ход сделал первый запрос.
+    pub compacted: bool,
+    /// Секунды от последнего запроса прежнего хода.
+    pub pause: Option<u64>,
+    pub requests: u32,
+    pub fresh: u64,
+    pub answered: u64,
+    pub read: u64,
+    /// Самый большой контекст хода.
+    pub peak: u64,
+    /// Сколько первый запрос записал заново: ноль — кеш был тёплый.
+    pub again: u64,
 }
 
 /// Правит ли вызов файлы проекта. Команду узнаём по виду, поэтому грубо: необычный способ записи

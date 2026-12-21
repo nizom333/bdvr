@@ -5,8 +5,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use bdvr::board::Total;
+use bdvr::engine::Words;
+use bdvr::finish::Flaw;
 use bdvr::journal::{Advisor, Call, Halt, HaltKind, Journal, Paid, Spend};
-use bdvr::study::{Output, Part, Tool};
+use bdvr::study::{Cause, Output, Part, Tool};
 use bdvr::words;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -380,4 +382,101 @@ fn advisor_tokens_are_taken_from_iterations_and_priced_as_its_model() {
     let total = Total::from(&j);
     let said = words::study(&total).join("\n");
     assert!(said.contains("советник: 1 вызов, вход 88 тыс., ответ 8 тыс."), "{said}");
+}
+
+/// Запрос с выводом 0: в контексте `written` нового и `read` из кеша.
+fn asked(at: &str, id: &str, written: u64, read: u64) -> String {
+    let usage = json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": written,
+        "cache_read_input_tokens": read});
+    let message = json!({"id": id, "model": "claude-sonnet-5-5", "content": [], "usage": usage});
+    json!({"type": "assistant", "timestamp": format!("2026-12-20T{at}Z"), "message": message}).to_string() + "\n"
+}
+
+fn told(at: &str, text: &str) -> String {
+    json!({"type": "user", "timestamp": format!("2026-12-20T{at}Z"), "message": {"content": text}}).to_string() + "\n"
+}
+
+fn journal(lines: &[String]) -> Total {
+    let dir = TempDir::new().unwrap();
+    add(&file(&dir, "p"), &lines.concat());
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    Total::from(&j)
+}
+
+fn turns(total: &Total) -> Vec<String> {
+    words::study(total).into_iter().filter(|l| l.starts_with("ход ")).collect()
+}
+
+#[test]
+fn shows_what_each_turn_cost() {
+    let review = words::wake("x-1", &Words::Fix(Flaw::Review { findings: vec!["дыра".into()] }));
+    let accept = words::wake("x-1", &Words::Fix(Flaw::Accept { what: "не то".into() }));
+    let summary = json!({"type": "user", "timestamp": "2026-12-20T00:11:00Z", "isCompactSummary": true,
+        "message": {"content": "This session is being continued from a previous conversation…"}});
+    let boundary = json!({"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-20T00:11:05Z"});
+    let skill = json!({"type": "user", "isMeta": true, "timestamp": "2026-12-20T00:00:00Z",
+        "message": {"content": [{"type": "text", "text": "Base directory for this skill: …"}]}});
+    let total = journal(&[
+        told("00:00:00", "<command-message>bdvr-implement</command-message>"),
+        skill.to_string() + "\n",
+        asked("00:00:01", "m1", 1000, 0),
+        result(2, "t1", false),
+        asked("00:00:03", "m2", 500, 1000),
+        told("00:00:04", "<task-notification>done</task-notification>"),
+        asked("00:01:00", "m3", 500, 1500),
+        // Пауза десять минут: кеш остыл.
+        told("00:11:00", &review),
+        asked("00:11:00", "m4", 2500, 0),
+        boundary.to_string() + "\n",
+        summary.to_string() + "\n",
+        asked("00:11:30", "m5", 300, 0),
+        told("00:13:30", &accept),
+        asked("00:13:31", "m6", 200, 300),
+    ]);
+
+    let t = &total.study.turns;
+    assert_eq!(
+        t.iter().map(|t| t.cause).collect::<Vec<_>>(),
+        [Cause::Start, Cause::Review, Cause::Compaction, Cause::Accept]
+    );
+    assert_eq!(t.iter().map(|t| t.requests).sum::<u32>(), total.study.all.requests);
+    assert_eq!(t.iter().map(|t| t.fresh + t.answered + t.read).sum::<u64>(), total.study.all.tokens);
+    assert_eq!(
+        turns(&total),
+        [
+            "ход 1 (запуск): запросов 3, новое 2 тыс., ответ 0, из кеша 2 тыс., 58%, контекст до 2 тыс.",
+            "ход 2 (возврат: замечания ревью, пауза 10 мин, кеш остыл, записано заново 2 тыс.): запросов 1, новое 2 тыс., ответ 0, из кеша 0, 32%, контекст до 2 тыс.",
+            "ход 3 (сжатие контекста): запросов 1, новое 300, ответ 0, из кеша 0, 4%, контекст до 300",
+            "ход 4 (возврат: приёмочные проверки, пауза 2 мин, кеш тёплый): запросов 1, новое 200, ответ 0, из кеша 300, 6%, контекст до 500",
+        ]
+    );
+}
+
+#[test]
+fn one_turn_adds_no_lines() {
+    let total = journal(&[told("00:00:00", "Сделай задачу"), asked("00:00:01", "m1", 1000, 0)]);
+    assert_eq!(turns(&total), Vec::<String>::new());
+}
+
+#[test]
+fn every_message_of_the_queue_is_known_by_its_text() {
+    let fix = |flaw| Words::Fix(flaw);
+    let files = || "a.rs".to_owned();
+    for (said, cause) in [
+        (Words::GoOn, Cause::NoReady),
+        (Words::Halted, Cause::Halted),
+        (Words::Answer("да".into()), Cause::Answer),
+        (Words::Hint, Cause::Hint),
+        (fix(Flaw::Uncommitted { files: files() }), Cause::Uncommitted),
+        (fix(Flaw::Conflict { files: files() }), Cause::Conflict),
+        (fix(Flaw::NewCode { files: files() }), Cause::NewCode),
+        (fix(Flaw::Moved { files: files() }), Cause::Moved),
+        (fix(Flaw::Check { code: None, tail: String::new() }), Cause::Check),
+        (fix(Flaw::Check { code: Some(1), tail: String::new() }), Cause::Check),
+        (fix(Flaw::Accept { what: files() }), Cause::Accept),
+        (fix(Flaw::Review { findings: vec![] }), Cause::Review),
+    ] {
+        assert_eq!(words::woke(&words::wake("x-1", &said)), cause, "{said:?}");
+    }
 }

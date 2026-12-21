@@ -889,8 +889,9 @@ fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>
         all.retain(|r| issue.is_none_or(|i| r.issue == i));
         Ok(all)
     };
-    // Разбор без токенов записан прежней версией.
-    let stale = |r: &&Run| !r.side() && (r.ended.is_none() || r.total.study.all.tokens == 0);
+    // Разбор без токенов или без ходов записан прежней версией.
+    let stale =
+        |r: &&Run| !r.side() && (r.ended.is_none() || r.total.study.all.tokens == 0 || r.total.study.turns.is_empty());
     for r in runs()?.iter().filter(stale) {
         measure(board, claude, &r.session, None)?;
     }

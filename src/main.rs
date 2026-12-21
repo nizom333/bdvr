@@ -24,6 +24,7 @@ use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Engine, Queue, Words};
 use bdvr::finish::{Finish, Flaw, Outside};
 use bdvr::forest::{Forest, Hold, Target};
+use bdvr::handoff;
 use bdvr::journal::{Journal, Pulse};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
@@ -250,6 +251,11 @@ struct How {
     /// Модель всех сессий; по умолчанию — по сложности задачи (haiku, sonnet, opus)
     #[arg(long)]
     model: Option<String>,
+    /// Уровень усилия сессий; auto — по сложности задачи (простой low, средней medium, сложной —
+    /// как у модели). Без флага — как у модели
+    #[arg(long, value_parser = ["auto", "low", "medium", "high", "xhigh", "max"])]
+    #[serde(default)]
+    effort: Option<String>,
     /// Общая ветка готовых задач; по умолчанию — ИМЯ-integration
     #[arg(long, conflicts_with = "no_branch")]
     branch: Option<String>,
@@ -745,16 +751,18 @@ fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     Ok(())
 }
 
-/// Отложенное в цели: в наборе его нет, а без этих строк молчание читалось бы как «всё готово».
+/// Отложенное в эпике или группе: в наборе его нет, а без этих строк молчание читалось бы как
+/// «всё готово». У всего проекта отложенного бывает много, и оно ему не мешает.
 fn put_off(forest: &Forest, target: &Target) -> Vec<String> {
-    let Target::Epic(top) = target else { return Vec::new() };
-    let set: HashSet<String> = forest.set(target).into_iter().flat_map(|s| s.0).map(|r| r.id).collect();
-    let mut out: Vec<String> = deferred_epic(forest, top).into_iter().collect();
-    for id in forest.open_in(top).into_iter().filter(|id| !set.contains(*id)) {
-        if let Some(h @ Hold::Deferred(_)) = forest.hold(id) {
-            let title = plain(forest.get(id).map(|x| x.title.as_str()).unwrap_or_default());
-            out.push(format!("‖ {id}  {title}  — {}", words::hold(&h)));
-        }
+    let mut out: Vec<String> = match target {
+        Target::Epic(top) => deferred_epic(forest, top).into_iter().collect(),
+        Target::Group(_) => Vec::new(),
+        Target::Project => return Vec::new(),
+    };
+    for id in forest.put_off(target) {
+        let why = forest.hold(id).map(|h| words::hold(&h)).unwrap_or_default();
+        let title = plain(forest.get(id).map(|x| x.title.as_str()).unwrap_or_default());
+        out.push(format!("‖ {id}  {title}  — {why}"));
     }
     out
 }
@@ -939,6 +947,33 @@ enum Final {
     Over(Result<Whole>, Option<String>),
 }
 
+/// Дописывает тем, кто ждал задачу, что она сделала и где; отдаёт, кому дописал. Повтор не
+/// дублирует записку.
+fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result<Vec<String>> {
+    let forest = Forest::new(bd::list(project)?);
+    let title = forest.get(issue).map(|x| x.title.clone()).unwrap_or_default();
+    let files = fs::read_to_string(board.checks(issue).join("touched")).unwrap_or_default();
+    let files: Vec<String> = files.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    let Some(note) = handoff::note(issue, &title, report, &files) else { return Ok(Vec::new()) };
+    let mut told = Vec::new();
+    for heir in handoff::heirs(&forest, issue) {
+        if forest.get(heir).is_some_and(|x| x.notes.contains(&handoff::mark(issue))) {
+            continue;
+        }
+        bd::append_notes(project, heir, &note)?;
+        told.push(heir.to_owned());
+    }
+    Ok(told)
+}
+
+/// Уровень усилия по `run --effort`; `None` — как у модели.
+fn effort(asked: Option<&str>, level: Option<Level>) -> Option<&str> {
+    match asked {
+        Some("auto") => level.and_then(Level::effort),
+        other => other,
+    }
+}
+
 /// Руки проверки, которая идёт в своём потоке.
 struct Hands {
     claude: Claude,
@@ -1007,6 +1042,8 @@ struct Real {
     rule: String,
     /// Модель, которую назвал человек.
     model: Option<String>,
+    /// `run --effort`: уровень, `auto` или ничего.
+    effort: Option<String>,
     /// Оценить сложность не вышло: второй раз не спрашиваем.
     unrated: bool,
     /// Оценки, полученные после последнего чтения задач: в прочитанном меток ещё нет.
@@ -1052,6 +1089,7 @@ impl Real {
             prompt: how.prompt.clone(),
             rule: rules::session(project, into.as_deref(), how.cap),
             model: how.model.clone(),
+            effort: how.effort.clone(),
             unrated: false,
             rated: HashMap::new(),
             journals: HashMap::new(),
@@ -1248,7 +1286,8 @@ impl Real {
             }
             return Ok(ExitCode::from(WAITS));
         };
-        let cmd = self.claude.launch_cmd(is, &self.prompt(&is.id), &self.rule, self.model(is).as_deref())?;
+        let effort = effort(self.effort.as_deref(), Level::of(is));
+        let cmd = self.claude.launch_cmd(is, &self.prompt(&is.id), &self.rule, self.model(is).as_deref(), effort)?;
         println!("{}", cmd.program);
         for a in &cmd.args {
             println!("  {a}");
@@ -1312,7 +1351,8 @@ impl World for Real {
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
-        self.claude.launch(is, &self.prompt(&is.id), &self.rule, model.as_deref())
+        let effort = effort(self.effort.as_deref(), level);
+        self.claude.launch(is, &self.prompt(&is.id), &self.rule, model.as_deref(), effort)
     }
 
     fn landed(&mut self, issue: &str) -> Result<bool> {
@@ -1447,6 +1487,25 @@ impl World for Real {
         let mut spend = bdvr::journal::Spend::default();
         runs.iter().filter(|r| r.issue == issue).for_each(|r| spend += r.total.spend);
         self.say(Some(issue), &format!("сделана, ${:.2}{}", dollars(spend.micros), words::and_volume(&spend)));
+        let report = runs.iter().rfind(|r| r.session == session).map(|r| r.total.report.clone()).unwrap_or_default();
+        // Очередь убили между закрытием задачи и уборкой: влитое убирается сейчас.
+        if let Some(w) = self.work.clone().filter(|w| w.dir(issue).exists() && w.landed(issue).unwrap_or(false)) {
+            let copy = w.dir(issue);
+            if let Ok(names) = dock::clean(&copy, &self.claude.project)
+                && !names.is_empty()
+            {
+                self.say(Some(issue), &format!("убран Docker задачи: {}", names.join(", ")));
+            }
+            match w.tidy(issue) {
+                Ok(()) => self.say(Some(issue), "рабочая копия влитой задачи осталась после перерыва: убрана"),
+                Err(e) => self.say(Some(issue), &format!("рабочая копия осталась: {e:#}")),
+            }
+        }
+        match hand_over(&self.claude.project, &self.board, issue, &report) {
+            Ok(told) if told.is_empty() => {}
+            Ok(told) => self.say(Some(issue), &format!("записка дописана: {}", told.join(", "))),
+            Err(e) => self.say(Some(issue), &format!("записка следующей задаче не дописана: {e:#}")),
+        }
         Ok(())
     }
 

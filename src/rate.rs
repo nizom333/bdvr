@@ -52,6 +52,16 @@ impl Level {
         format!("{LABEL}{}", self.name())
     }
 
+    /// Уровень усилия для `run --effort auto`. У моделей 5.5 по умолчанию medium
+    /// (code.claude.com/docs/en/model-config, 21.12.2026): сложной оставляем его, простой — ниже.
+    pub fn effort(self) -> Option<&'static str> {
+        match self {
+            Self::Simple => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::Hard => None,
+        }
+    }
+
     pub fn model(self) -> &'static str {
         match self {
             Self::Simple => "haiku",

@@ -114,8 +114,15 @@ impl Agent {
 }
 
 impl Claude {
-    /// Команда запуска сессии задачи; без `model` — модель аккаунта.
-    pub fn launch_cmd(&self, is: &Issue, prompt: &str, rule: &str, model: Option<&str>) -> Result<Cmd> {
+    /// Команда запуска сессии задачи; без `model` — модель аккаунта, без `effort` — её уровень усилия.
+    pub fn launch_cmd(
+        &self,
+        is: &Issue,
+        prompt: &str,
+        rule: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<Cmd> {
         check_text(prompt)?;
         let mut args: Vec<String> = vec!["--bg".into(), "-n".into(), session_name(&is.id, &is.title)];
         args.extend(["--append-system-prompt".into(), rule.to_owned()]);
@@ -127,13 +134,29 @@ impl Claude {
             check_text(model)?;
             args.extend(["--model".into(), model.to_owned()]);
         }
+        if let Some(effort) = effort {
+            check_text(effort)?;
+            args.extend(["--effort".into(), effort.to_owned()]);
+        }
         args.push(prompt.to_owned());
-        Ok(self.cmd(args))
+        let mut cmd = self.cmd(args);
+        // Переменная окружения сильнее флага: без этого уровень человека перебил бы выбранный.
+        if effort.is_some() {
+            cmd.env.push(("CLAUDE_CODE_EFFORT_LEVEL".into(), None));
+        }
+        Ok(cmd)
     }
 
     /// Запускает сессию и возвращает её id.
-    pub fn launch(&self, is: &Issue, prompt: &str, rule: &str, model: Option<&str>) -> Result<String> {
-        let out = proc::run(&self.launch_cmd(is, prompt, rule, model)?)?;
+    pub fn launch(
+        &self,
+        is: &Issue,
+        prompt: &str,
+        rule: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<String> {
+        let out = proc::run(&self.launch_cmd(is, prompt, rule, model, effort)?)?;
         session_id(&out)
             .with_context(|| format!("claude не назвал сессию: {}", proc::first_line(&out).unwrap_or("пусто")))
     }

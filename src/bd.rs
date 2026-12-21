@@ -123,6 +123,11 @@ pub fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -
     Ok(to)
 }
 
+/// Дописывает к заметкам задачи.
+pub fn append_notes(project: &Path, issue: &str, text: &str) -> Result<()> {
+    bd(project, &["update", issue, "--append-notes", text]).map(drop)
+}
+
 pub fn label(project: &Path, issue: &str, label: &str) -> Result<()> {
     bd(project, &["label", "add", issue, label]).map(drop)
 }

@@ -89,7 +89,9 @@ pub fn pause(why: &Pause) -> String {
     let how = match why {
         Pause::User => "Дальше: bdvr resume",
         Pause::Stopped => "Продолжить его: bdvr resume",
-        Pause::NothingReady => "Вернуть отложенные: bdvr resume",
+        Pause::NothingReady => {
+            "Вернуть отложенные: bdvr resume. Остановленные за цену и ждущие согласия она не тронет: им — bdvr retry <id>"
+        }
         Pause::Stuck { .. } => "Исправьте её, затем bdvr resume",
         Pause::LaunchLost { .. } => "Проверьте claude agents, затем bdvr resume",
         Pause::Unmerged { .. } => "Чтобы влить, сначала откройте задачу снова: bd reopen. Затем bdvr resume",

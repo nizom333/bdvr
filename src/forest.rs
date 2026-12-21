@@ -183,8 +183,20 @@ impl Forest {
         }
     }
 
+    /// Незакрытые задачи цели, которых нет в её наборе, потому что они отложены.
+    pub fn put_off(&self, target: &Target) -> Vec<&str> {
+        let Some(all) = self.members(target) else { return Vec::new() };
+        all.into_iter().filter(|&i| self.deferred(i)).map(|i| self.issues[i].id.as_str()).collect()
+    }
+
     /// Набор задач цели; `None` — такой цели нет.
     pub fn set(&self, target: &Target) -> Option<Set> {
+        let list = self.members(target)?;
+        Some(self.in_order(list.into_iter().filter(|&i| !self.deferred(i)).collect()))
+    }
+
+    /// Задачи цели, отложенные тоже.
+    fn members(&self, target: &Target) -> Option<Vec<usize>> {
         let list: Vec<usize> = match target {
             Target::Project => (0..self.issues.len()).filter(|&i| self.is_work(i)).collect(),
             Target::Epic(id) => {
@@ -207,7 +219,7 @@ impl Forest {
                 all
             }
         };
-        Some(self.in_order(list.into_iter().filter(|&i| !self.deferred(i)).collect()))
+        Some(list)
     }
 
     /// Незакрытое внутри `top`, отложенное тоже.

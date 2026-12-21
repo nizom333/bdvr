@@ -198,6 +198,10 @@ impl Finish {
             }
             if work.forward(&tips)? {
                 out.say(&format!("влита в {}", work.into));
+                // Для записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
+                if let Ok(files) = work.by_size(&tips) {
+                    let _ = fs::write(self.touched(), files.join("\n"));
+                }
                 self.unseen(work, &tips, out);
                 return Ok(());
             }
@@ -246,6 +250,11 @@ impl Finish {
             return Err(Flaw::AcceptBroken { what: broken.join("\n") });
         }
         if missing.is_empty() { Ok(()) } else { Err(Flaw::Accept { what: missing.join("\n") }) }
+    }
+
+    /// Файлы влитой работы, самые изменённые первыми.
+    pub fn touched(&self) -> PathBuf {
+        self.logs.join("touched")
     }
 
     fn past(&self) -> PathBuf {

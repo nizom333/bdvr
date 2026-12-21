@@ -15,6 +15,7 @@ pub mod ending;
 pub mod engine;
 pub mod finish;
 pub mod forest;
+pub mod handoff;
 pub mod journal;
 pub mod light;
 pub mod machine;

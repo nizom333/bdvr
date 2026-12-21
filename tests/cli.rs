@@ -18,7 +18,7 @@ struct Stand {
 const BD: &str = r#"#!/bin/sh
 case "$1" in create) echo "$*" >> "$STAND/written"
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
-  echo shop-9; exit;; label|comments|defer) echo "$*" >> "$STAND/written"
+  echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
 close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
   # С последней задачей bd закрывает и её эпик.
@@ -201,6 +201,11 @@ fn runs_the_group_to_the_end() {
     assert_eq!(rule(&calls[0]), rule(&calls[1]), "правило у задач одинаково: общий кеш");
     let written = fs::read_to_string(s.root.join("written")).unwrap();
     assert!(written.starts_with("label add shop-1 complexity:simple\nlabel add shop-2 complexity:hard\n"), "{written}");
+    assert!(
+        written.contains("update shop-2 --append-notes Done in shop-1 (Схема). Files: shop-1.txt\n"),
+        "следующей задаче — где лежит сделанное: {written}"
+    );
+    assert_eq!(written.matches("--append-notes").count(), 1, "у shop-2 нет ни ждущих, ни эпика: {written}");
     assert!(calls[0].join(" ").contains("--model haiku"), "первая запущена сразу по новой оценке: {:?}", calls[0]);
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     let spend = text(&s.run(&["spend"]));
@@ -363,6 +368,35 @@ fn killed_queue_goes_on_without_a_second_session() {
     assert_eq!(s.calls().len(), 2);
     let spend = text(&s.run(&["spend"]));
     assert!(spend.contains("сессий 4, $2.28 по прайсу API"), "{spend}");
+}
+
+#[test]
+fn a_copy_left_by_a_killed_queue_after_closing_is_tidied() {
+    let s = Stand::new("left_copy");
+    s.file("lazy", "");
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["status"], "сессия sshop-1");
+    queue.kill().unwrap();
+    queue.wait().unwrap();
+    // Как после kill -9 между `bd close` и уборкой: работа влита, задача закрыта, копия на месте.
+    let copy = s.root.join("project/.claude/worktrees/shop-1");
+    let git = |args: &[&str]| {
+        let out = Command::new("git").current_dir(&copy).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", text(&out));
+    };
+    fs::write(copy.join("shop-1.txt"), "shop-1\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "shop-1"]);
+    s.git(&["branch", "-f", "rel-integration", "shop-1"]);
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file("tasks.json", &tasks.replace(r#""shop-1","status":"open""#, r#""shop-1","status":"closed""#));
+    s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"done"}]"#);
+    fs::remove_file(s.root.join("lazy")).unwrap();
+
+    let out = s.run(&["resume"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!copy.exists() && !s.git(&["branch"]).contains("shop-1"), "{}", s.git(&["worktree", "list"]));
+    assert!(text(&s.run(&["log", "1"])).contains("осталась после перерыва: убрана"));
 }
 
 #[test]
@@ -537,11 +571,33 @@ fn a_put_off_epic_is_named_instead_of_silence() {
     assert!(next.contains("‖ shop-6  Схема  — лежит в отложенном shop-5"), "{next}");
     let run = s.run(&["run", "--epic", "shop-5"]);
     assert!(!run.status.success() && text(&run).contains("bd undefer shop-5"), "{}", text(&run));
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file(
+        "tasks.json",
+        &tasks.replace(r#""title":"Схема","parent""#, r#""title":"Схема","labels":["group:pay"],"parent""#),
+    );
+    let group = text(&s.run(&["next", "--group", "pay"]));
+    assert!(group.contains("‖ shop-6  Схема  — лежит в отложенном shop-5"), "и по группе причина видна: {group}");
     assert!(s.calls().is_empty());
     let all = text(&s.run(&["next", "--all"]));
     assert!(all.contains("⊘ shop-2  Потом  — ждёт shop-1"), "{all}");
     let one = text(&s.run(&["run", "--epic", "shop-1", "--dry-run"]));
     assert!(one.contains("/bdvr-implement shop-1"), "одну задачу тоже можно запустить: {one}");
+}
+
+#[test]
+fn effort_follows_the_complexity_only_when_asked() {
+    let s = Stand::new("effort");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file(
+        "tasks.json",
+        &tasks.replace(r#""labels":["group:rel"]},"#, r#""labels":["group:rel","complexity:simple"]},"#),
+    );
+    let dry = |extra: &[&str]| text(&s.run(&[&["run", "--group", "rel", "--dry-run"][..], extra].concat()));
+    assert!(dry(&["--effort", "auto"]).contains("  --effort\n  low\n"), "простой — низкий");
+    assert!(dry(&["--effort", "high"]).contains("  --effort\n  high\n"));
+    assert!(!dry(&[]).contains("--effort"), "без флага — как у модели, пока не померили");
+    assert!(!s.run(&["run", "--group", "rel", "--effort", "huge"]).status.success());
 }
 
 #[test]

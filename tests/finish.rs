@@ -668,6 +668,8 @@ fn files_that_run_commands_need_a_persons_word() {
         ".mcp.json",
         ".husky/pre-commit",
         "lefthook.yml",
+        ".lefthook-local.toml",
+        ".config/lefthook.json",
         ".pre-commit-config.yaml",
         "web/.Claude/Settings.json",
     ];

@@ -582,19 +582,13 @@ fn guarded(path: &str, builds: bool) -> Option<String> {
 fn runs_commands(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let name = parts.last().copied().unwrap_or_default();
-    let names = [
-        ".claude",
-        ".mcp.json",
-        ".husky",
-        "lefthook.yml",
-        "lefthook.yaml",
-        ".lefthook.yml",
-        ".lefthook.yaml",
-        "lefthook-local.yml",
-        ".pre-commit-config.yaml",
-        ".pre-commit-config.yml",
-    ];
+    let names = [".claude", ".mcp.json", ".husky", ".pre-commit-config.yaml", ".pre-commit-config.yml"];
+    // lefthook читает настройки в нескольких форматах, с точкой в начале и с `-local`.
+    let lefthook = name.strip_prefix('.').unwrap_or(name).rsplit_once('.').is_some_and(|(stem, ext)| {
+        ["lefthook", "lefthook-local"].contains(&stem) && ["yml", "yaml", "json", "jsonc", "toml"].contains(&ext)
+    });
     names.contains(&name)
+        || lefthook
         || parts.contains(&".husky")
         || parts
             .windows(2)

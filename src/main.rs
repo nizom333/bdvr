@@ -803,7 +803,7 @@ struct Real {
     model: Option<String>,
     /// Оценить сложность не вышло: второй раз не спрашиваем.
     unrated: bool,
-    /// Оценки этого прохода: список задач у очереди старый, меток в нём ещё нет.
+    /// Оценки, полученные после последнего чтения задач: в прочитанном меток ещё нет.
     rated: HashMap<String, Rated>,
     /// Журналы сессий с их полными id.
     journals: HashMap<String, (String, Journal)>,
@@ -1048,7 +1048,10 @@ impl World for Real {
     }
 
     fn tasks(&mut self) -> Result<Vec<Issue>> {
-        bd::list(&self.claude.project)
+        let tasks = bd::list(&self.claude.project)?;
+        // Метки оценки теперь в списке, а человек мог их и снять.
+        self.rated.clear();
+        Ok(tasks)
     }
 
     fn agents(&mut self) -> Result<Vec<Agent>> {

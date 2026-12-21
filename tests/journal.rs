@@ -118,6 +118,22 @@ fn sees_the_failure_that_cut_the_turn() {
     assert_eq!(halt(&cut(6, "authentication_failed", "Please run /login")).unwrap().kind, HaltKind::Access);
 }
 
+/// Claude Code 2.1.353 пишет `turn_duration`, когда ход кончился; следующая запись хода его отменяет.
+#[test]
+fn sees_that_the_turn_ended() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let mut j = Journal::default();
+    let mut ended = |line: &str| {
+        add(&path, line);
+        j.read(dir.path(), ID);
+        j.pulse().unwrap().ended
+    };
+    assert!(!ended(&says(1, "m1", &json!({"type": "text", "text": "Готово\nREADY"}), 1)));
+    assert!(ended("{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"2026-12-20T00:00:02Z\"}\n"));
+    assert!(!ended(&says(3, "m2", &json!({"type": "text", "text": "Ещё"}), 1)), "ход пошёл дальше");
+}
+
 #[test]
 fn ready_is_the_last_word_of_the_session_itself() {
     let dir = TempDir::new().unwrap();

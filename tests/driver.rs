@@ -78,6 +78,8 @@ struct Fake {
     guard: Option<(i64, bool)>,
     /// Список процессов не читается.
     ps_fails: bool,
+    /// Пока идёт проверка безопасности, сессия разок берётся за работу: так её будит хук.
+    flicker: bool,
 }
 
 const OPT: Options = Options { parallel: 1, ask: false, alone: false, pace: false, cap: 40_000_000, stay: false };
@@ -115,6 +117,7 @@ impl Fake {
             ends: Vec::new(),
             guard: None,
             ps_fails: false,
+            flicker: false,
         }
     }
 
@@ -148,13 +151,16 @@ impl Fake {
             match self.plans[n] {
                 Plan::Ready => {
                     agent.state = "done".into();
-                    self.pulses.insert(agent.id.clone(), Pulse { last: self.now, halt: None, micros: 0, ready: true });
+                    self.pulses.insert(
+                        agent.id.clone(),
+                        Pulse { last: self.now, halt: None, micros: 0, ready: true, ended: true },
+                    );
                 }
                 Plan::Asks => (agent.state, agent.waiting_for) = ("blocked".into(), "permission prompt".into()),
                 Plan::Limited => {
                     let until = Some(self.now + SignedDuration::from_hours(3));
                     let halt = Halt { kind: HaltKind::Limit, at: self.now, until };
-                    let cut = Pulse { last: self.now, halt: Some(halt), micros: 0, ready: false };
+                    let cut = Pulse { last: self.now, halt: Some(halt), micros: 0, ready: false, ended: false };
                     self.pulses.entry(agent.id.clone()).or_insert(cut);
                 }
                 Plan::Questions => {
@@ -209,7 +215,7 @@ impl World for Fake {
         };
         self.agents.push((agent, self.now));
         if matches!(self.plans[id[1..].parse::<usize>()?], Plan::Hangs) {
-            self.pulses.insert(id.clone(), Pulse { last: self.now, halt: None, micros: 0, ready: false });
+            self.pulses.insert(id.clone(), Pulse { last: self.now, halt: None, micros: 0, ready: false, ended: false });
         }
         if self.slow_launch {
             bail!("claude не ответил за 120 с");
@@ -308,6 +314,11 @@ impl World for Fake {
         let Some((secs, finds)) = self.guard else { return Ok(false) };
         let pulse = self.pulses.get_mut(&agent.id).unwrap();
         if self.now.duration_since(pulse.last).as_secs() < secs {
+            if std::mem::take(&mut self.flicker) {
+                for (a, since) in self.agents.iter_mut().filter(|(a, _)| a.id == agent.id) {
+                    (a.state, *since) = ("working".into(), self.now);
+                }
+            }
             return Ok(true);
         }
         // Слова проверки попадают в журнал чуть позже, чем она заканчивается.
@@ -367,6 +378,12 @@ fn work_waits_for_the_security_review_of_its_commit() {
     assert_eq!(w.run(1).0, Outcome::Finished);
     assert!((120..145).contains(&w.secs()), "{}", w.secs());
     assert_eq!((w.checks, w.wakes), (1, 0));
+
+    // Хук разбудил сессию посреди проверки: ждём той же, второй строки о ней нет.
+    let mut w = Fake::new(&[Plan::Ready]);
+    (w.guard, w.flicker) = (Some((60, false)), true);
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert_eq!((w.checks, waits(&w)), (1, 1), "{:?}", w.said);
 
     // Зависшая и неизвестная не держат работу вечно, но и молча её не вливают.
     let late = |w: &Fake| w.said.iter().filter(|s| s.contains("продолжаю без неё")).count();

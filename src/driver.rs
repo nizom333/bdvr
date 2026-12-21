@@ -280,8 +280,15 @@ impl Eyes {
     fn read_guards(&mut self, world: &mut impl World, queue: &Queue) {
         let mut guards = HashMap::new();
         for job in &queue.jobs {
-            let mine = |a: &&Agent| Some(&a.id) == job.session.as_ref() && a.state() == State::Done;
+            let mine = |a: &&Agent| Some(&a.id) == job.session.as_ref();
             let Some(agent) = self.agents.iter().flatten().find(mine).cloned() else { continue };
+            if agent.state() != State::Done {
+                // Хук проверки будит сессию, а проверка та же: забытая, она прозвучала бы снова.
+                if let Some(guard) = self.guards.remove(&agent.id) {
+                    guards.insert(agent.id, guard);
+                }
+                continue;
+            }
             let answer = world.guarded(&agent);
             // Не узнали — ждём, как идущую: срок у ожидания всё равно есть.
             let runs = self.heard(world, "проверка безопасности", answer).unwrap_or(true);

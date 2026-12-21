@@ -801,9 +801,13 @@ impl Engine {
             .as_ref()
             .is_some_and(|l| l.at.duration_since(job.since) >= LAUNCH_GRACE || said.is_some_and(|at| l.at > at));
         let session = self.session_of(job).filter(|_| fresh);
+        // Законченный ход Claude Code бывает час показывает занятым, пока не спишет сессию за
+        // простой: журнал с концом хода и READY точнее списка.
+        let over = pulse.is_some_and(|p| p.ready && p.ended && v.now.duration_since(p.last) >= QUIET);
         let seen = self.seen.entry(job.issue.clone()).or_default();
         let done = match session {
             Some(Some(State::Done)) => true,
+            Some(Some(State::Working)) if over => true,
             Some(None) => false,
             Some(Some(State::Waiting)) => {
                 seen.ended = None;

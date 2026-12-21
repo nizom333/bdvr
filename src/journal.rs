@@ -95,6 +95,8 @@ pub struct Pulse {
     pub micros: u64,
     /// Сессия сказала, что работа готова.
     pub ready: bool,
+    /// Последнее в журнале — конец хода.
+    pub ended: bool,
 }
 
 /// Слова агента и вызовы инструментов, которые шли за ними.
@@ -159,6 +161,8 @@ pub struct Journal {
     ready: bool,
     /// После отчёта пришло уведомление, и сессия с тех пор ничего не делала.
     noted: bool,
+    /// Ход кончился, и следующий не начинался.
+    ended: bool,
 }
 
 /// Последняя строка отчёта, которой сессия объявляет работу готовой. Без неё замолчавшая на
@@ -245,7 +249,9 @@ impl Journal {
         // Любые следующие слова человека или модели значат, что ход пошёл дальше.
         if r["type"] == "user" || r["type"] == "assistant" {
             self.halt = (r["isApiErrorMessage"] == true).then(|| halt(r, at));
+            self.ended = false;
         }
+        self.ended |= r["type"] == "system" && r["subtype"] == "turn_duration";
         if let Some(text) = message["content"].as_str().filter(|_| r["type"] == "user") {
             // Уведомление самой программы — не просьба продолжать.
             let notice = text.starts_with("<task-notification>");
@@ -370,7 +376,13 @@ impl Journal {
 
     /// `None` — журнала ещё нет.
     pub fn pulse(&self) -> Option<Pulse> {
-        Some(Pulse { last: self.last?, halt: self.halt.clone(), micros: self.spend().micros, ready: self.ready })
+        Some(Pulse {
+            last: self.last?,
+            halt: self.halt.clone(),
+            micros: self.spend().micros,
+            ready: self.ready,
+            ended: self.ended,
+        })
     }
 
     /// Сессия сказала, что работа готова, и больше её ни о чём не просили.

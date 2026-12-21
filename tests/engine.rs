@@ -102,7 +102,7 @@ fn state(id: &str, state: State) -> Option<Vec<Session>> {
 
 /// Журнал сессии: последняя запись, отказ и цена.
 fn pulse(last: Timestamp, halt: Option<(HaltKind, Option<Timestamp>)>, micros: u64) -> Pulse {
-    Pulse { last, halt: halt.map(|(kind, until)| Halt { kind, at: last, until }), micros, ready: false }
+    Pulse { last, halt: halt.map(|(kind, until)| Halt { kind, at: last, until }), micros, ready: false, ended: false }
 }
 
 /// Журнал сессии, которая закончила отчёт словом READY.
@@ -909,6 +909,21 @@ fn quick_session_is_checked_without_waiting_for_the_list_to_settle() {
     let v = |last| with(view(&f, t(3), 1), "qa", ready(t(last)));
     assert_eq!(step(&mut e, &v(-5)), Decision::Wait, "это слова до продолжения");
     assert!(matches!(step(&mut e, &v(2)), Decision::Check { .. }));
+}
+
+/// Claude Code бывает час держит законченный ход занятым: в `jobs/<id>/timeline.jsonl` за ходом
+/// нет «done», пока сессию не спишут за простой (`bg retire … idle 60m` в daemon.log, 2.1.353).
+#[test]
+fn finished_turn_is_checked_though_the_list_still_says_busy() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    fill(&mut e, &view(&f, t(0), 1));
+    e.sessions(busy(&["qa"]), t(100));
+    let said = |ended| Pulse { ended, ..ready(t(99)) };
+    let at = |now| with(view(&f, now, 1), "qa", said(true));
+    assert_eq!(step(&mut e, &at(t(100))), Decision::Wait, "список мог ещё не дойти");
+    let later = t(99) + QUIET;
+    assert_eq!(step(&mut e, &with(view(&f, later, 1), "qa", said(false))), Decision::Wait, "ход не кончен");
+    assert!(matches!(step(&mut e, &at(later)), Decision::Check { .. }));
 }
 
 #[test]

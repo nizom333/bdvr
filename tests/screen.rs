@@ -180,6 +180,16 @@ fn keys_do_only_what_makes_sense() {
 }
 
 #[test]
+fn pasted_text_goes_into_the_answer_whole() {
+    let mut typing = Ui { input: Some(("b".into(), "Да: ".into())), ..Ui::default() };
+    typing.paste("первое\r\nвторое\n");
+    assert_eq!(typing.input, Some(("b".into(), "Да: первое второе".into())));
+    let mut list = Ui::default();
+    list.paste("й");
+    assert_eq!(list, Ui::default(), "вне поля ответа вставка — не клавиши");
+}
+
+#[test]
 fn stuck_task_is_returned_and_a_limited_one_is_not_bothered() {
     let mut shot = shot();
     shot.queue.as_mut().unwrap().parked =

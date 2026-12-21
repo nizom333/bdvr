@@ -17,7 +17,8 @@ use bdvr::screen::{self, Action, Shot, Ui};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use ratatui::crossterm::execute;
 
 use crate::{LIMITS, drop_task, start_in_background};
 
@@ -155,12 +156,27 @@ struct App {
 
 impl App {
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        // Вставка приходит целиком, а не россыпью клавиш: «й» в ней не закроет экран.
+        execute!(std::io::stdout(), EnableBracketedPaste)?;
+        let ran = self.serve(terminal);
+        execute!(std::io::stdout(), DisableBracketedPaste)?;
+        ran
+    }
+
+    fn serve(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         loop {
             terminal.draw(|f| screen::draw(f, &see(&self.shot), &mut self.ui))?;
             if !event::poll(FRAME)? {
                 continue;
             }
-            let Event::Key(key) = event::read()? else { continue };
+            let key = match event::read()? {
+                Event::Key(key) => key,
+                Event::Paste(text) => {
+                    self.ui.paste(&text);
+                    continue;
+                }
+                _ => continue,
+            };
             if key.kind != KeyEventKind::Press {
                 continue;
             }
@@ -207,9 +223,11 @@ impl App {
     /// Отдаёт терминал самой сессии. Ctrl+Z возвращает сюда, а стрелка влево — в список агентов
     /// Claude Code; сессия в обоих случаях работает дальше.
     fn open(&self, session: &str, terminal: &mut DefaultTerminal) -> Result<String> {
+        execute!(std::io::stdout(), DisableBracketedPaste)?;
         ratatui::restore();
         let status = self.claude.attach(session).status();
         *terminal = ratatui::init();
+        execute!(std::io::stdout(), EnableBracketedPaste)?;
         let status = status.context("claude attach не запустился")?;
         Ok(if status.success() { String::new() } else { "claude attach закончился ошибкой".into() })
     }

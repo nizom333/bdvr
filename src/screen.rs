@@ -197,7 +197,7 @@ fn returns(why: &Why) -> bool {
 }
 
 /// Что выбрано и набрано на экране.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Ui {
     pub selected: Option<String>,
     /// Ответ, который набирают, и на какую задачу.
@@ -222,6 +222,13 @@ impl Ui {
     }
 
     /// Разбирает клавишу. Буквы работают и в русской раскладке.
+    /// Вставка из буфера: в поле ответа — целиком, одной строкой; вне его — ничего.
+    pub fn paste(&mut self, pasted: &str) {
+        if let Some((_, text)) = self.input.as_mut() {
+            text.push_str(&pasted.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
+
     pub fn press(&mut self, key: KeyEvent, shot: &Shot) -> Option<Action> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control {

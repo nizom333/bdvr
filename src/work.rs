@@ -204,6 +204,20 @@ impl Work {
         Ok(self.git(at, &["status", "--porcelain"])?.trim_end().to_owned())
     }
 
+    /// Отпечаток дерева в этой папке; `None` — в ней есть незакоммиченное, и коммит её не описывает.
+    pub fn clean_tree(&self, at: &Path) -> Result<Option<String>> {
+        // Настройка человека `status.showUntrackedFiles` не должна прятать новые файлы.
+        if !self.git(at, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.git(at, &["rev-parse", "HEAD^{tree}"])?.trim().to_owned()))
+    }
+
+    /// Отпечаток дерева коммита.
+    pub fn tree(&self, commit: &str) -> Result<String> {
+        Ok(self.git(&self.project, &["rev-parse", &format!("{commit}^{{tree}}")])?.trim().to_owned())
+    }
+
     /// Что лежит по пути в этом коммите: права и отпечаток содержимого; пусто — файла нет.
     pub fn entry(&self, tip: &str, path: &str) -> Result<String> {
         self.git(&self.project, &["--literal-pathspecs", "ls-tree", tip, "--", path])

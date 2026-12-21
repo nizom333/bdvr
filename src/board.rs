@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use crate::engine::Queue;
+use crate::finish::Proof;
 use crate::journal::{Journal, Spend};
 use crate::study::Study;
 
@@ -158,6 +159,10 @@ fn legacy(project: &Path) -> String {
     name.trim_matches('-').to_owned()
 }
 
+fn proof_note(epic: &str, proof: &Proof) -> String {
+    format!("proof {epic} {}\n{}", proof.tree, proof.script)
+}
+
 #[derive(Debug)]
 pub struct Board {
     db: Connection,
@@ -193,6 +198,13 @@ impl Board {
         }
         tx.commit()?;
         Ok(Self { db, dir })
+    }
+
+    /// Ещё одна связь с той же доской — для потока проверки.
+    pub fn twin(&self) -> Result<Self> {
+        let db = Connection::open(self.dir.join("board.db")).context("не открыть доску ещё раз")?;
+        db.busy_timeout(Duration::from_secs(10))?;
+        Ok(Self { db, dir: self.dir.clone() })
     }
 
     /// Замок очереди держится, пока жив возвращённый файл; упавший процесс отпускает его сам.
@@ -238,11 +250,29 @@ impl Board {
         self.put(QUEUE, queue)
     }
 
+    /// В какой задаче эпика уже прошла эта команда на этом дереве.
+    pub fn proven(&self, epic: &str, proof: &Proof) -> Result<Option<String>> {
+        let kept: Option<(String, bool)> = self.note(&proof_note(epic, proof))?;
+        Ok(kept.and_then(|(issue, passed)| passed.then_some(issue)))
+    }
+
+    /// Чем кончился запуск: помнится только последний.
+    pub fn prove(&self, epic: &str, proof: &Proof, issue: &str, passed: bool) -> Result<()> {
+        self.put(&proof_note(epic, proof), &(issue, passed))
+    }
+
+    /// Проверка зависит не только от дерева — стенд, зависимости вне репозитория, — поэтому записи
+    /// о ней живут не дольше одного запуска очереди.
+    pub fn forget_proofs(&self) -> Result<()> {
+        self.db.execute("DELETE FROM note WHERE key LIKE 'proof %'", [])?;
+        Ok(())
+    }
+
     /// Забывает очередь и невыполненные поручения; история остаётся.
     pub fn clear(&self) -> Result<()> {
         self.db.execute("DELETE FROM note WHERE key = ?1", [QUEUE])?;
         self.db.execute("DELETE FROM demand", [])?;
-        Ok(())
+        self.forget_proofs()
     }
 
     /// Запись `key`: одно последнее значение.

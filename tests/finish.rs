@@ -8,7 +8,8 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 use bdvr::accept::{self, Added};
-use bdvr::finish::{Finish, Flaw, Outside};
+use bdvr::ending::{Ending, Whole};
+use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::review::{Finding, Look, Seen, UNSEEN};
 use bdvr::work::Work;
 use tempfile::TempDir;
@@ -25,6 +26,8 @@ struct Project {
     looks: RefCell<Option<Vec<Answer>>>,
     /// Какие изменения ему показали.
     shown: RefCell<Vec<String>>,
+    /// Чем кончались проверки: что проверяли, в какой задаче, прошло ли.
+    proofs: RefCell<Vec<(Proof, String, bool)>>,
 }
 
 impl Outside for Project {
@@ -51,6 +54,14 @@ impl Outside for Project {
     fn found(&self, finding: &Finding) -> Result<String> {
         Ok(format!("t-9 {}", finding.place))
     }
+    fn proven(&self, proof: &Proof) -> Option<String> {
+        let proofs = self.proofs.borrow();
+        let last = proofs.iter().rev().find(|(p, ..)| p == proof)?;
+        last.2.then(|| last.1.clone())
+    }
+    fn prove(&self, proof: &Proof, passed: bool) {
+        self.proofs.borrow_mut().push((proof.clone(), "t-1".into(), passed));
+    }
 }
 
 fn git(at: &Path, args: &[&str]) -> String {
@@ -68,6 +79,7 @@ impl Project {
             bd_fails: false,
             looks: RefCell::default(),
             shown: RefCell::default(),
+            proofs: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -751,4 +763,87 @@ fn changes_cannot_be_hidden_from_the_look() {
     assert_eq!(p.finish(), Ok(()));
     let shown = p.shown.borrow()[0].clone();
     assert!(shown.contains("+<?php") && shown.contains("lock.php: changed, but its changes are not shown"), "{shown}");
+}
+
+impl Project {
+    /// Проверка проекта и полный прогон, которые считают свои запуски в файле вне репозитория.
+    fn counted(check: &str, whole: &str) -> Self {
+        let p = Self::new();
+        let runs = p.dir.path().join("runs").display().to_string();
+        let body = |rest: &str| format!("echo x >> '{runs}'\n{rest}\n");
+        p.shared(&[(".bdv/check", &body(check)), (".bdv/final", &body(whole))]);
+        p
+    }
+
+    fn runs(&self) -> usize {
+        fs::read_to_string(self.dir.path().join("runs")).unwrap_or_default().lines().count()
+    }
+
+    fn whole(&self) -> Whole {
+        let log = self.dir.path().join("logs/final.log");
+        let ending = Ending { work: self.work(), epic: "t".into(), log, stop: Default::default() };
+        ending.run(self).unwrap()
+    }
+
+    fn told(&self, line: &str) -> bool {
+        self.said.borrow().iter().any(|s| s == line)
+    }
+}
+
+#[test]
+fn whole_run_is_not_repeated_on_the_tree_the_check_just_passed() {
+    let p = Project::counted("true", "true");
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.whole(), Whole::Passed);
+    assert_eq!(p.runs(), 1);
+    assert!(p.told("полный прогон: то же дерево уже проверено в t-1, повтор не нужен"), "{:?}", p.said);
+    assert!(!p.main().join(".claude/worktrees/t-final").exists());
+}
+
+#[test]
+fn another_command_or_another_tree_is_run_as_before() {
+    let p = Project::counted("true", "true # весь проект");
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.whole(), Whole::Passed);
+    assert_eq!(p.runs(), 2, "команда другая");
+    assert_eq!(p.whole(), Whole::Passed);
+    assert_eq!(p.runs(), 2, "прошедший полный прогон тоже записан");
+    p.shared(&[("b.txt", "1\n")]);
+    assert_eq!(p.whole(), Whole::Passed);
+    assert_eq!(p.runs(), 3, "дерево другое");
+}
+
+#[test]
+fn a_failed_run_is_never_taken_from_the_record() {
+    let p = Project::counted("exit 1", "exit 1");
+    p.task(&[("a.txt", "2\n")]);
+    for _ in 0..2 {
+        assert!(matches!(p.finish(), Err(Flaw::Check { code: Some(1), .. })));
+        assert_eq!(p.whole(), Whole::Failed { code: 1 });
+    }
+    assert_eq!(p.runs(), 4);
+}
+
+#[test]
+fn a_repeat_after_a_passed_check_does_not_run_it_again() {
+    let mut p = Project::counted("true", "true");
+    p.task(&[("a.txt", "2\n")]);
+    p.bd_fails = true;
+    assert!(p.finish().is_err());
+    p.bd_fails = false;
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.runs(), 1);
+    assert!(p.told("проверка проекта: то же дерево уже проверено в t-1, повтор не нужен"), "{:?}", p.said);
+}
+
+#[test]
+fn a_check_that_left_new_files_is_not_recorded() {
+    let p = Project::counted("touch junk", "true");
+    let at = p.task(&[("a.txt", "2\n")]);
+    assert!(matches!(p.finish(), Err(Flaw::Moved { .. })));
+    fs::remove_file(at.join("junk")).unwrap();
+    assert!(matches!(p.finish(), Err(Flaw::Moved { .. })));
+    assert_eq!(p.runs(), 2);
 }

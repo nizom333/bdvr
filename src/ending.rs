@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::finish::Outside;
+use crate::finish::{self, Outside, Proof};
 use crate::proc::{self, Cmd};
 use crate::work::Work;
 
@@ -52,12 +52,19 @@ impl Ending {
         }
         for _ in 0..RACES {
             let tip = self.work.tip()?;
-            let at = self.work.lay(&self.epic, &tip)?;
-            let whole = self.check(&tip, &at, out);
-            if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at)) {
-                out.say(&format!("папка полного прогона осталась: {e:#}"));
-            }
-            let whole = whole?;
+            let proof = Proof { tree: self.work.tree(&tip)?, script: self.work.read(&tip, SCRIPT)? };
+            // Свежая копия коммита ничем от него не отличается, поэтому папку не раскладываем.
+            let whole = if let Some(done) = out.proven(&proof) {
+                out.say(&finish::again("полный прогон", &done));
+                Whole::Passed
+            } else {
+                let at = self.work.lay(&self.epic, &tip)?;
+                let whole = self.check(&proof, &at, out);
+                if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at)) {
+                    out.say(&format!("папка полного прогона осталась: {e:#}"));
+                }
+                whole?
+            };
             // Иначе ответ был бы о прежнем коде.
             if self.work.tip()? == tip {
                 return Ok(whole);
@@ -66,13 +73,13 @@ impl Ending {
         bail!("ветку {} всё время кто-то двигает", self.work.into)
     }
 
-    fn check(&self, tip: &str, at: &Path, out: &dyn Outside) -> Result<Whole> {
+    fn check(&self, proof: &Proof, at: &Path, out: &dyn Outside) -> Result<Whole> {
         if let Some(dir) = self.log.parent() {
             fs::create_dir_all(dir).with_context(|| format!("не создать {}", dir.display()))?;
         }
         // Из самого коммита и вне папки прогона: там файл могли бы подменить.
         let script = self.log.with_extension("sh");
-        fs::write(&script, self.work.read(tip, SCRIPT)?).context("не записать полный прогон")?;
+        fs::write(&script, &proof.script).context("не записать полный прогон")?;
         out.say("все задачи влиты: запускаю полный прогон");
         let cmd = Cmd {
             program: "sh".into(),
@@ -89,6 +96,7 @@ impl Ending {
             None => "не уложился в срок".into(),
         };
         out.say(&format!("полный прогон {verdict}, {} мин", since.elapsed().as_secs().div_ceil(60)));
+        out.prove(proof, code == Some(0));
         Ok(match code {
             Some(0) => Whole::Passed,
             Some(code) => Whole::Failed { code },

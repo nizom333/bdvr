@@ -22,7 +22,7 @@ use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Engine, Queue, Words};
-use bdvr::finish::{Finish, Flaw, Outside};
+use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::handoff;
 use bdvr::journal::{Journal, Pulse};
@@ -681,6 +681,8 @@ fn start_in_background(project: &Path, board: &Board) -> Result<Option<(u8, Stri
 }
 
 fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<ExitCode> {
+    // Очередь могла стоять дни: за это время сменились стенд и зависимости.
+    world.board.forget_proofs()?;
     world.save(engine.queue())?;
     // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу.
     for signal in [SIGINT, SIGTERM, SIGHUP] {
@@ -990,6 +992,10 @@ struct Hands {
     claude: Claude,
     issue: Issue,
     news: Sender<News>,
+    /// Своя связь с доской: записи о прошедших проверках нужны прямо посреди проверки.
+    board: Arc<Mutex<Board>>,
+    /// В чьих пределах прошедшую проверку не повторяют.
+    epic: String,
 }
 
 impl Outside for Hands {
@@ -1042,12 +1048,24 @@ impl Outside for Hands {
         let title: String = f.what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(FOUND_TITLE).collect();
         bd::found(&self.claude.project, &self.issue.id, &title, &text)
     }
+
+    // Не прочиталось или не записалось — проверка просто запустится ещё раз.
+    fn proven(&self, proof: &Proof) -> Option<String> {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        board.proven(&self.epic, proof).ok().flatten()
+    }
+
+    fn prove(&self, proof: &Proof, passed: bool) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = board.prove(&self.epic, proof, &self.issue.id, passed);
+    }
 }
 
 /// Настоящий мир: bd, claude и диск.
 struct Real {
     claude: Claude,
     board: Board,
+    proofs: Arc<Mutex<Board>>,
     target: Target,
     prompt: String,
     rule: String,
@@ -1089,6 +1107,7 @@ impl Real {
         };
         ensure!(how.prompt.contains("{id}"), "в --prompt нет {{id}}: сессия не узнает свою задачу");
         Ok(Self {
+            proofs: Arc::new(Mutex::new(board.twin()?)),
             claude: Claude {
                 account: claude::account_from_env(home),
                 home: home.to_owned(),
@@ -1130,7 +1149,8 @@ impl Real {
         }
         let ending = Ending { work, epic: epic.to_owned(), log: self.whole_log(epic), stop: self.halt.clone() };
         let news = self.news.0.clone();
-        let hands = Hands { claude: self.claude.clone(), issue, news: news.clone() };
+        let proofs = Arc::clone(&self.proofs);
+        let hands = Hands { claude: self.claude.clone(), issue, news: news.clone(), board: proofs, epic: epic.into() };
         thread::spawn(move || {
             let run = panic::catch_unwind(AssertUnwindSafe(|| ending.run(&hands)));
             let _ = news.send(News::Whole(run.unwrap_or_else(|_| Err(anyhow!("полный прогон упал сам")))));
@@ -1395,7 +1415,9 @@ impl World for Real {
             review: hard || rate::risky(is) || self.risk(&is.id) != Some(Risk::Low),
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
-        let hands = Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone() };
+        let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();
+        let proofs = Arc::clone(&self.proofs);
+        let hands = Hands { claude: self.claude.clone(), issue: is.clone(), news: news.clone(), board: proofs, epic };
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
             let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);

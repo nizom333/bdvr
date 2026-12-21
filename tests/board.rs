@@ -6,6 +6,7 @@ use std::path::Path;
 
 use bdvr::board::{Board, Demand, Total};
 use bdvr::engine::Queue;
+use bdvr::finish::Proof;
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
 use jiff::Timestamp;
@@ -153,4 +154,21 @@ fn many_open_a_new_board_at_once() {
             }
         });
     }
+}
+
+#[test]
+fn a_passed_check_is_remembered_within_its_epic_until_the_queue_is_forgotten() {
+    let dir = TempDir::new().unwrap();
+    let (board, thread) = (open(&dir), open(&dir).twin().unwrap());
+    let proof = Proof { tree: "abc".into(), script: "make check\n".into() };
+    thread.prove("shop-pay", &proof, "shop-pay.1", true).unwrap();
+    assert_eq!(board.proven("shop-pay", &proof).unwrap(), Some("shop-pay.1".into()));
+    assert_eq!(board.proven("shop-cart", &proof).unwrap(), None, "чужой эпик");
+    assert_eq!(board.proven("shop-pay", &Proof { tree: "def".into(), ..proof.clone() }).unwrap(), None);
+    assert_eq!(board.proven("shop-pay", &Proof { script: "make test\n".into(), ..proof.clone() }).unwrap(), None);
+    board.prove("shop-pay", &proof, "shop-pay.2", false).unwrap();
+    assert_eq!(board.proven("shop-pay", &proof).unwrap(), None, "упавшее не вспоминают");
+    board.prove("shop-pay", &proof, "shop-pay.2", true).unwrap();
+    board.clear().unwrap();
+    assert_eq!(board.proven("shop-pay", &proof).unwrap(), None, "очередь забыта");
 }

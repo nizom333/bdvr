@@ -114,6 +114,18 @@ impl From<anyhow::Error> for Flaw {
     }
 }
 
+/// Что именно проверяли: дерево кода и содержимое файла команды. Прошедшее второй раз не запускают.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proof {
+    pub tree: String,
+    pub script: String,
+}
+
+/// Строка о повторе, которого не было: `what` — «проверка проекта» или «полный прогон».
+pub(crate) fn again(what: &str, at: &str) -> String {
+    format!("{what}: то же дерево уже проверено в {at}, повтор не нужен")
+}
+
 /// Всё, что вне git и проверок.
 pub trait Outside {
     /// Сказать человеку, чем закончился шаг.
@@ -125,6 +137,10 @@ pub trait Outside {
     fn review(&self, look: &Look) -> Result<Seen, Flaw>;
     /// Завести задачу о дефекте, который был и до этой работы; возвращает её ID.
     fn found(&self, finding: &Finding) -> Result<String>;
+    /// В какой задаче это уже прошло. Не прошедшее не вспоминают.
+    fn proven(&self, proof: &Proof) -> Option<String>;
+    /// Записать, чем кончился запуск.
+    fn prove(&self, proof: &Proof, passed: bool);
 }
 
 /// Работа одной задачи, которую пора довести до конца.
@@ -184,7 +200,7 @@ impl Finish {
                 return Err(Flaw::CheckChanged);
             }
             if let Some(script) = check {
-                self.check(&script, &copy, &work.into, out)?;
+                self.check(work, &script, &copy, out)?;
             }
             self.accept(&copy, Some(&work.into), out)?;
             self.look(work, &tips, &copy, out)?;
@@ -211,7 +227,12 @@ impl Finish {
     }
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
-    fn check(&self, script: &str, at: &Path, into: &str, out: &dyn Outside) -> Result<(), Flaw> {
+    fn check(&self, work: &Work, script: &str, at: &Path, out: &dyn Outside) -> Result<(), Flaw> {
+        let proof = work.clean_tree(at)?.map(|tree| Proof { tree, script: script.to_owned() });
+        if let Some(done) = proof.as_ref().and_then(|p| out.proven(p)) {
+            out.say(&again("проверка проекта", &done));
+            return Ok(());
+        }
         // Вне рабочей копии: там файл подменили бы, пока он выполняется.
         let file = self.logs.join("check.sh");
         fs::write(&file, script).context("не записать проверку проекта")?;
@@ -219,13 +240,19 @@ impl Finish {
         let cmd = Cmd {
             program: "sh".into(),
             args: vec![file.display().to_string()],
-            env: self.env(Some(into)).into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
+            env: self.env(Some(&work.into)).into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
             dir: at.to_owned(),
             timeout: CHECK_TIME,
         };
         let since = Instant::now();
         let code = proc::logged(&cmd, &log)?;
         out.say(&format!("проверка проекта: {}, {} с", verdict(code), since.elapsed().as_secs()));
+        // Дерево стало другим, пока шла проверка, — неизвестно, что именно она видела.
+        if let Some(proof) = proof
+            && work.clean_tree(at)?.as_ref() == Some(&proof.tree)
+        {
+            out.prove(&proof, code == Some(0));
+        }
         if code == Some(0) { Ok(()) } else { Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL) }) }
     }
 

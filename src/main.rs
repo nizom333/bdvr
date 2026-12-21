@@ -43,6 +43,9 @@ use serde::{Deserialize, Serialize};
 /// Код выхода очереди, которая ждёт человека.
 const WAITS: u8 = 3;
 
+/// Сколько раз по 0,1 с ждать, что ушедшая в фон очередь не упала на первом чтении.
+const DETACH_WAIT: u32 = 300;
+
 /// Код выхода прерванной очереди: как у оболочки после Ctrl+C.
 const INTERRUPTED: u8 = 130;
 
@@ -478,8 +481,14 @@ fn start_in_background(project: &Path, board: &Board) -> Result<Option<(u8, Stri
         .process_group(0)
         .spawn()
         .context("очередь не запустилась")?;
-    // Замок виден и у процесса, который сейчас откажется: смотрим, остался ли он жив.
-    for _ in 0..20 {
+    // Замок виден и у процесса, который сейчас откажется, а первое чтение задач и сессий может
+    // упасть и позже: ждём его выхода или первого слова в ленте.
+    let since = Timestamp::now();
+    let spoke = || board.events(None, 1).is_ok_and(|e| e.iter().any(|e| e.at >= since));
+    for n in 0..DETACH_WAIT {
+        if n >= 20 && spoke() {
+            break;
+        }
         thread::sleep(Duration::from_millis(100));
         if let Some(end) = child.try_wait()? {
             let said = fs::read_to_string(board.log()).unwrap_or_default();

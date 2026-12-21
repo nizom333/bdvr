@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+use crate::environ;
+
 /// Сколько ждать вывода после выхода программы: её потомок может держать трубу открытой.
 const DRAIN: Duration = Duration::from_millis(500);
 
@@ -22,6 +24,9 @@ const PS_TIME: Duration = Duration::from_secs(10);
 pub struct Cmd {
     pub program: String,
     pub args: Vec<String>,
+    /// `Some` — из своего окружения только список `environ` и эти имена: так запускаются сессии и
+    /// проверки. `None` — всё своё окружение.
+    pub only: Option<Vec<String>>,
     /// Переменные поверх своего окружения; `None` — убрать.
     pub env: Vec<(String, Option<OsString>)>,
     pub dir: PathBuf,
@@ -33,6 +38,9 @@ impl Cmd {
     pub fn command(&self) -> Command {
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args).current_dir(&self.dir);
+        if let Some(added) = &self.only {
+            environ::limit(&mut cmd, added);
+        }
         for (key, value) in &self.env {
             match value {
                 Some(v) => cmd.env(key, v),
@@ -61,6 +69,7 @@ pub fn under(pid: u32, what: &str) -> Result<bool> {
     let list = run(&Cmd {
         program: "ps".into(),
         args: vec!["-axwwo".into(), "pid=,ppid=,command=".into()],
+        only: None,
         env: Vec::new(),
         dir: "/".into(),
         timeout: PS_TIME,
@@ -292,6 +301,7 @@ mod tests {
         Cmd {
             program: "sh".into(),
             args: vec!["-c".into(), script.into()],
+            only: None,
             env: Vec::new(),
             dir: dir.to_owned(),
             timeout: Duration::from_secs(timeout),
@@ -331,6 +341,7 @@ mod tests {
         let c = Cmd {
             program: "sh".into(),
             args: vec!["-c".into(), format!("trap 'echo да > {}; exit 1' TERM; sleep 30 & wait", mark.display())],
+            only: None,
             env: Vec::new(),
             dir: dir.path().to_owned(),
             timeout: Duration::from_secs(60),

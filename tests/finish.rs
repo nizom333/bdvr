@@ -298,6 +298,9 @@ fn project_check_decides_and_the_agent_cannot_change_it() {
     p.commit(&at, &[(".bdv/check", "exit 0\n")]);
     assert_eq!(p.finish(), Err(Flaw::CheckChanged));
     git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
+    p.commit(&at, &[(".bdv/env", "GITHUB_TOKEN\n")]);
+    assert_eq!(p.finish(), Err(Flaw::CheckChanged), "своей строкой задача выдала бы себе токен");
+    git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
     p.commit(&at, &[("a.txt", "2\n")]);
     assert_eq!(p.finish(), Ok(()));
     assert!(p.said.borrow()[0].starts_with("проверка проекта: не прошла, код 4, "), "{:?}", p.said);

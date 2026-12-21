@@ -23,6 +23,7 @@ use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Engine, Pause, Queue, Words};
+use bdvr::environ;
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::handoff;
@@ -511,6 +512,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return apply_setup(&project, &account, other.is_none(), &report, &model, budget);
             } else {
                 show_setup(&report);
+                println!("{}", words::withheld(&environ::withheld(&environ::added(&project))));
             }
             if !report.ready() {
                 return Ok(ExitCode::FAILURE);
@@ -631,7 +633,7 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
             for c in &checks {
                 // Рядом с самой проверкой: папка своя, а не общая /tmp, где имя можно подложить заранее.
                 let log = accept::dir(&root, project, &issue).join(format!(".{}.run.log", c.name));
-                let answer = c.run(here, &env, &log, false);
+                let answer = c.run(here, &environ::added(project), &env, &log, false);
                 let out = fs::read_to_string(&log).unwrap_or_default();
                 let _ = fs::remove_file(&log);
                 let tail: Vec<&str> = out.trim_end().lines().collect();
@@ -1435,6 +1437,7 @@ impl Real {
         for a in &cmd.args {
             println!("  {a}");
         }
+        println!("{}", words::passed(&environ::passed(&cmd.command())));
         if self.advisor.as_deref().is_some_and(|a| a != "off") {
             for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {
                 println!("{}", words::advised(&is.id, self.foreseen(is)));
@@ -1787,6 +1790,7 @@ fn apply_setup(
     budget: f64,
 ) -> Result<ExitCode> {
     let mut claude = process::Command::new("claude");
+    environ::limit(&mut claude, &environ::added(project));
     if main_account {
         // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
         claude.env_remove("CLAUDE_CONFIG_DIR");

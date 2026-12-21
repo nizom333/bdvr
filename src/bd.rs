@@ -136,6 +136,7 @@ fn bd(project: &Path, args: &[&str]) -> Result<String> {
     proc::run(&Cmd {
         program: "bd".into(),
         args: args.iter().map(ToString::to_string).collect(),
+        only: None,
         env: Vec::new(),
         dir: project.to_owned(),
         timeout: Duration::from_secs(60),

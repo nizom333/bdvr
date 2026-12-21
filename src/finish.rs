@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Answer, Prints};
 use crate::ending::SCRIPT;
+use crate::environ;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Finding, Look, Past, Seen};
 use crate::rules;
@@ -207,7 +208,8 @@ impl Finish {
                 return Err(Flaw::TestsCut { tests: cut });
             }
             let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
-            if work.shared_file(&tips, SCRIPT)?.is_err() {
+            // Список переменных — тоже часть проверок: своей строкой задача выдала бы себе токен.
+            if work.shared_file(&tips, SCRIPT)?.is_err() || work.shared_file(&tips, environ::FILE)?.is_err() {
                 return Err(Flaw::CheckChanged);
             }
             if let Some(script) = check {
@@ -254,6 +256,7 @@ impl Finish {
         let cmd = Cmd {
             program: "sh".into(),
             args: vec![file.display().to_string()],
+            only: Some(environ::added(&self.project)),
             env: self.env(Some(&work.into)).into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
             dir: at.to_owned(),
             timeout: CHECK_TIME,
@@ -292,7 +295,7 @@ impl Finish {
         for c in &checks {
             let log = self.logs.join(format!("accept-{}.log", c.name));
             let said = |why: &str| format!("- {}{why}\n{}", c.what, tail(&log, ACCEPT_TAIL));
-            match c.run(at, &self.env(into), &log, into.is_some())? {
+            match c.run(at, &environ::added(&self.project), &self.env(into), &log, into.is_some())? {
                 Answer::Works => {}
                 Answer::Missing => missing.push(said("")),
                 // Тоже к человеку: верить такой проверке нельзя, а чинить её агенту не дают.

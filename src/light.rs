@@ -93,11 +93,13 @@ pub fn tools(prompt: &str) -> &'static str {
 }
 
 #[derive(Serialize)]
-struct Overrides {
+struct Overrides<'a> {
     #[serde(rename = "promptCacheTtl")]
     cache: &'static str,
     #[serde(rename = "disableBundledSkills", skip_serializing_if = "std::ops::Not::not")]
     no_bundled: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    env: &'a BTreeMap<String, String>,
     permissions: Permissions,
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree: Option<Worktree>,
@@ -121,7 +123,17 @@ struct Worktree {
 
 /// Значение `--settings` для сессии с командой `prompt`. `in_place` — сессия правит саму папку
 /// проекта: без разрешения Claude Code фоновой этого не даёт.
-pub fn settings(account: &Path, project: &Path, prompt: &str, in_place: bool) -> serde_json::Result<String> {
+///
+/// `env` — переменные, которые сессия должна увидеть другими. Только так они до неё и доходят:
+/// фоновую сессию запускает служба Claude Code со своим окружением, а не `claude --bg` [замер
+/// 21.12.2026, 2.1.353]. `--resume` без флагов эти настройки сохраняет [тот же замер].
+pub fn settings(
+    account: &Path,
+    project: &Path,
+    prompt: &str,
+    in_place: bool,
+    env: &BTreeMap<String, String>,
+) -> serde_json::Result<String> {
     let worktree = in_place.then_some(Worktree { isolation: "none" });
     let (plugins, skills) = idle(account, project, prompt).unwrap_or_default();
     let no_bundled = own_skill(prompt).is_some();
@@ -132,6 +144,7 @@ pub fn settings(account: &Path, project: &Path, prompt: &str, in_place: bool) ->
         worktree,
         plugins,
         skills,
+        env,
     })
 }
 

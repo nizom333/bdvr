@@ -508,6 +508,7 @@ impl Work {
         proc::output(&Cmd {
             program: "git".into(),
             args: args.iter().map(ToString::to_string).collect(),
+            only: None,
             env: quiet.iter().map(|(k, v)| ((*k).into(), Some((*v).into()))).collect(),
             dir: at.to_owned(),
             timeout: Duration::from_secs(300),
@@ -523,6 +524,7 @@ fn clone(from: &Path, to: &Path) -> Result<()> {
     proc::run(&Cmd {
         program: "cp".into(),
         args: flags.iter().map(ToString::to_string).chain(paths).collect(),
+        only: None,
         env: Vec::new(),
         dir: PathBuf::from("/"),
         timeout: Duration::from_secs(120),

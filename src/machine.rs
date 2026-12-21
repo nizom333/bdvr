@@ -17,6 +17,7 @@ pub fn free(dir: &Path) -> Option<u64> {
     let cmd = Cmd {
         program: "df".into(),
         args: ["-Pk".into(), dir.display().to_string()].to_vec(),
+        only: None,
         env: Vec::new(),
         dir: Path::new("/").to_owned(),
         timeout: Duration::from_secs(5),
@@ -37,6 +38,7 @@ pub fn overloaded() -> bool {
     let cmd = Cmd {
         program: "sysctl".into(),
         args: ["-n", "vm.loadavg", "kern.memorystatus_vm_pressure_level"].map(String::from).to_vec(),
+        only: None,
         env: Vec::new(),
         dir: Path::new("/").to_owned(),
         timeout: Duration::from_secs(5),

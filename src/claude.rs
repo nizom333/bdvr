@@ -1,5 +1,6 @@
 //! Фоновые сессии Claude Code: запуск, продолжение и список.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::engine::State;
+use crate::environ;
 use crate::journal::Spend;
 use crate::light;
 use crate::model::Issue;
@@ -19,6 +21,7 @@ use crate::proc::{self, Cmd};
 use crate::words;
 
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
+const EFFORT_VAR: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 
 /// Подмены моделей из окружения: с ними «haiku» простой задачи станет любой другой моделью, и
 /// цена уровня — тоже. Сессиям очереди их не передаём.
@@ -146,7 +149,17 @@ impl Claude {
         args.extend(["--append-system-prompt".into(), rule.to_owned()]);
         // У каждой сессии были бы свои процессы MCP-серверов человека и их описания в контексте.
         args.extend(["--strict-mcp-config".into(), "--no-chrome".into(), light::tools(prompt).into()]);
-        args.extend(["--settings".into(), light::settings(&self.account_dir(), &self.project, prompt, self.in_place)?]);
+        // Окружения запуска сессии мало: его ей заменяет служба Claude Code своим. Лишнее
+        // перекрываем пустым — убрать переменную настройки не умеют.
+        let added = environ::added(&self.project);
+        let mut env: BTreeMap<String, String> =
+            environ::withheld(&added).into_iter().map(|name| (name, String::new())).collect();
+        env.insert(NO_MEMORY.0.into(), NO_MEMORY.1.into());
+        if effort.is_some() && std::env::var_os(EFFORT_VAR).is_some() {
+            env.insert(EFFORT_VAR.into(), String::new());
+        }
+        let settings = light::settings(&self.account_dir(), &self.project, prompt, self.in_place, &env)?;
+        args.extend(["--settings".into(), settings]);
         args.extend(["--autocompact".into(), COMPACT_AT.into()]);
         if let Some(model) = model {
             check_text(model)?;
@@ -164,7 +177,7 @@ impl Claude {
         let mut cmd = self.cmd(args);
         // Переменная окружения сильнее флага: без этого уровень человека перебил бы выбранный.
         if effort.is_some() {
-            cmd.env.push(("CLAUDE_CODE_EFFORT_LEVEL".into(), None));
+            cmd.env.push((EFFORT_VAR.into(), None));
         }
         Ok(cmd)
     }
@@ -339,6 +352,7 @@ impl Claude {
         Cmd {
             program: "claude".into(),
             args,
+            only: Some(environ::added(&self.project)),
             // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
             env: [(ACCOUNT_VAR.into(), self.account.as_ref().map(Into::into))]
                 .into_iter()

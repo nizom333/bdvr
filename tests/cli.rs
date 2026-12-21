@@ -83,6 +83,7 @@ if [ "$2" = --resume ]; then
   rm -f "$STAND/slow"
 fi
 printf '%s\n' "$@" "--" >> "$STAND/calls"
+env | cut -d= -f1 | sort > "$STAND/session-env"
 [ -n "$ANTHROPIC_DEFAULT_HAIKU_MODEL$ANTHROPIC_DEFAULT_SONNET_MODEL" ] && echo "$*" >> "$STAND/swapped"
 [ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || echo "$*" >> "$STAND/swapped"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
@@ -149,6 +150,9 @@ impl Stand {
         ] {
             s.git(args);
         }
+        // Поддельному claude и проверкам нужна эта переменная, а сессия получает только список.
+        fs::create_dir_all(s.root.join("project/.bdv")).unwrap();
+        s.file("project/.bdv/env", "STAND\n");
         s
     }
 
@@ -505,6 +509,62 @@ fn does_not_start_beside_a_session_of_the_task() {
     assert!(stop.status.success() && text(&stop).contains("очередь забыта"), "{}", text(&stop));
     assert!(queue.wait().unwrap().success());
     assert!(text(&s.run(&["status"])).contains("очереди нет") && s.calls().is_empty());
+}
+
+#[test]
+fn session_and_check_get_only_the_listed_variables() {
+    let s = Stand::new("environment");
+    s.file("project/.bdv/env", "STAND\n# для сборки\nCARGO_HOME\n");
+    s.file("project/.bdv/check", "env | cut -d= -f1 > \"$STAND/check-env\"\n");
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let passed = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_X", "DOCKER_HOST", "BEADS_DIR", "LC_CTYPE", "CARGO_HOME"];
+    let kept = ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "ANTHROPIC_DEFAULT_OPUS_MODEL"];
+    let with = |args: &[&str]| {
+        let mut c = s.command(args);
+        for name in passed.iter().chain(&kept) {
+            c.env(name, "s3cret-value");
+        }
+        c.env("BEADS_DIR", s.root.join("project/.beads"));
+        c.output().unwrap()
+    };
+    let dry = text(&with(&["run", "--group", "rel", "--dry-run"]));
+    let line = dry.lines().find(|l| l.starts_with("окружение сессии: ")).expect("имена в --dry-run");
+    let names: Vec<&str> = line.split_once(": ").unwrap().1.split(", ").collect();
+    for name in passed.iter().chain(&["PATH", "HOME", "CLAUDE_CODE_DISABLE_AUTO_MEMORY"]) {
+        assert!(names.contains(name), "{name}: {line}");
+    }
+    for name in kept {
+        assert!(!names.contains(&name), "{name}: {line}");
+    }
+    assert!(!dry.contains("s3cret-value"), "значения не печатаются: {dry}");
+    // Окружение запуска до фоновой сессии не доходит: его ей даёт служба Claude Code. Доходят
+    // настройки, и лишнее в них перекрыто пустым.
+    let settings = dry.lines().skip_while(|l| l.trim() != "--settings").nth(1).unwrap();
+    for name in kept {
+        assert!(settings.contains(&format!(r#""{name}":"""#)), "{name}: {settings}");
+    }
+    assert!(settings.contains(r#""CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1""#), "{settings}");
+    assert!(!settings.contains(r#""DOCKER_HOST""#) && !settings.contains(r#""CARGO_HOME""#), "{settings}");
+
+    let setup = text(&with(&["setup"]));
+    let line = setup.lines().find(|l| l.contains("не получат переменных: ")).expect("что не дойдёт");
+    for name in kept {
+        assert!(line.contains(name), "{name}: {line}");
+    }
+    assert!(!line.contains("CARGO_HOME") && !setup.contains("s3cret-value"), "{setup}");
+
+    let out = with(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    for file in ["session-env", "check-env"] {
+        let got = fs::read_to_string(s.root.join(file)).unwrap();
+        for name in passed {
+            assert!(got.lines().any(|l| l == name), "{file}: нет {name}\n{got}");
+        }
+        for name in kept {
+            assert!(!got.lines().any(|l| l == name), "{file}: дошла {name}");
+        }
+    }
 }
 
 #[test]

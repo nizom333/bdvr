@@ -13,6 +13,7 @@ pub mod dock;
 pub mod driver;
 pub mod ending;
 pub mod engine;
+pub mod environ;
 pub mod finish;
 pub mod forest;
 pub mod handoff;

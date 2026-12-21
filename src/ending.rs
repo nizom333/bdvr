@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+use crate::environ;
 use crate::finish::{self, Outside, Proof};
 use crate::proc::{self, Cmd};
 use crate::work::Work;
@@ -84,6 +85,7 @@ impl Ending {
         let cmd = Cmd {
             program: "sh".into(),
             args: vec![script.display().to_string()],
+            only: Some(environ::added(&self.work.project)),
             env: Vec::new(),
             dir: at.to_owned(),
             timeout: TIME,

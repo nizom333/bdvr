@@ -76,6 +76,7 @@ fn docker(at: &Path, args: &[&str]) -> Result<String> {
     proc::run(&Cmd {
         program: "docker".into(),
         args: args.iter().map(ToString::to_string).collect(),
+        only: None,
         env: Vec::new(),
         // Папку копии могли уже убрать.
         dir: at.parent().unwrap_or(at).to_owned(),

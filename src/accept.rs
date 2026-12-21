@@ -22,6 +22,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
+use crate::environ;
 use crate::proc::{self, Cmd};
 
 const ONE: Duration = Duration::from_secs(5 * 60);
@@ -126,7 +127,16 @@ impl Check {
 
     /// Запускает проверку в папке `at`; вывод — в `log`. `clean` — это копия задачи, а не папка
     /// человека: оставленные проверкой файлы и правки снимаются, иначе их сочли бы работой задачи.
-    pub fn run(&self, at: &Path, env: &[(String, String)], log: &Path, clean: bool) -> Result<Answer> {
+    ///
+    /// `added` — имена из `.bdv/env` проекта: из своего окружения проверка получает только список.
+    pub fn run(
+        &self,
+        at: &Path,
+        added: &[String],
+        env: &[(String, String)],
+        log: &Path,
+        clean: bool,
+    ) -> Result<Answer> {
         if self.changed() {
             return Ok(Answer::Broken(None));
         }
@@ -137,6 +147,7 @@ impl Check {
         let cmd = Cmd {
             program: "sh".into(),
             args: vec![self.path.display().to_string()],
+            only: Some(added.to_vec()),
             env: env.iter().map(|(k, v)| (k.clone(), Some(v.into()))).chain(own).collect(),
             dir: at.to_owned(),
             timeout: ONE,
@@ -236,7 +247,7 @@ pub fn add(
     fs::write(&draft.path, body)?;
     let log = dir.join(format!(".{name}.log"));
     let env = [("BDV_TASK".to_owned(), crate::rules::task_branch(issue))];
-    let answer = draft.run(at, &env, &log, false);
+    let answer = draft.run(at, &environ::added(project), &env, &log, false);
     let tail = fs::read_to_string(&log).unwrap_or_default();
     let tail =
         tail.trim_end().lines().rev().take(TAIL).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -334,6 +345,7 @@ fn git(at: &Path, args: &[&str]) -> Result<String> {
     proc::run(&Cmd {
         program: "git".into(),
         args: args.iter().map(ToString::to_string).collect(),
+        only: None,
         env: Vec::new(),
         dir: at.to_owned(),
         timeout: Duration::from_secs(60),

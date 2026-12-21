@@ -149,6 +149,22 @@ pub fn limits(cap: u32, run: Option<u32>, day: Option<u32>) -> String {
     format!("пределы: задача ${cap}, запуск {}, сутки {}", said(run), said(day))
 }
 
+/// Имена переменных, с которыми запустится сессия; значения не печатаются.
+pub fn passed(names: &[String]) -> String {
+    format!("окружение сессии: {}", names.join(", "))
+}
+
+/// Чего сессия и проверки не получат из окружения человека.
+pub fn withheld(names: &[String]) -> String {
+    if names.is_empty() {
+        return "сессия и проверки получат всё ваше окружение: лишних переменных в нём нет".into();
+    }
+    format!(
+        "сессия и проверки не получат переменных: {}\n    нужные проекту впишите в .bdv/env, по имени в строке",
+        names.join(", ")
+    )
+}
+
 /// Почему новые задачи ждут: в папке проекта мало места.
 pub fn cramped(free: u64, need: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
@@ -230,7 +246,7 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::Unseen { error } => format!("взгляд со стороны не вышел: {error}"),
         Flaw::NoReview { error } => format!("взгляд со стороны не выходит: {error}"),
         Flaw::CheckChanged => {
-            "задача меняет проверку проекта (.bdv/check или .bdv/final): внесите эту правку в общую ветку сами".into()
+            "задача меняет проверку проекта (.bdv/check, .bdv/final или .bdv/env): внесите эту правку в общую ветку сами".into()
         }
         Flaw::UserFiles => "общая ветка открыта у вас, и мешают ваши незакоммиченные файлы".into(),
         Flaw::AcceptBroken { what } => format!("сломана приёмочная проверка\n{what}"),

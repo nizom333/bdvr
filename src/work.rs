@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
 
-use crate::finish::Flaw;
+use crate::finish::{self, Flaw};
 use crate::proc::{self, Cmd, Done};
 use crate::rules;
 use crate::study::is_test;
+use crate::{ending, words};
 
 /// Папки зависимостей: в git их нет, и каждая сессия ставила бы их заново.
 const DEPS: [&str; 2] = ["vendor", "node_modules"];
@@ -227,13 +228,13 @@ impl Work {
     pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<Cut>> {
         let range = format!("{}..{}", tips.into, tips.task);
         let mut cut = Vec::new();
+        let builds = self.builds(&tips.into)?;
         for (kind, old, new) in &self.changed(&range)? {
             // Строка без подробностей: согласие сверяется по ней целиком.
             // Обе стороны переименования: git сам решает, что на что похоже, и может выдать новый файл
             // настроек за переезд того, на чей уход человек уже согласился.
             for path in [Some(old), (new != old).then_some(new)].into_iter().flatten() {
-                if is_settings(path) {
-                    let line = format!("{path}: изменены настройки проверок");
+                if let Some(line) = guarded(path, builds) {
                     cut.push(Cut { line, settings: Some(path.clone()) });
                 }
             }
@@ -273,6 +274,16 @@ impl Work {
             }
         }
         Ok(cut)
+    }
+
+    /// Идёт ли проверка проекта через `make` или `just`. Читается общая ветка: выполняется она.
+    fn builds(&self, tip: &str) -> Result<bool> {
+        for script in [finish::CHECK, ending::SCRIPT] {
+            if !self.entry(tip, script)?.is_empty() && calls_build(&self.read(tip, script)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Первый изменённый задачей путь входа, доступа или миграции. Переименование считается по
@@ -549,10 +560,60 @@ pub fn is_risky(path: &str) -> bool {
         || folders.split('/').any(|f| ["migrations", "migration", "migrate"].contains(&f))
 }
 
+/// Строка для человека, если правку этого файла принимает только он; `builds` — проверка проекта
+/// идёт через файл сборки.
+fn guarded(path: &str, builds: bool) -> Option<String> {
+    // Без учёта регистра: на macOS `PHPUnit.xml` читается как `phpunit.xml`.
+    let lower = path.to_uppercase().to_lowercase();
+    if is_settings(&lower) {
+        Some(words::check_settings_changed(path))
+    } else if runs_commands(&lower) {
+        Some(words::hook_changed(path))
+    } else {
+        let name = lower.rsplit('/').next().unwrap_or_default();
+        let build = ["makefile", "gnumakefile", "justfile", ".justfile"].contains(&name);
+        (builds && build).then(|| words::build_changed(path))
+    }
+}
+
+/// Выполнит ли этот файл команды на компьютере человека: настройки, хуки и серверы Claude Code,
+/// git-хуки. Скиллы и правила `.claude/` — обычная работа задач. `.claude`, `.claude/hooks` и
+/// `.husky` сами по себе в списке изменённых — это ссылка, подставленная вместо папки.
+fn runs_commands(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let name = parts.last().copied().unwrap_or_default();
+    let names = [
+        ".claude",
+        ".mcp.json",
+        ".husky",
+        "lefthook.yml",
+        "lefthook.yaml",
+        ".lefthook.yml",
+        ".lefthook.yaml",
+        "lefthook-local.yml",
+        ".pre-commit-config.yaml",
+        ".pre-commit-config.yml",
+    ];
+    names.contains(&name)
+        || parts.contains(&".husky")
+        || parts
+            .windows(2)
+            .any(|w| w[0] == ".claude" && ["settings.json", "settings.local.json", "hooks"].contains(&w[1]))
+}
+
+/// Зовёт ли скрипт `make` или `just`. Ищется слово вне комментария: лишний вопрос человеку дешевле,
+/// чем пропущенный вызов через `timeout`, `docker compose exec` и подобное.
+fn calls_build(script: &str) -> bool {
+    script.lines().any(|line| {
+        let words = line.split(|c: char| c.is_whitespace() || ";&|()`'\"".contains(c)).filter(|w| !w.is_empty());
+        words
+            .take_while(|w| !w.starts_with('#'))
+            .any(|w| ["make", "gmake", "just"].contains(&w.rsplit('/').next().unwrap_or_default()))
+    })
+}
+
 /// Настраивает ли файл тесты, линтер или CI: ослабив их, упавшую проверку «чинят» без кода.
 fn is_settings(path: &str) -> bool {
-    // Без учёта регистра: на macOS `PHPUnit.xml` читается как `phpunit.xml`.
-    let path = path.to_uppercase().to_lowercase();
     let name = path.rsplit('/').next().unwrap_or_default();
     let names = [
         "phpunit.xml",

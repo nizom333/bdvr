@@ -224,6 +224,19 @@ pub fn trouble(why: &Why) -> String {
     }
 }
 
+/// Строки сторожа настроек: по ним же сверяется согласие человека.
+pub fn check_settings_changed(path: &str) -> String {
+    format!("{path}: изменены настройки проверок")
+}
+
+pub fn hook_changed(path: &str) -> String {
+    format!("{path}: хук или сервер выполняет команды на вашем компьютере")
+}
+
+pub fn build_changed(path: &str) -> String {
+    format!("{path}: файл сборки: через него идёт проверка проекта")
+}
+
 /// Что не дало влить работу.
 pub fn flaw(flaw: &Flaw) -> String {
     match flaw {
@@ -233,7 +246,7 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::Moved { files } if files.is_empty() => "работа изменилась, пока шла проверка".into(),
         Flaw::Moved { files } => format!("пока шла проверка, появились файлы\n{files}"),
         Flaw::TestsCut { tests } => {
-            format!("тестов стало меньше или изменены настройки проверок\n{}", tests.join("\n"))
+            format!("тестов стало меньше или изменены настройки, которые принимаете только вы\n{}", tests.join("\n"))
         }
         Flaw::Check { code: None, .. } => "проверка проекта не уложилась в 20 минут".into(),
         Flaw::Check { code: Some(code), tail } if *code > 128 => {

@@ -18,7 +18,7 @@ use crate::rules;
 use crate::work::{Cut, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
-const CHECK: &str = ".bdv/check";
+pub(crate) const CHECK: &str = ".bdv/check";
 
 const CHECK_TIME: Duration = Duration::from_secs(20 * 60);
 

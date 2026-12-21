@@ -621,6 +621,75 @@ fn check_settings_are_recognised_in_any_letter_case() {
     );
 }
 
+/// Строки сторожа о файлах `paths` у задачи, которая их добавила; `shared` уже в общей ветке.
+fn guarded(shared: &[(&str, &str)], paths: &[&str]) -> Vec<String> {
+    let p = Project::new();
+    // Свой gitignore человека прячет `settings.local.json`, и тест зависел бы от машины.
+    git(&p.main(), &["config", "core.excludesFile", "/dev/null"]);
+    // Заготовка прячет `.claude` от git, а здесь он — часть работы.
+    p.shared(&[(".gitignore", "vendor\n.env\n.claude/worktrees\n")]);
+    if !shared.is_empty() {
+        p.shared(shared);
+    }
+    let files: Vec<(&str, &str)> = paths.iter().map(|f| (*f, "x\n")).collect();
+    p.task(&files);
+    match p.finish() {
+        Ok(()) => Vec::new(),
+        Err(Flaw::TestsCut { mut tests }) => {
+            tests.sort();
+            // Согласие прежним путём: очередь запоминает показанные строки.
+            assert_eq!(p.finish_with(&tests), Ok(()));
+            tests
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn stopped(paths: &[&str], why: &str) -> Vec<String> {
+    let mut lines: Vec<String> = paths.iter().map(|f| format!("{f}: {why}")).collect();
+    lines.sort();
+    lines
+}
+
+fn runs_commands(paths: &[&str]) -> Vec<String> {
+    stopped(paths, "хук или сервер выполняет команды на вашем компьютере")
+}
+
+fn builds_the_check(paths: &[&str]) -> Vec<String> {
+    stopped(paths, "файл сборки: через него идёт проверка проекта")
+}
+
+#[test]
+fn files_that_run_commands_need_a_persons_word() {
+    let paths = [
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".claude/hooks/guard.sh",
+        ".mcp.json",
+        ".husky/pre-commit",
+        "lefthook.yml",
+        ".pre-commit-config.yaml",
+        "web/.Claude/Settings.json",
+    ];
+    assert_eq!(guarded(&[], &paths), runs_commands(&paths));
+}
+
+#[test]
+fn skills_and_rules_of_claude_are_ordinary_work() {
+    let paths = [".claude/skills/verify/SKILL.md", ".claude/rules/api.md", "docs/settings.json", "src/hooks/a.ts"];
+    assert_eq!(guarded(&[], &paths), Vec::<String>::new());
+}
+
+#[test]
+fn a_build_file_is_guarded_only_when_the_check_goes_through_it() {
+    let paths = ["Makefile", "tools/justfile"];
+    assert_eq!(guarded(&[], &paths), Vec::<String>::new());
+    let plain = [(".bdv/check", "# make не нужен\ntrue # just\ncmake --version || true\n")];
+    assert_eq!(guarded(&plain, &paths), Vec::<String>::new());
+    assert_eq!(guarded(&[(".bdv/check", "true || make test\n")], &paths), builds_the_check(&paths));
+    assert_eq!(guarded(&[(".bdv/final", "true;just all\n")], &paths), builds_the_check(&paths));
+}
+
 #[test]
 fn similar_names_are_not_check_settings() {
     let p = Project::new();

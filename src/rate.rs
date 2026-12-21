@@ -139,9 +139,17 @@ pub fn advisor<'a>(asked: Option<&'a str>, level: Option<Level>, model: Option<&
         "auto" => (level? == Level::Medium).then_some("opus")?,
         name => name,
     };
-    // Имя семейства («opus») и полное («claude-opus-5-5») — одна модель.
-    let same = |own: &str| own == advisor || own.starts_with(&format!("claude-{advisor}-"));
-    (!model.is_some_and(same)).then_some(advisor)
+    // Имя семейства («opus») и полное («claude-opus-5-5») — одна модель, с какой бы стороны ни
+    // стояло короткое.
+    let covers = |short: &str, full: &str| full == short || full.starts_with(&format!("claude-{short}-"));
+    (!model.is_some_and(|own| covers(advisor, own) || covers(own, advisor))).then_some(advisor)
+}
+
+/// Советник задачи без метки сложности: уровень ей даст оценка при запуске. `model` — из
+/// `run --model`, без него модель тоже выберет уровень. `None` — зависит от оценки.
+pub fn advisor_unrated<'a>(asked: Option<&'a str>, model: Option<&str>) -> Option<Option<&'a str>> {
+    let [first, rest @ ..] = Level::ALL.map(|l| advisor(asked, Some(l), Some(model.unwrap_or(l.model()))));
+    rest.iter().all(|a| *a == first).then_some(first)
 }
 
 #[cfg(test)]
@@ -149,6 +157,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_model_is_not_advised_by_itself_under_either_name() {
+        let hard = Some(Level::Hard);
+        for (asked, own) in [("claude-opus-5-5", "opus"), ("opus", "claude-opus-5-5"), ("opus", "opus")] {
+            assert_eq!(advisor(Some(asked), hard, Some(own)), None, "{asked} для {own}");
+        }
+        assert_eq!(advisor(Some("claude-opus-5-5"), hard, Some("claude-opus-5-5")), None);
+        // Два полных имени разных версий — разные модели.
+        for (asked, own) in [("claude-opus-5-5", "claude-opus-4-8"), ("claude-opus-5-5", "sonnet")] {
+            assert_eq!(advisor(Some(asked), hard, Some(own)), Some(asked), "{asked} для {own}");
+        }
+    }
 
     #[test]
     fn rates_only_what_was_asked() {

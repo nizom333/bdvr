@@ -700,6 +700,14 @@ fn advisor_goes_to_medium_tasks_is_counted_and_survives_resume() {
     let unrated = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "auto"]));
     assert!(unrated.contains("shop-2: советник — после оценки сложности"), "{unrated}");
     assert!(!text(&s.run(&["run", "--group", "rel", "--dry-run"])).contains("советник"), "без флага — off");
+    // Уровень задач без метки ещё не известен: не обещаем ни советника, ни его отсутствия.
+    for extra in [&["--advisor", "auto", "--model", "sonnet"][..], &["--advisor", "opus"]] {
+        let dry = text(&s.run(&[&["run", "--group", "rel", "--dry-run"][..], extra].concat()));
+        assert!(dry.contains("shop-2: советник — после оценки сложности"), "{extra:?}: {dry}");
+        assert!(!dry.contains("  --advisor\n"), "{extra:?}: {dry}");
+    }
+    let never = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "auto", "--model", "opus"]));
+    assert!(never.contains("shop-2: без советника"), "при любой оценке: {never}");
 
     let out = s.run(&["run", "--group", "rel", "--advisor", "auto", "--budget", "1"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));

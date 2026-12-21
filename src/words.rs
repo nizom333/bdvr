@@ -573,12 +573,12 @@ pub fn no_advisor(why: &str) -> String {
     format!("советник не подключён, сессии идут без него: {why}")
 }
 
-/// Строка `--dry-run` о советнике задачи; `None` — без него.
-pub fn advised(issue: &str, advisor: Option<&str>, unrated: bool) -> String {
+/// Строка `--dry-run` о советнике задачи; `None` — это решит оценка сложности.
+pub fn advised(issue: &str, advisor: Option<Option<&str>>) -> String {
     match advisor {
-        Some(model) => format!("{issue}: советник {model}"),
-        None if unrated => format!("{issue}: советник — после оценки сложности"),
-        None => format!("{issue}: без советника"),
+        Some(Some(model)) => format!("{issue}: советник {model}"),
+        Some(None) => format!("{issue}: без советника"),
+        None => format!("{issue}: советник — после оценки сложности"),
     }
 }
 

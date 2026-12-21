@@ -1344,6 +1344,15 @@ impl Real {
         }
     }
 
+    /// Советник, с которым задачу запустят; `None` — это решит оценка сложности.
+    fn foreseen(&self, is: &Issue) -> Option<Option<&str>> {
+        match Level::of(is) {
+            Some(level) => Some(rate::advisor(self.advisor.as_deref(), Some(level), self.model(is).as_deref())),
+            None if self.advisor.is_none() => Some(None),
+            None => rate::advisor_unrated(self.advisor.as_deref(), self.model.as_deref()),
+        }
+    }
+
     fn prompt(&self, issue: &str) -> String {
         self.prompt.replace("{id}", issue)
     }
@@ -1407,7 +1416,7 @@ impl Real {
         };
         let effort = effort(self.effort.as_deref(), Level::of(is));
         let model = self.model(is);
-        let advisor = rate::advisor(self.advisor.as_deref(), Level::of(is), model.as_deref());
+        let advisor = self.foreseen(is).flatten();
         let cmd = self.claude.launch_cmd(is, &self.prompt(&is.id), &self.rule, model.as_deref(), effort, advisor)?;
         println!("{}", cmd.program);
         for a in &cmd.args {
@@ -1415,10 +1424,7 @@ impl Real {
         }
         if self.advisor.as_deref().is_some_and(|a| a != "off") {
             for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {
-                let model = self.model(is);
-                let advisor = rate::advisor(self.advisor.as_deref(), Level::of(is), model.as_deref());
-                let unrated = self.advisor.as_deref() == Some("auto") && model.is_none();
-                println!("{}", words::advised(&is.id, advisor, unrated));
+                println!("{}", words::advised(&is.id, self.foreseen(is)));
             }
         }
         Ok(ExitCode::SUCCESS)

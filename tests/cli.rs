@@ -2600,3 +2600,49 @@ fn merge_moves_acceptance_checks_to_the_main_task() {
     let again = text(&s.run(&["merge", "shop-1", "shop-2"]));
     assert!(again.contains("всё уже объединено"), "{again}");
 }
+
+#[test]
+fn wait_is_silent_until_the_queue_ends_and_tells_the_time_it_ran_out() {
+    let s = Stand::new("wait_done");
+    let none = s.run(&["wait"]);
+    assert_eq!((none.status.code(), text(&none).contains("очереди нет")), (Some(1), true), "{}", text(&none));
+    s.file("looked", "");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("check"), "sleep 4\n").unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let mut queue = s.command(&["run", "--group", "rel"]).stdout(Stdio::null()).spawn().unwrap();
+    s.until(&["log"], "проверяю и вливаю");
+    let late = s.run(&["wait", "--timeout", "0"]);
+    assert_eq!(late.status.code(), Some(4), "{}", text(&late));
+    assert_eq!(text(&late), "срок вышел, очередь идёт: в работе shop-1; сделано задач: 0\n");
+    let done = s.run(&["wait"]);
+    assert_eq!((done.status.code(), text(&done).as_str()), (Some(0), "всё сделано\n"));
+    assert!(queue.wait().unwrap().success());
+}
+
+#[test]
+fn wait_names_why_the_queue_needs_a_person_and_the_way_on() {
+    let s = Stand::new("wait_asked");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("asked", "");
+    let queue = s.command(&["run", "--group", "rel", "--quiet"]).stdout(Stdio::null()).spawn().unwrap();
+    s.until(&["status"], "какой цвет?");
+    // Вопрос задан раньше, чем начали ждать: команда выходит сразу, хотя очередь ещё идёт.
+    let asked = s.run(&["wait", "--timeout", "2"]);
+    assert_eq!(asked.status.code(), Some(3), "{}", text(&asked));
+    assert!(text(&asked).contains("shop-1: спрашивает: какой цвет?"), "{}", text(&asked));
+    assert!(text(&asked).contains("дальше: bdvr answer shop-1"), "{}", text(&asked));
+    assert!(text(&asked).lines().count() <= 20);
+    s.until(&["pause"], "новых задач очередь не возьмёт");
+    queue.wait_with_output().unwrap();
+    // Никто не ведёт: и об этом, и команда.
+    let stands = s.run(&["wait", "--timeout", "2"]);
+    assert_eq!(stands.status.code(), Some(3), "{}", text(&stands));
+    assert!(
+        text(&stands).contains("очередь стоит: вы поставили её на паузу\n  дальше: bdvr resume"),
+        "{}",
+        text(&stands)
+    );
+}

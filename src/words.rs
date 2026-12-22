@@ -744,6 +744,12 @@ pub fn wake_price(micros: u64) -> String {
 /// Процесса очереди нет.
 pub const NOBODY: &str = "очередь никто не ведёт";
 
+/// Последнее слово очереди, которая сделала всё: по нему `bdvr wait` отличает конец от `bdvr stop`.
+pub const ALL_DONE: &str = "всё сделано";
+
+/// Сколько строк выводит `bdvr wait`: его читает сессия, и это остаётся в её контексте.
+pub const WAIT_LINES: usize = 20;
+
 /// Команда, которая сдвинет отложенную задачу; `None` — вернётся сама.
 pub fn back(p: &Parked) -> Option<String> {
     let id = &p.issue;
@@ -764,6 +770,41 @@ pub fn go_on(why: &Pause) -> String {
         Pause::Unmerged { issue } => format!("bd reopen {issue} && bdvr resume"),
         _ => "bdvr resume".into(),
     }
+}
+
+/// Почему `bdvr wait` закончил ждать и чем двинуть дальше; не длиннее `WAIT_LINES` строк.
+/// `pause` — почему очередь стоит, `None` — она идёт; `last` — последнее, что она сказала.
+pub fn waited(tasks: &[&Parked], stands: bool, pause: Option<&Pause>, last: Option<&str>) -> String {
+    // По две строки на задачу, две на саму очередь и одна о тех, кто не поместился.
+    const TASKS: usize = (WAIT_LINES - 3) / 2;
+    let mut out = Vec::new();
+    for p in tasks.iter().take(TASKS) {
+        out.push(line(&format!("{}: {}", p.issue, trouble(&p.why))));
+        out.extend(back(p).map(|c| format!("  дальше: {c}")));
+    }
+    if tasks.len() > TASKS {
+        out.push(format!("и ещё задач: {} — bdvr status", tasks.len() - TASKS));
+    }
+    if stands {
+        let why = match (pause, last) {
+            (Some(why), _) => format!("очередь стоит: {}", self::stands(why)),
+            (None, Some(last)) => format!("{NOBODY}; последнее: {last}"),
+            (None, None) => NOBODY.to_owned(),
+        };
+        out.push(line(&why));
+        out.push(format!("  дальше: {}", pause.map_or_else(|| "bdvr resume".into(), go_on)));
+    }
+    out.join("\n")
+}
+
+/// Одна строка для `bdvr wait`, у которого вышел срок.
+pub fn still_going(working: &[&str], done: usize, last: Option<&str>) -> String {
+    let now = if working.is_empty() {
+        last.unwrap_or("задач в работе нет").to_owned()
+    } else {
+        format!("в работе {}", working.join(", "))
+    };
+    line(&format!("срок вышел, очередь идёт: {now}; сделано задач: {done}"))
 }
 
 /// Утренняя сводка для терминала.

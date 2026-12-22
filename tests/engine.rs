@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
-    CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Patience, Pause,
-    QUIET, Queue, SILENCE, Session, State, View, Why, Words,
+    CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Parked,
+    Patience, Pause, QUIET, Queue, SILENCE, Session, State, View, Why, Words,
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
@@ -1704,4 +1704,35 @@ fn a_task_allowed_without_criteria_is_not_asked_about_again() {
     let mut e = Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap());
     e.resume();
     assert_eq!(step(&mut e, &v), launch("a"));
+}
+
+#[test]
+fn waiting_person_is_called_only_for_what_does_not_move_by_itself() {
+    let mut queue = Queue::new(Target::Group("rel".into()), t(0));
+    let parked = |issue: &str, why| Parked { issue: issue.into(), session: None, since: t(0), why, words: Words::GoOn };
+    queue.parked = vec![
+        parked("a", Why::Limit { until: t(60) }),
+        parked("b", Why::Server { until: t(60) }),
+        parked("c", Why::Question { text: "цвет?".into() }),
+        parked("d", Why::Ended),
+    ];
+    let asked = |q: &Queue, led, told: &[&str]| {
+        let needs = q.needs(led, &told.iter().copied().collect());
+        (needs.tasks.iter().map(|p| p.issue.clone()).collect::<Vec<_>>(), needs.stands)
+    };
+    assert_eq!(asked(&queue, true, &[]), (vec!["c".to_owned(), "d".to_owned()], false));
+    // Ответ уже дан, а очередь его ещё не прочла.
+    assert_eq!(asked(&queue, true, &["c"]).0, vec!["d".to_owned()]);
+    queue.pause = Some(Pause::User);
+    assert!(asked(&queue, true, &[]).1, "на паузе и без начатой сессии вести нечего");
+    assert!(asked(&queue, false, &[]).1, "никто не ведёт");
+}
+
+#[test]
+fn paused_queue_with_a_task_in_hand_does_not_stand_yet() {
+    let mut e = engine();
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    e.pause();
+    assert!(!e.queue().needs(true, &HashSet::new()).stands);
+    assert!(e.queue().needs(false, &HashSet::new()).stands);
 }

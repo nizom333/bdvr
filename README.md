@@ -9,6 +9,7 @@ bdvr next --epic shop-pay              # порядок задач: что го�
 bdvr run --epic shop-pay --dry-run     # команда первой сессии, без запуска
 bdvr run --epic shop-pay --parallel 2  # вести очередь; с --detach — в фоне
 bdvr status                            # что идёт, что ждёт вас, сколько лимита потрачено
+bdvr wait --timeout 30                   # молча ждать, пока очередь не кончится (код 0) или не позовёт вас (3); вышел срок — 4
 bdvr status --sessions                 # все сессии проекта и задачи «в работе» без сессии; --json для скриптов
 bdvr answer 12 "синий"                 # ответить на вопрос задачи
 bdvr retry 12                          # вернуть отложенную задачу
@@ -139,7 +140,7 @@ bdvr setup --skills                    # поставить в .claude/skills п
 | `bdv group next <группа>` | первая строка `▶` в `bdvr next --group <имя>` |
 | `bdv queue start <ID>…` | `bdvr run --group <имя>` или `--epic <ID>`; отдельные задачи пока не запускаются |
 | `bdv queue pause` и `resume` | `bdvr pause` и `bdvr resume` |
-| `bdv queue wait` | нет: `bdvr run --detach` и `bdvr status` |
+| `bdv queue wait` | `bdvr wait`, со сроком — `bdvr wait --timeout <минуты>` |
 | `bdv` (экран) | `bdvr ui` |
 
 ## Готовы ли задачи

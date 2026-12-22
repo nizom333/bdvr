@@ -66,6 +66,13 @@ const WAITS: u8 = 3;
 /// Сколько раз по 0,1 с ждать, что ушедшая в фон очередь не упала на первом чтении.
 const DETACH_WAIT: u32 = 300;
 
+/// Код выхода `bdvr wait`, у которого вышел срок, а очередь идёт.
+const STILL_GOING: u8 = 4;
+
+/// Как часто `bdvr wait` смотрит на доску. Дважды подряд одно и то же — значит, не минутное: между
+/// `run --detach` и её фоновым `resume` замок ничей.
+const WAIT_EVERY: Duration = Duration::from_secs(2);
+
 /// Код выхода прерванной очереди: как у оболочки после Ctrl+C.
 const INTERRUPTED: u8 = 130;
 
@@ -233,6 +240,13 @@ enum Command {
     },
     /// Попросить очередь встать; сессии продолжат работать
     Pause,
+    /// Ждать молча, пока очередь не закончится, не встанет или не позовёт человека.
+    /// Код 0 — всё сделано, 3 — ждёт вас, 1 — ошибка или очереди нет, 4 — вышел срок --timeout
+    Wait {
+        /// Сколько минут ждать; без него — сколько понадобится
+        #[arg(long, value_name = "МИНУТЫ")]
+        timeout: Option<u32>,
+    },
     /// Показать очередь
     Status {
         #[arg(long)]
@@ -732,6 +746,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let issue = find(&project, &issue)?;
             pass(&board, &if checks { Demand::Check { issue } } else { Demand::Retry { issue } })?;
         }
+        Command::Wait { timeout } => return wait(&Board::open(&root, &project)?, timeout),
         Command::Status { json, sessions: true } => {
             let project = work::main_folder(&project);
             let board = Board::open(&root, &project)?;
@@ -1438,7 +1453,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
     show_queue(engine.queue(), true);
     Ok(match outcome {
         Outcome::Finished => {
-            world.say(None, "всё сделано");
+            world.say(None, words::ALL_DONE);
             world.board.clear()?;
             ExitCode::SUCCESS
         }
@@ -1775,6 +1790,56 @@ fn show_queue(q: &Queue, running: bool) {
         None => println!("{}. Продолжить: bdvr resume", words::NOBODY),
         Some(why) if q.moving() => println!("новых задач не берёт, начатые доводит: {}", words::pause(why)),
         Some(why) => println!("очередь стоит: {}", words::pause(why)),
+    }
+}
+
+fn wait(board: &Board, timeout: Option<u32>) -> Result<ExitCode> {
+    let since = Timestamp::now();
+    let deadline = timeout.map(|minutes| Instant::now() + Duration::from_secs(u64::from(minutes) * 60));
+    let mut seen = false;
+    // Что ждало человека в прошлый раз.
+    let mut before = None;
+    loop {
+        let Some(queue) = board.queue()? else {
+            ensure!(seen, "очереди нет");
+            let done = board.events(None, LOG)?.iter().any(|e| e.at >= since && e.text == words::ALL_DONE);
+            ensure!(done, "очереди нет: её забыли раньше, чем она всё сделала");
+            println!("{}", words::ALL_DONE);
+            return Ok(ExitCode::SUCCESS);
+        };
+        seen = true;
+        let demands: Vec<Demand> = board.demands()?.into_iter().map(|(_, d)| d).collect();
+        let told: HashSet<&str> = demands
+            .iter()
+            .filter_map(|d| match d {
+                Demand::Retry { issue } | Demand::Check { issue } | Demand::Drop { issue } => Some(issue.as_str()),
+                Demand::Answer { issue, .. } => Some(issue.as_str()),
+                Demand::Pause | Demand::Resume { .. } | Demand::Stop => None,
+            })
+            .collect();
+        let led = board.running();
+        let mut needs = queue.needs(led, &told);
+        // Эти поручения очередь вот-вот прочтёт и пойдёт дальше или забудется.
+        if led && demands.iter().any(|d| matches!(d, Demand::Resume { .. } | Demand::Stop)) {
+            (needs.stands, needs.tasks) = (false, Vec::new());
+        }
+        let last = board.events(None, 1)?.pop().map(|e| e.text);
+        let late = deadline.is_some_and(|d| Instant::now() >= d);
+        let now = (needs.stands || !needs.tasks.is_empty())
+            .then(|| words::waited(&needs.tasks, needs.stands, queue.pause.as_ref(), last.as_deref()));
+        if let Some(said) = &now
+            && (late || before == now)
+        {
+            println!("{}", plain(said));
+            return Ok(ExitCode::from(WAITS));
+        }
+        if late {
+            let working: Vec<&str> = queue.jobs.iter().map(|j| j.issue.as_str()).collect();
+            println!("{}", plain(&words::still_going(&working, queue.done.len(), last.as_deref())));
+            return Ok(ExitCode::from(STILL_GOING));
+        }
+        before = now;
+        thread::sleep(WAIT_EVERY);
     }
 }
 

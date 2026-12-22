@@ -255,6 +255,14 @@ pub struct Job {
     pub words: Words,
 }
 
+/// Чего очередь ждёт от человека.
+pub struct Needs<'a> {
+    /// Отложенные, что сами не вернутся.
+    pub tasks: Vec<&'a Parked>,
+    /// Очередь никуда не движется.
+    pub stands: bool,
+}
+
 /// Очередь проекта — всё, что переживает перезапуск.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Queue {
@@ -331,6 +339,16 @@ impl Queue {
     pub fn moving(&self) -> bool {
         self.jobs.iter().any(|j| self.leads(j))
             || self.parked.iter().any(|p| p.why.returns() && (self.pause.is_none() || p.session.is_some()))
+    }
+
+    /// `led` — ведёт ли кто-нибудь очередь; `told` — задачи, о которых есть ещё не прочитанное
+    /// поручение: ответ уже дан, и ждать человека незачем.
+    pub fn needs(&self, led: bool, told: &HashSet<&str>) -> Needs<'_> {
+        let asks = |p: &&Parked| !p.why.returns() && !told.contains(p.issue.as_str());
+        Needs {
+            tasks: self.parked.iter().filter(asks).collect(),
+            stands: !led || self.pause.is_some() && !self.moving(),
+        }
     }
 
     /// Ведёт ли очередь эту задачу сейчас. Пауза не начинает сессий и не будит ту, что остановил

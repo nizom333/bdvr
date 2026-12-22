@@ -10,6 +10,7 @@ bdvr runs the beads queue, one fresh Claude Code session per task. bd creates, e
 ## Which command answers
 
 - What is running, what needs the user: `bdvr status --json`, all sessions `bdvr status --sessions --json`. Lead with what needs the user. A bd status does not say whether an agent is alive.
+- Waiting for the queue: `bdvr wait --timeout <minutes>`, never your own loop. Silent until it ends (0), needs the user (3, with the command) or the time is up (4). Over 10 minutes: run it in the background.
 - What comes next: `bdvr next --epic <ID>`, `--group <name>` or `--all`. `▶` is ready, `⊘` waits: never start it before its blockers.
 - One task: `bdvr log <ID>`, its cost `bdvr spend <ID>`. The night: `bdvr digest`.
 - Are the tasks ready for the queue: `bdvr check --epic <ID>`; fix what it names until there are no errors.

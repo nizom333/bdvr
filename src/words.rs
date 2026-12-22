@@ -191,6 +191,26 @@ pub fn stands(why: &Pause) -> String {
     }
 }
 
+/// Причина одной строкой для уведомления: длинное экран всё равно обрежет.
+pub fn line(why: &str) -> String {
+    const LONGEST: usize = 200;
+    let all = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    if all.chars().count() <= LONGEST {
+        return all;
+    }
+    all.chars().take(LONGEST).chain(['…']).collect()
+}
+
+/// Уведомление: проект, задача и причина.
+pub fn call(project: &str, issue: Option<&str>, why: &str) -> String {
+    let about = issue.map(|i| format!(", {i}")).unwrap_or_default();
+    format!("{project}{about}: {why}")
+}
+
+pub fn not_called(error: &str) -> String {
+    format!("уведомление не показать: {error}. Очередь идёт дальше, всё важное — в bdvr status")
+}
+
 /// Почему очередь стоит и какой командой продолжить.
 pub fn pause(why: &Pause) -> String {
     if let Pause::Budget { day, .. } = why {

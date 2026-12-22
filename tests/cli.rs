@@ -36,6 +36,12 @@ const DF: &str = r#"#!/bin/sh
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "disk 100 1 $(cat "$STAND/free" 2>/dev/null || echo 999999999) 1% /"
 "#;
+/// Настоящих уведомлений в тестах нет: каждый аргумент — строкой в called.
+const OSASCRIPT: &str = r#"#!/bin/sh
+printf '%s\n' "$@" >> "$STAND/called"
+[ -e "$STAND/stuck" ] && exec sleep 30
+exit 0
+"#;
 const CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = agents ]; then
   # По разу на каждый вид непонятного ответа, дальше — настоящий список.
@@ -162,7 +168,7 @@ impl Stand {
         fs::write(root.join(skill).join("SKILL.md"), include_str!("../skills/bdvr-implement/SKILL.md")).unwrap();
         // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
         let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
-        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF)] {
+        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF), ("osascript", OSASCRIPT)] {
             let path = root.join("bin").join(name);
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1432,4 +1438,36 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     let log = text(&s.run(&["log", "shop-1"]));
     assert!(log.contains("влита в rel-integration"), "{log}");
     assert!(log.contains("## Changed\n- скидка в cart.rs\n\n## Verified\n- make test"), "{log}");
+}
+
+#[test]
+fn a_question_calls_the_person_once_and_quiet_calls_nobody() {
+    let one = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#;
+    // Вопрос очередь ждёт, пока её не поставят на паузу.
+    let until_asked = |s: &Stand, args: &[&str]| {
+        let queue = s.command(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        s.until(&["status"], "какой цвет?");
+        s.until(&["pause"], "новых задач очередь не возьмёт");
+        text(&queue.wait_with_output().unwrap())
+    };
+    let s = Stand::new("calls");
+    s.file("tasks.json", one);
+    s.file("asked", "");
+    // Команда уведомлений зависла: очередь ждёт её пять секунд и идёт дальше.
+    s.file("stuck", "");
+    let said = until_asked(&s, &["run", "--group", "rel"]);
+    assert_eq!(said.matches("уведомление не показать").count(), 1, "{said}");
+    fs::remove_file(s.root.join("stuck")).unwrap();
+    until_asked(&s, &["resume"]);
+    let called = fs::read_to_string(s.root.join("called")).unwrap();
+    // Отдельной строкой — значит, отдельным аргументом, а не частью скрипта.
+    let asked = called.lines().filter(|l| *l == "project, shop-1: спрашивает: какой цвет?").count();
+    assert_eq!(asked, 1, "{called}");
+
+    let s = Stand::new("calls_quiet");
+    s.file("tasks.json", one);
+    s.file("asked", "");
+    until_asked(&s, &["run", "--group", "rel", "--quiet"]);
+    until_asked(&s, &["resume"]);
+    assert!(!s.root.join("called").exists());
 }

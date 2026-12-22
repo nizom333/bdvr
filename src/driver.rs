@@ -94,6 +94,8 @@ pub trait World {
         false
     }
     fn save(&mut self, queue: &Queue) -> Result<()>;
+    /// Позвать человека уведомлением: одна строка о задаче, а без неё — об очереди.
+    fn call(&mut self, issue: Option<&str>, why: &str) -> Result<()>;
     /// Сказать человеку, что произошло с задачей, а без неё — с очередью.
     fn say(&mut self, issue: Option<&str>, text: &str);
 }
@@ -174,6 +176,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
                 }
             }
         }
+        eyes.call(engine, world)?;
         let queue = engine.queue();
         let mut moving = queue.moving() || ending;
         if queue.pause.is_some() && !moving {
@@ -230,6 +233,8 @@ struct Eyes {
     waits: HashSet<String>,
     /// Какие задачи уже названы в ленте как ждущие общего файла.
     clashes: BTreeSet<(String, String)>,
+    /// Уведомление не вышло: сказать об этом довольно одного раза.
+    deaf: bool,
     /// Последний сбой каждого источника.
     failed: HashMap<&'static str, String>,
     /// Чего стоили прежние сессии задач и для каких нынешних это посчитано.
@@ -260,6 +265,7 @@ impl Eyes {
             talks: HashMap::new(),
             told: HashSet::new(),
             waits: HashSet::new(),
+            deaf: false,
             clashes: BTreeSet::new(),
             failed: HashMap::new(),
             past: HashMap::new(),
@@ -659,6 +665,36 @@ impl Eyes {
     }
 
     /// Записывает изменившуюся очередь, говорит, что изменилось, и закрывает ненужные сессии.
+    /// Зовёт человека, если без него дальше нельзя: об одной причине одной задачи — один раз.
+    fn call(&mut self, engine: &mut Engine, world: &mut impl World) -> Result<()> {
+        let queue = engine.queue();
+        let mut calls: Vec<(Option<String>, String, String)> = Vec::new();
+        for p in queue.parked.iter().filter(|p| !p.why.returns()) {
+            let why = words::line(&words::trouble(&p.why));
+            calls.push((Some(p.issue.clone()), format!("{}: {why}", p.issue), why));
+        }
+        if let Some(pause) = queue.pause.as_ref().filter(|p| !p.by_person()) {
+            let why = words::line(&format!("очередь стоит: {}", words::stands(pause)));
+            // Встала снова, сделав что-то ещё, — это новая остановка.
+            calls.push((None, format!("{} {why}", queue.done.len()), why));
+        }
+        calls.retain(|(_, key, _)| engine.call(key.clone()));
+        if calls.is_empty() {
+            return Ok(());
+        }
+        // Сначала запомнить: убитая посреди вызова очередь не позовёт второй раз.
+        world.save(engine.queue())?;
+        for (issue, _, why) in calls {
+            if let Err(e) = world.call(issue.as_deref(), &why)
+                && !self.deaf
+            {
+                self.deaf = true;
+                world.say(None, &words::not_called(&format!("{e:#}")));
+            }
+        }
+        Ok(())
+    }
+
     fn record(&self, world: &mut impl World, before: &Queue, after: &Queue) -> Result<()> {
         if before == after {
             return Ok(());

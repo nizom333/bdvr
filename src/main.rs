@@ -351,7 +351,14 @@ struct How {
     #[arg(long, value_name = "ТЫС. ТОКЕНОВ", value_parser = clap::value_parser!(u32).range(1..))]
     #[serde(default)]
     fresh_above: Option<u32>,
+    /// Не звать уведомлениями, когда без вас дальше нельзя
+    #[arg(long)]
+    #[serde(default)]
+    quiet: bool,
 }
+
+/// Сколько ждать команду уведомлений: дольше очередь не стоит.
+const CALL_TIME: Duration = Duration::from_secs(5);
 
 /// Свободное место для рабочей копии задачи, ГБ.
 const MIN_FREE: u32 = 5;
@@ -1506,6 +1513,8 @@ struct Real {
     journals: HashMap<String, (String, Journal)>,
     /// Цена каждой сессии, уже записанная на доску.
     priced: HashMap<String, u64>,
+    /// `run --quiet`: не звать человека уведомлениями.
+    quiet: bool,
     /// `caffeinate`, пока есть работа.
     awake: Option<Child>,
     /// `None` — общей ветки нет.
@@ -1574,6 +1583,7 @@ impl Real {
             rated: HashMap::new(),
             journals: HashMap::new(),
             priced: HashMap::new(),
+            quiet: how.quiet,
             awake: None,
             work,
             accept: accept::root(home),
@@ -2281,6 +2291,20 @@ impl World for Real {
     fn save(&mut self, queue: &Queue) -> Result<()> {
         summary::track(&self.board, queue, Timestamp::now())?;
         self.board.save(queue)
+    }
+
+    fn call(&mut self, issue: Option<&str>, why: &str) -> Result<()> {
+        if self.quiet {
+            return Ok(());
+        }
+        let project = self.claude.project.file_name().unwrap_or_default().to_string_lossy();
+        // Причину мог написать агент: в скрипт она не попадает, а приходит ему аргументом.
+        let script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
+        let mut args: Vec<String> = script.iter().flat_map(|l| ["-e".to_owned(), (*l).to_owned()]).collect();
+        args.extend(["bdvr".to_owned(), plain(&words::call(&project, issue, why))]);
+        let dir = self.claude.project.clone();
+        proc::run(&proc::Cmd { program: "osascript".into(), args, only: None, env: vec![], dir, timeout: CALL_TIME })?;
+        Ok(())
     }
 
     fn say(&mut self, issue: Option<&str>, text: &str) {

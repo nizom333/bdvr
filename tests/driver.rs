@@ -102,6 +102,10 @@ struct Fake {
     costs: HashMap<String, Vec<(String, Cost)>>,
     /// Отчёты, сданные командой.
     reports: HashMap<String, Report>,
+    /// О чём позвали уведомлением.
+    called: Vec<String>,
+    /// Уведомления не показываются.
+    mute: bool,
     /// Журнал каждой сессии вместо того, что даёт её план.
     keep: Option<Pulse>,
 }
@@ -135,6 +139,8 @@ impl Fake {
             finished: Vec::new(),
             pulses: HashMap::new(),
             reports: HashMap::new(),
+            called: Vec::new(),
+            mute: false,
             questions: HashMap::new(),
             answers: Vec::new(),
             words: Vec::new(),
@@ -464,6 +470,13 @@ impl World for Fake {
         Some(if self.cramped.contains(&self.secs()) { 1_200_000_000 } else { 100_000_000_000 })
     }
     fn save(&mut self, _: &Queue) -> Result<()> {
+        Ok(())
+    }
+    fn call(&mut self, issue: Option<&str>, why: &str) -> Result<()> {
+        self.called.push(format!("{} {why}", issue.unwrap_or("-")));
+        if self.mute {
+            bail!("нет osascript");
+        }
         Ok(())
     }
     fn say(&mut self, issue: Option<&str>, text: &str) {
@@ -985,4 +998,59 @@ fn a_question_in_the_report_waits_for_a_person_even_with_ready() {
     let (_, q) = w.run(1);
     assert_eq!(q.parked("t-0").map(|p| &p.why), Some(&Why::Question { text: "синий?".into() }));
     assert_eq!(w.checks, 0);
+}
+
+#[test]
+fn a_person_is_called_once_about_each_thing_that_waits_for_them() {
+    // Вопрос очередь ждёт и дальше: кончаем её паузой, о которой не зовут.
+    let mut w = Fake::new(&[Plan::Questions, Plan::NeverCloses]);
+    w.demands = vec![(7200, Demand::Pause), (4 * 7200, Demand::Pause)];
+    let (out, q) = w.run(1);
+    assert_eq!(out, Outcome::Paused);
+    let [asks, ended] = &w.called[..] else { panic!("{:?}", w.called) };
+    assert!(asks.starts_with("t-0 спрашивает: "), "{asks}");
+    assert_eq!(ended, "t-1 раз за разом заканчивает, а задача открыта");
+
+    // Перезапущенная очередь застряла на том же: второй раз не зовёт.
+    let before = (w.called.clone(), w.said.len());
+    let mut engine = Engine::new(q);
+    engine.resume();
+    assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Paused);
+    assert!(w.said[before.1..].iter().any(|s| s.contains("t-1 раз за разом")), "{:?}", w.said);
+    assert_eq!(w.called, before.0);
+}
+
+#[test]
+fn a_queue_that_stands_by_itself_calls_the_person_once() {
+    let mut w = Fake::new(&[Plan::NeverCloses]);
+    let (out, q) = w.run(1);
+    assert_eq!(out, Outcome::Paused);
+    let stands = "- очередь стоит: остальные задачи ждут вас или другие задачи";
+    assert_eq!(w.called, ["t-0 раз за разом заканчивает, а задача открыта", stands]);
+    let mut engine = Engine::new(q);
+    engine.resume();
+    assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Paused);
+    assert_eq!(w.called.len(), 2);
+}
+
+#[test]
+fn nobody_is_called_about_what_passes_by_itself_or_what_they_did() {
+    let mut w = Fake::new(&[Plan::Limited, Plan::Closes]);
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert!(w.said.iter().any(|s| s.contains("лимит подписки потрачен")), "{:?}", w.said);
+    let mut paused = Fake::new(&[Plan::Closes; 2]);
+    paused.demands = vec![(4, Demand::Pause)];
+    assert_eq!(paused.run(1).0, Outcome::Paused);
+    assert_eq!((w.called, paused.called), (vec![], vec![]));
+}
+
+#[test]
+fn a_notification_that_fails_does_not_stop_the_queue() {
+    let mut w = Fake::new(&[Plan::Questions, Plan::NeverCloses, Plan::Closes]);
+    w.mute = true;
+    w.demands = vec![(7200, Demand::Pause)];
+    let (_, q) = w.run(1);
+    assert_eq!(q.done, ["t-2"]);
+    assert!(w.called.len() > 1);
+    assert_eq!(w.said.iter().filter(|s| s.contains("уведомление не показать: нет osascript")).count(), 1);
 }

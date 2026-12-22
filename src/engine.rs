@@ -86,6 +86,13 @@ pub enum Pause {
     Closed,
 }
 
+impl Pause {
+    /// Остановил сам человек: звать его незачем.
+    pub fn by_person(&self) -> bool {
+        matches!(self, Self::User | Self::Stopped)
+    }
+}
+
 /// Почему задача отложена и что вернёт её в работу.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "why", rename_all = "snake_case")]
@@ -283,6 +290,9 @@ pub struct Queue {
     /// Работу сдал человек, а не сессия: проверить её без READY, а будить сессию, только если не прошла.
     #[serde(default)]
     pub handed: BTreeSet<String>,
+    /// О чём человека уже позвали уведомлением: помнит очередь, поэтому перезапуск не зовёт снова.
+    #[serde(default)]
+    pub called: BTreeSet<String>,
     /// Предел расходов на этот запуск очереди, миллионные доли доллара. Живёт в очереди, чтобы
     /// `resume` после прерывания не начинал счёт заново.
     #[serde(default)]
@@ -326,6 +336,7 @@ impl Queue {
             merged: BTreeSet::new(),
             agreed: BTreeMap::new(),
             bare: BTreeSet::new(),
+            called: BTreeSet::new(),
             flaws: BTreeMap::new(),
             paid: BTreeMap::new(),
             paid_tokens: BTreeMap::new(),
@@ -540,6 +551,11 @@ impl Engine {
 
     pub fn queue(&self) -> &Queue {
         &self.queue
+    }
+
+    /// Запоминает, что человека позвали из-за `what`; `false` — его из-за этого уже звали.
+    pub fn call(&mut self, what: String) -> bool {
+        self.queue.called.insert(what)
     }
 
     /// Человек ставит очередь на паузу: новых задач она не берёт, начатые ведёт до конца.

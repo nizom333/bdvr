@@ -1,0 +1,104 @@
+//! Какая нестабильная проверка мигает снова и снова. Имена тестов у каждого языка свои, поэтому
+//! сравниваются строки падения из вывода, а не имена.
+
+use std::collections::BTreeMap;
+
+use jiff::Timestamp;
+
+use crate::board::Flaky;
+
+/// Сколько раз строка должна упасть, чтобы завести о ней задачу.
+pub const TIMES: usize = 3;
+
+/// Длиннее бывает строка минифицированного файла: в ленту и в задачу идёт её начало.
+const LINE: usize = 200;
+
+/// Слова, по которым строку узнают как падение.
+const FAILS: [&str; 4] = ["fail", "error", "panicked", "exception"];
+
+/// Знаки, с которых инструменты начинают строку упавшего теста: Jest, Vitest, Pest.
+const MARKS: [char; 6] = ['✕', '✗', '×', '●', '⨯', '✘'];
+
+/// Текст без цифр: время, длительности и номера меняются от запуска к запуску.
+pub fn undated(text: &str) -> String {
+    let mut said = text.replace(|c: char| c.is_ascii_digit(), "0");
+    // Одна длительность бывает и в одну цифру, и в две.
+    while said.contains("00") {
+        said = said.replace("00", "0");
+    }
+    said
+}
+
+/// Строки вывода, которые называют упавшее. Итоги вроде «1 failed, 40 passed» у всех падений
+/// одинаковы: по ним разные тесты сошли бы за один. Не нашлось ни одной — весь вывод целиком.
+pub fn failures(tail: &str) -> Vec<String> {
+    let named: Vec<_> = tail.lines().map(str::trim).filter(|l| names_failure(l)).map(short).collect();
+    if named.is_empty() { tail.trim().lines().last().map(short).into_iter().collect() } else { named }
+}
+
+fn names_failure(line: &str) -> bool {
+    // PHPUnit: «1) Tests\Cart::testSum».
+    let numbered = line.split_once(") ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    if line.starts_with(MARKS) {
+        return true;
+    }
+    let low = line.to_lowercase();
+    (numbered || FAILS.iter().any(|f| low.contains(f))) && line.split_whitespace().any(is_name)
+}
+
+/// Похоже ли слово на имя теста или путь к нему, а не на обычное слово.
+fn is_name(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let hump = word.chars().zip(word.chars().skip(1)).any(|(a, b)| a.is_lowercase() && b.is_uppercase());
+    hump || word.contains("::") || word.contains(['_', '/', '\\'])
+}
+
+fn short(line: &str) -> String {
+    line.trim().chars().take(LINE).collect()
+}
+
+/// То, что нестабильно в третий раз.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repeat {
+    /// Строка без цифр: по ней узнают то же падение.
+    pub key: String,
+    /// Как она выглядела, от старых к новым.
+    pub seen: Vec<(Timestamp, String, String)>,
+}
+
+/// Что из последнего падения повторилось не меньше `TIMES` раз. `since` — с какого времени считать
+/// эту строку: раньше о ней уже была задача. Строк несколько — называется та, что падала чаще.
+pub fn repeated(all: &[Flaky], since: impl Fn(&str) -> Option<Timestamp>) -> Option<Repeat> {
+    let mut seen: BTreeMap<String, Vec<(Timestamp, String, String)>> = BTreeMap::new();
+    for one in all {
+        for line in failures(&one.tail) {
+            let rows = seen.entry(key(&one.tail, &line)).or_default();
+            // Одно падение бывает названо в выводе дважды.
+            if rows.last().is_none_or(|(at, ..)| *at != one.at) {
+                rows.push((one.at, one.issue.clone(), line));
+            }
+        }
+    }
+    let last = all.last()?;
+    let mut best: Option<Repeat> = None;
+    for line in failures(&last.tail) {
+        let key = key(&last.tail, &line);
+        let from = since(&key);
+        let rows: Vec<_> =
+            seen.get(&key)?.iter().filter(|(at, ..)| from.is_none_or(|from| *at > from)).cloned().collect();
+        if rows.len() >= TIMES && best.as_ref().is_none_or(|b| rows.len() > b.seen.len()) {
+            best = Some(Repeat { key, seen: rows });
+        }
+    }
+    best
+}
+
+/// Последняя строка без имени («Error 1») ни о чём не говорит: такое падение узнают по всему выводу.
+fn key(tail: &str, line: &str) -> String {
+    undated(if names_failure(line) { line } else { tail })
+}
+
+/// Запись доски: какая задача заведена об этой строке.
+pub fn note(key: &str) -> String {
+    format!("unstable {key}")
+}

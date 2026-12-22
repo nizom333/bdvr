@@ -13,8 +13,9 @@ use anyhow::{Context, Result, bail, ensure};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::board::Flaky;
 use crate::environ;
-use crate::finish::{self, CHECK, Flaw, Outside, Proof};
+use crate::finish::{self, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
 use crate::model::Issue;
 use crate::pace;
 use crate::proc::{self, Cmd};
@@ -167,7 +168,7 @@ impl Ending {
     ) -> Result<Option<Whole>> {
         // Ревью — последним: смотреть то, что не проходит проверок, рано.
         if let Some(proof) = proof
-            && let Some(whole) = self.check(proof, at, out)?
+            && let Some(whole) = self.check(proof, &tips.task, at, out)?
         {
             return Ok(Some(whole));
         }
@@ -195,7 +196,7 @@ impl Ending {
         Ok(None)
     }
 
-    fn check(&self, proof: &Proof, at: &Path, out: &dyn Outside) -> Result<Option<Whole>> {
+    fn check(&self, proof: &Proof, commit: &str, at: &Path, out: &dyn Outside) -> Result<Option<Whole>> {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
         // Из самого коммита и вне папки прогона: там файл могли бы подменить.
         let script = self.script();
@@ -209,20 +210,51 @@ impl Ending {
             dir: at.to_owned(),
             timeout: TIME,
         };
-        let since = Instant::now();
-        let code = proc::stoppable(&cmd, &self.log(), &self.stop)?;
-        let verdict = match code {
-            Some(0) => "прошёл".into(),
-            Some(code) => format!("не прошёл, код {code}"),
-            None => "не уложился в срок".into(),
-        };
-        out.say(&format!("полный прогон {verdict}, {} мин", since.elapsed().as_secs().div_ceil(60)));
+        let mut code = self.check_once(&cmd, out)?;
+        // Больше 128 — процесс убили или он упал сам: повтор этого не лечит, а длится до двух часов.
+        if code.is_some_and(|c| (1..=128).contains(&c)) {
+            let end = finish::tail(&self.log(), CHECK_TAIL);
+            // Прогон мог поменять файлы, а второй ответ должен быть о том же коммите.
+            if self.work.clean_tree(at)?.as_ref() != Some(&proof.tree) {
+                out.undock(at)?;
+                self.work.lay(&self.name, commit)?;
+            }
+            out.say("запускаю полный прогон ещё раз на том же коммите: падение могло быть случайным");
+            code = self.check_once(&cmd, out)?;
+            if code == Some(0) {
+                out.say("полный прогон нестабилен: упал и прошёл на том же коммите");
+                out.flaky(&end);
+            }
+        }
         out.prove(proof, code == Some(0));
         Ok(match code {
             Some(0) => None,
             Some(code) => Some(Whole::Failed { code }),
             None => Some(Whole::Late),
         })
+    }
+
+    fn check_once(&self, cmd: &Cmd, out: &dyn Outside) -> Result<Option<i32>> {
+        let since = Instant::now();
+        let code = proc::stoppable(cmd, &self.log(), &self.stop)?;
+        let verdict = match code {
+            Some(0) => "прошёл".into(),
+            Some(code) => format!("не прошёл, код {code}"),
+            None => "не уложился в срок".into(),
+        };
+        out.say(&format!("полный прогон {verdict}, {} мин", since.elapsed().as_secs().div_ceil(60)));
+        Ok(code)
+    }
+
+    /// Говорит, что в этой работе прошло только со второго раза: сейчас она уйдёт в основную ветку.
+    fn say_flaky(&self, out: &dyn Outside) {
+        let ours = |f: &Flaky| f.issue == self.name || self.tasks.iter().any(|t| t.id == f.issue);
+        let lines: BTreeSet<_> =
+            out.flakes().iter().filter(|f| ours(f)).map(|f| words::unstable(&f.issue, &f.tail)).collect();
+        if !lines.is_empty() {
+            let lines: Vec<_> = lines.into_iter().collect();
+            out.say(&format!("прошло только со второго раза: {}", lines.join("; ")));
+        }
     }
 
     /// Всё сразу смотрят один раз, а потом — только то, что сделано после.
@@ -324,6 +356,9 @@ impl Ending {
     /// Вливает проверенный коммит в основную ветку. `false` — её сдвинули: проверить заново.
     fn land(&self, tips: &Tips, out: &dyn Outside) -> Result<bool> {
         let Some(base) = &self.work.base else { return Ok(true) };
+        if tips.into != tips.task {
+            self.say_flaky(out);
+        }
         match self.work.land(base, tips) {
             Ok(true) if tips.into != tips.task => {
                 out.say(&format!("влито в {base}: {}..{}", &tips.into[..8], &tips.task[..8]));

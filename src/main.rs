@@ -25,6 +25,7 @@ use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Cost, Engine, Pause, Queue, Words};
 use bdvr::environ;
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
+use bdvr::flaky;
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::handoff;
 use bdvr::journal::{Journal, Pulse, Spend};
@@ -1292,6 +1293,31 @@ struct Hands {
     into: String,
 }
 
+impl Hands {
+    /// Заводит отложенную задачу о проверке, которая мигнула в третий раз. Доска всё это время
+    /// занята: иначе две проверки, упавшие разом, завели бы по задаче.
+    fn unstable(&self, board: &Board) -> Result<()> {
+        let all = board.flaky()?;
+        if flaky::repeated(&all, |_| None).is_none() {
+            return Ok(());
+        }
+        let forest = Forest::new(bd::list(&self.claude.project)?);
+        // После закрытой задачи счёт начинается заново.
+        let since = |key: &str| {
+            let id = board.note::<String>(&flaky::note(key)).ok().flatten()?;
+            // Удалённую человек, значит, заводить не хотел.
+            let closed = forest.get(&id).filter(|is| is.closed()).and_then(|is| is.closed_at);
+            Some(closed.unwrap_or(Timestamp::MAX))
+        };
+        let Some(repeat) = flaky::repeated(&all, since) else { return Ok(()) };
+        let (title, text) = words::unstable_task(&repeat);
+        let id = bd::found(&self.claude.project, self.issue.as_deref(), &title, &text)?;
+        board.put(&flaky::note(&repeat.key), &id)?;
+        self.say(&format!("проверка мигнула уже раз: {}. Отложена в {id}: {title}", repeat.seen.len()));
+        Ok(())
+    }
+}
+
 impl Outside for Hands {
     fn say(&self, text: &str) {
         // Очередь уже закрылась — сказать некому.
@@ -1354,9 +1380,14 @@ impl Outside for Hands {
     fn flaky(&self, tail: &str) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let one = Flaky { at: Timestamp::now(), issue: self.name.clone(), tail: tail.to_owned() };
-        if let Err(e) = board.add_flaky(&one) {
+        if let Err(e) = board.add_flaky(&one).and_then(|()| self.unstable(&board)) {
             self.say(&format!("нестабильная проверка не записана: {e:#}"));
         }
+    }
+
+    fn flakes(&self) -> Vec<Flaky> {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        board.flaky().unwrap_or_default()
     }
 
     fn reseal(&self, prints: &Prints) {

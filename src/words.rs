@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::board::{Sum, Total};
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
+use crate::flaky;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
 use crate::model::Issue;
@@ -270,6 +271,35 @@ pub fn whole(code: i32, log: &str) -> String {
          - [ ] Каждая упавшая в этом прогоне проверка проходит, а если она падает и на ветке, от которой начат эпик, — названа в комментарии `QUESTION:`",
         crate::ending::SCRIPT
     )
+}
+
+/// Одно нестабильное падение в ленте.
+pub fn unstable(issue: &str, tail: &str) -> String {
+    let first: String = flaky::failures(tail).into_iter().next().unwrap_or_default().chars().take(100).collect();
+    if first.is_empty() { issue.to_owned() } else { format!("{issue} — {first}") }
+}
+
+/// Задача о проверке, которая мигает: название и текст.
+pub fn unstable_task(repeat: &flaky::Repeat) -> (String, String) {
+    let line = repeat.seen.last().map_or("", |(_, _, line)| line);
+    let title: String = line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+    let seen: Vec<_> = repeat
+        .seen
+        .iter()
+        .map(|(at, issue, line)| format!("    {} {issue}: {line}", at.strftime("%d.%m.%Y")))
+        .collect();
+    let text = format!(
+        "Проверка падает и проходит на том же коде. Так было уже раз: {}. Из-за неё очередь каждый раз запускает проверки дважды.\n\n\
+         Строки падения:\n\n{}\n\n\
+         Задачу завела очередь. Браться ли за неё, решает человек: пока она отложена.\n\n\
+         ## Acceptance criteria\n\n\
+         - [ ] Названа причина, по которой проверка то падает, то проходит: порядок тестов, время, сеть или общие данные\n\
+         - [ ] Причина устранена, а проверка не удалена, не пропущена и не повторяется внутри самой себя\n\
+         - [ ] Она проходит 20 раз подряд",
+        repeat.seen.len(),
+        seen.join("\n"),
+    );
+    (format!("Нестабильная проверка: {title}"), text)
 }
 
 /// Пометка задачи, в которой не сказано, что значит «готово».

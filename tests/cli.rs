@@ -1376,3 +1376,21 @@ fn a_merged_task_is_reverted_after_the_queue_is_forgotten_and_waits_for_a_person
     s.run(&["run", "--group", "rel"]);
     assert!(s.calls().is_empty());
 }
+
+#[test]
+fn a_check_that_blinks_the_third_time_is_put_off_as_one_task() {
+    let s = Stand::new("blinks");
+    let task = |n: u32| format!(r#"{{"id":"shop-{n}","status":"open","title":"Схема","labels":["group:rel"]}}"#);
+    s.file("tasks.json", &format!("[{}]", [1, 2, 3, 4].map(task).join(",")));
+    s.file("looked", "");
+    let check = "[ -e \"$STAND/seen-$BDV_TASK\" ] && exit 0\ntouch \"$STAND/seen-$BDV_TASK\"; echo FAIL cart_sum; exit 1\n";
+    s.file("project/.bdv/check", check);
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert_eq!(out.matches("проверка нестабильна").count(), 4, "{out}");
+    assert_eq!(out.matches("Отложена в shop-9: Нестабильная проверка: FAIL cart_sum").count(), 1, "{out}");
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert_eq!(written.matches("--title=Нестабильная проверка").count(), 1, "{written}");
+    assert!(written.contains("defer shop-9"), "{written}");
+}

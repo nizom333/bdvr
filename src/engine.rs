@@ -8,6 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::finish::Flaw;
+use crate::flaky;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::model::HUMAN_LABEL;
@@ -1052,12 +1053,7 @@ impl Engine {
         };
         // Начало обрезанного хвоста — кусок строки: он сдвигается вместе с длиной цифр ниже.
         let whole = tail.strip_prefix('…').and_then(|t| t.split_once('\n')).map_or(tail.as_str(), |(_, rest)| rest);
-        let mut said = whole.replace(|c: char| c.is_ascii_digit(), "0");
-        // Одна длительность бывает и в одну цифру, и в две.
-        while said.contains("00") {
-            said = said.replace("00", "0");
-        }
-        let now = (*code, said);
+        let now = (*code, flaky::undated(whole));
         self.queue.failed.insert(issue.to_owned(), now.clone()) == Some(now)
     }
 

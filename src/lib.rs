@@ -15,6 +15,7 @@ pub mod ending;
 pub mod engine;
 pub mod environ;
 pub mod finish;
+pub mod flaky;
 pub mod forest;
 pub mod handoff;
 pub mod journal;

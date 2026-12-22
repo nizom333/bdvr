@@ -9,8 +9,10 @@ use std::process::Command;
 
 use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
+use bdvr::board::Flaky;
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
+use bdvr::flaky;
 use bdvr::model::Issue;
 use bdvr::revert::{Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Look, Place, Seen};
@@ -71,6 +73,10 @@ impl Outside for Project {
     }
     fn flaky(&self, tail: &str) {
         self.flaky.borrow_mut().push(tail.to_owned());
+    }
+    fn flakes(&self) -> Vec<Flaky> {
+        let one = |tail: &String| Flaky { at: Default::default(), issue: "t-1".into(), tail: tail.clone() };
+        self.flaky.borrow().iter().map(one).collect()
     }
     fn forwarded(&self, range: (String, String)) {
         self.ranges.borrow_mut().push(range);
@@ -981,7 +987,7 @@ fn a_failed_run_is_never_taken_from_the_record() {
         assert!(matches!(p.finish(), Err(Flaw::Check { code: Some(1), .. })));
         assert_eq!(p.whole(), Whole::Failed { code: 1 });
     }
-    assert_eq!(p.runs(), 6, "проверка проекта — по два раза, полный прогон — по разу");
+    assert_eq!(p.runs(), 8, "и проверка проекта, и полный прогон — по два раза");
 }
 
 #[test]
@@ -1013,7 +1019,7 @@ fn a_check_that_reads_the_task_variables_is_not_reused() {
     p.task(&[("a.txt", "2\n")]);
     assert_eq!(p.finish(), Ok(()));
     p.whole();
-    assert_eq!(p.runs(), 2, "без переменной та же команда проверяет другое");
+    assert_eq!(p.runs(), 3, "без переменной та же команда проверяет другое");
 }
 
 #[test]
@@ -1566,4 +1572,95 @@ fn a_revert_is_checked_before_the_branch_moves_and_keeps_the_files_of_the_user()
     assert!(matches!(p.revert(&mut spans).unwrap(), Undo::Done { .. }));
     assert_eq!(fs::read_to_string(p.main().join("mine.txt")).unwrap(), "моё\n");
     assert!(!p.main().join("sale.txt").exists());
+}
+
+#[test]
+fn a_whole_run_that_passes_the_second_time_goes_on_and_is_named_before_the_merge() {
+    // Первый прогон портит файл в своей папке: второй идёт на коммите, а не на испорченном.
+    let p = Project::counted(
+        "true",
+        "grep -q 1 a.txt || exit 9; [ -e \"$0.n\" ] && exit 0; echo x > \"$0.n\"; echo 7 > a.txt; echo 'test cart::sum_1 ... FAILED'; exit 1",
+    );
+    p.shared(&[("b.txt", "1\n")]);
+    assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.runs(), 2);
+    assert_eq!(*p.flaky.borrow(), ["test cart::sum_1 ... FAILED"]);
+    let said = p.said.borrow();
+    let at = |what: &str| said.iter().position(|s| s.starts_with(what)).unwrap_or_else(|| panic!("{what}: {said:?}"));
+    assert!(at("запускаю полный прогон ещё раз") < at("полный прогон нестабилен"));
+    assert!(at("прошло только со второго раза: t-1 — test cart::sum_1") < at("влито в develop"), "{said:?}");
+}
+
+#[test]
+fn a_killed_or_stopped_whole_run_is_not_repeated() {
+    let p = Project::counted("true", "exit 137");
+    assert_eq!(p.whole(), Whole::Failed { code: 137 });
+    assert_eq!(p.runs(), 1);
+
+    // Остановили, пока шёл повтор.
+    let p = Project::counted(
+        "true",
+        "[ -e \"$0.n\" ] && sleep 60; echo x > \"$0.n\"; exit 1",
+    );
+    let ending = p.ending(&["t-1"]);
+    let (stop, runs) = (ending.stop.clone(), p.dir.path().join("runs"));
+    let halt = std::thread::spawn(move || {
+        while fs::read_to_string(&runs).unwrap_or_default().lines().count() < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let since = std::time::Instant::now();
+    assert!(ending.run(&p).is_err());
+    assert!(since.elapsed().as_secs() < 50, "повтор слушает остановку");
+    halt.join().unwrap();
+    assert!(p.flaky.borrow().is_empty());
+}
+
+#[test]
+fn a_check_that_blinks_the_third_time_gets_one_task() {
+    let one = |n: i64, tail: &str| Flaky {
+        at: jiff::Timestamp::from_second(n).unwrap(),
+        issue: format!("t-{n}"),
+        tail: tail.into(),
+    };
+    let sum = |n: i64| {
+        one(
+            n,
+            &format!(
+                "running {n} tests\ntest cart::sum ... FAILED\ntest result: FAILED. {n} passed; 1 failed\nmake: *** [test] Error 1"
+            ),
+        )
+    };
+    let other = one(3, "test cart::tax ... FAILED\ntest result: FAILED. 3 passed; 1 failed\nmake: *** [test] Error 1");
+    let repeated = |all: &[Flaky]| flaky::repeated(all, |_| None);
+    assert_eq!(repeated(&[sum(1), sum(2), other.clone()]), None, "итоги у всех одинаковы, а тесты разные");
+    let again = repeated(&[sum(1), sum(2), other.clone(), sum(40)]).unwrap();
+    assert_eq!(again.key, "test cart::sum ... FAILED");
+    assert_eq!(again.seen.iter().map(|(_, issue, _)| issue.as_str()).collect::<Vec<_>>(), ["t-1", "t-2", "t-40"]);
+    // О том, что упало раньше, задача уже была.
+    let since = |_: &str| jiff::Timestamp::from_second(2).ok();
+    assert_eq!(flaky::repeated(&[sum(1), sum(2), sum(40)], since), None);
+    // Имени в выводе нет — сравнивается он весь.
+    let dumb = |n| one(n, "ой\nError 1");
+    assert_eq!(repeated(&[dumb(1), dumb(2), one(3, "ах\nError 1")]), None);
+    assert!(repeated(&[dumb(1), dumb(2), dumb(3)]).is_some());
+
+    let (title, text) = bdvr::words::unstable_task(&again);
+    assert_eq!(title, "Нестабильная проверка: test cart::sum ... FAILED");
+    assert!(text.contains("- [ ] ") && text.contains("t-40: test cart::sum ... FAILED"), "{text}");
+}
+
+#[test]
+fn a_failed_test_is_recognised_in_the_output_of_different_tools() {
+    for line in [
+        "FAILED tests/test_cart.py::test_sum - assert 1 == 2",
+        "--- FAIL: TestSum (0.01s)",
+        "✕ считает сумму (5 ms)",
+        "1) Tests\\Cart::testSum",
+        "thread 'cart_sum' panicked at tests/cart.rs:10:5:",
+    ] {
+        let tail = format!("что-то\n{line}\nTests: 1 failed, 40 passed\nerror: test failed");
+        assert_eq!(flaky::failures(&tail), [line]);
+    }
 }

@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Answer, Prints};
+use crate::board::Flaky;
 use crate::ending::SCRIPT;
 use crate::environ;
 use crate::proc::{self, Cmd};
@@ -151,6 +152,8 @@ pub trait Outside {
     fn prove(&self, proof: &Proof, passed: bool);
     /// Проверка упала и прошла на том же коде; `tail` — конец вывода падения.
     fn flaky(&self, tail: &str);
+    /// Все такие падения, от старых к новым.
+    fn flakes(&self) -> Vec<Flaky>;
     /// Человек согласился с новыми проверками: впредь сверять с этими отпечатками.
     fn reseal(&self, prints: &Prints);
     /// То же о `.git/hooks` и `.git/config`.

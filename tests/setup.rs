@@ -98,15 +98,16 @@ fn odd_file_names_cannot_write_to_the_screen_or_the_prompt() {
 #[test]
 fn skills_are_installed_once_and_flow_skills_only_a_person_calls() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(setup::install(dir.path()).unwrap().len(), setup::SKILLS.len());
-    assert!(setup::install(dir.path()).unwrap().is_empty(), "второй раз менять нечего");
+    assert_eq!(setup::install(dir.path(), false).unwrap().placed.len(), setup::SKILLS.len());
+    let again = setup::install(dir.path(), false).unwrap();
+    assert!(again.placed.is_empty() && again.kept.is_empty(), "второй раз менять нечего");
     for (name, text) in setup::SKILLS {
         assert!(text.contains(&format!("name: {name}\n")), "{name}");
         // Скилл `bdvr` вызывает Claude по описанию, как прежний bdv; скиллы потока вызывает человек.
         let by_person = name != "bdvr";
         assert_eq!(text.contains("disable-model-invocation: true"), by_person, "{name}");
         assert!(text.lines().count() <= 80, "{name}: скилл разросся");
-        assert!(dir.path().join("skills").join(name).join("SKILL.md").is_file());
+        assert!(dir.path().join(".claude/skills").join(name).join("SKILL.md").is_file());
     }
 }
 
@@ -128,13 +129,55 @@ fn shouting_is_counted_once_per_file_and_verify_skill_is_seen() {
 }
 
 #[test]
-fn environment_names_skills_that_differ_from_the_built_in_ones() {
+fn a_changed_skill_is_replaced_only_when_asked_and_a_link_never() {
     let dir = tempfile::tempdir().unwrap();
-    let old = |f: &setup::Finding| f.kind == Kind::OldSkills;
-    let before = setup::environment(dir.path());
-    assert!(before.iter().find(|f| old(f)).unwrap().what.contains("bdvr-implement"));
-    setup::install(dir.path()).unwrap();
-    assert!(!setup::environment(dir.path()).iter().any(old));
+    let p = dir.path().join("project");
+    write(&p, &setup::skill_file("bdvr-spec"), "мои правки");
+    write(dir.path(), "outside/SKILL.md", "чужое");
+    std::os::unix::fs::symlink(dir.path().join("outside"), p.join(".claude/skills/bdvr-checks")).unwrap();
+    let done = setup::install(&p, false).unwrap();
+    assert_eq!((done.placed.len(), done.kept), (3, vec!["bdvr-spec", "bdvr-checks"]));
+    assert_eq!(fs::read_to_string(p.join(setup::skill_file("bdvr-spec"))).unwrap(), "мои правки");
+    let done = setup::install(&p, true).unwrap();
+    assert_eq!((done.placed, done.kept), (vec!["bdvr-spec"], vec!["bdvr-checks"]));
+    assert_eq!(fs::read_to_string(dir.path().join("outside/SKILL.md")).unwrap(), "чужое", "за ссылку не пишем");
+}
+
+#[test]
+fn flow_skills_are_checked_in_the_project_and_shared_copies_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, account) = (dir.path().join("project"), dir.path().join("my account"));
+    fs::create_dir_all(&p).unwrap();
+    let whats =
+        || -> Vec<String> { setup::flow_skills(&p, &account).into_iter().map(|f| f.what + " " + &f.how).collect() };
+    assert!(whats()[0].contains("нет скиллов") && whats()[0].contains("bdvr-implement"), "{:?}", whats());
+    setup::install(&p, false).unwrap();
+    assert!(whats().is_empty(), "{:?}", whats());
+    assert!(!kinds(&setup::check(&p)).contains(&Kind::Skills), "наш bdvr вызывается сам намеренно");
+    write(&p, &setup::skill_file("bdvr-spec"), "другое");
+    assert!(whats()[0].contains("отличаются") && whats()[0].contains("bdvr-spec"), "{:?}", whats());
+    setup::install(&p, true).unwrap();
+    write(&account, "skills/bdvr-tickets/SKILL.md", "старое");
+    let shared = whats();
+    let command = format!("rm -r '{}'", account.join("skills/bdvr-tickets").display());
+    assert!(shared.len() == 1 && shared[0].ends_with(&command), "{shared:?}");
+}
+
+#[test]
+fn skills_outside_the_commit_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        assert!(std::process::Command::new("git").current_dir(&dir).args(id).args(args).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+    setup::install(dir.path(), false).unwrap();
+    let found = setup::flow_skills(dir.path(), &dir.path().join("account"));
+    assert!(found.len() == 1 && found[0].what.contains("не закоммичены"), "{found:?}");
+    git(&["add", "."]);
+    git(&["commit", "-qm", "b"]);
+    assert!(setup::flow_skills(dir.path(), &dir.path().join("account")).is_empty());
 }
 
 #[test]

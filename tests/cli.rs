@@ -195,11 +195,11 @@ impl Stand {
     fn new(name: &str) -> Self {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = fs::remove_dir_all(&root);
-        let skill = "home/.claude/skills/bdvr-implement";
-        for dir in ["bin", "project", skill] {
+        let skill = "project/.claude/skills/bdvr-implement";
+        for dir in ["bin", "home/.claude", skill] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        // Копия такая же, как вшитая в программу: сверка при запуске молчит.
+        // Такой же, как вшитый в программу: сверка при запуске молчит.
         fs::write(root.join(skill).join("SKILL.md"), include_str!("../skills/bdvr-implement/SKILL.md")).unwrap();
         // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
         let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
@@ -225,8 +225,8 @@ impl Stand {
         // Поддельному claude и проверкам нужна эта переменная, а сессия получает только список.
         fs::create_dir_all(s.root.join("project/.bdv")).unwrap();
         s.file("project/.bdv/env", "STAND\n");
-        s.git(&["add", ".bdv/env"]);
-        s.git(&["commit", "-qm", "переменные"]);
+        s.git(&["add", ".bdv/env", ".claude/skills"]);
+        s.git(&["commit", "-qm", "переменные и скилл"]);
         s
     }
 
@@ -293,7 +293,7 @@ fn runs_the_group_to_the_end() {
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
     assert_eq!(
         s.git(&["ls-tree", "--name-only", "rel-integration"]),
-        ".bdv\nshop-1.txt\nshop-2.txt\nshop-7.txt\n",
+        ".bdv\n.claude\nshop-1.txt\nshop-2.txt\nshop-7.txt\n",
         "работа влита"
     );
     assert!(!s.git(&["branch"]).contains("shop-") && !s.git(&["worktree", "list"]).contains("shop-"));
@@ -1400,6 +1400,7 @@ fn light_start_turns_personal_plugins_off() {
         skill(&claude, name);
     }
     skill(&s.root.join("project/.claude"), "deploy");
+    skill(&s.root.join("project/.claude"), "bdvr");
     let out = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
     // Наш bdvr для разговора выключен в сессии задачи; свой скилл задачи и скилл проекта остаются.
     assert!(out.contains(r#""skillOverrides":{"bdvr":"off","notes":"off"}"#), "скилл проекта и наш остаются: {out}");
@@ -1444,9 +1445,11 @@ fn works_without_bdv() {
 #[test]
 fn does_not_start_without_its_skill() {
     let s = Stand::new("without_skill");
-    fs::remove_dir_all(s.root.join("home/.claude/skills")).unwrap();
+    s.git(&["rm", "-rq", "--cached", ".claude/skills"]);
+    s.git(&["commit", "-qm", "без скилла"]);
     let out = s.run(&["run", "--group", "rel"]);
-    assert!(text(&out).contains("bdvr setup --skills"), "{}", text(&out));
+    // В папке он есть, но рабочая копия задачи его не получит.
+    assert!(text(&out).contains("bdvr setup --skills и закоммитьте"), "{}", text(&out));
     assert!(s.calls().is_empty() && text(&s.run(&["status"])).contains("очереди нет"));
     // Чужую команду не проверяем: она может быть встроенной.
     let own = s.run(&["run", "--group", "rel", "--prompt", "/nobody {id}"]);
@@ -1456,9 +1459,10 @@ fn does_not_start_without_its_skill() {
 #[test]
 fn a_skill_copy_that_differs_is_named_and_the_queue_goes_on() {
     let s = Stand::new("drift");
-    let copy = s.root.join("home/.claude/skills/bdvr-implement/SKILL.md");
+    let copy = s.root.join("project/.claude/skills/bdvr-implement/SKILL.md");
     fs::write(&copy, "текст прошлой версии").unwrap();
-    let line = "скилл bdvr-implement отличается от вшитого в программу: bdvr setup --skills";
+    s.git(&["commit", "-qam", "свой скилл"]);
+    let line = "скилл bdvr-implement отличается от вшитого в программу";
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
     assert!(dry.contains(line), "проверка без запуска: {dry}");
     assert!(s.calls().is_empty(), "dry-run ничего не запускает");
@@ -1469,6 +1473,21 @@ fn a_skill_copy_that_differs_is_named_and_the_queue_goes_on() {
     // Своя команда без скилла bdvr — сверки нет.
     let own = s.run(&["run", "--group", "rel", "--prompt", "/nobody {id}"]);
     assert!(!text(&own).contains("отличается от вшитого"), "{}", text(&own));
+}
+
+#[test]
+fn skills_go_into_the_project_and_a_shared_copy_is_named_but_not_touched() {
+    let s = Stand::new("project_skills");
+    let shared = s.root.join("home/.claude/skills/bdvr-implement");
+    let out = text(&s.run(&["setup", "--skills"]));
+    assert!(out.contains("поставлены в .claude/skills") && out.contains("закоммитьте"), "{out}");
+    assert!(s.root.join("project/.claude/skills/bdvr/SKILL.md").exists() && !shared.exists(), "{out}");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join("SKILL.md"), "старое").unwrap();
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains("берётся из общей папки, а не из проекта"), "{dry}");
+    let out = text(&s.run(&["setup", "--skills"]));
+    assert!(out.contains("rm -r '") && shared.exists(), "убирает человек: {out}");
 }
 
 #[test]

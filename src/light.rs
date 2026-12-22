@@ -287,10 +287,8 @@ fn idle(account: &Path, project: &Path, prompt: &str) -> Idle {
     }
     // Наш `bdvr` для разговора с человеком: сессия задачи его не вызывает, а его описание ушло бы
     // в каждый запрос — и при своей команде очереди. DECISION: выключаем по имени, как чужие
-    // скиллы; скилл проекта с таким именем не выключаем.
-    if !has_command(&project.join(".claude"), INTERACTIVE_SKILL) {
-        skills.insert(INTERACTIVE_SKILL.to_owned(), "off");
-    }
+    // скиллы, и в проекте тоже: туда его ставит `bdvr setup --skills`.
+    skills.insert(INTERACTIVE_SKILL.to_owned(), "off");
     (plugins, skills)
 }
 

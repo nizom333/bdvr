@@ -1425,10 +1425,45 @@ pub fn oversized_list(tasks: &[(&str, usize)]) -> String {
     format!("велики для одной сессии: {}", list.join(", "))
 }
 
-/// Строка ленты перед первой сессией: копия скилла в папке аккаунта не та, что вшита в программу.
-/// Очередь всё равно идёт: человек мог править копию нарочно.
+/// Строка ленты перед первой сессией: скилл проекта не тот, что вшит в программу. Очередь всё равно
+/// идёт: человек мог править его нарочно.
 pub fn skill_drift(name: &str) -> String {
-    format!("скилл {name} отличается от вшитого в программу: bdvr setup --skills")
+    format!("скилл {name} отличается от вшитого в программу. Если это не ваши правки: bdvr setup --skills --force")
+}
+
+/// Строка ленты: сессия возьмёт общую копию скилла, а не проектную.
+pub fn skill_shared(name: &str, account: &Path) -> String {
+    let place = account.join("skills").join(name);
+    format!("скилл {name} берётся из общей папки, а не из проекта: {}. Подробнее: bdvr setup", place.display())
+}
+
+/// Команда, которая уберёт общие копии скиллов. Выполняет её человек: копии нужны и другим проектам.
+pub fn remove_shared(account: &Path, names: &[&str]) -> String {
+    let dirs = names.iter().map(|n| format!(" '{}'", account.join("skills").join(n).display()));
+    format!("rm -r{}", dirs.collect::<String>())
+}
+
+/// Скилла очереди нет ни в общей папке, ни в коммите, с которого начнётся рабочая копия.
+pub fn no_skill(name: &str, branch: Option<&str>) -> String {
+    let place = branch.map_or_else(|| "в проекте".to_owned(), |b| format!("в ветке {b}"));
+    format!("нет скилла {name} {place}: поставьте его командой bdvr setup --skills и закоммитьте .claude/skills")
+}
+
+/// Ответ `bdvr setup --skills`.
+pub fn skills_installed(placed: &[&str], kept: &[&str]) -> String {
+    let mut out = Vec::new();
+    if !placed.is_empty() {
+        out.push(format!("поставлены в .claude/skills проекта: {}", placed.join(", ")));
+        out.push("закоммитьте их: рабочие копии задач видят только коммит".to_owned());
+    }
+    if !kept.is_empty() {
+        out.push(format!("не тронуты, текст другой или на пути ссылка: {}", kept.join(", ")));
+        out.push("заменить текст вшитым в программу: bdvr setup --skills --force".to_owned());
+    }
+    if out.is_empty() {
+        out.push("скиллы потока уже стоят в проекте".to_owned());
+    }
+    out.join("\n")
 }
 
 /// Строка ленты о сделанной задаче.

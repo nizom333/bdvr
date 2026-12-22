@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
+use crate::light::has_command;
+use crate::words;
 use crate::work::INERT;
 
 /// Больше строк в начале контекста — инструкции выполняются хуже и стоят дороже: так в
@@ -98,7 +100,10 @@ pub enum Kind {
     NoVerify,
     Shout,
     NoProgram,
+    /// Скиллов потока в проекте нет, они другие или не закоммичены.
     OldSkills,
+    /// Общая копия скилла потока скрывает проектную.
+    SharedSkills,
     GateLoose,
     /// Настройка есть в папке, но не в коммите: рабочие копии задач её не получат.
     Loose,
@@ -163,8 +168,8 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
         Kind::TrackerManual | Kind::LongLine | Kind::Shout | Kind::NoVerify => Level::Fix,
         // Без основной ветки очередь работает, а готовую спецификацию вливает человек.
         Kind::NoBase | Kind::LongPrime => Level::Note,
-        // Очередь пока вызывает прежний скилл, поэтому свои скиллы — к сведению.
-        Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills => Level::Note,
+        // Скилл самой очереди проверяется при её запуске, и своей команде он не нужен.
+        Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills | Kind::SharedSkills => Level::Note,
     }
 }
 
@@ -389,8 +394,8 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
     }
 }
 
-/// Чего не хватает на компьютере, чтобы очередь работала. `account` — папка аккаунта Claude Code.
-pub fn environment(account: &Path) -> Vec<Finding> {
+/// Чего не хватает на компьютере, чтобы очередь работала.
+pub fn environment() -> Vec<Finding> {
     let mut out = Vec::new();
     for program in ["bd", "claude"] {
         if !on_path(program) {
@@ -402,27 +407,51 @@ pub fn environment(account: &Path) -> Vec<Finding> {
             ));
         }
     }
-    let stale: Vec<&str> =
-        SKILLS.iter().filter(|(name, text)| differs(account, name, text)).map(|(name, _)| *name).collect();
-    if !stale.is_empty() {
-        out.push(found(
-            Kind::OldSkills,
-            1.0,
-            format!("скиллы потока не стоят или отличаются от вшитых в программу: {}", stale.join(", ")),
-            "bdvr setup --skills",
-        ));
-    }
     out
 }
 
-/// Скилл потока в папке аккаунта не такой, как вшитый в программу: его нет или текст другой.
-/// Сессии читают именно эту копию, поэтому сверка идёт по папке того аккаунта, с которым они пойдут.
-pub fn skill_differs(account: &Path, name: &str) -> bool {
-    SKILLS.iter().find(|(own, _)| *own == name).is_some_and(|(_, text)| differs(account, name, text))
+/// Где лежит скилл потока, от корня проекта.
+pub fn skill_file(name: &str) -> String {
+    format!(".claude/skills/{name}/SKILL.md")
 }
 
-fn differs(account: &Path, name: &str, text: &str) -> bool {
-    read(&account.join("skills").join(name).join("SKILL.md")).as_deref() != Some(text)
+/// Стоят ли в проекте скиллы потока и не мешают ли им общие, из папки аккаунта `account`.
+pub fn flow_skills(project: &Path, account: &Path) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut say = |kind, what: &str, names: Vec<&str>, how: &str| {
+        if !names.is_empty() {
+            out.push(found(kind, 1.0, format!("{what}: {}", names.join(", ")), how));
+        }
+    };
+    let named = |fits: &dyn Fn(&str, &str) -> bool| -> Vec<&str> {
+        SKILLS.iter().filter(|(name, text)| fits(name, text)).map(|(name, _)| *name).collect()
+    };
+    let here = |name: &str| read(&project.join(skill_file(name)));
+    say(Kind::OldSkills, "в проекте нет скиллов потока", named(&|n, _| here(n).is_none()), "bdvr setup --skills");
+    say(
+        Kind::OldSkills,
+        "скиллы потока отличаются от вшитых в программу",
+        named(&|n, text| here(n).is_some_and(|now| now != text)),
+        "если это не ваши правки, замените: bdvr setup --skills --force",
+    );
+    say(
+        Kind::OldSkills,
+        "скиллы потока не закоммичены, рабочие копии задач их не получат",
+        named(&|n, _| here(n).is_some() && !committed(project, &skill_file(n))),
+        "закоммитьте .claude/skills",
+    );
+    let shared = named(&|n, _| has_command(account, n));
+    let how = format!(
+        "Claude Code берёт общую копию, а не проектную. Когда скиллы стоят во всех ваших проектах с bdvr, уберите общие: {}",
+        words::remove_shared(account, &shared)
+    );
+    say(Kind::SharedSkills, "скиллы потока лежат и в общей папке", shared, &how);
+    out
+}
+
+/// Другой ли это текст, чем у вшитого скилла `name`. Чужой скилл сверять не с чем.
+pub fn skill_differs(name: &str, now: &str) -> bool {
+    SKILLS.iter().any(|(own, text)| *own == name && *text != now)
 }
 
 fn on_path(program: &str) -> bool {
@@ -600,6 +629,10 @@ fn skills(project: &Path) -> Option<Finding> {
     let mut words = 0;
     let mut names = Vec::new();
     for dir in fs::read_dir(project.join(".claude/skills")).ok()?.flatten() {
+        // Наш `bdvr` Claude вызывает сам намеренно, а в сессиях задач он выключен (`light`).
+        if SKILLS.iter().any(|(own, _)| dir.file_name() == *own) {
+            continue;
+        }
         let Some(text) = read(&dir.path().join("SKILL.md")) else { continue };
         let Some(head) = front(&text) else { continue };
         if head.lines().any(|l| l.trim() == "disable-model-invocation: true") {
@@ -669,19 +702,35 @@ fn read(file: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Ставит скиллы потока в папку аккаунта Claude Code; возвращает имена тех, что изменились.
-pub fn install(account: &Path) -> io::Result<Vec<&'static str>> {
-    let mut changed = Vec::new();
+/// Что стало со скиллами потока: какие записаны и какие оставлены как есть.
+#[derive(Debug, Default)]
+pub struct Installed {
+    pub placed: Vec<&'static str>,
+    /// Текст другой: правил человек или копию поставила прежняя версия — по файлу этого не узнать.
+    pub kept: Vec<&'static str>,
+}
+
+/// Ставит скиллы потока в проект: в других проектах их нет, а рабочие копии задач получают их из
+/// коммита. Другой текст на месте скилла заменяет только с `force`, а по ссылке не пишет никогда:
+/// она может вести из проекта наружу.
+pub fn install(project: &Path, force: bool) -> io::Result<Installed> {
+    let project = project.canonicalize()?;
+    let mut out = Installed::default();
     for (name, text) in SKILLS {
-        let file = account.join("skills").join(name).join("SKILL.md");
-        if fs::read_to_string(&file).is_ok_and(|old| old == text) {
+        let file = project.join(skill_file(name));
+        let old = file.symlink_metadata().ok();
+        if old.is_some() && fs::read_to_string(&file).is_ok_and(|now| now == text) {
+            continue;
+        }
+        if !plain(&file) || old.is_some_and(|m| !m.is_file() || !force) {
+            out.kept.push(name);
             continue;
         }
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir)?;
         }
         fs::write(&file, text)?;
-        changed.push(name);
+        out.placed.push(name);
     }
-    Ok(changed)
+    Ok(out)
 }

@@ -117,7 +117,7 @@ impl Work {
     pub fn start(&self, issue: &str) -> Result<()> {
         let (branch, at) = (rules::task_branch(issue), self.dir(issue));
         if !self.has(&self.into)? {
-            let from = self.base.as_deref().unwrap_or("HEAD");
+            let from = self.source()?;
             let commit = self.git(&self.project, &["rev-parse", "--verify", &format!("{from}^{{commit}}")])?;
             self.git(&self.project, &["branch", "--no-track", &self.into, commit.trim()])?;
             // Вместе с веткой git уберёт и эту запись.
@@ -203,6 +203,12 @@ impl Work {
             return Err(Flaw::Conflict { files: self.unmerged(&at)? });
         }
         Err(Flaw::Failed { error: reason(&merge) })
+    }
+
+    /// Откуда рабочая копия возьмёт файлы: общая ветка, а пока её нет — то, от чего она начнётся.
+    pub fn source(&self) -> Result<String> {
+        let base = self.base.as_deref().unwrap_or("HEAD");
+        Ok(if self.has(&self.into)? { self.into.clone() } else { base.to_owned() })
     }
 
     pub fn tips(&self, issue: &str) -> Result<Tips> {

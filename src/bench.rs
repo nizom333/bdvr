@@ -20,6 +20,7 @@ use crate::price;
 use crate::proc::{self, Cmd};
 use crate::rules;
 use crate::settings::Checks;
+use crate::setup;
 
 /// Меньше запусков каждой задачи ничего не доказывают: разброс между ними больше разницы настроек.
 pub const RUNS: u32 = 3;
@@ -203,6 +204,7 @@ impl<'a> Bench<'a> {
         let place = Place::new(&self.dir)?;
         let copy = place.copy();
         clone(&self.claude.project, &task.from, &copy)?;
+        flow_skill(&copy)?;
         // До сессии: дописав имя в `.bdv/env`, она открыла бы своему коду в проверке чужой ключ.
         let added = environ::added(&copy);
         // Файлом, а не в сообщении: иначе текст задачи прошёл бы через подстановки скилла.
@@ -308,6 +310,18 @@ fn clone(project: &Path, from: &str, to: &Path) -> Result<()> {
     // Адрес проекта из копии убран: сессии он не нужен.
     let _ = fs::remove_file(to.join(".git/FETCH_HEAD"));
     Ok(())
+}
+
+/// Скилл сессии: в старом коммите его могло не быть. От git он скрыт, иначе сессия закоммитила бы
+/// его вместе с работой.
+fn flow_skill(copy: &Path) -> Result<()> {
+    if copy.join(setup::skill_file("bdvr-implement")).exists() {
+        return Ok(());
+    }
+    let hidden: Vec<String> = setup::install(copy, false)?.placed.iter().map(|n| setup::skill_file(n)).collect();
+    let info = copy.join(".git/info");
+    fs::create_dir_all(&info)?;
+    fs::write(info.join("exclude"), hidden.join("\n") + "\n").context("скилл сессии не скрыт от git")
 }
 
 fn read_all<T: serde::de::DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {

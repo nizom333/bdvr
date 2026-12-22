@@ -364,9 +364,12 @@ enum Command {
         /// Перенести в .claude правила и скиллы, которые сессия настройки оставила в .bdv/setup
         #[arg(long, conflicts_with_all = ["prompt", "apply", "skills", "json"])]
         accept: bool,
-        /// Поставить скиллы bdvr и потока (bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement)
+        /// Поставить в проект скиллы bdvr и потока (bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement)
         #[arg(long, conflicts_with_all = ["prompt", "apply"])]
         skills: bool,
+        /// Заменить и те, текст которых в проекте другой
+        #[arg(long, requires = "skills")]
+        force: bool,
         /// Показать задание для сессии, которая исправит находки
         #[arg(long, conflicts_with = "apply")]
         prompt: bool,
@@ -880,7 +883,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             board.clear()?;
             println!("очередь забыта");
         }
-        Command::Setup { json, accept, skills, prompt, apply, model, budget } => {
+        Command::Setup { json, accept, skills, force, prompt, apply, model, budget } => {
             let other = claude::account_from_env(&home);
             let account = other.clone().unwrap_or_else(|| home.join(".claude"));
             if accept {
@@ -893,11 +896,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             if skills {
-                let changed = setup::install(&account)?;
-                match changed.is_empty() {
-                    true => println!("скиллы потока уже стоят"),
-                    false => println!("поставлены: {}", changed.join(", ")),
-                }
+                let done = setup::install(&project, force)?;
+                println!("{}", words::skills_installed(&done.placed, &done.kept));
+                let shared =
+                    setup::flow_skills(&project, &account).into_iter().filter(|f| f.kind == setup::Kind::SharedSkills);
+                shared.for_each(|f| println!("{}\n  {}", f.what, f.how));
                 return Ok(ExitCode::SUCCESS);
             }
             let report = setup_report(&project, &account);
@@ -1443,17 +1446,27 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
 }
 
 /// Перед первой сессией. Без своего скилла сессия начнётся, потратит деньги и ничего не сделает,
-/// поэтому его нет вовсе — ошибка. Копия в папке аккаунта, отличная от вшитой, — строка для ленты:
-/// очередь идёт дальше, потому что человек мог править её нарочно. Чужую команду не проверяем:
+/// поэтому его нет вовсе — ошибка. Общая копия Claude Code важнее проектной [code.claude.com/docs/en/skills,
+/// 23.12.2026]. Она на месте проектной или скилл отличается от вшитого — строка для ленты: очередь идёт
+/// дальше, потому что человек мог сделать это нарочно. Чужую команду не проверяем:
 /// она может быть встроенной в Claude Code.
 fn skill_check(world: &Real) -> Result<Option<String>> {
     let Some(name) = light::own_skill(&world.prompt) else { return Ok(None) };
-    let places = [world.claude.account_dir(), world.claude.project.join(".claude")];
-    ensure!(
-        places.iter().any(|dir| light::has_command(dir, name)),
-        "нет скилла {name}: поставьте его командой bdvr setup --skills"
-    );
-    Ok(setup::skill_differs(&world.claude.account_dir(), name).then(|| words::skill_drift(name)))
+    let account = world.claude.account_dir();
+    if light::has_command(&account, name) {
+        return Ok(Some(words::skill_shared(name, &account)));
+    }
+    let file = setup::skill_file(name);
+    let (now, branch) = match &world.work {
+        Some(work) => {
+            let from = work.source()?;
+            (work.find(&from, &file)?, Some(from))
+        }
+        // Без веток сессия работает в самом проекте и видит незакоммиченное.
+        None => (std::fs::read_to_string(world.claude.project.join(&file)).ok(), None),
+    };
+    let now = now.with_context(|| words::no_skill(name, branch.as_deref()))?;
+    Ok(setup::skill_differs(name, &now).then(|| words::skill_drift(name)))
 }
 
 impl TargetArgs {
@@ -3059,7 +3072,8 @@ fn apply_setup(
 /// Проверка проекта и компьютера одним отчётом.
 fn setup_report(project: &Path, account: &Path) -> setup::Report {
     let mut report = setup::check(project);
-    report.findings.extend(setup::environment(account));
+    report.findings.extend(setup::environment());
+    report.findings.extend(setup::flow_skills(project, account));
     report.findings.sort_by_key(|f| f.level);
     report
 }

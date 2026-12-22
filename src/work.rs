@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::accept::{self, Prints};
 use crate::finish::{self, Flaw};
@@ -235,14 +236,14 @@ impl Work {
 
     /// Что лежит по пути в этом коммите: права и отпечаток содержимого; пусто — файла нет.
     pub fn entry(&self, tip: &str, path: &str) -> Result<String> {
-        self.git(&self.project, &["--literal-pathspecs", "ls-tree", tip, "--", path])
+        self.git(&self.project, &["--literal-pathspecs", "ls-tree", "--full-tree", tip, "--", path])
     }
 
     /// Какие тесты задача удалила или пропустила и какие настройки проверок изменила; пусто — ничего.
     pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<Cut>> {
         let range = format!("{}..{}", tips.into, tips.task);
         let mut cut = Vec::new();
-        let watch = self.watch(&tips.into)?;
+        let watch = self.watch(tips)?;
         for (kind, old, new) in &self.changed(&range)? {
             // Строка без подробностей: согласие сверяется по ней целиком.
             // Обе стороны переименования: git сам решает, что на что похоже, и может выдать новый файл
@@ -290,8 +291,10 @@ impl Work {
         Ok(cut)
     }
 
-    /// Что под сторожем по общей ветке: копия задачи убрала бы из списка свой же файл.
-    fn watch(&self, tip: &str) -> Result<Watch> {
+    /// Что под сторожем по общей ветке: копия задачи убрала бы из списка свой же файл. Ссылки — из
+    /// обеих веток: лишняя только добавляет файлу имя, а без новых согласие не держало бы их цель.
+    fn watch(&self, tips: &Tips) -> Result<Watch> {
+        let tip = tips.into.as_str();
         let prefix = self.git(&self.project, &["rev-parse", "--show-prefix"])?;
         let prefix = prefix.trim_end_matches('\n');
         let list = self.find(tip, GUARD)?.unwrap_or_default();
@@ -303,7 +306,9 @@ impl Work {
             .filter(|line| !line.is_empty())
             .map(|line| fold(&format!("{prefix}{line}")))
             .collect();
-        Ok(Watch { builds: self.builds(tip)?, own, links: self.links(tip)? })
+        let mut links = self.links(tip)?;
+        links.extend(self.links(&tips.task)?);
+        Ok(Watch { builds: self.builds(tip)?, own, links })
     }
 
     /// Ссылки коммита, ведущие внутрь проекта: путь ссылки и путь, на который она указывает, оба от
@@ -318,11 +323,7 @@ impl Work {
             let to = self.git(&self.project, &["cat-file", "blob", id])?;
             let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
             let Some(to) = aim(&root, folder, &to) else { continue };
-            let (path, to) = (fold(path), fold(&to));
-            // Ссылка на свою же папку дала бы файлу бесконечно много имён.
-            if !under(&path, &to) {
-                links.push((path, to));
-            }
+            links.push((fold(path), fold(&to)));
         }
         Ok(links)
     }
@@ -1003,9 +1004,10 @@ pub fn is_risky(path: &str) -> bool {
         || folders.split('/').any(|f| ["migrations", "migration", "migrate"].contains(&f))
 }
 
-/// Без учёта регистра: на macOS `PHPUnit.xml` читается как `phpunit.xml`.
+/// Без учёта регистра и формы Unicode: на macOS `PHPUnit.xml` читается как `phpunit.xml`, а «é» из
+/// одного знака и из двух — одно имя.
 fn fold(name: &str) -> String {
-    name.to_uppercase().to_lowercase()
+    name.to_uppercase().to_lowercase().nfc().collect()
 }
 
 /// Сам путь или то, что лежит в нём.
@@ -1013,7 +1015,7 @@ fn under(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// Куда от корня проекта указывает ссылка из папки `folder`; `None` — наружу или на весь проект.
+/// Куда от корня проекта указывает ссылка из папки `folder`; пусто — на весь проект, `None` — наружу.
 fn aim(root: &Path, folder: &str, to: &str) -> Option<String> {
     let (folder, to) = match Path::new(to).strip_prefix(root) {
         Ok(inner) => ("", inner.to_str()?),
@@ -1028,7 +1030,7 @@ fn aim(root: &Path, folder: &str, to: &str) -> Option<String> {
             _ => parts.push(part),
         }
     }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    Some(parts.join("/"))
 }
 
 /// Файл проекта со своими путями под сторожем, по одному в строке.
@@ -1036,6 +1038,10 @@ const GUARD: &str = ".bdv/guard";
 
 /// Сколько ссылок подряд прослеживается: глубже настройки не прячут, а круг из ссылок не бесконечен.
 const HOPS: usize = 8;
+
+/// Сколько имён одного файла перебирается. Столько даёт только нарочно запутанный клубок ссылок, и
+/// его смотрит человек.
+const NAMES: usize = 1000;
 
 struct Watch {
     /// Проверка проекта идёт через файл сборки.
@@ -1048,7 +1054,9 @@ struct Watch {
 impl Watch {
     /// Строка для человека, если правку этого файла принимает только он.
     fn line(&self, path: &str) -> Option<String> {
-        self.names(path).iter().find_map(|name| self.guarded(name)).map(|why| why(path))
+        let names = self.names(path);
+        let tangled = (names.len() >= NAMES).then_some(words::check_settings_changed as fn(&str) -> String);
+        names.iter().find_map(|name| self.guarded(name)).or(tangled).map(|why| why(path))
     }
 
     /// Все имена, под которыми файл открывается: своё и через ссылки.
@@ -1059,8 +1067,18 @@ impl Watch {
             let to = names.len();
             for at in from..to {
                 for (link, target) in &self.links {
-                    if under(&names[at], target) {
-                        let name = format!("{link}{}", &names[at][target.len()..]);
+                    if names.len() >= NAMES {
+                        return names;
+                    }
+                    let here = &names[at];
+                    // Имя, уже прошедшее через ссылку, второй раз через неё не ведём: это круг.
+                    let through = (!under(here, link)).then(|| match target.as_str() {
+                        "" => Some(format!("{link}/{here}")),
+                        _ => under(here, target).then(|| format!("{link}{}", &here[target.len()..])),
+                    });
+                    // Сменили ссылку по дороге к цели — та, что ведёт сквозь неё, открывает другое.
+                    let across = under(target, here).then(|| link.clone());
+                    for name in [through.flatten(), across].into_iter().flatten() {
                         if !names.contains(&name) {
                             names.push(name);
                         }
@@ -1073,7 +1091,8 @@ impl Watch {
     }
 
     fn guarded(&self, name: &str) -> Option<fn(&str) -> String> {
-        if is_settings(name) || self.own.iter().any(|own| under(name, own)) {
+        // `under(own, name)`: `name` — ссылка или файл на месте папки по дороге к своему пути.
+        if is_settings(name) || self.own.iter().any(|own| under(name, own) || under(own, name)) {
             Some(words::check_settings_changed)
         } else if runs_commands(name) {
             Some(words::hook_changed)

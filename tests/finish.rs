@@ -941,6 +941,70 @@ fn changing_what_a_guarded_link_points_to_is_noticed() {
     assert_eq!(tests, want);
 }
 
+fn cut_lines(p: &Project) -> Vec<String> {
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    tests.sort();
+    tests
+}
+
+#[test]
+fn turning_a_link_on_the_way_to_guarded_settings_is_noticed() {
+    let p = Project::new();
+    p.shared(&[(".bdv/guard", "ci/rules.sh\n"), ("cfg/unit.xml", "a\n"), ("tools/rules.sh", "a\n")]);
+    link(&p, &[("phpunit.xml", "dir/unit.xml"), ("dir", "cfg"), ("ci", "tools")]);
+    let at = p.task(&[("weak/unit.xml", "b\n")]);
+    for (name, to) in [("dir", "weak"), ("ci", "weak")] {
+        fs::remove_file(at.join(name)).unwrap();
+        std::os::unix::fs::symlink(to, at.join(name)).unwrap();
+    }
+    p.commit(&at, &[]);
+    // Новая цель ссылки тоже под сторожем: согласие должно держать и её содержимое.
+    assert_eq!(cut_lines(&p), settings_changed(&["ci", "dir", "weak/unit.xml"]));
+}
+
+#[test]
+fn the_target_of_a_link_the_task_adds_is_guarded_too() {
+    let p = Project::new();
+    let at = p.task(&[("cfg/unit.xml", "b\n")]);
+    std::os::unix::fs::symlink("cfg/unit.xml", at.join("phpunit.xml")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(cut_lines(&p), settings_changed(&["cfg/unit.xml", "phpunit.xml"]));
+}
+
+#[test]
+fn a_guarded_link_to_the_whole_project_hides_nothing() {
+    let p = Project::new();
+    link(&p, &[(".claude", "."), ("web/.husky", "..")]);
+    p.task(&[("settings.json", "{}\n")]);
+    // `.claude/settings.json` выполняет команды, `web/.husky/…` — тоже.
+    assert_eq!(cut_lines(&p), runs_commands(&["settings.json"]));
+}
+
+#[test]
+fn a_guarded_folder_cannot_be_reached_by_other_unicode_signs() {
+    let p = Project::new();
+    p.shared(&[(".bdv/guard", "caf\u{e9}\n")]);
+    let at = p.task(&[("a.txt", "2\n")]);
+    let blob = git(&at, &["hash-object", "-w", "a.txt"]);
+    let entry = format!("100644,{blob},cafe\u{301}/run.sh");
+    git(&at, &["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", &entry]);
+    git(&at, &["commit", "-qm", "работа"]);
+    let work = p.work();
+    let cut = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
+    assert_eq!(cut.len(), 1);
+}
+
+#[test]
+fn a_project_in_a_subfolder_sees_what_a_guarded_file_holds() {
+    let p = Project::new();
+    p.shared(&[("shop/a.txt", "1\n")]);
+    p.task(&[("shop/tox.ini", "a\n")]);
+    let work = Work { project: p.main().join("shop"), ..p.work() };
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    // Согласие привязано к этому ответу: пустой он у любого содержимого.
+    assert!(work.entry(&work.tips("t-1").unwrap().task, "shop/tox.ini").unwrap().starts_with("100644 blob "));
+}
+
 #[test]
 fn the_list_of_a_project_in_a_subfolder_counts_from_that_folder() {
     let p = Project::new();

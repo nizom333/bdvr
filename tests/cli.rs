@@ -531,6 +531,40 @@ fn killed_queue_goes_on_without_a_second_session() {
     assert!(spend.contains("сессий 4") && spend.contains("$2,28\n"), "{spend}");
 }
 
+/// Случай bdvr-weq.1: READY прозвучало, когда очередь уже забыли и начали новую.
+#[test]
+fn new_queue_merges_the_work_of_a_session_of_the_stopped_one() {
+    let s = Stand::new("former");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("lazy", "");
+    s.file("looked", "");
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["status"], "сессия sshop-1");
+    let agents = r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#;
+    s.file("agents.json", agents);
+    assert!(s.run(&["stop"]).status.success());
+    queue.wait().unwrap();
+    let calls = s.calls().len();
+
+    let mut queue = s.command(&["run", "--group", "rel", "--pace"]).spawn().unwrap();
+    s.until(&["log"], "уже работает сессия sshop-1");
+    let copy = s.root.join("project/.claude/worktrees/shop-1");
+    fs::write(copy.join("a.txt"), "a\n").unwrap();
+    for args in [&["add", "-A"][..], &["commit", "-qm", "shop-1"]] {
+        assert!(Command::new("git").current_dir(&copy).args(args).status().unwrap().success());
+    }
+    let journal = s.root.join("home/.claude/projects/p/sshop-1-full.jsonl");
+    let said = fs::read_to_string(&journal).unwrap();
+    let last = said.lines().last().unwrap().replace("shop-1\"", "shop-1\\nREADY\"");
+    assert!(last.contains("READY"), "{last}");
+    fs::write(&journal, format!("{said}{last}\n")).unwrap();
+    s.file("agents.json", &agents.replace("working", "done"));
+    assert!(queue.wait().unwrap().success());
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("прежней очереди сдала работу") && log.contains("влита в"), "{log}");
+    assert_eq!(s.calls().len(), calls, "новая сессия не нужна: {log}");
+}
+
 #[test]
 fn a_copy_left_by_a_killed_queue_after_closing_is_tidied() {
     let s = Stand::new("left_copy");

@@ -70,6 +70,8 @@ pub trait World {
     fn end(&mut self) -> End;
     /// У задачи появилась сессия `session` или продолжена прежняя.
     fn started(&mut self, issue: &str, session: &str) -> Result<()>;
+    /// Последние сессии незаконченных задач, запущенные до `since`: задача → сессия и когда запущена.
+    fn former(&mut self, since: Timestamp) -> Result<HashMap<String, (String, Timestamp)>>;
     /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
     fn finished(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Закрыть сессию, которая пока не нужна: она держит память.
@@ -203,6 +205,8 @@ struct Eyes {
     agents: Option<Vec<Agent>>,
     agents_at: Timestamp,
     pulses: HashMap<String, Pulse>,
+    /// Сессии прежней очереди, которых эта ещё не вела.
+    former: HashMap<String, (String, Timestamp)>,
     /// Закончившие ход сессии, чьи коммиты проверяют на безопасность.
     guards: HashMap<String, Guard>,
     limits: Limits,
@@ -234,6 +238,7 @@ impl Eyes {
             agents: None,
             agents_at: now,
             pulses: HashMap::new(),
+            former: world.former(queue.started)?,
             guards: HashMap::new(),
             limits: Limits::default(),
             limits_at: Timestamp::MIN,
@@ -305,7 +310,13 @@ impl Eyes {
     fn read_pulses(&mut self, world: &mut impl World, queue: &Queue) {
         // И остановленных: ответ человека застанет их здесь, а по контексту решают, кого продолжать.
         let parked = queue.parked.iter().filter_map(|p| p.session.as_ref());
-        let sessions: Vec<_> = queue.jobs.iter().filter_map(|j| j.session.as_ref()).chain(parked).cloned().collect();
+        let mut sessions: Vec<_> =
+            queue.jobs.iter().filter_map(|j| j.session.as_ref()).chain(parked).cloned().collect();
+        // Взятая однажды дальше живёт в очереди: возвращённую задачу прежняя сессия уже не сдаёт.
+        self.former.retain(|_, (session, _)| !ours(queue, session));
+        let set = self.forest.set(&queue.target).unwrap_or_default();
+        let open = set.0.iter().filter(|r| !r.closed);
+        sessions.extend(open.filter_map(|r| self.former.get(&r.id)).map(|(session, _)| session.clone()));
         self.pulses = sessions.into_iter().filter_map(|s| world.pulse(&s).map(|p| (s, p))).collect();
     }
 
@@ -510,6 +521,13 @@ impl Eyes {
                     self.read_agents(world);
                     // Новый список без стражей: законченная сессия с идущей проверкой безопасности
                     // сошла бы за сдавшую работу.
+                    self.read_guards(world, engine.queue());
+                    engine.sessions(self.sessions(), self.agents_at);
+                }
+                Decision::Adopt { issue, session } => {
+                    world.say(Some(&issue), &words::adopted(&session));
+                    self.read_agents(world);
+                    // Её проверка безопасности могла ещё не кончиться.
                     self.read_guards(world, engine.queue());
                     engine.sessions(self.sessions(), self.agents_at);
                 }
@@ -743,6 +761,7 @@ impl Eyes {
             alone: opt.alone,
             unmerged,
             pulses: self.pulses.clone(),
+            former: self.former.clone(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             awake: self.awake,
             limits_seen: self.limits_seen,

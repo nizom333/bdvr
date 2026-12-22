@@ -1414,6 +1414,10 @@ impl Real {
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
         let own: Vec<_> = runs.iter().filter(|r| r.issue == issue).collect();
+        // Откроют её снова — прежнее READY будет уже не о ней.
+        for r in own.iter().filter(|r| !r.side() && r.ended.is_none()) {
+            self.board.measured(&r.session, &r.total, Some(Timestamp::now()))?;
+        }
         // Задачу без сессий слили не мы: говорить, чего она стоила, не о чем.
         if session.is_some() || !own.is_empty() {
             let sum: Sum = own.iter().copied().collect();
@@ -1814,6 +1818,18 @@ impl World for Real {
 
     fn started(&mut self, issue: &str, session: &str) -> Result<()> {
         self.board.started(session, issue, Timestamp::now())
+    }
+
+    fn former(&mut self, since: Timestamp) -> Result<HashMap<String, (String, Timestamp)>> {
+        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
+        let mut last = HashMap::new();
+        for r in runs.into_iter().filter(|r| !r.side()) {
+            last.insert(r.issue.clone(), r);
+        }
+        // Рабочую копию убирают после слияния: без неё сдавать нечего.
+        let left = |issue: &str| self.work.as_ref().is_none_or(|w| w.dir(issue).exists());
+        let open = last.into_values().filter(|r| r.ended.is_none() && r.started < since && left(&r.issue));
+        Ok(open.map(|r| (r.issue, (r.session, r.started))).collect())
     }
 
     fn pulse(&mut self, session: &str) -> Option<Pulse> {

@@ -95,6 +95,8 @@ struct Fake {
     cramped: std::ops::Range<i64>,
     /// На какой секунде запущена первая сессия.
     first_launch: Option<i64>,
+    /// Сессии, запущенные прежней очередью.
+    former: HashMap<String, (String, Timestamp)>,
 }
 
 const OPT: Options = Options {
@@ -148,6 +150,7 @@ impl Fake {
             no_tasks: 0..0,
             cramped: 0..0,
             first_launch: None,
+            former: HashMap::new(),
         }
     }
 
@@ -330,6 +333,9 @@ impl World for Fake {
     }
     fn started(&mut self, _: &str, _: &str) -> Result<()> {
         Ok(())
+    }
+    fn former(&mut self, _: Timestamp) -> Result<HashMap<String, (String, Timestamp)>> {
+        Ok(self.former.clone())
     }
     fn keep_awake(&mut self, on: bool) {
         self.awake = on;
@@ -632,6 +638,26 @@ fn spent_limit_delays_new_tasks_and_pace_only_when_asked() {
         driver::run(&mut engine, &mut w, Options { pace, ..OPT }).unwrap();
         assert!(w.secs() >= starts_at && (starts_at > 0 || w.secs() < 300), "{used} {pace}: {}", w.secs());
         assert_eq!(w.said.iter().filter(|s| s.contains("лимит")).count(), usize::from(starts_at > 0), "{:?}", w.said);
+    }
+}
+
+/// Случай bdvr-weq.1: очередь перезапустили с `--pace` посреди работы сессии, и READY она не услышала.
+#[test]
+fn restarted_queue_hears_ready_of_a_former_session_whatever_the_pace() {
+    for plan in [Plan::Ready, Plan::ReadyBusy] {
+        let mut w = Fake::new(&[plan]);
+        let agent =
+            Agent { id: "s0".into(), name: "t-0 задача".into(), state: "working".into(), ..Agent::default() };
+        w.agents.push((agent, w.now));
+        w.former.insert("t-0".into(), ("s0".into(), w.now - SignedDuration::from_mins(3)));
+        w.guard = Some((60, false));
+        let resets = w.now + SignedDuration::from_hours(4);
+        w.limits = Limits(vec![Window { span: Span::Session, model: None, used: 60.0, resets }]);
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        let out = driver::run(&mut engine, &mut w, Options { pace: true, ..OPT }).unwrap();
+        assert_eq!((out, w.launches, w.wakes, w.checks), (Outcome::Finished, 0, 0, 1), "{:?}", w.said);
+        assert!((90..1800).contains(&w.secs()), "проверку безопасности ждут, а темп — нет: {}", w.secs());
+        assert_eq!(w.finished, ["t-0"]);
     }
 }
 

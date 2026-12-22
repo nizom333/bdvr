@@ -56,6 +56,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         hold: false,
         later: HashSet::new(),
         idle: HashSet::new(),
+        former: HashMap::new(),
         busy: HashSet::new(),
         fresh_above: None,
         alone: false,
@@ -674,6 +675,93 @@ fn other_agents_are_not_doubled() {
     assert_eq!(step(&mut e, &v), Decision::Paused);
     e.resume();
     assert_eq!(step(&mut e, &v), launch("a"), "человек разрешил новую");
+}
+
+/// Сессия qa задачи a, запущенная прежней очередью в t(-600).
+fn former<'a>(v: View<'a>, p: Pulse) -> View<'a> {
+    View { former: HashMap::from([("a".into(), ("qa".into(), t(-600)))]), ..with(v, "qa", p) }
+}
+
+#[test]
+fn work_handed_over_to_a_former_queue_is_checked_without_a_new_session() {
+    let f = pair("open", "open");
+    let adopt = Decision::Adopt { issue: "a".into(), session: "qa".into() };
+    let check = Decision::Check { issue: "a".into(), agreed: vec![] };
+    let (working, idle) = (HashSet::from(["a".to_owned()]), HashSet::new());
+    // Список держит её занятой, свободной или уже забыл.
+    for (later, idle, listed) in [
+        (working.clone(), idle.clone(), state("qa", State::Working)),
+        (HashSet::new(), working, state("qa", State::Done)),
+        (HashSet::new(), idle, busy(&[])),
+    ] {
+        let mut e = engine();
+        let ended = Pulse { ended: true, ..ready(t(-300)) };
+        let v = View { later, idle, ..former(view(&f, t(0), 1), ended) };
+        assert_eq!(e.step(&v), adopt);
+        e.sessions(listed, t(0));
+        assert_eq!(step(&mut e, &v), check);
+        assert!(e.queue().launches.is_empty());
+    }
+}
+
+#[test]
+fn former_session_is_left_alone_until_it_hands_over() {
+    let f = pair("open", "open");
+    let set = || HashSet::from(["a".to_owned()]);
+    let mut e = engine();
+    let v = View { later: set(), ..former(view(&f, t(0), 1), pulse(t(0), None, 0)) };
+    assert_eq!((e.step(&v), jobs(&e).len()), (Decision::Wait, 0), "ещё работает");
+
+    // Ход кончился, а READY в журнал ещё не попало.
+    let v = View { idle: set(), ..former(view(&f, t(5), 1), pulse(t(4), None, 0)) };
+    assert_eq!((e.step(&v), pause(&e)), (Decision::Wait, None));
+    let v = View { idle: set(), ..former(view(&f, t(4) + QUIET, 1), pulse(t(4), None, 0)) };
+    e.step(&v);
+    assert_eq!(why(&e, "a"), Some(&Why::HasSession), "кончила, не сдав: решает человек");
+    // Человек договорил с ней сам: и после его «дальше» новая не нужна.
+    e.resume();
+    let v = View { idle: set(), ..former(view(&f, t(600), 1), ready(t(599))) };
+    assert_eq!(e.step(&v), Decision::Adopt { issue: "a".into(), session: "qa".into() });
+    assert!(e.queue().parked.is_empty());
+}
+
+#[test]
+fn former_work_waits_for_a_place_and_not_for_what_is_blocked() {
+    let mut e = engine();
+    let f = wide(&[]);
+    let v = View { later: HashSet::from(["a".into()]), ..view(&f, t(0), 1) };
+    assert_eq!(fill(&mut e, &v), ["b"]);
+    let v = former(view(&f, t(1), 1), ready(t(0)));
+    assert_eq!(e.step(&v), Decision::Wait, "место занято");
+    assert_eq!(e.step(&View { parallel: 2, ..v }), Decision::Adopt { issue: "a".into(), session: "qa".into() });
+
+    let f = pair("deferred", "open");
+    let mut e = engine();
+    e.step(&former(view(&f, t(1), 1), ready(t(0))));
+    assert!(jobs(&e).is_empty(), "человек отложил её");
+}
+
+#[test]
+fn pace_and_limits_hold_only_new_tasks() {
+    let f = wide(&[]);
+    let all = || ["a", "b", "c", "d", "e"].map(str::to_owned).into();
+    let check = Decision::Check { issue: "a".into(), agreed: vec![] };
+
+    // Начатая этой очередью.
+    let mut e = engine();
+    fill(&mut e, &view(&f, t(0), 1));
+    e.sessions(state("qa", State::Done), t(60));
+    let v = View { later: all(), ..with(view(&f, t(60), 2), "qa", ready(t(59))) };
+    assert_eq!(step(&mut e, &v), check);
+    assert_eq!((step(&mut e, &v), jobs(&e)), (Decision::Wait, vec!["a"]), "новых не берёт");
+
+    // Начатая прежней: не держат её и расходы, и перегрузка.
+    let mut e = engine();
+    e.set_budget(Some(1), None);
+    let v = View { later: all(), hold: true, spent: 2, ..former(view(&f, t(60), 1), ready(t(0))) };
+    assert!(matches!(e.step(&v), Decision::Adopt { .. }));
+    e.sessions(state("qa", State::Done), t(60));
+    assert_eq!(step(&mut e, &v), check);
 }
 
 #[test]

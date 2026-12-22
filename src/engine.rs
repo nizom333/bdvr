@@ -7,7 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::finish::Flaw;
-use crate::forest::{Forest, Set, Target};
+use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::model::HUMAN_LABEL;
 use crate::pace;
@@ -379,6 +379,9 @@ pub struct View<'a> {
     pub later: HashSet<String>,
     /// Задачи, у которых уже есть свободная сессия.
     pub idle: HashSet<String>,
+    /// Сессии, которые запустила прежняя очередь, а довести не успела: задача → сессия и когда
+    /// запущена. Их журналы — тоже в `pulses`.
+    pub former: HashMap<String, (String, Timestamp)>,
     /// Задачи, над которыми прямо сейчас работает сессия не из очереди.
     pub busy: HashSet<String>,
     /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
@@ -410,6 +413,11 @@ pub enum Decision {
     /// Запустить задаче новую сессию; ответ — `launched` или `launch_failed`.
     Launch {
         issue: String,
+    },
+    /// Сессия прежней очереди сдала работу, и движок взял её как свою; ответ — `sessions`.
+    Adopt {
+        issue: String,
+        session: String,
     },
     /// Продолжить остановленную сессию; ответ — тот же.
     Wake {
@@ -726,6 +734,11 @@ impl Engine {
         // Сначала освобождаются места, потом возвращаются отложенные и лишь затем берутся новые.
         for recover in [false, true] {
             if recover {
+                // Раньше пределов, лимитов и темпа: они придерживают новое, а здесь осталось влить
+                // готовое. И раньше возврата отложенных: он начал бы такой задаче новую сессию.
+                if let Some(d) = set.as_ref().filter(|_| !paused).and_then(|s| self.adopt(&self.left(s), v)) {
+                    return d;
+                }
                 for parked in self.queue.parked.clone() {
                     if !paused || parked.session.is_some() {
                         self.recover(&parked, v);
@@ -1119,6 +1132,37 @@ impl Engine {
         Decision::Renew { issue, session, words, flaw, context }
     }
 
+    /// Берёт задачу, чью работу сдала сессия прежней очереди. Ещё не сдавшую не ведём: ею мог
+    /// заняться человек, когда остановил очередь.
+    fn adopt(&mut self, set: &Set, v: &View) -> Option<Decision> {
+        let q = &self.queue;
+        // Без общей ветки в папке лежит начатое другой сессией: вместе они бы и проверялись.
+        if q.jobs.len() >= places(v) || v.alone && q.parked.iter().any(|p| p.session.is_some()) {
+            return None;
+        }
+        let (issue, (session, since)) = set.0.iter().filter(|r| !r.closed).find_map(|r| {
+            let id = &r.id;
+            let waits = |p: &Parked| p.session.is_some() || !matches!(p.why, Why::HasSession | Why::Ready);
+            let taken = q.job(id).is_some() || q.parked(id).is_some_and(waits);
+            // Сделанную и открытую снова прежнее READY не закрывает.
+            let past = q.done.contains(id);
+            let human = v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL));
+            let held = !matches!(v.forest.hold(id), None | Some(Hold::Working));
+            let former = v.former.get(id).filter(|_| !taken && !past && !human && !held)?;
+            v.pulses.get(&former.0).is_some_and(|p| p.ready).then(|| (id.clone(), former.clone()))
+        })?;
+        self.queue.parked.retain(|p| p.issue != issue);
+        self.queue.stuck.remove(&issue);
+        self.queue.jobs.push(Job {
+            issue: issue.clone(),
+            session: Some(session.clone()),
+            since,
+            stopped: false,
+            words: Words::default(),
+        });
+        Some(Decision::Adopt { issue, session })
+    }
+
     /// Берёт следующую задачу, если есть место.
     fn take(&mut self, set: &Set, v: &View) -> Decision {
         let q = &self.queue;
@@ -1139,7 +1183,12 @@ impl Engine {
                 || v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL))
         });
         // Чужой агент закончит, лимит сбросится: до тех пор берём другие.
-        let Some(next) = free.without(|id| v.later.contains(id)).next().map(str::to_owned) else {
+        // Конец хода виден в списке раньше, чем READY в журнале.
+        let ending = |id: &str| {
+            let pulse = v.former.get(id).and_then(|(session, _)| v.pulses.get(session));
+            v.idle.contains(id) && pulse.is_some_and(|p| v.now.duration_since(p.last) < QUIET)
+        };
+        let Some(next) = free.without(|id| v.later.contains(id) || ending(id)).next().map(str::to_owned) else {
             let waits = !q.jobs.is_empty() || q.parked.iter().any(|p| p.why.waits()) || free.next().is_some();
             return if waits {
                 self.settled()

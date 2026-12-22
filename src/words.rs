@@ -412,6 +412,11 @@ pub fn wake(issue: &str, words: &Words) -> String {
     }
 }
 
+/// Лента: очередь ведёт сессию, которую запустила прежняя.
+pub fn adopted(session: &str) -> String {
+    format!("сессия {session} прежней очереди сдала работу: веду её дальше")
+}
+
 /// Лента: работу продолжит новая сессия.
 pub fn renewed(new: &str, old: &str, context: u64) -> String {
     format!("новая сессия {new} вместо продолжения {old}: контекст {} тыс.", context / 1000)

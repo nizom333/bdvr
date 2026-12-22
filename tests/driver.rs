@@ -439,6 +439,9 @@ impl World for Fake {
         self.demands.retain(|(id, _)| *id != demand);
         Ok(())
     }
+    fn forget(&mut self, _issue: &str) -> Result<()> {
+        Ok(())
+    }
     fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
         assert!(self.agents.iter().any(|(a, _)| a.id == session), "итог снимается до закрытия сессии");
         self.finished.push(issue.to_owned());

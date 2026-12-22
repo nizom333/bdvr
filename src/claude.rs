@@ -364,6 +364,13 @@ impl Claude {
         bail!("сессия {session} не остановилась")
     }
 
+    /// Убирает законченную сессию из списка; переписка остаётся. Ключей, которые удаляют рабочую
+    /// копию вопреки отказу, здесь нет нарочно.
+    pub fn rm(&self, session: &str) -> Result<()> {
+        proc::run(&self.cmd(vec!["rm".into(), session.to_owned()]))?;
+        Ok(())
+    }
+
     /// Продолжает сессию словами `text`, сначала остановив: живую Claude Code не продолжил
     /// бы, а скопировал. Флагов здесь нет: без них Claude Code
     /// будит её саму со всеми настройками и кешем, а с любым флагом заводит копию.
@@ -392,9 +399,20 @@ impl Claude {
         Ok(self.all_agents()?.into_iter().filter(|a| a.kind == "background").collect())
     }
 
+    /// Вместе с законченными: их процесс вышел, и без `--all` Claude Code их не называет
+    /// [замер 23.12.2026: 4 фоновых без процесса в обычном списке и 157 с `--all`].
+    pub fn listed(&self) -> Result<Vec<Agent>> {
+        Ok(self.listing(&["--all"])?.into_iter().filter(|a| a.kind == "background").collect())
+    }
+
     /// Вместе с сессиями, открытыми человеком в терминале.
     pub fn all_agents(&self) -> Result<Vec<Agent>> {
-        let out = proc::run(&self.cmd(vec!["agents".into(), "--json".into()]))?;
+        self.listing(&[])
+    }
+
+    fn listing(&self, more: &[&str]) -> Result<Vec<Agent>> {
+        let args = ["agents", "--json"].iter().chain(more).map(|a| (*a).to_owned()).collect();
+        let out = proc::run(&self.cmd(args))?;
         if out.trim().is_empty() {
             return Err(Unlisted.into());
         }

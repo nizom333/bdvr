@@ -40,7 +40,7 @@ bdvr config                            # настройки: значение и
 bdvr config set queue.parallel 3       # записать в файл настроек; unset — убрать
 bdvr config set queue.cap 25 --project # то же в файле проекта .bdv/config.json
 bdvr config import                     # разово перенести настройки прежней программы bdv
-bdvr setup --skills                    # поставить скиллы потока: bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement
+bdvr setup --skills                    # поставить скиллы: bdvr (вопросы об очереди), bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement
 ```
 
 `bdvr bench` сравнивает модели и усилие на одних и тех же задачах. В набор идут закрытые задачи, у которых есть приёмочные проверки (`bdvr accept add`) и границы работы на доске, то есть влитые очередью. Проверка, которая проходит и без кода задачи, не принимается: она засчитала бы пустую работу.
@@ -127,7 +127,7 @@ bdvr setup --skills                    # поставить скиллы пот�
 | было | теперь |
 | --- | --- |
 | `bdv status --json` (агенты и очередь) | `bdvr status --json`; сессии проекта — `bdvr status --sessions --json` |
-| `bdv list` с фильтрами | `bd list --flat --json -n 0` с `--label`, `--label-any`, `--parent`, `--ready`, `--status`, `--no-parent`: своего списка у bdvr нет |
+| `bdv list` с фильтрами | `bd list --flat --json -n 0` с `--label`, `--label-any`, `--parent`, `--status`, `--no-parent`: своего списка у bdvr нет. Готовые к началу — `bd ready --json -n 0` или `bdvr next`: `bd list --ready` не смотрит, ждёт ли задача другую |
 | `bdv list --group rel` | `bd list --flat --json -n 0 --label group:rel` |
 | `bdv rules show` и `bdv rules set` | нет: правил раскладки bdvr не переносит; `bdvr check` проверяет готовность задач |
 | `bdv spec` | `bdvr spec "<название>" --name <слово>` |

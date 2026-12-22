@@ -33,11 +33,12 @@ Rules for tasks in the project's AGENTS.md win over this file.
 <what will work for the user, 1-3 sentences>
 
 ## Acceptance criteria
-- [ ] <behaviour and how it is seen: the command, the route, the status code, the exact text>
+- [ ] <behaviour and how it is seen: the command, the route, the status code, the exact text; for speed, size or a limit, the number>
 
 ## Where to look
 - Start with: `<path>`: <what is there>
 - Example to follow: `<path>`, its test `<path>`
+- Docs: `<file>`, <section>, if the project has them
 - Evidence, for a bug: <exact error text, log lines>
 - Trap: <what the code does not show at once>
 ```

@@ -9,7 +9,7 @@ disable-model-invocation: true
 Request: $ARGUMENTS
 
 1. **Learn and ask.** Read the code the request touches. Facts you find yourself; decisions belong to the user. Ask in rounds, numbered, each with the answer you recommend, so that "yes" is enough. Go on when no decision is left that you would make silently.
-2. **Choose the size.** Fits one session (about 150k tokens with its tests): one task by the template in `${CLAUDE_SKILL_DIR}/../bdvr-tickets/SKILL.md`, create it once the user agrees, and stop. Otherwise write a spec.
+2. **Choose the size.** Fits one session (under 100k tokens of context with its tests, at most six acceptance criteria): one task by the template in `${CLAUDE_SKILL_DIR}/../bdvr-tickets/SKILL.md`, create it once the user agrees, and stop. Otherwise write a spec.
 3. **Write it down.** Show the spec; after a yes, `bdvr spec "<title>" --name <word> --body-file -`:
 
 ```markdown

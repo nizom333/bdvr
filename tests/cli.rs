@@ -7,6 +7,9 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bdvr::board::Board;
+use jiff::Timestamp;
+
 /// Папка теста со своим домом, проектом и программами bd и claude в PATH.
 struct Stand {
     root: PathBuf,
@@ -1218,6 +1221,48 @@ fn a_spent_budget_outlives_the_queue_process() {
     let more = s.run(&["resume", "--budget", "100"]);
     assert_eq!(more.status.code(), Some(0), "{}", text(&more));
     assert!(text(&more).contains("shop-2"), "{}", text(&more));
+}
+
+#[test]
+fn a_running_session_of_an_unpriced_model_keeps_spending_on_the_board() {
+    let s = Stand::new("unpriced");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("lazy", "");
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["status"], "сессия sshop-1");
+    s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+    // Модель не из прайса: по запасной цене каждый такой запрос стоит $2.
+    let journal = s.root.join("home/.claude/projects/p/sshop-1-full.jsonl");
+    let asks = |id: &str| {
+        let was = fs::read_to_string(&journal).unwrap();
+        let line = format!(
+            r#"{{"type":"assistant","timestamp":"2099-01-01T00:00:00Z","message":{{"id":"{id}","model":"glm-4.6","content":[],"usage":{{"input_tokens":1000000,"output_tokens":0}}}}}}"#
+        );
+        fs::write(&journal, format!("{was}{line}\n")).unwrap();
+    };
+    // Пределы расходов считают по доске, поэтому смотрим прямо на неё.
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let grows_to = |micros: u64| {
+        asks(&format!("до {micros}"));
+        let since = Instant::now();
+        loop {
+            let spent = board.spent(Timestamp::UNIX_EPOCH).unwrap();
+            // Журнал начинается запросом дешёвой модели из прайса: его цена прибавляется к запасной.
+            if spent >= micros {
+                return spent;
+            }
+            if since.elapsed() > Duration::from_secs(30) {
+                s.run(&["stop"]);
+                panic!("на доске {spent}, а ждали не меньше {micros}");
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let first = grows_to(2_000_000);
+    grows_to(first + 2_000_000);
+    assert!(s.run(&["stop"]).status.success());
+    queue.wait().unwrap();
 }
 
 #[test]

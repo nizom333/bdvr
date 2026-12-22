@@ -681,6 +681,26 @@ fn spent_budget_does_not_leave_a_former_session_unheard() {
     }
 }
 
+/// Список сессий не прочитался: это не значит, что прежней сессии нет.
+#[test]
+fn unread_session_list_does_not_end_the_wait_for_a_former_session() {
+    // Посреди ожидания, с самого запуска и до конца; последней READY уже не услышать.
+    for (unlisted, plan, merged) in [(10..20, Plan::Ready, 1), (0..20, Plan::Ready, 1), (10..i64::MAX, Plan::Hangs, 0)]
+    {
+        let mut w = Fake::new(&[plan, Plan::Ready]);
+        w.unlisted = unlisted.clone();
+        let agent =
+            Agent { id: "s0".into(), name: "t-0 задача".into(), state: "working".into(), ..Agent::default() };
+        w.agents.push((agent, w.now));
+        w.former.insert("t-0".into(), ("s0".into(), w.now - SignedDuration::from_mins(3)));
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        engine.pause();
+        let out = driver::run(&mut engine, &mut w, OPT).unwrap();
+        assert_eq!((out, w.launches, w.checks), (Outcome::Paused, 0, merged), "{unlisted:?}: {:?}", w.said);
+        assert!(w.secs() < 2 * 3600, "вечно не ждут: {}", w.secs());
+    }
+}
+
 #[test]
 fn failed_reading_does_not_end_the_queue() {
     let mut w = Fake::new(&[Plan::Closes; 2]);

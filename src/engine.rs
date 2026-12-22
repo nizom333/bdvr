@@ -382,6 +382,8 @@ pub struct View<'a> {
     /// Сессии, которые запустила прежняя очередь, а довести не успела: задача → сессия и когда
     /// запущена. Их журналы — тоже в `pulses`.
     pub former: HashMap<String, (String, Timestamp)>,
+    /// Список сессий не прочитался: пустые `busy` и `idle` ничего не значат.
+    pub blind: bool,
     /// Задачи, над которыми прямо сейчас работает сессия не из очереди.
     pub busy: HashSet<String>,
     /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
@@ -1181,7 +1183,7 @@ impl Engine {
             let pulse = v.pulses.get(session);
             let quiet = v.now.duration_since(pulse.map_or(*since, |p| p.last).max(v.awake));
             pulse.is_some_and(|p| p.ready)
-                || v.busy.contains(&r.id) && quiet < SILENCE
+                || (v.blind || v.busy.contains(&r.id)) && quiet < SILENCE
                 || v.idle.contains(&r.id) && quiet < QUIET
         })
     }

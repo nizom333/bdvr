@@ -57,6 +57,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         later: HashSet::new(),
         idle: HashSet::new(),
         former: HashMap::new(),
+        blind: false,
         busy: HashSet::new(),
         fresh_above: None,
         alone: false,

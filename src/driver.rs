@@ -758,6 +758,7 @@ impl Eyes {
             // Без списка сессий неизвестно, нет ли у задачи уже своей.
             hold: self.agents.is_none() || world.overloaded(),
             later,
+            blind: self.agents.is_none(),
             busy: busy.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             fresh_above: opt.fresh_above,
             idle: idle.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),

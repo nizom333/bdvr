@@ -1675,14 +1675,16 @@ fn a_failed_test_is_recognised_in_the_output_of_different_tools() {
 #[test]
 fn a_project_in_a_subfolder_is_guarded_by_its_own_paths() {
     let p = Project::new();
-    p.shared(&[("sub/.bdv/check", "true\n")]);
-    let at = p.task(&[("sub/a.txt", "1\n")]);
-    let work = Work { project: p.main().join("sub"), ..p.work() };
+    p.shared(&[("caf\u{e9}/.bdv/check", "true\n")]);
+    let at = p.task(&[("caf\u{e9}/a.txt", "1\n")]);
+    let work = Work { project: p.main().join("caf\u{e9}"), ..p.work() };
     git(&p.main(), &["checkout", "-q", "rel"]);
     let touched = || work.touches(&work.tips("t-1").unwrap(), ".bdv/config.json").unwrap();
     assert!(!touched());
-    let blob = git(&at, &["hash-object", "-w", "sub/a.txt"]);
-    git(&at, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},sub/.BDV/config.json")]);
+    let blob = git(&at, &["hash-object", "-w", "caf\u{e9}/a.txt"]);
+    // То же имя папки другими знаками Unicode: macOS откроет ту же папку.
+    let entry = format!("100644,{blob},cafe\u{301}/.BDV/config.json");
+    git(&at, &["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", &entry]);
     git(&at, &["commit", "-qm", "работа"]);
     assert!(touched());
 }

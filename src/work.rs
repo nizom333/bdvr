@@ -327,13 +327,17 @@ impl Work {
     }
 
     /// Меняет ли задача файл `path`, в каком бы регистре ни было имя: macOS откроет и такое.
+    /// Папка перед ним не сверяется: diff называет пути от корня репозитория, а одно имя папки
+    /// macOS принимает в разных формах Unicode. Лишний раз позвать человека не страшно.
     pub fn touches(&self, tips: &Tips, path: &str) -> Result<bool> {
-        // diff называет пути от корня репозитория, а проект бывает и его подпапкой.
-        let prefix = self.git(&self.project, &["rev-parse", "--show-prefix"])?;
         let fold = |name: &str| name.to_uppercase().to_lowercase();
-        let wanted = fold(&format!("{}{path}", prefix.trim_end()));
+        let (wanted, nested) = (fold(path), fold(&format!("/{path}")));
+        let hit = |name: &str| {
+            let name = fold(name);
+            name == wanted || name.ends_with(&nested)
+        };
         let changed = self.changed(&format!("{}..{}", tips.into, tips.task))?;
-        Ok(changed.iter().any(|(_, old, new)| [old, new].iter().any(|f| fold(f) == wanted)))
+        Ok(changed.iter().any(|(_, old, new)| hit(old) || hit(new)))
     }
 
     /// Файлы задачи по убыванию изменённых строк.

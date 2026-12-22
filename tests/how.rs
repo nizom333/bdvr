@@ -58,6 +58,17 @@ fn resume_takes_only_what_was_changed_in_the_settings() {
 }
 
 #[test]
+fn resume_takes_the_review_settings_anew() {
+    let mut how = How::new(flags(&[]), file(r#"{"review":{"model":"claude-opus-5-55"}}"#));
+    let said = how.revise(None, &file(r#"{"review":{"model":"sonnet","budget":3}}"#));
+    assert_eq!((how.review.model.as_str(), how.review.budget), ("sonnet", 3));
+    assert_eq!(
+        said,
+        ["настройка review.model: было claude-opus-5-55, стало sonnet", "настройка review.budget: было 10, стало 3"]
+    );
+}
+
+#[test]
 fn a_queue_from_before_the_settings_takes_the_named_ones() {
     let old = r#"{"parallel":2,"ask":false,"prompt":"/x {id}","model":null,"branch":null,"no_branch":false}"#;
     let mut how: How = serde_json::from_str(old).unwrap();

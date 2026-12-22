@@ -118,7 +118,9 @@ impl Prefs {
                 *flash = Some(words::nothing_to_reset(self.origin()));
             }
             KeyCode::Enter if entry.kind == Kind::Bool => {
-                let on = settings::resolve(entry, &shot.files).0.on();
+                // Обратное тому, что в выбранном файле; незаданное там — тому, что действует.
+                let written = settings::written(&shot.files, self.origin(), entry);
+                let on = written.unwrap_or_else(|| settings::resolve(entry, &shot.files).0).on();
                 return self.propose(Some(Value::Bool(!on)), shot, flash);
             }
             KeyCode::Enter => {

@@ -77,6 +77,7 @@ struct Answer {
     usage: Usage,
     num_turns: u32,
     is_error: bool,
+    api_error_status: Option<u16>,
     subtype: String,
     result: Option<String>,
     errors: Vec<String>,
@@ -141,6 +142,8 @@ pub struct Tried {
 #[derive(Debug)]
 pub struct Reply {
     pub answer: Result<Value, String>,
+    /// API отверг сам запрос (имя модели, вход, права): тот же вопрос получит тот же отказ.
+    pub lasting: bool,
     /// Токены запроса с ценой по прайсу API, какую назвала сама программа.
     pub spend: Spend,
 }
@@ -442,9 +445,11 @@ impl Claude {
         let done = proc::fed(&cmd, Some(q.prompt.clone()))?;
         let a = Answer::parse(&done)?;
         let spend = a.spend(q.model);
+        // 408 и 429 проходят сами, как и все 5xx.
+        let lasting = a.api_error_status.is_some_and(|s| (400..500).contains(&s) && s != 408 && s != 429);
         let refusal = || a.result.filter(|r| !r.trim().is_empty()).or(a.errors.into_iter().next());
         let answer = a.structured_output.ok_or_else(|| refusal().unwrap_or_else(|| "ответа нет".into()));
-        Ok(Reply { answer, spend })
+        Ok(Reply { answer, spend, lasting })
     }
 
     /// Короткий запрос без следов: ни сессии в списке, ни журнала, ни хуков.

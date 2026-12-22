@@ -37,6 +37,8 @@ pub struct Spend {
     pub read: u64,
     /// Цена по прайсу API в миллионных долях доллара.
     pub micros: u64,
+    /// Запасная цена запросов к моделям не из прайса (`price::guess`): её считают пределы расходов.
+    pub guessed: u64,
     /// Сколько из `written` записано заново: кеш остыл, пока сессия ждала, и контекст оплачен ещё раз.
     pub again: u64,
     pub paid: Paid,
@@ -95,6 +97,7 @@ impl AddAssign for Spend {
         self.hour += o.hour;
         self.read += o.read;
         self.micros += o.micros;
+        self.guessed += o.guessed;
         self.again += o.again;
         self.paid.new += o.paid.new;
         self.paid.output += o.paid.output;
@@ -464,6 +467,7 @@ impl Journal {
         s.read = s.read.max(n("cache_read_input_tokens"));
         s.hour = s.hour.max(usage["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap_or_default());
         s.paid = price::paid(model, s);
+        s.guessed = price::guess(model, s);
         // Строки одного ответа повторяют расход, а у первой он бывает неполным.
         let advisor = advised(usage);
         let size = |a: &Advisor| (a.calls, a.input + a.output);

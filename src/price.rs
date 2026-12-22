@@ -31,10 +31,24 @@ pub fn micros(model: &str, s: &Spend) -> u64 {
     p.new + p.output + p.read
 }
 
+/// Запасная цена запроса модели, которой нет в прайсе: только для пределов расходов, на экране
+/// такая модель показана токенами. У известной модели — ноль.
+pub fn guess(model: &str, s: &Spend) -> u64 {
+    match unknown(model) {
+        true => micros("", s),
+        false => 0,
+    }
+}
+
+/// Чужое имя без семейства: цены не угадать.
+fn unknown(model: &str) -> bool {
+    !model.is_empty() && !model.starts_with('<') && names(model).next().is_none()
+}
+
 /// Цена одного запроса по видам токенов.
 pub fn paid(model: &str, s: &Spend) -> Paid {
-    // Чужое имя без семейства — цены не угадать: ноль, а на экране только токены (`words::unpriced`).
-    if !model.is_empty() && !model.starts_with('<') && names(model).next().is_none() {
+    // Ноль, а на экране только токены (`words::unpriced`).
+    if unknown(model) {
         return Paid::default();
     }
     let known =

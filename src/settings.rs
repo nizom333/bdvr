@@ -455,6 +455,11 @@ pub fn named(layers: &[Layer], origin: Origin, entry: &Entry) -> bool {
     layers.iter().any(|l| l.origin == origin && l.values.contains_key(entry.key))
 }
 
+/// Что записано об этой настройке в файле `origin`.
+pub fn written(layers: &[Layer], origin: Origin, entry: &Entry) -> Option<Value> {
+    layers.iter().filter(|l| l.origin == origin).find_map(|l| l.values.get(entry.key).cloned())
+}
+
 /// Значение, как оно записано: без оглядки на то, вправе ли источник его назначить.
 pub fn resolve_raw(entry: &Entry, layers: &[Layer]) -> Value {
     let named = layers.iter().find_map(|l| l.values.get(entry.key));

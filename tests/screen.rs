@@ -572,6 +572,14 @@ fn settings_are_seen_by_sections_with_value_origin_and_help() {
 }
 
 #[test]
+fn enter_switches_what_the_chosen_file_says_not_what_wins() {
+    let files = [(Origin::Project, r#"{"queue":{"ask":true}}"#), (Origin::Person, r#"{"queue":{"ask":false}}"#)];
+    let (shot, mut ui) = prefs(&files);
+    go_to(&mut ui, &shot, "queue.ask");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), set("queue.ask", Some(Value::Bool(true)), false));
+}
+
+#[test]
 fn a_setting_is_switched_picked_typed_and_reset() {
     let (shot, mut ui) = prefs(&[(Origin::Person, r#"{"queue":{"ask":true}}"#)]);
     go_to(&mut ui, &shot, "queue.ask");

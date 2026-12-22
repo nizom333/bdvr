@@ -76,6 +76,19 @@ fn parallel(layers: &[Layer]) -> u8 {
     value("queue.parallel", layers).int().and_then(|n| n.try_into().ok()).unwrap_or(1)
 }
 
+/// Каким быть ревью по настройкам `review.*`.
+fn rules(layers: &[Layer]) -> review::Rules {
+    let word = |key| value(key, layers).text().unwrap_or_default().to_owned();
+    let number = |key, otherwise| value(key, layers).int().unwrap_or(otherwise);
+    review::Rules {
+        enabled: value("review.enabled", layers).on(),
+        model: word("review.model"),
+        effort: word("review.effort"),
+        rounds: number("review.rounds", review::ROUNDS),
+        budget: number("review.budget", review::BUDGET),
+    }
+}
+
 impl How {
     /// Настройки запуска: флаг, затем файлы, затем умолчание. Чего в таблице настроек нет, —
     /// модель, ветки, ревью, — вписывает вызывающий.
@@ -102,13 +115,7 @@ impl How {
                 rating: value("rate.enabled", &layers).on(),
                 rater: word("rate.model"),
             },
-            review: review::Rules {
-                enabled: value("review.enabled", &layers).on(),
-                model: word("review.model"),
-                effort: word("review.effort"),
-                rounds: number("review.rounds", review::ROUNDS),
-                budget: number("review.budget", review::BUDGET),
-            },
+            review: rules(&layers),
             base: text("queue.base"),
             pace: value("queue.pace", &layers).on(),
             cap: number("queue.cap", CAP),
@@ -122,8 +129,9 @@ impl How {
         }
     }
 
-    /// `resume`: берёт из настроек новые `queue.parallel` и `queue.ask`, флаг важнее. Отдаёт
-    /// строки о том, что изменилось.
+    /// `resume`: берёт из настроек новые `queue.parallel` и `queue.ask`, флаг важнее, и все
+    /// `review.*` — флагов у них нет, а неверную модель ревью иначе не исправить. Отдаёт строки
+    /// о том, что изменилось.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         let (was_parallel, was_ask) = (self.parallel, self.ask);
         let (now_parallel, now_ask) = (parallel(files), value("queue.ask", files).on());
@@ -146,6 +154,21 @@ impl How {
         }
         if self.ask != was_ask {
             said.push(words::changed("queue.ask", &Value::Bool(was_ask), &Value::Bool(self.ask)));
+        }
+        let now = rules(files);
+        let was = std::mem::replace(&mut self.review, now.clone());
+        let int = Value::Int;
+        let text = |s: &str| Value::Text(s.to_owned().into());
+        for (key, was, now) in [
+            ("review.enabled", Value::Bool(was.enabled), Value::Bool(now.enabled)),
+            ("review.model", text(&was.model), text(&now.model)),
+            ("review.effort", text(&was.effort), text(&now.effort)),
+            ("review.rounds", int(was.rounds), int(now.rounds)),
+            ("review.budget", int(was.budget), int(now.budget)),
+        ] {
+            if was != now {
+                said.push(words::changed(key, &was, &now));
+            }
         }
         said
     }

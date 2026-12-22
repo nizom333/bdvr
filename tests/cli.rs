@@ -70,6 +70,8 @@ case "$*" in *spots*)
   echo "{\"result\":\"READY\",\"num_turns\":7,\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":$((n * 1000))}}"; exit;;
 *findings*)
   cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
+  # Отказ настоящего Claude Code на неверное имя модели [замер 22.12.2026, 2.1.355].
+  case "$*" in *claude-opus-5-55*) echo '{"is_error":true,"subtype":"success","api_error_status":404,"result":"There is an issue with the selected model (claude-opus-5-55).","total_cost_usd":0}'; exit 1;; esac
   [ -e "$STAND/pricey" ] && { rm "$STAND/pricey"; echo '{"is_error":true,"subtype":"error_max_budget_usd","errors":["Reached maximum budget ($2)"],"total_cost_usd":2.01,"usage":{"input_tokens":1000}}'; exit 1; }
   found='{"place":"shop-2.txt:1","what":"--минус","example":"0","ours":true},{"place":"b:1","what":"давнее","example":"1","ours":false}'
   [ -e "$STAND/looked" ] && found=; touch "$STAND/looked"
@@ -78,6 +80,7 @@ esac
 # Проверка, принимает ли программа советника: без промпта она отвечает сразу.
 if [ "$1 $2" = "-p --advisor" ]; then
   echo "$3" >> "$STAND/probes"
+  [ "$3" = haiku ] && { echo 'Error: The model "haiku" cannot be used as an advisor.' >&2; exit 1; }
   [ -e "$STAND/old" ] && { echo "error: unknown option '--advisor'" >&2; exit 1; }
   echo "Error: Input must be provided" >&2; exit 1
 fi
@@ -1174,6 +1177,30 @@ fn a_claude_without_the_advisor_runs_the_queue_without_it() {
 }
 
 #[test]
+fn a_refused_advisor_does_not_take_the_others_away() {
+    let s = Stand::new("advisor_one_refused");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:simple"]},
+{"id":"shop-2","status":"open","title":"API","labels":["group:rel","complexity:medium"],
+ "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#,
+    );
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file(
+        "home/.config/bdvr/config.json",
+        r#"{"models":{"simple":"sonnet"},"advisor":{"simple":"haiku","medium":"opus"}}"#,
+    );
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let advisor = |id: &str| {
+        let call = s.calls().into_iter().find(|c| c.last().is_some_and(|p| p.ends_with(id))).unwrap();
+        call.windows(2).find(|w| w[0] == "--advisor").map(|w| w[1].clone())
+    };
+    assert_eq!((advisor("shop-1"), advisor("shop-2").as_deref()), (None, Some("opus")));
+    assert_eq!(text(&out).matches("советник не подключён").count(), 1, "{}", text(&out));
+}
+
+#[test]
 fn a_spent_budget_outlives_the_queue_process() {
     let s = Stand::new("budget");
     // Рискованную смотрит рецензент за $1.25: его цена тоже входит в расходы.
@@ -1711,6 +1738,36 @@ fn review_settings_reach_the_reviewer_and_a_project_cannot_turn_it_off() {
     for flags in ["--model\nsonnet\n", "--effort\nlow\n", "--max-budget-usd\n1\n"] {
         assert!(args.contains(flags), "нет {flags}: {args}");
     }
+}
+
+#[test]
+fn a_wrong_review_model_calls_the_human_and_resume_takes_the_fixed_one() {
+    let s = Stand::new("review_model");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#,
+    );
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file("home/.config/bdvr/config.json", r#"{"review":{"model":"claude-opus-5-55"}}"#);
+    // Повторять такое очередь стала бы без конца: ждём с пределом.
+    let said = s.root.join("said");
+    let mut run = s.command(&["run", "--epic", "shop-5"]).stdout(fs::File::create(&said).unwrap()).spawn().unwrap();
+    let since = Instant::now();
+    while run.try_wait().unwrap().is_none() {
+        if since.elapsed() > Duration::from_secs(90) {
+            run.kill().unwrap();
+            panic!("очередь не остановилась: {}", fs::read_to_string(&said).unwrap());
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    let out = fs::read_to_string(&said).unwrap();
+    assert!(out.contains("ревью не ответило") && out.contains("claude-opus-5-55"), "{out}");
+    s.file("home/.config/bdvr/config.json", r#"{"review":{"model":"sonnet"}}"#);
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("влито в develop"), "{out}");
 }
 
 #[test]

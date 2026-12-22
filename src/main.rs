@@ -1568,7 +1568,7 @@ fn tidy_up(board: &Board, claude: &Claude, say: &dyn Fn(&str)) -> Result<()> {
         return Ok(());
     }
     let mark = format!("{:x}", Timestamp::now().as_nanosecond());
-    let Reply { answer, spend } = claude.ask(&Question {
+    let Reply { answer, spend, .. } = claude.ask(&Question {
         prompt: tidy::prompt(&spots, &defects, &mark),
         schema: tidy::SCHEMA,
         model: tidy::MODEL,
@@ -1706,7 +1706,7 @@ impl Outside for Hands {
         };
         // Без ответа неизвестно, сколько потрачено: сам по себе такой запрос не повторяется.
         let lost = |e: anyhow::Error| Blind::Lost(format!("{e:#}"));
-        let Reply { answer, spend } = self.claude.ask(&question).map_err(lost)?;
+        let Reply { answer, spend, lasting } = self.claude.ask(&question).map_err(lost)?;
         let cost = dollars(spend.micros);
         let _ = self.news.send(News::Reviewed { name: self.name.clone(), spend });
         match answer {
@@ -1720,7 +1720,7 @@ impl Outside for Hands {
                 Ok(Seen { found, cost })
             }
             // Лимит и сбой проходят сами, а потраченное впустую повторять без человека нельзя.
-            Err(error) if cost == 0.0 || error.contains("resets ") => Err(Blind::Later(error)),
+            Err(error) if !lasting && cost == 0.0 || error.contains("resets ") => Err(Blind::Later(error)),
             Err(_) if limit < look.rules.budget && cost >= f64::from(limit) * 0.9 => {
                 let saved = board().put(&tight, &true);
                 Err(Blind::Lost(words::review_tight(limit, saved.ok().map(|()| look.rules.budget))))
@@ -1828,10 +1828,10 @@ struct Real {
     model: Option<String>,
     /// `run --effort`: уровень всех сессий; `None` — по настройкам уровней.
     effort: Option<String>,
-    /// `run --advisor`; после отказа Claude Code — `off`.
+    /// `run --advisor`.
     advisor: Option<String>,
-    /// Советники, о которых Claude Code уже ответил, что принимает.
-    advisors_taken: HashSet<String>,
+    /// Что Claude Code уже ответил о советниках: принимает ли.
+    advisors: HashMap<String, bool>,
     /// Настройки выбора по сложности.
     picks: Picks,
     /// Оценить сложность не вышло: второй раз не спрашиваем.
@@ -1907,7 +1907,7 @@ impl Real {
             model: how.model.clone(),
             effort: how.effort.clone(),
             advisor: how.advisor.clone(),
-            advisors_taken: HashSet::new(),
+            advisors: HashMap::new(),
             picks: how.picks.clone(),
             unrated: false,
             rated: HashMap::new(),
@@ -2259,7 +2259,7 @@ impl Real {
             effort: rate::EFFORT,
             stranger: None,
         };
-        let Reply { answer, spend } = self.claude.ask(&question)?;
+        let Reply { answer, spend, .. } = self.claude.ask(&question)?;
         let answer = answer.map_err(|e| anyhow!("оценка сложности: {e}"))?;
         let rated = rate::parse(answer, &tasks)?;
         let mut risky = Vec::new();
@@ -2305,15 +2305,20 @@ impl Real {
             self.board.put(&git_note(&is.id), &prints)?;
         }
         let mut advisor = self.picks.advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
-        if let Some(asked) = advisor.clone().filter(|a| !self.advisors_taken.contains(a)) {
-            match self.claude.refuses_advisor(&asked)? {
-                Some(why) => {
-                    self.say(Some(&is.id), &words::no_advisor(&why));
-                    (self.advisor, advisor) = (Some("off".to_owned()), None);
-                }
+        if let Some(asked) = advisor.clone() {
+            let taken = match self.advisors.get(&asked) {
+                Some(taken) => *taken,
                 None => {
-                    self.advisors_taken.insert(asked);
+                    let why = self.claude.refuses_advisor(&asked)?;
+                    if let Some(why) = &why {
+                        self.say(Some(&is.id), &words::no_advisor(why));
+                    }
+                    self.advisors.insert(asked, why.is_none());
+                    why.is_none()
                 }
+            };
+            if !taken {
+                advisor = None;
             }
         }
         self.claude.launch(is, &prompt, &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())

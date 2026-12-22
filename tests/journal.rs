@@ -4,13 +4,14 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use bdvr::board::Total;
+use bdvr::board::{Board, Total};
 use bdvr::engine::Words;
 use bdvr::finish::Flaw;
 use bdvr::journal::{Advisor, Call, Halt, HaltKind, Journal, Paid, Spend};
 use bdvr::stop::{self, Mark};
 use bdvr::study::{Cause, Output, Part, Tool};
 use bdvr::words;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -393,6 +394,23 @@ fn advisor_tokens_are_taken_from_iterations_and_priced_as_its_model() {
     let total = Total::from(&j);
     let said = words::study(&total).join("\n");
     assert!(said.contains("советник: 1 вызов, вход 88 тыс., ответ 8 тыс."), "{said}");
+}
+
+#[test]
+fn a_model_without_a_price_still_counts_towards_the_spending_limits() {
+    let dir = TempDir::new().unwrap();
+    let usage = json!({"input_tokens": 1_000_000, "output_tokens": 1_000_000});
+    let message = json!({"id": "m", "model": "glm-4.6", "content": [], "usage": usage});
+    let line = json!({"type": "assistant", "timestamp": "2026-12-20T00:00:00Z", "message": message}).to_string() + "\n";
+    add(&file(&dir, "p"), &line);
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    assert_eq!(j.spend().micros, 0, "на экране — только токены");
+    let board = Board::open(dir.path(), Path::new("/p")).unwrap();
+    board.started(ID, "a", Timestamp::UNIX_EPOCH).unwrap();
+    board.measured(ID, &Total::from(&j), None).unwrap();
+    // Запасная цена: $2 за миллион входа и $10 за миллион ответа.
+    assert_eq!(board.spent(Timestamp::UNIX_EPOCH).unwrap(), 12_000_000);
 }
 
 /// Запрос с выводом 0: в контексте `written` нового и `read` из кеша.

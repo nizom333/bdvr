@@ -139,7 +139,7 @@ const FIXES: &str = "The rest of this work was reviewed before. The diff shows o
 pub enum Blind {
     /// Лимит, сеть или сервер: пройдёт само.
     Later(String),
-    /// Деньги потрачены, а ответа нет: платить ли ещё раз, решает человек.
+    /// Само не пройдёт, или деньги потрачены, а ответа нет: как быть, решает человек.
     Lost(String),
 }
 

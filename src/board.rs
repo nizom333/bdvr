@@ -483,7 +483,7 @@ impl Board {
 
     /// Сколько стоили сессии, начатые с `since`, вместе с оценкой и ревью.
     pub fn spent(&self, since: Timestamp) -> Result<u64> {
-        Ok(self.runs(since)?.iter().map(|r| r.total.spend.micros).sum())
+        Ok(self.runs(since)?.iter().map(|r| r.total.spend.micros + r.total.spend.guessed).sum())
     }
 
     pub fn demand(&self, what: &Demand) -> Result<()> {

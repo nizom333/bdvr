@@ -1275,19 +1275,20 @@ fn among_skills(path: &str) -> bool {
 }
 
 /// Есть ли во frontmatter ключ `hooks`. YAML не разбирается: лишний вопрос человеку дешевле
-/// пропущенной записи. Поэтому считается любое `hooks:` и ключ, спрятанный за `\x` или `\u`.
+/// пропущенной записи. Поэтому считается любое `hooks:`, ключ, спрятанный за `\x`, `\u` или переносом
+/// строки, и слово `hooks` там, где ключ можно записать отдельно от двоеточия: `?` и якоря `&`.
 fn declares_hooks(body: &str) -> bool {
     let mut lines = body.trim_start_matches('\u{feff}').lines();
     if lines.next().is_none_or(|first| first.trim_end() != "---") {
         return false;
     }
-    lines.take_while(|line| line.trim_end() != "---").any(|line| {
-        let line = line.to_lowercase();
+    let head: Vec<String> = lines.take_while(|line| line.trim_end() != "---").map(str::to_lowercase).collect();
+    let apart = head.iter().any(|line| line.trim_start().starts_with('?') || line.contains('&'));
+    head.iter().any(|line| {
         let key = |(at, word): (usize, &str)| {
-            let rest = line[at + word.len()..].trim_start_matches(['"', '\'']).trim_start();
-            rest.starts_with(':') || line[..at].trim_start().starts_with('?')
+            apart || line[at + word.len()..].trim_start_matches(['"', '\'']).trim_start().starts_with(':')
         };
-        line.contains("\\x") || line.contains("\\u") || line.match_indices("hooks").any(key)
+        line.contains("\\x") || line.contains("\\u") || line.ends_with('\\') || line.match_indices("hooks").any(key)
     })
 }
 
@@ -1304,15 +1305,24 @@ fn hook_commands(value: &Value, command: bool, all: &mut Vec<String>) {
 }
 
 /// Слова команды, похожие на пути: по пробелам и знакам оболочки и целиком то, что в кавычках, — в
-/// нём бывают пробелы. Лишние слова не мешают: сверяется весь путь.
+/// нём бывают пробелы. Незнакомая переменная в начале (`$PWD/…`) считается папкой проекта, а после
+/// `cd` слово ищется и в той папке. Лишние слова не мешают: сверяется весь путь.
 fn command_words(command: &str) -> Vec<String> {
     let command = ["${CLAUDE_PROJECT_DIR:-.}", "${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"]
         .iter()
         .fold(command.to_owned(), |text, var| text.replace(var, "."));
     let bare = command.replace(['"', '\''], "");
     let split = |c: char| c.is_whitespace() || ";&|()<>=`".contains(c);
-    let words = bare.split(split).chain(command.split(['"', '\'']));
-    words.filter(|w| !w.is_empty()).map(str::to_owned).collect()
+    let rooted = |word: &str| match word.split_once('/') {
+        Some((var, rest)) if var.starts_with('$') => rest.to_owned(),
+        _ => word.to_owned(),
+    };
+    let words = bare.split(split).chain(command.split(['"', '\''])).filter(|w| !w.is_empty());
+    let words: Vec<String> = words.map(rooted).collect();
+    let parts: Vec<&str> = bare.split(split).filter(|w| !w.is_empty()).collect();
+    let folders = parts.windows(2).filter(|pair| pair[0] == "cd").map(|pair| rooted(pair[1]));
+    let inside: Vec<String> = folders.flat_map(|dir| words.iter().map(move |w| format!("{dir}/{w}"))).collect();
+    [words, inside].concat()
 }
 
 /// Путь без `.` и `..`; `None` — пустой или вышел из репозитория.
@@ -1355,7 +1365,10 @@ fn make_includes(body: &str) -> Vec<String> {
     all
 }
 
-/// `$(wildcard x)` — это `x`, любая другая подстановка — `*`.
+/// Знак на месте подстановки `make`: в отличие от звёздочки автора, за ним бывает и папка.
+const UNKNOWN: char = '\u{1}';
+
+/// `$(wildcard x)` — это `x`, любая другая подстановка — `UNKNOWN`.
 fn unfold(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -1367,7 +1380,7 @@ fn unfold(text: &str) -> String {
             Some('{') => '}',
             // `$X` — переменная из одного знака.
             _ => {
-                out.push('*');
+                out.push(UNKNOWN);
                 rest = &after[open.map_or(0, char::len_utf8)..];
                 continue;
             }
@@ -1380,7 +1393,7 @@ fn unfold(text: &str) -> String {
         let end = end.map_or(after.len(), |(at, _)| at);
         match after[1..end].strip_prefix("wildcard ") {
             Some(inner) => out.push_str(&unfold(inner)),
-            None => out.push('*'),
+            None => out.push(UNKNOWN),
         }
         rest = after.get(end + 1..).unwrap_or_default();
     }
@@ -1398,11 +1411,13 @@ fn just_imports(body: &str) -> Vec<String> {
     body.lines().filter_map(path).collect()
 }
 
-/// Шаблон пути от корня репозитория. Переменная в начале неизвестна — `**`: остаток пути ищется в
-/// любой папке. Без единой буквы шаблон поймал бы всё подряд, и его нет.
+/// Шаблон пути от корня репозитория. Переменная в начале неизвестна, в ней бывает и папка — `**`:
+/// остаток пути ищется в любой. Без единой буквы шаблон поймал бы всё подряд, и его нет.
 fn pattern(base: &str, word: &str) -> Option<String> {
-    let word = fold(word);
-    let path = match word.strip_prefix("*/") {
+    let unknown = word.starts_with(UNKNOWN);
+    let word = fold(word).replace(UNKNOWN, "*");
+    let rest = unknown.then(|| word.strip_prefix("*/").unwrap_or(&word));
+    let path = match rest {
         Some(rest) => format!("**/{}", tidy_path(rest)?),
         None if word.starts_with(['/', '~']) => return None,
         None => tidy_path(&format!("{base}/{word}"))?,

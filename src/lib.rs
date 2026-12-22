@@ -40,6 +40,7 @@ pub mod revert;
 pub mod review;
 pub mod rules;
 pub mod screen;
+pub mod sessions;
 pub mod settings;
 pub mod setup;
 pub mod stop;

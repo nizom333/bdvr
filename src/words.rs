@@ -17,10 +17,40 @@ use crate::journal::{Paid, Spend};
 use crate::model::Issue;
 use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place, Rules};
+use crate::sessions::{Doing, Overview};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
 use crate::study::{Cause, Edited, Part, Purpose, Turn};
 use crate::summary::{ByModel, Group, Reason, Returned, Row, Shares, Spread};
 use crate::tidy::{Defect, Kind, Spot};
+
+/// Заголовок и строки `status --sessions`.
+pub fn sessions(all: &Overview) -> String {
+    let (Some(rows), Some(without)) = (&all.sessions, &all.without_session) else {
+        let why = all.error.as_deref().unwrap_or_default();
+        return format!("список сессий не прочитался, что идёт — неизвестно: {why}");
+    };
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            let state = match r.state {
+                Doing::WaitsForUser => "ждёт вас",
+                Doing::Silent => "молчит",
+                Doing::Working => "работает",
+                Doing::WaitsForCommand => "ждёт свою команду",
+                Doing::Done => "закончила",
+            };
+            let about = r.issue.as_deref().unwrap_or("—");
+            format!("{}  {about}  {state}  {}", r.id, line(&r.name))
+        })
+        .collect();
+    if rows.is_empty() {
+        lines.push("сессий в проекте нет".to_owned());
+    }
+    if !without.is_empty() {
+        lines.push(format!("в работе без сессии: {}", without.join(", ")));
+    }
+    lines.join("\n")
+}
 
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";

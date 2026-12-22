@@ -2088,3 +2088,92 @@ fn run_takes_defaults_from_the_settings_and_resume_applies_the_new_ones() {
     assert!(text(&more).contains("настройка queue.ask: было да, стало нет"), "{}", text(&more));
     assert!(text(&s.run(&["log"])).contains("настройка queue.ask: было да, стало нет"));
 }
+
+#[test]
+fn status_lists_every_session_of_the_project_and_tasks_without_one() {
+    let s = Stand::new("sessions");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"in_progress","title":"Схема"},{"id":"shop-2","status":"in_progress","title":"API"},
+{"id":"shop-3","status":"open","title":"Отчёт"}]"#,
+    );
+    // Рабочая копия задачи лежит вне папки проекта.
+    s.git(&["worktree", "add", "-q", "../copy"]);
+    let at = |dir: &str| s.root.join(dir).display().to_string();
+    let (project, copy, other) = (at("project"), at("copy"), at("home"));
+    let agent = |id: &str, name: &str, cwd: &str, rest: &str| {
+        format!(r#"{{"id":"{id}","sessionId":"{id}-full","kind":"background","name":"{name}","cwd":"{cwd}",{rest}}}"#)
+    };
+    let agents = [
+        agent("done1", "shop-2 API", &project, r#""status":"idle","state":"working""#),
+        agent("busy1", "shop-1 Схема", &copy, r#""pid":1,"state":"working""#),
+        agent("mute1", "разбор", &project, r#""pid":1,"state":"working""#),
+        agent("back1", "shop-3 Отчёт", &project, r#""pid":1,"state":"done""#),
+        agent("asks1", "вопрос", &project, r#""pid":1,"state":"blocked","waitingFor":"input needed""#),
+        agent("alien", "shop-2 чужой проект", &other, r#""pid":1,"state":"working""#),
+        format!(
+            r#"{{"sessionId":"term0000-long","kind":"interactive","name":"сама","cwd":"{project}","pid":1,"status":"idle"}}"#
+        ),
+    ];
+    s.file("agents.json", &format!("[{}]", agents.join(",")));
+    let journals = s.root.join("home/.claude/projects/p");
+    fs::create_dir_all(&journals).unwrap();
+    let journal = |id: &str, body: String| fs::write(journals.join(format!("{id}-full.jsonl")), body).unwrap();
+    let said = |at: Timestamp| {
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{at}\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"иду\"}}]}}}}\n"
+        )
+    };
+    let now = Timestamp::now();
+    let old = now - jiff::SignedDuration::from_mins(20);
+    journal("busy1", said(now));
+    journal("mute1", said(old));
+    let started = format!(
+        "{{\"type\":\"user\",\"timestamp\":\"{old}\",\"toolUseResult\":{{\"backgroundTaskId\":\"b1\"}},\"message\":{{\"content\":[]}}}}\n"
+    );
+    let ended = format!("{{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"{old}\"}}\n");
+    journal("back1", said(old) + &started + &ended);
+    // Так `claude agents` часами называет закончившую [замер 22.12.2026]: верить надо журналу.
+    journal("done1", said(old) + &ended);
+
+    let out = s.run(&["status", "--sessions"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let lines: Vec<String> = text(&out).lines().map(str::to_owned).collect();
+    assert_eq!(
+        lines,
+        [
+            "asks1  —  ждёт вас  вопрос",
+            "mute1  —  молчит  разбор",
+            "busy1  shop-1  работает  shop-1 Схема",
+            "back1  shop-3  ждёт свою команду  shop-3 Отчёт",
+            "done1  shop-2  закончила  shop-2 API",
+            "term0000  —  закончила  сама",
+            "в работе без сессии: shop-2",
+        ]
+    );
+
+    let json: serde_json::Value = serde_json::from_slice(&s.run(&["status", "--sessions", "--json"]).stdout).unwrap();
+    assert_eq!(json["sessions"][0]["state"], "waits_for_user", "{json}");
+    assert_eq!(json["sessions"][3]["state"], "waits_for_command", "{json}");
+    assert_eq!(json["sessions"][2]["issue"], "shop-1", "{json}");
+    assert_eq!(json["without_session"], serde_json::json!(["shop-2"]), "{json}");
+
+    // Конец фоновой команды пришёл уведомлением: сессия больше ничего не ждёт.
+    let notice = format!(
+        "{{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"{old}\",\"content\":\"<task-notification>\\n<task-id>b1</task-id>\\n<status>completed</status>\"}}\n"
+    );
+    journal("back1", said(old) + &started + &ended + &notice);
+    assert!(text(&s.run(&["status", "--sessions"])).contains("back1  shop-3  закончила"));
+
+    s.file("null", "");
+    let out = text(&s.run(&["status", "--sessions"]));
+    assert!(out.contains("не прочитался") && !out.contains("сессий в проекте нет"), "{out}");
+    s.file("empty", "");
+    let json: serde_json::Value = serde_json::from_slice(&s.run(&["status", "--sessions", "--json"]).stdout).unwrap();
+    assert!(json["sessions"].is_null() && json["error"].is_string(), "{json}");
+
+    assert!(text(&s.run(&["status"])).contains("очереди нет"));
+    s.file("agents.json", "[]");
+    let out = text(&s.run(&["status", "--sessions"]));
+    assert!(out.contains("сессий в проекте нет") && out.contains("в работе без сессии: shop-1, shop-2"), "{out}");
+}

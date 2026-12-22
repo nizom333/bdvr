@@ -243,6 +243,10 @@ pub struct Journal {
     chars: BTreeMap<Purpose, u64>,
     model: String,
     halt: Option<Halt>,
+    /// Фоновые команды, мониторы и субагенты сессии, о конце которых она ещё не узнала.
+    background: HashSet<String>,
+    /// Последняя запись самой сессии или её субагента.
+    active: Option<Timestamp>,
     /// Последние слова сессии — отчёт с `READY`.
     ready: bool,
     /// После отчёта пришло уведомление, и сессия с тех пор ничего не делала.
@@ -336,9 +340,11 @@ impl Journal {
             let known = self.purposes.entry(id.to_owned()).or_insert(purpose);
             *known = (*known).min(purpose);
         }
+        self.active = self.active.max(r["timestamp"].as_str().and_then(|t| t.parse().ok()));
         if helper || r["isSidechain"] == true {
             return;
         }
+        self.follow(r);
         if r["subtype"] == "compact_boundary" {
             self.compacted.push(self.asked.len() as u32);
         }
@@ -392,6 +398,41 @@ impl Journal {
                 _ => {}
             }
         }
+    }
+
+    /// Следит за тем, что сессия пустила в фон: начало видно в ответе инструмента, конец — в
+    /// уведомлении (в очереди сообщений, вложением или обычной записью) или в `TaskStop`.
+    fn follow(&mut self, r: &Value) {
+        let result = &r["toolUseResult"];
+        let id = |key: &str| result[key].as_str();
+        let monitor = id("taskId").filter(|_| result.get("persistent").is_some());
+        let agent = id("agentId").filter(|_| result["isAsync"] == true);
+        if let Some(id) = id("backgroundTaskId").or(monitor).or(agent) {
+            self.background.insert(id.to_owned());
+        }
+        if let Some(stopped) = id("task_id") {
+            self.background.remove(stopped);
+        }
+        let notices = [&r["content"], &r["attachment"]["prompt"], &r["message"]["content"]];
+        for text in notices.into_iter().filter_map(Value::as_str) {
+            // Событие монитора приходит без статуса: он ещё идёт.
+            if text.starts_with("<task-notification>") && text.contains("<status>") {
+                let done = text.split_once("<task-id>").and_then(|(_, t)| t.split_once("</task-id>"));
+                if let Some((done, _)) = done {
+                    self.background.remove(done);
+                }
+            }
+        }
+    }
+
+    /// Сессия ждёт конца того, что сама пустила в фон.
+    pub fn has_background(&self) -> bool {
+        !self.background.is_empty()
+    }
+
+    /// Когда писали в последний раз она или её субагенты.
+    pub fn active(&self) -> Option<Timestamp> {
+        self.active
     }
 
     /// Начинает новый ход, если запись — слова сессии или сжатие контекста. Результаты

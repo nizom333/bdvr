@@ -723,3 +723,30 @@ fn tokens_are_divided_by_what_the_request_did() {
         assert!(lines.contains(line), "нет {line}: {lines}");
     }
 }
+
+#[test]
+fn background_work_lasts_until_the_session_hears_of_its_end() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let mut journal = Journal::default();
+    let mut read = |record: Value| {
+        add(&path, &format!("{record}\n"));
+        journal.read(dir.path(), ID);
+        journal.has_background()
+    };
+    let started = |result: Value| json!({"type": "user", "toolUseResult": result, "message": {"content": []}});
+    let notice = |id: &str, tail: &str| format!("<task-notification>\n<task-id>{id}</task-id>\n{tail}");
+    let done = |id: &str| notice(id, "<status>completed</status>");
+
+    // Монитор: событие — не конец.
+    assert!(read(started(json!({"taskId": "m1", "persistent": false}))));
+    assert!(read(json!({"type": "user", "message": {"content": notice("m1", "<event>строка</event>")}})));
+    assert!(!read(json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": done("m1")}})));
+    // Субагент в фоне — да, обычный — нет.
+    assert!(!read(started(json!({"agentId": "a0", "isAsync": false}))));
+    assert!(read(started(json!({"agentId": "a1", "isAsync": true}))));
+    assert!(!read(json!({"type": "user", "message": {"content": done("a1")}})));
+    // Остановленную самой сессией больше не ждут.
+    assert!(read(started(json!({"backgroundTaskId": "b1"}))));
+    assert!(!read(started(json!({"task_id": "b1"}))));
+}

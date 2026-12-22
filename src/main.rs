@@ -45,6 +45,7 @@ use bdvr::rate::{self, Level, Picks, Rated};
 use bdvr::report::{self, Report};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
+use bdvr::sessions;
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
 use bdvr::setup;
 use bdvr::study;
@@ -235,6 +236,9 @@ enum Command {
     Status {
         #[arg(long)]
         json: bool,
+        /// Все сессии проекта и задачи «в работе» без сессии; очередь для этого не нужна
+        #[arg(long)]
+        sessions: bool,
     },
     /// Показать события очереди или одной задачи
     Log { issue: Option<String> },
@@ -688,7 +692,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let issue = find(&project, &issue)?;
             pass(&board, &if checks { Demand::Check { issue } } else { Demand::Retry { issue } })?;
         }
-        Command::Status { json } => {
+        Command::Status { json, sessions: true } => {
+            let project = work::main_tree(&project);
+            let board = Board::open(&root, &project)?;
+            show_sessions(&board, &home, project, json)?;
+        }
+        Command::Status { json, sessions: false } => {
             let board = Board::open(&root, &project)?;
             match board.queue()? {
                 Some(q) if json => println!("{}", serde_json::to_string_pretty(&q)?),
@@ -1560,6 +1569,21 @@ fn measure(board: &Board, claude: &Claude, session: &str, ended: Option<Timestam
     let total = total.unwrap_or_default();
     board.measured(session, &total, ended)?;
     Ok(total)
+}
+
+fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: bool) -> Result<()> {
+    let issues = bd::list(&project)?;
+    let queue = board.queue()?;
+    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    let started = runs.into_iter().filter(|r| !r.side()).map(|r| (r.session, r.issue)).collect();
+    let account = claude::account_from_env(home);
+    let claude = Claude { account, home: home.to_owned(), project, in_place: false, marks: None };
+    let known = sessions::Known { issues: &issues, queue: queue.as_ref(), started, marks: board.dir() };
+    // Не прочитались комментарии — о вопросе не знаем: сессия остаётся «закончила».
+    let asked = |id: &str| matches!(bd::question(&claude.project, id), Ok(Some(_)));
+    let all = sessions::overview(&claude, &known, Timestamp::now(), asked);
+    println!("{}", if json { serde_json::to_string_pretty(&all)? } else { words::sessions(&all) });
+    Ok(())
 }
 
 fn show_queue(q: &Queue, running: bool) {

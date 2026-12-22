@@ -389,13 +389,18 @@ impl Claude {
 
     /// Фоновые сессии аккаунта во всех проектах.
     pub fn agents(&self) -> Result<Vec<Agent>> {
+        Ok(self.all_agents()?.into_iter().filter(|a| a.kind == "background").collect())
+    }
+
+    /// Вместе с сессиями, открытыми человеком в терминале.
+    pub fn all_agents(&self) -> Result<Vec<Agent>> {
         let out = proc::run(&self.cmd(vec!["agents".into(), "--json".into()]))?;
         if out.trim().is_empty() {
             return Err(Unlisted.into());
         }
         // Запись `null` или без полей — не наша сессия: у той есть хотя бы вид и ID.
         let all: Option<Vec<Option<Agent>>> = serde_json::from_str(&out).context("claude agents: непонятный ответ")?;
-        Ok(all.ok_or(Unlisted)?.into_iter().flatten().filter(|a| a.kind == "background").collect())
+        Ok(all.ok_or(Unlisted)?.into_iter().flatten().filter(|a| !a.kind.is_empty()).collect())
     }
 
     /// Лимиты подписки. Это команда самой программы: до модели она не доходит.

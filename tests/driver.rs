@@ -117,7 +117,7 @@ const OPT: Options = Options {
 impl Fake {
     fn new(plans: &[Plan]) -> Self {
         let issues = (0..plans.len())
-            .map(|i| json!({"id": format!("t-{i}"), "status": "open", "title": "задача"}))
+            .map(|i| json!({"id": format!("t-{i}"), "status": "open", "title": "задача", "acceptance_criteria": "готово"}))
             .collect::<Vec<_>>();
         Self {
             now: "2026-12-19T12:00:00Z".parse().unwrap(),
@@ -343,7 +343,12 @@ impl World for Fake {
         let end = if self.ends.is_empty() { End::Done } else { self.ends.remove(0) };
         if end == End::More {
             let id = format!("t-{}", self.issues.len());
-            self.issues.push(serde_json::from_value(json!({"id": id, "status": "open", "title": "ошибка"})).unwrap());
+            self.issues.push(
+                serde_json::from_value(
+                    json!({"id": id, "status": "open", "title": "ошибка", "acceptance_criteria": "готово"}),
+                )
+                .unwrap(),
+            );
             self.plans.push(Plan::Ready);
             // Сразу после этого bd не отвечает: прежний список не должен начать проверку заново.
             self.tasks_fail = self.secs()..self.secs() + 60;

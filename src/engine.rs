@@ -12,6 +12,7 @@ use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::model::HUMAN_LABEL;
 use crate::pace;
+use crate::rate;
 
 /// Сколько после запуска отсутствие сессии в списке не значит, что она закончила.
 pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
@@ -127,6 +128,8 @@ pub enum Why {
     },
     /// У задачи уже есть чужая свободная сессия: нужна ли новая?
     HasSession,
+    /// Не сказано, что значит «готово»: ждёт критериев или разрешения начать без них.
+    NoCriteria,
     /// Работа готова, но влить её без человека нельзя.
     Check {
         flaw: Flaw,
@@ -155,6 +158,7 @@ impl Why {
                 | Self::Question { .. }
                 | Self::Dialog
                 | Self::Silent
+                | Self::NoCriteria
         )
     }
 
@@ -257,6 +261,9 @@ pub struct Queue {
     /// На что человек согласился в каждой задаче: тесты, которых не станет, и правки проверок.
     #[serde(default)]
     pub agreed: BTreeMap<String, Vec<String>>,
+    /// Задачи, которые человек велел делать без критериев приёмки.
+    #[serde(default)]
+    pub bare: BTreeSet<String>,
     /// Что нашла последняя проверка каждой задачи: сменившая сессия сама этого не видела.
     #[serde(default)]
     pub flaws: BTreeMap<String, Flaw>,
@@ -317,6 +324,7 @@ impl Queue {
             failed: BTreeMap::new(),
             merged: BTreeSet::new(),
             agreed: BTreeMap::new(),
+            bare: BTreeSet::new(),
             flaws: BTreeMap::new(),
             paid: BTreeMap::new(),
             paid_tokens: BTreeMap::new(),
@@ -580,6 +588,9 @@ impl Engine {
         match p.why {
             Why::Question { .. } | Why::Dialog => return false,
             Why::Limit { .. } => q.limit = None,
+            Why::NoCriteria => {
+                q.bare.insert(issue.to_owned());
+            }
             Why::Cost { micros, tokens, .. } => {
                 q.paid.insert(issue.to_owned(), micros);
                 q.paid_tokens.insert(issue.to_owned(), tokens);
@@ -813,6 +824,13 @@ impl Engine {
             self.queue.parked.retain(|x| x.issue != p.issue); // задачу удалили
             return;
         };
+        if p.why == Why::NoCriteria {
+            // Критерии дописали: дальше она — обычная новая задача.
+            if !rate::unspecified(is) {
+                self.queue.parked.retain(|x| x.issue != p.issue);
+            }
+            return;
+        }
         let state = self
             .live
             .as_ref()
@@ -1152,7 +1170,8 @@ impl Engine {
     fn former<'a>(&self, id: &str, v: &'a View) -> Option<&'a (String, Timestamp)> {
         let q = &self.queue;
         let former = v.former.get(id)?;
-        let waits = |p: &Parked| p.session.is_some() || !matches!(p.why, Why::HasSession | Why::Ready);
+        let waits =
+            |p: &Parked| p.session.is_some() || !matches!(p.why, Why::HasSession | Why::NoCriteria | Why::Ready);
         let taken = q.job(id).is_some() || q.parked(id).is_some_and(waits);
         // Сделанную и открытую снова прежнее READY не закрывает.
         let past = q.done.iter().any(|d| d == id);
@@ -1236,6 +1255,10 @@ impl Engine {
                 self.stop_at(Pause::NothingReady)
             };
         };
+        // Раньше оценки и лимитов: на неё не уходит ни одного токена.
+        if !self.queue.bare.contains(&next) && v.forest.get(&next).is_some_and(rate::unspecified) {
+            return self.park(&next, None, Why::NoCriteria, v.now);
+        }
         // Вернувший задачу человек уже разрешил ей новую сессию: сюда она не попадёт.
         if v.idle.contains(&next) {
             self.told = false;

@@ -787,8 +787,9 @@ impl Eyes {
     fn view(&self, world: &mut impl World, queue: &Queue, opt: Options, later: HashSet<String>) -> View<'_> {
         let idle = self.agents.iter().flatten().filter(|a| a.state() == State::Done && !ours(queue, &a.id));
         let busy = self.agents.iter().flatten().filter(|a| a.state() != State::Done && !ours(queue, &a.id));
-        // Очередь не начинала только те, у которых нашлась чужая сессия.
-        let parked = queue.parked.iter().filter(|p| p.why != Why::HasSession).map(|p| &p.issue);
+        // Очередь не начинала только те, у которых нашлась чужая сессия или нет критериев.
+        let parked =
+            queue.parked.iter().filter(|p| !matches!(p.why, Why::HasSession | Why::NoCriteria)).map(|p| &p.issue);
         let ids = queue.jobs.iter().map(|j| &j.issue).chain(parked);
         let begun = ids.filter(|id| !queue.merged.contains(*id));
         let closed = begun.filter(|id| self.forest.get(id).is_some_and(Issue::closed));

@@ -37,8 +37,18 @@ pub fn oversized(is: &Issue) -> Option<usize> {
     if is.closed() || is.issue_type == "epic" {
         return None;
     }
-    let count = is.description.lines().filter(|l| l.trim_start().starts_with("- [ ]")).count();
+    let count = criteria(is);
     (count > CRITERIA).then_some(count)
+}
+
+/// Не сказано, что значит «готово»: нет ни строки `- [ ]` в описании, ни текста в поле критериев.
+/// Готовой такую объявляла бы сама сессия.
+pub fn unspecified(is: &Issue) -> bool {
+    !is.closed() && is.issue_type != "epic" && criteria(is) == 0 && is.acceptance_criteria.trim().is_empty()
+}
+
+fn criteria(is: &Issue) -> usize {
+    is.description.lines().filter(|l| l.trim_start().starts_with("- [ ]")).count()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -198,6 +208,22 @@ mod tests {
         assert_eq!(oversized(&task(7, "open", "task")), Some(7));
         assert_eq!(oversized(&task(10, "closed", "task")), None);
         assert_eq!(oversized(&task(10, "open", "epic")), None);
+    }
+
+    #[test]
+    fn a_task_says_what_done_means_in_either_place() {
+        let bare = |description: &str, field: &str, kind: &str| {
+            let at = "2026-12-22T00:00:00Z";
+            unspecified(
+                &serde_json::from_value(json!({"id": "a", "status": "open", "issue_type": kind, "created_at": at,
+                "description": description, "acceptance_criteria": field}))
+                .unwrap(),
+            )
+        };
+        assert!(bare("Почини вход", " \n", "task"));
+        assert!(!bare("## Acceptance criteria\n  - [ ] вход работает", "", "bug"));
+        assert!(!bare("Почини вход", "вход работает", "task"));
+        assert!(!bare("Оплата", "", "epic"), "у эпика критерии — в задачах");
     }
 
     #[test]

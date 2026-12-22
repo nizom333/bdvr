@@ -912,8 +912,8 @@ fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     for row in set.0.iter().filter(|r| !r.closed) {
         let title = plain(forest.get(&row.id).map(|x| x.title.as_str()).unwrap_or_default());
         let why = forest.hold(&row.id).map(|h| format!("  — {}", words::hold(&h))).unwrap_or_default();
-        let size = forest.get(&row.id).and_then(rate::oversized);
-        let size = size.map(|n| format!("  — {}", words::oversized(n))).unwrap_or_default();
+        let size = forest.get(&row.id).and_then(words::sizing);
+        let size = size.map(|said| format!("  — {said}")).unwrap_or_default();
         let shared = clashes.get(&row.id).map(|h| format!("  — {} (при --parallel от 2)", words::hold(h)));
         let shared = shared.unwrap_or_default();
         println!("{} {}  {title}{why}{shared}{size}", if row.ready { "▶" } else { "⊘" }, row.id);
@@ -1289,7 +1289,7 @@ impl Outside for Hands {
     }
 
     fn found(&self, f: &Finding) -> Result<String> {
-        let text = format!("{}\n\n{}\n\n{}", f.place, f.what, f.example);
+        let text = words::old_defect(f);
         let title: String = f.what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(FOUND_TITLE).collect();
         bd::found(&self.claude.project, self.issue.as_deref(), &title, &text)
     }
@@ -1814,10 +1814,14 @@ impl Real {
 
     fn show_first(&self, forest: &Forest, target: &Target) -> Result<ExitCode> {
         let set = forest.set(target).context("нет такой цели")?;
-        for (id, n) in oversized(forest, target) {
-            println!("{id}: {}", words::oversized(n));
+        for is in set.0.iter().filter_map(|r| forest.get(&r.id)) {
+            if let Some(said) = words::sizing(is) {
+                println!("{}: {said}", is.id);
+            }
         }
-        let Some(is) = set.next().and_then(|id| forest.get(id)) else {
+        // Задачу без критериев очередь отложит, а начнёт со следующей.
+        let bare = |id: &str| forest.get(id).is_some_and(rate::unspecified);
+        let Some(is) = set.without(bare).next().and_then(|id| forest.get(id)) else {
             println!("готовых задач нет");
             for line in put_off(forest, target) {
                 println!("{line}");

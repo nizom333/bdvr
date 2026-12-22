@@ -27,7 +27,7 @@ fn wide(st: &[(&str, &str)]) -> Forest {
         .map(|(i, id)| {
             let deps =
                 if *id == "e" { json!([{"issue_id": "e", "depends_on_id": "a", "type": "blocks"}]) } else { json!([]) };
-            json!({"id": id, "title": id, "status": status.get(id).unwrap_or(&"open"), "labels": ["group:rel"],
+            json!({"id": id, "title": id, "status": status.get(id).unwrap_or(&"open"), "acceptance_criteria": "готово", "labels": ["group:rel"],
                    "created_at": t(i as i64 * 3600), "dependencies": deps})
         })
         .collect();
@@ -38,8 +38,8 @@ fn wide(st: &[(&str, &str)]) -> Forest {
 fn pair(a: &str, b: &str) -> Forest {
     Forest::new(
         serde_json::from_value(json!([
-            {"id": "a", "status": a, "labels": ["group:rel"], "created_at": t(0)},
-            {"id": "b", "status": b, "labels": ["group:rel"], "created_at": t(1),
+            {"id": "a", "status": a, "acceptance_criteria": "готово", "labels": ["group:rel"], "created_at": t(0)},
+            {"id": "b", "status": b, "acceptance_criteria": "готово", "labels": ["group:rel"], "created_at": t(1),
              "dependencies": [{"issue_id": "b", "depends_on_id": "a", "type": "blocks"}]},
         ]))
         .unwrap(),
@@ -179,7 +179,7 @@ fn closed_long_ago_frees_the_place_at_once() {
     let f = Forest::new(
         serde_json::from_value(json!([
             {"id": "a", "status": "closed", "closed_at": t(60), "labels": ["group:rel"]},
-            {"id": "b", "status": "open", "labels": ["group:rel"]},
+            {"id": "b", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel"]},
         ]))
         .unwrap(),
     );
@@ -203,8 +203,12 @@ fn unreadable_session_list_means_wait() {
 fn deleted_task_frees_the_place() {
     let mut e = engine();
     fill(&mut e, &view(&pair("open", "open"), t(0), 1));
-    let f =
-        Forest::new(serde_json::from_value(json!([{"id": "b", "status": "open", "labels": ["group:rel"]}])).unwrap());
+    let f = Forest::new(
+        serde_json::from_value(
+            json!([{"id": "b", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel"]}]),
+        )
+        .unwrap(),
+    );
     assert_eq!(e.step(&view(&f, t(60), 1)), launch("b"));
     assert!(e.queue().done.is_empty());
 }
@@ -681,8 +685,8 @@ fn without_a_branch_tasks_go_one_by_one() {
 fn nested_tasks_do_not_run_side_by_side() {
     let f = Forest::new(
         serde_json::from_value(json!([
-            {"id": "a", "status": "open", "labels": ["group:rel"]},
-            {"id": "a.1", "status": "open", "labels": ["group:rel"], "parent": "a"},
+            {"id": "a", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel"]},
+            {"id": "a.1", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel"], "parent": "a"},
         ]))
         .unwrap(),
     );
@@ -695,8 +699,8 @@ fn nested_tasks_do_not_run_side_by_side() {
 fn task_of_the_user_is_never_given_to_an_agent() {
     let f = Forest::new(
         serde_json::from_value(json!([
-            {"id": "a", "status": "open", "labels": ["group:rel", "ready-for-human"], "created_at": t(0)},
-            {"id": "b", "status": "open", "labels": ["group:rel"], "created_at": t(1)},
+            {"id": "a", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel", "ready-for-human"], "created_at": t(0)},
+            {"id": "b", "status": "open", "acceptance_criteria": "готово", "labels": ["group:rel"], "created_at": t(1)},
         ]))
         .unwrap(),
     );
@@ -1540,7 +1544,7 @@ fn looking(a: &str, b: &str, c: &str) -> Forest {
         .iter()
         .enumerate()
         .map(|(i, (id, at))| {
-            json!({"id": id, "title": id, "status": "open", "labels": ["group:rel"], "created_at": t(i as i64),
+            json!({"id": id, "title": id, "status": "open", "labels": ["group:rel"], "created_at": t(i as i64), "acceptance_criteria": "готово",
                    "description": format!("## What to build\n\n`src/all.rs`\n\n## Where to look\n\n- {at}\n")})
         })
         .collect();
@@ -1571,4 +1575,57 @@ fn folders_and_names_are_not_files_and_one_place_ignores_files() {
     // Показ без очереди: идёт первая, остальные ждут её.
     let set = f.set(&Target::Group("rel".into())).unwrap();
     assert_eq!(f.clashes(&set).get("c"), Some(&Hold::SharedFile("a".into(), "x.rs".into())));
+}
+
+/// a, b, c независимы; критериев нет у тех, кто в `bare`.
+fn unclear(bare: &[&str]) -> Forest {
+    let task = |id: &&str| {
+        let criteria = if bare.contains(id) { "" } else { "готово" };
+        json!({"id": id, "status": "open", "labels": ["group:rel"], "created_at": t(0), "acceptance_criteria": criteria})
+    };
+    let all: Vec<_> = ["a", "b", "c"].iter().map(task).collect();
+    Forest::new(serde_json::from_value(json!(all)).unwrap())
+}
+
+#[test]
+fn a_task_without_criteria_waits_and_the_others_go_on() {
+    let (mut e, f) = (engine(), unclear(&["a", "b"]));
+    let v = view(&f, t(0), 1);
+    assert_eq!([step(&mut e, &v), step(&mut e, &v)], [Decision::Wait, Decision::Wait]);
+    assert_eq!((why(&e, "a"), why(&e, "b")), (Some(&Why::NoCriteria), Some(&Why::NoCriteria)));
+    assert_eq!(step(&mut e, &v), launch("c"), "две подряд — не «застряли»");
+    let said = words::parked(e.queue().parked("a").unwrap());
+    assert!(said.contains("нет критериев приёмки: допишите их или верните как есть — bdvr retry a"), "{said}");
+}
+
+#[test]
+fn criteria_or_a_person_bring_the_task_back() {
+    let (mut e, f) = (engine(), unclear(&["a", "b", "c"]));
+    let v = view(&f, t(0), 3);
+    (0..3).for_each(|_| assert_eq!(step(&mut e, &v), Decision::Wait));
+    assert_eq!(step(&mut e, &v), Decision::Wait);
+    assert!(pause(&e).is_none(), "очередь жива и заметит дописанное");
+    // «Дальше» всей очереди — не согласие делать задачу вслепую.
+    e.resume();
+    assert_eq!(why(&e, "a"), Some(&Why::NoCriteria));
+    assert!(e.retry("a"));
+    assert_eq!(step(&mut e, &v), launch("a"));
+    e.launched("a", "qa".into(), t(1));
+    // Критерии дописали без всякой команды.
+    let f = unclear(&["a", "c"]);
+    assert_eq!(step(&mut e, &view(&f, t(2), 3)), launch("b"));
+    assert_eq!(why(&e, "c"), Some(&Why::NoCriteria));
+}
+
+#[test]
+fn a_task_allowed_without_criteria_is_not_asked_about_again() {
+    let (mut e, f) = (engine(), unclear(&["a"]));
+    let v = view(&f, t(0), 1);
+    step(&mut e, &v);
+    assert!(e.retry("a"));
+    assert_eq!(step(&mut e, &v), launch("a"));
+    // Ответ на запуск потерян: задача снова ждёт очереди.
+    let mut e = Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap());
+    e.resume();
+    assert_eq!(step(&mut e, &v), launch("a"));
 }

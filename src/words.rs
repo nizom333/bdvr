@@ -8,7 +8,8 @@ use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
-use crate::rate::Level;
+use crate::model::Issue;
+use crate::rate::{self, Level};
 use crate::review::{Finding, Place};
 use crate::study::{Cause, Edited, Part, Turn};
 use crate::summary::{Row, Spread};
@@ -117,7 +118,10 @@ fn points(findings: &[Finding]) -> String {
 pub fn defects(findings: &[Finding]) -> (String, String) {
     let text = format!(
         "Все задачи влиты и проверены, а ревью нашло дефекты. Каждый сначала докажите сами. Настоящий исправьте вместе с тестом, который без исправления падает. Неверный оставьте и запишите комментарием `DECISION:` почему: ревью это прочтёт.\n\n\
-         Если такую ошибку может поймать линтер проекта, добавьте правило, а в его сообщении скажите, как исправить: следующая сессия её не повторит.\n\n{}",
+         Если такую ошибку может поймать линтер проекта, добавьте правило, а в его сообщении скажите, как исправить: следующая сессия её не повторит.\n\n\
+         ## Acceptance criteria\n\n\
+         - [ ] Каждый дефект либо исправлен вместе с тестом, который без исправления падает, либо оставлен с комментарием `DECISION:`\n\n\
+         ## Дефекты\n\n{}",
         points(findings)
     );
     ("Исправить замечания ревью".into(), text)
@@ -126,7 +130,10 @@ pub fn defects(findings: &[Finding]) -> (String, String) {
 /// Название и текст задачи о слиянии с основной веткой.
 pub fn conflict(base: &str, files: &str) -> (String, String) {
     let text = format!(
-        "Общая ветка не сливается с `{base}`. В своей рабочей копии выполните `git merge {base}`, разрешите конфликты, сохранив смысл обеих сторон, и закоммитьте. Запустите тесты этих файлов.\n\nФайлы:\n{files}"
+        "Общая ветка не сливается с `{base}`. В своей рабочей копии выполните `git merge {base}`, разрешите конфликты, сохранив смысл обеих сторон, и закоммитьте. Запустите тесты этих файлов.\n\n\
+         ## Acceptance criteria\n\n\
+         - [ ] `git merge-base --is-ancestor {base} HEAD` в рабочей копии задачи заканчивается с кодом 0\n\
+         - [ ] Тесты файлов из списка ниже проходят\n\nФайлы:\n{files}"
     );
     (format!("Слить {base} в общую ветку"), text)
 }
@@ -258,10 +265,15 @@ pub fn whole(code: i32, log: &str) -> String {
          139 — он упал сам). Затем запустить те же упавшие тесты на ветке, от которой начат эпик. Падают там так же — значит, эпик их не ломал: \
          здесь их не чинить, а записать комментарий `QUESTION:` со списком этих тестов и советом завести на них отдельную задачу, и закончить. \
          Иначе исправить причину. Запускать только упавшие проверки: весь прогон очередь повторит сама. \
-         Если устарело само ожидание теста, исправить тест и записать `DECISION:` почему.",
+         Если устарело само ожидание теста, исправить тест и записать `DECISION:` почему.\n\n\
+         ## Acceptance criteria\n\n\
+         - [ ] Каждая упавшая в этом прогоне проверка проходит, а если она падает и на ветке, от которой начат эпик, — названа в комментарии `QUESTION:`",
         crate::ending::SCRIPT
     )
 }
+
+/// Пометка задачи, в которой не сказано, что значит «готово».
+pub const NO_CRITERIA: &str = "нет критериев приёмки";
 
 /// Почему задача отложена.
 pub fn trouble(why: &Why) -> String {
@@ -281,6 +293,7 @@ pub fn trouble(why: &Why) -> String {
             format!("потрачено {} токенов, больше потолка", self::tokens(*tokens))
         }
         Why::Cost { micros, .. } => format!("стоит уже ${:.2}, больше потолка", dollars(*micros)),
+        Why::NoCriteria => NO_CRITERIA.into(),
         Why::HasSession => "у неё уже есть сессия не из очереди".into(),
         Why::Check { flaw, repeated } => {
             let again = if *repeated { "та же ошибка второй раз подряд, " } else { "" };
@@ -393,6 +406,7 @@ pub fn parked(p: &Parked) -> String {
             };
             format!("{what}\n  {again}: bdvr retry {id}, сказать агенту, что делать: bdvr answer {id} \"…\"")
         }
+        Why::NoCriteria => format!("{what}: допишите их или верните как есть — bdvr retry {id}"),
         Why::HasSession => format!("{what}. Начать новую: bdvr retry {id}"),
         Why::Launches | Why::NotLaunched { .. } | Why::Broken | Why::NoAccess => {
             format!("{what}. Вернуть: bdvr retry {id}")
@@ -771,6 +785,19 @@ fn criteria(n: usize) -> String {
         _ => "критериев",
     };
     format!("{n} {word}")
+}
+
+/// Описание отложенной задачи о давнем дефекте, который ревью нашло по дороге.
+pub fn old_defect(f: &Finding) -> String {
+    format!(
+        "{}\n\n{}\n\n{}\n\n## Acceptance criteria\n\n- [ ] Дефект исправлен вместе с тестом, который без исправления падает",
+        f.place, f.what, f.example
+    )
+}
+
+/// Пометка о критериях для списка задач: их нет или слишком много.
+pub fn sizing(is: &Issue) -> Option<String> {
+    if rate::unspecified(is) { Some(NO_CRITERIA.into()) } else { rate::oversized(is).map(oversized) }
 }
 
 /// Пометка задачи, в которой критериев больше, чем помещается в одну сессию.

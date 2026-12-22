@@ -17,7 +17,7 @@ struct Stand {
 /// заканчивают сразу.
 const BD: &str = r#"#!/bin/sh
 case "$1" in create) echo "$*" >> "$STAND/written"
-  case "$*" in *--parent=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple","group:rel"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
+  case "$*" in *--parent=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple","group:rel"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
 close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2; exit 1; }
@@ -144,6 +144,12 @@ fi
 echo "backgrounded · $sid · $id"
 "#;
 
+/// Дописывает критерии каждой задаче, у которой их нет.
+fn specified(tasks: &str) -> String {
+    const HAVE: &str = r#"{"acceptance_criteria":"x","id""#;
+    tasks.replace(HAVE, r#"{"id""#).replace(r#"{"id""#, HAVE)
+}
+
 impl Stand {
     fn new(name: &str) -> Self {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -164,7 +170,7 @@ impl Stand {
         let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
 {"id":"shop-2","status":"open","title":"API","labels":["group:rel"],
  "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#;
-        fs::write(root.join("tasks.json"), tasks).unwrap();
+        fs::write(root.join("tasks.json"), specified(tasks)).unwrap();
         fs::write(root.join("agents.json"), "[]").unwrap();
         let s = Self { root };
         for args in [
@@ -184,6 +190,8 @@ impl Stand {
     }
 
     fn file(&self, name: &str, body: &str) {
+        // Без критериев приёмки очередь задачу не начнёт; о них — свои тесты.
+        let body = if name == "tasks.json" { specified(body) } else { body.to_owned() };
         fs::write(self.root.join(name), body).unwrap();
     }
 
@@ -303,7 +311,7 @@ fn runs_the_group_to_the_end() {
     assert!(log.contains("ревью: дефектов 1, $1.25") && log.contains("заведена shop-7: Исправить замечания"), "{log}");
     assert!(log.contains("отложен в shop-9: b:1: давнее"), "{log}");
     let looks = fs::read_to_string(s.root.join("looks")).unwrap();
-    assert!(looks.contains("shop-2: API\n</task-") && looks.contains("+shop-2"), "{looks}");
+    assert!(looks.contains("shop-2: API\n") && looks.contains("</task-") && looks.contains("+shop-2"), "{looks}");
     assert!(looks.contains("reviewed before") && looks.contains("/.claude/worktrees/rel-final\n"), "{looks}");
     let args = fs::read_to_string(s.root.join("look-args")).unwrap();
     for flags in [
@@ -1318,4 +1326,26 @@ fn a_task_over_the_token_limit_waits_for_a_person_and_the_limit_is_remembered() 
     assert!(s.run(&["retry", "1"]).status.success());
     let more = text(&s.run(&["resume"]));
     assert!(more.contains("сессия sshop-1 продолжена") && !more.contains("больше потолка"), "{more}");
+}
+
+#[test]
+fn a_task_without_criteria_is_named_before_the_start_and_waits_for_a_person() {
+    let s = Stand::new("no_criteria");
+    let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["group:rel"],"acceptance_criteria":"работает"}]"#;
+    fs::write(s.root.join("tasks.json"), tasks).unwrap();
+    let next = text(&s.run(&["next", "--group", "rel"]));
+    let mark = "нет критериев приёмки";
+    assert!(next.lines().any(|l| l.contains("shop-1") && l.ends_with(mark)), "{next}");
+    assert_eq!(next.matches(mark).count(), 1, "{next}");
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains(&format!("shop-1: {mark}")) && dry.contains("/bdvr-implement shop-2"), "{dry}");
+
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["log"], "shop-2: сделана");
+    assert!(!s.calls().iter().any(|c| c.iter().any(|a| a.contains("shop-1"))), "на неё ничего не потрачено");
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains(&format!("{mark}: допишите их или верните как есть — bdvr retry shop-1")), "{log}");
+    assert!(s.run(&["retry", "shop-1"]).status.success());
+    assert_eq!(queue.wait().unwrap().code(), Some(0), "{}", text(&s.run(&["log"])));
 }

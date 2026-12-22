@@ -4,6 +4,7 @@ mod ui;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -34,9 +35,10 @@ use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::proc;
 use bdvr::rate::{self, Level, Rated};
+use bdvr::report::{self, Report};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
-use bdvr::setup::{self, Report};
+use bdvr::setup;
 use bdvr::study;
 use bdvr::words::{self, dollars};
 use bdvr::work::{self, Range, Work};
@@ -214,6 +216,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Сдать итог задачи: JSON со стандартного ввода, его зовёт сама сессия
+    ///
+    /// Поля: status (ready или question), changed, verified, not_verified — списки строк, question —
+    /// текст вопроса. Неверный отчёт не сохраняется, код возврата 1.
+    Report { issue: String },
     /// Убрать из develop одну влитую задачу: один коммит, остальные задачи остаются
     ///
     /// Перед этим на результате проходит .bdv/check. Задача открывается снова с меткой ready-for-human.
@@ -567,6 +574,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None => show_spend(&board, &claude)?,
             }
         }
+        Command::Report { issue } => {
+            // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
+            let main = if project.join(".git").is_file() { main_tree(&project) } else { project };
+            return hand_in(&root, &main, &issue);
+        }
         Command::Revert { issue, base } => return undo(&root, &project, &issue, &base),
         Command::Drop { issue } => {
             let board = Board::open(&root, &project)?;
@@ -778,6 +790,41 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
 fn find(project: &Path, issue: &str) -> Result<String> {
     let forest = Forest::new(bd::list(project)?);
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
+}
+
+/// `bdvr report`: отвечает агенту, поэтому по-английски.
+fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCode> {
+    let text = io::read_to_string(io::stdin()).context("cannot read the report from stdin")?;
+    let report = match report::parse(&text, Timestamp::now()) {
+        Ok(report) => report,
+        Err(e) => {
+            eprintln!("the report is not saved: {e}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let id = find(project, issue)?;
+    let board = Board::open(root, project)?;
+    let queue = board.queue()?;
+    // Отложенную сессию человек мог продолжить сам: очередь ждёт её и дальше.
+    let led = queue.is_some_and(|q| q.job(&id).is_some() || q.parked.iter().any(|p| p.issue == id));
+    if !led {
+        eprintln!("the report is not saved: no queue is working on {id} now");
+        return Ok(ExitCode::FAILURE);
+    }
+    // Вопрос живёт в комментариях задачи: там его видят человек, экран и ответ на него.
+    if report.status == report::Status::Question && bd::question(project, &id)?.as_ref() != Some(&report.question) {
+        bd::ask(project, &id, &report.question)?;
+    }
+    board.put(&report::note(&id), &report)?;
+    println!("the report on {id} is saved: end your turn");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Отчёт задачи, если он сдан последней её сессией.
+fn handed_in(board: &Board, issue: &str) -> Result<Option<Report>> {
+    let began = board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| r.issue == issue && !r.side()).map(|r| r.started);
+    let report: Option<Report> = board.note(&report::note(issue))?;
+    Ok(report.filter(|r| began.is_none_or(|at| r.at >= at)))
 }
 
 /// `bdvr revert`: сначала ветка, потом доска и `bd`. Очередь может идти: ветку сдвигают, только
@@ -1024,7 +1071,10 @@ fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
         let about = e.issue.filter(|_| issue.is_none()).map(|i| format!("{i}: ")).unwrap_or_default();
         println!("{at}  {about}{}", plain(&e.text));
     }
-    if let Some(run) = board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue && !r.side())
+    if let Some(report) = issue.map(|id| handed_in(board, id)).transpose()?.flatten() {
+        println!("\nАгент в конце: {}", plain(&report.text()));
+    } else if let Some(run) =
+        board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue && !r.side())
         && !run.total.report.is_empty()
     {
         println!("\nАгент в конце: {}", plain(&run.total.report));
@@ -1685,7 +1735,8 @@ impl Real {
             self.say(Some(issue), &words::done(time, &sum));
         }
         let last = own.iter().rfind(|r| session.map_or(!r.total.report.is_empty(), |s| r.session == s));
-        let report = last.map(|r| r.total.report.clone()).unwrap_or_default();
+        let said = last.map(|r| r.total.report.clone()).unwrap_or_default();
+        let report = handed_in(&self.board, issue)?.map_or(said, |r| r.text());
         // Очередь убили между закрытием задачи и уборкой: влитое убирается сейчас.
         if let Some(w) = self.work.clone().filter(|w| w.dir(issue).exists() && w.landed(issue).unwrap_or(false)) {
             let copy = w.dir(issue);
@@ -1993,7 +2044,9 @@ impl World for Real {
         let range = tips.as_ref().map(|t| (t.into.as_str(), t.task.as_str()));
         // Журнал мог ещё не читаться; после `retire` его уже не будет.
         self.pulse(old);
-        let handed = self.journals.get(old).is_some_and(|(_, journal)| journal.handed());
+        let ready = |r: Report| r.status == report::Status::Ready;
+        let handed = self.journals.get(old).is_some_and(|(_, journal)| journal.handed())
+            || handed_in(&self.board, &is.id)?.is_some_and(ready);
         let prompt = format!("{}\n\n{}", self.prompt(is), words::renew(&is.id, range, words, flaw, handed));
         // Метку мог снять агент: новая сессия не слабее прежней.
         let level = Level::of(is).max(self.begun(&is.id));
@@ -2168,6 +2221,11 @@ impl World for Real {
         bd::question(&self.claude.project, issue)
     }
 
+    fn report(&mut self, issue: &str) -> Option<Report> {
+        // Не прочиталось — остаётся слово READY в журнале.
+        self.board.note(&report::note(issue)).ok().flatten()
+    }
+
     fn answer(&mut self, issue: &str, text: &str) -> Result<()> {
         bd::answer(&self.claude.project, issue, text)
     }
@@ -2236,7 +2294,7 @@ impl World for Real {
     }
 }
 
-fn show_setup(report: &Report) {
+fn show_setup(report: &setup::Report) {
     for l in &report.loaded {
         println!("{:>5} строк {:>6} знаков  {}", l.lines, l.chars, l.path);
     }
@@ -2264,7 +2322,7 @@ fn apply_setup(
     project: &Path,
     account: &Path,
     main_account: bool,
-    report: &Report,
+    report: &setup::Report,
     model: &str,
     budget: f64,
 ) -> Result<ExitCode> {
@@ -2302,7 +2360,7 @@ fn apply_setup(
 }
 
 /// Проверка проекта и компьютера одним отчётом.
-fn setup_report(project: &Path, account: &Path) -> Report {
+fn setup_report(project: &Path, account: &Path) -> setup::Report {
     let mut report = setup::check(project);
     report.findings.extend(setup::environment(account));
     report.findings.sort_by_key(|f| f.level);

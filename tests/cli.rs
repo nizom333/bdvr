@@ -101,7 +101,7 @@ first=$(printf '%s\n' "$last" | head -1); id=${first##* }; sid=s$id
 ready='\nREADY'
 if [ "$2" = --resume ]; then sid=$(basename "$3" -full); id=${sid#?}; fi
 # Конец хода и READY знает только хук из настроек: в журнале их нет.
-[ -e "$STAND/hooked" ] && ready=' без слова'
+[ -e "$STAND/hooked" ] || [ -e "$STAND/wordless" ] && ready=' без слова'
 if [ -e "$STAND/lazy" ]; then ready=; else
   # Агент снимает с задачи метки сложности и риска.
   sed -i.bak "/\"id\":\"$id\"/s/\"complexity:hard\",//;/\"id\":\"$id\"/s/\"risk:high\",//" "$STAND/tasks.json"
@@ -1383,7 +1383,8 @@ fn a_check_that_blinks_the_third_time_is_put_off_as_one_task() {
     let task = |n: u32| format!(r#"{{"id":"shop-{n}","status":"open","title":"Схема","labels":["group:rel"]}}"#);
     s.file("tasks.json", &format!("[{}]", [1, 2, 3, 4].map(task).join(",")));
     s.file("looked", "");
-    let check = "[ -e \"$STAND/seen-$BDV_TASK\" ] && exit 0\ntouch \"$STAND/seen-$BDV_TASK\"; echo FAIL cart_sum; exit 1\n";
+    let check =
+        "[ -e \"$STAND/seen-$BDV_TASK\" ] && exit 0\ntouch \"$STAND/seen-$BDV_TASK\"; echo FAIL cart_sum; exit 1\n";
     s.file("project/.bdv/check", check);
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
@@ -1393,4 +1394,42 @@ fn a_check_that_blinks_the_third_time_is_put_off_as_one_task() {
     let written = fs::read_to_string(s.root.join("written")).unwrap();
     assert_eq!(written.matches("--title=Нестабильная проверка").count(), 1, "{written}");
     assert!(written.contains("defer shop-9"), "{written}");
+}
+
+#[test]
+fn the_report_of_a_session_is_checked_and_starts_the_merge() {
+    let s = Stand::new("report");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("looked", "");
+    s.file("wordless", "");
+    // Команду зовёт сессия из рабочей копии задачи.
+    let report = |json: &str| {
+        s.file("report.json", json);
+        let mut c = s.command(&["report", "shop-1"]);
+        let copy = s.root.join("project/.claude/worktrees/shop-1");
+        if copy.exists() {
+            c.current_dir(copy);
+        }
+        c.stdin(fs::File::open(s.root.join("report.json")).unwrap()).output().unwrap()
+    };
+    let good = r#"{"status":"ready","changed":["скидка в cart.rs"],"verified":["make test"],"not_verified":[]}"#;
+    let early = report(good);
+    assert!(
+        early.status.code() == Some(1) && text(&early).contains("no queue is working on shop-1"),
+        "{}",
+        text(&early)
+    );
+
+    assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
+    s.until(&["log"], "сессия sshop-1 запущена");
+    let bad = report(r#"{"status":"ready","changed":"скидка"}"#);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(text(&bad).contains("changed: expected a list of strings"), "{}", text(&bad));
+    assert!(!text(&s.run(&["log", "shop-1"])).contains("Агент в конце: ## Changed"));
+    let saved = report(good);
+    assert_eq!(saved.status.code(), Some(0), "{}", text(&saved));
+    s.until(&["status"], "очереди нет");
+    let log = text(&s.run(&["log", "shop-1"]));
+    assert!(log.contains("влита в rel-integration"), "{log}");
+    assert!(log.contains("## Changed\n- скидка в cart.rs\n\n## Verified\n- make test"), "{log}");
 }

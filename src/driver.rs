@@ -15,6 +15,7 @@ use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
 use crate::model::Issue;
 use crate::pace::Limits;
+use crate::report::Report;
 use crate::words;
 
 const TICK: Duration = Duration::from_secs(2);
@@ -49,6 +50,8 @@ pub trait World {
     fn costs(&mut self) -> Result<HashMap<String, Vec<(String, Cost)>>>;
     /// Вопрос задачи, на который не ответили.
     fn question(&mut self, issue: &str) -> Result<Option<String>>;
+    /// Последний отчёт задачи, сданный командой `bdvr report`.
+    fn report(&mut self, issue: &str) -> Option<Report>;
     /// Записать ответ человека к задаче.
     fn answer(&mut self, issue: &str, text: &str) -> Result<()>;
     /// Поручения человека, которые ещё не выполнены.
@@ -795,6 +798,16 @@ impl Eyes {
         let closed = begun.filter(|id| self.forest.get(id).is_some_and(Issue::closed));
         // Git не ответил — считаем, что код не дошёл: лучше лишний раз спросить.
         let unmerged = closed.filter(|id| !world.landed(id).unwrap_or(false)).cloned().collect();
+        let mut pulses = self.pulses.clone();
+        let jobs = queue.jobs.iter().map(|j| (&j.issue, j.session.as_ref()));
+        let rest = queue.parked.iter().map(|p| (&p.issue, p.session.as_ref()));
+        for (issue, session) in jobs.chain(rest).chain(self.former.iter().map(|(id, (s, _))| (id, Some(s)))) {
+            if let Some(pulse) = session.and_then(|s| pulses.get_mut(s))
+                && let Some(report) = world.report(issue)
+            {
+                pulse.hear(&report);
+            }
+        }
         let waits = self.guards.iter().filter(|(_, g)| **g != Guard::Late);
         View {
             forest: &self.forest,
@@ -811,7 +824,7 @@ impl Eyes {
             idle: idle.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             alone: opt.alone,
             unmerged,
-            pulses: self.pulses.clone(),
+            pulses,
             former: self.former.clone(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             awake: self.awake,

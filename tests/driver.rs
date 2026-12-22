@@ -14,6 +14,7 @@ use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
+use bdvr::report::{Report, Status as Handed};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -99,6 +100,8 @@ struct Fake {
     former: HashMap<String, (String, Timestamp)>,
     /// Что доска помнит о сессиях задач.
     costs: HashMap<String, Vec<(String, Cost)>>,
+    /// Отчёты, сданные командой.
+    reports: HashMap<String, Report>,
     /// Журнал каждой сессии вместо того, что даёт её план.
     keep: Option<Pulse>,
 }
@@ -131,6 +134,7 @@ impl Fake {
             demands: Vec::new(),
             finished: Vec::new(),
             pulses: HashMap::new(),
+            reports: HashMap::new(),
             questions: HashMap::new(),
             answers: Vec::new(),
             words: Vec::new(),
@@ -200,6 +204,7 @@ impl Fake {
                             context: 157_000,
                             ready: true,
                             ended: true,
+                            told: None,
                         },
                     );
                 }
@@ -212,6 +217,7 @@ impl Fake {
                         context: 157_000,
                         ready: true,
                         ended: true,
+                        told: None,
                     };
                     self.pulses.entry(agent.id.clone()).or_insert(ended);
                 }
@@ -227,6 +233,7 @@ impl Fake {
                         context: 157_000,
                         ready: false,
                         ended: false,
+                        told: None,
                     };
                     self.pulses.entry(agent.id.clone()).or_insert(cut);
                 }
@@ -247,6 +254,9 @@ impl Fake {
 }
 
 impl World for Fake {
+    fn report(&mut self, issue: &str) -> Option<Report> {
+        self.reports.get(issue).cloned()
+    }
     /// Каждая запущенная сессия стоит доллар.
     fn spent(&mut self, _: Timestamp) -> Result<u64> {
         if self.spent_fails {
@@ -309,6 +319,7 @@ impl World for Fake {
                     context: 157_000,
                     ready: false,
                     ended: false,
+                    told: None,
                 },
             );
         }
@@ -920,6 +931,7 @@ fn sessions_the_board_remembers_count_towards_the_limit_of_the_task() {
         context: 0,
         ready: false,
         ended: false,
+        told: None,
     };
     w.keep = Some(spent(6_000_000));
     let (out, q) = w.run(1);
@@ -928,4 +940,49 @@ fn sessions_the_board_remembers_count_towards_the_limit_of_the_task() {
     assert_eq!(q.parked("t-0").map(|p| &p.why), Some(&why));
     assert!(w.said.iter().any(|s| s.contains("потрачено 21,0 млн токенов, больше потолка")), "{:?}", w.said);
     assert_eq!(w.retired, ["s0"], "сессия остановлена");
+}
+
+/// Отчёт, сданный через `secs` секунд после начала.
+fn handed(secs: i64, status: Handed) -> Report {
+    let at = "2026-12-19T12:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_secs(secs);
+    Report { at, status, changed: vec![], verified: vec![], not_verified: vec![], question: String::new() }
+}
+
+/// Сессия, которая закончила ход в `last`, начатый в `told`, без слова READY или с ним.
+fn quiet(last: i64, told: i64, ready: bool) -> Pulse {
+    let at = |secs| handed(secs, Handed::Ready).at;
+    let told = Some(at(told));
+    Pulse { last: at(last), halt: None, micros: 0, tokens: 0, context: 0, ready, ended: true, told }
+}
+
+#[test]
+fn a_report_hands_the_work_in_without_the_word_ready() {
+    let mut w = Fake::new(&[Plan::NeverCloses]);
+    w.keep = Some(quiet(30, 1, false));
+    w.reports.insert("t-0".into(), handed(20, Handed::Ready));
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert_eq!((w.checks, w.wakes), (1, 0));
+}
+
+#[test]
+fn a_report_of_an_earlier_turn_does_not_count() {
+    let mut w = Fake::new(&[Plan::NeverCloses]);
+    // Работу вернули на 25-й секунде, а отчёт — о прежней.
+    w.keep = Some(quiet(30, 25, false));
+    w.reports.insert("t-0".into(), handed(20, Handed::Ready));
+    let (out, _) = w.run(1);
+    assert_eq!(out, Outcome::Paused);
+    assert_eq!((w.checks, w.wakes), (0, MAX_NUDGES as usize));
+}
+
+#[test]
+fn a_question_in_the_report_waits_for_a_person_even_with_ready() {
+    let mut w = Fake::new(&[Plan::NeverCloses]);
+    w.keep = Some(quiet(30, 1, true));
+    w.reports.insert("t-0".into(), handed(20, Handed::Question));
+    w.questions.insert("t-0".into(), "синий?".into());
+    w.demands = vec![(600, Demand::Pause)];
+    let (_, q) = w.run(1);
+    assert_eq!(q.parked("t-0").map(|p| &p.why), Some(&Why::Question { text: "синий?".into() }));
+    assert_eq!(w.checks, 0);
 }

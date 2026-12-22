@@ -14,6 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::report::{Report, Status};
 use crate::stop::Mark;
 use crate::study::{self, Cause, Edited, Output, Part, Study, Tool, Turn};
 use crate::{pace, price, words};
@@ -139,6 +140,17 @@ pub struct Pulse {
     pub ready: bool,
     /// Ход закончен: по отметке хука или по последней записи журнала.
     pub ended: bool,
+    /// Когда сессии в последний раз что-то сказали: с этого начался нынешний ход.
+    pub told: Option<Timestamp>,
+}
+
+impl Pulse {
+    /// Учитывает отчёт задачи, если он сдан в этом ходу: он точнее слова READY в тексте.
+    pub fn hear(&mut self, report: &Report) {
+        if self.told.is_none_or(|told| report.at >= told) {
+            self.ready = report.status == Status::Ready;
+        }
+    }
 }
 
 /// Слова агента и вызовы инструментов, которые шли за ними.
@@ -227,6 +239,8 @@ pub struct Journal {
     ended: bool,
     /// Последние слова человека или модели.
     spoke: Option<Timestamp>,
+    /// То же, что `Pulse::told`.
+    told: Option<Timestamp>,
 }
 
 /// Последняя строка отчёта, которой сессия объявляет работу готовой. Без неё замолчавшая на
@@ -336,12 +350,15 @@ impl Journal {
             self.noted = notice && (self.ready || self.noted);
             // Прежнее «готово» было о прежней работе.
             self.ready = false;
+            if !notice {
+                self.told = Some(at);
+            }
         }
         // Отказ API — не ответ на уведомление.
         self.noted &= r["isApiErrorMessage"] != true;
         for part in message["content"].as_array().into_iter().flatten() {
             match part["type"].as_str() {
-                Some("text") if r["type"] == "user" => self.ready = false,
+                Some("text") if r["type"] == "user" => (self.ready, self.told) = (false, Some(at)),
                 Some("text") if r["type"] == "assistant" => {
                     let text = part["text"].as_str().unwrap_or_default().trim();
                     if !text.is_empty() {
@@ -510,6 +527,7 @@ impl Journal {
             context: self.context(),
             ready: self.ready,
             ended: self.ended,
+            told: self.told,
         })
     }
 

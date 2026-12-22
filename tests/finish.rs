@@ -1598,10 +1598,7 @@ fn a_killed_or_stopped_whole_run_is_not_repeated() {
     assert_eq!(p.runs(), 1);
 
     // Остановили, пока шёл повтор.
-    let p = Project::counted(
-        "true",
-        "[ -e \"$0.n\" ] && sleep 60; echo x > \"$0.n\"; exit 1",
-    );
+    let p = Project::counted("true", "[ -e \"$0.n\" ] && sleep 60; echo x > \"$0.n\"; exit 1");
     let ending = p.ending(&["t-1"]);
     let (stop, runs) = (ending.stop.clone(), p.dir.path().join("runs"));
     let halt = std::thread::spawn(move || {

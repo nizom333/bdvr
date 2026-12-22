@@ -12,16 +12,8 @@ The session rule in the system prompt says where to work and how to finish, and 
 
 1. **Find.** `bd show <id>` and its parent. Open what `Where to look` names; go outwards only when the work needs it. No such section: `grep -n` a name from the task. Go on when you can name the files you will change and the example you follow.
 2. **Build.** Where behaviour changes, first a failing test through the public interface, its expected value taken from the task. If the task contradicts the code, trust the code and record the decision.
-3. **Check.** Every acceptance criterion needs a command whose output shows it, awkward cases included (empty, repeated, someone else's access). Where the task changes something that runs (a command, a page, an endpoint), run it and look: passing tests are not enough. The same failure three times: stop and record a `QUESTION:` comment. The task's acceptance checks were written before your code: do not read or edit them.
-4. **Hand over.** If the next task needs to know something the code does not show: `bd update <next id> --append-notes "Where to look: <1-3 lines>"`. End with this report, 1-3 lines under each heading:
-
-```markdown
-## Changed
-## Verified
-<what you ran and saw pass>
-## Not verified
-## Needs a decision
-```
+3. **Check.** Every acceptance criterion needs a command whose output shows it, awkward cases included (empty, repeated, someone else's access). Where the task changes something that runs (a command, a page, an endpoint), run it and look: passing tests are not enough. The same failure three times: stop and ask, as the session rule says. The task's acceptance checks were written before your code: do not read or edit them.
+4. **Hand over.** If the next task needs to know something the code does not show: `bd update <next id> --append-notes "Where to look: <1-3 lines>"`. End with the report your session rule asks for, 1-3 short lines per field: what changed, what you ran and saw pass, what you did not verify. No rule: the same as text.
 
 ## Running commands
 

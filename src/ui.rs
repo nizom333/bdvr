@@ -12,6 +12,7 @@ use bdvr::board::{Board, Demand};
 use bdvr::claude::{self, Claude};
 use bdvr::forest::Forest;
 use bdvr::journal::Journal;
+use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::tree;
 use bdvr::{accept, bd};
@@ -156,6 +157,14 @@ fn read_board(
     let (queue, running) = (board.queue()?, board.running());
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
+    let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
+    let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
+    let mut reports = HashMap::new();
+    for id in ids {
+        if let Some(report) = board.note(&report::note(id))? {
+            reports.insert(id.clone(), report);
+        }
+    }
     let sessions: Vec<String> = queue
         .iter()
         .flat_map(|q| {
@@ -178,6 +187,7 @@ fn read_board(
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running) = (now, today, queue, running);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
+    s.reports = reports;
     Ok(())
 }
 

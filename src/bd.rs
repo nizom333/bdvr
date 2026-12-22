@@ -59,6 +59,11 @@ pub fn reopen(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["reopen", issue]).map(drop)
 }
 
+/// Записывает вопрос сессии к задаче.
+pub fn ask(project: &Path, issue: &str, text: &str) -> Result<()> {
+    comment(project, issue, &format!("{QUESTION} {text}"))
+}
+
 pub fn comment(project: &Path, issue: &str, text: &str) -> Result<()> {
     bd(project, &["comments", "add", issue, text]).map(drop)
 }

@@ -25,6 +25,7 @@ use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::pace::{Limits, SLACK, STALE};
 use crate::page;
 use crate::rate::{self, Level};
+use crate::report::Report;
 use crate::tree::{self, Node, View};
 use crate::words::{self, dollars};
 
@@ -67,6 +68,8 @@ pub struct Shot {
     pub spent_by: HashMap<String, u64>,
     /// Сколько приёмочных проверок у задачи.
     pub checks: HashMap<String, usize>,
+    /// Последний отчёт каждой задачи очереди.
+    pub reports: HashMap<String, Report>,
     /// Комментарии задачи, выбранной в дереве.
     pub comments: Option<(String, Vec<String>)>,
     /// Какую задачу смотрят в дереве: её комментарии и читать.
@@ -1032,6 +1035,11 @@ fn asked(shot: &Shot, row: &Row, need: &Need, width: usize) -> Vec<Line<'static>
 
 /// Чем сессия закончила: по журналу, а без него — итог на доске.
 fn last_words(shot: &Shot, row: &Row) -> Option<(Timestamp, String)> {
+    // Отчёт прежней работы у открытой заново задачи — уже не о ней.
+    let began = shot.runs.iter().rfind(|r| r.issue == row.issue && !r.side()).map(|r| r.started);
+    if let Some(report) = shot.reports.get(&row.issue).filter(|r| began.is_none_or(|at| r.at >= at)) {
+        return Some((report.at, report.text()));
+    }
     if let Some(j) = shot.journal(&row.issue) {
         return Some((j.steps().last()?.at, j.report()));
     }

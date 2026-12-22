@@ -1,0 +1,134 @@
+//! Итог сессии: JSON, который она сдаёт командой `bdvr report`. Схему ответа Claude Code проверяет
+//! только у `--print`, фоновой сессии её не дать, поэтому форму проверяет сама программа.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Ready,
+    Question,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// Когда сдан: относится к одному ходу, следующие слова сессии его отменяют.
+    pub at: Timestamp,
+    pub status: Status,
+    pub changed: Vec<String>,
+    pub verified: Vec<String>,
+    pub not_verified: Vec<String>,
+    /// Пусто у готовой работы.
+    pub question: String,
+}
+
+/// Запись доски: последний отчёт задачи.
+pub fn note(issue: &str) -> String {
+    format!("report {issue}")
+}
+
+const LISTS: [&str; 3] = ["changed", "verified", "not_verified"];
+
+/// Отчёт из JSON или что в нём не так: поле и что ожидалось. Читает это агент, поэтому по-английски.
+pub fn parse(text: &str, at: Timestamp) -> Result<Report, String> {
+    let value: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+    let Value::Object(mut all) = value else { return Err(format!("expected a JSON object, got {}", kind(&value))) };
+    let status = match all.remove("status") {
+        Some(Value::String(s)) if s == "ready" => Status::Ready,
+        Some(Value::String(s)) if s == "question" => Status::Question,
+        got => return Err(wrong("status", "\"ready\" or \"question\"", got.as_ref())),
+    };
+    let [changed, verified, not_verified] = LISTS.map(|name| list(&mut all, name));
+    let (changed, verified, not_verified) = (changed?, verified?, not_verified?);
+    let question = match (status, all.remove("question")) {
+        (Status::Ready, None | Some(Value::Null)) => String::new(),
+        (Status::Ready, Some(Value::String(s))) if s.trim().is_empty() => String::new(),
+        (Status::Ready, got) => return Err(wrong("question", "no question when status is \"ready\"", got.as_ref())),
+        (Status::Question, Some(Value::String(s))) if !s.trim().is_empty() => s.trim().to_owned(),
+        (Status::Question, got) => return Err(wrong("question", "the text of the question", got.as_ref())),
+    };
+    if let Some(name) = all.keys().next() {
+        return Err(format!("{name}: unknown field; expected only status, {}, question", LISTS.join(", ")));
+    }
+    Ok(Report { at, status, changed, verified, not_verified, question })
+}
+
+fn list(all: &mut Map<String, Value>, name: &str) -> Result<Vec<String>, String> {
+    const WANT: &str = "a list of strings, [] if there is nothing";
+    let got = all.remove(name);
+    let Some(Value::Array(items)) = &got else { return Err(wrong(name, WANT, got.as_ref())) };
+    let line = |v: &Value| v.as_str().map(|s| s.trim().to_owned()).ok_or_else(|| wrong(name, WANT, Some(v)));
+    items.iter().map(line).filter(|l| l.as_ref().map_or(true, |s| !s.is_empty())).collect()
+}
+
+fn wrong(name: &str, want: &str, got: Option<&Value>) -> String {
+    let got = match got {
+        None => "nothing".to_owned(),
+        Some(Value::String(s)) => format!("\"{}\"", s.chars().take(60).collect::<String>()),
+        Some(v) => kind(v).to_owned(),
+    };
+    format!("{name}: expected {want}, got {got}")
+}
+
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
+impl Report {
+    /// Теми же разделами, какими сессия писала отчёт раньше: их понимают экран и записка
+    /// следующей задаче.
+    pub fn text(&self) -> String {
+        let question = Some(self.question.clone()).filter(|q| !q.is_empty());
+        let parts = [
+            ("Changed", self.changed.clone()),
+            ("Verified", self.verified.clone()),
+            ("Not verified", self.not_verified.clone()),
+            ("Needs a decision", question.into_iter().collect()),
+        ];
+        let part = |(name, lines): &(&str, Vec<String>)| {
+            format!("## {name}\n{}", lines.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"))
+        };
+        parts.iter().filter(|(_, lines)| !lines.is_empty()).map(part).collect::<Vec<_>>().join("\n\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_report_names_the_field_and_what_was_expected() {
+        let at = Timestamp::UNIX_EPOCH;
+        let lists = r#""changed":["a"],"verified":[" "],"not_verified":[]"#;
+        let ready = parse(&format!(r#"{{"status":"ready",{lists}}}"#), at).unwrap();
+        assert_eq!((ready.changed.len(), ready.verified.len()), (1, 0));
+        assert_eq!(ready.text(), "## Changed\n- a");
+        let asks = parse(&format!(r#"{{"status":"question",{lists},"question":"синий?"}}"#), at).unwrap();
+        assert!(asks.text().ends_with("## Needs a decision\n- синий?"));
+        for (text, says) in [
+            ("готово".to_owned(), "not JSON"),
+            ("[]".to_owned(), "expected a JSON object, got a list"),
+            (format!("{{{lists}}}"), "status: expected \"ready\" or \"question\", got nothing"),
+            (format!(r#"{{"status":"done",{lists}}}"#), "status: expected \"ready\" or \"question\", got \"done\""),
+            (r#"{"status":"ready","changed":"a"}"#.to_owned(), "changed: expected a list of strings"),
+            (r#"{"status":"ready","changed":[1]}"#.to_owned(), "changed: expected a list of strings"),
+            (r#"{"status":"ready","changed":[]}"#.to_owned(), "verified: expected a list of strings"),
+            (format!(r#"{{"status":"question",{lists},"question":" "}}"#), "question: expected the text"),
+            (format!(r#"{{"status":"question",{lists}}}"#), "question: expected the text of the question, got nothing"),
+            (format!(r#"{{"status":"ready",{lists},"question":"а?"}}"#), "question: expected no question"),
+            (format!(r#"{{"status":"ready",{lists},"tests":1}}"#), "tests: unknown field"),
+        ] {
+            let said = parse(&text, at).unwrap_err();
+            assert!(said.starts_with(says), "{text}: {said}");
+        }
+    }
+}

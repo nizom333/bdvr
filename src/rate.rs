@@ -60,7 +60,7 @@ pub enum Level {
 }
 
 impl Level {
-    const ALL: [Self; 3] = [Self::Simple, Self::Medium, Self::Hard];
+    pub const ALL: [Self; 3] = [Self::Simple, Self::Medium, Self::Hard];
 
     /// Уровень из метки задачи.
     pub fn of(is: &Issue) -> Option<Self> {

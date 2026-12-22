@@ -53,7 +53,8 @@ use bdvr::words::{self, dollars};
 use bdvr::work::{self, Range, Work};
 use bdvr::{accept, dock};
 use bdvr::{bd, light, machine, rules, stop, summary};
-use clap::{Args, Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
@@ -123,7 +124,6 @@ struct Cli {
 enum AcceptOp {
     /// Записать проверку: скрипт из stdin или --file сразу запускается здесь и сохраняется,
     /// только если упал с кодом 1 — поведения ещё нет
-    #[command(long_about = words::accept_add_help(settings::ACCEPT_MINUTES))]
     Add {
         issue: String,
         /// Поведение словами
@@ -504,13 +504,37 @@ fn mark_stop(board: &Path) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse_from(spelled(std::env::args_os().collect()))) {
+    let args = spelled(std::env::args_os().collect());
+    let cli = Cli::try_parse_from(&args).unwrap_or_else(|e| match e.kind() {
+        ErrorKind::DisplayHelp => help(&args),
+        _ => e.exit(),
+    });
+    match run(cli) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("bdvr: {e:#}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Справка с тем, что знают только настройки: срок приёмочной проверки берётся тот же, что при запуске.
+fn help(args: &[OsString]) -> ! {
+    let mut command = Cli::command();
+    if let Some(home) = std::env::home_dir() {
+        let named = args.iter().enumerate().find_map(|(at, a)| match a.to_str()? {
+            "-C" | "--project" => args.get(at + 1).map(PathBuf::from),
+            a => a.strip_prefix("--project=").or_else(|| a.strip_prefix("-C")).map(PathBuf::from),
+        });
+        let here = named.or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let minutes = checks_of(&home, &work::main_tree(&project_root(&here))).accept_minutes;
+        command = command.mut_subcommand("accept", |accept| {
+            accept.mut_subcommand("add", |add| add.long_about(words::accept_add_help(minutes)))
+        });
+    }
+    command.get_matches_from(args);
+    // Сюда не дойти: на тех же аргументах clap уже показывал справку и выходит сам.
+    std::process::exit(0)
 }
 
 /// `config set|unset … --project` — в файл проекта. Имя занято общим флагом папки, а два одинаковых
@@ -1519,8 +1543,21 @@ fn show_limits(board: &Board) -> Result<()> {
         );
     }
     let how = board.note::<How>(how::KEY)?.unwrap_or_default();
+    // Модели, на которых очередь может начать задачу: окно чужой модели её не держит.
+    let models = Level::ALL.map(|l| how.picks.model(how.model.as_deref(), Some(l)));
     for (w, _) in limits.over(how.week_limit, now).filter(|(w, _)| w.used < SPENT) {
-        println!("новых задач не берёт: {}", words::week_limit(&w.name(), w.used, how.week_limit, w.resets));
+        let mut held: Vec<_> = models.iter().filter(|m| w.covers(**m)).collect();
+        if held.is_empty() {
+            continue;
+        }
+        let only = if held.len() < models.len() {
+            held.dedup();
+            held.into_iter().filter_map(|m| *m).collect()
+        } else {
+            Vec::new()
+        };
+        let why = words::week_limit(&w.name(), w.used, how.week_limit, w.resets);
+        println!("{}: {why}", words::no_new_tasks(&only));
     }
     Ok(())
 }
@@ -2415,22 +2452,27 @@ impl World for Real {
         self.claude.agents()
     }
 
+    fn size(&mut self, is: &Issue) {
+        if Level::of(is).is_some() || self.unrated || !self.picks.rating || self.rated.contains_key(&is.id) {
+            return;
+        }
+        match self.rate(&is.id) {
+            Ok(rated) => {
+                self.rated.insert(is.id.clone(), rated);
+            }
+            Err(e) => {
+                self.unrated = true;
+                self.say(None, &format!("{e:#}. {}", words::UNRATED));
+            }
+        }
+    }
+
     fn launch(&mut self, is: &Issue) -> Result<String> {
         let (mut level, mut risky) = (Level::of(is), rate::risky(is));
+        self.size(is);
         if let Some(rated) = self.rated.remove(&is.id) {
             level = level.or(Some(rated.level));
             risky |= rated.risky;
-        } else if level.is_none() && !self.unrated && self.picks.rating {
-            match self.rate(&is.id) {
-                Ok(rated) => {
-                    level = Some(rated.level);
-                    risky |= rated.risky;
-                }
-                Err(e) => {
-                    self.unrated = true;
-                    self.say(None, &format!("{e:#}. {}", words::UNRATED));
-                }
-            }
         }
         // Оценить не вышло — считаем обычной, а не отдаём модели аккаунта, которая бывает самой дорогой.
         if self.unrated || !self.picks.rating {
@@ -2572,7 +2614,8 @@ impl World for Real {
     }
 
     fn model(&self, is: &Issue) -> Option<String> {
-        self.picks.model(self.model.as_deref(), self.picks.level(is)).map(str::to_owned)
+        let rated = || self.rated.get(&is.id).map(|r| r.level).or(self.unrated.then_some(Level::Medium));
+        self.picks.model(self.model.as_deref(), self.picks.level(is).or_else(rated)).map(str::to_owned)
     }
 
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {

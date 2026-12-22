@@ -936,6 +936,12 @@ pub fn limit_holds(name: &str, how: &str, until: Timestamp) -> String {
     format!("лимит «{name}» {how}: новые задачи — с {}", clock(until))
 }
 
+/// `only` — модели, задачи на которых держит окно; пусто — держит все.
+pub fn no_new_tasks(only: &[&str]) -> String {
+    let on = if only.is_empty() { String::new() } else { format!(" на {}", only.join(", ")) };
+    format!("новых задач{on} не берёт")
+}
+
 /// Недельный лимит дошёл до предела человека: сколько, где предел, когда сброс и как поднять.
 pub fn week_limit(name: &str, used: f64, limit: u32, resets: Timestamp) -> String {
     format!(

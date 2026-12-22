@@ -15,6 +15,7 @@ use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
 use crate::model::Issue;
 use crate::pace::Limits;
+use crate::rate;
 use crate::report::Report;
 use crate::words;
 
@@ -62,6 +63,9 @@ pub trait World {
     /// Поручения человека, которые ещё не выполнены.
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>>;
     fn settle(&mut self, demand: i64) -> Result<()>;
+    /// Оценить сложность задачи, чтобы `model` назвала её модель. Оценка стоит денег: зовётся, только
+    /// когда от модели зависит, начинать ли задачу.
+    fn size(&mut self, issue: &Issue);
     /// Модель, на которой пойдёт задача; `None` — ещё неизвестна.
     fn model(&self, issue: &Issue) -> Option<String>;
     fn launch(&mut self, issue: &Issue) -> Result<String>;
@@ -814,8 +818,16 @@ impl Eyes {
             why.insert("место".to_owned(), (None, words::cramped(free, opt.min_free)));
             later.extend(ready.iter().map(|r| r.id.clone()));
         }
+        // Окно всех моделей держит любую задачу, окно одной — смотря какая у задачи модель.
+        let held = |l: &Limits| l.over(opt.week_limit, now).next().is_some() || l.spent_until(now).is_some();
+        let by_model = held(&self.limits) && !held(&self.limits.of_model(None));
         for row in ready {
             let Some(is) = self.forest.get(&row.id) else { continue };
+            // Задаче с сессией, без критериев или уже отложенной новой сессии сейчас не будет.
+            let starts = || !queue.jobs.iter().any(|j| j.issue == row.id) && !later.contains(&row.id);
+            if by_model && queue.pause.is_none() && starts() && !rate::unspecified(is) && world.model(is).is_none() {
+                world.size(is);
+            }
             let limits = self.limits.of_model(world.model(is).as_deref());
             let spent = limits.spent_until(now);
             let over = limits.over(opt.week_limit, now).max_by_key(|(_, at)| *at);

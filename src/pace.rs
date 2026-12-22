@@ -61,6 +61,12 @@ impl Window {
         self.model.as_ref().map_or_else(|| self.span.label().to_owned(), |m| format!("{}, {m}", self.span.label()))
     }
 
+    /// Касается ли окно сессий модели `model` (`None` — модель аккаунта, неизвестна).
+    pub fn covers(&self, model: Option<&str>) -> bool {
+        let model = model.unwrap_or_default().to_lowercase();
+        self.model.as_ref().is_none_or(|m| model.contains(&m.to_lowercase()))
+    }
+
     /// Сколько процентов потратить к `now` нормально.
     pub fn line(&self, now: Timestamp) -> f64 {
         let whole = self.span.length().as_secs_f64();
@@ -85,14 +91,7 @@ pub struct Limits(pub Vec<Window>);
 impl Limits {
     /// Окна, которые касаются сессий модели `model` (`None` — модель аккаунта, неизвестна).
     pub fn of_model(&self, model: Option<&str>) -> Self {
-        let model = model.unwrap_or_default().to_lowercase();
-        Self(
-            self.0
-                .iter()
-                .filter(|w| w.model.as_ref().is_none_or(|m| model.contains(&m.to_lowercase())))
-                .cloned()
-                .collect(),
-        )
+        Self(self.0.iter().filter(|w| w.covers(model)).cloned().collect())
     }
 
     /// Лимит потрачен: до какого времени ничего не запускать и не продолжать.

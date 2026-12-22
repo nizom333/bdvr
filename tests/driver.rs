@@ -110,6 +110,10 @@ struct Fake {
     mute: bool,
     /// Журнал каждой сессии вместо того, что даёт её план.
     keep: Option<Pulse>,
+    /// Модель, которую назовёт только оценка задачи; `None` — известна сразу.
+    hidden: Option<&'static str>,
+    /// Задачи, чью сложность спросили.
+    sized: Vec<String>,
 }
 
 const OPT: Options = Options {
@@ -171,6 +175,8 @@ impl Fake {
             former: HashMap::new(),
             costs: HashMap::new(),
             keep: None,
+            hidden: None,
+            sized: Vec::new(),
         }
     }
 
@@ -407,8 +413,14 @@ impl World for Fake {
         self.answers.push(text.to_owned());
         Ok(())
     }
-    fn model(&self, _: &Issue) -> Option<String> {
-        Some("opus".into())
+    fn size(&mut self, is: &Issue) {
+        self.sized.push(is.id.clone());
+    }
+    fn model(&self, is: &Issue) -> Option<String> {
+        match self.hidden {
+            None => Some("opus".into()),
+            Some(model) => self.sized.contains(&is.id).then(|| model.into()),
+        }
     }
     fn started(&mut self, _: &str, _: &str) -> Result<()> {
         Ok(())
@@ -957,6 +969,30 @@ fn week_limit_holds_new_tasks_of_the_week_window_only() {
         if starts_at > 0 {
             assert_eq!(told(&w, &format!("потрачено {used}%, предел 85%, сброс ")), 1, "{:?}", w.said);
         }
+    }
+}
+
+#[test]
+fn week_limit_of_a_model_holds_a_task_not_yet_sized() {
+    // Окно, модель задачи, когда она стартует и спрашивали ли сложность.
+    let cases = [
+        (Some("Fable"), 90.0, "fable", 3600, true),
+        (Some("Fable"), 100.0, "fable", 3600, true),
+        (Some("Fable"), 90.0, "opus", 0, true),
+        // Оценка ничего не меняет: не на что тратиться.
+        (Some("Fable"), 40.0, "fable", 0, false),
+        (None, 90.0, "fable", 3600, false),
+    ];
+    for (model, used, hidden, starts_at, sized) in cases {
+        let mut w = Fake::new(&[Plan::Closes]);
+        let resets = w.now + SignedDuration::from_hours(1);
+        w.limits = Limits(vec![Window { span: Span::Week, model: model.map(str::to_owned), used, resets }]);
+        w.hidden = Some(hidden);
+        let (out, q) = w.run(1);
+        assert_eq!((out, q.done.len()), (Outcome::Finished, 1), "{:?}", w.said);
+        let first = w.first_launch.unwrap();
+        assert!(first >= starts_at && (starts_at > 0 || first < 300), "{model:?} {used} {hidden}: {first}");
+        assert_eq!(!w.sized.is_empty(), sized, "{model:?} {used} {hidden}");
     }
 }
 

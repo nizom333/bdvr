@@ -55,7 +55,8 @@ if [ "$1" = agents ]; then
   cat "$STAND/agents.json"; exit
 fi
 if [ "$2" = /usage ]; then
-  echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'; exit
+  cat "$STAND/usage" 2>/dev/null || echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'
+  exit
 fi
 case "$*" in *spots*)
   echo tidy >> "$STAND/tidied"; cat > "$STAND/tidy-prompt"
@@ -1034,6 +1035,11 @@ fn accept_help_names_codes_limit_and_variables() {
     assert!(add.contains("BDV_TASK") && add.contains("BDV_TMP"), "{add}");
     assert!(add.contains("0 —") && add.contains("1 —") && add.contains("любой другой"), "{add}");
     assert!(add.contains("Срок одной проверки — 5 минут"), "{add}");
+    assert!(s.run(&["config", "set", "checks.accept_minutes", "15"]).status.success());
+    let more = text(&s.run(&["accept", "add", "--help"]));
+    assert!(more.contains("Срок одной проверки — 15 минут") && more.contains("BDV_TMP"), "{more}");
+    let short = text(&s.run(&["help", "accept", "add"]));
+    assert!(short.contains("Срок одной проверки — 15 минут"), "{short}");
     let run = text(&s.run(&["accept", "run", "--help"]));
     assert!(run.contains("3 —") && run.contains("4 —"), "{run}");
     let top = text(&s.run(&["accept", "--help"]));
@@ -1976,6 +1982,36 @@ fn the_week_limit_is_told_by_status_and_lifted_by_resume() {
     let more = text(&s.run(&["resume"]));
     assert!(more.contains("настройка queue.week_limit: было 10, стало 30"), "{more}");
     s.until(&["status"], "очереди нет");
+}
+
+const FABLE_SPENT: &str = r#"{"result":"Current week (all models): 40% used · resets 11am (Asia/Tashkent)\nCurrent week (Fable): 90% used · resets 11am (Asia/Tashkent)"}"#;
+
+#[test]
+fn a_week_window_of_an_unused_model_is_not_told_by_status() {
+    let s = Stand::new("week-unused");
+    s.file("usage", FABLE_SPENT);
+    // Очередь стоит на вопросе «начинать ли», прочитав лимиты: пока она есть, status их печатает.
+    assert!(s.run(&["run", "--group", "rel", "--ask", "--detach"]).status.success());
+    s.until(&["status"], "лимит «неделя, Fable»: 90% потрачено");
+    let status = text(&s.run(&["status"]));
+    assert!(!status.contains("не берёт"), "{status}");
+    assert!(s.run(&["stop"]).status.success());
+}
+
+/// Сложность задачи без метки оценщик называет раньше, чем сверяется предел её модели.
+#[test]
+fn a_week_window_of_a_model_holds_the_task_the_rater_gives_it() {
+    let s = Stand::new("week-rated");
+    s.file("looked", "");
+    s.file("usage", FABLE_SPENT);
+    assert!(s.run(&["config", "set", "models.hard", "fable"]).status.success());
+    assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
+    s.until(&["status"], "новых задач на fable не берёт: лимит «неделя, Fable»: потрачено 90%, предел 85%");
+    s.until(&["status"], "сделано: shop-1");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let started = s.calls().iter().map(|c| c.join(" ")).collect::<Vec<_>>();
+    assert!(!started.iter().any(|c| c.contains("fable")), "{started:?}");
+    assert!(s.run(&["stop"]).status.success());
 }
 
 #[test]

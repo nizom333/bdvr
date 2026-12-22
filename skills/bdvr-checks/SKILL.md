@@ -15,7 +15,7 @@ You write the checks from the acceptance criteria, before any code: the session 
 - Several inputs in each: the example from the criterion, a neighbour of it, and one that must not pass. A builder closes a criterion with the single example it was given.
 - Use only names the task gives. If you have to guess one, the criterion is vague: `bd update` it first.
 
-A check is an sh script run in a fresh worktree (only committed files) for at most five minutes. Exit 0: the behaviour is there; 1: missing; anything else: the check itself is broken. Print what you got and what you wanted. Temporary files go to `$BDV_TMP`; undo changes to the database. If it needs the project's test helpers, write a test file into the tree, remove it with `trap 'rm -f "$f"' EXIT`, and exit 2 when the runner gave no verdict.
+A check is an sh script run in a fresh worktree (only committed files) for at most `checks.accept_minutes` minutes, a setting of the person (`bdvr accept add --help` prints the number). Exit 0: the behaviour is there; 1: missing; anything else: the check itself is broken. Print what you got and what you wanted. Temporary files go to `$BDV_TMP`; undo changes to the database. If it needs the project's test helpers, write a test file into the tree, remove it with `trap 'rm -f "$f"' EXIT`, and exit 2 when the runner gave no verdict.
 
 ```sh
 bdvr accept add <id> --what "a second use of a coupon is refused" <<'SH'

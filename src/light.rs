@@ -78,14 +78,37 @@ const DENY: &[&str] = &[
 ];
 
 /// Ключи человека: задаче они не нужны, а чужая инструкция могла бы их унести. Человек согласился на
-/// эти запреты 22.12.2026. Они действуют и на `cat`, `head`, `sed` в Bash, но скрипт их обойдёт
-/// [code.claude.com/docs/en/permissions]: настоящую границу даст только песочница.
-const KEYS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.netrc)", "Read(~/.config/gh/**)"];
+/// эти запреты 22.12.2026. Они действуют и на `cat`, `cp`, `grep`, `base64` в Bash, а `tar` и `python3`
+/// ключ прочтут [проба на поддельных ключах 22.12.2026]: настоящую границу даёт отдельный пользователь или
+/// контейнер.
+///
+/// Пути — от домашней папки; `/` в конце — папка целиком. Сами `npm`, `docker` и `kubectl` читают
+/// свои файлы как раньше.
+const KEYS: &[&str] = &[
+    ".ssh/",
+    ".netrc",
+    ".config/gh/",
+    ".aws/",
+    ".config/gcloud/",
+    ".gnupg/",
+    ".kube/config",
+    ".docker/config.json",
+    ".npmrc",
+];
+
+/// Приёмочные проверки пишет человек или сессия без задачи: своей проверке сессия задачи не судья.
+/// Папку этих проверок закрывают правила Read и Edit ниже.
+const JUDGE: &[&str] = &[
+    "Bash(bdvr accept *)",
+    "Bash(bdvr -C * accept *)",
+    "Bash(bdvr --project * accept *)",
+    "Bash(bdvr --project=* accept *)",
+];
 
 /// Они же путями: такой файл не уходит и с первым сообщением.
 pub fn closed(home: &Path, checks: &Path) -> Vec<PathBuf> {
-    let keys = [".ssh", ".netrc", ".config/gh"].map(|key| home.join(key));
-    keys.into_iter().chain(accept::folders(checks)).collect()
+    let keys = KEYS.iter().map(|key| home.join(key.trim_end_matches('/')));
+    keys.chain(accept::folders(checks)).collect()
 }
 
 /// Запреты сессии. `checks` — папка приёмочных проверок: прочитав их, сессия подгоняла бы код под
@@ -94,7 +117,8 @@ fn denied(checks: &Path) -> Vec<String> {
     let folders = accept::folders(checks);
     // Второй слэш в правиле — путь от корня диска.
     let closed = folders.iter().flat_map(|dir| ["Read", "Edit"].map(|tool| format!("{tool}(/{}/**)", dir.display())));
-    DENY.iter().chain(KEYS).map(ToString::to_string).chain(closed).collect()
+    let keys = KEYS.iter().map(|key| format!("Read(~/{key}{})", if key.ends_with('/') { "**" } else { "" }));
+    DENY.iter().chain(JUDGE).map(ToString::to_string).chain(keys).chain(closed).collect()
 }
 
 /// Сколько живёт кеш запроса. По подписке Claude Code берёт час, но запись на час стоит ×2 цены
@@ -362,6 +386,16 @@ mod tests {
         let rules = denied(Path::new("/s/bdvr/accept"));
         for rule in [
             "Read(~/.ssh/**)",
+            "Read(~/.netrc)",
+            "Read(~/.config/gh/**)",
+            "Read(~/.aws/**)",
+            "Read(~/.config/gcloud/**)",
+            "Read(~/.gnupg/**)",
+            "Read(~/.kube/config)",
+            "Read(~/.docker/config.json)",
+            "Read(~/.npmrc)",
+            "Bash(bdvr accept *)",
+            "Bash(bdvr -C * accept *)",
             "Read(//s/bdvr/accept/**)",
             "Edit(//s/bdvr/accept/**)",
             "Edit(//s/bdvr/accept-seals/**)",
@@ -369,6 +403,11 @@ mod tests {
             "Edit(//s/bdv/accept/**)",
         ] {
             assert!(rules.iter().any(|r| r == rule), "нет {rule}: {rules:?}");
+        }
+        // С первым сообщением такой файл тоже не уходит.
+        let paths = super::closed(Path::new("/h"), Path::new("/s/bdvr/accept"));
+        for key in ["/h/.ssh", "/h/.aws", "/h/.kube/config", "/h/.npmrc"] {
+            assert!(paths.iter().any(|p| p == Path::new(key)), "нет {key}: {paths:?}");
         }
     }
 }

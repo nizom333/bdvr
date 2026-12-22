@@ -1,0 +1,336 @@
+//! Сводка за ночь: что влито, что застряло, сколько ушло токенов и какой код прочесть человеку.
+//! Всё берётся с доски, и не из очереди, где можно: после «всё сделано» доска её забывает.
+
+use anyhow::{Context, Result, bail};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::{Timestamp, ZonedDateTime};
+use serde::{Deserialize, Serialize};
+
+use crate::board::{Board, Run};
+use crate::ending;
+use crate::revert::{self, Span};
+use crate::review::Place;
+use crate::work::Range;
+use crate::{rate, study, summary, words};
+
+/// Запись доски: что влито в основную ветку, от старого к новому.
+const LANDED: &str = "landed";
+
+/// Запись доски: что человека просили прочесть, от старого к новому.
+const LOOKS: &str = "looks";
+
+/// Сколько последних записей хранить: сводка смотрит на дни, а не на месяцы.
+const KEPT: usize = 100;
+
+/// С какого часа начинается «прошлый вечер».
+const EVENING: Time = Time::constant(18, 0, 0, 0);
+
+/// Работа целиком дошла до основной ветки.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landed {
+    pub at: Timestamp,
+    /// ID эпика или имя группы.
+    pub name: String,
+    pub base: String,
+    pub range: Range,
+}
+
+/// Эти места просили прочесть.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    pub at: Timestamp,
+    pub name: String,
+    pub places: Vec<Place>,
+    pub range: Range,
+}
+
+pub fn landed(board: &Board, one: Landed) -> Result<()> {
+    push(board, LANDED, one, |_| true)
+}
+
+/// О той же работе просят снова — прежняя просьба устарела.
+pub fn look(board: &Board, one: Look) -> Result<()> {
+    let name = one.name.clone();
+    push(board, LOOKS, one, move |old: &Look| old.name != name)
+}
+
+fn push<T: Serialize + serde::de::DeserializeOwned>(
+    board: &Board,
+    key: &str,
+    one: T,
+    keep: impl Fn(&T) -> bool,
+) -> Result<()> {
+    let mut all: Vec<T> = board.note(key)?.unwrap_or_default();
+    all.retain(keep);
+    all.push(one);
+    let old = all.len().saturating_sub(KEPT);
+    board.put(key, &all.split_off(old))
+}
+
+fn title_note(issue: &str) -> String {
+    format!("title {issue}")
+}
+
+/// Название задачи: трекер сводка не спрашивает.
+pub fn titled(board: &Board, issue: &str, title: &str) -> Result<()> {
+    board.put(&title_note(issue), &title)
+}
+
+/// Форма `bdvr digest --json`: описана в README, её читает бот.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Digest {
+    pub since: Timestamp,
+    pub until: Timestamp,
+    /// Есть ли очередь на доске и ведёт ли её кто-нибудь.
+    pub queue: State,
+    pub merged: Vec<Merged>,
+    pub landed: Vec<Whole>,
+    pub stuck: Vec<Stuck>,
+    pub spent: Spent,
+    pub read: Vec<Read>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    None,
+    Running,
+    Standing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Merged {
+    pub issue: String,
+    pub title: String,
+    pub at: Timestamp,
+    /// Сколько шла работа, без ожидания человека.
+    pub seconds: u64,
+    /// Её потом откатили.
+    pub reverted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Whole {
+    pub name: String,
+    pub title: String,
+    pub at: Timestamp,
+    pub base: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stuck {
+    /// `None` — стоит вся очередь.
+    pub issue: Option<String>,
+    pub title: String,
+    pub why: String,
+    /// `None` — вернётся сама.
+    pub command: Option<String>,
+}
+
+/// Токены; цена по прайсу API — справкой.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Spent {
+    pub tokens: u64,
+    pub review: u64,
+    pub rating: u64,
+    pub micros: u64,
+    /// Дорогие первыми, вместе с их ревью.
+    pub tasks: Vec<Cost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Cost {
+    pub issue: String,
+    pub title: String,
+    pub tokens: u64,
+    pub micros: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Read {
+    pub issue: String,
+    pub title: String,
+    pub why: String,
+    pub files: Vec<String>,
+    /// Показывает изменения; запускать в папке проекта.
+    pub command: String,
+}
+
+/// Начало сводки: `ЧЧ:ММ` — последнее такое время, дата, дата со временем; без него — вчера в 18:00.
+pub fn since(text: Option<&str>, now: &ZonedDateTime) -> Result<Timestamp> {
+    let zone = now.time_zone().clone();
+    let at = |day: DateTime| Ok(day.to_zoned_datetime(zone.clone())?.timestamp());
+    let Some(text) = text.map(str::trim) else {
+        return at(now.date().yesterday()?.to_datetime(EVENING));
+    };
+    let start = if let Ok(time) = Time::strptime("%H:%M", text) {
+        let today = at(now.date().to_datetime(time))?;
+        if today <= now.timestamp() { today } else { at(now.date().yesterday()?.to_datetime(time))? }
+    } else if let Ok(day) = DateTime::strptime("%Y-%m-%d %H:%M", text) {
+        at(day)?
+    } else if let Ok(day) = Date::strptime("%Y-%m-%d", text) {
+        at(day.to_datetime(Time::midnight()))?
+    } else {
+        bail!("не понять --since «{text}»: нужно 18:00, 2026-12-21 или \"2026-12-21 18:00\"")
+    };
+    if start > now.timestamp() {
+        bail!("--since «{text}» ещё не наступило");
+    }
+    Ok(start)
+}
+
+/// Собирает сводку. `running` — ведёт ли очередь какой-нибудь процесс.
+pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool) -> Result<Digest> {
+    let title = |id: &str| -> Result<String> { Ok(clean(&board.note::<String>(&title_note(id))?.unwrap_or_default())) };
+    let fresh = |at: Timestamp| since <= at && at <= until;
+    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    let events = board.events(None, u32::MAX)?;
+
+    let mut merged: Vec<Merged> = Vec::new();
+    let mut read = Vec::new();
+    for e in events.iter().filter(|e| fresh(e.at) && e.text.starts_with(words::DONE)) {
+        let Some(id) = &e.issue else { continue };
+        // Открытая заново задача влита не раз: важно последнее.
+        merged.retain(|m| m.issue != *id);
+        let spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
+        merged.push(Merged {
+            issue: id.clone(),
+            title: title(id)?,
+            at: e.at,
+            seconds: summary::time(board, id, &runs, &events)?,
+            reverted: !spans.is_empty() && spans.iter().all(|s| s.undone.is_some()),
+        });
+    }
+    for m in &merged {
+        if board.note::<String>(&rate::risk_note(&m.issue))?.is_none_or(|risk| risk == "low") {
+            continue;
+        }
+        let spans: Vec<Span> = board.note(&revert::note(&m.issue))?.unwrap_or_default();
+        // Файлы записаны только о последнем слиянии.
+        let Some(last) = spans.last().filter(|s| s.undone.is_none()) else { continue };
+        read.push(Read {
+            issue: m.issue.clone(),
+            title: m.title.clone(),
+            why: words::RISKY_TASK.into(),
+            files: board.touched(&m.issue).iter().filter(|f| study::is_code(f)).map(|f| clean(f)).collect(),
+            command: format!("git diff {}..{}", short(&last.from), short(&last.to)),
+        });
+    }
+    for l in board.note::<Vec<Look>>(LOOKS)?.unwrap_or_default().into_iter().filter(|l| fresh(l.at)) {
+        let known = |file: &str| read.iter().any(|r: &Read| r.files.iter().any(|f| f == file));
+        let places: Vec<&Place> = l.places.iter().filter(|p| !known(ending::file(&p.place))).collect();
+        if places.is_empty() {
+            continue;
+        }
+        let mut files: Vec<String> = places.iter().map(|p| clean(ending::file(&p.place))).collect();
+        files.dedup();
+        let mut why: Vec<String> = places.iter().map(|p| clean(&p.why)).collect();
+        why.dedup();
+        let quoted: Vec<String> = files.iter().map(|f| quote(f)).collect();
+        read.push(Read {
+            title: title(&l.name)?,
+            issue: l.name,
+            why: why.join("; "),
+            command: format!("git diff {}..{} -- {}", short(&l.range.0), short(&l.range.1), quoted.join(" ")),
+            files,
+        });
+    }
+
+    let mut landed = Vec::new();
+    for l in board.note::<Vec<Landed>>(LANDED)?.unwrap_or_default().into_iter().filter(|l| fresh(l.at)) {
+        landed.push(Whole { title: title(&l.name)?, name: l.name, at: l.at, base: l.base });
+    }
+
+    let queue = board.queue()?;
+    let mut stuck = Vec::new();
+    if let Some(q) = &queue {
+        for p in &q.parked {
+            stuck.push(Stuck {
+                issue: Some(p.issue.clone()),
+                title: title(&p.issue)?,
+                why: clean(&words::trouble(&p.why)),
+                command: words::back(p),
+            });
+        }
+        let stands = match &q.pause {
+            Some(why) => Some((words::stands(why), words::go_on(why))),
+            None if !running => Some((words::NOBODY.to_owned(), "bdvr resume".to_owned())),
+            None => None,
+        };
+        if let Some((why, command)) = stands {
+            stuck.push(Stuck { issue: None, title: String::new(), why: clean(&why), command: Some(command) });
+        }
+    }
+
+    // Доска знает итог сессии, а не каждого часа: начатая раньше, но шедшая в этот срок — целиком.
+    let going = |r: &Run| {
+        let jobs = queue.iter().flat_map(|q| &q.jobs);
+        r.ended.is_none() && jobs.into_iter().any(|j| j.session.as_ref() == Some(&r.session))
+    };
+    let mut spent = Spent::default();
+    for r in
+        runs.iter().filter(|r| r.started <= until && (r.started >= since || r.ended.is_some_and(fresh) || going(r)))
+    {
+        let (tokens, micros) = (r.total.spend.tokens(), r.total.spend.micros);
+        spent.tokens += tokens;
+        spent.micros += micros;
+        if r.review() {
+            spent.review += tokens;
+        } else if r.rating() {
+            spent.rating += tokens;
+        }
+        if r.issue.is_empty() {
+            continue;
+        }
+        match spent.tasks.iter_mut().find(|t| t.issue == r.issue) {
+            Some(t) => {
+                t.tokens += tokens;
+                t.micros += micros;
+            }
+            None => spent.tasks.push(Cost { issue: r.issue.clone(), title: title(&r.issue)?, tokens, micros }),
+        }
+    }
+    spent.tasks.sort_by_key(|t| std::cmp::Reverse(t.tokens));
+
+    let state = match queue {
+        None => State::None,
+        Some(_) if running => State::Running,
+        Some(_) => State::Standing,
+    };
+    Ok(Digest { since, until, queue: state, merged, landed, stuck, spent, read })
+}
+
+impl Digest {
+    /// За это время ничего не было, и сейчас ничего не ждёт.
+    pub fn quiet(&self) -> bool {
+        self.merged.is_empty()
+            && self.landed.is_empty()
+            && self.stuck.is_empty()
+            && self.read.is_empty()
+            && self.spent.tokens == 0
+            && self.spent.micros == 0
+    }
+
+    pub fn json(&self) -> Result<String> {
+        serde_json::to_string_pretty(self).context("сводка не записалась")
+    }
+}
+
+/// Одна строка без управляющих знаков: название или ответ агента не должны менять вид терминала.
+fn clean(text: &str) -> String {
+    let one = words::line(text);
+    one.chars().filter(|c| !c.is_control()).collect()
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
+}
+
+/// Имя файла для команды оболочки.
+fn quote(file: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+@".contains(c);
+    if !file.starts_with('-') && file.chars().all(plain) {
+        return file.to_owned();
+    }
+    format!("'{}'", file.replace('\'', r"'\''"))
+}

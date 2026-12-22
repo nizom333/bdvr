@@ -490,6 +490,17 @@ fn risky_code_waits_for_a_person_before_develop() {
     assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-6.txt"));
     assert_eq!(fs::read_to_string(s.root.join("looks")).unwrap().matches("rel-final").count(), 0);
     assert_eq!(text(&s.run(&["log"])).matches("ревью всей работы").count(), 1, "второй раз за ревью не платят");
+    // Очередь закончила и забыта, а сводка помнит всё.
+    let digest = text(&s.run(&["digest", "--since", "2026-01-01"]));
+    for line in ["shop-5 «Эпик» → develop", "shop-6 «Вход», ", "shop-6 «Вход» — рискованная задача", "    shop-6.txt"]
+    {
+        assert!(digest.contains(line), "нет {line}: {digest}");
+    }
+    let show = digest.lines().find_map(|l| l.trim().strip_prefix("git diff ")).expect("команда");
+    assert!(s.git(&["diff", "--name-only", show]).contains("shop-6.txt"), "{digest}");
+    let json = s.run(&["digest", "--since", "2026-01-01", "--json"]);
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!((&json["queue"], &json["merged"][0]["issue"]), (&"none".into(), &"shop-6".into()), "{json}");
 }
 
 #[test]
@@ -1491,4 +1502,13 @@ fn files_named_in_the_task_come_with_the_first_message() {
     // Файл — из рабочей копии задачи, хотя до запуска её ещё не было.
     let calls = s.calls().concat().join("\n");
     assert!(calls.contains("/.claude/worktrees/shop-1/cart.rs\""), "{calls}");
+}
+
+#[test]
+fn a_digest_without_a_queue_says_so() {
+    let s = Stand::new("digest");
+    let out = s.run(&["digest"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out).contains("очереди сейчас нет") && text(&out).contains("ничего не было"), "{}", text(&out));
+    assert_eq!(s.run(&["digest", "--since", "вчера"]).status.code(), Some(1));
 }

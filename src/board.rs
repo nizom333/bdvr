@@ -315,6 +315,12 @@ impl Board {
         self.dir.join("checks").join(crate::rules::task_branch(issue))
     }
 
+    /// Какие файлы изменила влитая задача.
+    pub fn touched(&self, issue: &str) -> Vec<String> {
+        let files = fs::read_to_string(self.checks(issue).join("touched")).unwrap_or_default();
+        files.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
+    }
+
     pub fn queue(&self) -> Result<Option<Queue>> {
         self.note(QUEUE)
     }

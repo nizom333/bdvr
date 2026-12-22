@@ -210,6 +210,11 @@ pub fn is_test(path: &str) -> bool {
     })
 }
 
+/// Код, который стоит прочесть: не документ и не тест.
+pub fn is_code(path: &str) -> bool {
+    !path.ends_with(".md") && !is_test(path)
+}
+
 fn temporary(path: &str) -> bool {
     ["/dev/", "/tmp", "/private/tmp", "/var/", "$TMPDIR", "${TMPDIR"].iter().any(|t| path.starts_with(t))
 }

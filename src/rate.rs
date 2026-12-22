@@ -100,6 +100,11 @@ impl Level {
     }
 }
 
+/// Запись доски: задачу запускали рискованной; метку агент мог потом снять.
+pub fn risk_note(issue: &str) -> String {
+    format!("risk {issue}")
+}
+
 /// Запись доски: с какой сложностью запустили задачу.
 pub fn level_note(issue: &str) -> String {
     format!("level {issue}")

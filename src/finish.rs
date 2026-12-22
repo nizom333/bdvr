@@ -14,7 +14,7 @@ use crate::board::Flaky;
 use crate::ending::SCRIPT;
 use crate::environ;
 use crate::proc::{self, Cmd};
-use crate::review::{Blind, Finding, Look, Seen};
+use crate::review::{Blind, Finding, Look, Place, Seen};
 use crate::rules;
 use crate::work::{self, Cut, Range, Tips, Work};
 
@@ -162,6 +162,10 @@ pub trait Outside {
     fn forwarded(&self, range: Range);
     /// Всё, что она влила раньше, от старого к новому.
     fn ranges(&self) -> Vec<Range>;
+    /// Работа целиком влита в основную ветку `base`.
+    fn landed(&self, _base: &str, _range: Range) {}
+    /// Эти места в `range` человека просят прочесть.
+    fn look(&self, _places: &[Place], _range: Range) {}
 }
 
 /// Работа одной задачи, которую пора довести до конца.

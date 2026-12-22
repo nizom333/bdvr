@@ -21,6 +21,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
 use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
+use bdvr::digest;
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Cost, Engine, Pause, Queue, Words};
@@ -46,7 +47,7 @@ use bdvr::{accept, dock};
 use bdvr::{bd, light, machine, rules, stop, summary};
 use clap::{Args, Parser, Subcommand};
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 
 /// Код выхода очереди, которая ждёт человека.
@@ -63,11 +64,6 @@ const HOW: &str = "how";
 
 /// Запись доски: лимиты подписки и когда их узнали.
 const LIMITS: &str = "limits";
-
-/// Запись доски: задачу запускали рискованной; метку агент мог потом снять.
-fn risk_note(issue: &str) -> String {
-    format!("risk {issue}")
-}
 
 /// Запись доски: отпечатки приёмочных проверок задачи на момент запуска её первой сессии.
 fn sealed_note(issue: &str) -> String {
@@ -213,6 +209,15 @@ enum Command {
     Spend {
         issue: Option<String>,
         /// Все итоги целиком: для скриптов и агентов
+        #[arg(long)]
+        json: bool,
+    },
+    /// Сводка за ночь: что сделано, что стоит, сколько токенов ушло, какой код прочесть
+    Digest {
+        /// С какого времени: 18:00, 2026-12-21 или "2026-12-21 18:00"; по умолчанию — вчера в 18:00
+        #[arg(long)]
+        since: Option<String>,
+        /// То же для скриптов и бота
         #[arg(long)]
         json: bool,
     },
@@ -580,6 +585,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(id) => show_study(&board, &claude, &id)?,
                 None => show_spend(&board, &claude)?,
             }
+        }
+        Command::Digest { since, json } => {
+            let now = ZonedDateTime::now();
+            let from = digest::since(since.as_deref(), &now)?;
+            let board = Board::open(&root, &project)?;
+            let all = digest::collect(&board, from, now.timestamp(), board.running())?;
+            println!("{}", if json { all.json()? } else { words::digest(&all) });
         }
         Command::Report { issue } => {
             // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
@@ -1233,8 +1245,8 @@ fn show_queue(q: &Queue, running: bool) {
     match &q.pause {
         None if running => {}
         Some(why @ Pause::Budget { .. }) => println!("{}", words::pause(why)),
-        _ if !running && q.moving() => println!("очередь никто не ведёт. Продолжить: bdvr resume"),
-        None => println!("очередь никто не ведёт. Продолжить: bdvr resume"),
+        _ if !running && q.moving() => println!("{}. Продолжить: bdvr resume", words::NOBODY),
+        None => println!("{}. Продолжить: bdvr resume", words::NOBODY),
         Some(why) if q.moving() => println!("новых задач не берёт, начатые доводит: {}", words::pause(why)),
         Some(why) => println!("очередь стоит: {}", words::pause(why)),
     }
@@ -1290,12 +1302,6 @@ enum Final {
     Later(Timestamp),
 }
 
-/// Какие файлы изменила влитая задача.
-fn touched(board: &Board, issue: &str) -> Vec<String> {
-    let files = fs::read_to_string(board.checks(issue).join("touched")).unwrap_or_default();
-    files.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
-}
-
 /// Срок по часам; в отладочной сборке, которую гоняют тесты, — вчетверо короче. Меньше нельзя: под
 /// нагрузкой поддельная сессия не успела бы отметить конец хода.
 fn brief(d: SignedDuration) -> SignedDuration {
@@ -1320,7 +1326,7 @@ fn close_task(project: &Path, issue: &str) -> Result<()> {
 fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result<Vec<String>> {
     let forest = Forest::new(bd::list(project)?);
     let title = forest.get(issue).map(|x| x.title.clone()).unwrap_or_default();
-    let Some(note) = handoff::note(issue, &title, report, &touched(board, issue)) else { return Ok(Vec::new()) };
+    let Some(note) = handoff::note(issue, &title, report, &board.touched(issue)) else { return Ok(Vec::new()) };
     let mut told = Vec::new();
     for heir in handoff::heirs(&forest, issue) {
         if forest.get(heir).is_some_and(|x| x.notes.contains(&handoff::mark(issue))) {
@@ -1489,6 +1495,22 @@ impl Outside for Hands {
         }
     }
 
+    fn landed(&self, base: &str, range: Range) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = digest::Landed { at: Timestamp::now(), name: self.name.clone(), base: base.to_owned(), range };
+        if let Err(e) = digest::landed(&board, one) {
+            self.say(&format!("слияние не записано для сводки: {e:#}"));
+        }
+    }
+
+    fn look(&self, places: &[Place], range: Range) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = digest::Look { at: Timestamp::now(), name: self.name.clone(), places: places.to_vec(), range };
+        if let Err(e) = digest::look(&board, one) {
+            self.say(&format!("что прочесть, не записано для сводки: {e:#}"));
+        }
+    }
+
     fn ranges(&self) -> Vec<Range> {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         board.note(&forwarded_note(&self.into)).ok().flatten().unwrap_or_default()
@@ -1616,7 +1638,7 @@ impl Real {
         let mut risky = Vec::new();
         for is in tasks.iter().filter(|is| rate::risky(is) || self.was_risky(&is.id)) {
             let why = words::risky_task(&is.id, &is.title);
-            let code = touched(&self.board, &is.id).into_iter().filter(|f| !f.ends_with(".md") && !study::is_test(f));
+            let code = self.board.touched(&is.id).into_iter().filter(|f| study::is_code(f));
             risky.extend(code.take(RISKY_FILES).map(|place| Place { place, why: why.clone() }));
         }
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
@@ -1634,6 +1656,9 @@ impl Real {
             && !Forest::new(bd::list(&self.claude.project)?).children(&spec.id).is_empty()
         {
             bd::reopen(&self.claude.project, &spec.id)?;
+        }
+        if let Some(spec) = &ending.spec {
+            digest::titled(&self.board, &spec.id, &spec.title)?;
         }
         let news = self.news.0.clone();
         let hands = Hands {
@@ -1869,7 +1894,7 @@ impl Real {
     }
 
     fn was_risky(&self, issue: &str) -> bool {
-        self.board.note::<String>(&risk_note(issue)).ok().flatten().is_some_and(|risk| risk != "low")
+        self.board.note::<String>(&rate::risk_note(issue)).ok().flatten().is_some_and(|risk| risk != "low")
     }
 
     /// Советник, с которым задачу запустят; `None` — это решит оценка сложности.
@@ -1950,6 +1975,7 @@ impl Real {
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
+        digest::titled(&self.board, &is.id, &is.title)?;
         // Копия уже есть: файлы для сообщения берутся из неё, а не из папки человека.
         let prompt = self.prompt(is);
         let prompt = why.map_or(prompt.clone(), |why| format!("{prompt}\n\n{why}"));
@@ -2071,7 +2097,7 @@ impl World for Real {
         // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
         self.board.put(&rate::level_note(&is.id), &level.max(self.begun(&is.id)))?;
         if risky {
-            self.board.put(&risk_note(&is.id), &"high")?;
+            self.board.put(&rate::risk_note(&is.id), &"high")?;
         }
         self.start(is, level, None)
     }

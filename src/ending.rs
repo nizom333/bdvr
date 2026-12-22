@@ -340,6 +340,7 @@ impl Ending {
         if past.shown.as_ref() == Some(&code) {
             return Ok(None);
         }
+        out.look(&places, (tips.into.clone(), tips.task.clone()));
         if self.work.base.is_some() {
             return Ok(Some(Whole::Read { places, code }));
         }
@@ -361,6 +362,7 @@ impl Ending {
         }
         match self.work.land(base, tips) {
             Ok(true) if tips.into != tips.task => {
+                out.landed(base, (tips.into.clone(), tips.task.clone()));
                 out.say(&format!("влито в {base}: {}..{}", &tips.into[..8], &tips.task[..8]));
                 Ok(true)
             }
@@ -400,7 +402,7 @@ impl Ending {
 }
 
 /// Файл места `файл:строка`.
-fn file(place: &str) -> &str {
+pub fn file(place: &str) -> &str {
     let line = place.rsplit_once(':').filter(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()));
     line.map_or(place, |(file, _)| file)
 }

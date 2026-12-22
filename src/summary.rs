@@ -123,13 +123,22 @@ pub fn by_level(board: &Board) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// `None` — задачу ещё не влили.
-fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Option<Task>> {
-    let own = || events.iter().filter(|e| e.issue.as_deref() == Some(issue));
+/// Сколько секунд заняла задача от запуска до слияния, без ожидания человека.
+pub fn time(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<u64> {
+    Ok(worked(board, issue, runs, events)?.map_or(0, |(time, _)| seconds(time)))
+}
+
+fn seconds(time: SignedDuration) -> u64 {
+    u64::try_from(time.as_secs()).unwrap_or_default()
+}
+
+/// Время работы и последнее слияние; `None` — задачу ещё не влили.
+fn worked(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Option<(SignedDuration, Timestamp)>> {
+    let own = events.iter().filter(|e| e.issue.as_deref() == Some(issue));
     let waits = waits(board, issue)?;
     // Открытая заново задача влита не раз: дни между слиянием и новым запуском — не её время.
     let (mut time, mut merged) = (SignedDuration::ZERO, None);
-    for done in own().filter(|e| e.text.starts_with(words::DONE)).map(|e| e.at) {
+    for done in own.filter(|e| e.text.starts_with(words::DONE)).map(|e| e.at) {
         let cycle = |r: &&Run| r.issue == issue && !r.side() && merged.is_none_or(|m| r.started > m);
         if let Some(from) = runs.iter().filter(cycle).map(|r| r.started).filter(|s| *s <= done).min() {
             time += done.duration_since(from);
@@ -140,7 +149,13 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Op
         }
         merged = Some(done);
     }
-    let Some(merged) = merged else { return Ok(None) };
+    Ok(merged.map(|at| (time, at)))
+}
+
+/// `None` — задачу ещё не влили.
+fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Option<Task>> {
+    let own = || events.iter().filter(|e| e.issue.as_deref() == Some(issue));
+    let Some((time, merged)) = worked(board, issue, runs, events)? else { return Ok(None) };
 
     let spent: Vec<&Run> = runs.iter().filter(|r| r.issue == issue && r.started <= merged).collect();
     if spent.iter().all(|r| r.side()) {
@@ -163,7 +178,7 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Op
         level: board.note::<Option<Level>>(&rate::level_note(issue))?.flatten(),
         first_try: !silent && !own().any(|e| e.text.starts_with(words::RETURNED)),
         head,
-        time: u64::try_from(time.as_secs()).unwrap_or_default(),
+        time: seconds(time),
         requests,
         tokens: all.tokens(),
     }))

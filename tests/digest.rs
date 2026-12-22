@@ -1,0 +1,186 @@
+//! Утренняя сводка: собирается по одной доске, даже когда очередь уже забыта.
+
+use std::fs;
+use std::path::Path;
+
+use bdvr::board::{Board, Total};
+use bdvr::digest::{self, Landed, Look, State};
+use bdvr::engine::{Parked, Pause, Queue, Why, Words};
+use bdvr::forest::Target;
+use bdvr::journal::Spend;
+use bdvr::revert::{self, Span};
+use bdvr::review::Place;
+use bdvr::{rate, words};
+use jiff::{Timestamp, ZonedDateTime};
+use tempfile::TempDir;
+
+const EVENING: &str = "2026-12-21T18:00:00Z";
+const MORNING: &str = "2026-12-22T08:00:00Z";
+
+fn t(s: &str) -> Timestamp {
+    s.parse().unwrap()
+}
+
+fn open(dir: &TempDir) -> Board {
+    Board::open(dir.path(), Path::new("/p/shop")).unwrap()
+}
+
+fn total(tokens: u64) -> Total {
+    Total { spend: Spend { input: tokens, micros: tokens / 10, ..Spend::default() }, ..Total::default() }
+}
+
+fn span(from: &str, to: &str) -> Span {
+    Span { from: from.repeat(40), to: to.repeat(40), undone: None }
+}
+
+/// Задачу делали с `from` до `to` и влили.
+fn done(board: &Board, issue: &str, title: &str, from: &str, to: &str, tokens: u64) {
+    digest::titled(board, issue, title).unwrap();
+    let session = format!("s-{issue}");
+    board.started(&session, issue, t(from)).unwrap();
+    board.measured(&session, &total(tokens), Some(t(to))).unwrap();
+    board.tell(t(to), Some(issue), &format!("{} за 1 мин", words::DONE)).unwrap();
+}
+
+fn night(board: &Board, running: bool) -> digest::Digest {
+    digest::collect(board, t(EVENING), t(MORNING), running).unwrap()
+}
+
+#[test]
+fn the_night_is_told_after_the_queue_is_forgotten() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    board.save(&Queue::new(Target::Epic("shop-pay".into()), t(EVENING))).unwrap();
+    done(&board, "shop-0", "Вчерашняя", "2026-12-21T10:00:00Z", "2026-12-21T11:00:00Z", 900);
+    done(&board, "shop-1", "Схема", "2026-12-21T20:00:00Z", "2026-12-21T20:30:00Z", 5_000);
+    // Начата до вечера, кончилась ночью: доска знает только итог сессии.
+    done(&board, "shop-2", "Вход\u{1b}[31m", "2026-12-21T17:00:00Z", "2026-12-21T19:00:00Z", 7_000);
+    board.reviewed("shop-pay", total(300).spend, t("2026-12-22T01:00:00Z")).unwrap();
+    board.rated(total(40).spend, t("2026-12-21T19:30:00Z")).unwrap();
+    digest::titled(&board, "shop-pay", "Оплата").unwrap();
+    let range = ("a".repeat(40), "c".repeat(40));
+    let at = t("2026-12-22T01:05:00Z");
+    digest::landed(&board, Landed { at, name: "shop-pay".into(), base: "develop".into(), range }).unwrap();
+    board.clear().unwrap();
+
+    let d = night(&board, false);
+    assert_eq!(d.queue, State::None);
+    let merged: Vec<_> = d.merged.iter().map(|m| (m.issue.as_str(), m.title.as_str(), m.seconds)).collect();
+    assert_eq!(merged, [("shop-1", "Схема", 1800), ("shop-2", "Вход[31m", 7200)]);
+    assert_eq!((d.landed[0].name.as_str(), d.landed[0].title.as_str()), ("shop-pay", "Оплата"));
+    assert_eq!((d.spent.tokens, d.spent.review, d.spent.rating), (12_340, 300, 40));
+    let tasks: Vec<_> = d.spent.tasks.iter().map(|c| (c.issue.as_str(), c.tokens)).collect();
+    assert_eq!(tasks, [("shop-2", 7_000), ("shop-1", 5_000), ("shop-pay", 300)]);
+    let said = words::digest(&d);
+    assert!(said.contains("shop-pay «Оплата» → develop") && said.contains("«Схема», 30 мин"), "{said}");
+    assert!(said.contains("Потрачено 12 тыс. токенов, из них ревью 300, оценка задач 40; по прайсу API $"), "{said}");
+}
+
+#[test]
+fn what_stands_names_the_command_that_moves_it() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let mut q = Queue::new(Target::Project, t(EVENING));
+    let parked = |issue: &str, why| Parked {
+        issue: issue.into(),
+        session: Some("abc".into()),
+        since: t("2026-12-20T00:00:00Z"),
+        why,
+        words: Words::GoOn,
+    };
+    q.parked = vec![
+        parked("shop-1", Why::Question { text: "Какая\nвалюта?\u{1b}[2J".into() }),
+        parked("shop-2", Why::Dialog),
+        parked("shop-3", Why::Ended),
+        parked("shop-4", Why::Limit { until: t(MORNING) }),
+    ];
+    q.pause = Some(Pause::Budget { spent: 5_000_000, limit: 5_000_000, day: true });
+    board.save(&q).unwrap();
+    let d = night(&board, false);
+    assert_eq!(d.queue, State::Standing);
+    let commands: Vec<_> = d.stuck.iter().map(|s| s.command.as_deref()).collect();
+    assert_eq!(
+        commands,
+        [
+            Some("bdvr answer shop-1 \"…\""),
+            Some("claude attach abc"),
+            Some("bdvr retry shop-3"),
+            None,
+            Some("bdvr resume --day-budget …"),
+        ],
+        "отложенное до вечера тоже ждёт"
+    );
+    let json = d.json().unwrap();
+    assert!(json.contains("Какая валюта?[2J") && !json.contains("\\u001b"), "{json}");
+    let whole = &serde_json::from_str::<serde_json::Value>(&json).unwrap()["stuck"][4];
+    assert!(whole["issue"].is_null(), "{whole}");
+
+    q.pause = None;
+    board.save(&q).unwrap();
+    assert_eq!(night(&board, false).stuck.last().unwrap().why, words::NOBODY);
+    assert_eq!(night(&board, true).stuck.len(), 4, "очередь идёт — о ней говорить нечего");
+}
+
+#[test]
+fn risky_code_is_named_with_its_diff_until_it_is_reverted() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    for issue in ["shop-1", "shop-2"] {
+        done(&board, issue, "Вход", "2026-12-21T20:00:00Z", "2026-12-21T21:00:00Z", 10);
+    }
+    board.put(&rate::risk_note("shop-1"), &"high").unwrap();
+    board.put(&rate::risk_note("shop-2"), &"low").unwrap();
+    board.put(&revert::note("shop-1"), &vec![span("a", "b")]).unwrap();
+    board.put(&revert::note("shop-2"), &vec![span("b", "c")]).unwrap();
+    fs::create_dir_all(board.checks("shop-1")).unwrap();
+    fs::write(board.checks("shop-1").join("touched"), "src/login.rs\ntests/login.rs\nREADME.md").unwrap();
+    let place = |place: &str, why: &str| Place { place: place.into(), why: why.into() };
+    let look = |places: Vec<Place>| Look {
+        at: t("2026-12-22T01:00:00Z"),
+        name: "shop-pay".into(),
+        places,
+        range: ("a".repeat(40), "d".repeat(40)),
+    };
+    digest::look(&board, look(vec![place("src/old.rs", "устарело")])).unwrap();
+    let places = vec![place("src/login.rs:7", "вход"), place("db/моя схема.sql", "схема базы")];
+    digest::look(&board, look(places)).unwrap();
+
+    let d = night(&board, false);
+    let read: Vec<_> = d.read.iter().map(|r| (r.issue.as_str(), r.files.join(","), r.command.as_str())).collect();
+    assert_eq!(
+        read,
+        [
+            ("shop-1", "src/login.rs".to_owned(), "git diff aaaaaaaaaaaa..bbbbbbbbbbbb"),
+            ("shop-pay", "db/моя схема.sql".to_owned(), "git diff aaaaaaaaaaaa..dddddddddddd -- 'db/моя схема.sql'"),
+        ],
+        "об одном файле — один раз, прежняя просьба о той же работе забыта"
+    );
+
+    let undone = Span { undone: Some("e".repeat(40)), ..span("a", "b") };
+    board.put(&revert::note("shop-1"), &vec![undone]).unwrap();
+    let d = night(&board, false);
+    assert!(d.merged[0].reverted && d.read.iter().all(|r| r.issue != "shop-1"), "{d:?}");
+}
+
+#[test]
+fn an_empty_night_is_said_so() {
+    let dir = TempDir::new().unwrap();
+    let d = night(&open(&dir), false);
+    assert!(d.quiet());
+    let said = words::digest(&d);
+    assert!(said.contains("очереди сейчас нет") && said.contains("ничего не было"), "{said}");
+}
+
+#[test]
+fn the_start_is_local_time() {
+    let now: ZonedDateTime = "2026-12-22T09:00:00+05:00[Asia/Tashkent]".parse().unwrap();
+    let since = |text| digest::since(text, &now).map(|at| at.to_string());
+    assert_eq!(since(None).unwrap(), "2026-12-21T13:00:00Z", "вчера в 18:00 по Ташкенту");
+    assert_eq!(since(Some("07:30")).unwrap(), "2026-12-22T02:30:00Z");
+    assert_eq!(since(Some("22:00")).unwrap(), "2026-12-21T17:00:00Z", "сегодня 22:00 ещё не было");
+    assert_eq!(since(Some("2026-12-20")).unwrap(), "2026-12-19T19:00:00Z");
+    assert_eq!(since(Some("2026-12-20 12:00")).unwrap(), "2026-12-20T07:00:00Z");
+    for bad in ["вчера", "2026-12-23", ""] {
+        assert!(since(Some(bad)).is_err(), "{bad}");
+    }
+}

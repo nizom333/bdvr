@@ -4,6 +4,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::board::{Sum, Total};
+use crate::digest::{Digest, State};
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::flaky;
@@ -74,9 +75,12 @@ pub fn accept_changed(name: &str) -> String {
 /// Почему файл нужно прочитать человеку.
 pub const RISKY_PATH: &str = "вход, доступ или схема базы";
 
+/// Почему человеку читать влитую рискованную задачу.
+pub const RISKY_TASK: &str = "рискованная задача";
+
 /// Почему файл рискованной задачи нужно прочитать человеку.
 pub fn risky_task(issue: &str, title: &str) -> String {
-    format!("рискованная задача {issue} «{title}»")
+    format!("{RISKY_TASK} {issue} «{title}»")
 }
 
 /// Что человеку прочитать самому, прежде чем работа уйдёт дальше.
@@ -464,6 +468,86 @@ pub fn wake_price(micros: u64) -> String {
         "ответ разбудит сессию: около ${:.2} за остывший кеш; если работа уже в коммите, c проверит её без сессии",
         dollars(micros)
     )
+}
+
+/// Процесса очереди нет.
+pub const NOBODY: &str = "очередь никто не ведёт";
+
+/// Команда, которая сдвинет отложенную задачу; `None` — вернётся сама.
+pub fn back(p: &Parked) -> Option<String> {
+    let id = &p.issue;
+    match (&p.why, &p.session) {
+        (why, _) if why.returns() => None,
+        (Why::Question { .. }, _) => Some(format!("bdvr answer {id} \"…\"")),
+        (Why::Dialog | Why::Silent, Some(session)) => Some(format!("claude attach {session}")),
+        _ => Some(format!("bdvr retry {id}")),
+    }
+}
+
+/// Команда, которая сдвинет стоящую очередь.
+pub fn go_on(why: &Pause) -> String {
+    match why {
+        Pause::Budget { day: true, .. } => "bdvr resume --day-budget …".into(),
+        Pause::Budget { .. } => "bdvr resume --budget …".into(),
+        Pause::TargetGone => "bdvr stop".into(),
+        Pause::Unmerged { issue } => format!("bd reopen {issue} && bdvr resume"),
+        _ => "bdvr resume".into(),
+    }
+}
+
+/// Утренняя сводка для терминала.
+pub fn digest(d: &Digest) -> String {
+    let named = |id: &str, title: &str| if title.is_empty() { id.to_owned() } else { format!("{id} «{title}»") };
+    let mut out = vec![format!("с {} по {}", clock(d.since), clock(d.until))];
+    if d.queue == State::None {
+        out[0] += ", очереди сейчас нет";
+    }
+    if d.quiet() {
+        out.push("ничего не было, и вас ничего не ждёт".into());
+        return out.join("\n");
+    }
+    if !d.landed.is_empty() {
+        out.push("\nДошло до основной ветки:".into());
+        out.extend(d.landed.iter().map(|w| format!("  {}  {} → {}", clock(w.at), named(&w.name, &w.title), w.base)));
+    }
+    out.push(if d.merged.is_empty() {
+        "\nНи одна задача не сделана".into()
+    } else {
+        "\nСделано:".into()
+    });
+    for m in &d.merged {
+        let time = i64::try_from(m.seconds).map(SignedDuration::from_secs).unwrap_or_default();
+        let back = if m.reverted { ", потом откачена" } else { "" };
+        out.push(format!("  {}  {}, {}{back}", clock(m.at), named(&m.issue, &m.title), lasted(time)));
+    }
+    if !d.stuck.is_empty() {
+        out.push("\nСтоит:".into());
+        for s in &d.stuck {
+            let who = s.issue.as_deref().map_or("вся очередь".into(), |id| named(id, &s.title));
+            let how = s.command.as_deref().map_or("вернётся сама".into(), |c| format!("дальше: {c}"));
+            out.push(format!("  {who} — {}\n    {how}", s.why));
+        }
+    }
+    if !d.read.is_empty() {
+        out.push("\nПрочтите сами:".into());
+        for r in &d.read {
+            out.push(format!("  {} — {}", named(&r.issue, &r.title), r.why));
+            if !r.files.is_empty() {
+                out.push(format!("    {}", r.files.join(", ")));
+            }
+            out.push(format!("    {}", r.command));
+        }
+    }
+    let s = &d.spent;
+    out.push(format!(
+        "\nПотрачено {} токенов, из них ревью {}, оценка задач {}; по прайсу API {}",
+        tokens(s.tokens),
+        tokens(s.review),
+        tokens(s.rating),
+        money(s.micros)
+    ));
+    out.extend(s.tasks.iter().map(|t| format!("  {}: {}", named(&t.issue, &t.title), tokens(t.tokens))));
+    out.join("\n")
 }
 
 /// Почему задача отложена и какой командой ей помочь.

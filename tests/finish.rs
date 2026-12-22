@@ -637,6 +637,7 @@ fn changed_check_settings_need_a_persons_word() {
     let agreed = tests.clone();
     tests.sort();
     let mut want = vec![
+        ".github/ci.yml.off: изменены настройки проверок",
         ".github/workflows/ci.yml: изменены настройки проверок",
         "app/tox.ini: изменены настройки проверок",
         "phpunit.xml: изменены настройки проверок",
@@ -730,6 +731,10 @@ fn every_known_settings_name_is_guarded_and_cannot_be_hidden() {
         "jest.config.js",
         "playwright.config.ts",
         ".github/workflows/nested/x.sh",
+        ".github/CODEOWNERS",
+        ".github/actions/setup/action.yml",
+        ".gitlab-ci.yml",
+        "tests/conftest.py",
     ];
     let mut files: Vec<(&str, &str)> = settings.iter().map(|f| (*f, "x\n")).collect();
     files.push((".gitattributes", "* -diff\n"));
@@ -840,6 +845,112 @@ fn similar_names_are_not_check_settings() {
         ("src/workflows/ci.yml", "x\n"),
     ]);
     assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
+fn files_that_tasks_change_often_are_not_guarded_by_default() {
+    let paths = ["package.json", "pyproject.toml", "setup.cfg", "Cargo.toml"];
+    assert_eq!(guarded(&[], &paths), Vec::<String>::new());
+}
+
+fn settings_changed(paths: &[&str]) -> Vec<String> {
+    stopped(paths, "изменены настройки проверок")
+}
+
+#[test]
+fn a_project_names_its_own_guarded_paths() {
+    let list = "# свои\n\n  package.json  \nci/\n./Tools/Run.sh\n/deploy\n";
+    let own = ["package.json", "ci/a/b.sh", "tools/run.sh", "deploy/prod.yml"];
+    let free = ["web/package.json", "cix/a.sh", "docs/ci/a.sh", "Cargo.toml"];
+    let got = guarded(&[(".bdv/guard", list)], &[&own[..], &free[..]].concat());
+    assert_eq!(got, settings_changed(&own));
+}
+
+#[test]
+fn the_list_of_guarded_paths_is_read_from_the_shared_branch() {
+    let p = Project::new();
+    p.shared(&[(".bdv/guard", "package.json\n")]);
+    // Задача вычёркивает путь и тут же меняет файл.
+    p.task(&[(".bdv/guard", ""), ("package.json", "{}\n")]);
+    let want = settings_changed(&[".bdv/guard", "package.json"]);
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    tests.sort();
+    assert_eq!(tests, want);
+}
+
+#[test]
+fn a_new_list_of_guarded_paths_needs_a_persons_word() {
+    let paths = [".bdv/guard"];
+    assert_eq!(guarded(&[], &paths), settings_changed(&paths));
+}
+
+/// Ссылки `(путь, цель)` в общей ветке.
+fn link(p: &Project, links: &[(&str, &str)]) {
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    for (name, to) in links {
+        let path = p.main().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, path).unwrap();
+        git(&p.main(), &["add", "-f", name]);
+    }
+    git(&p.main(), &["commit", "-qm", "ссылки"]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+}
+
+#[test]
+fn changing_what_a_guarded_link_points_to_is_noticed() {
+    let p = Project::new();
+    p.shared(&[
+        (".bdv/guard", "lint\n"),
+        ("cfg/unit.xml", "a\n"),
+        ("cfg/real.json", "a\n"),
+        ("conf/settings.json", "a\n"),
+        ("conf/skills/x.md", "a\n"),
+        ("rules/strict.txt", "a\n"),
+    ]);
+    let whole = p.main().join("cfg/unit.xml").display().to_string();
+    link(
+        &p,
+        &[
+            ("phpunit.xml", &whole),
+            // Цепочка и папка по дороге — тоже ссылки.
+            ("web/.eslintrc.json", "../step.json"),
+            ("step.json", "dir/real.json"),
+            ("dir", "cfg"),
+            (".claude", "conf"),
+            ("lint", "rules"),
+            // Ссылки по кругу и наружу не мешают.
+            ("loop", "."),
+            ("tox.ini", "../outside"),
+            ("readme.txt", "a.txt"),
+        ],
+    );
+    p.task(&[
+        ("cfg/unit.xml", "b\n"),
+        ("cfg/real.json", "b\n"),
+        ("conf/settings.json", "b\n"),
+        ("conf/skills/x.md", "b\n"),
+        ("rules/strict.txt", "b\n"),
+        ("a.txt", "2\n"),
+    ]);
+    let mut want = settings_changed(&["cfg/unit.xml", "cfg/real.json", "rules/strict.txt"]);
+    want.extend(runs_commands(&["conf/settings.json"]));
+    want.sort();
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    tests.sort();
+    assert_eq!(tests, want);
+}
+
+#[test]
+fn the_list_of_a_project_in_a_subfolder_counts_from_that_folder() {
+    let p = Project::new();
+    p.shared(&[("shop/.bdv/guard", "package.json\n"), ("shop/a.txt", "1\n")]);
+    p.task(&[("shop/package.json", "{}\n"), ("package.json", "{}\n")]);
+    let work = Work { project: p.main().join("shop"), ..p.work() };
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    let cut = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
+    let lines: Vec<String> = cut.into_iter().map(|c| c.line).collect();
+    assert_eq!(lines, settings_changed(&["shop/package.json"]));
 }
 
 #[test]

@@ -170,7 +170,10 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             }
         }
         let queue = engine.queue();
-        let moving = queue.moving() || ending;
+        let mut moving = queue.moving() || ending;
+        if queue.pause.is_some() && !moving {
+            moving = engine.awaits(&eyes.view(world, queue, opt, HashSet::new()));
+        }
         if queue.pause.is_some() && !opt.stay && !moving {
             return Ok(Outcome::Paused);
         }

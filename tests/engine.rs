@@ -765,6 +765,47 @@ fn pace_and_limits_hold_only_new_tasks() {
 }
 
 #[test]
+fn a_paused_queue_still_hears_a_former_session() {
+    let f = wide(&[]);
+    let working = || HashSet::from(["a".to_owned()]);
+    let adopt = Decision::Adopt { issue: "a".into(), session: "qa".into() };
+    let handed = |ask| View { ask, later: working(), spent: 2, ..former(view(&f, t(300), 1), ready(t(299))) };
+
+    // Предел расходов, слово человека и вопрос перед другой задачей.
+    let mut spent = engine();
+    spent.set_budget(Some(1), None);
+    let v = View { later: working(), spent: 2, ..former(view(&f, t(0), 1), pulse(t(0), None, 0)) };
+    assert_eq!(spent.step(&v), Decision::Paused);
+    let mut paused = engine();
+    paused.pause();
+    let mut asks = engine();
+    let v = View { ask: true, later: ["a", "b", "c", "d", "e"].map(str::to_owned).into(), ..view(&f, t(0), 1) };
+    asks.step(&v);
+    let v = View { ask: true, later: working(), ..view(&f, t(1), 1) };
+    assert_eq!(asks.step(&v), Decision::Paused);
+    assert_eq!(pause(&asks), Some(&Pause::Ask { issue: "b".into() }));
+
+    for (mut e, ask) in [(spent, false), (paused, false), (asks, true)] {
+        let why = pause(&e).cloned();
+        assert_eq!(e.step(&handed(ask)), adopt, "{why:?}");
+        e.sessions(state("qa", State::Done), t(300));
+        assert_eq!(step(&mut e, &handed(ask)), Decision::Check { issue: "a".into(), agreed: vec![] });
+        assert_eq!((pause(&e), jobs(&e)), (why.as_ref(), vec!["a"]), "новых не берёт");
+    }
+}
+
+#[test]
+fn a_stopped_task_on_the_only_place_does_not_keep_the_queue_waiting() {
+    let f = wide(&[]);
+    let mut e = engine();
+    fill(&mut e, &View { later: HashSet::from(["a".into()]), ..view(&f, t(0), 1) });
+    e.halted("b");
+    let v = former(view(&f, t(60), 1), ready(t(59)));
+    assert_eq!((e.step(&v), e.awaits(&v)), (Decision::Wait, false), "взять готовое некуда");
+    assert!(e.awaits(&View { parallel: 2, ..v }));
+}
+
+#[test]
 fn begun_task_keeps_the_project_folder() {
     let mut e = engine();
     let f = wide(&[("a", "in_progress")]);

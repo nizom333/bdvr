@@ -736,7 +736,8 @@ impl Engine {
             if recover {
                 // Раньше пределов, лимитов и темпа: они придерживают новое, а здесь осталось влить
                 // готовое. И раньше возврата отложенных: он начал бы такой задаче новую сессию.
-                if let Some(d) = set.as_ref().filter(|_| !paused).and_then(|s| self.adopt(&self.left(s), v)) {
+                // Пауза, как и своим начатым, не мешает.
+                if let Some(d) = set.as_ref().and_then(|s| self.adopt(&self.left(s), v)) {
                     return d;
                 }
                 for parked in self.queue.parked.clone() {
@@ -1135,21 +1136,12 @@ impl Engine {
     /// Берёт задачу, чью работу сдала сессия прежней очереди. Ещё не сдавшую не ведём: ею мог
     /// заняться человек, когда остановил очередь.
     fn adopt(&mut self, set: &Set, v: &View) -> Option<Decision> {
-        let q = &self.queue;
-        // Без общей ветки в папке лежит начатое другой сессией: вместе они бы и проверялись.
-        if q.jobs.len() >= places(v) || v.alone && q.parked.iter().any(|p| p.session.is_some()) {
+        if self.queue.jobs.len() >= places(v) {
             return None;
         }
-        let (issue, (session, since)) = set.0.iter().filter(|r| !r.closed).find_map(|r| {
-            let id = &r.id;
-            let waits = |p: &Parked| p.session.is_some() || !matches!(p.why, Why::HasSession | Why::Ready);
-            let taken = q.job(id).is_some() || q.parked(id).is_some_and(waits);
-            // Сделанную и открытую снова прежнее READY не закрывает.
-            let past = q.done.contains(id);
-            let human = v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL));
-            let held = !matches!(v.forest.hold(id), None | Some(Hold::Working));
-            let former = v.former.get(id).filter(|_| !taken && !past && !human && !held)?;
-            v.pulses.get(&former.0).is_some_and(|p| p.ready).then(|| (id.clone(), former.clone()))
+        let (issue, (session, since)) = set.0.iter().find_map(|r| {
+            let former = self.former(&r.id, v)?;
+            v.pulses.get(&former.0).is_some_and(|p| p.ready).then(|| (r.id.clone(), former.clone()))
         })?;
         self.queue.parked.retain(|p| p.issue != issue);
         self.queue.stuck.remove(&issue);
@@ -1161,6 +1153,37 @@ impl Engine {
             words: Words::default(),
         });
         Some(Decision::Adopt { issue, session })
+    }
+
+    /// Сессия прежней очереди, чью работу над задачей ещё можно взять.
+    fn former<'a>(&self, id: &str, v: &'a View) -> Option<&'a (String, Timestamp)> {
+        let q = &self.queue;
+        let former = v.former.get(id)?;
+        let waits = |p: &Parked| p.session.is_some() || !matches!(p.why, Why::HasSession | Why::Ready);
+        let taken = q.job(id).is_some() || q.parked(id).is_some_and(waits);
+        // Сделанную и открытую снова прежнее READY не закрывает.
+        let past = q.done.iter().any(|d| d == id);
+        let human = v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL));
+        let held = !matches!(v.forest.hold(id), None | Some(Hold::Working));
+        // Без общей ветки в папке лежит начатое другой сессией: вместе они бы и проверялись.
+        let mixed = v.alone && q.parked.iter().any(|p| p.session.is_some());
+        (!taken && !past && !human && !held && !mixed).then_some(former)
+    }
+
+    /// Может ли сессия прежней очереди ещё сдать работу: ради неё не выходит и очередь на паузе.
+    /// Замолчавшую не ждём дольше, чем свою.
+    pub fn awaits(&self, v: &View) -> bool {
+        let set = v.forest.set(&self.queue.target).map(|s| self.left(&s)).unwrap_or_default();
+        // Место занято остановленной человеком: взять сданное всё равно некуда.
+        let room = self.queue.jobs.len() < places(v);
+        room && set.0.iter().any(|r| {
+            let Some((session, since)) = self.former(&r.id, v) else { return false };
+            let pulse = v.pulses.get(session);
+            let quiet = v.now.duration_since(pulse.map_or(*since, |p| p.last).max(v.awake));
+            pulse.is_some_and(|p| p.ready)
+                || v.busy.contains(&r.id) && quiet < SILENCE
+                || v.idle.contains(&r.id) && quiet < QUIET
+        })
     }
 
     /// Берёт следующую задачу, если есть место.

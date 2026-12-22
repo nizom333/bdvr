@@ -661,6 +661,26 @@ fn restarted_queue_hears_ready_of_a_former_session_whatever_the_pace() {
     }
 }
 
+/// Предел расходов исчерпан раньше, чем прежняя сессия сказала READY: `run` её дожидается.
+#[test]
+fn spent_budget_does_not_leave_a_former_session_unheard() {
+    for (plan, merged) in [(Plan::Ready, 1), (Plan::NeverCloses, 0), (Plan::Hangs, 0)] {
+        let mut w = Fake::new(&[plan, Plan::Ready]);
+        let agent =
+            Agent { id: "s0".into(), name: "t-0 задача".into(), state: "working".into(), ..Agent::default() };
+        w.agents.push((agent, w.now));
+        w.former.insert("t-0".into(), ("s0".into(), w.now - SignedDuration::from_mins(3)));
+        let mut queue = Queue::new(Target::Project, w.now);
+        queue.budget = Some(0);
+        let mut engine = Engine::new(queue);
+        let out = driver::run(&mut engine, &mut w, OPT).unwrap();
+        assert_eq!((out, w.launches, w.checks), (Outcome::Paused, 0, merged), "{:?}", w.said);
+        assert_eq!(engine.queue().done.len(), merged);
+        assert!(matches!(engine.queue().pause, Some(Pause::Budget { .. })));
+        assert!(w.secs() < 2 * 3600, "молчащую вечно не ждут: {}", w.secs());
+    }
+}
+
 #[test]
 fn failed_reading_does_not_end_the_queue() {
     let mut w = Fake::new(&[Plan::Closes; 2]);

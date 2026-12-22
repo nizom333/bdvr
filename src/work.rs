@@ -328,8 +328,12 @@ impl Work {
 
     /// Меняет ли задача файл `path`, в каком бы регистре ни было имя: macOS откроет и такое.
     pub fn touches(&self, tips: &Tips, path: &str) -> Result<bool> {
+        // diff называет пути от корня репозитория, а проект бывает и его подпапкой.
+        let prefix = self.git(&self.project, &["rev-parse", "--show-prefix"])?;
+        let fold = |name: &str| name.to_uppercase().to_lowercase();
+        let wanted = fold(&format!("{}{path}", prefix.trim_end()));
         let changed = self.changed(&format!("{}..{}", tips.into, tips.task))?;
-        Ok(changed.iter().any(|(_, old, new)| [old, new].iter().any(|f| f.eq_ignore_ascii_case(path))))
+        Ok(changed.iter().any(|(_, old, new)| [old, new].iter().any(|f| fold(f) == wanted)))
     }
 
     /// Файлы задачи по убыванию изменённых строк.

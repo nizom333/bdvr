@@ -739,9 +739,9 @@ impl Work {
         let done = self.exec(at, &args, BTreeMap::new())?;
         ensure!(done.code == Some(0), "git config: {}", reason(&done));
         let mut now = guard::pairs(&done.out);
-        // У новой копии папка и ветка свои, и что подключится в ней, отсюда не видно.
+        // Настройки копии действуют при её уборке, а отсюда не видны; у новой копии своя и ветка.
         if command == "worktree" {
-            now.extend(self.configs()?.into_iter().filter_map(|c| c.pairs).flatten());
+            now.extend(self.configs(true)?.into_iter().filter_map(|c| c.pairs).flatten());
         }
         let given = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
         Ok(guard::env(guard::muted(&now, self.agreed.as_deref()), given))
@@ -749,14 +749,20 @@ impl Work {
 
     /// Все файлы настроек git, которые действуют в проекте, и всё, что они подключают, — при любом
     /// условии `includeIf`: в другой папке или ветке оно выполнится.
-    fn configs(&self) -> Result<Vec<Config>> {
+    /// `copies` — вместе с собственными настройками рабочих копий.
+    fn configs(&self, copies: bool) -> Result<Vec<Config>> {
         let common = self.common()?;
+        let own: Vec<PathBuf> = match fs::read_dir(common.join("worktrees")) {
+            Ok(dir) if copies => dir.flatten().map(|d| d.path().join("config.worktree")).collect(),
+            _ => Vec::new(),
+        };
         let args = ["config", "--list", "-z", "--includes", "--show-scope", "--show-origin"];
         let outside = guard::origins(&self.git(&self.project, &args)?);
         let mut queue: Vec<(PathBuf, Option<String>)> = ["config", "config.worktree"]
             .map(|name| (common.join(name), Some(format!(".git/{name}"))))
             .into_iter()
             .chain(outside.into_iter().map(|file| (file.into(), None)))
+            .chain(own.into_iter().map(|file| (file, None)))
             .collect();
         queue.reverse();
         let names = Names { root: self.root().ok(), common: common.canonicalize().ok(), home: std::env::home_dir() };
@@ -810,8 +816,10 @@ impl Work {
 
 /// Флаги для каждого вызова git самой программой. Папка `.git/hooks` общая для всех копий и не
 /// попадает ни в один diff: положенное туда сессией выполнила бы сама очередь. `core.fsmonitor` из
-/// `.git/config` — такая же команда, её запускает даже `git ls-files`.
-pub(crate) const INERT: [&str; 4] = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+/// `.git/config` — такая же команда, её запускает даже `git ls-files`. С `log.showSignature` чтение
+/// журнала ветки запускало бы программу подписи.
+pub(crate) const INERT: [&str; 6] =
+    ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"];
 
 /// Команды, которые только читают репозиторий: ни хуков, ни фильтров они не запускают, и узнавать
 /// о них перед каждой незачем. `branch` и `update-ref` запускают `reference-transaction`.
@@ -859,7 +867,7 @@ pub fn git_prints(project: &Path) -> Result<Prints> {
     let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None };
     let common = work.common()?;
     let mut prints = Prints::new();
-    for config in work.configs()? {
+    for config in work.configs(false)? {
         match config.pairs {
             Some(pairs) => drop(prints.insert(config.name, guard::print(&pairs))),
             None => stamp(&config.path, &config.name, true, &mut prints)?,

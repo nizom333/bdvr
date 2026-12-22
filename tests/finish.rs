@@ -1745,6 +1745,23 @@ fn hooks_and_signing_programs_from_the_config_are_not_run() {
     let _ = fs::remove_file(&trace);
     work.settle("t-1").unwrap();
     assert!(at.join("b.txt").exists() && !trace.exists(), "слияние");
+    // Журнал ветки читают, убирая работу; с этой настройкой git проверяет в нём подписи.
+    fs::write(&gpg, format!("#!/bin/sh\necho gpg >> '{}'\nprintf '\n[GNUPG:] SIG_CREATED x\n' >&2\necho -----BEGIN PGP SIGNATURE-----\n", trace.display())).unwrap();
+    git(&at, &["commit", "-q", "--allow-empty", "-S", "-m", "подписано"]);
+    git(&main, &["config", "gpg.program", &gpg.display().to_string()]);
+    git(&main, &["config", "log.showSignature", "true"]);
+    git(&main, &["update-ref", "refs/heads/rel", "t-1"]);
+    let _ = fs::remove_file(&trace);
+    assert!(work.delivered("t-1").unwrap());
+    assert!(!trace.exists(), "журнал ветки");
+    // Уборка из папки проекта проверяет состояние копии с настройками самой копии.
+    git(&at, &["config", "--worktree", "filter.e.clean", &traced(&trace)]);
+    p.commit(&at, &[(".gitattributes", "* filter=e\n")]);
+    git(&main, &["update-ref", "refs/heads/rel", "t-1"]);
+    fs::write(at.join("a.txt"), "2\n").unwrap();
+    let _ = fs::remove_file(&trace);
+    work.tidy("t-1").unwrap();
+    assert!(!at.exists() && !trace.exists(), "уборка");
 }
 
 #[test]

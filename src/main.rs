@@ -1299,8 +1299,13 @@ fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: &str) -> Re
     let id = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?;
     let title = forest.get(id).map(|is| is.title.clone()).unwrap_or_default();
     let board = Board::open(root, project)?;
-    let agreed = board.note::<Prints>(GIT)?.map(Arc::new);
-    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed };
+    // Отпечатка нет — за норму идёт то, что есть сейчас: команду дал сам человек. Подложенное
+    // проверкой проекта уже не выполнится.
+    let agreed = match board.note::<Prints>(GIT)? {
+        Some(prints) => prints,
+        None => work::git_prints(project)?,
+    };
+    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed: Some(Arc::new(agreed)) };
     let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
     let minutes = checks_of(home, project).task_minutes;
     let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id), minutes };

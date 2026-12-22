@@ -103,8 +103,8 @@ enum Runs {
     Merge(String),
     /// Хук из настроек: `core.hooksPath` его не выключает.
     Hook(String),
-    /// Программа подписи.
-    Sign,
+    /// Программа подписи; здесь — весь ключ.
+    Sign(String),
     /// Уборка, которую git начинает сам после слияния.
     Upkeep,
 }
@@ -112,7 +112,7 @@ enum Runs {
 fn runs(key: &str) -> Option<Runs> {
     let (section, rest) = key.split_once('.')?;
     if section == "gpg" {
-        return (rest.ends_with("program") || rest.ends_with("defaultkeycommand")).then_some(Runs::Sign);
+        return (rest.ends_with("program") || rest.ends_with("defaultkeycommand")).then(|| Runs::Sign(key.to_owned()));
     }
     if key == "gc.recentobjectshook" {
         return Some(Runs::Upkeep);
@@ -143,7 +143,9 @@ pub fn muted(now: &[Pair], agreed: Option<&Prints>) -> Vec<(String, String)> {
             }
             Runs::Merge(name) => off.push((format!("merge.{name}.driver"), PLAIN_MERGE.to_owned())),
             Runs::Hook(name) => off.push((format!("hook.{name}.enabled"), "false".to_owned())),
-            Runs::Sign => {
+            Runs::Sign(program) => {
+                // Подписать или проверить просят не только эти два ключа, поэтому нет и самой программы.
+                off.push((program, "false".to_owned()));
                 for key in ["commit.gpgsign", "merge.verifysignatures"] {
                     off.push((key.to_owned(), "false".to_owned()));
                 }
@@ -217,7 +219,7 @@ mod tests {
         assert_eq!((muted(&now, Some(&agreed)), muted(&now, None)), (hooks.to_vec(), hooks.to_vec()));
         let strange = [pair("gpg.program", "evil"), pair("gc.recentobjectshook", "evil")];
         let keys: Vec<String> = muted(&strange, Some(&agreed)).into_iter().map(|(k, _)| k).collect();
-        assert_eq!(keys, ["commit.gpgsign", "merge.verifysignatures", "maintenance.auto", "gc.auto"]);
+        assert_eq!(keys, ["gpg.program", "commit.gpgsign", "merge.verifysignatures", "maintenance.auto", "gc.auto"]);
         assert_eq!(env(off, 2)["GIT_CONFIG_COUNT"], "7");
     }
 }

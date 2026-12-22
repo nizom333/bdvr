@@ -59,6 +59,8 @@ struct Fake {
     questions: HashMap<String, String>,
     answers: Vec<String>,
     words: Vec<Words>,
+    /// Сменённые сессии: какая, что сказано новой и что нашла прежняя проверка.
+    renewed: Vec<(String, Words, Option<Flaw>)>,
     limits: Limits,
     retired: Vec<String>,
     awake: bool,
@@ -93,6 +95,8 @@ struct Fake {
     cramped: std::ops::Range<i64>,
     /// На какой секунде запущена первая сессия.
     first_launch: Option<i64>,
+    /// Сессии, запущенные прежней очередью.
+    former: HashMap<String, (String, Timestamp)>,
 }
 
 const OPT: Options = Options {
@@ -102,6 +106,7 @@ const OPT: Options = Options {
     pace: false,
     cap: 40_000_000,
     min_free: 5_000_000_000,
+    fresh_above: None,
     stay: false,
 };
 
@@ -125,6 +130,7 @@ impl Fake {
             questions: HashMap::new(),
             answers: Vec::new(),
             words: Vec::new(),
+            renewed: Vec::new(),
             limits: Limits::default(),
             retired: Vec::new(),
             awake: false,
@@ -144,6 +150,7 @@ impl Fake {
             no_tasks: 0..0,
             cramped: 0..0,
             first_launch: None,
+            former: HashMap::new(),
         }
     }
 
@@ -179,18 +186,26 @@ impl Fake {
                     agent.state = "done".into();
                     self.pulses.insert(
                         agent.id.clone(),
-                        Pulse { last: self.now, halt: None, micros: 0, ready: true, ended: true },
+                        Pulse { last: self.now, halt: None, micros: 0, context: 157_000, ready: true, ended: true },
                     );
                 }
                 Plan::ReadyBusy => {
-                    let ended = Pulse { last: self.now, halt: None, micros: 0, ready: true, ended: true };
+                    let ended =
+                        Pulse { last: self.now, halt: None, micros: 0, context: 157_000, ready: true, ended: true };
                     self.pulses.entry(agent.id.clone()).or_insert(ended);
                 }
                 Plan::Asks => (agent.state, agent.waiting_for) = ("blocked".into(), "permission prompt".into()),
                 Plan::Limited => {
                     let until = Some(self.now + SignedDuration::from_hours(3));
                     let halt = Halt { kind: HaltKind::Limit, at: self.now, until };
-                    let cut = Pulse { last: self.now, halt: Some(halt), micros: 0, ready: false, ended: false };
+                    let cut = Pulse {
+                        last: self.now,
+                        halt: Some(halt),
+                        micros: 0,
+                        context: 157_000,
+                        ready: false,
+                        ended: false,
+                    };
                     self.pulses.entry(agent.id.clone()).or_insert(cut);
                 }
                 Plan::Questions => {
@@ -259,7 +274,10 @@ impl World for Fake {
         };
         self.agents.push((agent, self.now));
         if matches!(self.plans[id[1..].parse::<usize>()?], Plan::Hangs) {
-            self.pulses.insert(id.clone(), Pulse { last: self.now, halt: None, micros: 0, ready: false, ended: false });
+            self.pulses.insert(
+                id.clone(),
+                Pulse { last: self.now, halt: None, micros: 0, context: 157_000, ready: false, ended: false },
+            );
         }
         if self.slow_launch {
             bail!("claude не ответил за 120 с");
@@ -316,6 +334,9 @@ impl World for Fake {
     fn started(&mut self, _: &str, _: &str) -> Result<()> {
         Ok(())
     }
+    fn former(&mut self, _: Timestamp) -> Result<HashMap<String, (String, Timestamp)>> {
+        Ok(self.former.clone())
+    }
     fn keep_awake(&mut self, on: bool) {
         self.awake = on;
     }
@@ -345,6 +366,18 @@ impl World for Fake {
             (a.state, *since) = ("working".into(), now);
         }
         Ok(session.to_owned())
+    }
+    /// Новая сессия задачи t-0 — «r0»: от прежней отличается только буквой.
+    fn renew(&mut self, issue: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String> {
+        self.renewed.push((old.to_owned(), words.clone(), flaw.cloned()));
+        self.retire(old)?;
+        let id = issue.id.replace("t-", "r");
+        let agent = Agent { id: id.clone(), name: issue.id.clone(), state: "working".into(), ..Agent::default() };
+        self.agents.push((agent, self.now));
+        if self.slow_launch {
+            bail!("claude не ответил за 120 с");
+        }
+        Ok(id)
     }
     fn retire(&mut self, session: &str) -> Result<()> {
         self.agents.retain(|(a, _)| a.id != session);
@@ -511,6 +544,38 @@ fn answer_goes_to_the_session_that_asked() {
 }
 
 #[test]
+fn big_session_gives_its_fixes_to_a_new_one() {
+    let flaw = Flaw::Accept { what: "a.rs:1 — ошибка".into() };
+    for slow in [false, true] {
+        let mut w = Fake::new(&[Plan::Ready]);
+        w.flaws = vec![flaw.clone()];
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        w.slow_launch = slow;
+        let opt = Options { fresh_above: Some(100_000), ..OPT };
+        assert_eq!(driver::run(&mut engine, &mut w, opt).unwrap(), Outcome::Finished, "{:?}", w.said);
+        assert_eq!((w.launches, w.wakes), (1, 0));
+        assert_eq!(w.renewed, [("s0".to_owned(), Words::Fix(flaw.clone()), None)]);
+        assert_eq!(w.retired, ["s0", "r0"], "прежняя закрыта до новой");
+        assert_eq!(told(&w, "новая сессия r0 вместо продолжения s0: контекст 157 тыс."), 1, "{:?}", w.said);
+    }
+}
+
+#[test]
+fn answer_after_the_session_was_stopped_still_knows_its_context() {
+    let mut w = Fake::new(&[Plan::Ready]);
+    // Решает человек: сессию останавливают, и её журнал читают уже у отложенной задачи.
+    w.flaws = vec![Flaw::UserFiles];
+    w.demands = vec![
+        (1000, Demand::Answer { issue: "t-0".into(), text: "убрал".into() }),
+        (1001, Demand::Resume { parallel: None, budget: None, day_budget: None }),
+    ];
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    let opt = Options { fresh_above: Some(100_000), stay: true, ..OPT };
+    assert_eq!(driver::run(&mut engine, &mut w, opt).unwrap(), Outcome::Finished, "{:?}", w.said);
+    assert_eq!(w.renewed, [("s0".to_owned(), Words::Answer("убрал".into()), Some(Flaw::UserFiles))]);
+}
+
+#[test]
 fn answer_left_in_the_comments_is_noticed() {
     let mut w = Fake::new(&[Plan::Questions]);
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
@@ -573,6 +638,66 @@ fn spent_limit_delays_new_tasks_and_pace_only_when_asked() {
         driver::run(&mut engine, &mut w, Options { pace, ..OPT }).unwrap();
         assert!(w.secs() >= starts_at && (starts_at > 0 || w.secs() < 300), "{used} {pace}: {}", w.secs());
         assert_eq!(w.said.iter().filter(|s| s.contains("лимит")).count(), usize::from(starts_at > 0), "{:?}", w.said);
+    }
+}
+
+/// Случай bdvr-weq.1: очередь перезапустили с `--pace` посреди работы сессии, и READY она не услышала.
+#[test]
+fn restarted_queue_hears_ready_of_a_former_session_whatever_the_pace() {
+    for plan in [Plan::Ready, Plan::ReadyBusy] {
+        let mut w = Fake::new(&[plan]);
+        let agent =
+            Agent { id: "s0".into(), name: "t-0 задача".into(), state: "working".into(), ..Agent::default() };
+        w.agents.push((agent, w.now));
+        w.former.insert("t-0".into(), ("s0".into(), w.now - SignedDuration::from_mins(3)));
+        w.guard = Some((60, false));
+        let resets = w.now + SignedDuration::from_hours(4);
+        w.limits = Limits(vec![Window { span: Span::Session, model: None, used: 60.0, resets }]);
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        let out = driver::run(&mut engine, &mut w, Options { pace: true, ..OPT }).unwrap();
+        assert_eq!((out, w.launches, w.wakes, w.checks), (Outcome::Finished, 0, 0, 1), "{:?}", w.said);
+        assert!((90..1800).contains(&w.secs()), "проверку безопасности ждут, а темп — нет: {}", w.secs());
+        assert_eq!(w.finished, ["t-0"]);
+    }
+}
+
+/// Предел расходов исчерпан раньше, чем прежняя сессия сказала READY: `run` её дожидается.
+#[test]
+fn spent_budget_does_not_leave_a_former_session_unheard() {
+    for (plan, merged) in [(Plan::Ready, 1), (Plan::NeverCloses, 0), (Plan::Hangs, 0)] {
+        let mut w = Fake::new(&[plan, Plan::Ready]);
+        let agent =
+            Agent { id: "s0".into(), name: "t-0 задача".into(), state: "working".into(), ..Agent::default() };
+        w.agents.push((agent, w.now));
+        w.former.insert("t-0".into(), ("s0".into(), w.now - SignedDuration::from_mins(3)));
+        let mut queue = Queue::new(Target::Project, w.now);
+        queue.budget = Some(0);
+        let mut engine = Engine::new(queue);
+        let out = driver::run(&mut engine, &mut w, OPT).unwrap();
+        assert_eq!((out, w.launches, w.checks), (Outcome::Paused, 0, merged), "{:?}", w.said);
+        assert_eq!(engine.queue().done.len(), merged);
+        assert!(matches!(engine.queue().pause, Some(Pause::Budget { .. })));
+        assert!(w.secs() < 2 * 3600, "молчащую вечно не ждут: {}", w.secs());
+    }
+}
+
+/// Список сессий не прочитался: это не значит, что прежней сессии нет.
+#[test]
+fn unread_session_list_does_not_end_the_wait_for_a_former_session() {
+    // Посреди ожидания, с самого запуска и до конца; последней READY уже не услышать.
+    for (unlisted, plan, merged) in [(10..20, Plan::Ready, 1), (0..20, Plan::Ready, 1), (10..i64::MAX, Plan::Hangs, 0)]
+    {
+        let mut w = Fake::new(&[plan, Plan::Ready]);
+        w.unlisted = unlisted.clone();
+        let agent =
+            Agent { id: "s0".into(), name: "t-0 задача".into(), state: "working".into(), ..Agent::default() };
+        w.agents.push((agent, w.now));
+        w.former.insert("t-0".into(), ("s0".into(), w.now - SignedDuration::from_mins(3)));
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        engine.pause();
+        let out = driver::run(&mut engine, &mut w, OPT).unwrap();
+        assert_eq!((out, w.launches, w.checks), (Outcome::Paused, 0, merged), "{unlisted:?}: {:?}", w.said);
+        assert!(w.secs() < 2 * 3600, "вечно не ждут: {}", w.secs());
     }
 }
 

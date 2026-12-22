@@ -5,8 +5,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use bdvr::board::Total;
+use bdvr::engine::Words;
+use bdvr::finish::Flaw;
 use bdvr::journal::{Advisor, Call, Halt, HaltKind, Journal, Paid, Spend};
-use bdvr::study::{Output, Part, Tool};
+use bdvr::stop::{self, Mark};
+use bdvr::study::{Cause, Output, Part, Tool};
 use bdvr::words;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -241,6 +244,10 @@ fn shows_where_the_requests_went() {
     assert_eq!(s.after.requests, 1, "ответ на уведомление никому не нужен, а исправление просила очередь");
     assert_eq!((s.misses, s.missed), (1, 30_000), "после сжатия чтение падает законно");
     assert_eq!((s.first, s.peak, s.compacted), (20_000, 32_000, vec![4]));
+    assert_eq!(j.pulse().unwrap().context, 19_000, "последний запрос самой сессии, а не самый большой");
+    add(&path, "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n");
+    j.read(dir.path(), ID);
+    assert_eq!(j.pulse().unwrap().context, 0, "после сжатия прежний размер ничего не значит");
     assert_eq!(s.tools["Bash"], Tool { calls: 2, failed: 0 });
     assert_eq!(s.biggest[0], Output { what: "cat big.php".into(), chars: 5000, request: 1 });
     // Запись Sonnet 5.5 — $2.50 за миллион.
@@ -383,4 +390,226 @@ fn advisor_tokens_are_taken_from_iterations_and_priced_as_its_model() {
     let total = Total::from(&j);
     let said = words::study(&total).join("\n");
     assert!(said.contains("советник: 1 вызов, вход 88 тыс., ответ 8 тыс."), "{said}");
+}
+
+/// Запрос с выводом 0: в контексте `written` нового и `read` из кеша.
+fn asked(at: &str, id: &str, written: u64, read: u64) -> String {
+    let usage = json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": written,
+        "cache_read_input_tokens": read});
+    let message = json!({"id": id, "model": "claude-sonnet-5-5", "content": [], "usage": usage});
+    json!({"type": "assistant", "timestamp": format!("2026-12-20T{at}Z"), "message": message}).to_string() + "\n"
+}
+
+fn told(at: &str, text: &str) -> String {
+    json!({"type": "user", "timestamp": format!("2026-12-20T{at}Z"), "message": {"content": text}}).to_string() + "\n"
+}
+
+fn journal(lines: &[String]) -> Total {
+    let dir = TempDir::new().unwrap();
+    add(&file(&dir, "p"), &lines.concat());
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    Total::from(&j)
+}
+
+fn turns(total: &Total) -> Vec<String> {
+    words::study(total).into_iter().filter(|l| l.starts_with("ход ")).collect()
+}
+
+#[test]
+fn shows_what_each_turn_cost() {
+    // Так возвращало работу прежнее ревью каждой задачи: старые журналы читаются по-прежнему.
+    let review = words::wake("x-1", &Words::Fix(Flaw::Accept { what: "дыра".into() })).replace(
+        "Acceptance checks, written from the task's criteria before the code, failed.",
+        "The checks passed, but a reviewer who only read the code reports these defects.",
+    );
+    let accept = words::wake("x-1", &Words::Fix(Flaw::Accept { what: "не то".into() }));
+    let summary = json!({"type": "user", "timestamp": "2026-12-20T00:11:00Z", "isCompactSummary": true,
+        "message": {"content": "This session is being continued from a previous conversation…"}});
+    let boundary = json!({"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-20T00:11:05Z"});
+    let skill = json!({"type": "user", "isMeta": true, "timestamp": "2026-12-20T00:00:00Z",
+        "message": {"content": [{"type": "text", "text": "Base directory for this skill: …"}]}});
+    let total = journal(&[
+        told("00:00:00", "<command-message>bdvr-implement</command-message>"),
+        skill.to_string() + "\n",
+        asked("00:00:01", "m1", 1000, 0),
+        result(2, "t1", false),
+        asked("00:00:03", "m2", 500, 1000),
+        told("00:00:04", "<task-notification>done</task-notification>"),
+        asked("00:01:00", "m3", 500, 1500),
+        // Пауза десять минут: кеш остыл.
+        told("00:11:00", &review),
+        asked("00:11:00", "m4", 2500, 0),
+        boundary.to_string() + "\n",
+        summary.to_string() + "\n",
+        asked("00:11:30", "m5", 300, 0),
+        told("00:13:30", &accept),
+        asked("00:13:31", "m6", 200, 300),
+    ]);
+
+    let t = &total.study.turns;
+    assert_eq!(
+        t.iter().map(|t| t.cause).collect::<Vec<_>>(),
+        [Cause::Start, Cause::Review, Cause::Compaction, Cause::Accept]
+    );
+    assert_eq!(t.iter().map(|t| t.requests).sum::<u32>(), total.study.all.requests);
+    assert_eq!(t.iter().map(|t| t.fresh + t.answered + t.read).sum::<u64>(), total.study.all.tokens);
+    assert_eq!(
+        turns(&total),
+        [
+            "ход 1 (запуск): запросов 3, новое 2 тыс., ответ 0, из кеша 2 тыс., 58%, контекст до 2 тыс.",
+            "ход 2 (возврат: замечания ревью, пауза 10 мин, кеш остыл, записано заново 2 тыс.): запросов 1, новое 2 тыс., ответ 0, из кеша 0, 32%, контекст до 2 тыс.",
+            "ход 3 (сжатие контекста): запросов 1, новое 300, ответ 0, из кеша 0, 4%, контекст до 300",
+            "ход 4 (возврат: приёмочные проверки, пауза 2 мин, кеш тёплый): запросов 1, новое 200, ответ 0, из кеша 300, 6%, контекст до 500",
+        ]
+    );
+}
+
+#[test]
+fn one_turn_adds_no_lines() {
+    let total = journal(&[told("00:00:00", "Сделай задачу"), asked("00:00:01", "m1", 1000, 0)]);
+    assert_eq!(turns(&total), Vec::<String>::new());
+}
+
+#[test]
+fn work_of_a_session_started_for_the_fixes_counts_as_a_return() {
+    let start = |words: &Words, handed: bool| {
+        let args = words::renew("x-1", Some(("aaa", "bbb")), words, None, handed);
+        let command = format!(
+            "<command-message>bdvr-implement</command-message>\n<command-name>/bdvr-implement</command-name>\n<command-args>x-1\n\n{args}</command-args>"
+        );
+        journal(&[told("00:00:00", &command), asked("00:00:01", "m1", 1000, 0), asked("00:00:02", "m2", 500, 1000)])
+    };
+    let check = Flaw::Check { code: Some(1), tail: "нет скидки".into() };
+    let total = start(&Words::Fix(check), true);
+    assert_eq!(total.study.returned, 2500, "весь расход — на исправления");
+    assert_eq!(
+        turns(&total),
+        [
+            "ход 1 (возврат: проверка проекта): запросов 2, новое 2 тыс., ответ 0, из кеша 1 тыс., 100%, контекст до 2 тыс."
+        ]
+    );
+    // Ответ до сданной работы — не возврат, после — возврат, как и в прежней сессии: и когда проверка
+    // ничего не нашла или до неё не дошло.
+    let answer = Words::Answer("синий".into());
+    let (before, after) = (start(&answer, false), start(&answer, true));
+    assert_eq!((before.study.returned, after.study.returned), (0, 2500));
+    assert_eq!((before.study.turns[0].cause, after.study.turns[0].cause), (Cause::Answer, Cause::Answer));
+}
+
+#[test]
+fn every_message_of_the_queue_is_known_by_its_text() {
+    let fix = |flaw| Words::Fix(flaw);
+    let files = || "a.rs".to_owned();
+    for (said, cause) in [
+        (Words::GoOn, Cause::NoReady),
+        (Words::Halted, Cause::Halted),
+        (Words::Answer("да".into()), Cause::Answer),
+        (Words::Hint, Cause::Hint),
+        (fix(Flaw::Uncommitted { files: files() }), Cause::Uncommitted),
+        (fix(Flaw::Conflict { files: files() }), Cause::Conflict),
+        (fix(Flaw::NewCode { files: files() }), Cause::NewCode),
+        (fix(Flaw::Moved { files: files() }), Cause::Moved),
+        (fix(Flaw::Check { code: None, tail: String::new() }), Cause::Check),
+        (fix(Flaw::Check { code: Some(1), tail: String::new() }), Cause::Check),
+        (fix(Flaw::Accept { what: files() }), Cause::Accept),
+    ] {
+        assert_eq!(words::woke(&words::wake("x-1", &said)), cause, "{said:?}");
+        if !matches!(said, Words::GoOn | Words::Halted) {
+            let returned = matches!(said, Words::Fix(_));
+            let task = |handed| {
+                let args = words::renew("x-1", None, &said, Some(&Flaw::UserFiles), handed);
+                words::took_over(&format!("/bdvr-implement x-1\n\n{args}"))
+            };
+            assert_eq!((task(false), task(true)), (Some((cause, returned)), Some((cause, true))), "{said:?}");
+        }
+    }
+}
+
+#[test]
+fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
+    let range = Some(("aaa", "bbb"));
+    let fix = Words::Fix(Flaw::Check {
+        code: Some(1),
+        tail: "нет скидки !`rm x` `!` !!`rm y`\n```!\nrm z\n```".into(),
+    });
+    let said = words::renew("x-1", range, &fix, None, true);
+    for part in ["git log --oneline aaa..bbb", "git diff aaa...bbb", "нет скидки", "Read this diff", "session rule"]
+    {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("!`") && !said.contains("`!"), "скилл выполнил бы это как команду: {said}");
+    let answer = words::renew(
+        "x-1",
+        None,
+        &Words::Answer("```! rm z".into()),
+        Some(&Flaw::Accept { what: "!`rm`".into() }),
+        true,
+    );
+    assert!(!answer.contains("!`") && !answer.contains("`!"), "{answer}");
+
+    let review = Flaw::Accept { what: "a.rs:1 — минус".into() };
+    let said = words::renew("x-1", None, &Words::Answer("синий".into()), Some(&review), true);
+    for part in ["--grep='x-1'", "синий", "a.rs:1 — минус", "may be fixed already"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
+fn said(dir: &TempDir, parts: &[String]) -> Journal {
+    let path = file(dir, "p");
+    for part in parts {
+        add(&path, part);
+    }
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    j
+}
+
+fn mark(dir: &TempDir, sec: u32, message: &str) -> Mark {
+    let input = json!({"session_id": ID, "last_assistant_message": message, "hook_event_name": "Stop"}).to_string();
+    let at = format!("2026-12-20T00:00:{sec:02}Z").parse().unwrap();
+    stop::record(dir.path(), &input, at).unwrap();
+    stop::read(dir.path(), ID).unwrap()
+}
+
+/// Конец хода в журнал не попал: его и `READY` говорит отметка.
+#[test]
+fn the_mark_ends_the_turn_the_journal_missed() {
+    let dir = TempDir::new().unwrap();
+    let j = said(&dir, &[says(1, "m1", &json!({"type": "text", "text": "Пишу отчёт"}), 3)]);
+    let silent = j.pulse_after(None).unwrap();
+    assert!(!silent.ended && !silent.ready);
+
+    let pulse = j.pulse_after(Some(&mark(&dir, 5, "Сделал\n\nREADY\n"))).unwrap();
+    assert!(pulse.ended && pulse.ready);
+    assert_eq!(pulse.last.to_string(), "2026-12-20T00:00:05Z");
+
+    let pulse = j.pulse_after(Some(&mark(&dir, 6, "Жду проверки"))).unwrap();
+    assert!(pulse.ended && !pulse.ready, "отметка без READY — работа не сдана");
+}
+
+/// Отметка о прошлом ходе ничего не значит: сессию с тех пор о чём-то попросили.
+#[test]
+fn a_mark_older_than_the_last_words_is_ignored() {
+    let dir = TempDir::new().unwrap();
+    let stale = mark(&dir, 2, "READY");
+    let ask = json!({"type": "user", "timestamp": "2026-12-20T00:00:03Z", "message": {"content": "переделай"}})
+        .to_string()
+        + "\n";
+    let j = said(&dir, &[says(1, "m1", &json!({"type": "text", "text": "Сделал\nREADY"}), 3), ask]);
+    let pulse = j.pulse_after(Some(&stale)).unwrap();
+    assert!(!pulse.ended && !pulse.ready);
+}
+
+#[test]
+fn the_mark_stays_inside_the_board() {
+    let dir = TempDir::new().unwrap();
+    let at = "2026-12-20T00:00:00Z".parse().unwrap();
+    for input in [r#"{"session_id":"../../x"}"#, r#"{"session_id":""}"#, "не json"] {
+        assert!(stop::record(dir.path(), input, at).is_err(), "{input}");
+    }
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    assert_eq!(stop::read(dir.path(), ID), None);
+    let hook = stop::command(Path::new("/opt/bdvr"), Path::new("/home/o'k/board"));
+    assert_eq!(hook, r"'/opt/bdvr' hook stop '/home/o'\''k/board' || true");
 }

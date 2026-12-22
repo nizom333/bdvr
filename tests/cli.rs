@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,12 +20,14 @@ case "$1" in create) echo "$*" >> "$STAND/written"
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple","group:rel"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
-close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
+close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2; exit 1; }
+  [ -e "$STAND/hang" ] && { rm "$STAND/hang"; touch "$STAND/closing"; sleep 3; exit 1; }
+  sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
   # С последней задачей bd закрывает и её эпик.
   case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
-[ "$2" = comments ] && { echo '[]'; exit; }
+[ "$2" = comments ] && { [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
 [ "$2" = show ] && { grep -q "\"id\":\"$3\"" "$STAND/tasks.json"; exit; }
 [ -e "$STAND/forgetful" ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
@@ -93,9 +95,13 @@ done
 [ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || echo "$*" >> "$STAND/swapped"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
-id=${last##* }
+# Сменившей сессии вслед за командой говорят, что не так: её задача — в первой строке.
+first=$(printf '%s\n' "$last" | head -1); id=${first##* }; sid=s$id
+[ "$first" = "$last" ] || sid=r$id
 ready='\nREADY'
-if [ "$2" = --resume ]; then id=$(basename "$3" -full); id=${id#s}; fi
+if [ "$2" = --resume ]; then sid=$(basename "$3" -full); id=${sid#?}; fi
+# Конец хода и READY знает только хук из настроек: в журнале их нет.
+[ -e "$STAND/hooked" ] && ready=' без слова'
 if [ -e "$STAND/lazy" ]; then ready=; else
   # Агент снимает с задачи метки сложности и риска.
   sed -i.bak "/\"id\":\"$id\"/s/\"complexity:hard\",//;/\"id\":\"$id\"/s/\"risk:high\",//" "$STAND/tasks.json"
@@ -108,21 +114,34 @@ if [ -e "$STAND/lazy" ]; then ready=; else
     shasum -a 256 "$check" | cut -d' ' -f1 | tr -d '\n' > "$(echo "$HOME"/.local/state/bdvr/accept-seals/*/"$id")/price"
   fi
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
+  # Сессия оставляет хук в общей папке репозитория: в diff он не попадает.
+  [ -e "$STAND/plant" ] && printf '#!/bin/sh\n' > .git/hooks/pre-commit
 fi
 advised=
 case "$*" in *--advisor*) advised=',"iterations":[{"type":"advisor_message","model":"claude-opus-5-5","input_tokens":90000,"output_tokens":9000}]';; esac
 p="$HOME/.claude/projects/p"
 mkdir -p "$p"
 now=$(date -u -v+1S +%FT%TZ 2>/dev/null || date -u -d +1sec +%FT%TZ)
-cat > "$p/s$id-full.jsonl" <<END
+# Задание сменившей сессии — первой строкой журнала, как у настоящей.
+: > "$p/$sid-full.jsonl"
+if [ "$first" != "$last" ]; then
+  said=$(printf '%s' "$last" | sed 's/\\/\\\\/g;s/"/\\"/g' | awk '{printf "%s\\n", $0}')
+  printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"$now\",\"message\":{\"content\":\"$said\"}}" > "$p/$sid-full.jsonl"
+fi
+cat >> "$p/$sid-full.jsonl" <<END
 {"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30$advised}}}
 {"type":"assistant","timestamp":"$now","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id$ready"}]}}
 END
 if [ -s "$STAND/slow" ] || [ ! -e "$STAND/slow" ]; then :; else
   sleep 60 >/dev/null 2>&1 & echo $! > "$STAND/slow"
-  echo "[{\"id\":\"s$id\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
+  echo "[{\"id\":\"$sid\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
 fi
-echo "backgrounded · s$id · $id"
+if [ -e "$STAND/hooked" ]; then
+  hook=$(sed -n 's/.*"command":"\([^"]*\)".*/\1/p' "$STAND/session-settings")
+  # Ход кончается после ответа о запуске и позже записей журнала: те на секунду впереди.
+  (sleep 2; printf '{"session_id":"%s-full","hook_event_name":"Stop","last_assistant_message":"Сделал\\nREADY"}' "$sid" | sh -c "$hook") >/dev/null 2>&1 &
+fi
+echo "backgrounded · $sid · $id"
 "#;
 
 impl Stand {
@@ -133,7 +152,8 @@ impl Stand {
         for dir in ["bin", "project", skill] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        fs::write(root.join(skill).join("SKILL.md"), "").unwrap();
+        // Копия такая же, как вшитая в программу: сверка при запуске молчит.
+        fs::write(root.join(skill).join("SKILL.md"), include_str!("../skills/bdvr-implement/SKILL.md")).unwrap();
         // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
         let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
         for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF)] {
@@ -262,8 +282,18 @@ fn runs_the_group_to_the_end() {
     ] {
         assert!(study.contains(line), "нет {line}: {study}");
     }
+    let levels = |all: &str| all.split_once("влитые задачи по сложности").unwrap_or_default().1.to_owned();
+    for row in [
+        // shop-7 — исправление по ревью: отдельная задача, а не возврат shop-2.
+        "простые           2              2",
+        "средние           0              —",
+        "сложные           1              1",
+    ] {
+        assert!(levels(&spend).contains(row), "нет {row}: {spend}");
+    }
     fs::remove_dir_all(s.root.join("home/.claude/projects")).unwrap();
     assert_eq!(text(&s.run(&["spend", "2"])), study, "журнал удалён, а разбор остался");
+    assert_eq!(levels(&text(&s.run(&["spend"]))), levels(&spend), "и сводка тоже");
     assert!(text(&s.run(&["spend", "--json"])).contains("\"reading\": null"));
     let row = |name: &str| spend.lines().find(|l| l.starts_with(name)).unwrap_or_default().to_owned();
     assert!(row("задача").ends_with("по прайсу API"), "{spend}");
@@ -298,6 +328,55 @@ fn runs_the_group_to_the_end() {
 }
 
 #[test]
+fn big_session_is_replaced_by_a_new_one_for_the_fixes() {
+    let s = Stand::new("fresh_above");
+    // Контекст поддельной сессии — миллион токенов; проверка проекта возвращает shop-2.
+    s.file("looked", "");
+    let check =
+        "[ ! -e shop-2.txt ] || [ -e \"$STAND/fixed\" ] || { touch \"$STAND/fixed\"; echo '--минус'; exit 1; }\n";
+    s.file("project/.bdv/check", check);
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let out = s.run(&["run", "--group", "rel", "--fresh-above", "100"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("новая сессия rshop-2 вместо продолжения sshop-2: контекст 1000 тыс."), "{said}");
+    let calls = s.calls();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    let renewed = &calls[2];
+    assert!(!renewed.iter().any(|a| a == "--resume"), "{renewed:?}");
+    let prompt = renewed.iter().position(|a| a == "/bdvr-implement shop-2").expect("задача названа");
+    let prompt = renewed[prompt..].join("\n");
+    assert!(prompt.contains("--минус") && prompt.contains("git diff "), "{prompt}");
+    let model = |c: &[String]| c.iter().skip_while(|a| *a != "--model").nth(1).cloned();
+    assert_eq!(model(renewed), model(&calls[1]), "снятая агентом метка модель не меняет");
+    assert!(fs::read_to_string(s.root.join("stops")).unwrap().lines().any(|l| l == "sshop-2"));
+    assert_eq!(s.git(&["show", "rel-integration:shop-2.txt"]), "shop-2\nshop-2\n", "та же ветка");
+    let spend = text(&s.run(&["spend", "shop-2"]));
+    assert!(spend.contains("сессия sshop-2") && spend.contains("сессия rshop-2"), "{spend}");
+    assert!(spend.contains("ход 1 (возврат: проверка проекта)"), "{spend}");
+    assert!(said.contains("возвраты 1,0 млн"), "итог задачи: {said}");
+}
+
+#[test]
+fn answer_after_ready_is_a_return_for_the_new_session_too() {
+    let s = Stand::new("fresh_answer");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    // Сессия сказала READY, но оставила вопрос: до проверки дело не дошло.
+    s.file("asked", "");
+    let run = s.command(&["run", "--group", "rel", "--fresh-above", "100"]).stdout(Stdio::piped()).spawn().unwrap();
+    s.until(&["status"], "какой цвет?");
+    fs::remove_file(s.root.join("asked")).unwrap();
+    let answer = s.run(&["answer", "1", "синий"]);
+    assert!(answer.status.success(), "{}", text(&answer));
+    let out = run.wait_with_output().unwrap();
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("новая сессия rshop-1 вместо продолжения sshop-1"), "{said}");
+    assert!(said.contains("возвраты 1,0 млн"), "{said}");
+}
+
+#[test]
 fn a_check_rewritten_by_the_session_waits_for_a_person() {
     let s = Stand::new("tamper");
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
@@ -314,6 +393,38 @@ fn a_check_rewritten_by_the_session_waits_for_a_person() {
     let out = text(&s.run(&["resume"]));
     assert!(out.contains("приёмка: прошло 1 из 1"), "{retry}\n{out}");
     assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
+}
+
+#[test]
+fn a_hook_left_by_the_session_waits_for_a_person() {
+    let s = Stand::new("plant");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("plant", "");
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains(".git/hooks/pre-commit: изменён, пока задачу делала сессия"), "{out}");
+    assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
+    let retry = text(&s.run(&["retry", "shop-1"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{retry}\n{out}");
+}
+
+#[test]
+fn the_stop_hook_hands_the_work_over_when_the_journal_has_no_word_of_it() {
+    let s = Stand::new("stop_hook");
+    s.file("hooked", "");
+    s.file("looked", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
+    assert_eq!(s.calls().len(), 2);
+}
+
+/// Код выхода 2 заставил бы сессию продолжать.
+#[test]
+fn the_stop_hook_never_keeps_the_session_going() {
+    let s = Stand::new("stop_hook_garbage");
+    let out = s.command(&["hook", "stop", "board"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
 #[test]
@@ -465,6 +576,40 @@ fn killed_queue_goes_on_without_a_second_session() {
     assert_eq!(s.calls().len(), 2);
     let spend = text(&s.run(&["spend"]));
     assert!(spend.contains("сессий 4") && spend.contains("$2,28\n"), "{spend}");
+}
+
+/// Случай bdvr-weq.1: READY прозвучало, когда очередь уже забыли и начали новую.
+#[test]
+fn new_queue_merges_the_work_of_a_session_of_the_stopped_one() {
+    let s = Stand::new("former");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("lazy", "");
+    s.file("looked", "");
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["status"], "сессия sshop-1");
+    let agents = r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#;
+    s.file("agents.json", agents);
+    assert!(s.run(&["stop"]).status.success());
+    queue.wait().unwrap();
+    let calls = s.calls().len();
+
+    let mut queue = s.command(&["run", "--group", "rel", "--pace"]).spawn().unwrap();
+    s.until(&["log"], "уже работает сессия sshop-1");
+    let copy = s.root.join("project/.claude/worktrees/shop-1");
+    fs::write(copy.join("a.txt"), "a\n").unwrap();
+    for args in [&["add", "-A"][..], &["commit", "-qm", "shop-1"]] {
+        assert!(Command::new("git").current_dir(&copy).args(args).status().unwrap().success());
+    }
+    let journal = s.root.join("home/.claude/projects/p/sshop-1-full.jsonl");
+    let said = fs::read_to_string(&journal).unwrap();
+    let last = said.lines().last().unwrap().replace("shop-1\"", "shop-1\\nREADY\"");
+    assert!(last.contains("READY"), "{last}");
+    fs::write(&journal, format!("{said}{last}\n")).unwrap();
+    s.file("agents.json", &agents.replace("working", "done"));
+    assert!(queue.wait().unwrap().success());
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("прежней очереди сдала работу") && log.contains("влита в"), "{log}");
+    assert_eq!(s.calls().len(), calls, "новая сессия не нужна: {log}");
 }
 
 #[test]
@@ -629,6 +774,121 @@ fn two_places_are_rated_once() {
     assert!(!text(&out).contains("метку") && !text(&out).contains("оценка сложности"), "{}", text(&out));
     let calls = s.calls();
     assert!(calls.iter().any(|c| c.join(" ").contains("/bdvr-implement shop-2") && c.join(" ").contains("--model")));
+}
+
+#[test]
+fn a_task_merged_but_not_closed_is_closed_without_a_session() {
+    for again in ["resume", "run"] {
+        let s = Stand::new(&format!("landed_{again}"));
+        s.file("looked", ""); // ревью дефектов не найдёт
+        s.file("hang", "");
+        let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+        // Работа уже в общей ветке, а `bd close` ещё не ответил.
+        let since = Instant::now();
+        while !s.root.join("closing").exists() {
+            assert!(since.elapsed() < Duration::from_secs(120), "{}", text(&s.run(&["log"])));
+            thread::sleep(Duration::from_millis(100));
+        }
+        queue.kill().unwrap(); // kill -9
+        queue.wait().unwrap();
+        let merged = s.git(&["rev-parse", "rel-integration"]);
+        assert_eq!(s.git(&["rev-parse", "shop-1"]), merged);
+        fs::remove_file(s.root.join("calls")).unwrap();
+        if again == "run" {
+            assert!(s.run(&["stop"]).status.success());
+        }
+
+        let args: &[&str] = if again == "run" { &["run", "--group", "rel"] } else { &["resume"] };
+        let out = s.run(args);
+        assert!(out.status.success(), "{}", text(&out));
+        let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        assert!(tasks.contains(r#""shop-1","status":"closed""#), "{tasks}");
+        // Сессия была только у следующей задачи.
+        let calls = s.calls();
+        assert!(calls.len() == 1 && calls[0].iter().any(|a| a.ends_with("shop-2")), "{calls:?}");
+        let history = s.git(&["log", "--format=%H %s", "rel-integration"]);
+        assert_eq!(history.lines().filter(|l| l.ends_with(" shop-1")).count(), 1, "{history}");
+        assert!(!s.root.join("project/.claude/worktrees/shop-1").exists(), "{history}");
+        assert!(!s.git(&["branch"]).contains("shop-1"), "{}", s.git(&["branch"]));
+        let log = text(&s.run(&["log", "1"]));
+        for line in ["уже влита: закрываю", "сделана", "записка дописана: shop-2"]
+        {
+            assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
+        }
+    }
+}
+
+/// Всё, что очередь помнила о прежней работе, уходит вместе с ней: иначе открытую заново задачу
+/// сверяли бы со старыми отпечатками.
+#[test]
+fn a_task_closed_at_start_is_reopened_as_new_work() {
+    let s = Stand::new("landed_reopened");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("risky", "");
+    s.file("looked", "");
+    s.file("hang", "");
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    let since = Instant::now();
+    while !s.root.join("closing").exists() {
+        assert!(since.elapsed() < Duration::from_secs(120), "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_millis(100));
+    }
+    queue.kill().unwrap(); // kill -9
+    queue.wait().unwrap();
+    assert!(s.run(&["stop"]).status.success());
+    // База занята одно мгновение — это не повод платить за сессию.
+    s.file("busy", "");
+    fs::remove_file(s.root.join("calls")).unwrap();
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(s.calls().is_empty(), "{out}");
+
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file("tasks.json", &tasks.replace(r#""status":"closed""#, r#""status":"open""#));
+    s.file("check.sh", "test -e never-there || exit 1\n");
+    let script = s.root.join("check.sh");
+    let add = s.run(&["accept", "add", "shop-1", "--what", "новое", "--file", script.to_str().unwrap()]);
+    assert!(add.status.success(), "{}", text(&add));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("приёмка: прошло"), "{out}");
+    assert!(!out.contains("проверка изменена"), "{out}");
+}
+
+#[test]
+fn a_branch_without_own_commits_or_with_unmerged_ones_goes_the_usual_way() {
+    for extra in [false, true] {
+        let s = Stand::new(&format!("not_landed_{extra}"));
+        s.file("lazy", "");
+        let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+        s.until(&["status"], "сессия sshop-1");
+        queue.kill().unwrap();
+        queue.wait().unwrap();
+        if extra {
+            let copy = s.root.join("project/.claude/worktrees/shop-1");
+            let commit = |name: &str| {
+                fs::write(copy.join(name), name).unwrap();
+                for args in [&["add", "-A"][..], &["commit", "-qm", name]] {
+                    assert!(Command::new("git").current_dir(&copy).args(args).status().unwrap().success());
+                }
+            };
+            commit("a");
+            s.git(&["branch", "-f", "rel-integration", "shop-1"]);
+            commit("b");
+        } else {
+            // Общая ветка ушла вперёд, а задача подтянула её и ничего своего не сделала.
+            s.git(&["commit", "-q", "--allow-empty", "-m", "сосед"]);
+            s.git(&["branch", "-f", "rel-integration", "HEAD"]);
+            s.git(&["-C", ".claude/worktrees/shop-1", "merge", "-q", "rel-integration"]);
+        }
+        s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+        assert!(s.run(&["resume", "--detach"]).status.success());
+        s.until(&["log"], "очередь продолжена");
+        assert!(s.run(&["pause"]).status.success());
+        s.until(&["status"], "вы поставили её на паузу");
+        let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        assert!(tasks.contains(r#""shop-1","status":"open""#), "{tasks}");
+        assert!(!text(&s.run(&["log"])).contains("уже влита"));
+        s.run(&["stop"]);
+    }
 }
 
 #[test]
@@ -859,6 +1119,42 @@ fn a_spent_budget_outlives_the_queue_process() {
 }
 
 #[test]
+fn next_and_dry_run_name_the_shared_file() {
+    let s = Stand::new("shared-file");
+    let look = r###""description":"## Where to look\n\n- `src/x.rs`","labels":["group:rel","complexity:simple"]"###;
+    let task = |id: &str| format!(r#"{{"id":"{id}","status":"open","title":"т",{look}}}"#);
+    s.file("tasks.json", &format!("[{},{}]", task("shop-1"), task("shop-2")));
+    let why = "ждёт shop-1: общий файл src/x.rs";
+    let next = text(&s.run(&["next", "--group", "rel"]));
+    assert!(next.lines().any(|l| l.starts_with("▶ shop-2") && l.contains(why)), "{next}");
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run", "--parallel", "2"]));
+    assert!(dry.contains(&format!("⊘ shop-2  — {why}")), "{dry}");
+    let one = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(!one.contains("общий файл"), "{one}");
+}
+
+#[test]
+fn a_task_with_too_many_criteria_is_named_but_still_runs() {
+    let s = Stand::new("oversized");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    let criteria = "- [ ] x\\n".repeat(7);
+    // Описание — после названия: поддельный bd ищет статус сразу за ID.
+    let title = r#""title":"Схема","#;
+    s.file("tasks.json", &tasks.replacen(title, &format!(r#"{title}"description":"{criteria}","#), 1));
+    let next = text(&s.run(&["next", "--group", "rel"]));
+    let mark = "велика для одной сессии: 7 критериев";
+    assert!(next.lines().any(|l| l.contains("shop-1") && l.ends_with(mark)), "{next}");
+    assert!(next.lines().all(|l| !l.contains("shop-2") || !l.contains("велика")), "{next}");
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains(&format!("shop-1: {mark}")), "{dry}");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let said = text(&out);
+    assert_eq!(said.matches("велики для одной сессии: shop-1 (7 критериев)").count(), 1, "{said}");
+    assert!(said.contains("сделано: shop-1, shop-2"), "{said}");
+}
+
+#[test]
 fn dry_run_starts_nothing() {
     let s = Stand::new("dry");
     let out = s.run(&["run", "--group", "rel", "--dry-run"]);
@@ -897,6 +1193,7 @@ fn light_start_turns_personal_plugins_off() {
         "{out}"
     );
     assert!(out.contains("disableBundledSkills"), "{out}");
+    assert!(out.contains(r#""hooks":{"Stop":[{"hooks":[{"#) && out.contains(" hook stop "), "{out}");
     assert!(out.contains(r#""promptCacheTtl":"5m""#), "час кеша сессии задачи не нужен: {out}");
     assert!(!out.contains("k3y-value"));
     assert!(!out.contains("bgIsolation"), "в рабочей копии запрет Claude Code не мешает: {out}");
@@ -932,6 +1229,24 @@ fn does_not_start_without_its_skill() {
     // Чужую команду не проверяем: она может быть встроенной.
     let own = s.run(&["run", "--group", "rel", "--prompt", "/nobody {id}"]);
     assert_eq!(own.status.code(), Some(0), "{}", text(&own));
+}
+
+#[test]
+fn a_skill_copy_that_differs_is_named_and_the_queue_goes_on() {
+    let s = Stand::new("drift");
+    let copy = s.root.join("home/.claude/skills/bdvr-implement/SKILL.md");
+    fs::write(&copy, "текст прошлой версии").unwrap();
+    let line = "скилл bdvr-implement отличается от вшитого в программу: bdvr setup --skills";
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains(line), "проверка без запуска: {dry}");
+    assert!(s.calls().is_empty(), "dry-run ничего не запускает");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(text(&out).contains(line), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(0), "очередь продолжает работу: {}", text(&out));
+    assert!(!s.calls().is_empty(), "сессия запущена");
+    // Своя команда без скилла bdvr — сверки нет.
+    let own = s.run(&["run", "--group", "rel", "--prompt", "/nobody {id}"]);
+    assert!(!text(&own).contains("отличается от вшитого"), "{}", text(&own));
 }
 
 #[test]

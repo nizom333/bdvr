@@ -425,6 +425,17 @@ fn all_tasks_are_seen_as_a_tree_with_reasons() {
 }
 
 #[test]
+fn a_task_too_big_for_one_session_is_marked_on_the_tasks_tab() {
+    let description = "- [ ] критерий\n".repeat(7);
+    let all = json!([{"id": "p-1", "title": "Всё сразу", "status": "open", "description": description}]);
+    let mut shot = Shot { now: t(30), today: t(0), ..Shot::default() };
+    shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    let mut ui = Ui { tab: bdvr::screen::Tab::Tasks, ..Ui::default() };
+    let screen = seen_at(&shot, &mut ui, 140, 30);
+    assert!(screen.contains("Велика для одной сессии: 7 критериев"), "{screen}");
+}
+
+#[test]
 fn tree_is_searched_and_a_queue_starts_only_when_confirmed() {
     let shot = project();
     let mut ui = Ui::default();

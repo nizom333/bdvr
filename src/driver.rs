@@ -1,6 +1,6 @@
 //! Цикл очереди: смотрит на мир, спрашивает движок и выполняет его решения.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -11,7 +11,7 @@ use crate::board::Demand;
 use crate::claude::{Agent, Unlisted};
 use crate::engine::{Decision, Engine, Pause, Queue, Session, State, View, Why, Words};
 use crate::finish::Flaw;
-use crate::forest::{Forest, Target};
+use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
 use crate::model::Issue;
 use crate::pace::Limits;
@@ -56,6 +56,9 @@ pub trait World {
     fn model(&self, issue: &Issue) -> Option<String>;
     fn launch(&mut self, issue: &Issue) -> Result<String>;
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String>;
+    /// Закрыть сессию `old` и начать вместо неё новую в той же рабочей копии. `flaw` — что нашла
+    /// последняя проверка, если `words` не о ней.
+    fn renew(&mut self, issue: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String>;
     /// Начать проверку и слияние готовой работы, не дожидаясь их конца. Уже начатую не повторяет.
     fn check(&mut self, issue: &Issue, agreed: Vec<String>);
     /// Дошёл ли код закрытой задачи до общей ветки.
@@ -67,6 +70,8 @@ pub trait World {
     fn end(&mut self) -> End;
     /// У задачи появилась сессия `session` или продолжена прежняя.
     fn started(&mut self, issue: &str, session: &str) -> Result<()>;
+    /// Последние сессии незаконченных задач, запущенные до `since`: задача → сессия и когда запущена.
+    fn former(&mut self, since: Timestamp) -> Result<HashMap<String, (String, Timestamp)>>;
     /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
     fn finished(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Закрыть сессию, которая пока не нужна: она держит память.
@@ -100,6 +105,8 @@ pub struct Options {
     pub cap: u64,
     /// Со свободным местом меньше этого, в байтах, новую задачу не начинать.
     pub min_free: u64,
+    /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
+    pub fresh_above: Option<u64>,
     /// На паузе ждать поручения, а не выходить.
     pub stay: bool,
 }
@@ -163,7 +170,10 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             }
         }
         let queue = engine.queue();
-        let moving = queue.moving() || ending;
+        let mut moving = queue.moving() || ending;
+        if queue.pause.is_some() && !moving {
+            moving = engine.awaits(&eyes.view(world, queue, opt, HashSet::new()));
+        }
         if queue.pause.is_some() && !opt.stay && !moving {
             return Ok(Outcome::Paused);
         }
@@ -198,6 +208,8 @@ struct Eyes {
     agents: Option<Vec<Agent>>,
     agents_at: Timestamp,
     pulses: HashMap<String, Pulse>,
+    /// Сессии прежней очереди, которых эта ещё не вела.
+    former: HashMap<String, (String, Timestamp)>,
     /// Закончившие ход сессии, чьи коммиты проверяют на безопасность.
     guards: HashMap<String, Guard>,
     limits: Limits,
@@ -211,6 +223,8 @@ struct Eyes {
     told: HashSet<String>,
     /// Из-за чего новые задачи ждут сейчас; сказано об этом тоже один раз.
     waits: HashSet<String>,
+    /// Какие задачи уже названы в ленте как ждущие общего файла.
+    clashes: BTreeSet<(String, String)>,
     /// Последний сбой каждого источника.
     failed: HashMap<&'static str, String>,
 }
@@ -229,6 +243,7 @@ impl Eyes {
             agents: None,
             agents_at: now,
             pulses: HashMap::new(),
+            former: world.former(queue.started)?,
             guards: HashMap::new(),
             limits: Limits::default(),
             limits_at: Timestamp::MIN,
@@ -237,6 +252,7 @@ impl Eyes {
             talks: HashMap::new(),
             told: HashSet::new(),
             waits: HashSet::new(),
+            clashes: BTreeSet::new(),
             failed: HashMap::new(),
         };
         match world.agents() {
@@ -298,8 +314,15 @@ impl Eyes {
     }
 
     fn read_pulses(&mut self, world: &mut impl World, queue: &Queue) {
-        let parked = queue.parked.iter().filter(|p| p.why.open()).filter_map(|p| p.session.as_ref());
-        let sessions: Vec<_> = queue.jobs.iter().filter_map(|j| j.session.as_ref()).chain(parked).cloned().collect();
+        // И остановленных: ответ человека застанет их здесь, а по контексту решают, кого продолжать.
+        let parked = queue.parked.iter().filter_map(|p| p.session.as_ref());
+        let mut sessions: Vec<_> =
+            queue.jobs.iter().filter_map(|j| j.session.as_ref()).chain(parked).cloned().collect();
+        // Взятая однажды дальше живёт в очереди: возвращённую задачу прежняя сессия уже не сдаёт.
+        self.former.retain(|_, (session, _)| !ours(queue, session));
+        let set = self.forest.set(&queue.target).unwrap_or_default();
+        let open = set.0.iter().filter(|r| !r.closed);
+        sessions.extend(open.filter_map(|r| self.former.get(&r.id)).map(|(session, _)| session.clone()));
         self.pulses = sessions.into_iter().filter_map(|s| world.pulse(&s).map(|p| (s, p))).collect();
     }
 
@@ -491,6 +514,7 @@ impl Eyes {
             let decision = engine.step(&view);
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
             self.record(world, &before, engine.queue())?;
+            self.tell_clashes(world, engine.clashes(&view));
             match decision {
                 Decision::Wait | Decision::Paused => return Ok(false),
                 Decision::Finished => return Ok(true),
@@ -507,6 +531,13 @@ impl Eyes {
                     self.read_guards(world, engine.queue());
                     engine.sessions(self.sessions(), self.agents_at);
                 }
+                Decision::Adopt { issue, session } => {
+                    world.say(Some(&issue), &words::adopted(&session));
+                    self.read_agents(world);
+                    // Её проверка безопасности могла ещё не кончиться.
+                    self.read_guards(world, engine.queue());
+                    engine.sessions(self.sessions(), self.agents_at);
+                }
                 Decision::ReadTalk { issue } => {
                     let answer = world.question(&issue);
                     match self.heard(world, "комментарии", answer) {
@@ -516,20 +547,24 @@ impl Eyes {
                 }
                 Decision::Launch { issue } => {
                     let Some(is) = self.forest.get(&issue).cloned() else { return Ok(false) };
-                    let answer = self.launch(world, &is);
-                    self.settle(engine, world, &issue, "запущена", answer)?;
+                    let answer = self.launch(world, &is, |world| world.launch(&is));
+                    self.settle(engine, world, &issue, |new| format!("сессия {new} запущена"), answer)?;
                 }
                 Decision::Check { issue, agreed } => {
                     let Some(is) = self.forest.get(&issue) else { return Ok(false) };
                     world.say(Some(&issue), "агент закончил: проверяю и вливаю");
                     world.check(is, agreed);
                 }
+                Decision::Renew { issue, session, words, flaw, context } => {
+                    let Some(is) = self.forest.get(&issue).cloned() else { return Ok(false) };
+                    tell_returned(world, &issue, &words);
+                    let answer = self.launch(world, &is, |world| world.renew(&is, &session, &words, flaw.as_ref()));
+                    self.settle(engine, world, &issue, |new| words::renewed(new, &session, context), answer)?;
+                }
                 Decision::Wake { issue, session, words } => {
-                    if let Words::Fix(flaw) = &words {
-                        world.say(Some(&issue), &format!("{}{}", words::RETURNED, words::flaw(flaw)));
-                    }
+                    tell_returned(world, &issue, &words);
                     let answer = world.wake(&issue, &session, &words);
-                    self.settle(engine, world, &issue, "продолжена", answer)?;
+                    self.settle(engine, world, &issue, |same| format!("сессия {same} продолжена"), answer)?;
                 }
             }
         }
@@ -552,9 +587,14 @@ impl Eyes {
     }
 
     /// Запускает сессию. Отказ ещё не значит, что её нет: claude мог не успеть ответить.
-    fn launch(&mut self, world: &mut impl World, is: &Issue) -> Result<String> {
+    fn launch<W: World>(
+        &mut self,
+        world: &mut W,
+        is: &Issue,
+        start: impl FnOnce(&mut W) -> Result<String>,
+    ) -> Result<String> {
         let known: HashSet<String> = self.agents.iter().flatten().map(|a| a.id.clone()).collect();
-        world.launch(is).or_else(|e| {
+        start(world).or_else(|e| {
             self.read_agents(world);
             let new = self.agents.iter().flatten().find(|a| a.issue() == is.id && !known.contains(&a.id));
             new.map(|a| a.id.clone()).ok_or(e)
@@ -567,7 +607,7 @@ impl Eyes {
         engine: &mut Engine,
         world: &mut impl World,
         issue: &str,
-        done: &str,
+        done: impl FnOnce(&str) -> String,
         answer: Result<String>,
     ) -> Result<()> {
         let before = engine.queue().clone();
@@ -576,7 +616,7 @@ impl Eyes {
                 engine.launched(issue, session.clone(), world.now());
                 // Сначала очередь: сессию, о которой она не знает, запустили бы второй раз.
                 self.record(world, &before, engine.queue())?;
-                world.say(Some(issue), &format!("сессия {session} {done}"));
+                world.say(Some(issue), &done(&session));
                 if let Err(e) = world.started(issue, &session) {
                     world.say(Some(issue), &format!("расход сессии не записывается: {e:#}"));
                 }
@@ -633,6 +673,15 @@ impl Eyes {
             world.say(None, &said);
         }
         Ok(())
+    }
+
+    /// Почему готовая задача не начата, — один раз, пока причина та же.
+    fn tell_clashes(&mut self, world: &mut impl World, clashes: Vec<(String, Hold)>) {
+        let now: BTreeSet<(String, String)> = clashes.into_iter().map(|(id, h)| (id, words::hold(&h))).collect();
+        for (id, text) in now.difference(&self.clashes) {
+            world.say(Some(id), text);
+        }
+        self.clashes = now;
     }
 
     /// Открытые задачи чужой сессии. Обычно одна; с прежним ID переименованной — все с тем же
@@ -709,6 +758,7 @@ impl Eyes {
 
     fn view(&self, world: &mut impl World, queue: &Queue, opt: Options, later: HashSet<String>) -> View<'_> {
         let idle = self.agents.iter().flatten().filter(|a| a.state() == State::Done && !ours(queue, &a.id));
+        let busy = self.agents.iter().flatten().filter(|a| a.state() != State::Done && !ours(queue, &a.id));
         // Очередь не начинала только те, у которых нашлась чужая сессия.
         let parked = queue.parked.iter().filter(|p| p.why != Why::HasSession).map(|p| &p.issue);
         let ids = queue.jobs.iter().map(|j| &j.issue).chain(parked);
@@ -726,10 +776,14 @@ impl Eyes {
             // Без списка сессий неизвестно, нет ли у задачи уже своей.
             hold: self.agents.is_none() || world.overloaded(),
             later,
+            blind: self.agents.is_none(),
+            busy: busy.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
+            fresh_above: opt.fresh_above,
             idle: idle.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             alone: opt.alone,
             unmerged,
             pulses: self.pulses.clone(),
+            former: self.former.clone(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             awake: self.awake,
             limits_seen: self.limits_seen,
@@ -737,6 +791,13 @@ impl Eyes {
             spent: 0,
             spent_today: 0,
         }
+    }
+}
+
+/// Говорит, что работу вернули сессии и почему.
+fn tell_returned(world: &mut impl World, issue: &str, words: &Words) {
+    if let Words::Fix(flaw) = words {
+        world.say(Some(issue), &format!("{}{}", words::RETURNED, words::flaw(flaw)));
     }
 }
 

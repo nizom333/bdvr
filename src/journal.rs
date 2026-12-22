@@ -14,8 +14,9 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::study::{self, Edited, Output, Part, Study, Tool};
-use crate::{pace, price};
+use crate::stop::Mark;
+use crate::study::{self, Cause, Edited, Output, Part, Study, Tool, Turn};
+use crate::{pace, price, words};
 
 /// Программы, которые только читают файлы: по их доводам видно, что раздуло контекст.
 const READERS: [&str; 8] = ["cat", "sed", "head", "tail", "ls", "find", "wc", "nl"];
@@ -130,9 +131,11 @@ pub struct Pulse {
     pub last: Timestamp,
     pub halt: Option<Halt>,
     pub micros: u64,
+    /// Контекст последнего запроса самой сессии, в токенах; сразу после сжатия — ноль.
+    pub context: u64,
     /// Сессия сказала, что работа готова.
     pub ready: bool,
-    /// Последнее в журнале — конец хода.
+    /// Ход закончен: по отметке хука или по последней записи журнала.
     pub ended: bool,
 }
 
@@ -162,6 +165,16 @@ struct Open {
     step: usize,
     tool: String,
     what: String,
+}
+
+/// Где начался ход.
+#[derive(Debug, Clone, Copy)]
+struct Began {
+    cause: Cause,
+    /// Номер первого запроса хода в `asked`.
+    from: usize,
+    pause: Option<u64>,
+    compacted: bool,
 }
 
 /// Журнал одной сессии; дочитывается с того места, где остановились.
@@ -194,6 +207,12 @@ pub struct Journal {
     returned: HashSet<String>,
     /// После скольких запросов сжимали контекст.
     compacted: Vec<u32>,
+    /// С чего начался первый ход: сессия могла сменить прежнюю ради исправлений.
+    start: Cause,
+    /// Начала ходов после запуска.
+    turns: Vec<Began>,
+    /// Когда сессия сделала последний запрос: от него остывает кеш.
+    requested: Option<Timestamp>,
     tools: BTreeMap<String, Tool>,
     biggest: Vec<Output>,
     model: String,
@@ -204,11 +223,17 @@ pub struct Journal {
     noted: bool,
     /// Ход кончился, и следующий не начинался.
     ended: bool,
+    /// Последние слова человека или модели.
+    spoke: Option<Timestamp>,
 }
 
 /// Последняя строка отчёта, которой сессия объявляет работу готовой. Без неё замолчавшая на
 /// полпути сессия выглядела бы закончившей.
 pub const READY: &str = "READY";
+
+/// Записи от `user`, которые пишет сама программа: это не просьба продолжать.
+const PROGRAM: [&str; 5] =
+    ["<task-notification>", "<local-command", "<command-", "<system-reminder>", "[Request interrupted"];
 
 fn says_ready(text: &str) -> bool {
     text.lines().next_back().is_some_and(|l| l.trim_matches(|c: char| !c.is_alphanumeric()) == READY)
@@ -287,12 +312,19 @@ impl Journal {
             model.clone_into(&mut self.model);
         }
         let Some(at) = r["timestamp"].as_str().and_then(|t| t.parse().ok()) else { return };
+        if r["type"] == "user" && r["isMeta"] != true {
+            self.turn(at, r);
+        }
+        if message.get("usage").is_some() && !synthetic {
+            self.requested = Some(at);
+        }
         self.started.get_or_insert(at);
         self.last = Some(at);
         // Любые следующие слова человека или модели значат, что ход пошёл дальше.
         if r["type"] == "user" || r["type"] == "assistant" {
             self.halt = (r["isApiErrorMessage"] == true).then(|| halt(r, at));
             self.ended = false;
+            self.spoke = Some(at);
         }
         self.ended |= r["type"] == "system" && r["subtype"] == "turn_duration";
         if let Some(text) = message["content"].as_str().filter(|_| r["type"] == "user") {
@@ -321,6 +353,34 @@ impl Journal {
                 Some("tool_result") => self.end(at, part),
                 _ => {}
             }
+        }
+    }
+
+    /// Начинает новый ход, если запись — слова сессии или сжатие контекста. Результаты
+    /// инструментов тоже приходят от `user`, но ход начинает только текст.
+    fn turn(&mut self, at: Timestamp, r: &Value) {
+        let content = &r["message"]["content"];
+        let text = content
+            .as_str()
+            .or_else(|| content.as_array()?.iter().find(|p| p["type"] == "text")?["text"].as_str())
+            .unwrap_or_default();
+        // Всё до первого запроса — это запуск.
+        if self.asked.is_empty() {
+            if let Some((cause, handed)) = words::took_over(text) {
+                self.start = cause;
+                self.handed = handed;
+            }
+            return;
+        }
+        let from = self.asked.len();
+        if r["isCompactSummary"] == true {
+            match self.turns.last_mut() {
+                Some(turn) if turn.from == from => turn.compacted = true,
+                _ => self.turns.push(Began { cause: Cause::Compaction, from, pause: None, compacted: false }),
+            }
+        } else if !text.is_empty() && !PROGRAM.iter().any(|p| text.starts_with(p)) {
+            let pause = self.requested.map(|last| at.duration_since(last).as_secs().max(0) as u64);
+            self.turns.push(Began { cause: words::woke(text), from, pause, compacted: false });
         }
     }
 
@@ -426,15 +486,40 @@ impl Journal {
         self.last
     }
 
+    /// То же, что `pulse`, но с отметкой хука `Stop`: по ней ход закончен и `READY` ищется в ней.
+    /// Отметка старше последних слов — о прошлом ходе: тогда, как и без неё, говорит журнал.
+    pub fn pulse_after(&self, mark: Option<&Mark>) -> Option<Pulse> {
+        let mut pulse = self.pulse()?;
+        if let Some(mark) = mark.filter(|m| self.spoke.is_none_or(|spoke| m.at >= spoke)) {
+            pulse.ended = true;
+            pulse.ready = says_ready(mark.message.trim()) || self.noted;
+            pulse.last = pulse.last.max(mark.at);
+        }
+        Some(pulse)
+    }
+
     /// `None` — журнала ещё нет.
     pub fn pulse(&self) -> Option<Pulse> {
         Some(Pulse {
             last: self.last?,
             halt: self.halt.clone(),
             micros: self.spend().micros,
+            context: self.context(),
             ready: self.ready,
             ended: self.ended,
         })
+    }
+
+    fn context(&self) -> u64 {
+        if self.compacted.last().is_some_and(|n| *n as usize == self.asked.len()) {
+            return 0;
+        }
+        self.asked.last().and_then(|id| self.spend.get(id)).map_or(0, |s| s.input + s.written + s.read)
+    }
+
+    /// Работу уже сдавали: эта сессия или та, которую она сменила. Дальше — возвраты.
+    pub fn handed(&self) -> bool {
+        self.handed
     }
 
     /// Сессия сказала, что работа готова, и больше её ни о чём не просили.
@@ -464,7 +549,8 @@ impl Journal {
         let context = |s: &Spend| s.input + s.written + s.read;
         let all: Vec<Spend> = self.asked.iter().map(spend).collect();
         let misses = self.misses();
-        let missed = misses.iter().map(|m| m.written).sum();
+        let turns = self.turns(&all, &misses);
+        let missed = misses.iter().map(|(_, m)| m.written).sum();
         let misses = misses.len() as u32;
         Study {
             all: part(&mut self.asked.iter()),
@@ -480,7 +566,37 @@ impl Journal {
             peak: all.iter().map(context).max().unwrap_or_default(),
             tools: self.tools.clone(),
             biggest: self.biggest.clone(),
+            turns,
         }
+    }
+
+    /// `all` — расход запросов `asked` по порядку.
+    fn turns(&self, all: &[Spend], misses: &[(usize, Spend)]) -> Vec<Turn> {
+        let start = Began { cause: self.start, from: 0, pause: None, compacted: false };
+        let began: Vec<Began> = std::iter::once(start).chain(self.turns.iter().copied()).collect();
+        let ends = began.iter().skip(1).map(|b| b.from).chain([all.len()]);
+        began
+            .iter()
+            .zip(ends)
+            .map(|(b, to)| {
+                let own = &all[b.from..to];
+                let mut sum = Spend::default();
+                for s in own {
+                    sum += *s;
+                }
+                Turn {
+                    cause: b.cause,
+                    compacted: b.compacted,
+                    pause: b.pause,
+                    requests: own.len() as u32,
+                    fresh: sum.fresh(),
+                    answered: sum.answered(),
+                    read: sum.read,
+                    peak: own.iter().map(|s| s.input + s.written + s.read).max().unwrap_or_default(),
+                    again: misses.iter().find(|(i, _)| *i == b.from && to > b.from).map_or(0, |(_, m)| m.written),
+                }
+            })
+            .collect()
     }
 
     pub fn spend(&self) -> Spend {
@@ -488,22 +604,23 @@ impl Journal {
             all += *s;
             all
         });
-        for again in self.misses() {
+        for (_, again) in self.misses() {
             all.again += again.written;
             all.paid.again += price::paid(&self.model, &again).new;
         }
         all
     }
 
-    /// Запросы, которым кеш не достался: что из прочитанного прежде пришлось записать заново.
-    fn misses(&self) -> Vec<Spend> {
+    /// Запросы, которым кеш не достался: номер в `asked` и что из прочитанного прежде пришлось
+    /// записать заново.
+    fn misses(&self) -> Vec<(usize, Spend)> {
         let all: Vec<Spend> = self.asked.iter().map(|id| self.spend.get(id).copied().unwrap_or_default()).collect();
         let mut out = Vec::new();
         for (i, pair) in all.windows(2).enumerate() {
             // После сжатия контекст новый, и прежнего в кеше быть не может.
             if pair[1].read < pair[0].read && !self.compacted.contains(&(i as u32 + 1)) {
                 let written = (pair[0].read + pair[0].written - pair[1].read).min(pair[1].written);
-                out.push(Spend { written, hour: written.min(pair[1].hour), ..Spend::default() });
+                out.push((i + 1, Spend { written, hour: written.min(pair[1].hour), ..Spend::default() }));
             }
         }
         out

@@ -1,7 +1,7 @@
 //! Лес задач: кто в ком лежит, кто кого ждёт и что брать следующим.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,8 @@ pub enum Hold {
     Container,
     /// Свой статус проекта или «blocked» без блокера.
     Status,
+    /// При нескольких задачах сразу: `(задача, файл)` — её описание называет тот же файл.
+    SharedFile(String, String),
 }
 
 impl Set {
@@ -188,6 +190,33 @@ impl Forest {
             return Some(Hold::Human);
         }
         (x.status != Status::Open).then_some(Hold::Status)
+    }
+
+    /// Первая из `going`, у которой в «Where to look» назван тот же файл, что и у `id`.
+    /// Это подсказка из описания, а не гарантия: остальное разберёт слияние.
+    pub fn clash(&self, id: &str, going: &[&str]) -> Option<Hold> {
+        let mine = files(&self.get(id)?.description);
+        going.iter().filter(|other| **other != id).find_map(|other| {
+            let theirs = files(&self.get(other)?.description);
+            let file = mine.intersection(&theirs).next()?;
+            Some(Hold::SharedFile((*other).to_owned(), file.clone()))
+        })
+    }
+
+    /// Кто из готовых задач набора ждал бы из-за общего файла, начни очередь все разом:
+    /// идут начатые, за ними готовые по порядку. Для показа без очереди.
+    pub fn clashes(&self, set: &Set) -> HashMap<String, Hold> {
+        let started = |r: &&Row| self.get(&r.id).is_some_and(|x| x.status == Status::InProgress);
+        let mut going: Vec<&str> = set.0.iter().filter(started).map(|r| r.id.as_str()).collect();
+        let mut out = HashMap::new();
+        let human = |id: &str| self.get(id).is_some_and(|x| x.labels.iter().any(|l| l == crate::model::HUMAN_LABEL));
+        for row in set.0.iter().filter(|r| r.ready && !human(&r.id)) {
+            match self.clash(&row.id, &going) {
+                Some(hold) => drop(out.insert(row.id.clone(), hold)),
+                None => going.push(&row.id),
+            }
+        }
+        out
     }
 
     fn open_blocker(&self, i: usize) -> Option<&str> {
@@ -379,6 +408,30 @@ impl Forest {
         known.insert(i, d);
         d
     }
+}
+
+/// Файлы из раздела «Where to look»: текст в обратных кавычках с расширением. Папки и имена
+/// (`Queue::take`) расширения не имеют.
+fn files(description: &str) -> BTreeSet<String> {
+    let section = description
+        .lines()
+        .skip_while(|l| !(l.starts_with('#') && l.trim_start_matches('#').trim() == "Where to look"))
+        .skip(1)
+        .take_while(|l| !l.starts_with('#'));
+    let quoted = section.flat_map(|l| l.split('`').skip(1).step_by(2));
+    quoted.filter_map(file).collect()
+}
+
+/// Путь без `./` и номера строки, если это файл.
+fn file(quoted: &str) -> Option<String> {
+    let path = quoted.split(':').next().unwrap_or_default();
+    let path = path.strip_prefix("./").unwrap_or(path);
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let (stem, extension) = name.rsplit_once('.')?;
+    let letters = extension.chars().any(|c| c.is_ascii_alphabetic());
+    let plain = extension.chars().all(|c| c.is_ascii_alphanumeric());
+    (!stem.is_empty() && letters && plain && !path.contains(|c: char| c.is_whitespace() || c.is_control()))
+        .then(|| path.to_owned())
 }
 
 /// Ключ для порядка ID: числа сравниваются как числа, «213.1.2» раньше «213.1.10».

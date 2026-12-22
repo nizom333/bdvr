@@ -15,7 +15,7 @@ use crate::environ;
 use crate::proc::{self, Cmd};
 use crate::review::{Blind, Finding, Look, Seen};
 use crate::rules;
-use crate::work::{Cut, Tips, Work};
+use crate::work::{self, Cut, Range, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
 pub const CHECK: &str = ".bdv/check";
@@ -72,6 +72,12 @@ pub enum Flaw {
         names: Vec<String>,
         mark: String,
     },
+    /// `.git/hooks` или `.git/config` не те, что были при запуске сессии: git выполняет их у
+    /// человека, а в diff их нет. `mark` — каковы они теперь.
+    GitChanged {
+        names: Vec<String>,
+        mark: String,
+    },
     /// Сломана сама приёмочная проверка.
     AcceptBroken {
         what: String,
@@ -95,6 +101,7 @@ impl Flaw {
                 | Self::CheckChanged
                 | Self::UserFiles
                 | Self::ChecksChanged { .. }
+                | Self::GitChanged { .. }
                 | Self::AcceptBroken { .. }
                 | Self::Failed { .. }
         )
@@ -105,6 +112,14 @@ impl From<anyhow::Error> for Flaw {
     fn from(e: anyhow::Error) -> Self {
         Self::Failed { error: format!("{e:#}") }
     }
+}
+
+const SHOWN: &str = "settings.json";
+
+/// Задача закрыта. Откроют снова — это будет другая работа: согласия на настройки
+/// спрашиваются заново. `logs` — папка проверок задачи.
+pub fn forget(logs: &Path) {
+    let _ = fs::remove_file(logs.join(SHOWN));
 }
 
 /// Что именно проверяли: дерево кода и содержимое файла команды. Прошедшее второй раз не запускают.
@@ -136,6 +151,12 @@ pub trait Outside {
     fn prove(&self, proof: &Proof, passed: bool);
     /// Человек согласился с новыми проверками: впредь сверять с этими отпечатками.
     fn reseal(&self, prints: &Prints);
+    /// То же о `.git/hooks` и `.git/config`.
+    fn reseal_git(&self, prints: &Prints);
+    /// Очередь влила это в общую ветку.
+    fn forwarded(&self, range: Range);
+    /// Всё, что она влила раньше, от старого к новому.
+    fn ranges(&self) -> Vec<Range>;
 }
 
 /// Работа одной задачи, которую пора довести до конца.
@@ -153,6 +174,8 @@ pub struct Finish {
     pub agreed: Vec<String>,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
+    /// Отпечатки `.git/hooks` и `.git/config` на тот же момент (`work::git_prints`).
+    pub git: Option<Prints>,
 }
 
 impl Finish {
@@ -160,14 +183,15 @@ impl Finish {
     /// без следа.
     pub fn run(&self, out: &dyn Outside) -> Result<(), Flaw> {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
+        // До первой команды git: настройки репозитория решают, что ещё она выполнит.
+        self.untouched(out)?;
         let Some(work) = &self.work else {
             self.accept(&self.project, None, out)?;
             return Ok(out.close(&self.issue)?);
         };
         self.merge(work, out)?;
         out.close(&self.issue)?;
-        // Откроют задачу снова — это будет другая работа.
-        let _ = fs::remove_file(self.shown());
+        forget(&self.logs);
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
         match out.undock(&work.dir(&self.issue)) {
             Ok(names) if names.is_empty() => {}
@@ -202,10 +226,13 @@ impl Finish {
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
                 return Err(Flaw::Moved { files });
             }
+            // Проверка проекта выполняет код задачи: он мог дотянуться до хуков уже после сверки.
+            self.untouched(out)?;
             let before = tips.into.clone();
             if work.forward(&tips)? {
                 // Повтор после обрыва: общая ветка уже на работе, второй строки о слиянии не нужно.
                 if before != tips.task {
+                    out.forwarded((before.clone(), tips.task.clone()));
                     out.say(&format!("влита в {}: {}..{}", work.into, &before[..8], &tips.task[..8]));
                 }
                 // Для записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
@@ -216,6 +243,29 @@ impl Finish {
             }
         }
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
+    }
+
+    fn untouched(&self, out: &dyn Outside) -> Result<(), Flaw> {
+        let Some(sealed) = &self.git else { return Ok(()) };
+        let now = work::git_prints(&self.project)?;
+        let mut names = Vec::new();
+        let ranges = out.ranges();
+        for name in accept::differ(sealed, &now) {
+            // Хуки под git меняет и сама очередь, вливая соседнюю задачу.
+            if !self.work.as_ref().map_or(Ok(false), |w| w.merged(&name, &ranges))? {
+                names.push(name);
+            }
+        }
+        if !names.is_empty() {
+            // Только о названных файлах: чужое слияние не должно отменять согласие.
+            let said = names.iter().map(|n| (n.clone(), now.get(n).cloned().unwrap_or_default())).collect();
+            let mark = format!("git {}", accept::mark(&said));
+            if !self.agreed.contains(&mark) {
+                return Err(Flaw::GitChanged { names, mark });
+            }
+            out.reseal_git(&now);
+        }
+        Ok(())
     }
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
@@ -296,7 +346,7 @@ impl Finish {
     }
 
     fn shown(&self) -> PathBuf {
-        self.logs.join("settings.json")
+        self.logs.join(SHOWN)
     }
 
     /// Урезанные тесты и изменённые настройки, на которые человек ещё не согласился.

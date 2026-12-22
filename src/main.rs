@@ -37,9 +37,9 @@ use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
 use bdvr::setup::{self, Report};
 use bdvr::study;
 use bdvr::words::{self, dollars};
-use bdvr::work::Work;
+use bdvr::work::{self, Range, Work};
 use bdvr::{accept, dock};
-use bdvr::{bd, light, machine, rules};
+use bdvr::{bd, light, machine, rules, stop, summary};
 use clap::{Args, Parser, Subcommand};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -60,11 +60,6 @@ const HOW: &str = "how";
 /// Запись доски: лимиты подписки и когда их узнали.
 const LIMITS: &str = "limits";
 
-/// Запись доски: с какой сложностью запустили задачу.
-fn level_note(issue: &str) -> String {
-    format!("level {issue}")
-}
-
 /// Запись доски: задачу запускали рискованной; метку агент мог потом снять.
 fn risk_note(issue: &str) -> String {
     format!("risk {issue}")
@@ -73,6 +68,16 @@ fn risk_note(issue: &str) -> String {
 /// Запись доски: отпечатки приёмочных проверок задачи на момент запуска её первой сессии.
 fn sealed_note(issue: &str) -> String {
     format!("sealed {issue}")
+}
+
+/// Запись доски: отпечатки `.git/hooks` и `.git/config` на тот же момент.
+fn git_note(issue: &str) -> String {
+    format!("git {issue}")
+}
+
+/// Запись доски: что очередь сама влила в общую ветку.
+fn forwarded_note(into: &str) -> String {
+    format!("forwarded {into}")
 }
 
 /// Запись доски: сколько раз подряд целое не прошло прогон или не слилось.
@@ -194,7 +199,7 @@ enum Command {
     },
     /// Показать события очереди или одной задачи
     Log { issue: Option<String> },
-    /// Показать, чего стоила каждая задача, а с ID — на что ушли запросы её сессий
+    /// Показать, чего стоила каждая задача, и сводку по сложности, а с ID — на что ушли запросы её сессий
     Spend {
         issue: Option<String>,
         /// Все итоги целиком: для скриптов и агентов
@@ -203,6 +208,9 @@ enum Command {
     },
     /// Убрать задачу из очереди или вернуть убранную
     Drop { issue: String },
+    /// Зовёт Claude Code из настроек сессии задачи
+    #[command(subcommand, hide = true)]
+    Hook(HookOp),
     /// Приёмочные проверки задачи: что должно работать, записано до кода.
     ///
     /// Проверки лежат вне репозитория: `~/.local/state/bdvr/accept` (или `$XDG_STATE_HOME/bdvr/accept`), по папке на задачу.
@@ -310,6 +318,11 @@ struct How {
     #[arg(long, default_value_t = MIN_FREE, value_name = "ГБ")]
     #[serde(default = "min_free")]
     min_free: u32,
+    /// Опытный режим: если контекст сессии больше, исправления и ответ человека получает не она, а
+    /// новая сессия в той же рабочей копии. Без флага — всегда прежняя
+    #[arg(long, value_name = "ТЫС. ТОКЕНОВ", value_parser = clap::value_parser!(u32).range(1..))]
+    #[serde(default)]
+    fresh_above: Option<u32>,
 }
 
 /// Свободное место для рабочей копии задачи, ГБ.
@@ -337,6 +350,23 @@ fn cap() -> u32 {
     CAP
 }
 
+#[derive(Subcommand)]
+enum HookOp {
+    /// Сессия закончила ход: записать отметку
+    Stop { board: PathBuf },
+}
+
+/// Всегда успех: код выхода 2 заставил бы сессию продолжать.
+fn mark_stop(board: &Path) -> ExitCode {
+    let written = std::io::read_to_string(std::io::stdin())
+        .map_err(anyhow::Error::from)
+        .and_then(|input| stop::record(board, &input, Timestamp::now()));
+    if let Err(e) = written {
+        eprintln!("bdvr: {e:#}");
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
@@ -348,6 +378,10 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    // Раньше всего: хуку не нужны ни проект, ни git.
+    if let Some(Command::Hook(HookOp::Stop { board })) = &cli.command {
+        return Ok(mark_stop(board));
+    }
     let here = match cli.project {
         Some(p) => p.canonicalize().with_context(|| format!("нет папки {}", p.display()))?,
         None => std::env::current_dir()?,
@@ -357,6 +391,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let root = home.join(".config/bdvr");
     match cli.command.unwrap_or(Command::Ui) {
         Command::Ui => ui::run(&project, &home, &root)?,
+        Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return accept_cmd(op, &home, &main_tree(&project), &here),
         Command::Spec { title, name, flags } => {
             let id = bd::spec(&main_tree(&project), &title, name.as_deref(), &flags)?;
@@ -374,16 +409,29 @@ fn run(cli: Cli) -> Result<ExitCode> {
             {
                 bail!(said);
             }
-            let world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
+            let mut world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
+            let drift = skill_check(&world)?;
             if dry_run {
+                if let Some(line) = &drift {
+                    println!("{line}");
+                }
                 let code = world.show_first(&forest, &target)?;
+                if how.parallel > 1 && !how.no_branch {
+                    show_clashes(&forest, &target);
+                }
                 println!("{}", words::limits(how.cap, budget.budget, budget.day_budget));
                 return Ok(code);
             }
             let lock = world.board.lock()?;
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
-            refuse_without_skill(&world)?;
+            if let Some(line) = &drift {
+                world.say(None, line);
+            }
             world.board.put(HOW, &how)?;
+            let big = oversized(&forest, &target);
+            if !big.is_empty() {
+                world.say(None, &words::oversized_list(&big));
+            }
             let mut queue = Queue::new(target, Timestamp::now());
             queue.budget = budget.budget.map(driver::micros);
             queue.day_budget = budget.day_budget.map(driver::micros);
@@ -423,12 +471,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 board.settle(*id)?;
             }
             let mut world = Real::new(&project, &home, board, &how, &queue.target)?;
-            refuse_without_skill(&world)?;
+            let drift = skill_check(&world)?;
             let mut engine = Engine::new(queue);
             engine.resume();
             // Первое слово в ленте: по нему `--detach` видит, что очередь взята. Продолженная очередь
             // с уже идущей задачей иначе молчала бы, и запуск ждал бы весь DETACH_WAIT.
             world.say(None, "очередь продолжена");
+            if let Some(line) = &drift {
+                world.say(None, line);
+            }
             return drive(engine, world, &how, stay);
         }
         Command::Pause => {
@@ -467,7 +518,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let id = issue.map(|i| find(&project, &i)).transpose()?;
             let board = Board::open(&root, &project)?;
             let account = claude::account_from_env(&home);
-            let claude = Claude { account, home, project, in_place: false };
+            let claude = Claude { account, home, project, in_place: false, marks: None };
             match id {
                 _ if json => {
                     let runs = spent(&board, &claude, id.as_deref())?;
@@ -752,6 +803,9 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
     // Очередь могла стоять дни: за это время сменились стенд и зависимости.
     world.board.forget_proofs()?;
     world.save(engine.queue())?;
+    if let Err(e) = world.close_landed(engine.queue()) {
+        world.say(None, &format!("влитые, но не закрытые задачи не проверены: {e:#}"));
+    }
     // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу.
     for signal in [SIGINT, SIGTERM, SIGHUP] {
         signal_hook::flag::register_conditional_shutdown(signal, INTERRUPTED.into(), Arc::clone(&world.signal))?;
@@ -764,6 +818,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
         pace: how.pace,
         cap: u64::from(how.cap) * 1_000_000,
         min_free: u64::from(how.min_free) * 1_000_000_000,
+        fresh_above: how.fresh_above.map(|thousands| u64::from(thousands) * 1000),
         stay,
     };
     let outcome = match driver::run(&mut engine, &mut world, opt) {
@@ -797,16 +852,18 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
     })
 }
 
-/// Без своего скилла сессия начнётся, потратит деньги и ничего не сделает. Чужую команду не
-/// проверяем: она может быть встроенной в Claude Code.
-fn refuse_without_skill(world: &Real) -> Result<()> {
-    let Some(name) = light::own_skill(&world.prompt) else { return Ok(()) };
+/// Перед первой сессией. Без своего скилла сессия начнётся, потратит деньги и ничего не сделает,
+/// поэтому его нет вовсе — ошибка. Копия в папке аккаунта, отличная от вшитой, — строка для ленты:
+/// очередь идёт дальше, потому что человек мог править её нарочно. Чужую команду не проверяем:
+/// она может быть встроенной в Claude Code.
+fn skill_check(world: &Real) -> Result<Option<String>> {
+    let Some(name) = light::own_skill(&world.prompt) else { return Ok(None) };
     let places = [world.claude.account_dir(), world.claude.project.join(".claude")];
     ensure!(
         places.iter().any(|dir| light::has_command(dir, name)),
         "нет скилла {name}: поставьте его командой bdvr setup --skills"
     );
-    Ok(())
+    Ok(setup::skill_differs(&world.claude.account_dir(), name).then(|| words::skill_drift(name)))
 }
 
 impl TargetArgs {
@@ -823,16 +880,38 @@ impl TargetArgs {
 
 fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     let set = forest.set(target).context("нет такой цели")?;
+    let clashes = forest.clashes(&set);
     for row in set.0.iter().filter(|r| !r.closed) {
         let title = plain(forest.get(&row.id).map(|x| x.title.as_str()).unwrap_or_default());
         let why = forest.hold(&row.id).map(|h| format!("  — {}", words::hold(&h))).unwrap_or_default();
-        println!("{} {}  {title}{why}", if row.ready { "▶" } else { "⊘" }, row.id);
+        let size = forest.get(&row.id).and_then(rate::oversized);
+        let size = size.map(|n| format!("  — {}", words::oversized(n))).unwrap_or_default();
+        let shared = clashes.get(&row.id).map(|h| format!("  — {} (при --parallel от 2)", words::hold(h)));
+        let shared = shared.unwrap_or_default();
+        println!("{} {}  {title}{why}{shared}{size}", if row.ready { "▶" } else { "⊘" }, row.id);
     }
     for line in put_off(forest, target) {
         println!("{line}");
     }
     println!("закрыто {} из {}", set.closed(), set.0.len());
     Ok(())
+}
+
+fn show_clashes(forest: &Forest, target: &Target) {
+    let set = forest.set(target).unwrap_or_default();
+    let clashes = forest.clashes(&set);
+    for row in &set.0 {
+        if let Some(hold) = clashes.get(&row.id) {
+            println!("⊘ {}  — {}", row.id, words::hold(hold));
+        }
+    }
+}
+
+/// Открытые задачи цели, в которых критериев больше, чем на одну сессию.
+fn oversized<'a>(forest: &'a Forest, target: &Target) -> Vec<(&'a str, usize)> {
+    let rows = forest.set(target).map(|s| s.0).unwrap_or_default();
+    let tasks = rows.iter().filter_map(|r| forest.get(&r.id));
+    tasks.filter_map(|is| Some((is.id.as_str(), rate::oversized(is)?))).collect()
 }
 
 /// Отложенное в эпике или группе: в наборе его нет, а без этих строк молчание читалось бы как
@@ -886,8 +965,9 @@ fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>
         all.retain(|r| issue.is_none_or(|i| r.issue == i));
         Ok(all)
     };
-    // Разбор без токенов записан прежней версией.
-    let stale = |r: &&Run| !r.side() && (r.ended.is_none() || r.total.study.all.tokens == 0);
+    // Разбор без токенов или без ходов записан прежней версией.
+    let stale =
+        |r: &&Run| !r.side() && (r.ended.is_none() || r.total.study.all.tokens == 0 || r.total.study.turns.is_empty());
     for r in runs()?.iter().filter(stale) {
         measure(board, claude, &r.session, None)?;
     }
@@ -972,6 +1052,10 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
         println!("{row}");
     }
     println!("{}", words::row("всего", Some(time), false, &all, &format!("сессий {}", runs.len())));
+    println!();
+    for line in words::levels(&summary::by_level(board)?) {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -1068,6 +1152,19 @@ fn touched(board: &Board, issue: &str) -> Vec<String> {
     files.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
+fn close_task(project: &Path, issue: &str) -> Result<()> {
+    let mut closed = bd::close(project, issue);
+    for _ in 0..CLOSE_TRIES {
+        if closed.is_ok() {
+            break;
+        }
+        // Базу на мгновение могла занять другая сессия.
+        thread::sleep(Duration::from_secs(2));
+        closed = bd::close(project, issue);
+    }
+    closed
+}
+
 /// Дописывает тем, кто ждал задачу, что она сделала и где; отдаёт, кому дописал. Повтор не
 /// дублирует записку.
 fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result<Vec<String>> {
@@ -1105,6 +1202,8 @@ struct Hands {
     board: Arc<Mutex<Board>>,
     /// В чьих пределах прошедшую проверку не повторяют.
     epic: String,
+    /// Общая ветка; пусто — её нет.
+    into: String,
 }
 
 impl Outside for Hands {
@@ -1114,16 +1213,7 @@ impl Outside for Hands {
     }
 
     fn close(&self, issue: &str) -> Result<()> {
-        let mut closed = bd::close(&self.claude.project, issue);
-        for _ in 0..CLOSE_TRIES {
-            if closed.is_ok() {
-                break;
-            }
-            // Базу на мгновение могла занять другая сессия.
-            thread::sleep(Duration::from_secs(2));
-            closed = bd::close(&self.claude.project, issue);
-        }
-        closed
+        close_task(&self.claude.project, issue)
     }
 
     fn undock(&self, copy: &Path) -> Result<Vec<String>> {
@@ -1181,6 +1271,28 @@ impl Outside for Hands {
         if let Err(e) = board.put(&sealed_note(&self.name), &Some(prints)) {
             self.say(&format!("отпечатки проверок не записаны: {e:#}"));
         }
+    }
+
+    fn reseal_git(&self, prints: &Prints) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = board.put(&git_note(&self.name), &Some(prints)) {
+            self.say(&format!("отпечатки .git не записаны: {e:#}"));
+        }
+    }
+
+    fn forwarded(&self, range: Range) {
+        let mut ranges = self.ranges();
+        ranges.push(range);
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        // Не записалось — очередь лишний раз спросит о хуках из этого слияния.
+        if let Err(e) = board.put(&forwarded_note(&self.into), &ranges) {
+            self.say(&format!("влитое не записано: {e:#}"));
+        }
+    }
+
+    fn ranges(&self) -> Vec<Range> {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        board.note(&forwarded_note(&self.into)).ok().flatten().unwrap_or_default()
     }
 }
 
@@ -1262,6 +1374,7 @@ impl Real {
                 home: home.to_owned(),
                 project: project.to_owned(),
                 in_place: how.no_branch,
+                marks: Some(board.dir().to_owned()),
             },
             board,
             target: target.clone(),
@@ -1328,6 +1441,7 @@ impl Real {
             news: news.clone(),
             board: Arc::clone(&self.proofs),
             epic: ending.name.clone(),
+            into: String::new(),
         };
         thread::spawn(move || {
             let run = panic::catch_unwind(AssertUnwindSafe(|| ending.run(&hands)));
@@ -1339,7 +1453,7 @@ impl Real {
 
     /// Очередь забывают. Идущий полный прогон уберёт за собой стенд и папку, а начатую проверку
     /// задачи доводим до конца: между слиянием и закрытием работа осталась бы влитой в открытой
-    /// задаче, и следующая очередь заплатила бы за неё новой сессией.
+    /// задаче до следующего запуска (`close_landed`), а люди всё это время считали бы её несделанной.
     fn wind_down(&mut self) {
         if matches!(self.whole, Final::Goes) {
             self.halt.store(true, Ordering::SeqCst);
@@ -1380,6 +1494,81 @@ impl Real {
         if !self.checking.is_empty() || matches!(self.whole, Final::Goes) {
             self.say(None, "проверки не кончились в срок: очередь выходит без них");
         }
+    }
+
+    /// Очередь убили между слиянием и закрытием: влитая задача закрывается без новой сессии.
+    fn close_landed(&mut self, queue: &Queue) -> Result<()> {
+        let Some(work) = self.work.clone() else { return Ok(()) };
+        let forest = Forest::new(bd::list(&self.claude.project)?);
+        let Some(set) = forest.set(&queue.target) else { return Ok(()) };
+        for row in set.0.iter().filter(|r| !r.closed && !queue.dropped.contains(&r.id)) {
+            let id = row.id.as_str();
+            let human = forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL));
+            match work.delivered(id) {
+                Ok(true) if !human => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    self.say(Some(id), &format!("не проверить, влита ли: {e:#}"));
+                    continue;
+                }
+            }
+            self.say(Some(id), "уже влита: закрываю");
+            if let Err(e) = close_task(&self.claude.project, id) {
+                self.say(Some(id), &format!("{e:#}"));
+                continue;
+            }
+            bdvr::finish::forget(&self.board.checks(id));
+            // Задачу, чью сессию очередь помнит, доведёт движок, как любую закрытую.
+            let jobs = queue.jobs.iter().map(|j| (&j.issue, &j.session));
+            let held = jobs.chain(queue.parked.iter().map(|p| (&p.issue, &p.session)));
+            if !held.into_iter().any(|(issue, session)| issue == id && session.is_some()) {
+                self.done(id, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Всё, что следует за закрытием: строка «сделана», уборка и записка следующей задаче.
+    /// Без `session` — очередь её не помнит, и отчёт берётся у последней сессии задачи.
+    fn done(&mut self, issue: &str, session: Option<&str>) -> Result<()> {
+        // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
+        self.board.put(&sealed_note(issue), &None::<Prints>)?;
+        self.board.put(&git_note(issue), &None::<Prints>)?;
+        summary::resumed(&self.board, issue, Timestamp::now())?;
+        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
+        // Вместе с прежними сессиями: столько стоила задача.
+        let own: Vec<_> = runs.iter().filter(|r| r.issue == issue).collect();
+        // Откроют её снова — прежнее READY будет уже не о ней.
+        for r in own.iter().filter(|r| !r.side() && r.ended.is_none()) {
+            self.board.measured(&r.session, &r.total, Some(Timestamp::now()))?;
+        }
+        // Задачу без сессий слили не мы: говорить, чего она стоила, не о чем.
+        if session.is_some() || !own.is_empty() {
+            let sum: Sum = own.iter().copied().collect();
+            let time = sum.from.map(|from| Timestamp::now().duration_since(from));
+            self.say(Some(issue), &words::done(time, &sum));
+        }
+        let last = own.iter().rfind(|r| session.map_or(!r.total.report.is_empty(), |s| r.session == s));
+        let report = last.map(|r| r.total.report.clone()).unwrap_or_default();
+        // Очередь убили между закрытием задачи и уборкой: влитое убирается сейчас.
+        if let Some(w) = self.work.clone().filter(|w| w.dir(issue).exists() && w.landed(issue).unwrap_or(false)) {
+            let copy = w.dir(issue);
+            if let Ok(names) = dock::clean(&copy, &self.claude.project)
+                && !names.is_empty()
+            {
+                self.say(Some(issue), &format!("убран Docker задачи: {}", names.join(", ")));
+            }
+            match w.tidy(issue) {
+                Ok(()) => self.say(Some(issue), "рабочая копия влитой задачи осталась после перерыва: убрана"),
+                Err(e) => self.say(Some(issue), &format!("рабочая копия осталась: {e:#}")),
+            }
+        }
+        match hand_over(&self.claude.project, &self.board, issue, &report) {
+            Ok(told) if told.is_empty() => {}
+            Ok(told) => self.say(Some(issue), &format!("записка дописана: {}", told.join(", "))),
+            Err(e) => self.say(Some(issue), &format!("записка следующей задаче не дописана: {e:#}")),
+        }
+        Ok(())
     }
 
     /// Закрывает готовое, а о том, что исправит агент, заводит задачу: её возьмёт эта же очередь.
@@ -1464,12 +1653,16 @@ impl Real {
 
     /// С какой сложностью задачу запускали.
     fn begun(&self, issue: &str) -> Option<Level> {
-        self.board.note::<Option<Level>>(&level_note(issue)).ok().flatten().flatten()
+        self.board.note::<Option<Level>>(&rate::level_note(issue)).ok().flatten().flatten()
     }
 
     /// Не прочиталось — ошибка, а не «сверять не с чем».
     fn sealed(&self, issue: &str) -> Result<Option<Prints>> {
         Ok(self.board.note::<Option<Prints>>(&sealed_note(issue))?.flatten())
+    }
+
+    fn sealed_git(&self, issue: &str) -> Result<Option<Prints>> {
+        Ok(self.board.note::<Option<Prints>>(&git_note(issue))?.flatten())
     }
 
     fn was_risky(&self, issue: &str) -> bool {
@@ -1538,8 +1731,44 @@ impl Real {
         rated.get(issue).copied().with_context(|| format!("оценка сложности: о {issue} ничего не сказано"))
     }
 
+    /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
+    fn start(&mut self, is: &Issue, level: Option<Level>, prompt: &str) -> Result<String> {
+        let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
+        if let Some(work) = &self.work {
+            work.start(&is.id).context("рабочая копия задачи не создана")?;
+        }
+        let effort = effort(self.effort.as_deref(), level).map(str::to_owned);
+        // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
+        // могла поправить прежняя сессия.
+        if self.sealed(&is.id)?.is_none() {
+            let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
+            self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
+        }
+        // После подготовки копии: создавая её и ветку, git сам пишет в `.git/config`.
+        if self.sealed_git(&is.id)?.is_none() {
+            let prints = work::git_prints(&self.claude.project);
+            // Без общей ветки проект может быть и не репозиторием: сверять нечего.
+            let prints = if self.work.is_some() { Some(prints?) } else { prints.ok() };
+            self.board.put(&git_note(&is.id), &prints)?;
+        }
+        let mut advisor = rate::advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
+        if let Some(asked) = advisor.as_deref().filter(|_| !self.advisor_taken) {
+            match self.claude.refuses_advisor(asked)? {
+                Some(why) => {
+                    self.say(Some(&is.id), &words::no_advisor(&why));
+                    (self.advisor, advisor) = (None, None);
+                }
+                None => self.advisor_taken = true,
+            }
+        }
+        self.claude.launch(is, prompt, &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
+    }
+
     fn show_first(&self, forest: &Forest, target: &Target) -> Result<ExitCode> {
         let set = forest.set(target).context("нет такой цели")?;
+        for (id, n) in oversized(forest, target) {
+            println!("{id}: {}", words::oversized(n));
+        }
         let Some(is) = set.next().and_then(|id| forest.get(id)) else {
             println!("готовых задач нет");
             for line in put_off(forest, target) {
@@ -1611,33 +1840,28 @@ impl World for Real {
         if self.unrated {
             level = level.or(Some(Level::Medium));
         }
-        let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
         // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
-        self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;
+        self.board.put(&rate::level_note(&is.id), &level.max(self.begun(&is.id)))?;
         if risky {
             self.board.put(&risk_note(&is.id), &"high")?;
         }
-        if let Some(work) = &self.work {
-            work.start(&is.id).context("рабочая копия задачи не создана")?;
-        }
-        let effort = effort(self.effort.as_deref(), level).map(str::to_owned);
-        // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
-        // могла поправить прежняя сессия.
-        if self.sealed(&is.id)?.is_none() {
-            let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
-            self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
-        }
-        let mut advisor = rate::advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
-        if let Some(asked) = advisor.as_deref().filter(|_| !self.advisor_taken) {
-            match self.claude.refuses_advisor(asked)? {
-                Some(why) => {
-                    self.say(Some(&is.id), &words::no_advisor(&why));
-                    (self.advisor, advisor) = (None, None);
-                }
-                None => self.advisor_taken = true,
-            }
-        }
-        self.claude.launch(is, &self.prompt(is), &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
+        self.start(is, level, &self.prompt(is))
+    }
+
+    fn renew(&mut self, is: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String> {
+        let tips = self.work.as_ref().map(|w| w.tips(&is.id)).transpose()?;
+        let range = tips.as_ref().map(|t| (t.into.as_str(), t.task.as_str()));
+        // Журнал мог ещё не читаться; после `retire` его уже не будет.
+        self.pulse(old);
+        let handed = self.journals.get(old).is_some_and(|(_, journal)| journal.handed());
+        let prompt = format!("{}\n\n{}", self.prompt(is), words::renew(&is.id, range, words, flaw, handed));
+        // Метку мог снять агент: новая сессия не слабее прежней.
+        let level = Level::of(is).max(self.begun(&is.id));
+        // Две сессии правили бы одну рабочую копию: новая — только после конца прежней.
+        self.retire(old)?;
+        // Для неё задача кончилась: дальше считается новая.
+        measure(&self.board, &self.claude, old, Some(Timestamp::now()))?;
+        self.start(is, level, &prompt)
     }
 
     fn landed(&mut self, issue: &str) -> Result<bool> {
@@ -1654,8 +1878,9 @@ impl World for Real {
             return;
         }
         // Не прочиталось — не вливать: иначе сверять было бы не с чем.
-        let sealed = match self.sealed(&is.id) {
-            Ok(sealed) => sealed,
+        let prints = self.sealed(&is.id).and_then(|sealed| Ok((sealed, self.sealed_git(&is.id)?)));
+        let (sealed, git) = match prints {
+            Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
                 let _ = self.news.0.send(News::Done { issue: is.id.clone(), result: Err(flaw) });
@@ -1670,10 +1895,12 @@ impl World for Real {
             logs: self.board.checks(&is.id),
             agreed,
             sealed,
+            git,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();
         let proofs = Arc::clone(&self.proofs);
+        let into = self.work.as_ref().map(|w| w.into.clone()).unwrap_or_default();
         let hands = Hands {
             claude: self.claude.clone(),
             issue: Some(is.id.clone()),
@@ -1681,6 +1908,7 @@ impl World for Real {
             news: news.clone(),
             board: proofs,
             epic,
+            into,
         };
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
@@ -1752,6 +1980,18 @@ impl World for Real {
         self.board.started(session, issue, Timestamp::now())
     }
 
+    fn former(&mut self, since: Timestamp) -> Result<HashMap<String, (String, Timestamp)>> {
+        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
+        let mut last = HashMap::new();
+        for r in runs.into_iter().filter(|r| !r.side()) {
+            last.insert(r.issue.clone(), r);
+        }
+        // Рабочую копию убирают после слияния: без неё сдавать нечего.
+        let left = |issue: &str| self.work.as_ref().is_none_or(|w| w.dir(issue).exists());
+        let open = last.into_values().filter(|r| r.ended.is_none() && r.started < since && left(&r.issue));
+        Ok(open.map(|r| (r.issue, (r.session, r.started))).collect())
+    }
+
     fn pulse(&mut self, session: &str) -> Option<Pulse> {
         if !self.journals.contains_key(session) {
             let full = self.claude.full_id(session)?;
@@ -1759,7 +1999,7 @@ impl World for Real {
         }
         let (full, journal) = self.journals.get_mut(session)?;
         journal.read(&self.claude.account_dir(), full);
-        let pulse = journal.pulse()?;
+        let pulse = journal.pulse_after(stop::read(self.board.dir(), full).as_ref())?;
         // Пределы расходов считаются по доске, а итог сессии записывается только в её конце.
         if self.priced.get(session) != Some(&pulse.micros)
             && self.board.measured(session, &Total::from(&*journal), None).is_ok()
@@ -1798,33 +2038,7 @@ impl World for Real {
 
     fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
         measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
-        // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
-        self.board.put(&sealed_note(issue), &None::<Prints>)?;
-        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
-        // Вместе с прежними сессиями: столько стоила задача.
-        let sum: Sum = runs.iter().filter(|r| r.issue == issue).collect();
-        let time = sum.from.map(|from| Timestamp::now().duration_since(from));
-        self.say(Some(issue), &words::done(time, &sum));
-        let report = runs.iter().rfind(|r| r.session == session).map(|r| r.total.report.clone()).unwrap_or_default();
-        // Очередь убили между закрытием задачи и уборкой: влитое убирается сейчас.
-        if let Some(w) = self.work.clone().filter(|w| w.dir(issue).exists() && w.landed(issue).unwrap_or(false)) {
-            let copy = w.dir(issue);
-            if let Ok(names) = dock::clean(&copy, &self.claude.project)
-                && !names.is_empty()
-            {
-                self.say(Some(issue), &format!("убран Docker задачи: {}", names.join(", ")));
-            }
-            match w.tidy(issue) {
-                Ok(()) => self.say(Some(issue), "рабочая копия влитой задачи осталась после перерыва: убрана"),
-                Err(e) => self.say(Some(issue), &format!("рабочая копия осталась: {e:#}")),
-            }
-        }
-        match hand_over(&self.claude.project, &self.board, issue, &report) {
-            Ok(told) if told.is_empty() => {}
-            Ok(told) => self.say(Some(issue), &format!("записка дописана: {}", told.join(", "))),
-            Err(e) => self.say(Some(issue), &format!("записка следующей задаче не дописана: {e:#}")),
-        }
-        Ok(())
+        self.done(issue, Some(session))
     }
 
     fn retire(&mut self, session: &str) -> Result<()> {
@@ -1863,6 +2077,7 @@ impl World for Real {
     }
 
     fn save(&mut self, queue: &Queue) -> Result<()> {
+        summary::track(&self.board, queue, Timestamp::now())?;
         self.board.save(queue)
     }
 

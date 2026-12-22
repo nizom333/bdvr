@@ -127,6 +127,11 @@ impl From<&Journal> for Total {
     }
 }
 
+/// Контекст больше этого — задача была велика для одной сессии. 100 тыс. — размер задачи по
+/// скиллу `to-tickets` (github.com/mattpocock/skills, 21.12.2026); у ai-getaway-311.3 замер
+/// 21.12.2026 показал 165,5 тыс. и одно сжатие.
+pub const BIG_CONTEXT: u64 = 100_000;
+
 /// Сколько стоили сессии одной задачи, вместе с ревью.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Sum {
@@ -136,6 +141,9 @@ pub struct Sum {
     pub looked: u64,
     /// И после возвратов.
     pub returned: u64,
+    /// Самый большой контекст сессии, делавшей задачу, и сколько раз его сжимали.
+    pub peak: u64,
+    pub compactions: u32,
     /// Начало первой сессии, делавшей задачу.
     pub from: Option<Timestamp>,
     /// Последнее закрытие сессии.
@@ -153,10 +161,19 @@ impl<'a> FromIterator<&'a Run> for Sum {
             if r.review() {
                 all.looked += r.total.spend.tokens();
             } else if !r.side() {
+                all.peak = all.peak.max(r.total.study.peak);
+                all.compactions += r.total.compactions;
                 all.from = Some(all.from.map_or(r.started, |from| from.min(r.started)));
             }
         }
         all
+    }
+}
+
+impl Sum {
+    /// Задача не поместилась в одну сессию.
+    pub fn outgrown(&self) -> bool {
+        self.peak > BIG_CONTEXT || self.compactions > 0
     }
 }
 
@@ -236,6 +253,10 @@ impl Board {
         }
         tx.commit()?;
         Ok(Self { db, dir })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Ещё одна связь с той же доской — для потока проверки.

@@ -3,15 +3,19 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
-use crate::finish::Flaw;
+use crate::accept::{self, Prints};
+use crate::finish::{self, Flaw};
 use crate::proc::{self, Cmd, Done};
 use crate::rules;
 use crate::study::is_test;
+use crate::{ending, words};
 
 /// Папки зависимостей: в git их нет, и каждая сессия ставила бы их заново.
 const DEPS: [&str; 2] = ["vendor", "node_modules"];
@@ -81,6 +85,9 @@ pub struct Tips {
     pub into: String,
 }
 
+/// Что принесло в общую ветку одно слияние очереди: коммит до него и после.
+pub type Range = (String, String);
+
 /// То, на что нужно слово человека.
 pub struct Cut {
     /// Строка для человека: по ней и сверяется согласие.
@@ -128,7 +135,7 @@ impl Work {
         if self.has(&branch)? {
             self.git(&self.project, &["worktree", "add", "-q", &path, &branch])?;
         } else {
-            self.git(&self.project, &["worktree", "add", "-q", "-b", &branch, &path, &self.into])?;
+            self.git(&self.project, &["worktree", "add", "-q", "--no-track", "-b", &branch, &path, &self.into])?;
         }
         self.bring(&at);
         Ok(())
@@ -230,13 +237,13 @@ impl Work {
     pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<Cut>> {
         let range = format!("{}..{}", tips.into, tips.task);
         let mut cut = Vec::new();
+        let builds = self.builds(&tips.into)?;
         for (kind, old, new) in &self.changed(&range)? {
             // Строка без подробностей: согласие сверяется по ней целиком.
             // Обе стороны переименования: git сам решает, что на что похоже, и может выдать новый файл
             // настроек за переезд того, на чей уход человек уже согласился.
             for path in [Some(old), (new != old).then_some(new)].into_iter().flatten() {
-                if is_settings(path) {
-                    let line = format!("{path}: изменены настройки проверок");
+                if let Some(line) = guarded(path, builds) {
                     cut.push(Cut { line, settings: Some(path.clone()) });
                 }
             }
@@ -276,6 +283,16 @@ impl Work {
             }
         }
         Ok(cut)
+    }
+
+    /// Идёт ли проверка проекта через `make` или `just`. Читается общая ветка: выполняется она.
+    fn builds(&self, tip: &str) -> Result<bool> {
+        for script in [finish::CHECK, ending::SCRIPT] {
+            if self.find(tip, script)?.is_some_and(|body| calls_build(&body)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Изменённые пути входа, доступа и миграций. Переименование считается по обоим именам: увести
@@ -374,6 +391,30 @@ impl Work {
     pub fn landed(&self, issue: &str) -> Result<bool> {
         let tips = self.tips(issue)?;
         self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.task, &tips.into])
+    }
+
+    /// Влита ли работа, которую задача сама и сделала: в ветке есть свои коммиты, вершина уже в
+    /// общей ветке, в копии ничего не брошено. Свои коммиты видны только по reflog: только что
+    /// созданная ветка тоже «влита», а после слияния от общей её не отличить. Коммит, от которого
+    /// ветку откатили, не в счёт: он никуда не влит.
+    pub fn delivered(&self, issue: &str) -> Result<bool> {
+        let branch = rules::task_branch(issue);
+        if !self.has(&branch)? || !self.has(&self.into)? || !self.landed(issue)? {
+            return Ok(false);
+        }
+        let at = self.dir(issue);
+        if at.exists() && !self.dirty(&at)?.is_empty() {
+            return Ok(false);
+        }
+        let name = format!("refs/heads/{branch}");
+        let log = self.git(&self.project, &["reflog", "show", "--format=%H %gs", &name, "--"])?;
+        for (commit, what) in log.lines().filter_map(|l| l.split_once(' ')) {
+            let own = ["commit", "cherry-pick", "revert"].iter().any(|k| what.starts_with(k));
+            if own && self.ask(&self.project, &["merge-base", "--is-ancestor", commit, &name])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Текст файла `path` в общей ветке; `None` — его там нет. Ошибка — задача его меняет.
@@ -555,6 +596,62 @@ impl Work {
         Ok(trees.collect())
     }
 
+    /// `core.hooksPath`, каким его видит git человека: без того, чем очередь сама выключает хуки.
+    fn hooks_path(&self) -> Result<Option<String>> {
+        let args = ["config", "--includes", "--type=path", "--get", "core.hooksPath"];
+        let done = self.exec(&self.project, &args)?;
+        match done.code {
+            Some(0) => Ok(Some(done.out.trim_end_matches('\n').to_owned())),
+            Some(1) => Ok(None),
+            _ => bail!("git config: {}", reason(&done)),
+        }
+    }
+
+    /// Корень копии, в которой лежит проект.
+    fn root(&self) -> Result<PathBuf> {
+        Ok(self.git(&self.project, &["rev-parse", "--show-toplevel"])?.trim_end_matches('\n').into())
+    }
+
+    /// Такой ли файл папки хуков, каким его сделало слияние самой очереди: эта работа прошла
+    /// проверки и есть в diff. Вершине общей ветки верить нельзя: сессия может сдвинуть её сама.
+    /// `name` — имя из `git_prints`, `ranges` — влитое очередью, от старого к новому.
+    pub fn merged(&self, name: &str, ranges: &[Range]) -> Result<bool> {
+        if name.starts_with(".git/") || name == "core.hooksPath" {
+            return Ok(false);
+        }
+        let root = self.root()?;
+        let path: PathBuf = root.join(name).components().collect();
+        let Ok(inner) = path.strip_prefix(&root) else { return Ok(false) };
+        let inner = inner.display().to_string();
+        let mut last = None;
+        for (from, to) in ranges.iter().rev() {
+            let args = ["--literal-pathspecs", "diff", "--name-only", from, to, "--", &inner];
+            if !self.git(&root, &args)?.is_empty() {
+                last = Some(to);
+                break;
+            }
+        }
+        let Some(to) = last else { return Ok(false) };
+        let entry_at = |commit: &str| self.git(&root, &["--literal-pathspecs", "ls-tree", commit, "--", &inner]);
+        let (entry, tip) = (entry_at(to)?, self.tip()?);
+        // Слияние, после которого путь в общей ветке меняли или которого в ней больше нет, о
+        // нынешнем файле не говорит.
+        if entry != entry_at(&tip)? || !self.ask(&root, &["merge-base", "--is-ancestor", to, &tip])? {
+            return Ok(false);
+        }
+        let found = match path.symlink_metadata() {
+            Ok(found) => found,
+            Err(e) => return Ok(e.kind() == io::ErrorKind::NotFound && entry.is_empty()),
+        };
+        if !found.is_file() {
+            return Ok(false);
+        }
+        let mode = if found.permissions().mode() & 0o100 != 0 { "100755" } else { "100644" };
+        // Без фильтров: они — команды из настроек, а их ещё не приняли.
+        let blob = self.git(&root, &["hash-object", "--no-filters", "--", &inner])?;
+        Ok(entry.starts_with(&format!("{mode} blob {}\t", blob.trim())))
+    }
+
     /// Вопрос, на который git отвечает кодом: 0 — да, 1 — нет.
     fn ask(&self, at: &Path, args: &[&str]) -> Result<bool> {
         let done = self.raw(at, args)?;
@@ -572,6 +669,14 @@ impl Work {
     }
 
     fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
+        // Папка `.git/hooks` общая для всех копий и не попадает ни в один diff: положенное туда
+        // сессией выполнила бы сама очередь. `core.fsmonitor` из `.git/config` — такая же команда.
+        let inert = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+        self.exec(at, &[&inert, args].concat())
+    }
+
+    /// git как есть: с хуками и настройками человека.
+    fn exec(&self, at: &Path, args: &[&str]) -> Result<Done> {
         let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
         proc::output(&Cmd {
             program: "git".into(),
@@ -582,6 +687,74 @@ impl Work {
             timeout: Duration::from_secs(300),
         })
     }
+}
+
+/// Отпечатки того, что git выполняет на компьютере человека и чего нет ни в одном diff: файлов
+/// `.git/hooks` и `.git/config` основного репозитория, а ещё папки из `core.hooksPath`.
+pub fn git_prints(project: &Path) -> Result<Prints> {
+    let work = Work { project: project.to_owned(), into: String::new(), base: None };
+    let common = project.join(work.git(project, &["rev-parse", "--git-common-dir"])?.trim_end());
+    let mut prints = Prints::new();
+    for name in ["config", "config.worktree", "hooks"] {
+        stamp(&common.join(name), &format!(".git/{name}"), true, &mut prints)?;
+    }
+    if let Some(dir) = work.hooks_path()? {
+        // Само значение — чтобы заметить, что хуки увели в другую папку.
+        prints.insert("core.hooksPath".to_owned(), dir.clone());
+        // Относительный путь git считает от корня копии, а проект бывает её подпапкой.
+        let at = work.root()?.join(&dir);
+        let holds = |at: PathBuf| project.canonicalize().is_ok_and(|p| p.starts_with(at));
+        if dir.is_empty() {
+        } else if at.canonicalize().is_ok_and(holds) {
+            stamp_runnable(&at, &dir, &mut prints)?;
+        } else {
+            stamp(&at, &dir, true, &mut prints)?;
+        }
+    }
+    Ok(prints)
+}
+
+/// Отпечаток файла или всех файлов папки. Права входят в него: хук включается и `chmod +x`.
+fn stamp(path: &Path, name: &str, top: bool, prints: &mut Prints) -> Result<()> {
+    let fail = || format!("не прочитать {}", path.display());
+    let found = match path.symlink_metadata() {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(fail),
+    };
+    let mut link = String::new();
+    let mut meta = Some(found);
+    if meta.as_ref().is_some_and(fs::Metadata::is_symlink) {
+        link = format!("ссылка на {} ", fs::read_link(path).with_context(fail)?.display());
+        meta = fs::metadata(path).ok();
+        prints.insert(name.to_owned(), link.clone());
+    }
+    let Some(meta) = meta else { return Ok(()) };
+    if meta.is_file() {
+        let body = accept::fingerprint(&fs::read(path).with_context(fail)?);
+        prints.insert(name.to_owned(), format!("{link}{:o} {body}", meta.permissions().mode()));
+    // Ссылку на папку внутри не обходим: по кругу из ссылок не выйти.
+    } else if meta.is_dir() && (top || link.is_empty()) {
+        for entry in fs::read_dir(path).with_context(fail)? {
+            let entry = entry.with_context(fail)?;
+            let inner = format!("{name}/{}", entry.file_name().to_string_lossy());
+            stamp(&entry.path(), &inner, false, prints)?;
+        }
+    }
+    Ok(())
+}
+
+/// Папку, в которой лежит весь проект, целиком не снять: только файлы, которые git может выполнить.
+fn stamp_runnable(dir: &Path, name: &str, prints: &mut Prints) -> Result<()> {
+    let fail = || format!("не прочитать {}", dir.display());
+    for entry in fs::read_dir(dir).with_context(fail)? {
+        let path = entry.with_context(fail)?.path();
+        if fs::metadata(&path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            stamp(&path, &format!("{name}/{file}"), false, prints)?;
+        }
+    }
+    Ok(())
 }
 
 /// Клон копированием при записи: места почти не занимает, а правки не доходят до оригинала.
@@ -616,10 +789,54 @@ pub fn is_risky(path: &str) -> bool {
         || folders.split('/').any(|f| ["migrations", "migration", "migrate"].contains(&f))
 }
 
+/// Строка для человека, если правку этого файла принимает только он; `builds` — проверка проекта
+/// идёт через файл сборки.
+fn guarded(path: &str, builds: bool) -> Option<String> {
+    // Без учёта регистра: на macOS `PHPUnit.xml` читается как `phpunit.xml`.
+    let lower = path.to_uppercase().to_lowercase();
+    if is_settings(&lower) {
+        Some(words::check_settings_changed(path))
+    } else if runs_commands(&lower) {
+        Some(words::hook_changed(path))
+    } else {
+        let name = lower.rsplit('/').next().unwrap_or_default();
+        let build = ["makefile", "gnumakefile", "justfile", ".justfile"].contains(&name);
+        (builds && build).then(|| words::build_changed(path))
+    }
+}
+
+/// Выполнит ли этот файл команды на компьютере человека: настройки, хуки и серверы Claude Code,
+/// git-хуки. Скиллы и правила `.claude/` — обычная работа задач. `.claude`, `.claude/hooks` и
+/// `.husky` сами по себе в списке изменённых — это ссылка, подставленная вместо папки.
+fn runs_commands(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let name = parts.last().copied().unwrap_or_default();
+    let names = [".claude", ".mcp.json", ".husky", ".pre-commit-config.yaml", ".pre-commit-config.yml"];
+    // lefthook читает настройки в нескольких форматах, с точкой в начале и с `-local`.
+    let lefthook = name.strip_prefix('.').unwrap_or(name).rsplit_once('.').is_some_and(|(stem, ext)| {
+        ["lefthook", "lefthook-local"].contains(&stem) && ["yml", "yaml", "json", "jsonc", "toml"].contains(&ext)
+    });
+    names.contains(&name)
+        || lefthook
+        || parts.contains(&".husky")
+        || parts
+            .windows(2)
+            .any(|w| w[0] == ".claude" && ["settings.json", "settings.local.json", "hooks"].contains(&w[1]))
+}
+
+/// Зовёт ли скрипт `make` или `just`. Ищется слово вне комментария: лишний вопрос человеку дешевле,
+/// чем пропущенный вызов через `timeout`, `docker compose exec` и подобное.
+fn calls_build(script: &str) -> bool {
+    script.lines().any(|line| {
+        let words = line.split(|c: char| c.is_whitespace() || ";&|()`'\"".contains(c)).filter(|w| !w.is_empty());
+        words
+            .take_while(|w| !w.starts_with('#'))
+            .any(|w| ["make", "gmake", "just"].contains(&w.rsplit('/').next().unwrap_or_default()))
+    })
+}
+
 /// Настраивает ли файл тесты, линтер или CI: ослабив их, упавшую проверку «чинят» без кода.
 fn is_settings(path: &str) -> bool {
-    // Без учёта регистра: на macOS `PHPUnit.xml` читается как `phpunit.xml`.
-    let path = path.to_uppercase().to_lowercase();
     let name = path.rsplit('/').next().unwrap_or_default();
     let names = [
         "phpunit.xml",

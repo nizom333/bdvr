@@ -8,7 +8,7 @@ use bdvr::engine::{
     SILENCE, Session, State, View, Why, Words,
 };
 use bdvr::finish::Flaw;
-use bdvr::forest::{Forest, Target};
+use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
@@ -55,6 +55,10 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         hold: false,
         later: HashSet::new(),
         idle: HashSet::new(),
+        former: HashMap::new(),
+        blind: false,
+        busy: HashSet::new(),
+        fresh_above: None,
         alone: false,
         unmerged: HashSet::new(),
         pulses: HashMap::new(),
@@ -104,7 +108,8 @@ fn state(id: &str, state: State) -> Option<Vec<Session>> {
 
 /// Журнал сессии: последняя запись, отказ и цена.
 fn pulse(last: Timestamp, halt: Option<(HaltKind, Option<Timestamp>)>, micros: u64) -> Pulse {
-    Pulse { last, halt: halt.map(|(kind, until)| Halt { kind, at: last, until }), micros, ready: false, ended: false }
+    let halt = halt.map(|(kind, until)| Halt { kind, at: last, until });
+    Pulse { last, halt, micros, context: 0, ready: false, ended: false }
 }
 
 /// Журнал сессии, которая закончила отчёт словом READY.
@@ -672,6 +677,134 @@ fn other_agents_are_not_doubled() {
     assert_eq!(step(&mut e, &v), launch("a"), "человек разрешил новую");
 }
 
+/// Сессия qa задачи a, запущенная прежней очередью в t(-600).
+fn former<'a>(v: View<'a>, p: Pulse) -> View<'a> {
+    View { former: HashMap::from([("a".into(), ("qa".into(), t(-600)))]), ..with(v, "qa", p) }
+}
+
+#[test]
+fn work_handed_over_to_a_former_queue_is_checked_without_a_new_session() {
+    let f = pair("open", "open");
+    let adopt = Decision::Adopt { issue: "a".into(), session: "qa".into() };
+    let check = Decision::Check { issue: "a".into(), agreed: vec![] };
+    let (working, idle) = (HashSet::from(["a".to_owned()]), HashSet::new());
+    // Список держит её занятой, свободной или уже забыл.
+    for (later, idle, listed) in [
+        (working.clone(), idle.clone(), state("qa", State::Working)),
+        (HashSet::new(), working, state("qa", State::Done)),
+        (HashSet::new(), idle, busy(&[])),
+    ] {
+        let mut e = engine();
+        let ended = Pulse { ended: true, ..ready(t(-300)) };
+        let v = View { later, idle, ..former(view(&f, t(0), 1), ended) };
+        assert_eq!(e.step(&v), adopt);
+        e.sessions(listed, t(0));
+        assert_eq!(step(&mut e, &v), check);
+        assert!(e.queue().launches.is_empty());
+    }
+}
+
+#[test]
+fn former_session_is_left_alone_until_it_hands_over() {
+    let f = pair("open", "open");
+    let set = || HashSet::from(["a".to_owned()]);
+    let mut e = engine();
+    let v = View { later: set(), ..former(view(&f, t(0), 1), pulse(t(0), None, 0)) };
+    assert_eq!((e.step(&v), jobs(&e).len()), (Decision::Wait, 0), "ещё работает");
+
+    // Ход кончился, а READY в журнал ещё не попало.
+    let v = View { idle: set(), ..former(view(&f, t(5), 1), pulse(t(4), None, 0)) };
+    assert_eq!((e.step(&v), pause(&e)), (Decision::Wait, None));
+    let v = View { idle: set(), ..former(view(&f, t(4) + QUIET, 1), pulse(t(4), None, 0)) };
+    e.step(&v);
+    assert_eq!(why(&e, "a"), Some(&Why::HasSession), "кончила, не сдав: решает человек");
+    // Человек договорил с ней сам: и после его «дальше» новая не нужна.
+    e.resume();
+    let v = View { idle: set(), ..former(view(&f, t(600), 1), ready(t(599))) };
+    assert_eq!(e.step(&v), Decision::Adopt { issue: "a".into(), session: "qa".into() });
+    assert!(e.queue().parked.is_empty());
+}
+
+#[test]
+fn former_work_waits_for_a_place_and_not_for_what_is_blocked() {
+    let mut e = engine();
+    let f = wide(&[]);
+    let v = View { later: HashSet::from(["a".into()]), ..view(&f, t(0), 1) };
+    assert_eq!(fill(&mut e, &v), ["b"]);
+    let v = former(view(&f, t(1), 1), ready(t(0)));
+    assert_eq!(e.step(&v), Decision::Wait, "место занято");
+    assert_eq!(e.step(&View { parallel: 2, ..v }), Decision::Adopt { issue: "a".into(), session: "qa".into() });
+
+    let f = pair("deferred", "open");
+    let mut e = engine();
+    e.step(&former(view(&f, t(1), 1), ready(t(0))));
+    assert!(jobs(&e).is_empty(), "человек отложил её");
+}
+
+#[test]
+fn pace_and_limits_hold_only_new_tasks() {
+    let f = wide(&[]);
+    let all = || ["a", "b", "c", "d", "e"].map(str::to_owned).into();
+    let check = Decision::Check { issue: "a".into(), agreed: vec![] };
+
+    // Начатая этой очередью.
+    let mut e = engine();
+    fill(&mut e, &view(&f, t(0), 1));
+    e.sessions(state("qa", State::Done), t(60));
+    let v = View { later: all(), ..with(view(&f, t(60), 2), "qa", ready(t(59))) };
+    assert_eq!(step(&mut e, &v), check);
+    assert_eq!((step(&mut e, &v), jobs(&e)), (Decision::Wait, vec!["a"]), "новых не берёт");
+
+    // Начатая прежней: не держат её и расходы, и перегрузка.
+    let mut e = engine();
+    e.set_budget(Some(1), None);
+    let v = View { later: all(), hold: true, spent: 2, ..former(view(&f, t(60), 1), ready(t(0))) };
+    assert!(matches!(e.step(&v), Decision::Adopt { .. }));
+    e.sessions(state("qa", State::Done), t(60));
+    assert_eq!(step(&mut e, &v), check);
+}
+
+#[test]
+fn a_paused_queue_still_hears_a_former_session() {
+    let f = wide(&[]);
+    let working = || HashSet::from(["a".to_owned()]);
+    let adopt = Decision::Adopt { issue: "a".into(), session: "qa".into() };
+    let handed = |ask| View { ask, later: working(), spent: 2, ..former(view(&f, t(300), 1), ready(t(299))) };
+
+    // Предел расходов, слово человека и вопрос перед другой задачей.
+    let mut spent = engine();
+    spent.set_budget(Some(1), None);
+    let v = View { later: working(), spent: 2, ..former(view(&f, t(0), 1), pulse(t(0), None, 0)) };
+    assert_eq!(spent.step(&v), Decision::Paused);
+    let mut paused = engine();
+    paused.pause();
+    let mut asks = engine();
+    let v = View { ask: true, later: ["a", "b", "c", "d", "e"].map(str::to_owned).into(), ..view(&f, t(0), 1) };
+    asks.step(&v);
+    let v = View { ask: true, later: working(), ..view(&f, t(1), 1) };
+    assert_eq!(asks.step(&v), Decision::Paused);
+    assert_eq!(pause(&asks), Some(&Pause::Ask { issue: "b".into() }));
+
+    for (mut e, ask) in [(spent, false), (paused, false), (asks, true)] {
+        let why = pause(&e).cloned();
+        assert_eq!(e.step(&handed(ask)), adopt, "{why:?}");
+        e.sessions(state("qa", State::Done), t(300));
+        assert_eq!(step(&mut e, &handed(ask)), Decision::Check { issue: "a".into(), agreed: vec![] });
+        assert_eq!((pause(&e), jobs(&e)), (why.as_ref(), vec!["a"]), "новых не берёт");
+    }
+}
+
+#[test]
+fn a_stopped_task_on_the_only_place_does_not_keep_the_queue_waiting() {
+    let f = wide(&[]);
+    let mut e = engine();
+    fill(&mut e, &View { later: HashSet::from(["a".into()]), ..view(&f, t(0), 1) });
+    e.halted("b");
+    let v = former(view(&f, t(60), 1), ready(t(59)));
+    assert_eq!((e.step(&v), e.awaits(&v)), (Decision::Wait, false), "взять готовое некуда");
+    assert!(e.awaits(&View { parallel: 2, ..v }));
+}
+
 #[test]
 fn begun_task_keeps_the_project_folder() {
     let mut e = engine();
@@ -1089,6 +1222,19 @@ fn touched_checks_are_accepted_only_by_retry() {
 }
 
 #[test]
+fn changed_hooks_are_accepted_only_by_retry() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    let flaw = Flaw::GitChanged { names: vec![".git/config".into()], mark: "git abc".into() };
+    e.checked("a", Err(flaw));
+    step(&mut e, &v);
+    e.resume();
+    assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
+    assert!(e.retry("a") && why(&e, "a") == Some(&Why::Recheck));
+    assert_eq!(e.queue().agreed["a"], ["git abc"]);
+}
+
+#[test]
 fn persons_word_about_unmerged_work_reaches_the_agent() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);
@@ -1218,4 +1364,149 @@ fn limits_read_half_an_hour_ago_are_still_trusted() {
     let f = wide(&[("a", "open")]);
     let v = View { limits_seen: t(3600) - SignedDuration::from_mins(29), ..view(&f, t(3600), 1) };
     assert_eq!(step(&mut e, &v), launch("a"));
+}
+
+/// Вид с порогом 100 тыс. токенов, где у сессии задачи a такой контекст и такая цена.
+fn sized<'a>(v: View<'a>, session: &str, context: u64, micros: u64) -> View<'a> {
+    let p = Pulse { context, micros, ..ready(t(99)) };
+    View { fresh_above: Some(100_000), ..with(v, session, p) }
+}
+
+fn renew(words: Words, flaw: Option<Flaw>, context: u64) -> Decision {
+    Decision::Renew { issue: "a".into(), session: "qa".into(), words, flaw, context }
+}
+
+/// Работа задачи a не прошла проверку; сессия закончила ход.
+fn returned<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
+    let v = checking(e, f);
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(step(e, &v), Decision::ListSessions);
+    v
+}
+
+#[test]
+fn returned_work_goes_to_a_new_session_only_above_the_threshold() {
+    let f = pair("open", "open");
+    let fix = || Words::Fix(failed("нет скидки"));
+    for (context, expected) in [(100_000, wake("a", fix())), (100_001, renew(fix(), None, 100_001))] {
+        let mut e = engine();
+        let v = returned(&mut e, &f);
+        assert_eq!(step(&mut e, &sized(v, "qa", context, 0)), expected);
+    }
+    let mut e = engine();
+    let v = returned(&mut e, &f);
+    let v = View { fresh_above: None, ..sized(v, "qa", 900_000, 0) };
+    assert_eq!(step(&mut e, &v), wake("a", fix()), "без флага — прежняя");
+}
+
+#[test]
+fn second_session_waits_until_nobody_can_write_to_the_worktree() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    returned(&mut e, &f);
+    let v = || sized(view(&f, t(101), 1), "qa", 157_000, 0);
+    // Очередь упала, начав новую сессию и не успев её записать.
+    assert_eq!(step(&mut e, &View { busy: ["a".to_owned()].into(), ..v() }), Decision::Wait);
+    // Прежнюю продолжили в терминале.
+    e.sessions(busy(&["qa"]), t(101));
+    assert_eq!(step(&mut e, &v()), Decision::Wait);
+    assert_eq!(e.queue().job("a").unwrap().session.as_deref(), Some("qa"));
+}
+
+#[test]
+fn answer_goes_to_a_new_session_with_what_the_last_check_found() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = returned(&mut e, &f);
+    let v = fixed(&mut e, &f, &v, failed("нет скидки"));
+    e.checked("a", Err(failed("нет скидки")));
+    step(&mut e, &v);
+    assert_eq!(why(&e, "a").cloned(), stopped(failed("нет скидки"), true));
+    assert!(e.answered("a", Words::Answer("скидка 5%".into())));
+    e.resume();
+    e.sessions(busy(&[]), t(900));
+    let v = sized(view(&f, t(901), 1), "qa", 157_000, 0);
+    let words = Words::Answer("скидка 5%".into());
+    assert_eq!(step(&mut e, &v), renew(words, Some(failed("нет скидки")), 157_000));
+}
+
+#[test]
+fn silent_and_cut_off_sessions_are_continued_whatever_their_context() {
+    let (mut e, f) = (engine(), pair("in_progress", "open"));
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    e.halted("a");
+    e.resume();
+    e.sessions(busy(&[]), t(61));
+    assert_eq!(step(&mut e, &sized(view(&f, t(61), 1), "qa", 157_000, 0)), wake("a", Words::GoOn));
+}
+
+#[test]
+fn both_sessions_share_the_count_of_fixes_and_the_cost_limit() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = returned(&mut e, &f);
+    let v = sized(v, "qa", 157_000, 30_000_000);
+    assert!(matches!(step(&mut e, &v), Decision::Renew { .. }));
+    let fixes = e.queue().fixes.clone();
+    e.launched("a", "qa2".into(), t(101));
+    assert_eq!((&e.queue().fixes, fixes["a"]), (&fixes, 1));
+    assert_eq!(e.queue().job("a").unwrap().session.as_deref(), Some("qa2"), "ведём новую");
+    // После перезапуска счёт тот же.
+    let mut e = Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap());
+    e.sessions(busy(&["qa2"]), t(160));
+    let v = |micros| with(view(&f, t(160), 1), "qa2", pulse(t(160), None, micros));
+    assert_eq!(step(&mut e, &v(10_000_000)), Decision::Wait);
+    step(&mut e, &v(11_000_000));
+    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }));
+}
+
+#[test]
+fn failed_change_of_sessions_keeps_the_old_one_and_its_errand() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = returned(&mut e, &f);
+    let v = sized(v, "qa", 157_000, 0);
+    let first = step(&mut e, &v);
+    assert!(matches!(first, Decision::Renew { .. }));
+    e.launch_failed("a", "сессия qa не остановилась".into(), t(101));
+    assert!(matches!(why(&e, "a"), Some(Why::NotLaunched { .. })));
+    assert!(e.queue().earlier.is_empty(), "цена прежней не посчитана дважды");
+    e.resume();
+    e.sessions(busy(&[]), t(110));
+    assert_eq!(step(&mut e, &sized(view(&f, t(111), 1), "qa", 157_000, 0)), first);
+}
+
+/// a, b, c независимы; в «Where to look» у каждой — своё.
+fn looking(a: &str, b: &str, c: &str) -> Forest {
+    let all: Vec<_> = [("a", a), ("b", b), ("c", c)]
+        .iter()
+        .enumerate()
+        .map(|(i, (id, at))| {
+            json!({"id": id, "title": id, "status": "open", "labels": ["group:rel"], "created_at": t(i as i64),
+                   "description": format!("## What to build\n\n`src/all.rs`\n\n## Where to look\n\n- {at}\n")})
+        })
+        .collect();
+    Forest::new(serde_json::from_value(json!(all)).unwrap())
+}
+
+#[test]
+fn tasks_naming_the_same_file_do_not_run_together() {
+    let f = looking("`src/x.rs:10`, `src/a.rs`", "Start with: `./src/x.rs`", "`src/c.rs`");
+    let mut e = engine();
+    assert_eq!(fill(&mut e, &view(&f, t(1), 3)), ["a", "c"]);
+    let held = e.clashes(&view(&f, t(2), 3));
+    assert_eq!(held, [("b".to_owned(), Hold::SharedFile("a".into(), "src/x.rs".into()))]);
+    assert_eq!(bdvr::words::hold(&held[0].1), "ждёт a: общий файл src/x.rs");
+}
+
+#[test]
+fn folders_and_names_are_not_files_and_one_place_ignores_files() {
+    let f = looking("`src/`, `Queue`, `Queue::take`", "`src/`, `Queue`, `Queue::take`", "`src/c.rs`");
+    assert_eq!(fill(&mut engine(), &view(&f, t(1), 3)), ["a", "b", "c"]);
+    let f = looking("`x.rs`", "`x.rs`", "`x.rs`");
+    let mut e = engine();
+    assert_eq!(fill(&mut e, &view(&f, t(1), 1)), ["a"]);
+    assert!(e.clashes(&view(&f, t(2), 1)).is_empty());
+    // Управляющие знаки из описания в терминал не попадают: это не путь.
+    let esc = looking("`\u{1b}[2J.rs`", "`\u{1b}[2J.rs`", "`c.rs`");
+    assert_eq!(fill(&mut engine(), &view(&esc, t(1), 3)), ["a", "b", "c"]);
+    // Показ без очереди: идёт первая, остальные ждут её.
+    let set = f.set(&Target::Group("rel".into())).unwrap();
+    assert_eq!(f.clashes(&set).get("c"), Some(&Hold::SharedFile("a".into(), "x.rs".into())));
 }

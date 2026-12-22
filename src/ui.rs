@@ -41,6 +41,7 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
         home: home.to_owned(),
         project: project.to_owned(),
         in_place: false,
+        marks: None,
     };
     let shot = Shared::default();
     watch_board(Arc::clone(&shot), Board::open(root, project)?, claude.clone());

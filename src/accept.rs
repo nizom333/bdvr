@@ -299,7 +299,7 @@ fn seal(seals: &Path, name: &str, print: &str) -> Result<()> {
         .with_context(|| format!("не записать отпечаток {}", at.display()))
 }
 
-fn fingerprint(body: &[u8]) -> String {
+pub(crate) fn fingerprint(body: &[u8]) -> String {
     Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect()
 }
 

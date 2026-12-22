@@ -877,7 +877,7 @@ fn dolt_server_that_does_not_start_is_told_once_and_tried_again_rarely() {
         let reason = if stuck { "порт занят" } else { "connection refused" };
         let told: Vec<_> = w.said.iter().filter(|s| s.contains("Dolt")).collect();
         assert_eq!(told.len(), 1, "причина один раз: {told:?}");
-        assert!(told[0].contains(reason) && told[0].contains("bd --readonly dolt start"), "{told:?}");
+        assert!(told[0].contains(reason) && told[0].contains("bd dolt start"), "{told:?}");
         assert!(!w.said.iter().any(|s| s.starts_with("dial tcp")), "{:?}", w.said);
     }
 }

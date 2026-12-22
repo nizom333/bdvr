@@ -304,7 +304,7 @@ fn running_queue_starts_a_stopped_dolt_server_and_reading_commands_do_not() {
     for args in commands {
         let out = s.run(args);
         assert!(!out.status.success(), "{args:?}: {}", text(&out));
-        assert!(text(&out).contains("bd --readonly dolt start"), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("bd dolt start"), "{args:?}: {}", text(&out));
         assert!(text(&out).contains("circuit breaker is open"), "{args:?}: {}", text(&out));
     }
     assert!(!s.root.join("written").exists(), "читающие команды сервер не запускают");

@@ -16,7 +16,7 @@ use crate::proc::alive;
 use crate::words;
 
 /// Чем поднять остановленный сервер. Данных команда не меняет.
-pub const RAISE: &str = "bd --readonly dolt start";
+pub const RAISE: &str = "bd dolt start";
 
 /// Отказ `bd` из-за остановленного сервера; внутри — строка, по которой это видно. После серии
 /// сбоев предохранитель `bd` сам сервер уже не поднимает.

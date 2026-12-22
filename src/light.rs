@@ -5,11 +5,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
 use crate::accept;
 use crate::setup::SKILLS;
+use crate::work::INERT;
 
 /// Сколько секунд ждать отметку о конце хода: это запись одного маленького файла.
 const STOP_SECONDS: u32 = 10;
@@ -19,6 +21,14 @@ const STOP_SECONDS: u32 = 10;
 /// без Chrome и встроенных скиллов фоновая сессия начиналась с 19 696 токенов вместо 26 103;
 /// без Agent, TaskStop и личных скиллов — ещё на 4 103 меньше [замер `claude -p`: 17 568 → 13 465].
 const TOOLS: &str = "--tools=Bash,Read,Edit,Write,Skill";
+
+/// То же для проекта без своих скиллов: вызывать нечего, а описание `Skill` стоит 942 токена в
+/// каждом запросе [замер bdvr-weq.11]. Команда `/скилл` в первом сообщении работает и без него.
+const TOOLS_ALONE: &str = "--tools=Bash,Read,Edit,Write";
+
+/// Указания Claude Code о git и `git status` в начале сессии: 964 токена в каждом запросе [замер
+/// bdvr-weq.11]. Как коммитить, говорят наше правило и скилл; чужой команде они могут понадобиться.
+pub const NO_GIT_RULES: (&str, &str) = ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1");
 
 /// Инструменты, которые не нужны и чужой команде. Одно описание Artifact — половина всех описаний;
 /// worktree заводит очередь, а не сама сессия. Вопрос через AskUserQuestion в фоне ждал бы
@@ -112,8 +122,37 @@ pub fn own_skill(prompt: &str) -> Option<&str> {
 }
 
 /// Флаг с инструментами сессии.
-pub fn tools(prompt: &str) -> &'static str {
-    if own_skill(prompt).is_some() { TOOLS } else { IDLE_TOOLS }
+pub fn tools(project: &Path, prompt: &str) -> &'static str {
+    match own_skill(prompt) {
+        None => IDLE_TOOLS,
+        Some(_) if has_skills(project) => TOOLS,
+        Some(_) => TOOLS_ALONE,
+    }
+}
+
+/// Есть ли у проекта скиллы, команды или плагины, которые сессия может вызвать сама. Наши не в счёт:
+/// их вызывает очередь.
+fn has_skills(project: &Path) -> bool {
+    let own = |name: &str| SKILLS.iter().any(|(ours, _)| *ours == name);
+    let dir = project.join(".claude");
+    if skills_in(&dir.join("skills")).iter().any(|name| !own(name))
+        || !dirs(&dir.join("commands")).is_empty()
+        || !project_plugins(project).is_empty()
+    {
+        return true;
+    }
+    // Скиллы из вложенных папок Claude Code подхватывает, когда сессия работает с их файлами.
+    let nested = [":(glob)*/**/.claude/skills/*/SKILL.md", ":(glob)*/**/.claude/commands/**/*.md"];
+    let listed = Command::new("git").args(INERT).arg("-C").arg(project).args(["ls-files", "--"]).args(nested).output();
+    listed.is_ok_and(|out| !out.stdout.is_empty())
+}
+
+/// Плагины, включённые в самом проекте: они его часть, а не личное.
+fn project_plugins(project: &Path) -> Vec<String> {
+    ["settings.json", "settings.local.json"]
+        .iter()
+        .flat_map(|f| enabled_plugins(&project.join(".claude").join(f)))
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -197,11 +236,7 @@ fn idle(account: &Path, project: &Path, prompt: &str) -> Option<Idle> {
             keep.push(owner(account, &on, command)?);
         }
     }
-    // Включённое в самом проекте — часть проекта, а не личное.
-    let own: Vec<String> = ["settings.json", "settings.local.json"]
-        .iter()
-        .flat_map(|f| enabled_plugins(&project.join(".claude").join(f)))
-        .collect();
+    let own = project_plugins(project);
     let plugins: BTreeMap<_, _> = on
         .into_iter()
         .chain([CHARTS.to_owned()])
@@ -285,7 +320,7 @@ fn skills_in(dir: &Path) -> Vec<String> {
 mod tests {
     use std::path::Path;
 
-    use super::{ASK, denied};
+    use super::{ASK, IDLE_TOOLS, TOOLS, TOOLS_ALONE, denied, tools};
 
     /// Звёздочка в конце ловит и голую команду, только если она в правиле одна.
     #[test]
@@ -294,6 +329,32 @@ mod tests {
             let bare = rule.replace(" *)", ")");
             assert!(ASK.contains(&bare.as_str()), "нет {bare}");
         }
+    }
+
+    #[test]
+    fn the_skill_tool_is_only_for_projects_with_skills_of_their_own() {
+        let ours = "/bdvr-implement a-1";
+        let write = |root: &Path, file: &str| {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "x").unwrap();
+        };
+        let bare = tempfile::tempdir().unwrap();
+        write(bare.path(), ".claude/skills/bdvr-implement/SKILL.md");
+        assert_eq!(tools(bare.path(), ours), TOOLS_ALONE, "наш скилл вызывает очередь");
+        assert_eq!(tools(bare.path(), "/their-own a-1"), IDLE_TOOLS);
+        for file in [".claude/skills/verify/SKILL.md", ".claude/commands/ship.md", "app/.claude/skills/api/SKILL.md"] {
+            let dir = tempfile::tempdir().unwrap();
+            write(dir.path(), file);
+            for args in [["init", "-q"], ["add", "."]] {
+                let git = std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).status();
+                assert!(git.unwrap().success());
+            }
+            assert_eq!(tools(dir.path(), ours), TOOLS, "{file}");
+        }
+        let plugin = tempfile::tempdir().unwrap();
+        write(plugin.path(), ".claude/settings.json");
+        std::fs::write(plugin.path().join(".claude/settings.json"), r#"{"enabledPlugins":{"a@b":true}}"#).unwrap();
+        assert_eq!(tools(plugin.path(), ours), TOOLS, "плагин проекта может нести скиллы");
     }
 
     #[test]

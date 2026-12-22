@@ -32,6 +32,12 @@ pub fn note(issue: &str) -> String {
     format!("report {issue}")
 }
 
+/// Так сессия пишет «вопроса нет» словом [живой запуск 22.12.2026: `"question":"none"`]: сдавать
+/// из-за этого отчёт второй раз незачем.
+fn empty(question: &str) -> bool {
+    ["", "-", "none", "нет"].contains(&question.trim().to_lowercase().as_str())
+}
+
 const LISTS: [&str; 3] = ["changed", "verified", "not_verified"];
 
 /// Отчёт из JSON или что в нём не так: поле и что ожидалось. Читает это агент, поэтому по-английски.
@@ -48,9 +54,9 @@ pub fn parse(text: &str, at: Timestamp) -> Result<Report, String> {
     let noticed = if all.contains_key("noticed") { list(&mut all, "noticed")? } else { Vec::new() };
     let question = match (status, all.remove("question")) {
         (Status::Ready, None | Some(Value::Null)) => String::new(),
-        (Status::Ready, Some(Value::String(s))) if s.trim().is_empty() => String::new(),
+        (Status::Ready, Some(Value::String(s))) if empty(&s) => String::new(),
         (Status::Ready, got) => return Err(wrong("question", "no question when status is \"ready\"", got.as_ref())),
-        (Status::Question, Some(Value::String(s))) if !s.trim().is_empty() => s.trim().to_owned(),
+        (Status::Question, Some(Value::String(s))) if !empty(&s) => s.trim().to_owned(),
         (Status::Question, got) => return Err(wrong("question", "the text of the question", got.as_ref())),
     };
     if let Some(name) = all.keys().next() {
@@ -121,6 +127,12 @@ mod tests {
         assert!(asks.text().ends_with("## Needs a decision\n- синий?"));
         let more = parse(&format!(r#"{{"status":"ready",{lists},"noticed":["b.rs: старая ошибка"]}}"#), at).unwrap();
         assert_eq!(more.text(), "## Changed\n- a\n\n## Noticed\n- b.rs: старая ошибка");
+        for word in ["none", " None ", "нет", "-", ""] {
+            let said = parse(&format!(r#"{{"status":"ready",{lists},"question":"{word}"}}"#), at);
+            assert_eq!(said.as_ref(), Ok(&ready), "{word}");
+            let said = parse(&format!(r#"{{"status":"question",{lists},"question":"{word}"}}"#), at);
+            assert!(said.unwrap_err().starts_with("question: expected the text"), "{word}");
+        }
         let mut old = serde_json::to_value(&ready).unwrap();
         old.as_object_mut().unwrap().remove("noticed");
         assert_eq!(serde_json::from_value::<Report>(old).unwrap(), ready, "отчёт прежней сборки читается");

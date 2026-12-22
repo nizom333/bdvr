@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::claude::SWAPS;
+use crate::work::INERT;
 
 /// Имена проекта сверх списка, по одному в строке; `#` — комментарий.
 pub const FILE: &str = ".bdv/env";
@@ -54,7 +55,7 @@ const PREFIXES: &[&str] =
 /// Имена, которые проект добавил в `.bdv/env`. Только из коммита: правку в папке сессия сделала бы
 /// сама и выдала бы следующим любой токен. Не прочиталось — ничего сверх списка.
 pub fn added(project: &Path) -> Vec<String> {
-    let out = Command::new("git").arg("-C").arg(project).args(["show", &format!("HEAD:./{FILE}")]).output();
+    let out = Command::new("git").args(INERT).arg("-C").arg(project).args(["show", &format!("HEAD:./{FILE}")]).output();
     let text = out.ok().filter(|o| o.status.success()).map(|o| o.stdout).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect()

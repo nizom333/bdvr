@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 
 use crate::forest;
 use crate::model::Issue;
+use crate::work::INERT;
 
 /// Сколько файлов назвать: длинный список — снова поиск.
 const FILES: usize = 5;
@@ -126,6 +127,6 @@ fn names(text: &str) -> BTreeSet<&str> {
 
 /// Строки ответа git; не ответил — пусто: подсказка не стоит остановки задачи.
 pub fn git(dir: &Path, args: &[&str]) -> Vec<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).output();
+    let out = Command::new("git").args(INERT).arg("-C").arg(dir).args(args).stdin(Stdio::null()).output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()).unwrap_or_default()
 }

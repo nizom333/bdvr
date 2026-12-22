@@ -85,6 +85,14 @@ fn a_project_file_never_raises_the_limit_of_a_running_queue() {
     how.revise(None, &project(5));
     assert_eq!(how.week_limit, 5, "понизить проект может");
 
+    how.revise(None, &project(70));
+    assert_eq!(how.week_limit, 10, "после понижения проектом флаг не забыт");
+
+    // Флаг, совпавший с файлом, — всё равно флаг.
+    let mut how = How::new(flags(&[("queue.week_limit", Value::Int(50))]), project(50));
+    how.revise(None, &project(70));
+    assert_eq!(how.week_limit, 50);
+
     // Без флага очередь идёт за файлами: проект вправе вернуть то, что сам понизил.
     let mut how = How::new(flags(&[]), project(50));
     how.revise(None, &project(70));

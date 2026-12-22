@@ -298,6 +298,30 @@ pub fn copy(checks: &[Check], to: &Path, project: &Path, issue: &str) -> Result<
     Ok(())
 }
 
+/// Копирует проверки задачи `from` к задаче `to`, не трогая её собственных: занятое имя получает
+/// номер, а такая же проверка второй раз не пишется.
+pub fn transfer(root: &Path, project: &Path, from: &str, to: &str) -> Result<()> {
+    for c in list(root, project, from)? {
+        ensure!(!c.changed(), "{from}: проверка {} изменена после записи", c.name);
+        let body = fs::read(&c.path).with_context(|| format!("не прочитать {}", c.path.display()))?;
+        let print = fingerprint(&body);
+        let have = list(root, project, to)?;
+        if have.iter().any(|h| h.seal == print) {
+            continue;
+        }
+        // 41 знак — предел имени в `add`.
+        let stem: String = c.name.chars().take(37).collect();
+        let free = |name: &String| have.iter().all(|h| &h.name != name);
+        let name = std::iter::once(c.name.clone()).chain((2..).map(|n| format!("{stem}-{n}"))).find(free);
+        let name = name.unwrap_or_default();
+        let dir = dir(root, project, to);
+        fs::create_dir_all(&dir).with_context(|| format!("не создать {}", dir.display()))?;
+        seal(&seals(root, project, to), &name, &print)?;
+        fs::write(dir.join(format!("{name}.sh")), &body).with_context(|| format!("не перенести {}", c.name))?;
+    }
+    Ok(())
+}
+
 /// Папка отпечатков задачи: та же раскладка, но в соседней папке, не рядом с проверками.
 fn seals(root: &Path, project: &Path, issue: &str) -> PathBuf {
     dir(&root.with_file_name(SEALS), project, issue)

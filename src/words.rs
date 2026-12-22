@@ -14,6 +14,7 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
+use crate::merge;
 use crate::model::Issue;
 use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place, Rules};
@@ -267,6 +268,50 @@ pub fn problem(p: &check::Problem) -> String {
 
 pub fn verdict(ok: bool) -> &'static str {
     if ok { "ошибок нет" } else { "есть ошибки" }
+}
+
+/// `bdvr merge`: нечего предложить.
+pub const NOTHING_TO_MERGE: &str = "объединять нечего: нет ни цепочек, ни похожих задач";
+pub const ALREADY_MERGED: &str = "всё уже объединено: менять нечего";
+pub const MERGE_NOTHING: &str = "назовите главную задачу и хотя бы одну, которую в неё влить";
+pub const MERGE_LOOP: &str = "задачи ждут друг друга через третью: объединённая ждала бы сама себя";
+
+pub fn merge_refused(id: &str, why: &str) -> String {
+    format!("{id}: {why} — объединять нельзя")
+}
+
+/// Заголовок раздела влитой задачи в описании главной, до её названия.
+pub fn merged_from(id: &str) -> String {
+    format!("Из задачи {id}:")
+}
+
+/// Пара, которую стоит объединить, и команда для этого.
+pub fn pair(p: &merge::Pair) -> String {
+    let (keep, other) = (&p.keep, &p.other);
+    let why = match &p.reason {
+        merge::Reason::Chain => format!("{other} ждёт только {keep}"),
+        merge::Reason::Similar(words) => format!("в заголовках общее: {}", words.join(", ")),
+    };
+    format!("{keep} + {other}: {why}\n    bdvr merge {keep} {other}")
+}
+
+/// Что меняет объединение. `checks` — сколько проверок перейдёт к главной.
+pub fn merge_changes(plan: &merge::Plan, checks: usize) -> Vec<String> {
+    let keep = &plan.keep;
+    let mut out = Vec::new();
+    if !plan.added.is_empty() {
+        out.push(format!("{keep}: к описанию дописываются {}", plan.sources.join(", ")));
+    }
+    out.extend(plan.priority.map(|p| format!("{keep}: приоритет P{p}")));
+    out.extend(plan.add_labels.iter().map(|l| format!("{keep}: метка {l}")));
+    out.extend(plan.remove_labels.iter().map(|l| format!("{keep}: снять метку {l}")));
+    if checks > 0 {
+        out.push(format!("приёмочные проверки переходят к {keep}: {checks}"));
+    }
+    out.extend(plan.add_blocks.iter().map(|(t, on)| format!("{t} ждёт {on}")));
+    out.extend(plan.remove_blocks.iter().map(|(t, on)| format!("{t} больше не ждёт {on}")));
+    out.extend(plan.close.iter().map(|id| format!("{id} закрывается как дубль {keep}")));
+    out
 }
 
 /// Название строки задач без метки `group:`.

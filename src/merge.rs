@@ -1,0 +1,283 @@
+//! Похожие мелкие задачи — в одну: каждая платит за свой старт, проверки и слияние. Выбор пар и
+//! план — без модели и без диска; `apply` пишет план в bd. Правила отбора — из `bdv merge`.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use anyhow::{Result, bail, ensure};
+
+use crate::forest::{Forest, GROUP_PREFIX};
+use crate::model::{HUMAN_LABEL, Issue, Status};
+use crate::rate::{self, Level};
+use crate::{accept, bd, words};
+
+/// Почему задачи стоит объединить.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    /// Вторая ждёт только первую.
+    Chain,
+    /// Общие слова заголовков.
+    Similar(Vec<String>),
+}
+
+/// Пара: `other` влить в `keep`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    pub keep: String,
+    pub other: String,
+    pub reason: Reason,
+}
+
+/// Что поменять в bd. Связь — `(задача, блокер)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub keep: String,
+    /// Все влитые: их проверки переходят к главной.
+    pub sources: Vec<String>,
+    /// Кого ещё закрыть: прошлый, оборванный запуск часть уже закрыл.
+    pub close: Vec<String>,
+    pub description: String,
+    /// Что дописано к описанию главной.
+    pub added: String,
+    pub priority: Option<i64>,
+    pub add_labels: Vec<String>,
+    pub remove_labels: Vec<String>,
+    pub add_blocks: Vec<(String, String)>,
+    pub remove_blocks: Vec<(String, String)>,
+}
+
+/// Пары задач одного эпика, сначала цепочки. `taken` — задачи, взятые очередью.
+pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
+    let pool: Vec<&Issue> = forest
+        .issues()
+        .filter(|x| x.status == Status::Open && x.issue_type != "epic" && x.issue_type != "event" && !x.is_template)
+        .filter(|x| Level::of(x) != Some(Level::Hard) && !taken.contains(&x.id))
+        .collect();
+    let human = |x: &Issue| x.labels.iter().any(|l| l == HUMAN_LABEL);
+    let fits = |a: &Issue, b: &Issue| {
+        a.parent == b.parent
+            && human(a) == human(b)
+            && criteria(a) + criteria(b) <= rate::CRITERIA
+            && plan(forest, &a.id, std::slice::from_ref(&b.id), taken).is_ok()
+    };
+    let pair = |a: &Issue, b: &Issue, reason| Pair { keep: a.id.clone(), other: b.id.clone(), reason };
+
+    let mut out = Vec::new();
+    for b in &pool {
+        let open: BTreeSet<&str> = b.blockers().filter(|id| forest.get(id).is_none_or(|x| !x.closed())).collect();
+        let [only] = Vec::from_iter(open)[..] else { continue };
+        if let Some(a) = pool.iter().find(|a| a.id == only)
+            && fits(a, b)
+        {
+            out.push(pair(a, b, Reason::Chain));
+        }
+    }
+    let mut similar = Vec::new();
+    for (i, &x) in pool.iter().enumerate() {
+        for &y in &pool[i + 1..] {
+            let (a, b) = if order(y) < order(x) { (y, x) } else { (x, y) };
+            let chained = |p: &Pair| (p.keep == a.id && p.other == b.id) || (p.keep == b.id && p.other == a.id);
+            let (ours, theirs) = (stems(&a.title), stems(&b.title));
+            let both = ours.iter().filter(|(stem, _)| theirs.contains_key(*stem));
+            let shared: Vec<String> = both.map(|(_, word)| word.clone()).collect();
+            let all = ours.len() + theirs.len() - shared.len();
+            // Меньше двух общих слов или меньше 30% всех — совпадение случайно (`bdv merge`).
+            if shared.len() >= 2 && shared.len() * 10 >= all * 3 && !out.iter().any(chained) && fits(a, b) {
+                similar.push(pair(a, b, Reason::Similar(shared)));
+            }
+        }
+    }
+    similar.sort_by_key(|p| match &p.reason {
+        Reason::Similar(words) => Reverse(words.len()),
+        Reason::Chain => Reverse(0),
+    });
+    out.extend(similar);
+    out
+}
+
+/// Кто из пары главный: выше приоритет, затем раньше создана.
+fn order(x: &Issue) -> (i64, jiff::Timestamp, &str) {
+    (x.priority, x.created_at, &x.id)
+}
+
+/// Основы слов заголовка от четырёх букв и сами слова: по пяти буквам «пароля» и «пароль» — одно.
+fn stems(title: &str) -> std::collections::BTreeMap<String, String> {
+    title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+        .map(|w| (w.chars().take(5).collect(), w.to_owned()))
+        .collect()
+}
+
+fn criteria(x: &Issue) -> usize {
+    let lines = x.description.lines().chain(x.acceptance_criteria.lines());
+    lines.filter(|l| l.trim_start().starts_with("- [ ]")).count()
+}
+
+/// План влить `others` в `keep`; отказ — ничего объединять нельзя.
+pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<String>) -> Result<Plan> {
+    let get = |id: &str| forest.get(id).ok_or_else(|| anyhow::anyhow!("нет задачи {id}"));
+    let main = get(keep)?;
+    ensure!(!others.is_empty(), words::MERGE_NOTHING);
+    let mut group = HashSet::from([keep]);
+    let mut description = main.description.trim_end().to_owned();
+    let (mut sources, mut close, mut added) = (Vec::new(), Vec::new(), String::new());
+    let mut all = vec![main];
+    let busy = |x: &Issue| x.status == Status::InProgress || taken.contains(&x.id);
+    ensure!(!main.closed(), words::merge_refused(keep, "закрыта"));
+    ensure!(main.issue_type != "epic", words::merge_refused(keep, "это эпик"));
+    ensure!(!busy(main), words::merge_refused(keep, "уже в работе"));
+    for id in others.iter().map(String::as_str) {
+        let x = get(id)?;
+        // Раздел уже есть: прошлый запуск записал текст и оборвался позже.
+        let written = description.lines().any(|l| l.starts_with(&heading(id)));
+        if x.closed() && id != keep && written && group.insert(id) {
+            sources.push(id.to_owned());
+            continue;
+        }
+        ensure!(!x.closed(), words::merge_refused(id, "закрыта"));
+        ensure!(x.issue_type != "epic", words::merge_refused(id, "это эпик"));
+        ensure!(!busy(x), words::merge_refused(id, "уже в работе"));
+        ensure!(group.insert(id), words::merge_refused(id, "названа дважды"));
+        // Подзадачи остались бы открытыми под закрытой задачей.
+        let kids = forest.children(id).into_iter().any(|c| forest.get(c).is_some_and(|c| !c.closed()));
+        ensure!(!kids, words::merge_refused(id, "у неё открытые подзадачи"));
+        sources.push(id.to_owned());
+        close.push(id.to_owned());
+        all.push(x);
+        if !written {
+            added.push_str(&section(x));
+        }
+    }
+    description.push_str(&added);
+    let description = format!("{}\n", description.trim_start_matches('\n'));
+
+    let priority = all.iter().map(|x| x.priority).min().filter(|&p| p < main.priority);
+    let has = |label: &str| main.labels.iter().any(|l| l == label);
+    let level = all.iter().filter_map(|x| Level::of(x)).max().map(Level::label);
+    let mut add_labels = BTreeSet::new();
+    let mut remove_labels = Vec::new();
+    if let Some(level) = &level {
+        let stale = |l: &&String| Level::ALL.iter().any(|x| x.label() == **l) && *l != level;
+        remove_labels.extend(main.labels.iter().filter(stale).cloned());
+        add_labels.insert(level.clone());
+    }
+    for label in all.iter().flat_map(|x| &x.labels) {
+        if label.starts_with(GROUP_PREFIX) || label == HUMAN_LABEL || label == rate::RISK {
+            add_labels.insert(label.clone());
+        }
+    }
+    let add_labels = add_labels.into_iter().filter(|l| !has(l)).collect();
+
+    // Блокеры влитых — главной; кто ждал влитую — ждёт главную. Что у главной уже есть, не ставится.
+    let open = |id: &str| forest.get(id).is_none_or(|x| !x.closed());
+    let edges = || {
+        let tasks = forest.issues().filter(|x| !x.closed());
+        tasks.flat_map(|x| x.blockers().map(|on| (x.id.as_str(), on)))
+    };
+    let mut seen: HashSet<(&str, &str)> =
+        edges().filter(|&(t, on)| (t == keep && !group.contains(on)) || (on == keep && !group.contains(t))).collect();
+    let (mut add_blocks, mut remove_blocks) = (Vec::new(), Vec::new());
+    for (task, on) in edges() {
+        let (inside, blocked_by_group) = (group.contains(task), group.contains(on));
+        let moved = match (inside, blocked_by_group) {
+            (true, true) => None,
+            (true, false) if task != keep => open(on).then_some((keep, on)),
+            (false, true) if on != keep => Some((task, keep)),
+            _ => continue,
+        };
+        remove_blocks.push((task.to_owned(), on.to_owned()));
+        if let Some(edge) = moved
+            && seen.insert(edge)
+        {
+            add_blocks.push((edge.0.to_owned(), edge.1.to_owned()));
+        }
+    }
+    let name = |id| if group.contains(id) { keep } else { id };
+    let mut waits: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (task, on) in edges().filter(|&(_, on)| open(on)) {
+        if name(task) != name(on) {
+            waits.entry(name(task)).or_default().push(name(on));
+        }
+    }
+    let mut todo = vec![keep];
+    let mut visited = HashSet::new();
+    while let Some(id) = todo.pop() {
+        for &next in waits.get(id).into_iter().flatten() {
+            if next == keep {
+                bail!(words::MERGE_LOOP);
+            }
+            if visited.insert(next) {
+                todo.push(next);
+            }
+        }
+    }
+    Ok(Plan {
+        keep: keep.to_owned(),
+        sources,
+        close,
+        description,
+        added,
+        priority,
+        add_labels,
+        remove_labels,
+        add_blocks,
+        remove_blocks,
+    })
+}
+
+/// Начало заголовка раздела влитой задачи; по нему видно, что текст уже перенесён.
+fn heading(id: &str) -> String {
+    format!("## {}", words::merged_from(id))
+}
+
+/// Влитая задача разделом описания: её заголовки — на уровень ниже.
+fn section(x: &Issue) -> String {
+    let demoted = |text: &str| {
+        let lines = text.trim().lines().map(|l| if l.starts_with('#') { format!("#{l}") } else { l.to_owned() });
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    let title: String = x.title.chars().filter(|c| !c.is_control()).collect();
+    let mut out = format!("\n\n{} {title}", heading(&x.id));
+    for (head, text) in [("", &x.description), ("Acceptance criteria", &x.acceptance_criteria), ("Notes", &x.notes)] {
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !head.is_empty() {
+            out.push_str(&format!("\n\n### {head}"));
+        }
+        out.push_str(&format!("\n\n{}", demoted(text)));
+    }
+    out
+}
+
+/// Пишет план. Сначала текст и проверки — к главной, потом связи и только затем закрытие: сбой на
+/// любом шаге ничего не теряет, а повтор команды доделывает остальное.
+pub fn apply(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> {
+    // Изменённую проверку переносить нельзя: с новым отпечатком она сошла бы за записанную.
+    for id in &plan.sources {
+        for c in accept::list(checks, tree, id)? {
+            ensure!(!c.changed(), "{id}: проверка {} изменена после записи", c.name);
+        }
+    }
+    let priority = plan.priority.map(|p| p.to_string());
+    bd::rewrite(project, &plan.keep, &plan.description, priority.as_deref(), &plan.add_labels, &plan.remove_labels)?;
+    for id in &plan.sources {
+        accept::transfer(checks, tree, id, &plan.keep)?;
+    }
+    for (task, on) in &plan.add_blocks {
+        bd::block(project, task, on)?;
+    }
+    for (task, on) in &plan.remove_blocks {
+        bd::unblock(project, task, on)?;
+    }
+    for id in &plan.close {
+        bd::duplicate(project, id, &plan.keep)?;
+    }
+    for id in &plan.sources {
+        accept::remove(checks, tree, id, None)?;
+    }
+    Ok(())
+}

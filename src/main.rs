@@ -37,6 +37,7 @@ use bdvr::handoff;
 use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Pulse, Spend};
+use bdvr::merge;
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::{Limits, SPENT, STALE};
 use bdvr::places;
@@ -326,6 +327,15 @@ enum Command {
         json: bool,
         #[command(subcommand)]
         op: Option<GroupOp>,
+    },
+    /// Объединить похожие мелкие задачи: без ID называет пары, ничего не меняя
+    Merge {
+        /// Главная задача и те, что в неё влить
+        #[arg(value_name = "ID")]
+        issues: Vec<String>,
+        /// Только показать изменения
+        #[arg(long, requires = "issues")]
+        dry_run: bool,
     },
     /// Зовёт Claude Code из настроек сессии задачи
     #[command(subcommand, hide = true)]
@@ -846,6 +856,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{id}: {}", drop_task(&board, &id)?);
         }
         Command::Group { json, op } => group_cmd(&project, json, op)?,
+        Command::Merge { issues, dry_run } => {
+            let board = Board::open(&root, &project)?;
+            merge_cmd(&project, &accept::root(&home), &board, &issues, dry_run)?;
+        }
         Command::Stop => {
             let board = Board::open(&root, &project)?;
             if board.running() {
@@ -1199,6 +1213,43 @@ fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// `bdvr merge`: пары или объединение названных задач.
+fn merge_cmd(project: &Path, checks: &Path, board: &Board, issues: &[String], dry_run: bool) -> Result<()> {
+    let forest = Forest::new(bd::list(project)?);
+    // Взятые очередью: их сессии уже прочитали описание.
+    let taken: HashSet<String> = board.queue()?.map_or_else(HashSet::new, |q| {
+        q.jobs.into_iter().map(|j| j.issue).chain(q.parked.into_iter().map(|p| p.issue)).collect()
+    });
+    let Some((keep, others)) = issues.split_first() else {
+        let pairs = merge::suggest(&forest, &taken);
+        if pairs.is_empty() {
+            println!("{}", words::NOTHING_TO_MERGE);
+        }
+        pairs.iter().for_each(|p| println!("{}", plain(&words::pair(p))));
+        return Ok(());
+    };
+    let keep = resolve_all(&forest, std::slice::from_ref(keep))?.remove(0);
+    let plan = merge::plan(&forest, &keep, &resolve_all(&forest, others)?, &taken)?;
+    let tree = work::main_tree(project);
+    // `counts` только читает, а `list` переносит проверки из bdv: для --dry-run это уже запись.
+    let counts = accept::counts(checks, &tree);
+    let folder = |id: &str| accept::dir(checks, &tree, id).file_name().map(|n| n.to_string_lossy().into_owned());
+    let moved = plan.sources.iter().filter_map(|id| counts.get(&folder(id)?)).sum();
+    if dry_run {
+        if !plan.added.is_empty() {
+            println!("{}\n", plain(plan.added.trim_start()));
+        }
+    } else {
+        merge::apply(project, checks, &tree, &plan)?;
+    }
+    let changes = words::merge_changes(&plan, moved);
+    if changes.is_empty() {
+        println!("{}", words::ALREADY_MERGED);
+    }
+    changes.iter().for_each(|line| println!("{}", plain(line)));
     Ok(())
 }
 

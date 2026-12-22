@@ -148,6 +148,37 @@ pub fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -
     Ok(to)
 }
 
+/// Новое описание задачи и, если названы, приоритет и метки.
+pub fn rewrite(
+    project: &Path,
+    issue: &str,
+    description: &str,
+    priority: Option<&str>,
+    add: &[String],
+    remove: &[String],
+) -> Result<()> {
+    let description = format!("--description={description}");
+    let mut args = vec!["update", issue, &description];
+    args.extend(priority.iter().flat_map(|p| ["--priority", p]));
+    args.extend(add.iter().flat_map(|l| ["--add-label", l]));
+    args.extend(remove.iter().flat_map(|l| ["--remove-label", l]));
+    bd(project, &args).map(drop)
+}
+
+/// `issue` ждёт `on`.
+pub fn block(project: &Path, issue: &str, on: &str) -> Result<()> {
+    bd(project, &["dep", "add", issue, on]).map(drop)
+}
+
+pub fn unblock(project: &Path, issue: &str, on: &str) -> Result<()> {
+    bd(project, &["dep", "remove", issue, on]).map(drop)
+}
+
+/// Закрывает задачу как дубль `of`.
+pub fn duplicate(project: &Path, issue: &str, of: &str) -> Result<()> {
+    bd(project, &["duplicate", issue, "--of", of]).map(drop)
+}
+
 /// Дописывает к заметкам задачи.
 pub fn append_notes(project: &Path, issue: &str, text: &str) -> Result<()> {
     bd(project, &["update", issue, "--append-notes", text]).map(drop)

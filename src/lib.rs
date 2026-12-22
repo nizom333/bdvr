@@ -28,6 +28,7 @@ pub mod import;
 pub mod journal;
 pub mod light;
 pub mod machine;
+pub mod merge;
 pub mod model;
 pub mod pace;
 pub mod page;

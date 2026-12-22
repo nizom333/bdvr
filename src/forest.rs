@@ -435,7 +435,15 @@ fn files(description: &str) -> BTreeSet<String> {
 
 /// Они же в порядке упоминания; повторы остаются.
 pub fn named(description: &str) -> Vec<String> {
-    let section = description.lines().skip_while(|l| !where_heading(l)).skip(1).take_while(|l| !l.starts_with('#'));
+    // Разделов несколько у объединённой задачи (`bdvr merge`).
+    let mut inside = false;
+    let section = description.lines().filter(move |l| {
+        if l.starts_with('#') {
+            inside = where_heading(l);
+            return false;
+        }
+        inside
+    });
     let quoted = section.flat_map(|l| l.split('`').skip(1).step_by(2));
     quoted.filter_map(file).collect()
 }

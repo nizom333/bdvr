@@ -28,6 +28,8 @@ close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2
   sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
   # С последней задачей bd закрывает и её эпик.
   case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;
+dep|duplicate) [ "$1" = duplicate ] && [ -e "$STAND/broke" ] && { rm "$STAND/broke"; echo 'database is locked' >&2; exit 1; }
+  echo "$*" >> "$STAND/written"; exit;;
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
 [ "$2" = comments ] && { [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
@@ -2282,4 +2284,72 @@ fn group_delete_names_the_count_and_keeps_the_tasks() {
     assert!(!tasks.contains("group:rel") && tasks.contains(r#""id":"shop-1""#), "{tasks}");
     assert!(text(&s.run(&["group"])).contains("групп нет"));
     assert!(text(&s.run(&["group", "delete", "rel"])).contains("нет группы rel"));
+}
+
+#[test]
+fn merge_names_pairs_shows_changes_and_survives_a_broken_bd() {
+    let s = Stand::new("merge");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","description":"Первое","labels":["complexity:simple"]},
+{"id":"shop-2","status":"open","title":"API","description":"Второе","labels":["complexity:medium"],
+ "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#,
+    );
+    let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+    let pairs = text(&s.run(&["merge"]));
+    assert!(pairs.contains("shop-2 ждёт только shop-1") && pairs.contains("bdvr merge shop-1 shop-2"), "{pairs}");
+
+    let dry = text(&s.run(&["merge", "1", "2", "--dry-run"]));
+    assert!(dry.contains("Второе") && dry.contains("shop-2 закрывается как дубль shop-1"), "{dry}");
+    assert_eq!(written(), "");
+
+    s.file("broke", "");
+    let failed = s.run(&["merge", "1", "2"]);
+    assert!(!failed.status.success() && text(&failed).contains("database is locked"), "{}", text(&failed));
+    // Текст уже у главной, а вторая ещё открыта.
+    let first = written();
+    assert!(first.starts_with("update shop-1 --description=Первое") && first.contains("Второе"), "{first}");
+    assert!(first.contains("--add-label complexity:medium --remove-label complexity:simple"), "{first}");
+    assert!(first.contains("dep remove shop-2 shop-1") && !first.contains("duplicate"), "{first}");
+
+    let done = s.run(&["merge", "1", "2"]);
+    assert!(done.status.success(), "{}", text(&done));
+    assert!(written().ends_with("duplicate shop-2 --of shop-1\n"), "{}", written());
+}
+
+#[test]
+fn merge_moves_acceptance_checks_to_the_main_task() {
+    let s = Stand::new("merge_checks");
+    for id in ["shop-1", "shop-2"] {
+        let script = format!("test -e {id}.txt\n");
+        s.file("check.sh", &script);
+        let added = s.run(&["accept", "add", id, "--what", id, "--file", "../check.sh"]);
+        assert!(added.status.success(), "{}", text(&added));
+    }
+    let dry = text(&s.run(&["merge", "shop-1", "shop-2", "--dry-run"]));
+    assert!(dry.contains("проверки переходят к shop-1: 1"), "{dry}");
+    assert!(text(&s.run(&["accept", "list", "shop-2"])).contains("check-1"));
+
+    let done = s.run(&["merge", "shop-1", "shop-2"]);
+    assert!(done.status.success(), "{}", text(&done));
+    let main = text(&s.run(&["accept", "list", "shop-1"]));
+    assert!(main.contains("check-1") && main.contains("check-1-2") && main.contains("shop-2"), "{main}");
+    let gone = text(&s.run(&["accept", "list", "shop-2"]));
+    assert!(!gone.contains("check-1"), "{gone}");
+
+    s.file(
+        "tasks.json",
+        &fs::read_to_string(s.root.join("tasks.json"))
+            .unwrap()
+            .replace(r#""id":"shop-2","status":"open""#, r#""id":"shop-2","status":"closed""#),
+    );
+    s.file(
+        "tasks.json",
+        &fs::read_to_string(s.root.join("tasks.json")).unwrap().replace(
+            r#""id":"shop-1","status":"open""#,
+            r###""description":"## Из задачи shop-2: API","id":"shop-1","status":"open""###,
+        ),
+    );
+    let again = text(&s.run(&["merge", "shop-1", "shop-2"]));
+    assert!(again.contains("всё уже объединено"), "{again}");
 }

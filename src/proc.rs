@@ -128,6 +128,8 @@ pub fn stoppable(c: &Cmd, log: &Path, stop: &AtomicBool) -> Result<Option<i32>> 
     let mut child = cmd.spawn().with_context(|| format!("не запускается {}", c.program))?;
     // Своя группа переживёт убитую очередь: следующая найдёт её по этому файлу.
     let _ = std::fs::write(pid_file(log), child.id().to_string());
+    // Срок по `Instant`, а не по часам: во сне компьютера он не идёт [замер 23.12.2026: macOS,
+    // `CLOCK_UPTIME_RAW`], и сон посреди проверки проекта её не обрывает.
     let deadline = Instant::now() + c.timeout;
     // При ошибке файл остаётся: по нему программу остановит следующая очередь.
     let ended = loop {

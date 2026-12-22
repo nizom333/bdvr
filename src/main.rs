@@ -3087,6 +3087,11 @@ impl World for Real {
         agent.pid.map_or(Ok(false), |pid| proc::under(pid, light::GUARD))
     }
 
+    fn running(&mut self, agent: &Agent) -> Result<bool> {
+        let pid = agent.pid.context("у занятой сессии нет процесса")?;
+        proc::under(pid, claude::COMMAND_MARK)
+    }
+
     fn overloaded(&mut self) -> bool {
         machine::overloaded()
     }

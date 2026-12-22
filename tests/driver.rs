@@ -208,6 +208,7 @@ impl Fake {
                             last: self.now,
                             halt: None,
                             micros: 0,
+                            guessed: 0,
                             tokens: 0,
                             context: 157_000,
                             ready: true,
@@ -221,6 +222,7 @@ impl Fake {
                         last: self.now,
                         halt: None,
                         micros: 0,
+                        guessed: 0,
                         tokens: 0,
                         context: 157_000,
                         ready: true,
@@ -237,6 +239,7 @@ impl Fake {
                         last: self.now,
                         halt: Some(halt),
                         micros: 0,
+                        guessed: 0,
                         tokens: 0,
                         context: 157_000,
                         ready: false,
@@ -252,6 +255,7 @@ impl Fake {
                         last: self.now,
                         halt: Some(halt),
                         micros: 0,
+                        guessed: 0,
                         tokens: 0,
                         context: 0,
                         ready: false,
@@ -338,6 +342,7 @@ impl World for Fake {
                     last: self.now,
                     halt: None,
                     micros: 0,
+                    guessed: 0,
                     tokens: 0,
                     context: 157_000,
                     ready: false,
@@ -969,6 +974,7 @@ fn sessions_the_board_remembers_count_towards_the_limit_of_the_task() {
         last: "2026-12-19T12:00:30Z".parse().unwrap(),
         halt: None,
         micros: 0,
+        guessed: 0,
         tokens,
         context: 0,
         ready: false,
@@ -1002,7 +1008,7 @@ fn handed(secs: i64, status: Handed) -> Report {
 fn quiet(last: i64, told: i64, ready: bool) -> Pulse {
     let at = |secs| handed(secs, Handed::Ready).at;
     let told = Some(at(told));
-    Pulse { last: at(last), halt: None, micros: 0, tokens: 0, context: 0, ready, ended: true, told }
+    Pulse { last: at(last), halt: None, micros: 0, guessed: 0, tokens: 0, context: 0, ready, ended: true, told }
 }
 
 #[test]

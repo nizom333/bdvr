@@ -413,6 +413,26 @@ fn a_model_without_a_price_still_counts_towards_the_spending_limits() {
     assert_eq!(board.spent(Timestamp::UNIX_EPOCH).unwrap(), 12_000_000);
 }
 
+#[test]
+fn an_unpriced_model_shows_its_guess_in_the_pulse_as_it_grows() {
+    let dir = TempDir::new().unwrap();
+    let usage = json!({"input_tokens": 1_000_000, "output_tokens": 1_000_000});
+    let message = json!({"id": "m", "model": "glm-4.6", "content": [], "usage": usage});
+    let line = json!({"type": "assistant", "timestamp": "2026-12-20T00:00:00Z", "message": message}).to_string() + "\n";
+    add(&file(&dir, "p"), &line);
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    let first = j.pulse().unwrap();
+    assert_eq!((first.micros, first.guessed), (0, 12_000_000));
+    let other = json!({"id": "n", "model": "glm-4.6", "content": [], "usage": usage});
+    let line = json!({"type": "assistant", "timestamp": "2026-12-20T00:00:01Z", "message": other}).to_string() + "\n";
+    add(&file(&dir, "p"), &line);
+    j.read(dir.path(), ID);
+    let second = j.pulse().unwrap();
+    assert_eq!(second.micros, 0, "цены по прайсу у модели нет");
+    assert_eq!(second.guessed, 24_000_000, "запасная цена растёт вместе с журналом");
+}
+
 /// Запрос с выводом 0: в контексте `written` нового и `read` из кеша.
 fn asked(at: &str, id: &str, written: u64, read: u64) -> String {
     let usage = json!({"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": written,

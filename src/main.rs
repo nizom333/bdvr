@@ -1841,7 +1841,7 @@ struct Real {
     /// Журналы сессий с их полными id.
     journals: HashMap<String, (String, Journal)>,
     /// Цена каждой сессии, уже записанная на доску.
-    priced: HashMap<String, u64>,
+    priced: HashMap<String, (u64, u64)>,
     /// `run --quiet`: не звать человека уведомлениями.
     quiet: bool,
     /// `caffeinate`, пока есть работа.
@@ -2573,10 +2573,12 @@ impl World for Real {
         journal.read(&self.claude.account_dir(), full);
         let pulse = journal.pulse_after(stop::read(self.board.dir(), full).as_ref())?;
         // Пределы расходов считаются по доске, а итог сессии записывается только в её конце.
-        if self.priced.get(session) != Some(&pulse.micros)
+        // Ключ — обе цены: у модели не из прайса `micros` всегда ноль, а растёт `guessed`.
+        let cost = (pulse.micros, pulse.guessed);
+        if self.priced.get(session) != Some(&cost)
             && self.board.measured(session, &Total::from(&*journal), None).is_ok()
         {
-            self.priced.insert(session.to_owned(), pulse.micros);
+            self.priced.insert(session.to_owned(), cost);
         }
         Some(pulse)
     }

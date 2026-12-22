@@ -137,6 +137,8 @@ pub struct Pulse {
     pub last: Timestamp,
     pub halt: Option<Halt>,
     pub micros: u64,
+    /// Запасная цена запросов к моделям не из прайса: у них `micros` всегда ноль.
+    pub guessed: u64,
     /// Все токены сессии, как в `bdvr spend`.
     pub tokens: u64,
     /// Контекст последнего запроса самой сессии, в токенах; сразу после сжатия — ноль.
@@ -529,6 +531,7 @@ impl Journal {
             last: self.last?,
             halt: self.halt.clone(),
             micros: self.spend().micros,
+            guessed: self.spend().guessed,
             tokens: self.spend().tokens(),
             context: self.context(),
             ready: self.ready,

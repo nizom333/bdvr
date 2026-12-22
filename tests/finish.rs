@@ -1206,6 +1206,7 @@ fn agents_commands_and_skills_that_declare_hooks_need_a_persons_word() {
             (".claude/agents/alias.md", "---\nx: &k hooks\n*k : {}\n---\n"),
             (".claude/agents/split.md", "---\n? \"ho\\\n  oks\"\n: {}\n---\n"),
             (".claude/agents/apart.md", "---\n?\n  hooks\n: {}\n---\n"),
+            (".claude/agents/wrapped.md", "---\n{name: a, \"hooks\"\n: {}}\n---\n"),
             (".claude/agents/plain.md", plain),
             (".claude/commands/bare.md", "hooks:\n"),
             (".claude/rules/api.md", hooks),
@@ -1219,6 +1220,7 @@ fn agents_commands_and_skills_that_declare_hooks_need_a_persons_word() {
         ".claude/agents/flow.md",
         ".claude/agents/had.md",
         ".claude/agents/split.md",
+        ".claude/agents/wrapped.md",
         ".claude/commands/new.md",
         ".claude/skills/gone/SKILL.md",
         "web/.claude/skills/q/SKILL.md",
@@ -1245,7 +1247,8 @@ fn scripts_of_the_hooks_in_settings_need_a_persons_word() {
             {"type": "command", "command": "python3 ./tools/check.py && sh ${CLAUDE_PROJECT_DIR}/tools/../ci/a.sh"},
             {"type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/tools/exec.js"]},
             {"type": "command", "command": "bash '$CLAUDE_PROJECT_DIR/my tools/b.sh';lint"},
-            {"type": "command", "command": "cd \"$CLAUDE_PROJECT_DIR/sub\" && ./c.sh; $PWD/tools/pwd.sh; sh ${ROOT}/tools/root.sh"}]}]
+            {"type": "command", "command": "cd \"$CLAUDE_PROJECT_DIR/sub\" && ./c.sh; $PWD/tools/pwd.sh; sh ${ROOT}/tools/root.sh"},
+            {"type": "command", "command": "cd -P -- deep && cd er && ./d.sh"}]}]
     }, "env": {"X": "free/env.sh"}}"#;
     let shared = [(".claude/settings.json", settings)];
     let own = [
@@ -1258,6 +1261,7 @@ fn scripts_of_the_hooks_in_settings_need_a_persons_word() {
         "sub/c.sh",
         "tools/pwd.sh",
         "tools/root.sh",
+        "deep/er/d.sh",
     ];
     let free = ["tools/other.sh", "src/a.ts", "free/env.sh", "web/tools/stop.sh"];
     let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "x\n")).collect();
@@ -1278,7 +1282,7 @@ fn hook_scripts_are_read_from_the_shared_branch_and_through_links() {
 #[test]
 fn files_included_by_the_build_files_need_a_persons_word() {
     let make = "include mk/a.mk $(TOP)/top.mk # not/c.mk\n-include $(wildcard parts/*.mk)\nsinclude \\\n  b.mk\n\
-                -include $(DEPS)\ninclude $(DIR)tail.mk\n";
+                -include $(DEPS)\ninclude $(DIR)tail.mk\ninclude mid/$(D)end.mk ./$(D)/far.mk\n";
     let shared = [
         (".bdv/check", "make test\n"),
         ("Makefile", make),
@@ -1298,6 +1302,9 @@ fn files_included_by_the_build_files_need_a_persons_word() {
         "b.just",
         "web/rules.mk",
         "inc/tail.mk",
+        "mid/a/b/end.mk",
+        "x/y/far.mk",
+        "far.mk",
     ];
     let free = ["not/c.mk", "parts/x.sh", "parts/sub/x.mk", "other.mk", "rules.mk", "not/d.just", "c.just"];
     let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "y\n")).collect();

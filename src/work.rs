@@ -1276,14 +1276,14 @@ fn among_skills(path: &str) -> bool {
 
 /// Есть ли во frontmatter ключ `hooks`. YAML не разбирается: лишний вопрос человеку дешевле
 /// пропущенной записи. Поэтому считается любое `hooks:`, ключ, спрятанный за `\x`, `\u` или переносом
-/// строки, и слово `hooks` там, где ключ можно записать отдельно от двоеточия: `?` и якоря `&`.
+/// строки, и слово `hooks` там, где ключ можно записать отдельно от двоеточия: `?`, `{` и якоря `&`.
 fn declares_hooks(body: &str) -> bool {
     let mut lines = body.trim_start_matches('\u{feff}').lines();
     if lines.next().is_none_or(|first| first.trim_end() != "---") {
         return false;
     }
     let head: Vec<String> = lines.take_while(|line| line.trim_end() != "---").map(str::to_lowercase).collect();
-    let apart = head.iter().any(|line| line.trim_start().starts_with('?') || line.contains('&'));
+    let apart = head.iter().any(|line| line.trim_start().starts_with('?') || line.contains(['&', '{']));
     head.iter().any(|line| {
         let key = |(at, word): (usize, &str)| {
             apart || line[at + word.len()..].trim_start_matches(['"', '\'']).trim_start().starts_with(':')
@@ -1320,8 +1320,15 @@ fn command_words(command: &str) -> Vec<String> {
     let words = bare.split(split).chain(command.split(['"', '\''])).filter(|w| !w.is_empty());
     let words: Vec<String> = words.map(rooted).collect();
     let parts: Vec<&str> = bare.split(split).filter(|w| !w.is_empty()).collect();
-    let folders = parts.windows(2).filter(|pair| pair[0] == "cd").map(|pair| rooted(pair[1]));
-    let inside: Vec<String> = folders.flat_map(|dir| words.iter().map(move |w| format!("{dir}/{w}"))).collect();
+    // Цепочка `cd a && cd b` ведёт в `a/b`, но считается и каждый переход сам по себе.
+    let mut folders: Vec<String> = Vec::new();
+    for (at, _) in parts.iter().enumerate().filter(|(_, part)| **part == "cd") {
+        let Some(dir) = parts[at + 1..].iter().find(|part| !part.starts_with('-')) else { continue };
+        let dir = rooted(dir);
+        let further = folders.last().map(|before| format!("{before}/{dir}"));
+        folders.extend([Some(dir), further].into_iter().flatten());
+    }
+    let inside: Vec<String> = folders.iter().flat_map(|dir| words.iter().map(move |w| format!("{dir}/{w}"))).collect();
     [words, inside].concat()
 }
 
@@ -1411,45 +1418,36 @@ fn just_imports(body: &str) -> Vec<String> {
     body.lines().filter_map(path).collect()
 }
 
-/// Шаблон пути от корня репозитория. Переменная в начале неизвестна, в ней бывает и папка — `**`:
-/// остаток пути ищется в любой. Без единой буквы шаблон поймал бы всё подряд, и его нет.
+/// Шаблон пути от корня репозитория. С переменной в начале путь неизвестно от чего, и папка
+/// `Makefile` к нему не приписывается. Без единой буквы шаблон поймал бы всё подряд, и его нет.
 fn pattern(base: &str, word: &str) -> Option<String> {
-    let unknown = word.starts_with(UNKNOWN);
-    let word = fold(word).replace(UNKNOWN, "*");
-    let rest = unknown.then(|| word.strip_prefix("*/").unwrap_or(&word));
-    let path = match rest {
-        Some(rest) => format!("**/{}", tidy_path(rest)?),
-        None if word.starts_with(['/', '~']) => return None,
-        None => tidy_path(&format!("{base}/{word}"))?,
+    let word = fold(word);
+    let path = if word.starts_with(UNKNOWN) {
+        tidy_path(&word)?
+    } else if word.starts_with(['/', '~']) {
+        return None;
+    } else {
+        tidy_path(&format!("{base}/{word}"))?
     };
-    let own = word.split('/').any(|part| part.chars().any(|c| !"*?.".contains(c)));
+    let own = word.split('/').any(|part| part.chars().any(|c| !"*?.".contains(c) && c != UNKNOWN));
     own.then_some(path)
 }
 
-/// Подходит ли путь под шаблон: `*` и `?` не переходят через `/`, `**/` в начале — любая папка.
+/// Подходит ли путь под шаблон: `*` и `?` не переходят через `/`, а на месте `UNKNOWN` — что угодно,
+/// в том числе папки или ничего вместе с `/` после него.
 fn matches(pattern: &str, path: &str) -> bool {
-    if let Some(rest) = pattern.strip_prefix("**/") {
-        return std::iter::once(0)
-            .chain(path.match_indices('/').map(|(at, _)| at + 1))
-            .any(|at| matches(rest, &path[at..]));
-    }
-    let (mut parts, mut names) = (pattern.split('/'), path.split('/'));
-    loop {
-        match (parts.next(), names.next()) {
-            (None, None) => return true,
-            (Some(part), Some(name)) if wild(part.as_bytes(), name.as_bytes()) => {}
-            _ => return false,
-        }
-    }
+    wild(pattern.as_bytes(), path.as_bytes())
 }
 
 fn wild(pattern: &[u8], name: &[u8]) -> bool {
-    match pattern.split_first() {
-        None => name.is_empty(),
-        Some((b'*', rest)) => (0..=name.len()).any(|at| wild(rest, &name[at..])),
-        Some((first, rest)) => {
-            name.split_first().is_some_and(|(c, tail)| (*first == b'?' || first == c) && wild(rest, tail))
-        }
+    let Some((&first, rest)) = pattern.split_first() else { return name.is_empty() };
+    let any = |most: usize, rest: &[u8]| (0..=most).any(|at| wild(rest, &name[at..]));
+    if first == UNKNOWN as u8 {
+        any(name.len(), rest) || rest.strip_prefix(b"/").is_some_and(|rest| wild(rest, name))
+    } else if first == b'*' {
+        any(name.iter().position(|&c| c == b'/').unwrap_or(name.len()), rest)
+    } else {
+        name.split_first().is_some_and(|(&c, tail)| (first == c || first == b'?' && c != b'/') && wild(rest, tail))
     }
 }
 

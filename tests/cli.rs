@@ -1769,6 +1769,7 @@ fn a_check_that_blinks_the_third_time_is_put_off_as_one_task() {
 #[test]
 fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     let s = Stand::new("report");
+    let _stopped = Stopped(&s);
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
     s.file("looked", "");
     s.file("wordless", "");
@@ -1802,6 +1803,39 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     let log = text(&s.run(&["log", "shop-1"]));
     assert!(log.contains("влита в rel-integration"), "{log}");
     assert!(log.contains("## Changed\n- скидка в cart.rs\n\n## Verified\n- make test"), "{log}");
+    // `resume --detach` оставляет процесс очереди: без остановки он живёт после теста.
+    s.run(&["stop"]);
+    let left = wait_stopped(&s);
+    assert!(left.is_empty(), "очередь стенда осталась: {left:?}");
+}
+
+/// Останавливает очередь стенда, даже если тест упал посреди: `resume --detach` иначе живёт дальше.
+struct Stopped<'a>(&'a Stand);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.0.run(&["stop"]);
+        wait_stopped(self.0);
+    }
+}
+
+/// Ждёт, пока не пропадут процессы стенда; отдаёт те, что остались.
+fn wait_stopped(s: &Stand) -> Vec<String> {
+    let since = Instant::now();
+    loop {
+        let left = stand_processes(s);
+        if left.is_empty() || since.elapsed() > Duration::from_secs(20) {
+            return left;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Процессы, чья командная строка называет папку стенда (`…/report/project …`).
+fn stand_processes(s: &Stand) -> Vec<String> {
+    let prefix = format!("{}/", s.root.display());
+    let ps = Command::new("ps").args(["-axww", "-o", "command="]).output().unwrap();
+    text(&ps).lines().filter(|l| l.contains(&prefix)).map(str::to_owned).collect()
 }
 
 #[test]

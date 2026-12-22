@@ -38,6 +38,9 @@ pub const SWAPS: [&str; 3] =
 /// 2,9 тыс. токенов (замер 21.12.2026: 24 338 с ней, 21 434 без неё) и проходят мимо
 /// `--strict-mcp-config` и `--tools`. Сессии задачи она не нужна: всё о задаче — в bd.
 /// <https://code.claude.com/docs/en/memory.md>
+/// Есть в строке запуска каждой команды Bash, которую запустила сессия [замер 23.12.2026, Claude
+/// Code 2.1.356]. Прочие её потомки — `caffeinate`, MCP — живут и без команды.
+pub const COMMAND_MARK: &str = "shell-snapshots";
 pub const NO_MEMORY: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
 
 /// С какого размера сессия сжимает контекст. Меньше — не дешевле: после сжатия он пишется заново.

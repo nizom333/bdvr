@@ -750,3 +750,23 @@ fn background_work_lasts_until_the_session_hears_of_its_end() {
     assert!(read(started(json!({"backgroundTaskId": "b1"}))));
     assert!(!read(started(json!({"task_id": "b1"}))));
 }
+
+#[test]
+fn a_command_without_an_answer_or_in_the_background_is_running() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let mut journal = Journal::default();
+    let mut read = |record: String| {
+        add(&path, &format!("{record}\n"));
+        journal.read(dir.path(), ID);
+        journal.pulse().unwrap().running
+    };
+    let call = |sec, id: &str| says(sec, id, &json!({"type": "tool_use", "id": id, "name": "Bash", "input": {}}), 1);
+    assert!(read(call(1, "c1")));
+    assert!(!read(result(2, "c1", false)));
+    // Брошенный вызов: после слов человека ответа на него не будет.
+    assert!(read(call(3, "c2")));
+    assert!(!read(told("00:00:04", "дальше")));
+    let started = json!({"type": "user", "timestamp": "2026-12-20T00:00:05Z", "toolUseResult": {"backgroundTaskId": "b1"}, "message": {"content": []}});
+    assert!(read(started.to_string()));
+}

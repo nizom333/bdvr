@@ -51,7 +51,7 @@ use bdvr::study;
 use bdvr::tidy;
 use bdvr::words::{self, dollars};
 use bdvr::work::{self, Range, Work};
-use bdvr::{accept, dock};
+use bdvr::{accept, check, dock};
 use bdvr::{bd, light, machine, rules, stop, summary};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -180,6 +180,14 @@ enum Command {
     Ui,
     /// Показать задачи по порядку выполнения
     Next(TargetArgs),
+    /// Проверить, готовы ли задачи к очереди; ничего не меняет. Код 0 — ошибок нет, 1 — есть, 2 — неверные аргументы
+    Check {
+        #[command(flatten)]
+        target: TargetArgs,
+        /// Для программ: вид, важность и ID каждой нехватки
+        #[arg(long)]
+        json: bool,
+    },
     /// Начать очередь и вести её, пока она не закончится или не позовёт человека
     Run {
         #[command(flatten)]
@@ -573,6 +581,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Next(target) => {
             let forest = Forest::new(bd::list(&project)?);
             show_next(&forest, &target.resolve(&forest)?)?;
+        }
+        // 1 занят найденными ошибками, поэтому любой сбой здесь — 2, как у неверных аргументов.
+        Command::Check { target, json } => {
+            return Ok(check_cmd(&project, &target, json).unwrap_or_else(|e| {
+                eprintln!("bdvr: {e:#}");
+                ExitCode::from(2)
+            }));
         }
         Command::Run { target, how, budget, dry_run, detach } => {
             let forest = Forest::new(bd::list(&project)?);
@@ -1319,6 +1334,28 @@ fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     }
     println!("закрыто {} из {}", set.closed(), set.0.len());
     Ok(())
+}
+
+fn check_cmd(project: &Path, target: &TargetArgs, json: bool) -> Result<ExitCode> {
+    let forest = Forest::new(bd::list(project)?);
+    let problems = check::check(&forest, &target.resolve(&forest)?).context("нет такой цели")?;
+    let ok = !problems.iter().any(|p| p.kind.error());
+    if json {
+        let listed: Vec<_> = problems
+            .iter()
+            .map(|p| {
+                let level = if p.kind.error() { "error" } else { "warning" };
+                serde_json::json!({"kind": p.kind, "level": level, "ids": p.ids, "message": words::lack(p.kind).0})
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"ok": ok, "problems": listed}))?);
+    } else {
+        for p in &problems {
+            println!("{}", plain(&words::problem(p)));
+        }
+        println!("{}", words::verdict(ok));
+    }
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 fn show_clashes(forest: &Forest, target: &Target) {

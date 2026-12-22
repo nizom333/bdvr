@@ -7,6 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::bench::{Bound, Range, Round, Score};
 use crate::board::{Sum, Total};
+use crate::check;
 use crate::digest::{Digest, State};
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
@@ -208,6 +209,34 @@ pub fn hold(hold: &Hold) -> String {
         Hold::Status => "статус в bd не «open»".into(),
         Hold::SharedFile(other, path) => format!("ждёт {other}: общий файл {path}"),
     }
+}
+
+/// Чего не хватает и что с этим сделать (`bdvr check`).
+pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
+    use check::Kind::*;
+    match kind {
+        NoCriteria => (NO_CRITERIA, "допишите строки «- [ ]» в описание: что видно, когда задача готова"),
+        Cycle => ("зависимости по кругу", "уберите одну из них: bd dep remove <задача> <блокер>"),
+        NoComplexity => ("нет метки complexity:*", "bd label add <задача> complexity:simple, medium или hard"),
+        TooManyCriteria => ("больше шести критериев приёмки", "разделите задачу: она велика для одной сессии"),
+        NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
+        NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
+    }
+}
+
+/// Нехватка с её задачами. Круг читается стрелками и замыкается на первой.
+pub fn problem(p: &check::Problem) -> String {
+    let (what, how) = lack(p.kind);
+    let mark = if p.kind.error() { "ошибка" } else { "предупреждение" };
+    let ids = match (p.kind, p.ids.first()) {
+        (check::Kind::Cycle, Some(first)) => format!("{} ждёт {first}", p.ids.join(" ждёт ")),
+        _ => p.ids.join(", "),
+    };
+    format!("{mark}: {what}: {ids}\n    {how}")
+}
+
+pub fn verdict(ok: bool) -> &'static str {
+    if ok { "ошибок нет" } else { "есть ошибки" }
 }
 
 /// Название строки задач без метки `group:`.

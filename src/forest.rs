@@ -256,6 +256,23 @@ impl Forest {
         all.into_iter().filter(|&i| self.deferred(i)).map(|i| self.issues[i].id.as_str()).collect()
     }
 
+    /// Незакрытые задачи цели, отложенные тоже, по ID; `None` — такой цели нет.
+    pub fn unfinished(&self, target: &Target) -> Option<Vec<&Issue>> {
+        let mut list = self.members(target)?;
+        list.retain(|&i| self.is_work(i) && !self.issues[i].closed());
+        Some(self.sorted(list).into_iter().filter_map(|id| self.get(id)).collect())
+    }
+
+    /// ID всего незакрытого, по порядку.
+    pub fn open_ids(&self) -> Vec<&str> {
+        self.sorted((0..self.issues.len()).filter(|&i| !self.issues[i].closed()).collect())
+    }
+
+    /// Лежит в эпике, прямо или глубже.
+    pub fn in_epic(&self, id: &str) -> bool {
+        self.index.get(id).is_some_and(|&i| self.ancestors(i).any(|p| self.issues[p].issue_type == "epic"))
+    }
+
     /// Набор задач цели; `None` — такой цели нет.
     pub fn set(&self, target: &Target) -> Option<Set> {
         let list = self.members(target)?;
@@ -418,13 +435,18 @@ fn files(description: &str) -> BTreeSet<String> {
 
 /// Они же в порядке упоминания; повторы остаются.
 pub fn named(description: &str) -> Vec<String> {
-    let section = description
-        .lines()
-        .skip_while(|l| !(l.starts_with('#') && l.trim_start_matches('#').trim() == "Where to look"))
-        .skip(1)
-        .take_while(|l| !l.starts_with('#'));
+    let section = description.lines().skip_while(|l| !where_heading(l)).skip(1).take_while(|l| !l.starts_with('#'));
     let quoted = section.flat_map(|l| l.split('`').skip(1).step_by(2));
     quoted.filter_map(file).collect()
+}
+
+/// Сказано ли, с чего начинать.
+pub fn has_where(description: &str) -> bool {
+    description.lines().any(where_heading)
+}
+
+fn where_heading(line: &str) -> bool {
+    line.starts_with('#') && line.trim_start_matches('#').trim() == "Where to look"
 }
 
 /// Путь без `./` и номера строки, если это файл.

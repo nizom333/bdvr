@@ -48,4 +48,4 @@ Rules for tasks in the project's AGENTS.md win over this file.
 
 For every task that is not `complexity:simple`, and every `risk:high` one, read `${CLAUDE_SKILL_DIR}/../bdvr-checks/SKILL.md` and write its acceptance checks; `$ARGUMENTS` there is that task.
 
-Done when every task has criteria, `Where to look` and a complexity label, and `bdvr accept list` shows the checks.
+Done when `bdvr check --epic <spec>` reports no errors and no warnings about the tasks you created (fix what it names and run it again), and `bdvr accept list` shows the checks.

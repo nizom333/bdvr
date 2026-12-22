@@ -1315,6 +1315,41 @@ fn a_task_with_too_many_criteria_is_named_but_still_runs() {
 }
 
 #[test]
+fn check_says_what_the_tasks_lack_and_changes_nothing() {
+    let s = Stand::new("check");
+    // Стенд без эпика, сложности и «Where to look»: это предупреждения, код 0.
+    let out = s.run(&["check", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let said = text(&out);
+    assert!(said.contains("предупреждение: нет метки complexity:*: shop-1, shop-2"), "{said}");
+    assert!(said.ends_with("ошибок нет\n"), "{said}");
+
+    // Мимо `file`: он дописал бы критерии.
+    let tasks = r#"[{"id":"shop-1","status":"deferred","title":"Схема"}]"#;
+    fs::write(s.root.join("tasks.json"), tasks).unwrap();
+    let out = s.run(&["check", "--all", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    let first = &json["problems"][0];
+    assert_eq!((&first["kind"], &first["level"]), (&"no-criteria".into(), &"error".into()), "{json}");
+    assert_eq!(first["ids"], serde_json::json!(["shop-1"]));
+    assert_eq!(json["problems"][1]["level"], "warning", "{json}");
+
+    for bad in [
+        &["check"][..],
+        &["check", "--all", "--group", "rel"],
+        &["check", "--group", "nope"],
+        &["check", "--epic", "nope"],
+    ] {
+        let out = s.run(bad);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}: {}", text(&out));
+    }
+    assert!(!s.root.join("written").exists(), "проверка только читает");
+    assert!(s.calls().is_empty());
+}
+
+#[test]
 fn dry_run_starts_nothing() {
     let s = Stand::new("dry");
     let out = s.run(&["run", "--group", "rel", "--dry-run"]);

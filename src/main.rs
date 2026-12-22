@@ -364,7 +364,7 @@ enum Command {
         /// Перенести в .claude правила и скиллы, которые сессия настройки оставила в .bdv/setup
         #[arg(long, conflicts_with_all = ["prompt", "apply", "skills", "json"])]
         accept: bool,
-        /// Поставить скиллы потока (bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement)
+        /// Поставить скиллы bdvr и потока (bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement)
         #[arg(long, conflicts_with_all = ["prompt", "apply"])]
         skills: bool,
         /// Показать задание для сессии, которая исправит находки

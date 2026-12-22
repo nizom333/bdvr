@@ -120,6 +120,27 @@ bdvr setup --skills                    # поставить скиллы пот�
 
 Нужны `bd`, `claude`, `git` и папка проекта, которой Claude Code доверяет.
 
+## Вместо bdv
+
+`bdv` (`beads-viewer`) больше не развивается; у bdvr своя очередь и свой скилл `bdvr`, который ставит `bdvr setup --skills`. Чем заменить каждую команду `bdv`:
+
+| было | теперь |
+| --- | --- |
+| `bdv status --json` (агенты и очередь) | `bdvr status --json`; сессии проекта — `bdvr status --sessions --json` |
+| `bdv list` с фильтрами | `bd list --flat --json` с `--label`, `--label-any`, `--parent`, `--ready`, `--status`, `--no-parent`: своего списка у bdvr нет |
+| `bdv list --group rel` | `bd list --flat --json --label group:rel` |
+| `bdv rules show` и `bdv rules set` | нет: правил раскладки bdvr не переносит; `bdvr check` проверяет готовность задач |
+| `bdv spec` | `bdvr spec "<название>" --name <слово>` |
+| `bdv check` | `bdvr check` |
+| `bdv merge`, `bdv merge <главная> <ID>…` | `bdvr merge`, `bdvr merge <главная> <ID>…` |
+| `bdv group`, `bdv group add/remove/delete` | `bdvr group`, `bdvr group add/remove/delete` |
+| `bdv group show <группа или эпик>` | `bdvr next --group <имя>` или `bdvr next --epic <ID>` |
+| `bdv group next <группа>` | первая строка `▶` в `bdvr next --group <имя>` |
+| `bdv queue start <ID>…` | `bdvr run --group <имя>` или `--epic <ID>`; отдельные задачи пока не запускаются |
+| `bdv queue pause` и `resume` | `bdvr pause` и `bdvr resume` |
+| `bdv queue wait` | нет: `bdvr run --detach` и `bdvr status` |
+| `bdv` (экран) | `bdvr ui` |
+
 ## Готовы ли задачи
 
 `bdvr check --epic <ID> | --group <имя> | --all` проверяет незакрытые задачи, отложенные тоже, и ничего не меняет.

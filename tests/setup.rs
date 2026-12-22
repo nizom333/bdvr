@@ -96,13 +96,15 @@ fn odd_file_names_cannot_write_to_the_screen_or_the_prompt() {
 }
 
 #[test]
-fn skills_are_installed_once_and_only_a_person_calls_them() {
+fn skills_are_installed_once_and_flow_skills_only_a_person_calls() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(setup::install(dir.path()).unwrap().len(), setup::SKILLS.len());
     assert!(setup::install(dir.path()).unwrap().is_empty(), "второй раз менять нечего");
     for (name, text) in setup::SKILLS {
         assert!(text.contains(&format!("name: {name}\n")), "{name}");
-        assert!(text.contains("disable-model-invocation: true"), "{name}");
+        // Скилл `bdvr` вызывает Claude по описанию, как прежний bdv; скиллы потока вызывает человек.
+        let by_person = name != "bdvr";
+        assert_eq!(text.contains("disable-model-invocation: true"), by_person, "{name}");
         assert!(text.lines().count() <= 80, "{name}: скилл разросся");
         assert!(dir.path().join("skills").join(name).join("SKILL.md").is_file());
     }

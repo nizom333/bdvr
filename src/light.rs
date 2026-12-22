@@ -129,6 +129,10 @@ const CACHE: &str = "5m";
 /// Плагины, которые остаются всегда: защитные хуки.
 const KEEP: [&str; 1] = ["security-guidance"];
 
+/// Скилл `bdvr` для разговора с человеком о очереди. Он входит в `SKILLS`, поэтому
+/// `idle` его не выключает сам: это делает отдельное правило для сессий задач.
+const INTERACTIVE_SKILL: &str = "bdvr";
+
 /// Процесс, которым `security-guidance` проверяет коммит. Он живёт внутри сессии до полутора минут
 /// после READY и умирает вместе с ней [проба 20.12.2026: закрытая сразу сессия не узнала ни об одной
 /// из шести дыр, дождавшаяся — обо всех].
@@ -276,6 +280,12 @@ fn idle(account: &Path, project: &Path, prompt: &str) -> Option<Idle> {
             .into_iter()
             .filter(|name| !SKILLS.iter().any(|(own, _)| own == name) && !has_command(&project.join(".claude"), name));
         skills.extend(idle.map(|name| (name, "off")));
+        // Наш `bdvr` для разговора с человеком: сессия задачи его не вызывает, а его описание
+        // ушло бы в каждый запрос. DECISION: выключаем по имени, как чужие скиллы; скилл проекта
+        // с таким именем тоже не выключаем.
+        if !has_command(&project.join(".claude"), INTERACTIVE_SKILL) {
+            skills.insert(INTERACTIVE_SKILL.to_owned(), "off");
+        }
     }
     Some((plugins, skills))
 }
@@ -379,6 +389,20 @@ mod tests {
         write(plugin.path(), ".claude/settings.json");
         std::fs::write(plugin.path().join(".claude/settings.json"), r#"{"enabledPlugins":{"a@b":true}}"#).unwrap();
         assert_eq!(tools(plugin.path(), ours), TOOLS, "плагин проекта может нести скиллы");
+    }
+
+    /// Скилл `bdvr` для разговора не нужен сессии задачи, но стоит в контексте, если его не выключить.
+    #[test]
+    fn the_talking_bdvr_skill_is_off_in_task_sessions() {
+        let account = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        // Свой скилл задачи стоит в папке аккаунта: без неё команда могла бы быть чужой.
+        let own = account.path().join("skills/bdvr-implement");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("SKILL.md"), "---\nname: bdvr-implement\n---\n").unwrap();
+        let (_, skills) = super::idle(account.path(), project.path(), "/bdvr-implement a-1").unwrap();
+        assert_eq!(skills.get("bdvr"), Some(&"off"));
+        assert!(!skills.contains_key("bdvr-implement"), "свой скилл, который ведёт задачу, не выключаем");
     }
 
     #[test]

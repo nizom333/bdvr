@@ -1390,7 +1390,8 @@ fn light_start_turns_personal_plugins_off() {
     }
     skill(&s.root.join("project/.claude"), "deploy");
     let out = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
-    assert!(out.contains(r#""skillOverrides":{"notes":"off"}"#), "скилл проекта и наш остаются: {out}");
+    // Наш bdvr для разговора выключен в сессии задачи; свой скилл задачи и скилл проекта остаются.
+    assert!(out.contains(r#""skillOverrides":{"bdvr":"off","notes":"off"}"#), "скилл проекта и наш остаются: {out}");
     assert!(
         out.contains(r#""enabledPlugins":{"cc-plugin-easel@builtin":false,"design@m":false}"#)
             && out.contains(r#""Bash(git -C * push *)""#),

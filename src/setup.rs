@@ -32,8 +32,10 @@ const MAX_BYTES: u64 = 1 << 20;
 const MAX_NAME: usize = 120;
 
 /// Скиллы потока: ставит их `install`. Вызывает их человек или bdvr, поэтому описания
-/// в контекст сессий не попадают.
-pub const SKILLS: [(&str, &str); 4] = [
+/// в контекст сессий не попадают. Исключение — `bdvr`: его вызывает сам Claude по описанию,
+/// как прежний `bdv`; сессии задач его выключают (см. `light::idle`).
+pub const SKILLS: [(&str, &str); 5] = [
+    ("bdvr", include_str!("../skills/bdvr/SKILL.md")),
     ("bdvr-spec", include_str!("../skills/bdvr-spec/SKILL.md")),
     ("bdvr-tickets", include_str!("../skills/bdvr-tickets/SKILL.md")),
     ("bdvr-checks", include_str!("../skills/bdvr-checks/SKILL.md")),

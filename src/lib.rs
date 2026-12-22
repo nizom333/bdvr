@@ -7,6 +7,7 @@
 
 pub mod accept;
 pub mod bd;
+pub mod bench;
 pub mod board;
 pub mod claude;
 pub mod digest;

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
@@ -53,6 +53,8 @@ const TITLE: usize = 50;
 
 /// Сколько ждать ответа: пока оценивают сложность, стоит вся очередь, а работу читают рядом с ней.
 const ASK_TIME: Duration = Duration::from_secs(10 * 60);
+/// Срок пробного запуска: зависшая сессия остановила бы всё сравнение. Число выбрано с запасом, не по замеру.
+const TRY_TIME: Duration = Duration::from_secs(90 * 60);
 const READ_TIME: Duration = Duration::from_secs(20 * 60);
 
 /// Вопрос модели, на который она отвечает по схеме.
@@ -64,6 +66,75 @@ pub struct Question<'a> {
     pub effort: &'a str,
     /// Читать не проект, а рабочую копию агента, и не дороже стольких долларов.
     pub stranger: Option<(&'a Path, &'a str)>,
+}
+
+/// Ответ `claude -p --output-format json`.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Answer {
+    structured_output: Option<Value>,
+    total_cost_usd: f64,
+    usage: Usage,
+    num_turns: u32,
+    is_error: bool,
+    subtype: String,
+    result: Option<String>,
+    errors: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Usage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_read_input_tokens: u64,
+}
+
+impl Answer {
+    fn parse(done: &proc::Done) -> Result<Self> {
+        serde_json::from_str(&done.out).map_err(|_| {
+            let line = proc::first_line(&done.err).or_else(|| proc::first_line(&done.out));
+            anyhow!("claude -p: {}", line.unwrap_or("непонятный ответ"))
+        })
+    }
+
+    fn spend(&self, model: &str) -> Spend {
+        let u = &self.usage;
+        let mut spend = Spend {
+            input: u.input_tokens,
+            output: u.output_tokens,
+            written: u.cache_creation_input_tokens,
+            read: u.cache_read_input_tokens,
+            ..Spend::default()
+        };
+        spend.paid = price::paid(model, &spend);
+        spend.micros = (self.total_cost_usd * 1e6).round() as u64;
+        spend
+    }
+}
+
+/// Пробный запуск задачи для сравнения настроек (`bench`).
+#[derive(Debug)]
+pub struct Trial<'a> {
+    pub is: &'a Issue,
+    pub prompt: &'a str,
+    pub rule: &'a str,
+    pub model: &'a str,
+    pub effort: &'a str,
+    /// Дороже стольких долларов сессия не станет: её остановит сам Claude Code.
+    pub cap: u32,
+    /// Папка набора: в ней проверки, сессии она закрыта.
+    pub closed: &'a Path,
+    /// Вместо базы задач — папка, которой нет.
+    pub beads: &'a Path,
+}
+
+/// Чего стоил пробный запуск.
+#[derive(Debug, Clone, Copy)]
+pub struct Tried {
+    pub spend: Spend,
+    pub requests: u32,
 }
 
 /// Ответ на вопрос. Отказ модели — тоже ответ: деньги за него уже потрачены.
@@ -326,25 +397,37 @@ impl Claude {
         pace::parse(&proc::run(&self.quick(&["/usage"]))?, now)
     }
 
+    /// Делает задачу одной сессией и ждёт её конца. Флаги те же, что у сессии очереди, но без службы:
+    /// `-p` сам называет расход, а потолок держит `--max-budget-usd`.
+    pub fn attempt(&self, t: &Trial) -> Result<Tried> {
+        let mut cmd = self.launch_cmd(t.is, t.prompt, t.rule, Some(t.model), Some(t.effort), None)?;
+        // Первые три — `--bg -n имя`.
+        let cap = t.cap.to_string();
+        let head = ["-p", "--output-format", "json", "--no-session-persistence", "--max-budget-usd", &cap];
+        cmd.args.splice(..3, head.map(String::from));
+        let at = cmd.args.iter().position(|a| a == "--settings").context("нет настроек сессии")? + 1;
+        let mut settings: Value = serde_json::from_str(&cmd.args[at])?;
+        let deny = settings["permissions"]["deny"].as_array_mut().context("в настройках сессии нет запретов")?;
+        let set = t.closed.display();
+        for rule in ["Bash(bd *)".into(), "Bash(bdvr *)".into(), format!("Read(/{set}/**)"), format!("Edit(/{set}/**)")]
+        {
+            deny.push(Value::String(rule));
+        }
+        cmd.args[at] = settings.to_string();
+        self.hand_over_added(&mut cmd)?;
+        cmd.env.push(("BEADS_DIR".into(), Some(t.beads.into())));
+        cmd.timeout = TRY_TIME;
+        let a = Answer::parse(&proc::output(&cmd)?)?;
+        // Дошла до потолка — это результат: столько стоит и не сделана. Остальное — не о задаче.
+        if a.is_error && a.subtype != "error_max_budget_usd" {
+            let why = a.result.filter(|r| !r.trim().is_empty()).or(a.errors.into_iter().next());
+            bail!("сессия оборвалась: {}", why.unwrap_or(a.subtype));
+        }
+        Ok(Tried { spend: a.spend(t.model), requests: a.num_turns })
+    }
+
     /// Спрашивает модель о проекте, давая только читать.
     pub fn ask(&self, q: &Question) -> Result<Reply> {
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct Usage {
-            input_tokens: u64,
-            output_tokens: u64,
-            cache_creation_input_tokens: u64,
-            cache_read_input_tokens: u64,
-        }
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct Answer {
-            structured_output: Option<Value>,
-            total_cost_usd: f64,
-            usage: Usage,
-            result: Option<String>,
-            errors: Vec<String>,
-        }
         let mut cmd = self.quick(&[
             "--model",
             q.model,
@@ -363,22 +446,10 @@ impl Claude {
             cmd.timeout = READ_TIME;
         }
         let done = proc::fed(&cmd, Some(q.prompt.clone()))?;
-        let Ok(a) = serde_json::from_str::<Answer>(&done.out) else {
-            let line = proc::first_line(&done.err).or_else(|| proc::first_line(&done.out));
-            bail!("claude -p: {}", line.unwrap_or("непонятный ответ"));
-        };
+        let a = Answer::parse(&done)?;
+        let spend = a.spend(q.model);
         let refusal = || a.result.filter(|r| !r.trim().is_empty()).or(a.errors.into_iter().next());
         let answer = a.structured_output.ok_or_else(|| refusal().unwrap_or_else(|| "ответа нет".into()));
-        let u = a.usage;
-        let mut spend = Spend {
-            input: u.input_tokens,
-            output: u.output_tokens,
-            written: u.cache_creation_input_tokens,
-            read: u.cache_read_input_tokens,
-            ..Spend::default()
-        };
-        spend.paid = price::paid(q.model, &spend);
-        spend.micros = (a.total_cost_usd * 1e6).round() as u64;
         Ok(Reply { answer, spend })
     }
 

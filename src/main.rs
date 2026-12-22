@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
+use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::digest;
@@ -225,6 +226,31 @@ enum Command {
     /// Поля: status (ready или question), changed, verified, not_verified — списки строк, question —
     /// текст вопроса. Неверный отчёт не сохраняется, код возврата 1.
     Report { issue: String },
+    /// Сравнить модели и усилие: сделать заново одни и те же закрытые задачи в отдельных копиях
+    ///
+    /// Без --model и --effort показывает набор и два последних прогона. С ними сначала называет верхнюю
+    /// границу расхода и ничего не запускает, пока её не повторят в --agree. Засчитывают задачу её
+    /// приёмочные проверки. Ветки проекта и beads не меняются.
+    Bench {
+        /// Имя набора
+        set: String,
+        /// Положить в набор закрытые задачи, у которых есть приёмочные проверки
+        #[arg(long, num_args = 1.., value_name = "ID", conflicts_with_all = ["model", "effort"])]
+        add: Vec<String>,
+        #[arg(long, requires = "effort")]
+        model: Option<String>,
+        #[arg(long, requires = "model")]
+        effort: Option<String>,
+        /// Сколько раз делать каждую задачу, не меньше трёх
+        #[arg(long, default_value_t = bench::RUNS, value_parser = clap::value_parser!(u32).range(i64::from(bench::RUNS)..))]
+        runs: u32,
+        /// Потолок одной сессии в долларах по прайсу API
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
+        cap: u32,
+        /// Согласие на названную границу: та же сумма в долларах
+        #[arg(long, value_name = "ДОЛЛАРЫ")]
+        agree: Option<u32>,
+    },
     /// Найти плохие места в коде и завести о них до пяти отложенных задач
     ///
     /// Места ищет скрипт: длинные файлы и функции, повторы, пропущенные тесты, часто меняемые файлы.
@@ -608,6 +634,44 @@ fn run(cli: Cli) -> Result<ExitCode> {
             // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
             let main = if project.join(".git").is_file() { main_tree(&project) } else { project };
             return hand_in(&root, &main, &issue);
+        }
+        Command::Bench { set, add, model, effort, runs, cap, agree } => {
+            let board = Board::open(&root, &project)?;
+            let account = claude::account_from_env(&home);
+            let claude = Claude { account, home: home.clone(), project: project.clone(), in_place: true, marks: None };
+            let bench = Bench::open(&claude, board.dir(), &set)?;
+            if !add.is_empty() {
+                return bench_add(&bench, &board, &accept::root(&home), &add);
+            }
+            let rounds = bench.rounds()?;
+            let (Some(model), Some(effort)) = (model, effort) else {
+                let tasks = bench.tasks()?;
+                println!("в наборе {set} задач: {}", tasks.len());
+                tasks.iter().for_each(|t| println!("  {} {}", t.id, plain(&t.title)));
+                if let Some((new, old)) = rounds.split_last() {
+                    println!("{}", words::bench_table(new, old.last()));
+                }
+                return Ok(ExitCode::SUCCESS);
+            };
+            let tasks = bench.tasks()?.len();
+            ensure!(tasks > 0, "набор {set} пуст: bdvr bench {set} --add <закрытая задача>");
+            let bound = bench::bound(tasks, runs, cap, &model);
+            println!("{}", words::bench_bound(&bound, cap));
+            if agree != Some(bound.dollars) {
+                println!("{}", words::bench_agree(bound.dollars));
+                return Ok(ExitCode::from(WAITS));
+            }
+            let round = bench.run(&model, &effort, runs, cap, &|task, cell| {
+                let spend = Spend { micros: cell.micros, input: cell.tokens, ..Spend::default() };
+                // Сделанное дороже записи на доску: не записалось — прогон идёт дальше.
+                if let Err(e) = board.reviewed("замер", spend, Timestamp::now()) {
+                    eprintln!("расход не записан на доску: {e:#}");
+                }
+                let took = words::lasted(SignedDuration::from_secs(i64::try_from(cell.secs).unwrap_or_default()));
+                let end = if cell.accepted { "принята" } else { "не принята" };
+                println!("{}: {end}, {}, {took}", task.id, words::amount(&spend));
+            })?;
+            println!("{}", words::bench_table(&round, rounds.last()));
         }
         Command::Tidy { every: Some(n), .. } => {
             tidy::every(&Board::open(&root, &project)?, n)?;
@@ -1328,6 +1392,30 @@ enum Final {
     Over(Result<Whole>, Option<String>),
     /// Ревью помешал лимит или сбой: начать снова в это время.
     Later(Timestamp),
+}
+
+/// Кладёт закрытые задачи в набор для сравнения. Исходный коммит — с которого их влила очередь.
+fn bench_add(bench: &Bench, board: &Board, checks: &Path, ids: &[String]) -> Result<ExitCode> {
+    let forest = Forest::new(bd::list(&bench.claude.project)?);
+    let mut code = ExitCode::SUCCESS;
+    for id in ids {
+        let id = forest.resolve(id).with_context(|| format!("нет задачи {id}"))?;
+        let is = forest.get(id).with_context(|| format!("нет задачи {id}"))?;
+        let added = (|| {
+            ensure!(is.closed(), "{id}: ещё не сделана");
+            let spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
+            let first = spans.first().with_context(|| format!("{id}: на доске нет границ её работы"))?;
+            bench.add(is, &first.from, checks)
+        })();
+        match added {
+            Ok(n) => println!("{id}: в наборе, проверок {n}"),
+            Err(e) => {
+                println!("{}", plain(&format!("{e:#}")));
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    Ok(code)
 }
 
 /// Уборка: скрипт находит места, модель выбирает, задачи ждут человека.

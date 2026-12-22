@@ -287,6 +287,20 @@ pub fn remove(root: &Path, project: &Path, issue: &str, name: Option<&str>) -> R
     Ok(n)
 }
 
+/// Кладёт проверки в другую папку вместо прежних, с новыми отпечатками.
+pub fn copy(checks: &[Check], to: &Path, project: &Path, issue: &str) -> Result<()> {
+    remove(to, project, issue, None)?;
+    let dir = dir(to, project, issue);
+    fs::create_dir_all(&dir).with_context(|| format!("не создать {}", dir.display()))?;
+    for c in checks {
+        ensure!(!c.changed(), "{issue}: проверка {} изменена после записи", c.name);
+        let body = fs::read(&c.path).with_context(|| format!("не прочитать {}", c.path.display()))?;
+        fs::write(dir.join(format!("{}.sh", c.name)), &body)?;
+        seal(&seals(to, project, issue), &c.name, &fingerprint(&body))?;
+    }
+    Ok(())
+}
+
 /// Папка отпечатков задачи: та же раскладка, но в соседней папке, не рядом с проверками.
 fn seals(root: &Path, project: &Path, issue: &str) -> PathBuf {
     dir(&root.with_file_name(SEALS), project, issue)

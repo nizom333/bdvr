@@ -57,6 +57,17 @@ fi
 case "$*" in *spots*)
   echo tidy >> "$STAND/tidied"; cat > "$STAND/tidy-prompt"
   echo '{"structured_output":{"tasks":[{"title":"Разделить total","spots":[0],"what":"Две работы","check":"Две функции"}],"rules":[]},"total_cost_usd":0.5,"usage":{"input_tokens":1000}}'; exit;;
+*'isolated copy without beads'*)
+  printf '%s\n' "$@" > "$STAND/bench-args"; pwd >> "$STAND/bench-dirs"
+  # Настройки с переменными из .bdv/env приходят файлом.
+  for a; do case "$a" in */bdvr-env/*) cat "$a" >> "$STAND/bench-args";; esac; done
+  { git log --oneline --all; git remote; ls; echo "beads $BEADS_DIR"; } > "$STAND/bench-saw"
+  told=$(printf '%s\n' "$@" | sed -n 's/.*@"\(.*\)".*/\1/p'); cat "$told" > "$STAND/bench-told"
+  [ -e "$STAND/limit" ] && { echo '{"is_error":true,"subtype":"success","result":"You have hit your weekly limit"}'; exit 1; }
+  n=$(wc -l < "$STAND/bench-dirs")
+  # Каждый третий раз сессия говорит, что всё готово, а сама ничего не сделала.
+  [ $((n % 3)) = 0 ] || { echo done > shop-1.txt; git add -A; git -c user.name=t -c user.email=t@t commit -qm shop-1; }
+  echo "{\"result\":\"READY\",\"num_turns\":7,\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":$((n * 1000))}}"; exit;;
 *findings*)
   cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
   found='{"place":"shop-2.txt:1","what":"--минус","example":"0","ours":true},{"place":"b:1","what":"давнее","example":"1","ours":false}'
@@ -1549,4 +1560,65 @@ fn tidy_makes_put_off_tasks_and_runs_after_a_spec_only_when_turned_on() {
     }
     assert!(fs::read_to_string(s.root.join("tidy-prompt")).unwrap().contains("0. cart.rs:1"));
     assert!(text(&s.run(&["digest", "--since", "2026-01-01"])).contains("уборка: 1 тыс."));
+}
+
+#[test]
+fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
+    let s = Stand::new("bench");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","description":"Положить shop-1.txt","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API"}]"#,
+    );
+    s.file("check.sh", "[ -s shop-1.txt ] || exit 1\n");
+    let script = s.root.join("check.sh");
+    let add =
+        s.run(&["accept", "add", "shop-1", "--name", "file", "--what", "файл", "--file", script.to_str().unwrap()]);
+    assert!(add.status.success(), "{}", text(&add));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
+
+    let refused = s.run(&["bench", "small", "--add", "shop-2"]);
+    assert!(!refused.status.success() && text(&refused).contains("ещё не сделана"), "{}", text(&refused));
+    for _ in 0..2 {
+        let added = text(&s.run(&["bench", "small", "--add", "shop-1"]));
+        assert!(added.contains("shop-1: в наборе, проверок 1"), "{added}");
+    }
+    let state = |s: &Stand| (s.git(&["for-each-ref"]), s.git(&["status", "--porcelain"]), s.git(&["worktree", "list"]));
+    let tasks = || fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    let (before, listed) = (state(&s), tasks());
+    let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+    let noted = written();
+
+    let base = ["bench", "small", "--model", "haiku", "--effort", "low"];
+    let ask = s.run(&base);
+    assert!(text(&ask).contains("сессий: 3") && text(&ask).contains("--agree 6"), "{}", text(&ask));
+    let wrong = s.run(&[&base[..], &["--agree", "5"]].concat());
+    assert_eq!((ask.status.code(), wrong.status.code()), (Some(3), Some(3)));
+    assert!(!s.root.join("bench-args").exists(), "без согласия ничего не запущено");
+    assert!(!s.run(&[&base[..], &["--runs", "2"]].concat()).status.success(), "меньше трёх раз нельзя");
+
+    let agreed = [&base[..], &["--agree", "6"]].concat();
+    let out = text(&s.run(&agreed));
+    assert!(out.contains("принято 2 из 3, 6 тыс. токенов"), "{out}");
+    let again = text(&s.run(&agreed));
+    assert!(again.contains("было     2/3  2 тыс. (1 тыс.–3 тыс.)") && again.contains("токены — больше"), "{again}");
+    let shown = text(&s.run(&["bench", "small"]));
+    assert!(shown.contains("в наборе small задач: 1") && shown.contains("всего было"), "{shown}");
+
+    assert_eq!((before, listed, noted), (state(&s), tasks(), written()), "ветки и beads не тронуты");
+    let saw = fs::read_to_string(s.root.join("bench-saw")).unwrap();
+    assert!(!saw.contains("shop-1"), "готового решения в копии нет: {saw}");
+    assert!(fs::read_to_string(s.root.join("bench-told")).unwrap().contains("Положить shop-1.txt"));
+    let args = fs::read_to_string(s.root.join("bench-args")).unwrap();
+    for part in ["--max-budget-usd\n2\n", "--model\nhaiku\n", "--effort\nlow\n", "Bash(bd *)", "/bench/small/**)"] {
+        assert!(args.contains(part), "нет {part}: {args}");
+    }
+    let dirs = fs::read_to_string(s.root.join("bench-dirs")).unwrap();
+    assert!(dirs.lines().count() == 6 && dirs.lines().all(|d| !Path::new(d).exists()), "{dirs}");
+    assert!(dirs.lines().all(|d| !d.starts_with(s.root.to_str().unwrap())), "{dirs}");
+
+    s.file("limit", "");
+    let out = s.run(&agreed);
+    assert!(!out.status.success() && text(&out).contains("weekly limit"), "{}", text(&out));
 }

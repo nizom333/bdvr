@@ -3,6 +3,7 @@
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
+use crate::bench::{Bound, Range, Round, Score};
 use crate::board::{Sum, Total};
 use crate::digest::{Digest, State};
 use crate::engine::{Parked, Pause, Why, Words};
@@ -1033,6 +1034,66 @@ pub fn tidy_every(n: u32) -> String {
         1 => "уборка будет запускаться после каждой влитой спецификации".into(),
         n => format!("уборка будет запускаться после каждых {n} влитых спецификаций"),
     }
+}
+
+/// Верхняя граница сравнения.
+pub fn bench_bound(b: &Bound, cap: u32) -> String {
+    format!(
+        "сессий: {}, каждая не дороже ${cap}. Верхняя граница — ${} по прайсу API, это не больше {} токенов, если всё читать из кеша. Потолок проверяется между запросами: последним сессия может его немного перебрать",
+        b.sessions,
+        b.dollars,
+        tokens(b.tokens)
+    )
+}
+
+pub fn bench_agree(dollars: u32) -> String {
+    format!("ничего не запущено. Согласны на эту границу — та же команда с --agree {dollars}")
+}
+
+/// Прогон рядом с прошлым.
+pub fn bench_table(new: &Round, old: Option<&Round>) -> String {
+    let about = |r: &Round| format!("{} {}, {}", r.model, r.effort, clock(r.at));
+    let range = |r: &Range, say: fn(u64) -> String| format!("{} ({}–{})", say(r.median), say(r.min), say(r.max));
+    let time = |s: u64| lasted(SignedDuration::from_secs(i64::try_from(s).unwrap_or(i64::MAX)));
+    let row = |who: &str, s: &Score| {
+        format!("  {who:<8} {}/{}  {}  {}", s.accepted, s.runs, range(&s.tokens, tokens), range(&s.secs, time))
+    };
+    let mut out = vec![format!("стало: {}", about(new))];
+    out.extend(old.map(|o| format!("было:  {}", about(o))));
+    out.push("принято, токены и время: медиана (от–до)".into());
+    for task in new.tasks() {
+        out.push(task.to_owned());
+        let Some(now) = new.score(task) else { continue };
+        let was = old.and_then(|o| o.score(task));
+        out.extend(was.iter().map(|w| row("было", w)));
+        out.push(row("стало", &now));
+        if let Some(was) = was {
+            let said = |what: &str, a: &Range, b: &Range| match a.meets(b) {
+                true => format!("{what} — в пределах разброса"),
+                false if b.median < a.median => format!("{what} — меньше"),
+                false => format!("{what} — больше"),
+            };
+            out.push(format!(
+                "  {}, {}",
+                said("токены", &was.tokens, &now.tokens),
+                said("время", &was.secs, &now.secs)
+            ));
+        }
+    }
+    let whole = |r: &Round| {
+        let sum = |of: fn(&crate::bench::Cell) -> u64| r.cells.iter().map(of).sum::<u64>();
+        let accepted = r.cells.iter().filter(|c| c.accepted).count();
+        format!(
+            "принято {accepted} из {}, {} токенов, {} ({})",
+            r.cells.len(),
+            tokens(sum(|c| c.tokens)),
+            time(sum(|c| c.secs)),
+            money(sum(|c| c.micros))
+        )
+    };
+    out.extend(old.map(|o| format!("всего было:  {}", whole(o))));
+    out.push(format!("всего стало: {}", whole(new)));
+    out.join("\n")
 }
 
 /// Описание отложенной задачи о давнем дефекте, который ревью нашло по дороге.

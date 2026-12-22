@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accept;
 use crate::setup::SKILLS;
+use crate::work::INERT;
 
 /// Сколько секунд ждать отметку о конце хода: это запись одного маленького файла.
 const STOP_SECONDS: u32 = 10;
@@ -142,7 +143,7 @@ fn has_skills(project: &Path) -> bool {
     }
     // Скиллы из вложенных папок Claude Code подхватывает, когда сессия работает с их файлами.
     let nested = [":(glob)*/**/.claude/skills/*/SKILL.md", ":(glob)*/**/.claude/commands/**/*.md"];
-    let listed = Command::new("git").arg("-C").arg(project).args(["ls-files", "--"]).args(nested).output();
+    let listed = Command::new("git").args(INERT).arg("-C").arg(project).args(["ls-files", "--"]).args(nested).output();
     listed.is_ok_and(|out| !out.stdout.is_empty())
 }
 

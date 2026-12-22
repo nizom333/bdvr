@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::environ;
 use crate::proc::{self, Cmd};
+use crate::work::INERT;
 
 const ONE: Duration = Duration::from_secs(5 * 60);
 
@@ -366,7 +367,7 @@ fn untracked(at: &Path) -> Vec<String> {
 fn git(at: &Path, args: &[&str]) -> Result<String> {
     proc::run(&Cmd {
         program: "git".into(),
-        args: args.iter().map(ToString::to_string).collect(),
+        args: INERT.iter().chain(args).map(ToString::to_string).collect(),
         only: None,
         env: Vec::new(),
         dir: at.to_owned(),

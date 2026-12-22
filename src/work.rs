@@ -699,10 +699,7 @@ impl Work {
     }
 
     fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
-        // Папка `.git/hooks` общая для всех копий и не попадает ни в один diff: положенное туда
-        // сессией выполнила бы сама очередь. `core.fsmonitor` из `.git/config` — такая же команда.
-        let inert = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
-        self.exec(at, &[&inert, args].concat())
+        self.exec(at, &[&INERT, args].concat())
     }
 
     /// git как есть: с хуками и настройками человека.
@@ -718,6 +715,11 @@ impl Work {
         })
     }
 }
+
+/// Флаги для каждого вызова git самой программой. Папка `.git/hooks` общая для всех копий и не
+/// попадает ни в один diff: положенное туда сессией выполнила бы сама очередь. `core.fsmonitor` из
+/// `.git/config` — такая же команда, её запускает даже `git ls-files`.
+pub(crate) const INERT: [&str; 4] = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 
 /// Отпечатки того, что git выполняет на компьютере человека и чего нет ни в одном diff: файлов
 /// `.git/hooks` и `.git/config` основного репозитория, а ещё папки из `core.hooksPath`.

@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
+use crate::work::INERT;
+
 /// Больше строк в начале контекста — инструкции выполняются хуже и стоят дороже: так в
 /// документации Claude Code.
 pub const MAX_LINES: usize = 200;
@@ -488,7 +490,13 @@ fn litter(project: &Path) -> Vec<&'static str> {
 /// Что напечатал git; `None` — не запустился или это не репозиторий.
 fn listed(project: &Path, args: &[&str], input: &str) -> Option<String> {
     let mut git = Command::new("git");
-    git.arg("-C").arg(project).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    git.args(INERT)
+        .arg("-C")
+        .arg(project)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     let mut child = git.spawn().ok()?;
     let mut to = child.stdin.take()?;
     let input = input.to_owned();
@@ -502,7 +510,7 @@ fn listed(project: &Path, args: &[&str], input: &str) -> Option<String> {
 
 fn git(project: &Path, args: &[&str]) -> bool {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(project).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(INERT).arg("-C").arg(project).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     cmd.status().is_ok_and(|s| s.success())
 }
 

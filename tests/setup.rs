@@ -319,3 +319,34 @@ fn folders_that_tools_leave_behind_must_be_ignored() {
         assert_eq!(project(files), None, "{files:?}");
     }
 }
+
+/// Сессия может вписать команду в общий `.git/config`: git запустил бы её от имени очереди.
+#[test]
+fn a_command_planted_in_git_config_does_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).status().unwrap().success());
+    };
+    write(dir.path(), "a.py", "");
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    let hit = dir.path().join("hit");
+    write(dir.path(), "planted", &format!("#!/bin/sh\ntouch '{}'\n", hit.display()));
+    let planted = dir.path().join("planted");
+    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&["config", "core.fsmonitor", planted.to_str().unwrap()]);
+    git(&["ls-files"]);
+    assert!(hit.exists(), "без защиты git её запускает: иначе проверка ниже пуста");
+
+    let calls: [(&str, &dyn Fn()); 3] = [
+        ("setup", &|| drop(setup::check(dir.path()))),
+        ("light", &|| _ = bdvr::light::tools(dir.path(), "/bdvr-implement a-1")),
+        ("places", &|| drop(bdvr::places::git(dir.path(), &["ls-files"]))),
+    ];
+    for (name, call) in calls {
+        let _ = std::fs::remove_file(&hit);
+        call();
+        assert!(!hit.exists(), "{name}: команда из .git/config выполнена");
+    }
+}

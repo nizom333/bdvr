@@ -97,10 +97,10 @@ const KEYS: &[&str] = &[
 ];
 
 /// Приёмочные проверки пишет человек или сессия без задачи: своей проверке сессия задачи не судья.
-/// Папку этих проверок закрывают правила Read и Edit ниже.
+/// Папку этих проверок закрывают правила Read и Edit ниже. Звёздочка сразу за `-C` — и для `-C.`.
 const JUDGE: &[&str] = &[
     "Bash(bdvr accept *)",
-    "Bash(bdvr -C * accept *)",
+    "Bash(bdvr -C* accept *)",
     "Bash(bdvr --project * accept *)",
     "Bash(bdvr --project=* accept *)",
 ];
@@ -395,7 +395,8 @@ mod tests {
             "Read(~/.docker/config.json)",
             "Read(~/.npmrc)",
             "Bash(bdvr accept *)",
-            "Bash(bdvr -C * accept *)",
+            // Со слитной папкой тоже: `bdvr -C. accept`.
+            "Bash(bdvr -C* accept *)",
             "Read(//s/bdvr/accept/**)",
             "Edit(//s/bdvr/accept/**)",
             "Edit(//s/bdvr/accept-seals/**)",

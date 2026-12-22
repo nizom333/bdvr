@@ -47,6 +47,9 @@ pub fn named(tail: &str) -> Vec<String> {
 }
 
 fn names_failure(line: &str) -> bool {
+    if names_success(line) {
+        return false;
+    }
     // PHPUnit: «1) Tests\Cart::testSum».
     let numbered = line.split_once(") ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
     if line.starts_with(MARKS) {
@@ -54,6 +57,17 @@ fn names_failure(line: &str) -> bool {
     }
     let low = line.to_lowercase();
     (numbered || FAILS.iter().any(|f| low.contains(f))) && line.split_whitespace().any(is_name)
+}
+
+/// Строка о прошедшем или пропущенном: «error» в ней — часть имени теста или файла.
+fn names_success(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let (first, second) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    // cargo, TAP и go, Jest и Vitest, pytest; «Running» — cargo называет файл тестов до запуска.
+    matches!(first, "ok" | "PASS" | "PASSED" | "SKIPPED" | "✓" | "✔" | "Running")
+        || matches!(second, "PASS:" | "SKIP:" | "PASSED" | "SKIPPED")
+        || line.ends_with("... ok")
+        || line.contains("... ignored")
 }
 
 /// Похоже ли слово на имя теста или путь к нему, а не на обычное слово.
@@ -111,4 +125,32 @@ fn key(tail: &str, line: &str) -> String {
 /// Запись доски: какая задача заведена об этой строке.
 pub fn note(key: &str) -> String {
     format!("unstable {key}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::named;
+
+    #[test]
+    fn a_line_about_what_passed_is_not_a_failure() {
+        for line in [
+            "test cart::returns_error_on_empty ... ok",
+            "test cart::fails_on_error - should panic ... ok",
+            "test cart::error_on_slow_disk ... ignored, slow",
+            "tests/cart.py::test_error PASSED [ 50%]",
+            "PASSED tests/cart.py::test_error",
+            "--- PASS: TestParseError/empty_input (0.00s)",
+            "ok  \texample.com/shop/errors_util\t0.2s",
+            "ok 1 - parse_error is reported",
+            "PASS src/errorBoundary.test.tsx",
+            "✓ src/parse_error.test.ts (3 tests)",
+            "✔ Returns error_code",
+            "Running tests/error_pages.rs (target/debug/deps/error_pages-1a2b)",
+        ] {
+            assert!(named(line).is_empty(), "{line}");
+        }
+        for line in ["test mail::sends_once ... FAILED", "FAILED tests/cart.py::test_sum - assert PASSED == ok"] {
+            assert_eq!(named(line).len(), 1, "{line}");
+        }
+    }
 }

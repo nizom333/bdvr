@@ -333,6 +333,9 @@ fn names_why_merged_tasks_were_returned_and_first_tries_by_model() {
     // Рядом с мигающим тестом упал настоящий: это вина задачи.
     task("t-8", "sonnet", vec![], vec![back(check(Some(1), &format!("{flaky}\n{red}")))]);
     task("t-9", "opus", vec![], vec![]);
+    // Прошедший тест с «error» в имени — не падение: вернул задачу всё тот же мигающий.
+    let passed = format!("test cart::returns_error_on_empty ... ok\n{flaky}");
+    task("t-10", "haiku", vec![], vec![back(check(Some(1), &passed))]);
 
     let returns = summary::returns(&b).unwrap();
     let of: Vec<_> = returns.iter().map(|r| (r.reason, r.fault, r.tasks.join(" "))).collect();
@@ -345,7 +348,7 @@ fn names_why_merged_tasks_were_returned_and_first_tries_by_model() {
             (Reason::Uncommitted, true, "t-3".into()),
             (Reason::NoReady, true, "t-3".into()),
             (Reason::Review, true, "t-4".into()),
-            (Reason::Flaky, false, "t-7".into()),
+            (Reason::Flaky, false, "t-10 t-7".into()),
             (Reason::Busy, false, "t-5 t-6".into()),
         ]
     );
@@ -369,7 +372,7 @@ fn names_why_merged_tasks_were_returned_and_first_tries_by_model() {
     // Семь задач: t-5, t-6, t-7 и t-9 с первого раза.
     assert_eq!(row("opus"), ["opus", "7", "4", "(57%)"]);
     assert_eq!(row("sonnet"), ["sonnet", "2", "0"], "меньше пяти задач — без процента");
-    assert_eq!(summary::by_level(&b).unwrap().iter().map(|r| r.first_try).sum::<usize>(), 4);
+    assert_eq!(summary::by_level(&b).unwrap().iter().map(|r| r.first_try).sum::<usize>(), 5);
 }
 
 fn parked(issue: &str, since: Timestamp) -> Parked {

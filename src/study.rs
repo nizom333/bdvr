@@ -165,6 +165,13 @@ fn statements(command: &str) -> Vec<String> {
         }
         let mut chars = line.chars().peekable();
         while let Some(c) = chars.next() {
+            // Экранированный знак не открывает и не закрывает кавычку и команды не делит; в
+            // одинарных кавычках `\` — обычный знак.
+            if c == '\\' && quote != Some('\'') {
+                current.push(c);
+                current.extend(chars.next());
+                continue;
+            }
             let redirect = c == '&' && (current.ends_with(['>', '<']) || chars.peek() == Some(&'>'));
             match (quote, c) {
                 (Some(q), _) if c == q => quote = None,
@@ -195,9 +202,8 @@ fn statements(command: &str) -> Vec<String> {
 
 /// Назначение одной команды по таблице [`BASH`].
 fn program(statement: &str) -> Purpose {
-    let words: Vec<&str> = statement
-        .split_whitespace()
-        .map(|w| w.trim_start_matches(['(', '{']))
+    let mut all = statement.split_whitespace().peekable();
+    let words: Vec<&str> = std::iter::from_fn(|| all.next().map(|w| bare(w, all.peek().is_none())))
         .skip_while(|w| {
             let assigned = w.split_once('=').is_some_and(|(name, _)| !name.contains('/'));
             w.is_empty() || assigned || BEFORE.contains(w) || w.starts_with(|c: char| c.is_ascii_digit())
@@ -212,6 +218,20 @@ fn program(statement: &str) -> Purpose {
                 && start.zip(words.iter().skip(1).map(Some).chain(std::iter::repeat(None))).all(|(a, b)| b == Some(&a))
         })
         .map_or(Purpose::Other, |(_, p)| *p)
+}
+
+/// Слово без скобок подоболочки и подстановки: в `имя=$(программа)` и `test)` нужны программа и
+/// `test`. `last` — после слова в команде ничего нет.
+fn bare(word: &str, last: bool) -> &str {
+    let word = match word.split_once("$(") {
+        // `A=$(pwd) make` — присваивание перед командой: оно закрыто в самом слове, и программа дальше.
+        Some((before, inner)) if last || !inner.ends_with([')', '"']) => {
+            let before = before.trim_start_matches('"');
+            if before.is_empty() || before.trim_end_matches('"').ends_with('=') { inner } else { word }
+        }
+        _ => word,
+    };
+    word.trim_start_matches(['(', '{']).trim_end_matches([')', '"'])
 }
 
 /// Слово, которым кончается тело heredoc, начатого в этой строке.
@@ -442,6 +462,14 @@ mod tests {
             ("docker compose up -d", Other),
             ("python3 script.py", Other),
             ("", Other),
+            ("bd comments add x \"run \\\"a; make check\\\"\"", Git),
+            (r"grep -rn 'don'\''t' src", Search),
+            (r"echo a\; make check", Other),
+            ("out=$(make check 2>&1); echo \"$out\" | tail -5", Test),
+            ("out=\"$(npm test)\"", Test),
+            ("(cd web && npm test)", Test),
+            ("files=$(ls)", Search),
+            ("ROOT=$(pwd) make check", Test),
         ] {
             assert_eq!(purpose("Bash", command), expected, "{command}");
         }

@@ -1525,6 +1525,9 @@ fn folders_and_names_are_not_files_and_one_place_ignores_files() {
     let mut e = engine();
     assert_eq!(fill(&mut e, &view(&f, t(1), 1)), ["a"]);
     assert!(e.clashes(&view(&f, t(2), 1)).is_empty());
+    // Управляющие знаки из описания в терминал не попадают: это не путь.
+    let esc = looking("`\u{1b}[2J.rs`", "`\u{1b}[2J.rs`", "`c.rs`");
+    assert_eq!(fill(&mut engine(), &view(&esc, t(1), 3)), ["a", "b", "c"]);
     // Показ без очереди: идёт первая, остальные ждут её.
     let set = f.set(&Target::Group("rel".into())).unwrap();
     assert_eq!(f.clashes(&set).get("c"), Some(&Hold::SharedFile("a".into(), "x.rs".into())));

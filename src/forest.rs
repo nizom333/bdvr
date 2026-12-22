@@ -420,7 +420,8 @@ fn file(quoted: &str) -> Option<String> {
     let (stem, extension) = name.rsplit_once('.')?;
     let letters = extension.chars().any(|c| c.is_ascii_alphabetic());
     let plain = extension.chars().all(|c| c.is_ascii_alphanumeric());
-    (!stem.is_empty() && letters && plain && !path.contains(char::is_whitespace)).then(|| path.to_owned())
+    (!stem.is_empty() && letters && plain && !path.contains(|c: char| c.is_whitespace() || c.is_control()))
+        .then(|| path.to_owned())
 }
 
 /// Ключ для порядка ID: числа сравниваются как числа, «213.1.2» раньше «213.1.10».

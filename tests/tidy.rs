@@ -168,3 +168,14 @@ fn it_runs_by_itself_only_when_a_person_turned_it_on() {
     tidy::every(&board, 0).unwrap();
     assert!(!due());
 }
+
+#[test]
+fn a_file_made_of_function_words_is_scanned_quickly() {
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    put(dir.path(), "a.rs", &"{ fn x\n".repeat(140_000));
+    git(dir.path(), &["add", "."]);
+    let since = std::time::Instant::now();
+    tidy::scan(dir.path());
+    assert!(since.elapsed().as_secs() < 20, "{:?}", since.elapsed());
+}

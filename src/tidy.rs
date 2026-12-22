@@ -211,28 +211,30 @@ fn ours(path: &str) -> bool {
 /// Функции, у которых есть слово-начало: имя, строка и длина. Конец виден по отступу — так
 /// обходимся без разбора каждого языка; функция без такого слова (стрелка в JS) не находится.
 fn functions(text: &str) -> Vec<(String, usize, usize)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let indent = |l: &str| l.len() - l.trim_start().len();
-    let mut out = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        let Some(name) = function(line) else { continue };
-        let mut end = lines.len();
-        for (j, next) in lines.iter().enumerate().skip(i + 1) {
-            let body = next.trim_start();
-            if body.is_empty() || indent(next) > indent(line) {
-                continue;
-            }
-            if body.starts_with('}') || body == "end" {
-                end = j + 1;
-                break;
-            }
-            // Заголовок в несколько строк: `) -> T {`, `where`, скобка на своей строке.
-            if !body.starts_with([')', '{']) && !body.starts_with("where") {
-                end = j;
-                break;
-            }
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    // Ещё не закрытые: отступ и место в `out`. Отступы растут, поэтому файл проходится один раз.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut total = 0;
+    for (i, line) in text.lines().enumerate() {
+        total = i + 1;
+        let body = line.trim_start();
+        // Заголовок в несколько строк: `) -> T {`, `where`, скобка на своей строке.
+        if body.is_empty() || body.starts_with([')', '{']) || body.starts_with("where") {
+            continue;
         }
-        out.push((name, i + 1, end - i));
+        let indent = line.len() - body.len();
+        let own = usize::from(body.starts_with('}') || body == "end");
+        while let Some(&(_, at)) = open.last().filter(|(outer, _)| *outer >= indent) {
+            out[at].2 = i + own + 1 - out[at].1;
+            open.pop();
+        }
+        if let Some(name) = function(body) {
+            open.push((indent, out.len()));
+            out.push((name, i + 1, 0));
+        }
+    }
+    for (_, at) in open {
+        out[at].2 = total + 1 - out[at].1;
     }
     out
 }

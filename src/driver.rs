@@ -824,8 +824,16 @@ impl Eyes {
         for row in ready {
             let Some(is) = self.forest.get(&row.id) else { continue };
             // Задаче с сессией, без критериев или уже отложенной новой сессии сейчас не будет.
+            // Задачу человека очередь не берёт, поэтому оценивать её незачем: оценщик на ней ошибётся.
+            let person = is.labels.iter().any(|l| l == crate::model::HUMAN_LABEL);
             let starts = || !queue.jobs.iter().any(|j| j.issue == row.id) && !later.contains(&row.id);
-            if by_model && queue.pause.is_none() && starts() && !rate::unspecified(is) && world.model(is).is_none() {
+            if by_model
+                && queue.pause.is_none()
+                && starts()
+                && !person
+                && !rate::unspecified(is)
+                && world.model(is).is_none()
+            {
                 world.size(is);
             }
             let limits = self.limits.of_model(world.model(is).as_deref());

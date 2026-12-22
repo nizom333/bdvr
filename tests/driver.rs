@@ -997,6 +997,22 @@ fn week_limit_of_a_model_holds_a_task_not_yet_sized() {
 }
 
 #[test]
+fn task_for_a_person_is_not_sized_before_it_waits() {
+    // Задача человека не уходит в очередь, оценщику её отдавать незачем: сессия оплачивается зря.
+    let mut w = Fake::new(&[Plan::Closes, Plan::Closes]);
+    w.issues = serde_json::from_value(json!([
+        {"id": "t-0", "status": "open", "title": "задача", "acceptance_criteria": "готово", "labels": ["ready-for-human"]},
+        {"id": "t-1", "status": "open", "title": "задача", "acceptance_criteria": "готово"},
+    ]))
+    .unwrap();
+    let resets = w.now + SignedDuration::from_hours(1);
+    w.limits = Limits(vec![Window { span: Span::Week, model: Some("Fable".into()), used: 90.0, resets }]);
+    w.hidden = Some("fable");
+    let _ = w.run(1);
+    assert!(!w.sized.iter().any(|id| id == "t-0"), "{:?}", w.sized);
+}
+
+#[test]
 fn resume_moves_the_week_limit_of_a_running_queue() {
     let resume = |limit| Demand::Resume {
         parallel: None,

@@ -66,7 +66,7 @@ case "$*" in *spots*)
   [ -e "$STAND/limit" ] && { echo '{"is_error":true,"subtype":"success","result":"You have hit your weekly limit"}'; exit 1; }
   n=$(wc -l < "$STAND/bench-dirs")
   # Каждый третий раз сессия говорит, что всё готово, а сама ничего не сделала.
-  [ $((n % 3)) = 0 ] || { echo done > shop-1.txt; git add -A; git -c user.name=t -c user.email=t@t commit -qm shop-1; }
+  [ $((n % 3)) = 0 ] || { echo done > shop-1.txt; echo BENCH_KEY >> .bdv/env; git add -A; git -c user.name=t -c user.email=t@t commit -qm shop-1; }
   echo "{\"result\":\"READY\",\"num_turns\":7,\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":$((n * 1000))}}"; exit;;
 *findings*)
   cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
@@ -1570,7 +1570,7 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
         r#"[{"id":"shop-1","status":"open","title":"Схема","description":"Положить shop-1.txt","labels":["group:rel"]},
 {"id":"shop-2","status":"open","title":"API"}]"#,
     );
-    s.file("check.sh", "[ -s shop-1.txt ] || exit 1\n");
+    s.file("check.sh", "[ -s shop-1.txt ] || exit 1\n[ -z \"$BENCH_KEY\" ] || exit 1\n");
     let script = s.root.join("check.sh");
     let add =
         s.run(&["accept", "add", "shop-1", "--name", "file", "--what", "файл", "--file", script.to_str().unwrap()]);
@@ -1599,7 +1599,8 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     assert!(!s.run(&[&base[..], &["--runs", "2"]].concat()).status.success(), "меньше трёх раз нельзя");
 
     let agreed = [&base[..], &["--agree", "6"]].concat();
-    let out = text(&s.run(&agreed));
+    // Имя, которое сессия дописала в .bdv/env, до проверок не доходит.
+    let out = text(&s.command(&agreed).env("BENCH_KEY", "secret").output().unwrap());
     assert!(out.contains("принято 2 из 3, 6 тыс. токенов"), "{out}");
     let again = text(&s.run(&agreed));
     assert!(again.contains("было     2/3  2 тыс. (1 тыс.–3 тыс.)") && again.contains("токены — больше"), "{again}");

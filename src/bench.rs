@@ -167,7 +167,11 @@ impl<'a> Bench<'a> {
         let task = Task { id: is.id.clone(), title: is.title.clone(), text: text.join("\n\n"), from: from.to_owned() };
         let place = Place::new(&self.dir)?;
         clone(project, from, &place.copy())?;
-        ensure!(!self.accepted(&task, &place)?, "{}: проверки проходят и без её кода, засчитывать нечем", is.id);
+        ensure!(
+            !self.accepted(&task, &place, &environ::added(&place.copy()))?,
+            "{}: проверки проходят и без её кода, засчитывать нечем",
+            is.id
+        );
         write(&self.dir.join("tasks").join(format!("{}.json", rules::task_branch(&is.id))), &task)?;
         Ok(found.len())
     }
@@ -194,6 +198,8 @@ impl<'a> Bench<'a> {
         let place = Place::new(&self.dir)?;
         let copy = place.copy();
         clone(&self.claude.project, &task.from, &copy)?;
+        // До сессии: дописав имя в `.bdv/env`, она открыла бы своему коду в проверке чужой ключ.
+        let added = environ::added(&copy);
         // Файлом, а не в сообщении: иначе текст задачи прошёл бы через подстановки скилла.
         let told = place.0.join("task.md");
         fs::write(&told, format!("# {}: {}\n\n{}\n", task.id, task.title, task.text))?;
@@ -219,7 +225,7 @@ impl<'a> Bench<'a> {
         let secs = since.elapsed().as_secs();
         Ok(Cell {
             task: task.id.clone(),
-            accepted: self.accepted(task, &place)?,
+            accepted: self.accepted(task, &place, &added)?,
             tokens: tried.spend.tokens(),
             micros: tried.spend.micros,
             secs,
@@ -228,7 +234,7 @@ impl<'a> Bench<'a> {
     }
 
     /// Проходят ли все проверки задачи в её копии.
-    fn accepted(&self, task: &Task, place: &Place) -> Result<bool> {
+    fn accepted(&self, task: &Task, place: &Place, added: &[String]) -> Result<bool> {
         let copy = place.copy();
         let checks = accept::list(&self.accept(), &self.claude.project, &task.id)?;
         ensure!(!checks.is_empty(), "{}: проверки набора пропали", task.id);
@@ -236,7 +242,7 @@ impl<'a> Bench<'a> {
         let mut all = true;
         for c in checks {
             let log = place.0.join(format!("accept-{}.log", c.name));
-            match c.run(&copy, &environ::added(&copy), &env, &log, false)? {
+            match c.run(&copy, added, &env, &log, false)? {
                 Answer::Works => {}
                 Answer::Missing => all = false,
                 // Стенд не поднялся — это не ошибка модели.

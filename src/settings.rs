@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value as Json};
 
-use crate::{rate, review, words};
+use crate::{rate, review, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
 pub const PROJECT: &str = ".bdv/config.json";
@@ -19,6 +19,7 @@ pub enum Section {
     Advisor,
     Rate,
     Review,
+    Ui,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +316,34 @@ pub const TABLE: &[Entry] = &[
         kind: Kind::Dollars,
         default: Value::Int(review::BUDGET),
         only_stronger: true,
+    },
+    Entry {
+        key: "ui.theme",
+        section: Section::Ui,
+        kind: Kind::Choice(theme::NAMES),
+        default: Value::Text(Cow::Borrowed("terminal")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "ui.card",
+        section: Section::Ui,
+        kind: Kind::Choice(&["right", "bottom"]),
+        default: Value::Text(Cow::Borrowed("right")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "ui.list_width",
+        section: Section::Ui,
+        kind: Kind::Int { min: 20, max: 80 },
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: "ui.open",
+        section: Section::Ui,
+        kind: Kind::Choice(&["tab", "here"]),
+        default: Value::Text(Cow::Borrowed("here")),
+        only_stronger: false,
     },
 ];
 

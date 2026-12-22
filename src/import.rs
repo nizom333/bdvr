@@ -90,6 +90,8 @@ fn moved(from: &str, json: &Json) -> Moved {
     };
     match from {
         "ui.parallel" => word("queue.parallel", json),
+        "ui.theme" | "ui.card" | "ui.open" => word(from, json),
+        "ui.tree" => word("ui.list_width", json),
         "ui.queue" => flag("queue.ask", "ask", "auto"),
         "ui.rate" => flag("rate.enabled", "auto", "off"),
         "agent.queue_command" => {

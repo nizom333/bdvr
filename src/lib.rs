@@ -44,6 +44,8 @@ pub mod setup;
 pub mod stop;
 pub mod study;
 pub mod summary;
+pub mod tab;
+pub mod theme;
 pub mod tidy;
 pub mod tree;
 pub mod words;

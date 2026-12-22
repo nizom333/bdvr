@@ -1388,6 +1388,7 @@ pub fn section(section: Section) -> &'static str {
         Section::Advisor => "Советник",
         Section::Rate => "Оценка",
         Section::Review => "Ревью",
+        Section::Ui => "Экран",
     }
 }
 
@@ -1422,6 +1423,10 @@ pub fn setting_help(key: &str) -> &'static str {
         "review.effort" => "усилие полного ревью; проект может только выше",
         "review.rounds" => "кругов «ревью — исправление», 1–3; проект может только больше",
         "review.budget" => "верхний предел одного ревью, $; проект может только выше",
+        "ui.theme" => "цвета экрана; terminal — цвета самого терминала",
+        "ui.card" => "где карточка задачи: right — справа от списка, bottom — под ним",
+        "ui.list_width" => "ширина списка в процентах экрана, когда карточка справа; не задана — по месту",
+        "ui.open" => "сессия по o: tab — новой вкладкой (tmux, Herdr), here — поверх bdvr",
         _ => "",
     }
 }
@@ -1461,6 +1466,10 @@ pub fn setting_title(key: &str) -> &'static str {
         "review.effort" => "Усилие ревью",
         "review.rounds" => "Кругов ревью",
         "review.budget" => "Потолок ревью, $",
+        "ui.theme" => "Тема",
+        "ui.card" => "Карточка",
+        "ui.list_width" => "Ширина списка, %",
+        "ui.open" => "Открывать сессию",
         _ => "",
     }
 }

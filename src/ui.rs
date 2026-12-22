@@ -17,8 +17,9 @@ use bdvr::prefs;
 use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::settings::{self, Value};
+use bdvr::tab;
 use bdvr::tree;
-use bdvr::{accept, bd, config, work};
+use bdvr::{accept, bd, config, proc, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
@@ -48,12 +49,17 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
         marks: None,
     };
     let shot = Shared::default();
+    see(&shot).tabs = tab::command(env, None, project, "").is_some();
     watch_board(Arc::clone(&shot), Board::open(root, project)?, claude.clone());
     let tasks = Tasks { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
     watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
     let mut app = App { project: project.to_owned(), board, claude, shot, ui: Ui::default() };
     ratatui::run(|terminal| app.run(terminal))
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 fn see(shot: &Shared) -> MutexGuard<'_, Shot> {
@@ -267,6 +273,7 @@ impl App {
                 Ok(refused.map_or_else(|| "очередь идёт в фоне".into(), |(_, said)| said))
             }
             Action::Drop { issue } => Ok(format!("{issue}: {}", drop_task(&self.board, &issue)?)),
+            Action::Open { session } if see(&self.shot).opens_tab() => self.open_tab(&session),
             Action::Open { session } => self.open(&session, terminal),
             Action::Run { epic } => self.start("--epic", &epic),
             Action::RunGroup { group } => self.start("--group", &group),
@@ -320,6 +327,14 @@ impl App {
         } else {
             "записано; чтобы очередь это сделала — p".into()
         })
+    }
+
+    /// Открывает сессию новой вкладкой: экран остаётся в своей.
+    fn open_tab(&self, session: &str) -> Result<String> {
+        let account = self.claude.account.as_deref();
+        let cmd = tab::command(env, account, &self.project, session).context("терминал не умеет вкладки")?;
+        proc::run(&cmd).context("вкладка не открылась")?;
+        Ok(format!("сессия {session} открыта новой вкладкой"))
     }
 
     /// Отдаёт терминал самой сессии. Ctrl+Z возвращает сюда, а стрелка влево — в список агентов

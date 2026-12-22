@@ -28,7 +28,8 @@ use crate::page;
 use crate::prefs::{self, Prefs};
 use crate::rate::{self, Level};
 use crate::report::Report;
-use crate::settings::{Layer, Value};
+use crate::settings::{self, Layer, Value};
+use crate::theme::{self, BAD, HEAD, OK, WARN, WORK};
 use crate::tree::{self, Node, View};
 use crate::words::{self, dollars};
 
@@ -50,6 +51,8 @@ const PAGE: u16 = 10;
 /// Всё, что видно сейчас.
 #[derive(Default)]
 pub struct Shot {
+    /// Умеет ли терминал экрана открыть вкладку.
+    pub tabs: bool,
     pub now: Timestamp,
     /// Начало сегодняшнего дня.
     pub today: Timestamp,
@@ -114,11 +117,11 @@ impl Group {
 
     fn mark(self) -> Span<'static> {
         match self {
-            Self::Waits | Self::Yours => "●".fg(Color::Yellow),
-            Self::Works => "●".fg(Color::Cyan),
+            Self::Waits | Self::Yours => "●".fg(WARN),
+            Self::Works => "●".fg(WORK),
             Self::Next | Self::Later => "○".into(),
             Self::Dropped => "×".dim(),
-            Self::Done => "✓".fg(Color::Green),
+            Self::Done => "✓".fg(OK),
         }
     }
 }
@@ -205,6 +208,16 @@ impl Shot {
     }
 
     /// Задачи очереди, а без неё — всего проекта.
+    /// Откроется ли сессия новой вкладкой.
+    pub fn opens_tab(&self) -> bool {
+        self.tabs && self.setting("ui.open").text() == Some("tab")
+    }
+
+    /// Действующее значение настройки из файлов человека и проекта.
+    pub fn setting(&self, key: &str) -> Value {
+        settings::find(key).map_or(Value::Unset, |e| settings::resolve(e, &self.files).0)
+    }
+
     fn set(&self) -> Option<Set> {
         let target = self.queue.as_ref().map_or(&Target::Project, |q| &q.target);
         self.forest.as_ref()?.set(target)
@@ -570,6 +583,22 @@ fn reads_up(shot: &Shot, row: &Row) -> bool {
 }
 
 pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
+    paint(f, shot, ui);
+    theme::paint(f.buffer_mut(), shot.setting("ui.theme").text().unwrap_or_default());
+}
+
+/// Список и карточка задачи: рядом или друг под другом, как велят `ui.card` и `ui.list_width`.
+/// `auto` — ширина списка, пока её не задали.
+fn split(area: Rect, shot: &Shot, auto: u16) -> [Rect; 2] {
+    if shot.setting("ui.card").text() == Some("bottom") {
+        return Layout::vertical([Constraint::Percentage(40), Constraint::Fill(1)]).areas(area);
+    }
+    let percent = shot.setting("ui.list_width").int().and_then(|n| u16::try_from(n).ok());
+    let side = percent.map_or(auto, |p| area.width.saturating_mul(p) / 100);
+    Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(area)
+}
+
+fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     let rows = shot.rows();
     let [main, news, keys, status] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)])
@@ -585,8 +614,7 @@ pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
         f.render_widget(status_line(shot), status);
         return;
     }
-    let side = (main.width * 2 / 5).min(44);
-    let [side, body] = Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(main);
+    let [side, body] = split(main, shot, (main.width * 2 / 5).min(44));
     let current = ui.current(&rows).cloned();
     draw_side(f, side, shot, &rows, current.as_ref());
     match &current {
@@ -646,12 +674,12 @@ fn same_prefix(ids: &[&str]) -> usize {
 /// Значок задачи в дереве: что с ней сейчас для очереди.
 fn hold_mark(hold: Option<&Hold>) -> Span<'static> {
     match hold {
-        None => "▶".fg(Color::Green),
-        Some(Hold::Closed) => "✓".fg(Color::Green),
-        Some(Hold::Working) => "●".fg(Color::Cyan),
+        None => "▶".fg(OK),
+        Some(Hold::Closed) => "✓".fg(OK),
+        Some(Hold::Working) => "●".fg(WORK),
         Some(Hold::Deferred(_)) => "‖".dim(),
-        Some(Hold::Waits(_) | Hold::ParentWaits(..) | Hold::SharedFile(..)) => "⊘".fg(Color::Yellow),
-        Some(Hold::Human) => "◆".fg(Color::Yellow),
+        Some(Hold::Waits(_) | Hold::ParentWaits(..) | Hold::SharedFile(..)) => "⊘".fg(WARN),
+        Some(Hold::Human) => "◆".fg(WARN),
         Some(Hold::Container) => "○".into(),
         Some(Hold::Status) => "?".dim(),
     }
@@ -665,15 +693,14 @@ fn badges(is: &Issue) -> Vec<Span<'static>> {
         Some(Level::Hard) => "█",
         None => " ",
     };
-    let risk = if rate::risky(is) { "!".fg(Color::Red) } else { " ".into() };
+    let risk = if rate::risky(is) { "!".fg(BAD) } else { " ".into() };
     vec![format!(" P{}", is.priority).dim(), " ".into(), level.dim(), risk]
 }
 
 fn draw_tree(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui) {
     let Some(forest) = &shot.forest else { return draw_empty(f, area, shot) };
     let nodes = tree::rows(forest, &ui.tree);
-    let side = (area.width / 2).min(72);
-    let [side, body] = Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(area);
+    let [side, body] = split(area, shot, (area.width / 2).min(72));
     let at = ui.looking(&nodes);
     let issues = nodes.iter().map(|n| n.id.as_str()).filter(|id| tree::group_of(id).is_none());
     let same = same_prefix(&issues.collect::<Vec<_>>());
@@ -794,7 +821,7 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
         format!(" {} · {}", capital(&state), facts.join(" · ")).into(),
     ])];
     if let Some(said) = words::sizing(is) {
-        out.push(Line::from(capital(&said).fg(Color::Yellow)));
+        out.push(Line::from(capital(&said).fg(WARN)));
     }
     if !is.closed() && is.issue_type != "epic" {
         // Идущая очередь помнит, с чем её запустили; без неё — настройки.
@@ -830,7 +857,7 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
     out.push(Line::default());
     let link = |word: &'static str, other: &str| {
         let done = forest.get(other).is_some_and(Issue::closed);
-        let mark = if done { "✓ ".fg(Color::Green) } else { "  ".into() };
+        let mark = if done { "✓ ".fg(OK) } else { "  ".into() };
         Line::from(vec![
             format!("{word} ").dim(),
             mark,
@@ -858,7 +885,7 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
     out.extend(page::lines(&text, width));
     if let Some((_, said)) = shot.comments.as_ref().filter(|(of, said)| of == id && !said.is_empty()) {
         out.push(Line::default());
-        out.push(Line::from(format!("Комментарии · {}", said.len())).fg(Color::LightBlue).bold());
+        out.push(Line::from(format!("Комментарии · {}", said.len())).fg(HEAD).bold());
         for c in said {
             out.push(Line::default());
             out.extend(page::lines(&clean(c), width));
@@ -870,17 +897,11 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
 fn draw_tree_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui) {
     if ui.finding {
         f.render_widget(Line::from(" Поиск по ID и заголовку · Enter — оставить, Esc — сбросить").dim(), news);
-        f.render_widget(
-            Line::from(vec![" / ".fg(Color::Yellow), ui.tree.find.clone().into(), "▏".fg(Color::Yellow)]),
-            keys,
-        );
+        f.render_widget(Line::from(vec![" / ".fg(WARN), ui.tree.find.clone().into(), "▏".fg(WARN)]), keys);
         return;
     }
     let text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).unwrap_or_default();
-    f.render_widget(
-        Line::from(format!(" {}", cut(&text, usize::from(news.width).saturating_sub(2)))).fg(Color::Yellow),
-        news,
-    );
+    f.render_widget(Line::from(format!(" {}", cut(&text, usize::from(news.width).saturating_sub(2)))).fg(WARN), news);
     let closed = if ui.tree.closed { "z скрыть закрытые" } else { "z закрытые" };
     let ready = if ui.tree.ready { "g все" } else { "g только готовые" };
     let view = if ui.tree.groups { "v по эпикам" } else { "v по группам" };
@@ -940,14 +961,12 @@ struct Need {
 
 fn need(shot: &Shot, row: &Row) -> Option<Need> {
     match shot.parked(&row.issue).map(|p| &p.why)? {
-        Why::Question { text } => {
-            Some(Need { title: "Вопрос", color: Color::Yellow, text: text.clone(), question: true })
-        }
+        Why::Question { text } => Some(Need { title: "Вопрос", color: WARN, text: text.clone(), question: true }),
         why if returns(why) => None,
         why => {
             let all = words::trouble(why);
             let (_, rest) = all.split_once('\n')?;
-            Some(Need { title: "Подробности", color: Color::Red, text: rest.to_owned(), question: false })
+            Some(Need { title: "Подробности", color: BAD, text: rest.to_owned(), question: false })
         }
     }
 }
@@ -994,9 +1013,9 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
     }
     let shown = j.calls().len().saturating_sub(width.saturating_sub(2));
     let bar = j.calls()[shown..].iter().map(|c| match c {
-        Call::Ok => "▪".fg(Color::Green),
-        Call::Failed => "▪".fg(Color::Red),
-        Call::Running => "▪".fg(Color::Cyan),
+        Call::Ok => "▪".fg(OK),
+        Call::Failed => "▪".fg(BAD),
+        Call::Running => "▪".fg(WORK),
     });
     out.push(Line::from_iter(["  ".into()].into_iter().chain(bar)));
     out
@@ -1120,7 +1139,7 @@ fn timeline(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
             if s.calls > 0 {
                 let mut sum = vec![format!("       └ вызовов {} · {}", s.calls, ago(s.until, s.at)).dim()];
                 if s.failed > 0 {
-                    sum.push(format!(" · с ошибкой {}", s.failed).fg(Color::Red));
+                    sum.push(format!(" · с ошибкой {}", s.failed).fg(BAD));
                 }
                 lines.push(Line::from(sum));
             }
@@ -1204,7 +1223,7 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
         // Видно конец набранного: там курсор.
         let room = usize::from(keys.width).saturating_sub(4);
         let tail: String = text.chars().skip(text.chars().count().saturating_sub(room)).collect();
-        f.render_widget(Line::from(vec![" › ".fg(Color::Yellow), tail.into(), "▏".fg(Color::Yellow)]), keys);
+        f.render_widget(Line::from(vec![" › ".fg(WARN), tail.into(), "▏".fg(WARN)]), keys);
         return;
     }
     let stands = shot.queue.as_ref().and_then(|q| match &q.pause {
@@ -1219,7 +1238,7 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
     let stands = stands.or_else(|| ended().filter(|_| shot.queue.is_none()).map(|e| capital(&e.text)));
     let news_text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).or(stands);
     let text = cut(&news_text.unwrap_or_default(), usize::from(news.width).saturating_sub(2));
-    f.render_widget(Line::from(format!(" {text}")).fg(Color::Yellow), news);
+    f.render_widget(Line::from(format!(" {text}")).fg(WARN), news);
 
     // Только то, что сейчас сработает; для задачи человека — что делать ему.
     let close =
@@ -1227,7 +1246,12 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
     let mut hints: Vec<&str> = close.iter().map(String::as_str).collect();
     if let Some(row) = current {
         hints.extend(ask(shot, row).map(|()| "a ответить"));
-        hints.extend(open(shot, row).map(|_| "o открыть сессию (назад — Ctrl+Z)"));
+        let opens = if shot.opens_tab() {
+            "o сессия вкладкой"
+        } else {
+            "o открыть сессию (назад — Ctrl+Z)"
+        };
+        hints.extend(open(shot, row).map(|_| opens));
         hints.extend(retry(shot, row).map(|_| "r вернуть в работу"));
         hints.extend(check(shot, row).map(|_| "c проверить как есть"));
         let gone = row.group == Group::Dropped;
@@ -1241,9 +1265,9 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
 fn status_line(shot: &Shot) -> Line<'static> {
     let mut line = vec![match (&shot.queue, shot.running) {
         (None, _) => " очереди нет".into(),
-        (Some(q), true) if q.pause.is_none() => " ▶ очередь идёт".fg(Color::Green),
-        (Some(q), true) if q.moving() => " ‖ доводит начатое".fg(Color::Yellow),
-        (Some(_), _) => " ‖ очередь стоит".fg(Color::Yellow),
+        (Some(q), true) if q.pause.is_none() => " ▶ очередь идёт".fg(OK),
+        (Some(q), true) if q.moving() => " ‖ доводит начатое".fg(WARN),
+        (Some(_), _) => " ‖ очередь стоит".fg(WARN),
     }];
     if let Some(set) = shot.set().filter(|_| shot.queue.is_some()) {
         line.push(format!(" · закрыто {} из {}", set.closed(), set.0.len()).into());
@@ -1260,11 +1284,11 @@ fn status_line(shot: &Shot) -> Line<'static> {
         let norm = w.line(shot.now);
         let used = format!("{:.0}%", w.used);
         line.push(format!(" │ {} ", w.name()).into());
-        line.push(if w.used > norm + SLACK { used.fg(Color::Red) } else { used.into() });
+        line.push(if w.used > norm + SLACK { used.fg(BAD) } else { used.into() });
         line.push(format!(" при норме {norm:.0}%").dim());
     }
     if let Some((at, _)) = shot.limits.as_ref().filter(|(at, _)| shot.now.duration_since(*at) >= STALE) {
-        line.push(format!(" │ {}", words::stale(shot.now.duration_since(*at))).fg(Color::Yellow));
+        line.push(format!(" │ {}", words::stale(shot.now.duration_since(*at))).fg(WARN));
     }
     // Доллары — справка: в узком окне обрезаются они, а не лимиты.
     line.push(format!(" │ {} по прайсу API", words::money(spend.micros)).dim());

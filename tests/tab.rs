@@ -1,0 +1,36 @@
+//! Какой командой сессия открывается вкладкой и какой терминал этого не умеет.
+
+use std::path::Path;
+
+use bdvr::tab;
+
+fn command(set: &[(&str, &str)], account: Option<&str>) -> Option<(String, Vec<String>)> {
+    let var = |name: &str| set.iter().find(|s| s.0 == name).map(|s| s.1.to_owned());
+    tab::command(var, account.map(Path::new), Path::new("/p"), "d85dcc7a").map(|c| (c.program, c.args))
+}
+
+#[test]
+fn tmux_opens_a_window_with_the_account_of_the_queue() {
+    let (program, args) = command(&[("TMUX", "/tmp/s,1,0")], None).unwrap();
+    assert_eq!(program, "tmux");
+    let want = "new-window -n d85dcc7a -c /p env -u CLAUDE_CONFIG_DIR claude attach d85dcc7a";
+    assert_eq!(args.join(" "), want);
+    let (_, args) = command(&[("TMUX", "x")], Some("/a b")).unwrap();
+    assert!(args.contains(&"CLAUDE_CONFIG_DIR=/a b".to_owned()) && !args.contains(&"-u".to_owned()), "{args:?}");
+}
+
+#[test]
+fn herdr_opens_a_tab_in_the_project() {
+    let (program, args) = command(&[("HC_TERMINAL_ID", "7")], None).unwrap();
+    assert_eq!((program.as_str(), &args[..2]), ("herdr-app", &["do".to_owned(), "tab.new".to_owned()][..]));
+    let tab: serde_json::Value = serde_json::from_str(&args[2]).unwrap();
+    let argv: Vec<_> = tab["argv"].as_array().unwrap().iter().filter_map(|a| a.as_str()).collect();
+    assert_eq!(argv[..2], ["sh", "-c"]);
+    assert_eq!(argv[3..], ["/p", "env", "-u", "CLAUDE_CONFIG_DIR", "claude", "attach", "d85dcc7a"]);
+}
+
+#[test]
+fn other_terminals_have_no_tabs() {
+    assert_eq!(command(&[("TERM_PROGRAM", "Apple_Terminal")], None), None);
+    assert_eq!(command(&[("TMUX", "")], None), None);
+}

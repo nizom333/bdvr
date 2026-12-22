@@ -4,13 +4,14 @@
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use crate::page;
 use crate::screen::{Action, Shot, cut, frame};
 use crate::settings::{self, Entry, Kind, Layer, Origin, TABLE, Value};
+use crate::theme::{self, WARN, WORK};
 use crate::words;
 
 /// Что выбрано на вкладке.
@@ -177,7 +178,7 @@ pub(crate) fn draw(f: &mut Frame, [main, news, keys]: [Rect; 3], shot: &Shot, pr
     let entry = prefs.entry();
     let text = flash.map(str::to_owned).or_else(|| shot.skipped.first().cloned());
     let text = cut(&text.unwrap_or_default(), usize::from(news.width).saturating_sub(2));
-    f.render_widget(Line::from(format!(" {text}")).fg(Color::Yellow), news);
+    f.render_widget(Line::from(format!(" {text}")).fg(WARN), news);
     let to = format!("P пишу: {}", words::origin(prefs.origin()));
     let hints = match &prefs.mode {
         Mode::Browse => {
@@ -188,9 +189,9 @@ pub(crate) fn draw(f: &mut Frame, [main, news, keys]: [Rect; 3], shot: &Shot, pr
             let room = usize::from(keys.width).saturating_sub(40);
             let tail: String = typed.chars().skip(typed.chars().count().saturating_sub(room)).collect();
             let line = vec![
-                " › ".fg(Color::Yellow),
+                " › ".fg(WARN),
                 tail.into(),
-                "▏".fg(Color::Yellow),
+                "▏".fg(WARN),
                 format!("  {} · Enter — записать, Esc — отмена", words::setting_title(entry.key)).dim(),
             ];
             return f.render_widget(Line::from(line), keys);
@@ -225,12 +226,22 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, prefs: &Prefs) {
             at = items.len();
         }
         let origin_text = words::origin(origin);
-        let line = Line::from(vec![
-            format!("  {} ", pad(&cut(words::setting_title(entry.key), title_room), title_room)).into(),
-            pad(&cut(&words::shown(&value), value_room), value_room).fg(Color::Cyan),
-            if origin == Origin::Default { format!(" {origin_text}").dim() } else { format!(" {origin_text}").into() },
-        ]);
-        items.push(ListItem::new(line));
+        let shown = cut(&words::shown(&value), value_room);
+        let mut line =
+            vec![format!("  {} ", pad(&cut(words::setting_title(entry.key), title_room), title_room)).into()];
+        if entry.key == "ui.theme" {
+            // Образцы стоят на месте добивки: столбец источника не сдвигается.
+            let samples = theme::samples(&shown);
+            let rest = value_room.saturating_sub(wide(&shown) + 1 + samples.len());
+            line.extend([shown.fg(WORK), " ".into()]);
+            line.extend(samples);
+            line.push(" ".repeat(rest).into());
+        } else {
+            line.push(pad(&shown, value_room).fg(WORK));
+        }
+        let origin_text = format!(" {origin_text}");
+        line.push(if origin == Origin::Default { origin_text.dim() } else { origin_text.into() });
+        items.push(ListItem::new(Line::from(line)));
         if i == prefs.at
             && let Mode::Pick(cursor) = prefs.mode
         {
@@ -243,7 +254,12 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, prefs: &Prefs) {
                 if k == cursor {
                     at = items.len();
                 }
-                items.push(ListItem::new(format!("      {} {word}", if on { "●" } else { "○" })));
+                let mut line = vec![format!("      {} {word}", if on { "●" } else { "○" }).into()];
+                if entry.key == "ui.theme" && k < options.len() {
+                    line.push(" ".repeat(10usize.saturating_sub(wide(word))).into());
+                    line.extend(theme::samples(word));
+                }
+                items.push(ListItem::new(Line::from(line)));
             }
         }
     }

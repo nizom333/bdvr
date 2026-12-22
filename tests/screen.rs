@@ -14,6 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::{Color, Modifier};
 use serde_json::json;
 
 fn t(mins: i64) -> Timestamp {
@@ -674,4 +675,109 @@ fn what_was_written_but_does_not_act_is_said() {
     assert!(said.contains("действует да — умолчание: проект может только усилить"), "{said}");
     let said = saved(rounds, None, false, &[]);
     assert_eq!(said, "убрано из «все проекты»; действует 3 — умолчание");
+}
+
+fn frame(shot: &Shot, ui: &mut Ui, width: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, 60)).unwrap();
+    terminal.draw(|f| draw(f, shot, ui)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn set_up(json: &str) -> Vec<Layer> {
+    vec![layer(Origin::Person, json).0]
+}
+
+/// Где на экране начинается текст: столбец и строка.
+fn found(buffer: &ratatui::buffer::Buffer, text: &str) -> (usize, usize) {
+    let width = usize::from(buffer.area.width);
+    let lines = buffer.content().chunks(width);
+    let mut lines = lines.map(|l| l.iter().map(|c| c.symbol()).collect::<String>()).enumerate();
+    lines.find_map(|(y, l)| l.find(text).map(|at| (l[..at].chars().count(), y))).unwrap_or_else(|| panic!("нет {text}"))
+}
+
+#[test]
+fn every_theme_repaints_every_tab_and_the_terminal_one_keeps_its_colors() {
+    let named = [Color::Yellow, Color::Cyan, Color::Green, Color::Red, Color::LightBlue];
+    for name in ["terminal", "nord", "gruvbox", "solarized", "dracula"] {
+        let mut shot = shot();
+        shot.files = set_up(&format!(r#"{{"ui":{{"theme":"{name}"}}}}"#));
+        let mut ui = Ui::default();
+        for tab in ["очередь", "задачи", "настройки"] {
+            let buffer = frame(&shot, &mut ui, 140);
+            let cells = buffer.content();
+            let plain = cells.iter().any(|c| named.contains(&c.fg));
+            let themed = cells.iter().any(|c| matches!(c.fg, Color::Rgb(..)));
+            let reversed = cells.iter().any(|c| c.modifier.contains(Modifier::REVERSED));
+            let as_terminal = name == "terminal";
+            assert_eq!((plain, themed, reversed), (as_terminal, !as_terminal, as_terminal), "{name}, {tab}");
+            // Рамка: бледная у терминала, своим цветом у темы.
+            let corner = cells.iter().find(|c| c.symbol() == "╭").unwrap();
+            assert_eq!(corner.modifier.contains(Modifier::DIM), as_terminal, "{name}, {tab}");
+            key(&mut ui, &shot, KeyCode::Tab);
+        }
+    }
+}
+
+#[test]
+fn the_theme_setting_shows_samples_of_each_theme() {
+    let (mut shot, mut ui) = prefs(&[]);
+    shot.files = set_up(r#"{"ui":{"theme":"nord"}}"#);
+    go_to(&mut ui, &shot, "ui.theme");
+    key(&mut ui, &shot, KeyCode::Enter);
+    let buffer = frame(&shot, &mut ui, 140);
+    let sample = |text: &str| {
+        let (_, y) = found(&buffer, text);
+        let row = &buffer.content()[y * 140..(y + 1) * 140];
+        row.iter().filter(|c| c.symbol() == "■").map(|c| c.fg).collect::<Vec<_>>()
+    };
+    let nord = sample("Тема   ");
+    assert_eq!(nord.len(), 5);
+    assert_eq!(sample("● nord"), nord);
+    assert_eq!(sample("○ terminal"), [3, 6, 2, 1, 12].map(Color::Indexed), "выбранная тема образцы не красит");
+    assert_ne!(sample("○ dracula"), nord);
+}
+
+#[test]
+fn the_card_goes_right_or_under_the_list_and_the_list_width_is_set() {
+    let mut shot = shot();
+    // Левый верхний угол карточки задачи b.
+    let card = |shot: &Shot, ui: &mut Ui| {
+        let (x, y) = found(&frame(shot, ui, 200), "╭ b Задача b");
+        (x, y)
+    };
+    for (tab, auto) in [(0, 44), (1, 72)] {
+        let mut ui = on("b");
+        if tab == 1 {
+            key(&mut ui, &shot, KeyCode::Tab);
+            key(&mut ui, &shot, KeyCode::Down);
+        }
+        let title = |shot: &Shot, ui: &mut Ui| {
+            let buffer = frame(shot, ui, 200);
+            let corners = buffer.content().chunks(200).enumerate().flat_map(|(y, row)| {
+                row.iter().enumerate().filter(|(_, c)| c.symbol() == "╭").map(move |(x, _)| (x, y))
+            });
+            corners.collect::<Vec<_>>()[1]
+        };
+        shot.files = Vec::new();
+        assert_eq!(title(&shot, &mut ui), (auto, 0));
+        shot.files = set_up(r#"{"ui":{"list_width":20}}"#);
+        assert_eq!(title(&shot, &mut ui), (40, 0));
+        shot.files = set_up(r#"{"ui":{"card":"bottom","list_width":20}}"#);
+        let (x, y) = title(&shot, &mut ui);
+        assert!(x == 0 && y > 5, "{x} {y}");
+    }
+    shot.files = Vec::new();
+    assert_eq!(card(&shot, &mut on("b")), (44, 0));
+}
+
+#[test]
+fn the_hint_tells_where_the_session_opens() {
+    let mut shot = shot();
+    let mut ui = on("a");
+    shot.tabs = true;
+    assert!(seen(&shot, &mut ui).contains("o открыть сессию (назад — Ctrl+Z)"), "без настройки — поверх");
+    shot.files = set_up(r#"{"ui":{"open":"tab"}}"#);
+    assert!(shot.opens_tab() && seen(&shot, &mut ui).contains("o сессия вкладкой"));
+    shot.tabs = false;
+    assert!(!shot.opens_tab() && seen(&shot, &mut ui).contains("Ctrl+Z"), "терминал без вкладок — поверх");
 }

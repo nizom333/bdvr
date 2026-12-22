@@ -2,13 +2,11 @@
 //! читать тяжело, а агент пишет ими каждый отчёт. Разбирается то немногое, что агенты пишут
 //! на деле: заголовки, жирное, код, списки, таблицы; остальное остаётся текстом.
 
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 
+use crate::theme::{HEAD, WORK};
 use crate::words;
-
-const HEADING: Color = Color::LightBlue;
-const CODE: Color = Color::Cyan;
 
 /// Кусок текста одного вида.
 type Piece = (String, Style);
@@ -31,12 +29,12 @@ pub fn lines(text: &str, width: usize) -> Vec<Line<'static>> {
         }
         let pad = " ".repeat((line.len() - line.trim_start_matches(' ').len()).min(width / 2));
         if fence {
-            out.extend(fill(vec![(bare.to_owned(), Style::new().fg(CODE))], &pad, &pad, width));
+            out.extend(fill(vec![(bare.to_owned(), Style::new().fg(WORK))], &pad, &pad, width));
         } else if bare.is_empty() {
             gap(&mut out);
         } else if let Some(title) = heading(bare) {
             gap(&mut out);
-            out.extend(fill(inline(&words::heading(title), Style::new().fg(HEADING).bold()), "", "", width));
+            out.extend(fill(inline(&words::heading(title), Style::new().fg(HEAD).bold()), "", "", width));
         } else if bare.starts_with('|') {
             let mut rows = vec![bare];
             while i < all.len() && all[i].trim().starts_with('|') {
@@ -119,7 +117,7 @@ fn inline(text: &str, base: Style) -> Vec<Piece> {
             && let Some(end) = after.find('`')
         {
             out.push((std::mem::take(&mut now), style(bold)));
-            out.push((after[..end].to_owned(), style(bold).fg(CODE)));
+            out.push((after[..end].to_owned(), style(bold).fg(WORK)));
             rest = &after[end + 1..];
             continue;
         }

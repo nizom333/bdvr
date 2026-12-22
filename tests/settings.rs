@@ -21,7 +21,8 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
     let review = ["enabled", "model", "effort", "rounds", "budget"].map(|name| format!("review.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
-    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).collect();
+    let ui = ["theme", "card", "list_width", "open"].map(|name| format!("ui.{name}"));
+    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).chain(ui).collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
@@ -198,10 +199,11 @@ fn a_bdv_file_gives_what_has_a_key_here_and_names_the_rest() {
             ("queue.parallel", Value::Int(3)),
             ("queue.ask", Value::Bool(true)),
             ("rate.enabled", Value::Bool(false)),
+            ("ui.list_width", Value::Int(37)),
         ]
     );
     let skipped: Vec<_> = found.skipped.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(skipped, ["agent.last_account", "agent.task_budget_usd", "app", "ui.tests", "ui.tree"]);
+    assert_eq!(skipped, ["agent.last_account", "agent.task_budget_usd", "app", "ui.tests"]);
     let why = |name: &str| found.skipped.iter().find(|s| s.0 == name).unwrap().1.clone();
     assert!(why("agent.task_budget_usd").contains("без потолка"));
 

@@ -315,10 +315,31 @@ pub const TABLE: &[Entry] = &[
         only_stronger: true,
     },
     Entry {
+        key: "review.fixes_effort",
+        section: Section::Review,
+        kind: Kind::Choice(review::EFFORTS),
+        default: Value::Text(Cow::Borrowed(review::FIXES_EFFORT)),
+        only_stronger: true,
+    },
+    Entry {
         key: "review.rounds",
         section: Section::Review,
         kind: Kind::Int { min: 1, max: review::ROUNDS },
         default: Value::Int(review::ROUNDS),
+        only_stronger: true,
+    },
+    Entry {
+        key: "review.small_budget",
+        section: Section::Review,
+        kind: Kind::Dollars,
+        default: Value::Int(review::SMALL_BUDGET),
+        only_stronger: true,
+    },
+    Entry {
+        key: "review.medium_budget",
+        section: Section::Review,
+        kind: Kind::Dollars,
+        default: Value::Int(review::MEDIUM_BUDGET),
         only_stronger: true,
     },
     Entry {

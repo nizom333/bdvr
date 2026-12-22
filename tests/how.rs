@@ -111,6 +111,22 @@ fn resume_takes_the_review_settings_anew() {
 }
 
 #[test]
+fn resume_takes_the_smaller_limits_and_the_effort_of_fixes() {
+    let mut how = How::new(flags(&[]), vec![]);
+    let said = how.revise(None, &file(r#"{"review":{"fixes_effort":"high","small_budget":3,"medium_budget":7}}"#));
+    let rules = &how.review;
+    assert_eq!((rules.fixes_effort.as_str(), rules.small_budget, rules.medium_budget), ("high", 3, 7));
+    assert_eq!(
+        said,
+        [
+            "настройка review.fixes_effort: было medium, стало high",
+            "настройка review.small_budget: было 2, стало 3",
+            "настройка review.medium_budget: было 5, стало 7"
+        ]
+    );
+}
+
+#[test]
 fn a_queue_from_before_the_settings_takes_the_named_ones() {
     let old = r#"{"parallel":2,"ask":false,"prompt":"/x {id}","model":null,"branch":null,"no_branch":false}"#;
     let mut how: How = serde_json::from_str(old).unwrap();

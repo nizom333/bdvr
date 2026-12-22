@@ -1705,13 +1705,13 @@ impl Outside for Hands {
         // Прошлому ревью этой работы предела не хватило, а человек вернул очередь: это согласие на полный.
         let limit = match board().note::<bool>(&tight) {
             Ok(Some(true)) => look.rules.budget,
-            _ => review::budget(&look.diff, look.rules.budget),
+            _ => review::budget(&look.diff, look.rules),
         };
         let question = Question {
             prompt: review::prompt(look, said, &mark),
             schema: review::SCHEMA,
             model: &look.rules.model,
-            effort: if look.fixes.is_some() { review::FIXES_EFFORT } else { &look.rules.effort },
+            effort: if look.fixes.is_some() { &look.rules.fixes_effort } else { &look.rules.effort },
             stranger: Some((look.copy, &limit.to_string())),
         };
         // Без ответа неизвестно, сколько потрачено: сам по себе такой запрос не повторяется.

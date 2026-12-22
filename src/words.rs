@@ -118,8 +118,12 @@ pub fn review_plan(rules: &Rules, unseen: bool, no_branch: bool) -> String {
     } else if !rules.enabled {
         REVIEW_OFF.into()
     } else {
-        let Rules { model, effort, rounds, budget, .. } = rules;
-        format!("ревью: модель {model}, усилие {effort}, кругов не больше {rounds}, предел ${budget}")
+        let Rules { model, effort, rounds, fixes_effort, budget, small_budget, medium_budget, .. } = rules;
+        let (small, medium) = (small_budget.min(budget), medium_budget.min(budget));
+        format!(
+            "ревью: модель {model}, усилие {effort}, исправлений — {fixes_effort}, кругов не больше {rounds}, \
+             предел ${budget} (до 100 строк — ${small}, до 500 — ${medium})"
+        )
     }
 }
 
@@ -1436,7 +1440,10 @@ pub fn setting_help(key: &str) -> &'static str {
         "review.enabled" => "ревью спецификации или группы перед слиянием; проект может только включить",
         "review.model" => "модель ревью; проект может только сильнее",
         "review.effort" => "усилие полного ревью; проект может только выше",
+        "review.fixes_effort" => "усилие ревью исправлений; проект может только выше",
         "review.rounds" => "кругов «ревью — исправление», 1–3; проект может только больше",
+        "review.small_budget" => "предел ревью до 100 изменённых строк, $, не выше review.budget; проект: только выше",
+        "review.medium_budget" => "предел ревью от 101 до 500 строк, $, не выше review.budget; проект: только выше",
         "review.budget" => "верхний предел одного ревью, $; проект может только выше",
         "ui.theme" => "цвета экрана; terminal — цвета самого терминала",
         "ui.card" => "где карточка задачи: right — справа от списка, bottom — под ним",
@@ -1480,7 +1487,10 @@ pub fn setting_title(key: &str) -> &'static str {
         "review.enabled" => "Ревью перед слиянием",
         "review.model" => "Модель ревью",
         "review.effort" => "Усилие ревью",
+        "review.fixes_effort" => "Усилие ревью исправлений",
         "review.rounds" => "Кругов ревью",
+        "review.small_budget" => "Ревью до 100 строк, $",
+        "review.medium_budget" => "Ревью до 500 строк, $",
         "review.budget" => "Потолок ревью, $",
         "ui.theme" => "Тема",
         "ui.card" => "Карточка",
@@ -1518,7 +1528,7 @@ pub fn saved_but(to: Origin, now: &Value, from: Origin, only_stronger: bool) -> 
 pub fn setting(entry: &Entry, value: &Value, origin: Origin) -> String {
     let value = shown(value);
     let origin = self::origin(origin);
-    format!("{:<17} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
+    format!("{:<20} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
 }
 
 pub fn shown(value: &Value) -> String {

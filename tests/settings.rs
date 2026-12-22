@@ -20,7 +20,8 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
-    let review = ["enabled", "model", "effort", "rounds", "budget"].map(|name| format!("review.{name}"));
+    let review = ["enabled", "model", "effort", "fixes_effort", "rounds", "small_budget", "medium_budget", "budget"]
+        .map(|name| format!("review.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let ui = ["theme", "card", "list_width", "open"].map(|name| format!("ui.{name}"));
     let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).chain(ui).collect();
@@ -34,9 +35,14 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     assert_eq!(value("review.effort", &[]), (text("high"), Origin::Default));
     assert_eq!(value("review.rounds", &[]), (Value::Int(3), Origin::Default));
     assert_eq!(value("review.budget", &[]), (Value::Int(10), Origin::Default));
+    assert_eq!(value("review.fixes_effort", &[]), (text("medium"), Origin::Default));
+    assert_eq!(value("review.small_budget", &[]), (Value::Int(2), Origin::Default));
+    assert_eq!(value("review.medium_budget", &[]), (Value::Int(5), Origin::Default));
     let parse = |key: &str, given: &str| settings::find(key).unwrap().parse(given);
     assert!(parse("review.rounds", "0").is_err() && parse("review.rounds", "4").is_err());
     assert!(parse("review.effort", "model").is_err() && parse("review.budget", "0").is_err());
+    assert!(parse("review.fixes_effort", "model").is_err() && parse("review.fixes_effort", "xhigh").is_ok());
+    assert!(parse("review.small_budget", "0").is_err() && parse("review.medium_budget", "0").is_err());
 }
 
 #[test]
@@ -74,6 +80,20 @@ fn a_project_file_can_only_make_the_review_stronger() {
     // Остальных ключей это не касается.
     let layers = [layer(Origin::Project, r#"{"queue":{"cap":1}}"#)];
     assert_eq!(value("queue.cap", &layers), (Value::Int(1), Origin::Project));
+}
+
+#[test]
+fn a_project_file_can_only_raise_the_smaller_limits_and_the_effort_of_fixes() {
+    let text = |t: &'static str| Value::Text(t.into());
+    let review = |body: &str| [layer(Origin::Project, &format!(r#"{{"review":{body}}}"#))];
+    let weak = review(r#"{"fixes_effort":"low","small_budget":1,"medium_budget":4}"#);
+    assert_eq!(value("review.fixes_effort", &weak), (text("medium"), Origin::Default));
+    assert_eq!(value("review.small_budget", &weak), (Value::Int(2), Origin::Default));
+    assert_eq!(value("review.medium_budget", &weak), (Value::Int(5), Origin::Default));
+    let strong = review(r#"{"fixes_effort":"high","small_budget":3,"medium_budget":6}"#);
+    assert_eq!(value("review.fixes_effort", &strong), (text("high"), Origin::Project));
+    assert_eq!(value("review.small_budget", &strong), (Value::Int(3), Origin::Project));
+    assert_eq!(value("review.medium_budget", &strong), (Value::Int(6), Origin::Project));
 }
 
 #[test]

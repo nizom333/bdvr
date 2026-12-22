@@ -20,7 +20,7 @@ pub const MODEL: &str = "opus";
 /// (code.claude.com/docs/en/model-config, 22.12.2026). Ревью одно на все задачи.
 pub const EFFORT: &str = "high";
 
-/// Исправлений мало, и смотрят только их: хватает обычного уровня.
+/// Исправлений мало, и смотрят только их: по умолчанию хватает обычного уровня.
 pub const FIXES_EFFORT: &str = "medium";
 
 /// Больше кругов «ревью — исправление» на одну работу не бывает: новое найдётся всегда.
@@ -46,13 +46,27 @@ pub struct Rules {
     /// Только первого, полного ревью: исправления смотрят с `FIXES_EFFORT`.
     pub effort: String,
     pub rounds: u32,
+    /// Усилие ревью исправлений.
+    pub fixes_effort: String,
     /// Верхний предел одного ревью, доллары.
     pub budget: u32,
+    /// Пределы для работ до `SMALL_LINES` и `MEDIUM_LINES` строк, не выше `budget`.
+    pub small_budget: u32,
+    pub medium_budget: u32,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Self { enabled: true, model: MODEL.into(), effort: EFFORT.into(), rounds: ROUNDS, budget: BUDGET }
+        Self {
+            enabled: true,
+            model: MODEL.into(),
+            effort: EFFORT.into(),
+            rounds: ROUNDS,
+            fixes_effort: FIXES_EFFORT.into(),
+            budget: BUDGET,
+            small_budget: SMALL_BUDGET,
+            medium_budget: MEDIUM_BUDGET,
+        }
     }
 }
 
@@ -60,18 +74,28 @@ impl Default for Rules {
 /// несколько; контекст в 200 тысяч, прочитанный 40 раз из кеша Opus 5.6 по $0,20, — $1,6.
 pub const BUDGET: u32 = 10;
 
-/// Пределы для работ поменьше: до стольких изменённых строк — столько долларов. По доскам bdvr и
-/// ai-getaway на 22.12.2026 ни одно из 42 ревью одной задачи не стоило больше $1,55, а 93 строки в
-/// живом запуске — $0,11.
-const SMALLER: [(usize, u32); 2] = [(100, 2), (500, 5)];
+/// Работы поменьше: до стольких изменённых строк.
+const SMALL_LINES: usize = 100;
+const MEDIUM_LINES: usize = 500;
 
-/// Потолок ревью этого `diff` в долларах, не выше `most`.
-pub fn budget(diff: &str, most: u32) -> u32 {
+/// Их пределы по умолчанию. По доскам bdvr и ai-getaway на 22.12.2026 ни одно из 42 ревью одной задачи
+/// не стоило больше $1,55, а 93 строки в живом запуске — $0,11.
+pub const SMALL_BUDGET: u32 = 2;
+pub const MEDIUM_BUDGET: u32 = 5;
+
+/// Потолок ревью этого `diff` в долларах, не выше `rules.budget`.
+pub fn budget(diff: &str, rules: &Rules) -> u32 {
     let head = |l: &str| l.starts_with("+++ ") || l.starts_with("--- ");
     let lines = diff.lines().filter(|l| l.starts_with(['+', '-']) && !head(l)).count();
     // Файл, чьи изменения не показаны, придётся читать целиком: по строкам его размер не виден.
     let hidden = diff.contains("its changes are not shown");
-    SMALLER.iter().find(|(size, _)| lines <= *size && !hidden).map_or(most, |(_, dollars)| most.min(*dollars))
+    let dollars = match lines {
+        _ if hidden => rules.budget,
+        _ if lines <= SMALL_LINES => rules.small_budget,
+        _ if lines <= MEDIUM_LINES => rules.medium_budget,
+        _ => rules.budget,
+    };
+    dollars.min(rules.budget)
 }
 
 /// Запись доски: ревью этой работы не хватило меньшего предела.
@@ -178,11 +202,24 @@ mod tests {
     #[test]
     fn a_small_work_gets_a_smaller_budget() {
         let diff = |n: usize| format!("--- a/x\n+++ b/x\n@@ -1 +1 @@\n где-то\n{}", "+строка\n".repeat(n));
-        assert_eq!([0, 100, 101, 500, 501].map(|n| budget(&diff(n), BUDGET)), [2, 2, 5, 5, 10]);
-        assert_eq!(budget("lock.php: changed, but its changes are not shown", BUDGET), 10);
+        let of = |rules: &Rules, n| budget(&diff(n), rules);
+        let rules = Rules::default();
+        assert_eq!([0, 100, 101, 500, 501].map(|n| of(&rules, n)), [2, 2, 5, 5, 10]);
+        assert_eq!(budget("lock.php: changed, but its changes are not shown", &rules), 10);
         // Предел человека ниже опускает и меньшие, выше — поднимает только полный.
-        assert_eq!([0, 101, 501].map(|n| budget(&diff(n), 1)), [1, 1, 1]);
-        assert_eq!([0, 101, 501].map(|n| budget(&diff(n), 20)), [2, 5, 20]);
+        let low = Rules { budget: 1, ..Rules::default() };
+        assert_eq!([0, 101, 501].map(|n| of(&low, n)), [1, 1, 1]);
+        let high = Rules { budget: 20, ..Rules::default() };
+        assert_eq!([0, 101, 501].map(|n| of(&high, n)), [2, 5, 20]);
+        let named = Rules { small_budget: 3, medium_budget: 7, ..Rules::default() };
+        assert_eq!([100, 101, 501].map(|n| of(&named, n)), [3, 7, 10]);
+    }
+
+    #[test]
+    fn rules_from_before_these_fields_read_with_the_defaults() {
+        let old = json!({"enabled": true, "model": "opus", "effort": "high", "rounds": 2, "budget": 8});
+        let rules: Rules = serde_json::from_value(old).unwrap();
+        assert_eq!((rules.small_budget, rules.medium_budget, rules.fixes_effort.as_str()), (2, 5, "medium"));
     }
 
     #[test]

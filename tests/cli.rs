@@ -272,6 +272,8 @@ fn text(o: &Output) -> String {
 #[test]
 fn runs_the_group_to_the_end() {
     let s = Stand::new("to_the_end");
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file("home/.config/bdvr/config.json", r#"{"review":{"fixes_effort":"xhigh"}}"#);
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
@@ -345,7 +347,7 @@ fn runs_the_group_to_the_end() {
         "--tools\nRead,Grep,Glob\n",
         "--setting-sources\nuser\n",
         "--max-budget-usd\n2\n",
-        "--effort\nmedium\n",
+        "--effort\nxhigh\n",
         "--model\nopus\n",
     ] {
         assert!(args.contains(flags), "{args}");
@@ -1772,14 +1774,21 @@ fn review_settings_reach_the_reviewer_and_a_project_cannot_turn_it_off() {
     s.file("project/.bdv/config.json", r#"{"review":{"enabled":false}}"#);
     let dry = |extra: &[&str]| text(&s.run(&[&["run", "--epic", "shop-5", "--dry-run"][..], extra].concat()));
     let plan = dry(&[]);
-    assert!(plan.contains("ревью: модель opus, усилие high, кругов не больше 3, предел $10\n"), "{plan}");
+    assert!(plan.contains("ревью: модель opus, усилие high, исправлений — medium, кругов не больше 3, предел $10 (до 100 строк — $2, до 500 — $5)\n"), "{plan}");
     assert!(dry(&["--no-review"]).contains("ревью: выключено флагом --no-review\n"));
     fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
     s.file("home/.config/bdvr/config.json", r#"{"review":{"enabled":false}}"#);
     assert!(dry(&[]).contains("ревью: выключено настройкой\n"));
-    let person = r#"{"review":{"model":"sonnet","effort":"low","budget":1}}"#;
+    let person = r#"{"review":{"model":"sonnet","effort":"low","budget":1,"small_budget":3,"fixes_effort":"low"}}"#;
     s.file("home/.config/bdvr/config.json", person);
     s.file("project/.bdv/config.json", "{}");
+    let plan = dry(&[]);
+    assert!(
+        plan.contains(
+            "усилие low, исправлений — low, кругов не больше 3, предел $1 (до 100 строк — $1, до 500 — $1)\n"
+        ),
+        "{plan}"
+    );
     let out = text(&s.run(&["run", "--epic", "shop-5"]));
     assert!(out.contains("влито в develop"), "{out}");
     let args = fs::read_to_string(s.root.join("look-args")).unwrap();

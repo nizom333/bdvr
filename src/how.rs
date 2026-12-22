@@ -109,7 +109,10 @@ fn rules(layers: &[Layer]) -> review::Rules {
         model: word("review.model"),
         effort: word("review.effort"),
         rounds: number("review.rounds", review::ROUNDS),
+        fixes_effort: word("review.fixes_effort"),
         budget: number("review.budget", review::BUDGET),
+        small_budget: number("review.small_budget", review::SMALL_BUDGET),
+        medium_budget: number("review.medium_budget", review::MEDIUM_BUDGET),
     }
 }
 
@@ -213,7 +216,10 @@ impl How {
             ("review.enabled", Value::Bool(was.enabled), Value::Bool(now.enabled)),
             ("review.model", text(&was.model), text(&now.model)),
             ("review.effort", text(&was.effort), text(&now.effort)),
+            ("review.fixes_effort", text(&was.fixes_effort), text(&now.fixes_effort)),
             ("review.rounds", int(was.rounds), int(now.rounds)),
+            ("review.small_budget", int(was.small_budget), int(now.small_budget)),
+            ("review.medium_budget", int(was.medium_budget), int(now.medium_budget)),
             ("review.budget", int(was.budget), int(now.budget)),
         ] {
             if was != now {

@@ -1311,7 +1311,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
             schema: bdvr::review::SCHEMA,
             model: bdvr::review::MODEL,
             effort: bdvr::review::EFFORT,
-            stranger: Some((&copy, &bdvr::review::budget(&look.diff, rules.budget).to_string())),
+            stranger: Some((&copy, &bdvr::review::budget(&look.diff, &rules).to_string())),
         })
         .unwrap();
     println!("{:?}", reply.spend);

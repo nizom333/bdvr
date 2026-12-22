@@ -31,6 +31,7 @@ pub mod rules;
 pub mod screen;
 pub mod setup;
 pub mod study;
+pub mod summary;
 pub mod tree;
 pub mod words;
 pub mod work;

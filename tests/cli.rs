@@ -273,8 +273,17 @@ fn runs_the_group_to_the_end() {
     ] {
         assert!(study.contains(line), "нет {line}: {study}");
     }
+    let levels = |all: &str| all.split_once("влитые задачи по сложности").unwrap_or_default().1.to_owned();
+    for row in [
+        "простые           1              1",
+        "средние           0              —",
+        "сложные           1              0",
+    ] {
+        assert!(levels(&spend).contains(row), "нет {row}: {spend}");
+    }
     fs::remove_dir_all(s.root.join("home/.claude/projects")).unwrap();
     assert_eq!(text(&s.run(&["spend", "2"])), study, "журнал удалён, а разбор остался");
+    assert_eq!(levels(&text(&s.run(&["spend"]))), levels(&spend), "и сводка тоже");
     assert!(text(&s.run(&["spend", "--json"])).contains("\"reading\": null"));
     let row = |name: &str| spend.lines().find(|l| l.starts_with(name)).unwrap_or_default().to_owned();
     assert!(row("задача").ends_with("по прайсу API"), "{spend}");

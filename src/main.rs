@@ -37,7 +37,7 @@ use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
 use bdvr::work::{self, Range, Work};
 use bdvr::{accept, dock};
-use bdvr::{bd, light, machine, rules};
+use bdvr::{bd, light, machine, rules, summary};
 use clap::{Args, Parser, Subcommand};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -57,11 +57,6 @@ const HOW: &str = "how";
 
 /// Запись доски: лимиты подписки и когда их узнали.
 const LIMITS: &str = "limits";
-
-/// Запись доски: с какой сложностью запустили задачу.
-fn level_note(issue: &str) -> String {
-    format!("level {issue}")
-}
 
 /// Запись доски: риск задачи.
 fn risk_note(issue: &str) -> String {
@@ -196,7 +191,7 @@ enum Command {
     },
     /// Показать события очереди или одной задачи
     Log { issue: Option<String> },
-    /// Показать, чего стоила каждая задача, а с ID — на что ушли запросы её сессий
+    /// Показать, чего стоила каждая задача, и сводку по сложности, а с ID — на что ушли запросы её сессий
     Spend {
         issue: Option<String>,
         /// Все итоги целиком: для скриптов и агентов
@@ -995,6 +990,10 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
         println!("{row}");
     }
     println!("{}", words::row("всего", Some(time), false, &all, &format!("сессий {}", runs.len())));
+    println!();
+    for line in words::levels(&summary::by_level(board)?) {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -1411,6 +1410,7 @@ impl Real {
         // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
         self.board.put(&sealed_note(issue), &None::<Prints>)?;
         self.board.put(&git_note(issue), &None::<Prints>)?;
+        summary::resumed(&self.board, issue, Timestamp::now())?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
         let own: Vec<_> = runs.iter().filter(|r| r.issue == issue).collect();
@@ -1490,7 +1490,7 @@ impl Real {
 
     /// С какой сложностью задачу запускали.
     fn begun(&self, issue: &str) -> Option<Level> {
-        self.board.note::<Option<Level>>(&level_note(issue)).ok().flatten().flatten()
+        self.board.note::<Option<Level>>(&rate::level_note(issue)).ok().flatten().flatten()
     }
 
     /// Не прочиталось — ошибка, а не «сверять не с чем».
@@ -1682,7 +1682,7 @@ impl World for Real {
             level = level.or(Some(Level::Medium));
         }
         // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
-        self.board.put(&level_note(&is.id), &level.max(self.begun(&is.id)))?;
+        self.board.put(&rate::level_note(&is.id), &level.max(self.begun(&is.id)))?;
         if risky {
             self.board.put(&risk_note(&is.id), &Risk::Started)?;
         } else if self.risk(&is.id) == Some(Risk::High) {
@@ -1901,6 +1901,7 @@ impl World for Real {
     }
 
     fn save(&mut self, queue: &Queue) -> Result<()> {
+        summary::track(&self.board, queue, Timestamp::now())?;
         self.board.save(queue)
     }
 

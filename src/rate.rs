@@ -86,6 +86,11 @@ impl Level {
     }
 }
 
+/// Запись доски: с какой сложностью запустили задачу.
+pub fn level_note(issue: &str) -> String {
+    format!("level {issue}")
+}
+
 pub fn risky(is: &Issue) -> bool {
     is.labels.iter().any(|l| l == RISK)
 }

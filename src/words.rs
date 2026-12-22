@@ -8,7 +8,9 @@ use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
+use crate::rate::Level;
 use crate::study::{Cause, Edited, Part, Turn};
+use crate::summary::{Row, Spread};
 
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
@@ -16,6 +18,9 @@ pub const GUARDED: &str = "агент закончил: жду проверку 
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
 /// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
 pub const RETURNED: &str = "возвращаю агенту: ";
+
+/// Начало строки ленты о влитой задаче: по нему сводка узнаёт, что задача сделана и когда.
+pub const DONE: &str = "сделана";
 
 /// Проверку сохранили: автору — конец её вывода, чтобы видеть, отчего она упала.
 pub fn accept_saved(name: &str, tail: &str) -> String {
@@ -732,7 +737,7 @@ pub fn skill_drift(name: &str) -> String {
 /// Строка ленты о сделанной задаче.
 pub fn done(time: Option<SignedDuration>, sum: &Sum) -> String {
     let time = time.map_or_else(String::new, |t| format!(" за {}", lasted(t)));
-    let mut line = format!("сделана{time} · {}", total(sum));
+    let mut line = format!("{DONE}{time} · {}", total(sum));
     if sum.outgrown() {
         // Журнала с размером контекста может не быть, а о сжатии известно.
         let upto = if sum.peak > 0 {
@@ -770,6 +775,40 @@ pub fn row(name: &str, time: Option<SignedDuration>, going: bool, sum: &Sum, mod
 
 fn columns([name, time, tokens, requests, model, money]: [&str; 6]) -> String {
     format!("{name:<14}  {time:<14}  {tokens:>9}  {requests:>8}  {model:<18}  {money}")
+}
+
+/// Сводка `bdvr spend` по сложности: о влитых задачах.
+pub fn levels(rows: &[Row]) -> Vec<String> {
+    let dash = || "—".to_owned();
+    let pair = |s: Option<Spread>, of: &dyn Fn(u64) -> String| {
+        s.map_or_else(dash, |s| format!("{} / {}", of(s.median), of(s.max)))
+    };
+    let line = |[name, tasks, first, head, time, requests, tokens]: [&str; 7]| {
+        format!("{name:<12}  {tasks:>5}  {first:>13}  {head:>6}  {time:<20}  {requests:<10}  {tokens}")
+    };
+    let mut out = vec![
+        "влитые задачи по сложности; время, запросы и токены — медиана / наибольшее".to_owned(),
+        line(["сложность", "задач", "с первого раза", "начало", "время", "запросов", "токенов"]),
+    ];
+    out.extend(rows.iter().map(|r| {
+        let name = match r.level {
+            Some(Level::Simple) => "простые",
+            Some(Level::Medium) => "средние",
+            Some(Level::Hard) => "сложные",
+            None => "без оценки",
+        };
+        let first = if r.tasks == 0 { dash() } else { r.first_try.to_string() };
+        line([
+            name,
+            &r.tasks.to_string(),
+            &first,
+            &r.head.map_or_else(dash, |(part, all)| share(part, all)),
+            &pair(r.time, &|secs| lasted(SignedDuration::from_secs(i64::try_from(secs).unwrap_or(i64::MAX)))),
+            &pair(r.requests, &|n| n.to_string()),
+            &pair(r.tokens, &tokens),
+        ])
+    }));
+    out
 }
 
 /// Токены задачи по видам и с ценой. Чтение кеша обычно в десятки раз больше остального и стоит

@@ -208,10 +208,14 @@ pub fn pause(why: &Pause) -> String {
     format!("{}. {how}", stands(why))
 }
 
-/// Действующие пределы расходов, в долларах.
-pub fn limits(cap: u32, run: Option<u32>, day: Option<u32>) -> String {
+/// Действующие пределы расходов: в долларах, а у задачи ещё и в миллионах токенов.
+pub fn limits(cap: u32, cap_tokens: u32, run: Option<u32>, day: Option<u32>) -> String {
     let said = |limit: Option<u32>| limit.map_or("нет".to_owned(), |l| format!("${l}"));
-    format!("пределы: задача ${cap}, запуск {}, сутки {}", said(run), said(day))
+    format!(
+        "пределы: задача ${cap} или {cap_tokens} млн токенов на все её сессии, запуск {}, сутки {}",
+        said(run),
+        said(day)
+    )
 }
 
 /// Имена переменных, с которыми запустится сессия; значения не печатаются.
@@ -273,7 +277,10 @@ pub fn trouble(why: &Why) -> String {
         Why::NotLaunched { error } => format!("не запустилась: {error}"),
         Why::Broken => "сбои сети или сервера не проходят".into(),
         Why::NoAccess => "Claude Code не пускают: проверьте вход и оплату".into(),
-        Why::Cost { micros } => format!("стоит уже ${:.2}, больше потолка", dollars(*micros)),
+        Why::Cost { tokens, by_tokens: true, .. } => {
+            format!("потрачено {} токенов, больше потолка", self::tokens(*tokens))
+        }
+        Why::Cost { micros, .. } => format!("стоит уже ${:.2}, больше потолка", dollars(*micros)),
         Why::HasSession => "у неё уже есть сессия не из очереди".into(),
         Why::Check { flaw, repeated } => {
             let again = if *repeated { "та же ошибка второй раз подряд, " } else { "" };

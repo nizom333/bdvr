@@ -8,7 +8,7 @@ use bdvr::board::Demand;
 use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
 use bdvr::driver::{self, End, Options, Outcome, World};
-use bdvr::engine::{Engine, MAX_NUDGES, Pause, Queue, Why, Words};
+use bdvr::engine::{Cost, Engine, MAX_NUDGES, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
@@ -97,6 +97,10 @@ struct Fake {
     first_launch: Option<i64>,
     /// Сессии, запущенные прежней очередью.
     former: HashMap<String, (String, Timestamp)>,
+    /// Что доска помнит о сессиях задач.
+    costs: HashMap<String, Vec<(String, Cost)>>,
+    /// Журнал каждой сессии вместо того, что даёт её план.
+    keep: Option<Pulse>,
 }
 
 const OPT: Options = Options {
@@ -104,7 +108,7 @@ const OPT: Options = Options {
     ask: false,
     alone: false,
     pace: false,
-    cap: 40_000_000,
+    cap: Cost { micros: 40_000_000, tokens: 20_000_000 },
     min_free: 5_000_000_000,
     fresh_above: None,
     stay: false,
@@ -151,6 +155,8 @@ impl Fake {
             cramped: 0..0,
             first_launch: None,
             former: HashMap::new(),
+            costs: HashMap::new(),
+            keep: None,
         }
     }
 
@@ -186,12 +192,27 @@ impl Fake {
                     agent.state = "done".into();
                     self.pulses.insert(
                         agent.id.clone(),
-                        Pulse { last: self.now, halt: None, micros: 0, context: 157_000, ready: true, ended: true },
+                        Pulse {
+                            last: self.now,
+                            halt: None,
+                            micros: 0,
+                            tokens: 0,
+                            context: 157_000,
+                            ready: true,
+                            ended: true,
+                        },
                     );
                 }
                 Plan::ReadyBusy => {
-                    let ended =
-                        Pulse { last: self.now, halt: None, micros: 0, context: 157_000, ready: true, ended: true };
+                    let ended = Pulse {
+                        last: self.now,
+                        halt: None,
+                        micros: 0,
+                        tokens: 0,
+                        context: 157_000,
+                        ready: true,
+                        ended: true,
+                    };
                     self.pulses.entry(agent.id.clone()).or_insert(ended);
                 }
                 Plan::Asks => (agent.state, agent.waiting_for) = ("blocked".into(), "permission prompt".into()),
@@ -202,6 +223,7 @@ impl Fake {
                         last: self.now,
                         halt: Some(halt),
                         micros: 0,
+                        tokens: 0,
                         context: 157_000,
                         ready: false,
                         ended: false,
@@ -231,6 +253,9 @@ impl World for Fake {
             bail!("доска занята");
         }
         Ok(self.launches as u64 * 1_000_000)
+    }
+    fn costs(&mut self) -> Result<HashMap<String, Vec<(String, Cost)>>> {
+        Ok(self.costs.clone())
     }
     fn now(&self) -> Timestamp {
         self.now
@@ -276,7 +301,15 @@ impl World for Fake {
         if matches!(self.plans[id[1..].parse::<usize>()?], Plan::Hangs) {
             self.pulses.insert(
                 id.clone(),
-                Pulse { last: self.now, halt: None, micros: 0, context: 157_000, ready: false, ended: false },
+                Pulse {
+                    last: self.now,
+                    halt: None,
+                    micros: 0,
+                    tokens: 0,
+                    context: 157_000,
+                    ready: false,
+                    ended: false,
+                },
             );
         }
         if self.slow_launch {
@@ -285,7 +318,7 @@ impl World for Fake {
         Ok(id)
     }
     fn pulse(&mut self, session: &str) -> Option<Pulse> {
-        self.pulses.get(session).cloned()
+        self.keep.clone().or_else(|| self.pulses.get(session).cloned())
     }
     fn landed(&mut self, _: &str) -> Result<bool> {
         Ok(!self.lost)
@@ -866,4 +899,28 @@ fn closed_past_the_queue_without_its_code_stops_the_queue() {
     let mut w = Fake::new(&[Plan::Ready]);
     w.lost = true;
     assert_eq!(w.run(1).0, Outcome::Finished, "своё слияние очередь помнит");
+}
+
+#[test]
+fn sessions_the_board_remembers_count_towards_the_limit_of_the_task() {
+    let mut w = Fake::new(&[Plan::Hangs]);
+    // Прежняя сессия — почти весь потолок, а запись о нынешней уже есть и в журнале.
+    let of = |id: &str, tokens| (id.to_owned(), Cost { micros: 0, tokens });
+    w.costs.insert("t-0".into(), vec![of("old", 15_000_000), of("s0", 4_000_000)]);
+    let spent = |tokens| Pulse {
+        last: "2026-12-19T12:00:30Z".parse().unwrap(),
+        halt: None,
+        micros: 0,
+        tokens,
+        context: 0,
+        ready: false,
+        ended: false,
+    };
+    w.keep = Some(spent(6_000_000));
+    let (out, q) = w.run(1);
+    assert_eq!(out, Outcome::Paused);
+    let why = Why::Cost { micros: 0, tokens: 21_000_000, by_tokens: true };
+    assert_eq!(q.parked("t-0").map(|p| &p.why), Some(&why));
+    assert!(w.said.iter().any(|s| s.contains("потрачено 21,0 млн токенов, больше потолка")), "{:?}", w.said);
+    assert_eq!(w.retired, ["s0"], "сессия остановлена");
 }

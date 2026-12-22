@@ -4,12 +4,13 @@
 use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
-    CLOSED_HOLD, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Pause, QUIET, Queue,
-    SILENCE, Session, State, View, Why, Words,
+    CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Pause, QUIET,
+    Queue, SILENCE, Session, State, View, Why, Words,
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
+use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -65,7 +66,8 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         guarded: HashSet::new(),
         awake: t(0),
         limits_seen: now,
-        cap: 40_000_000,
+        cap: Cost { micros: 40_000_000, tokens: 20_000_000 },
+        past: HashMap::new(),
         spent: 0,
         spent_today: 0,
     }
@@ -109,7 +111,12 @@ fn state(id: &str, state: State) -> Option<Vec<Session>> {
 /// Журнал сессии: последняя запись, отказ и цена.
 fn pulse(last: Timestamp, halt: Option<(HaltKind, Option<Timestamp>)>, micros: u64) -> Pulse {
     let halt = halt.map(|(kind, until)| Halt { kind, at: last, until });
-    Pulse { last, halt, micros, context: 0, ready: false, ended: false }
+    Pulse { last, halt, micros, tokens: 0, context: 0, ready: false, ended: false }
+}
+
+/// Задача стоит столько долларов — больше потолка.
+fn dear(dollars: u64) -> Why {
+    Why::Cost { micros: dollars * 1_000_000, tokens: 0, by_tokens: false }
 }
 
 /// Журнал сессии, которая закончила отчёт словом READY.
@@ -424,16 +431,70 @@ fn expensive_task_is_parked_until_the_user_allows_as_much_again() {
     let spent = |micros| pulse(t(60), None, micros);
     assert_eq!(step(&mut e, &with(view(&f, t(60), 1), "qa", spent(40_000_000))), Decision::Wait);
     assert_eq!(step(&mut e, &with(view(&f, t(60), 1), "qa", spent(41_000_000))), Decision::Paused);
-    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }));
+    assert_eq!(why(&e, "a"), Some(&dear(41)));
     e.resume();
-    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }), "новый потолок — только своим словом");
+    assert_eq!(why(&e, "a"), Some(&dear(41)), "новый потолок — только своим словом");
     assert!(e.retry("a") && pause(&e).is_none());
     e.sessions(busy(&[]), t(90));
     assert_eq!(step(&mut e, &view(&f, t(90), 1)), wake("a", Words::GoOn));
     e.launched("a", "qa".into(), t(90));
     assert_eq!(step(&mut e, &with(view(&f, t(91), 1), "qa", spent(80_000_000))), Decision::Wait);
     step(&mut e, &with(view(&f, t(92), 1), "qa", spent(82_000_000)));
-    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 82_000_000 }));
+    assert_eq!(why(&e, "a"), Some(&dear(82)));
+}
+
+#[test]
+fn tokens_of_all_sessions_of_a_task_have_their_own_limit() {
+    let mut e = engine();
+    let f = pair("in_progress", "open");
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    e.sessions(busy(&["qa"]), t(60));
+    let at = |past, tokens| View {
+        past: HashMap::from([("a".to_owned(), Cost { micros: 1, tokens: past })]),
+        ..with(view(&f, t(60), 1), "qa", Pulse { tokens, ..pulse(t(60), None, 1) })
+    };
+    let spent = |tokens| Why::Cost { micros: 2, tokens, by_tokens: true };
+    assert_eq!(step(&mut e, &at(15_000_000, 5_000_000)), Decision::Wait, "ровно потолок");
+    step(&mut e, &at(15_000_000, 6_000_000));
+    assert_eq!(why(&e, "a"), Some(&spent(21_000_000)));
+    assert!(words::trouble(why(&e, "a").unwrap()).contains("потрачено 21,0 млн токенов, больше потолка"));
+    // Разрешили ещё столько же, и очередь помнит это после перезапуска.
+    assert!(e.retry("a"));
+    let mut e = Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap());
+    e.sessions(busy(&[]), t(90));
+    assert_eq!(step(&mut e, &at(15_000_000, 6_000_000)), wake("a", Words::GoOn));
+    e.launched("a", "qa".into(), t(90));
+    assert_eq!(step(&mut e, &at(15_000_000, 26_000_000)), Decision::Wait);
+    step(&mut e, &at(15_000_000, 27_000_000));
+    assert_eq!(why(&e, "a"), Some(&spent(42_000_000)));
+}
+
+#[test]
+fn ready_work_is_merged_over_the_limit_but_a_returned_one_waits_for_a_person() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    fill(&mut e, &view(&f, t(0), 1));
+    e.sessions(state("qa", State::Done), t(100));
+    let v = with(view(&f, t(100), 1), "qa", Pulse { tokens: 30_000_000, ..ready(t(99)) });
+    assert!(matches!(step(&mut e, &v), Decision::Check { .. }), "готовое вливается и сверх потолка");
+    let flaw = failed("нет скидки");
+    e.checked("a", Err(flaw.clone()));
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    e.sessions(state("qa", State::Done), t(100));
+    step(&mut e, &v);
+    assert!(matches!(why(&e, "a"), Some(Why::Cost { by_tokens: true, .. })), "побудка стоила бы ещё");
+    assert!(e.retry("a"));
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(flaw)), "сказать, что не так, не забыли");
+}
+
+#[test]
+fn a_task_over_the_limit_in_the_former_queue_is_not_started_again() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let past = HashMap::from([("a".to_owned(), Cost { micros: 0, tokens: 21_000_000 })]);
+    let v = || View { past: past.clone(), ..view(&f, t(0), 1) };
+    assert_eq!(step(&mut e, &v()), Decision::Wait);
+    assert!(matches!(why(&e, "a"), Some(Why::Cost { by_tokens: true, .. })));
+    assert!(e.retry("a"));
+    assert_eq!(step(&mut e, &v()), launch("a"));
 }
 
 #[test]
@@ -1451,10 +1512,12 @@ fn both_sessions_share_the_count_of_fixes_and_the_cost_limit() {
     // После перезапуска счёт тот же.
     let mut e = Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap());
     e.sessions(busy(&["qa2"]), t(160));
-    let v = |micros| with(view(&f, t(160), 1), "qa2", pulse(t(160), None, micros));
+    // Прежнюю, как и любую другую сессию задачи, помнит доска.
+    let past = HashMap::from([("a".to_owned(), Cost { micros: 30_000_000, tokens: 0 })]);
+    let v = |micros| View { past: past.clone(), ..with(view(&f, t(160), 1), "qa2", pulse(t(160), None, micros)) };
     assert_eq!(step(&mut e, &v(10_000_000)), Decision::Wait);
     step(&mut e, &v(11_000_000));
-    assert_eq!(why(&e, "a"), Some(&Why::Cost { micros: 41_000_000 }));
+    assert_eq!(why(&e, "a"), Some(&dear(41)));
 }
 
 #[test]
@@ -1466,7 +1529,6 @@ fn failed_change_of_sessions_keeps_the_old_one_and_its_errand() {
     assert!(matches!(first, Decision::Renew { .. }));
     e.launch_failed("a", "сессия qa не остановилась".into(), t(101));
     assert!(matches!(why(&e, "a"), Some(Why::NotLaunched { .. })));
-    assert!(e.queue().earlier.is_empty(), "цена прежней не посчитана дважды");
     e.resume();
     e.sessions(busy(&[]), t(110));
     assert_eq!(step(&mut e, &sized(view(&f, t(111), 1), "qa", 157_000, 0)), first);

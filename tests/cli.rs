@@ -332,8 +332,7 @@ fn big_session_is_replaced_by_a_new_one_for_the_fixes() {
     let s = Stand::new("fresh_above");
     // Контекст поддельной сессии — миллион токенов; проверка проекта возвращает shop-2.
     s.file("looked", "");
-    let check =
-        "[ ! -e shop-2.txt ] || [ -e \"$STAND/fixed\" ] || { touch \"$STAND/fixed\"; echo '--минус'; exit 1; }\n";
+    let check = "[ ! -e shop-2.txt ] || [ -e \"$STAND/fixed\" ] || { touch \"$STAND/fixed\"; echo 'shop-2.txt: --минус'; exit 1; }\n";
     s.file("project/.bdv/check", check);
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
@@ -443,7 +442,7 @@ fn returned_task_goes_on_in_its_own_session(name: &str, slow: bool) {
     s.file("tasks.json", r#"[{"id":"shop-2","status":"open","title":"API","labels":["group:rel"]}]"#);
     s.file("looked", ""); // ревью дефектов не найдёт
     s.file(if slow { "slow" } else { "copy" }, "");
-    s.file("project/.bdv/check", "[ -e \"$STAND/fixed\" ] || { touch \"$STAND/fixed\"; exit 1; }\n");
+    s.file("project/.bdv/check", "[ -e \"$STAND/fixed\" ] || { touch \"$STAND/fixed\"; echo shop-2.txt; exit 1; }\n");
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
     let out = s.run(&["run", "--group", "rel"]);
@@ -1160,9 +1159,16 @@ fn dry_run_starts_nothing() {
     let out = s.run(&["run", "--group", "rel", "--dry-run"]);
     assert!(text(&out).contains("/bdvr-implement shop-1"), "{}", text(&out));
     assert!(s.calls().is_empty());
-    assert!(text(&out).contains("пределы: задача $40, запуск нет, сутки нет"), "{}", text(&out));
+    assert!(
+        text(&out).contains("пределы: задача $40 или 20 млн токенов на все её сессии, запуск нет, сутки нет"),
+        "{}",
+        text(&out)
+    );
     let limited = text(&s.run(&["run", "--group", "rel", "--dry-run", "--budget", "10", "--day-budget", "25"]));
-    assert!(limited.contains("пределы: задача $40, запуск $10, сутки $25"), "{limited}");
+    assert!(
+        limited.contains("пределы: задача $40 или 20 млн токенов на все её сессии, запуск $10, сутки $25"),
+        "{limited}"
+    );
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
     assert!(text(&s.run(&["next", "--group", "rel"])).contains("▶ shop-1"));
 }
@@ -1276,4 +1282,40 @@ fn odd_answers_of_claude_and_bd_and_a_full_disk() {
     assert_eq!(s.calls().len(), 2);
     let log = text(&s.run(&["log"]));
     assert_eq!(log.matches("список сессий недоступен").count(), 1, "{log}");
+}
+
+#[test]
+fn a_flaky_check_is_listed_and_does_not_wake_the_session() {
+    let s = Stand::new("flaky");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("looked", "");
+    let check = "[ -e \"$STAND/seen\" ] && exit 0\ntouch \"$STAND/seen\"; echo FAIL cart; exit 1\n";
+    s.file("project/.bdv/check", check);
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("shop-1: проверка нестабильна: упала и прошла на том же коде"), "{out}");
+    assert!(out.contains("сделано: shop-1") && s.calls().len() == 1, "{out}");
+    assert!(s.run(&["stop"]).status.success());
+    let list = text(&s.run(&["flaky"]));
+    assert!(list.contains("  shop-1\n    FAIL cart\n"), "{list}");
+    s.run(&["flaky", "--clear"]);
+    assert_eq!(text(&s.run(&["flaky"])), "нестабильных проверок не было\n");
+}
+
+#[test]
+fn a_task_over_the_token_limit_waits_for_a_person_and_the_limit_is_remembered() {
+    let s = Stand::new("cap_tokens");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("lazy", "");
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains("пределы: задача $40 или 20 млн токенов на все её сессии"), "{dry}");
+    // Поддельная сессия стоит чуть больше миллиона.
+    let out = s.run(&["run", "--group", "rel", "--cap-tokens", "1"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let said = "shop-1: потрачено 1,0 млн токенов, больше потолка";
+    assert!(text(&out).contains(said), "{}", text(&out));
+    assert!(s.run(&["retry", "1"]).status.success());
+    let more = text(&s.run(&["resume"]));
+    assert!(more.contains("сессия sshop-1 продолжена") && !more.contains("больше потолка"), "{more}");
 }

@@ -131,6 +131,8 @@ pub struct Pulse {
     pub last: Timestamp,
     pub halt: Option<Halt>,
     pub micros: u64,
+    /// Все токены сессии, как в `bdvr spend`.
+    pub tokens: u64,
     /// Контекст последнего запроса самой сессии, в токенах; сразу после сжатия — ноль.
     pub context: u64,
     /// Сессия сказала, что работа готова.
@@ -504,6 +506,7 @@ impl Journal {
             last: self.last?,
             halt: self.halt.clone(),
             micros: self.spend().micros,
+            tokens: self.spend().tokens(),
             context: self.context(),
             ready: self.ready,
             ended: self.ended,

@@ -2,6 +2,7 @@
 //! Ничего не запускает и не читает сам — это делает `driver`, один хозяин очереди.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::AddAssign;
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -116,9 +117,13 @@ pub enum Why {
     Broken,
     /// Claude Code не пускают: вход или оплата.
     NoAccess,
-    /// Сессия стоила больше потолка.
+    /// Сессии задачи вместе стоили больше потолка: в токенах, если `by_tokens`, иначе в долларах.
     Cost {
         micros: u64,
+        #[serde(default)]
+        tokens: u64,
+        #[serde(default)]
+        by_tokens: bool,
     },
     /// У задачи уже есть чужая свободная сессия: нужна ли новая?
     HasSession,
@@ -252,15 +257,15 @@ pub struct Queue {
     /// На что человек согласился в каждой задаче: тесты, которых не станет, и правки проверок.
     #[serde(default)]
     pub agreed: BTreeMap<String, Vec<String>>,
-    /// Чего стоили сессии каждой задачи, которые сменила новая: потолок цены у них общий.
-    #[serde(default)]
-    pub earlier: BTreeMap<String, u64>,
     /// Что нашла последняя проверка каждой задачи: сменившая сессия сама этого не видела.
     #[serde(default)]
     pub flaws: BTreeMap<String, Flaw>,
     /// Сколько уже разрешено потратить сверх потолка: столько стоила задача, когда её вернули.
     #[serde(default)]
     pub paid: BTreeMap<String, u64>,
+    /// То же в токенах.
+    #[serde(default)]
+    pub paid_tokens: BTreeMap<String, u64>,
     /// Застрявшие подряд задачи, между которыми ничего не сделано.
     #[serde(default)]
     pub stuck: BTreeSet<String>,
@@ -312,9 +317,9 @@ impl Queue {
             failed: BTreeMap::new(),
             merged: BTreeSet::new(),
             agreed: BTreeMap::new(),
-            earlier: BTreeMap::new(),
             flaws: BTreeMap::new(),
             paid: BTreeMap::new(),
+            paid_tokens: BTreeMap::new(),
             stuck: BTreeSet::new(),
             limit: None,
             handed: BTreeSet::new(),
@@ -350,6 +355,20 @@ pub enum State {
     Waiting,
     /// Закончила ход, в том числе вопросом на словах. Из списка Claude Code такая сессия не пропадает.
     Done,
+}
+
+/// Чего стоили сессии: цена по прайсу API в миллионных долях доллара и все токены.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cost {
+    pub micros: u64,
+    pub tokens: u64,
+}
+
+impl AddAssign for Cost {
+    fn add_assign(&mut self, o: Self) {
+        self.micros += o.micros;
+        self.tokens += o.tokens;
+    }
 }
 
 /// Что видно на этом шаге.
@@ -390,8 +409,10 @@ pub struct View<'a> {
     pub awake: Timestamp,
     /// Когда снято последнее показание лимитов, которое очередь приняла.
     pub limits_seen: Timestamp,
-    /// Потолок цены задачи в миллионных долях доллара.
-    pub cap: u64,
+    /// Потолок задачи — на все её сессии вместе.
+    pub cap: Cost,
+    /// Чего стоили прежние сессии каждой задачи — все, кроме той, что записана за ней в очереди.
+    pub past: HashMap<String, Cost>,
     /// Потрачено с начала этой очереди и за сегодня; считается, только когда есть такой предел.
     pub spent: u64,
     pub spent_today: u64,
@@ -485,8 +506,8 @@ pub struct Engine {
     yes_for: Option<String>,
     /// Задача, перед которой уже пытались снять устаревшие лимиты: неудача не повторяется.
     limits_asked: Option<String>,
-    /// Задачи, чью сессию сейчас меняют на новую, и чего стоила прежняя.
-    renewing: HashMap<String, u64>,
+    /// Задачи, чью сессию сейчас меняют на новую.
+    renewing: HashSet<String>,
 }
 
 impl Engine {
@@ -504,7 +525,7 @@ impl Engine {
             told: true,
             yes_for: None,
             limits_asked: None,
-            renewing: HashMap::new(),
+            renewing: HashSet::new(),
         }
     }
 
@@ -559,8 +580,9 @@ impl Engine {
         match p.why {
             Why::Question { .. } | Why::Dialog => return false,
             Why::Limit { .. } => q.limit = None,
-            Why::Cost { micros } => {
+            Why::Cost { micros, tokens, .. } => {
                 q.paid.insert(issue.to_owned(), micros);
+                q.paid_tokens.insert(issue.to_owned(), tokens);
             }
             Why::Check { flaw: Flaw::TestsCut { ref tests }, .. } => {
                 q.agreed.entry(issue.to_owned()).or_default().extend(tests.iter().cloned());
@@ -657,7 +679,6 @@ impl Engine {
         }
         self.forget(issue);
         self.queue.parked.retain(|p| p.issue != issue);
-        self.queue.earlier.remove(issue);
         self.queue.flaws.remove(issue);
         self.queue.dropped.insert(issue.to_owned());
         true
@@ -687,9 +708,7 @@ impl Engine {
                 words: Words::default(),
             };
         }
-        if let Some(micros) = self.renewing.remove(issue) {
-            *self.queue.earlier.entry(issue.to_owned()).or_default() += micros;
-        }
+        self.renewing.remove(issue);
         self.seen.remove(issue);
     }
 
@@ -700,7 +719,8 @@ impl Engine {
             // «Дальше» было сказано об этой задаче, а не о той, что займёт её место.
             self.told = false;
         }
-        let kept = self.renewing.remove(issue).and_then(|_| self.queue.job(issue).cloned());
+        let kept = self.queue.job(issue).filter(|_| self.renewing.contains(issue)).cloned();
+        self.renewing.remove(issue);
         let session = kept.as_ref().and_then(|j| j.session.clone());
         self.park(issue, session, Why::NotLaunched { error }, now);
         if let Some(job) = kept
@@ -883,8 +903,10 @@ impl Engine {
             }
         }
         self.forget(issue);
-        self.queue.earlier.remove(issue);
         self.queue.flaws.remove(issue);
+        // Откроют снова — счёт прежних сессий начнётся заново, и разрешённое сверх потолка тоже.
+        self.queue.paid.remove(issue);
+        self.queue.paid_tokens.remove(issue);
         self.queue.done.push(issue.to_owned());
         self.queue.stuck.clear();
         if v.unmerged.contains(issue) && !self.queue.merged.contains(issue) {
@@ -907,10 +929,8 @@ impl Engine {
                 return self.halted_by(job, halt, v.now);
             }
             // Готовую работу осталось влить, а это бесплатно.
-            let of = |sums: &BTreeMap<String, u64>| sums.get(&job.issue).copied().unwrap_or_default();
-            let micros = pulse.micros + of(&self.queue.earlier);
-            if !ready && micros > v.cap + of(&self.queue.paid) {
-                return self.park(&job.issue, job.session.clone(), Why::Cost { micros }, v.now);
+            if !ready && let Some(why) = self.beyond(&job.issue, job.session.as_deref(), v) {
+                return self.park(&job.issue, job.session.clone(), why, v.now);
             }
         }
         // Список может отставать от запуска; журнал с «готово» доказывает, что сессия уже отработала.
@@ -1084,16 +1104,24 @@ impl Engine {
         {
             return d;
         }
+        // До побудки: она заново оплатила бы весь контекст только затем, чтобы остановиться.
+        if let Some(why) = self.beyond(&job.issue, job.session.as_deref(), v) {
+            let parked = self.park(&job.issue, job.session.clone(), why, now);
+            if let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == job.issue) {
+                p.words = job.words.clone();
+            }
+            return parked;
+        }
         let Some(session) = job.session.clone() else { return self.launch(&job.issue, now) };
         let (issue, words) = (job.issue.clone(), job.words.clone());
-        let Some((context, micros)) = outgrown(&session, &words, v) else {
+        let Some(context) = outgrown(&session, &words, v) else {
             return Decision::Wake { issue, session, words };
         };
         // Очередь могла упасть, уже начав новую: вторая правила бы ту же рабочую копию.
         if v.busy.contains(&issue) {
             return Decision::Wait;
         }
-        self.renewing.insert(issue.clone(), micros);
+        self.renewing.insert(issue.clone());
         let flaw = self.queue.flaws.get(&issue).filter(|_| !matches!(words, Words::Fix(_))).cloned();
         Decision::Renew { issue, session, words, flaw, context }
     }
@@ -1213,6 +1241,11 @@ impl Engine {
             self.told = false;
             return self.park(&next, None, Why::HasSession, v.now);
         }
+        // Дошла до потолка ещё в прежней очереди.
+        if let Some(why) = self.beyond(&next, None, v) {
+            self.told = false;
+            return self.park(&next, None, why, v.now);
+        }
         if v.hold || self.limited(v.now) {
             return Decision::Wait;
         }
@@ -1257,6 +1290,18 @@ impl Engine {
         Decision::Launch { issue: issue.to_owned() }
     }
 
+    /// Потрачено ли на задачу больше потолка и того, что разрешили сверх него.
+    fn beyond(&self, issue: &str, session: Option<&str>, v: &View) -> Option<Why> {
+        let mut all = v.past.get(issue).copied().unwrap_or_default();
+        if let Some(p) = session.and_then(|s| v.pulses.get(s)) {
+            all += Cost { micros: p.micros, tokens: p.tokens };
+        }
+        let of = |sums: &BTreeMap<String, u64>| sums.get(issue).copied().unwrap_or_default();
+        let by_tokens = all.tokens > v.cap.tokens + of(&self.queue.paid_tokens);
+        let dear = all.micros > v.cap.micros + of(&self.queue.paid);
+        (by_tokens || dear).then_some(Why::Cost { micros: all.micros, tokens: all.tokens, by_tokens })
+    }
+
     /// Состояние сессии задачи: `None` — списка нет, `Some(None)` — её в нём нет.
     ///
     /// Законченный ход Claude Code бывает час показывает занятым, пока не спишет сессию за простой:
@@ -1281,13 +1326,13 @@ impl Engine {
     }
 }
 
-/// Контекст и цена сессии, которую дешевле сменить, чем продолжить. Меняют её, только когда работу
+/// Контекст сессии, которую дешевле сменить, чем продолжить. Меняют её, только когда работу
 /// вернули или человек ответил: замолчавшая и оборванная посреди дела — ещё не сдала его, и что она
 /// успела понять, нигде, кроме её контекста, не записано.
-fn outgrown(session: &str, words: &Words, v: &View) -> Option<(u64, u64)> {
+fn outgrown(session: &str, words: &Words, v: &View) -> Option<u64> {
     let returned = matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint);
     let (above, pulse) = (v.fresh_above.filter(|_| returned)?, v.pulses.get(session)?);
-    (pulse.context > above).then_some((pulse.context, pulse.micros))
+    (pulse.context > above).then_some(pulse.context)
 }
 
 /// Сколько задач идёт сразу.

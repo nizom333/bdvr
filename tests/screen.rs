@@ -213,8 +213,10 @@ fn pasted_text_goes_into_the_answer_whole() {
 #[test]
 fn stuck_task_is_returned_and_a_limited_one_is_not_bothered() {
     let mut shot = shot();
-    shot.queue.as_mut().unwrap().parked =
-        vec![parked("b", Why::Cost { micros: 41_000_000 }), parked("c", Why::Limit { until: t(90) })];
+    shot.queue.as_mut().unwrap().parked = vec![
+        parked("b", Why::Cost { micros: 41_000_000, tokens: 0, by_tokens: false }),
+        parked("c", Why::Limit { until: t(90) }),
+    ];
     assert_eq!(press(&mut on("b"), &shot, 'r'), Some(Action::Retry { issue: "b".into() }));
     assert_eq!(press(&mut on("c"), &shot, 'r'), None);
     let row = shot.rows().into_iter().find(|r| r.issue == "c").unwrap();

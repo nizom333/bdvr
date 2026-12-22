@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::board::Demand;
 use crate::claude::{Agent, Unlisted};
-use crate::engine::{Decision, Engine, Pause, Queue, Session, State, View, Why, Words};
+use crate::engine::{Cost, Decision, Engine, Pause, Queue, Session, State, View, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
@@ -45,6 +45,8 @@ pub trait World {
     fn limits(&mut self) -> Result<Limits>;
     /// Сколько стоили сессии проекта, начатые с `since`, в миллионных долях доллара.
     fn spent(&mut self, since: Timestamp) -> Result<u64>;
+    /// Сессии каждой задачи, пока она не сделана, и чего стоила каждая; без ревью и оценки.
+    fn costs(&mut self) -> Result<HashMap<String, Vec<(String, Cost)>>>;
     /// Вопрос задачи, на который не ответили.
     fn question(&mut self, issue: &str) -> Result<Option<String>>;
     /// Записать ответ человека к задаче.
@@ -101,8 +103,8 @@ pub struct Options {
     pub alone: bool,
     /// Не начинать новых задач, пока лимит тратится быстрее времени.
     pub pace: bool,
-    /// Потолок цены задачи в миллионных долях доллара.
-    pub cap: u64,
+    /// Потолок задачи — на все её сессии вместе.
+    pub cap: Cost,
     /// Со свободным местом меньше этого, в байтах, новую задачу не начинать.
     pub min_free: u64,
     /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
@@ -227,6 +229,9 @@ struct Eyes {
     clashes: BTreeSet<(String, String)>,
     /// Последний сбой каждого источника.
     failed: HashMap<&'static str, String>,
+    /// Чего стоили прежние сессии задач и для каких нынешних это посчитано.
+    past: HashMap<String, Cost>,
+    past_for: Option<Vec<(String, Option<String>)>>,
 }
 
 impl Eyes {
@@ -254,6 +259,8 @@ impl Eyes {
             waits: HashSet::new(),
             clashes: BTreeSet::new(),
             failed: HashMap::new(),
+            past: HashMap::new(),
+            past_for: None,
         };
         match world.agents() {
             // Не сломанный claude, а пустой ответ: ждём следующего опроса, ничего не запуская.
@@ -508,6 +515,7 @@ impl Eyes {
             let before = engine.queue().clone();
             let later = self.later(world, &before, opt);
             let spent = self.spent(world, &before);
+            self.read_past(world, &before);
             let mut view = self.view(world, &before, opt, later);
             view.hold |= spent.is_none();
             [view.spent, view.spent_today] = spent.unwrap_or_default();
@@ -569,6 +577,26 @@ impl Eyes {
             }
         }
         bail!("движок очереди зациклился: {:?}", engine.queue())
+    }
+
+    /// Перечитывает прежние расходы, только когда у какой-то задачи сменилась сессия: доска
+    /// помнит всё, а читать её каждые две секунды незачем.
+    fn read_past(&mut self, world: &mut impl World, queue: &Queue) {
+        let jobs = queue.jobs.iter().map(|j| (j.issue.clone(), j.session.clone()));
+        let now: Vec<_> = jobs.chain(queue.parked.iter().map(|p| (p.issue.clone(), p.session.clone()))).collect();
+        if self.past_for.as_ref() == Some(&now) {
+            return;
+        }
+        let answer = world.costs();
+        let Some(all) = self.heard(world, "расходы задач", answer) else { return };
+        self.past = HashMap::new();
+        for (issue, sessions) in all {
+            // Нынешнюю считает её журнал.
+            let own = now.iter().find(|(id, _)| *id == issue).and_then(|(_, session)| session.as_ref());
+            let sum = self.past.entry(issue).or_default();
+            sessions.iter().filter(|(id, _)| Some(id) != own).for_each(|(_, cost)| *sum += *cost);
+        }
+        self.past_for = Some(now);
     }
 
     /// Расходы с начала очереди и за сегодня — только те, на которые есть предел. `None` — не
@@ -788,6 +816,7 @@ impl Eyes {
             awake: self.awake,
             limits_seen: self.limits_seen,
             cap: opt.cap,
+            past: self.past.clone(),
             spent: 0,
             spent_today: 0,
         }

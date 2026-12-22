@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
-use bdvr::board::{Board, Demand, Run, Sum, Total};
+use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
-use bdvr::engine::{Engine, Pause, Queue, Words};
+use bdvr::engine::{Cost, Engine, Pause, Queue, Words};
 use bdvr::environ;
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::forest::{Forest, Hold, Target};
@@ -199,6 +199,12 @@ enum Command {
     },
     /// Показать события очереди или одной задачи
     Log { issue: Option<String> },
+    /// Показать проверки, которые упали и прошли на том же коде: их чинит человек, а не сессия задачи
+    Flaky {
+        /// Очистить список
+        #[arg(long)]
+        clear: bool,
+    },
     /// Показать, чего стоила каждая задача, и сводку по сложности, а с ID — на что ушли запросы её сессий
     Spend {
         issue: Option<String>,
@@ -309,10 +315,14 @@ struct How {
     #[arg(long)]
     #[serde(default)]
     pace: bool,
-    /// Отложить задачу, которая стоит больше: доллары по прайсу API
+    /// Отложить задачу, все сессии которой вместе стоят больше: доллары по прайсу API
     #[arg(long, default_value_t = CAP, value_name = "ДОЛЛАРЫ")]
     #[serde(default = "cap")]
     cap: u32,
+    /// То же в токенах: новое, ответ и чтение кеша, как в bdvr spend. Срабатывает тот потолок, что раньше
+    #[arg(long, default_value_t = CAP_TOKENS, value_name = "МИЛЛИОНЫ", value_parser = clap::value_parser!(u32).range(1..))]
+    #[serde(default = "cap_tokens")]
+    cap_tokens: u32,
     /// Не начинать задачу, пока для рабочей копии свободно меньше: гигабайты, 0 — не проверять.
     /// Диск Docker не проверяется
     #[arg(long, default_value_t = MIN_FREE, value_name = "ГБ")]
@@ -348,6 +358,15 @@ const CAP: u32 = 40;
 
 fn cap() -> u32 {
     CAP
+}
+
+/// Потолок токенов задачи, в миллионах. По доскам bdv-rs, ai-getaway и bdvr-stand на 22.12.2026 —
+/// 86 сессий, 83 задачи: половина уложилась в 1,0 млн, 95% — в 5,5, самые дорогие — 11,4, 13,8 и 26,2.
+/// Потолок ловит сбившуюся с пути, а не просто большую.
+const CAP_TOKENS: u32 = 20;
+
+fn cap_tokens() -> u32 {
+    CAP_TOKENS
 }
 
 #[derive(Subcommand)]
@@ -419,7 +438,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 if how.parallel > 1 && !how.no_branch {
                     show_clashes(&forest, &target);
                 }
-                println!("{}", words::limits(how.cap, budget.budget, budget.day_budget));
+                println!("{}", words::limits(how.cap, how.cap_tokens, budget.budget, budget.day_budget));
                 return Ok(code);
             }
             let lock = world.board.lock()?;
@@ -513,6 +532,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Log { issue } => {
             let id = issue.map(|i| find(&project, &i)).transpose()?;
             show_log(&Board::open(&root, &project)?, id.as_deref())?;
+        }
+        Command::Flaky { clear } => {
+            let board = Board::open(&root, &project)?;
+            if clear {
+                board.clear_flaky()?;
+                println!("список нестабильных проверок пуст");
+            } else {
+                show_flaky(&board)?;
+            }
         }
         Command::Spend { issue, json } => {
             let id = issue.map(|i| find(&project, &i)).transpose()?;
@@ -816,7 +844,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
         ask: how.ask,
         alone: how.no_branch,
         pace: how.pace,
-        cap: u64::from(how.cap) * 1_000_000,
+        cap: Cost { micros: u64::from(how.cap) * 1_000_000, tokens: u64::from(how.cap_tokens) * 1_000_000 },
         min_free: u64::from(how.min_free) * 1_000_000_000,
         fresh_above: how.fresh_above.map(|thousands| u64::from(thousands) * 1000),
         stay,
@@ -953,6 +981,18 @@ fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
         && !run.total.report.is_empty()
     {
         println!("\nАгент в конце: {}", plain(&run.total.report));
+    }
+    Ok(())
+}
+
+fn show_flaky(board: &Board) -> Result<()> {
+    let all = board.flaky()?;
+    if all.is_empty() {
+        println!("нестабильных проверок не было");
+    }
+    for f in all {
+        println!("{}  {}", f.at.to_zoned_datetime(TimeZone::system()).strftime("%d.%m %H:%M"), f.issue);
+        f.tail.lines().for_each(|l| println!("    {}", plain(l)));
     }
     Ok(())
 }
@@ -1263,6 +1303,14 @@ impl Outside for Hands {
     fn prove(&self, proof: &Proof, passed: bool) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = board.prove(&self.epic, proof, &self.name, passed);
+    }
+
+    fn flaky(&self, tail: &str) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = Flaky { at: Timestamp::now(), issue: self.name.clone(), tail: tail.to_owned() };
+        if let Err(e) = board.add_flaky(&one) {
+            self.say(&format!("нестабильная проверка не записана: {e:#}"));
+        }
     }
 
     fn reseal(&self, prints: &Prints) {
@@ -2011,6 +2059,10 @@ impl World for Real {
 
     fn spent(&mut self, since: Timestamp) -> Result<u64> {
         self.board.spent(since)
+    }
+
+    fn costs(&mut self) -> Result<HashMap<String, Vec<(String, Cost)>>> {
+        self.board.costs()
     }
 
     fn limits(&mut self) -> Result<Limits> {

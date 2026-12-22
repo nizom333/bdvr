@@ -149,6 +149,8 @@ pub trait Outside {
     fn proven(&self, proof: &Proof) -> Option<String>;
     /// Записать, чем кончился запуск.
     fn prove(&self, proof: &Proof, passed: bool);
+    /// Проверка упала и прошла на том же коде; `tail` — конец вывода падения.
+    fn flaky(&self, tail: &str);
     /// Человек согласился с новыми проверками: впредь сверять с этими отпечатками.
     fn reseal(&self, prints: &Prints);
     /// То же о `.git/hooks` и `.git/config`.
@@ -218,7 +220,7 @@ impl Finish {
                 return Err(Flaw::CheckChanged);
             }
             if let Some(script) = check {
-                self.check(work, &script, &copy, out)?;
+                self.check(work, &script, &tips, &copy, out)?;
             }
             self.accept(&copy, Some(&work.into), out)?;
             // Проверки шли минуты: вливается только то, что они видели.
@@ -269,11 +271,12 @@ impl Finish {
     }
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
-    fn check(&self, work: &Work, script: &str, at: &Path, out: &dyn Outside) -> Result<(), Flaw> {
+    fn check(&self, work: &Work, script: &str, tips: &Tips, at: &Path, out: &dyn Outside) -> Result<(), Flaw> {
+        let tree = work.clean_tree(at)?;
         // Скрипт, читающий BDV_TASK или BDV_INTO, при том же тексте проверяет разное: полный
         // прогон этих переменных не получает. Такую проверку не записываем и не вспоминаем.
-        let tree = if script.contains("BDV_") { None } else { work.clean_tree(at)? };
-        let proof = tree.map(|tree| Proof { tree, script: script.to_owned() });
+        let proof = tree.clone().filter(|_| !script.contains("BDV_"));
+        let proof = proof.map(|tree| Proof { tree, script: script.to_owned() });
         if let Some(done) = proof.as_ref().and_then(|p| out.proven(p)) {
             out.say(&again("проверка проекта", &done));
             return Ok(());
@@ -282,6 +285,38 @@ impl Finish {
         let file = self.logs.join("check.sh");
         fs::write(&file, script).context("не записать проверку проекта")?;
         let log = self.logs.join("check.log");
+        let mut code = self.check_once(work, &file, &log, at, out)?;
+        // Дерево стало другим, пока шла проверка, — неизвестно, что именно она видела.
+        let same = || work.clean_tree(at).map(|now| now.is_some() && now == tree);
+        if code.is_some_and(|c| (1..=128).contains(&c)) && same()? {
+            let failed = fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            // Названный файл правила сама задача: второй запуск ничего не решит, а длится до 20 минут.
+            if !work.by_size(tips)?.iter().any(|f| names(&failed, f)) {
+                let end = tail(&log, CHECK_TAIL);
+                out.say("запускаю проверку проекта ещё раз на том же коде");
+                code = self.check_once(work, &file, &log, at, out)?;
+                if code == Some(0) && same()? {
+                    out.say("проверка нестабильна: упала и прошла на том же коде");
+                    out.flaky(&end);
+                }
+            }
+        }
+        if let Some(proof) = proof
+            && same()?
+        {
+            out.prove(&proof, code == Some(0));
+        }
+        if code == Some(0) { Ok(()) } else { Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL) }) }
+    }
+
+    fn check_once(
+        &self,
+        work: &Work,
+        file: &Path,
+        log: &Path,
+        at: &Path,
+        out: &dyn Outside,
+    ) -> Result<Option<i32>, Flaw> {
         let cmd = Cmd {
             program: "sh".into(),
             args: vec![file.display().to_string()],
@@ -291,15 +326,9 @@ impl Finish {
             timeout: CHECK_TIME,
         };
         let since = Instant::now();
-        let code = proc::logged(&cmd, &log)?;
+        let code = proc::logged(&cmd, log)?;
         out.say(&format!("проверка проекта: {}, {} с", verdict(code), since.elapsed().as_secs()));
-        // Дерево стало другим, пока шла проверка, — неизвестно, что именно она видела.
-        if let Some(proof) = proof
-            && work.clean_tree(at)?.as_ref() == Some(&proof.tree)
-        {
-            out.prove(&proof, code == Some(0));
-        }
-        if code == Some(0) { Ok(()) } else { Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL) }) }
+        Ok(code)
     }
 
     fn accept(&self, at: &Path, into: Option<&str>, out: &dyn Outside) -> Result<(), Flaw> {
@@ -400,6 +429,17 @@ fn verdict(code: Option<i32>) -> String {
         Some(code) => format!("не прошла, код {code}"),
         None => "не уложилась в срок".into(),
     }
+}
+
+/// Назван ли файл в выводе: путём от корня или одним именем. Лишнее совпадение не страшно —
+/// работа вернётся агенту, как без повтора.
+fn names(output: &str, path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    output.match_indices(name).any(|(at, _)| {
+        let (before, after) = (&output[..at], &output[at + name.len()..]);
+        !before.ends_with(|c: char| part(c) || c == '.') && !after.starts_with(part)
+    })
 }
 
 /// Последние строки вывода.

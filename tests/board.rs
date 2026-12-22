@@ -4,8 +4,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use bdvr::board::{Board, Demand, Run, Sum, Total};
-use bdvr::engine::Queue;
+use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
+use bdvr::engine::{Cost, Queue};
 use bdvr::finish::Proof;
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
@@ -260,4 +260,37 @@ fn sums_up_merged_tasks_by_level() {
         ["сложные", "1", "1", "21%", "1 ч 30 мин / 1 ч 30 мин", "150 / 150", "13,9 млн / 13,9 млн"]
     );
     assert_eq!(rows.len(), 3, "задач без оценки нет — и строки нет");
+}
+
+#[test]
+fn flaky_checks_outlive_the_queue_until_the_person_clears_them() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let one = |at: &str, issue: &str| Flaky { at: t(at), issue: issue.into(), tail: "FAIL a_test\n1 failed".into() };
+    let all = [one("2026-12-21T00:00:00Z", "shop-1"), one("2026-12-22T00:00:00Z", "shop-1")];
+    all.iter().rev().for_each(|f| board.add_flaky(f).unwrap());
+    board.clear().unwrap();
+    assert_eq!(open(&dir).flaky().unwrap(), all);
+    board.clear_flaky().unwrap();
+    assert!(board.flaky().unwrap().is_empty());
+}
+
+#[test]
+fn costs_are_kept_by_task_until_it_is_done() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let spend = |input| Spend { input, micros: 7, ..Spend::default() };
+    let run = |session: &str, at: &str, input| {
+        board.started(session, "shop-1", t(at)).unwrap();
+        board.measured(session, &Total { spend: spend(input), ..Total::default() }, None).unwrap();
+    };
+    run("a", "2026-12-21T00:00:00Z", 100);
+    run("b", "2026-12-21T01:00:00Z", 200);
+    board.reviewed("shop-1", spend(900), t("2026-12-21T02:00:00Z")).unwrap();
+    let of = |id: &str, tokens| (id.to_owned(), Cost { micros: 7, tokens });
+    assert_eq!(board.costs().unwrap()["shop-1"], [of("a", 100), of("b", 200)], "ревью не в счёт");
+    board.tell(t("2026-12-21T03:00:00Z"), Some("shop-1"), &words::done(None, &Sum::default())).unwrap();
+    assert!(board.costs().unwrap().is_empty());
+    run("c", "2026-12-21T04:00:00Z", 300);
+    assert_eq!(board.costs().unwrap()["shop-1"], [of("c", 300)], "открыта заново — другая работа");
 }

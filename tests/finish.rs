@@ -31,6 +31,7 @@ struct Project {
     /// Отпечатки приёмочных проверок, запомненные при запуске сессии.
     git_sealed: RefCell<Option<accept::Prints>>,
     ranges: RefCell<Vec<(String, String)>>,
+    flaky: RefCell<Vec<String>>,
     sealed: RefCell<Option<Prints>>,
 }
 
@@ -66,6 +67,9 @@ impl Outside for Project {
     }
     fn prove(&self, proof: &Proof, passed: bool) {
         self.proofs.borrow_mut().push((proof.clone(), "t-1".into(), passed));
+    }
+    fn flaky(&self, tail: &str) {
+        self.flaky.borrow_mut().push(tail.to_owned());
     }
     fn forwarded(&self, range: (String, String)) {
         self.ranges.borrow_mut().push(range);
@@ -103,6 +107,7 @@ impl Project {
             sealed: RefCell::default(),
             git_sealed: RefCell::default(),
             ranges: RefCell::default(),
+            flaky: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -315,6 +320,51 @@ fn project_check_decides_and_the_agent_cannot_change_it() {
     p.commit(&at, &[("a.txt", "2\n")]);
     assert_eq!(p.finish(), Ok(()));
     assert!(p.said.borrow()[0].starts_with("проверка проекта: не прошла, код 4, "), "{:?}", p.said);
+}
+
+/// Задача с проверкой, которая пишет в вывод `said` и кончается с кодом `code`; `once` — только в
+/// первый раз. Возвращает итог и число запусков.
+fn failing(said: &str, code: i32, once: bool) -> (Project, Result<(), Flaw>, usize) {
+    let p = Project::new();
+    let runs = p.dir.path().join("runs");
+    let r = runs.display();
+    let pass = if once { format!("[ $(wc -l < '{r}') -gt 1 ] && exit 0\n") } else { String::new() };
+    p.shared(&[(".bdv/check", &format!("echo x >> '{r}'\n{pass}echo '{said}'; exit {code}\n"))]);
+    p.task(&[("a.txt", "2\n")]);
+    let done = p.finish();
+    let n = fs::read_to_string(runs).unwrap().lines().count();
+    (p, done, n)
+}
+
+#[test]
+fn a_check_that_passes_the_second_time_is_flaky_and_the_work_is_merged() {
+    // Имя файла задачи внутри чужого имени — не он.
+    let (p, done, runs) = failing("FAIL data.txt и a.txt_old", 1, true);
+    assert_eq!((done, runs), (Ok(()), 2));
+    assert_eq!(p.rel("a.txt"), "2");
+    assert!(p.told("проверка нестабильна: упала и прошла на том же коде"), "{:?}", p.said);
+    assert_eq!(*p.flaky.borrow(), ["FAIL data.txt и a.txt_old"]);
+}
+
+#[test]
+fn a_check_that_fails_twice_goes_back_to_the_agent() {
+    let (p, done, runs) = failing("FAIL b_test", 1, false);
+    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL b_test".into() }), 2));
+    assert!(p.flaky.borrow().is_empty());
+}
+
+#[test]
+fn a_failure_that_names_a_file_of_the_task_is_not_flaky() {
+    let (p, done, runs) = failing("FAIL /w/shop/a.txt:3", 1, true);
+    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL /w/shop/a.txt:3".into() }), 1));
+    assert!(p.flaky.borrow().is_empty());
+}
+
+#[test]
+fn a_check_ended_by_a_signal_is_not_repeated() {
+    let (p, done, runs) = failing("Killed", 137, true);
+    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(137), tail: "Killed".into() }), 1));
+    assert!(p.flaky.borrow().is_empty());
 }
 
 #[test]
@@ -930,7 +980,7 @@ fn a_failed_run_is_never_taken_from_the_record() {
         assert!(matches!(p.finish(), Err(Flaw::Check { code: Some(1), .. })));
         assert_eq!(p.whole(), Whole::Failed { code: 1 });
     }
-    assert_eq!(p.runs(), 4);
+    assert_eq!(p.runs(), 6, "проверка проекта — по два раза, полный прогон — по разу");
 }
 
 #[test]

@@ -4,6 +4,7 @@
 //! знают, поэтому экран можно закрыть, а очередь — перезапустить. Задачи здесь не хранятся:
 //! они в beads.
 
+use std::collections::HashMap;
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -16,10 +17,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use crate::engine::Queue;
+use crate::engine::{Cost, Queue};
 use crate::finish::Proof;
 use crate::journal::{Journal, Spend};
 use crate::study::Study;
+use crate::words::DONE;
 
 /// Версия таблиц. Доску другой версии не открываем: молча испортить чужую хуже, чем отказать.
 const VERSION: i64 = 1;
@@ -33,6 +35,9 @@ const TABLES: &str = "
     CREATE TABLE demand (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;";
 
 const QUEUE: &str = "queue";
+
+/// Начало записи о нестабильной проверке; дальше — время в наносекундах, поэтому они идут по порядку.
+const FLAKY: &str = "flaky ";
 
 /// Начало имени ревью: в id сессий Claude Code пробелов нет.
 const REVIEW: &str = "review ";
@@ -97,6 +102,15 @@ pub struct Run {
     /// `None` — ещё идёт, или задачу убрали из очереди.
     pub ended: Option<Timestamp>,
     pub total: Total,
+}
+
+/// Проверка проекта, которая упала и прошла на том же коде.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flaky {
+    pub at: Timestamp,
+    pub issue: String,
+    /// Конец вывода падения. Имена тестов у каждого языка свои, поэтому вывод хранится как есть.
+    pub tail: String,
 }
 
 /// Чего стоила сессия и чем закончилась.
@@ -327,7 +341,24 @@ impl Board {
         Ok(())
     }
 
-    /// Забывает очередь и невыполненные поручения; история остаётся.
+    /// Каждая — своей записью: `bdvr flaky --clear` в другом процессе не затрёт новую.
+    pub fn add_flaky(&self, one: &Flaky) -> Result<()> {
+        self.put(&format!("{FLAKY}{:020}", one.at.as_nanosecond()), one)
+    }
+
+    /// Нестабильные проверки от старых к новым.
+    pub fn flaky(&self) -> Result<Vec<Flaky>> {
+        let mut q = self.db.prepare_cached("SELECT body FROM note WHERE key LIKE ?1 || '%' ORDER BY key")?;
+        let rows: Vec<String> = q.query_map([FLAKY], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        rows.iter().map(|b| serde_json::from_str(b).context("на доске испорчена запись о проверке")).collect()
+    }
+
+    pub fn clear_flaky(&self) -> Result<()> {
+        self.db.execute("DELETE FROM note WHERE key LIKE ?1 || '%'", [FLAKY])?;
+        Ok(())
+    }
+
+    /// Забывает очередь и невыполненные поручения; история и нестабильные проверки остаются.
     pub fn clear(&self) -> Result<()> {
         self.db.execute("DELETE FROM note WHERE key = ?1", [QUEUE])?;
         self.db.execute("DELETE FROM demand", [])?;
@@ -418,6 +449,27 @@ impl Board {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Сессии каждой задачи и чего стоила каждая, без ревью и оценки. Сделанная начинает счёт
+    /// заново: откроют её снова — это будет другая работа.
+    pub fn costs(&self) -> Result<HashMap<String, Vec<(String, Cost)>>> {
+        let mut done: HashMap<String, Timestamp> = HashMap::new();
+        let mut q = self.db.prepare_cached(
+            "SELECT issue, max(at) FROM event WHERE issue IS NOT NULL AND text LIKE ?1 || '%' GROUP BY issue",
+        )?;
+        for row in q.query_map([DONE], |r| Ok((r.get(0)?, at(r, 1)?)))? {
+            let (issue, at) = row?;
+            done.insert(issue, at);
+        }
+        let mut all: HashMap<String, Vec<(String, Cost)>> = HashMap::new();
+        for r in self.runs(Timestamp::UNIX_EPOCH)? {
+            if !r.side() && done.get(&r.issue).is_none_or(|at| r.started > *at) {
+                let cost = Cost { micros: r.total.spend.micros, tokens: r.total.spend.tokens() };
+                all.entry(r.issue).or_default().push((r.session, cost));
+            }
+        }
+        Ok(all)
     }
 
     /// Сколько стоили сессии, начатые с `since`, вместе с оценкой и ревью.

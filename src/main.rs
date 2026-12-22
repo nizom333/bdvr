@@ -30,7 +30,7 @@ use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Cost, Engine, Pause, Queue, Words};
 use bdvr::environ;
-use bdvr::finish::{Finish, Flaw, Outside, Proof};
+use bdvr::finish::{self, Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
 use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use bdvr::handoff;
@@ -45,7 +45,7 @@ use bdvr::rate::{self, Level, Picks, Rated};
 use bdvr::report::{self, Report};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
-use bdvr::settings::{self, Layer, Origin, Value};
+use bdvr::settings::{self, Checks, Layer, Origin, Value};
 use bdvr::setup;
 use bdvr::study;
 use bdvr::tidy;
@@ -123,7 +123,7 @@ struct Cli {
 enum AcceptOp {
     /// Записать проверку: скрипт из stdin или --file сразу запускается здесь и сохраняется,
     /// только если упал с кодом 1 — поведения ещё нет
-    #[command(long_about = words::accept_add_help(accept::limit_minutes()))]
+    #[command(long_about = words::accept_add_help(settings::ACCEPT_MINUTES))]
     Add {
         issue: String,
         /// Поведение словами
@@ -755,7 +755,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let claude = Claude { account, home, project, in_place: false, marks: None };
             tidy_up(&board, &claude, &|text| println!("{}", plain(text)))?;
         }
-        Command::Revert { issue, base } => return undo(&root, &project, &issue, &base),
+        Command::Revert { issue, base } => return undo(&root, &home, &project, &issue, &base),
         Command::Drop { issue } => {
             let board = Board::open(&root, &project)?;
             let id = find(&project, &issue)?;
@@ -878,8 +878,9 @@ fn pass_resume(board: &Board, home: &Path, project: &Path, parallel: Option<u8>,
     let how = revise(board, home, project, parallel)?.map(|(how, _)| how);
     let Budget { budget, day_budget } = limits;
     let week_limit = how.as_ref().map(|h| h.week_limit);
+    let patience = how.as_ref().map(|h| h.patience);
     let (parallel, ask) = (how.as_ref().map(|h| h.parallel).or(parallel), how.map(|h| h.ask));
-    board.demand(&Demand::Resume { parallel, ask, week_limit, budget, day_budget })
+    board.demand(&Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget })
 }
 
 /// `bdvr config import`: то, чему есть ключ, — из файла bdv в файл человека. Заданное здесь не
@@ -960,6 +961,13 @@ fn config_cmd(home: &Path, project: &Path, key: Option<&str>, op: Option<ConfigO
     Ok(())
 }
 
+/// Сроки проверок по настройкам, какие они сейчас: для команд мимо очереди.
+fn checks_of(home: &Path, project: &Path) -> Checks {
+    let (files, skipped) = config::layers(home, project);
+    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+    Checks::of(&files)
+}
+
 /// `bdvr accept`: отвечает агенту, который пишет или проходит проверки, поэтому по-английски.
 fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<ExitCode> {
     use bdvr::accept::{Added, Answer};
@@ -971,14 +979,16 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
                 Some(f) => fs::read_to_string(&f).with_context(|| format!("cannot read {}", f.display()))?,
                 None => std::io::read_to_string(std::io::stdin())?,
             };
-            match accept::add(&root, project, &issue, name.as_deref(), &what, &script, here)? {
+            let minutes = checks_of(home, project).accept_minutes;
+            let limit = finish::minutes(minutes);
+            match accept::add(&root, project, &issue, name.as_deref(), &what, &script, here, limit)? {
                 Added::Saved { check, tail } => println!("{}", words::accept_saved(&check.name, &tail)),
                 Added::Proves => {
                     eprintln!("{}", words::ACCEPT_PROVES);
                     return Ok(ExitCode::FAILURE);
                 }
                 Added::Broken { code, tail } => {
-                    eprintln!("{}", words::accept_broken(code, &tail));
+                    eprintln!("{}", words::accept_broken(code, &tail, minutes));
                     return Ok(ExitCode::FAILURE);
                 }
             }
@@ -1005,11 +1015,12 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
             let issue = find(project, &issue)?;
             let checks = accept::list(&root, project, &issue)?;
             let env = [("BDV_TASK".to_owned(), bdvr::rules::task_branch(&issue))];
+            let limit = finish::minutes(checks_of(home, project).accept_minutes);
             let (mut missing, mut broken, mut changed) = (Vec::new(), Vec::new(), Vec::new());
             for c in &checks {
                 // Рядом с самой проверкой: папка своя, а не общая /tmp, где имя можно подложить заранее.
                 let log = accept::dir(&root, project, &issue).join(format!(".{}.run.log", c.name));
-                let answer = c.run(here, &environ::added(project), &env, &log, false);
+                let answer = c.run(here, &environ::added(project), &env, &log, false, limit);
                 let out = fs::read_to_string(&log).unwrap_or_default();
                 let _ = fs::remove_file(&log);
                 let tail: Vec<&str> = out.trim_end().lines().collect();
@@ -1084,14 +1095,15 @@ fn handed_in(board: &Board, issue: &str) -> Result<Option<Report>> {
 
 /// `bdvr revert`: сначала ветка, потом доска и `bd`. Очередь может идти: ветку сдвигают, только
 /// если её вершина прежняя.
-fn undo(root: &Path, project: &Path, issue: &str, base: &str) -> Result<ExitCode> {
+fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: &str) -> Result<ExitCode> {
     let forest = Forest::new(bd::list(project)?);
     let id = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?;
     let title = forest.get(id).map(|is| is.title.clone()).unwrap_or_default();
     let board = Board::open(root, project)?;
     let work = Work { project: project.to_owned(), into: base.to_owned(), base: None };
     let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
-    let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id) };
+    let minutes = checks_of(home, project).task_minutes;
+    let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id), minutes };
     let undock = |at: &Path| dock::clean(at, project).map(drop);
     let commit = match revert.run(&mut spans, &|text| println!("{text}"), &undock)? {
         Undo::Done { commit } => commit,
@@ -1100,7 +1112,7 @@ fn undo(root: &Path, project: &Path, issue: &str, base: &str) -> Result<ExitCode
             return Ok(ExitCode::FAILURE);
         }
         Undo::Failed { code, tail } => {
-            println!("{}", plain(&words::revert_failed(base, code, &tail)));
+            println!("{}", plain(&words::revert_failed(base, code, &tail, minutes)));
             return Ok(ExitCode::FAILURE);
         }
     };
@@ -1197,6 +1209,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
         cap: Cost { micros: u64::from(how.cap) * 1_000_000, tokens: u64::from(how.cap_tokens) * 1_000_000 },
         min_free: u64::from(how.min_free) * 1_000_000_000,
         fresh_above: how.fresh_above.map(|thousands| u64::from(thousands) * 1000),
+        patience: how.patience,
         stay,
     };
     let outcome = match driver::run(&mut engine, &mut world, opt) {
@@ -1955,9 +1968,9 @@ impl Real {
         }
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
         let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
-        let (unseen, review) = (how.no_review, how.review);
+        let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
         let logs = self.board.checks(&name);
-        Ok(Ending { work, name, spec, tasks, risky, unseen, review, logs, stop: self.halt.clone() })
+        Ok(Ending { work, name, spec, tasks, risky, unseen, review, minutes, logs, stop: self.halt.clone() })
     }
 
     fn start_whole(&mut self, work: Work) -> Result<End> {
@@ -2145,7 +2158,10 @@ impl Real {
                 }
                 return Ok(End::Done);
             }
-            Whole::Late => return Ok(End::Stuck(format!("полный прогон не уложился в срок. Вывод: {log}"))),
+            Whole::Late { minutes } => {
+                let late = words::late(minutes, "checks.final_minutes");
+                return Ok(End::Stuck(format!("полный прогон {late}. Вывод: {log}")));
+            }
             Whole::Read { places, code } => {
                 ending.shown(code)?;
                 let base = ending.work.base.as_deref().unwrap_or(setup::BASE);
@@ -2459,9 +2475,13 @@ impl World for Real {
         if !self.checking.insert(is.id.clone()) {
             return;
         }
-        // Не прочиталось — не вливать: иначе сверять было бы не с чем.
-        let prints = self.sealed(&is.id).and_then(|sealed| Ok((sealed, self.sealed_git(&is.id)?)));
-        let (sealed, git) = match prints {
+        // Не прочиталось — не вливать: иначе сверять было бы не с чем. Сроки — из записи доски:
+        // `resume` мог поменять их у идущей очереди.
+        let prints = self.sealed(&is.id).and_then(|sealed| {
+            let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
+            Ok((sealed, self.sealed_git(&is.id)?, how.checks.into()))
+        });
+        let (sealed, git, times) = match prints {
             Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
@@ -2478,6 +2498,7 @@ impl World for Real {
             agreed,
             sealed,
             git,
+            times,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();

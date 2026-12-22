@@ -21,6 +21,29 @@ pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
 /// Сколько место закрытой задачи ждёт, пока её сессия доделает слияние и уборку.
 pub const CLOSED_HOLD: SignedDuration = SignedDuration::from_mins(10);
 
+/// Сколько раз пробовать задачу и сколько ждать молчащую сессию: настройки `queue.launches`,
+/// `queue.fixes` и `queue.silence`, умолчания — константы ниже.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Patience {
+    pub launches: u32,
+    pub fixes: u32,
+    /// В минутах.
+    pub silence: u32,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self { launches: MAX_LAUNCHES, fixes: MAX_FIXES, silence: SILENCE_MINUTES }
+    }
+}
+
+impl Patience {
+    fn quiet_for(self) -> SignedDuration {
+        SignedDuration::from_mins(self.silence.into())
+    }
+}
+
 /// Сколько раз очередь запускает одну задачу, прежде чем отложить её: каждый запуск платит
 /// за начало заново, а задача, которая ждёт человека, от них не сдвинется.
 pub const MAX_LAUNCHES: u32 = 3;
@@ -38,7 +61,8 @@ pub const QUIET: SignedDuration = SignedDuration::from_mins(1);
 
 /// Сколько занятая сессия не пишет в журнал, прежде чем её место отдают: дольше молчит
 /// только зависшая или очень долгая команда.
-pub const SILENCE: SignedDuration = SignedDuration::from_mins(60);
+pub const SILENCE_MINUTES: u32 = 60;
+pub const SILENCE: SignedDuration = SignedDuration::from_mins(SILENCE_MINUTES as i64);
 
 /// Через сколько минут продолжать после сбоя сети или сервера; дальше — раз в последние.
 const RETRY_AFTER: [i64; 4] = [1, 5, 15, 30];
@@ -117,7 +141,7 @@ pub enum Why {
     Silent,
     /// Раз за разом заканчивает, а задача открыта.
     Ended,
-    /// Запускали `MAX_LAUNCHES` раз, а задача всё открыта.
+    /// Запускали `queue.launches` раз, а задача всё открыта.
     Launches,
     NotLaunched {
         error: String,
@@ -417,6 +441,7 @@ pub struct View<'a> {
     pub busy: HashSet<String>,
     /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
     pub fresh_above: Option<u64>,
+    pub patience: Patience,
     /// У задач нет общей ветки: их агент работает прямо в папке проекта, по одному.
     pub alone: bool,
     /// Закрытые задачи, чей код не дошёл до общей ветки.
@@ -992,7 +1017,7 @@ impl Engine {
             Some(Some(State::Working)) | None => {
                 (seen.ended, seen.dialog, seen.talk) = (None, None, None);
                 let last = pulse.map_or(job.since, |p| p.last).max(job.since).max(v.awake);
-                if session.is_some() && pulse.is_some() && v.now.duration_since(last) >= SILENCE {
+                if session.is_some() && pulse.is_some() && v.now.duration_since(last) >= v.patience.quiet_for() {
                     return self.park(&job.issue, job.session.clone(), Why::Silent, v.now);
                 }
                 return Decision::Wait;
@@ -1015,7 +1040,7 @@ impl Engine {
             return d;
         }
         if ready {
-            return self.check(job, v.now);
+            return self.check(job, v);
         }
         self.queue.halts.remove(&job.issue);
         let n = self.queue.nudges.entry(job.issue.clone()).or_default();
@@ -1030,7 +1055,7 @@ impl Engine {
     }
 
     /// Готовая работа: проверить её, а если не прошла — вернуть агенту или позвать человека.
-    fn check(&mut self, job: &Job, now: Timestamp) -> Decision {
+    fn check(&mut self, job: &Job, v: &View) -> Decision {
         let check = &mut self.seen.entry(job.issue.clone()).or_default().check;
         let flaw = match check {
             None => {
@@ -1050,8 +1075,8 @@ impl Engine {
         let n = self.queue.fixes.entry(job.issue.clone()).or_default();
         // Чужой новый код — не ошибка агента.
         *n += u32::from(!matches!(flaw, Flaw::NewCode { .. }));
-        if repeated || !flaw.for_agent() || *n > MAX_FIXES {
-            return self.park(&job.issue, job.session.clone(), Why::Check { flaw, repeated }, now);
+        if repeated || !flaw.for_agent() || *n > v.patience.fixes {
+            return self.park(&job.issue, job.session.clone(), Why::Check { flaw, repeated }, v.now);
         }
         self.queue.nudges.remove(&job.issue);
         let Some(j) = self.queue.job_mut(&job.issue) else { return Decision::Wait };
@@ -1065,7 +1090,7 @@ impl Engine {
     /// попытка обычно пустая, а стоит целого хода сессии. Цифры не в счёт: время и длительности
     /// меняются от запуска к запуску.
     fn repeats(&mut self, issue: &str, flaw: &Flaw) -> bool {
-        let Flaw::Check { code, tail } = flaw else {
+        let Flaw::Check { code, tail, .. } = flaw else {
             self.queue.failed.remove(issue);
             return false;
         };
@@ -1144,7 +1169,7 @@ impl Engine {
             }
             return parked;
         }
-        let Some(session) = job.session.clone() else { return self.launch(&job.issue, now) };
+        let Some(session) = job.session.clone() else { return self.launch(&job.issue, v) };
         let (issue, words) = (job.issue.clone(), job.words.clone());
         let Some(context) = outgrown(&session, &words, v) else {
             return Decision::Wake { issue, session, words };
@@ -1207,7 +1232,7 @@ impl Engine {
             let pulse = v.pulses.get(session);
             let quiet = v.now.duration_since(pulse.map_or(*since, |p| p.last).max(v.awake));
             pulse.is_some_and(|p| p.ready)
-                || (v.blind || v.busy.contains(&r.id)) && quiet < SILENCE
+                || (v.blind || v.busy.contains(&r.id)) && quiet < v.patience.quiet_for()
                 || v.idle.contains(&r.id) && quiet < QUIET
         })
     }
@@ -1302,7 +1327,7 @@ impl Engine {
             stopped: false,
             words: Words::default(),
         });
-        self.launch(&next, v.now)
+        self.launch(&next, v)
     }
 
     /// Больше брать нечего или некуда. «Дальше» от человека было обо всех местах, свободных
@@ -1314,11 +1339,11 @@ impl Engine {
         Decision::Wait
     }
 
-    fn launch(&mut self, issue: &str, now: Timestamp) -> Decision {
+    fn launch(&mut self, issue: &str, v: &View) -> Decision {
         let n = self.queue.launches.entry(issue.to_owned()).or_default();
-        if *n >= MAX_LAUNCHES {
+        if *n >= v.patience.launches {
             self.told = false;
-            return self.park(issue, None, Why::Launches, now);
+            return self.park(issue, None, Why::Launches, v.now);
         }
         *n += 1;
         // Задачу открыли снова: прежнее слияние — не о новой работе.

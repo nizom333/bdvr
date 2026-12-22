@@ -6,9 +6,10 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
+use crate::engine::Patience;
 use crate::rate::Picks;
 use crate::review;
-use crate::settings::{self, CAP, CAP_TOKENS, Layer, MIN_FREE, Origin, Value, WEEK_LIMIT};
+use crate::settings::{self, CAP, CAP_TOKENS, Checks, Layer, MIN_FREE, Origin, Value, WEEK_LIMIT};
 use crate::words;
 
 /// Запись о запуске на доске.
@@ -64,6 +65,10 @@ pub struct How {
     #[serde(default)]
     pub fresh_above: Option<u32>,
     #[serde(default)]
+    pub patience: Patience,
+    #[serde(default)]
+    pub checks: Checks,
+    #[serde(default)]
     pub quiet: bool,
     /// Что о `queue.parallel`, `queue.ask` и `queue.week_limit` говорили настройки, когда их смотрели в последний раз:
     /// `revise` применяет только то, что с тех пор изменилось, и не затирает флаги запуска.
@@ -98,6 +103,17 @@ fn limit_of_week(layers: &[Layer]) -> u32 {
 fn own_limit_of_week(files: &[Layer]) -> u32 {
     let own: Vec<Layer> = files.iter().filter(|l| l.origin() != Origin::Project).cloned().collect();
     limit_of_week(&own)
+}
+
+/// Попытки и тишина по настройкам `queue.*`.
+fn patience(layers: &[Layer]) -> Patience {
+    let number = |key, otherwise| value(key, layers).int().unwrap_or(otherwise);
+    let usual = Patience::default();
+    Patience {
+        launches: number("queue.launches", usual.launches),
+        fixes: number("queue.fixes", usual.fixes),
+        silence: number("queue.silence", usual.silence),
+    }
 }
 
 /// Каким быть ревью по настройкам `review.*`.
@@ -156,6 +172,8 @@ impl How {
             cap_tokens: number("queue.cap_tokens", CAP_TOKENS),
             min_free: number("queue.min_free", MIN_FREE),
             fresh_above: value("queue.fresh_above", &layers).int(),
+            patience: patience(&layers),
+            checks: Checks::of(&layers),
             quiet: value("queue.quiet", &layers).on(),
             set_parallel,
             set_ask,
@@ -167,8 +185,9 @@ impl How {
     }
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask` и `queue.week_limit`, флаг
-    /// запуска остаётся, пока файл не менялся, и все
-    /// `review.*` — флагов у них нет, а неверную модель ревью иначе не исправить. Отдаёт строки
+    /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `queue.launches`,
+    /// `queue.fixes` и `queue.silence`: флагов у них нет, а неверную модель или короткий срок иначе
+    /// не исправить. Отдаёт строки
     /// о том, что изменилось.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         let (was_parallel, was_ask) = (self.parallel, self.ask);
@@ -207,6 +226,22 @@ impl How {
         }
         if self.week_limit != was_limit {
             said.push(words::changed("queue.week_limit", &Value::Int(was_limit), &Value::Int(self.week_limit)));
+        }
+        // Флагов у них нет: после слишком короткого срока их меняют и продолжают очередь.
+        let (now, now_checks) = (patience(files), Checks::of(files));
+        let was = std::mem::replace(&mut self.patience, now);
+        let was_checks = std::mem::replace(&mut self.checks, now_checks);
+        for (key, was, now) in [
+            ("queue.launches", was.launches, now.launches),
+            ("queue.fixes", was.fixes, now.fixes),
+            ("queue.silence", was.silence, now.silence),
+            ("checks.task_minutes", was_checks.task_minutes, now_checks.task_minutes),
+            ("checks.final_minutes", was_checks.final_minutes, now_checks.final_minutes),
+            ("checks.accept_minutes", was_checks.accept_minutes, now_checks.accept_minutes),
+        ] {
+            if was != now {
+                said.push(words::changed(key, &Value::Int(was), &Value::Int(now)));
+            }
         }
         let now = rules(files);
         let was = std::mem::replace(&mut self.review, now.clone());

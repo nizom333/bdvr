@@ -8,7 +8,7 @@ use bdvr::board::Demand;
 use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
 use bdvr::driver::{self, End, Options, Outcome, World};
-use bdvr::engine::{Cost, Engine, MAX_NUDGES, Pause, Queue, Why, Words};
+use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
@@ -121,6 +121,7 @@ const OPT: Options = Options {
     cap: Cost { micros: 40_000_000, tokens: 20_000_000 },
     min_free: 5_000_000_000,
     fresh_above: None,
+    patience: Patience { launches: 3, fixes: 3, silence: 60 },
     stay: false,
 };
 
@@ -652,7 +653,17 @@ fn answer_after_the_session_was_stopped_still_knows_its_context() {
     w.flaws = vec![Flaw::UserFiles];
     w.demands = vec![
         (1000, Demand::Answer { issue: "t-0".into(), text: "убрал".into() }),
-        (1001, Demand::Resume { parallel: None, ask: None, week_limit: None, budget: None, day_budget: None }),
+        (
+            1001,
+            Demand::Resume {
+                parallel: None,
+                ask: None,
+                week_limit: None,
+                patience: None,
+                budget: None,
+                day_budget: None,
+            },
+        ),
     ];
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     let opt = Options { fresh_above: Some(100_000), stay: true, ..OPT };
@@ -698,7 +709,7 @@ fn says_when_a_session_goes_quiet_then_gives_its_place() {
     let (out, q) = w.run(1);
     assert_eq!((out, q.done), (Outcome::Stopped, vec!["t-1".to_owned()]));
     let said = |what: &str| w.said.iter().filter(|s| s.contains(what)).count();
-    assert_eq!((said("полчаса ничего не пишет"), said("час ничего не пишет")), (1, 1), "{:?}", w.said);
+    assert_eq!((said("полчаса ничего не пишет"), said("давно ничего не пишет")), (1, 1), "{:?}", w.said);
     assert!(!w.retired.contains(&"s0".into()), "вдруг там долгая команда");
 }
 
@@ -817,7 +828,17 @@ fn paused_queue_waits_for_the_word_and_lets_the_computer_sleep() {
     let mut w = Fake::new(&[Plan::Closes; 2]);
     w.demands = vec![
         (10, Demand::Pause),
-        (5000, Demand::Resume { parallel: Some(2), ask: None, week_limit: None, budget: None, day_budget: None }),
+        (
+            5000,
+            Demand::Resume {
+                parallel: Some(2),
+                ask: None,
+                week_limit: None,
+                patience: None,
+                budget: None,
+                day_budget: None,
+            },
+        ),
     ];
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     let out = driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
@@ -841,8 +862,17 @@ fn a_spent_budget_is_told_and_a_new_one_goes_on() {
     let line = "предел расходов: $1.00 из $1.00 — новых задач не беру; продолжить: bdvr resume --budget …";
     assert!(w.said.iter().any(|s| s.ends_with(line)), "{:?}", w.said);
 
-    w.demands =
-        vec![(0, Demand::Resume { parallel: None, ask: None, week_limit: None, budget: Some(5), day_budget: None })];
+    w.demands = vec![(
+        0,
+        Demand::Resume {
+            parallel: None,
+            ask: None,
+            week_limit: None,
+            patience: None,
+            budget: Some(5),
+            day_budget: None,
+        },
+    )];
     let out = driver::run(&mut engine, &mut w, OPT).unwrap();
     assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2));
 }
@@ -932,8 +962,14 @@ fn week_limit_holds_new_tasks_of_the_week_window_only() {
 
 #[test]
 fn resume_moves_the_week_limit_of_a_running_queue() {
-    let resume =
-        |limit| Demand::Resume { parallel: None, ask: None, week_limit: Some(limit), budget: None, day_budget: None };
+    let resume = |limit| Demand::Resume {
+        parallel: None,
+        ask: None,
+        week_limit: Some(limit),
+        patience: None,
+        budget: None,
+        day_budget: None,
+    };
     let week = |w: &Fake| {
         let resets = w.now + SignedDuration::from_hours(1);
         Limits(vec![Window { span: Span::Week, model: None, used: 60.0, resets }])
@@ -1156,7 +1192,14 @@ fn a_queue_that_asks_stops_asking_once_told_so() {
     let mut w = Fake::new(&[Plan::Closes; 2]);
     w.demands = vec![(
         5000,
-        Demand::Resume { parallel: None, ask: Some(false), week_limit: None, budget: None, day_budget: None },
+        Demand::Resume {
+            parallel: None,
+            ask: Some(false),
+            week_limit: None,
+            patience: None,
+            budget: None,
+            day_budget: None,
+        },
     )];
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     let out = driver::run(&mut engine, &mut w, Options { ask: true, stay: true, ..OPT }).unwrap();

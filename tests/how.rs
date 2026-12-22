@@ -1,7 +1,8 @@
 //! С чем запускается очередь и что `resume` берёт из настроек заново.
 
+use bdvr::engine::Patience;
 use bdvr::how::How;
-use bdvr::settings::{self, Layer, Origin, Value};
+use bdvr::settings::{self, Checks, Layer, Origin, Value};
 
 fn file(text: &str) -> Vec<Layer> {
     vec![settings::layer(Origin::Person, text).0]
@@ -31,6 +32,27 @@ fn a_flag_beats_the_file_and_the_file_beats_the_default() {
     let named = [("queue.parallel", Value::Int(2)), ("queue.ask", Value::Bool(false)), ("queue.cap", Value::Unset)];
     let how = How::new(flags(&named), file(text));
     assert_eq!((how.parallel, how.ask, how.cap), (2, false, 7));
+}
+
+#[test]
+fn tries_and_time_limits_come_from_the_files_and_resume_reads_them_again() {
+    let set = r#"{"queue":{"launches":5,"fixes":0,"silence":90},
+        "checks":{"task_minutes":45,"final_minutes":200,"accept_minutes":9}}"#;
+    let mut how = How::new(flags(&[]), file(set));
+    let asked = Patience { launches: 5, fixes: 0, silence: 90 };
+    let limits = Checks { task_minutes: 45, final_minutes: 200, accept_minutes: 9 };
+    assert_eq!((how.patience, how.checks), (asked, limits));
+    assert_eq!(how.revise(None, &file(set)), Vec::<String>::new());
+    let said = how.revise(None, &[]);
+    assert_eq!((how.patience, how.checks), (Patience::default(), Checks::default()));
+    assert_eq!(said.len(), 6, "{said:?}");
+    assert!(said.contains(&"настройка checks.task_minutes: было 45, стало 20".to_owned()), "{said:?}");
+
+    // Доска, записанная до этих настроек.
+    let old: How =
+        serde_json::from_str(r#"{"parallel":1,"ask":false,"prompt":"","model":null,"branch":null,"no_branch":false}"#)
+            .unwrap();
+    assert_eq!((old.patience, old.checks), (Patience::default(), Checks::default()));
 }
 
 #[test]

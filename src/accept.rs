@@ -26,13 +26,6 @@ use crate::environ;
 use crate::proc::{self, Cmd};
 use crate::work::INERT;
 
-const ONE: Duration = Duration::from_secs(5 * 60);
-
-/// Срок одной проверки в минутах: справка берёт число отсюда, а не пишет его вторым.
-pub fn limit_minutes() -> u64 {
-    ONE.as_secs() / 60
-}
-
 /// Первая строка проверки: поведение словами.
 const WHAT: &str = "# what: ";
 
@@ -145,6 +138,7 @@ impl Check {
         env: &[(String, String)],
         log: &Path,
         clean: bool,
+        limit: Duration,
     ) -> Result<Answer> {
         if self.changed() {
             return Ok(Answer::Broken(None));
@@ -159,7 +153,7 @@ impl Check {
             only: Some(added.to_vec()),
             env: env.iter().map(|(k, v)| (k.clone(), Some(v.into()))).chain(own).collect(),
             dir: at.to_owned(),
-            timeout: ONE,
+            timeout: limit,
         };
         let code = proc::logged(&cmd, log);
         let _ = fs::remove_dir_all(&tmp);
@@ -226,6 +220,7 @@ const TAIL: usize = 15;
 /// Записывает проверку задачи и сразу запускает её в папке `at`, где кода задачи ещё нет:
 /// годна та, что падает с кодом 1. Имя уже есть — проверка заменяется; `None` — следующее
 /// свободное `check-N`.
+#[expect(clippy::too_many_arguments, reason = "это аргументы самой команды accept add и её срок")]
 pub fn add(
     root: &Path,
     project: &Path,
@@ -234,6 +229,7 @@ pub fn add(
     what: &str,
     script: &str,
     at: &Path,
+    limit: Duration,
 ) -> Result<Added> {
     let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
     ensure!(!what.is_empty() && !script.trim().is_empty(), "проверке нужны --what и скрипт");
@@ -256,7 +252,7 @@ pub fn add(
     fs::write(&draft.path, body)?;
     let log = dir.join(format!(".{name}.log"));
     let env = [("BDV_TASK".to_owned(), crate::rules::task_branch(issue))];
-    let answer = draft.run(at, &environ::added(project), &env, &log, false);
+    let answer = draft.run(at, &environ::added(project), &env, &log, false, limit);
     let tail = fs::read_to_string(&log).unwrap_or_default();
     let tail =
         tail.trim_end().lines().rev().take(TAIL).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");

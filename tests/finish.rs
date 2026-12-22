@@ -1,17 +1,18 @@
 //! Работа задачи от рабочей копии до слияния, на настоящем git.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
 use bdvr::board::Flaky;
 use bdvr::ending::{self, Ending, Whole};
-use bdvr::finish::{Finish, Flaw, Outside, Proof};
+use bdvr::finish::{Finish, Flaw, Outside, Proof, Times};
 use bdvr::flaky;
 use bdvr::model::Issue;
 use bdvr::revert::{Revert, Span, Undo};
@@ -36,6 +37,7 @@ struct Project {
     ranges: RefCell<Vec<(String, String)>>,
     flaky: RefCell<Vec<String>>,
     sealed: RefCell<Option<Prints>>,
+    times: Cell<Times>,
 }
 
 impl Outside for Project {
@@ -115,6 +117,7 @@ impl Project {
             git_sealed: RefCell::default(),
             ranges: RefCell::default(),
             flaky: RefCell::default(),
+            times: Cell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -170,7 +173,9 @@ impl Project {
         let script = format!("[ -e '{}' ] || exit 1\n{body}", gate.display());
         let root = self.dir.path().join("accept");
         let what = format!("{name} работает");
-        let added = accept::add(&root, &self.main(), "t-1", Some(name), &what, &script, &self.main()).unwrap();
+        let added =
+            accept::add(&root, &self.main(), "t-1", Some(name), &what, &script, &self.main(), Times::default().accept)
+                .unwrap();
         assert!(matches!(added, Added::Saved { .. }), "{added:?}");
         fs::write(gate, "").unwrap();
     }
@@ -197,6 +202,7 @@ impl Project {
             agreed: agreed.to_vec(),
             sealed: self.sealed.borrow().clone(),
             git: self.git_sealed.borrow().clone(),
+            times: self.times.get(),
         };
         finish.run(self)
     }
@@ -315,7 +321,7 @@ fn project_check_decides_and_the_agent_cannot_change_it() {
     let p = Project::new();
     p.shared(&[(".bdv/check", "echo \"$BDV_TASK $BDV_INTO\"; grep -q 2 a.txt || { echo мало; exit 4; }\n")]);
     let at = p.task(&[("a.txt", "1 и ещё\n")]);
-    let Err(Flaw::Check { code, tail }) = p.finish() else { panic!() };
+    let Err(Flaw::Check { code, tail, .. }) = p.finish() else { panic!() };
     assert_eq!((code, tail.as_str()), (Some(4), "t-1 rel\nмало"));
     assert_eq!(p.rel("a.txt"), "1", "ничего не влито");
     p.commit(&at, &[(".bdv/check", "exit 0\n")]);
@@ -366,22 +372,63 @@ fn a_check_that_passes_the_second_time_is_flaky_and_the_work_is_merged() {
 #[test]
 fn a_check_that_fails_twice_goes_back_to_the_agent() {
     let (p, done, runs) = failing("FAIL b_test", 1, false);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL b_test".into() }), 2));
+    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL b_test".into(), minutes: 20 }), 2));
     assert!(p.flaky.borrow().is_empty());
 }
 
 #[test]
 fn a_failure_that_names_a_file_of_the_task_is_not_flaky() {
     let (p, done, runs) = failing("FAIL /w/shop/a.txt:3", 1, true);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL /w/shop/a.txt:3".into() }), 1));
+    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL /w/shop/a.txt:3".into(), minutes: 20 }), 1));
     assert!(p.flaky.borrow().is_empty());
 }
 
 #[test]
 fn a_check_ended_by_a_signal_is_not_repeated() {
     let (p, done, runs) = failing("Killed", 137, true);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(137), tail: "Killed".into() }), 1));
+    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20 }), 1));
     assert!(p.flaky.borrow().is_empty());
+}
+
+#[test]
+fn a_check_out_of_time_names_its_limit_and_the_setting() {
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "sleep 30\n")]);
+    p.task(&[("a.txt", "2\n")]);
+    p.times.set(Times { check: Duration::from_millis(300), ..Times::default() });
+    assert!(matches!(p.finish(), Err(Flaw::Check { code: None, minutes: 0, .. })));
+    let line = "проверка проекта: не уложилась в срок 0 мин (настройка checks.task_minutes), ";
+    assert!(p.said.borrow().iter().any(|s| s.starts_with(line)), "{:?}", p.said);
+}
+
+#[test]
+fn an_acceptance_check_out_of_time_names_its_setting() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    p.accept("discount", "sleep 30\n");
+    p.times.set(Times { accept: Duration::from_millis(300), ..Times::default() });
+    let Err(Flaw::AcceptBroken { what }) = p.finish() else { panic!() };
+    assert!(what.contains("не уложилась в срок 0 мин (настройка checks.accept_minutes)"), "{what}");
+}
+
+#[test]
+fn whole_run_and_revert_take_their_limits_from_outside() {
+    let p = Project::counted("true", "sleep 30");
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    let ending = Ending { minutes: 0, ..p.ending(&["t-1"]) };
+    assert_eq!(ending.run(&p).unwrap(), Whole::Late { minutes: 0 });
+    let line = "полный прогон не уложилась в срок 0 мин (настройка checks.final_minutes), ";
+    assert!(p.said.borrow().iter().any(|s| s.starts_with(line)), "{:?}", p.said);
+
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "[ -f a.txt ] && grep -q 2 a.txt || sleep 30\n")]);
+    let mut spans = [p.land(&[("a.txt", "2\n")])];
+    let work = p.work();
+    let logs = p.dir.path().join("logs");
+    let revert = Revert { work: &work, branch: "rel", issue: "t-1", title: "Скидка", logs, minutes: 0 };
+    let undone = revert.run(&mut spans, &|_| {}, &|_| Ok(())).unwrap();
+    assert!(matches!(undone, Undo::Failed { code: None, .. }), "{undone:?}");
 }
 
 #[test]
@@ -486,6 +533,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         agreed: Vec::new(),
         sealed: None,
         git: None,
+        times: Times::default(),
     };
     assert_eq!(finish.run(&p), Ok(()));
     assert!(p.main().join("mine.txt").exists(), "папка человека: новый файл может быть его");
@@ -937,6 +985,7 @@ impl Project {
             risky: Vec::new(),
             unseen: false,
             review: Default::default(),
+            minutes: 120,
             logs: self.dir.path().join("logs"),
             stop: Default::default(),
         }
@@ -1520,7 +1569,7 @@ impl Project {
     fn revert(&self, spans: &mut [Span]) -> Result<Undo> {
         let work = self.work();
         let logs = self.dir.path().join("logs");
-        let revert = Revert { work: &work, branch: "rel", issue: "t-1", title: "Скидка", logs };
+        let revert = Revert { work: &work, branch: "rel", issue: "t-1", title: "Скидка", logs, minutes: 20 };
         revert.run(spans, &|_| {}, &|_| Ok(()))
     }
 

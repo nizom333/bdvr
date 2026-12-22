@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
-    CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Pause, QUIET,
-    Queue, SILENCE, Session, State, View, Why, Words,
+    CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Patience, Pause,
+    QUIET, Queue, SILENCE, Session, State, View, Why, Words,
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
@@ -61,6 +61,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         blind: false,
         busy: HashSet::new(),
         fresh_above: None,
+        patience: Patience::default(),
         alone: false,
         unmerged: HashSet::new(),
         pulses: HashMap::new(),
@@ -590,6 +591,33 @@ fn session_that_cannot_be_woken_is_replaced() {
 }
 
 #[test]
+fn the_person_sets_how_many_times_to_try() {
+    let few = Patience { launches: 1, fixes: 0, silence: 10 };
+    let mut q = Queue::new(Target::Group("rel".into()), t(0));
+    q.launches.insert("a".into(), 1);
+    let mut e = Engine::new(q);
+    let f = pair("open", "open");
+    assert_eq!(step(&mut e, &View { patience: few, ..view(&f, t(0), 1) }), Decision::Wait);
+    assert_eq!(why(&e, "a"), Some(&Why::Launches), "один запуск — и больше не пробуем");
+
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = View { patience: few, ..checking(&mut e, &f) };
+    e.checked("a", Err(failed("нет скидки")));
+    assert_ne!(step(&mut e, &v), Decision::ListSessions, "без исправлений — сразу человеку");
+    assert_eq!(why(&e, "a").cloned(), stopped(failed("нет скидки"), false));
+
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    let now = t(10) + SignedDuration::from_mins(10);
+    e.sessions(busy(&["qa"]), now);
+    let quiet = with(view(&f, now, 1), "qa", pulse(t(10), None, 0));
+    assert_eq!(e.step(&quiet), Decision::Wait, "по умолчанию ждём час");
+    assert_eq!(fill(&mut e, &View { patience: few, ..quiet }), ["b"]);
+    assert_eq!(why(&e, "a"), Some(&Why::Silent));
+}
+
+#[test]
 fn task_is_not_launched_forever() {
     let f = pair("in_progress", "open");
     let mut q = Queue::new(Target::Group("rel".into()), t(0));
@@ -1087,7 +1115,7 @@ fn checking<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
 }
 
 fn failed(tail: &str) -> Flaw {
-    Flaw::Check { code: Some(1), tail: tail.into() }
+    Flaw::Check { code: Some(1), tail: tail.into(), minutes: 20 }
 }
 
 #[test]
@@ -1209,7 +1237,7 @@ fn shifted_cut_of_a_long_output_is_the_same_error() {
 
 #[test]
 fn other_exit_code_is_another_error() {
-    let other = Flaw::Check { code: Some(2), tail: "нет скидки".into() };
+    let other = Flaw::Check { code: Some(2), tail: "нет скидки".into(), minutes: 20 };
     let flaws = [failed("нет скидки"), other.clone(), failed("нет скидки"), other.clone()];
     assert_eq!(parked_after(&flaws), stopped(other, false));
 }

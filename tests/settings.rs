@@ -15,16 +15,16 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys =
-        "parallel ask cap cap_tokens budget day_budget pace week_limit prompt effort base min_free fresh_above quiet";
+    let keys = "parallel ask cap cap_tokens budget day_budget pace week_limit prompt effort base min_free fresh_above quiet launches fixes silence";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
     let review = ["enabled", "model", "effort", "fixes_effort", "rounds", "small_budget", "medium_budget", "budget"]
         .map(|name| format!("review.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
+    let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
     let ui = ["theme", "card", "list_width", "open"].map(|name| format!("ui.{name}"));
-    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).chain(ui).collect();
+    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).chain(checks).chain(ui).collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
@@ -39,6 +39,21 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     assert_eq!(value("review.small_budget", &[]), (Value::Int(2), Origin::Default));
     assert_eq!(value("review.medium_budget", &[]), (Value::Int(5), Origin::Default));
     let parse = |key: &str, given: &str| settings::find(key).unwrap().parse(given);
+    for (key, default) in [
+        ("queue.launches", 3),
+        ("queue.fixes", 3),
+        ("queue.silence", 60),
+        ("checks.task_minutes", 20),
+        ("checks.final_minutes", 120),
+        ("checks.accept_minutes", 5),
+    ] {
+        assert_eq!(value(key, &[]), (Value::Int(default), Origin::Default), "{key}");
+    }
+    assert!(parse("queue.launches", "0").is_err() && parse("queue.launches", "11").is_err());
+    assert!(parse("queue.fixes", "0").is_ok() && parse("queue.fixes", "11").is_err());
+    assert!(parse("queue.silence", "9").is_err() && parse("queue.silence", "10").is_ok());
+    assert!(parse("checks.task_minutes", "0").is_err() && parse("checks.accept_minutes", "0").is_err());
+    assert!(parse("checks.final_minutes", "0").is_err() && parse("checks.final_minutes", "600").is_ok());
     assert!(parse("review.rounds", "0").is_err() && parse("review.rounds", "4").is_err());
     assert!(parse("review.effort", "model").is_err() && parse("review.budget", "0").is_err());
     assert!(parse("review.fixes_effort", "model").is_err() && parse("review.fixes_effort", "xhigh").is_ok());

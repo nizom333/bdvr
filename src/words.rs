@@ -40,22 +40,25 @@ pub fn accept_saved(name: &str, tail: &str) -> String {
 }
 
 /// Справка `bdvr accept add`: что значат коды скрипта и какие переменные он получает.
-pub fn accept_add_help(minutes: u64) -> String {
+pub fn accept_add_help(minutes: u32) -> String {
     format!(
         "Записать проверку: скрипт из stdin или --file запускается здесь же и сохраняется, \
          только если упал с кодом 1 — поведения ещё нет.\n\
          Код скрипта: 0 — поведение есть, проверка не нужна (не сохраняется); \
          1 — поведения нет (сохраняется); любой другой — проверка сломана (не сохраняется, \
          исправить и записать снова).\n\
-         Срок одной проверки — {minutes} минут.\n\
+         Срок одной проверки — {minutes} минут, меняется настройкой checks.accept_minutes.\n\
          Переменные: BDV_TASK — ветка задачи; BDV_TMP — папка для временных файлов."
     )
 }
 
 pub const ACCEPT_PROVES: &str = "not saved: the check passes before the task is done, so it proves nothing";
 
-pub fn accept_broken(code: Option<i32>, tail: &str) -> String {
-    let code = code.map_or("it did not finish in 5 minutes".to_owned(), |c| format!("exit code {c}"));
+pub fn accept_broken(code: Option<i32>, tail: &str, minutes: u32) -> String {
+    let code = code.map_or_else(
+        || format!("it did not finish in {minutes} minutes (the person's setting checks.accept_minutes)"),
+        |c| format!("exit code {c}"),
+    );
     format!(
         "not saved: {code}. A check exits with 1 when the behaviour is missing; any other code means the check \
          itself cannot run (a missing command, a script error, no server). Its last lines:\n{tail}"
@@ -383,8 +386,13 @@ pub fn revert_conflict(base: &str, files: &str) -> String {
     format!("не откатить: более поздняя работа меняла те же строки. В {base} ничего не изменилось. Файлы:\n{files}")
 }
 
-pub fn revert_failed(base: &str, code: Option<i32>, tail: &str) -> String {
-    let how = code.map_or("не уложилась в срок".to_owned(), |c| format!("не прошла, код {c}"));
+/// Проверка не уложилась в срок: сколько ждали и каким ключом это меняют.
+pub fn late(minutes: u32, key: &str) -> String {
+    format!("не уложилась в срок {minutes} мин (настройка {key})")
+}
+
+pub fn revert_failed(base: &str, code: Option<i32>, tail: &str, minutes: u32) -> String {
+    let how = code.map_or_else(|| late(minutes, "checks.task_minutes"), |c| format!("не прошла, код {c}"));
     format!("не откатить: без этой задачи проверка проекта {how}. В {base} ничего не изменилось.\n{tail}")
 }
 
@@ -401,7 +409,7 @@ pub fn trouble(why: &Why) -> String {
         Why::Ready => "ждёт свободного места".into(),
         Why::Question { text } => format!("{ASKS}: {text}"),
         Why::Dialog => "просит разрешения".into(),
-        Why::Silent => "час ничего не пишет".into(),
+        Why::Silent => "давно ничего не пишет".into(),
         Why::Ended => "раз за разом заканчивает, а задача открыта".into(),
         Why::Launches => "запускали несколько раз, а она всё открыта".into(),
         Why::NotLaunched { error } => format!("не запустилась: {error}"),
@@ -445,8 +453,10 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::TestsCut { tests } => {
             format!("тестов стало меньше или изменены настройки, которые принимаете только вы\n{}", tests.join("\n"))
         }
-        Flaw::Check { code: None, .. } => "проверка проекта не уложилась в 20 минут".into(),
-        Flaw::Check { code: Some(code), tail } if *code > 128 => {
+        Flaw::Check { code: None, minutes, .. } => {
+            format!("проверка проекта {}", late(*minutes, "checks.task_minutes"))
+        }
+        Flaw::Check { code: Some(code), tail, .. } if *code > 128 => {
             let how = match code - 128 {
                 9 => "её убили, чаще всего — от нехватки памяти".to_owned(),
                 11 => "упал процесс тестов (segfault)".to_owned(),
@@ -736,7 +746,9 @@ fn fix(flaw: &Flaw) -> String {
         Flaw::Moved { files } => {
             format!("{MOVED} Commit what is yours; files the checks write belong in .gitignore.\n{files}")
         }
-        Flaw::Check { code: None, .. } => format!("{CHECK}did not finish in 20 minutes: find what hangs."),
+        Flaw::Check { code: None, minutes, .. } => {
+            format!("{CHECK}did not finish in {minutes} minutes: find what hangs.")
+        }
         Flaw::Check { tail, .. } => format!("{CHECK}failed, the end of its output:\n{tail}"),
         Flaw::Accept { what } => format!(
             "{ACCEPT} Fix the behaviour for every input, not for the one example a check uses. Does not work:\n{what}"
@@ -1406,6 +1418,7 @@ pub fn section(section: Section) -> &'static str {
         Section::Advisor => "Советник",
         Section::Rate => "Оценка",
         Section::Review => "Ревью",
+        Section::Checks => "Проверки",
         Section::Ui => "Экран",
     }
 }
@@ -1426,6 +1439,12 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.min_free" => "не начинать задачу, пока свободно меньше, ГБ",
         "queue.fresh_above" => "исправления — новой сессии, если контекст прежней больше, тыс. токенов",
         "queue.quiet" => "не звать уведомлениями",
+        "queue.launches" => "сколько раз запускать одну задачу, потом она ждёт вас, 1–10",
+        "queue.fixes" => "сколько раз агент исправляет не прошедшее проверку, потом задача ждёт вас, 0–10",
+        "queue.silence" => "занятая сессия молчит столько минут — её место отдают другой задаче, от 10",
+        "checks.task_minutes" => "срок проверки задачи .bdv/check, минуты; он же у bdvr revert",
+        "checks.final_minutes" => "срок полного прогона .bdv/final, минуты",
+        "checks.accept_minutes" => "срок одной приёмочной проверки, минуты",
         "models.simple" => "модель простой задачи",
         "models.medium" => "модель средней задачи",
         "models.hard" => "модель сложной задачи",
@@ -1479,6 +1498,12 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.min_free" => "Свободное место, ГБ",
         "queue.fresh_above" => "Новая сессия выше, тыс.",
         "queue.quiet" => "Без уведомлений",
+        "queue.launches" => "Запусков задачи",
+        "queue.fixes" => "Исправлений задачи",
+        "queue.silence" => "Тишина сессии, мин",
+        "checks.task_minutes" => "Срок проверки, мин",
+        "checks.final_minutes" => "Срок прогона, мин",
+        "checks.accept_minutes" => "Срок приёмки, мин",
         "models.simple" | "effort.simple" | "advisor.simple" => "Простая задача",
         "models.medium" | "effort.medium" | "advisor.medium" => "Средняя задача",
         "models.hard" | "effort.hard" | "advisor.hard" => "Сложная задача",
@@ -1528,7 +1553,7 @@ pub fn saved_but(to: Origin, now: &Value, from: Origin, only_stronger: bool) -> 
 pub fn setting(entry: &Entry, value: &Value, origin: Origin) -> String {
     let value = shown(value);
     let origin = self::origin(origin);
-    format!("{:<20} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
+    format!("{:<21} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
 }
 
 pub fn shown(value: &Value) -> String {
@@ -1643,10 +1668,10 @@ mod tests {
 
     #[test]
     fn crashed_check_is_told_apart_from_failed_tests() {
-        let crashed = Flaw::Check { code: Some(137), tail: "Killed".into() };
+        let crashed = Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20 };
         assert!(!crashed.for_agent());
         assert!(flaw(&crashed).contains("нехватки памяти"), "{}", flaw(&crashed));
-        assert!(Flaw::Check { code: Some(1), tail: String::new() }.for_agent());
+        assert!(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20 }.for_agent());
     }
 
     #[test]

@@ -4,9 +4,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-use crate::{rate, review, theme, words};
+use crate::{engine, rate, review, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
 pub const PROJECT: &str = ".bdv/config.json";
@@ -19,6 +20,7 @@ pub enum Section {
     Advisor,
     Rate,
     Review,
+    Checks,
     Ui,
 }
 
@@ -87,6 +89,38 @@ pub const CAP_TOKENS: u32 = 20;
 pub const MIN_FREE: u32 = 5;
 /// Сколько процентов недельного лимита тратить: решение владельца 22.12.2026 (bdvr-limits.1).
 pub const WEEK_LIMIT: u32 = 85;
+
+/// Сроки `.bdv/check`, `.bdv/final` и одной приёмочной проверки в минутах, пока человек не назвал свои.
+pub const TASK_MINUTES: u32 = 20;
+/// Полный набор ai-getaway без браузера шёл 33 минуты [213.1.8, 20.12.2026].
+pub const FINAL_MINUTES: u32 = 120;
+pub const ACCEPT_MINUTES: u32 = 5;
+
+/// Сколько ждать проверок, в минутах: раздел `checks.*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Checks {
+    pub task_minutes: u32,
+    pub final_minutes: u32,
+    pub accept_minutes: u32,
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Self { task_minutes: TASK_MINUTES, final_minutes: FINAL_MINUTES, accept_minutes: ACCEPT_MINUTES }
+    }
+}
+
+impl Checks {
+    pub fn of(layers: &[Layer]) -> Self {
+        let minutes = |key, otherwise| find(key).ok().and_then(|e| resolve(e, layers).0.int()).unwrap_or(otherwise);
+        Self {
+            task_minutes: minutes("checks.task_minutes", TASK_MINUTES),
+            final_minutes: minutes("checks.final_minutes", FINAL_MINUTES),
+            accept_minutes: minutes("checks.accept_minutes", ACCEPT_MINUTES),
+        }
+    }
+}
 
 /// Уровни усилия сессий: `model` — уровень самой модели, `auto` — по сложности задачи.
 pub const EFFORTS: &[&str] = &["model", "auto", "low", "medium", "high", "xhigh", "max"];
@@ -214,6 +248,27 @@ pub const TABLE: &[Entry] = &[
         section: Section::Queue,
         kind: Kind::Bool,
         default: Value::Bool(false),
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.launches",
+        section: Section::Queue,
+        kind: Kind::Int { min: 1, max: 10 },
+        default: Value::Int(engine::MAX_LAUNCHES),
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.fixes",
+        section: Section::Queue,
+        kind: Kind::Int { min: 0, max: 10 },
+        default: Value::Int(engine::MAX_FIXES),
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.silence",
+        section: Section::Queue,
+        kind: Kind::Int { min: 10, max: u32::MAX },
+        default: Value::Int(engine::SILENCE_MINUTES),
         only_stronger: false,
     },
     Entry {
@@ -348,6 +403,27 @@ pub const TABLE: &[Entry] = &[
         kind: Kind::Dollars,
         default: Value::Int(review::BUDGET),
         only_stronger: true,
+    },
+    Entry {
+        key: "checks.task_minutes",
+        section: Section::Checks,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(TASK_MINUTES),
+        only_stronger: false,
+    },
+    Entry {
+        key: "checks.final_minutes",
+        section: Section::Checks,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(FINAL_MINUTES),
+        only_stronger: false,
+    },
+    Entry {
+        key: "checks.accept_minutes",
+        section: Section::Checks,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(ACCEPT_MINUTES),
+        only_stronger: false,
     },
     Entry {
         key: "ui.theme",

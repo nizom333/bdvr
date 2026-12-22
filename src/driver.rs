@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::board::Demand;
 use crate::claude::{Agent, Unlisted};
-use crate::engine::{Cost, Decision, Engine, LAUNCH_GRACE, Pause, Queue, Session, State, View, Why, Words};
+use crate::engine::{Cost, Decision, Engine, LAUNCH_GRACE, Patience, Pause, Queue, Session, State, View, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
@@ -121,6 +121,7 @@ pub struct Options {
     pub min_free: u64,
     /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
     pub fresh_above: Option<u64>,
+    pub patience: Patience,
     /// На паузе ждать поручения, а не выходить.
     pub stay: bool,
 }
@@ -443,10 +444,11 @@ impl Eyes {
         for (id, demand) in self.heard(world, "поручения", answer).unwrap_or_default() {
             match demand {
                 Demand::Pause => engine.pause(),
-                Demand::Resume { parallel, ask, week_limit, budget, day_budget } => {
+                Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget } => {
                     opt.parallel = parallel.map_or(opt.parallel, usize::from);
                     opt.ask = ask.unwrap_or(opt.ask);
                     opt.week_limit = week_limit.unwrap_or(opt.week_limit);
+                    opt.patience = patience.unwrap_or(opt.patience);
                     engine.set_budget(budget.map(micros), day_budget.map(micros));
                     engine.resume();
                     world.say(None, "очередь идёт дальше");
@@ -884,6 +886,7 @@ impl Eyes {
             blind: self.agents.is_none(),
             busy: busy.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             fresh_above: opt.fresh_above,
+            patience: opt.patience,
             idle: idle.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             alone: opt.alone,
             unmerged,

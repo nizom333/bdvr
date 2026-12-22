@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use crate::engine::{Cost, Queue};
+use crate::engine::{Cost, Patience, Queue};
 use crate::finish::Proof;
 use crate::journal::{Journal, Spend};
 use crate::study::Study;
@@ -64,6 +64,9 @@ pub enum Demand {
         /// `queue.week_limit`, если настройку поменяли.
         #[serde(default)]
         week_limit: Option<u32>,
+        /// `queue.launches`, `queue.fixes` и `queue.silence`.
+        #[serde(default)]
+        patience: Option<Patience>,
         /// Новые пределы расходов в долларах.
         #[serde(default)]
         budget: Option<u32>,

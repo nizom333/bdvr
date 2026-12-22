@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::environ;
-use crate::finish::{self, CHECK, CHECK_TAIL, CHECK_TIME, Flaw};
+use crate::finish::{self, CHECK, CHECK_TAIL, Flaw};
 use crate::proc::{self, Cmd};
 use crate::work::{Tips, Work};
 
@@ -54,6 +54,8 @@ pub struct Revert<'a> {
     pub title: &'a str,
     /// Папка журналов задачи.
     pub logs: PathBuf,
+    /// `checks.task_minutes`: срок проверки проекта.
+    pub minutes: u32,
 }
 
 impl Revert<'_> {
@@ -136,7 +138,7 @@ impl Revert<'_> {
                 only: Some(environ::added(&self.work.project)),
                 env: vec![("BDV_INTO".into(), Some(self.branch.into()))],
                 dir: at.clone(),
-                timeout: CHECK_TIME,
+                timeout: finish::minutes(self.minutes),
             },
             &log,
         );

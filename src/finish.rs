@@ -16,13 +16,45 @@ use crate::environ;
 use crate::proc::{self, Cmd};
 use crate::review::{Blind, Finding, Look, Place, Seen};
 use crate::rules;
-use crate::settings;
+use crate::settings::{self, Checks};
+use crate::words;
 use crate::work::{self, Cut, Range, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
 pub const CHECK: &str = ".bdv/check";
 
-pub(crate) const CHECK_TIME: Duration = Duration::from_secs(20 * 60);
+/// Сроки проверок одной задачи; умолчание — настройки `checks.*`, которых не меняли.
+#[derive(Debug, Clone, Copy)]
+pub struct Times {
+    /// `.bdv/check`.
+    pub check: Duration,
+    /// Одна приёмочная проверка.
+    pub accept: Duration,
+}
+
+impl From<Checks> for Times {
+    fn from(c: Checks) -> Self {
+        Self { check: minutes(c.task_minutes), accept: minutes(c.accept_minutes) }
+    }
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Checks::default().into()
+    }
+}
+
+pub fn minutes(n: u32) -> Duration {
+    Duration::from_secs(u64::from(n) * 60)
+}
+
+pub(crate) fn whole_minutes(time: Duration) -> u32 {
+    u32::try_from(time.as_secs() / 60).unwrap_or(u32::MAX)
+}
+
+fn usual_minutes() -> u32 {
+    settings::TASK_MINUTES
+}
 
 /// Сколько последних строк вывода видит агент: ошибка в конце, а остальное он оплатил бы.
 pub(crate) const CHECK_TAIL: usize = 40;
@@ -60,6 +92,9 @@ pub enum Flaw {
     Check {
         code: Option<i32>,
         tail: String,
+        /// Срок, в который её ждали: называется, когда она в него не уложилась.
+        #[serde(default = "usual_minutes")]
+        minutes: u32,
     },
     /// Нет поведения, которое обещает задача.
     Accept {
@@ -186,6 +221,7 @@ pub struct Finish {
     pub sealed: Option<Prints>,
     /// Отпечатки `.git/hooks` и `.git/config` на тот же момент (`work::git_prints`).
     pub git: Option<Prints>,
+    pub times: Times,
 }
 
 impl Finish {
@@ -321,7 +357,8 @@ impl Finish {
         {
             out.prove(&proof, code == Some(0));
         }
-        if code == Some(0) { Ok(()) } else { Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL) }) }
+        let minutes = whole_minutes(self.times.check);
+        if code == Some(0) { Ok(()) } else { Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL), minutes }) }
     }
 
     fn check_once(
@@ -338,11 +375,15 @@ impl Finish {
             only: Some(environ::added(&self.project)),
             env: self.env(Some(&work.into)).into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
             dir: at.to_owned(),
-            timeout: CHECK_TIME,
+            timeout: self.times.check,
         };
         let since = Instant::now();
         let code = proc::logged(&cmd, log)?;
-        out.say(&format!("проверка проекта: {}, {} с", verdict(code), since.elapsed().as_secs()));
+        let how = code.map_or_else(
+            || words::late(whole_minutes(self.times.check), "checks.task_minutes"),
+            |code| verdict(Some(code)),
+        );
+        out.say(&format!("проверка проекта: {how}, {} с", since.elapsed().as_secs()));
         Ok(code)
     }
 
@@ -368,12 +409,19 @@ impl Finish {
         for c in &checks {
             let log = self.logs.join(format!("accept-{}.log", c.name));
             let said = |why: &str| format!("- {}{why}\n{}", c.what, tail(&log, ACCEPT_TAIL));
-            match c.run(at, &environ::added(&self.project), &self.env(into), &log, into.is_some())? {
+            let limit = self.times.accept;
+            match c.run(at, &environ::added(&self.project), &self.env(into), &log, into.is_some(), limit)? {
                 Answer::Works => {}
                 Answer::Missing => missing.push(said("")),
                 // Тоже к человеку: верить такой проверке нельзя, а чинить её агенту не дают.
-                Answer::Broken(_) if c.changed() => broken.push(crate::words::accept_changed(&c.name)),
-                Answer::Broken(code) => broken.push(said(&format!(" ({}: {})", c.name, verdict(code)))),
+                Answer::Broken(_) if c.changed() => broken.push(words::accept_changed(&c.name)),
+                Answer::Broken(code) => {
+                    let how = code.map_or_else(
+                        || words::late(whole_minutes(limit), "checks.accept_minutes"),
+                        |code| verdict(Some(code)),
+                    );
+                    broken.push(said(&format!(" ({}: {how})", c.name)));
+                }
             }
         }
         let passed = checks.len() - missing.len() - broken.len();

@@ -521,7 +521,7 @@ fn work_of_a_session_started_for_the_fixes_counts_as_a_return() {
         );
         journal(&[told("00:00:00", &command), asked("00:00:01", "m1", 1000, 0), asked("00:00:02", "m2", 500, 1000)])
     };
-    let check = Flaw::Check { code: Some(1), tail: "нет скидки".into() };
+    let check = Flaw::Check { code: Some(1), tail: "нет скидки".into(), minutes: 20 };
     let total = start(&Words::Fix(check), true);
     assert_eq!(total.study.returned, 2500, "весь расход — на исправления");
     assert_eq!(
@@ -551,8 +551,8 @@ fn every_message_of_the_queue_is_known_by_its_text() {
         (fix(Flaw::Conflict { files: files() }), Cause::Conflict),
         (fix(Flaw::NewCode { files: files() }), Cause::NewCode),
         (fix(Flaw::Moved { files: files() }), Cause::Moved),
-        (fix(Flaw::Check { code: None, tail: String::new() }), Cause::Check),
-        (fix(Flaw::Check { code: Some(1), tail: String::new() }), Cause::Check),
+        (fix(Flaw::Check { code: None, tail: String::new(), minutes: 20 }), Cause::Check),
+        (fix(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20 }), Cause::Check),
         (fix(Flaw::Accept { what: files() }), Cause::Accept),
     ] {
         assert_eq!(words::woke(&words::wake("x-1", &said)), cause, "{said:?}");
@@ -573,6 +573,7 @@ fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
     let fix = Words::Fix(Flaw::Check {
         code: Some(1),
         tail: "нет скидки !`rm x` `!` !!`rm y`\n```!\nrm z\n```".into(),
+        minutes: 20,
     });
     let said = words::renew("x-1", range, &fix, None, true);
     for part in ["git log --oneline aaa..bbb", "git diff aaa...bbb", "нет скидки", "Read this diff", "session rule"]

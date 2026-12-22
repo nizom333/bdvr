@@ -11,12 +11,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Answer};
 use crate::claude::{Claude, Trial};
+use crate::config;
 use crate::environ;
+use crate::finish;
 use crate::journal::Spend;
 use crate::model::Issue;
 use crate::price;
 use crate::proc::{self, Cmd};
 use crate::rules;
+use crate::settings::Checks;
 
 /// Меньше запусков каждой задачи ничего не доказывают: разброс между ними больше разницы настроек.
 pub const RUNS: u32 = 3;
@@ -241,10 +244,12 @@ impl<'a> Bench<'a> {
         let checks = accept::list(&self.accept(), &self.claude.project, &task.id)?;
         ensure!(!checks.is_empty(), "{}: проверки набора пропали", task.id);
         let env = [("BDV_TASK".to_owned(), rules::task_branch(&task.id))];
+        let (files, _) = config::layers(&self.claude.home, &self.claude.project);
+        let limit = finish::minutes(Checks::of(&files).accept_minutes);
         let mut all = true;
         for c in checks {
             let log = place.0.join(format!("accept-{}.log", c.name));
-            match c.run(&copy, added, &env, &log, false)? {
+            match c.run(&copy, added, &env, &log, false, limit)? {
                 Answer::Works => {}
                 Answer::Missing => all = false,
                 // Стенд не поднялся — это не ошибка модели.

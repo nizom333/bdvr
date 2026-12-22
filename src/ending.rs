@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use jiff::{SignedDuration, Timestamp};
@@ -26,9 +26,6 @@ use crate::work::{Tips, Work};
 /// Полный прогон проекта: его пишет человек. Нет его — целое проверяет `.bdv/check`.
 pub const SCRIPT: &str = ".bdv/final";
 
-/// Полный набор ai-getaway без браузера шёл 33 минуты [213.1.8, 20.12.2026].
-const TIME: Duration = Duration::from_secs(2 * 60 * 60);
-
 /// Сколько раз начинать заново, если ветку сдвинули, пока шли прогон и ревью.
 const RACES: usize = 3;
 
@@ -43,7 +40,7 @@ pub enum Whole {
     /// Полный прогон не прошёл.
     Failed { code: i32 },
     /// Не уложился в срок.
-    Late,
+    Late { minutes: u32 },
     /// Общая ветка не сливается с основной.
     Conflict { base: String, files: String },
     /// Ревью нашло дефекты; `last` — кругов больше не будет, дальше решает человек.
@@ -70,6 +67,8 @@ pub struct Ending {
     /// Человек велел обойтись без ревью.
     pub unseen: bool,
     pub review: Rules,
+    /// `checks.final_minutes`: срок полного прогона.
+    pub minutes: u32,
     /// Папка журналов прогона и памяти о ревью.
     pub logs: PathBuf,
     /// Очередь забывают: прогон убирает за собой и кончается.
@@ -210,7 +209,7 @@ impl Ending {
             only: Some(environ::added(&self.work.project)),
             env: Vec::new(),
             dir: at.to_owned(),
-            timeout: TIME,
+            timeout: finish::minutes(self.minutes),
         };
         let mut code = self.check_once(&cmd, out)?;
         // Больше 128 — процесс убили или он упал сам: повтор этого не лечит, а длится до двух часов.
@@ -232,7 +231,7 @@ impl Ending {
         Ok(match code {
             Some(0) => None,
             Some(code) => Some(Whole::Failed { code }),
-            None => Some(Whole::Late),
+            None => Some(Whole::Late { minutes: self.minutes }),
         })
     }
 
@@ -242,7 +241,7 @@ impl Ending {
         let verdict = match code {
             Some(0) => "прошёл".into(),
             Some(code) => format!("не прошёл, код {code}"),
-            None => "не уложился в срок".into(),
+            None => words::late(finish::whole_minutes(cmd.timeout), "checks.final_minutes"),
         };
         out.say(&format!("полный прогон {verdict}, {} мин", since.elapsed().as_secs().div_ceil(60)));
         Ok(code)

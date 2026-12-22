@@ -266,8 +266,9 @@ impl App {
                 let (files, _) = config::layers(&self.claude.home, &self.claude.project);
                 let how = how::revise(&self.board, None, &files)?.map(|(how, _)| how);
                 let week_limit = how.as_ref().map(|h| h.week_limit);
+                let patience = how.as_ref().map(|h| h.patience);
                 let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
-                let demand = Demand::Resume { parallel, ask, week_limit, budget: None, day_budget: None };
+                let demand = Demand::Resume { parallel, ask, week_limit, patience, budget: None, day_budget: None };
                 self.pass(&demand, "очередь идёт дальше")
             }
             Action::Resume => {

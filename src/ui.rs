@@ -163,7 +163,7 @@ fn read_board(
 ) -> Result<()> {
     let now = Timestamp::now();
     let today = now.to_zoned_datetime(TimeZone::system()).start_of_day()?.timestamp();
-    let (queue, running) = (board.queue()?, board.running());
+    let (queue, running, outdated) = (board.queue()?, board.running(), board.outdated());
     let how = board.note(how::KEY)?;
     let (files, skipped) = config::layers(&claude.home, &claude.project);
     let settled = bdvr::how::How::new(bdvr::settings::Layer::flags([]), files.clone());
@@ -198,6 +198,7 @@ fn read_board(
     let seen = journals.iter().map(|(id, (_, j))| (id.clone(), j.clone())).collect();
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
+    s.outdated = outdated;
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled) = (reports, settled);
     (s.files, s.skipped) = (files, skipped);

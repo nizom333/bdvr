@@ -675,6 +675,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(code);
             }
             let lock = world.board.lock()?;
+            world.board.remember_program(&std::env::current_exe()?)?;
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
             if let Some(line) = &drift {
                 world.say(None, line);
@@ -711,6 +712,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             let lock = board.lock()?;
+            board.remember_program(&std::env::current_exe()?)?;
             let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
             let (how, _) = revise(&board, &home, &project, parallel)?
                 .context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
@@ -762,8 +764,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Status { json, sessions: false } => {
             let board = Board::open(&root, &project)?;
             match board.queue()? {
-                Some(q) if json => println!("{}", serde_json::to_string_pretty(&q)?),
+                Some(q) if json => {
+                    let said = Said { queue: &q, outdated: board.outdated() };
+                    println!("{}", serde_json::to_string_pretty(&said)?);
+                }
                 Some(q) => {
+                    if board.outdated() {
+                        println!("{}", words::OUTDATED);
+                    }
                     show_queue(&q, board.running());
                     show_limits(&board)?;
                 }
@@ -1469,7 +1477,12 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
             world.board.clear()?;
             ExitCode::SUCCESS
         }
-        Outcome::Paused => ExitCode::from(WAITS),
+        Outcome::Paused => {
+            if stay && world.board.replaced() {
+                world.say(None, words::LEFT_FOR_NEW);
+            }
+            ExitCode::from(WAITS)
+        }
         Outcome::Interrupted => {
             world.wind_down();
             world.say(None, "очередь прервана; продолжить: bdvr resume");
@@ -1777,6 +1790,14 @@ fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: bool) -> Re
     let all = sessions::overview(&claude, &known, Timestamp::now(), asked);
     println!("{}", if json { serde_json::to_string_pretty(&all)? } else { plain(&words::sessions(&all)) });
     Ok(())
+}
+
+/// `status --json`: очередь с доски и то, чего на доске нет.
+#[derive(serde::Serialize)]
+struct Said<'a> {
+    #[serde(flatten)]
+    queue: &'a Queue,
+    outdated: bool,
 }
 
 fn show_queue(q: &Queue, running: bool) {
@@ -3068,6 +3089,10 @@ impl World for Real {
 
     fn interrupted(&self) -> bool {
         self.signal.load(Ordering::SeqCst)
+    }
+
+    fn replaced(&self) -> bool {
+        self.board.replaced()
     }
 
     fn keep_awake(&mut self, on: bool) {

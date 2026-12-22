@@ -48,6 +48,8 @@ enum Plan {
 }
 
 struct Fake {
+    /// Файл программы заменили.
+    replaced: bool,
     now: Timestamp,
     issues: Vec<Issue>,
     plans: Vec<Plan>,
@@ -151,6 +153,7 @@ impl Fake {
             .map(|i| json!({"id": format!("t-{i}"), "status": "open", "title": "задача", "acceptance_criteria": "готово"}))
             .collect::<Vec<_>>();
         Self {
+            replaced: false,
             now: "2026-12-19T12:00:00Z".parse().unwrap(),
             issues: serde_json::from_value(json!(issues)).unwrap(),
             plans: plans.to_vec(),
@@ -482,6 +485,9 @@ impl World for Fake {
             bail!("ps не отвечает");
         }
         Ok(self.busy)
+    }
+    fn replaced(&self) -> bool {
+        self.replaced
     }
     fn keep_awake(&mut self, on: bool) {
         self.awake = on;
@@ -1421,4 +1427,22 @@ fn a_queue_that_asks_stops_asking_once_told_so() {
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     let out = driver::run(&mut engine, &mut w, Options { ask: true, stay: true, ..OPT }).unwrap();
     assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2), "{:?}", w.said);
+}
+
+#[test]
+fn a_paused_background_queue_leaves_only_when_its_program_was_replaced() {
+    let go = |replaced: bool| {
+        let mut w = Fake::new(&[Plan::Closes; 2]);
+        w.replaced = replaced;
+        w.demands = vec![(4, Demand::Pause), (7200, Demand::Stop)];
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        let out = driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
+        (out, engine.queue().done.len())
+    };
+    assert_eq!(go(false), (Outcome::Stopped, 1), "прежняя программа ждёт на паузе");
+    assert_eq!(go(true), (Outcome::Paused, 1), "начатую доводит и выходит");
+
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.replaced = true;
+    assert_eq!(w.run(1).0, Outcome::Finished, "без паузы замена программы очередь не трогает");
 }

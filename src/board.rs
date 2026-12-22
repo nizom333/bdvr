@@ -35,6 +35,8 @@ const TABLES: &str = "
     CREATE TABLE demand (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;";
 
 const QUEUE: &str = "queue";
+/// Отпечаток файла программы, которая ведёт очередь.
+const PROGRAM: &str = "program";
 
 /// Начало записи о нестабильной проверке; дальше — время в наносекундах, поэтому они идут по порядку.
 const FLAKY: &str = "flaky ";
@@ -49,6 +51,24 @@ const LOCK_TRIES: u32 = 10;
 
 /// Сколько раз пробовать включить WAL: рядом новую доску может создавать другой процесс.
 const WAL_TRIES: u32 = 250;
+
+/// По нему видно, что файл программы заменили, пока очередь идёт: `make install` не трогает
+/// уже запущенный процесс.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Program {
+    path: PathBuf,
+    len: u64,
+    modified: Timestamp,
+}
+
+impl Program {
+    /// `None` — файл не читается.
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        let modified = Timestamp::try_from(meta.modified().ok()?).ok()?;
+        Some(Self { path: path.to_owned(), len: meta.len(), modified })
+    }
+}
 
 /// Поручение человека очереди.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,6 +332,23 @@ impl Board {
     /// Ведёт ли кто-нибудь очередь сейчас.
     pub fn running(&self) -> bool {
         matches!(self.try_lock(), Ok(None))
+    }
+
+    /// Запоминает, какой программой ведётся очередь. Зовётся под замком очереди.
+    pub fn remember_program(&self, path: &Path) -> Result<()> {
+        self.put(PROGRAM, &Program::of(path))
+    }
+
+    /// Файл программы с тех пор заменили. Отпечатка нет или файла сейчас нет (его как раз
+    /// переписывают) — не заменили.
+    pub fn replaced(&self) -> bool {
+        let was = self.note::<Option<Program>>(PROGRAM).ok().flatten().flatten();
+        was.is_some_and(|was| Program::of(&was.path).is_some_and(|now| now != was))
+    }
+
+    /// Очередь идёт на прежней версии программы.
+    pub fn outdated(&self) -> bool {
+        self.running() && self.replaced()
     }
 
     /// Куда пишет очередь, запущенная без терминала.

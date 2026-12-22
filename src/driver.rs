@@ -110,6 +110,10 @@ pub trait World {
     /// или узнать не вышло.
     fn free_space(&mut self) -> Option<u64>;
     /// Не давать компьютеру уснуть — или больше не мешать.
+    /// Файл программы, которая ведёт очередь, заменили.
+    fn replaced(&self) -> bool {
+        false
+    }
     fn keep_awake(&mut self, on: bool);
     /// Процесс просят закончиться: Ctrl+C, kill, закрытый терминал.
     fn interrupted(&self) -> bool {
@@ -207,7 +211,10 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         if queue.pause.is_some() && !moving {
             moving = engine.awaits(&eyes.view(world, queue, opt, HashSet::new()));
         }
-        if queue.pause.is_some() && !opt.stay && !moving {
+        // Фоновая на паузе ждёт, но с заменённой программой выходит: иначе `resume` ушёл бы
+        // тому же старому процессу, и на новую версию не перейти.
+        let leaves = !opt.stay || (queue.pause == Some(Pause::User) && world.replaced());
+        if queue.pause.is_some() && leaves && !moving {
             return Ok(Outcome::Paused);
         }
         world.keep_awake(moving);

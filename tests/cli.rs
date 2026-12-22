@@ -786,6 +786,46 @@ fn killed_queue_goes_on_without_a_second_session() {
     assert!(spend.contains("сессий 4") && spend.contains("$2,28\n"), "{spend}");
 }
 
+/// `make install` во время фоновой очереди: она идёт дальше, а после паузы выходит — иначе
+/// `resume` ушёл бы тому же старому процессу.
+#[test]
+fn replaced_program_is_named_and_a_paused_queue_leaves_for_the_new_one() {
+    let s = Stand::new("replaced");
+    s.file("lazy", "");
+    let program = s.root.join("bdvr-old");
+    fs::copy(env!("CARGO_BIN_EXE_bdvr"), &program).unwrap();
+    let mut run = Command::new(&program);
+    let like = s.command(&["run", "--group", "rel", "--detach"]);
+    run.args(like.get_args()).current_dir(like.get_current_dir().unwrap()).env_clear();
+    run.envs(like.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    let out = run.output().unwrap();
+    assert!(text(&out).contains("идёт в фоне"), "{}", text(&out));
+    s.until(&["status"], "сессия sshop-1");
+    s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+    let status = |s: &Stand| (text(&s.run(&["status"])), text(&s.run(&["status", "--json"])));
+    let (said, json) = status(&s);
+    assert!(!said.contains("прежней версии") && json.contains("\"outdated\": false"), "{said}{json}");
+
+    let file = fs::File::options().write(true).open(&program).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(60)).unwrap();
+    let (said, json) = status(&s);
+    let line = "на прежней версии bdvr. Перейти: bdvr pause, дождаться начатых, bdvr resume";
+    assert!(said.contains(line) && json.contains("\"outdated\": true"), "{said}{json}");
+
+    s.run(&["pause"]);
+    s.until(&["status"], "вы поставили её на паузу");
+    assert!(!status(&s).0.contains("никто не ведёт"), "начатая задача ещё идёт");
+    // Задача сделана мимо очереди: начатых не осталось.
+    s.file("agents.json", "[]");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file("tasks.json", &tasks.replace(r#""shop-1","status":"open""#, r#""shop-1","status":"closed""#));
+    s.until(&["status"], "очередь стоит");
+    s.until(&["log"], "программу заменили, очередь вышла");
+    let (said, json) = status(&s);
+    assert!(!said.contains("прежней версии") && json.contains("\"outdated\": false"), "{said}{json}");
+    s.run(&["stop"]);
+}
+
 /// Случай bdvr-weq.1: READY прозвучало, когда очередь уже забыли и начали новую.
 #[test]
 fn new_queue_merges_the_work_of_a_session_of_the_stopped_one() {

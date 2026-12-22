@@ -791,6 +791,8 @@ pub fn wake_price(micros: u64) -> String {
 
 /// Процесса очереди нет.
 pub const NOBODY: &str = "очередь никто не ведёт";
+pub const OUTDATED: &str = "очередь идёт на прежней версии bdvr. Перейти: bdvr pause, дождаться начатых, bdvr resume";
+pub const LEFT_FOR_NEW: &str = "программу заменили, очередь вышла: bdvr resume запустит новую версию";
 
 /// Команда, которая сдвинет отложенную задачу; `None` — вернётся сама.
 pub fn back(p: &Parked) -> Option<String> {

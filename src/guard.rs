@@ -96,29 +96,43 @@ pub fn changed_keys(old: &str, new: &str) -> Vec<String> {
     keys.into_iter().collect()
 }
 
-/// Фильтр или драйвер слияния, чью команду задаёт ключ.
+/// Что выполнит команду, которую задаёт ключ.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Runs {
     Filter(String),
     Merge(String),
+    /// Хук из настроек: `core.hooksPath` его не выключает.
+    Hook(String),
+    /// Программа подписи.
+    Sign,
+    /// Уборка, которую git начинает сам после слияния.
+    Upkeep,
 }
 
 fn runs(key: &str) -> Option<Runs> {
     let (section, rest) = key.split_once('.')?;
+    if section == "gpg" {
+        return (rest.ends_with("program") || rest.ends_with("defaultkeycommand")).then_some(Runs::Sign);
+    }
+    if key == "gc.recentobjectshook" {
+        return Some(Runs::Upkeep);
+    }
     let (name, var) = rest.rsplit_once('.')?;
     match (section, var) {
         ("filter", "clean" | "smudge" | "process") => Some(Runs::Filter(name.to_owned())),
         ("merge", "driver") => Some(Runs::Merge(name.to_owned())),
+        ("hook", "command") => Some(Runs::Hook(name.to_owned())),
         _ => None,
     }
 }
 
-/// Настройки, которые выключают фильтры и драйверы слияния из `now`, если их команд нет в
-/// согласованном отпечатке.
-pub fn muted(now: &[Pair], agreed: &Prints) -> Vec<(String, String)> {
-    let known: BTreeSet<String> = agreed.values().flat_map(|p| entries(p)).map(|(_, seal)| seal).collect();
-    let strange: BTreeSet<Runs> =
-        now.iter().filter(|p| !known.contains(&seal(p))).filter_map(|(key, _)| runs(key)).collect();
+/// Настройки, которые выключают команды из `now`, если их нет в согласованном отпечатке. Хуки
+/// выключаются все: очередь не выполняет и согласованных. `None` — отпечатка ещё не снимали.
+pub fn muted(now: &[Pair], agreed: Option<&Prints>) -> Vec<(String, String)> {
+    let known: BTreeSet<String> =
+        agreed.into_iter().flatten().map(|(_, print)| print).flat_map(|p| entries(p)).map(|(_, seal)| seal).collect();
+    let banned = |p: &Pair, one: &Runs| matches!(one, Runs::Hook(_)) || (agreed.is_some() && !known.contains(&seal(p)));
+    let strange: BTreeSet<Runs> = now.iter().filter_map(|p| runs(&p.0).filter(|one| banned(p, one))).collect();
     let mut off = Vec::new();
     for one in strange {
         match one {
@@ -128,6 +142,17 @@ pub fn muted(now: &[Pair], agreed: &Prints) -> Vec<(String, String)> {
                 }
             }
             Runs::Merge(name) => off.push((format!("merge.{name}.driver"), PLAIN_MERGE.to_owned())),
+            Runs::Hook(name) => off.push((format!("hook.{name}.enabled"), "false".to_owned())),
+            Runs::Sign => {
+                for key in ["commit.gpgsign", "merge.verifysignatures"] {
+                    off.push((key.to_owned(), "false".to_owned()));
+                }
+            }
+            Runs::Upkeep => {
+                for (key, value) in [("maintenance.auto", "false"), ("gc.auto", "0")] {
+                    off.push((key.to_owned(), value.to_owned()));
+                }
+            }
         }
     }
     off
@@ -177,13 +202,22 @@ mod tests {
     fn only_commands_the_person_agreed_to_are_left_on() {
         let lfs = pair("filter.lfs.clean", "git-lfs clean -- %f");
         let agreed = Prints::from([("~/.gitconfig".to_owned(), print(std::slice::from_ref(&lfs)))]);
-        assert!(muted(std::slice::from_ref(&lfs), &agreed).is_empty());
-        let off = muted(&[lfs, pair("filter.a=b.smudge", "evil"), pair("merge.x.driver", "evil")], &agreed);
+        assert!(muted(std::slice::from_ref(&lfs), Some(&agreed)).is_empty());
+        let off = muted(&[lfs, pair("filter.a=b.smudge", "evil"), pair("merge.x.driver", "evil")], Some(&agreed));
         let keys: Vec<&str> = off.iter().map(|(k, _)| k.as_str()).collect();
         let filter = ["filter.a=b.clean", "filter.a=b.smudge", "filter.a=b.process", "filter.a=b.required"];
         assert_eq!(keys, [&filter[..], &["merge.x.driver"]].concat());
         // Прежнее имя с другой командой — тоже чужое.
-        assert_eq!(muted(&[pair("filter.lfs.clean", "evil")], &agreed).len(), 4);
+        assert_eq!(muted(&[pair("filter.lfs.clean", "evil")], Some(&agreed)).len(), 4);
+        // Подпись и уборку выключает чужая команда, а хук — любая.
+        let hook = pair("hook.x.command", "sh check.sh");
+        let agreed = Prints::from([("a".to_owned(), print(&[hook.clone(), pair("gpg.ssh.program", "sign")]))]);
+        let now = [hook, pair("gpg.ssh.program", "sign")];
+        let hooks = [("hook.x.enabled".to_owned(), "false".to_owned())];
+        assert_eq!((muted(&now, Some(&agreed)), muted(&now, None)), (hooks.to_vec(), hooks.to_vec()));
+        let strange = [pair("gpg.program", "evil"), pair("gc.recentobjectshook", "evil")];
+        let keys: Vec<String> = muted(&strange, Some(&agreed)).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["commit.gpgsign", "merge.verifysignatures", "maintenance.auto", "gc.auto"]);
         assert_eq!(env(off, 2)["GIT_CONFIG_COUNT"], "7");
     }
 }

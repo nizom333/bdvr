@@ -2225,7 +2225,7 @@ impl Real {
     /// Всё, что сделано под этой целью. Прочитано заново: метки и задачи могли смениться.
     fn ending(&self, mut work: Work) -> Result<Ending> {
         // С доски: согласие последней задачи записал её поток.
-        work.agreed = self.board.note::<Prints>(GIT)?.map(Arc::new);
+        work.agreed = Some(Arc::new(self.board.note::<Prints>(GIT)?.unwrap_or_default()));
         let forest = Forest::new(bd::list(&self.claude.project)?);
         let spec = match &self.target {
             Target::Epic(id) => Some(forest.get(id).cloned().context("эпика больше нет")?),
@@ -2828,7 +2828,11 @@ impl World for Real {
             // Только сейчас: пока ждали очереди, человек мог согласиться на новые в соседней задаче.
             let git = hands.board.lock().unwrap_or_else(PoisonError::into_inner).note::<Prints>(GIT);
             let run = panic::catch_unwind(AssertUnwindSafe(|| {
-                finish.git = git?;
+                // Запись снимают, начиная задачу. Нет её — сверять не с чем, и решает человек.
+                if finish.work.is_some() && git.as_ref().is_ok_and(Option::is_none) {
+                    hands.say(words::GIT_UNSEALED);
+                }
+                finish.git = git?.or_else(|| finish.work.is_some().then(Prints::new));
                 finish.run(&hands)
             }));
             let result =

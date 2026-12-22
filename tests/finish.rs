@@ -1711,6 +1711,42 @@ fn a_filter_written_by_an_acceptance_check_is_not_run() {
     assert!(!trace.exists() && p.rel("a.txt") == "1");
 }
 
+/// Git с версии 2.54 берёт хуки и из настроек, мимо `core.hooksPath`; программу подписи — тоже.
+#[test]
+fn hooks_and_signing_programs_from_the_config_are_not_run() {
+    if own_home("hooks_and_signing_programs_from_the_config_are_not_run").is_none() {
+        return;
+    }
+    let p = Project::new();
+    let trace = p.dir.path().join("trace");
+    let main = p.main();
+    let agreed = bdvr::work::git_prints(&main).unwrap();
+    for event in ["post-checkout", "reference-transaction", "post-index-change", "pre-merge-commit", "post-merge"] {
+        git(&main, &["config", "--add", "hook.x.event", event]);
+    }
+    git(&main, &["config", "hook.x.command", &format!("echo hook >> '{}'; true", trace.display())]);
+    // Отпечатка может ещё не быть: хуков очередь не выполняет никаких.
+    for (id, agreed) in [("t-1", None), ("t-2", Some(agreed.into()))] {
+        let work = Work { agreed, ..p.work() };
+        work.start(id).unwrap();
+        assert!(!trace.exists(), "создание копии {id}");
+    }
+    let work = Work { agreed: Some(bdvr::work::git_prints(&main).unwrap().into()), ..p.work() };
+    let at = work.dir("t-1");
+    p.commit(&at, &[("a.txt", "2\n")]);
+    p.shared(&[("b.txt", "чужое\n")]);
+    // Эти настройки есть только у копии: общий отпечаток их не видит.
+    git(&main, &["config", "extensions.worktreeConfig", "true"]);
+    let gpg = p.dir.path().join("gpg");
+    fs::write(&gpg, format!("#!/bin/sh\necho gpg >> '{}'\nexit 1\n", trace.display())).unwrap();
+    fs::set_permissions(&gpg, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&at, &["config", "--worktree", "gpg.program", &gpg.display().to_string()]);
+    git(&at, &["config", "--worktree", "commit.gpgSign", "true"]);
+    let _ = fs::remove_file(&trace);
+    work.settle("t-1").unwrap();
+    assert!(at.join("b.txt").exists() && !trace.exists(), "слияние");
+}
+
 #[test]
 fn filters_and_merge_drivers_run_only_if_agreed() {
     let Some(home) = own_home("filters_and_merge_drivers_run_only_if_agreed") else { return };

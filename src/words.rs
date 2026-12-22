@@ -124,6 +124,9 @@ pub fn git_changed(names: &[String], keys: &BTreeMap<String, Vec<String>>) -> St
     names.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
+/// Сверять настройки git не с чем: ниже назовут все, какие есть.
+pub const GIT_UNSEALED: &str = "прежний отпечаток настроек git не найден: проверьте нынешние и согласитесь";
+
 /// То же, но в начале задачи: она ещё пойдёт, а встанет перед слиянием.
 pub fn git_changed_early(what: &str) -> String {
     format!(

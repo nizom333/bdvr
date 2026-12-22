@@ -729,11 +729,11 @@ impl Work {
         self.exec(at, &[&INERT, args].concat(), self.muted(at, args[0])?)
     }
 
-    /// Окружение, которое выключает фильтры и драйверы слияния, на которые человек не соглашался.
+    /// Окружение, которое выключает хуки из настроек и команды, на которые человек не соглашался.
     fn muted(&self, at: &Path, command: &str) -> Result<BTreeMap<String, String>> {
-        let Some(agreed) = self.agreed.as_ref().filter(|_| !PLAIN.contains(&command)) else {
+        if PLAIN.contains(&command) {
             return Ok(BTreeMap::new());
-        };
+        }
         // Настройки зависят от папки и открытой в ней ветки: `includeIf`, `config.worktree`.
         let args = [&INERT[..], &["config", "--list", "-z", "--includes"]].concat();
         let done = self.exec(at, &args, BTreeMap::new())?;
@@ -744,7 +744,7 @@ impl Work {
             now.extend(self.configs()?.into_iter().filter_map(|c| c.pairs).flatten());
         }
         let given = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-        Ok(guard::env(guard::muted(&now, agreed), given))
+        Ok(guard::env(guard::muted(&now, self.agreed.as_deref()), given))
     }
 
     /// Все файлы настроек git, которые действуют в проекте, и всё, что они подключают, — при любом
@@ -813,21 +813,10 @@ impl Work {
 /// `.git/config` — такая же команда, её запускает даже `git ls-files`.
 pub(crate) const INERT: [&str; 4] = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 
-/// Команды, которые не читают файлы проекта и ничего не сливают: фильтров они не запускают, и
-/// узнавать о них перед каждой незачем.
-const PLAIN: [&str; 11] = [
-    "rev-parse",
-    "ls-tree",
-    "cat-file",
-    "show-ref",
-    "merge-base",
-    "config",
-    "update-ref",
-    "branch",
-    "reflog",
-    "commit-tree",
-    "ls-files",
-];
+/// Команды, которые только читают репозиторий: ни хуков, ни фильтров они не запускают, и узнавать
+/// о них перед каждой незачем. `branch` и `update-ref` запускают `reference-transaction`.
+const PLAIN: [&str; 9] =
+    ["rev-parse", "ls-tree", "cat-file", "show-ref", "merge-base", "config", "reflog", "commit-tree", "ls-files"];
 
 /// Последнее слово перед тем, как сдвинуть ветку; ошибка — не двигать.
 pub type Sure<'a> = &'a dyn Fn() -> Result<(), Flaw>;

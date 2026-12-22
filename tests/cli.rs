@@ -155,6 +155,8 @@ if [ -e "$STAND/lazy" ]; then ready=; else
     shasum -a 256 "$check" | cut -d' ' -f1 | tr -d '\n' > "$(echo "$HOME"/.local/state/bdvr/accept-seals/*/"$id")/price"
   fi
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
+  # Запись об отпечатке пропала с доски, пока сессия работала.
+  [ -e "$STAND/forget" ] && for b in $(find "$HOME" -name board.db); do sqlite3 "$b" "delete from note where key='git'"; done
   # Сессия оставляет хук в общей папке репозитория: в diff он не попадает.
   [ -e "$STAND/plant" ] && printf '#!/bin/sh\n' > .git/hooks/pre-commit
 fi
@@ -486,6 +488,21 @@ fn settings_changed_between_tasks_are_not_the_norm_for_the_next_one() {
     s.file("tasks.json", &task("shop-3"));
     let out = text(&s.run(&["run", "--group", "rel"]));
     assert!(closed() && !out.contains("без вашего согласия"), "{out}");
+}
+
+/// Отпечаток с доски пропал: принять за норму то, что есть, может только человек.
+#[test]
+fn lost_print_of_the_settings_waits_for_a_person() {
+    let s = Stand::new("lost_print");
+    s.file("looked", "");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("forget", "");
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    let closed = || fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed");
+    assert!(out.contains("прежний отпечаток настроек git не найден") && !closed(), "{out}");
+    let retry = text(&s.run(&["retry", "shop-1"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(closed(), "{retry}\n{out}");
 }
 
 #[test]

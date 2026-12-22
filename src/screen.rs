@@ -677,7 +677,7 @@ fn hold_mark(hold: Option<&Hold>) -> Span<'static> {
         None => "▶".fg(OK),
         Some(Hold::Closed) => "✓".fg(OK),
         Some(Hold::Working) => "●".fg(WORK),
-        Some(Hold::Deferred(_)) => "‖".dim(),
+        Some(Hold::Deferred(_) | Hold::Merging(..)) => "‖".dim(),
         Some(Hold::Waits(_) | Hold::ParentWaits(..) | Hold::SharedFile(..)) => "⊘".fg(WARN),
         Some(Hold::Human) => "◆".fg(WARN),
         Some(Hold::Container) => "○".into(),

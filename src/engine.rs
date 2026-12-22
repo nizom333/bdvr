@@ -11,7 +11,7 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
-use crate::model::HUMAN_LABEL;
+use crate::model::{HUMAN_LABEL, Issue};
 use crate::pace;
 use crate::rate;
 
@@ -1285,7 +1285,10 @@ impl Engine {
             .next()
             .map(str::to_owned)
         else {
-            let waits = !q.jobs.is_empty() || q.parked.iter().any(|p| p.why.waits()) || free.next().is_some();
+            // Слияние задач идёт секунды; оборванное назовёт `bdvr status`.
+            let merging = set.0.iter().any(|r| v.forest.get(&r.id).is_some_and(Issue::held));
+            let parked = q.parked.iter().any(|p| p.why.waits());
+            let waits = !q.jobs.is_empty() || parked || merging || free.next().is_some();
             return if waits {
                 self.settled()
             } else if set.0.is_empty() || set.all_closed() {

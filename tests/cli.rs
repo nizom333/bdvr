@@ -19,9 +19,18 @@ struct Stand {
 /// задачи, чей ID — последнее слово команды, говорит READY и пишет свои аргументы в calls; сессий в списке нет: они
 /// заканчивают сразу.
 const BD: &str = r#"#!/bin/sh
+# Один отказ на команде, которая начинается со слов из файла refuse.
+[ -e "$STAND/refuse" ] && case "$*" in "$(cat "$STAND/refuse")"*) rm "$STAND/refuse"; echo 'database is locked' >&2; exit 1;; esac
 case "$1" in create) echo "$*" >> "$STAND/written"
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple","group:rel"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
+  # Статус и метки из update и defer видны следующему чтению.
+  now=; [ "$1" = defer ] && now=deferred
+  [ "$1" = update ] && { id=$2; was=; for a; do case "$was" in
+    --status) now=$a;;
+    --add-label) sed -i.bak "/\"id\":\"$id\"/s/\"labels\":\[/&\"$a\",/" "$STAND/tasks.json";;
+    --remove-label) sed -i.bak "/\"id\":\"$id\"/s/\"$a\",//" "$STAND/tasks.json";; esac; was=$a; done; }
+  [ -n "$now" ] && sed -i.bak "s/\"id\":\"$2\",\"status\":\"[a-z]*\"/\"id\":\"$2\",\"status\":\"$now\"/" "$STAND/tasks.json"
   [ "$1" = label ] && case "$2" in remove) for e in ",\"$4\"" "\"$4\"," "\"$4\""; do sed -i.bak "/\"id\":\"$3\"/s/$e//" "$STAND/tasks.json"; done;; *) sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json";; esac; exit 0;;
 close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2; exit 1; }
   [ -e "$STAND/hang" ] && { rm "$STAND/hang"; touch "$STAND/closing"; sleep 3; exit 1; }
@@ -29,7 +38,9 @@ close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2
   # С последней задачей bd закрывает и её эпик.
   case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;
 dep|duplicate) [ "$1" = duplicate ] && [ -e "$STAND/broke" ] && { rm "$STAND/broke"; echo 'database is locked' >&2; exit 1; }
-  echo "$*" >> "$STAND/written"; exit;;
+  echo "$*" >> "$STAND/written"
+  [ "$1" = duplicate ] && sed -i.bak "s/\"$2\",\"status\":\"[a-z]*\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
+  exit 0;;
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
 [ "$2" = comments ] && { [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
@@ -2317,11 +2328,44 @@ fn merge_names_pairs_shows_changes_and_survives_a_broken_bd() {
     assert!(first.contains("dep remove shop-2 shop-1") && !first.contains("duplicate"), "{first}");
     // Открытая и ничего не ждущая задача досталась бы идущей очереди: сначала она откладывается.
     assert!(first.find("defer shop-2").unwrap() < first.find("dep remove").unwrap(), "{first}");
-    assert!(text(&failed).contains("влитые задачи отложены"), "{}", text(&failed));
+    assert!(text(&failed).contains("задачи отложены"), "{}", text(&failed));
 
     let done = s.run(&["merge", "1", "2"]);
     assert!(done.status.success(), "{}", text(&done));
-    assert!(written().ends_with("duplicate shop-2 --of shop-1\n"), "{}", written());
+    assert!(written().contains("duplicate shop-2 --of shop-1\n"), "{}", written());
+}
+
+/// Идущая очередь читает bd и между шагами: главная ей не видна, пока не получит чужих блокеров,
+/// а повтор после сбоя доделывает начатое.
+#[test]
+fn a_broken_merge_keeps_the_main_task_from_the_queue_until_the_repeat() {
+    for (name, refuse) in [("text", "update shop-1 --description"), ("blocker", "dep add shop-1 shop-3")] {
+        let s = Stand::new(&format!("merge_broken_{name}"));
+        s.file(
+            "tasks.json",
+            r#"[{"id":"shop-1","status":"open","title":"Схема","description":"Первое","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","description":"Второе","labels":["group:rel"],
+ "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-3","type":"blocks"}]},
+{"id":"shop-3","status":"open","title":"Права","labels":["group:rel"]}]"#,
+        );
+        s.file("refuse", refuse);
+        let failed = s.run(&["merge", "1", "2"]);
+        assert!(!failed.status.success() && text(&failed).contains("повторите команду"), "{}", text(&failed));
+        let tasks = || fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        assert!(tasks().contains(r#""id":"shop-1","status":"deferred""#), "{name}: {}", tasks());
+        let group = text(&s.run(&["group"]));
+        assert!(group.contains("следующая shop-3"), "{name}: {group}");
+        let alone = s.run(&["run", "--epic", "shop-1", "--dry-run"]);
+        assert!(!alone.status.success() && text(&alone).contains("bdvr merge shop-1 shop-2"), "{}", text(&alone));
+
+        let done = s.run(&["merge", "1", "2"]);
+        assert!(done.status.success(), "{name}: {}", text(&done));
+        let written = fs::read_to_string(s.root.join("written")).unwrap();
+        assert!(written.starts_with("update shop-1 --status deferred --add-label merging:shop-2\n"), "{written}");
+        assert!(written.ends_with("update shop-1 --status open --remove-label merging:shop-2\n"), "{written}");
+        assert!(written.contains("dep add shop-1 shop-3\n") && written.contains("Второе"), "{written}");
+        assert!(tasks().contains(r#""id":"shop-1","status":"open""#) && !tasks().contains("merging:"), "{}", tasks());
+    }
 }
 
 /// Доска с очередью — у основной папки: из рабочей копии взятые очередью задачи те же.
@@ -2378,12 +2422,6 @@ fn merge_moves_acceptance_checks_to_the_main_task() {
     let gone = text(&s.run(&["accept", "list", "shop-2"]));
     assert!(!gone.contains("check-1"), "{gone}");
 
-    s.file(
-        "tasks.json",
-        &fs::read_to_string(s.root.join("tasks.json"))
-            .unwrap()
-            .replace(r#""id":"shop-2","status":"open""#, r#""id":"shop-2","status":"closed""#),
-    );
     s.file(
         "tasks.json",
         &fs::read_to_string(s.root.join("tasks.json")).unwrap().replace(

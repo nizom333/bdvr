@@ -179,6 +179,13 @@ pub fn defer(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["defer", issue]).map(drop)
 }
 
+/// Меняет статус вместе с метками одной командой: сбой не оставит одно без другого.
+pub fn mark(project: &Path, issue: &str, status: &str, flag: &str, labels: &[String]) -> Result<()> {
+    let mut args = vec!["update", issue, "--status", status];
+    args.extend(labels.iter().flat_map(|l| [flag, l]));
+    bd(project, &args).map(drop)
+}
+
 /// Закрывает задачу как дубль `of`.
 pub fn duplicate(project: &Path, issue: &str, of: &str) -> Result<()> {
     bd(project, &["duplicate", issue, "--of", of]).map(drop)

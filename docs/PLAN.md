@@ -212,7 +212,7 @@ Supervisor и экран говорят **только через доску**. 
 
 Переносим `bdv worktree`, `bdv accept`, финальную проверку. 21.12.2026 решено: bdvr не зависит от bdv ни в чём. `bdvr accept` и `bdvr spec` — свои; `rules show` скиллам не нужен: правила задач лежат в AGENTS.md проекта, а метки сложности очередь ставит сама. 22.12.2026 добавлен свой `bdvr check` (bdvr-0an.1): без раскладок `bdv`, им заканчивает работу `bdvr-tickets`; проверено `tests/check.rs` и `check_says_what_the_tasks_lack_and_changes_nothing` в `tests/cli.rs`. 22.12.2026 добавлен скилл `bdvr` (bdvr-0an.5, `skills/bdvr/`): Claude зовёт его по описанию вместо скилла `bdv`, сессии задач его выключают (`light::idle`); скилл `bdv` и его файлы не тронуты, таблица замены — в README «Вместо bdv».
 
-22.12.2026 добавлен `bdvr merge` (bdvr-0an.4): пары и слияние похожих мелких задач по правилам `bdv merge`, предел пары — `rate::CRITERIA`; проверено `tests/merge.rs` и тестами `merge_*` в `tests/cli.rs`.
+22.12.2026 добавлен `bdvr merge` (bdvr-0an.4): пары и слияние похожих мелких задач по правилам `bdv merge`, предел пары — `rate::CRITERIA`; проверено `tests/merge.rs` и тестами `merge_*` в `tests/cli.rs`. На время записи главная отложена с меткой `merging:<ID>` (bdvr-0an.7): идущая очередь ждёт её, а не берёт без новых блокеров; проверено `a_broken_merge_keeps_the_main_task_from_the_queue_until_the_repeat` и `a_task_being_merged_is_waited_for`.
 
 Проверка: очередь не вызывает `bdv`; две задачи с конфликтом слиты; задача с удалённым тестом не принята; агент, который «забыл» про тесты, получил текст ошибки и исправил.
 

@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail, ensure};
 
 use crate::forest::{Forest, GROUP_PREFIX};
-use crate::model::{HUMAN_LABEL, Issue, Status};
+use crate::model::{HUMAN_LABEL, Issue, MERGING_PREFIX, Status};
 use crate::rate::{self, Level};
 use crate::{accept, bd, words};
 
@@ -33,6 +33,10 @@ pub struct Pair {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub keep: String,
+    /// Отложить главную до конца записи, чтобы идущая очередь не взяла её на полпути.
+    pub hold: bool,
+    /// Метки `merging:` главной на это время; пусто — её статус не меняется.
+    pub marks: Vec<String>,
     /// Все влитые: их проверки переходят к главной.
     pub sources: Vec<String>,
     /// Кого ещё закрыть: прошлый, оборванный запуск часть уже закрыл.
@@ -138,6 +142,7 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
         ensure!(x.issue_type != "epic", words::merge_refused(id, "это эпик"));
         ensure!(!busy(x), words::merge_refused(id, "уже в работе"));
         ensure!(group.insert(id), words::merge_refused(id, "названа дважды"));
+        ensure!(x.merging().next().is_none(), unfinished(x));
         // Подзадачи остались бы открытыми под закрытой задачей.
         let kids = forest.children(id).into_iter().any(|c| forest.get(c).is_some_and(|c| !c.closed()));
         ensure!(!kids, words::merge_refused(id, "у неё открытые подзадачи"));
@@ -147,6 +152,16 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
         if !written {
             added.push_str(&section(x));
         }
+    }
+    // Без них главная вернулась бы в очередь, а их работа так и осталась бы отложенной.
+    let lost = |id: &str| !group.contains(id) && forest.get(id).is_some_and(|x| !x.closed());
+    ensure!(!main.merging().any(lost), unfinished(main));
+    let mut marks: Vec<String> = main.merging().map(mark).collect();
+    let fresh: Vec<String> = close.iter().map(|id| mark(id)).filter(|m| !marks.contains(m)).collect();
+    // Отложенную человеком или со своим статусом очередь и так не возьмёт: такой она и останется.
+    let hold = !close.is_empty() && main.status == Status::Open || main.held() && !fresh.is_empty();
+    if hold {
+        marks.extend(fresh);
     }
     description.push_str(&added);
     let description = format!("{}\n", description.trim_start_matches('\n'));
@@ -213,6 +228,8 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
     }
     Ok(Plan {
         keep: keep.to_owned(),
+        hold,
+        marks,
         sources,
         close,
         description,
@@ -223,6 +240,15 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
         add_blocks,
         remove_blocks,
     })
+}
+
+fn mark(id: &str) -> String {
+    format!("{MERGING_PREFIX}{id}")
+}
+
+fn unfinished(x: &Issue) -> String {
+    let others: Vec<String> = x.merging().map(str::to_owned).collect();
+    format!("{}: {}", x.id, words::merge_unfinished(&x.id, &others))
 }
 
 /// Начало заголовка раздела влитой задачи; по нему видно, что текст уже перенесён.
@@ -250,16 +276,20 @@ fn section(x: &Issue) -> String {
     out
 }
 
-/// Пишет план. Сначала влитые задачи откладываются: очередь читает bd и во время этих шагов, а
-/// `bd duplicate` отказывает, пока влитая ждёт главную, — связь снимается раньше закрытия.
-/// Потом текст и проверки — к главной, связи и закрытие: сбой на любом шаге ничего не теряет, а
-/// повтор команды доделывает остальное.
+/// Пишет план. Сначала откладываются главная и влитые: очередь читает bd и во время этих шагов.
+/// Главная без чужих блокеров началась бы раньше времени, а у влитой связь снимается до закрытия:
+/// `bd duplicate` отказывает, пока она ждёт главную. Потом текст и проверки — к главной, связи,
+/// закрытие, и последней возвращается главная: сбой на любом шаге ничего не теряет, а повтор
+/// команды узнаёт её по меткам и доделывает остальное.
 pub fn apply(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> {
     // Изменённую проверку переносить нельзя: с новым отпечатком она сошла бы за записанную.
     for id in &plan.sources {
         for c in accept::list(checks, tree, id)? {
             ensure!(!c.changed(), "{id}: проверка {} изменена после записи", c.name);
         }
+    }
+    if plan.hold {
+        bd::mark(project, &plan.keep, "deferred", "--add-label", &plan.marks)?;
     }
     for id in &plan.close {
         bd::defer(project, id).context(words::MERGE_HALF)?;
@@ -284,6 +314,9 @@ fn write(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> 
     }
     for id in &plan.sources {
         accept::remove(checks, tree, id, None)?;
+    }
+    if !plan.marks.is_empty() {
+        bd::mark(project, &plan.keep, "open", "--remove-label", &plan.marks)?;
     }
     Ok(())
 }

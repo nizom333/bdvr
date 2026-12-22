@@ -1541,7 +1541,12 @@ fn put_off(forest: &Forest, target: &Target) -> Vec<String> {
 /// Эпик отложен сам или вместе с тем, в чём лежит: очередь не возьмёт ничего из него.
 fn deferred_epic(forest: &Forest, top: &str) -> Option<String> {
     let h = forest.hold(top)?;
-    let Hold::Deferred(whose) = &h else { return None };
+    let whose = match &h {
+        Hold::Deferred(whose) => whose,
+        // `bd undefer` вернул бы её без чужой работы: слияние доделывает сама команда.
+        Hold::Merging(..) => return Some(format!("{top}: {}", words::hold(&h))),
+        _ => return None,
+    };
     let back = whose.as_deref().unwrap_or(top);
     Some(format!("{top}: {} — очередь не возьмёт из него ничего. Вернуть: bd undefer {back}", words::hold(&h)))
 }

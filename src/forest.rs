@@ -55,6 +55,8 @@ pub enum Hold {
     Working,
     /// Отложена сама (`None`) или вместе с тем, в чём лежит.
     Deferred(Option<String>),
+    /// В неё вливают другие задачи (`bdvr merge`): `(она, влитые)`.
+    Merging(String, Vec<String>),
     /// Ждёт открытый блокер.
     Waits(String),
     /// Блокер ждёт тот, в чём она лежит: `(родитель, его блокер)`.
@@ -169,6 +171,9 @@ impl Forest {
         let x = &self.issues[i];
         if x.closed() {
             return Some(Hold::Closed);
+        }
+        if x.held() {
+            return Some(Hold::Merging(x.id.clone(), x.merging().map(str::to_owned).collect()));
         }
         if x.status == Status::Deferred {
             return Some(Hold::Deferred(None));
@@ -351,10 +356,13 @@ impl Forest {
         }
     }
 
-    /// Задача отложена сама или лежит под отложенной.
+    /// Задача отложена сама или лежит под отложенной. Спрятанная на время слияния остаётся в
+    /// наборе: без неё очередь сочла бы, что всё сделано.
     fn deferred(&self, i: usize) -> bool {
         !self.issues[i].closed()
-            && std::iter::once(i).chain(self.ancestors(i)).any(|p| self.issues[p].status == Status::Deferred)
+            && std::iter::once(i)
+                .chain(self.ancestors(i))
+                .any(|p| self.issues[p].status == Status::Deferred && !self.issues[p].held())
     }
 
     /// Есть открытый блокер. Блокер, которого нет в выборке, считается открытым.

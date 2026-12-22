@@ -835,6 +835,22 @@ fn former_work_waits_for_a_place_and_not_for_what_is_blocked() {
     assert!(jobs(&e).is_empty(), "человек отложил её");
 }
 
+/// `bdvr merge` прячет задачу на время записи: это не конец работы и не причина звать человека.
+#[test]
+fn a_task_being_merged_is_waited_for() {
+    let f = |status: &str, label: &str| {
+        let tasks = json!([
+            {"id": "a", "status": status, "acceptance_criteria": "готово", "labels": ["group:rel", label]},
+            {"id": "b", "status": "closed", "labels": ["group:rel"]},
+        ]);
+        Forest::new(serde_json::from_value(tasks).unwrap())
+    };
+    let mut e = engine();
+    assert_eq!(e.step(&view(&f("deferred", "merging:c"), t(0), 1)), Decision::Wait);
+    assert_eq!(e.step(&view(&f("open", "x"), t(1), 1)), launch("a"));
+    assert_eq!(engine().step(&view(&f("deferred", "x"), t(0), 1)), Decision::Finished, "отложил человек");
+}
+
 #[test]
 fn pace_and_limits_hold_only_new_tasks() {
     let f = wide(&[]);

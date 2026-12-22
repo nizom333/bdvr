@@ -233,6 +233,7 @@ pub fn hold(hold: &Hold) -> String {
         Hold::Working => "в работе".into(),
         Hold::Deferred(None) => "отложена".into(),
         Hold::Deferred(Some(top)) => format!("лежит в отложенном {top}"),
+        Hold::Merging(keep, others) => merge_unfinished(keep, others),
         Hold::Waits(b) => format!("ждёт {b}"),
         Hold::ParentWaits(p, b) => format!("{p} ждёт {b}"),
         Hold::Human => "её делает человек".into(),
@@ -276,8 +277,13 @@ pub const ALREADY_MERGED: &str = "всё уже объединено: менят
 pub const MERGE_NOTHING: &str = "назовите главную задачу и хотя бы одну, которую в неё влить";
 pub const MERGE_LOOP: &str = "задачи ждут друг друга через третью: объединённая ждала бы сама себя";
 
-pub const MERGE_HALF: &str =
-    "объединение не доделано: влитые задачи отложены, чтобы очередь их не взяла, — повторите команду";
+pub const MERGE_HALF: &str = "объединение не доделано: задачи отложены, чтобы очередь их не взяла, — повторите команду";
+
+/// Главная отложена на время слияния: оборванное доделывает та же команда.
+pub fn merge_unfinished(keep: &str, others: &[String]) -> String {
+    let others = others.join(" ");
+    format!("в неё вливают {others}; если слияние оборвалось, доделайте: bdvr merge {keep} {others}")
+}
 
 pub fn merge_refused(id: &str, why: &str) -> String {
     format!("{id}: {why} — объединять нельзя")
@@ -314,6 +320,10 @@ pub fn merge_changes(plan: &merge::Plan, checks: usize) -> Vec<String> {
     out.extend(plan.add_blocks.iter().map(|(t, on)| format!("{t} ждёт {on}")));
     out.extend(plan.remove_blocks.iter().map(|(t, on)| format!("{t} больше не ждёт {on}")));
     out.extend(plan.close.iter().map(|id| format!("{id} закрывается как дубль {keep}")));
+    // Скрытую этой же командой возвращать — не новость.
+    if !plan.hold && !plan.marks.is_empty() {
+        out.push(format!("{keep} снова доступна очереди"));
+    }
     out
 }
 

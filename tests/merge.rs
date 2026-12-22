@@ -133,6 +133,36 @@ fn a_repeated_merge_does_not_write_the_text_twice() {
     assert_eq!((p.close, p.added), (vec!["b".to_owned()], String::new()));
 }
 
+/// Главная скрыта от очереди на время записи и возвращается, только если была открыта.
+#[test]
+fn the_main_task_is_held_and_returns_only_if_it_was_open() {
+    let tasks = |status: &str, labels: &[&str]| {
+        vec![
+            task("a", "А", json!({"status": status, "labels": labels})),
+            task("b", "Б", json!({"status": "deferred"})),
+            task("c", "В", json!({})),
+        ]
+    };
+    let marks = |p: &Plan| (p.hold, p.marks.join(" "));
+    assert_eq!(marks(&merge(tasks("open", &[]), "a", &["b"]).unwrap()), (true, "merging:b".into()));
+    assert_eq!(marks(&merge(tasks("deferred", &[]), "a", &["b"]).unwrap()), (false, String::new()), "отложил человек");
+    let half = || tasks("deferred", &["merging:b"]);
+    assert_eq!(marks(&merge(half(), "a", &["b"]).unwrap()), (false, "merging:b".into()), "повтор");
+    assert_eq!(marks(&merge(half(), "a", &["b", "c"]).unwrap()), (true, "merging:b merging:c".into()));
+
+    // Другая команда вернула бы главную без работы b.
+    for (keep, others) in [("a", ["c"]), ("c", ["a"]), ("b", ["a"])] {
+        let said = merge(half(), keep, &others).unwrap_err();
+        assert!(said.contains("bdvr merge a b"), "{keep} {others:?}: {said}");
+    }
+    // Влитую уже закрыли, сбой был на последнем шаге.
+    let mut last = half();
+    last[0]["description"] = "## Из задачи b: Б".into();
+    last[1]["status"] = "closed".into();
+    let p = merge(last, "a", &["b"]).unwrap();
+    assert_eq!((marks(&p), p.close.len()), ((false, "merging:b".into()), 0));
+}
+
 #[test]
 fn a_merge_that_would_break_the_tasks_is_refused() {
     let tasks = || {

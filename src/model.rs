@@ -6,6 +6,9 @@ use serde::{Deserialize, Deserializer};
 /// Метка задачи, которую делает человек: агенту её не дают.
 pub const HUMAN_LABEL: &str = "ready-for-human";
 
+/// Метка главной задачи, пока `bdvr merge` вливает в неё другую: после двоеточия — ID влитой.
+pub const MERGING_PREFIX: &str = "merging:";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(from = "String")]
 pub enum Status {
@@ -71,6 +74,16 @@ pub struct Issue {
 impl Issue {
     pub fn closed(&self) -> bool {
         self.status == Status::Closed
+    }
+
+    /// Кого в неё вливает `bdvr merge`, начатая и ещё не доделанная.
+    pub fn merging(&self) -> impl Iterator<Item = &str> {
+        self.labels.iter().filter_map(|l| l.strip_prefix(MERGING_PREFIX))
+    }
+
+    /// Отложена не человеком, а на время `bdvr merge`: она вернётся, и это по-прежнему работа.
+    pub fn held(&self) -> bool {
+        self.status == Status::Deferred && self.merging().next().is_some()
     }
 
     /// Блокеры задачи, закрытые и открытые.

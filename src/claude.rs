@@ -227,13 +227,16 @@ impl Claude {
         let mut args: Vec<String> = vec!["--bg".into(), "-n".into(), session_name(&is.id, &is.title)];
         args.extend(["--append-system-prompt".into(), rule.to_owned()]);
         // У каждой сессии были бы свои процессы MCP-серверов человека и их описания в контексте.
-        args.extend(["--strict-mcp-config".into(), "--no-chrome".into(), light::tools(prompt).into()]);
+        args.extend(["--strict-mcp-config".into(), "--no-chrome".into(), light::tools(&self.project, prompt).into()]);
         // Окружения запуска сессии мало: его ей заменяет служба Claude Code своим. Лишнее
         // перекрываем пустым — убрать переменную настройки не умеют.
         let added = environ::added(&self.project);
         let mut env: BTreeMap<String, String> =
             environ::withheld(&added).into_iter().map(|name| (name, String::new())).collect();
         env.insert(NO_MEMORY.0.into(), NO_MEMORY.1.into());
+        if light::own_skill(prompt).is_some() {
+            env.insert(light::NO_GIT_RULES.0.into(), light::NO_GIT_RULES.1.into());
+        }
         if effort.is_some() && std::env::var_os(EFFORT_VAR).is_some() {
             env.insert(EFFORT_VAR.into(), String::new());
         }

@@ -278,7 +278,7 @@ fn runs_the_group_to_the_end() {
     let calls = s.calls();
     assert_eq!(calls.len(), 3, "две задачи и исправление по ревью");
     assert_eq!(calls[0].last().unwrap(), "/bdvr-implement shop-1");
-    assert!(calls[0].iter().any(|a| a.starts_with("--tools=Bash,Read,Edit,Write,")));
+    assert!(calls[0].iter().any(|a| a == "--tools=Bash,Read,Edit,Write"), "своих скиллов у проекта нет");
     assert!(calls[0].iter().any(|a| a == "--no-chrome"));
     let rule = |c: &[String]| {
         c.iter()
@@ -1240,6 +1240,8 @@ fn light_start_turns_personal_plugins_off() {
         "{out}"
     );
     assert!(out.contains("disableBundledSkills"), "{out}");
+    assert!(out.contains("--tools=Bash,Read,Edit,Write,Skill"), "у проекта есть свой скилл: {out}");
+    assert!(out.contains(r#""CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS":"1""#), "{out}");
     assert!(out.contains(r#""hooks":{"Stop":[{"hooks":[{"#) && out.contains(" hook stop "), "{out}");
     assert!(out.contains(r#""promptCacheTtl":"5m""#), "час кеша сессии задачи не нужен: {out}");
     assert!(!out.contains("k3y-value"));
@@ -1247,6 +1249,7 @@ fn light_start_turns_personal_plugins_off() {
     let alone = text(&s.run(&["run", "--group", "rel", "--dry-run", "--no-branch", "--prompt", "/nobody {id}"]));
     assert!(alone.contains(r#""worktree":{"bgIsolation":"none"}}"#), "иначе сессия не сможет править: {alone}");
     let unknown = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "/nobody {id}"]));
+    assert!(!unknown.contains("GIT_INSTRUCTIONS"), "чужой команде указания о git могут понадобиться: {unknown}");
     assert!(!unknown.contains("skillOverrides"), "чужой команде может понадобиться любой скилл: {unknown}");
     assert!(!unknown.contains("enabledPlugins"), "неизвестно, чья команда: плагины не трогаем: {unknown}");
     assert!(

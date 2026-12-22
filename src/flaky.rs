@@ -32,8 +32,18 @@ pub fn undated(text: &str) -> String {
 /// Строки вывода, которые называют упавшее. Итоги вроде «1 failed, 40 passed» у всех падений
 /// одинаковы: по ним разные тесты сошли бы за один. Не нашлось ни одной — весь вывод целиком.
 pub fn failures(tail: &str) -> Vec<String> {
-    let named: Vec<_> = tail.lines().map(str::trim).filter(|l| names_failure(l)).map(short).collect();
+    let named = names(tail);
     if named.is_empty() { tail.trim().lines().last().map(short).into_iter().collect() } else { named }
+}
+
+fn names(tail: &str) -> Vec<String> {
+    tail.lines().map(str::trim).filter(|l| names_failure(l)).map(short).collect()
+}
+
+/// Только названные падения и без цифр: для сравнения двух выводов. Обрезанная первая строка хвоста
+/// не в счёт.
+pub fn named(tail: &str) -> Vec<String> {
+    names(tail).iter().filter(|l| !l.starts_with('…')).map(|l| undated(l)).collect()
 }
 
 fn names_failure(line: &str) -> bool {

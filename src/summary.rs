@@ -1,7 +1,7 @@
 //! Сводка по сложности: сколько обычно стоит влитая задача. Всё берётся с доски — журналы сессий
 //! Claude Code удаляет, а сводка от этого меняться не должна.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use jiff::{SignedDuration, Timestamp};
@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::board::{Board, Event, Run};
 use crate::engine::Queue;
+use crate::flaky;
 use crate::journal::Spend;
 use crate::rate::{self, Level};
 use crate::study::{Cause, Purpose};
@@ -68,6 +69,48 @@ pub struct Shares {
     pub permille: BTreeMap<Purpose, u64>,
 }
 
+/// Почему очередь вернула работу; порядок — порядок строк сводки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Check,
+    Accept,
+    Conflict,
+    Uncommitted,
+    NoReady,
+    Review,
+    NewCode,
+    Moved,
+    Other,
+    /// Упало то, что уже мигало на одном и том же коде.
+    Flaky,
+    /// Проверка не уложилась в срок или её убили.
+    Busy,
+}
+
+impl Reason {
+    /// Считается ли это против задачи и модели.
+    pub fn fault(self) -> bool {
+        !matches!(self, Self::Flaky | Self::Busy)
+    }
+}
+
+/// Влитые задачи, возвращённые по одной причине.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Returned {
+    pub reason: Reason,
+    pub fault: bool,
+    pub tasks: Vec<String>,
+}
+
+/// Влитые задачи одной модели; пустое имя — журнала не было.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ByModel {
+    pub model: String,
+    pub tasks: usize,
+    pub first_try: usize,
+}
+
 /// Замечает по очереди, кто из задач начал и перестал ждать человека.
 pub fn track(board: &Board, queue: &Queue, now: Timestamp) -> Result<()> {
     for p in &queue.parked {
@@ -104,8 +147,11 @@ fn waits(board: &Board, issue: &str) -> Result<Waits> {
 
 /// Одна влитая задача.
 struct Task {
+    issue: String,
+    /// Модель первой сессии: по ней судят, хватило ли её на задачу.
+    model: String,
     level: Option<Level>,
-    first_try: bool,
+    reasons: BTreeSet<Reason>,
     head: (u64, u64),
     time: u64,
     requests: u64,
@@ -118,12 +164,13 @@ struct Task {
 fn merged(board: &Board) -> Result<Vec<Task>> {
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let events = board.events(None, u32::MAX)?;
+    let flaky: BTreeSet<String> = board.flaky()?.iter().flat_map(|f| flaky::named(&f.tail)).collect();
     let mut tasks = Vec::new();
     let mut issues: Vec<&str> = Vec::new();
     for r in &runs {
         if !r.issue.is_empty() && !issues.contains(&r.issue.as_str()) {
             issues.push(&r.issue);
-            tasks.extend(task(board, &r.issue, &runs, &events)?);
+            tasks.extend(task(board, &r.issue, &runs, &events, &flaky)?);
         }
     }
     Ok(tasks)
@@ -144,7 +191,7 @@ pub fn by_level(board: &Board) -> Result<Vec<Row>> {
         rows.push(Row {
             level,
             tasks: own.len(),
-            first_try: own.iter().filter(|t| t.first_try).count(),
+            first_try: own.iter().filter(|t| t.first_try()).count(),
             head: (all > 0).then_some((part, all)),
             time: Spread::of(own.iter().map(|t| t.time).collect()),
             requests: known(|t| t.requests),
@@ -181,6 +228,55 @@ pub fn by_purpose(board: &Board) -> Result<Vec<Shares>> {
     Ok(all)
 }
 
+/// Причины возвратов влитых задач, только встретившиеся.
+pub fn returns(board: &Board) -> Result<Vec<Returned>> {
+    let mut all: BTreeMap<Reason, Vec<String>> = BTreeMap::new();
+    for t in merged(board)? {
+        for reason in t.reasons {
+            all.entry(reason).or_default().push(t.issue.clone());
+        }
+    }
+    Ok(all
+        .into_iter()
+        .map(|(reason, mut tasks)| {
+            tasks.sort();
+            Returned { reason, fault: reason.fault(), tasks }
+        })
+        .collect())
+}
+
+/// Доля с первого раза по моделям; сначала та, у которой задач больше.
+pub fn by_model(board: &Board) -> Result<Vec<ByModel>> {
+    let mut all: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for t in merged(board)? {
+        let (tasks, first) = all.entry(t.model.clone()).or_default();
+        *tasks += 1;
+        *first += usize::from(t.first_try());
+    }
+    let mut all: Vec<_> =
+        all.into_iter().map(|(model, (tasks, first_try))| ByModel { model, tasks, first_try }).collect();
+    all.sort_by_key(|m| std::cmp::Reverse(m.tasks));
+    Ok(all)
+}
+
+impl Task {
+    fn first_try(&self) -> bool {
+        !self.reasons.iter().any(|r| r.fault())
+    }
+}
+
+/// Причина из записи ленты; `None` — запись не о возврате.
+fn reason(text: &str, flaky: &BTreeSet<String>) -> Option<Reason> {
+    let reason = words::returned_for(text)?;
+    if reason != Reason::Check {
+        return Some(reason);
+    }
+    // Хоть одна незнакомая строка падения — уже вина задачи.
+    let failed = flaky::named(text);
+    let known = !failed.is_empty() && failed.iter().all(|line| flaky.contains(line));
+    Some(if known { Reason::Flaky } else { reason })
+}
+
 /// Сколько секунд заняла задача от запуска до слияния, без ожидания человека.
 pub fn time(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<u64> {
     Ok(worked(board, issue, runs, events)?.map_or(0, |(time, _)| seconds(time)))
@@ -211,7 +307,7 @@ fn worked(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<
 }
 
 /// `None` — задачу ещё не влили.
-fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Option<Task>> {
+fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event], flaky: &BTreeSet<String>) -> Result<Option<Task>> {
     let own = || events.iter().filter(|e| e.issue.as_deref() == Some(issue));
     let Some((time, merged)) = worked(board, issue, runs, events)? else { return Ok(None) };
 
@@ -220,7 +316,7 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Op
         return Ok(None);
     }
     let (mut all, mut requests, mut head) = (Spend::default(), 0, (0, 0));
-    let mut silent = false;
+    let mut reasons: BTreeSet<Reason> = own().filter_map(|e| reason(&e.text, flaky)).collect();
     let mut purposes: BTreeMap<Purpose, u64> = BTreeMap::new();
     let mut studied = true;
     for r in &spent {
@@ -236,7 +332,9 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Op
         }
         studied &= r.side() || r.total.spend.tokens() == 0 || !study.purposes.is_empty();
         // Напоминание про READY — тоже возврат, но лентой о нём не говорят.
-        silent |= study.turns.iter().any(|t| t.cause == Cause::NoReady);
+        if study.turns.iter().any(|t| t.cause == Cause::NoReady) {
+            reasons.insert(Reason::NoReady);
+        }
     }
     let sum: u64 = purposes.values().sum();
     let purposes = (studied && sum > 0).then(|| {
@@ -249,7 +347,15 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Op
     Ok(Some(Task {
         purposes,
         level: board.note::<Option<Level>>(&rate::level_note(issue))?.flatten(),
-        first_try: !silent && !own().any(|e| e.text.starts_with(words::RETURNED)),
+        issue: issue.to_owned(),
+        model: spent
+            .iter()
+            .filter(|r| !r.side())
+            .map(|r| &r.total.model)
+            .find(|m| !m.is_empty())
+            .cloned()
+            .unwrap_or_default(),
+        reasons,
         head,
         time: seconds(time),
         requests,

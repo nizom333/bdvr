@@ -18,7 +18,7 @@ use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place, Rules};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
 use crate::study::{Cause, Edited, Part, Purpose, Turn};
-use crate::summary::{Group, Row, Shares, Spread};
+use crate::summary::{ByModel, Group, Reason, Returned, Row, Shares, Spread};
 use crate::tidy::{Defect, Kind, Spot};
 
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
@@ -27,6 +27,8 @@ pub const GUARDED: &str = "агент закончил: жду проверку 
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
 /// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
 pub const RETURNED: &str = "возвращаю агенту: ";
+const NOT_MERGED: &str = "работа готова, но не влита: ";
+const SAME_AGAIN: &str = "та же ошибка второй раз подряд, ";
 
 /// Начало строки ленты о влитой задаче: по нему сводка узнаёт, что задача сделана и когда.
 pub const DONE: &str = "сделана";
@@ -422,8 +424,8 @@ pub fn trouble(why: &Why) -> String {
         Why::NoCriteria => NO_CRITERIA.into(),
         Why::HasSession => "у неё уже есть сессия не из очереди".into(),
         Why::Check { flaw, repeated } => {
-            let again = if *repeated { "та же ошибка второй раз подряд, " } else { "" };
-            format!("работа готова, но не влита: {again}{}", self::flaw(flaw))
+            let again = if *repeated { SAME_AGAIN } else { "" };
+            format!("{NOT_MERGED}{again}{}", self::flaw(flaw))
         }
         Why::Recheck => "проверю её работу ещё раз".into(),
     }
@@ -479,6 +481,30 @@ pub fn flaw(flaw: &Flaw) -> String {
         }
         Flaw::Failed { error } => error.clone(),
     }
+}
+
+/// Причина возврата по записи ленты: начала строк [`flaw`]. Проверку, которую убили, очередь не
+/// возвращает, а откладывает, поэтому узнаётся и такая запись [`parked`].
+pub fn returned_for(event: &str) -> Option<Reason> {
+    let Some(why) = event.strip_prefix(RETURNED) else {
+        let (_, held) = event.split_once(NOT_MERGED)?;
+        let held = held.strip_prefix(SAME_AGAIN).unwrap_or(held);
+        return held.starts_with("проверка проекта ").then_some(Reason::Busy);
+    };
+    let starts = [
+        ("не прошла проверка проекта", Reason::Check),
+        // Остальное с этого начала — не уложилась в срок или оборвалась.
+        ("проверка проекта ", Reason::Busy),
+        ("не прошла приёмка", Reason::Accept),
+        ("конфликт с общей веткой", Reason::Conflict),
+        ("не всё закоммичено", Reason::Uncommitted),
+        ("новый код общей ветки", Reason::NewCode),
+        ("работа изменилась", Reason::Moved),
+        ("пока шла проверка", Reason::Moved),
+        // Так возвращало прежнее ревью каждой задачи.
+        ("взгляд со стороны нашёл дефекты", Reason::Review),
+    ];
+    Some(starts.iter().find(|(start, _)| why.starts_with(start)).map_or(Reason::Other, |(_, r)| *r))
 }
 
 /// Что очередь сделает с задачей, которую вернул человек.
@@ -1319,6 +1345,57 @@ pub fn levels(rows: &[Row]) -> Vec<String> {
             &pair(r.requests, &|n| n.to_string()),
             &pair(r.tokens, &tokens),
         ])
+    }));
+    out
+}
+
+/// Причины возвратов для `bdvr spend`; возвратов не было — пусто.
+pub fn returns(all: &[Returned]) -> Vec<String> {
+    let line = |r: &Returned| {
+        let name = match r.reason {
+            Reason::Check => "проверка проекта",
+            Reason::Accept => "приёмочные проверки",
+            Reason::Conflict => "конфликт слияния",
+            Reason::Uncommitted => "незакоммиченное",
+            Reason::NoReady => "нет READY",
+            Reason::Review => "замечания ревью",
+            Reason::NewCode => "новый код общей ветки",
+            Reason::Moved => "копия менялась при проверке",
+            Reason::Other => "другое",
+            Reason::Flaky => "нестабильная проверка",
+            Reason::Busy => "занятый компьютер",
+        };
+        format!("{name:<28}  {:>5}", r.tasks.len())
+    };
+    let mut out = Vec::new();
+    let heads = [
+        (true, "почему возвращались влитые задачи, задач; одна задача бывает в нескольких строках"),
+        (false, "не по вине задачи, «с первого раза» это не портит"),
+    ];
+    for (fault, head) in heads {
+        let own: Vec<_> = all.iter().filter(|r| r.fault == fault).map(line).collect();
+        if !own.is_empty() {
+            out.push(head.to_owned());
+            out.extend(own);
+        }
+    }
+    out
+}
+
+/// Доля с первого раза по моделям; на меньше чем пяти задачах процент ничего не значит.
+pub fn models(all: &[ByModel]) -> Vec<String> {
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let line = |name: &str, tasks: &str, first: &str| format!("{name:<28}  {tasks:>5}  {first}");
+    let mut out = vec![line("модель", "задач", "с первого раза")];
+    out.extend(all.iter().map(|m| {
+        let name = if m.model.is_empty() { "журнала нет" } else { &m.model };
+        let mut first = m.first_try.to_string();
+        if m.tasks >= 5 {
+            first += &format!(" ({})", share(m.first_try as u64, m.tasks as u64));
+        }
+        line(name, &m.tasks.to_string(), &first)
     }));
     out
 }

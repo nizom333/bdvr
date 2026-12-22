@@ -708,7 +708,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     let runs = spent(&board, &claude, id.as_deref())?;
                     let all = match id {
                         Some(_) => serde_json::to_value(&runs)?,
-                        None => serde_json::json!({"runs": runs, "purposes": summary::by_purpose(&board)?}),
+                        None => serde_json::json!({
+                            "runs": runs,
+                            "purposes": summary::by_purpose(&board)?,
+                            "returns": summary::returns(&board)?,
+                            "models": summary::by_model(&board)?,
+                        }),
                     };
                     println!("{}", serde_json::to_string_pretty(&all)?);
                 }
@@ -1492,10 +1497,14 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     for line in words::levels(&summary::by_level(board)?) {
         println!("{line}");
     }
-    let purposes = words::purposes(&summary::by_purpose(board)?);
-    if !purposes.is_empty() {
+    let parts = [
+        words::returns(&summary::returns(board)?),
+        words::models(&summary::by_model(board)?),
+        words::purposes(&summary::by_purpose(board)?),
+    ];
+    for part in parts.iter().filter(|p| !p.is_empty()) {
         println!();
-        purposes.iter().for_each(|line| println!("{line}"));
+        part.iter().for_each(|line| println!("{}", plain(line)));
     }
     Ok(())
 }

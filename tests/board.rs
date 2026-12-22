@@ -5,13 +5,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
-use bdvr::engine::{Cost, Queue};
-use bdvr::finish::Proof;
+use bdvr::engine::{Cost, Parked, Queue, Why};
+use bdvr::finish::{Flaw, Proof};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
 use bdvr::rate::{self, Level};
-use bdvr::study::{Part, Study};
-use bdvr::summary;
+use bdvr::study::{Cause, Part, Study, Turn};
+use bdvr::summary::{self, Reason};
 use bdvr::words;
 use jiff::Timestamp;
 use tempfile::TempDir;
@@ -293,4 +293,85 @@ fn costs_are_kept_by_task_until_it_is_done() {
     assert!(board.costs().unwrap().is_empty());
     run("c", "2026-12-21T04:00:00Z", 300);
     assert_eq!(board.costs().unwrap()["shop-1"], [of("c", 300)], "открыта заново — другая работа");
+}
+
+#[test]
+fn names_why_merged_tasks_were_returned_and_first_tries_by_model() {
+    let dir = TempDir::new().unwrap();
+    let b = open(&dir);
+    let at = |min: u32| t(&format!("2026-12-21T{:02}:{:02}:00Z", min / 60, min % 60));
+    let task = |issue: &str, model: &str, turns: Vec<Turn>, events: Vec<String>| {
+        b.started(issue, issue, at(0)).unwrap();
+        let study = Study { turns, ..Study::default() };
+        b.measured(issue, &Total { model: model.into(), study, ..Total::default() }, Some(at(1))).unwrap();
+        for text in events {
+            b.tell(at(2), Some(issue), &text).unwrap();
+        }
+        b.tell(at(3), Some(issue), "сделана").unwrap();
+    };
+    let back = |flaw: Flaw| format!("{}{}", words::RETURNED, words::flaw(&flaw));
+    let check = |code, tail: &str| Flaw::Check { code, tail: tail.into(), minutes: 20 };
+    let red = "FAIL tests/cart.rs::total_sum\n1 failed";
+    let flaky = "FAIL tests/mail.rs::sends_once\n1 failed";
+    b.add_flaky(&Flaky { at: at(0), issue: "x".into(), tail: flaky.into() }).unwrap();
+
+    let files = || "a.rs".to_owned();
+    // Дважды по одной причине — задача одна.
+    task("t-1", "opus", vec![], vec![back(check(Some(1), red)), back(check(Some(1), red))]);
+    let accept = Flaw::Accept { what: "- нет кнопки".into() };
+    task("t-2", "opus", vec![], vec![back(accept), back(Flaw::Conflict { files: files() })]);
+    let silent = vec![Turn { cause: Cause::NoReady, ..Turn::default() }];
+    task("t-3", "opus", silent, vec![back(Flaw::Uncommitted { files: files() })]);
+    // Так возвращало прежнее ревью: записи на доске остались.
+    let review = format!("{}взгляд со стороны нашёл дефекты\na:1: мимо", words::RETURNED);
+    task("t-4", "sonnet", vec![], vec![review]);
+    task("t-5", "opus", vec![], vec![back(check(None, ""))]);
+    let killed =
+        Parked { why: Why::Check { flaw: check(Some(137), "Killed"), repeated: false }, ..parked("t-6", at(2)) };
+    task("t-6", "opus", vec![], vec![words::parked(&killed)]);
+    task("t-7", "opus", vec![], vec![back(check(Some(1), flaky))]);
+    // Рядом с мигающим тестом упал настоящий: это вина задачи.
+    task("t-8", "sonnet", vec![], vec![back(check(Some(1), &format!("{flaky}\n{red}")))]);
+    task("t-9", "opus", vec![], vec![]);
+
+    let returns = summary::returns(&b).unwrap();
+    let of: Vec<_> = returns.iter().map(|r| (r.reason, r.fault, r.tasks.join(" "))).collect();
+    assert_eq!(
+        of,
+        [
+            (Reason::Check, true, "t-1 t-8".to_owned()),
+            (Reason::Accept, true, "t-2".into()),
+            (Reason::Conflict, true, "t-2".into()),
+            (Reason::Uncommitted, true, "t-3".into()),
+            (Reason::NoReady, true, "t-3".into()),
+            (Reason::Review, true, "t-4".into()),
+            (Reason::Flaky, false, "t-7".into()),
+            (Reason::Busy, false, "t-5 t-6".into()),
+        ]
+    );
+    let lines = words::returns(&returns).join("\n");
+    for name in [
+        "проверка проекта",
+        "приёмочные проверки",
+        "конфликт",
+        "незакоммиченное",
+        "нет READY",
+        "ревью",
+        "не по вине задачи",
+        "нестабильная проверка",
+        "занятый компьютер",
+    ] {
+        assert!(lines.contains(name), "нет {name}: {lines}");
+    }
+
+    let models = words::models(&summary::by_model(&b).unwrap());
+    let row = |name: &str| models.iter().find(|l| l.starts_with(name)).unwrap().split_whitespace().collect::<Vec<_>>();
+    // Семь задач: t-5, t-6, t-7 и t-9 с первого раза.
+    assert_eq!(row("opus"), ["opus", "7", "4", "(57%)"]);
+    assert_eq!(row("sonnet"), ["sonnet", "2", "0"], "меньше пяти задач — без процента");
+    assert_eq!(summary::by_level(&b).unwrap().iter().map(|r| r.first_try).sum::<usize>(), 4);
+}
+
+fn parked(issue: &str, since: Timestamp) -> Parked {
+    serde_json::from_value(serde_json::json!({"issue": issue, "since": since, "why": "ended"})).unwrap()
 }

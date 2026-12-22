@@ -1582,7 +1582,7 @@ fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: bool) -> Re
     // Не прочитались комментарии — о вопросе не знаем: сессия остаётся «закончила».
     let asked = |id: &str| matches!(bd::question(&claude.project, id), Ok(Some(_)));
     let all = sessions::overview(&claude, &known, Timestamp::now(), asked);
-    println!("{}", if json { serde_json::to_string_pretty(&all)? } else { words::sessions(&all) });
+    println!("{}", if json { serde_json::to_string_pretty(&all)? } else { plain(&words::sessions(&all)) });
     Ok(())
 }
 

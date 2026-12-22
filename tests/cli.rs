@@ -2107,7 +2107,7 @@ fn status_lists_every_session_of_the_project_and_tasks_without_one() {
     let agents = [
         agent("done1", "shop-2 API", &project, r#""status":"idle","state":"working""#),
         agent("busy1", "shop-1 Схема", &copy, r#""pid":1,"state":"working""#),
-        agent("mute1", "разбор", &project, r#""pid":1,"state":"working""#),
+        agent("mute1", r"раз\u001bбор", &project, r#""pid":1,"state":"working""#),
         agent("back1", "shop-3 Отчёт", &project, r#""pid":1,"state":"done""#),
         agent("asks1", "вопрос", &project, r#""pid":1,"state":"blocked","waitingFor":"input needed""#),
         agent("alien", "shop-2 чужой проект", &other, r#""pid":1,"state":"working""#),

@@ -15,6 +15,7 @@ use crate::rate::{self, Level};
 use crate::review::{Finding, Place};
 use crate::study::{Cause, Edited, Part, Turn};
 use crate::summary::{Row, Spread};
+use crate::tidy::{Defect, Kind, Spot};
 
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
@@ -722,7 +723,8 @@ fn fix(flaw: &Flaw) -> String {
     what.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
 }
 
-fn one_line(text: &str) -> String {
+/// Чужой текст в одну строку: перевод строки в нём стал бы новым разделом описания.
+pub fn one_line(text: &str) -> String {
     text.split(|c: char| c.is_control()).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
@@ -952,6 +954,85 @@ fn criteria(n: usize) -> String {
         _ => "критериев",
     };
     format!("{n} {word}")
+}
+
+/// Название задачи из чужих слов: длинное в списке не прочесть.
+pub fn title(text: &str) -> String {
+    one_line(text).chars().take(100).collect()
+}
+
+/// Место, которое нашла уборка.
+pub fn spot(s: &Spot) -> String {
+    let at: Vec<String> = s.paths.iter().zip(&s.lines).map(|(p, l)| format!("{p}:{l}")).collect();
+    let n = s.size;
+    let what = match s.kind {
+        Kind::Function => format!("{} — функция {} на {n} строк", at.join(", "), s.name),
+        Kind::Repeat if s.paths.len() == 1 => {
+            format!("{}, повтор со строки {} — одинаковых строк {n}", at.join(", "), s.lines.last().unwrap_or(&1))
+        }
+        Kind::Repeat => format!("{} — одинаковых строк {n}", at.join(" и ")),
+        Kind::Skipped => format!("{} — пропущенных тестов {n}, первый здесь", at.join(", ")),
+        Kind::File => format!("{} — файл на {n} строк", s.paths.join(", ")),
+        Kind::Hot => return format!("{} — менялся за три месяца {n} раз", s.paths.join(", ")),
+    };
+    if s.commits == 0 { what } else { format!("{what}; коммитов за три месяца {}", s.commits) }
+}
+
+const TIDIED: &str = "Задачу завела уборка. Браться ли за неё, решает человек: пока она отложена.";
+
+/// Описание задачи уборки.
+pub fn tidy_task(what: &str, check: &str, spots: &[&Spot]) -> String {
+    let found: Vec<String> = spots.iter().map(|s| format!("- {}", spot(s))).collect();
+    let mut paths: Vec<String> = spots.iter().flat_map(|s| &s.paths).map(|p| format!("- `{p}`")).collect();
+    paths.sort();
+    paths.dedup();
+    format!(
+        "{}\n\nНашёл скрипт:\n{}\n\n{TIDIED}\n\n\
+         ## Acceptance criteria\n\n\
+         - [ ] {}\n\
+         - [ ] Поведение прежнее: проверка проекта проходит, а тесты не удалены, не пропущены и не ослаблены\n\n\
+         ## Where to look\n\n{}\n",
+        one_line(what),
+        found.join("\n"),
+        one_line(check),
+        paths.join("\n")
+    )
+}
+
+/// Название и описание задачи о правиле линтера.
+pub fn lint_task(title: &str, message: &str, seen: &[&Defect]) -> (String, String) {
+    let list: Vec<String> = seen.iter().map(|d| format!("- ревью {}: {}", d.name, d.text)).collect();
+    let text = format!(
+        "Одну и ту же ошибку нашли разные ревью: её дешевле ловить без модели.\n\n{}\n\n{TIDIED}\n\n\
+         ## Acceptance criteria\n\n\
+         - [ ] Линтер проекта или скрипт в его проверке ловит эту ошибку: на примере с ней падает, на исправленном проходит\n\
+         - [ ] Его сообщение говорит, что не так и как исправить: «{}»\n\
+         - [ ] Поведение прежнее: проверка проекта проходит, а тесты не удалены, не пропущены и не ослаблены\n",
+        list.join("\n"),
+        one_line(message)
+    );
+    (format!("Правило линтера: {}", self::title(title)), text)
+}
+
+pub const TIDY_NOTHING: &str = "убирать нечего: нового скрипт не нашёл";
+pub const TIDY_NONE: &str = "модель посмотрела найденное и задач не предложила";
+
+/// Чем кончилась уборка.
+pub fn tidied(ids: &[String]) -> String {
+    format!(
+        "задачи отложены. Вернуть нужные: bd undefer {}. Затем bdvr run --group {}",
+        ids.join(" "),
+        crate::tidy::GROUP
+    )
+}
+
+/// Ответ на `bdvr tidy --every`.
+pub fn tidy_every(n: u32) -> String {
+    match n {
+        0 => "сама уборка больше не запускается".into(),
+        1 => "уборка будет запускаться после каждой влитой спецификации".into(),
+        n => format!("уборка будет запускаться после каждых {n} влитых спецификаций"),
+    }
 }
 
 /// Описание отложенной задачи о давнем дефекте, который ревью нашло по дороге.

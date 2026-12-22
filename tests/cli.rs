@@ -54,7 +54,10 @@ fi
 if [ "$2" = /usage ]; then
   echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'; exit
 fi
-case "$*" in *findings*)
+case "$*" in *spots*)
+  echo tidy >> "$STAND/tidied"; cat > "$STAND/tidy-prompt"
+  echo '{"structured_output":{"tasks":[{"title":"Разделить total","spots":[0],"what":"Две работы","check":"Две функции"}],"rules":[]},"total_cost_usd":0.5,"usage":{"input_tokens":1000}}'; exit;;
+*findings*)
   cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
   found='{"place":"shop-2.txt:1","what":"--минус","example":"0","ours":true},{"place":"b:1","what":"давнее","example":"1","ours":false}'
   [ -e "$STAND/looked" ] && found=; touch "$STAND/looked"
@@ -534,6 +537,7 @@ fn epic_is_closed_after_the_full_run() {
     let log = written.split("последних строк: ").nth(1).and_then(|t| t.lines().next()).unwrap();
     assert!(fs::metadata(log).is_ok(), "по этому пути агент найдёт вывод: {log}");
     assert_eq!(s.git(&["worktree", "list"]).lines().count(), 1, "папка прогона убрана");
+    assert!(!s.root.join("tidied").exists(), "уборку никто не включал");
     assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-7.txt"), "готовое влито в develop");
     assert!(!s.git(&["branch"]).contains("integration"), "ветка спецификации убрана");
 }
@@ -1511,4 +1515,38 @@ fn a_digest_without_a_queue_says_so() {
     assert_eq!(out.status.code(), Some(0));
     assert!(text(&out).contains("очереди сейчас нет") && text(&out).contains("ничего не было"), "{}", text(&out));
     assert_eq!(s.run(&["digest", "--since", "вчера"]).status.code(), Some(1));
+}
+
+#[test]
+fn tidy_makes_put_off_tasks_and_runs_after_a_spec_only_when_turned_on() {
+    let s = Stand::new("tidy");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#,
+    );
+    let nothing = text(&s.run(&["tidy"]));
+    assert!(nothing.contains("убирать нечего") && !s.root.join("tidied").exists(), "{nothing}");
+
+    let body: String = (0..120).map(|i| format!("    step({i});\n")).collect();
+    s.file("project/cart.rs", &format!("fn total() {{\n{body}}}\n"));
+    s.git(&["add", "cart.rs"]);
+    s.git(&["commit", "-qm", "код"]);
+    let dry = text(&s.run(&["tidy", "--dry-run"]));
+    assert!(dry.contains("cart.rs:1 — функция total на 122 строк") && !s.root.join("tidied").exists(), "{dry}");
+
+    assert!(text(&s.run(&["tidy", "--every", "1"])).contains("после каждой влитой спецификации"));
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("заведена shop-9: Разделить total") && said.contains("bd undefer shop-9"), "{said}");
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    for line in ["Поведение прежнее", "tidy: function cart.rs total", "defer shop-9", "label add shop-9 group:tidy"]
+    {
+        assert!(written.contains(line), "нет {line}: {written}");
+    }
+    assert!(fs::read_to_string(s.root.join("tidy-prompt")).unwrap().contains("0. cart.rs:1"));
+    assert!(text(&s.run(&["digest", "--since", "2026-01-01"])).contains("уборка: 1 тыс."));
 }

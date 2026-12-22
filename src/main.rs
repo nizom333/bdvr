@@ -2,6 +2,7 @@
 
 mod ui;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -28,7 +29,7 @@ use bdvr::engine::{Cost, Engine, Pause, Queue, Words};
 use bdvr::environ;
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
-use bdvr::forest::{Forest, Hold, Target};
+use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use bdvr::handoff;
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::model::{HUMAN_LABEL, Issue};
@@ -41,6 +42,7 @@ use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
 use bdvr::setup;
 use bdvr::study;
+use bdvr::tidy;
 use bdvr::words::{self, dollars};
 use bdvr::work::{self, Range, Work};
 use bdvr::{accept, dock};
@@ -99,9 +101,6 @@ const STOP_TRIES: u32 = 150;
 
 /// Сколько файлов рискованной задачи назвать человеку: длинный список никто не прочтёт.
 const RISKY_FILES: usize = 5;
-
-/// Сколько знаков находки идёт в заголовок её задачи.
-const FOUND_TITLE: usize = 100;
 
 /// Сколько событий показывает `bdvr log`.
 const LOG: u32 = 50;
@@ -226,6 +225,18 @@ enum Command {
     /// Поля: status (ready или question), changed, verified, not_verified — списки строк, question —
     /// текст вопроса. Неверный отчёт не сохраняется, код возврата 1.
     Report { issue: String },
+    /// Найти плохие места в коде и завести о них до пяти отложенных задач
+    ///
+    /// Места ищет скрипт: длинные файлы и функции, повторы, пропущенные тесты, часто меняемые файлы.
+    /// Одна платная сессия только читает и выбирает из найденного, потолок — $3.
+    Tidy {
+        /// Только показать, что нашёл скрипт: без модели и без задач
+        #[arg(long)]
+        dry_run: bool,
+        /// Убирать самой после каждых N влитых спецификаций; 0 — выключить (так и по умолчанию)
+        #[arg(long, value_name = "N", conflicts_with = "dry_run")]
+        every: Option<u32>,
+    },
     /// Убрать из develop одну влитую задачу: один коммит, остальные задачи остаются
     ///
     /// Перед этим на результате проходит .bdv/check. Задача открывается снова с меткой ready-for-human.
@@ -597,6 +608,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
             // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
             let main = if project.join(".git").is_file() { main_tree(&project) } else { project };
             return hand_in(&root, &main, &issue);
+        }
+        Command::Tidy { every: Some(n), .. } => {
+            tidy::every(&Board::open(&root, &project)?, n)?;
+            println!("{}", words::tidy_every(n));
+        }
+        Command::Tidy { dry_run: true, .. } => {
+            let spots = tidy::fresh(tidy::scan(&project), &bd::list(&project)?, &[]);
+            if spots.is_empty() {
+                println!("{}", words::TIDY_NOTHING);
+            }
+            spots.iter().for_each(|s| println!("{}", plain(&words::spot(s))));
+        }
+        Command::Tidy { .. } => {
+            let board = Board::open(&root, &project)?;
+            let account = claude::account_from_env(&home);
+            let claude = Claude { account, home, project, in_place: false, marks: None };
+            tidy_up(&board, &claude, &|text| println!("{}", plain(text)))?;
         }
         Command::Revert { issue, base } => return undo(&root, &project, &issue, &base),
         Command::Drop { issue } => {
@@ -1302,6 +1330,40 @@ enum Final {
     Later(Timestamp),
 }
 
+/// Уборка: скрипт находит места, модель выбирает, задачи ждут человека.
+fn tidy_up(board: &Board, claude: &Claude, say: &dyn Fn(&str)) -> Result<()> {
+    let issues = bd::list(&claude.project)?;
+    let working: Vec<String> = board.queue()?.iter().flat_map(|q| &q.jobs).map(|j| j.issue.clone()).collect();
+    let spots = tidy::fresh(tidy::scan(&claude.project), &issues, &working);
+    let defects = tidy::defects(board)?;
+    if spots.is_empty() && defects.is_empty() {
+        say(words::TIDY_NOTHING);
+        return Ok(());
+    }
+    let mark = format!("{:x}", Timestamp::now().as_nanosecond());
+    let Reply { answer, spend } = claude.ask(&Question {
+        prompt: tidy::prompt(&spots, &defects, &mark),
+        schema: tidy::SCHEMA,
+        model: tidy::MODEL,
+        effort: tidy::EFFORT,
+        stranger: Some((&claude.project, tidy::BUDGET)),
+    })?;
+    board.reviewed("уборка", spend, Timestamp::now())?;
+    say(&format!("уборка: {}", words::amount(&spend)));
+    let chores = tidy::choose(answer.map_err(|e| anyhow!("{e}"))?, &spots, &defects)?;
+    let mut ids = Vec::new();
+    for chore in &chores {
+        let id = bd::found(&claude.project, None, &chore.title, &chore.text)?;
+        bd::label(&claude.project, &id, &format!("{GROUP_PREFIX}{}", tidy::GROUP))?;
+        let used: Vec<_> = chore.defects.iter().map(|i| &defects[*i]).collect();
+        tidy::ruled(board, &used)?;
+        say(&format!("заведена {id}: {}", chore.title));
+        ids.push(id);
+    }
+    say(&if ids.is_empty() { words::TIDY_NONE.to_owned() } else { words::tidied(&ids) });
+    Ok(())
+}
+
 /// Срок по часам; в отладочной сборке, которую гоняют тесты, — вчетверо короче. Меньше нельзя: под
 /// нагрузкой поддельная сессия не успела бы отметить конец хода.
 fn brief(d: SignedDuration) -> SignedDuration {
@@ -1422,7 +1484,14 @@ impl Outside for Hands {
         let cost = dollars(spend.micros);
         let _ = self.news.send(News::Reviewed { name: self.name.clone(), spend });
         match answer {
-            Ok(answer) => Ok(Seen { found: review::parse(answer).map_err(lost)?, cost }),
+            Ok(answer) => {
+                let found = review::parse(answer).map_err(lost)?;
+                let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Err(e) = tidy::remember(&board, &self.name, &found.findings, Timestamp::now()) {
+                    self.say(&format!("находки ревью не записаны для уборки: {e:#}"));
+                }
+                Ok(Seen { found, cost })
+            }
             // Лимит и сбой проходят сами, а потраченное впустую повторять без человека нельзя.
             Err(error) if cost == 0.0 || error.contains("resets ") => Err(Blind::Later(error)),
             Err(error) => Err(Blind::Lost(error)),
@@ -1431,8 +1500,7 @@ impl Outside for Hands {
 
     fn found(&self, f: &Finding) -> Result<String> {
         let text = words::old_defect(f);
-        let title: String = f.what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(FOUND_TITLE).collect();
-        bd::found(&self.claude.project, self.issue.as_deref(), &title, &text)
+        bd::found(&self.claude.project, self.issue.as_deref(), &words::title(&f.what), &text)
     }
 
     // Не прочиталось или не записалось — проверка просто запустится ещё раз.
@@ -1814,11 +1882,21 @@ impl Real {
                 if let Some(spec) = &ending.spec {
                     self.close_epic(&spec.id)?;
                 }
+                let tidied = ending.spec.is_some() && tidy::due(&self.board)?;
                 if ending.work.base.is_none() {
                     self.say(None, &format!("готовое — в ветке {}", ending.work.into));
                 }
                 if let Err(e) = ending.tidy() {
                     self.say(None, &format!("ветка {} осталась: {e:#}", ending.work.into));
+                }
+                // Работа уже влита: неудачная уборка ей не мешает.
+                if tidied {
+                    let said = RefCell::new(Vec::new());
+                    let run = tidy_up(&self.board, &self.claude, &|text| said.borrow_mut().push(text.to_owned()));
+                    said.into_inner().iter().for_each(|text| self.say(None, text));
+                    if let Err(e) = run {
+                        self.say(None, &format!("уборка не вышла: {e:#}"));
+                    }
                 }
                 return Ok(End::Done);
             }

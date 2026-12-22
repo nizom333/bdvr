@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::{Board, Run};
 use crate::ending;
+use crate::engine::Queue;
 use crate::revert::{self, Span};
 use crate::review::Place;
 use crate::work::Range;
@@ -181,7 +182,7 @@ pub fn since(text: Option<&str>, now: &ZonedDateTime) -> Result<Timestamp> {
 
 /// Собирает сводку. `running` — ведёт ли очередь какой-нибудь процесс.
 pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool) -> Result<Digest> {
-    let title = |id: &str| -> Result<String> { Ok(clean(&board.note::<String>(&title_note(id))?.unwrap_or_default())) };
+    let title = |id: &str| title(board, id);
     let fresh = |at: Timestamp| since <= at && at <= until;
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let events = board.events(None, u32::MAX)?;
@@ -242,12 +243,29 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
     }
 
     let queue = board.queue()?;
+    let stuck = stuck(board, queue.as_ref(), running)?;
+    let spent = spent(board, queue.as_ref(), &runs, since, until)?;
+
+    let state = match queue {
+        None => State::None,
+        Some(_) if running => State::Running,
+        Some(_) => State::Standing,
+    };
+    Ok(Digest { since, until, queue: state, merged, landed, stuck, spent, read })
+}
+
+fn title(board: &Board, id: &str) -> Result<String> {
+    Ok(clean(&board.note::<String>(&title_note(id))?.unwrap_or_default()))
+}
+
+/// Что стоит сейчас, даже если встало раньше начала сводки.
+fn stuck(board: &Board, queue: Option<&Queue>, running: bool) -> Result<Vec<Stuck>> {
     let mut stuck = Vec::new();
-    if let Some(q) = &queue {
+    if let Some(q) = queue {
         for p in &q.parked {
             stuck.push(Stuck {
                 issue: Some(p.issue.clone()),
-                title: title(&p.issue)?,
+                title: title(board, &p.issue)?,
                 why: clean(&words::trouble(&p.why)),
                 command: words::back(p),
             });
@@ -261,7 +279,11 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
             stuck.push(Stuck { issue: None, title: String::new(), why: clean(&why), command: Some(command) });
         }
     }
+    Ok(stuck)
+}
 
+fn spent(board: &Board, queue: Option<&Queue>, runs: &[Run], since: Timestamp, until: Timestamp) -> Result<Spent> {
+    let fresh = |at: Timestamp| since <= at && at <= until;
     // Доска знает итог сессии, а не каждого часа: начатая раньше, но шедшая в этот срок — целиком.
     let going = |r: &Run| {
         let jobs = queue.iter().flat_map(|q| &q.jobs);
@@ -287,17 +309,11 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
                 t.tokens += tokens;
                 t.micros += micros;
             }
-            None => spent.tasks.push(Cost { issue: r.issue.clone(), title: title(&r.issue)?, tokens, micros }),
+            None => spent.tasks.push(Cost { issue: r.issue.clone(), title: title(board, &r.issue)?, tokens, micros }),
         }
     }
     spent.tasks.sort_by_key(|t| std::cmp::Reverse(t.tokens));
-
-    let state = match queue {
-        None => State::None,
-        Some(_) if running => State::Running,
-        Some(_) => State::Standing,
-    };
-    Ok(Digest { since, until, queue: state, merged, landed, stuck, spent, read })
+    Ok(spent)
 }
 
 impl Digest {

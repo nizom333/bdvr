@@ -886,7 +886,7 @@ fn is_settings(path: &str) -> bool {
 
 /// Выключает ли строка теста `path` тест. Пропуск считается только на своём языке: в Rust-тесте
 /// `test.skip(` — это строка. У файла незнакомого языка — любой.
-fn skips(line: &str, path: &str) -> bool {
+pub fn skips(line: &str, path: &str) -> bool {
     let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
     let known = LANGS.iter().any(|(_, exts)| exts.contains(&ext));
     let ours = |marker: &&&str| !known || langs(marker).iter().any(|l| exts(l).contains(&ext));

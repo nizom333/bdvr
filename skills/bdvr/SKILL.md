@@ -24,13 +24,13 @@ Starting work with `bdvr run` starts sessions that spend money. Run it only when
 
 ## Lists with filters: `bd list`
 
-bdvr has no list command. Use `bd list`; always pass `--flat` with `--json`: without `--flat`, bd prints a tree as text and ignores `--json`. An empty result prints `[]`.
+bdvr has no list command. Use `bd list`; always pass `--flat` with `--json`: without `--flat`, bd prints a tree as text and ignores `--json`. Always pass `-n 0` too: by default bd returns at most 50 tasks, silently. An empty result prints `[]`.
 
-- Tasks of a group: `bd --readonly list --flat --json --label group:<name>`. Example for group `rel`: `bd --readonly list --flat --json --label group:rel`. `--label` requires all the labels given; `--label-any` requires one of them.
-- Children of an epic: `bd --readonly list --flat --json --parent <epic-ID>`.
-- Open tasks ready to start: `bd --readonly list --flat --json --ready`. Add `--label group:<name>` or `--parent <epic-ID>` to narrow it.
-- By status: `bd --readonly list --flat --json --status open|in_progress|blocked|deferred|closed`.
-- Top-level tasks only: `bd --readonly list --flat --json --no-parent`.
+- Tasks of a group: `bd --readonly list --flat --json -n 0 --label group:<name>`. Example for group `rel`: `bd --readonly list --flat --json -n 0 --label group:rel`. `--label` requires all the labels given; `--label-any` requires one of them.
+- Children of an epic: `bd --readonly list --flat --json -n 0 --parent <epic-ID>`.
+- Open tasks ready to start: `bd --readonly list --flat --json -n 0 --ready`. Add `--label group:<name>` or `--parent <epic-ID>` to narrow it.
+- By status: `bd --readonly list --flat --json -n 0 --status open|in_progress|blocked|deferred|closed`.
+- Top-level tasks only: `bd --readonly list --flat --json -n 0 --no-parent`.
 
 To see the groups and their tasks in execution order, use `bdvr next --group <name>` instead of `bd list`.
 

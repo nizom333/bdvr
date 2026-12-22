@@ -730,7 +730,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             pass(&board, &if checks { Demand::Check { issue } } else { Demand::Retry { issue } })?;
         }
         Command::Status { json, sessions: true } => {
-            let project = work::main_tree(&project);
+            let project = work::main_folder(&project);
             let board = Board::open(&root, &project)?;
             show_sessions(&board, &home, project, json)?;
         }
@@ -791,8 +791,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Report { issue } => {
             // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
-            let main = if project.join(".git").is_file() { work::main_tree(&project) } else { project };
-            return hand_in(&root, &main, &issue);
+            return hand_in(&root, &work::main_folder(&project), &issue);
         }
         Command::Bench { set, add, model, effort, runs, cap, agree } => {
             let board = Board::open(&root, &project)?;
@@ -857,6 +856,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Group { json, op } => group_cmd(&project, json, op)?,
         Command::Merge { issues, dry_run } => {
+            let project = work::main_folder(&project);
             let board = Board::open(&root, &project)?;
             merge_cmd(&project, &accept::root(&home), &board, &issues, dry_run)?;
         }

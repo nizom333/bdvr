@@ -174,3 +174,18 @@ fn files_of_every_where_to_look_stay_seen_after_a_merge() {
     let p = merge(tasks, "a", &["b"]).unwrap();
     assert_eq!(bdvr::forest::named(&p.description), ["a.rs", "b.rs"]);
 }
+
+/// Задачу с подзадачами очередь не берёт и после их закрытия: влитая работа пропала бы.
+#[test]
+fn a_main_task_with_subtasks_takes_nothing_in() {
+    for status in ["open", "closed"] {
+        let tasks = vec![
+            task("top", "Выгрузка отчёта в файл", json!({})),
+            task("top.1", "Шаг", json!({"parent": "top", "status": status})),
+            task("b", "Выгрузка отчёта в почту", json!({"priority": 3})),
+        ];
+        let refused = merge(tasks.clone(), "top", &["b"]).unwrap_err();
+        assert!(refused.contains("top: у неё есть подзадачи"), "{refused}");
+        assert_eq!(pairs(tasks, &[]), [], "{status}");
+    }
+}

@@ -352,3 +352,18 @@ fn a_command_planted_in_git_config_does_not_run() {
         assert!(!hit.exists(), "{name}: команда из .git/config выполнена");
     }
 }
+
+/// `bd list` без `-n 0` отдаёт не больше 50 задач, и Claude принял бы обрезанный список за полный.
+#[test]
+fn every_bd_list_example_asks_for_all_tasks() {
+    let texts = [
+        ("skills/bdvr/SKILL.md", include_str!("../skills/bdvr/SKILL.md")),
+        ("README.md", include_str!("../README.md")),
+    ];
+    for (file, text) in texts {
+        // Примеры — это код в обратных кавычках с `--flat`.
+        for example in text.split('`').skip(1).step_by(2).filter(|x| x.contains("list") && x.contains("--flat ")) {
+            assert!(example.contains("-n 0"), "{file}: добавьте `-n 0` в пример `{example}`");
+        }
+    }
+}

@@ -276,6 +276,9 @@ pub const ALREADY_MERGED: &str = "всё уже объединено: менят
 pub const MERGE_NOTHING: &str = "назовите главную задачу и хотя бы одну, которую в неё влить";
 pub const MERGE_LOOP: &str = "задачи ждут друг друга через третью: объединённая ждала бы сама себя";
 
+pub const MERGE_HALF: &str =
+    "объединение не доделано: влитые задачи отложены, чтобы очередь их не взяла, — повторите команду";
+
 pub fn merge_refused(id: &str, why: &str) -> String {
     format!("{id}: {why} — объединять нельзя")
 }

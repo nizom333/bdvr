@@ -152,6 +152,11 @@ impl Forest {
         self.sorted(self.kids(i).filter(|&c| self.shown(c)).collect())
     }
 
+    /// Есть подзадачи, закрытые тоже: такую задачу [`Self::is_work`] работой не считает.
+    pub fn has_children(&self, id: &str) -> bool {
+        self.index.get(id).is_some_and(|i| self.children.contains_key(i))
+    }
+
     /// Задачи, которые ждут эту.
     pub fn blocks(&self, id: &str) -> Vec<&str> {
         let waiting = self.issues.iter().filter(|x| x.blockers().any(|b| b == id));
@@ -256,10 +261,11 @@ impl Forest {
         all.into_iter().filter(|&i| self.deferred(i)).map(|i| self.issues[i].id.as_str()).collect()
     }
 
-    /// Незакрытые задачи цели, отложенные тоже, по ID; `None` — такой цели нет.
+    /// Незакрытые задачи цели, отложенные тоже, по ID; `None` — такой цели нет. Задача с
+    /// подзадачами здесь есть, если очередь по этой цели берёт её саму.
     pub fn unfinished(&self, target: &Target) -> Option<Vec<&Issue>> {
         let mut list = self.members(target)?;
-        list.retain(|&i| self.is_work(i) && !self.issues[i].closed());
+        list.retain(|&i| self.shown(i) && self.issues[i].issue_type != "epic" && !self.issues[i].closed());
         Some(self.sorted(list).into_iter().filter_map(|id| self.get(id)).collect())
     }
 

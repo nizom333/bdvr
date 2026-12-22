@@ -993,3 +993,27 @@ pub fn main_tree(project: &Path) -> PathBuf {
         .and_then(|c| c.parent().map(Path::to_owned))
         .unwrap_or_else(|| project.to_owned())
 }
+
+/// Та же папка проекта в основной папке репозитория: там доска и база очереди. Не из рабочей
+/// копии — проект как есть: он может лежать в подпапке репозитория.
+pub fn main_folder(project: &Path) -> PathBuf {
+    // У копии `.git` свой, не общий; у основной папки и без git это одно и то же.
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(project)
+        .args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-prefix"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    let Some(out) = out else { return project.to_owned() };
+    let mut lines = out.lines();
+    match (lines.next(), lines.next()) {
+        (Some(own), Some(common)) if own != common => {
+            // Пустой хвост не присоединяем: лишний «/» в пути дал бы другую доску.
+            let inside = lines.next().filter(|p| !p.is_empty());
+            inside.map_or_else(|| main_tree(project), |p| main_tree(project).join(p.trim_end_matches('/')))
+        }
+        _ => project.to_owned(),
+    }
+}

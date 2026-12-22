@@ -130,7 +130,7 @@ const CACHE: &str = "5m";
 const KEEP: [&str; 1] = ["security-guidance"];
 
 /// Скилл `bdvr` для разговора с человеком о очереди. Он входит в `SKILLS`, поэтому
-/// `idle` его не выключает сам: это делает отдельное правило для сессий задач.
+/// общее правило `idle` о чужих скиллах его не выключает: для него есть своё.
 const INTERACTIVE_SKILL: &str = "bdvr";
 
 /// Процесс, которым `security-guidance` проверяет коммит. Он живёт внутри сессии до полутора минут
@@ -236,7 +236,7 @@ pub fn settings(
         serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": STOP_SECONDS}]}]})
     });
     let worktree = in_place.then_some(Worktree { isolation: "none" });
-    let (plugins, skills) = idle(account, project, prompt).unwrap_or_default();
+    let (plugins, skills) = idle(account, project, prompt);
     let no_bundled = own_skill(prompt).is_some();
     serde_json::to_string(&Overrides {
         cache: CACHE,
@@ -252,23 +252,27 @@ pub fn settings(
 
 type Idle = (BTreeMap<String, bool>, BTreeMap<String, &'static str>);
 
-/// Личные плагины и скиллы, которые выключаются. `None` — неизвестно, из какого плагина
-/// команда: без него сессия не начнёт работу.
-fn idle(account: &Path, project: &Path, prompt: &str) -> Option<Idle> {
+/// Личные плагины и скиллы, которые выключаются. Если неизвестно, из какого плагина команда,
+/// плагины не трогаются: без него сессия не начнёт работу.
+fn idle(account: &Path, project: &Path, prompt: &str) -> Idle {
     let on = enabled_plugins(&account.join("settings.json"));
     let mut keep: Vec<String> = KEEP.map(String::from).to_vec();
+    let mut known = true;
     if let Some(command) = prompt.strip_prefix('/').and_then(|p| p.split_whitespace().next()) {
         if let Some((plugin, _)) = command.split_once(':') {
             keep.push(plugin.to_owned());
         } else if !has_command(account, command) && !has_command(&project.join(".claude"), command) {
-            keep.push(owner(account, &on, command)?);
+            match owner(account, &on, command) {
+                Some(plugin) => keep.push(plugin),
+                None => known = false,
+            }
         }
     }
     let own = project_plugins(project);
     let plugins: BTreeMap<_, _> = on
         .into_iter()
         .chain([CHARTS.to_owned()])
-        .filter(|p| !keep.iter().any(|k| k == short(p)) && !own.contains(p))
+        .filter(|p| known && !keep.iter().any(|k| k == short(p)) && !own.contains(p))
         .map(|p| (p, false))
         .collect();
     let mut skills: BTreeMap<_, _> =
@@ -280,14 +284,14 @@ fn idle(account: &Path, project: &Path, prompt: &str) -> Option<Idle> {
             .into_iter()
             .filter(|name| !SKILLS.iter().any(|(own, _)| own == name) && !has_command(&project.join(".claude"), name));
         skills.extend(idle.map(|name| (name, "off")));
-        // Наш `bdvr` для разговора с человеком: сессия задачи его не вызывает, а его описание
-        // ушло бы в каждый запрос. DECISION: выключаем по имени, как чужие скиллы; скилл проекта
-        // с таким именем тоже не выключаем.
-        if !has_command(&project.join(".claude"), INTERACTIVE_SKILL) {
-            skills.insert(INTERACTIVE_SKILL.to_owned(), "off");
-        }
     }
-    Some((plugins, skills))
+    // Наш `bdvr` для разговора с человеком: сессия задачи его не вызывает, а его описание ушло бы
+    // в каждый запрос — и при своей команде очереди. DECISION: выключаем по имени, как чужие
+    // скиллы; скилл проекта с таким именем не выключаем.
+    if !has_command(&project.join(".claude"), INTERACTIVE_SKILL) {
+        skills.insert(INTERACTIVE_SKILL.to_owned(), "off");
+    }
+    (plugins, skills)
 }
 
 fn short(plugin: &str) -> &str {
@@ -400,9 +404,15 @@ mod tests {
         let own = account.path().join("skills/bdvr-implement");
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("SKILL.md"), "---\nname: bdvr-implement\n---\n").unwrap();
-        let (_, skills) = super::idle(account.path(), project.path(), "/bdvr-implement a-1").unwrap();
+        let (_, skills) = super::idle(account.path(), project.path(), "/bdvr-implement a-1");
         assert_eq!(skills.get("bdvr"), Some(&"off"));
         assert!(!skills.contains_key("bdvr-implement"), "свой скилл, который ведёт задачу, не выключаем");
+        for prompt in ["/implement a-1", "сделай a-1", "/nobody a-1"] {
+            std::fs::create_dir_all(project.path().join(".claude/commands")).unwrap();
+            std::fs::write(project.path().join(".claude/commands/implement.md"), "x").unwrap();
+            let (_, skills) = super::idle(account.path(), project.path(), prompt);
+            assert_eq!(skills.get("bdvr"), Some(&"off"), "своя команда очереди: {prompt}");
+        }
     }
 
     #[test]

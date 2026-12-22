@@ -113,3 +113,21 @@ fn a_circle_of_epics_is_found_from_their_tasks() {
     let tasks = vec![epic("x", "y"), epic("y", "x"), good("a", json!({"parent": "x"}))];
     assert_eq!(found(tasks, &Target::Epic("x".into())), [one(Kind::Cycle, &["x", "y"])]);
 }
+
+/// Очередь по эпику берёт то, что лежит в нём прямо, и задачу с подзадачами тоже.
+#[test]
+fn a_task_with_subtasks_is_checked_in_its_epic_and_group() {
+    let bare = json!({"description": "## Where to look\n", "labels": ["group:rel"]});
+    let tasks = vec![good("t", bare), good("t.1", json!({"parent": "t"}))];
+    for target in [Target::Epic("e".into()), Target::Group("rel".into())] {
+        let problems = found(tasks.clone(), &target);
+        assert_eq!(problems, [one(Kind::NoCriteria, &["t"]), one(Kind::NoComplexity, &["t"])], "{target:?}");
+    }
+}
+
+#[test]
+fn criteria_of_both_places_count_towards_the_size() {
+    let field = "- [ ] x\n".repeat(8);
+    let task = good("a", json!({"description": "## Where to look\n", "acceptance_criteria": field}));
+    assert_eq!(found(vec![task], &Target::Project), [one(Kind::TooManyCriteria, &["a"])]);
+}

@@ -31,7 +31,7 @@ const DESCRIPTION: usize = 3000;
 /// Но 311.4 с 9 критериями по готовому образцу стоила 1,4 млн, поэтому это сигнал, а не запрет.
 pub const CRITERIA: usize = 6;
 
-/// Сколько критериев у слишком большой задачи: строк `- [ ]` в описании. У эпика и закрытой
+/// Сколько критериев у слишком большой задачи: строк `- [ ]`, см. [`criteria`]. У эпика и закрытой
 /// задачи не считаются: их уже не делать одной сессией.
 pub fn oversized(is: &Issue) -> Option<usize> {
     if is.closed() || is.issue_type == "epic" {
@@ -47,8 +47,10 @@ pub fn unspecified(is: &Issue) -> bool {
     !is.closed() && is.issue_type != "epic" && criteria(is) == 0 && is.acceptance_criteria.trim().is_empty()
 }
 
-fn criteria(is: &Issue) -> usize {
-    is.description.lines().filter(|l| l.trim_start().starts_with("- [ ]")).count()
+/// Строки `- [ ]` описания и поля `acceptance_criteria`: bd держит критерии в любом из двух.
+pub fn criteria(is: &Issue) -> usize {
+    let lines = is.description.lines().chain(is.acceptance_criteria.lines());
+    lines.filter(|l| l.trim_start().starts_with("- [ ]")).count()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

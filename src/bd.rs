@@ -174,6 +174,11 @@ pub fn unblock(project: &Path, issue: &str, on: &str) -> Result<()> {
     bd(project, &["dep", "remove", issue, on]).map(drop)
 }
 
+/// Убирает задачу из готовых: отложенную очередь не берёт.
+pub fn defer(project: &Path, issue: &str) -> Result<()> {
+    bd(project, &["defer", issue]).map(drop)
+}
+
 /// Закрывает задачу как дубль `of`.
 pub fn duplicate(project: &Path, issue: &str, of: &str) -> Result<()> {
     bd(project, &["duplicate", issue, "--of", of]).map(drop)

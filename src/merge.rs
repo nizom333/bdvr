@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 
 use crate::forest::{Forest, GROUP_PREFIX};
 use crate::model::{HUMAN_LABEL, Issue, Status};
@@ -58,7 +58,7 @@ pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
     let fits = |a: &Issue, b: &Issue| {
         a.parent == b.parent
             && human(a) == human(b)
-            && criteria(a) + criteria(b) <= rate::CRITERIA
+            && rate::criteria(a) + rate::criteria(b) <= rate::CRITERIA
             && plan(forest, &a.id, std::slice::from_ref(&b.id), taken).is_ok()
     };
     let pair = |a: &Issue, b: &Issue, reason| Pair { keep: a.id.clone(), other: b.id.clone(), reason };
@@ -111,11 +111,6 @@ fn stems(title: &str) -> std::collections::BTreeMap<String, String> {
         .collect()
 }
 
-fn criteria(x: &Issue) -> usize {
-    let lines = x.description.lines().chain(x.acceptance_criteria.lines());
-    lines.filter(|l| l.trim_start().starts_with("- [ ]")).count()
-}
-
 /// План влить `others` в `keep`; отказ — ничего объединять нельзя.
 pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<String>) -> Result<Plan> {
     let get = |id: &str| forest.get(id).ok_or_else(|| anyhow::anyhow!("нет задачи {id}"));
@@ -129,6 +124,8 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
     ensure!(!main.closed(), words::merge_refused(keep, "закрыта"));
     ensure!(main.issue_type != "epic", words::merge_refused(keep, "это эпик"));
     ensure!(!busy(main), words::merge_refused(keep, "уже в работе"));
+    // Задачу с подзадачами очередь не берёт и после их закрытия: влитая работа пропала бы.
+    ensure!(!forest.has_children(keep), words::merge_refused(keep, "у неё есть подзадачи"));
     for id in others.iter().map(String::as_str) {
         let x = get(id)?;
         // Раздел уже есть: прошлый запуск записал текст и оборвался позже.
@@ -253,8 +250,10 @@ fn section(x: &Issue) -> String {
     out
 }
 
-/// Пишет план. Сначала текст и проверки — к главной, потом связи и только затем закрытие: сбой на
-/// любом шаге ничего не теряет, а повтор команды доделывает остальное.
+/// Пишет план. Сначала влитые задачи откладываются: очередь читает bd и во время этих шагов, а
+/// `bd duplicate` отказывает, пока влитая ждёт главную, — связь снимается раньше закрытия.
+/// Потом текст и проверки — к главной, связи и закрытие: сбой на любом шаге ничего не теряет, а
+/// повтор команды доделывает остальное.
 pub fn apply(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> {
     // Изменённую проверку переносить нельзя: с новым отпечатком она сошла бы за записанную.
     for id in &plan.sources {
@@ -262,6 +261,13 @@ pub fn apply(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<
             ensure!(!c.changed(), "{id}: проверка {} изменена после записи", c.name);
         }
     }
+    for id in &plan.close {
+        bd::defer(project, id).context(words::MERGE_HALF)?;
+    }
+    write(project, checks, tree, plan).context(words::MERGE_HALF)
+}
+
+fn write(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> {
     let priority = plan.priority.map(|p| p.to_string());
     bd::rewrite(project, &plan.keep, &plan.description, priority.as_deref(), &plan.add_labels, &plan.remove_labels)?;
     for id in &plan.sources {

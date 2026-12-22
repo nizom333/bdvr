@@ -1405,10 +1405,13 @@ fn light_start_turns_personal_plugins_off() {
     assert!(!out.contains("k3y-value"));
     assert!(!out.contains("bgIsolation"), "в рабочей копии запрет Claude Code не мешает: {out}");
     let alone = text(&s.run(&["run", "--group", "rel", "--dry-run", "--no-branch", "--prompt", "/nobody {id}"]));
-    assert!(alone.contains(r#""worktree":{"bgIsolation":"none"}}"#), "иначе сессия не сможет править: {alone}");
+    assert!(alone.contains(r#""worktree":{"bgIsolation":"none"}"#), "иначе сессия не сможет править: {alone}");
     let unknown = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "/nobody {id}"]));
     assert!(!unknown.contains("GIT_INSTRUCTIONS"), "чужой команде указания о git могут понадобиться: {unknown}");
-    assert!(!unknown.contains("skillOverrides"), "чужой команде может понадобиться любой скилл: {unknown}");
+    assert!(
+        unknown.contains(r#""skillOverrides":{"bdvr":"off"}"#),
+        "чужой команде может понадобиться любой скилл, кроме нашего для разговора: {unknown}"
+    );
     assert!(!unknown.contains("enabledPlugins"), "неизвестно, чья команда: плагины не трогаем: {unknown}");
     assert!(
         !unknown.contains("disableBundledSkills") && unknown.contains("--disallowedTools=Artifact,"),
@@ -2309,13 +2312,50 @@ fn merge_names_pairs_shows_changes_and_survives_a_broken_bd() {
     assert!(!failed.status.success() && text(&failed).contains("database is locked"), "{}", text(&failed));
     // Текст уже у главной, а вторая ещё открыта.
     let first = written();
-    assert!(first.starts_with("update shop-1 --description=Первое") && first.contains("Второе"), "{first}");
+    assert!(first.contains("update shop-1 --description=Первое") && first.contains("Второе"), "{first}");
     assert!(first.contains("--add-label complexity:medium --remove-label complexity:simple"), "{first}");
     assert!(first.contains("dep remove shop-2 shop-1") && !first.contains("duplicate"), "{first}");
+    // Открытая и ничего не ждущая задача досталась бы идущей очереди: сначала она откладывается.
+    assert!(first.find("defer shop-2").unwrap() < first.find("dep remove").unwrap(), "{first}");
+    assert!(text(&failed).contains("влитые задачи отложены"), "{}", text(&failed));
 
     let done = s.run(&["merge", "1", "2"]);
     assert!(done.status.success(), "{}", text(&done));
     assert!(written().ends_with("duplicate shop-2 --of shop-1\n"), "{}", written());
+}
+
+/// Доска с очередью — у основной папки: из рабочей копии взятые очередью задачи те же.
+#[test]
+fn merge_from_a_worktree_keeps_the_tasks_of_the_queue() {
+    let s = Stand::new("merge_worktree");
+    s.file("broken", "");
+    assert_eq!(s.run(&["run", "--group", "rel"]).status.code(), Some(3));
+    s.git(&["worktree", "add", "-q", "../copy"]);
+    let out = s.command(&["merge", "shop-2", "shop-1"]).current_dir(s.root.join("copy")).output().unwrap();
+    assert!(!out.status.success() && text(&out).contains("shop-1: уже в работе"), "{}", text(&out));
+}
+
+/// Проект в подпапке репозитория остаётся собой и из рабочей копии: у него своя база и доска.
+#[test]
+fn status_sessions_keeps_a_project_in_a_subfolder() {
+    let s = Stand::new("sessions_subfolder");
+    fs::create_dir_all(s.root.join("project/apps/web/.beads")).unwrap();
+    s.file("project/apps/web/.beads/keep", "");
+    fs::create_dir_all(s.root.join("project/apps/web/.bdv")).unwrap();
+    s.file("project/apps/web/.bdv/env", "STAND\n");
+    s.git(&["add", "apps"]);
+    s.git(&["commit", "-qm", "подпроект"]);
+    s.git(&["worktree", "add", "-q", "../copy"]);
+    let agent = |id: &str, cwd: &str| {
+        let cwd = s.root.join(cwd).display().to_string();
+        format!(r#"{{"id":"{id}","sessionId":"{id}-full","kind":"background","name":"{id}","cwd":"{cwd}","pid":1}}"#)
+    };
+    s.file("agents.json", &format!("[{},{}]", agent("inside1", "project/apps/web"), agent("above1", "project")));
+    for dir in ["project/apps/web", "copy/apps/web"] {
+        let out = s.command(&["status", "--sessions"]).current_dir(s.root.join(dir)).output().unwrap();
+        let said = text(&out);
+        assert!(out.status.success() && said.contains("inside1") && !said.contains("above1"), "{dir}: {said}");
+    }
 }
 
 #[test]

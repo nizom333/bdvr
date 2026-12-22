@@ -192,6 +192,10 @@ enum Command {
     },
     /// Начать очередь и вести её, пока она не закончится или не позовёт человека
     Run {
+        /// Отдельные задачи по ID, через пробел: очередь запишет их в группу run-<первая> и проведёт
+        /// как группу
+        #[arg(value_name = "ID", group = "TargetArgs")]
+        issues: Vec<String>,
         #[command(flatten)]
         target: TargetArgs,
         #[command(flatten)]
@@ -633,9 +637,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ExitCode::from(2)
             }));
         }
-        Command::Run { target, how, budget, dry_run, detach } => {
-            let forest = Forest::new(bd::list(&project)?);
-            let target = target.resolve(&forest)?;
+        Command::Run { issues, target, how, budget, dry_run, detach } => {
+            let mut forest = Forest::new(bd::list(&project)?);
+            let (mut add, mut said) = (Vec::new(), Vec::new());
+            let target = if issues.is_empty() {
+                target.resolve(&forest)?
+            } else {
+                let run = group::gather(&forest, &issues)?;
+                (add, forest) = (run.add, run.forest);
+                let target = Target::Group(run.name);
+                let rows = forest.set(&target).unwrap_or_default().0;
+                let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+                said.push(words::run_group(target.name(), &ids));
+                said.extend(run.held.iter().map(|(id, why)| words::run_held(id, why)));
+                target
+            };
             let (how, budget, settings) = how.settle(&home, &project, budget);
             if let Target::Epic(top) = &target
                 && let Some(said) = deferred_epic(&forest, top)
@@ -645,6 +661,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
             let drift = skill_check(&world)?;
             if dry_run {
+                said.iter().for_each(|line| println!("{}", plain(line)));
                 if let Some(line) = &drift {
                     println!("{line}");
                 }
@@ -662,6 +679,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(line) = &drift {
                 world.say(None, line);
             }
+            // Метки пишутся, только когда очередь точно начнётся: замок взят, другой очереди нет.
+            for id in &add {
+                bd::label(&project, id, &group::label(target.name()))?;
+            }
+            said.iter().for_each(|line| world.say(None, line));
             world.board.put(how::KEY, &how)?;
             let big = oversized(&forest, &target);
             if !big.is_empty() {

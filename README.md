@@ -8,6 +8,7 @@ bdvr check --epic shop-pay             # чего не хватает задач
 bdvr next --epic shop-pay              # порядок задач: что готово, что и почему ждёт
 bdvr run --epic shop-pay --dry-run     # команда первой сессии, без запуска
 bdvr run --epic shop-pay --parallel 2  # вести очередь; с --detach — в фоне
+bdvr run 12 13                         # только эти задачи: группа run-<первая>, дальше как --group
 bdvr status                            # что идёт, что ждёт вас, сколько лимита потрачено
 bdvr status --sessions                 # все сессии проекта и задачи «в работе» без сессии; --json для скриптов
 bdvr answer 12 "синий"                 # ответить на вопрос задачи
@@ -137,7 +138,7 @@ bdvr setup --skills                    # поставить в .claude/skills п
 | `bdv group`, `bdv group add/remove/delete` | `bdvr group`, `bdvr group add/remove/delete` |
 | `bdv group show <группа или эпик>` | `bdvr next --group <имя>` или `bdvr next --epic <ID>` |
 | `bdv group next <группа>` | первая строка `▶` в `bdvr next --group <имя>` |
-| `bdv queue start <ID>…` | `bdvr run --group <имя>` или `--epic <ID>`; отдельные задачи пока не запускаются |
+| `bdv queue start <ID>…` | `bdvr run <ID>…`: задачи записываются в группу `run-<первая задача>` и идут как группа; целиком — `bdvr run --group <имя>` или `--epic <ID>` |
 | `bdv queue pause` и `resume` | `bdvr pause` и `bdvr resume` |
 | `bdv queue wait` | нет: `bdvr run --detach` и `bdvr status` |
 | `bdv` (экран) | `bdvr ui` |

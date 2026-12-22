@@ -276,7 +276,8 @@ fn section(x: &Issue) -> String {
     out
 }
 
-/// Пишет план. Сначала откладываются главная и влитые: очередь читает bd и во время этих шагов.
+/// Пишет план. Сначала откладываются влитые и главная: очередь читает bd и во время этих шагов.
+/// Влитые — первыми: взятую очередью влитую уже не объединить, и помеченная главная ждала бы вечно.
 /// Главная без чужих блокеров началась бы раньше времени, а у влитой связь снимается до закрытия:
 /// `bd duplicate` отказывает, пока она ждёт главную. Потом текст и проверки — к главной, связи,
 /// закрытие, и последней возвращается главная: сбой на любом шаге ничего не теряет, а повтор
@@ -288,12 +289,16 @@ pub fn apply(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<
             ensure!(!c.changed(), "{id}: проверка {} изменена после записи", c.name);
         }
     }
-    if plan.hold {
-        bd::mark(project, &plan.keep, "deferred", "--add-label", &plan.marks)?;
-    }
-    for id in &plan.close {
-        bd::defer(project, id).context(words::MERGE_HALF)?;
-    }
+    let begin = || {
+        for id in &plan.close {
+            bd::defer(project, id)?;
+        }
+        if plan.hold {
+            bd::mark(project, &plan.keep, "deferred", "--add-label", &plan.marks)?;
+        }
+        anyhow::Ok(())
+    };
+    begin().with_context(|| words::merge_not_begun(&plan.close))?;
     write(project, checks, tree, plan).context(words::MERGE_HALF)
 }
 

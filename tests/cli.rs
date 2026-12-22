@@ -2361,10 +2361,34 @@ fn a_broken_merge_keeps_the_main_task_from_the_queue_until_the_repeat() {
         let done = s.run(&["merge", "1", "2"]);
         assert!(done.status.success(), "{name}: {}", text(&done));
         let written = fs::read_to_string(s.root.join("written")).unwrap();
-        assert!(written.starts_with("update shop-1 --status deferred --add-label merging:shop-2\n"), "{written}");
+        let hidden = "defer shop-2\nupdate shop-1 --status deferred --add-label merging:shop-2\n";
+        assert!(written.starts_with(hidden), "{written}");
         assert!(written.ends_with("update shop-1 --status open --remove-label merging:shop-2\n"), "{written}");
         assert!(written.contains("dep add shop-1 shop-3\n") && written.contains("Второе"), "{written}");
         assert!(tasks().contains(r#""id":"shop-1","status":"open""#) && !tasks().contains("merging:"), "{}", tasks());
+    }
+}
+
+/// Отказ, пока задачи только прячутся: главная остаётся у очереди, а повтор возможен.
+#[test]
+fn a_merge_that_did_not_begin_leaves_the_main_task_to_the_queue() {
+    for (name, refuse) in [("source", "defer shop-2"), ("main", "update shop-1 --status deferred")] {
+        let s = Stand::new(&format!("merge_not_begun_{name}"));
+        s.file(
+            "tasks.json",
+            r#"[{"id":"shop-1","status":"open","title":"Схема","description":"Первое","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","description":"Второе","labels":["group:rel"]}]"#,
+        );
+        s.file("refuse", refuse);
+        let failed = s.run(&["merge", "1", "2"]);
+        assert!(!failed.status.success() && text(&failed).contains("bd undefer shop-2"), "{}", text(&failed));
+        let tasks = || fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        assert!(tasks().contains(r#""id":"shop-1","status":"open""#), "{name}: {}", tasks());
+        assert!(!tasks().contains("merging:"), "{name}: {}", tasks());
+
+        let done = s.run(&["merge", "1", "2"]);
+        assert!(done.status.success(), "{name}: {}", text(&done));
+        assert!(!tasks().contains("merging:"), "{name}: {}", tasks());
     }
 }
 

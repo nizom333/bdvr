@@ -112,7 +112,7 @@ fn state(id: &str, state: State) -> Option<Vec<Session>> {
 /// Журнал сессии: последняя запись, отказ и цена.
 fn pulse(last: Timestamp, halt: Option<(HaltKind, Option<Timestamp>)>, micros: u64) -> Pulse {
     let halt = halt.map(|(kind, until)| Halt { kind, at: last, until, said: String::new() });
-    Pulse { last, halt, micros, tokens: 0, context: 0, ready: false, ended: false, told: None }
+    Pulse { last, halt, micros, guessed: 0, tokens: 0, context: 0, ready: false, ended: false, told: None }
 }
 
 /// Задача стоит столько долларов — больше потолка.

@@ -127,8 +127,8 @@ impl Check {
         fs::read(&self.path).map_or(true, |body| fingerprint(&body) != self.seal)
     }
 
-    /// Запускает проверку в папке `at`; вывод — в `log`. `clean` — это копия задачи, а не папка
-    /// человека: оставленные проверкой файлы и правки снимаются, иначе их сочли бы работой задачи.
+    /// Запускает проверку в папке `at`; вывод — в `log`. Оставленное ею в копии задачи убирает
+    /// `Finish`: перед этим он сверяет настройки git.
     ///
     /// `added` — имена из `.bdv/env` проекта: из своего окружения проверка получает только список.
     pub fn run(
@@ -137,13 +137,11 @@ impl Check {
         added: &[String],
         env: &[(String, String)],
         log: &Path,
-        clean: bool,
         limit: Duration,
     ) -> Result<Answer> {
         if self.changed() {
             return Ok(Answer::Broken(None));
         }
-        let before = untracked(at);
         let tmp = log.with_extension("tmp");
         fs::create_dir_all(&tmp)?;
         let own = [("BDV_TMP".into(), Some(tmp.clone().into_os_string()))];
@@ -157,12 +155,6 @@ impl Check {
         };
         let code = proc::logged(&cmd, log);
         let _ = fs::remove_dir_all(&tmp);
-        if clean {
-            for left in untracked(at).iter().filter(|f| !before.contains(f)) {
-                let _ = fs::remove_file(at.join(left));
-            }
-            git(at, &["checkout", "--", "."])?;
-        }
         Ok(match code? {
             Some(0) => Answer::Works,
             Some(1) => Answer::Missing,
@@ -252,7 +244,7 @@ pub fn add(
     fs::write(&draft.path, body)?;
     let log = dir.join(format!(".{name}.log"));
     let env = [("BDV_TASK".to_owned(), crate::rules::task_branch(issue))];
-    let answer = draft.run(at, &environ::added(project), &env, &log, false, limit);
+    let answer = draft.run(at, &environ::added(project), &env, &log, limit);
     let tail = fs::read_to_string(&log).unwrap_or_default();
     let tail =
         tail.trim_end().lines().rev().take(TAIL).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -379,7 +371,7 @@ pub fn counts(root: &Path, project: &Path) -> HashMap<String, usize> {
 }
 
 /// Файлы папки, которых git не знает.
-fn untracked(at: &Path) -> Vec<String> {
+pub(crate) fn untracked(at: &Path) -> Vec<String> {
     let out = git(at, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     out.split('\0').filter(|f| !f.is_empty()).map(str::to_owned).collect()
 }

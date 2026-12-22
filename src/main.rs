@@ -77,10 +77,10 @@ fn sealed_note(issue: &str) -> String {
     format!("sealed {issue}")
 }
 
-/// Запись доски: отпечатки `.git/hooks` и `.git/config` на тот же момент.
-fn git_note(issue: &str) -> String {
-    format!("git {issue}")
-}
+/// Запись доски: хуки и настройки git, с которыми согласился человек (`work::git_prints`). Одна на
+/// проект и живёт между запусками: своя у каждой задачи приняла бы за норму то, что подложила
+/// предыдущая.
+const GIT: &str = "git";
 
 /// Запись доски: что очередь сама влила в общую ветку.
 fn forwarded_note(into: &str) -> String {
@@ -1126,7 +1126,7 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
             for c in &checks {
                 // Рядом с самой проверкой: папка своя, а не общая /tmp, где имя можно подложить заранее.
                 let log = accept::dir(&root, project, &issue).join(format!(".{}.run.log", c.name));
-                let answer = c.run(here, &environ::added(project), &env, &log, false, limit);
+                let answer = c.run(here, &environ::added(project), &env, &log, limit);
                 let out = fs::read_to_string(&log).unwrap_or_default();
                 let _ = fs::remove_file(&log);
                 let tail: Vec<&str> = out.trim_end().lines().collect();
@@ -1302,7 +1302,13 @@ fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: &str) -> Re
     let id = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?;
     let title = forest.get(id).map(|is| is.title.clone()).unwrap_or_default();
     let board = Board::open(root, project)?;
-    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None };
+    // Отпечатка нет — за норму идёт то, что есть сейчас: команду дал сам человек. Подложенное
+    // проверкой проекта уже не выполнится.
+    let agreed = match board.note::<Prints>(GIT)? {
+        Some(prints) => prints,
+        None => work::git_prints(project)?,
+    };
+    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed: Some(Arc::new(agreed)) };
     let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
     let minutes = checks_of(home, project).task_minutes;
     let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id), minutes };
@@ -2069,7 +2075,7 @@ impl Outside for Hands {
 
     fn reseal_git(&self, prints: &Prints) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(e) = board.put(&git_note(&self.name), &Some(prints)) {
+        if let Err(e) = board.put(GIT, prints) {
             self.say(&format!("отпечатки .git не записаны: {e:#}"));
         }
     }
@@ -2149,6 +2155,8 @@ struct Real {
     awake: Option<Child>,
     /// `None` — общей ветки нет.
     work: Option<Work>,
+    /// Какие изменённые настройки git уже назвали: повторять на каждой задаче незачем.
+    told_git: Option<String>,
     /// Папка приёмочных проверок.
     accept: PathBuf,
     /// Чьи проверки сейчас идут.
@@ -2179,7 +2187,7 @@ impl Real {
             (Some(named), _) => Some(named.clone()),
             (None, _) => Some(setup::BASE.to_owned()),
         };
-        let mut work = into.clone().map(|into| Work { project: project.to_owned(), into, base });
+        let mut work = into.clone().map(|into| Work { project: project.to_owned(), into, base, agreed: None });
         if let Some(w) = &mut work
             && let Some(base) = &w.base
             && !w.has(base)?
@@ -2191,6 +2199,9 @@ impl Real {
             work.as_ref().is_none_or(|w| w.base.as_ref() != Some(&w.into)),
             "общая и основная ветка — одна и та же"
         );
+        if let Some(w) = &mut work {
+            w.agreed = board.note::<Prints>(GIT)?.map(Arc::new);
+        }
         ensure!(how.prompt.contains("{id}"), "в --prompt нет {{id}}: сессия не узнает свою задачу");
         Ok(Self {
             proofs: Arc::new(Mutex::new(board.twin()?)),
@@ -2217,6 +2228,7 @@ impl Real {
             quiet: how.quiet,
             awake: None,
             work,
+            told_git: None,
             accept: accept::root(home),
             checking: HashSet::new(),
             turn: Arc::default(),
@@ -2229,7 +2241,9 @@ impl Real {
     }
 
     /// Всё, что сделано под этой целью. Прочитано заново: метки и задачи могли смениться.
-    fn ending(&self, work: Work) -> Result<Ending> {
+    fn ending(&self, mut work: Work) -> Result<Ending> {
+        // С доски: согласие последней задачи записал её поток.
+        work.agreed = Some(Arc::new(self.board.note::<Prints>(GIT)?.unwrap_or_default()));
         let forest = Forest::new(bd::list(&self.claude.project)?);
         let spec = match &self.target {
             Target::Epic(id) => Some(forest.get(id).cloned().context("эпика больше нет")?),
@@ -2272,7 +2286,7 @@ impl Real {
             news: news.clone(),
             board: Arc::clone(&self.proofs),
             epic: ending.name.clone(),
-            into: String::new(),
+            into: ending.work.into.clone(),
         };
         thread::spawn(move || {
             let run = panic::catch_unwind(AssertUnwindSafe(|| ending.run(&hands)));
@@ -2364,7 +2378,6 @@ impl Real {
     fn done(&mut self, issue: &str, session: Option<&str>) -> Result<()> {
         // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
         self.board.put(&sealed_note(issue), &None::<Prints>)?;
-        self.board.put(&git_note(issue), &None::<Prints>)?;
         summary::resumed(&self.board, issue, Timestamp::now())?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе с прежними сессиями: столько стоила задача.
@@ -2445,6 +2458,10 @@ impl Real {
                 let base = ending.work.base.as_deref().unwrap_or(setup::BASE);
                 return Ok(End::Stuck(words::read_first(&places, base, &ending.work.into)));
             }
+            Whole::Git { what, mark } => {
+                ending.settled(mark)?;
+                return Ok(End::Stuck(words::git_changed_whole(&what)));
+            }
             Whole::Blind(Blind::Lost(error)) => return Ok(End::Stuck(words::review_lost(&error))),
             Whole::Blind(Blind::Later(error)) => {
                 let at = ending::again(&error, self.blind, Timestamp::now());
@@ -2508,8 +2525,40 @@ impl Real {
         Ok(self.board.note::<Option<Prints>>(&sealed_note(issue))?.flatten())
     }
 
-    fn sealed_git(&self, issue: &str) -> Result<Option<Prints>> {
-        Ok(self.board.note::<Option<Prints>>(&git_note(issue))?.flatten())
+    /// Общая ветка вместе с согласованными настройками git: их меняют и согласия в соседнем потоке.
+    fn renew(&mut self) -> Result<()> {
+        if let Some(work) = &mut self.work {
+            work.agreed = self.board.note::<Prints>(GIT)?.map(Arc::new);
+        }
+        Ok(())
+    }
+
+    /// Запоминает настройки git, если их ещё не запоминали, а изменённые называет: задача пойдёт,
+    /// но перед слиянием спросят о них.
+    fn seal_git(&mut self, issue: &str) -> Result<()> {
+        let now = work::git_prints(&self.claude.project);
+        // Без общей ветки проект может быть и не репозиторием: сверять нечего.
+        let now = match (&self.work, now) {
+            (None, Err(_)) => return Ok(()),
+            (_, now) => now?,
+        };
+        let Some(sealed) = self.board.note::<Prints>(GIT)? else {
+            self.board.put(GIT, &now)?;
+            return self.renew();
+        };
+        self.renew()?;
+        let into = self.work.as_ref().map(|w| w.into.clone()).unwrap_or_default();
+        let ranges: Vec<Range> = self.board.note(&forwarded_note(&into))?.unwrap_or_default();
+        let known = |_: &str| false;
+        let Err(flaw) = bdvr::finish::compare_git(self.work.as_ref(), &sealed, &now, &known, &ranges) else {
+            return Ok(());
+        };
+        let what = words::flaw(&flaw);
+        if self.told_git.as_ref() != Some(&what) {
+            self.say(Some(issue), &words::git_changed_early(&what));
+            self.told_git = Some(what);
+        }
+        Ok(())
     }
 
     fn was_risky(&self, issue: &str) -> bool {
@@ -2587,6 +2636,8 @@ impl Real {
     /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
     fn start(&mut self, is: &Issue, level: Option<Level>, why: Option<&str>) -> Result<String> {
         let model = self.picks.model(self.model.as_deref(), level).map(str::to_owned);
+        // До подготовки копии: создавая её, git уже запускает фильтры.
+        self.seal_git(&is.id)?;
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
@@ -2600,13 +2651,6 @@ impl Real {
         if self.sealed(&is.id)?.is_none() {
             let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
             self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
-        }
-        // После подготовки копии: создавая её и ветку, git сам пишет в `.git/config`.
-        if self.sealed_git(&is.id)?.is_none() {
-            let prints = work::git_prints(&self.claude.project);
-            // Без общей ветки проект может быть и не репозиторием: сверять нечего.
-            let prints = if self.work.is_some() { Some(prints?) } else { prints.ok() };
-            self.board.put(&git_note(&is.id), &prints)?;
         }
         let mut advisor = self.picks.advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
         if let Some(asked) = advisor.clone() {
@@ -2762,9 +2806,9 @@ impl World for Real {
         // `resume` мог поменять их у идущей очереди.
         let prints = self.sealed(&is.id).and_then(|sealed| {
             let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
-            Ok((sealed, self.sealed_git(&is.id)?, how.checks.into()))
+            Ok((sealed, how.checks.into()))
         });
-        let (sealed, git, times) = match prints {
+        let (sealed, times) = match prints {
             Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
@@ -2772,7 +2816,7 @@ impl World for Real {
                 return;
             }
         };
-        let finish = Finish {
+        let mut finish = Finish {
             project: self.claude.project.clone(),
             work: self.work.clone(),
             issue: is.id.clone(),
@@ -2780,7 +2824,7 @@ impl World for Real {
             logs: self.board.checks(&is.id),
             agreed,
             sealed,
-            git,
+            git: None,
             times,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
@@ -2799,7 +2843,16 @@ impl World for Real {
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
             let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
-            let run = panic::catch_unwind(AssertUnwindSafe(|| finish.run(&hands)));
+            // Только сейчас: пока ждали очереди, человек мог согласиться на новые в соседней задаче.
+            let git = hands.board.lock().unwrap_or_else(PoisonError::into_inner).note::<Prints>(GIT);
+            let run = panic::catch_unwind(AssertUnwindSafe(|| {
+                // Запись снимают, начиная задачу. Нет её — сверять не с чем, и решает человек.
+                if finish.work.is_some() && git.as_ref().is_ok_and(Option::is_none) {
+                    hands.say(words::GIT_UNSEALED);
+                }
+                finish.git = git?.or_else(|| finish.work.is_some().then(Prints::new));
+                finish.run(&hands)
+            }));
             let result =
                 run.unwrap_or_else(|_| Err(Flaw::Failed { error: "проверка упала сама".into() }));
             let _ = news.send(News::Done { issue: finish.issue, result });

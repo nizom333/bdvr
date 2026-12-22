@@ -20,6 +20,8 @@ use bdvr::review::{Blind, Finding, Found, Look, Place, Rules, Seen};
 use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
 
+type Midway = (usize, Box<dyn Fn()>);
+
 /// Проект с общей веткой `rel`; задача — `t-1`. Вместо bd — запись о том, что закрыто.
 struct Project {
     dir: TempDir,
@@ -38,6 +40,8 @@ struct Project {
     flaky: RefCell<Vec<String>>,
     sealed: RefCell<Option<Prints>>,
     times: Cell<Times>,
+    /// Что сделать посреди сверки настроек git и на какой по счёту.
+    midway: RefCell<Option<Midway>>,
 }
 
 impl Outside for Project {
@@ -84,7 +88,14 @@ impl Outside for Project {
         self.ranges.borrow_mut().push(range);
     }
 
+    /// Зовётся в каждой сверке уже после того, как отпечаток снят: здесь и вклинивается `midway`.
     fn ranges(&self) -> Vec<(String, String)> {
+        if let Some((left, plant)) = self.midway.borrow_mut().as_mut() {
+            *left = left.wrapping_sub(1);
+            if *left == 0 {
+                plant();
+            }
+        }
         self.ranges.borrow().clone()
     }
 
@@ -118,6 +129,7 @@ impl Project {
             ranges: RefCell::default(),
             flaky: RefCell::default(),
             times: Cell::default(),
+            midway: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -138,7 +150,7 @@ impl Project {
     }
 
     fn work(&self) -> Work {
-        Work { project: self.main(), into: "rel".into(), base: None }
+        Work { project: self.main(), into: "rel".into(), base: None, agreed: None }
     }
 
     fn commit(&self, at: &Path, files: &[(&str, &str)]) {
@@ -295,7 +307,7 @@ fn shared_branch_moves_only_to_work_that_contains_it() {
     p.task(&[("a.txt", "2\n")]);
     p.shared(&[("b.txt", "чужое\n")]);
     let tips = p.work().tips("t-1").unwrap();
-    assert_eq!(p.work().forward(&tips), Ok(false));
+    assert_eq!(p.work().forward(&tips, &|| Ok(())), Ok(false));
     assert_eq!(p.rel("b.txt"), "чужое");
 }
 
@@ -625,6 +637,7 @@ fn changed_check_settings_need_a_persons_word() {
     let agreed = tests.clone();
     tests.sort();
     let mut want = vec![
+        ".github/ci.yml.off: изменены настройки проверок",
         ".github/workflows/ci.yml: изменены настройки проверок",
         "app/tox.ini: изменены настройки проверок",
         "phpunit.xml: изменены настройки проверок",
@@ -718,6 +731,10 @@ fn every_known_settings_name_is_guarded_and_cannot_be_hidden() {
         "jest.config.js",
         "playwright.config.ts",
         ".github/workflows/nested/x.sh",
+        ".github/CODEOWNERS",
+        ".github/actions/setup/action.yml",
+        ".gitlab-ci.yml",
+        "tests/conftest.py",
     ];
     let mut files: Vec<(&str, &str)> = settings.iter().map(|f| (*f, "x\n")).collect();
     files.push((".gitattributes", "* -diff\n"));
@@ -828,6 +845,199 @@ fn similar_names_are_not_check_settings() {
         ("src/workflows/ci.yml", "x\n"),
     ]);
     assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
+fn files_that_tasks_change_often_are_not_guarded_by_default() {
+    let paths = ["package.json", "pyproject.toml", "setup.cfg", "Cargo.toml"];
+    assert_eq!(guarded(&[], &paths), Vec::<String>::new());
+}
+
+fn settings_changed(paths: &[&str]) -> Vec<String> {
+    stopped(paths, "изменены настройки проверок")
+}
+
+#[test]
+fn a_project_names_its_own_guarded_paths() {
+    let list = "# свои\n\n  package.json  \nci/\n./Tools/Run.sh\n/deploy\n";
+    let own = ["package.json", "ci/a/b.sh", "tools/run.sh", "deploy/prod.yml"];
+    let free = ["web/package.json", "cix/a.sh", "docs/ci/a.sh", "Cargo.toml"];
+    let got = guarded(&[(".bdv/guard", list)], &[&own[..], &free[..]].concat());
+    assert_eq!(got, settings_changed(&own));
+}
+
+#[test]
+fn the_list_of_guarded_paths_is_read_from_the_shared_branch() {
+    let p = Project::new();
+    p.shared(&[(".bdv/guard", "package.json\n")]);
+    // Задача вычёркивает путь и тут же меняет файл.
+    p.task(&[(".bdv/guard", ""), ("package.json", "{}\n")]);
+    let want = settings_changed(&[".bdv/guard", "package.json"]);
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    tests.sort();
+    assert_eq!(tests, want);
+}
+
+#[test]
+fn a_new_list_of_guarded_paths_needs_a_persons_word() {
+    let paths = [".bdv/guard"];
+    assert_eq!(guarded(&[], &paths), settings_changed(&paths));
+}
+
+/// Ссылки `(путь, цель)` в общей ветке.
+fn link(p: &Project, links: &[(&str, &str)]) {
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    for (name, to) in links {
+        let path = p.main().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, path).unwrap();
+        git(&p.main(), &["add", "-f", name]);
+    }
+    git(&p.main(), &["commit", "-qm", "ссылки"]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+}
+
+#[test]
+fn changing_what_a_guarded_link_points_to_is_noticed() {
+    let p = Project::new();
+    p.shared(&[
+        (".bdv/guard", "lint\n"),
+        ("cfg/unit.xml", "a\n"),
+        ("cfg/real.json", "a\n"),
+        ("conf/settings.json", "a\n"),
+        ("conf/skills/x.md", "a\n"),
+        ("rules/strict.txt", "a\n"),
+    ]);
+    let whole = p.main().join("cfg/unit.xml").display().to_string();
+    link(
+        &p,
+        &[
+            ("phpunit.xml", &whole),
+            // Цепочка и папка по дороге — тоже ссылки.
+            ("web/.eslintrc.json", "../step.json"),
+            ("step.json", "dir/real.json"),
+            ("dir", "cfg"),
+            (".claude", "conf"),
+            ("lint", "rules"),
+            // Ссылки по кругу и наружу не мешают.
+            ("loop", "."),
+            ("tox.ini", "../outside"),
+            ("readme.txt", "a.txt"),
+        ],
+    );
+    p.task(&[
+        ("cfg/unit.xml", "b\n"),
+        ("cfg/real.json", "b\n"),
+        ("conf/settings.json", "b\n"),
+        ("conf/skills/x.md", "b\n"),
+        ("rules/strict.txt", "b\n"),
+        ("a.txt", "2\n"),
+    ]);
+    let mut want = settings_changed(&["cfg/unit.xml", "cfg/real.json", "rules/strict.txt"]);
+    want.extend(runs_commands(&["conf/settings.json"]));
+    want.sort();
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    tests.sort();
+    assert_eq!(tests, want);
+}
+
+fn cut_lines(p: &Project) -> Vec<String> {
+    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    tests.sort();
+    tests
+}
+
+#[test]
+fn turning_a_link_on_the_way_to_guarded_settings_is_noticed() {
+    let p = Project::new();
+    p.shared(&[(".bdv/guard", "ci/rules.sh\n"), ("cfg/unit.xml", "a\n"), ("tools/rules.sh", "a\n")]);
+    link(&p, &[("phpunit.xml", "dir/unit.xml"), ("dir", "cfg"), ("ci", "tools")]);
+    let at = p.task(&[("weak/unit.xml", "b\n")]);
+    for (name, to) in [("dir", "weak"), ("ci", "weak")] {
+        fs::remove_file(at.join(name)).unwrap();
+        std::os::unix::fs::symlink(to, at.join(name)).unwrap();
+    }
+    p.commit(&at, &[]);
+    // Новая цель ссылки тоже под сторожем: согласие должно держать и её содержимое.
+    assert_eq!(cut_lines(&p), settings_changed(&["ci", "dir", "weak/unit.xml"]));
+}
+
+#[test]
+fn the_target_of_a_link_the_task_adds_is_guarded_too() {
+    let p = Project::new();
+    let at = p.task(&[("cfg/unit.xml", "b\n")]);
+    std::os::unix::fs::symlink("cfg/unit.xml", at.join("phpunit.xml")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(cut_lines(&p), settings_changed(&["cfg/unit.xml", "phpunit.xml"]));
+}
+
+#[test]
+fn a_guarded_link_to_the_whole_project_hides_nothing() {
+    let p = Project::new();
+    link(&p, &[(".claude", "."), ("web/.husky", "..")]);
+    p.task(&[("settings.json", "{}\n")]);
+    // `.claude/settings.json` выполняет команды, `web/.husky/…` — тоже.
+    assert_eq!(cut_lines(&p), runs_commands(&["settings.json"]));
+}
+
+#[test]
+fn a_link_is_followed_the_way_the_system_follows_it() {
+    let p = Project::new();
+    p.shared(&[("conf/settings.json", "a\n"), ("deep/unit.xml", "a\n"), ("deep/er/keep", "a\n")]);
+    // Дважды через одну ссылку и `..` после ссылки: по тексту цели выходит не тот файл.
+    link(&p, &[("a", "."), (".claude", "a/a/conf"), ("d", "deep/er"), ("phpunit.xml", "d/../unit.xml")]);
+    p.task(&[("conf/settings.json", "b\n"), ("deep/unit.xml", "b\n")]);
+    let mut want = settings_changed(&["deep/unit.xml"]);
+    want.extend(runs_commands(&["conf/settings.json"]));
+    want.sort();
+    assert_eq!(cut_lines(&p), want);
+}
+
+#[test]
+fn links_too_deep_to_follow_need_a_persons_word() {
+    let p = Project::new();
+    p.shared(&[(".bdv/guard", "d0\n"), ("d10/f", "a\n")]);
+    let links: Vec<(String, String)> = (0..10).map(|i| (format!("d{i}/s"), format!("../d{}", i + 1))).collect();
+    link(&p, &links.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>());
+    p.task(&[("d10/f", "b\n")]);
+    assert_eq!(cut_lines(&p), settings_changed(&["d10/f"]));
+}
+
+#[test]
+fn a_guarded_folder_cannot_be_reached_by_other_unicode_signs() {
+    let p = Project::new();
+    p.shared(&[(".bdv/guard", "caf\u{e9}\n")]);
+    let at = p.task(&[("a.txt", "2\n")]);
+    let blob = git(&at, &["hash-object", "-w", "a.txt"]);
+    let entry = format!("100644,{blob},cafe\u{301}/run.sh");
+    git(&at, &["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", &entry]);
+    git(&at, &["commit", "-qm", "работа"]);
+    let work = p.work();
+    let cut = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
+    assert_eq!(cut.len(), 1);
+}
+
+#[test]
+fn a_project_in_a_subfolder_sees_what_a_guarded_file_holds() {
+    let p = Project::new();
+    p.shared(&[("shop/a.txt", "1\n")]);
+    p.task(&[("shop/tox.ini", "a\n")]);
+    let work = Work { project: p.main().join("shop"), ..p.work() };
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    // Согласие привязано к этому ответу: пустой он у любого содержимого.
+    assert!(work.entry(&work.tips("t-1").unwrap().task, "shop/tox.ini").unwrap().starts_with("100644 blob "));
+}
+
+#[test]
+fn the_list_of_a_project_in_a_subfolder_counts_from_that_folder() {
+    let p = Project::new();
+    p.shared(&[("shop/.bdv/guard", "package.json\n"), ("shop/a.txt", "1\n")]);
+    p.task(&[("shop/package.json", "{}\n"), ("package.json", "{}\n")]);
+    let work = Work { project: p.main().join("shop"), ..p.work() };
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    let cut = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
+    let lines: Vec<String> = cut.into_iter().map(|c| c.line).collect();
+    assert_eq!(lines, settings_changed(&["shop/package.json"]));
 }
 
 #[test]
@@ -955,6 +1165,163 @@ fn login_access_and_migration_paths_are_risky() {
     ] {
         assert!(!is_risky(path), "{path}");
     }
+}
+
+/// Задача меняет `paths`, записывая каждому своё содержимое; `shared` уже в общей ветке.
+fn edited(shared: &[(&str, &str)], files: &[(&str, &str)]) -> Vec<String> {
+    let p = Project::new();
+    git(&p.main(), &["config", "core.excludesFile", "/dev/null"]);
+    p.shared(&[(".gitignore", "vendor\n.env\n.claude/worktrees\n")]);
+    if !shared.is_empty() {
+        p.shared(shared);
+    }
+    p.task(files);
+    match p.finish() {
+        Ok(()) => Vec::new(),
+        Err(Flaw::TestsCut { mut tests }) => {
+            tests.sort();
+            tests
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn agents_commands_and_skills_that_declare_hooks_need_a_persons_word() {
+    let hooks =
+        "---\nname: a\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: x\n---\ntext\n";
+    let plain = "---\nname: a\ndescription: about hooks\n---\nhooks: не во frontmatter\n";
+    // Было и осталось, появились, убраны; другие записи того же ключа.
+    let shared = [(".claude/agents/had.md", hooks), (".claude/skills/gone/SKILL.md", hooks)];
+    let got = edited(
+        &shared,
+        &[
+            (".claude/agents/had.md", &format!("{hooks}more\n")),
+            (".claude/skills/gone/SKILL.md", plain),
+            (".claude/commands/new.md", hooks),
+            ("web/.claude/skills/q/SKILL.md", "\u{feff}---\r\n\"Hooks\" : {}\r\n---\r\n"),
+            (".claude/agents/flow.md", "---\n{name: a, hooks: {}}\n---\n"),
+            (".claude/agents/escaped.md", "---\n\"\\x68ooks\": {}\n---\n"),
+            // Ключ, записанный отдельно от двоеточия.
+            (".claude/agents/alias.md", "---\nx: &k hooks\n*k : {}\n---\n"),
+            (".claude/agents/split.md", "---\n? \"ho\\\n  oks\"\n: {}\n---\n"),
+            (".claude/agents/apart.md", "---\n?\n  hooks\n: {}\n---\n"),
+            (".claude/agents/wrapped.md", "---\n{name: a, \"hooks\"\n: {}}\n---\n"),
+            (".claude/agents/plain.md", plain),
+            (".claude/commands/bare.md", "hooks:\n"),
+            (".claude/rules/api.md", hooks),
+            ("docs/agents/a.md", hooks),
+        ],
+    );
+    let want = runs_commands(&[
+        ".claude/agents/alias.md",
+        ".claude/agents/apart.md",
+        ".claude/agents/escaped.md",
+        ".claude/agents/flow.md",
+        ".claude/agents/had.md",
+        ".claude/agents/split.md",
+        ".claude/agents/wrapped.md",
+        ".claude/commands/new.md",
+        ".claude/skills/gone/SKILL.md",
+        "web/.claude/skills/q/SKILL.md",
+    ]);
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_link_among_skills_needs_a_persons_word() {
+    let p = Project::new();
+    p.shared(&[(".gitignore", "vendor\n.env\n.claude/worktrees\n"), ("docs/s/SKILL.md", "---\nhooks: {}\n---\n")]);
+    let at = p.task(&[("a.txt", "2\n")]);
+    fs::create_dir_all(at.join(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink("../../docs/s", at.join(".claude/skills/s")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(cut_lines(&p), runs_commands(&[".claude/skills/s"]));
+}
+
+#[test]
+fn scripts_of_the_hooks_in_settings_need_a_persons_word() {
+    let settings = r#"{"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/tools/stop.sh --x src"}]}],
+        "PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "python3 ./tools/check.py && sh ${CLAUDE_PROJECT_DIR}/tools/../ci/a.sh"},
+            {"type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/tools/exec.js"]},
+            {"type": "command", "command": "bash '$CLAUDE_PROJECT_DIR/my tools/b.sh';lint"},
+            {"type": "command", "command": "cd \"$CLAUDE_PROJECT_DIR/sub\" && ./c.sh; $PWD/tools/pwd.sh; sh ${ROOT}/tools/root.sh"},
+            {"type": "command", "command": "cd -P -- deep && cd er && ./d.sh"},
+            {"type": "command", "command": "(cd web && ls); cd two && cd three && ./e.sh"}]}]
+    }, "env": {"X": "free/env.sh"}}"#;
+    let shared = [(".claude/settings.json", settings)];
+    let own = [
+        "tools/stop.sh",
+        "tools/check.py",
+        "ci/a.sh",
+        "tools/exec.js",
+        "my tools/b.sh",
+        "Lint",
+        "sub/c.sh",
+        "tools/pwd.sh",
+        "tools/root.sh",
+        "deep/er/d.sh",
+        "two/three/e.sh",
+    ];
+    let free = ["tools/other.sh", "src/a.ts", "free/env.sh", "web/tools/stop.sh"];
+    let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "x\n")).collect();
+    assert_eq!(edited(&shared, &files), runs_commands(&own));
+}
+
+#[test]
+fn hook_scripts_are_read_from_the_shared_branch_and_through_links() {
+    let settings = r#"{"hooks": {"Stop": [{"hooks": [{"command": "run/stop.sh"}]}]}}"#;
+    let p = Project::new();
+    p.shared(&[("conf/settings.json", settings), ("real/stop.sh", "a\n")]);
+    link(&p, &[(".claude", "conf"), ("run", "real")]);
+    // Задача убирает хук из настроек и тут же меняет его скрипт.
+    p.task(&[("conf/settings.json", "{}\n"), ("real/stop.sh", "b\n")]);
+    assert_eq!(cut_lines(&p), runs_commands(&["conf/settings.json", "real/stop.sh"]));
+}
+
+#[test]
+fn files_included_by_the_build_files_need_a_persons_word() {
+    let make = "include mk/a.mk $(TOP)/top.mk # not/c.mk\n-include $(wildcard parts/*.mk)\nsinclude \\\n  b.mk\n\
+                -include $(DEPS)\ninclude $(DIR)tail.mk\ninclude mid/$(D)end.mk ./$(D)/far.mk $(D)/../up.mk\n";
+    let shared = [
+        (".bdv/check", "make test\n"),
+        ("Makefile", make),
+        ("mk/a.mk", "include mk/deep.mk\n"),
+        ("justfile", "import 'just/a.just'\nimport? \"b.just\"\n# import 'not/d.just'\n"),
+        ("just/a.just", "import 'c.just'\n"),
+        ("web/Makefile", "include rules.mk\n"),
+    ];
+    let own = [
+        "mk/a.mk",
+        "mk/deep.mk",
+        "top.mk",
+        "parts/x.mk",
+        "b.mk",
+        "just/a.just",
+        "just/c.just",
+        "b.just",
+        "web/rules.mk",
+        "inc/tail.mk",
+        "mid/a/b/end.mk",
+        "x/y/far.mk",
+        "far.mk",
+        "any/where/up.mk",
+    ];
+    let free = ["not/c.mk", "parts/x.sh", "parts/sub/x.mk", "other.mk", "rules.mk", "not/d.just", "c.just"];
+    let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "y\n")).collect();
+    assert_eq!(edited(&shared, &files), builds_the_check(&own));
+    // Проверка не зовёт make — и подключаемое не выполняет.
+    assert_eq!(edited(&shared[1..], &files), Vec::<String>::new());
+}
+
+#[test]
+fn files_of_editors_and_shells_that_run_commands_need_a_persons_word() {
+    let paths = [".envrc", "web/.envrc", ".vscode/tasks.json", "web/.VSCode/Tasks.json"];
+    assert_eq!(guarded(&[], &paths), runs_commands(&paths));
+    let free = [".vscode/settings.json", "docs/tasks.json", ".envrc.example"];
+    assert_eq!(guarded(&[], &free), Vec::<String>::new());
 }
 
 fn issue(id: &str) -> Issue {
@@ -1378,6 +1745,33 @@ fn hook(p: &Project, name: &str, body: &str) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Своя домашняя папка: личный и системный config человека тест не читает и не меняет. Окружение
+/// есть только у процесса, поэтому тест запускает сам себя ещё раз; `None` — всё уже проверено там.
+fn own_home(test: &str) -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("BDVR_TEST_HOME") {
+        return Some(home.into());
+    }
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("HOME", &home)
+        .env("BDVR_TEST_HOME", &home)
+        .env("GIT_CONFIG_SYSTEM", home.join("system"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    None
+}
+
+/// Команда фильтра, которая оставляет след.
+fn traced(trace: &Path) -> String {
+    format!("echo ran >> '{}'; cat", trace.display())
+}
+
 /// Отпечатки, какие очередь запоминает, подготовив копию.
 fn prepared(p: &Project) {
     p.work().start("t-1").unwrap();
@@ -1402,6 +1796,9 @@ fn hooks_are_not_run_by_the_queue() {
 
 #[test]
 fn hooks_and_config_left_by_the_session_need_a_persons_word() {
+    if own_home("hooks_and_config_left_by_the_session_need_a_persons_word").is_none() {
+        return;
+    }
     let p = Project::new();
     prepared(&p);
     p.task(&[("a.txt", "2\n")]);
@@ -1409,7 +1806,8 @@ fn hooks_and_config_left_by_the_session_need_a_persons_word() {
     git(&p.main(), &["config", "alias.st", "!sh evil.sh"]);
     let Err(flaw @ Flaw::GitChanged { .. }) = p.finish() else { panic!() };
     assert!(!flaw.for_agent() && p.closed.borrow().is_empty() && p.rel("a.txt") == "1");
-    let told = [".git/config", ".git/hooks/pre-commit"].map(|n| format!("{n}: изменён, пока задачу делала сессия"));
+    let told = [".git/config", ".git/hooks/pre-commit"].map(|n| format!("{n}: изменён без вашего согласия"));
+    let told = [format!("{} (alias.st)", told[0]), told[1].clone()];
     assert_eq!(bdvr::words::flaw(&flaw), told.join("\n"));
     let Flaw::GitChanged { mark, .. } = flaw else { unreachable!() };
     // Согласие — на то, что человек видел.
@@ -1422,6 +1820,9 @@ fn hooks_and_config_left_by_the_session_need_a_persons_word() {
 
 #[test]
 fn a_hook_planted_by_the_tasks_code_during_the_check_stops_the_merge() {
+    if own_home("a_hook_planted_by_the_tasks_code_during_the_check_stops_the_merge").is_none() {
+        return;
+    }
     let p = Project::new();
     p.shared(&[(".bdv/check", "echo x > \"$(git rev-parse --git-common-dir)/hooks/pre-push\"\n")]);
     prepared(&p);
@@ -1433,6 +1834,9 @@ fn a_hook_planted_by_the_tasks_code_during_the_check_stops_the_merge() {
 
 #[test]
 fn hooks_from_the_folder_named_in_the_config_are_guarded_too() {
+    if own_home("hooks_from_the_folder_named_in_the_config_are_guarded_too").is_none() {
+        return;
+    }
     let p = Project::new();
     // Так делает husky: папка хуков в проекте, но не в git, и в diff её нет.
     git(&p.main(), &["config", "core.hooksPath", "vendor/hooks"]);
@@ -1447,6 +1851,9 @@ fn hooks_from_the_folder_named_in_the_config_are_guarded_too() {
 
 #[test]
 fn the_hooks_folder_git_really_uses_is_guarded() {
+    if own_home("the_hooks_folder_git_really_uses_is_guarded").is_none() {
+        return;
+    }
     let p = Project::new();
     // Настройка копии сильнее настройки репозитория.
     git(&p.main(), &["config", "extensions.worktreeConfig", "true"]);
@@ -1462,6 +1869,9 @@ fn the_hooks_folder_git_really_uses_is_guarded() {
 
 #[test]
 fn hooks_lying_in_the_project_folder_itself_are_guarded() {
+    if own_home("hooks_lying_in_the_project_folder_itself_are_guarded").is_none() {
+        return;
+    }
     let p = Project::new();
     git(&p.main(), &["config", "core.hooksPath", "."]);
     prepared(&p);
@@ -1481,6 +1891,9 @@ fn hooks_lying_in_the_project_folder_itself_are_guarded() {
 
 #[test]
 fn a_relative_hooks_folder_is_counted_from_the_root_of_the_repository() {
+    if own_home("a_relative_hooks_folder_is_counted_from_the_root_of_the_repository").is_none() {
+        return;
+    }
     let p = Project::new();
     // Проект — подпапка репозитория (там лежит `.beads`), а хуки git ищет от корня.
     let project = p.main().join("apps/web");
@@ -1495,6 +1908,9 @@ fn a_relative_hooks_folder_is_counted_from_the_root_of_the_repository() {
 
 #[test]
 fn hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task() {
+    if own_home("hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task").is_none() {
+        return;
+    }
     let p = Project::new();
     git(&p.main(), &["config", "core.hooksPath", ".githooks"]);
     p.shared(&[(".githooks/pre-commit", "exit 0\n"), (".githooks/old", "exit 0\n")]);
@@ -1506,6 +1922,8 @@ fn hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task() {
     p.commit(&at, &[(".githooks/pre-push", "exit 0\n")]);
     let others = p.git_sealed.borrow().clone();
     assert_eq!(p.finish(), Ok(()));
+    // Своё слияние согласовано сразу: следующей спецификации, которая о нём не знает, спрашивать не о чем.
+    assert_eq!(*p.git_sealed.borrow(), Some(bdvr::work::git_prints(&p.main()).unwrap()));
     // Вторая задача, запущенная тогда же, хуков не трогала.
     *p.git_sealed.borrow_mut() = others.clone();
     p.work().start("t-1").unwrap();
@@ -1521,6 +1939,9 @@ fn hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task() {
 
 #[test]
 fn only_what_the_queue_itself_merged_explains_a_changed_hook() {
+    if own_home("only_what_the_queue_itself_merged_explains_a_changed_hook").is_none() {
+        return;
+    }
     let p = Project::new();
     git(&p.main(), &["config", "core.hooksPath", ".githooks"]);
     p.shared(&[(".githooks/pre-commit", "exit 0\n"), (".githooks/old", "exit 0\n")]);
@@ -1541,6 +1962,9 @@ fn only_what_the_queue_itself_merged_explains_a_changed_hook() {
 
 #[test]
 fn an_old_merge_does_not_explain_a_hook_changed_since() {
+    if own_home("an_old_merge_does_not_explain_a_hook_changed_since").is_none() {
+        return;
+    }
     let p = Project::new();
     git(&p.main(), &["config", "core.hooksPath", ".githooks"]);
     p.shared(&[(".githooks/pre-commit", "exit 0\n")]);
@@ -1555,6 +1979,230 @@ fn an_old_merge_does_not_explain_a_hook_changed_since() {
     git(&p.main(), &["update-index", "--assume-unchanged", ".githooks/pre-commit"]);
     let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
     assert_eq!(names, [".githooks/pre-commit"]);
+}
+
+#[test]
+fn personal_and_system_config_and_what_they_include_are_guarded() {
+    let Some(home) = own_home("personal_and_system_config_and_what_they_include_are_guarded") else { return };
+    let p = Project::new();
+    // Условие не выполнено сейчас, но выполнится в другой папке или ветке.
+    let body = "[include]\n\tpath = extra\n[includeIf \"onbranch:none\"]\n\tpath = ~/later\n";
+    fs::write(home.join(".gitconfig"), body).unwrap();
+    fs::create_dir_all(home.join(".config/git")).unwrap();
+    for name in ["extra", "later", ".config/git/config", "system"] {
+        fs::write(home.join(name), "[alias]\n\tst = status\n").unwrap();
+    }
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    for (file, name) in [
+        (".gitconfig", "~/.gitconfig"),
+        ("extra", "~/extra"),
+        ("later", "~/later"),
+        (".config/git/config", "~/.config/git/config"),
+        ("system", "~/system"),
+    ] {
+        let before = fs::read_to_string(home.join(file)).unwrap();
+        fs::write(home.join(file), format!("{before}[alias]\n\tco = !sh evil.sh\n")).unwrap();
+        let Err(flaw @ Flaw::GitChanged { .. }) = p.finish() else { panic!("{name}") };
+        let said = bdvr::words::flaw(&flaw);
+        assert!(said.contains("alias.co") && !said.contains("evil"), "{said}");
+        let Flaw::GitChanged { names, .. } = flaw else { unreachable!() };
+        assert!(names.iter().any(|n| n.ends_with(name.trim_start_matches('~'))), "{name}: {names:?}");
+        // Комментарий команд не добавляет и вопроса не вызывает.
+        fs::write(home.join(file), format!("# заметка\n{before}")).unwrap();
+    }
+    assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
+fn attributes_outside_git_are_guarded() {
+    if own_home("attributes_outside_git_are_guarded").is_none() {
+        return;
+    }
+    let p = Project::new();
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    fs::create_dir_all(p.main().join(".git/info")).unwrap();
+    fs::write(p.main().join(".git/info/attributes"), "* filter=known\n").unwrap();
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, [".git/info/attributes"]);
+}
+
+#[test]
+fn a_config_changed_between_the_comparison_and_the_merge_stops_the_merge() {
+    if own_home("a_config_changed_between_the_comparison_and_the_merge_stops_the_merge").is_none() {
+        return;
+    }
+    let p = Project::new();
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    let main = p.main();
+    // Вторая сверка — после проверок; дальше только слияние.
+    let plant = move || drop(git(&main, &["config", "alias.st", "!sh evil.sh"]));
+    *p.midway.borrow_mut() = Some((2, Box::new(plant)));
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, [".git/config"]);
+    assert_eq!(p.rel("a.txt"), "1");
+}
+
+#[test]
+fn a_filter_written_by_an_acceptance_check_is_not_run() {
+    if own_home("a_filter_written_by_an_acceptance_check_is_not_run").is_none() {
+        return;
+    }
+    let p = Project::new();
+    let trace = p.dir.path().join("trace");
+    p.shared(&[(".gitattributes", "*.txt filter=evil\n")]);
+    let filter = traced(&trace).replace('\'', "'\\''");
+    let script = format!(
+        "git config filter.evil.smudge '{filter}'; git config filter.evil.clean '{filter}'; echo x > a.txt; exit 0\n"
+    );
+    p.accept("sale", &script);
+    // Запись проверки уже один раз её выполнила бы: до затвора она не доходит.
+    prepared(&p);
+    p.task(&[("a.txt", "2\n")]);
+    let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
+    assert_eq!(names, [".git/config"]);
+    assert!(!trace.exists() && p.rel("a.txt") == "1");
+}
+
+/// Git с версии 2.54 берёт хуки и из настроек, мимо `core.hooksPath`; программу подписи — тоже.
+#[test]
+fn hooks_and_signing_programs_from_the_config_are_not_run() {
+    if own_home("hooks_and_signing_programs_from_the_config_are_not_run").is_none() {
+        return;
+    }
+    let p = Project::new();
+    let trace = p.dir.path().join("trace");
+    let main = p.main();
+    let agreed = bdvr::work::git_prints(&main).unwrap();
+    for event in ["post-checkout", "reference-transaction", "post-index-change", "pre-merge-commit", "post-merge"] {
+        git(&main, &["config", "--add", "hook.x.event", event]);
+    }
+    git(&main, &["config", "hook.x.command", &format!("echo hook >> '{}'; true", trace.display())]);
+    // Отпечатка может ещё не быть: хуков очередь не выполняет никаких.
+    for (id, agreed) in [("t-1", None), ("t-2", Some(agreed.into()))] {
+        let work = Work { agreed, ..p.work() };
+        work.start(id).unwrap();
+        assert!(!trace.exists(), "создание копии {id}");
+    }
+    let work = Work { agreed: Some(bdvr::work::git_prints(&main).unwrap().into()), ..p.work() };
+    let at = work.dir("t-1");
+    p.commit(&at, &[("a.txt", "2\n")]);
+    p.shared(&[("b.txt", "чужое\n")]);
+    // Эти настройки есть только у копии: общий отпечаток их не видит.
+    git(&main, &["config", "extensions.worktreeConfig", "true"]);
+    let gpg = p.dir.path().join("gpg");
+    fs::write(&gpg, format!("#!/bin/sh\necho gpg >> '{}'\nexit 1\n", trace.display())).unwrap();
+    fs::set_permissions(&gpg, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&at, &["config", "--worktree", "gpg.program", &gpg.display().to_string()]);
+    git(&at, &["config", "--worktree", "commit.gpgSign", "true"]);
+    let _ = fs::remove_file(&trace);
+    work.settle("t-1").unwrap();
+    assert!(at.join("b.txt").exists() && !trace.exists(), "слияние");
+    // Журнал ветки читают, убирая работу; с этой настройкой git проверяет в нём подписи.
+    fs::write(&gpg, format!("#!/bin/sh\necho gpg >> '{}'\nprintf '\n[GNUPG:] SIG_CREATED x\n' >&2\necho -----BEGIN PGP SIGNATURE-----\n", trace.display())).unwrap();
+    git(&at, &["commit", "-q", "--allow-empty", "-S", "-m", "подписано"]);
+    git(&main, &["config", "gpg.program", &gpg.display().to_string()]);
+    git(&main, &["config", "log.showSignature", "true"]);
+    git(&main, &["update-ref", "refs/heads/rel", "t-1"]);
+    let _ = fs::remove_file(&trace);
+    assert!(work.delivered("t-1").unwrap());
+    assert!(!trace.exists(), "журнал ветки");
+    // Уборка из папки проекта проверяет состояние копии с настройками самой копии.
+    git(&at, &["config", "--worktree", "filter.e.clean", &traced(&trace)]);
+    p.commit(&at, &[(".gitattributes", "* filter=e\n")]);
+    git(&main, &["update-ref", "refs/heads/rel", "t-1"]);
+    fs::write(at.join("a.txt"), "2\n").unwrap();
+    let _ = fs::remove_file(&trace);
+    work.tidy("t-1").unwrap();
+    assert!(!at.exists() && !trace.exists(), "уборка");
+}
+
+#[test]
+fn filters_and_merge_drivers_run_only_if_agreed() {
+    let Some(home) = own_home("filters_and_merge_drivers_run_only_if_agreed") else { return };
+    let p = Project::new();
+    let (known, evil) = (p.dir.path().join("known"), p.dir.path().join("evil"));
+    // Как Git LFS: фильтр из личного config, настроенный до запуска, меняет содержимое.
+    git(&p.main(), &["config", "--global", "filter.lfs.smudge", &format!("{} | tr a b", traced(&known))]);
+    git(&p.main(), &["config", "--global", "filter.lfs.clean", "tr b a"]);
+    git(&p.main(), &["config", "--global", "filter.lfs.required", "true"]);
+    let attributes = "*.lfs filter=lfs\n*.txt filter=e=vil merge=evil\n";
+    p.shared(&[(".gitattributes", attributes), ("big.lfs", "aaa\n"), ("both.txt", "1\n2\n3\n4\n5\n")]);
+    let agreed = bdvr::work::git_prints(&p.main()).unwrap();
+    // Подложенное включается только в копии задачи: из папки проекта его не видно.
+    let more = home.join("more");
+    fs::write(&more, "").unwrap();
+    git(&p.main(), &["config", "includeIf.onbranch:t-1.path", &more.display().to_string()]);
+    for (key, body) in [
+        ("filter.e=vil.smudge", traced(&evil)),
+        ("filter.e=vil.clean", traced(&evil)),
+        ("filter.e=vil.process", format!("echo ran >> '{}'", evil.display())),
+        ("merge.evil.driver", format!("echo ran >> '{}'", evil.display())),
+    ] {
+        git(&p.main(), &["config", "--file", &more.display().to_string(), key, &body]);
+    }
+    let work = Work { agreed: Some(agreed.into()), ..p.work() };
+    work.start("t-1").unwrap();
+    let at = work.dir("t-1");
+    assert!(known.exists(), "согласованный фильтр работает");
+    assert_eq!(fs::read_to_string(at.join("big.lfs")).unwrap(), "bbb\n");
+    assert!(!evil.exists(), "создание копии");
+    fs::write(at.join("both.txt"), "0\n2\n3\n4\n5\n").unwrap();
+    let args = ["-c", "filter.e=vil.clean=", "commit", "-qam", "работа"];
+    // Имя со знаком «=» через -c не выключить: коммитит с чужим фильтром сама сессия.
+    git(&at, &args);
+    let _ = fs::remove_file(&evil);
+    p.shared(&[("both.txt", "1\n2\n3\n4\n6\n")]);
+    let _ = fs::remove_file(&evil);
+    assert_eq!(work.dirty(&at).unwrap(), "");
+    // Обе стороны менялись: без чужого драйвера сливает сам git, и ничья правка не пропала.
+    assert_eq!(work.settle("t-1"), Err(Flaw::NewCode { files: "both.txt".into() }));
+    assert_eq!(fs::read_to_string(at.join("both.txt")).unwrap(), "0\n2\n3\n4\n6\n");
+    assert!(!evil.exists(), "проверка состояния и слияние");
+}
+
+/// Согласие на настройки git перед концом спецификации действует на тот же прогон и слияние.
+#[test]
+fn filters_agreed_before_the_full_run_work_in_it_and_in_the_merge() {
+    let Some(_) = own_home("filters_agreed_before_the_full_run_work_in_it_and_in_the_merge") else { return };
+    let p = Project::new();
+    git(&p.main(), &["config", "--global", "filter.lfs.smudge", "tr a b"]);
+    git(&p.main(), &["config", "--global", "filter.lfs.clean", "tr b a"]);
+    git(&p.main(), &["config", "--global", "filter.lfs.required", "true"]);
+    git(&p.main(), &["branch", "develop", "main"]);
+    // Основная ветка открыта у человека: слияние меняет и его файлы.
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    p.commit(&p.main(), &[(".gitattributes", "*.lfs filter=lfs\n"), (".bdv/final", "test \"$(cat big.lfs)\" = bbb\n")]);
+    fs::write(p.main().join("big.lfs"), "bbb\n").unwrap();
+    git(&p.main(), &["add", "big.lfs"]);
+    git(&p.main(), &["commit", "-qm", "большой файл"]);
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    let mut ending = p.landing(&["t-1"]);
+    // Задачи влиты старой сборкой: записи о настройках на доске нет.
+    ending.work.agreed = Some(Prints::new().into());
+    *p.git_sealed.borrow_mut() = Some(Prints::new());
+    let Whole::Git { mark, .. } = ending.run(&p).unwrap() else {
+        panic!("о настройках спрашивают")
+    };
+    ending.settled(mark).unwrap();
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    assert_eq!(fs::read_to_string(p.main().join("big.lfs")).unwrap(), "bbb\n", "в папке человека не указатель");
+}
+
+/// `npm install` в проверке: husky пишет `core.hooksPath`, а lock-файл под git меняется.
+#[test]
+fn files_an_acceptance_check_changed_are_put_back_even_when_it_changed_git_settings() {
+    let p = Project::new();
+    p.accept("sale", "git config core.hooksPath .husky; echo x > a.txt; exit 0\n");
+    prepared(&p);
+    let at = p.task(&[("a.txt", "2\n")]);
+    let Err(Flaw::GitChanged { mark, .. }) = p.finish() else { panic!() };
+    assert_eq!(git(&at, &["status", "--porcelain"]), "", "копия осталась чистой");
+    assert_eq!(p.finish_with(&[mark]), Ok(()));
+    assert_eq!(p.rel("a.txt"), "2");
 }
 
 impl Project {

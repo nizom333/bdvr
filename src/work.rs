@@ -1,17 +1,21 @@
 //! Ветка и рабочая копия задачи: создать, довести до общей ветки, убрать за собой. Всё, что
 //! здесь делает git, раньше делали сессии — за токены и с ошибками.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::accept::{self, Prints};
 use crate::finish::{self, Flaw};
+use crate::guard::{self, Pair};
 use crate::proc::{self, Cmd, Done};
 use crate::rules;
 use crate::study::is_test;
@@ -76,6 +80,9 @@ pub struct Work {
     pub into: String,
     /// Основная ветка: от неё начинается общая и в неё же вливается готовая. `None` — такой нет.
     pub base: Option<String>,
+    /// Настройки git, с которыми согласился человек (`git_prints`): фильтры и драйверы слияния не
+    /// из них команды очереди не выполняют. `None` — отпечатка ещё не снимали.
+    pub agreed: Option<Arc<Prints>>,
 }
 
 /// Коммиты задачи и общей ветки: сливается ровно то, что проверено, даже если ветки сдвинут.
@@ -236,20 +243,24 @@ impl Work {
 
     /// Что лежит по пути в этом коммите: права и отпечаток содержимого; пусто — файла нет.
     pub fn entry(&self, tip: &str, path: &str) -> Result<String> {
-        self.git(&self.project, &["--literal-pathspecs", "ls-tree", tip, "--", path])
+        self.git(&self.project, &["--literal-pathspecs", "ls-tree", "--full-tree", tip, "--", path])
     }
 
     /// Какие тесты задача удалила или пропустила и какие настройки проверок изменила; пусто — ничего.
     pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<Cut>> {
         let range = format!("{}..{}", tips.into, tips.task);
         let mut cut = Vec::new();
-        let builds = self.builds(&tips.into)?;
+        let watch = self.watch(tips)?;
         for (kind, old, new) in &self.changed(&range)? {
             // Строка без подробностей: согласие сверяется по ней целиком.
             // Обе стороны переименования: git сам решает, что на что похоже, и может выдать новый файл
             // настроек за переезд того, на чей уход человек уже согласился.
             for path in [Some(old), (new != old).then_some(new)].into_iter().flatten() {
-                if let Some(line) = guarded(path, builds) {
+                let mut line = watch.line(path);
+                if line.is_none() && watch.names(path).0.iter().any(|n| among_skills(n)) && self.hooked(tips, path)? {
+                    line = Some(words::hook_changed(path));
+                }
+                if let Some(line) = line {
                     cut.push(Cut { line, settings: Some(path.clone()) });
                 }
             }
@@ -289,6 +300,132 @@ impl Work {
             }
         }
         Ok(cut)
+    }
+
+    /// Что под сторожем по общей ветке: копия задачи убрала бы из списка свой же файл. Ссылки — из
+    /// обеих веток: лишняя только добавляет файлу имя, а без новых согласие не держало бы их цель.
+    fn watch(&self, tips: &Tips) -> Result<Watch> {
+        let tip = tips.into.as_str();
+        let prefix = self.git(&self.project, &["rev-parse", "--show-prefix"])?;
+        let prefix = prefix.trim_end_matches('\n');
+        let list = self.find(tip, GUARD)?.unwrap_or_default();
+        let own = list
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.trim_start_matches("./").trim_matches('/'))
+            .filter(|line| !line.is_empty())
+            .map(|line| fold(&format!("{prefix}{line}")))
+            .collect();
+        let files = self.files(tip)?;
+        let mut links = self.links(&files)?;
+        links.extend(self.links(&self.files(&tips.task)?)?);
+        let mut watch = Watch { builds: self.builds(tip)?, own, links, scripts: Vec::new(), included: Vec::new() };
+        // Под всеми именами: настройки и файл сборки читаются и через ссылку.
+        let named: Vec<(Vec<String>, &str)> =
+            files.iter().filter(|f| f.mode != "120000").map(|f| (watch.names(&f.path).0, f.id.as_str())).collect();
+        watch.scripts = self.scripts(prefix, &named)?;
+        if watch.builds {
+            watch.included = self.included(&named)?;
+        }
+        Ok(watch)
+    }
+
+    /// Всё, что лежит в коммите.
+    fn files(&self, tip: &str) -> Result<Vec<File>> {
+        let list = self.git(&self.project, &["ls-tree", "-r", "-z", "--full-tree", tip])?;
+        let file = |entry: &str| {
+            let (head, path) = entry.split_once('\t')?;
+            let mut head = head.split(' ');
+            let (mode, id) = (head.next()?, head.nth(1)?);
+            Some(File { mode: mode.to_owned(), id: id.to_owned(), path: path.to_owned() })
+        };
+        Ok(list.split('\0').filter_map(file).collect())
+    }
+
+    fn blob(&self, id: &str) -> Result<String> {
+        self.git(&self.project, &["cat-file", "blob", id])
+    }
+
+    /// Ссылки коммита и то, куда они ведут.
+    fn links(&self, files: &[File]) -> Result<Vec<Link>> {
+        let root = self.root()?;
+        let mut targets = BTreeMap::new();
+        for file in files.iter().filter(|f| f.mode == "120000") {
+            targets.insert(fold(&file.path), self.blob(&file.id)?);
+        }
+        Ok(targets.keys().map(|path| follow(&root, path, &targets)).collect())
+    }
+
+    /// Пути, которые называют команды хуков из `.claude/settings.json` проекта. Есть ли там файл, не
+    /// проверяется: появится — хук его выполнит.
+    fn scripts(&self, prefix: &str, named: &[(Vec<String>, &str)]) -> Result<Vec<String>> {
+        let settings = fold(&format!("{prefix}.claude/settings.json"));
+        let Some((_, id)) = named.iter().find(|(names, _)| names.contains(&settings)) else {
+            return Ok(Vec::new());
+        };
+        let Ok(json) = serde_json::from_str::<Value>(&self.blob(id)?) else { return Ok(Vec::new()) };
+        let mut commands = Vec::new();
+        hook_commands(&json["hooks"], false, &mut commands);
+        let root = format!("{}/", self.root()?.display());
+        let mut all = BTreeSet::new();
+        for word in commands.iter().flat_map(|c| command_words(c)) {
+            // Путь от корня диска внутри проекта уже называет всё от корня репозитория.
+            let path = match word.strip_prefix(&root) {
+                Some(inner) => tidy_path(inner),
+                None => tidy_path(&format!("{prefix}{}", word.trim_start_matches('/'))),
+            };
+            all.extend(path.map(|p| fold(&p)));
+        }
+        Ok(all.into_iter().collect())
+    }
+
+    /// Шаблоны путей, которые `Makefile` и `justfile` подключают, и они сами подключают дальше.
+    fn included(&self, named: &[(Vec<String>, &str)]) -> Result<Vec<String>> {
+        // Файл, его blob и папка, от которой считаются пути внутри.
+        let mut ahead = Vec::new();
+        for (names, id) in named {
+            for name in names {
+                if let Some(just) = build_file(name) {
+                    ahead.push((*id, folder(name).to_owned(), just));
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let mut all = BTreeSet::new();
+        while let Some((id, base, just)) = ahead.pop() {
+            if !seen.insert((id, base.clone(), just)) {
+                continue;
+            }
+            let body = self.blob(id)?;
+            let found = if just { just_imports(&body) } else { make_includes(&body) };
+            for pattern in found.iter().filter_map(|word| pattern(&base, word)) {
+                for (names, id) in named {
+                    if let Some(name) = names.iter().find(|n| matches(&pattern, n)) {
+                        // `just` считает путь от файла, который подключает, `make` — от своей папки.
+                        let next = if just { folder(name).to_owned() } else { base.clone() };
+                        ahead.push((*id, next, just));
+                    }
+                }
+                all.insert(pattern);
+            }
+        }
+        Ok(all.into_iter().collect())
+    }
+
+    /// Объявляет ли файл из папок Claude Code хуки — в общей ветке или в задаче. Ссылка на его месте
+    /// тоже считается: что за ней окажется, по изменениям не видно.
+    fn hooked(&self, tips: &Tips, path: &str) -> Result<bool> {
+        for tip in [&tips.into, &tips.task] {
+            let entry = self.entry(tip, path)?;
+            let mut head = entry.split_whitespace();
+            match (head.next(), head.next(), head.next()) {
+                (Some("120000"), _, _) => return Ok(true),
+                (_, Some("blob"), Some(id)) if declares_hooks(&self.blob(id)?) => return Ok(true),
+                _ => {}
+            }
+        }
+        Ok(false)
     }
 
     /// Идёт ли проверка проекта через `make` или `just`. Читается общая ветка: выполняется она.
@@ -336,7 +473,6 @@ impl Work {
     /// Папка перед ним не сверяется: diff называет пути от корня репозитория, а одно имя папки
     /// macOS принимает в разных формах Unicode. Лишний раз позвать человека не страшно.
     pub fn touches(&self, tips: &Tips, path: &str) -> Result<bool> {
-        let fold = |name: &str| name.to_uppercase().to_lowercase();
         let (wanted, nested) = (fold(path), fold(&format!("/{path}")));
         let hit = |name: &str| {
             let name = fold(name);
@@ -451,16 +587,17 @@ impl Work {
     }
 
     /// Двигает общую ветку на работу задачи. `false` — её сдвинул кто-то другой: проверить заново.
-    pub fn forward(&self, tips: &Tips) -> Result<bool, Flaw> {
-        self.advance(&self.into, tips)
+    /// `sure` — последняя сверка перед самой командой, которая двигает ветку.
+    pub fn forward(&self, tips: &Tips, sure: Sure) -> Result<bool, Flaw> {
+        self.advance(&self.into, tips, sure)
     }
 
     /// Двигает основную ветку на готовое из `joined`. `false` — её сдвинули: проверить заново.
-    pub fn land(&self, base: &str, tips: &Tips) -> Result<bool, Flaw> {
-        self.advance(base, tips)
+    pub fn land(&self, base: &str, tips: &Tips, sure: Sure) -> Result<bool, Flaw> {
+        self.advance(base, tips, sure)
     }
 
-    fn advance(&self, branch: &str, tips: &Tips) -> Result<bool, Flaw> {
+    fn advance(&self, branch: &str, tips: &Tips, sure: Sure) -> Result<bool, Flaw> {
         let open = self.trees()?.into_iter().find(|t| t.branch.as_deref() == Some(branch)).map(|t| t.path);
         let moved = |work: &Self| work.commit(branch).map(|now| now != tips.into);
         // Без кода ветки работа стёрла бы то, что влили другие.
@@ -468,6 +605,7 @@ impl Work {
         if !whole || moved(self)? {
             return Ok(false);
         }
+        sure()?;
         let Some(open) = open else {
             let name = format!("refs/heads/{branch}");
             let done = self.raw(&self.project, &["update-ref", "-m", "bdvr", &name, &tips.task, &tips.into])?;
@@ -488,6 +626,11 @@ impl Work {
             _ if moved(self)? => Ok(false),
             _ => Err(Flaw::Failed { error: reason(&done) }),
         }
+    }
+
+    /// Возвращает файлам под git в этой папке содержимое индекса.
+    pub fn restore(&self, at: &Path) -> Result<()> {
+        self.git(at, &["checkout", "--", "."]).map(drop)
     }
 
     /// Убирает копию и ветку задачи, код которой уже в общей ветке. Несохранённое git удалить не даст.
@@ -649,7 +792,7 @@ impl Work {
     /// `core.hooksPath`, каким его видит git человека: без того, чем очередь сама выключает хуки.
     fn hooks_path(&self) -> Result<Option<String>> {
         let args = ["config", "--includes", "--type=path", "--get", "core.hooksPath"];
-        let done = self.exec(&self.project, &args)?;
+        let done = self.exec(&self.project, &args, BTreeMap::new())?;
         match done.code {
             Some(0) => Ok(Some(done.out.trim_end_matches('\n').to_owned())),
             Some(1) => Ok(None),
@@ -666,7 +809,8 @@ impl Work {
     /// проверки и есть в diff. Вершине общей ветки верить нельзя: сессия может сдвинуть её сама.
     /// `name` — имя из `git_prints`, `ranges` — влитое очередью, от старого к новому.
     pub fn merged(&self, name: &str, ranges: &[Range]) -> Result<bool> {
-        if name.starts_with(".git/") || name == "core.hooksPath" {
+        // «~/…» — личный файл, даже если в проекте есть папка с именем «~».
+        if name.starts_with(".git/") || name.starts_with("~/") || name == "core.hooksPath" {
             return Ok(false);
         }
         let root = self.root()?;
@@ -719,17 +863,88 @@ impl Work {
     }
 
     fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
-        self.exec(at, &[&INERT, args].concat())
+        self.exec(at, &[&INERT, args].concat(), self.muted(at, args[0])?)
+    }
+
+    /// Окружение, которое выключает хуки из настроек и команды, на которые человек не соглашался.
+    fn muted(&self, at: &Path, command: &str) -> Result<BTreeMap<String, String>> {
+        if PLAIN.contains(&command) {
+            return Ok(BTreeMap::new());
+        }
+        // Настройки зависят от папки и открытой в ней ветки: `includeIf`, `config.worktree`.
+        let args = [&INERT[..], &["config", "--list", "-z", "--includes"]].concat();
+        let done = self.exec(at, &args, BTreeMap::new())?;
+        ensure!(done.code == Some(0), "git config: {}", reason(&done));
+        let mut now = guard::pairs(&done.out);
+        // Настройки копии действуют при её уборке, а отсюда не видны; у новой копии своя и ветка.
+        if command == "worktree" {
+            now.extend(self.configs(true)?.into_iter().filter_map(|c| c.pairs).flatten());
+        }
+        let given = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+        Ok(guard::env(guard::muted(&now, self.agreed.as_deref()), given))
+    }
+
+    /// Все файлы настроек git, которые действуют в проекте, и всё, что они подключают, — при любом
+    /// условии `includeIf`: в другой папке или ветке оно выполнится.
+    /// `copies` — вместе с собственными настройками рабочих копий.
+    fn configs(&self, copies: bool) -> Result<Vec<Config>> {
+        let common = self.common()?;
+        let own: Vec<PathBuf> = match fs::read_dir(common.join("worktrees")) {
+            Ok(dir) if copies => dir.flatten().map(|d| d.path().join("config.worktree")).collect(),
+            _ => Vec::new(),
+        };
+        let args = ["config", "--list", "-z", "--includes", "--show-scope", "--show-origin"];
+        let outside = guard::origins(&self.git(&self.project, &args)?);
+        let mut queue: Vec<(PathBuf, Option<String>)> = ["config", "config.worktree"]
+            .map(|name| (common.join(name), Some(format!(".git/{name}"))))
+            .into_iter()
+            .chain(outside.into_iter().map(|file| (file.into(), None)))
+            .chain(own.into_iter().map(|file| (file, None)))
+            .collect();
+        queue.reverse();
+        let names = Names { root: self.root().ok(), common: common.canonicalize().ok(), home: std::env::home_dir() };
+        let (mut seen, mut all) = (BTreeSet::new(), Vec::new());
+        while let Some((path, name)) = queue.pop() {
+            let Ok(real) = path.canonicalize() else { continue };
+            if !real.is_file() || !seen.insert(real.clone()) {
+                continue;
+            }
+            let name = name.unwrap_or_else(|| names.of(&path, &real));
+            let file = path.display().to_string();
+            let done = self.raw(&self.project, &["config", "--file", &file, "--list", "-z"])?;
+            // Файл, который не разобрать, сверяется целиком.
+            let pairs = (done.code == Some(0)).then(|| guard::pairs(&done.out));
+            if pairs.as_ref().is_some_and(|p| guard::includes(p)) {
+                // «~» в пути раскрывает сам git.
+                let args =
+                    ["config", "--file", &file, "--type=path", "-z", "--get-regexp", r"^include(if\..*)?\.path$"];
+                let near = path.parent().unwrap_or(Path::new("/"));
+                for (_, to) in guard::pairs(&self.git(&self.project, &args)?).into_iter().rev() {
+                    queue.extend(to.map(|to| (near.join(to), None)));
+                }
+            }
+            all.push(Config { name, path, pairs });
+        }
+        Ok(all)
+    }
+
+    /// Папка `.git`, общая для всех копий.
+    fn common(&self) -> Result<PathBuf> {
+        Ok(self.project.join(self.git(&self.project, &["rev-parse", "--git-common-dir"])?.trim_end()))
     }
 
     /// git как есть: с хуками и настройками человека.
-    fn exec(&self, at: &Path, args: &[&str]) -> Result<Done> {
+    fn exec(&self, at: &Path, args: &[&str], own: BTreeMap<String, String>) -> Result<Done> {
         let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
         proc::output(&Cmd {
             program: "git".into(),
             args: args.iter().map(ToString::to_string).collect(),
             only: None,
-            env: quiet.iter().map(|(k, v)| ((*k).into(), Some((*v).into()))).collect(),
+            env: quiet
+                .iter()
+                .map(|(k, v)| ((*k).into(), Some((*v).into())))
+                .chain(own.into_iter().map(|(k, v)| (k, Some(v.into()))))
+                .collect(),
             dir: at.to_owned(),
             timeout: Duration::from_secs(300),
         })
@@ -738,16 +953,64 @@ impl Work {
 
 /// Флаги для каждого вызова git самой программой. Папка `.git/hooks` общая для всех копий и не
 /// попадает ни в один diff: положенное туда сессией выполнила бы сама очередь. `core.fsmonitor` из
-/// `.git/config` — такая же команда, её запускает даже `git ls-files`.
-pub(crate) const INERT: [&str; 4] = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+/// `.git/config` — такая же команда, её запускает даже `git ls-files`. С `log.showSignature` чтение
+/// журнала ветки запускало бы программу подписи.
+pub(crate) const INERT: [&str; 6] =
+    ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"];
+
+/// Команды, которые только читают репозиторий: ни хуков, ни фильтров они не запускают, и узнавать
+/// о них перед каждой незачем. `branch` и `update-ref` запускают `reference-transaction`.
+const PLAIN: [&str; 9] =
+    ["rev-parse", "ls-tree", "cat-file", "show-ref", "merge-base", "config", "reflog", "commit-tree", "ls-files"];
+
+/// Последнее слово перед тем, как сдвинуть ветку; ошибка — не двигать.
+pub type Sure<'a> = &'a dyn Fn() -> Result<(), Flaw>;
+
+/// Файл настроек git; `pairs: None` — git его не разобрал.
+struct Config {
+    name: String,
+    path: PathBuf,
+    pairs: Option<Vec<Pair>>,
+}
+
+/// Как назвать файл настроек человеку.
+struct Names {
+    root: Option<PathBuf>,
+    common: Option<PathBuf>,
+    home: Option<PathBuf>,
+}
+
+impl Names {
+    fn of(&self, path: &Path, real: &Path) -> String {
+        let under = |dir: &Option<PathBuf>| Some(real.strip_prefix(dir.as_ref()?).ok()?.display().to_string());
+        if let Some(inner) = under(&self.common) {
+            return format!(".git/{inner}");
+        }
+        // Файл проекта могло изменить и слияние очереди: `Work::merged` узнаёт его по такому имени.
+        if let Some(inner) = under(&self.root).filter(|inner| !inner.starts_with('~')) {
+            return inner;
+        }
+        let home = self.home.as_ref();
+        let own =
+            home.and_then(|h| path.strip_prefix(h).ok().or_else(|| real.strip_prefix(h.canonicalize().ok()?).ok()));
+        own.map_or_else(|| path.display().to_string(), |inner| format!("~/{}", inner.display()))
+    }
+}
 
 /// Отпечатки того, что git выполняет на компьютере человека и чего нет ни в одном diff: файлов
-/// `.git/hooks` и `.git/config` основного репозитория, а ещё папки из `core.hooksPath`.
+/// `.git/hooks`, папки из `core.hooksPath`, `.git/info/attributes` и всех настроек git — самого
+/// репозитория, личных, системных и подключённых ими.
 pub fn git_prints(project: &Path) -> Result<Prints> {
-    let work = Work { project: project.to_owned(), into: String::new(), base: None };
-    let common = project.join(work.git(project, &["rev-parse", "--git-common-dir"])?.trim_end());
+    let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None };
+    let common = work.common()?;
     let mut prints = Prints::new();
-    for name in ["config", "config.worktree", "hooks"] {
+    for config in work.configs(false)? {
+        match config.pairs {
+            Some(pairs) => drop(prints.insert(config.name, guard::print(&pairs))),
+            None => stamp(&config.path, &config.name, true, &mut prints)?,
+        }
+    }
+    for name in ["hooks", "info/attributes"] {
         stamp(&common.join(name), &format!(".git/{name}"), true, &mut prints)?;
     }
     if let Some(dir) = work.hooks_path()? {
@@ -841,29 +1104,163 @@ pub fn is_risky(path: &str) -> bool {
         || folders.split('/').any(|f| ["migrations", "migration", "migrate"].contains(&f))
 }
 
-/// Строка для человека, если правку этого файла принимает только он; `builds` — проверка проекта
-/// идёт через файл сборки.
-fn guarded(path: &str, builds: bool) -> Option<String> {
-    // Без учёта регистра: на macOS `PHPUnit.xml` читается как `phpunit.xml`.
-    let lower = path.to_uppercase().to_lowercase();
-    if is_settings(&lower) {
-        Some(words::check_settings_changed(path))
-    } else if runs_commands(&lower) {
-        Some(words::hook_changed(path))
-    } else {
-        let name = lower.rsplit('/').next().unwrap_or_default();
-        let build = ["makefile", "gnumakefile", "justfile", ".justfile"].contains(&name);
-        (builds && build).then(|| words::build_changed(path))
+/// Без учёта регистра и формы Unicode: на macOS `PHPUnit.xml` читается как `phpunit.xml`, а «é» из
+/// одного знака и из двух — одно имя.
+fn fold(name: &str) -> String {
+    name.to_uppercase().to_lowercase().nfc().collect()
+}
+
+/// Сам путь или то, что лежит в нём.
+fn under(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+struct File {
+    mode: String,
+    id: String,
+    path: String,
+}
+
+struct Link {
+    path: String,
+    /// Куда она ведёт внутри проекта; пусто — на весь проект, `None` — наружу или никуда.
+    to: Option<String>,
+    /// Пути проекта, пройденные по дороге: замена любого из них меняет то, что открывает ссылка.
+    via: Vec<String>,
+}
+
+/// Разбирает ссылку `path` по частям, как система: ссылка на пути раскрывается раньше, чем следующее
+/// за ней `..`. `targets` — все ссылки того же коммита.
+fn follow(root: &Path, path: &str, targets: &BTreeMap<String, String>) -> Link {
+    let parts = |text: &str| text.split('/').filter(|p| !p.is_empty() && *p != ".").map(str::to_owned).collect();
+    let root: Vec<String> = parts(&fold(&root.to_string_lossy()));
+    // Путь собирается от корня диска: `..` может выйти из проекта и вернуться.
+    let inside = |at: &[String]| at.strip_prefix(&root[..]).map(|inner| inner.join("/"));
+    let folder: Vec<String> = parts(path.rsplit_once('/').map_or("", |(folder, _)| folder));
+    let mut at = [root.clone(), folder].concat();
+    let mut ahead = VecDeque::new();
+    let mut via = Vec::new();
+    let mut next = targets.get(path);
+    let mut hops = 0;
+    loop {
+        if let Some(to) = next.take() {
+            // Столько же раскрывает Linux (MAXSYMLINKS), macOS — меньше: дальше файл не открыть.
+            hops += 1;
+            if hops > 40 {
+                return Link { path: path.to_owned(), to: None, via };
+            }
+            if to.starts_with('/') {
+                at.clear();
+            }
+            let to: Vec<String> = parts(&fold(to));
+            to.into_iter().rev().for_each(|part| ahead.push_front(part));
+        }
+        let Some(part) = ahead.pop_front() else { break };
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        at.push(part);
+        if let Some(inner) = inside(&at) {
+            next = targets.get(&inner);
+            if next.is_some() {
+                at.pop();
+            }
+            via.push(inner);
+        }
+    }
+    Link { path: path.to_owned(), to: inside(&at), via }
+}
+
+/// Файл проекта со своими путями под сторожем, по одному в строке.
+const GUARD: &str = ".bdv/guard";
+
+/// Сколько ссылок подряд прослеживается: глубже настройки не прячут, а круг из ссылок не бесконечен.
+const HOPS: usize = 8;
+
+/// Сколько имён одного файла перебирается. Столько даёт только нарочно запутанный клубок ссылок, и
+/// его смотрит человек.
+const NAMES: usize = 1000;
+
+struct Watch {
+    /// Проверка проекта идёт через файл сборки.
+    builds: bool,
+    /// Пути из `GUARD`.
+    own: Vec<String>,
+    links: Vec<Link>,
+    /// Пути из команд хуков.
+    scripts: Vec<String>,
+    /// Шаблоны того, что подключают файлы сборки.
+    included: Vec<String>,
+}
+
+impl Watch {
+    /// Строка для человека, если правку этого файла принимает только он.
+    fn line(&self, path: &str) -> Option<String> {
+        let (names, cut_short) = self.names(path);
+        let tangled = cut_short.then_some(words::check_settings_changed as fn(&str) -> String);
+        names.iter().find_map(|name| self.guarded(name)).or(tangled).map(|why| why(path))
+    }
+
+    /// Все имена, под которыми файл открывается: своё и через ссылки. `true` — перебраны не все.
+    fn names(&self, path: &str) -> (Vec<String>, bool) {
+        let mut names = vec![fold(path)];
+        let mut from = 0;
+        for _ in 0..HOPS {
+            let to = names.len();
+            for at in from..to {
+                for link in &self.links {
+                    if names.len() >= NAMES {
+                        return (names, true);
+                    }
+                    let here = &names[at];
+                    // Имя, уже прошедшее через ссылку, второй раз через неё не ведём: это круг.
+                    let through = link.to.as_deref().filter(|_| !under(here, &link.path)).and_then(|to| {
+                        let name = &link.path;
+                        match to {
+                            "" => Some(format!("{name}/{here}")),
+                            _ => under(here, to).then(|| format!("{name}{}", &here[to.len()..])),
+                        }
+                    });
+                    // Сменили ссылку по дороге к цели — та, что ведёт сквозь неё, открывает другое.
+                    let across = link.via.iter().any(|via| under(via, here)).then(|| link.path.clone());
+                    for name in [through, across].into_iter().flatten() {
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+            }
+            from = to;
+        }
+        let cut_short = from < names.len();
+        (names, cut_short)
+    }
+
+    fn guarded(&self, name: &str) -> Option<fn(&str) -> String> {
+        // `under(own, name)`: `name` — ссылка или файл на месте папки по дороге к своему пути.
+        if is_settings(name) || self.own.iter().any(|own| under(name, own) || under(own, name)) {
+            Some(words::check_settings_changed)
+        // Скрипт — только файл или то, что встало на место папки по дороге: слово команды бывает и
+        // именем папки, а всю её под сторожа не берём.
+        } else if runs_commands(name) || self.scripts.iter().any(|script| under(script, name)) {
+            Some(words::hook_changed)
+        } else {
+            let build = build_file(name).is_some() || self.included.iter().any(|p| matches(p, name));
+            (self.builds && build).then_some(words::build_changed)
+        }
     }
 }
 
 /// Выполнит ли этот файл команды на компьютере человека: настройки, хуки и серверы Claude Code,
-/// git-хуки. Скиллы и правила `.claude/` — обычная работа задач. `.claude`, `.claude/hooks` и
-/// `.husky` сами по себе в списке изменённых — это ссылка, подставленная вместо папки.
+/// git-хуки, direnv и задачи VS Code. Скиллы и правила `.claude/` — обычная работа задач, пока не
+/// объявляют хуки (`declares_hooks`). `.claude`, `.claude/hooks`, `.husky` и `.vscode` сами по себе
+/// в списке изменённых — это ссылка, подставленная вместо папки.
 fn runs_commands(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let name = parts.last().copied().unwrap_or_default();
-    let names = [".claude", ".mcp.json", ".husky", ".pre-commit-config.yaml", ".pre-commit-config.yml"];
+    let names =
+        [".claude", ".mcp.json", ".husky", ".pre-commit-config.yaml", ".pre-commit-config.yml", ".envrc", ".vscode"];
     // lefthook читает настройки в нескольких форматах, с точкой в начале и с `-local`.
     let lefthook = name.strip_prefix('.').unwrap_or(name).rsplit_once('.').is_some_and(|(stem, ext)| {
         ["lefthook", "lefthook-local"].contains(&stem) && ["yml", "yaml", "json", "jsonc", "toml"].contains(&ext)
@@ -871,9 +1268,202 @@ fn runs_commands(path: &str) -> bool {
     names.contains(&name)
         || lefthook
         || parts.contains(&".husky")
-        || parts
-            .windows(2)
-            .any(|w| w[0] == ".claude" && ["settings.json", "settings.local.json", "hooks"].contains(&w[1]))
+        || parts.windows(2).any(|w| {
+            (w[0] == ".claude" && ["settings.json", "settings.local.json", "hooks"].contains(&w[1]))
+                || (w[0] == ".vscode" && w[1] == "tasks.json")
+        })
+}
+
+/// Папки, файлы которых Claude Code читает вместе с их frontmatter.
+fn among_skills(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.windows(2).any(|w| w[0] == ".claude" && ["agents", "commands", "skills"].contains(&w[1]))
+}
+
+/// Есть ли во frontmatter ключ `hooks`. YAML не разбирается: лишний вопрос человеку дешевле
+/// пропущенной записи. Поэтому считается любое `hooks:`, ключ, спрятанный за `\x`, `\u` или переносом
+/// строки, и слово `hooks` там, где ключ можно записать отдельно от двоеточия: `?`, `{` и якоря `&`.
+fn declares_hooks(body: &str) -> bool {
+    let mut lines = body.trim_start_matches('\u{feff}').lines();
+    if lines.next().is_none_or(|first| first.trim_end() != "---") {
+        return false;
+    }
+    let head: Vec<String> = lines.take_while(|line| line.trim_end() != "---").map(str::to_lowercase).collect();
+    let apart = head.iter().any(|line| line.trim_start().starts_with('?') || line.contains(['&', '{']));
+    head.iter().any(|line| {
+        let key = |(at, word): (usize, &str)| {
+            apart || line[at + word.len()..].trim_start_matches(['"', '\'']).trim_start().starts_with(':')
+        };
+        line.contains("\\x") || line.contains("\\u") || line.ends_with('\\') || line.match_indices("hooks").any(key)
+    })
+}
+
+/// Строки `command` и `args` из раздела `hooks` настроек Claude Code.
+fn hook_commands(value: &Value, command: bool, all: &mut Vec<String>) {
+    match value {
+        Value::String(text) if command => all.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| hook_commands(item, command, all)),
+        Value::Object(keys) => {
+            keys.iter().for_each(|(key, item)| hook_commands(item, key == "command" || key == "args", all));
+        }
+        _ => {}
+    }
+}
+
+/// Слова команды, похожие на пути: по пробелам и знакам оболочки и целиком то, что в кавычках, — в
+/// нём бывают пробелы. Незнакомая переменная в начале (`$PWD/…`) считается папкой проекта, а после
+/// `cd` слово ищется и в той папке. Лишние слова не мешают: сверяется весь путь.
+fn command_words(command: &str) -> Vec<String> {
+    let command = ["${CLAUDE_PROJECT_DIR:-.}", "${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"]
+        .iter()
+        .fold(command.to_owned(), |text, var| text.replace(var, "."));
+    let bare = command.replace(['"', '\''], "");
+    let split = |c: char| c.is_whitespace() || ";&|()<>=`".contains(c);
+    let rooted = |word: &str| match word.split_once('/') {
+        Some((var, rest)) if var.starts_with('$') => rest.to_owned(),
+        _ => word.to_owned(),
+    };
+    let words = bare.split(split).chain(command.split(['"', '\''])).filter(|w| !w.is_empty());
+    let words: Vec<String> = words.map(rooted).collect();
+    let parts: Vec<&str> = bare.split(split).filter(|w| !w.is_empty()).collect();
+    // Цепочка `cd a && cd b` ведёт в `a/b`. Где она началась, по словам не видно (подоболочка, `;`),
+    // поэтому берётся каждый отрезок подряд идущих `cd`.
+    let mut folders: Vec<String> = Vec::new();
+    let mut chains: Vec<String> = Vec::new();
+    for (at, _) in parts.iter().enumerate().filter(|(_, part)| **part == "cd") {
+        let Some(dir) = parts[at + 1..].iter().find(|part| !part.starts_with('-')) else { continue };
+        let dir = rooted(dir);
+        chains.iter_mut().for_each(|chain| *chain = format!("{chain}/{dir}"));
+        chains.push(dir);
+        folders.extend(chains.iter().cloned());
+    }
+    let inside: Vec<String> = folders.iter().flat_map(|dir| words.iter().map(move |w| format!("{dir}/{w}"))).collect();
+    [words, inside].concat()
+}
+
+/// Путь без `.` и `..`; `None` — пустой или вышел из репозитория.
+fn tidy_path(path: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in path.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        if part == ".." {
+            parts.pop()?;
+        } else {
+            parts.push(part);
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// Файл сборки по имени: `true` — для `just`.
+fn build_file(path: &str) -> Option<bool> {
+    match path.rsplit('/').next()? {
+        "makefile" | "gnumakefile" => Some(false),
+        "justfile" | ".justfile" => Some(true),
+        _ => None,
+    }
+}
+
+/// Что подключают строки `include` файла для `make`. Переменные и функции заменяются на `*`.
+fn make_includes(body: &str) -> Vec<String> {
+    let body = body.replace("\\\r\n", " ").replace("\\\n", " ");
+    let mut all = Vec::new();
+    for line in body.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim_start();
+        let Some((word, rest)) = line.split_once(char::is_whitespace) else { continue };
+        if ["include", "-include", "sinclude"].contains(&word) {
+            all.extend(unfold(rest).split_whitespace().map(str::to_owned));
+        }
+    }
+    all
+}
+
+/// Знак на месте подстановки `make`: в отличие от звёздочки автора, за ним бывает и папка.
+const UNKNOWN: char = '\u{1}';
+
+/// `$(wildcard x)` — это `x`, любая другая подстановка — `UNKNOWN`.
+fn unfold(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('$') {
+        out.push_str(before);
+        let open = after.chars().next();
+        let close = match open {
+            Some('(') => ')',
+            Some('{') => '}',
+            // `$X` — переменная из одного знака.
+            _ => {
+                out.push(UNKNOWN);
+                rest = &after[open.map_or(0, char::len_utf8)..];
+                continue;
+            }
+        };
+        let mut depth = 0;
+        let end = after.char_indices().find(|(_, c)| {
+            depth += i32::from(Some(*c) == open) - i32::from(*c == close);
+            depth == 0
+        });
+        let end = end.map_or(after.len(), |(at, _)| at);
+        match after[1..end].strip_prefix("wildcard ") {
+            Some(inner) => out.push_str(&unfold(inner)),
+            None => out.push(UNKNOWN),
+        }
+        rest = after.get(end + 1..).unwrap_or_default();
+    }
+    out + rest
+}
+
+/// Что подключают строки `import` файла для `just`.
+fn just_imports(body: &str) -> Vec<String> {
+    let path = |line: &str| {
+        let rest = line.strip_prefix("import")?;
+        let rest = rest.strip_prefix('?').unwrap_or(rest).trim_start();
+        let quote = rest.chars().next().filter(|c| ['\'', '"'].contains(c))?;
+        rest[1..].split(quote).next().map(str::to_owned)
+    };
+    body.lines().filter_map(path).collect()
+}
+
+/// Шаблон пути от корня репозитория. С переменной в начале путь неизвестно от чего, и папка
+/// `Makefile` к нему не приписывается. Без единой буквы шаблон поймал бы всё подряд, и его нет.
+fn pattern(base: &str, word: &str) -> Option<String> {
+    let mut word = fold(word);
+    // `..` после переменной уходит неизвестно откуда: остаток ищется в любой папке.
+    if let Some((before, after)) = word.rsplit_once("../")
+        && before.contains(UNKNOWN)
+    {
+        word = format!("{UNKNOWN}/{after}");
+    }
+    let path = if word.starts_with(UNKNOWN) {
+        tidy_path(&word)?
+    } else if word.starts_with(['/', '~']) {
+        return None;
+    } else {
+        tidy_path(&format!("{base}/{word}"))?
+    };
+    let own = word.split('/').any(|part| part.chars().any(|c| !"*?.".contains(c) && c != UNKNOWN));
+    own.then_some(path)
+}
+
+/// Подходит ли путь под шаблон: `*` и `?` не переходят через `/`, а на месте `UNKNOWN` — что угодно,
+/// в том числе папки или ничего вместе с `/` после него.
+fn matches(pattern: &str, path: &str) -> bool {
+    wild(pattern.as_bytes(), path.as_bytes())
+}
+
+fn wild(pattern: &[u8], name: &[u8]) -> bool {
+    let Some((&first, rest)) = pattern.split_first() else { return name.is_empty() };
+    let any = |most: usize, rest: &[u8]| (0..=most).any(|at| wild(rest, &name[at..]));
+    if first == UNKNOWN as u8 {
+        any(name.len(), rest) || rest.strip_prefix(b"/").is_some_and(|rest| wild(rest, name))
+    } else if first == b'*' {
+        any(name.iter().position(|&c| c == b'/').unwrap_or(name.len()), rest)
+    } else {
+        name.split_first().is_some_and(|(&c, tail)| (first == c || first == b'?' && c != b'/') && wild(rest, tail))
+    }
 }
 
 /// Зовёт ли скрипт `make` или `just`. Ищется слово вне комментария: лишний вопрос человеку дешевле,
@@ -901,9 +1491,15 @@ fn is_settings(path: &str) -> bool {
         "clippy.toml",
         "rustfmt.toml",
         ".golangci.yml",
+        ".gitlab-ci.yml",
+        "conftest.py",
     ];
     let starts = [".eslintrc", "eslint.config.", "vitest.config.", "jest.config.", "playwright.config."];
-    path.starts_with(".github/workflows/") || names.contains(&name) || starts.iter().any(|s| name.starts_with(s))
+    under(path, ".github")
+        || path == GUARD
+        || path.ends_with(&format!("/{GUARD}"))
+        || names.contains(&name)
+        || starts.iter().any(|s| name.starts_with(s))
 }
 
 /// Выключает ли строка теста `path` тест. Пропуск считается только на своём языке: в Rust-тесте

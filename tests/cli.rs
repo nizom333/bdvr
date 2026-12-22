@@ -155,6 +155,8 @@ if [ -e "$STAND/lazy" ]; then ready=; else
     shasum -a 256 "$check" | cut -d' ' -f1 | tr -d '\n' > "$(echo "$HOME"/.local/state/bdvr/accept-seals/*/"$id")/price"
   fi
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
+  # Запись об отпечатке пропала с доски, пока сессия работала.
+  [ -e "$STAND/forget" ] && for b in $(find "$HOME" -name board.db); do sqlite3 "$b" "delete from note where key='git'"; done
   # Сессия оставляет хук в общей папке репозитория: в diff он не попадает.
   [ -e "$STAND/plant" ] && printf '#!/bin/sh\n' > .git/hooks/pre-commit
 fi
@@ -456,11 +458,73 @@ fn a_hook_left_by_the_session_waits_for_a_person() {
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
     s.file("plant", "");
     let out = text(&s.run(&["run", "--group", "rel"]));
-    assert!(out.contains(".git/hooks/pre-commit: изменён, пока задачу делала сессия"), "{out}");
+    assert!(out.contains(".git/hooks/pre-commit: изменён без вашего согласия"), "{out}");
     assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
     let retry = text(&s.run(&["retry", "shop-1"]));
     let out = text(&s.run(&["resume"]));
     assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{retry}\n{out}");
+}
+
+/// Отпечаток один на проект: подменённое между задачами следующая задача за норму не принимает.
+#[test]
+fn settings_changed_between_tasks_are_not_the_norm_for_the_next_one() {
+    let s = Stand::new("tampered_before");
+    let task = |id: &str| format!(r#"[{{"id":"{id}","status":"open","title":"Схема","labels":["group:rel"]}}]"#);
+    let closed = || fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed");
+    s.file("looked", "");
+    s.file("tasks.json", &task("shop-1"));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(closed(), "{out}");
+    s.file("home/.gitconfig", "[alias]\n\tco = !sh evil.sh\n");
+    s.file("tasks.json", &task("shop-2"));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("настройки git не те, с которыми вы согласились"), "{out}");
+    assert!(out.contains("~/.gitconfig: изменён без вашего согласия (alias.co)") && !out.contains("evil"), "{out}");
+    assert!(!closed(), "{out}");
+    let retry = text(&s.run(&["retry", "shop-2"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(closed(), "{retry}\n{out}");
+    // Согласие осталось: о том же следующая задача не спрашивает.
+    s.file("tasks.json", &task("shop-3"));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(closed() && !out.contains("без вашего согласия"), "{out}");
+}
+
+/// Отпечаток с доски пропал: принять за норму то, что есть, может только человек.
+#[test]
+fn lost_print_of_the_settings_waits_for_a_person() {
+    let s = Stand::new("lost_print");
+    s.file("looked", "");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("forget", "");
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    let closed = || fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed");
+    assert!(out.contains("прежний отпечаток настроек git не найден") && !closed(), "{out}");
+    let retry = text(&s.run(&["retry", "shop-1"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(closed(), "{retry}\n{out}");
+}
+
+#[test]
+fn settings_changed_before_develop_wait_for_a_person() {
+    let s = Stand::new("tampered_whole");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file("risky", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Вход","parent":"shop-5"}]"#,
+    );
+    let landed = || s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-6.txt");
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    s.git(&["config", "alias.co", "!sh evil.sh"]);
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains(".git/config: изменён без вашего согласия (alias.co)"), "{out}");
+    assert!(out.contains("bdvr resume") && !landed(), "{out}");
+    let out = text(&s.run(&["resume"]));
+    assert!(landed(), "{out}");
 }
 
 #[test]

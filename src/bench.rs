@@ -251,7 +251,7 @@ impl<'a> Bench<'a> {
         let mut all = true;
         for c in checks {
             let log = place.0.join(format!("accept-{}.log", c.name));
-            match c.run(&copy, added, &env, &log, false, limit)? {
+            match c.run(&copy, added, &env, &log, limit)? {
                 Answer::Works => {}
                 Answer::Missing => all = false,
                 // Стенд не поднялся — это не ошибка модели.

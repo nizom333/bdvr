@@ -1,9 +1,11 @@
 //! Что происходит с работой, когда агент закончил: проверить, влить, закрыть задачу, убрать.
 //! Модель здесь не нужна, поэтому агенту возвращается только то, что он должен исправить.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -13,6 +15,7 @@ use crate::accept::{self, Answer, Prints};
 use crate::board::Flaky;
 use crate::ending::SCRIPT;
 use crate::environ;
+use crate::guard;
 use crate::proc::{self, Cmd};
 use crate::review::{Blind, Finding, Look, Place, Seen};
 use crate::rules;
@@ -109,11 +112,14 @@ pub enum Flaw {
         names: Vec<String>,
         mark: String,
     },
-    /// `.git/hooks` или `.git/config` не те, что были при запуске сессии: git выполняет их у
-    /// человека, а в diff их нет. `mark` — каковы они теперь.
+    /// Хуки или настройки git не те, с которыми согласился человек: git выполняет их у него, а в
+    /// diff их нет. `mark` — каковы они теперь.
     GitChanged {
         names: Vec<String>,
         mark: String,
+        /// Какие ключи изменились в файле настроек.
+        #[serde(default)]
+        keys: BTreeMap<String, Vec<String>>,
     },
     /// Сломана сама приёмочная проверка.
     AcceptBroken {
@@ -192,7 +198,7 @@ pub trait Outside {
     fn flakes(&self) -> Vec<Flaky>;
     /// Человек согласился с новыми проверками: впредь сверять с этими отпечатками.
     fn reseal(&self, prints: &Prints);
-    /// То же о `.git/hooks` и `.git/config`.
+    /// То же о хуках и настройках git: этот отпечаток — один на проект.
     fn reseal_git(&self, prints: &Prints);
     /// Очередь влила это в общую ветку.
     fn forwarded(&self, range: Range);
@@ -219,7 +225,7 @@ pub struct Finish {
     pub agreed: Vec<String>,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
-    /// Отпечатки `.git/hooks` и `.git/config` на тот же момент (`work::git_prints`).
+    /// Хуки и настройки git, с которыми согласился человек (`work::git_prints`), одни на проект.
     pub git: Option<Prints>,
     pub times: Times,
 }
@@ -230,11 +236,12 @@ impl Finish {
     pub fn run(&self, out: &dyn Outside) -> Result<(), Flaw> {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
         // До первой команды git: настройки репозитория решают, что ещё она выполнит.
-        self.untouched(out)?;
+        let now = self.untouched(out)?;
         let Some(work) = &self.work else {
             self.accept(&self.project, None, out)?;
             return Ok(out.close(&self.issue)?);
         };
+        let work = &Work { agreed: now.map(Arc::new), ..work.clone() };
         self.merge(work, out)?;
         out.close(&self.issue)?;
         forget(&self.logs);
@@ -273,20 +280,26 @@ impl Finish {
             if let Some(script) = check {
                 self.check(work, &script, &tips, &copy, out)?;
             }
-            self.accept(&copy, Some(&work.into), out)?;
+            self.accept(&copy, Some(work), out)?;
+            // Проверки выполняют код задачи: он мог дотянуться до хуков уже после сверки.
+            self.untouched(out)?;
             // Проверки шли минуты: вливается только то, что они видели.
             let files = work.dirty(&copy)?;
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
                 return Err(Flaw::Moved { files });
             }
-            // Проверка проекта выполняет код задачи: он мог дотянуться до хуков уже после сверки.
-            self.untouched(out)?;
             let before = tips.into.clone();
-            if work.forward(&tips)? {
+            let seen = RefCell::new(None);
+            // Ещё раз — перед самой командой: настройки мог сменить и кто-то со стороны.
+            let sure = || self.untouched(out).map(|now| *seen.borrow_mut() = now);
+            if work.forward(&tips, &sure)? {
                 // Повтор после обрыва: общая ветка уже на работе, второй строки о слиянии не нужно.
                 if before != tips.task {
                     out.forwarded((before.clone(), tips.task.clone()));
                     out.say(&format!("влита в {}: {}..{}", work.into, &before[..8], &tips.task[..8]));
+                }
+                if let Some(seen) = seen.take() {
+                    absorb(work, seen, &out.ranges(), out);
                 }
                 // Для записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
                 if let Ok(files) = work.by_size(&tips) {
@@ -298,27 +311,11 @@ impl Finish {
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
     }
 
-    fn untouched(&self, out: &dyn Outside) -> Result<(), Flaw> {
-        let Some(sealed) = &self.git else { return Ok(()) };
-        let now = work::git_prints(&self.project)?;
-        let mut names = Vec::new();
-        let ranges = out.ranges();
-        for name in accept::differ(sealed, &now) {
-            // Хуки под git меняет и сама очередь, вливая соседнюю задачу.
-            if !self.work.as_ref().map_or(Ok(false), |w| w.merged(&name, &ranges))? {
-                names.push(name);
-            }
-        }
-        if !names.is_empty() {
-            // Только о названных файлах: чужое слияние не должно отменять согласие.
-            let said = names.iter().map(|n| (n.clone(), now.get(n).cloned().unwrap_or_default())).collect();
-            let mark = format!("git {}", accept::mark(&said));
-            if !self.agreed.contains(&mark) {
-                return Err(Flaw::GitChanged { names, mark });
-            }
-            out.reseal_git(&now);
-        }
-        Ok(())
+    /// Сверяет хуки и настройки git с согласованными; отдаёт, каковы они сейчас.
+    fn untouched(&self, out: &dyn Outside) -> Result<Option<Prints>, Flaw> {
+        let Some(sealed) = &self.git else { return Ok(None) };
+        same_git(&self.project, self.work.as_ref(), sealed, &|mark| self.agreed.iter().any(|a| a == mark), out)
+            .map(Some)
     }
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
@@ -387,7 +384,8 @@ impl Finish {
         Ok(code)
     }
 
-    fn accept(&self, at: &Path, into: Option<&str>, out: &dyn Outside) -> Result<(), Flaw> {
+    /// `work` — `at` это копия задачи, а не папка человека: оставленное в ней проверкой убирается.
+    fn accept(&self, at: &Path, work: Option<&Work>, out: &dyn Outside) -> Result<(), Flaw> {
         let checks = accept::list(&self.accept, &self.project, &self.issue)?;
         // До пустоты списка: удалённые все до одной — тоже правка.
         if let Some(sealed) = &self.sealed {
@@ -404,13 +402,28 @@ impl Finish {
         if checks.is_empty() {
             return Ok(());
         }
+        let into = work.map(|w| w.into.as_str());
         let since = Instant::now();
         let (mut missing, mut broken) = (Vec::new(), Vec::new());
         for c in &checks {
             let log = self.logs.join(format!("accept-{}.log", c.name));
             let said = |why: &str| format!("- {}{why}\n{}", c.what, tail(&log, ACCEPT_TAIL));
             let limit = self.times.accept;
-            match c.run(at, &environ::added(&self.project), &self.env(into), &log, into.is_some(), limit)? {
+            let before = work.map(|_| accept::untracked(at));
+            let answer = c.run(at, &environ::added(&self.project), &self.env(into), &log, limit);
+            if let (Some(work), Some(before)) = (work, before) {
+                // Иначе файлы и правки проверки сочли бы работой задачи.
+                for left in accept::untracked(at).iter().filter(|f| !before.contains(f)) {
+                    let _ = fs::remove_file(at.join(left));
+                }
+                // Убирается и тогда, когда проверка сменила настройки git: после согласия человека
+                // её правки никто не снимет. Но сказать сначала о настройках.
+                let git = self.untouched(out);
+                let restored = work.restore(at);
+                git?;
+                restored?;
+            }
+            match answer? {
                 Answer::Works => {}
                 Answer::Missing => missing.push(said("")),
                 // Тоже к человеку: верить такой проверке нельзя, а чинить её агенту не дают.
@@ -483,6 +496,75 @@ impl Finish {
     fn env(&self, into: Option<&str>) -> Vec<(String, String)> {
         let into = into.map(|b| ("BDV_INTO".to_owned(), b.to_owned()));
         into.into_iter().chain([("BDV_TASK".to_owned(), rules::task_branch(&self.issue))]).collect()
+    }
+}
+
+/// Сверяет хуки и настройки git с теми, на которые согласился человек (`sealed`), и отдаёт
+/// нынешние. Новое согласие (`agreed` — есть ли оно на такую отметку) сразу записывается.
+pub(crate) fn same_git(
+    project: &Path,
+    work: Option<&Work>,
+    sealed: &Prints,
+    agreed: &dyn Fn(&str) -> bool,
+    out: &dyn Outside,
+) -> Result<Prints, Flaw> {
+    let now = work::git_prints(project)?;
+    compare_git(work, sealed, &now, agreed, &out.ranges())?;
+    if now != *sealed {
+        out.reseal_git(&now);
+    }
+    Ok(now)
+}
+
+/// Чем настройки `now` отличаются от согласованных; `ranges` — что влила сама очередь.
+pub fn compare_git(
+    work: Option<&Work>,
+    sealed: &Prints,
+    now: &Prints,
+    agreed: &dyn Fn(&str) -> bool,
+    ranges: &[Range],
+) -> Result<(), Flaw> {
+    let mut names = Vec::new();
+    for name in accept::differ(sealed, now) {
+        // Хуки под git меняет и сама очередь, вливая соседнюю задачу.
+        if !work.map_or(Ok(false), |w| w.merged(&name, ranges))? {
+            names.push(name);
+        }
+    }
+    if !names.is_empty() {
+        // Только о названных файлах: чужое слияние не должно отменять согласие.
+        let said = names.iter().map(|n| (n.clone(), now.get(n).cloned().unwrap_or_default())).collect();
+        let mark = format!("git {}", accept::mark(&said));
+        if !agreed(&mark) {
+            let print = |all: &Prints, n: &str| all.get(n).cloned().unwrap_or_default();
+            let keys = names.iter().map(|n| (n.clone(), guard::changed_keys(&print(sealed, n), &print(now, n))));
+            let keys = keys.filter(|(_, keys)| !keys.is_empty()).collect();
+            return Err(Flaw::GitChanged { names, mark, keys });
+        }
+    }
+    Ok(())
+}
+
+/// Хуки под git, которые сменило это слияние самой очереди, становятся согласованными: иначе о них
+/// спросила бы следующая спецификация, которой слияния этой не видны. `seen` — что было до него.
+pub(crate) fn absorb(work: &Work, seen: Prints, ranges: &[Range], out: &dyn Outside) {
+    let take = || -> Result<Prints> {
+        let now = work::git_prints(&work.project)?;
+        let mut next = seen.clone();
+        for name in accept::differ(&seen, &now) {
+            if work.merged(&name, ranges)? {
+                match now.get(&name) {
+                    Some(print) => next.insert(name, print.clone()),
+                    None => next.remove(&name),
+                };
+            }
+        }
+        Ok(next)
+    };
+    match take() {
+        Ok(next) if next == seen => {}
+        Ok(next) => out.reseal_git(&next),
+        Err(e) => out.say(&words::git_unread(&e)),
     }
 }
 

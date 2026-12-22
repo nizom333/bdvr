@@ -22,6 +22,7 @@ pub mod finish;
 pub mod flaky;
 pub mod forest;
 pub mod group;
+pub mod guard;
 pub mod handoff;
 pub mod how;
 pub mod import;

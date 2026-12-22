@@ -13,7 +13,8 @@ fn command(set: &[(&str, &str)], account: Option<&str>) -> Option<(String, Vec<S
 fn tmux_opens_a_window_with_the_account_of_the_queue() {
     let (program, args) = command(&[("TMUX", "/tmp/s,1,0")], None).unwrap();
     assert_eq!(program, "tmux");
-    let want = "new-window -n d85dcc7a -c /p env -u CLAUDE_CONFIG_DIR claude attach d85dcc7a";
+    let want =
+        r#"new-window -n d85dcc7a sh -c cd "$0" && exec "$@" /p env -u CLAUDE_CONFIG_DIR claude attach d85dcc7a"#;
     assert_eq!(args.join(" "), want);
     let (_, args) = command(&[("TMUX", "x")], Some("/a b")).unwrap();
     assert!(args.contains(&"CLAUDE_CONFIG_DIR=/a b".to_owned()) && !args.contains(&"-u".to_owned()), "{args:?}");
@@ -33,4 +34,13 @@ fn herdr_opens_a_tab_in_the_project() {
 fn other_terminals_have_no_tabs() {
     assert_eq!(command(&[("TERM_PROGRAM", "Apple_Terminal")], None), None);
     assert_eq!(command(&[("TMUX", "")], None), None);
+}
+
+/// tmux раскрывает формат в `-c`: папка с `#(…)` в имени не должна туда попасть.
+#[test]
+fn a_project_path_is_never_read_as_a_tmux_format() {
+    let var = |name: &str| (name == "TMUX").then(|| "x".to_owned());
+    let cmd = tab::command(var, None, Path::new("/p#(id)#{pid}"), "d85dcc7a").unwrap();
+    assert_eq!(cmd.args[3..5], ["sh", "-c"], "{:?}", cmd.args);
+    assert_eq!(cmd.args[6], "/p#(id)#{pid}");
 }

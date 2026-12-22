@@ -25,17 +25,20 @@ pub fn command(
     }
     attach.extend(["claude", "attach", session].map(String::from));
     let dir: PathBuf = project.to_owned();
+    // Папку получает оболочка аргументом: `-c` у tmux раскрывает в пути `#{…}` и `#(…)`.
+    let in_dir = |script: &str| {
+        let mut argv: Vec<String> = ["sh", "-c", script].map(String::from).into();
+        argv.push(dir.display().to_string());
+        argv.extend(attach.iter().cloned());
+        argv
+    };
     let (program, args) = if set("TMUX") {
-        let mut args: Vec<String> = ["new-window", "-n", session, "-c"].map(String::from).into();
-        args.push(dir.display().to_string());
-        args.extend(attach);
+        let mut args: Vec<String> = ["new-window", "-n", session].map(String::from).into();
+        args.extend(in_dir(r#"cd "$0" && exec "$@""#));
         ("tmux", args)
     } else if set("HC_TERMINAL_ID") || set("HC_TERMINAL_SOCKET") {
         // После выхода из сессии вкладка закрывается; не открылась — остаётся с ошибкой.
-        let script = r#"cd "$0" && "$@" && exec hc kill "$HC_TERMINAL_ID""#;
-        let mut argv: Vec<String> = ["sh", "-c", script].map(String::from).into();
-        argv.push(dir.display().to_string());
-        argv.extend(attach);
+        let argv = in_dir(r#"cd "$0" && "$@" && exec hc kill "$HC_TERMINAL_ID""#);
         let tab = json!({"name": session, "argv": argv}).to_string();
         ("herdr-app", vec!["do".into(), "tab.new".into(), tab])
     } else {

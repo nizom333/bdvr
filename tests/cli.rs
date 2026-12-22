@@ -20,7 +20,8 @@ case "$1" in create) echo "$*" >> "$STAND/written"
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
-close) sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
+close) [ -e "$STAND/hang" ] && { rm "$STAND/hang"; touch "$STAND/closing"; sleep 3; exit 1; }
+  sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
   # С последней задачей bd закрывает и её эпик.
   case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
@@ -681,6 +682,86 @@ fn two_places_are_rated_once() {
     assert!(!text(&out).contains("метку") && !text(&out).contains("оценка сложности"), "{}", text(&out));
     let calls = s.calls();
     assert!(calls.iter().any(|c| c.join(" ").contains("/bdvr-implement shop-2") && c.join(" ").contains("--model")));
+}
+
+#[test]
+fn a_task_merged_but_not_closed_is_closed_without_a_session() {
+    for again in ["resume", "run"] {
+        let s = Stand::new(&format!("landed_{again}"));
+        s.file("looked", ""); // взгляд со стороны дефектов не найдёт
+        s.file("hang", "");
+        let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+        // Работа уже в общей ветке, а `bd close` ещё не ответил.
+        let since = Instant::now();
+        while !s.root.join("closing").exists() {
+            assert!(since.elapsed() < Duration::from_secs(120), "{}", text(&s.run(&["log"])));
+            thread::sleep(Duration::from_millis(100));
+        }
+        queue.kill().unwrap(); // kill -9
+        queue.wait().unwrap();
+        let merged = s.git(&["rev-parse", "rel-integration"]);
+        assert_eq!(s.git(&["rev-parse", "shop-1"]), merged);
+        fs::remove_file(s.root.join("calls")).unwrap();
+        if again == "run" {
+            assert!(s.run(&["stop"]).status.success());
+        }
+
+        let args: &[&str] = if again == "run" { &["run", "--group", "rel"] } else { &["resume"] };
+        let out = s.run(args);
+        assert!(out.status.success(), "{}", text(&out));
+        let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        assert!(tasks.contains(r#""shop-1","status":"closed""#), "{tasks}");
+        // Сессия была только у следующей задачи.
+        let calls = s.calls();
+        assert!(calls.len() == 1 && calls[0].iter().any(|a| a.ends_with("shop-2")), "{calls:?}");
+        let history = s.git(&["log", "--format=%H %s", "rel-integration"]);
+        assert_eq!(history.lines().filter(|l| l.ends_with(" shop-1")).count(), 1, "{history}");
+        assert!(!s.root.join("project/.claude/worktrees/shop-1").exists(), "{history}");
+        assert!(!s.git(&["branch"]).contains("shop-1"), "{}", s.git(&["branch"]));
+        let log = text(&s.run(&["log", "1"]));
+        for line in ["уже влита: закрываю", "сделана", "записка дописана: shop-2"]
+        {
+            assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
+        }
+    }
+}
+
+#[test]
+fn a_branch_without_own_commits_or_with_unmerged_ones_goes_the_usual_way() {
+    for extra in [false, true] {
+        let s = Stand::new(&format!("not_landed_{extra}"));
+        s.file("lazy", "");
+        let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+        s.until(&["status"], "сессия sshop-1");
+        queue.kill().unwrap();
+        queue.wait().unwrap();
+        if extra {
+            let copy = s.root.join("project/.claude/worktrees/shop-1");
+            let commit = |name: &str| {
+                fs::write(copy.join(name), name).unwrap();
+                for args in [&["add", "-A"][..], &["commit", "-qm", name]] {
+                    assert!(Command::new("git").current_dir(&copy).args(args).status().unwrap().success());
+                }
+            };
+            commit("a");
+            s.git(&["branch", "-f", "rel-integration", "shop-1"]);
+            commit("b");
+        } else {
+            // Общая ветка ушла вперёд, а задача подтянула её и ничего своего не сделала.
+            s.git(&["commit", "-q", "--allow-empty", "-m", "сосед"]);
+            s.git(&["branch", "-f", "rel-integration", "HEAD"]);
+            s.git(&["-C", ".claude/worktrees/shop-1", "merge", "-q", "rel-integration"]);
+        }
+        s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+        assert!(s.run(&["resume", "--detach"]).status.success());
+        s.until(&["log"], "очередь продолжена");
+        assert!(s.run(&["pause"]).status.success());
+        s.until(&["status"], "вы поставили её на паузу");
+        let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        assert!(tasks.contains(r#""shop-1","status":"open""#), "{tasks}");
+        assert!(!text(&s.run(&["log"])).contains("уже влита"));
+        s.run(&["stop"]);
+    }
 }
 
 #[test]

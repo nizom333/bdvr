@@ -761,6 +761,9 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
     // Очередь могла стоять дни: за это время сменились стенд и зависимости.
     world.board.forget_proofs()?;
     world.save(engine.queue())?;
+    if let Err(e) = world.close_landed(engine.queue()) {
+        world.say(None, &format!("влитые, но не закрытые задачи не проверены: {e:#}"));
+    }
     // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу.
     for signal in [SIGINT, SIGTERM, SIGHUP] {
         signal_hook::flag::register_conditional_shutdown(signal, INTERRUPTED.into(), Arc::clone(&world.signal))?;
@@ -1330,7 +1333,7 @@ impl Real {
 
     /// Очередь забывают. Идущий полный прогон уберёт за собой стенд и папку, а начатую проверку
     /// задачи доводим до конца: между слиянием и закрытием работа осталась бы влитой в открытой
-    /// задаче, и следующая очередь заплатила бы за неё новой сессией.
+    /// задаче до следующего запуска (`close_landed`), а люди всё это время считали бы её несделанной.
     fn wind_down(&mut self) {
         if matches!(self.whole, Final::Goes) {
             self.halt.store(true, Ordering::SeqCst);
@@ -1364,6 +1367,72 @@ impl Real {
         if !self.checking.is_empty() || matches!(self.whole, Final::Goes) {
             self.say(None, "проверки не кончились в срок: очередь выходит без них");
         }
+    }
+
+    /// Очередь убили между слиянием и закрытием: влитая задача закрывается без новой сессии.
+    fn close_landed(&mut self, queue: &Queue) -> Result<()> {
+        let Some(work) = self.work.clone() else { return Ok(()) };
+        let forest = Forest::new(bd::list(&self.claude.project)?);
+        let Some(set) = forest.set(&queue.target) else { return Ok(()) };
+        for row in set.0.iter().filter(|r| !r.closed && !queue.dropped.contains(&r.id)) {
+            let id = row.id.as_str();
+            let human = forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL));
+            match work.delivered(id) {
+                Ok(true) if !human => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    self.say(Some(id), &format!("не проверить, влита ли: {e:#}"));
+                    continue;
+                }
+            }
+            self.say(Some(id), "уже влита: закрываю");
+            if let Err(e) = bd::close(&self.claude.project, id) {
+                self.say(Some(id), &format!("{e:#}"));
+                continue;
+            }
+            // Задачу, чью сессию очередь помнит, доведёт движок, как любую закрытую.
+            let jobs = queue.jobs.iter().map(|j| (&j.issue, &j.session));
+            let held = jobs.chain(queue.parked.iter().map(|p| (&p.issue, &p.session)));
+            if !held.into_iter().any(|(issue, session)| issue == id && session.is_some()) {
+                self.done(id, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Всё, что следует за закрытием: строка «сделана», уборка и записка следующей задаче.
+    /// Без `session` — очередь её не помнит, и отчёт берётся у последней сессии задачи.
+    fn done(&mut self, issue: &str, session: Option<&str>) -> Result<()> {
+        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
+        // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
+        let own: Vec<_> = runs.iter().filter(|r| r.issue == issue).collect();
+        // Задачу без сессий слили не мы: говорить, чего она стоила, не о чем.
+        if session.is_some() || !own.is_empty() {
+            let sum: Sum = own.iter().copied().collect();
+            let time = sum.from.map(|from| Timestamp::now().duration_since(from));
+            self.say(Some(issue), &words::done(time, &sum));
+        }
+        let last = own.iter().rfind(|r| session.map_or(!r.total.report.is_empty(), |s| r.session == s));
+        let report = last.map(|r| r.total.report.clone()).unwrap_or_default();
+        // Очередь убили между закрытием задачи и уборкой: влитое убирается сейчас.
+        if let Some(w) = self.work.clone().filter(|w| w.dir(issue).exists() && w.landed(issue).unwrap_or(false)) {
+            let copy = w.dir(issue);
+            if let Ok(names) = dock::clean(&copy, &self.claude.project)
+                && !names.is_empty()
+            {
+                self.say(Some(issue), &format!("убран Docker задачи: {}", names.join(", ")));
+            }
+            match w.tidy(issue) {
+                Ok(()) => self.say(Some(issue), "рабочая копия влитой задачи осталась после перерыва: убрана"),
+                Err(e) => self.say(Some(issue), &format!("рабочая копия осталась: {e:#}")),
+            }
+        }
+        match hand_over(&self.claude.project, &self.board, issue, &report) {
+            Ok(told) if told.is_empty() => {}
+            Ok(told) => self.say(Some(issue), &format!("записка дописана: {}", told.join(", "))),
+            Err(e) => self.say(Some(issue), &format!("записка следующей задаче не дописана: {e:#}")),
+        }
+        Ok(())
     }
 
     fn whole_log(&self, epic: &str) -> PathBuf {
@@ -1788,31 +1857,7 @@ impl World for Real {
         // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
         self.board.put(&sealed_note(issue), &None::<Prints>)?;
         self.board.put(&git_note(issue), &None::<Prints>)?;
-        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
-        // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
-        let sum: Sum = runs.iter().filter(|r| r.issue == issue).collect();
-        let time = sum.from.map(|from| Timestamp::now().duration_since(from));
-        self.say(Some(issue), &words::done(time, &sum));
-        let report = runs.iter().rfind(|r| r.session == session).map(|r| r.total.report.clone()).unwrap_or_default();
-        // Очередь убили между закрытием задачи и уборкой: влитое убирается сейчас.
-        if let Some(w) = self.work.clone().filter(|w| w.dir(issue).exists() && w.landed(issue).unwrap_or(false)) {
-            let copy = w.dir(issue);
-            if let Ok(names) = dock::clean(&copy, &self.claude.project)
-                && !names.is_empty()
-            {
-                self.say(Some(issue), &format!("убран Docker задачи: {}", names.join(", ")));
-            }
-            match w.tidy(issue) {
-                Ok(()) => self.say(Some(issue), "рабочая копия влитой задачи осталась после перерыва: убрана"),
-                Err(e) => self.say(Some(issue), &format!("рабочая копия осталась: {e:#}")),
-            }
-        }
-        match hand_over(&self.claude.project, &self.board, issue, &report) {
-            Ok(told) if told.is_empty() => {}
-            Ok(told) => self.say(Some(issue), &format!("записка дописана: {}", told.join(", "))),
-            Err(e) => self.say(Some(issue), &format!("записка следующей задаче не дописана: {e:#}")),
-        }
-        Ok(())
+        self.done(issue, Some(session))
     }
 
     fn retire(&mut self, session: &str) -> Result<()> {

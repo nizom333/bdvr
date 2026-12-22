@@ -389,6 +389,30 @@ impl Work {
         self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.task, &tips.into])
     }
 
+    /// Влита ли работа, которую задача сама и сделала: в ветке есть свои коммиты, вершина уже в
+    /// общей ветке, в копии ничего не брошено. Свои коммиты видны только по reflog: только что
+    /// созданная ветка тоже «влита», а после слияния от общей её не отличить. Коммит, от которого
+    /// ветку откатили, не в счёт: он никуда не влит.
+    pub fn delivered(&self, issue: &str) -> Result<bool> {
+        let branch = rules::task_branch(issue);
+        if !self.has(&branch)? || !self.has(&self.into)? || !self.landed(issue)? {
+            return Ok(false);
+        }
+        let at = self.dir(issue);
+        if at.exists() && !self.dirty(&at)?.is_empty() {
+            return Ok(false);
+        }
+        let name = format!("refs/heads/{branch}");
+        let log = self.git(&self.project, &["reflog", "show", "--format=%H %gs", &name, "--"])?;
+        for (commit, what) in log.lines().filter_map(|l| l.split_once(' ')) {
+            let own = ["commit", "cherry-pick", "revert"].iter().any(|k| what.starts_with(k));
+            if own && self.ask(&self.project, &["merge-base", "--is-ancestor", commit, &name])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Текст файла `path` в общей ветке; `None` — его там нет. Ошибка — задача его меняет.
     pub fn shared_file(&self, tips: &Tips, path: &str) -> Result<Result<Option<String>, ()>> {
         let blob = |commit: &str| -> Result<Option<String>> {

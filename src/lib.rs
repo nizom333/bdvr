@@ -30,6 +30,7 @@ pub mod review;
 pub mod rules;
 pub mod screen;
 pub mod setup;
+pub mod stop;
 pub mod study;
 pub mod summary;
 pub mod tree;

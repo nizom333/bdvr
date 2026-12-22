@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::setup::SKILLS;
 
+/// Сколько секунд ждать отметку о конце хода: это запись одного маленького файла.
+const STOP_SECONDS: u32 = 10;
+
 /// Инструменты сессии с нашим скиллом. 104 сессии ai-getaway за неделю до 20.12.2026 сделали
 /// 10,6 тысячи вызовов: Bash, Read, Write, Edit, 22 раза скилл проекта, один раз Agent. Со списком,
 /// без Chrome и встроенных скиллов фоновая сессия начиналась с 19 696 токенов вместо 26 103;
@@ -100,6 +103,8 @@ struct Overrides<'a> {
     no_bundled: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     env: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hooks: Option<serde_json::Value>,
     permissions: Permissions,
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree: Option<Worktree>,
@@ -133,7 +138,12 @@ pub fn settings(
     prompt: &str,
     in_place: bool,
     env: &BTreeMap<String, String>,
+    stop: Option<&str>,
 ) -> serde_json::Result<String> {
+    // Хуки из `--settings` добавляются к хукам человека и проекта, а не заменяют их.
+    let hooks = stop.map(|command| {
+        serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": STOP_SECONDS}]}]})
+    });
     let worktree = in_place.then_some(Worktree { isolation: "none" });
     let (plugins, skills) = idle(account, project, prompt).unwrap_or_default();
     let no_bundled = own_skill(prompt).is_some();
@@ -143,6 +153,7 @@ pub fn settings(
         permissions: Permissions { ask: ASK, deny: DENY },
         worktree,
         plugins,
+        hooks,
         skills,
         env,
     })

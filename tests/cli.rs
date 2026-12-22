@@ -100,6 +100,8 @@ first=$(printf '%s\n' "$last" | head -1); id=${first##* }; sid=s$id
 [ "$first" = "$last" ] || sid=r$id
 ready='\nREADY'
 if [ "$2" = --resume ]; then sid=$(basename "$3" -full); id=${sid#?}; fi
+# Конец хода и READY знает только хук из настроек: в журнале их нет.
+[ -e "$STAND/hooked" ] && ready=' без слова'
 if [ -e "$STAND/lazy" ]; then ready=; else
   # Агент снимает с задачи метки сложности и риска.
   sed -i.bak "/\"id\":\"$id\"/s/\"complexity:hard\",//;/\"id\":\"$id\"/s/\"risk:high\",//" "$STAND/tasks.json"
@@ -133,6 +135,11 @@ END
 if [ -s "$STAND/slow" ] || [ ! -e "$STAND/slow" ]; then :; else
   sleep 60 >/dev/null 2>&1 & echo $! > "$STAND/slow"
   echo "[{\"id\":\"$sid\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
+fi
+if [ -e "$STAND/hooked" ]; then
+  hook=$(sed -n 's/.*"command":"\([^"]*\)".*/\1/p' "$STAND/session-settings")
+  # Ход кончается после ответа о запуске и позже записей журнала: те на секунду впереди.
+  (sleep 2; printf '{"session_id":"%s-full","hook_event_name":"Stop","last_assistant_message":"Сделал\\nREADY"}' "$sid" | sh -c "$hook") >/dev/null 2>&1 &
 fi
 echo "backgrounded · $sid · $id"
 "#;
@@ -384,6 +391,25 @@ fn a_hook_left_by_the_session_waits_for_a_person() {
     let retry = text(&s.run(&["retry", "shop-1"]));
     let out = text(&s.run(&["resume"]));
     assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{retry}\n{out}");
+}
+
+#[test]
+fn the_stop_hook_hands_the_work_over_when_the_journal_has_no_word_of_it() {
+    let s = Stand::new("stop_hook");
+    s.file("hooked", "");
+    s.file("looked", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
+    assert_eq!(s.calls().len(), 2);
+}
+
+/// Код выхода 2 заставил бы сессию продолжать.
+#[test]
+fn the_stop_hook_never_keeps_the_session_going() {
+    let s = Stand::new("stop_hook_garbage");
+    let out = s.command(&["hook", "stop", "board"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
 #[test]
@@ -1156,6 +1182,7 @@ fn light_start_turns_personal_plugins_off() {
         "{out}"
     );
     assert!(out.contains("disableBundledSkills"), "{out}");
+    assert!(out.contains(r#""hooks":{"Stop":[{"hooks":[{"#) && out.contains(" hook stop "), "{out}");
     assert!(out.contains(r#""promptCacheTtl":"5m""#), "час кеша сессии задачи не нужен: {out}");
     assert!(!out.contains("k3y-value"));
     assert!(!out.contains("bgIsolation"), "в рабочей копии запрет Claude Code не мешает: {out}");

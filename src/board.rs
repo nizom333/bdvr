@@ -255,6 +255,10 @@ impl Board {
         Ok(Self { db, dir })
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Ещё одна связь с той же доской — для потока проверки.
     pub fn twin(&self) -> Result<Self> {
         let db = Connection::open(self.dir.join("board.db")).context("не открыть доску ещё раз")?;

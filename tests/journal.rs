@@ -8,6 +8,7 @@ use bdvr::board::Total;
 use bdvr::engine::Words;
 use bdvr::finish::Flaw;
 use bdvr::journal::{Advisor, Call, Halt, HaltKind, Journal, Paid, Spend};
+use bdvr::stop::{self, Mark};
 use bdvr::study::{Cause, Output, Part, Tool};
 use bdvr::words;
 use serde_json::{Value, json};
@@ -546,4 +547,63 @@ fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
     for part in ["--grep='x-1'", "синий", "a.rs:1 — минус", "may be fixed already"] {
         assert!(said.contains(part), "{part}: {said}");
     }
+}
+
+fn said(dir: &TempDir, parts: &[String]) -> Journal {
+    let path = file(dir, "p");
+    for part in parts {
+        add(&path, part);
+    }
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    j
+}
+
+fn mark(dir: &TempDir, sec: u32, message: &str) -> Mark {
+    let input = json!({"session_id": ID, "last_assistant_message": message, "hook_event_name": "Stop"}).to_string();
+    let at = format!("2026-12-20T00:00:{sec:02}Z").parse().unwrap();
+    stop::record(dir.path(), &input, at).unwrap();
+    stop::read(dir.path(), ID).unwrap()
+}
+
+/// Конец хода в журнал не попал: его и `READY` говорит отметка.
+#[test]
+fn the_mark_ends_the_turn_the_journal_missed() {
+    let dir = TempDir::new().unwrap();
+    let j = said(&dir, &[says(1, "m1", &json!({"type": "text", "text": "Пишу отчёт"}), 3)]);
+    let silent = j.pulse_after(None).unwrap();
+    assert!(!silent.ended && !silent.ready);
+
+    let pulse = j.pulse_after(Some(&mark(&dir, 5, "Сделал\n\nREADY\n"))).unwrap();
+    assert!(pulse.ended && pulse.ready);
+    assert_eq!(pulse.last.to_string(), "2026-12-20T00:00:05Z");
+
+    let pulse = j.pulse_after(Some(&mark(&dir, 6, "Жду проверки"))).unwrap();
+    assert!(pulse.ended && !pulse.ready, "отметка без READY — работа не сдана");
+}
+
+/// Отметка о прошлом ходе ничего не значит: сессию с тех пор о чём-то попросили.
+#[test]
+fn a_mark_older_than_the_last_words_is_ignored() {
+    let dir = TempDir::new().unwrap();
+    let stale = mark(&dir, 2, "READY");
+    let ask = json!({"type": "user", "timestamp": "2026-12-20T00:00:03Z", "message": {"content": "переделай"}})
+        .to_string()
+        + "\n";
+    let j = said(&dir, &[says(1, "m1", &json!({"type": "text", "text": "Сделал\nREADY"}), 3), ask]);
+    let pulse = j.pulse_after(Some(&stale)).unwrap();
+    assert!(!pulse.ended && !pulse.ready);
+}
+
+#[test]
+fn the_mark_stays_inside_the_board() {
+    let dir = TempDir::new().unwrap();
+    let at = "2026-12-20T00:00:00Z".parse().unwrap();
+    for input in [r#"{"session_id":"../../x"}"#, r#"{"session_id":""}"#, "не json"] {
+        assert!(stop::record(dir.path(), input, at).is_err(), "{input}");
+    }
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    assert_eq!(stop::read(dir.path(), ID), None);
+    let hook = stop::command(Path::new("/opt/bdvr"), Path::new("/home/o'k/board"));
+    assert_eq!(hook, r"'/opt/bdvr' hook stop '/home/o'\''k/board' || true");
 }

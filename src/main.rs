@@ -37,7 +37,7 @@ use bdvr::setup::{self, Report};
 use bdvr::words::{self, dollars};
 use bdvr::work::{self, Range, Work};
 use bdvr::{accept, dock};
-use bdvr::{bd, light, machine, rules, summary};
+use bdvr::{bd, light, machine, rules, stop, summary};
 use clap::{Args, Parser, Subcommand};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -200,6 +200,9 @@ enum Command {
     },
     /// Убрать задачу из очереди или вернуть убранную
     Drop { issue: String },
+    /// Зовёт Claude Code из настроек сессии задачи
+    #[command(subcommand, hide = true)]
+    Hook(HookOp),
     /// Приёмочные проверки задачи: что должно работать, записано до кода.
     ///
     /// Проверки лежат вне репозитория: `~/.local/state/bdvr/accept` (или `$XDG_STATE_HOME/bdvr/accept`), по папке на задачу.
@@ -331,6 +334,23 @@ fn cap() -> u32 {
     CAP
 }
 
+#[derive(Subcommand)]
+enum HookOp {
+    /// Сессия закончила ход: записать отметку
+    Stop { board: PathBuf },
+}
+
+/// Всегда успех: код выхода 2 заставил бы сессию продолжать.
+fn mark_stop(board: &Path) -> ExitCode {
+    let written = std::io::read_to_string(std::io::stdin())
+        .map_err(anyhow::Error::from)
+        .and_then(|input| stop::record(board, &input, Timestamp::now()));
+    if let Err(e) = written {
+        eprintln!("bdvr: {e:#}");
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
@@ -342,6 +362,10 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    // Раньше всего: хуку не нужны ни проект, ни git.
+    if let Some(Command::Hook(HookOp::Stop { board })) = &cli.command {
+        return Ok(mark_stop(board));
+    }
     let here = match cli.project {
         Some(p) => p.canonicalize().with_context(|| format!("нет папки {}", p.display()))?,
         None => std::env::current_dir()?,
@@ -351,6 +375,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let root = home.join(".config/bdvr");
     match cli.command.unwrap_or(Command::Ui) {
         Command::Ui => ui::run(&project, &home, &root)?,
+        Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return accept_cmd(op, &home, &main_tree(&project), &here),
         Command::Spec { title, name, flags } => {
             let id = bd::spec(&main_tree(&project), &title, name.as_deref(), &flags)?;
@@ -474,7 +499,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let id = issue.map(|i| find(&project, &i)).transpose()?;
             let board = Board::open(&root, &project)?;
             let account = claude::account_from_env(&home);
-            let claude = Claude { account, home, project, in_place: false };
+            let claude = Claude { account, home, project, in_place: false, marks: None };
             match id {
                 _ if json => {
                     let runs = spent(&board, &claude, id.as_deref())?;
@@ -1294,6 +1319,7 @@ impl Real {
                 home: home.to_owned(),
                 project: project.to_owned(),
                 in_place: how.no_branch,
+                marks: Some(board.dir().to_owned()),
             },
             board,
             target: target.clone(),
@@ -1855,7 +1881,7 @@ impl World for Real {
         }
         let (full, journal) = self.journals.get_mut(session)?;
         journal.read(&self.claude.account_dir(), full);
-        let pulse = journal.pulse()?;
+        let pulse = journal.pulse_after(stop::read(self.board.dir(), full).as_ref())?;
         // Пределы расходов считаются по доске, а итог сессии записывается только в её конце.
         if self.priced.get(session) != Some(&pulse.micros)
             && self.board.measured(session, &Total::from(&*journal), None).is_ok()

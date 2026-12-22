@@ -14,6 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::stop::Mark;
 use crate::study::{self, Cause, Edited, Output, Part, Study, Tool, Turn};
 use crate::{pace, price, words};
 
@@ -134,7 +135,7 @@ pub struct Pulse {
     pub context: u64,
     /// Сессия сказала, что работа готова.
     pub ready: bool,
-    /// Последнее в журнале — конец хода.
+    /// Ход закончен: по отметке хука или по последней записи журнала.
     pub ended: bool,
 }
 
@@ -222,6 +223,8 @@ pub struct Journal {
     noted: bool,
     /// Ход кончился, и следующий не начинался.
     ended: bool,
+    /// Последние слова человека или модели.
+    spoke: Option<Timestamp>,
 }
 
 /// Последняя строка отчёта, которой сессия объявляет работу готовой. Без неё замолчавшая на
@@ -321,6 +324,7 @@ impl Journal {
         if r["type"] == "user" || r["type"] == "assistant" {
             self.halt = (r["isApiErrorMessage"] == true).then(|| halt(r, at));
             self.ended = false;
+            self.spoke = Some(at);
         }
         self.ended |= r["type"] == "system" && r["subtype"] == "turn_duration";
         if let Some(text) = message["content"].as_str().filter(|_| r["type"] == "user") {
@@ -480,6 +484,18 @@ impl Journal {
 
     pub fn last(&self) -> Option<Timestamp> {
         self.last
+    }
+
+    /// То же, что `pulse`, но с отметкой хука `Stop`: по ней ход закончен и `READY` ищется в ней.
+    /// Отметка старше последних слов — о прошлом ходе: тогда, как и без неё, говорит журнал.
+    pub fn pulse_after(&self, mark: Option<&Mark>) -> Option<Pulse> {
+        let mut pulse = self.pulse()?;
+        if let Some(mark) = mark.filter(|m| self.spoke.is_none_or(|spoke| m.at >= spoke)) {
+            pulse.ended = true;
+            pulse.ready = says_ready(mark.message.trim()) || self.noted;
+            pulse.last = pulse.last.max(mark.at);
+        }
+        Some(pulse)
     }
 
     /// `None` — журнала ещё нет.

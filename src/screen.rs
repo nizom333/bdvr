@@ -25,8 +25,10 @@ use crate::journal::{Call, Journal, Spend};
 use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::pace::{Limits, SLACK, STALE};
 use crate::page;
+use crate::prefs::{self, Prefs};
 use crate::rate::{self, Level};
 use crate::report::Report;
+use crate::settings::{Layer, Value};
 use crate::tree::{self, Node, View};
 use crate::words::{self, dollars};
 
@@ -56,6 +58,10 @@ pub struct Shot {
     pub how: Option<How>,
     /// С чем пошла бы очередь, запущенная сейчас без флагов.
     pub settled: How,
+    /// Настройки из файлов: проекта и человека.
+    pub files: Vec<Layer>,
+    /// Что в файлах настроек пропущено и почему.
+    pub skipped: Vec<String>,
     /// Очередь кто-то ведёт.
     pub running: bool,
     /// `None` — задачи ещё не прочитаны.
@@ -154,6 +160,12 @@ pub enum Action {
     RunGroup {
         group: String,
     },
+    /// Записать настройку в файл проекта (`shared`) или человека; без `value` — убрать.
+    Set {
+        key: &'static str,
+        value: Option<Value>,
+        shared: bool,
+    },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +173,7 @@ pub enum Tab {
     #[default]
     Queue,
     Tasks,
+    Settings,
 }
 
 impl Shot {
@@ -277,6 +290,7 @@ pub struct Ui {
     pub finding: bool,
     /// Ждёт подтверждения запуск очереди на этой задаче.
     pub confirm: Option<String>,
+    pub prefs: Prefs,
 }
 
 impl Ui {
@@ -296,6 +310,8 @@ impl Ui {
     pub fn paste(&mut self, pasted: &str) {
         if let Some((_, text)) = self.input.as_mut() {
             text.push_str(&pasted.split_whitespace().collect::<Vec<_>>().join(" "));
+        } else if let Some(text) = self.prefs.typing() {
+            text.push_str(pasted.trim());
         }
     }
 
@@ -305,10 +321,18 @@ impl Ui {
         if control {
             return matches!(key.code, KeyCode::Char('c' | 'с')).then_some(Action::Quit);
         }
-        if key.code == KeyCode::Tab && self.input.is_none() && !self.finding {
-            self.tab = if self.tab == Tab::Queue { Tab::Tasks } else { Tab::Queue };
+        if key.code == KeyCode::Tab && self.input.is_none() && !self.finding && self.prefs.typing().is_none() {
+            self.tab = match self.tab {
+                Tab::Queue => Tab::Tasks,
+                Tab::Tasks => Tab::Settings,
+                Tab::Settings => Tab::Queue,
+            };
             (self.flash, self.confirm, self.back) = (None, None, 0);
+            self.prefs.leave();
             return None;
+        }
+        if self.tab == Tab::Settings {
+            return self.prefs.press(key.code, shot, &mut self.flash);
         }
         if self.tab == Tab::Tasks {
             return self.press_tree(key, shot);
@@ -556,6 +580,11 @@ pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
         f.render_widget(status_line(shot), status);
         return;
     }
+    if ui.tab == Tab::Settings {
+        prefs::draw(f, [main, news, keys], shot, &ui.prefs, ui.flash.as_deref());
+        f.render_widget(status_line(shot), status);
+        return;
+    }
     let side = (main.width * 2 / 5).min(44);
     let [side, body] = Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(main);
     let current = ui.current(&rows).cloned();
@@ -568,7 +597,7 @@ pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     f.render_widget(status_line(shot), status);
 }
 
-fn frame() -> Block<'static> {
+pub(crate) fn frame() -> Block<'static> {
     Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().dim())
 }
 
@@ -856,7 +885,7 @@ fn draw_tree_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui)
     let ready = if ui.tree.ready { "g все" } else { "g только готовые" };
     let view = if ui.tree.groups { "v по эпикам" } else { "v по группам" };
     let hints = [
-        "Tab очередь",
+        "Tab настройки",
         "→← раскрыть",
         view,
         "/ поиск",
@@ -1247,7 +1276,7 @@ fn clean(text: &str) -> String {
     text.replace('\t', "    ").chars().filter(|c| *c == '\n' || !c.is_control()).collect()
 }
 
-fn cut(text: &str, room: usize) -> String {
+pub(crate) fn cut(text: &str, room: usize) -> String {
     let text = clean(text).replace('\n', " ");
     if text.chars().count() <= room {
         return text;

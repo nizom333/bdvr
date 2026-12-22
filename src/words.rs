@@ -1331,7 +1331,11 @@ pub fn no_setting(key: &str, known: &str) -> String {
 }
 
 pub fn bad_value(key: &str, given: &str, kind: Setting) -> String {
-    let allowed = match kind {
+    format!("{key}: «{given}» не подходит. Допустимо: {}", allowed(kind))
+}
+
+pub fn allowed(kind: Setting) -> String {
+    match kind {
         Setting::Bool => "да или нет".to_owned(),
         Setting::Int { min, max: u32::MAX } => format!("целое число, от {min}"),
         Setting::Int { min, max } => format!("целое от {min} до {max}"),
@@ -1341,8 +1345,7 @@ pub fn bad_value(key: &str, given: &str, kind: Setting) -> String {
         Setting::Choice(all) => all.join(", "),
         Setting::Model => "haiku, sonnet, opus, fable, account или полное имя модели без пробелов".to_owned(),
         Setting::Advisor => "none, haiku, sonnet, opus, fable или полное имя модели без пробелов".to_owned(),
-    };
-    format!("{key}: «{given}» не подходит. Допустимо: {allowed}")
+    }
 }
 
 pub fn skipped(path: &Path, why: &str) -> String {
@@ -1388,7 +1391,7 @@ pub fn section(section: Section) -> &'static str {
     }
 }
 
-fn setting_help(key: &str) -> &'static str {
+pub fn setting_help(key: &str) -> &'static str {
     match key {
         "queue.parallel" => "сколько задач делать сразу, 1–3",
         "queue.ask" => "спрашивать перед каждой следующей задачей",
@@ -1423,19 +1426,77 @@ fn setting_help(key: &str) -> &'static str {
     }
 }
 
-/// Строка `bdvr config`: ключ, значение, откуда оно, пояснение.
-pub fn setting(entry: &Entry, value: &Value, origin: Origin) -> String {
-    let value = shown(value);
-    let origin = match origin {
+pub fn origin(origin: Origin) -> &'static str {
+    match origin {
         Origin::Flag => "флаг запуска",
         Origin::Project => "этот проект",
         Origin::Person => "все проекты",
         Origin::Default => "умолчание",
-    };
+    }
+}
+
+/// Название настройки на вкладке «Настройки».
+pub fn setting_title(key: &str) -> &'static str {
+    match key {
+        "queue.parallel" => "Задач сразу",
+        "queue.ask" => "Спрашивать перед задачей",
+        "queue.cap" => "Потолок цены задачи, $",
+        "queue.cap_tokens" => "Потолок токенов, млн",
+        "queue.budget" => "Предел на запуск, $",
+        "queue.day_budget" => "Предел на сутки, $",
+        "queue.pace" => "Темп по лимиту подписки",
+        "queue.prompt" => "Команда сессии",
+        "queue.effort" => "Усилие всех сессий",
+        "queue.base" => "Основная ветка",
+        "queue.min_free" => "Свободное место, ГБ",
+        "queue.fresh_above" => "Новая сессия выше, тыс.",
+        "queue.quiet" => "Без уведомлений",
+        "models.simple" | "effort.simple" | "advisor.simple" => "Простая задача",
+        "models.medium" | "effort.medium" | "advisor.medium" => "Средняя задача",
+        "models.hard" | "effort.hard" | "advisor.hard" => "Сложная задача",
+        "rate.enabled" => "Оценивать задачи",
+        "rate.model" => "Модель оценщика",
+        "review.enabled" => "Ревью перед слиянием",
+        "review.model" => "Модель ревью",
+        "review.effort" => "Усилие ревью",
+        "review.rounds" => "Кругов ревью",
+        "review.budget" => "Потолок ревью, $",
+        _ => "",
+    }
+}
+
+pub const OWN_NAME: &str = "своё имя…";
+pub const NOT_CHANGED: &str = "не изменено";
+
+pub fn nothing_to_reset(to: Origin) -> String {
+    format!("в «{}» эта настройка не задана — нечего убирать", origin(to))
+}
+
+pub fn weakens(to: Origin) -> String {
+    format!("Это ослабляет проверки. Записать в «{}»? y — да", origin(to))
+}
+
+pub fn saved(to: Origin) -> String {
+    format!("записано: {}", origin(to))
+}
+
+pub fn reset(to: Origin, now: &Value, from: Origin) -> String {
+    format!("убрано из «{}»; действует {} — {}", origin(to), shown(now), origin(from))
+}
+
+pub fn saved_but(to: Origin, now: &Value, from: Origin, only_stronger: bool) -> String {
+    let why = if only_stronger { ": проект может только усилить" } else { "" };
+    format!("записано: {}, но здесь действует {} — {}{why}", origin(to), shown(now), origin(from))
+}
+
+/// Строка `bdvr config`: ключ, значение, откуда оно, пояснение.
+pub fn setting(entry: &Entry, value: &Value, origin: Origin) -> String {
+    let value = shown(value);
+    let origin = self::origin(origin);
     format!("{:<17} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
 }
 
-fn shown(value: &Value) -> String {
+pub fn shown(value: &Value) -> String {
     match value {
         Value::Bool(true) => "да".to_owned(),
         Value::Bool(false) => "нет".to_owned(),

@@ -1,0 +1,277 @@
+//! Вкладка «Настройки»: что выбрано, клавиши и отрисовка. Разделы, строки и варианты берутся из
+//! таблицы `settings`; файл пишет тот, кто исполняет просьбу `Action::Set`.
+
+use ratatui::Frame;
+use ratatui::crossterm::event::KeyCode;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph};
+
+use crate::page;
+use crate::screen::{Action, Shot, cut, frame};
+use crate::settings::{self, Entry, Kind, Layer, Origin, TABLE, Value};
+use crate::words;
+
+/// Что выбрано на вкладке.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Prefs {
+    /// Номер настройки в таблице.
+    at: usize,
+    /// Правка идёт в файл проекта, иначе — в файл человека.
+    shared: bool,
+    mode: Mode,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Browse,
+    /// Раскрыт список вариантов: на каком курсор. За последним — «своё имя», где оно бывает.
+    Pick(usize),
+    Type(String),
+    /// Ждёт `y`: правка ослабляет проверки.
+    Confirm(Option<Value>),
+}
+
+impl Prefs {
+    /// Набирают: `Tab` и вставка достаются полю.
+    pub(crate) fn typing(&mut self) -> Option<&mut String> {
+        match &mut self.mode {
+            Mode::Type(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Ушли с вкладки: начатое бросается.
+    pub(crate) fn leave(&mut self) {
+        self.mode = Mode::Browse;
+    }
+
+    fn entry(&self) -> &'static Entry {
+        &TABLE[self.at.min(TABLE.len() - 1)]
+    }
+
+    fn origin(&self) -> Origin {
+        if self.shared { Origin::Project } else { Origin::Person }
+    }
+
+    pub(crate) fn press(&mut self, key: KeyCode, shot: &Shot, flash: &mut Option<String>) -> Option<Action> {
+        *flash = None;
+        let entry = self.entry();
+        match std::mem::take(&mut self.mode) {
+            Mode::Browse => return self.browse(key, shot, flash),
+            Mode::Pick(at) => {
+                let options = entry.options();
+                let last = options.len() - usize::from(!entry.free());
+                match key {
+                    KeyCode::Up | KeyCode::Char('k' | 'л') => self.mode = Mode::Pick(at.saturating_sub(1)),
+                    KeyCode::Down | KeyCode::Char('j' | 'о') => self.mode = Mode::Pick((at + 1).min(last)),
+                    KeyCode::Enter => match options.get(at) {
+                        Some(word) => return self.propose(Some(Value::Text((*word).into())), shot, flash),
+                        None => self.mode = Mode::Type(current(entry, shot)),
+                    },
+                    KeyCode::Esc => {}
+                    _ => self.mode = Mode::Pick(at),
+                }
+            }
+            Mode::Type(mut text) => match key {
+                KeyCode::Enter => match entry.parse(text.trim()) {
+                    Ok(value) => return self.propose(Some(value), shot, flash),
+                    Err(why) => {
+                        *flash = Some(why);
+                        self.mode = Mode::Type(text);
+                    }
+                },
+                KeyCode::Esc => {}
+                _ => {
+                    match key {
+                        KeyCode::Backspace => drop(text.pop()),
+                        KeyCode::Char(c) => text.push(c),
+                        _ => {}
+                    }
+                    self.mode = Mode::Type(text);
+                }
+            },
+            Mode::Confirm(value) => {
+                if matches!(key, KeyCode::Char('y' | 'н')) {
+                    return Some(self.set(value));
+                }
+                *flash = Some(words::NOT_CHANGED.into());
+            }
+        }
+        None
+    }
+
+    fn browse(&mut self, key: KeyCode, shot: &Shot, flash: &mut Option<String>) -> Option<Action> {
+        let entry = self.entry();
+        match key {
+            KeyCode::Char('q' | 'й') | KeyCode::Esc => return Some(Action::Quit),
+            KeyCode::Up | KeyCode::Char('k' | 'л') => self.at = self.at.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j' | 'о') => self.at = (self.at + 1).min(TABLE.len() - 1),
+            KeyCode::Char('P' | 'p' | 'З' | 'з') => self.shared = !self.shared,
+            KeyCode::Char('u' | 'г') => {
+                if settings::named(&shot.files, self.origin(), entry) {
+                    return self.propose(None, shot, flash);
+                }
+                *flash = Some(words::nothing_to_reset(self.origin()));
+            }
+            KeyCode::Enter if entry.kind == Kind::Bool => {
+                let on = settings::resolve(entry, &shot.files).0.on();
+                return self.propose(Some(Value::Bool(!on)), shot, flash);
+            }
+            KeyCode::Enter => {
+                let options = entry.options();
+                if options.is_empty() {
+                    self.mode = Mode::Type(current(entry, shot));
+                } else {
+                    let now = current(entry, shot);
+                    let own = if entry.free() { options.len() } else { 0 };
+                    self.mode = Mode::Pick(options.iter().position(|word| *word == now).unwrap_or(own));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn propose(&mut self, value: Option<Value>, shot: &Shot, flash: &mut Option<String>) -> Option<Action> {
+        if settings::weakens(&shot.files, self.origin(), self.entry(), value.clone()) {
+            *flash = Some(words::weakens(self.origin()));
+            self.mode = Mode::Confirm(value);
+            return None;
+        }
+        Some(self.set(value))
+    }
+
+    fn set(&self, value: Option<Value>) -> Action {
+        Action::Set { key: self.entry().key, value, shared: self.shared }
+    }
+}
+
+/// Значение строкой для поля ввода; незаданное — пустое.
+fn current(entry: &Entry, shot: &Shot) -> String {
+    match settings::resolve(entry, &shot.files).0 {
+        Value::Unset => String::new(),
+        value => words::shown(&value),
+    }
+}
+
+/// Что сказать после записи: записано, а если здесь действует другое — почему.
+pub fn saved(entry: &Entry, value: Option<&Value>, shared: bool, files: &[Layer]) -> String {
+    let (now, origin) = settings::resolve(entry, files);
+    let to = if shared { Origin::Project } else { Origin::Person };
+    match value {
+        None => words::reset(to, &now, origin),
+        Some(value) if *value == now => words::saved(to),
+        Some(_) => words::saved_but(to, &now, origin, entry.only_stronger && shared),
+    }
+}
+
+pub(crate) fn draw(f: &mut Frame, [main, news, keys]: [Rect; 3], shot: &Shot, prefs: &Prefs, flash: Option<&str>) {
+    let side = (main.width * 3 / 5).min(84);
+    let [side, body] = Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(main);
+    draw_list(f, side, shot, prefs);
+    draw_help(f, body, shot, prefs);
+
+    let entry = prefs.entry();
+    let text = flash.map(str::to_owned).or_else(|| shot.skipped.first().cloned());
+    let text = cut(&text.unwrap_or_default(), usize::from(news.width).saturating_sub(2));
+    f.render_widget(Line::from(format!(" {text}")).fg(Color::Yellow), news);
+    let to = format!("P пишу: {}", words::origin(prefs.origin()));
+    let hints = match &prefs.mode {
+        Mode::Browse => {
+            format!("Tab очередь · ↑↓ выбор · Enter изменить · u умолчание · {to} · q выход")
+        }
+        Mode::Pick(_) => format!("↑↓ вариант · Enter выбрать · Esc отмена · пишу: {}", words::origin(prefs.origin())),
+        Mode::Type(typed) => {
+            let room = usize::from(keys.width).saturating_sub(40);
+            let tail: String = typed.chars().skip(typed.chars().count().saturating_sub(room)).collect();
+            let line = vec![
+                " › ".fg(Color::Yellow),
+                tail.into(),
+                "▏".fg(Color::Yellow),
+                format!("  {} · Enter — записать, Esc — отмена", words::setting_title(entry.key)).dim(),
+            ];
+            return f.render_widget(Line::from(line), keys);
+        }
+        Mode::Confirm(_) => "y — да, ослабить · другая клавиша — нет".into(),
+    };
+    f.render_widget(Line::from(format!(" {hints}")).dim(), keys);
+}
+
+fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, prefs: &Prefs) {
+    let wide = |s: &str| Span::raw(s).width();
+    let names = TABLE.iter().map(|e| wide(words::setting_title(e.key))).max().unwrap_or(0);
+    let inside = usize::from(area.width).saturating_sub(2);
+    // Рамка, отступ, два пробела между столбцами и самый длинный источник.
+    let origin_room = wide(words::origin(Origin::Default)).max(wide(words::origin(Origin::Project)));
+    let title_room = names.min(inside * 3 / 5);
+    let value_room = inside.saturating_sub(title_room + origin_room + 5).clamp(6, 24);
+    let pad = |text: &str, room: usize| format!("{text}{}", " ".repeat(room.saturating_sub(wide(text))));
+    let mut items = Vec::new();
+    let mut at = 0;
+    let mut section = None;
+    for (i, entry) in TABLE.iter().enumerate() {
+        if section != Some(entry.section) {
+            if section.is_some() {
+                items.push(ListItem::new(""));
+            }
+            section = Some(entry.section);
+            items.push(ListItem::new(words::section(entry.section).bold()));
+        }
+        let (value, origin) = settings::resolve(entry, &shot.files);
+        if i == prefs.at {
+            at = items.len();
+        }
+        let origin_text = words::origin(origin);
+        let line = Line::from(vec![
+            format!("  {} ", pad(&cut(words::setting_title(entry.key), title_room), title_room)).into(),
+            pad(&cut(&words::shown(&value), value_room), value_room).fg(Color::Cyan),
+            if origin == Origin::Default { format!(" {origin_text}").dim() } else { format!(" {origin_text}").into() },
+        ]);
+        items.push(ListItem::new(line));
+        if i == prefs.at
+            && let Mode::Pick(cursor) = prefs.mode
+        {
+            let now = words::shown(&value);
+            let options = entry.options();
+            let own = entry.free().then_some(words::OWN_NAME);
+            let taken = options.contains(&now.as_str());
+            for (k, word) in options.iter().copied().chain(own).enumerate() {
+                let on = if k < options.len() { word == now } else { !taken };
+                if k == cursor {
+                    at = items.len();
+                }
+                items.push(ListItem::new(format!("      {} {word}", if on { "●" } else { "○" })));
+            }
+        }
+    }
+    let title = format!(" Настройки · правка — в «{}» ", words::origin(prefs.origin()));
+    let list = List::new(items).block(frame().title(title)).highlight_style(Style::new().reversed());
+    f.render_stateful_widget(list, area, &mut ListState::default().with_selected(Some(at)));
+}
+
+fn draw_help(f: &mut Frame, area: Rect, shot: &Shot, prefs: &Prefs) {
+    let entry = prefs.entry();
+    let block = frame().title(format!(" {} ", words::setting_title(entry.key)));
+    let inside = block.inner(area);
+    f.render_widget(block, area);
+    let width = usize::from(inside.width);
+    let mut text = format!(
+        "`{}`\n\n{}\n\n## Допустимо\n{}\n\n## Значения\n- умолчание: {}",
+        entry.key,
+        words::setting_help(entry.key),
+        words::allowed(entry.kind),
+        words::shown(&entry.default),
+    );
+    for origin in [Origin::Person, Origin::Project] {
+        if settings::named(&shot.files, origin, entry) {
+            let own: Vec<Layer> = shot.files.iter().filter(|l| l.origin() == origin).cloned().collect();
+            let value = settings::resolve_raw(entry, &own);
+            text.push_str(&format!("\n- {}: {}", words::origin(origin), words::shown(&value)));
+        }
+    }
+    let lines: Vec<Line> = page::lines(&text, width);
+    f.render_widget(Paragraph::new(lines), inside);
+}

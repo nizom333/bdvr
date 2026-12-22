@@ -327,6 +327,21 @@ pub fn find(key: &str) -> Result<&'static Entry, String> {
 }
 
 impl Entry {
+    /// Слова, из которых выбирают; пусто — значение набирают.
+    pub fn options(&self) -> Vec<&'static str> {
+        match self.kind {
+            Kind::Choice(all) => all.to_vec(),
+            Kind::Model => review::FAMILIES.iter().copied().chain([rate::ACCOUNT]).collect(),
+            Kind::Advisor => [rate::NONE].into_iter().chain(review::FAMILIES).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Кроме слов из списка годится и набранное имя.
+    pub fn free(&self) -> bool {
+        matches!(self.kind, Kind::Model | Kind::Advisor)
+    }
+
     /// Значение, набранное человеком.
     pub fn parse(&self, text: &str) -> Result<Value, String> {
         let value = match self.kind {
@@ -388,7 +403,7 @@ fn names_model(text: &str) -> bool {
 }
 
 /// Что назвал один источник.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Layer {
     origin: Origin,
     values: BTreeMap<&'static str, Value>,
@@ -400,6 +415,48 @@ impl Layer {
         let values = named.into_iter().filter(|(_, v)| *v != Value::Unset).collect();
         Self { origin: Origin::Flag, values }
     }
+
+    pub fn origin(&self) -> Origin {
+        self.origin
+    }
+}
+
+/// Назвал ли источник эту настройку.
+pub fn named(layers: &[Layer], origin: Origin, entry: &Entry) -> bool {
+    layers.iter().any(|l| l.origin == origin && l.values.contains_key(entry.key))
+}
+
+/// Значение, как оно записано: без оглядки на то, вправе ли источник его назначить.
+pub fn resolve_raw(entry: &Entry, layers: &[Layer]) -> Value {
+    let named = layers.iter().find_map(|l| l.values.get(entry.key));
+    named.unwrap_or(&entry.default).clone()
+}
+
+/// Ослабит ли проверки запись в файл `origin` (без `value` — сброс). Файл человека смотрят без
+/// файла этого проекта: он действует и во всех остальных. Что не сравнить по силе, считается
+/// ослаблением.
+pub fn weakens(layers: &[Layer], origin: Origin, entry: &Entry, value: Option<Value>) -> bool {
+    if !entry.only_stronger {
+        return false;
+    }
+    let mut seen: Vec<Layer> = layers.to_vec();
+    if origin != Origin::Project {
+        seen.retain(|l| l.origin != Origin::Project);
+    }
+    let was = resolve(entry, &seen).0;
+    let at = seen.iter().position(|l| l.origin == origin).unwrap_or_else(|| {
+        // Файл проекта старше файла человека.
+        let at = if origin == Origin::Project { 0 } else { seen.len() };
+        seen.insert(at, Layer { origin, values: BTreeMap::new() });
+        at
+    });
+    match value {
+        Some(value) => seen[at].values.insert(entry.key, value),
+        None => seen[at].values.remove(entry.key),
+    };
+    let new = resolve(entry, &seen).0;
+    let stronger = entry.strength(&new).zip(entry.strength(&was)).is_some_and(|(new, was)| new >= was);
+    new != was && !stronger
 }
 
 /// Разделы файла; не тот вид — словами, что не так.

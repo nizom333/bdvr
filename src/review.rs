@@ -29,7 +29,7 @@ pub const ROUNDS: u32 = 3;
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 /// Семейства по возрастанию силы. Нужны только чтобы файл проекта не подменил модель на слабее.
-const FAMILIES: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
+pub(crate) const FAMILIES: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
 
 /// Сила модели по имени семейства. Полное имя считается по своему семейству; `account` и имена
 /// других поставщиков сравнить не с чем.

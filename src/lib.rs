@@ -30,6 +30,7 @@ pub mod model;
 pub mod pace;
 pub mod page;
 pub mod places;
+pub mod prefs;
 pub mod price;
 pub mod proc;
 pub mod rate;

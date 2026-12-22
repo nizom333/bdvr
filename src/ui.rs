@@ -7,14 +7,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use bdvr::board::{Board, Demand};
 use bdvr::claude::{self, Claude};
 use bdvr::forest::Forest;
 use bdvr::how;
 use bdvr::journal::Journal;
+use bdvr::prefs;
 use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
+use bdvr::settings::{self, Value};
 use bdvr::tree;
 use bdvr::{accept, bd, config, work};
 use jiff::Timestamp;
@@ -157,8 +159,8 @@ fn read_board(
     let today = now.to_zoned_datetime(TimeZone::system()).start_of_day()?.timestamp();
     let (queue, running) = (board.queue()?, board.running());
     let how = board.note(how::KEY)?;
-    let settled =
-        bdvr::how::How::new(bdvr::settings::Layer::flags([]), config::layers(&claude.home, &claude.project).0);
+    let (files, skipped) = config::layers(&claude.home, &claude.project);
+    let settled = bdvr::how::How::new(bdvr::settings::Layer::flags([]), files.clone());
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
@@ -192,6 +194,7 @@ fn read_board(
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled) = (reports, settled);
+    (s.files, s.skipped) = (files, skipped);
     Ok(())
 }
 
@@ -267,7 +270,21 @@ impl App {
             Action::Open { session } => self.open(&session, terminal),
             Action::Run { epic } => self.start("--epic", &epic),
             Action::RunGroup { group } => self.start("--group", &group),
+            Action::Set { key, value, shared } => self.set(key, value, shared),
         }
+    }
+
+    /// Пишет настройку, как `bdvr config set`, и сразу перечитывает файлы: экран не ждёт доску.
+    fn set(&self, key: &str, value: Option<Value>, shared: bool) -> Result<String> {
+        let entry = settings::find(key).map_err(|why| anyhow!(why))?;
+        let home = &self.claude.home;
+        let path = if shared { config::project(&self.project)? } else { config::person(home) };
+        config::save(&path, entry, value.clone(), !shared)?;
+        let (files, skipped) = config::layers(home, &self.project);
+        let said = prefs::saved(entry, value.as_ref(), shared, &files);
+        let mut s = see(&self.shot);
+        (s.files, s.skipped) = (files, skipped);
+        Ok(said)
     }
 
     /// Сообщает потоку задач, чьи комментарии нужны.

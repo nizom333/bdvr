@@ -7,8 +7,9 @@ use bdvr::forest::{Forest, Target};
 use bdvr::how::How;
 use bdvr::journal::{Journal, Spend};
 use bdvr::pace::{Limits, Span, Window};
+use bdvr::prefs::saved;
 use bdvr::screen::{Action, Group, Shot, Ui, draw};
-use bdvr::settings::{Layer, Value};
+use bdvr::settings::{Layer, Origin, TABLE, Value, find, layer};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -511,4 +512,166 @@ fn the_status_line_names_what_the_queue_runs_with() {
     assert!(text.contains("по 3 сразу, спрашивает, задача до $40, запуск до $90"), "{text}");
     shot.queue = None;
     assert!(!seen(&shot, &mut Ui::default()).contains("сразу"), "без очереди — нечего");
+}
+
+fn prefs(files: &[(Origin, &str)]) -> (Shot, Ui) {
+    let files = files.iter().map(|(origin, text)| layer(*origin, text).0).collect();
+    let shot = Shot { now: t(30), today: t(0), files, ..Shot::default() };
+    let mut ui = Ui::default();
+    key(&mut ui, &shot, KeyCode::Tab);
+    key(&mut ui, &shot, KeyCode::Tab);
+    (shot, ui)
+}
+
+/// Ставит курсор на настройку, спускаясь по таблице.
+fn go_to(ui: &mut Ui, shot: &Shot, wanted: &str) {
+    let at = TABLE.iter().position(|e| e.key == wanted).unwrap();
+    for _ in 0..TABLE.len() {
+        key(ui, shot, KeyCode::Up);
+    }
+    for _ in 0..at {
+        key(ui, shot, KeyCode::Down);
+    }
+}
+
+fn set(key: &'static str, value: Option<Value>, shared: bool) -> Option<Action> {
+    Some(Action::Set { key, value, shared })
+}
+
+#[test]
+fn settings_are_seen_by_sections_with_value_origin_and_help() {
+    let files = [(Origin::Project, r#"{"queue":{"ask":true}}"#), (Origin::Person, r#"{"queue":{"parallel":3}}"#)];
+    let (mut shot, mut ui) = prefs(&files);
+    let screen = seen_at(&shot, &mut ui, 140, 60);
+    for section in ["Очередь", "Модели", "Усилие", "Советник", "Оценка", "Ревью"]
+    {
+        assert!(screen.contains(section), "{section}: {screen}");
+    }
+    let row = |title: &str| {
+        screen.lines().find(|l| l.contains(title) && !l.contains('╭')).unwrap_or_else(|| panic!("{title}: {screen}"))
+    };
+    assert!(row("Задач сразу").contains('3') && row("Задач сразу").contains("все проекты"), "{screen}");
+    assert!(row("Спрашивать").contains("да") && row("Спрашивать").contains("этот проект"), "{screen}");
+    assert!(row("Темп по лимиту").contains("нет") && row("Темп по лимиту").contains("умолчание"), "{screen}");
+    assert!(screen.contains("целое от 1 до 3") && screen.contains("сколько задач делать сразу"), "{screen}");
+    assert!(screen.contains("P пишу: все проекты"), "{screen}");
+    press(&mut ui, &shot, 'З');
+    assert!(seen_at(&shot, &mut ui, 140, 60).contains("P пишу: этот проект"));
+    // Курсор на последней настройке виден и в низком окне; любой размер рисуется.
+    go_to(&mut ui, &shot, "review.budget");
+    assert!(seen_at(&shot, &mut ui, 100, 12).contains("Потолок ревью"));
+    for (width, height) in [(1, 1), (20, 5), (60, 10)] {
+        seen_at(&shot, &mut ui, width, height);
+    }
+    // Что в файле не прочиталось, видно.
+    shot.skipped = vec!["config.json: не JSON — пропущено".into()];
+    assert!(seen_at(&shot, &mut ui, 140, 40).contains("не JSON"));
+    key(&mut ui, &shot, KeyCode::Tab);
+    assert_eq!(ui.tab, bdvr::screen::Tab::Queue, "по кругу");
+}
+
+#[test]
+fn a_setting_is_switched_picked_typed_and_reset() {
+    let (shot, mut ui) = prefs(&[(Origin::Person, r#"{"queue":{"ask":true}}"#)]);
+    go_to(&mut ui, &shot, "queue.ask");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), set("queue.ask", Some(Value::Bool(false)), false));
+    assert_eq!(press(&mut ui, &shot, 'г'), set("queue.ask", None, false));
+    press(&mut ui, &shot, 'P');
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), set("queue.ask", Some(Value::Bool(false)), true));
+    assert_eq!(press(&mut ui, &shot, 'u'), None, "в файле проекта её нет");
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("нечего убирать")), "{:?}", ui.flash);
+    press(&mut ui, &shot, 'P');
+
+    // Список раскрывается под строкой; Esc отменяет и не закрывает экран.
+    go_to(&mut ui, &shot, "models.medium");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+    let screen = seen_at(&shot, &mut ui, 140, 60);
+    let at = |word: &str| screen.lines().position(|l| l.contains(word)).unwrap_or_else(|| panic!("{word}: {screen}"));
+    assert!(at("○ fable") > at("Средняя задача") && at("○ fable") < at("Сложная задача"), "{screen}");
+    assert!(screen.contains("● sonnet"), "отмечено нынешнее: {screen}");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None);
+    assert!(!seen_at(&shot, &mut ui, 140, 60).contains("○ fable"));
+    key(&mut ui, &shot, KeyCode::Enter);
+    key(&mut ui, &shot, KeyCode::Down);
+    let opus = Some(Value::Text("opus".into()));
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), set("models.medium", opus, false));
+    // Своё имя модели набирают в поле.
+    key(&mut ui, &shot, KeyCode::Enter);
+    for _ in 0..10 {
+        key(&mut ui, &shot, KeyCode::Down);
+    }
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+    for _ in 0.."sonnet".len() {
+        key(&mut ui, &shot, KeyCode::Backspace);
+    }
+    ui.paste("claude-x-1");
+    let full = Some(Value::Text("claude-x-1".into()));
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), set("models.medium", full, false));
+
+    // Число: отказ называет причину и оставляет поле открытым.
+    go_to(&mut ui, &shot, "queue.parallel");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+    key(&mut ui, &shot, KeyCode::Backspace);
+    press(&mut ui, &shot, '9');
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+    let screen = seen_at(&shot, &mut ui, 140, 60);
+    assert!(screen.contains("целое от 1 до 3") && screen.contains("«9» не подходит"), "{screen}");
+    assert!(screen.contains("› 9"), "{screen}");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Tab), None, "пока набирают, вкладка не меняется");
+    key(&mut ui, &shot, KeyCode::Backspace);
+    press(&mut ui, &shot, '2');
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), set("queue.parallel", Some(Value::Int(2)), false));
+    key(&mut ui, &shot, KeyCode::Enter);
+    press(&mut ui, &shot, 'q');
+    assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None);
+    assert_eq!(press(&mut ui, &shot, 'q'), Some(Action::Quit));
+}
+
+#[test]
+fn weakening_a_check_needs_a_yes() {
+    let (shot, mut ui) = prefs(&[]);
+    go_to(&mut ui, &shot, "review.enabled");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+    assert!(seen_at(&shot, &mut ui, 140, 60).contains("ослабляет проверки"));
+    assert_eq!(press(&mut ui, &shot, 'x'), None, "другая клавиша — нет");
+    assert_eq!(press(&mut ui, &shot, 'y'), None, "подтверждать уже нечего");
+    key(&mut ui, &shot, KeyCode::Enter);
+    assert_eq!(press(&mut ui, &shot, 'н'), set("review.enabled", Some(Value::Bool(false)), false));
+
+    // Меньше кругов — тоже; сброс, который их вернёт, и усиление идут сразу.
+    let (shot, mut ui) = prefs(&[(Origin::Person, r#"{"review":{"rounds":2}}"#)]);
+    go_to(&mut ui, &shot, "review.rounds");
+    let typed = |ui: &mut Ui, digit| {
+        key(ui, &shot, KeyCode::Enter);
+        key(ui, &shot, KeyCode::Backspace);
+        press(ui, &shot, digit);
+        key(ui, &shot, KeyCode::Enter)
+    };
+    assert_eq!(typed(&mut ui, '1'), None);
+    assert_eq!(press(&mut ui, &shot, 'y'), set("review.rounds", Some(Value::Int(1)), false));
+    assert_eq!(typed(&mut ui, '3'), set("review.rounds", Some(Value::Int(3)), false));
+    assert_eq!(press(&mut ui, &shot, 'u'), set("review.rounds", None, false));
+
+    // Проект усилил сверх человека: сброс его значения ослабляет.
+    let (shot, mut ui) =
+        prefs(&[(Origin::Project, r#"{"review":{"rounds":3}}"#), (Origin::Person, r#"{"review":{"rounds":1}}"#)]);
+    go_to(&mut ui, &shot, "review.rounds");
+    press(&mut ui, &shot, 'P');
+    assert_eq!(press(&mut ui, &shot, 'u'), None);
+    assert_eq!(press(&mut ui, &shot, 'y'), set("review.rounds", None, true));
+}
+
+#[test]
+fn what_was_written_but_does_not_act_is_said() {
+    let files = [layer(Origin::Project, r#"{"review":{"rounds":3}}"#).0];
+    let rounds = find("review.rounds").unwrap();
+    let said = saved(rounds, Some(&Value::Int(3)), true, &files);
+    assert_eq!(said, "записано: этот проект");
+    let said = saved(rounds, Some(&Value::Int(2)), false, &files);
+    assert!(said.contains("здесь действует 3 — этот проект") && !said.contains("усилить"), "{said}");
+    let files = [layer(Origin::Project, r#"{"review":{"enabled":false}}"#).0];
+    let said = saved(find("review.enabled").unwrap(), Some(&Value::Bool(false)), true, &files);
+    assert!(said.contains("действует да — умолчание: проект может только усилить"), "{said}");
+    let said = saved(rounds, None, false, &[]);
+    assert_eq!(said, "убрано из «все проекты»; действует 3 — умолчание");
 }

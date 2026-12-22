@@ -10,6 +10,7 @@ use crate::bench::{Bound, Range, Round, Score};
 use crate::board::{Sum, Total};
 use crate::check;
 use crate::digest::{Digest, State};
+use crate::dolt;
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::flaky;
@@ -57,6 +58,20 @@ pub fn sessions(all: &Overview) -> String {
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
+pub const DOLT_RAISED: &str = "сервер базы Dolt был остановлен — поднял его";
+
+pub fn dolt_down(line: &str) -> String {
+    format!("сервер базы Dolt остановлен ({line}). Поднять: {}", dolt::RAISE)
+}
+
+pub fn dolt_not_raised(why: &anyhow::Error) -> String {
+    let why = why.downcast_ref::<dolt::Down>().map_or_else(|| format!("{why:#}"), |down| down.0.clone());
+    format!(
+        "сервер базы Dolt остановлен, поднять его не вышло: {why}. Жду и пробую не чаще раза в 5 минут; вручную: {}",
+        dolt::RAISE
+    )
+}
+
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
 /// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
 pub const RETURNED: &str = "возвращаю агенту: ";
@@ -2045,6 +2060,12 @@ pub fn running_with(parallel: u8, ask: bool, pace: bool, cap: u32, run: Option<u
     said.extend(run.map(|micros| format!("запуск до ${}", micros / 1_000_000)));
     said.extend(day.map(|micros| format!("сутки до ${}", micros / 1_000_000)));
     said.join(", ")
+}
+
+/// Сервер базы, поднятый в удаляемой копии, не остановился.
+pub fn dolt_left(copy: &Path, pid: u32) -> String {
+    let name = copy.file_name().unwrap_or_default().to_string_lossy();
+    format!("сервер базы в копии {name} не остановился (процесс {pid}): остановите его сами")
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+use crate::dolt::{self, Down};
 use crate::forest::{GROUP_PREFIX, Target};
 use crate::model::Issue;
 use crate::proc::{self, Cmd};
@@ -205,15 +206,29 @@ pub fn unlabel(project: &Path, issue: &str, label: &str) -> Result<()> {
     bd(project, &["label", "remove", issue, label]).map(drop)
 }
 
+/// Поднимает остановленный сервер базы Dolt.
+pub fn start_dolt(project: &Path) -> Result<()> {
+    bd(project, &["--readonly", "dolt", "start"]).map(drop)
+}
+
+/// Отказ из-за остановленного сервера — ошибка [`Down`]: очередь поднимает его сама.
 fn bd(project: &Path, args: &[&str]) -> Result<String> {
-    proc::run(&Cmd {
+    let cmd = Cmd {
         program: "bd".into(),
         args: args.iter().map(ToString::to_string).collect(),
         only: None,
         env: Vec::new(),
         dir: project.to_owned(),
         timeout: Duration::from_secs(60),
-    })
+    };
+    let done = proc::output(&cmd)?;
+    if done.code == Some(0) {
+        return Ok(done.out);
+    }
+    match dolt::down(&done.err).or_else(|| dolt::down(&done.out)) {
+        Some(line) => Err(Down(line.to_owned()).into()),
+        None => Err(proc::failed(&cmd, &done)),
+    }
 }
 
 #[cfg(test)]

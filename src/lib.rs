@@ -14,6 +14,7 @@ pub mod claude;
 pub mod config;
 pub mod digest;
 pub mod dock;
+pub mod dolt;
 pub mod driver;
 pub mod ending;
 pub mod engine;

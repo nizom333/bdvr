@@ -44,6 +44,10 @@ dep|duplicate) [ "$1" = duplicate ] && [ -e "$STAND/broke" ] && { rm "$STAND/bro
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
 [ "$2" = comments ] && { [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
+[ "$2" = dolt ] && { echo "$*" >> "$STAND/written"; rm "$STAND/down"; exit; }
+# Сервер базы Dolt останавливается после первого чтения из-за файла dolt-stops.
+[ -e "$STAND/down" ] && { echo 'Warning: slow' >&2; echo 'Error: failed to open database: dolt circuit breaker is open: server appears down' >&2; exit 1; }
+[ -e "$STAND/dolt-stops" ] && { mv "$STAND/dolt-stops" "$STAND/down"; cat "$STAND/tasks.json"; exit; }
 [ "$2" = show ] && { grep -q "\"id\":\"$3\"" "$STAND/tasks.json"; exit; }
 [ -e "$STAND/forgetful" ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
@@ -290,6 +294,27 @@ impl Stand {
 
 fn text(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+}
+
+#[test]
+fn running_queue_starts_a_stopped_dolt_server_and_reading_commands_do_not() {
+    let s = Stand::new("dolt_down");
+    s.file("down", "");
+    let commands = [&["next", "--group", "rel"][..], &["check", "--group", "rel"], &["status", "--sessions"]];
+    for args in commands {
+        let out = s.run(args);
+        assert!(!out.status.success(), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("bd dolt start"), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("circuit breaker is open"), "{args:?}: {}", text(&out));
+    }
+    assert!(!s.root.join("written").exists(), "читающие команды сервер не запускают");
+    fs::remove_file(s.root.join("down")).unwrap();
+    s.file("dolt-stops", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(text(&out).matches("поднял его").count(), 1, "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert_eq!(written.matches("--readonly dolt start").count(), 1, "{written}");
 }
 
 #[test]
@@ -1528,6 +1553,8 @@ fn light_start_turns_personal_plugins_off() {
     assert!(out.contains("disableBundledSkills"), "{out}");
     assert!(out.contains("--tools=Bash,Read,Edit,Write,Skill"), "у проекта есть свой скилл: {out}");
     assert!(out.contains(r#""CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS":"1""#), "{out}");
+    let base = format!(r#""BEADS_DIR":"{}""#, s.root.join("project/.beads").display());
+    assert!(out.contains(&base), "нет {base}: {out}");
     assert!(out.contains(r#""hooks":{"Stop":[{"hooks":[{"#) && out.contains(" hook stop "), "{out}");
     assert!(out.contains(r#""promptCacheTtl":"5m""#), "час кеша сессии задачи не нужен: {out}");
     assert!(!out.contains("k3y-value"));
@@ -1926,6 +1953,10 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     for part in ["--max-budget-usd\n2\n", "--model\nhaiku\n", "--effort\nlow\n", "Bash(bd *)", "/bench/small/**)"] {
         assert!(args.contains(part), "нет {part}: {args}");
     }
+    // Пробная сессия настоящую базу задач не видит.
+    assert!(args.contains(r#""BEADS_DIR":""#), "{args}");
+    let base = format!(r#""BEADS_DIR":"{}""#, s.root.join("project/.beads").display());
+    assert!(!args.contains(&base), "{args}");
     let dirs = fs::read_to_string(s.root.join("bench-dirs")).unwrap();
     assert!(dirs.lines().count() == 6 && dirs.lines().all(|d| !Path::new(d).exists()), "{dirs}");
     assert!(dirs.lines().all(|d| !d.starts_with(s.root.to_str().unwrap())), "{dirs}");

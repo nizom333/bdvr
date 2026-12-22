@@ -15,7 +15,6 @@ pub fn session(project: &Path, into: Option<&str>, cap: u32) -> String {
     include_str!("rules.md")
         .replace("{branch}", branch.trim())
         .replace("{cap}", &cap.to_string())
-        .replace("{beads}", &quote(&project.join(".beads")))
         .replace("{project}", &quote(project))
         .trim()
         .to_owned()
@@ -45,7 +44,7 @@ mod tests {
         for into in [Some("shop-pay-integration"), None] {
             let rule = session(Path::new("/p/it's"), into, 40);
             assert!(!rule.contains('{') && !rule.contains('}'), "не всё подставлено: {rule}");
-            assert!(rule.contains(r"BEADS_DIR='/p/it'\''s/.beads'"), "{rule}");
+            assert!(!rule.contains("BEADS_DIR"), "переменную задают настройки запуска: {rule}");
             assert!(rule.contains("up to $40 "), "{rule}");
         }
     }

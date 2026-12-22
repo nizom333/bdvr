@@ -2503,7 +2503,10 @@ impl Real {
             {
                 self.say(Some(issue), &format!("убран Docker задачи: {}", names.join(", ")));
             }
-            match w.tidy(issue) {
+            let said = RefCell::new(Vec::new());
+            let tidied = w.tidy(issue, &|text| said.borrow_mut().push(text.to_owned()));
+            said.into_inner().iter().for_each(|text| self.say(Some(issue), text));
+            match tidied {
                 Ok(()) => self.say(Some(issue), "рабочая копия влитой задачи осталась после перерыва: убрана"),
                 Err(e) => self.say(Some(issue), &format!("рабочая копия осталась: {e:#}")),
             }
@@ -2831,6 +2834,10 @@ impl World for Real {
         // Метки оценки теперь в списке, а человек мог их и снять.
         self.rated.clear();
         Ok(tasks)
+    }
+
+    fn start_dolt(&mut self) -> Result<()> {
+        bd::start_dolt(&self.claude.project)
     }
 
     fn agents(&mut self) -> Result<Vec<Agent>> {

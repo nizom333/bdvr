@@ -171,9 +171,9 @@ impl Ending {
         if proof.is_none() && matches!(due, Due::Nothing) {
             return Ok(None);
         }
-        let at = self.work.lay(&self.name, &tips.task)?;
+        let at = self.work.lay(&self.name, &tips.task, &|text| out.say(text))?;
         let whole = self.judge_in(&at, tips, proof.as_ref(), due, out);
-        if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at)) {
+        if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at, &|text| out.say(text))) {
             out.say(&format!("папка полного прогона осталась: {e:#}"));
         }
         whole
@@ -238,7 +238,7 @@ impl Ending {
             // Прогон мог поменять файлы, а второй ответ должен быть о том же коммите.
             if self.work.clean_tree(at)?.as_ref() != Some(&proof.tree) {
                 out.undock(at)?;
-                self.work.lay(&self.name, commit)?;
+                self.work.lay(&self.name, commit, &|text| out.say(text))?;
             }
             out.say("запускаю полный прогон ещё раз на том же коммите: падение могло быть случайным");
             code = self.check_once(&cmd, out)?;

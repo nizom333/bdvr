@@ -27,6 +27,7 @@ use crate::{accept, light, rate};
 
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 const EFFORT_VAR: &str = "CLAUDE_CODE_EFFORT_LEVEL";
+const BEADS_DIR: &str = "BEADS_DIR";
 
 /// Подмены моделей из окружения: с ними «haiku» простой задачи станет любой другой моделью, и
 /// цена уровня — тоже. Сессиям очереди их не передаём.
@@ -237,6 +238,8 @@ impl Claude {
         let mut env: BTreeMap<String, String> =
             environ::withheld(&added).into_iter().map(|name| (name, String::new())).collect();
         env.insert(NO_MEMORY.0.into(), NO_MEMORY.1.into());
+        // Без этого `bd` в рабочей копии поднимает там свой пустой сервер базы.
+        env.insert(BEADS_DIR.into(), self.project.join(".beads").display().to_string());
         if light::own_skill(prompt).is_some() {
             env.insert(light::NO_GIT_RULES.0.into(), light::NO_GIT_RULES.1.into());
         }
@@ -442,9 +445,11 @@ impl Claude {
         {
             deny.push(Value::String(rule));
         }
+        // Настройки сильнее окружения запуска: без замены пробная сессия увидела бы настоящую базу.
+        settings["env"][BEADS_DIR] = Value::String(t.beads.display().to_string());
         cmd.args[at] = settings.to_string();
         self.hand_over_added(&mut cmd)?;
-        cmd.env.push(("BEADS_DIR".into(), Some(t.beads.into())));
+        cmd.env.push((BEADS_DIR.into(), Some(t.beads.into())));
         cmd.timeout = TRY_TIME;
         let a = Answer::parse(&proc::output(&cmd)?)?;
         // Дошла до потолка — это результат: столько стоит и не сделана. Остальное — не о задаче.

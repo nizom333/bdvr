@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -102,6 +102,8 @@ pub enum Kind {
     NoBase,
     /// Справка `bd prime` не сокращена.
     LongPrime,
+    /// Папки, которые создают инструменты проекта, не закрыты `.gitignore`.
+    Litter,
     Drafts,
 }
 
@@ -149,7 +151,8 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
         // Без инструкций каждая сессия выясняет команды проекта заново — это дорого, но работает.
         // Без проверки эпика очередь закрывает его, не прогнав весь проект целиком: задачи
         // проверены каждая отдельно, а вместе — нет.
-        Kind::NoMap | Kind::Drafts | Kind::NoFinal | Kind::Loose => Level::Fix,
+        // Каждая такая папка возвращает готовую задачу: «не всё закоммичено».
+        Kind::NoMap | Kind::Drafts | Kind::NoFinal | Kind::Loose | Kind::Litter => Level::Fix,
         Kind::TooLong | Kind::Skills if over >= 1.0 => Level::Fix,
         // Заглавные IMPORTANT и MUST новые модели применяют шире, чем нужно: так в рекомендациях
         // Anthropic от 16.12.2026. Без скилла verify сессии нечем проверить работу запуском.
@@ -245,6 +248,15 @@ pub fn check(project: &Path) -> Report {
             1.0,
             format!("нет ветки {BASE}: готовая спецификация останется в своей ветке, влить её придётся вам"),
             "git branch develop; другая основная ветка — bdvr run --base <ветка>",
+        ));
+    }
+    let litter = litter(project);
+    if !litter.is_empty() {
+        r.findings.push(found(
+            Kind::Litter,
+            1.0,
+            format!("папки, которые создают инструменты проекта, не закрыты .gitignore: {}", litter.join(", ")),
+            "впишите их в .gitignore, по одной в строке, и закоммитьте: иначе очередь вернёт задачу как «не всё закоммичено»",
         ));
     }
     let drafts = drafts(project).len();
@@ -428,6 +440,66 @@ fn committed(project: &Path, file: &str) -> bool {
 }
 
 /// Согласился ли git: код 0.
+/// Папки, которые появятся от тестов и сборки и останутся незакоммиченными. Спрашиваем git о файле
+/// внутри: `*.pyc` в `.gitignore` закрывает `__pycache__` не хуже имени папки.
+fn litter(project: &Path) -> Vec<&'static str> {
+    let Some(tracked) = listed(project, &["ls-files", "-z"], "") else { return Vec::new() };
+    let tracked: Vec<&Path> = tracked.split('\0').filter(|f| !f.is_empty()).map(Path::new).collect();
+    let dirs = |of: &dyn Fn(&Path) -> bool| -> BTreeSet<&Path> {
+        tracked.iter().filter(|f| of(f)).filter_map(|f| f.parent()).collect()
+    };
+    let named = |name: &'static str| dirs(&move |f| f.file_name().is_some_and(|n| n == name));
+    // У частей одного проекта папка общая, в самой верхней.
+    let upper = |all: BTreeSet<&Path>| -> Vec<PathBuf> {
+        let inner = |d: &Path| d.ancestors().skip(1).any(|up| all.contains(up));
+        all.iter().filter(|d| !inner(d)).map(|d| d.to_path_buf()).collect()
+    };
+    let python = dirs(&|f| f.extension().is_some_and(|e| e == "py"));
+    let pytest = tracked.iter().any(|f| {
+        let name = f.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let lists = ["pyproject.toml", "setup.cfg", "tox.ini"].contains(&name)
+            || name.starts_with("requirements") && name.ends_with(".txt");
+        ["pytest.ini", "conftest.py"].contains(&name)
+            || lists && read(&project.join(f)).is_some_and(|text| text.contains("pytest"))
+    });
+    let made = [
+        ("__pycache__", "x.cpython-314.pyc", python.iter().map(|d| d.to_path_buf()).collect()),
+        (".pytest_cache", "x", if pytest { vec![PathBuf::new()] } else { Vec::new() }),
+        ("node_modules", "x", upper(named("package.json"))),
+        ("target", "x", upper(named("Cargo.toml"))),
+    ];
+    made.into_iter()
+        .filter(|(name, inside, at)| {
+            // Закоммиченная папка лежит в проекте намеренно.
+            let kept = |dir: &Path| tracked.iter().any(|f| f.starts_with(dir));
+            let asked: Vec<String> = at
+                .iter()
+                .map(|d| d.join(name))
+                .filter(|dir| !kept(dir))
+                .map(|dir| dir.join(inside).to_string_lossy().into_owned())
+                .collect();
+            let closed = listed(project, &["check-ignore", "-z", "--stdin"], &asked.join("\0")).unwrap_or_default();
+            closed.split('\0').filter(|f| !f.is_empty()).count() < asked.len()
+        })
+        .map(|(name, ..)| name)
+        .collect()
+}
+
+/// Что напечатал git; `None` — не запустился или это не репозиторий.
+fn listed(project: &Path, args: &[&str], input: &str) -> Option<String> {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(project).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = git.spawn().ok()?;
+    let mut to = child.stdin.take()?;
+    let input = input.to_owned();
+    // Пишем отдельно: на длинном списке git начнёт отвечать раньше, чем дочитает.
+    let writer = std::thread::spawn(move || to.write_all(input.as_bytes()));
+    let out = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    // `check-ignore` отвечает 1, когда не закрыто ничего.
+    matches!(out.status.code(), Some(0 | 1)).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn git(project: &Path, args: &[&str]) -> bool {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(project).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

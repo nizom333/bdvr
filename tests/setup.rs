@@ -280,3 +280,42 @@ fn short_tracker_help_is_written_once() {
     setup::prime(p).unwrap();
     assert_eq!(fs::read_to_string(p.join(".beads/PRIME.md")).unwrap(), "своя");
 }
+
+#[test]
+fn folders_that_tools_leave_behind_must_be_ignored() {
+    let project = |files: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, text) in files {
+            write(dir.path(), file, text);
+        }
+        for args in [["init", "-q"], ["add", "-A"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).status().unwrap().success());
+        }
+        let r = setup::check(dir.path());
+        r.findings.into_iter().find(|f| f.kind == Kind::Litter).map(|f| (f.level, f.what))
+    };
+    let (level, what) = project(&[
+        ("app/main.py", ""),
+        ("requirements-dev.txt", "pytest\n"),
+        ("web/package.json", "{}"),
+        ("Cargo.toml", ""),
+        ("crates/a/Cargo.toml", ""),
+    ])
+    .unwrap();
+    assert_eq!(level, Level::Fix);
+    assert!(what.ends_with(": __pycache__, .pytest_cache, node_modules, target"), "{what}");
+
+    let (_, what) = project(&[("a.py", ""), ("package.json", "{}"), (".gitignore", "node_modules/\n")]).unwrap();
+    assert!(what.ends_with(": __pycache__"), "{what}");
+
+    let fine: [&[(&str, &str)]; 5] = [
+        &[("README.md", "")],
+        &[("a.py", ""), ("b/c.py", ""), (".gitignore", "*.pyc\n")],
+        &[("Cargo.toml", ""), ("crates/a/Cargo.toml", ""), (".gitignore", "/target\n")],
+        &[("web/package.json", "{}"), ("web/.gitignore", "node_modules\n")],
+        &[("package.json", "{}"), ("node_modules/a/package.json", "{}")],
+    ];
+    for files in fine {
+        assert_eq!(project(files), None, "{files:?}");
+    }
+}

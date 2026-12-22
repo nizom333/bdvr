@@ -642,6 +642,10 @@ pub fn hook_changed(path: &str) -> String {
     format!("{path}: хук или сервер выполняет команды на вашем компьютере")
 }
 
+pub fn flow_skill_changed(path: &str) -> String {
+    format!("{path}: по этому скиллу работают следующие сессии очереди")
+}
+
 pub fn build_changed(path: &str) -> String {
     format!("{path}: файл сборки: через него идёт проверка проекта")
 }

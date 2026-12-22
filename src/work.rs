@@ -18,6 +18,7 @@ use crate::finish::{self, Flaw};
 use crate::guard::{self, Pair};
 use crate::proc::{self, Cmd, Done};
 use crate::rules;
+use crate::setup::SKILLS;
 use crate::study::is_test;
 use crate::{ending, words};
 
@@ -1245,6 +1246,8 @@ impl Watch {
         // именем папки, а всю её под сторожа не берём.
         } else if runs_commands(name) || self.scripts.iter().any(|script| under(script, name)) {
             Some(words::hook_changed)
+        } else if flow_skill(name) {
+            Some(words::flow_skill_changed)
         } else {
             let build = build_file(name).is_some() || self.included.iter().any(|p| matches(p, name));
             (self.builds && build).then_some(words::build_changed)
@@ -1272,6 +1275,12 @@ fn runs_commands(path: &str) -> bool {
             (w[0] == ".claude" && ["settings.json", "settings.local.json", "hooks"].contains(&w[1]))
                 || (w[0] == ".vscode" && w[1] == "tasks.json")
         })
+}
+
+/// Скилл самой очереди: по нему работают все следующие сессии, поэтому задача не меняет его сама.
+fn flow_skill(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.windows(3).any(|w| w[..2] == [".claude", "skills"] && SKILLS.iter().any(|(name, _)| *name == w[2]))
 }
 
 /// Папки, файлы которых Claude Code читает вместе с их frontmatter.

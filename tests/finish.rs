@@ -1324,6 +1324,15 @@ fn files_of_editors_and_shells_that_run_commands_need_a_persons_word() {
     assert_eq!(guarded(&[], &free), Vec::<String>::new());
 }
 
+#[test]
+fn skills_of_the_queue_itself_need_a_persons_word() {
+    let paths = [".claude/skills/bdvr-implement/SKILL.md", "web/.Claude/Skills/BDVR/extra.md"];
+    let lines: Vec<String> = paths.iter().map(|p| bdvr::words::flow_skill_changed(p)).collect();
+    assert_eq!(guarded(&[], &paths), lines);
+    // Свои скиллы проекта и исходники скиллов в самом bdvr — обычная работа.
+    assert_eq!(guarded(&[], &[".claude/skills/deploy/SKILL.md", "skills/bdvr/SKILL.md"]), Vec::<String>::new());
+}
+
 fn issue(id: &str) -> Issue {
     serde_json::from_value(serde_json::json!({"id": id, "title": id})).unwrap()
 }

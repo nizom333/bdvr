@@ -2163,6 +2163,48 @@ fn filters_and_merge_drivers_run_only_if_agreed() {
     assert!(!evil.exists(), "проверка состояния и слияние");
 }
 
+/// Согласие на настройки git перед концом спецификации действует на тот же прогон и слияние.
+#[test]
+fn filters_agreed_before_the_full_run_work_in_it_and_in_the_merge() {
+    let Some(_) = own_home("filters_agreed_before_the_full_run_work_in_it_and_in_the_merge") else { return };
+    let p = Project::new();
+    git(&p.main(), &["config", "--global", "filter.lfs.smudge", "tr a b"]);
+    git(&p.main(), &["config", "--global", "filter.lfs.clean", "tr b a"]);
+    git(&p.main(), &["config", "--global", "filter.lfs.required", "true"]);
+    git(&p.main(), &["branch", "develop", "main"]);
+    // Основная ветка открыта у человека: слияние меняет и его файлы.
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    p.commit(&p.main(), &[(".gitattributes", "*.lfs filter=lfs\n"), (".bdv/final", "test \"$(cat big.lfs)\" = bbb\n")]);
+    fs::write(p.main().join("big.lfs"), "bbb\n").unwrap();
+    git(&p.main(), &["add", "big.lfs"]);
+    git(&p.main(), &["commit", "-qm", "большой файл"]);
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    let mut ending = p.landing(&["t-1"]);
+    // Задачи влиты старой сборкой: записи о настройках на доске нет.
+    ending.work.agreed = Some(Prints::new().into());
+    *p.git_sealed.borrow_mut() = Some(Prints::new());
+    let Whole::Git { mark, .. } = ending.run(&p).unwrap() else {
+        panic!("о настройках спрашивают")
+    };
+    ending.settled(mark).unwrap();
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    assert_eq!(fs::read_to_string(p.main().join("big.lfs")).unwrap(), "bbb\n", "в папке человека не указатель");
+}
+
+/// `npm install` в проверке: husky пишет `core.hooksPath`, а lock-файл под git меняется.
+#[test]
+fn files_an_acceptance_check_changed_are_put_back_even_when_it_changed_git_settings() {
+    let p = Project::new();
+    p.accept("sale", "git config core.hooksPath .husky; echo x > a.txt; exit 0\n");
+    prepared(&p);
+    let at = p.task(&[("a.txt", "2\n")]);
+    let Err(Flaw::GitChanged { mark, .. }) = p.finish() else { panic!() };
+    assert_eq!(git(&at, &["status", "--porcelain"]), "", "копия осталась чистой");
+    assert_eq!(p.finish_with(&[mark]), Ok(()));
+    assert_eq!(p.rel("a.txt"), "2");
+}
+
 impl Project {
     /// Делает задачу до слияния в `rel` и отдаёт границы её работы.
     fn land(&self, files: &[(&str, &str)]) -> Span {

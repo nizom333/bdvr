@@ -416,8 +416,12 @@ impl Finish {
                 for left in accept::untracked(at).iter().filter(|f| !before.contains(f)) {
                     let _ = fs::remove_file(at.join(left));
                 }
-                self.untouched(out)?;
-                work.restore(at)?;
+                // Убирается и тогда, когда проверка сменила настройки git: после согласия человека
+                // её правки никто не снимет. Но сказать сначала о настройках.
+                let git = self.untouched(out);
+                let restored = work.restore(at);
+                git?;
+                restored?;
             }
             match answer? {
                 Answer::Works => {}

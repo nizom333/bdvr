@@ -119,9 +119,16 @@ impl Ending {
             out.say(words::REVIEW_OFF);
         }
         // До прогона и ревью: они стоят времени и денег, а слияние всё равно не состоится.
-        if let Err(flaw) = self.untouched(out) {
-            return stopped(flaw);
-        }
+        let now = match self.untouched(out) {
+            Ok(now) => now,
+            Err(flaw) => return stopped(flaw),
+        };
+        // Дальше — с только что согласованным: иначе эти фильтры молчали бы в прогоне и слиянии.
+        let work = Work { agreed: now.map(Arc::new), ..self.work.clone() };
+        Self { work, ..self.clone() }.whole(out)
+    }
+
+    fn whole(&self, out: &dyn Outside) -> Result<Whole> {
         for _ in 0..RACES {
             let tip = self.work.tip()?;
             let tips = match self.work.joined(&tip)? {

@@ -326,6 +326,12 @@ impl Work {
         Ok(all)
     }
 
+    /// Меняет ли задача файл `path`, в каком бы регистре ни было имя: macOS откроет и такое.
+    pub fn touches(&self, tips: &Tips, path: &str) -> Result<bool> {
+        let changed = self.changed(&format!("{}..{}", tips.into, tips.task))?;
+        Ok(changed.iter().any(|(_, old, new)| [old, new].iter().any(|f| f.eq_ignore_ascii_case(path))))
+    }
+
     /// Файлы задачи по убыванию изменённых строк.
     pub fn by_size(&self, tips: &Tips) -> Result<Vec<String>> {
         let list =

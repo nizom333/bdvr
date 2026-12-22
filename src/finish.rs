@@ -230,6 +230,10 @@ impl Finish {
                     return Err(Flaw::CheckChanged);
                 }
             }
+            // Настройки читаются с диска, а не из git: `.BDV/config.json` ляжет в ту же папку.
+            if work.touches(&tips, settings::PROJECT)? {
+                return Err(Flaw::CheckChanged);
+            }
             if let Some(script) = check {
                 self.check(work, &script, &tips, &copy, out)?;
             }

@@ -327,6 +327,13 @@ fn project_check_decides_and_the_agent_cannot_change_it() {
     p.commit(&at, &[(".bdv/config.json", "{}\n")]);
     assert_eq!(p.finish(), Err(Flaw::CheckChanged), "настройками задача выключила бы себе проверки");
     git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
+    // macOS выложит это в уже лежащую папку .bdv под именем, которое прочтут как настройки проекта.
+    let blob = git(&at, &["hash-object", "-w", "a.txt"]);
+    git(&at, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},.BDV/config.json")]);
+    git(&at, &["commit", "-qm", "работа"]);
+    git(&at, &["checkout", "-q", "HEAD", "--", "."]);
+    assert_eq!(p.finish(), Err(Flaw::CheckChanged), "другой регистр имени сторожа не обходит");
+    git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
     p.commit(&at, &[("a.txt", "2\n")]);
     assert_eq!(p.finish(), Ok(()));
     assert!(p.said.borrow()[0].starts_with("проверка проекта: не прошла, код 4, "), "{:?}", p.said);

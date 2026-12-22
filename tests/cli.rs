@@ -44,6 +44,10 @@ dep|duplicate) [ "$1" = duplicate ] && [ -e "$STAND/broke" ] && { rm "$STAND/bro
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
 [ "$2" = comments ] && { [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
+[ "$2" = dolt ] && { echo "$*" >> "$STAND/written"; rm "$STAND/down"; exit; }
+# Сервер базы Dolt останавливается после первого чтения из-за файла dolt-stops.
+[ -e "$STAND/down" ] && { echo 'Warning: slow' >&2; echo 'Error: failed to open database: dolt circuit breaker is open: server appears down' >&2; exit 1; }
+[ -e "$STAND/dolt-stops" ] && { mv "$STAND/dolt-stops" "$STAND/down"; cat "$STAND/tasks.json"; exit; }
 [ "$2" = show ] && { grep -q "\"id\":\"$3\"" "$STAND/tasks.json"; exit; }
 [ -e "$STAND/forgetful" ] && { echo '[]'; exit; }
 cat "$STAND/tasks.json"
@@ -290,6 +294,27 @@ impl Stand {
 
 fn text(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+}
+
+#[test]
+fn running_queue_starts_a_stopped_dolt_server_and_reading_commands_do_not() {
+    let s = Stand::new("dolt_down");
+    s.file("down", "");
+    let commands = [&["next", "--group", "rel"][..], &["check", "--group", "rel"], &["status", "--sessions"]];
+    for args in commands {
+        let out = s.run(args);
+        assert!(!out.status.success(), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("bd dolt start"), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains("circuit breaker is open"), "{args:?}: {}", text(&out));
+    }
+    assert!(!s.root.join("written").exists(), "читающие команды сервер не запускают");
+    fs::remove_file(s.root.join("down")).unwrap();
+    s.file("dolt-stops", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(text(&out).matches("поднял его").count(), 1, "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert_eq!(written.matches("--readonly dolt start").count(), 1, "{written}");
 }
 
 #[test]

@@ -2793,6 +2793,10 @@ impl World for Real {
         Ok(tasks)
     }
 
+    fn start_dolt(&mut self) -> Result<()> {
+        bd::start_dolt(&self.claude.project)
+    }
+
     fn agents(&mut self) -> Result<Vec<Agent>> {
         self.claude.agents()
     }

@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::board::Demand;
 use crate::claude::{Agent, Unlisted};
+use crate::dolt::Down;
 use crate::engine::{Cost, Decision, Engine, LAUNCH_GRACE, Patience, Pause, Queue, Session, State, View, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
@@ -23,6 +24,10 @@ const TICK: Duration = Duration::from_secs(2);
 const TASKS_EVERY: SignedDuration = SignedDuration::from_secs(10);
 const SESSIONS_EVERY: SignedDuration = SignedDuration::from_secs(5);
 const LIMITS_EVERY: SignedDuration = SignedDuration::from_mins(10);
+
+/// Сколько после `bd dolt start` повторять чтение: столько остывает предохранитель bd.
+const DOLT_COOLDOWN: SignedDuration = SignedDuration::from_secs(10);
+const DOLT_AGAIN: SignedDuration = SignedDuration::from_mins(5);
 
 /// Шаг длиннее этого — компьютер спал.
 const SLEPT: SignedDuration = SignedDuration::from_mins(1);
@@ -46,6 +51,8 @@ pub trait World {
         d
     }
     fn tasks(&mut self) -> Result<Vec<Issue>>;
+    /// Поднять остановленный сервер базы Dolt.
+    fn start_dolt(&mut self) -> Result<()>;
     fn agents(&mut self) -> Result<Vec<Agent>>;
     /// Что видно в журнале сессии; `None` — журнала ещё нет.
     fn pulse(&mut self, session: &str) -> Option<Pulse>;
@@ -249,6 +256,8 @@ struct Eyes {
     clashes: BTreeSet<(String, String)>,
     /// Уведомление не вышло: сказать об этом довольно одного раза.
     deaf: bool,
+    /// Когда поднимали сервер базы в нынешнем сбое; удачное чтение задач его кончает.
+    dolt_tried: Option<Timestamp>,
     /// Последний сбой каждого источника.
     failed: HashMap<&'static str, String>,
     /// Чего стоили прежние сессии задач и для каких нынешних это посчитано.
@@ -261,7 +270,10 @@ impl Eyes {
         let now = world.now();
         // Вслепую не начинаем: у задачи уже может быть сессия. А по пустому списку движок забыл бы
         // начатое и назвал эпик законченным.
-        let issues = world.tasks()?;
+        let issues = match world.tasks() {
+            Err(e) if e.is::<Down>() => raise(world).map_err(|why| anyhow!(words::dolt_not_raised(&why)))?,
+            answer => answer?,
+        };
         let begun = !(queue.jobs.is_empty() && queue.parked.is_empty() && queue.done.is_empty());
         ensure!(!issues.is_empty() || !(begun || queue.target != Target::Project), words::NO_TASKS);
         let mut eyes = Self {
@@ -280,6 +292,7 @@ impl Eyes {
             told: HashSet::new(),
             waits: HashSet::new(),
             deaf: false,
+            dolt_tried: None,
             clashes: BTreeSet::new(),
             failed: HashMap::new(),
             past: HashMap::new(),
@@ -322,7 +335,11 @@ impl Eyes {
     }
 
     fn read_tasks(&mut self, world: &mut impl World) -> bool {
-        let (at, answer) = (world.now(), world.tasks());
+        let at = world.now();
+        let answer = match world.tasks() {
+            Err(e) if e.is::<Down>() => self.revive(world, e),
+            answer => answer,
+        };
         self.woke(world, at);
         // С `--all` в списке и закрытые: непустой проект пустым не становится.
         let known = self.forest.issues().next().is_some();
@@ -330,10 +347,30 @@ impl Eyes {
             ensure!(!all.is_empty() || !known, words::NO_TASKS);
             Ok(all)
         });
+        // Об остановленном сервере уже сказал `revive`, и повторять нечего.
+        if answer.as_ref().is_err_and(|e| e.is::<Down>()) {
+            return false;
+        }
         let Some(issues) = self.heard(world, "задачи", answer) else { return false };
+        self.dolt_tried = None;
         self.forest = Forest::new(issues);
         self.tasks_at = at;
         true
+    }
+
+    /// Задачи после подъёма сервера; не вышло — прежний отказ `down`. За один сбой причина
+    /// называется один раз.
+    fn revive(&mut self, world: &mut impl World, down: anyhow::Error) -> Result<Vec<Issue>> {
+        if self.dolt_tried.is_some_and(|at| world.now().duration_since(at) < DOLT_AGAIN) {
+            return Err(down);
+        }
+        let again = self.dolt_tried.replace(world.now()).is_some();
+        raise(world).map_err(|why| {
+            if !again {
+                world.say(None, &words::dolt_not_raised(&why));
+            }
+            down
+        })
     }
 
     fn read_agents(&mut self, world: &mut impl World) {
@@ -928,6 +965,23 @@ impl Eyes {
 }
 
 /// Говорит, что работу вернули сессии и почему.
+/// Поднимает сервер базы и читает задачи, пока не остынет предохранитель bd. Ошибка — почему
+/// не вышло.
+fn raise(world: &mut impl World) -> Result<Vec<Issue>> {
+    world.start_dolt()?;
+    let until = world.now() + world.brief(DOLT_COOLDOWN);
+    loop {
+        match world.tasks() {
+            Ok(issues) => {
+                world.say(None, words::DOLT_RAISED);
+                return Ok(issues);
+            }
+            Err(e) if world.now() >= until || world.interrupted() => return Err(e),
+            Err(_) => world.sleep(Duration::from_secs(1)),
+        }
+    }
+}
+
 fn tell_returned(world: &mut impl World, issue: &str, words: &Words) {
     if let Words::Fix(flaw) = words {
         world.say(Some(issue), &format!("{}{}", words::RETURNED, words::flaw(flaw)));

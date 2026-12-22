@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use bdvr::board::Demand;
 use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
+use bdvr::dolt::Down;
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
@@ -15,6 +16,7 @@ use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::report::{Report, Status as Handed};
+use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
@@ -96,6 +98,14 @@ struct Fake {
     no_tasks: std::ops::Range<i64>,
     /// Секунды, в которые на диске тесно.
     cramped: std::ops::Range<i64>,
+    /// Секунды, в которые сервер базы Dolt остановлен; удачный запуск их обрывает.
+    dolt_down: std::ops::Range<i64>,
+    /// `bd dolt start` отказывает.
+    dolt_stuck: bool,
+    /// Запуск удаётся, а сервер не отвечает, пока не выйдут его секунды.
+    dolt_deaf: bool,
+    /// На каких секундах запускали сервер.
+    dolt_starts: Vec<i64>,
     /// На какой секунде запущена первая сессия.
     first_launch: Option<i64>,
     /// Сессии, запущенные прежней очередью.
@@ -171,6 +181,10 @@ impl Fake {
             unlisted: 0..0,
             no_tasks: 0..0,
             cramped: 0..0,
+            dolt_down: 0..0,
+            dolt_stuck: false,
+            dolt_deaf: false,
+            dolt_starts: Vec::new(),
             first_launch: None,
             former: HashMap::new(),
             costs: HashMap::new(),
@@ -314,6 +328,10 @@ impl World for Fake {
         if self.tasks_fail.contains(&self.secs()) {
             bail!("bd не отвечает");
         }
+        if self.dolt_down.contains(&self.secs()) {
+            // Порт в тексте меняется от раза к разу: повтором это быть не перестаёт.
+            return Err(Down(format!("dial tcp 127.0.0.1:{}: connection refused", self.secs())).into());
+        }
         if self.nap.is_some_and(|at| self.secs() >= at) {
             self.nap = None;
             self.now += SignedDuration::from_hours(1);
@@ -322,6 +340,16 @@ impl World for Fake {
             return Ok(Vec::new());
         }
         Ok(self.issues.clone())
+    }
+    fn start_dolt(&mut self) -> Result<()> {
+        self.dolt_starts.push(self.secs());
+        if self.dolt_stuck {
+            bail!("порт занят");
+        }
+        if !self.dolt_deaf {
+            self.dolt_down.end = self.dolt_down.end.min(self.secs() + 3);
+        }
+        Ok(())
     }
     fn agents(&mut self) -> Result<Vec<Agent>> {
         if self.list_fails {
@@ -818,6 +846,39 @@ fn unread_session_list_does_not_end_the_wait_for_a_former_session() {
         let out = driver::run(&mut engine, &mut w, OPT).unwrap();
         assert_eq!((out, w.launches, w.checks), (Outcome::Paused, 0, merged), "{unlisted:?}: {:?}", w.said);
         assert!(w.secs() < 2 * 3600, "вечно не ждут: {}", w.secs());
+    }
+}
+
+#[test]
+fn stopped_dolt_server_is_started_once_and_the_queue_goes_on() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.dolt_down = 20..3600;
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done.len()), (Outcome::Finished, 2));
+    assert_eq!(w.dolt_starts.len(), 1, "{:?}", w.dolt_starts);
+    let dolt: Vec<_> = w.said.iter().filter(|s| s.contains("Dolt")).collect();
+    assert!(dolt.len() == 1 && dolt[0].contains(words::DOLT_RAISED), "{:?}", w.said);
+}
+
+#[test]
+fn dolt_server_that_does_not_start_is_told_once_and_tried_again_rarely() {
+    for stuck in [true, false] {
+        let mut w = Fake::new(&[Plan::Closes; 2]);
+        // Без `stuck` запуск удаётся, а сервер всё равно не отвечает.
+        w.dolt_down = 20..1000;
+        w.dolt_stuck = stuck;
+        if !stuck {
+            w.dolt_deaf = true;
+        }
+        let (out, q) = w.run(1);
+        assert_eq!((out, q.done.len()), (Outcome::Finished, 2));
+        assert!(w.dolt_starts.len() > 2, "{:?}", w.dolt_starts);
+        assert!(w.dolt_starts.windows(2).all(|p| p[1] - p[0] >= 300), "{:?}", w.dolt_starts);
+        let reason = if stuck { "порт занят" } else { "connection refused" };
+        let told: Vec<_> = w.said.iter().filter(|s| s.contains("Dolt")).collect();
+        assert_eq!(told.len(), 1, "причина один раз: {told:?}");
+        assert!(told[0].contains(reason) && told[0].contains("bd dolt start"), "{told:?}");
+        assert!(!w.said.iter().any(|s| s.starts_with("dial tcp")), "{:?}", w.said);
     }
 }
 

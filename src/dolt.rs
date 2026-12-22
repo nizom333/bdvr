@@ -1,7 +1,11 @@
+//! Серверы Dolt: остановленный сервер основной базы узнаётся по отказу `bd`, а лишние серверы
+//! копий останавливаются.
+//!
 //! `bd` без `BEADS_DIR` поднимает в рабочей копии свой сервер Dolt, и тот переживает её:
 //! 23.12.2026 на компьютере было 36 таких серверов, 818 МБ. Перед удалением копии он
 //! останавливается.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,6 +14,29 @@ use std::time::{Duration, Instant};
 
 use crate::proc::alive;
 use crate::words;
+
+/// Чем поднять остановленный сервер. Данных команда не меняет.
+pub const RAISE: &str = "bd dolt start";
+
+/// Отказ `bd` из-за остановленного сервера; внутри — строка, по которой это видно. После серии
+/// сбоев предохранитель `bd` сам сервер уже не поднимает.
+#[derive(Debug)]
+pub struct Down(pub String);
+
+impl fmt::Display for Down {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&words::dolt_down(&self.0))
+    }
+}
+
+impl std::error::Error for Down {}
+
+/// Строка вывода `bd`, говорящая, что сервер не отвечает. Признаки — из старого bdv
+/// (`internal/doltdiag`).
+pub fn down(said: &str) -> Option<&str> {
+    const SIGNS: [&str; 3] = ["circuit breaker is open", "server appears down", "connection refused"];
+    said.lines().map(str::trim).find(|line| SIGNS.iter().any(|sign| line.contains(sign)))
+}
 
 /// Сколько ждать после TERM. Силой не убиваем: сервер пишет на диск.
 const GRACE: Duration = Duration::from_secs(5);

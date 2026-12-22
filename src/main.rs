@@ -1160,7 +1160,7 @@ fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
                 println!("{}", words::NO_GROUPS);
             } else {
                 for s in &sums {
-                    println!("{}", words::group_line(&s.name, s.closed, s.total, s.next.as_deref()));
+                    println!("{}", plain(&words::group_line(&s.name, s.closed, s.total, s.next.as_deref())));
                 }
             }
         }
@@ -1168,11 +1168,11 @@ fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
             group::check_name(&name)?;
             let ids = resolve_all(&forest, &issues)?;
             if !group::exists(&forest, &name) {
-                println!("{}", words::group_created(&name));
+                println!("{}", plain(&words::group_created(&name)));
             }
             for id in &ids {
                 bd::label(project, id, &group::label(&name))?;
-                println!("{}", words::group_joined(id, &name));
+                println!("{}", plain(&words::group_joined(id, &name)));
             }
         }
         Some(GroupOp::Remove { name, issues }) => {
@@ -1182,9 +1182,9 @@ fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
             for id in &ids {
                 if forest.get(id).is_some_and(|x| x.labels.contains(&label)) {
                     bd::unlabel(project, id, &label)?;
-                    println!("{}", words::group_left(id, &name));
+                    println!("{}", plain(&words::group_left(id, &name)));
                 } else {
-                    println!("{}", words::group_not_member(id, &name));
+                    println!("{}", plain(&words::group_not_member(id, &name)));
                 }
             }
         }
@@ -1193,7 +1193,7 @@ fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
             let tasks: Vec<&str> =
                 forest.issues().filter(|x| x.labels.contains(&label)).map(|x| x.id.as_str()).collect();
             ensure!(!tasks.is_empty(), words::group_missing(&name));
-            println!("{}", words::group_delete(&name, tasks.len()));
+            println!("{}", plain(&words::group_delete(&name, tasks.len())));
             for id in tasks {
                 bd::unlabel(project, id, &label)?;
             }

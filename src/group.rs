@@ -16,7 +16,7 @@ pub fn label(name: &str) -> String {
 
 /// Имя годится, если оно непустое и без пробелов и запятых: иначе `--group` и список разойдутся.
 pub fn check_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.contains(|c: char| c.is_whitespace() || c == ',') {
+    if name.is_empty() || name.contains(|c: char| c.is_whitespace() || c.is_control() || c == ',') {
         bail!("{}", words::group_name_bad(name));
     }
     Ok(())
@@ -73,5 +73,6 @@ mod tests {
         assert!(check_name("два слова").is_err());
         assert!(check_name("rel,api").is_err());
         assert!(check_name("rel\tapi").is_err());
+        assert!(check_name("rel\u{1b}[2J").is_err());
     }
 }

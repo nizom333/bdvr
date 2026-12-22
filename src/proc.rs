@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::environ;
 
@@ -103,10 +103,15 @@ pub fn under(pid: u32, what: &str) -> Result<bool> {
 pub fn run(c: &Cmd) -> Result<String> {
     let done = output(c)?;
     if done.code != Some(0) {
-        let line = first_line(&done.err).or_else(|| first_line(&done.out)).unwrap_or("без сообщения");
-        bail!("{}: {line}", c.program);
+        return Err(failed(c, &done));
     }
     Ok(done.out)
+}
+
+/// Ошибка команды, закончившейся не нулём.
+pub fn failed(c: &Cmd, done: &Done) -> anyhow::Error {
+    let line = first_line(&done.err).or_else(|| first_line(&done.out)).unwrap_or("без сообщения");
+    anyhow!("{}: {line}", c.program)
 }
 
 /// Выполняет команду, вывод которой идёт в файл `log`; возвращает код выхода, а с `None` — срок

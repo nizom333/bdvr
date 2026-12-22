@@ -1202,6 +1202,37 @@ fn answer_reaches_the_agent_though_the_list_still_says_busy() {
     assert_eq!(step(&mut e, &v), wake("a", answer));
 }
 
+/// Список был свежим на старте проверки, а к её провалу снова показывает законченную сессию занятой.
+fn failed_quickly<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
+    fill(e, &view(f, t(0), 1));
+    e.sessions(state("qa", State::Done), t(100));
+    let v = with(view(f, t(100), 1), "qa", Pulse { ended: true, ..ready(t(99)) });
+    assert!(matches!(step(e, &v), Decision::Check { .. }));
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(step(e, &v), Decision::ListSessions);
+    e.sessions(busy(&["qa"]), t(102));
+    View { now: t(102), listed: t(102), ..v }
+}
+
+#[test]
+fn flaw_of_a_quick_check_is_not_lost_while_the_list_lags() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = failed_quickly(&mut e, &f);
+    assert_eq!(step(&mut e, &v), Decision::Wait, "конец хода ещё свежий");
+    let later = View { now: t(200), listed: t(200), ..v };
+    assert_eq!(step(&mut e, &later), wake("a", Words::Fix(failed("нет скидки"))));
+}
+
+#[test]
+fn returned_work_continued_in_a_terminal_is_not_woken_twice() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = failed_quickly(&mut e, &f);
+    // Продолженная сессия теряет в журнале и READY, и конец хода.
+    let v = with(v, "qa", pulse(t(101), None, 0));
+    assert_eq!(step(&mut e, &v), Decision::Wait);
+    assert!(!e.queue().jobs[0].stopped);
+}
+
 /// Проваливает проверку задачи, которую вернули сессии, и доводит до следующей проверки.
 fn fixed<'a>(e: &mut Engine, f: &'a Forest, v: &View<'a>, flaw: Flaw) -> View<'a> {
     assert_eq!(step(e, v), wake("a", Words::Fix(flaw)));

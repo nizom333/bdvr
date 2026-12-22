@@ -1146,6 +1146,12 @@ impl Engine {
             match self.session_of(job, v) {
                 None => return Decision::Wait,
                 Some(Some(s)) if s != State::Done => {
+                    // Конец хода свежее минуты `session_of` ещё не считает концом. Замечания и
+                    // ответ ждут этой минуты: сними `stopped` — и они пропали бы.
+                    let over = job.session.as_ref().and_then(|s| v.pulses.get(s)).is_some_and(|p| p.ready && p.ended);
+                    if s == State::Working && returned(&job.words) && over {
+                        return Decision::Wait;
+                    }
                     // Её уже продолжили: вторая копия правила бы то же самое.
                     if let Some(j) = self.queue.job_mut(&job.issue) {
                         j.stopped = false;
@@ -1395,9 +1401,13 @@ impl Engine {
 /// вернули или человек ответил: замолчавшая и оборванная посреди дела — ещё не сдала его, и что она
 /// успела понять, нигде, кроме её контекста, не записано.
 fn outgrown(session: &str, words: &Words, v: &View) -> Option<u64> {
-    let returned = matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint);
-    let (above, pulse) = (v.fresh_above.filter(|_| returned)?, v.pulses.get(session)?);
+    let (above, pulse) = (v.fresh_above.filter(|_| returned(words))?, v.pulses.get(session)?);
     (pulse.context > above).then_some(pulse.context)
+}
+
+/// Работу вернули с замечаниями или человек ответил: эти слова есть только у очереди.
+fn returned(words: &Words) -> bool {
+    matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint)
 }
 
 /// Сколько задач идёт сразу.

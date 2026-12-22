@@ -90,6 +90,8 @@ pub trait World {
     fn finished(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Закрыть сессию, которая пока не нужна: она держит память.
     fn retire(&mut self, session: &str) -> Result<()>;
+    /// Убирает из списка Claude законченные сессии сделанной задачи.
+    fn forget(&mut self, issue: &str) -> Result<()>;
     /// Идёт ли ещё проверка безопасности того, что закоммитила сессия.
     fn guarded(&mut self, agent: &Agent) -> Result<bool>;
     fn overloaded(&mut self) -> bool;
@@ -728,6 +730,7 @@ impl Eyes {
             if self.state_of(session) == Some(State::Done) {
                 closed = closed.and(world.retire(session));
             }
+            closed = closed.and(world.forget(issue));
             if let Err(e) = closed {
                 world.say(Some(issue), &format!("{e:#}"));
             }

@@ -1682,6 +1682,14 @@ pub fn no_advisor(why: &str) -> String {
     format!("советник не подключён, сессии идут без него: {why}")
 }
 
+pub fn removed(count: usize) -> String {
+    format!("из списка Claude убрано законченных сессий: {count}")
+}
+
+pub fn not_removed(count: usize, first: &str) -> String {
+    format!("claude rm отказал, сессии остались в списке ({count}): {first}")
+}
+
 /// Строка `--dry-run` о сессии задачи; `unrated` — метки нет, а оценщик выключен.
 pub fn planned(issue: &str, plan: Plan, unrated: bool) -> String {
     let note = if unrated {

@@ -65,7 +65,14 @@ if [ "$1" = agents ]; then
     [ -e "$STAND/$odd" ] || continue
     rm "$STAND/$odd"; [ $odd = null ] && echo null; [ $odd = bare ] && echo '[null,{}]'; exit 0
   done
+  # Законченные сессии настоящий claude показывает только с --all.
+  [ "$3" = --all ] && [ -e "$STAND/all.json" ] && { cat "$STAND/all.json"; exit; }
   cat "$STAND/agents.json"; exit
+fi
+if [ "$1" = rm ]; then
+  printf '%s\n' "$*" >> "$STAND/removed"
+  [ -e "$STAND/norm" ] && { echo "worktree has unpushed commits" >&2; exit 1; }
+  exit 0
 fi
 if [ "$2" = /usage ]; then
   cat "$STAND/usage" 2>/dev/null || echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'
@@ -383,6 +390,51 @@ fn runs_the_group_to_the_end() {
             && log.contains("Агент в конце: Сделал[2J shop-2"),
         "{log}"
     );
+}
+
+/// Законченные сессии, как их показывает `claude agents --json --all`.
+fn ended(ids: &[&str]) -> String {
+    let one = |id: &&str| format!(r#"{{"id":"{id}","kind":"background","name":"shop-1 Схема","state":"done"}}"#);
+    format!("[{}]", ids.iter().map(one).collect::<Vec<_>>().join(","))
+}
+
+fn removed(s: &Stand) -> Vec<String> {
+    let mut all: Vec<String> =
+        fs::read_to_string(s.root.join("removed")).unwrap_or_default().lines().map(str::to_owned).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn sessions_of_closed_tasks_leave_the_claude_list() {
+    let s = Stand::new("sweep");
+    // Чужая сессия с именем задачи, но не с доски.
+    s.file("all.json", &ended(&["sshop-1", "sshop-2", "alien"]));
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(removed(&s), ["rm sshop-1", "rm sshop-2"]);
+    let spend = text(&s.run(&["spend", "shop-1"]));
+
+    // Оставшиеся с прошлого запуска убираются при следующем; отложенную задачу не трогаем.
+    fs::remove_file(s.root.join("removed")).unwrap();
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    let mut tasks: serde_json::Value = serde_json::from_str(&tasks).unwrap();
+    for task in tasks.as_array_mut().unwrap().iter_mut().filter(|t| t["id"] == "shop-2") {
+        task["status"] = "deferred".into();
+    }
+    s.file("tasks.json", &tasks.to_string());
+    s.file("norm", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert_eq!(removed(&s), ["rm sshop-1"], "{said}");
+    assert_eq!(said.matches("claude rm отказал").count(), 1, "{said}");
+    assert!(said.contains("unpushed commits"), "{said}");
+
+    fs::remove_file(s.root.join("norm")).unwrap();
+    assert!(s.run(&["stop"]).status.success());
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    assert!(said.contains("из списка Claude убрано законченных сессий: 1"), "{said}");
+    assert_eq!(text(&s.run(&["spend", "shop-1"])), spend);
 }
 
 #[test]

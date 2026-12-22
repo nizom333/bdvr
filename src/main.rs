@@ -1403,6 +1403,11 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
     if let Err(e) = world.close_landed(engine.queue()) {
         world.say(None, &format!("влитые, но не закрытые задачи не проверены: {e:#}"));
     }
+    match world.sweep(None) {
+        Ok(0) => {}
+        Ok(gone) => world.say(None, &words::removed(gone)),
+        Err(e) => world.say(None, &format!("законченные сессии не убраны из списка Claude: {e:#}")),
+    }
     // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу.
     for signal in [SIGINT, SIGTERM, SIGHUP] {
         signal_hook::flag::register_conditional_shutdown(signal, INTERRUPTED.into(), Arc::clone(&world.signal))?;
@@ -2341,6 +2346,36 @@ impl Real {
         }
     }
 
+    /// Убирает из списка Claude законченные сессии сделанной задачи `issue`, а без неё — всех
+    /// закрытых; возвращает, сколько убрано.
+    fn sweep(&mut self, issue: Option<&str>) -> Result<usize> {
+        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
+        let own = runs.into_iter().filter(|r| !r.side() && issue.is_none_or(|i| r.issue == i));
+        let board: HashMap<String, String> = own.map(|r| (r.session, r.issue)).collect();
+        if board.is_empty() {
+            return Ok(0);
+        }
+        let closed = match issue {
+            Some(issue) => HashSet::from([issue.to_owned()]),
+            None => bd::list(&self.claude.project)?.into_iter().filter(Issue::closed).map(|is| is.id).collect(),
+        };
+        let listed = self.claude.listed()?;
+        let (mut gone, mut refused) = (0, Vec::new());
+        for session in sessions::unneeded(&listed, &board, &closed) {
+            // Сначала расход и разбор — на доску: после уборки за ними никто не придёт.
+            measure(&self.board, &self.claude, session, None)?;
+            self.journals.remove(session);
+            match self.claude.rm(session) {
+                Ok(()) => gone += 1,
+                Err(e) => refused.push(format!("{session}: {e:#}")),
+            }
+        }
+        if let Some(first) = refused.first() {
+            self.say(issue, &words::not_removed(refused.len(), first));
+        }
+        Ok(gone)
+    }
+
     /// Очередь убили между слиянием и закрытием: влитая задача закрывается без новой сессии.
     fn close_landed(&mut self, queue: &Queue) -> Result<()> {
         let Some(work) = self.work.clone() else { return Ok(()) };
@@ -2999,6 +3034,10 @@ impl World for Real {
         measure(&self.board, &self.claude, session, None)?;
         self.journals.remove(session);
         self.claude.stop(session)
+    }
+
+    fn forget(&mut self, issue: &str) -> Result<()> {
+        self.sweep(Some(issue)).map(drop)
     }
 
     fn interrupted(&self) -> bool {

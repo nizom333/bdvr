@@ -1,6 +1,6 @@
 //! Все сессии Claude Code проекта и задачи «в работе» без сессии — для `bdvr status --sessions`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
@@ -15,6 +15,13 @@ use crate::{stop, work};
 /// Сколько занятая сессия не пишет в журнал, прежде чем сказать «молчит»: как `silent` у bdv
 /// (`bdv status --help`).
 const SILENT: SignedDuration = SignedDuration::from_mins(5);
+
+/// Законченные сессии, которые пора убрать из списка Claude: они есть на доске проекта (`board`:
+/// сессия → задача), и их задача закрыта. Чужую по имени от своей не отличить, поэтому имя не в счёт.
+pub fn unneeded<'a>(listed: &'a [Agent], board: &HashMap<String, String>, closed: &HashSet<String>) -> Vec<&'a str> {
+    let ended = listed.iter().filter(|a| a.pid.is_none() && a.state != "working");
+    ended.filter(|a| board.get(&a.id).is_some_and(|i| closed.contains(i))).map(|a| a.id.as_str()).collect()
+}
 
 /// Порядок вариантов — порядок в списке: ждущие человека первыми.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

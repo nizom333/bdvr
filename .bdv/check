@@ -1,8 +1,10 @@
 #!/bin/sh
 # Проверка слияния: формат, линтер и тесты частей, которые изменила задача. Все тесты — в конце
 # эпика (.bdv/final). Не понять, что изменилось, — тоже все. Лог в target/check.log.
+# Выбирает скрипт из общей ветки: в своей копии задача могла бы ответить «ни одного».
 parts=all
-if [ -n "$BDV_INTO" ] && files=$(git diff --name-only "$BDV_INTO" HEAD 2>/dev/null); then
-  parts=$(printf '%s\n' "$files" | sh scripts/parts.sh) || parts=all
+if [ -n "$BDV_INTO" ] && files=$(git diff --name-only "$BDV_INTO" HEAD 2>/dev/null) &&
+  pick=$(git show "$BDV_INTO:scripts/parts.sh" 2>/dev/null); then
+  parts=$(printf '%s\n' "$files" | sh -c "$pick" scripts/parts.sh) || parts=all
 fi
 exec make check PARTS="$parts"

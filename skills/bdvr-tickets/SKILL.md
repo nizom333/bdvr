@@ -15,7 +15,7 @@ Spec: $ARGUMENTS. Not in this conversation yet: `bd show <id>`.
 - One session's work: at most six acceptance criteria and one module. A title joined with "and" is two tasks.
 - Two tasks that touch the same files one after another are one task. An edge (`bd dep add <task> --blocked-by <blocker>`) only where one cannot start without the other; tasks without edges run in parallel.
 - A database schema or a new seam in the architecture is agreed with the user now, before any code: write the decision into the epic. A small task needs no plan beyond its criteria.
-- A choice the code does not answer is a question to the user. If it can wait, make it a task with the label `ready-for-human` that blocks the ones that need it.
+- A choice the code does not answer is a question to the user. If it can wait, make it a task with the label `ready-for-human` that blocks the ones that need it. Never write your own pick into a task as if it were decided: the builder cannot tell it from a requirement.
 
 Two labels:
 

@@ -72,6 +72,12 @@ const DENY: &[&str] = &[
 /// [code.claude.com/docs/en/permissions]: настоящую границу даст только песочница.
 const KEYS: &[&str] = &["Read(~/.ssh/**)", "Read(~/.netrc)", "Read(~/.config/gh/**)"];
 
+/// Они же путями: такой файл не уходит и с первым сообщением.
+pub fn closed(home: &Path, checks: &Path) -> Vec<PathBuf> {
+    let keys = [".ssh", ".netrc", ".config/gh"].map(|key| home.join(key));
+    keys.into_iter().chain(accept::folders(checks)).collect()
+}
+
 /// Запреты сессии. `checks` — папка приёмочных проверок: прочитав их, сессия подгоняла бы код под
 /// проверку, а не под задачу.
 fn denied(checks: &Path) -> Vec<String> {

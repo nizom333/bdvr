@@ -2,9 +2,11 @@
 //! задачи ищет git, иначе каждая сессия тратит на тот же поиск свои токены.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::forest;
 use crate::model::Issue;
 
 /// Сколько файлов назвать: длинный список — снова поиск.
@@ -41,6 +43,78 @@ pub fn find(dir: &Path, is: &Issue) -> Vec<String> {
 pub fn hint(files: &[String]) -> Option<String> {
     (!files.is_empty())
         .then(|| format!("Files with names from the task, found by a script, maybe not all: {}", files.join(", ")))
+}
+
+/// Сколько байт файлов прикладывать к первому сообщению: 30 КиБ, решение в bdvr-9st. Они остаются в
+/// контексте на всю сессию, а окупаются тем, что файл не открывают отдельным запросом.
+const ATTACHED: u64 = 30 * 1024;
+
+/// Файлы из «Where to look», которые уходят с первым сообщением.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Attached {
+    /// Путь в проекте и размер в байтах.
+    pub files: Vec<(String, u64)>,
+    /// Не поместились: их сессия откроет сама.
+    pub rest: Vec<String>,
+}
+
+/// Что приложить из рабочей копии `dir`. `closed` — папки и файлы, закрытые сессиям.
+pub fn attach(dir: &Path, is: &Issue, closed: &[PathBuf]) -> Attached {
+    let mut out = Attached::default();
+    let named = forest::named(&is.description);
+    let Ok(root) = dir.canonicalize() else { return out };
+    if named.is_empty() {
+        return out;
+    }
+    let tracked = git(dir, &["-c", "core.quotePath=false", "ls-files"]);
+    let mut left = ATTACHED;
+    for path in named {
+        if out.rest.contains(&path) || out.files.iter().any(|(f, _)| *f == path) || !tracked.contains(&path) {
+            continue;
+        }
+        let Some(size) = plain(&root, &path, closed) else { continue };
+        if size <= left {
+            left -= size;
+            out.files.push((path, size));
+        } else {
+            out.rest.push(path);
+        }
+    }
+    out
+}
+
+/// Размер файла, если это обычный текст внутри `root`, а не ссылка наружу и не закрытое.
+fn plain(root: &Path, path: &str, closed: &[PathBuf]) -> Option<u64> {
+    let at = root.join(path);
+    let real = at.canonicalize().ok()?;
+    let shut = |c: &PathBuf| real.starts_with(c.canonicalize().as_ref().unwrap_or(c));
+    if !real.starts_with(root) || !fs::symlink_metadata(&at).ok()?.is_file() || closed.iter().any(shut) {
+        return None;
+    }
+    let size = real.metadata().ok()?.len();
+    // Большой не приложим в любом случае: читать его незачем.
+    let text = size > ATTACHED || fs::read(&real).is_ok_and(|b| !b.contains(&0) && String::from_utf8(b).is_ok());
+    (size > 0 && text).then_some(size)
+}
+
+impl Attached {
+    /// Строки для первого сообщения. Содержимое вкладывает сам Claude Code по `@пути`: тогда файл
+    /// считается прочитанным и его можно сразу править, а команда или `@имя` внутри него остаются
+    /// текстом [проба 22.12.2026]. Содержимое в самом сообщении прошло бы через подстановки скилла.
+    pub fn message(&self, dir: &Path) -> Option<String> {
+        if self.files.is_empty() {
+            return None;
+        }
+        let paths: Vec<String> = self.files.iter().map(|(f, _)| format!("@\"{}\"", dir.join(f).display())).collect();
+        let mut said = format!(
+            "Files from `Where to look`, attached in full from your worktree, no need to open them: {}",
+            paths.join(" ")
+        );
+        if !self.rest.is_empty() {
+            said += &format!("\nToo big to attach, open them yourself: {}", self.rest.join(", "));
+        }
+        Some(said)
+    }
 }
 
 /// Имена из кода: слова между обратными кавычками, без повторов.

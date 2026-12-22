@@ -191,6 +191,13 @@ pub fn stands(why: &Pause) -> String {
     }
 }
 
+/// Файлы, которые уйдут с первым сообщением сессии.
+pub fn attached(files: &[(String, u64)]) -> String {
+    let size = |bytes: u64| format!("{:.1} КиБ", bytes as f64 / 1024.0).replace('.', ",");
+    let list: Vec<String> = files.iter().map(|(f, n)| format!("{f} ({})", size(*n))).collect();
+    format!("с первым сообщением уйдут файлы: {}", list.join(", "))
+}
+
 /// Причина одной строкой для уведомления: длинное экран всё равно обрежет.
 pub fn line(why: &str) -> String {
     const LONGEST: usize = 200;

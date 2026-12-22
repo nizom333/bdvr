@@ -1471,3 +1471,24 @@ fn a_question_calls_the_person_once_and_quiet_calls_nobody() {
     until_asked(&s, &["resume"]);
     assert!(!s.root.join("called").exists());
 }
+
+#[test]
+fn files_named_in_the_task_come_with_the_first_message() {
+    let s = Stand::new("attached");
+    s.file("project/cart.rs", "fn cart() {}\n");
+    s.git(&["add", "cart.rs"]);
+    s.git(&["commit", "-qm", "код"]);
+    s.file(
+        "tasks.json",
+        r###"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"],"description":"## Where to look\n- `cart.rs`"}]"###,
+    );
+    s.file("looked", "");
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains("с первым сообщением уйдут файлы: cart.rs (0,0 КиБ)") && !dry.contains("fn cart"), "{dry}");
+    let own = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "сделай {id}"]));
+    assert!(!own.contains("cart.rs"), "чужая команда — без добавок: {own}");
+    assert_eq!(s.run(&["run", "--group", "rel"]).status.code(), Some(0));
+    // Файл — из рабочей копии задачи, хотя до запуска её ещё не было.
+    let calls = s.calls().concat().join("\n");
+    assert!(calls.contains("/.claude/worktrees/shop-1/cart.rs\""), "{calls}");
+}

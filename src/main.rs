@@ -1888,8 +1888,18 @@ impl Real {
         // В копии задачи — код её ветки; до запуска копии ещё нет.
         let copy = self.work.as_ref().map(|w| w.dir(&is.id)).filter(|dir| dir.exists());
         let at = copy.as_deref().unwrap_or(&self.claude.project);
-        let files = light::own_skill(&prompt).and_then(|_| places::hint(&places::find(at, is)));
+        if light::own_skill(&prompt).is_none() {
+            return prompt;
+        }
+        let files = self.attached(is).message(at).or_else(|| places::hint(&places::find(at, is)));
         files.map_or(prompt.clone(), |files| format!("{prompt}\n\n{files}"))
+    }
+
+    /// Файлы, которые уйдут с первым сообщением.
+    fn attached(&self, is: &Issue) -> places::Attached {
+        let copy = self.work.as_ref().map(|w| w.dir(&is.id)).filter(|dir| dir.exists());
+        let at = copy.as_deref().unwrap_or(&self.claude.project);
+        places::attach(at, is, &light::closed(&self.claude.home, &self.accept))
     }
 
     /// Узнаёт сложность и риск задачи `issue` и заодно остальных неоценённых задач очереди: одна
@@ -1935,11 +1945,14 @@ impl Real {
     }
 
     /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
-    fn start(&mut self, is: &Issue, level: Option<Level>, prompt: &str) -> Result<String> {
+    fn start(&mut self, is: &Issue, level: Option<Level>, why: Option<&str>) -> Result<String> {
         let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
+        // Копия уже есть: файлы для сообщения берутся из неё, а не из папки человека.
+        let prompt = self.prompt(is);
+        let prompt = why.map_or(prompt.clone(), |why| format!("{prompt}\n\n{why}"));
         let effort = effort(self.effort.as_deref(), level).map(str::to_owned);
         // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
         // могла поправить прежняя сессия.
@@ -1964,7 +1977,7 @@ impl Real {
                 None => self.advisor_taken = true,
             }
         }
-        self.claude.launch(is, prompt, &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
+        self.claude.launch(is, &prompt, &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
     }
 
     fn show_first(&self, forest: &Forest, target: &Target) -> Result<ExitCode> {
@@ -1994,6 +2007,10 @@ impl Real {
         println!("{}", cmd.program);
         for a in &cmd.args {
             println!("  {a}");
+        }
+        let attached = self.attached(is).files;
+        if light::own_skill(&self.prompt).is_some() && !attached.is_empty() {
+            println!("{}", words::attached(&attached));
         }
         println!("{}", words::passed(&environ::passed(&cmd.command())));
         if self.advisor.as_deref().is_some_and(|a| a != "off") {
@@ -2056,7 +2073,7 @@ impl World for Real {
         if risky {
             self.board.put(&risk_note(&is.id), &"high")?;
         }
-        self.start(is, level, &self.prompt(is))
+        self.start(is, level, None)
     }
 
     fn renew(&mut self, is: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String> {
@@ -2067,14 +2084,14 @@ impl World for Real {
         let ready = |r: Report| r.status == report::Status::Ready;
         let handed = self.journals.get(old).is_some_and(|(_, journal)| journal.handed())
             || handed_in(&self.board, &is.id)?.is_some_and(ready);
-        let prompt = format!("{}\n\n{}", self.prompt(is), words::renew(&is.id, range, words, flaw, handed));
+        let why = words::renew(&is.id, range, words, flaw, handed);
         // Метку мог снять агент: новая сессия не слабее прежней.
         let level = Level::of(is).max(self.begun(&is.id));
         // Две сессии правили бы одну рабочую копию: новая — только после конца прежней.
         self.retire(old)?;
         // Для неё задача кончилась: дальше считается новая.
         measure(&self.board, &self.claude, old, Some(Timestamp::now()))?;
-        self.start(is, level, &prompt)
+        self.start(is, level, Some(&why))
     }
 
     fn landed(&mut self, issue: &str) -> Result<bool> {

@@ -413,6 +413,11 @@ impl Forest {
 /// Файлы из раздела «Where to look»: текст в обратных кавычках с расширением. Папки и имена
 /// (`Queue::take`) расширения не имеют.
 fn files(description: &str) -> BTreeSet<String> {
+    named(description).into_iter().collect()
+}
+
+/// Они же в порядке упоминания; повторы остаются.
+pub fn named(description: &str) -> Vec<String> {
     let section = description
         .lines()
         .skip_while(|l| !(l.starts_with('#') && l.trim_start_matches('#').trim() == "Where to look"))

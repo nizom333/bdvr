@@ -981,6 +981,29 @@ fn a_guarded_link_to_the_whole_project_hides_nothing() {
 }
 
 #[test]
+fn a_link_is_followed_the_way_the_system_follows_it() {
+    let p = Project::new();
+    p.shared(&[("conf/settings.json", "a\n"), ("deep/unit.xml", "a\n"), ("deep/er/keep", "a\n")]);
+    // Дважды через одну ссылку и `..` после ссылки: по тексту цели выходит не тот файл.
+    link(&p, &[("a", "."), (".claude", "a/a/conf"), ("d", "deep/er"), ("phpunit.xml", "d/../unit.xml")]);
+    p.task(&[("conf/settings.json", "b\n"), ("deep/unit.xml", "b\n")]);
+    let mut want = settings_changed(&["deep/unit.xml"]);
+    want.extend(runs_commands(&["conf/settings.json"]));
+    want.sort();
+    assert_eq!(cut_lines(&p), want);
+}
+
+#[test]
+fn links_too_deep_to_follow_need_a_persons_word() {
+    let p = Project::new();
+    p.shared(&[(".bdv/guard", "d0\n"), ("d10/f", "a\n")]);
+    let links: Vec<(String, String)> = (0..10).map(|i| (format!("d{i}/s"), format!("../d{}", i + 1))).collect();
+    link(&p, &links.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>());
+    p.task(&[("d10/f", "b\n")]);
+    assert_eq!(cut_lines(&p), settings_changed(&["d10/f"]));
+}
+
+#[test]
 fn a_guarded_folder_cannot_be_reached_by_other_unicode_signs() {
     let p = Project::new();
     p.shared(&[(".bdv/guard", "caf\u{e9}\n")]);

@@ -1,7 +1,7 @@
 //! Ветка и рабочая копия задачи: создать, довести до общей ветки, убрать за собой. Всё, что
 //! здесь делает git, раньше делали сессии — за токены и с ошибками.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -311,21 +311,17 @@ impl Work {
         Ok(Watch { builds: self.builds(tip)?, own, links })
     }
 
-    /// Ссылки коммита, ведущие внутрь проекта: путь ссылки и путь, на который она указывает, оба от
-    /// корня и без учёта регистра.
-    fn links(&self, tip: &str) -> Result<Vec<(String, String)>> {
+    /// Ссылки коммита и то, куда они ведут.
+    fn links(&self, tip: &str) -> Result<Vec<Link>> {
         let list = self.git(&self.project, &["ls-tree", "-r", "-z", "--full-tree", tip])?;
         let root = self.root()?;
-        let mut links = Vec::new();
+        let mut targets = BTreeMap::new();
         for entry in list.split('\0').filter(|e| e.starts_with("120000 ")) {
             let Some((head, path)) = entry.split_once('\t') else { continue };
             let Some(id) = head.split(' ').nth(2) else { continue };
-            let to = self.git(&self.project, &["cat-file", "blob", id])?;
-            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-            let Some(to) = aim(&root, folder, &to) else { continue };
-            links.push((fold(path), fold(&to)));
+            targets.insert(fold(path), self.git(&self.project, &["cat-file", "blob", id])?);
         }
-        Ok(links)
+        Ok(targets.keys().map(|path| follow(&root, path, &targets)).collect())
     }
 
     /// Идёт ли проверка проекта через `make` или `just`. Читается общая ветка: выполняется она.
@@ -1015,22 +1011,55 @@ fn under(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// Куда от корня проекта указывает ссылка из папки `folder`; пусто — на весь проект, `None` — наружу.
-fn aim(root: &Path, folder: &str, to: &str) -> Option<String> {
-    let (folder, to) = match Path::new(to).strip_prefix(root) {
-        Ok(inner) => ("", inner.to_str()?),
-        Err(_) if to.starts_with('/') => return None,
-        Err(_) => (folder, to),
-    };
-    let mut parts = Vec::new();
-    for part in folder.split('/').chain(to.split('/')) {
-        match part {
-            "" | "." => {}
-            ".." => drop(parts.pop()?),
-            _ => parts.push(part),
+struct Link {
+    path: String,
+    /// Куда она ведёт внутри проекта; пусто — на весь проект, `None` — наружу или никуда.
+    to: Option<String>,
+    /// Пути проекта, пройденные по дороге: замена любого из них меняет то, что открывает ссылка.
+    via: Vec<String>,
+}
+
+/// Разбирает ссылку `path` по частям, как система: ссылка на пути раскрывается раньше, чем следующее
+/// за ней `..`. `targets` — все ссылки того же коммита.
+fn follow(root: &Path, path: &str, targets: &BTreeMap<String, String>) -> Link {
+    let parts = |text: &str| text.split('/').filter(|p| !p.is_empty() && *p != ".").map(str::to_owned).collect();
+    let root: Vec<String> = parts(&fold(&root.to_string_lossy()));
+    // Путь собирается от корня диска: `..` может выйти из проекта и вернуться.
+    let inside = |at: &[String]| at.strip_prefix(&root[..]).map(|inner| inner.join("/"));
+    let folder: Vec<String> = parts(path.rsplit_once('/').map_or("", |(folder, _)| folder));
+    let mut at = [root.clone(), folder].concat();
+    let mut ahead = VecDeque::new();
+    let mut via = Vec::new();
+    let mut next = targets.get(path);
+    let mut hops = 0;
+    loop {
+        if let Some(to) = next.take() {
+            // Столько же раскрывает Linux (MAXSYMLINKS), macOS — меньше: дальше файл не открыть.
+            hops += 1;
+            if hops > 40 {
+                return Link { path: path.to_owned(), to: None, via };
+            }
+            if to.starts_with('/') {
+                at.clear();
+            }
+            let to: Vec<String> = parts(&fold(to));
+            to.into_iter().rev().for_each(|part| ahead.push_front(part));
+        }
+        let Some(part) = ahead.pop_front() else { break };
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        at.push(part);
+        if let Some(inner) = inside(&at) {
+            next = targets.get(&inner);
+            if next.is_some() {
+                at.pop();
+            }
+            via.push(inner);
         }
     }
-    Some(parts.join("/"))
+    Link { path: path.to_owned(), to: inside(&at), via }
 }
 
 /// Файл проекта со своими путями под сторожем, по одному в строке.
@@ -1048,37 +1077,40 @@ struct Watch {
     builds: bool,
     /// Пути из `GUARD`.
     own: Vec<String>,
-    links: Vec<(String, String)>,
+    links: Vec<Link>,
 }
 
 impl Watch {
     /// Строка для человека, если правку этого файла принимает только он.
     fn line(&self, path: &str) -> Option<String> {
-        let names = self.names(path);
-        let tangled = (names.len() >= NAMES).then_some(words::check_settings_changed as fn(&str) -> String);
+        let (names, cut_short) = self.names(path);
+        let tangled = cut_short.then_some(words::check_settings_changed as fn(&str) -> String);
         names.iter().find_map(|name| self.guarded(name)).or(tangled).map(|why| why(path))
     }
 
-    /// Все имена, под которыми файл открывается: своё и через ссылки.
-    fn names(&self, path: &str) -> Vec<String> {
+    /// Все имена, под которыми файл открывается: своё и через ссылки. `true` — перебраны не все.
+    fn names(&self, path: &str) -> (Vec<String>, bool) {
         let mut names = vec![fold(path)];
         let mut from = 0;
         for _ in 0..HOPS {
             let to = names.len();
             for at in from..to {
-                for (link, target) in &self.links {
+                for link in &self.links {
                     if names.len() >= NAMES {
-                        return names;
+                        return (names, true);
                     }
                     let here = &names[at];
                     // Имя, уже прошедшее через ссылку, второй раз через неё не ведём: это круг.
-                    let through = (!under(here, link)).then(|| match target.as_str() {
-                        "" => Some(format!("{link}/{here}")),
-                        _ => under(here, target).then(|| format!("{link}{}", &here[target.len()..])),
+                    let through = link.to.as_deref().filter(|_| !under(here, &link.path)).and_then(|to| {
+                        let name = &link.path;
+                        match to {
+                            "" => Some(format!("{name}/{here}")),
+                            _ => under(here, to).then(|| format!("{name}{}", &here[to.len()..])),
+                        }
                     });
                     // Сменили ссылку по дороге к цели — та, что ведёт сквозь неё, открывает другое.
-                    let across = under(target, here).then(|| link.clone());
-                    for name in [through.flatten(), across].into_iter().flatten() {
+                    let across = link.via.iter().any(|via| under(via, here)).then(|| link.path.clone());
+                    for name in [through, across].into_iter().flatten() {
                         if !names.contains(&name) {
                             names.push(name);
                         }
@@ -1087,7 +1119,8 @@ impl Watch {
             }
             from = to;
         }
-        names
+        let cut_short = from < names.len();
+        (names, cut_short)
     }
 
     fn guarded(&self, name: &str) -> Option<fn(&str) -> String> {

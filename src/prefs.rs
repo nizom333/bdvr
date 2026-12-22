@@ -31,6 +31,8 @@ enum Mode {
     /// Раскрыт список вариантов: на каком курсор. За последним — «своё имя», где оно бывает.
     Pick(usize),
     Type(String),
+    /// Ждёт новую клавишу действия.
+    Capture,
     /// Ждёт `y`: правка ослабляет проверки.
     Confirm(Option<Value>),
 }
@@ -44,6 +46,11 @@ impl Prefs {
         }
     }
 
+    /// Ждут клавишу: `Tab` — тоже нажатие, а не переход.
+    pub(crate) fn capturing(&self) -> bool {
+        self.mode == Mode::Capture
+    }
+
     /// Ушли с вкладки: начатое бросается.
     pub(crate) fn leave(&mut self) {
         self.mode = Mode::Browse;
@@ -53,8 +60,13 @@ impl Prefs {
         &TABLE[self.at.min(TABLE.len() - 1)]
     }
 
+    /// Клавиши пишутся только в файл человека, что бы ни выбрали клавишей `P`.
+    fn shared(&self) -> bool {
+        self.shared && self.entry().kind != Kind::Key
+    }
+
     fn origin(&self) -> Origin {
-        if self.shared { Origin::Project } else { Origin::Person }
+        if self.shared() { Origin::Project } else { Origin::Person }
     }
 
     pub(crate) fn press(&mut self, key: KeyCode, shot: &Shot, flash: &mut Option<String>) -> Option<Action> {
@@ -94,6 +106,17 @@ impl Prefs {
                     self.mode = Mode::Type(text);
                 }
             },
+            Mode::Capture => {
+                let typed = match key {
+                    KeyCode::Esc => return None,
+                    KeyCode::Char(c) => entry.parse(&c.to_string()),
+                    _ => Err(words::SERVICE_KEY.into()),
+                };
+                match typed {
+                    Ok(value) => return self.propose(Some(value), shot, flash),
+                    Err(why) => *flash = Some(why),
+                }
+            }
             Mode::Confirm(value) => {
                 if matches!(key, KeyCode::Char('y' | 'н')) {
                     return Some(self.set(value));
@@ -117,6 +140,7 @@ impl Prefs {
                 }
                 *flash = Some(words::nothing_to_reset(self.origin()));
             }
+            KeyCode::Enter if entry.kind == Kind::Key => self.mode = Mode::Capture,
             KeyCode::Enter if entry.kind == Kind::Bool => {
                 // Обратное тому, что в выбранном файле; незаданное там — тому, что действует.
                 let written = settings::written(&shot.files, self.origin(), entry);
@@ -139,6 +163,10 @@ impl Prefs {
     }
 
     fn propose(&mut self, value: Option<Value>, shot: &Shot, flash: &mut Option<String>) -> Option<Action> {
+        if let Some(why) = settings::refusal(&shot.files, self.entry(), value.as_ref(), self.shared()) {
+            *flash = Some(why);
+            return None;
+        }
         if settings::weakens(&shot.files, self.origin(), self.entry(), value.clone()) {
             *flash = Some(words::weakens(self.origin()));
             self.mode = Mode::Confirm(value);
@@ -148,7 +176,7 @@ impl Prefs {
     }
 
     fn set(&self, value: Option<Value>) -> Action {
-        Action::Set { key: self.entry().key, value, shared: self.shared }
+        Action::Set { key: self.entry().key, value, shared: self.shared() }
     }
 }
 
@@ -198,6 +226,7 @@ pub(crate) fn draw(f: &mut Frame, [main, news, keys]: [Rect; 3], shot: &Shot, pr
             ];
             return f.render_widget(Line::from(line), keys);
         }
+        Mode::Capture => "Нажмите новую клавишу · Esc — отмена".into(),
         Mode::Confirm(_) => "y — да, ослабить · другая клавиша — нет".into(),
     };
     f.render_widget(Line::from(format!(" {hints}")).dim(), keys);
@@ -228,7 +257,8 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, prefs: &Prefs) {
             at = items.len();
         }
         let origin_text = words::origin(origin);
-        let shown = cut(&words::shown(&value), value_room);
+        let waiting = i == prefs.at && prefs.capturing();
+        let shown = if waiting { "…".into() } else { cut(&words::shown(&value), value_room) };
         let mut line =
             vec![format!("  {} ", pad(&cut(words::setting_title(entry.key), title_room), title_room)).into()];
         if entry.key == "ui.theme" {

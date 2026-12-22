@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-use crate::{engine, rate, review, theme, words};
+use crate::{engine, keys, rate, review, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
 pub const PROJECT: &str = ".bdv/config.json";
@@ -22,6 +22,7 @@ pub enum Section {
     Review,
     Checks,
     Ui,
+    Keys,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub enum Kind {
     Model,
     /// `none` или модель.
     Advisor,
+    /// Клавиша действия на экране: один знак. Только в файле человека.
+    Key,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -453,6 +456,83 @@ pub const TABLE: &[Entry] = &[
         default: Value::Text(Cow::Borrowed("here")),
         only_stronger: false,
     },
+    Entry {
+        key: "keys.pause",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("p")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.answer",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("a")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.open",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("o")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.retry",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("r")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.check",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("c")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.drop",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("x")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.search",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("/")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.closed",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("z")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.ready",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("g")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.groups",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("v")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.start",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("s")),
+        only_stronger: false,
+    },
 ];
 
 /// Настройка по ключу; отказ называет все ключи.
@@ -491,6 +571,7 @@ impl Entry {
             Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 Some(Value::Text(Cow::Owned(text.to_owned())))
             }
+            Kind::Key => return keys::parse(self.key, text),
         };
         value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
     }
@@ -505,6 +586,7 @@ impl Entry {
             Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 json.as_str().map(|t| Value::Text(Cow::Owned(t.to_owned())))
             }
+            Kind::Key => json.as_str().and_then(|t| keys::parse(self.key, t).ok()),
         };
         value.filter(|v| self.allows(v))
     }
@@ -532,6 +614,7 @@ impl Entry {
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
             (Kind::Model, Value::Text(t)) => names_model(t) && t != rate::NONE,
             (Kind::Advisor, Value::Text(t)) => names_model(t) && t != rate::ACCOUNT,
+            (Kind::Key, Value::Text(t)) => keys::parse(self.key, t).is_ok(),
             _ => false,
         }
     }
@@ -630,6 +713,9 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
         };
         for (name, json) in body {
             match find(&format!("{section}.{name}")) {
+                Ok(entry) if entry.kind == Kind::Key && origin == Origin::Project => {
+                    skipped.push(words::key_is_personal(entry.key));
+                }
                 Ok(entry) => match entry.read(json) {
                     Some(value) => {
                         values.insert(entry.key, value);
@@ -640,7 +726,22 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
             }
         }
     }
+    keys::untangle(&mut values, &mut skipped);
     (Layer { origin, values }, skipped)
+}
+
+/// Почему эту правку нельзя записать вовсе: клавиша занята другим действием или пишется не туда.
+/// Без `value` — сброс.
+pub fn refusal(layers: &[Layer], entry: &Entry, value: Option<&Value>, shared: bool) -> Option<String> {
+    if entry.kind != Kind::Key {
+        return None;
+    }
+    if shared {
+        return Some(words::key_is_personal(entry.key));
+    }
+    let wanted = value.unwrap_or(&entry.default);
+    let holder = keys::actions().find(|e| e.key != entry.key && resolve(e, layers).0 == *wanted)?;
+    Some(words::key_taken(wanted, holder.key))
 }
 
 /// Значение настройки: из первого источника, который его назвал, иначе умолчание.

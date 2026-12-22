@@ -1984,6 +1984,15 @@ fn config_shows_and_changes_the_file_of_the_person() {
     ok(&["config", "unset", "queue.cap"]);
     assert!(!file.exists(), "убирать было нечего");
 
+    refused(&["config", "set", "keys.drop", "p"], "клавиша «p» занята: «Пауза очереди» (keys.pause)");
+    refused(&["config", "set", "keys.drop", "q"], "выход");
+    refused(&["config", "set", "keys.drop", "d", "--project"], "только в вашем файле");
+    ok(&["config", "set", "keys.drop", "d"]);
+    ok(&["config", "set", "keys.pause", "x"]);
+    refused(&["config", "unset", "keys.drop"], "клавиша «x» занята");
+    ok(&["config", "unset", "keys.pause"]);
+    ok(&["config", "unset", "keys.drop"]);
+
     ok(&["config", "set", "queue.parallel", "2"]);
     ok(&["config", "set", "queue.ask", "да"]);
     assert_eq!(mode(&file), 0o600);

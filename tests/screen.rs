@@ -790,3 +790,83 @@ fn the_hint_tells_where_the_session_opens() {
     shot.tabs = false;
     assert!(!shot.opens_tab() && seen(&shot, &mut ui).contains("Ctrl+Z"), "терминал без вкладок — поверх");
 }
+
+#[test]
+fn a_new_key_is_awaited_on_enter_and_reset_by_u() {
+    let (mut shot, mut ui) = prefs(&[]);
+    go_to(&mut ui, &shot, "keys.drop");
+    let screen = seen_at(&shot, &mut ui, 140, 90);
+    assert!(screen.contains("Клавиши") && screen.contains("Убрать задачу"), "{screen}");
+    let text = |t: &'static str| Value::Text(t.into());
+    // Занятая и служебная не принимаются, и названо, чья она.
+    for (code, whose) in [
+        (KeyCode::Char('p'), "keys.pause"),
+        (KeyCode::Char('з'), "keys.pause"),
+        (KeyCode::Char('q'), "выход"),
+        (KeyCode::Tab, "служебная"),
+        (KeyCode::Down, "служебная"),
+        (KeyCode::Enter, "служебная"),
+    ] {
+        assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+        assert!(seen_at(&shot, &mut ui, 140, 90).contains("Нажмите новую клавишу"));
+        assert_eq!(key(&mut ui, &shot, code), None, "{code:?}");
+        assert!(ui.flash.as_deref().is_some_and(|f| f.contains(whose)), "{code:?}: {:?}", ui.flash);
+        assert_eq!(ui.tab, bdvr::screen::Tab::Settings);
+    }
+    key(&mut ui, &shot, KeyCode::Enter);
+    assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None);
+    assert!(!seen_at(&shot, &mut ui, 140, 90).contains("Нажмите новую клавишу"));
+    // Клавиши пишутся только в ваш файл, что бы ни выбрали клавишей P.
+    press(&mut ui, &shot, 'P');
+    key(&mut ui, &shot, KeyCode::Enter);
+    assert_eq!(press(&mut ui, &shot, 'в'), set("keys.drop", Some(text("d")), false));
+    shot.files = set_up(r#"{"keys":{"drop":"d"}}"#);
+    assert_eq!(press(&mut ui, &shot, 'u'), set("keys.drop", None, false));
+    shot.files = set_up(r#"{"keys":{"drop":"d","pause":"x"}}"#);
+    assert_eq!(press(&mut ui, &shot, 'u'), None, "умолчание занято");
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("keys.pause")), "{:?}", ui.flash);
+}
+
+#[test]
+fn reassigned_keys_act_and_are_shown_and_the_old_ones_do_nothing() {
+    let mut shot = shot();
+    shot.files = set_up(
+        r#"{"keys":{"drop":"d","pause":"x","answer":"e","search":"f","start":"n","closed":"s","ready":"m","groups":"w"}}"#,
+    );
+    let mut ui = on("b");
+    let screen = seen(&shot, &mut ui);
+    for hint in ["e ответить", "d убрать", "x пауза"] {
+        assert!(screen.contains(hint), "{hint}: {screen}");
+    }
+    assert_eq!(press(&mut ui, &shot, 'a'), None);
+    assert_eq!(ui.input, None);
+    assert_eq!(press(&mut ui, &shot, 'p'), None);
+    assert_eq!(press(&mut ui, &shot, 'ч'), Some(Action::Pause), "x в русской раскладке");
+    assert_eq!(press(&mut ui, &shot, 'd'), Some(Action::Drop { issue: "b".into() }));
+    press(&mut ui, &shot, 'e');
+    assert!(ui.input.is_some());
+    // Набранное в ответе не переводится.
+    press(&mut ui, &shot, 'x');
+    assert_eq!(ui.input.as_ref().map(|(_, t)| t.as_str()), Some("x"));
+    key(&mut ui, &shot, KeyCode::Esc);
+
+    shot.queue = None;
+    key(&mut ui, &shot, KeyCode::Tab);
+    let screen = seen(&shot, &mut ui);
+    for hint in ["f поиск", "n начать очередь", "s закрытые", "m только готовые", "w по группам"]
+    {
+        assert!(screen.contains(hint), "{hint}: {screen}");
+    }
+    for old in ['/', '.', 'z', 'g', 'v'] {
+        press(&mut ui, &shot, old);
+        assert!(!ui.finding && !ui.tree.closed && !ui.tree.ready && !ui.tree.groups, "{old}");
+    }
+    press(&mut ui, &shot, 's');
+    assert!(ui.tree.closed && ui.confirm.is_none(), "s теперь показывает закрытые");
+    ui.picked = Some("c".into());
+    press(&mut ui, &shot, 'n');
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("n — да")), "{:?}", ui.flash);
+    assert_eq!(press(&mut ui, &shot, 'т'), Some(Action::Run { epic: "c".into() }));
+    press(&mut ui, &shot, 'f');
+    assert!(ui.finding);
+}

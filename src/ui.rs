@@ -328,7 +328,7 @@ impl App {
         Ok(if self.board.running() {
             done.into()
         } else {
-            "записано; чтобы очередь это сделала — p".into()
+            format!("записано; чтобы очередь это сделала — {}", see(&self.shot).key("pause"))
         })
     }
 

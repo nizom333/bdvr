@@ -24,7 +24,9 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
     let ui = ["theme", "card", "list_width", "open"].map(|name| format!("ui.{name}"));
-    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).chain(checks).chain(ui).collect();
+    let own = "pause answer open retry check drop search closed ready groups start";
+    let own = own.split(' ').map(|name| format!("keys.{name}"));
+    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).chain(checks).chain(ui).chain(own).collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
@@ -273,4 +275,57 @@ fn a_bdv_file_gives_what_has_a_key_here_and_names_the_rest() {
     let found = import::bdv(r#"{"ui":{"parallel":""},"agent":{"task_budget_usd":0}}"#).unwrap();
     assert!(found.taken.is_empty() && found.skipped.is_empty());
     assert!(import::bdv("{").is_err());
+}
+
+#[test]
+fn a_taken_or_service_key_is_refused_and_the_holder_is_named() {
+    let drop = settings::find("keys.drop").unwrap();
+    let text = |t: &'static str| Value::Text(t.into());
+    assert_eq!(value("keys.drop", &[]), (text("x"), Origin::Default));
+    for (given, whose) in [
+        ("q", "выход"),
+        ("j", "перемещение"),
+        (" ", "служебная"),
+        ("xx", "один знак"),
+        ("", "один знак"),
+        ("ю", "один знак"),
+    ] {
+        let why = drop.parse(given).unwrap_err();
+        assert!(why.contains(whose), "{given}: {why}");
+    }
+    // Русская раскладка называет ту же клавишу.
+    assert_eq!(drop.parse("в"), Ok(text("d")));
+
+    let refusal =
+        |files: &[Layer], value: Option<Value>, shared| settings::refusal(files, drop, value.as_ref(), shared);
+    let why = refusal(&[], Some(text("p")), false).unwrap();
+    assert!(why.contains("«p» занята") && why.contains("keys.pause"), "{why}");
+    assert_eq!(refusal(&[], Some(text("x")), false), None, "своя же — не занята");
+    assert_eq!(refusal(&[], Some(text("d")), false), None);
+    let why = refusal(&[], Some(text("d")), true).unwrap();
+    assert!(why.contains("только в вашем файле"), "{why}");
+    // Освободившуюся можно отдать, а сброс на занятую — нельзя.
+    let files = [layer(Origin::Person, r#"{"keys":{"drop":"d","pause":"x"}}"#)];
+    let why = refusal(&files, None, false).unwrap();
+    assert!(why.contains("«x» занята") && why.contains("keys.pause"), "{why}");
+}
+
+#[test]
+fn keys_written_by_hand_that_collide_or_sit_in_the_project_file_are_skipped() {
+    let text = |t: &'static str| Value::Text(t.into());
+    // Обмен клавишами читается как есть.
+    let files = [layer(Origin::Person, r#"{"keys":{"pause":"a","answer":"p"}}"#)];
+    assert_eq!(value("keys.pause", &files), (text("a"), Origin::Person));
+    assert_eq!(value("keys.answer", &files), (text("p"), Origin::Person));
+    // Занятая чужим умолчанием и вторая на ту же клавишу пропущены; цепочка — тоже.
+    let (file, skipped) = settings::layer(Origin::Person, r#"{"keys":{"drop":"p","retry":"d","check":"d"}}"#);
+    assert_eq!(value("keys.drop", std::slice::from_ref(&file)), (text("x"), Origin::Default));
+    assert_eq!(value("keys.retry", std::slice::from_ref(&file)), (text("d"), Origin::Person));
+    assert_eq!(value("keys.check", std::slice::from_ref(&file)), (text("c"), Origin::Default));
+    let said = skipped.join("\n");
+    assert!(skipped.len() == 2 && said.contains("keys.drop: ") && said.contains("keys.check: "), "{said}");
+
+    let (file, skipped) = settings::layer(Origin::Project, r#"{"keys":{"drop":"d"}}"#);
+    assert_eq!(value("keys.drop", &[file]), (text("x"), Origin::Default));
+    assert!(skipped.len() == 1 && skipped[0].contains("только в вашем файле"), "{skipped:?}");
 }

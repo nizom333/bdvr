@@ -1017,7 +1017,11 @@ fn import_bdv(home: &Path) -> Result<()> {
 /// `bdvr config`: показать настройки или поменять одну в файле человека.
 fn config_cmd(home: &Path, project: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()> {
     let found = |key: &str| settings::find(key).map_err(|why| anyhow!(why));
-    let save = |entry, value, shared: bool| {
+    let save = |entry, value: Option<Value>, shared: bool| {
+        let (files, _) = config::layers(home, project);
+        if let Some(why) = settings::refusal(&files, entry, value.as_ref(), shared) {
+            return Err(anyhow!(why));
+        }
         let path = if shared { config::project(project)? } else { config::person(home) };
         config::save(&path, entry, value, !shared)
     };

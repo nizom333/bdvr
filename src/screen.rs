@@ -5,6 +5,7 @@
 //! проверяются без терминала. Очередью экран не управляет: он просит о действии, а выполняет
 //! его `ui` — поручением на доске.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::tz::TimeZone;
@@ -22,6 +23,7 @@ use crate::engine::{Parked, Pause, Queue, State, Why};
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::how::How;
 use crate::journal::{Call, Journal, Spend};
+use crate::keys;
 use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::pace::{Limits, SLACK, STALE};
 use crate::page;
@@ -213,6 +215,11 @@ impl Shot {
         self.tabs && self.setting("ui.open").text() == Some("tab")
     }
 
+    /// Клавиша действия `keys.<name>`: своя или по умолчанию.
+    pub fn key(&self, name: &str) -> char {
+        keys::of(&self.files, name)
+    }
+
     /// Действующее значение настройки из файлов человека и проекта.
     pub fn setting(&self, key: &str) -> Value {
         settings::find(key).map_or(Value::Unset, |e| settings::resolve(e, &self.files).0)
@@ -328,13 +335,14 @@ impl Ui {
         }
     }
 
-    /// Разбирает клавишу. Буквы работают и в русской раскладке.
+    /// Разбирает клавишу. Буквы работают и в русской раскладке; свои клавиши переводит `keys`.
     pub fn press(&mut self, key: KeyEvent, shot: &Shot) -> Option<Action> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control {
             return matches!(key.code, KeyCode::Char('c' | 'с')).then_some(Action::Quit);
         }
-        if key.code == KeyCode::Tab && self.input.is_none() && !self.finding && self.prefs.typing().is_none() {
+        let busy = self.input.is_some() || self.finding || self.prefs.typing().is_some() || self.prefs.capturing();
+        if key.code == KeyCode::Tab && !busy {
             self.tab = match self.tab {
                 Tab::Queue => Tab::Tasks,
                 Tab::Tasks => Tab::Settings,
@@ -363,29 +371,30 @@ impl Ui {
             _ if self.input.is_some() => return self.typed(key),
             _ => {}
         }
+        let code = keys::pressed(&shot.files, key.code);
         self.flash = None;
         // Выбор держится за задачу, а не за место: она может переехать в другую группу.
         self.selected = row.as_ref().map(|r| r.issue.clone());
-        match key.code {
-            KeyCode::Char('q' | 'й') | KeyCode::Esc => return Some(Action::Quit),
-            KeyCode::Down | KeyCode::Char('j' | 'о') => self.step(&rows, 1),
-            KeyCode::Up | KeyCode::Char('k' | 'л') => self.step(&rows, -1),
-            KeyCode::Char('p' | 'з') => return self.asked(pause(shot)),
+        match code {
+            KeyCode::Char('q') | KeyCode::Esc => return Some(Action::Quit),
+            KeyCode::Down | KeyCode::Char('j') => self.step(&rows, 1),
+            KeyCode::Up | KeyCode::Char('k') => self.step(&rows, -1),
+            KeyCode::Char('p') => return self.asked(pause(shot)),
             KeyCode::Char(c) => {
                 let row = row?;
                 let act = match c {
-                    'a' | 'ф' => match ask(shot, &row) {
+                    'a' => match ask(shot, &row) {
                         Ok(()) => {
                             self.input = Some((row.issue, String::new()));
                             self.back = 0;
                             return None;
                         }
-                        Err(e) => Err(e),
+                        Err(e) => Err(e.into()),
                     },
-                    'o' | 'щ' => open(shot, &row),
-                    'r' | 'к' => retry(shot, &row),
-                    'c' | 'с' => check(shot, &row),
-                    'x' | 'ч' => drop_or_return(shot, &row),
+                    'o' => open(shot, &row),
+                    'r' => retry(shot, &row),
+                    'c' => check(shot, &row),
+                    'x' => drop_or_return(shot, &row),
                     _ => return None,
                 };
                 return self.asked(act);
@@ -418,6 +427,7 @@ impl Ui {
             KeyCode::PageDown => self.back += PAGE,
             _ => {}
         }
+        let code = keys::pressed(&shot.files, key.code);
         let nodes = shot.forest.as_ref().map(|f| tree::rows(f, &self.tree)).unwrap_or_default();
         let at = self.looking(&nodes);
         let node = at.map(|i| nodes[i].clone());
@@ -429,44 +439,45 @@ impl Ui {
             self.back = 0;
         };
         let at = at.unwrap_or(0);
-        match key.code {
+        match code {
             KeyCode::Esc if !self.tree.find.is_empty() => self.tree.find.clear(),
-            KeyCode::Char('q' | 'й') | KeyCode::Esc => return Some(Action::Quit),
-            KeyCode::Down | KeyCode::Char('j' | 'о') => go((at + 1).min(nodes.len().saturating_sub(1))),
-            KeyCode::Up | KeyCode::Char('k' | 'л') => go(at.saturating_sub(1)),
-            KeyCode::Char('/' | '.') => self.finding = true,
-            KeyCode::Char('z' | 'я') => self.tree.closed = !self.tree.closed,
-            KeyCode::Char('g' | 'п') => self.tree.ready = !self.tree.ready,
-            KeyCode::Char('v' | 'м') => {
+            KeyCode::Char('q') | KeyCode::Esc => return Some(Action::Quit),
+            KeyCode::Down | KeyCode::Char('j') => go((at + 1).min(nodes.len().saturating_sub(1))),
+            KeyCode::Up | KeyCode::Char('k') => go(at.saturating_sub(1)),
+            KeyCode::Char('/') => self.finding = true,
+            KeyCode::Char('z') => self.tree.closed = !self.tree.closed,
+            KeyCode::Char('g') => self.tree.ready = !self.tree.ready,
+            KeyCode::Char('v') => {
                 (self.tree.groups, self.back) = (!self.tree.groups, 0);
                 return None;
             }
             _ => {}
         }
         let node = node?;
-        match key.code {
-            KeyCode::Right | KeyCode::Enter | KeyCode::Char('l' | 'д') if node.kids && !node.open => {
+        match code {
+            KeyCode::Right | KeyCode::Enter | KeyCode::Char('l') if node.kids && !node.open => {
                 self.tree.open.insert(node.id);
             }
-            KeyCode::Right | KeyCode::Char('l' | 'д') if node.open => go(at + 1),
-            KeyCode::Left | KeyCode::Char('h' | 'р') if node.open => drop(self.tree.open.remove(&node.id)),
-            KeyCode::Left | KeyCode::Char('h' | 'р') => {
+            KeyCode::Right | KeyCode::Char('l') if node.open => go(at + 1),
+            KeyCode::Left | KeyCode::Char('h') if node.open => drop(self.tree.open.remove(&node.id)),
+            KeyCode::Left | KeyCode::Char('h') => {
                 let parent = nodes[..at].iter().rposition(|n| n.depth + 1 == node.depth);
                 if let Some(p) = parent {
                     go(p);
                 }
             }
-            KeyCode::Char('s' | 'ы') if confirm.as_ref() == Some(&node.id) => {
+            KeyCode::Char('s') if confirm.as_ref() == Some(&node.id) => {
                 return Some(match tree::group_of(&node.id) {
                     Some(name) => Action::RunGroup { group: name.to_owned() },
                     None => Action::Run { epic: node.id },
                 });
             }
-            KeyCode::Char('s' | 'ы') => match run(shot, &node.id) {
+            KeyCode::Char('s') => match run(shot, &node.id) {
                 Ok(()) => {
                     let on = tree::group_of(&node.id).map_or_else(|| node.id.clone(), |name| format!("группе {name}"));
+                    let s = shot.key("start");
                     self.flash = Some(format!(
-                        "Начать очередь на {on} с вопросом перед каждой задачей? s — да, другая клавиша — нет"
+                        "Начать очередь на {on} с вопросом перед каждой задачей? {s} — да, другая клавиша — нет"
                     ));
                     self.confirm = Some(node.id);
                 }
@@ -477,8 +488,8 @@ impl Ui {
         None
     }
 
-    fn asked(&mut self, act: Result<Action, &str>) -> Option<Action> {
-        act.map_err(|e| self.flash = Some(e.to_owned())).ok()
+    fn asked(&mut self, act: Asked) -> Option<Action> {
+        act.map_err(|e| self.flash = Some(e.into_owned())).ok()
     }
 
     fn typed(&mut self, key: KeyEvent) -> Option<Action> {
@@ -500,14 +511,14 @@ impl Ui {
     }
 }
 
-type Asked = Result<Action, &'static str>;
+type Asked = Result<Action, Cow<'static, str>>;
 
 /// Ответ клавиши очереди на задачу для человека: вернуть её некуда, она и так ваша.
 const YOURS: &str = "задача для вас: сделайте её и закройте командой bd close";
 
 fn pause(shot: &Shot) -> Asked {
     match &shot.queue {
-        None => Err("очереди нет: начните её командой bdvr run"),
+        None => Err("очереди нет: начните её командой bdvr run".into()),
         Some(q) if shot.running && q.pause.is_none() => Ok(Action::Pause),
         Some(_) => Ok(Action::Resume),
     }
@@ -521,35 +532,35 @@ fn ask(shot: &Shot, row: &Row) -> Result<(), &'static str> {
 }
 
 fn open(shot: &Shot, row: &Row) -> Asked {
-    let agent = shot.agent(&row.issue).ok_or("открыть нечего: у задачи сейчас нет работающей сессии")?;
+    let agent = shot.agent(&row.issue).ok_or(Cow::Borrowed("открыть нечего: у задачи сейчас нет работающей сессии"))?;
     Ok(Action::Open { session: agent.id.clone() })
 }
 
 fn retry(shot: &Shot, row: &Row) -> Asked {
     if row.group == Group::Yours {
-        return Err(YOURS);
+        return Err(YOURS.into());
     }
     match shot.parked(&row.issue).map(|p| &p.why) {
-        Some(Why::Question { .. }) => Err("задача ждёт ответа: клавиша a"),
+        Some(Why::Question { .. }) => Err(format!("задача ждёт ответа: клавиша {}", shot.key("answer")).into()),
         Some(why) if !returns(why) => Ok(Action::Retry { issue: row.issue.clone() }),
-        _ => Err("возвращать нечего: задача не отложена"),
+        _ => Err("возвращать нечего: задача не отложена".into()),
     }
 }
 
 fn check(shot: &Shot, row: &Row) -> Asked {
     match shot.parked(&row.issue).map(|p| &p.why) {
         Some(Why::Question { .. } | Why::Ended | Why::Cost { .. }) => Ok(Action::Check { issue: row.issue.clone() }),
-        _ => Err("проверять нечего: задача не ждёт ни ответа, ни решения"),
+        _ => Err("проверять нечего: задача не ждёт ни ответа, ни решения".into()),
     }
 }
 
 fn drop_or_return(shot: &Shot, row: &Row) -> Asked {
-    let q = shot.queue.as_ref().ok_or("очереди нет: убирать неоткуда")?;
+    let q = shot.queue.as_ref().ok_or(Cow::Borrowed("очереди нет: убирать неоткуда"))?;
     if row.group == Group::Done {
-        return Err("задача уже сделана");
+        return Err("задача уже сделана".into());
     }
     if q.job(&row.issue).is_some_and(|j| !j.stopped) {
-        return Err("её сейчас делает агент");
+        return Err("её сейчас делает агент".into());
     }
     Ok(Action::Drop { issue: row.issue.clone() })
 }
@@ -573,7 +584,7 @@ fn run(shot: &Shot, id: &str) -> Result<(), String> {
     };
     match forest.set(&target) {
         Some(set) if set.next().is_some() => Ok(()),
-        _ => Err(format!("в {name} нет готовых задач: g покажет только готовые")),
+        _ => Err(format!("в {name} нет готовых задач: {} покажет только готовые", shot.key("ready"))),
     }
 }
 
@@ -902,19 +913,19 @@ fn draw_tree_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui)
     }
     let text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).unwrap_or_default();
     f.render_widget(Line::from(format!(" {}", cut(&text, usize::from(news.width).saturating_sub(2)))).fg(WARN), news);
-    let closed = if ui.tree.closed { "z скрыть закрытые" } else { "z закрытые" };
-    let ready = if ui.tree.ready { "g все" } else { "g только готовые" };
-    let view = if ui.tree.groups { "v по эпикам" } else { "v по группам" };
+    let closed = if ui.tree.closed { "скрыть закрытые" } else { "закрытые" };
+    let ready = if ui.tree.ready { "все" } else { "только готовые" };
+    let view = if ui.tree.groups { "по эпикам" } else { "по группам" };
     let hints = [
-        "Tab настройки",
-        "→← раскрыть",
-        view,
-        "/ поиск",
-        closed,
-        ready,
-        "s начать очередь",
-        "PgUp PgDn текст",
-        "q выход",
+        "Tab настройки".to_owned(),
+        "→← раскрыть".to_owned(),
+        format!("{} {view}", shot.key("groups")),
+        format!("{} поиск", shot.key("search")),
+        format!("{} {closed}", shot.key("closed")),
+        format!("{} {ready}", shot.key("ready")),
+        format!("{} начать очередь", shot.key("start")),
+        "PgUp PgDn текст".to_owned(),
+        "q выход".to_owned(),
     ];
     f.render_widget(Line::from(format!(" {}", hints.join(" · "))).dim(), keys);
 }
@@ -979,7 +990,7 @@ fn card(shot: &Shot, row: &Row, width: usize) -> Vec<Line<'static>> {
     let state = match (row.group, parked) {
         (_, Some(Why::Question { .. })) => "Ждёт ответа".into(),
         (_, Some(why)) => capital(&clean(words::trouble(why).lines().next().unwrap_or_default())),
-        (Group::Waits, _) if agent.is_some() => "Просит разрешения: откройте сессию — o".into(),
+        (Group::Waits, _) if agent.is_some() => format!("Просит разрешения: откройте сессию — {}", shot.key("open")),
         (Group::Waits, _) if shot.session(&row.issue).is_some() => "Агента остановили".into(),
         (Group::Waits, _) => "Ждёт вас".into(),
         (Group::Yours, _) => "Эту задачу делаете вы".into(),
@@ -1243,22 +1254,25 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
     // Только то, что сейчас сработает; для задачи человека — что делать ему.
     let close =
         current.filter(|r| r.group == Group::Yours).map(|r| format!("сделайте и закройте: bd close {}", r.issue));
-    let mut hints: Vec<&str> = close.iter().map(String::as_str).collect();
+    let mut hints: Vec<String> = close.into_iter().collect();
+    let hint = |name: &str, what: &str| format!("{} {what}", shot.key(name));
     if let Some(row) = current {
-        hints.extend(ask(shot, row).map(|()| "a ответить"));
+        hints.extend(ask(shot, row).map(|()| hint("answer", "ответить")));
         let opens = if shot.opens_tab() {
-            "o сессия вкладкой"
+            "сессия вкладкой"
         } else {
-            "o открыть сессию (назад — Ctrl+Z)"
+            "открыть сессию (назад — Ctrl+Z)"
         };
-        hints.extend(open(shot, row).map(|_| opens));
-        hints.extend(retry(shot, row).map(|_| "r вернуть в работу"));
-        hints.extend(check(shot, row).map(|_| "c проверить как есть"));
+        hints.extend(open(shot, row).map(|_| hint("open", opens)));
+        hints.extend(retry(shot, row).map(|_| hint("retry", "вернуть в работу")));
+        hints.extend(check(shot, row).map(|_| hint("check", "проверить как есть")));
         let gone = row.group == Group::Dropped;
-        hints.extend(drop_or_return(shot, row).map(|_| if gone { "x вернуть в очередь" } else { "x убрать" }));
+        let what = if gone { "вернуть в очередь" } else { "убрать" };
+        hints.extend(drop_or_return(shot, row).map(|_| hint("drop", what)));
     }
-    hints.extend(pause(shot).map(|a| if a == Action::Pause { "p пауза" } else { "p продолжить очередь" }));
-    hints.extend(["↑↓ выбор", "Tab все задачи", "PgUp PgDn текст", "q выход"]);
+    let paused = |a| if a == Action::Pause { "пауза" } else { "продолжить очередь" };
+    hints.extend(pause(shot).map(|a| hint("pause", paused(a))));
+    hints.extend(["↑↓ выбор", "Tab все задачи", "PgUp PgDn текст", "q выход"].map(str::to_owned));
     f.render_widget(Line::from(format!(" {}", hints.join(" · "))).dim(), keys);
 }
 

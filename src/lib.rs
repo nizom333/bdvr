@@ -26,6 +26,7 @@ pub mod handoff;
 pub mod how;
 pub mod import;
 pub mod journal;
+pub mod keys;
 pub mod light;
 pub mod machine;
 pub mod merge;

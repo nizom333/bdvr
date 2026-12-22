@@ -1668,7 +1668,28 @@ pub fn allowed(kind: Setting) -> String {
         Setting::Choice(all) => all.join(", "),
         Setting::Model => "haiku, sonnet, opus, fable, account или полное имя модели без пробелов".to_owned(),
         Setting::Advisor => "none, haiku, sonnet, opus, fable или полное имя модели без пробелов".to_owned(),
+        Setting::Key => "один знак: латинская буква, цифра или знак; h j k l, q и пробел служебные".to_owned(),
     }
+}
+
+/// Отказ в служебной клавише: чья она.
+pub fn service_key(key: char) -> String {
+    match key {
+        'q' => "клавиша «q» служебная: выход".to_owned(),
+        ' ' => "пробел — служебная клавиша".to_owned(),
+        _ => format!("клавиша «{key}» служебная: перемещение по списку"),
+    }
+}
+
+/// Отказ на Enter, Tab, стрелки и прочие клавиши без знака.
+pub const SERVICE_KEY: &str = "эта клавиша служебная: действию отдают букву, цифру или знак";
+
+pub fn key_taken(key: &Value, holder: &str) -> String {
+    format!("клавиша «{}» занята: «{}» ({holder})", shown(key), setting_title(holder))
+}
+
+pub fn key_is_personal(key: &str) -> String {
+    format!("{key}: клавиши задаются только в вашем файле, не в файле проекта")
 }
 
 pub fn skipped(path: &Path, why: &str) -> String {
@@ -1713,6 +1734,7 @@ pub fn section(section: Section) -> &'static str {
         Section::Review => "Ревью",
         Section::Checks => "Проверки",
         Section::Ui => "Экран",
+        Section::Keys => "Клавиши",
     }
 }
 
@@ -1760,7 +1782,18 @@ pub fn setting_help(key: &str) -> &'static str {
         "ui.theme" => "цвета экрана; terminal — цвета самого терминала",
         "ui.card" => "где карточка задачи: right — справа от списка, bottom — под ним",
         "ui.list_width" => "ширина списка в процентах экрана, когда карточка справа; не задана — по месту",
-        "ui.open" => "сессия по o: tab — новой вкладкой (tmux, Herdr), here — поверх bdvr",
+        "ui.open" => "где открывать сессию: tab — новой вкладкой (tmux, Herdr), here — поверх bdvr",
+        "keys.pause" => "остановить или продолжить очередь, на вкладке очереди",
+        "keys.answer" => "ответить на вопрос задачи, на вкладке очереди",
+        "keys.open" => "открыть сессию задачи, на вкладке очереди",
+        "keys.retry" => "вернуть отложенную задачу в работу, на вкладке очереди",
+        "keys.check" => "проверить работу как есть, на вкладке очереди",
+        "keys.drop" => "убрать задачу из очереди или вернуть, на вкладке очереди",
+        "keys.search" => "поиск по ID и заголовку, на вкладке задач",
+        "keys.closed" => "показать или скрыть закрытые, на вкладке задач",
+        "keys.ready" => "только готовые или все, на вкладке задач",
+        "keys.groups" => "вид по группам или по эпикам, на вкладке задач",
+        "keys.start" => "начать очередь на выбранной задаче, на вкладке задач",
         _ => "",
     }
 }
@@ -1814,6 +1847,17 @@ pub fn setting_title(key: &str) -> &'static str {
         "ui.card" => "Карточка",
         "ui.list_width" => "Ширина списка, %",
         "ui.open" => "Открывать сессию",
+        "keys.pause" => "Пауза очереди",
+        "keys.answer" => "Ответить",
+        "keys.open" => "Открыть сессию задачи",
+        "keys.retry" => "Вернуть в работу",
+        "keys.check" => "Проверить как есть",
+        "keys.drop" => "Убрать задачу",
+        "keys.search" => "Поиск",
+        "keys.closed" => "Закрытые задачи",
+        "keys.ready" => "Только готовые",
+        "keys.groups" => "Вид по группам",
+        "keys.start" => "Начать очередь",
         _ => "",
     }
 }

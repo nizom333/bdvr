@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::board::Demand;
 use crate::claude::{Agent, Unlisted};
-use crate::engine::{Cost, Decision, Engine, Pause, Queue, Session, State, View, Why, Words};
+use crate::engine::{Cost, Decision, Engine, LAUNCH_GRACE, Pause, Queue, Session, State, View, Why, Words};
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
@@ -39,6 +39,11 @@ const MAX_DECISIONS: usize = 100;
 pub trait World {
     fn now(&self) -> Timestamp;
     fn sleep(&mut self, d: Duration);
+    /// Срок, который меряют по часам, а не по работе сессии. Тестам настоящей программы незачем
+    /// ждать его целиком.
+    fn brief(&self, d: SignedDuration) -> SignedDuration {
+        d
+    }
     fn tasks(&mut self) -> Result<Vec<Issue>>;
     fn agents(&mut self) -> Result<Vec<Agent>>;
     /// Что видно в журнале сессии; `None` — журнала ещё нет.
@@ -414,13 +419,13 @@ impl Eyes {
     /// Перечитывает устаревшее; `true` — список сессий новый.
     fn refresh(&mut self, world: &mut impl World, queue: &Queue) -> bool {
         let now = world.now();
-        if now.duration_since(self.tasks_at) >= TASKS_EVERY {
+        if now.duration_since(self.tasks_at) >= world.brief(TASKS_EVERY) {
             self.read_tasks(world);
         }
         if queue.pause.is_none() && now.duration_since(self.limits_at) >= LIMITS_EVERY {
             self.read_limits(world);
         }
-        let stale = now.duration_since(self.agents_at) >= SESSIONS_EVERY;
+        let stale = now.duration_since(self.agents_at) >= world.brief(SESSIONS_EVERY);
         if stale {
             self.read_agents(world);
             self.read_pulses(world, queue);
@@ -861,6 +866,7 @@ impl Eyes {
             alone: opt.alone,
             unmerged,
             pulses,
+            grace: world.brief(LAUNCH_GRACE),
             former: self.former.clone(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             awake: self.awake,

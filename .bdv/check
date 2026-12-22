@@ -1,3 +1,8 @@
 #!/bin/sh
-# Проверка слияния: формат, линтер, все тесты. Одна строка итога, лог в target/check.log.
-exec make check
+# Проверка слияния: формат, линтер и тесты частей, которые изменила задача. Все тесты — в конце
+# эпика (.bdv/final). Не понять, что изменилось, — тоже все. Лог в target/check.log.
+parts=all
+if [ -n "$BDV_INTO" ] && files=$(git diff --name-only "$BDV_INTO" HEAD 2>/dev/null); then
+  parts=$(printf '%s\n' "$files" | sh scripts/parts.sh) || parts=all
+fi
+exec make check PARTS="$parts"

@@ -48,6 +48,7 @@ fn pair(a: &str, b: &str) -> Forest {
 
 fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
     View {
+        grace: LAUNCH_GRACE,
         forest: f,
         listed: now,
         now,

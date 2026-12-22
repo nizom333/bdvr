@@ -1296,6 +1296,12 @@ fn touched(board: &Board, issue: &str) -> Vec<String> {
     files.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
+/// Срок по часам; в отладочной сборке, которую гоняют тесты, — вчетверо короче. Меньше нельзя: под
+/// нагрузкой поддельная сессия не успела бы отметить конец хода.
+fn brief(d: SignedDuration) -> SignedDuration {
+    if cfg!(debug_assertions) { d / 4 } else { d }
+}
+
 fn close_task(project: &Path, issue: &str) -> Result<()> {
     let mut closed = bd::close(project, issue);
     for _ in 0..CLOSE_TRIES {
@@ -1303,7 +1309,7 @@ fn close_task(project: &Path, issue: &str) -> Result<()> {
             break;
         }
         // Базу на мгновение могла занять другая сессия.
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(brief(SignedDuration::from_secs(2)).unsigned_abs());
         closed = bd::close(project, issue);
     }
     closed
@@ -2007,6 +2013,10 @@ impl World for Real {
     fn sleep(&mut self, d: Duration) {
         // Тесты гоняют отладочную сборку, а почти всё их время уходило на это ожидание.
         std::thread::sleep(if cfg!(debug_assertions) { d / 10 } else { d });
+    }
+
+    fn brief(&self, d: SignedDuration) -> SignedDuration {
+        brief(d)
     }
 
     fn tasks(&mut self) -> Result<Vec<Issue>> {

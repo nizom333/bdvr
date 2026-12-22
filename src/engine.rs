@@ -425,6 +425,8 @@ pub struct View<'a> {
     pub pulses: HashMap<String, Pulse>,
     /// Сессии, коммиты которых ещё проверяют на безопасность.
     pub guarded: HashSet<String>,
+    /// Сколько ждать новую сессию в списке: `LAUNCH_GRACE`, а в тестах настоящей программы меньше.
+    pub grace: SignedDuration,
     /// С какого времени компьютер не спал: во сне молчат все.
     pub awake: Timestamp,
     /// Когда снято последнее показание лимитов, которое очередь приняла.
@@ -973,7 +975,7 @@ impl Engine {
         let fresh = self
             .live
             .as_ref()
-            .is_some_and(|l| l.at.duration_since(job.since) >= LAUNCH_GRACE || said.is_some_and(|at| l.at > at));
+            .is_some_and(|l| l.at.duration_since(job.since) >= v.grace || said.is_some_and(|at| l.at > at));
         let session = self.session_of(job, v).filter(|_| fresh);
         let seen = self.seen.entry(job.issue.clone()).or_default();
         let done = match session {

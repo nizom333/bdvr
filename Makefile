@@ -9,10 +9,14 @@ LOG := target/check.log
 help: ## Показать команды
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
 
+# Какие тесты: all — все, none — ни одного, иначе параметры cargo test от scripts/parts.sh.
+PARTS ?= all
+TESTS = $(if $(filter all,$(PARTS)),cargo test --offline,$(if $(filter none,$(PARTS)),true,cargo test --offline $(PARTS)))
+
 check: ## Перед коммитом: формат, линтер, все тесты
 	@mkdir -p target
-	@{ cargo fmt --check && cargo clippy --offline --all-targets -- -D warnings && cargo test --offline; } > $(LOG) 2>&1 \
-		&& echo "ok: формат, линтер, тесты ($$(grep -c '\.\.\. ok$$' $(LOG)) тестов)" \
+	@{ cargo fmt --check && cargo clippy --offline --all-targets -- -D warnings && $(TESTS); } > $(LOG) 2>&1 \
+		&& echo "ok: формат, линтер, тесты ($$(grep -c '\.\.\. ok$$' $(LOG)) тестов, части: $(PARTS))" \
 		|| { echo "провал, лог: $(LOG)"; grep -n -E '^(error|warning)|FAILED|panicked|^Diff in' $(LOG) | head -20; exit 1; }
 
 test: ## Тесты одной части: make test T=engine (имя файла из tests/)

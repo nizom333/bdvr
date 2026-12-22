@@ -915,6 +915,19 @@ pub fn money(micros: u64) -> String {
     format!("${:.2}", dollars(micros)).replace('.', ",")
 }
 
+/// Почему новые задачи ждут лимита подписки.
+pub fn limit_holds(name: &str, how: &str, until: Timestamp) -> String {
+    format!("лимит «{name}» {how}: новые задачи — с {}", clock(until))
+}
+
+/// Недельный лимит дошёл до предела человека: сколько, где предел, когда сброс и как поднять.
+pub fn week_limit(name: &str, used: f64, limit: u32, resets: Timestamp) -> String {
+    format!(
+        "лимит «{name}»: потрачено {used:.0}%, предел {limit}%, сброс {}. Поднять: bdvr config set queue.week_limit <N>, затем bdvr resume",
+        clock(resets)
+    )
+}
+
 /// Показание лимитов старше получаса: сколько минут назад его сняли.
 pub fn stale(age: SignedDuration) -> String {
     format!("устарело, {} мин назад", age.as_secs().max(0) / 60)
@@ -1340,6 +1353,7 @@ pub fn allowed(kind: Setting) -> String {
         Setting::Int { min, max: u32::MAX } => format!("целое число, от {min}"),
         Setting::Int { min, max } => format!("целое от {min} до {max}"),
         Setting::Dollars => "целое число долларов, от 1".to_owned(),
+        Setting::Percent => "целое от 1 до 100, проценты".to_owned(),
         Setting::Prompt => "команда с {id} — на это место встанет задача".to_owned(),
         Setting::Branch => "имя ветки".to_owned(),
         Setting::Choice(all) => all.join(", "),
@@ -1401,6 +1415,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.budget" => "предел расходов на запуск очереди, $",
         "queue.day_budget" => "предел расходов на сутки по проекту, $",
         "queue.pace" => "не брать новых задач, пока лимит подписки тратится быстрее времени",
+        "queue.week_limit" => "на скольких % недельного лимита не брать новых задач; проект может только ниже",
         "queue.prompt" => "команда сессии; {id} — задача",
         "queue.effort" => "усилие всех сессий: auto — по effort.*, model — уровень самой модели",
         "queue.base" => "основная ветка; не задана — develop, если она есть",
@@ -1450,6 +1465,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.budget" => "Предел на запуск, $",
         "queue.day_budget" => "Предел на сутки, $",
         "queue.pace" => "Темп по лимиту подписки",
+        "queue.week_limit" => "Предел недели, %",
         "queue.prompt" => "Команда сессии",
         "queue.effort" => "Усилие всех сессий",
         "queue.base" => "Основная ветка",

@@ -34,6 +34,8 @@ pub enum Kind {
     Dollars,
     /// Команда сессии: без `{id}` она не узнает свою задачу.
     Prompt,
+    /// Предел в процентах, 1–100: меньше — строже.
+    Percent,
     /// Имя ветки.
     Branch,
     /// Одно из перечисленных слов.
@@ -83,6 +85,8 @@ pub const CAP_TOKENS: u32 = 20;
 
 /// Свободное место для рабочей копии задачи, ГБ.
 pub const MIN_FREE: u32 = 5;
+/// Сколько процентов недельного лимита тратить: решение владельца 22.12.2026 (bdvr-limits.1).
+pub const WEEK_LIMIT: u32 = 85;
 
 /// Уровни усилия сессий: `model` — уровень самой модели, `auto` — по сложности задачи.
 pub const EFFORTS: &[&str] = &["model", "auto", "low", "medium", "high", "xhigh", "max"];
@@ -108,7 +112,7 @@ pub struct Entry {
     /// Повторяет поведение без настроек.
     pub default: Value,
     /// Файл проекта может только усилить то, что решил человек: задачи проекта не должны ослаблять
-    /// проверку самих себя.
+    /// проверку самих себя и тратить лимит сверх его предела.
     pub only_stronger: bool,
 }
 
@@ -162,6 +166,13 @@ pub const TABLE: &[Entry] = &[
         kind: Kind::Bool,
         default: Value::Bool(false),
         only_stronger: false,
+    },
+    Entry {
+        key: "queue.week_limit",
+        section: Section::Queue,
+        kind: Kind::Percent,
+        default: Value::Int(WEEK_LIMIT),
+        only_stronger: true,
     },
     Entry {
         key: "queue.prompt",
@@ -379,7 +390,7 @@ impl Entry {
                 "нет" | "false" => Some(Value::Bool(false)),
                 _ => None,
             },
-            Kind::Int { .. } | Kind::Dollars => text.parse().ok().map(Value::Int),
+            Kind::Int { .. } | Kind::Dollars | Kind::Percent => text.parse().ok().map(Value::Int),
             Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 Some(Value::Text(Cow::Owned(text.to_owned())))
             }
@@ -391,7 +402,9 @@ impl Entry {
     fn read(&self, json: &Json) -> Option<Value> {
         let value = match self.kind {
             Kind::Bool => json.as_bool().map(Value::Bool),
-            Kind::Int { .. } | Kind::Dollars => json.as_u64().and_then(|n| n.try_into().ok()).map(Value::Int),
+            Kind::Int { .. } | Kind::Dollars | Kind::Percent => {
+                json.as_u64().and_then(|n| n.try_into().ok()).map(Value::Int)
+            }
             Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 json.as_str().map(|t| Value::Text(Cow::Owned(t.to_owned())))
             }
@@ -403,6 +416,7 @@ impl Entry {
     fn strength(&self, value: &Value) -> Option<usize> {
         match (self.kind, value) {
             (_, Value::Bool(b)) => Some((*b).into()),
+            (Kind::Percent, Value::Int(n)) => usize::try_from(*n).ok().map(|n| usize::MAX - n),
             (_, Value::Int(n)) => usize::try_from(*n).ok(),
             (Kind::Choice(all), Value::Text(t)) => all.iter().position(|word| word == t),
             (Kind::Model, Value::Text(t)) => review::strength(t),
@@ -415,6 +429,7 @@ impl Entry {
             (Kind::Bool, Value::Bool(_)) => true,
             (Kind::Int { min, max }, Value::Int(n)) => (min..=max).contains(n),
             (Kind::Dollars, Value::Int(n)) => *n >= 1,
+            (Kind::Percent, Value::Int(n)) => (1..=100).contains(n),
             (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
@@ -470,7 +485,8 @@ pub fn resolve_raw(entry: &Entry, layers: &[Layer]) -> Value {
 /// файла этого проекта: он действует и во всех остальных. Что не сравнить по силе, считается
 /// ослаблением.
 pub fn weakens(layers: &[Layer], origin: Origin, entry: &Entry, value: Option<Value>) -> bool {
-    if !entry.only_stronger {
+    // Подтверждения ждут только проверки: свой предел расходов человек меняет без вопросов.
+    if !entry.only_stronger || entry.section != Section::Review {
         return false;
     }
     let mut seen: Vec<Layer> = layers.to_vec();

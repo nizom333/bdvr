@@ -235,6 +235,7 @@ Supervisor и экран говорят **только через доску**. 
 - [x] Ревью из настроек (bdvr-9vk.4): `review.enabled`, `model`, `effort`, `rounds`, `budget`; файл проекта может их только усилить (`only_stronger` в таблице). Проверено `tests/settings.rs`, `review_settings_turn_it_off_and_set_the_rounds` и `review_settings_reach_the_reviewer_and_a_project_cannot_turn_it_off`; настоящий Claude Code с моделью и усилием из настроек не запускали.
 - [x] Вкладка «Настройки» на экране (bdvr-9vk.6): строки из таблицы, правка по `Enter`, сброс по `u`, `P` — в чей файл; ослабление ревью ждёт `y`. Проверено `tests/screen.rs`.
 - [x] Интерфейс из настроек (bdvr-9vk.7): `ui.theme`, `card`, `list_width`, `open`; тема перекрашивает готовый кадр (`theme.rs`), вкладка в tmux и Herdr (`tab.rs`). Проверено `tests/screen.rs` и `tests/tab.rs`; вкладку в настоящем Herdr не открывали.
+- [x] Предел недельного лимита `queue.week_limit`, по умолчанию 85 (bdvr-limits.1): недельное окно, общее или модели задачи, дошло до предела — новых задач нет, начатые доводятся; «5 часов» держит только на 99%. `resume` берёт новое значение, файл проекта может только понизить. Проверено тестами `pace`, `tests/settings.rs`, `tests/how.rs`, `tests/driver.rs`.
 
 ### 5. Опыты с токенами
 

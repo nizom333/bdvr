@@ -38,7 +38,7 @@ use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::model::{HUMAN_LABEL, Issue};
-use bdvr::pace::{Limits, STALE};
+use bdvr::pace::{Limits, SPENT, STALE};
 use bdvr::places;
 use bdvr::proc;
 use bdvr::rate::{self, Level, Picks, Rated};
@@ -404,6 +404,9 @@ struct Asked {
     /// Не начинать новых задач, пока лимит подписки тратится быстрее времени
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pace: Option<bool>,
+    /// Не начинать новых задач, когда недельный лимит подписки потрачен на столько процентов
+    #[arg(long, value_name = "ПРОЦЕНТЫ", value_parser = clap::value_parser!(u32).range(1..=100))]
+    week_limit: Option<u32>,
     /// Отложить задачу, все сессии которой вместе стоят больше: доллары по прайсу API
     #[arg(long, value_name = "ДОЛЛАРЫ")]
     cap: Option<u32>,
@@ -437,6 +440,7 @@ impl Asked {
             ("queue.budget", int(budget.budget)),
             ("queue.day_budget", int(budget.day_budget)),
             ("queue.pace", flag(self.pace)),
+            ("queue.week_limit", int(self.week_limit)),
             ("queue.prompt", text(&self.prompt)),
             ("queue.effort", text(&self.effort)),
             ("queue.base", text(&self.base)),
@@ -873,8 +877,9 @@ fn revise(board: &Board, home: &Path, project: &Path, parallel: Option<u8>) -> R
 fn pass_resume(board: &Board, home: &Path, project: &Path, parallel: Option<u8>, limits: Budget) -> Result<()> {
     let how = revise(board, home, project, parallel)?.map(|(how, _)| how);
     let Budget { budget, day_budget } = limits;
+    let week_limit = how.as_ref().map(|h| h.week_limit);
     let (parallel, ask) = (how.as_ref().map(|h| h.parallel).or(parallel), how.map(|h| h.ask));
-    board.demand(&Demand::Resume { parallel, ask, budget, day_budget })
+    board.demand(&Demand::Resume { parallel, ask, week_limit, budget, day_budget })
 }
 
 /// `bdvr config import`: то, чему есть ключ, — из файла bdv в файл человека. Заданное здесь не
@@ -1188,6 +1193,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
         ask: how.ask,
         alone: how.no_branch,
         pace: how.pace,
+        week_limit: how.week_limit,
         cap: Cost { micros: u64::from(how.cap) * 1_000_000, tokens: u64::from(how.cap_tokens) * 1_000_000 },
         min_free: u64::from(how.min_free) * 1_000_000_000,
         fresh_above: how.fresh_above.map(|thousands| u64::from(thousands) * 1000),
@@ -1498,6 +1504,10 @@ fn show_limits(board: &Board) -> Result<()> {
             words::clock(w.resets),
             words::clock(at)
         );
+    }
+    let how = board.note::<How>(how::KEY)?.unwrap_or_default();
+    for (w, _) in limits.over(how.week_limit, now).filter(|(w, _)| w.used < SPENT) {
+        println!("новых задач не берёт: {}", words::week_limit(&w.name(), w.used, how.week_limit, w.resets));
     }
     Ok(())
 }

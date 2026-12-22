@@ -61,6 +61,9 @@ pub enum Demand {
         /// `queue.ask`, если настройку поменяли.
         #[serde(default)]
         ask: Option<bool>,
+        /// `queue.week_limit`, если настройку поменяли.
+        #[serde(default)]
+        week_limit: Option<u32>,
         /// Новые пределы расходов в долларах.
         #[serde(default)]
         budget: Option<u32>,

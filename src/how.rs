@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::board::Board;
 use crate::rate::Picks;
 use crate::review;
-use crate::settings::{self, CAP, CAP_TOKENS, Layer, MIN_FREE, Origin, Value};
+use crate::settings::{self, CAP, CAP_TOKENS, Layer, MIN_FREE, Origin, Value, WEEK_LIMIT};
 use crate::words;
 
 /// Запись о запуске на доске.
@@ -24,6 +24,10 @@ fn cap_tokens() -> u32 {
 
 fn min_free() -> u32 {
     MIN_FREE
+}
+
+fn week_limit() -> u32 {
+    WEEK_LIMIT
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -49,6 +53,8 @@ pub struct How {
     pub no_branch: bool,
     #[serde(default)]
     pub pace: bool,
+    #[serde(default = "week_limit")]
+    pub week_limit: u32,
     #[serde(default = "cap")]
     pub cap: u32,
     #[serde(default = "cap_tokens")]
@@ -59,12 +65,14 @@ pub struct How {
     pub fresh_above: Option<u32>,
     #[serde(default)]
     pub quiet: bool,
-    /// Что о `queue.parallel` и `queue.ask` говорили настройки, когда их смотрели в последний раз:
+    /// Что о `queue.parallel`, `queue.ask` и `queue.week_limit` говорили настройки, когда их смотрели в последний раз:
     /// `revise` применяет только то, что с тех пор изменилось, и не затирает флаги запуска.
     #[serde(default)]
     set_parallel: Option<u8>,
     #[serde(default)]
     set_ask: Option<bool>,
+    #[serde(default)]
+    set_week_limit: Option<u32>,
 }
 
 /// Значение ключа из таблицы: ключи здесь свои, неизвестного среди них нет.
@@ -74,6 +82,10 @@ fn value(key: &str, layers: &[Layer]) -> Value {
 
 fn parallel(layers: &[Layer]) -> u8 {
     value("queue.parallel", layers).int().and_then(|n| n.try_into().ok()).unwrap_or(1)
+}
+
+fn limit_of_week(layers: &[Layer]) -> u32 {
+    value("queue.week_limit", layers).int().unwrap_or(WEEK_LIMIT)
 }
 
 /// Каким быть ревью по настройкам `review.*`.
@@ -95,6 +107,7 @@ impl How {
     pub fn new(flags: Layer, files: Vec<Layer>) -> Self {
         let set_parallel = Some(parallel(&files));
         let set_ask = Some(value("queue.ask", &files).on());
+        let set_week_limit = Some(limit_of_week(&files));
         let layers: Vec<Layer> = std::iter::once(flags).chain(files).collect();
         let number = |key, otherwise| value(key, &layers).int().unwrap_or(otherwise);
         let text = |key| value(key, &layers).text().map(str::to_owned);
@@ -118,6 +131,7 @@ impl How {
             review: rules(&layers),
             base: text("queue.base"),
             pace: value("queue.pace", &layers).on(),
+            week_limit: limit_of_week(&layers),
             cap: number("queue.cap", CAP),
             cap_tokens: number("queue.cap_tokens", CAP_TOKENS),
             min_free: number("queue.min_free", MIN_FREE),
@@ -125,11 +139,13 @@ impl How {
             quiet: value("queue.quiet", &layers).on(),
             set_parallel,
             set_ask,
+            set_week_limit,
             ..Self::default()
         }
     }
 
-    /// `resume`: берёт из настроек новые `queue.parallel` и `queue.ask`, флаг важнее, и все
+    /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask` и `queue.week_limit`, флаг
+    /// запуска остаётся, пока файл не менялся, и все
     /// `review.*` — флагов у них нет, а неверную модель ревью иначе не исправить. Отдаёт строки
     /// о том, что изменилось.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
@@ -145,6 +161,13 @@ impl How {
         if old_ask != now_ask {
             self.ask = now_ask;
         }
+        let was_limit = self.week_limit;
+        let now_limit = limit_of_week(files);
+        let old_limit = self.set_week_limit.map_or_else(|| seen("queue.week_limit").int(), Some);
+        if old_limit != Some(now_limit) {
+            self.week_limit = now_limit;
+        }
+        self.set_week_limit = Some(now_limit);
         self.parallel = flag.unwrap_or(self.parallel);
         (self.set_parallel, self.set_ask) = (Some(now_parallel), Some(now_ask));
         let mut said = Vec::new();
@@ -154,6 +177,9 @@ impl How {
         }
         if self.ask != was_ask {
             said.push(words::changed("queue.ask", &Value::Bool(was_ask), &Value::Bool(self.ask)));
+        }
+        if self.week_limit != was_limit {
+            said.push(words::changed("queue.week_limit", &Value::Int(was_limit), &Value::Int(self.week_limit)));
         }
         let now = rules(files);
         let was = std::mem::replace(&mut self.review, now.clone());

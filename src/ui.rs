@@ -262,11 +262,13 @@ impl App {
             }
             Action::Pause => self.pass(&Demand::Pause, "новых задач очередь не возьмёт, начатые доведёт до конца"),
             Action::Resume if self.board.running() => {
-                // Как `bdvr resume`: новые `queue.parallel` и `queue.ask` доходят и отсюда.
+                // Как `bdvr resume`: новые `queue.parallel`, `queue.ask` и `queue.week_limit` доходят и отсюда.
                 let (files, _) = config::layers(&self.claude.home, &self.claude.project);
                 let how = how::revise(&self.board, None, &files)?.map(|(how, _)| how);
+                let week_limit = how.as_ref().map(|h| h.week_limit);
                 let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
-                self.pass(&Demand::Resume { parallel, ask, budget: None, day_budget: None }, "очередь идёт дальше")
+                let demand = Demand::Resume { parallel, ask, week_limit, budget: None, day_budget: None };
+                self.pass(&demand, "очередь идёт дальше")
             }
             Action::Resume => {
                 let refused = start_in_background(&self.project, &self.board)?;

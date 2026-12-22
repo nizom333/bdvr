@@ -15,7 +15,8 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens budget day_budget pace prompt effort base min_free fresh_above quiet";
+    let keys =
+        "parallel ask cap cap_tokens budget day_budget pace week_limit prompt effort base min_free fresh_above quiet";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -73,6 +74,25 @@ fn a_project_file_can_only_make_the_review_stronger() {
     // Остальных ключей это не касается.
     let layers = [layer(Origin::Project, r#"{"queue":{"cap":1}}"#)];
     assert_eq!(value("queue.cap", &layers), (Value::Int(1), Origin::Project));
+}
+
+#[test]
+fn a_project_file_can_only_lower_the_week_limit() {
+    let limit = |origin, n: u32| layer(origin, &format!(r#"{{"queue":{{"week_limit":{n}}}}}"#));
+    let got = |layers: &[Layer]| value("queue.week_limit", layers);
+    assert_eq!(got(&[]), (Value::Int(85), Origin::Default));
+    assert_eq!(got(&[limit(Origin::Project, 100)]), (Value::Int(85), Origin::Default));
+    assert_eq!(got(&[limit(Origin::Project, 70)]), (Value::Int(70), Origin::Project));
+    let person = |n| [limit(Origin::Project, 90), limit(Origin::Person, n)];
+    assert_eq!(got(&person(95)), (Value::Int(90), Origin::Project));
+    assert_eq!(got(&person(50)), (Value::Int(50), Origin::Person));
+    let flag = [limit(Origin::Flag, 100), limit(Origin::Project, 70)];
+    assert_eq!(got(&flag), (Value::Int(100), Origin::Flag), "флаг важнее файла");
+    let parse = |given| settings::find("queue.week_limit").unwrap().parse(given);
+    assert_eq!((parse("1"), parse("100")), (Ok(Value::Int(1)), Ok(Value::Int(100))));
+    for bad in ["0", "101", "", "85%", "-1"] {
+        assert!(parse(bad).unwrap_err().contains("от 1 до 100"), "{bad:?}");
+    }
 }
 
 #[test]

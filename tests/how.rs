@@ -58,6 +58,22 @@ fn resume_takes_only_what_was_changed_in_the_settings() {
 }
 
 #[test]
+fn resume_takes_a_new_week_limit_like_parallel() {
+    assert_eq!(How::new(flags(&[]), vec![]).week_limit, 85);
+    let named = flags(&[("queue.week_limit", Value::Int(50))]);
+    let mut how = How::new(named, file(r#"{"queue":{"week_limit":70}}"#));
+    assert_eq!(how.week_limit, 50);
+    assert_eq!(how.revise(None, &file(r#"{"queue":{"week_limit":70}}"#)), Vec::<String>::new());
+    assert_eq!(how.week_limit, 50, "файл тот же: флаг запуска остаётся");
+    let said = how.revise(None, &file(r#"{"queue":{"week_limit":95}}"#));
+    assert_eq!((how.week_limit, said), (95, vec!["настройка queue.week_limit: было 50, стало 95".to_owned()]));
+
+    let old = r#"{"parallel":1,"ask":false,"prompt":"/x {id}","model":null,"branch":null,"no_branch":false}"#;
+    let mut how: How = serde_json::from_str(old).unwrap();
+    assert_eq!((how.week_limit, how.revise(None, &[])), (85, Vec::<String>::new()));
+}
+
+#[test]
 fn resume_takes_the_review_settings_anew() {
     let mut how = How::new(flags(&[]), file(r#"{"review":{"model":"claude-opus-5-55"}}"#));
     let said = how.revise(None, &file(r#"{"review":{"model":"sonnet","budget":3}}"#));

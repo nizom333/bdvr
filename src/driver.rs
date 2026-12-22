@@ -113,6 +113,8 @@ pub struct Options {
     pub alone: bool,
     /// Не начинать новых задач, пока лимит тратится быстрее времени.
     pub pace: bool,
+    /// Сколько процентов недельного лимита тратить: дальше новых задач не начинать.
+    pub week_limit: u32,
     /// Потолок задачи — на все её сессии вместе.
     pub cap: Cost,
     /// Со свободным местом меньше этого, в байтах, новую задачу не начинать.
@@ -441,9 +443,10 @@ impl Eyes {
         for (id, demand) in self.heard(world, "поручения", answer).unwrap_or_default() {
             match demand {
                 Demand::Pause => engine.pause(),
-                Demand::Resume { parallel, ask, budget, day_budget } => {
+                Demand::Resume { parallel, ask, week_limit, budget, day_budget } => {
                     opt.parallel = parallel.map_or(opt.parallel, usize::from);
                     opt.ask = ask.unwrap_or(opt.ask);
+                    opt.week_limit = week_limit.unwrap_or(opt.week_limit);
                     engine.set_budget(budget.map(micros), day_budget.map(micros));
                     engine.resume();
                     world.say(None, "очередь идёт дальше");
@@ -812,12 +815,25 @@ impl Eyes {
         for row in ready {
             let Some(is) = self.forest.get(&row.id) else { continue };
             let limits = self.limits.of_model(world.model(is).as_deref());
-            let spent = limits.spent_until(now).map(|(w, at)| (w, at, "потрачен"));
-            let ahead = limits.ahead_until(now).filter(|_| opt.pace).map(|(w, at)| (w, at, "тратится быстрее времени"));
-            if let Some((window, until, how)) = spent.or(ahead) {
+            let spent = limits.spent_until(now);
+            let over = limits.over(opt.week_limit, now).max_by_key(|(_, at)| *at);
+            // Что держит дольше, о том и речь; при равенстве — «потрачен»: подъём предела тут не поможет.
+            let hard = over.into_iter().chain(spent).max_by_key(|(_, at)| *at).map(|(window, until)| {
+                let name = window.name();
+                if spent.is_some_and(|(w, at)| (w, at) == (window, until)) {
+                    (format!("{name} потрачен"), words::limit_holds(&name, "потрачен", until))
+                } else {
+                    let text = words::week_limit(&name, window.used, opt.week_limit, window.resets);
+                    (format!("{name} {}", opt.week_limit), format!("{text}. Новых задач до тех пор нет"))
+                }
+            });
+            let ahead = || {
+                let (window, until) = limits.ahead_until(now).filter(|_| opt.pace)?;
+                let (name, how) = (window.name(), "тратится быстрее времени");
                 // Срок сдвигается с каждым чтением лимитов: повтором это не считается.
-                let key = format!("{} {how}", window.name());
-                let text = format!("лимит «{}» {how}: новые задачи — с {}", window.name(), words::clock(until));
+                Some((format!("{name} {how}"), words::limit_holds(&name, how, until)))
+            };
+            if let Some((key, text)) = hard.or_else(ahead) {
                 why.insert(key, (None, text));
                 later.insert(row.id);
             }

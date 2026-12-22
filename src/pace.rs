@@ -17,7 +17,7 @@ pub const SLACK: f64 = 10.0;
 pub const STALE: SignedDuration = SignedDuration::from_mins(30);
 
 /// С какого процента лимит считается потраченным: начатое на последнем проценте оборвётся.
-const SPENT: f64 = 99.0;
+pub const SPENT: f64 = 99.0;
 
 /// Сколько ждать после сброса: часы сервера и компьютера расходятся.
 const AFTER_RESET: SignedDuration = SignedDuration::from_mins(1);
@@ -102,6 +102,16 @@ impl Limits {
             .filter(|w| w.used >= SPENT && w.resets + AFTER_RESET > now)
             .map(|w| (w, w.resets + AFTER_RESET))
             .max_by_key(|(_, at)| *at)
+    }
+
+    /// Недельные окна, дошедшие до предела человека (в процентах): до их сброса новых задач не
+    /// начинать. Начатые это не держит.
+    pub fn over(&self, week_limit: u32, now: Timestamp) -> impl Iterator<Item = (&Window, Timestamp)> {
+        let limit = f64::from(week_limit);
+        self.0
+            .iter()
+            .filter(move |w| w.span == Span::Week && w.used >= limit && w.resets + AFTER_RESET > now)
+            .map(|w| (w, w.resets + AFTER_RESET))
     }
 
     /// Тратится быстрее времени: до какого времени не начинать новых задач.
@@ -231,6 +241,18 @@ mod tests {
         assert_eq!(all.of_model(None).0.len(), 2);
         assert_eq!(all.of_model(Some("opus")).0.len(), 2);
         assert_eq!(all.of_model(Some("claude-fable-5-2")).0.len(), 3);
+    }
+
+    #[test]
+    fn week_limit_is_crossed_by_week_windows_only() {
+        let now = t("2026-12-20T00:00:00Z");
+        let resets = t("2026-12-26T00:00:00Z");
+        let one = |span, used| Limits(vec![Window { span, model: None, used, resets }]);
+        let over = |limits: &Limits, now| limits.over(85, now).count();
+        assert_eq!(over(&one(Span::Week, 84.9), now), 0);
+        assert_eq!(over(&one(Span::Week, 85.0), now), 1);
+        assert_eq!(over(&one(Span::Session, 100.0), now), 0);
+        assert_eq!(over(&one(Span::Week, 100.0), resets + AFTER_RESET), 0, "после сброса старая цифра не держит");
     }
 
     #[test]

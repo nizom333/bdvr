@@ -1950,6 +1950,26 @@ fn config_shows_and_changes_the_file_of_the_person() {
 }
 
 #[test]
+fn the_week_limit_is_told_by_status_and_lifted_by_resume() {
+    let s = Stand::new("week");
+    s.file("looked", ""); // ревью дефектов не найдёт
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run", "--week-limit", "10"]));
+    let line = dry.lines().find(|l| l.starts_with("queue.week_limit")).unwrap_or_else(|| panic!("{dry}"));
+    assert!(line.contains("10    флаг запуска"), "{line}");
+    // Поддельный claude говорит: неделя потрачена на 20%.
+    let held = s.run(&["run", "--group", "rel", "--week-limit", "10", "--detach"]);
+    assert_eq!(held.status.code(), Some(0), "{}", text(&held));
+    s.until(&["status"], "новых задач не берёт: лимит «неделя»: потрачено 20%, предел 10%, сброс ");
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("bdvr config set queue.week_limit <N>, затем bdvr resume"), "{status}");
+    assert!(s.calls().is_empty(), "{:?}", s.calls());
+    assert!(s.run(&["config", "set", "queue.week_limit", "30"]).status.success());
+    let more = text(&s.run(&["resume"]));
+    assert!(more.contains("настройка queue.week_limit: было 10, стало 30"), "{more}");
+    s.until(&["status"], "очереди нет");
+}
+
+#[test]
 fn run_takes_defaults_from_the_settings_and_resume_applies_the_new_ones() {
     let s = Stand::new("defaults");
     s.file("looked", ""); // ревью дефектов не найдёт

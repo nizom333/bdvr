@@ -1,17 +1,19 @@
 //! Ветка и рабочая копия задачи: создать, довести до общей ветки, убрать за собой. Всё, что
 //! здесь делает git, раньше делали сессии — за токены и с ошибками.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::accept::{self, Prints};
 use crate::finish::{self, Flaw};
+use crate::guard::{self, Pair};
 use crate::proc::{self, Cmd, Done};
 use crate::rules;
 use crate::study::is_test;
@@ -76,6 +78,9 @@ pub struct Work {
     pub into: String,
     /// Основная ветка: от неё начинается общая и в неё же вливается готовая. `None` — такой нет.
     pub base: Option<String>,
+    /// Настройки git, с которыми согласился человек (`git_prints`): фильтры и драйверы слияния не
+    /// из них команды очереди не выполняют. `None` — отпечатка ещё не снимали.
+    pub agreed: Option<Arc<Prints>>,
 }
 
 /// Коммиты задачи и общей ветки: сливается ровно то, что проверено, даже если ветки сдвинут.
@@ -445,16 +450,17 @@ impl Work {
     }
 
     /// Двигает общую ветку на работу задачи. `false` — её сдвинул кто-то другой: проверить заново.
-    pub fn forward(&self, tips: &Tips) -> Result<bool, Flaw> {
-        self.advance(&self.into, tips)
+    /// `sure` — последняя сверка перед самой командой, которая двигает ветку.
+    pub fn forward(&self, tips: &Tips, sure: Sure) -> Result<bool, Flaw> {
+        self.advance(&self.into, tips, sure)
     }
 
     /// Двигает основную ветку на готовое из `joined`. `false` — её сдвинули: проверить заново.
-    pub fn land(&self, base: &str, tips: &Tips) -> Result<bool, Flaw> {
-        self.advance(base, tips)
+    pub fn land(&self, base: &str, tips: &Tips, sure: Sure) -> Result<bool, Flaw> {
+        self.advance(base, tips, sure)
     }
 
-    fn advance(&self, branch: &str, tips: &Tips) -> Result<bool, Flaw> {
+    fn advance(&self, branch: &str, tips: &Tips, sure: Sure) -> Result<bool, Flaw> {
         let open = self.trees()?.into_iter().find(|t| t.branch.as_deref() == Some(branch)).map(|t| t.path);
         let moved = |work: &Self| work.commit(branch).map(|now| now != tips.into);
         // Без кода ветки работа стёрла бы то, что влили другие.
@@ -462,6 +468,7 @@ impl Work {
         if !whole || moved(self)? {
             return Ok(false);
         }
+        sure()?;
         let Some(open) = open else {
             let name = format!("refs/heads/{branch}");
             let done = self.raw(&self.project, &["update-ref", "-m", "bdvr", &name, &tips.task, &tips.into])?;
@@ -482,6 +489,11 @@ impl Work {
             _ if moved(self)? => Ok(false),
             _ => Err(Flaw::Failed { error: reason(&done) }),
         }
+    }
+
+    /// Возвращает файлам под git в этой папке содержимое индекса.
+    pub fn restore(&self, at: &Path) -> Result<()> {
+        self.git(at, &["checkout", "--", "."]).map(drop)
     }
 
     /// Убирает копию и ветку задачи, код которой уже в общей ветке. Несохранённое git удалить не даст.
@@ -643,7 +655,7 @@ impl Work {
     /// `core.hooksPath`, каким его видит git человека: без того, чем очередь сама выключает хуки.
     fn hooks_path(&self) -> Result<Option<String>> {
         let args = ["config", "--includes", "--type=path", "--get", "core.hooksPath"];
-        let done = self.exec(&self.project, &args)?;
+        let done = self.exec(&self.project, &args, BTreeMap::new())?;
         match done.code {
             Some(0) => Ok(Some(done.out.trim_end_matches('\n').to_owned())),
             Some(1) => Ok(None),
@@ -660,7 +672,8 @@ impl Work {
     /// проверки и есть в diff. Вершине общей ветки верить нельзя: сессия может сдвинуть её сама.
     /// `name` — имя из `git_prints`, `ranges` — влитое очередью, от старого к новому.
     pub fn merged(&self, name: &str, ranges: &[Range]) -> Result<bool> {
-        if name.starts_with(".git/") || name == "core.hooksPath" {
+        // «~/…» — личный файл, даже если в проекте есть папка с именем «~».
+        if name.starts_with(".git/") || name.starts_with("~/") || name == "core.hooksPath" {
             return Ok(false);
         }
         let root = self.root()?;
@@ -713,17 +726,82 @@ impl Work {
     }
 
     fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
-        self.exec(at, &[&INERT, args].concat())
+        self.exec(at, &[&INERT, args].concat(), self.muted(at, args[0])?)
+    }
+
+    /// Окружение, которое выключает фильтры и драйверы слияния, на которые человек не соглашался.
+    fn muted(&self, at: &Path, command: &str) -> Result<BTreeMap<String, String>> {
+        let Some(agreed) = self.agreed.as_ref().filter(|_| !PLAIN.contains(&command)) else {
+            return Ok(BTreeMap::new());
+        };
+        // Настройки зависят от папки и открытой в ней ветки: `includeIf`, `config.worktree`.
+        let args = [&INERT[..], &["config", "--list", "-z", "--includes"]].concat();
+        let done = self.exec(at, &args, BTreeMap::new())?;
+        ensure!(done.code == Some(0), "git config: {}", reason(&done));
+        let mut now = guard::pairs(&done.out);
+        // У новой копии папка и ветка свои, и что подключится в ней, отсюда не видно.
+        if command == "worktree" {
+            now.extend(self.configs()?.into_iter().filter_map(|c| c.pairs).flatten());
+        }
+        let given = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+        Ok(guard::env(guard::muted(&now, agreed), given))
+    }
+
+    /// Все файлы настроек git, которые действуют в проекте, и всё, что они подключают, — при любом
+    /// условии `includeIf`: в другой папке или ветке оно выполнится.
+    fn configs(&self) -> Result<Vec<Config>> {
+        let common = self.common()?;
+        let args = ["config", "--list", "-z", "--includes", "--show-scope", "--show-origin"];
+        let outside = guard::origins(&self.git(&self.project, &args)?);
+        let mut queue: Vec<(PathBuf, Option<String>)> = ["config", "config.worktree"]
+            .map(|name| (common.join(name), Some(format!(".git/{name}"))))
+            .into_iter()
+            .chain(outside.into_iter().map(|file| (file.into(), None)))
+            .collect();
+        queue.reverse();
+        let names = Names { root: self.root().ok(), common: common.canonicalize().ok(), home: std::env::home_dir() };
+        let (mut seen, mut all) = (BTreeSet::new(), Vec::new());
+        while let Some((path, name)) = queue.pop() {
+            let Ok(real) = path.canonicalize() else { continue };
+            if !real.is_file() || !seen.insert(real.clone()) {
+                continue;
+            }
+            let name = name.unwrap_or_else(|| names.of(&path, &real));
+            let file = path.display().to_string();
+            let done = self.raw(&self.project, &["config", "--file", &file, "--list", "-z"])?;
+            // Файл, который не разобрать, сверяется целиком.
+            let pairs = (done.code == Some(0)).then(|| guard::pairs(&done.out));
+            if pairs.as_ref().is_some_and(|p| guard::includes(p)) {
+                // «~» в пути раскрывает сам git.
+                let args =
+                    ["config", "--file", &file, "--type=path", "-z", "--get-regexp", r"^include(if\..*)?\.path$"];
+                let near = path.parent().unwrap_or(Path::new("/"));
+                for (_, to) in guard::pairs(&self.git(&self.project, &args)?).into_iter().rev() {
+                    queue.extend(to.map(|to| (near.join(to), None)));
+                }
+            }
+            all.push(Config { name, path, pairs });
+        }
+        Ok(all)
+    }
+
+    /// Папка `.git`, общая для всех копий.
+    fn common(&self) -> Result<PathBuf> {
+        Ok(self.project.join(self.git(&self.project, &["rev-parse", "--git-common-dir"])?.trim_end()))
     }
 
     /// git как есть: с хуками и настройками человека.
-    fn exec(&self, at: &Path, args: &[&str]) -> Result<Done> {
+    fn exec(&self, at: &Path, args: &[&str], own: BTreeMap<String, String>) -> Result<Done> {
         let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
         proc::output(&Cmd {
             program: "git".into(),
             args: args.iter().map(ToString::to_string).collect(),
             only: None,
-            env: quiet.iter().map(|(k, v)| ((*k).into(), Some((*v).into()))).collect(),
+            env: quiet
+                .iter()
+                .map(|(k, v)| ((*k).into(), Some((*v).into())))
+                .chain(own.into_iter().map(|(k, v)| (k, Some(v.into()))))
+                .collect(),
             dir: at.to_owned(),
             timeout: Duration::from_secs(300),
         })
@@ -735,13 +813,70 @@ impl Work {
 /// `.git/config` — такая же команда, её запускает даже `git ls-files`.
 pub(crate) const INERT: [&str; 4] = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 
+/// Команды, которые не читают файлы проекта и ничего не сливают: фильтров они не запускают, и
+/// узнавать о них перед каждой незачем.
+const PLAIN: [&str; 11] = [
+    "rev-parse",
+    "ls-tree",
+    "cat-file",
+    "show-ref",
+    "merge-base",
+    "config",
+    "update-ref",
+    "branch",
+    "reflog",
+    "commit-tree",
+    "ls-files",
+];
+
+/// Последнее слово перед тем, как сдвинуть ветку; ошибка — не двигать.
+pub type Sure<'a> = &'a dyn Fn() -> Result<(), Flaw>;
+
+/// Файл настроек git; `pairs: None` — git его не разобрал.
+struct Config {
+    name: String,
+    path: PathBuf,
+    pairs: Option<Vec<Pair>>,
+}
+
+/// Как назвать файл настроек человеку.
+struct Names {
+    root: Option<PathBuf>,
+    common: Option<PathBuf>,
+    home: Option<PathBuf>,
+}
+
+impl Names {
+    fn of(&self, path: &Path, real: &Path) -> String {
+        let under = |dir: &Option<PathBuf>| Some(real.strip_prefix(dir.as_ref()?).ok()?.display().to_string());
+        if let Some(inner) = under(&self.common) {
+            return format!(".git/{inner}");
+        }
+        // Файл проекта могло изменить и слияние очереди: `Work::merged` узнаёт его по такому имени.
+        if let Some(inner) = under(&self.root).filter(|inner| !inner.starts_with('~')) {
+            return inner;
+        }
+        let home = self.home.as_ref();
+        let own =
+            home.and_then(|h| path.strip_prefix(h).ok().or_else(|| real.strip_prefix(h.canonicalize().ok()?).ok()));
+        own.map_or_else(|| path.display().to_string(), |inner| format!("~/{}", inner.display()))
+    }
+}
+
 /// Отпечатки того, что git выполняет на компьютере человека и чего нет ни в одном diff: файлов
-/// `.git/hooks` и `.git/config` основного репозитория, а ещё папки из `core.hooksPath`.
+/// `.git/hooks`, папки из `core.hooksPath`, `.git/info/attributes` и всех настроек git — самого
+/// репозитория, личных, системных и подключённых ими.
 pub fn git_prints(project: &Path) -> Result<Prints> {
-    let work = Work { project: project.to_owned(), into: String::new(), base: None };
-    let common = project.join(work.git(project, &["rev-parse", "--git-common-dir"])?.trim_end());
+    let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None };
+    let common = work.common()?;
     let mut prints = Prints::new();
-    for name in ["config", "config.worktree", "hooks"] {
+    for config in work.configs()? {
+        match config.pairs {
+            Some(pairs) => drop(prints.insert(config.name, guard::print(&pairs))),
+            None => stamp(&config.path, &config.name, true, &mut prints)?,
+        }
+    }
+    for name in ["hooks", "info/attributes"] {
         stamp(&common.join(name), &format!(".git/{name}"), true, &mut prints)?;
     }
     if let Some(dir) = work.hooks_path()? {

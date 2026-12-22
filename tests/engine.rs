@@ -1366,7 +1366,7 @@ fn touched_checks_are_accepted_only_by_retry() {
 fn changed_hooks_are_accepted_only_by_retry() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);
-    let flaw = Flaw::GitChanged { names: vec![".git/config".into()], mark: "git abc".into() };
+    let flaw = Flaw::GitChanged { names: vec![".git/config".into()], mark: "git abc".into(), keys: Default::default() };
     e.checked("a", Err(flaw));
     step(&mut e, &v);
     e.resume();

@@ -2,6 +2,7 @@
 //! прогон, одно ревью на всё сразу и слияние. Каждую задачу до этого проверял только скрипт.
 //! Всё идёт в отдельной папке, чтобы не мешать человеку.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::accept::Prints;
 use crate::board::Flaky;
 use crate::environ;
 use crate::finish::{self, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
@@ -50,6 +52,9 @@ pub enum Whole {
     /// Перед слиянием эти места читает человек; `code` — каков в них код. Показал их — запомни
     /// через `shown`: очередь продолжат, значит, человек согласен.
     Read { places: Vec<Place>, code: String },
+    /// Хуки или настройки git не те, с которыми согласился человек; `mark` — каковы они теперь.
+    /// Показал их — запомни через `settled`, как и места для чтения.
+    Git { what: String, mark: String },
 }
 
 /// Спецификация или группа, все задачи которой влиты.
@@ -90,6 +95,8 @@ struct Past {
     read: Vec<Place>,
     /// Какое содержимое рискованных мест человеку уже показали.
     shown: Option<String>,
+    /// Какие настройки git ему уже показали.
+    git: Option<String>,
 }
 
 /// Что делать с ревью.
@@ -111,6 +118,10 @@ impl Ending {
         if !self.unseen && !self.review.enabled {
             out.say(words::REVIEW_OFF);
         }
+        // До прогона и ревью: они стоят времени и денег, а слияние всё равно не состоится.
+        if let Err(flaw) = self.untouched(out) {
+            return stopped(flaw);
+        }
         for _ in 0..RACES {
             let tip = self.work.tip()?;
             let tips = match self.work.joined(&tip)? {
@@ -131,8 +142,10 @@ impl Ending {
             if let Some(whole) = self.unread(&tips, out)? {
                 return Ok(whole);
             }
-            if self.land(&tips, out)? {
-                return Ok(Whole::Passed);
+            match self.land(&tips, out)? {
+                Ok(true) => return Ok(Whole::Passed),
+                Ok(false) => {}
+                Err(flaw) => return stopped(flaw),
             }
         }
         bail!("ветку {} всё время кто-то двигает", self.work.into)
@@ -350,24 +363,45 @@ impl Ending {
         Ok(None)
     }
 
+    /// Человеку показали эти настройки git: очередь продолжат — значит, он согласен.
+    pub fn settled(&self, mark: String) -> Result<()> {
+        self.remember(&Past { git: Some(mark), ..self.past() })
+    }
+
+    fn untouched(&self, out: &dyn Outside) -> Result<Option<Prints>, Flaw> {
+        let Some(sealed) = &self.work.agreed else { return Ok(None) };
+        let past = self.past().git;
+        let agreed = |mark: &str| past.as_deref() == Some(mark);
+        finish::same_git(&self.work.project, Some(&self.work), sealed, &agreed, out).map(Some)
+    }
+
     /// Человеку показали рискованные места с этим кодом.
     pub fn shown(&self, code: String) -> Result<()> {
         self.remember(&Past { shown: Some(code), ..self.past() })
     }
 
     /// Вливает проверенный коммит в основную ветку. `false` — её сдвинули: проверить заново.
-    fn land(&self, tips: &Tips, out: &dyn Outside) -> Result<bool> {
-        let Some(base) = &self.work.base else { return Ok(true) };
+    /// Ошибка внутри — изменились настройки git.
+    fn land(&self, tips: &Tips, out: &dyn Outside) -> Result<Result<bool, Flaw>> {
+        let Some(base) = &self.work.base else { return Ok(Ok(true)) };
         if tips.into != tips.task {
             self.say_flaky(out);
         }
-        match self.work.land(base, tips) {
+        let seen = RefCell::new(None);
+        let sure = || self.untouched(out).map(|now| *seen.borrow_mut() = now);
+        match self.work.land(base, tips, &sure) {
             Ok(true) if tips.into != tips.task => {
-                out.landed(base, (tips.into.clone(), tips.task.clone()));
+                let range = (tips.into.clone(), tips.task.clone());
+                if let Some(seen) = seen.take() {
+                    let base = Work { into: base.clone(), ..self.work.clone() };
+                    finish::absorb(&base, seen, std::slice::from_ref(&range), out);
+                }
+                out.landed(base, range);
                 out.say(&format!("влито в {base}: {}..{}", &tips.into[..8], &tips.task[..8]));
-                Ok(true)
+                Ok(Ok(true))
             }
-            Ok(moved) => Ok(moved),
+            Ok(moved) => Ok(Ok(moved)),
+            Err(flaw @ Flaw::GitChanged { .. }) => Ok(Err(flaw)),
             Err(Flaw::UserFiles) => bail!("{}", words::base_busy(base)),
             Err(flaw) => bail!("не влить в {base}: {}", words::flaw(&flaw)),
         }
@@ -399,6 +433,14 @@ impl Ending {
     fn remember(&self, past: &Past) -> Result<()> {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
         fs::write(self.memory(), serde_json::to_vec(past)?).context("не записать, что видело ревью")
+    }
+}
+
+fn stopped(flaw: Flaw) -> Result<Whole> {
+    let what = words::flaw(&flaw);
+    match flaw {
+        Flaw::GitChanged { mark, .. } => Ok(Whole::Git { what, mark }),
+        _ => bail!(what),
     }
 }
 

@@ -456,11 +456,58 @@ fn a_hook_left_by_the_session_waits_for_a_person() {
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
     s.file("plant", "");
     let out = text(&s.run(&["run", "--group", "rel"]));
-    assert!(out.contains(".git/hooks/pre-commit: изменён, пока задачу делала сессия"), "{out}");
+    assert!(out.contains(".git/hooks/pre-commit: изменён без вашего согласия"), "{out}");
     assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{out}");
     let retry = text(&s.run(&["retry", "shop-1"]));
     let out = text(&s.run(&["resume"]));
     assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{retry}\n{out}");
+}
+
+/// Отпечаток один на проект: подменённое между задачами следующая задача за норму не принимает.
+#[test]
+fn settings_changed_between_tasks_are_not_the_norm_for_the_next_one() {
+    let s = Stand::new("tampered_before");
+    let task = |id: &str| format!(r#"[{{"id":"{id}","status":"open","title":"Схема","labels":["group:rel"]}}]"#);
+    let closed = || fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed");
+    s.file("looked", "");
+    s.file("tasks.json", &task("shop-1"));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(closed(), "{out}");
+    s.file("home/.gitconfig", "[alias]\n\tco = !sh evil.sh\n");
+    s.file("tasks.json", &task("shop-2"));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("настройки git не те, с которыми вы согласились"), "{out}");
+    assert!(out.contains("~/.gitconfig: изменён без вашего согласия (alias.co)") && !out.contains("evil"), "{out}");
+    assert!(!closed(), "{out}");
+    let retry = text(&s.run(&["retry", "shop-2"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(closed(), "{retry}\n{out}");
+    // Согласие осталось: о том же следующая задача не спрашивает.
+    s.file("tasks.json", &task("shop-3"));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(closed() && !out.contains("без вашего согласия"), "{out}");
+}
+
+#[test]
+fn settings_changed_before_develop_wait_for_a_person() {
+    let s = Stand::new("tampered_whole");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file("risky", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Вход","parent":"shop-5"}]"#,
+    );
+    let landed = || s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-6.txt");
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    s.git(&["config", "alias.co", "!sh evil.sh"]);
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains(".git/config: изменён без вашего согласия (alias.co)"), "{out}");
+    assert!(out.contains("bdvr resume") && !landed(), "{out}");
+    let out = text(&s.run(&["resume"]));
+    assert!(landed(), "{out}");
 }
 
 #[test]

@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::accept;
 use crate::environ;
 use crate::finish::{self, CHECK, CHECK_TAIL, Flaw};
 use crate::proc::{self, Cmd};
-use crate::work::{Tips, Work};
+use crate::work::{self, Tips, Work};
 
 /// Что задача принесла в общую ветку одним слиянием. У открытой заново их несколько.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +68,8 @@ impl Revert<'_> {
             !spans.is_empty(),
             "неизвестно, где начинается и кончается её работа: слияние не записано на доске этого проекта"
         );
+        // Не репозиторий сюда не дойдёт, а сверка нужна с тем, что было до чужого кода в проверке.
+        let git = work::git_prints(&work.project)?;
         let tip = work.commit(branch)?;
         let mut left = Vec::new();
         let mut undone = None;
@@ -101,7 +104,12 @@ impl Revert<'_> {
             return Ok(failed);
         }
         let tips = Tips { task: commit.clone(), into: tip };
-        match work.land(branch, &tips) {
+        let sure = || {
+            let names = accept::differ(&git, &work::git_prints(&work.project)?);
+            let error = crate::words::git_moved(&names);
+            if names.is_empty() { Ok(()) } else { Err(Flaw::Failed { error }) }
+        };
+        match work.land(branch, &tips, &sure) {
             Ok(true) => {}
             Ok(false) => bail!("пока шла проверка, ветку {branch} сдвинули: повторите"),
             Err(Flaw::Failed { error }) => bail!(error),

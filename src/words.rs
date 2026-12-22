@@ -1,5 +1,6 @@
 //! Слова очереди: человеку — что случилось и что сделать, сессии — почему её продолжают.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use jiff::tz::TimeZone;
@@ -105,6 +106,44 @@ pub const ACCEPT_CHANGED_RUN: &str = "an acceptance check was not run: its file 
 
 /// Пометка в `bdvr accept list`.
 pub const ACCEPT_CHANGED_MARK: &str = "  — изменена";
+
+/// Сколько изменённых ключей файла настроек назвать: личный config бывает длинным.
+const KEYS_SHOWN: usize = 6;
+
+/// Хуки и настройки git, которые стали не такими, с какими согласился человек. Кто менял и когда,
+/// очередь не знает: отпечаток один на проект и живёт между запусками.
+pub fn git_changed(names: &[String], keys: &BTreeMap<String, Vec<String>>) -> String {
+    let line = |name: &String| {
+        let what = keys.get(name).map(|all| {
+            let more = all.len().saturating_sub(KEYS_SHOWN);
+            let more = if more > 0 { format!(" и ещё {more}") } else { String::new() };
+            format!(" ({}{more})", all[..all.len().min(KEYS_SHOWN)].join(", "))
+        });
+        format!("{name}: изменён без вашего согласия{}", what.unwrap_or_default())
+    };
+    names.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// То же, но в начале задачи: она ещё пойдёт, а встанет перед слиянием.
+pub fn git_changed_early(what: &str) -> String {
+    format!(
+        "настройки git не те, с которыми вы согласились. Новые фильтры и драйверы слияния очередь не выполняет, \
+         а перед слиянием задача остановится и спросит вас.\n{what}"
+    )
+}
+
+/// То же в конце спецификации: `retry` есть только у задач.
+pub fn git_changed_whole(what: &str) -> String {
+    format!("{what}\n  если это ваши правки, согласиться и продолжить: bdvr resume")
+}
+
+pub fn git_moved(names: &[String]) -> String {
+    format!("пока шла проверка, изменились настройки git: {}. Проверьте их и повторите", names.join(", "))
+}
+
+pub fn git_unread(error: &anyhow::Error) -> String {
+    format!("настройки git после слияния не прочитаны, о хуках из него очередь может спросить: {error:#}")
+}
 
 fn check_touched(name: &str) -> String {
     format!("{name}: проверка изменена, пока задачу делала сессия")
@@ -636,9 +675,7 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::UserFiles => "общая ветка открыта у вас, и мешают ваши незакоммиченные файлы".into(),
         Flaw::AcceptBroken { what } => format!("сломана приёмочная проверка\n{what}"),
         Flaw::ChecksChanged { names, .. } => names.iter().map(|n| check_touched(n)).collect::<Vec<_>>().join("\n"),
-        Flaw::GitChanged { names, .. } => {
-            names.iter().map(|n| format!("{n}: изменён, пока задачу делала сессия")).collect::<Vec<_>>().join("\n")
-        }
+        Flaw::GitChanged { names, keys, .. } => git_changed(names, keys),
         Flaw::Failed { error } => error.clone(),
     }
 }

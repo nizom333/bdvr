@@ -629,7 +629,7 @@ fn answer_after_the_session_was_stopped_still_knows_its_context() {
     w.flaws = vec![Flaw::UserFiles];
     w.demands = vec![
         (1000, Demand::Answer { issue: "t-0".into(), text: "убрал".into() }),
-        (1001, Demand::Resume { parallel: None, budget: None, day_budget: None }),
+        (1001, Demand::Resume { parallel: None, ask: None, budget: None, day_budget: None }),
     ];
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     let opt = Options { fresh_above: Some(100_000), stay: true, ..OPT };
@@ -783,7 +783,10 @@ fn session_of_a_failed_launch_is_found() {
 #[test]
 fn paused_queue_waits_for_the_word_and_lets_the_computer_sleep() {
     let mut w = Fake::new(&[Plan::Closes; 2]);
-    w.demands = vec![(10, Demand::Pause), (5000, Demand::Resume { parallel: Some(2), budget: None, day_budget: None })];
+    w.demands = vec![
+        (10, Demand::Pause),
+        (5000, Demand::Resume { parallel: Some(2), ask: None, budget: None, day_budget: None }),
+    ];
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     let out = driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
     assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2));
@@ -806,7 +809,7 @@ fn a_spent_budget_is_told_and_a_new_one_goes_on() {
     let line = "предел расходов: $1.00 из $1.00 — новых задач не беру; продолжить: bdvr resume --budget …";
     assert!(w.said.iter().any(|s| s.ends_with(line)), "{:?}", w.said);
 
-    w.demands = vec![(0, Demand::Resume { parallel: None, budget: Some(5), day_budget: None })];
+    w.demands = vec![(0, Demand::Resume { parallel: None, ask: None, budget: Some(5), day_budget: None })];
     let out = driver::run(&mut engine, &mut w, OPT).unwrap();
     assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2));
 }
@@ -1061,4 +1064,13 @@ fn a_notification_that_fails_does_not_stop_the_queue() {
     assert_eq!(q.done, ["t-2"]);
     assert!(w.called.len() > 1);
     assert_eq!(w.said.iter().filter(|s| s.contains("уведомление не показать: нет osascript")).count(), 1);
+}
+
+#[test]
+fn a_queue_that_asks_stops_asking_once_told_so() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.demands = vec![(5000, Demand::Resume { parallel: None, ask: Some(false), budget: None, day_budget: None })];
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    let out = driver::run(&mut engine, &mut w, Options { ask: true, stay: true, ..OPT }).unwrap();
+    assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2), "{:?}", w.said);
 }

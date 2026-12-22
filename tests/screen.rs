@@ -4,9 +4,11 @@ use bdvr::board::{Event, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::forest::{Forest, Target};
+use bdvr::how::How;
 use bdvr::journal::{Journal, Spend};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::{Action, Group, Shot, Ui, draw};
+use bdvr::settings::{Layer, Value};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -496,4 +498,16 @@ fn groups_are_seen_and_started_from_their_row() {
 
     press(&mut ui, &shot, 'v');
     assert!(seen_at(&shot, &mut ui, 140, 30).contains("▸ ○ 1"), "обратно по эпикам");
+}
+
+#[test]
+fn the_status_line_names_what_the_queue_runs_with() {
+    let mut shot = shot();
+    let named = [("queue.parallel", Value::Int(3)), ("queue.ask", Value::Bool(true))];
+    shot.how = Some(How::new(Layer::flags(named), vec![]));
+    shot.queue.as_mut().unwrap().budget = Some(90_000_000);
+    let text = seen(&shot, &mut Ui::default());
+    assert!(text.contains("по 3 сразу, спрашивает, задача до $40, запуск до $90"), "{text}");
+    shot.queue = None;
+    assert!(!seen(&shot, &mut Ui::default()).contains("сразу"), "без очереди — нечего");
 }

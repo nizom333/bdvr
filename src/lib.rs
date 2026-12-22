@@ -21,6 +21,7 @@ pub mod finish;
 pub mod flaky;
 pub mod forest;
 pub mod handoff;
+pub mod how;
 pub mod journal;
 pub mod light;
 pub mod machine;

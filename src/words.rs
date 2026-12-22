@@ -1284,8 +1284,12 @@ pub fn no_setting(key: &str, known: &str) -> String {
 pub fn bad_value(key: &str, given: &str, kind: Setting) -> String {
     let allowed = match kind {
         Setting::Bool => "да или нет".to_owned(),
+        Setting::Int { min, max: u32::MAX } => format!("целое число, от {min}"),
         Setting::Int { min, max } => format!("целое от {min} до {max}"),
         Setting::Dollars => "целое число долларов, от 1".to_owned(),
+        Setting::Prompt => "команда с {id} — на это место встанет задача".to_owned(),
+        Setting::Branch => "имя ветки".to_owned(),
+        Setting::Choice(all) => all.join(", "),
     };
     format!("{key}: «{given}» не подходит. Допустимо: {allowed}")
 }
@@ -1309,23 +1313,55 @@ fn setting_help(key: &str) -> &'static str {
         "queue.parallel" => "сколько задач делать сразу, 1–3",
         "queue.ask" => "спрашивать перед каждой следующей задачей",
         "queue.cap" => "потолок цены задачи, $ по прайсу API",
+        "queue.cap_tokens" => "потолок токенов задачи, в миллионах",
+        "queue.budget" => "предел расходов на запуск очереди, $",
+        "queue.day_budget" => "предел расходов на сутки по проекту, $",
+        "queue.pace" => "не брать новых задач, пока лимит подписки тратится быстрее времени",
+        "queue.prompt" => "команда сессии; {id} — задача",
+        "queue.effort" => "усилие сессий: auto — по сложности задачи, model — уровень самой модели",
+        "queue.base" => "основная ветка; не задана — develop, если она есть",
+        "queue.min_free" => "не начинать задачу, пока свободно меньше, ГБ",
+        "queue.fresh_above" => "исправления — новой сессии, если контекст прежней больше, тыс. токенов",
+        "queue.quiet" => "не звать уведомлениями",
         _ => "",
     }
 }
 
 /// Строка `bdvr config`: ключ, значение, откуда оно, пояснение.
-pub fn setting(entry: &Entry, value: Value, origin: Origin) -> String {
-    let value = match value {
-        Value::Bool(true) => "да".to_owned(),
-        Value::Bool(false) => "нет".to_owned(),
-        Value::Int(n) => n.to_string(),
-    };
+pub fn setting(entry: &Entry, value: &Value, origin: Origin) -> String {
+    let value = shown(value);
     let origin = match origin {
         Origin::Flag => "флаг запуска",
         Origin::Person => "все проекты",
         Origin::Default => "умолчание",
     };
-    format!("{:<16} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
+    format!("{:<17} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
+}
+
+fn shown(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => "да".to_owned(),
+        Value::Bool(false) => "нет".to_owned(),
+        Value::Int(n) => n.to_string(),
+        Value::Text(t) => t.to_string(),
+        Value::Unset => "—".to_owned(),
+    }
+}
+
+/// Строка ленты: `resume` применил к идущей очереди другое значение.
+pub fn changed(key: &str, was: &Value, now: &Value) -> String {
+    format!("настройка {key}: было {}, стало {}", shown(was), shown(now))
+}
+
+/// Действующие значения очереди для строки состояния: коротко, дальше в ней расходы и лимиты.
+pub fn running_with(parallel: u8, ask: bool, pace: bool, cap: u32, run: Option<u64>, day: Option<u64>) -> String {
+    let mut said = vec![format!("по {parallel} сразу")];
+    said.extend(ask.then(|| "спрашивает".to_owned()));
+    said.extend(pace.then(|| "темп".to_owned()));
+    said.push(format!("задача до ${cap}"));
+    said.extend(run.map(|micros| format!("запуск до ${}", micros / 1_000_000)));
+    said.extend(day.map(|micros| format!("сутки до ${}", micros / 1_000_000)));
+    said.join(", ")
 }
 
 #[cfg(test)]

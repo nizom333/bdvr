@@ -20,6 +20,7 @@ use crate::board::{Event, Run};
 use crate::claude::Agent;
 use crate::engine::{Parked, Pause, Queue, State, Why};
 use crate::forest::{Forest, Hold, Set, Target};
+use crate::how::How;
 use crate::journal::{Call, Journal, Spend};
 use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::pace::{Limits, SLACK, STALE};
@@ -51,6 +52,8 @@ pub struct Shot {
     /// Начало сегодняшнего дня.
     pub today: Timestamp,
     pub queue: Option<Queue>,
+    /// С чем запущена очередь.
+    pub how: Option<How>,
     /// Очередь кто-то ведёт.
     pub running: bool,
     /// `None` — задачи ещё не прочитаны.
@@ -1206,6 +1209,10 @@ fn status_line(shot: &Shot) -> Line<'static> {
     }];
     if let Some(set) = shot.set().filter(|_| shot.queue.is_some()) {
         line.push(format!(" · закрыто {} из {}", set.closed(), set.0.len()).into());
+    }
+    if let (Some(q), Some(h)) = (&shot.queue, &shot.how) {
+        let said = words::running_with(h.parallel, h.ask, h.pace, h.cap, q.budget, q.day_budget);
+        line.push(format!(" · {said}").into());
     }
     let whose = if shot.queue.is_some() { "за очередь" } else { "сегодня" };
     let (spend, time) = shot.spent();

@@ -33,6 +33,7 @@ use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
 use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use bdvr::handoff;
+use bdvr::how::{self, How};
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::{Limits, STALE};
@@ -42,7 +43,7 @@ use bdvr::rate::{self, Level, Rated};
 use bdvr::report::{self, Report};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
-use bdvr::settings;
+use bdvr::settings::{self, Layer, Value};
 use bdvr::setup;
 use bdvr::study;
 use bdvr::tidy;
@@ -53,7 +54,6 @@ use bdvr::{bd, light, machine, rules, stop, summary};
 use clap::{Args, Parser, Subcommand};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
-use serde::{Deserialize, Serialize};
 
 /// Код выхода очереди, которая ждёт человека.
 const WAITS: u8 = 3;
@@ -63,9 +63,6 @@ const DETACH_WAIT: u32 = 300;
 
 /// Код выхода прерванной очереди: как у оболочки после Ctrl+C.
 const INTERRUPTED: u8 = 130;
-
-/// Запись доски: как вести очередь.
-const HOW: &str = "how";
 
 /// Запись доски: лимиты подписки и когда их узнали.
 const LIMITS: &str = "limits";
@@ -159,7 +156,7 @@ enum ConfigOp {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Показать настройки или изменить их: ~/.config/bdvr/config.json. Очередь их пока не читает
+    /// Показать настройки или изменить их: ~/.config/bdvr/config.json. Из них берёт умолчания bdvr run
     #[command(args_conflicts_with_subcommands = true)]
     Config {
         /// Только эта настройка
@@ -176,7 +173,7 @@ enum Command {
         #[command(flatten)]
         target: TargetArgs,
         #[command(flatten)]
-        how: How,
+        how: Asked,
         #[command(flatten)]
         budget: Budget,
         /// Только показать команду первой сессии, ничего не запуская
@@ -356,28 +353,28 @@ struct TargetArgs {
     all: bool,
 }
 
-#[derive(Args, Serialize, Deserialize)]
-struct How {
+/// Флаги запуска. Незаданный берётся из настроек `queue.*`, поэтому у них нет умолчаний `clap`.
+#[derive(Args)]
+struct Asked {
     /// Сколько задач делать сразу
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
-    parallel: u8,
-    /// Спрашивать перед каждой следующей задачей
-    #[arg(long)]
-    ask: bool,
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3))]
+    parallel: Option<u8>,
+    /// Спрашивать перед каждой следующей задачей; --ask=false — не спрашивать
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    ask: Option<bool>,
     /// Команда сессии; {id} — задача
-    #[arg(long, default_value = "/bdvr-implement {id}")]
-    prompt: String,
+    #[arg(long)]
+    prompt: Option<String>,
     /// Модель всех сессий; по умолчанию — по сложности задачи (haiku, sonnet, opus)
     #[arg(long)]
     model: Option<String>,
-    /// Уровень усилия всех сессий; по умолчанию (auto) — по сложности задачи: простой low, остальным medium
-    #[arg(long, value_parser = ["auto", "low", "medium", "high", "xhigh", "max"])]
-    #[serde(default)]
+    /// Уровень усилия всех сессий: auto — по сложности задачи (простой low, остальным medium), model —
+    /// уровень самой модели
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(settings::EFFORTS))]
     effort: Option<String>,
     /// Советник — сильная модель внутри сессии (claude --advisor): off, auto (только средней задаче,
     /// opus) или имя модели. Без флага — off
     #[arg(long, value_name = "off|auto|МОДЕЛЬ")]
-    #[serde(default)]
     advisor: Option<String>,
     /// Общая ветка готовых задач; по умолчанию — ИМЯ-integration
     #[arg(long, conflicts_with = "no_branch")]
@@ -385,52 +382,82 @@ struct How {
     /// Основная ветка: от неё начинается ветка спецификации и в неё же вливается готовая.
     /// По умолчанию — develop, если она есть; нет — готовое остаётся в общей ветке
     #[arg(long, value_name = "ВЕТКА", conflicts_with = "no_branch")]
-    #[serde(default)]
     base: Option<String>,
     /// Не делать ревью готовой спецификации или группы
     #[arg(long)]
-    #[serde(default)]
     no_review: bool,
     /// Без общей ветки: по одной задаче, прямо в папке проекта
     #[arg(long)]
     no_branch: bool,
     /// Не начинать новых задач, пока лимит подписки тратится быстрее времени
-    #[arg(long)]
-    #[serde(default)]
-    pace: bool,
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pace: Option<bool>,
     /// Отложить задачу, все сессии которой вместе стоят больше: доллары по прайсу API
-    #[arg(long, default_value_t = CAP, value_name = "ДОЛЛАРЫ")]
-    #[serde(default = "cap")]
-    cap: u32,
+    #[arg(long, value_name = "ДОЛЛАРЫ")]
+    cap: Option<u32>,
     /// То же в токенах: новое, ответ и чтение кеша, как в bdvr spend. Срабатывает тот потолок, что раньше
-    #[arg(long, default_value_t = CAP_TOKENS, value_name = "МИЛЛИОНЫ", value_parser = clap::value_parser!(u32).range(1..))]
-    #[serde(default = "cap_tokens")]
-    cap_tokens: u32,
+    #[arg(long, value_name = "МИЛЛИОНЫ", value_parser = clap::value_parser!(u32).range(1..))]
+    cap_tokens: Option<u32>,
     /// Не начинать задачу, пока для рабочей копии свободно меньше: гигабайты, 0 — не проверять.
     /// Диск Docker не проверяется
-    #[arg(long, default_value_t = MIN_FREE, value_name = "ГБ")]
-    #[serde(default = "min_free")]
-    min_free: u32,
+    #[arg(long, value_name = "ГБ")]
+    min_free: Option<u32>,
     /// Опытный режим: если контекст сессии больше, исправления и ответ человека получает не она, а
     /// новая сессия в той же рабочей копии. Без флага — всегда прежняя
     #[arg(long, value_name = "ТЫС. ТОКЕНОВ", value_parser = clap::value_parser!(u32).range(1..))]
-    #[serde(default)]
     fresh_above: Option<u32>,
     /// Не звать уведомлениями, когда без вас дальше нельзя
-    #[arg(long)]
-    #[serde(default)]
-    quiet: bool,
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    quiet: Option<bool>,
+}
+
+impl Asked {
+    /// Названное флагами — старший источник настроек.
+    fn layer(&self, budget: Budget) -> Layer {
+        let flag = |v: Option<bool>| v.map_or(Value::Unset, Value::Bool);
+        let int = |v: Option<u32>| v.map_or(Value::Unset, Value::Int);
+        let text = |v: &Option<String>| v.clone().map_or(Value::Unset, |t| Value::Text(t.into()));
+        Layer::flags([
+            ("queue.parallel", int(self.parallel.map(u32::from))),
+            ("queue.ask", flag(self.ask)),
+            ("queue.cap", int(self.cap)),
+            ("queue.cap_tokens", int(self.cap_tokens)),
+            ("queue.budget", int(budget.budget)),
+            ("queue.day_budget", int(budget.day_budget)),
+            ("queue.pace", flag(self.pace)),
+            ("queue.prompt", text(&self.prompt)),
+            ("queue.effort", text(&self.effort)),
+            ("queue.base", text(&self.base)),
+            ("queue.min_free", int(self.min_free)),
+            ("queue.fresh_above", int(self.fresh_above)),
+            ("queue.quiet", flag(self.quiet)),
+        ])
+    }
+
+    /// Как вести новую очередь и какие у неё пределы расходов. Второе — действующие настройки по
+    /// строке на ключ, для `--dry-run`.
+    fn settle(self, home: &Path, budget: Budget) -> (How, Budget, Vec<String>) {
+        let (files, skipped) = config::layers(home);
+        skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+        let layers: Vec<Layer> = std::iter::once(self.layer(budget)).chain(files).collect();
+        let shown = settings::TABLE.iter().map(|entry| {
+            let (value, origin) = settings::resolve(entry, &layers);
+            words::setting(entry, &value, origin)
+        });
+        let shown = shown.collect();
+        let limit = |key| settings::find(key).ok().and_then(|e| settings::resolve(e, &layers).0.int());
+        let budget = Budget { budget: limit("queue.budget"), day_budget: limit("queue.day_budget") };
+        let mut layers = layers.into_iter();
+        let flags = layers.next().unwrap_or_else(|| Layer::flags([]));
+        let mut how = How::new(flags, layers.collect());
+        (how.model, how.advisor, how.branch) = (self.model, self.advisor, self.branch);
+        (how.no_review, how.no_branch) = (self.no_review, self.no_branch);
+        (how, budget, shown)
+    }
 }
 
 /// Сколько ждать команду уведомлений: дольше очередь не стоит.
 const CALL_TIME: Duration = Duration::from_secs(5);
-
-/// Свободное место для рабочей копии задачи, ГБ.
-const MIN_FREE: u32 = 5;
-
-fn min_free() -> u32 {
-    MIN_FREE
-}
 
 /// Пределы расходов очереди. Дойдя до них, она доводит начатое и новых задач не берёт.
 #[derive(Args, Clone, Copy)]
@@ -441,22 +468,6 @@ struct Budget {
     /// Предел на сутки по всем запускам проекта
     #[arg(long, value_name = "ДОЛЛАРЫ", value_parser = clap::value_parser!(u32).range(1..))]
     day_budget: Option<u32>,
-}
-
-/// Потолок цены задачи: из четырёхсот сессий ai-getaway дороже были единицы.
-const CAP: u32 = 40;
-
-fn cap() -> u32 {
-    CAP
-}
-
-/// Потолок токенов задачи, в миллионах. По доскам bdv-rs, ai-getaway и bdvr-stand на 22.12.2026 —
-/// 86 сессий, 83 задачи: половина уложилась в 1,0 млн, 95% — в 5,5, самые дорогие — 11,4, 13,8 и 26,2.
-/// Потолок ловит сбившуюся с пути, а не просто большую.
-const CAP_TOKENS: u32 = 20;
-
-fn cap_tokens() -> u32 {
-    CAP_TOKENS
 }
 
 #[derive(Subcommand)]
@@ -514,6 +525,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Run { target, how, budget, dry_run, detach } => {
             let forest = Forest::new(bd::list(&project)?);
             let target = target.resolve(&forest)?;
+            let (how, budget, settings) = how.settle(&home, budget);
             if let Target::Epic(top) = &target
                 && let Some(said) = deferred_epic(&forest, top)
             {
@@ -530,6 +542,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     show_clashes(&forest, &target);
                 }
                 println!("{}", words::limits(how.cap, how.cap_tokens, budget.budget, budget.day_budget));
+                settings.iter().for_each(|line| println!("{line}"));
                 return Ok(code);
             }
             let lock = world.board.lock()?;
@@ -537,7 +550,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if let Some(line) = &drift {
                 world.say(None, line);
             }
-            world.board.put(HOW, &how)?;
+            world.board.put(how::KEY, &how)?;
             let big = oversized(&forest, &target);
             if !big.is_empty() {
                 world.say(None, &words::oversized_list(&big));
@@ -554,20 +567,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Resume { parallel, budget, no_review, detach, stay } => {
             let board = Board::open(&root, &project)?;
-            if no_review && let Some(how) = board.note::<How>(HOW)? {
-                board.put(HOW, &How { no_review, ..how })?;
+            if no_review && let Some(mut how) = board.note::<How>(how::KEY)? {
+                how.no_review = true;
+                board.put(how::KEY, &how)?;
             }
             if board.running() {
-                let Budget { budget, day_budget } = budget;
-                board.demand(&Demand::Resume { parallel, budget, day_budget })?;
+                pass_resume(&board, &home, parallel, budget)?;
                 println!("передано очереди: она идёт дальше");
                 return Ok(ExitCode::SUCCESS);
             }
             let lock = board.lock()?;
             let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
-            let mut how: How = board.note(HOW)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
-            how.parallel = parallel.unwrap_or(how.parallel);
-            board.put(HOW, &how)?;
+            let (how, _) =
+                revise(&board, &home, parallel)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
             // Сразу на доску: фоновый запуск прочтёт пределы оттуда.
             queue.budget = budget.budget.map(driver::micros).or(queue.budget);
             queue.day_budget = budget.day_budget.map(driver::micros).or(queue.day_budget);
@@ -823,6 +835,23 @@ fn pass(board: &Board, demand: &Demand) -> Result<()> {
     Ok(())
 }
 
+/// `how::revise` с нынешними файлами настроек; изменения печатаются.
+fn revise(board: &Board, home: &Path, parallel: Option<u8>) -> Result<Option<(How, Vec<String>)>> {
+    let (files, skipped) = config::layers(home);
+    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+    let revised = how::revise(board, parallel, &files)?;
+    revised.iter().flat_map(|(_, said)| said).for_each(|line| println!("{line}"));
+    Ok(revised)
+}
+
+/// `resume` идущей очереди: настройки и пределы — поручением ей.
+fn pass_resume(board: &Board, home: &Path, parallel: Option<u8>, limits: Budget) -> Result<()> {
+    let how = revise(board, home, parallel)?.map(|(how, _)| how);
+    let Budget { budget, day_budget } = limits;
+    let (parallel, ask) = (how.as_ref().map(|h| h.parallel).or(parallel), how.map(|h| h.ask));
+    board.demand(&Demand::Resume { parallel, ask, budget, day_budget })
+}
+
 /// `bdvr config`: показать настройки или поменять одну в файле человека.
 fn config_cmd(home: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()> {
     let found = |key: &str| settings::find(key).map_err(|why| anyhow!(why));
@@ -848,7 +877,7 @@ fn config_cmd(home: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     let line = |entry| {
         let (value, origin) = settings::resolve(entry, &layers);
-        words::setting(entry, value, origin)
+        words::setting(entry, &value, origin)
     };
     match one {
         Some(entry) => println!("{}", line(entry)),
@@ -1558,6 +1587,7 @@ fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result
 fn effort(asked: Option<&str>, level: Option<Level>) -> Option<&str> {
     match asked {
         None | Some("auto") => level.map(Level::effort),
+        Some("model") => None,
         named => named,
     }
 }
@@ -1876,7 +1906,7 @@ impl Real {
             risky.extend(code.take(RISKY_FILES).map(|place| Place { place, why: why.clone() }));
         }
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
-        let unseen = self.board.note::<How>(HOW)?.is_some_and(|how| how.no_review);
+        let unseen = self.board.note::<How>(how::KEY)?.is_some_and(|how| how.no_review);
         let logs = self.board.checks(&name);
         Ok(Ending { work, name, spec, tasks, risky, unseen, logs, stop: self.halt.clone() })
     }

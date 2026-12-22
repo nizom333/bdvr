@@ -1,6 +1,7 @@
 //! Таблица настроек и порядок источников. Без диска: получает текст файла, отдаёт значения
 //! и новый текст; файлы читает и пишет `config`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value as Json};
@@ -22,13 +23,56 @@ pub enum Kind {
     },
     /// Целые доллары, как у `--cap`; от одного: с нулём не пошла бы ни одна задача.
     Dollars,
+    /// Команда сессии: без `{id}` она не узнает свою задачу.
+    Prompt,
+    /// Имя ветки.
+    Branch,
+    /// Одно из перечисленных слов.
+    Choice(&'static [&'static str]),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Bool(bool),
     Int(u32),
+    Text(Cow<'static, str>),
+    /// Только умолчание: предела или имени нет.
+    Unset,
 }
+
+impl Value {
+    pub fn on(&self) -> bool {
+        matches!(self, Self::Bool(true))
+    }
+
+    pub fn int(&self) -> Option<u32> {
+        match self {
+            Self::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+/// Потолок цены задачи: из четырёхсот сессий ai-getaway дороже были единицы.
+pub const CAP: u32 = 40;
+
+/// Потолок токенов задачи, в миллионах. По доскам bdv-rs, ai-getaway и bdvr-stand на 22.12.2026 —
+/// 86 сессий, 83 задачи: половина уложилась в 1,0 млн, 95% — в 5,5, самые дорогие — 11,4, 13,8 и 26,2.
+/// Потолок ловит сбившуюся с пути, а не просто большую.
+pub const CAP_TOKENS: u32 = 20;
+
+/// Свободное место для рабочей копии задачи, ГБ.
+pub const MIN_FREE: u32 = 5;
+
+/// Уровни усилия сессий: `model` — уровень самой модели, `auto` — по сложности задачи.
+pub const EFFORTS: &[&str] = &["model", "auto", "low", "medium", "high", "xhigh", "max"];
 
 /// Откуда значение.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +101,42 @@ pub const TABLE: &[Entry] = &[
         default: Value::Int(1),
     },
     Entry { key: "queue.ask", section: Section::Queue, kind: Kind::Bool, default: Value::Bool(false) },
-    Entry { key: "queue.cap", section: Section::Queue, kind: Kind::Dollars, default: Value::Int(40) },
+    Entry { key: "queue.cap", section: Section::Queue, kind: Kind::Dollars, default: Value::Int(CAP) },
+    Entry {
+        key: "queue.cap_tokens",
+        section: Section::Queue,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(CAP_TOKENS),
+    },
+    Entry { key: "queue.budget", section: Section::Queue, kind: Kind::Dollars, default: Value::Unset },
+    Entry { key: "queue.day_budget", section: Section::Queue, kind: Kind::Dollars, default: Value::Unset },
+    Entry { key: "queue.pace", section: Section::Queue, kind: Kind::Bool, default: Value::Bool(false) },
+    Entry {
+        key: "queue.prompt",
+        section: Section::Queue,
+        kind: Kind::Prompt,
+        default: Value::Text(Cow::Borrowed("/bdvr-implement {id}")),
+    },
+    Entry {
+        key: "queue.effort",
+        section: Section::Queue,
+        kind: Kind::Choice(EFFORTS),
+        default: Value::Text(Cow::Borrowed("auto")),
+    },
+    Entry { key: "queue.base", section: Section::Queue, kind: Kind::Branch, default: Value::Unset },
+    Entry {
+        key: "queue.min_free",
+        section: Section::Queue,
+        kind: Kind::Int { min: 0, max: u32::MAX },
+        default: Value::Int(MIN_FREE),
+    },
+    Entry {
+        key: "queue.fresh_above",
+        section: Section::Queue,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Unset,
+    },
+    Entry { key: "queue.quiet", section: Section::Queue, kind: Kind::Bool, default: Value::Bool(false) },
 ];
 
 /// Настройка по ключу; отказ называет все ключи.
@@ -78,8 +157,9 @@ impl Entry {
                 _ => None,
             },
             Kind::Int { .. } | Kind::Dollars => text.parse().ok().map(Value::Int),
+            Kind::Prompt | Kind::Branch | Kind::Choice(_) => Some(Value::Text(Cow::Owned(text.to_owned()))),
         };
-        value.filter(|v| self.allows(*v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
+        value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
     }
 
     /// Значение из файла: тип JSON должен совпасть, строка «2» — не число.
@@ -87,15 +167,21 @@ impl Entry {
         let value = match self.kind {
             Kind::Bool => json.as_bool().map(Value::Bool),
             Kind::Int { .. } | Kind::Dollars => json.as_u64().and_then(|n| n.try_into().ok()).map(Value::Int),
+            Kind::Prompt | Kind::Branch | Kind::Choice(_) => {
+                json.as_str().map(|t| Value::Text(Cow::Owned(t.to_owned())))
+            }
         };
-        value.filter(|v| self.allows(*v))
+        value.filter(|v| self.allows(v))
     }
 
-    fn allows(&self, value: Value) -> bool {
+    fn allows(&self, value: &Value) -> bool {
         match (self.kind, value) {
             (Kind::Bool, Value::Bool(_)) => true,
-            (Kind::Int { min, max }, Value::Int(n)) => (min..=max).contains(&n),
-            (Kind::Dollars, Value::Int(n)) => n >= 1,
+            (Kind::Int { min, max }, Value::Int(n)) => (min..=max).contains(n),
+            (Kind::Dollars, Value::Int(n)) => *n >= 1,
+            (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
+            (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
+            (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
             _ => false,
         }
     }
@@ -106,6 +192,14 @@ impl Entry {
 pub struct Layer {
     origin: Origin,
     values: BTreeMap<&'static str, Value>,
+}
+
+impl Layer {
+    /// Названное флагами запуска: их уже проверил разбор командной строки. Незаданное — `Unset`.
+    pub fn flags(named: impl IntoIterator<Item = (&'static str, Value)>) -> Self {
+        let values = named.into_iter().filter(|(_, v)| *v != Value::Unset).collect();
+        Self { origin: Origin::Flag, values }
+    }
 }
 
 /// Разделы файла; не тот вид — словами, что не так.
@@ -147,8 +241,8 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
 
 /// Значение настройки: из первого источника, который его назвал, иначе умолчание.
 pub fn resolve(entry: &Entry, layers: &[Layer]) -> (Value, Origin) {
-    let named = layers.iter().find_map(|l| l.values.get(entry.key).map(|v| (*v, l.origin)));
-    named.unwrap_or((entry.default, Origin::Default))
+    let named = layers.iter().find_map(|l| l.values.get(entry.key).map(|v| (v.clone(), l.origin)));
+    named.unwrap_or_else(|| (entry.default.clone(), Origin::Default))
 }
 
 /// Новый текст файла: настройка записана или, без `value`, убрана; остальное как было.
@@ -164,6 +258,8 @@ pub fn edit(text: Option<&str>, entry: &Entry, value: Option<Value>) -> Result<O
             let json = match value {
                 Value::Bool(b) => Json::from(b),
                 Value::Int(n) => Json::from(n),
+                Value::Text(t) => Json::from(&*t),
+                Value::Unset => Json::Null,
             };
             let body = top.entry(section).or_insert_with(|| Json::Object(Map::new()));
             if let Some(body) = body.as_object_mut() {

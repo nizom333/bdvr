@@ -441,8 +441,9 @@ impl Eyes {
         for (id, demand) in self.heard(world, "поручения", answer).unwrap_or_default() {
             match demand {
                 Demand::Pause => engine.pause(),
-                Demand::Resume { parallel, budget, day_budget } => {
+                Demand::Resume { parallel, ask, budget, day_budget } => {
                     opt.parallel = parallel.map_or(opt.parallel, usize::from);
+                    opt.ask = ask.unwrap_or(opt.ask);
                     engine.set_budget(budget.map(micros), day_budget.map(micros));
                     engine.resume();
                     world.say(None, "очередь идёт дальше");

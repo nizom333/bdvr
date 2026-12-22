@@ -1718,3 +1718,38 @@ fn config_shows_and_changes_the_file_of_the_person() {
     assert!(out.status.success(), "{}", text(&out));
     assert!(fs::read_to_string(s.root.join("xdg/bdvr/config.json")).unwrap().contains("25"));
 }
+
+#[test]
+fn run_takes_defaults_from_the_settings_and_resume_applies_the_new_ones() {
+    let s = Stand::new("defaults");
+    s.file("looked", ""); // ревью дефектов не найдёт
+    let set = |key: &str, value: &str| assert!(s.run(&["config", "set", key, value]).status.success(), "{key}");
+    set("queue.ask", "да");
+    set("queue.cap", "12");
+    set("queue.effort", "model");
+    set("queue.budget", "90");
+    set("queue.prompt", "/bdvr-implement {id}");
+    let dry = |extra: &[&str]| text(&s.run(&[&["run", "--group", "rel", "--dry-run"][..], extra].concat()));
+    let line = |all: &str, key: &str| {
+        let found = all.lines().find(|l| l.split_whitespace().next() == Some(key));
+        found.unwrap_or_else(|| panic!("{key}: {all}")).split_whitespace().take(5).collect::<Vec<_>>().join(" ")
+    };
+    let out = dry(&[]);
+    assert!(line(&out, "queue.ask").starts_with("queue.ask да все проекты"), "{out}");
+    assert!(line(&out, "queue.pace").starts_with("queue.pace нет умолчание"), "{out}");
+    assert!(out.contains("пределы: задача $12 или 20 млн токенов на все её сессии, запуск $90, сутки нет"), "{out}");
+    assert!(!out.contains("--effort"), "model — без флага усилия: {out}");
+    let out = dry(&["--ask=false", "--cap", "5", "--effort", "high", "--budget", "3"]);
+    assert!(line(&out, "queue.ask").starts_with("queue.ask нет флаг запуска"), "{out}");
+    assert!(line(&out, "queue.cap").starts_with("queue.cap 5 флаг запуска"), "{out}");
+    assert!(out.contains("  --effort\n  high\n") && out.contains("запуск $3,"), "{out}");
+
+    let asked = s.run(&["run", "--group", "rel"]);
+    assert_eq!(asked.status.code(), Some(3), "{}", text(&asked));
+    set("queue.ask", "нет");
+    set("queue.cap", "1");
+    let more = s.run(&["resume"]);
+    assert_eq!(more.status.code(), Some(0), "{}", text(&more));
+    assert!(text(&more).contains("настройка queue.ask: было да, стало нет"), "{}", text(&more));
+    assert!(text(&s.run(&["log"])).contains("настройка queue.ask: было да, стало нет"));
+}

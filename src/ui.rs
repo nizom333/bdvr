@@ -11,11 +11,12 @@ use anyhow::{Context, Result, ensure};
 use bdvr::board::{Board, Demand};
 use bdvr::claude::{self, Claude};
 use bdvr::forest::Forest;
+use bdvr::how;
 use bdvr::journal::Journal;
 use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::tree;
-use bdvr::{accept, bd};
+use bdvr::{accept, bd, config};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
@@ -155,6 +156,7 @@ fn read_board(
     let now = Timestamp::now();
     let today = now.to_zoned_datetime(TimeZone::system()).start_of_day()?.timestamp();
     let (queue, running) = (board.queue()?, board.running());
+    let how = board.note(how::KEY)?;
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
@@ -185,7 +187,7 @@ fn read_board(
     }
     let seen = journals.iter().map(|(id, (_, j))| (id.clone(), j.clone())).collect();
     let mut s = see(shot);
-    (s.now, s.today, s.queue, s.running) = (now, today, queue, running);
+    (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     s.reports = reports;
     Ok(())
@@ -249,7 +251,11 @@ impl App {
             }
             Action::Pause => self.pass(&Demand::Pause, "новых задач очередь не возьмёт, начатые доведёт до конца"),
             Action::Resume if self.board.running() => {
-                self.pass(&Demand::Resume { parallel: None, budget: None, day_budget: None }, "очередь идёт дальше")
+                // Как `bdvr resume`: новые `queue.parallel` и `queue.ask` доходят и отсюда.
+                let (files, _) = config::layers(&self.claude.home);
+                let how = how::revise(&self.board, None, &files)?.map(|(how, _)| how);
+                let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
+                self.pass(&Demand::Resume { parallel, ask, budget: None, day_budget: None }, "очередь идёт дальше")
             }
             Action::Resume => {
                 let refused = start_in_background(&self.project, &self.board)?;

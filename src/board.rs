@@ -58,6 +58,9 @@ pub enum Demand {
     /// Продолжить очередь и вернуть всё, что застряло.
     Resume {
         parallel: Option<u8>,
+        /// `queue.ask`, если настройку поменяли.
+        #[serde(default)]
+        ask: Option<bool>,
         /// Новые пределы расходов в долларах.
         #[serde(default)]
         budget: Option<u32>,

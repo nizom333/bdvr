@@ -1,0 +1,69 @@
+//! С чем запускается очередь и что `resume` берёт из настроек заново.
+
+use bdvr::how::How;
+use bdvr::settings::{self, Layer, Origin, Value};
+
+fn file(text: &str) -> Vec<Layer> {
+    vec![settings::layer(Origin::Person, text).0]
+}
+
+fn flags(named: &[(&'static str, Value)]) -> Layer {
+    Layer::flags(named.iter().cloned())
+}
+
+#[test]
+fn a_flag_beats_the_file_and_the_file_beats_the_default() {
+    let how = How::new(flags(&[]), vec![]);
+    assert_eq!((how.parallel, how.ask, how.pace, how.quiet), (1, false, false, false));
+    assert_eq!((how.cap, how.cap_tokens, how.min_free, how.fresh_above), (40, 20, 5, None));
+    assert_eq!((how.prompt.as_str(), how.effort.as_deref(), how.base), ("/bdvr-implement {id}", Some("auto"), None));
+
+    let text = r#"{"queue":{"parallel":3,"ask":true,"pace":true,"cap":7,"cap_tokens":2,"min_free":0,
+        "fresh_above":90,"quiet":true,"prompt":"/mine {id}","effort":"model","base":"main"}}"#;
+    let how = How::new(flags(&[]), file(text));
+    assert_eq!((how.parallel, how.ask, how.pace, how.quiet), (3, true, true, true));
+    assert_eq!((how.cap, how.cap_tokens, how.min_free, how.fresh_above), (7, 2, 0, Some(90)));
+    assert_eq!(
+        (how.prompt.as_str(), how.effort.as_deref(), how.base.as_deref()),
+        ("/mine {id}", Some("model"), Some("main"))
+    );
+
+    let named = [("queue.parallel", Value::Int(2)), ("queue.ask", Value::Bool(false)), ("queue.cap", Value::Unset)];
+    let how = How::new(flags(&named), file(text));
+    assert_eq!((how.parallel, how.ask, how.cap), (2, false, 7));
+}
+
+#[test]
+fn resume_takes_only_what_was_changed_in_the_settings() {
+    let three = r#"{"queue":{"parallel":3}}"#;
+    let mut how = How::new(flags(&[("queue.parallel", Value::Int(2)), ("queue.ask", Value::Bool(true))]), file(three));
+    // Файл тот же: флаги запуска остаются.
+    assert_eq!(how.revise(None, &file(three)), Vec::<String>::new());
+    assert_eq!((how.parallel, how.ask), (2, true));
+
+    let said = how.revise(None, &file(r#"{"queue":{"parallel":1,"ask":true,"cap":5,"prompt":"/new {id}"}}"#));
+    assert_eq!((how.parallel, how.ask, how.cap), (1, true, 40), "остальное очередь не меняет");
+    assert_eq!(how.prompt, "/bdvr-implement {id}");
+    assert_eq!(said, ["настройка queue.parallel: было 2, стало 1"]);
+
+    // Убранная из файла настройка — тоже перемена: снова умолчание.
+    let said = how.revise(None, &[]);
+    assert_eq!((how.parallel, how.ask), (1, false));
+    assert_eq!(said, ["настройка queue.ask: было да, стало нет"]);
+
+    let said = how.revise(Some(3), &[]);
+    assert_eq!(said, ["настройка queue.parallel: было 1, стало 3"]);
+    assert_eq!(how.revise(None, &[]), Vec::<String>::new());
+    assert_eq!(how.parallel, 3, "флаг resume переживает следующий resume");
+}
+
+#[test]
+fn a_queue_from_before_the_settings_takes_the_named_ones() {
+    let old = r#"{"parallel":2,"ask":false,"prompt":"/x {id}","model":null,"branch":null,"no_branch":false}"#;
+    let mut how: How = serde_json::from_str(old).unwrap();
+    assert_eq!(how.revise(None, &[]), Vec::<String>::new());
+    assert_eq!((how.parallel, how.cap), (2, 40));
+    let mut how: How = serde_json::from_str(old).unwrap();
+    how.revise(None, &file(r#"{"queue":{"parallel":3}}"#));
+    assert_eq!(how.parallel, 3);
+}

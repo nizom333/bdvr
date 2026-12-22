@@ -14,7 +14,9 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), ["queue.parallel", "queue.ask", "queue.cap"]);
+    let keys = "parallel ask cap cap_tokens budget day_budget pace prompt effort base min_free fresh_above quiet";
+    let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
+    assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
     assert_eq!(value("queue.cap", &[]), (Value::Int(40), Origin::Default));
@@ -94,4 +96,28 @@ fn an_edit_keeps_the_rest_of_the_file() {
         assert!(settings::edit(Some(broken), parallel, Some(Value::Int(2))).is_err(), "{broken}");
         assert!(settings::edit(Some(broken), parallel, None).is_err(), "{broken}");
     }
+}
+
+#[test]
+fn words_of_a_setting_are_checked_like_its_numbers() {
+    let parse = |key: &str, text: &str| settings::find(key).unwrap().parse(text);
+    let word = |text: &'static str| Ok(Value::Text(text.into()));
+    assert_eq!(parse("queue.prompt", "/mine {id}"), word("/mine {id}"));
+    assert_eq!(parse("queue.effort", "model"), word("model"));
+    assert_eq!(parse("queue.base", "main"), word("main"));
+    assert_eq!(parse("queue.min_free", "0"), Ok(Value::Int(0)));
+    for (key, text, allowed) in [
+        ("queue.prompt", "/mine", "{id}"),
+        ("queue.effort", "huge", "model, auto, low"),
+        ("queue.base", " ", "имя ветки"),
+        ("queue.cap_tokens", "0", "от 1"),
+        ("queue.budget", "0", "от 1"),
+        ("queue.fresh_above", "0", "от 1"),
+    ] {
+        let said = parse(key, text).unwrap_err();
+        assert!(said.contains(key) && said.contains(allowed), "{key} {text:?}: {said}");
+    }
+    let (read, skipped) = settings::layer(Origin::Person, r#"{"queue":{"prompt":"/x","effort":3,"base":"dev"}}"#);
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert_eq!(value("queue.base", &[read]), (Value::Text("dev".into()), Origin::Person));
 }

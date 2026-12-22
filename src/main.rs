@@ -223,7 +223,8 @@ enum Command {
     },
     /// Сдать итог задачи: JSON со стандартного ввода, его зовёт сама сессия
     ///
-    /// Поля: status (ready или question), changed, verified, not_verified — списки строк, question —
+    /// Поля: status (ready или question), changed, verified, not_verified — списки строк, noticed — такой же список, если
+    /// есть что назвать, question —
     /// текст вопроса. Неверный отчёт не сохраняется, код возврата 1.
     Report { issue: String },
     /// Сравнить модели и усилие: сделать заново одни и те же закрытые задачи в отдельных копиях
@@ -1559,12 +1560,19 @@ impl Outside for Hands {
         };
         // Время до наносекунды заранее не угадать, а больше от этого слова ничего не нужно.
         let mark = format!("{:x}", Timestamp::now().as_nanosecond());
+        let board = || self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let tight = review::tight(&self.name);
+        // Прошлому ревью этой работы предела не хватило, а человек вернул очередь: это согласие на полный.
+        let limit = match board().note::<bool>(&tight) {
+            Ok(Some(true)) => review::BUDGET,
+            _ => review::budget(&look.diff),
+        };
         let question = Question {
             prompt: review::prompt(look, said, &mark),
             schema: review::SCHEMA,
             model: review::MODEL,
             effort: if look.fixes.is_some() { review::FIXES_EFFORT } else { review::EFFORT },
-            stranger: Some((look.copy, review::BUDGET)),
+            stranger: Some((look.copy, &limit.to_string())),
         };
         // Без ответа неизвестно, сколько потрачено: сам по себе такой запрос не повторяется.
         let lost = |e: anyhow::Error| Blind::Lost(format!("{e:#}"));
@@ -1574,7 +1582,8 @@ impl Outside for Hands {
         match answer {
             Ok(answer) => {
                 let found = review::parse(answer).map_err(lost)?;
-                let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+                let board = board();
+                let _ = board.put(&tight, &false);
                 if let Err(e) = tidy::remember(&board, &self.name, &found.findings, Timestamp::now()) {
                     self.say(&format!("находки ревью не записаны для уборки: {e:#}"));
                 }
@@ -1582,6 +1591,10 @@ impl Outside for Hands {
             }
             // Лимит и сбой проходят сами, а потраченное впустую повторять без человека нельзя.
             Err(error) if cost == 0.0 || error.contains("resets ") => Err(Blind::Later(error)),
+            Err(_) if limit < review::BUDGET && cost >= f64::from(limit) * 0.9 => {
+                let saved = board().put(&tight, &true);
+                Err(Blind::Lost(words::review_tight(limit, saved.is_ok())))
+            }
             Err(error) => Err(Blind::Lost(error)),
         }
     }

@@ -109,6 +109,13 @@ pub fn review_lost(error: &str) -> String {
     format!("ревью не ответило: {error}. Повторить — bdvr resume, обойтись без него — bdvr resume --no-review")
 }
 
+/// Ревью маленькой работы упёрлось в свой предел. `saved` — следующее пойдёт с полным.
+pub fn review_tight(limit: u32, saved: bool) -> String {
+    let next =
+        if saved { format!(", у следующего будет ${}", crate::review::BUDGET) } else { String::new() };
+    format!("истрачен предел ${limit} для работы такого размера{next}")
+}
+
 /// Круги ревью кончились, а замечания остались.
 pub fn review_stuck(findings: &[Finding]) -> String {
     format!(

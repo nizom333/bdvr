@@ -958,7 +958,15 @@ fn sessions_the_board_remembers_count_towards_the_limit_of_the_task() {
 /// Отчёт, сданный через `secs` секунд после начала.
 fn handed(secs: i64, status: Handed) -> Report {
     let at = "2026-12-19T12:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_secs(secs);
-    Report { at, status, changed: vec![], verified: vec![], not_verified: vec![], question: String::new() }
+    Report {
+        at,
+        status,
+        changed: vec![],
+        verified: vec![],
+        not_verified: vec![],
+        noticed: vec![],
+        question: String::new(),
+    }
 }
 
 /// Сессия, которая закончила ход в `last`, начатый в `told`, без слова READY или с ним.

@@ -25,7 +25,26 @@ pub const FIXES_EFFORT: &str = "medium";
 
 /// Потолок цены в долларах. Ручное ревью одной задачи тратило 140–180 тысяч токенов, а здесь их
 /// несколько; контекст в 200 тысяч, прочитанный 40 раз из кеша Opus 5.6 по $0,20, — $1,6.
-pub const BUDGET: &str = "10";
+pub const BUDGET: u32 = 10;
+
+/// Пределы для работ поменьше: до стольких изменённых строк — столько долларов. По доскам bdvr и
+/// ai-getaway на 22.12.2026 ни одно из 42 ревью одной задачи не стоило больше $1,55, а 93 строки в
+/// живом запуске — $0,11.
+const SMALLER: [(usize, u32); 2] = [(100, 2), (500, 5)];
+
+/// Потолок ревью этого `diff` в долларах.
+pub fn budget(diff: &str) -> u32 {
+    let head = |l: &str| l.starts_with("+++ ") || l.starts_with("--- ");
+    let lines = diff.lines().filter(|l| l.starts_with(['+', '-']) && !head(l)).count();
+    // Файл, чьи изменения не показаны, придётся читать целиком: по строкам его размер не виден.
+    let hidden = diff.contains("its changes are not shown");
+    SMALLER.iter().find(|(most, _)| lines <= *most && !hidden).map_or(BUDGET, |(_, dollars)| *dollars)
+}
+
+/// Запись доски: ревью этой работы не хватило меньшего предела.
+pub fn tight(name: &str) -> String {
+    format!("review tight {name}")
+}
 
 /// Форма ответа.
 pub const SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"what":{"type":"string"},"example":{"type":"string"},"ours":{"type":"boolean"}},"required":["place","what","example","ours"]}},"read":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"why":{"type":"string"}},"required":["place","why"]}}},"required":["findings","read"]}"#;
@@ -121,6 +140,13 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_small_work_gets_a_smaller_budget() {
+        let diff = |n: usize| format!("--- a/x\n+++ b/x\n@@ -1 +1 @@\n где-то\n{}", "+строка\n".repeat(n));
+        assert_eq!([0, 100, 101, 500, 501].map(|n| budget(&diff(n))), [2, 2, 5, 5, 10]);
+        assert_eq!(budget("lock.php: changed, but its changes are not shown"), 10);
+    }
 
     #[test]
     fn prompt_holds_the_spec_every_task_and_the_diff() {

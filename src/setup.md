@@ -13,6 +13,12 @@ One file at the project root, in the language of the project's documents, at mos
 - traps: a service that must be running, a generated file, a slow suite;
 - which document explains a part: its path and section, never a copy.
 
+Add these three rules, one short line each, unless the file already says the same:
+
+- do only the task; list what else you noticed at the end of the report and leave it alone;
+- no benchmarks and no re-runs of tests that already passed, unless asked; for a migration or a hard bug check as much as needed;
+- check the findings of reviews and other agents yourself; do not fix a wrong one, explain why.
+
 Leave out what the code shows: folders, stack, modules. Write each rule as a plain sentence that says when it applies and why, without capitals for emphasis. A rule that must never be broken belongs in a linter, a hook or the merge check: name it in your answer.
 
 If `AGENTS.md` already is such a file, keep it and write no `CLAUDE.md`: Claude Code reads it when there is no `CLAUDE.md`. If you write both, import it with `@AGENTS.md`. Remove what repeats and the generic tracker manual (`Why bd?`, issue types, priorities): `bdvr` gives the session its task and the tracker rule.

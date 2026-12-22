@@ -70,6 +70,7 @@ case "$*" in *spots*)
   echo "{\"result\":\"READY\",\"num_turns\":7,\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":$((n * 1000))}}"; exit;;
 *findings*)
   cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
+  [ -e "$STAND/pricey" ] && { rm "$STAND/pricey"; echo '{"is_error":true,"subtype":"error_max_budget_usd","errors":["Reached maximum budget ($2)"],"total_cost_usd":2.01,"usage":{"input_tokens":1000}}'; exit 1; }
   found='{"place":"shop-2.txt:1","what":"--минус","example":"0","ours":true},{"place":"b:1","what":"давнее","example":"1","ours":false}'
   [ -e "$STAND/looked" ] && found=; touch "$STAND/looked"
   echo "{\"structured_output\":{\"findings\":[$found],\"read\":[]},\"total_cost_usd\":1.25,\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000}}"; exit;;
@@ -337,7 +338,7 @@ fn runs_the_group_to_the_end() {
     for flags in [
         "--tools\nRead,Grep,Glob\n",
         "--setting-sources\nuser\n",
-        "--max-budget-usd\n10\n",
+        "--max-budget-usd\n2\n",
         "--effort\nmedium\n",
         "--model\nopus\n",
     ] {
@@ -1622,4 +1623,27 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     s.file("limit", "");
     let out = s.run(&agreed);
     assert!(!out.status.success() && text(&out).contains("weekly limit"), "{}", text(&out));
+}
+
+#[test]
+fn a_small_work_is_reviewed_within_a_smaller_limit() {
+    let s = Stand::new("tight");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file("pricey", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#,
+    );
+    let limit = || {
+        let args = fs::read_to_string(s.root.join("look-args")).unwrap();
+        args.split("--max-budget-usd\n").nth(1).unwrap().lines().next().unwrap().to_owned()
+    };
+    let out = text(&s.run(&["run", "--epic", "shop-5"]));
+    assert!(out.contains("истрачен предел $2 для работы такого размера, у следующего будет $10"), "{out}");
+    assert_eq!(limit(), "2");
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("влито в develop"), "{out}");
+    assert_eq!(limit(), "10", "вернув очередь, человек согласился на полный предел");
 }

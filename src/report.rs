@@ -20,6 +20,9 @@ pub struct Report {
     pub changed: Vec<String>,
     pub verified: Vec<String>,
     pub not_verified: Vec<String>,
+    /// Замеченное попутно: сессия его не трогала. У отчётов до 22.12.2026 поля нет.
+    #[serde(default)]
+    pub noticed: Vec<String>,
     /// Пусто у готовой работы.
     pub question: String,
 }
@@ -42,6 +45,7 @@ pub fn parse(text: &str, at: Timestamp) -> Result<Report, String> {
     };
     let [changed, verified, not_verified] = LISTS.map(|name| list(&mut all, name));
     let (changed, verified, not_verified) = (changed?, verified?, not_verified?);
+    let noticed = if all.contains_key("noticed") { list(&mut all, "noticed")? } else { Vec::new() };
     let question = match (status, all.remove("question")) {
         (Status::Ready, None | Some(Value::Null)) => String::new(),
         (Status::Ready, Some(Value::String(s))) if s.trim().is_empty() => String::new(),
@@ -50,9 +54,9 @@ pub fn parse(text: &str, at: Timestamp) -> Result<Report, String> {
         (Status::Question, got) => return Err(wrong("question", "the text of the question", got.as_ref())),
     };
     if let Some(name) = all.keys().next() {
-        return Err(format!("{name}: unknown field; expected only status, {}, question", LISTS.join(", ")));
+        return Err(format!("{name}: unknown field; expected only status, {}, noticed, question", LISTS.join(", ")));
     }
-    Ok(Report { at, status, changed, verified, not_verified, question })
+    Ok(Report { at, status, changed, verified, not_verified, noticed, question })
 }
 
 fn list(all: &mut Map<String, Value>, name: &str) -> Result<Vec<String>, String> {
@@ -93,6 +97,7 @@ impl Report {
             ("Verified", self.verified.clone()),
             ("Not verified", self.not_verified.clone()),
             ("Needs a decision", question.into_iter().collect()),
+            ("Noticed", self.noticed.clone()),
         ];
         let part = |(name, lines): &(&str, Vec<String>)| {
             format!("## {name}\n{}", lines.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"))
@@ -114,6 +119,11 @@ mod tests {
         assert_eq!(ready.text(), "## Changed\n- a");
         let asks = parse(&format!(r#"{{"status":"question",{lists},"question":"синий?"}}"#), at).unwrap();
         assert!(asks.text().ends_with("## Needs a decision\n- синий?"));
+        let more = parse(&format!(r#"{{"status":"ready",{lists},"noticed":["b.rs: старая ошибка"]}}"#), at).unwrap();
+        assert_eq!(more.text(), "## Changed\n- a\n\n## Noticed\n- b.rs: старая ошибка");
+        let mut old = serde_json::to_value(&ready).unwrap();
+        old.as_object_mut().unwrap().remove("noticed");
+        assert_eq!(serde_json::from_value::<Report>(old).unwrap(), ready, "отчёт прежней сборки читается");
         for (text, says) in [
             ("готово".to_owned(), "not JSON"),
             ("[]".to_owned(), "expected a JSON object, got a list"),
@@ -125,6 +135,7 @@ mod tests {
             (format!(r#"{{"status":"question",{lists},"question":" "}}"#), "question: expected the text"),
             (format!(r#"{{"status":"question",{lists}}}"#), "question: expected the text of the question, got nothing"),
             (format!(r#"{{"status":"ready",{lists},"question":"а?"}}"#), "question: expected no question"),
+            (format!(r#"{{"status":"ready",{lists},"noticed":"b"}}"#), "noticed: expected a list of strings"),
             (format!(r#"{{"status":"ready",{lists},"tests":1}}"#), "tests: unknown field"),
         ] {
             let said = parse(&text, at).unwrap_err();

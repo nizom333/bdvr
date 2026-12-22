@@ -73,6 +73,9 @@ pub struct How {
     set_ask: Option<bool>,
     #[serde(default)]
     set_week_limit: Option<u32>,
+    /// То же без файла проекта: что сказал сам человек.
+    #[serde(default)]
+    set_own_week_limit: Option<u32>,
 }
 
 /// Значение ключа из таблицы: ключи здесь свои, неизвестного среди них нет.
@@ -86,6 +89,12 @@ fn parallel(layers: &[Layer]) -> u8 {
 
 fn limit_of_week(layers: &[Layer]) -> u32 {
     value("queue.week_limit", layers).int().unwrap_or(WEEK_LIMIT)
+}
+
+/// Предел, который человек назвал сам, без файла проекта.
+fn own_limit_of_week(files: &[Layer]) -> u32 {
+    let own: Vec<Layer> = files.iter().filter(|l| l.origin() != Origin::Project).cloned().collect();
+    limit_of_week(&own)
 }
 
 /// Каким быть ревью по настройкам `review.*`.
@@ -108,6 +117,7 @@ impl How {
         let set_parallel = Some(parallel(&files));
         let set_ask = Some(value("queue.ask", &files).on());
         let set_week_limit = Some(limit_of_week(&files));
+        let set_own_week_limit = Some(own_limit_of_week(&files));
         let layers: Vec<Layer> = std::iter::once(flags).chain(files).collect();
         let number = |key, otherwise| value(key, &layers).int().unwrap_or(otherwise);
         let text = |key| value(key, &layers).text().map(str::to_owned);
@@ -140,6 +150,7 @@ impl How {
             set_parallel,
             set_ask,
             set_week_limit,
+            set_own_week_limit,
             ..Self::default()
         }
     }
@@ -164,10 +175,15 @@ impl How {
         let was_limit = self.week_limit;
         let now_limit = limit_of_week(files);
         let old_limit = self.set_week_limit.map_or_else(|| seen("queue.week_limit").int(), Some);
-        if old_limit != Some(now_limit) {
+        let now_own = own_limit_of_week(files);
+        let own_changed = self.set_own_week_limit.unwrap_or(WEEK_LIMIT) != now_own;
+        // Одна правка файла проекта не поднимает предел, который строже файлов из-за флага запуска.
+        if old_limit != Some(now_limit)
+            && (own_changed || old_limit == Some(self.week_limit) || now_limit < self.week_limit)
+        {
             self.week_limit = now_limit;
         }
-        self.set_week_limit = Some(now_limit);
+        (self.set_week_limit, self.set_own_week_limit) = (Some(now_limit), Some(now_own));
         self.parallel = flag.unwrap_or(self.parallel);
         (self.set_parallel, self.set_ask) = (Some(now_parallel), Some(now_ask));
         let mut said = Vec::new();

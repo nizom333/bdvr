@@ -74,6 +74,24 @@ fn resume_takes_a_new_week_limit_like_parallel() {
 }
 
 #[test]
+fn a_project_file_never_raises_the_limit_of_a_running_queue() {
+    let project = |n: u32| {
+        let text = format!(r#"{{"queue":{{"week_limit":{n}}}}}"#);
+        vec![settings::layer(Origin::Project, &text).0]
+    };
+    let mut how = How::new(flags(&[("queue.week_limit", Value::Int(10))]), vec![]);
+    how.revise(None, &project(70));
+    assert_eq!(how.week_limit, 10, "флаг строже того, что назвал проект");
+    how.revise(None, &project(5));
+    assert_eq!(how.week_limit, 5, "понизить проект может");
+
+    // Без флага очередь идёт за файлами: проект вправе вернуть то, что сам понизил.
+    let mut how = How::new(flags(&[]), project(50));
+    how.revise(None, &project(70));
+    assert_eq!(how.week_limit, 70);
+}
+
+#[test]
 fn resume_takes_the_review_settings_anew() {
     let mut how = How::new(flags(&[]), file(r#"{"review":{"model":"claude-opus-5-55"}}"#));
     let said = how.revise(None, &file(r#"{"review":{"model":"sonnet","budget":3}}"#));

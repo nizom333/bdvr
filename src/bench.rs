@@ -68,7 +68,9 @@ pub struct Bound {
 pub fn bound(tasks: usize, runs: u32, cap: u32, model: &str) -> Bound {
     let sessions = u32::try_from(tasks).unwrap_or(u32::MAX).saturating_mul(runs);
     let dollars = sessions.saturating_mul(cap);
-    let million = price::micros(model, &Spend { read: 1_000_000, ..Spend::default() }).max(1);
+    let read = Spend { read: 1_000_000, ..Spend::default() };
+    // Модели нет в прайсе — граница по цене неназванной: ноль обещал бы токены без конца.
+    let million = Some(price::micros(model, &read)).filter(|m| *m > 0).unwrap_or_else(|| price::micros("", &read));
     Bound { sessions, dollars, tokens: u64::from(dollars).saturating_mul(1_000_000_000_000) / million }
 }
 

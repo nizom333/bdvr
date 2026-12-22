@@ -113,7 +113,10 @@ fn sees_the_failure_that_cut_the_turn() {
     assert_eq!(halt(&says(1, "m1", &json!({"type": "text", "text": "Работаю"}), 1)), None);
     let weekly = "You've hit your weekly limit · resets 11am (Asia/Tashkent) · out of usage credits";
     let until = Some("2026-12-20T06:00:00Z".parse().unwrap());
-    assert_eq!(halt(&cut(2, "rate_limit", weekly)), Some(Halt { kind: HaltKind::Limit, at: at(2), until }));
+    assert_eq!(
+        halt(&cut(2, "rate_limit", weekly)),
+        Some(Halt { kind: HaltKind::Limit, at: at(2), until, said: weekly.into() })
+    );
     assert_eq!(halt(&result(3, "c1", false)), None, "ход пошёл дальше");
     let slept = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
     assert_eq!(halt(&cut(4, "server_error", slept)).unwrap().kind, HaltKind::Server);

@@ -1090,25 +1090,60 @@ fn effort_follows_the_complexity_unless_named() {
 }
 
 #[test]
+fn models_and_the_rating_come_from_the_settings() {
+    let s = Stand::new("picks");
+    let config = r#"{"models":{"medium":"claude-sonnet-9-1"},"effort":{"medium":"high"},
+        "advisor":{"medium":"fable"},"rate":{"enabled":false}}"#;
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file("home/.config/bdvr/config.json", config);
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    let note = "(без метки сложности, оценка выключена: как средняя)";
+    let line = format!("shop-2: модель claude-sonnet-9-1, усилие high, советник fable {note}\n");
+    assert!(dry.contains(&line), "{dry}");
+    for flag in ["--model\n  claude-sonnet-9-1", "--effort\n  high", "--advisor\n  fable"] {
+        assert!(dry.contains(&format!("  {flag}\n")), "{flag}: {dry}");
+    }
+    let one = text(&s.run(&["run", "--group", "rel", "--dry-run", "--model", "account"]));
+    assert!(one.contains("shop-2: модель аккаунта, ") && !one.contains("  --model\n"), "{one}");
+
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let calls = s.calls();
+    assert!(calls.iter().all(|c| !c.iter().any(|a| a == "--json-schema" && c.contains(&"sonnet".into()))));
+    assert!(!text(&s.run(&["log"])).contains("задачи оценены"));
+    let launch = calls.iter().find(|c| c.iter().any(|a| a == "--bg")).unwrap();
+    assert!(launch.windows(2).any(|w| w == ["--model", "claude-sonnet-9-1"]), "{launch:?}");
+}
+
+#[test]
 fn advisor_goes_to_medium_tasks_is_counted_and_survives_resume() {
     let s = Stand::new("advisor");
     s.file("risky", "");
     s.file("looked", ""); // ревью дефектов не найдёт
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "opus", "--model", "sonnet"]));
-    assert!(dry.contains("  --advisor\n  opus\n") && dry.contains("shop-2: советник opus"), "{dry}");
+    assert!(dry.contains("  --advisor\n  opus\n"), "{dry}");
+    assert!(dry.contains("shop-2: модель sonnet, усилие — после оценки сложности, советник opus\n"), "{dry}");
     let same = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "opus", "--model", "opus"]));
-    assert!(!same.contains("--advisor") && same.contains("shop-2: без советника"), "{same}");
+    assert!(
+        !same.contains("--advisor")
+            && same.contains("shop-2: модель opus, усилие — после оценки сложности, без советника"),
+        "{same}"
+    );
     let unrated = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "auto"]));
-    assert!(unrated.contains("shop-2: советник — после оценки сложности"), "{unrated}");
-    assert!(!text(&s.run(&["run", "--group", "rel", "--dry-run"])).contains("советник"), "без флага — off");
+    assert!(unrated.contains("советник — после оценки сложности"), "{unrated}");
+    let plain = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(!plain.contains("  --advisor\n") && plain.contains("без советника"), "без флага — off: {plain}");
     // Уровень задач без метки ещё не известен: не обещаем ни советника, ни его отсутствия.
     for extra in [&["--advisor", "auto", "--model", "sonnet"][..], &["--advisor", "opus"]] {
         let dry = text(&s.run(&[&["run", "--group", "rel", "--dry-run"][..], extra].concat()));
-        assert!(dry.contains("shop-2: советник — после оценки сложности"), "{extra:?}: {dry}");
+        assert!(dry.contains("советник — после оценки сложности"), "{extra:?}: {dry}");
         assert!(!dry.contains("  --advisor\n"), "{extra:?}: {dry}");
     }
     let never = text(&s.run(&["run", "--group", "rel", "--dry-run", "--advisor", "auto", "--model", "opus"]));
-    assert!(never.contains("shop-2: без советника"), "при любой оценке: {never}");
+    assert!(
+        never.contains("shop-2: модель opus, усилие — после оценки сложности, без советника"),
+        "при любой оценке: {never}"
+    );
 
     let out = s.run(&["run", "--group", "rel", "--advisor", "auto", "--ask"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));

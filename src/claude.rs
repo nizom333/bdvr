@@ -23,7 +23,7 @@ use crate::price;
 use crate::proc::{self, Cmd};
 use crate::stop;
 use crate::words;
-use crate::{accept, light};
+use crate::{accept, light, rate};
 
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 const EFFORT_VAR: &str = "CLAUDE_CODE_EFFORT_LEVEL";
@@ -428,17 +428,11 @@ impl Claude {
 
     /// Спрашивает модель о проекте, давая только читать.
     pub fn ask(&self, q: &Question) -> Result<Reply> {
-        let mut cmd = self.quick(&[
-            "--model",
-            q.model,
-            "--effort",
-            q.effort,
-            "--tools",
-            "Read,Grep,Glob",
-            "--json-schema",
-            q.schema,
-        ]);
+        let mut cmd = self.quick(&["--effort", q.effort, "--tools", "Read,Grep,Glob", "--json-schema", q.schema]);
         cmd.timeout = ASK_TIME;
+        if q.model != rate::ACCOUNT {
+            cmd.args.extend(["--model".to_owned(), q.model.to_owned()]);
+        }
         if let Some((copy, budget)) = q.stranger {
             // Настройки копии мог поменять агент, а они запускают программы: берём только личные.
             cmd.args.extend(["--setting-sources", "user", "--max-budget-usd", budget].map(String::from));

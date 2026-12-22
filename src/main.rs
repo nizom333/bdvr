@@ -39,7 +39,7 @@ use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::proc;
-use bdvr::rate::{self, Level, Rated};
+use bdvr::rate::{self, Level, Picks, Rated};
 use bdvr::report::{self, Report};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
@@ -1583,15 +1583,6 @@ fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result
     Ok(told)
 }
 
-/// Уровень усилия задачи; `None` — сложность ещё не известна.
-fn effort(asked: Option<&str>, level: Option<Level>) -> Option<&str> {
-    match asked {
-        None | Some("auto") => level.map(Level::effort),
-        Some("model") => None,
-        named => named,
-    }
-}
-
 /// Руки проверки, которая идёт в своём потоке.
 struct Hands {
     claude: Claude,
@@ -1791,12 +1782,14 @@ struct Real {
     rule: String,
     /// Модель, которую назвал человек.
     model: Option<String>,
-    /// `run --effort`: уровень всех сессий; `auto` и ничего — по сложности.
+    /// `run --effort`: уровень всех сессий; `None` — по настройкам уровней.
     effort: Option<String>,
-    /// `run --advisor`; `None` и после отказа Claude Code.
+    /// `run --advisor`; после отказа Claude Code — `off`.
     advisor: Option<String>,
-    /// Claude Code уже ответил, что советника принимает.
-    advisor_taken: bool,
+    /// Советники, о которых Claude Code уже ответил, что принимает.
+    advisors_taken: HashSet<String>,
+    /// Настройки выбора по сложности.
+    picks: Picks,
     /// Оценить сложность не вышло: второй раз не спрашиваем.
     unrated: bool,
     /// Оценки, полученные после последнего чтения задач: в прочитанном меток ещё нет.
@@ -1870,7 +1863,8 @@ impl Real {
             model: how.model.clone(),
             effort: how.effort.clone(),
             advisor: how.advisor.clone(),
-            advisor_taken: false,
+            advisors_taken: HashSet::new(),
+            picks: how.picks.clone(),
             unrated: false,
             rated: HashMap::new(),
             journals: HashMap::new(),
@@ -2171,13 +2165,9 @@ impl Real {
         self.board.note::<String>(&rate::risk_note(issue)).ok().flatten().is_some_and(|risk| risk != "low")
     }
 
-    /// Советник, с которым задачу запустят; `None` — это решит оценка сложности.
-    fn foreseen(&self, is: &Issue) -> Option<Option<&str>> {
-        match Level::of(is) {
-            Some(level) => Some(rate::advisor(self.advisor.as_deref(), Some(level), self.model(is).as_deref())),
-            None if self.advisor.is_none() => Some(None),
-            None => rate::advisor_unrated(self.advisor.as_deref(), self.model.as_deref()),
-        }
+    /// Что названо при запуске для всех задач сразу.
+    fn asked(&self) -> rate::Asked<'_> {
+        rate::Asked { model: self.model.as_deref(), effort: self.effort.as_deref(), advisor: self.advisor.as_deref() }
     }
 
     /// Первое сообщение сессии. Свой скилл получает и файлы, если задача их не называет; чужой
@@ -2218,7 +2208,7 @@ impl Real {
         let question = Question {
             prompt: rate::prompt(&tasks),
             schema: rate::SCHEMA,
-            model: rate::MODEL,
+            model: &self.picks.rater,
             effort: rate::EFFORT,
             stranger: None,
         };
@@ -2245,7 +2235,7 @@ impl Real {
 
     /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
     fn start(&mut self, is: &Issue, level: Option<Level>, why: Option<&str>) -> Result<String> {
-        let model = self.model.clone().or_else(|| level.map(|l| l.model().to_owned()));
+        let model = self.picks.model(self.model.as_deref(), level).map(str::to_owned);
         if let Some(work) = &self.work {
             work.start(&is.id).context("рабочая копия задачи не создана")?;
         }
@@ -2253,7 +2243,7 @@ impl Real {
         // Копия уже есть: файлы для сообщения берутся из неё, а не из папки человека.
         let prompt = self.prompt(is);
         let prompt = why.map_or(prompt.clone(), |why| format!("{prompt}\n\n{why}"));
-        let effort = effort(self.effort.as_deref(), level).map(str::to_owned);
+        let effort = self.picks.effort(self.effort.as_deref(), level).map(str::to_owned);
         // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
         // могла поправить прежняя сессия.
         if self.sealed(&is.id)?.is_none() {
@@ -2267,14 +2257,16 @@ impl Real {
             let prints = if self.work.is_some() { Some(prints?) } else { prints.ok() };
             self.board.put(&git_note(&is.id), &prints)?;
         }
-        let mut advisor = rate::advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
-        if let Some(asked) = advisor.as_deref().filter(|_| !self.advisor_taken) {
-            match self.claude.refuses_advisor(asked)? {
+        let mut advisor = self.picks.advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
+        if let Some(asked) = advisor.clone().filter(|a| !self.advisors_taken.contains(a)) {
+            match self.claude.refuses_advisor(&asked)? {
                 Some(why) => {
                     self.say(Some(&is.id), &words::no_advisor(&why));
-                    (self.advisor, advisor) = (None, None);
+                    (self.advisor, advisor) = (Some("off".to_owned()), None);
                 }
-                None => self.advisor_taken = true,
+                None => {
+                    self.advisors_taken.insert(asked);
+                }
             }
         }
         self.claude.launch(is, &prompt, &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
@@ -2300,10 +2292,9 @@ impl Real {
             }
             return Ok(ExitCode::from(WAITS));
         };
-        let effort = effort(self.effort.as_deref(), Level::of(is));
-        let model = self.model(is);
-        let advisor = self.foreseen(is).flatten();
-        let cmd = self.claude.launch_cmd(is, &self.prompt(is), &self.rule, model.as_deref(), effort, advisor)?;
+        let plan = self.picks.plan(self.asked(), Level::of(is));
+        let [model, effort, advisor] = [plan.model, plan.effort, plan.advisor].map(Option::flatten);
+        let cmd = self.claude.launch_cmd(is, &self.prompt(is), &self.rule, model, effort, advisor)?;
         println!("{}", cmd.program);
         for a in &cmd.args {
             println!("  {a}");
@@ -2313,10 +2304,9 @@ impl Real {
             println!("{}", words::attached(&attached));
         }
         println!("{}", words::passed(&environ::passed(&cmd.command())));
-        if self.advisor.as_deref().is_some_and(|a| a != "off") {
-            for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {
-                println!("{}", words::advised(&is.id, self.foreseen(is)));
-            }
+        for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {
+            let unrated = !self.picks.rating && Level::of(is).is_none();
+            println!("{}", words::planned(&is.id, self.picks.plan(self.asked(), Level::of(is)), unrated));
         }
         Ok(ExitCode::SUCCESS)
     }
@@ -2352,7 +2342,7 @@ impl World for Real {
         if let Some(rated) = self.rated.remove(&is.id) {
             level = level.or(Some(rated.level));
             risky |= rated.risky;
-        } else if level.is_none() && !self.unrated {
+        } else if level.is_none() && !self.unrated && self.picks.rating {
             match self.rate(&is.id) {
                 Ok(rated) => {
                     level = Some(rated.level);
@@ -2365,7 +2355,7 @@ impl World for Real {
             }
         }
         // Оценить не вышло — считаем обычной, а не отдаём модели аккаунта, которая бывает самой дорогой.
-        if self.unrated {
+        if self.unrated || !self.picks.rating {
             level = level.or(Some(Level::Medium));
         }
         // Записанное только растёт, даже у открытой заново: метки мог поменять агент.
@@ -2499,7 +2489,7 @@ impl World for Real {
     }
 
     fn model(&self, is: &Issue) -> Option<String> {
-        self.model.clone().or_else(|| Level::of(is).map(|l| l.model().to_owned()))
+        self.picks.model(self.model.as_deref(), self.picks.level(is)).map(str::to_owned)
     }
 
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {

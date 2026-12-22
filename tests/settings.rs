@@ -16,6 +16,9 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 fn an_untouched_setting_keeps_todays_behaviour() {
     let keys = "parallel ask cap cap_tokens budget day_budget pace prompt effort base min_free fresh_above quiet";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
+    let by_level =
+        ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
+    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(["rate.enabled".into(), "rate.model".into()]).collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));

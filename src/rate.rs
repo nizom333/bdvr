@@ -159,25 +159,106 @@ pub fn parse(answer: Value, asked: &[&Issue]) -> Result<BTreeMap<String, Rated>>
     Ok(answer.tasks.into_iter().filter(|t| asked.iter().any(|is| is.id == t.id)).map(|t| (t.id, t.rated)).collect())
 }
 
-/// Советник сессии по `run --advisor`: `off`, `auto` или имя модели. `auto` — только средней
-/// задаче: простая и без него справится, а сложную и так ведёт opus. Своя же модель не советник.
-pub fn advisor<'a>(asked: Option<&'a str>, level: Option<Level>, model: Option<&str>) -> Option<&'a str> {
-    let advisor = match asked? {
-        "off" => return None,
-        "auto" => (level? == Level::Medium).then_some("opus")?,
-        name => name,
-    };
-    // Имя семейства («opus») и полное («claude-opus-5-5») — одна модель, с какой бы стороны ни
-    // стояло короткое.
-    let covers = |short: &str, full: &str| full == short || full.starts_with(&format!("claude-{short}-"));
-    (!model.is_some_and(|own| covers(advisor, own) || covers(own, advisor))).then_some(advisor)
+/// Модель аккаунта: сессии её не называют.
+pub const ACCOUNT: &str = "account";
+/// Настройка советника «без него».
+pub const NONE: &str = "none";
+/// Настройка усилия «уровень самой модели».
+pub const BY_MODEL: &str = "model";
+
+/// Настройки выбора по сложности (`models.*`, `effort.*`, `advisor.*`, `rate.*`); по три значения —
+/// простой, средней и сложной задаче.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picks {
+    pub models: [String; 3],
+    pub effort: [String; 3],
+    pub advisor: [String; 3],
+    /// Оценивать ли задачи без метки сложности.
+    pub rating: bool,
+    /// Модель оценщика.
+    pub rater: String,
 }
 
-/// Советник задачи без метки сложности: уровень ей даст оценка при запуске. `model` — из
-/// `run --model`, без него модель тоже выберет уровень. `None` — зависит от оценки.
-pub fn advisor_unrated<'a>(asked: Option<&'a str>, model: Option<&str>) -> Option<Option<&'a str>> {
-    let [first, rest @ ..] = Level::ALL.map(|l| advisor(asked, Some(l), Some(model.unwrap_or(l.model()))));
-    rest.iter().all(|a| *a == first).then_some(first)
+impl Default for Picks {
+    fn default() -> Self {
+        Self {
+            models: Level::ALL.map(|l| l.model().to_owned()),
+            effort: Level::ALL.map(|l| l.effort().to_owned()),
+            advisor: Level::ALL.map(|_| NONE.to_owned()),
+            rating: true,
+            rater: MODEL.to_owned(),
+        }
+    }
+}
+
+/// Что названо при запуске для всех задач сразу: оно важнее настроек уровней.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asked<'a> {
+    pub model: Option<&'a str>,
+    /// `run --effort`; `None` — по `effort.*`, `auto` — встроенное по сложности.
+    pub effort: Option<&'a str>,
+    pub advisor: Option<&'a str>,
+}
+
+/// С чем пойдёт сессия задачи. Внешний `None` — решит оценка сложности, внутренний — флага не будет.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan<'a> {
+    pub model: Option<Option<&'a str>>,
+    pub effort: Option<Option<&'a str>>,
+    pub advisor: Option<Option<&'a str>>,
+}
+
+impl Picks {
+    /// Уровень, с которым задачу запустят: без оценщика задача без метки — средняя.
+    pub fn level(&self, is: &Issue) -> Option<Level> {
+        Level::of(is).or((!self.rating).then_some(Level::Medium))
+    }
+
+    pub fn model<'a>(&'a self, asked: Option<&'a str>, level: Option<Level>) -> Option<&'a str> {
+        asked.or_else(|| level.map(|l| &*self.models[l as usize])).filter(|m| *m != ACCOUNT)
+    }
+
+    pub fn effort<'a>(&'a self, asked: Option<&'a str>, level: Option<Level>) -> Option<&'a str> {
+        let named = match asked {
+            None => level.map(|l| &*self.effort[l as usize]),
+            Some("auto") => level.map(Level::effort),
+            named => named,
+        };
+        named.filter(|e| *e != BY_MODEL)
+    }
+
+    /// Советник: `run --advisor` (`off`, `auto` или имя модели), без него — `advisor.*`. `auto` —
+    /// только средней задаче: простая и без него справится, а сложную и так ведёт opus. Своя же
+    /// модель не советник.
+    pub fn advisor<'a>(&'a self, asked: Option<&'a str>, level: Option<Level>, model: Option<&str>) -> Option<&'a str> {
+        let advisor = match asked.or_else(|| level.map(|l| &*self.advisor[l as usize]))? {
+            "off" | NONE => return None,
+            "auto" => (level? == Level::Medium).then_some("opus")?,
+            name => name,
+        };
+        // Имя семейства («opus») и полное («claude-opus-5-5») — одна модель, с какой бы стороны ни
+        // стояло короткое.
+        let covers = |short: &str, full: &str| full == short || full.starts_with(&format!("claude-{short}-"));
+        (!model.is_some_and(|own| covers(advisor, own) || covers(own, advisor))).then_some(advisor)
+    }
+
+    /// Всё о сессии задачи уровня `level`; без уровня известно то, что при любой оценке одинаково.
+    pub fn plan<'a>(&'a self, asked: Asked<'a>, level: Option<Level>) -> Plan<'a> {
+        let at = |level| {
+            let model = self.model(asked.model, Some(level));
+            (model, self.effort(asked.effort, Some(level)), self.advisor(asked.advisor, Some(level), model))
+        };
+        if let Some(level) = level.or((!self.rating).then_some(Level::Medium)) {
+            let (model, effort, advisor) = at(level);
+            return Plan { model: Some(model), effort: Some(effort), advisor: Some(advisor) };
+        }
+        let all = Level::ALL.map(at);
+        fn same<T: PartialEq + Copy>(v: [T; 3]) -> Option<T> {
+            (v[0] == v[1] && v[1] == v[2]).then_some(v[0])
+        }
+        Plan { model: same(all.map(|a| a.0)), effort: same(all.map(|a| a.1)), advisor: same(all.map(|a| a.2)) }
+    }
 }
 
 #[cfg(test)]
@@ -188,14 +269,14 @@ mod tests {
 
     #[test]
     fn a_model_is_not_advised_by_itself_under_either_name() {
-        let hard = Some(Level::Hard);
+        let (picks, hard) = (Picks::default(), Some(Level::Hard));
         for (asked, own) in [("claude-opus-5-5", "opus"), ("opus", "claude-opus-5-5"), ("opus", "opus")] {
-            assert_eq!(advisor(Some(asked), hard, Some(own)), None, "{asked} для {own}");
+            assert_eq!(picks.advisor(Some(asked), hard, Some(own)), None, "{asked} для {own}");
         }
-        assert_eq!(advisor(Some("claude-opus-5-5"), hard, Some("claude-opus-5-5")), None);
+        assert_eq!(picks.advisor(Some("claude-opus-5-5"), hard, Some("claude-opus-5-5")), None);
         // Два полных имени разных версий — разные модели.
         for (asked, own) in [("claude-opus-5-5", "claude-opus-4-8"), ("claude-opus-5-5", "sonnet")] {
-            assert_eq!(advisor(Some(asked), hard, Some(own)), Some(asked), "{asked} для {own}");
+            assert_eq!(picks.advisor(Some(asked), hard, Some(own)), Some(asked), "{asked} для {own}");
         }
     }
 

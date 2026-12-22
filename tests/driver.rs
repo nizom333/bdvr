@@ -37,6 +37,8 @@ enum Plan {
     Questions,
     /// На первом ходу упирается в лимит, который сбросится через три часа.
     Limited,
+    /// Claude Code отказывает на первом же ходу: такой модели нет.
+    Refused,
     /// Пишет одну запись и молчит.
     Hangs,
     /// Говорит READY и кончает ход, а список Claude Code так и держит её занятой.
@@ -183,7 +185,7 @@ impl Fake {
                 Plan::Closes => true,
                 Plan::ClosesWhenWoken => self.wakes > 0,
                 Plan::ClosesAfterRetry => self.wakes > MAX_NUDGES as usize,
-                Plan::NeverCloses | Plan::Ready | Plan::ReadyBusy => false,
+                Plan::NeverCloses | Plan::Ready | Plan::ReadyBusy | Plan::Refused => false,
                 Plan::Asks => age >= SignedDuration::from_mins(5),
                 Plan::Questions => self.words.iter().any(|w| matches!(w, Words::Answer(_) | Words::Hint)),
                 Plan::Limited => self.words.contains(&Words::Halted),
@@ -230,13 +232,28 @@ impl Fake {
                 Plan::Asks => (agent.state, agent.waiting_for) = ("blocked".into(), "permission prompt".into()),
                 Plan::Limited => {
                     let until = Some(self.now + SignedDuration::from_hours(3));
-                    let halt = Halt { kind: HaltKind::Limit, at: self.now, until };
+                    let halt = Halt { kind: HaltKind::Limit, at: self.now, until, said: String::new() };
                     let cut = Pulse {
                         last: self.now,
                         halt: Some(halt),
                         micros: 0,
                         tokens: 0,
                         context: 157_000,
+                        ready: false,
+                        ended: false,
+                        told: None,
+                    };
+                    self.pulses.entry(agent.id.clone()).or_insert(cut);
+                }
+                Plan::Refused => {
+                    let said = "There's an issue with the selected model (glm-x).".into();
+                    let halt = Halt { kind: HaltKind::Access, at: self.now, until: None, said };
+                    let cut = Pulse {
+                        last: self.now,
+                        halt: Some(halt),
+                        micros: 0,
+                        tokens: 0,
+                        context: 0,
                         ready: false,
                         ended: false,
                         told: None,
@@ -657,6 +674,15 @@ fn night_goes_on_after_the_limit_resets() {
     assert_eq!((out, q.done), (Outcome::Finished, vec!["t-0".to_owned(), "t-1".into()]));
     assert_eq!((w.launches, w.words), (2, vec![Words::Halted]));
     assert!(w.now > "2026-12-19T15:00:00Z".parse().unwrap());
+}
+
+#[test]
+fn what_claude_code_said_about_a_refused_model_reaches_the_feed() {
+    let mut w = Fake::new(&[Plan::Refused]);
+    w.demands = vec![(3600, Demand::Stop)];
+    w.run(1);
+    let want = "t-0 Claude Code ответил: There's an issue with the selected model (glm-x).";
+    assert_eq!(w.said.iter().filter(|s| *s == want).count(), 1, "{:?}", w.said);
 }
 
 #[test]

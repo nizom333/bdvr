@@ -115,6 +115,8 @@ pub struct Halt {
     pub at: Timestamp,
     /// Лимит: когда сбросится, если сказано.
     pub until: Option<Timestamp>,
+    /// Что сказал сам Claude Code.
+    pub said: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -702,7 +704,7 @@ fn halt(r: &Value, at: Timestamp) -> Halt {
     };
     let text = r["message"]["content"][0]["text"].as_str().unwrap_or_default();
     let until = text.split_once("resets ").filter(|_| kind == HaltKind::Limit).and_then(|(_, t)| pace::reset(t, at));
-    Halt { kind, at, until }
+    Halt { kind, at, until, said: text.to_owned() }
 }
 
 /// Файлы сессии: ушедшая в другую папку продолжает журнал там, субагенты пишут рядом.

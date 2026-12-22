@@ -157,6 +157,7 @@ fn read_board(
     let today = now.to_zoned_datetime(TimeZone::system()).start_of_day()?.timestamp();
     let (queue, running) = (board.queue()?, board.running());
     let how = board.note(how::KEY)?;
+    let settled = bdvr::how::How::new(bdvr::settings::Layer::flags([]), config::layers(&claude.home).0);
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
@@ -189,7 +190,7 @@ fn read_board(
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
-    s.reports = reports;
+    (s.reports, s.settled) = (reports, settled);
     Ok(())
 }
 

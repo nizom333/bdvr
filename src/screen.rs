@@ -54,6 +54,8 @@ pub struct Shot {
     pub queue: Option<Queue>,
     /// С чем запущена очередь.
     pub how: Option<How>,
+    /// С чем пошла бы очередь, запущенная сейчас без флагов.
+    pub settled: How,
     /// Очередь кто-то ведёт.
     pub running: bool,
     /// `None` — задачи ещё не прочитаны.
@@ -765,6 +767,13 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
     if let Some(said) = words::sizing(is) {
         out.push(Line::from(capital(&said).fg(Color::Yellow)));
     }
+    if !is.closed() && is.issue_type != "epic" {
+        // Идущая очередь помнит, с чем её запустили; без неё — настройки.
+        let how = shot.how.as_ref().filter(|_| shot.queue.is_some()).unwrap_or(&shot.settled);
+        let asked =
+            rate::Asked { model: how.model.as_deref(), effort: how.effort.as_deref(), advisor: how.advisor.as_deref() };
+        out.push(Line::from(format!("  {}", words::plan_line(how.picks.plan(asked, Level::of(is))))).dim());
+    }
     let mut queue = Vec::new();
     if let Some(q) = &shot.queue {
         let said = if q.job(id).is_some() {
@@ -969,7 +978,7 @@ fn facts(shot: &Shot, row: &Row, handed: bool) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(j) = shot.journal(&row.issue) {
         let spend = j.spend();
-        out.push(format!("${:.2}", dollars(spend.micros)));
+        out.extend((!words::unpriced(&spend)).then(|| format!("${:.2}", dollars(spend.micros))));
         out.extend((spend != Spend::default()).then(|| words::volume(&spend)));
         out.push(format!("вызовов {}", j.calls().len()));
         if j.failed() > 0 {
@@ -993,7 +1002,7 @@ fn facts(shot: &Shot, row: &Row, handed: bool) -> Vec<String> {
     if let Some(last) = runs.iter().rfind(|r| !r.side()) {
         let mut spend = Spend::default();
         runs.iter().for_each(|r| spend += r.total.spend);
-        out.push(format!("${:.2}", dollars(spend.micros)));
+        out.extend((!words::unpriced(&spend)).then(|| format!("${:.2}", dollars(spend.micros))));
         out.extend((spend.input + spend.output + spend.written + spend.read > 0).then(|| words::volume(&spend)));
         out.push(format!("вызовов {}", runs.iter().map(|r| r.total.calls).sum::<usize>()));
         out.push(short(&last.total.model));

@@ -728,6 +728,11 @@ impl Eyes {
                 continue;
             }
             world.say(Some(&p.issue), &words::parked(p));
+            // Отказ изнутри сессии — например, нет такой модели — без его слов не понять.
+            let halt = p.session.as_ref().and_then(|s| self.pulses.get(s)?.halt.as_ref());
+            if let Some(halt) = halt.filter(|h| p.why == Why::NoAccess && !h.said.is_empty()) {
+                world.say(Some(&p.issue), &words::claude_said(&halt.said));
+            }
             if let Some(session) = p.session.as_ref().filter(|_| !p.why.open())
                 && let Err(e) = world.retire(session)
             {

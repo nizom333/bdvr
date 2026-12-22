@@ -6,7 +6,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
-use crate::settings::{self, CAP, CAP_TOKENS, Layer, MIN_FREE, Value};
+use crate::rate::Picks;
+use crate::settings::{self, CAP, CAP_TOKENS, Layer, MIN_FREE, Origin, Value};
 use crate::words;
 
 /// Запись о запуске на доске.
@@ -30,11 +31,13 @@ pub struct How {
     pub ask: bool,
     pub prompt: String,
     pub model: Option<String>,
-    /// `None` и `auto` — по сложности задачи, `model` — уровень самой модели.
+    /// `None` — по `effort.*`, `auto` — встроенное по сложности, `model` — уровень самой модели.
     #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
     pub advisor: Option<String>,
+    #[serde(default)]
+    pub picks: Picks,
     pub branch: Option<String>,
     #[serde(default)]
     pub base: Option<String>,
@@ -79,11 +82,23 @@ impl How {
         let layers: Vec<Layer> = std::iter::once(flags).chain(files).collect();
         let number = |key, otherwise| value(key, &layers).int().unwrap_or(otherwise);
         let text = |key| value(key, &layers).text().map(str::to_owned);
+        let word = |key: &str| value(key, &layers).text().unwrap_or_default().to_owned();
+        let by_level = |section: &str| ["simple", "medium", "hard"].map(|level| word(&format!("{section}.{level}")));
+        // `auto` из файла и по умолчанию — это «по настройкам уровней»; названное флагом — как есть.
+        let flagged = settings::find("queue.effort").is_ok_and(|e| settings::resolve(e, &layers).1 == Origin::Flag);
+        let effort = text("queue.effort").filter(|e| flagged || e != "auto");
         Self {
             parallel: parallel(&layers),
             ask: value("queue.ask", &layers).on(),
             prompt: text("queue.prompt").unwrap_or_default(),
-            effort: text("queue.effort"),
+            effort,
+            picks: Picks {
+                models: by_level("models"),
+                effort: by_level("effort"),
+                advisor: by_level("advisor"),
+                rating: value("rate.enabled", &layers).on(),
+                rater: word("rate.model"),
+            },
             base: text("queue.base"),
             pace: value("queue.pace", &layers).on(),
             cap: number("queue.cap", CAP),

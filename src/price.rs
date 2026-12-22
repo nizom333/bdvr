@@ -33,6 +33,10 @@ pub fn micros(model: &str, s: &Spend) -> u64 {
 
 /// Цена одного запроса по видам токенов.
 pub fn paid(model: &str, s: &Spend) -> Paid {
+    // Чужое имя без семейства — цены не угадать: ноль, а на экране только токены (`words::unpriced`).
+    if !model.is_empty() && !model.starts_with('<') && names(model).next().is_none() {
+        return Paid::default();
+    }
     let known =
         names(model).find_map(|n| PRICES.iter().find(|(name, ..)| *name == n)).map(|&(_, input, read)| (input, read));
     let (input, read) = known.unwrap_or_else(|| match model.contains("haiku") {

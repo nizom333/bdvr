@@ -421,6 +421,7 @@ fn all_tasks_are_seen_as_a_tree_with_reasons() {
     assert!(screen.contains("▶ 1.1 P1 █!"), "сложность и риск значками: {screen}");
     assert!(screen.contains("Готова: очередь её возьмёт · P1 · hard · рискованная"), "{screen}");
     assert!(screen.contains("$1.25 по прайсу API · приёмочных проверок: 2"), "{screen}");
+    assert!(screen.contains("модель opus, усилие medium, без советника"), "{screen}");
     assert!(screen.contains("блокирует   p-1.2"), "{screen}");
     assert!(screen.contains("Критерии приёмки") && screen.contains("1. total считается"), "{screen}");
     assert!(screen.contains("Комментарии · 1") && screen.contains("какая валюта"), "{screen}");

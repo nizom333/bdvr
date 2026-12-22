@@ -6,11 +6,15 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value as Json};
 
-use crate::words;
+use crate::{rate, words};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Queue,
+    Models,
+    Effort,
+    Advisor,
+    Rate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +33,10 @@ pub enum Kind {
     Branch,
     /// Одно из перечисленных слов.
     Choice(&'static [&'static str]),
+    /// Семейство, `account` или полное имя модели.
+    Model,
+    /// `none` или модель.
+    Advisor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +81,9 @@ pub const MIN_FREE: u32 = 5;
 
 /// Уровни усилия сессий: `model` — уровень самой модели, `auto` — по сложности задачи.
 pub const EFFORTS: &[&str] = &["model", "auto", "low", "medium", "high", "xhigh", "max"];
+
+/// Усилие сессий одного уровня сложности: `model` — уровень самой модели.
+pub const LEVEL_EFFORTS: &[&str] = &["model", "low", "medium", "high", "xhigh", "max"];
 
 /// Откуда значение.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +148,67 @@ pub const TABLE: &[Entry] = &[
         default: Value::Unset,
     },
     Entry { key: "queue.quiet", section: Section::Queue, kind: Kind::Bool, default: Value::Bool(false) },
+    Entry {
+        key: "models.simple",
+        section: Section::Models,
+        kind: Kind::Model,
+        default: Value::Text(Cow::Borrowed("haiku")),
+    },
+    Entry {
+        key: "models.medium",
+        section: Section::Models,
+        kind: Kind::Model,
+        default: Value::Text(Cow::Borrowed("sonnet")),
+    },
+    Entry {
+        key: "models.hard",
+        section: Section::Models,
+        kind: Kind::Model,
+        default: Value::Text(Cow::Borrowed("opus")),
+    },
+    Entry {
+        key: "effort.simple",
+        section: Section::Effort,
+        kind: Kind::Choice(LEVEL_EFFORTS),
+        default: Value::Text(Cow::Borrowed("low")),
+    },
+    Entry {
+        key: "effort.medium",
+        section: Section::Effort,
+        kind: Kind::Choice(LEVEL_EFFORTS),
+        default: Value::Text(Cow::Borrowed("medium")),
+    },
+    Entry {
+        key: "effort.hard",
+        section: Section::Effort,
+        kind: Kind::Choice(LEVEL_EFFORTS),
+        default: Value::Text(Cow::Borrowed("medium")),
+    },
+    Entry {
+        key: "advisor.simple",
+        section: Section::Advisor,
+        kind: Kind::Advisor,
+        default: Value::Text(Cow::Borrowed("none")),
+    },
+    Entry {
+        key: "advisor.medium",
+        section: Section::Advisor,
+        kind: Kind::Advisor,
+        default: Value::Text(Cow::Borrowed("none")),
+    },
+    Entry {
+        key: "advisor.hard",
+        section: Section::Advisor,
+        kind: Kind::Advisor,
+        default: Value::Text(Cow::Borrowed("none")),
+    },
+    Entry { key: "rate.enabled", section: Section::Rate, kind: Kind::Bool, default: Value::Bool(true) },
+    Entry {
+        key: "rate.model",
+        section: Section::Rate,
+        kind: Kind::Model,
+        default: Value::Text(Cow::Borrowed("sonnet")),
+    },
 ];
 
 /// Настройка по ключу; отказ называет все ключи.
@@ -157,7 +229,9 @@ impl Entry {
                 _ => None,
             },
             Kind::Int { .. } | Kind::Dollars => text.parse().ok().map(Value::Int),
-            Kind::Prompt | Kind::Branch | Kind::Choice(_) => Some(Value::Text(Cow::Owned(text.to_owned()))),
+            Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
+                Some(Value::Text(Cow::Owned(text.to_owned())))
+            }
         };
         value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
     }
@@ -167,7 +241,7 @@ impl Entry {
         let value = match self.kind {
             Kind::Bool => json.as_bool().map(Value::Bool),
             Kind::Int { .. } | Kind::Dollars => json.as_u64().and_then(|n| n.try_into().ok()).map(Value::Int),
-            Kind::Prompt | Kind::Branch | Kind::Choice(_) => {
+            Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 json.as_str().map(|t| Value::Text(Cow::Owned(t.to_owned())))
             }
         };
@@ -182,9 +256,17 @@ impl Entry {
             (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
+            (Kind::Model, Value::Text(t)) => names_model(t) && t != rate::NONE,
+            (Kind::Advisor, Value::Text(t)) => names_model(t) && t != rate::ACCOUNT,
             _ => false,
         }
     }
+}
+
+/// Полное имя модели проверить нечем — ошибку назовёт Claude Code. Здесь только то, что точно не имя:
+/// пробелы, управляющие знаки и то, что сошло бы за флаг.
+fn names_model(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with('-') && !text.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Что назвал один источник.

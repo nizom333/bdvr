@@ -14,7 +14,7 @@ use crate::flaky;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
 use crate::model::Issue;
-use crate::rate::{self, Level};
+use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
 use crate::study::{Cause, Edited, Part, Turn};
@@ -751,7 +751,9 @@ pub fn study(t: &Total) -> Vec<String> {
             return format!("запросов {}, {} ({})", p.requests, money(p.micros), share(p.micros, t.spend.micros));
         }
         let share = share(p.tokens, t.spend.tokens());
-        format!("запросов {}, {} токенов, {share} ({})", p.requests, tokens(p.tokens), money(p.micros))
+        // Ноль — модели нет в прайсе.
+        let price = if p.micros == 0 { String::new() } else { format!(" ({})", money(p.micros)) };
+        format!("запросов {}, {} токенов, {share}{price}", p.requests, tokens(p.tokens))
     };
     let mut out = vec![format!("всего: {}", part(&s.all))];
     out.push(match &s.reading {
@@ -920,9 +922,16 @@ pub fn lasted(time: SignedDuration) -> String {
 pub fn amount(s: &Spend) -> String {
     if s.tokens() == 0 {
         money(s.micros)
+    } else if unpriced(s) {
+        format!("{} токенов", tokens(s.tokens()))
     } else {
         format!("{} токенов ({})", tokens(s.tokens()), money(s.micros))
     }
+}
+
+/// Токены есть, а цены нет: модели нет в прайсе. «$0» сказало бы, что сессия бесплатна.
+pub fn unpriced(s: &Spend) -> bool {
+    s.micros == 0 && s.tokens() > 0
 }
 
 /// Расход задачи одной строкой: сначала токены, цена в конце.
@@ -953,7 +962,7 @@ fn total(sum: &Sum) -> String {
     if sum.requests > 0 {
         out.push(format!("запросов {}", sum.requests));
     }
-    out.push(format!("по прайсу API {}", money(s.micros)));
+    out.extend((!unpriced(s)).then(|| format!("по прайсу API {}", money(s.micros))));
     out.join(" · ")
 }
 
@@ -1172,7 +1181,8 @@ pub fn row(name: &str, time: Option<SignedDuration>, going: bool, sum: &Sum, mod
     }
     let count = if sum.spend.tokens() == 0 { dash() } else { tokens(sum.spend.tokens()) };
     let requests = if sum.requests == 0 { dash() } else { sum.requests.to_string() };
-    columns([name, &time, &count, &requests, model, &money(sum.spend.micros)])
+    let price = if unpriced(&sum.spend) { dash() } else { money(sum.spend.micros) };
+    columns([name, &time, &count, &requests, model, &price])
 }
 
 fn columns([name, time, tokens, requests, model, money]: [&str; 6]) -> String {
@@ -1246,18 +1256,42 @@ pub fn dollars(micros: u64) -> f64 {
     micros as f64 / 1e6
 }
 
+/// Слова Claude Code, на которых оборвалась сессия.
+pub fn claude_said(text: &str) -> String {
+    format!("Claude Code ответил: {}", one_line(text))
+}
+
 /// Claude Code не принял `--advisor`: `why` — его слова.
 pub fn no_advisor(why: &str) -> String {
     format!("советник не подключён, сессии идут без него: {why}")
 }
 
-/// Строка `--dry-run` о советнике задачи; `None` — это решит оценка сложности.
-pub fn advised(issue: &str, advisor: Option<Option<&str>>) -> String {
-    match advisor {
-        Some(Some(model)) => format!("{issue}: советник {model}"),
-        Some(None) => format!("{issue}: без советника"),
-        None => format!("{issue}: советник — после оценки сложности"),
-    }
+/// Строка `--dry-run` о сессии задачи; `unrated` — метки нет, а оценщик выключен.
+pub fn planned(issue: &str, plan: Plan, unrated: bool) -> String {
+    let note = if unrated {
+        " (без метки сложности, оценка выключена: как средняя)"
+    } else {
+        ""
+    };
+    format!("{issue}: {}{note}", plan_line(plan))
+}
+
+/// Модель, усилие и советник задачи.
+pub fn plan_line(plan: Plan) -> String {
+    let later = "после оценки сложности";
+    let model = plan.model.map_or_else(
+        || format!("модель — {later}"),
+        |m| m.map_or_else(|| "модель аккаунта".to_owned(), |m| format!("модель {m}")),
+    );
+    let effort = plan.effort.map_or_else(
+        || format!("усилие — {later}"),
+        |e| e.map_or_else(|| "усилие модели".to_owned(), |e| format!("усилие {e}")),
+    );
+    let advisor = plan.advisor.map_or_else(
+        || format!("советник — {later}"),
+        |a| a.map_or_else(|| "без советника".to_owned(), |a| format!("советник {a}")),
+    );
+    format!("{model}, {effort}, {advisor}")
 }
 
 /// Местное время, а не сегодня — с датой.
@@ -1290,6 +1324,8 @@ pub fn bad_value(key: &str, given: &str, kind: Setting) -> String {
         Setting::Prompt => "команда с {id} — на это место встанет задача".to_owned(),
         Setting::Branch => "имя ветки".to_owned(),
         Setting::Choice(all) => all.join(", "),
+        Setting::Model => "haiku, sonnet, opus, fable, account или полное имя модели без пробелов".to_owned(),
+        Setting::Advisor => "none, haiku, sonnet, opus, fable или полное имя модели без пробелов".to_owned(),
     };
     format!("{key}: «{given}» не подходит. Допустимо: {allowed}")
 }
@@ -1305,6 +1341,10 @@ pub fn not_saved(path: &Path, why: &str) -> String {
 pub fn section(section: Section) -> &'static str {
     match section {
         Section::Queue => "Очередь",
+        Section::Models => "Модели",
+        Section::Effort => "Усилие",
+        Section::Advisor => "Советник",
+        Section::Rate => "Оценка",
     }
 }
 
@@ -1318,11 +1358,22 @@ fn setting_help(key: &str) -> &'static str {
         "queue.day_budget" => "предел расходов на сутки по проекту, $",
         "queue.pace" => "не брать новых задач, пока лимит подписки тратится быстрее времени",
         "queue.prompt" => "команда сессии; {id} — задача",
-        "queue.effort" => "усилие сессий: auto — по сложности задачи, model — уровень самой модели",
+        "queue.effort" => "усилие всех сессий: auto — по effort.*, model — уровень самой модели",
         "queue.base" => "основная ветка; не задана — develop, если она есть",
         "queue.min_free" => "не начинать задачу, пока свободно меньше, ГБ",
         "queue.fresh_above" => "исправления — новой сессии, если контекст прежней больше, тыс. токенов",
         "queue.quiet" => "не звать уведомлениями",
+        "models.simple" => "модель простой задачи",
+        "models.medium" => "модель средней задачи",
+        "models.hard" => "модель сложной задачи",
+        "effort.simple" => "усилие простой задачи; model — уровень самой модели",
+        "effort.medium" => "усилие средней задачи",
+        "effort.hard" => "усилие сложной задачи",
+        "advisor.simple" => "советник простой задачи",
+        "advisor.medium" => "советник средней задачи",
+        "advisor.hard" => "советник сложной задачи",
+        "rate.enabled" => "оценивать сложность и риск; нет — без метки идёт на models.medium",
+        "rate.model" => "модель оценщика",
         _ => "",
     }
 }
@@ -1414,6 +1465,20 @@ mod tests {
         let row = row("a", twelve, true, &sum, "opus");
         let cells: Vec<_> = row.split("  ").map(str::trim).filter(|c| !c.is_empty()).collect();
         assert_eq!(cells, ["a", "12 мин, идёт", "1,4 млн", "17", "opus", "$0,68"]);
+    }
+
+    #[test]
+    fn a_model_without_a_price_is_told_in_tokens_only() {
+        let s = Spend { input: 10, read: 2_000, ..Spend::default() };
+        assert_eq!(crate::price::micros("glm-4.6", &s), 0);
+        assert!(crate::price::micros("claude-opus-9", &s) > 0, "семейство известно — цена есть");
+        let sum = Sum { spend: s, requests: 1, ..Sum::default() };
+        for said in [amount(&s), summary("a", None, &sum), done(None, &sum)] {
+            assert!(said.contains("2 тыс.") && !said.contains('$'), "{said}");
+        }
+        assert!(row("a", None, false, &sum, "glm-4.6").ends_with('—'));
+        let bound = crate::bench::bound(1, 1, 1, "glm-4.6");
+        assert_eq!(bound, crate::bench::bound(1, 1, 1, "claude-sonnet-5-5"));
     }
 
     #[test]

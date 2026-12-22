@@ -22,7 +22,7 @@ const BD: &str = r#"#!/bin/sh
 case "$1" in create) echo "$*" >> "$STAND/written"
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple","group:rel"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
-  [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
+  [ "$1" = label ] && case "$2" in remove) for e in ",\"$4\"" "\"$4\"," "\"$4\""; do sed -i.bak "/\"id\":\"$3\"/s/$e//" "$STAND/tasks.json"; done;; *) sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json";; esac; exit 0;;
 close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2; exit 1; }
   [ -e "$STAND/hang" ] && { rm "$STAND/hang"; touch "$STAND/closing"; sleep 3; exit 1; }
   sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
@@ -2176,4 +2176,110 @@ fn status_lists_every_session_of_the_project_and_tasks_without_one() {
     s.file("agents.json", "[]");
     let out = text(&s.run(&["status", "--sessions"]));
     assert!(out.contains("сессий в проекте нет") && out.contains("в работе без сессии: shop-1, shop-2"), "{out}");
+}
+
+#[test]
+fn group_lists_closed_count_and_the_next_task() {
+    let s = Stand::new("group_list");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["group:rel"],
+ "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]},
+{"id":"shop-3","status":"closed","title":"Старое","labels":["group:api"]}]"#,
+    );
+    let out = text(&s.run(&["group"]));
+    assert!(out.contains("rel: закрыто 0 из 2, следующая shop-1"), "{out}");
+    assert!(out.contains("api: закрыто 1 из 1, следующей нет"), "{out}");
+    let json = text(&s.run(&["group", "--json"]));
+    assert!(json.contains("\"name\": \"rel\"") && json.contains("\"next\": \"shop-1\""), "{json}");
+    assert!(json.contains("\"closed\": 1") && json.contains("\"total\": 1"), "{json}");
+}
+
+#[test]
+fn group_with_no_groups_says_how_to_make_one() {
+    let s = Stand::new("group_none");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["complexity:simple"]}]"#);
+    let out = text(&s.run(&["group"]));
+    assert!(out.contains("групп нет") && out.contains("bdvr group add"), "{out}");
+    assert!(text(&s.run(&["group", "--json"])).trim() == "[]", "{out}");
+}
+
+#[test]
+fn group_add_takes_short_numbers_and_an_unknown_task_changes_nothing() {
+    let s = Stand::new("group_add");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["complexity:simple"]}]"#,
+    );
+    let refused = s.run(&["group", "add", "api", "2", "nope-5"]);
+    assert!(!refused.status.success() && text(&refused).contains("нет задачи nope-5"), "{}", text(&refused));
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(!tasks.contains("group:api"), "{tasks}");
+
+    let added = text(&s.run(&["group", "add", "api", "2"]));
+    assert!(added.contains("группа api создана") && added.contains("shop-2 в группе api"), "{added}");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(tasks.contains(r#""labels":["group:api","complexity:simple"]"#), "{tasks}");
+
+    let again = text(&s.run(&["group", "add", "api", "2"]));
+    assert!(!again.contains("создана"), "{again}");
+    assert!(text(&s.run(&["group"])).contains("api: закрыто 0 из 1, следующая shop-2"));
+}
+
+#[test]
+fn group_name_with_space_or_comma_is_refused() {
+    let s = Stand::new("group_name");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["complexity:simple"]}]"#);
+    for name in ["два слова", "rel,api", ""] {
+        let out = s.run(&["group", "add", name, "1"]);
+        assert!(!out.status.success() && text(&out).contains("не годится"), "{name}: {}", text(&out));
+    }
+    assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("group:"));
+}
+
+#[test]
+fn group_remove_takes_tasks_out_and_keeps_them() {
+    let s = Stand::new("group_remove");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["complexity:simple","group:rel"]}]"#,
+    );
+    let out = text(&s.run(&["group", "remove", "rel", "2", "1"]));
+    assert!(out.contains("shop-2 снят с группы rel") && out.contains("shop-1 снят с группы rel"), "{out}");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(!tasks.contains("group:rel") && tasks.contains(r#""shop-1""#) && tasks.contains(r#""shop-2""#), "{tasks}");
+    let gone = text(&s.run(&["group", "remove", "rel", "1"]));
+    assert!(gone.contains("нет группы rel"), "{gone}");
+}
+
+#[test]
+fn group_remove_of_a_task_outside_the_group_is_skipped() {
+    let s = Stand::new("group_skip");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["complexity:simple"]}]"#,
+    );
+    let out = text(&s.run(&["group", "remove", "rel", "2"]));
+    assert!(out.contains("shop-2 не в группе rel: пропущена"), "{out}");
+    assert!(!out.contains("снят с группы"), "{out}");
+}
+
+#[test]
+fn group_delete_names_the_count_and_keeps_the_tasks() {
+    let s = Stand::new("group_delete");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"closed","title":"API","labels":["complexity:simple","group:rel"]}]"#,
+    );
+    let out = text(&s.run(&["group", "delete", "rel"]));
+    assert!(out.contains("в группе rel задач: 2") && out.contains("сами задачи остаются"), "{out}");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(!tasks.contains("group:rel") && tasks.contains(r#""id":"shop-1""#), "{tasks}");
+    assert!(text(&s.run(&["group"])).contains("групп нет"));
+    assert!(text(&s.run(&["group", "delete", "rel"])).contains("нет группы rel"));
 }

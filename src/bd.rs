@@ -157,6 +157,11 @@ pub fn label(project: &Path, issue: &str, label: &str) -> Result<()> {
     bd(project, &["label", "add", issue, label]).map(drop)
 }
 
+/// Снимает метку с задачи; сами задачи остаются.
+pub fn unlabel(project: &Path, issue: &str, label: &str) -> Result<()> {
+    bd(project, &["label", "remove", issue, label]).map(drop)
+}
+
 fn bd(project: &Path, args: &[&str]) -> Result<String> {
     proc::run(&Cmd {
         program: "bd".into(),

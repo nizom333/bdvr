@@ -272,6 +272,43 @@ pub fn verdict(ok: bool) -> &'static str {
 /// Название строки задач без метки `group:`.
 pub const NO_GROUP: &str = "Без группы";
 
+/// `bdvr group` без групп.
+pub const NO_GROUPS: &str = "групп нет: задать группу задачам — bdvr group add <имя> <ID>";
+
+/// Строка `bdvr group`: сколько закрыто и какая задача следующая.
+pub fn group_line(name: &str, closed: usize, total: usize, next: Option<&str>) -> String {
+    let next = next.map_or_else(|| "следующей нет".to_owned(), |id| format!("следующая {id}"));
+    format!("{name}: закрыто {closed} из {total}, {next}")
+}
+
+pub fn group_name_bad(name: &str) -> String {
+    format!("имя группы «{name}» не годится: нужно непустое, без пробелов и запятых")
+}
+
+pub fn group_missing(name: &str) -> String {
+    format!("нет группы {name}")
+}
+
+pub fn group_created(name: &str) -> String {
+    format!("группа {name} создана: до этого такой не было")
+}
+
+pub fn group_joined(id: &str, name: &str) -> String {
+    format!("{id} в группе {name}")
+}
+
+pub fn group_left(id: &str, name: &str) -> String {
+    format!("{id} снят с группы {name}")
+}
+
+pub fn group_not_member(id: &str, name: &str) -> String {
+    format!("{id} не в группе {name}: пропущена")
+}
+
+pub fn group_delete(name: &str, tasks: usize) -> String {
+    format!("в группе {name} задач: {tasks}; метка снимается со всех, сами задачи остаются")
+}
+
 pub fn stands(why: &Pause) -> String {
     match why {
         Pause::User => "вы поставили её на паузу".into(),

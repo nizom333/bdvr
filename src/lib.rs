@@ -21,6 +21,7 @@ pub mod environ;
 pub mod finish;
 pub mod flaky;
 pub mod forest;
+pub mod group;
 pub mod handoff;
 pub mod how;
 pub mod import;

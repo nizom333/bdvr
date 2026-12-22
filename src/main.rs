@@ -53,7 +53,7 @@ use bdvr::tidy;
 use bdvr::words::{self, dollars};
 use bdvr::work::{self, Range, Work};
 use bdvr::{accept, check, dock};
-use bdvr::{bd, light, machine, rules, stop, summary};
+use bdvr::{bd, group, light, machine, rules, stop, summary};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use jiff::tz::TimeZone;
@@ -318,6 +318,15 @@ enum Command {
     },
     /// Убрать задачу из очереди или вернуть убранную
     Drop { issue: String },
+    /// Группы задач: без операции — список; add, remove и delete собирают их
+    #[command(args_conflicts_with_subcommands = true)]
+    Group {
+        /// Для программ: список групп в JSON
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        op: Option<GroupOp>,
+    },
     /// Зовёт Claude Code из настроек сессии задачи
     #[command(subcommand, hide = true)]
     Hook(HookOp),
@@ -496,6 +505,24 @@ struct Budget {
     /// Предел на сутки по всем запускам проекта
     #[arg(long, value_name = "ДОЛЛАРЫ", value_parser = clap::value_parser!(u32).range(1..))]
     day_budget: Option<u32>,
+}
+
+#[derive(Subcommand)]
+enum GroupOp {
+    /// Записать задачи в группу; новое имя создаёт группу
+    Add {
+        name: String,
+        #[arg(required = true)]
+        issues: Vec<String>,
+    },
+    /// Убрать задачи из группы; сами задачи остаются
+    Remove {
+        name: String,
+        #[arg(required = true)]
+        issues: Vec<String>,
+    },
+    /// Снять метку группы со всех её задач; сами задачи остаются
+    Delete { name: String },
 }
 
 #[derive(Subcommand)]
@@ -818,6 +845,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let id = find(&project, &issue)?;
             println!("{id}: {}", drop_task(&board, &id)?);
         }
+        Command::Group { json, op } => group_cmd(&project, json, op)?,
         Command::Stop => {
             let board = Board::open(&root, &project)?;
             if board.running() {
@@ -1113,6 +1141,65 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
 fn find(project: &Path, issue: &str) -> Result<String> {
     let forest = Forest::new(bd::list(project)?);
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
+}
+
+/// Полные ID всех задач; одна неизвестная — отказ до любых изменений.
+fn resolve_all(forest: &Forest, issues: &[String]) -> Result<Vec<String>> {
+    issues.iter().map(|id| Ok(forest.resolve(id).with_context(|| format!("нет задачи {id}"))?.to_owned())).collect()
+}
+
+/// `bdvr group`: список групп, и сбор их по задачам. Метку пишет `bd label`, а имя проверяет `group`.
+fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
+    let forest = Forest::new(bd::list(project)?);
+    match op {
+        None => {
+            let sums = group::summaries(&forest);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sums)?);
+            } else if sums.is_empty() {
+                println!("{}", words::NO_GROUPS);
+            } else {
+                for s in &sums {
+                    println!("{}", words::group_line(&s.name, s.closed, s.total, s.next.as_deref()));
+                }
+            }
+        }
+        Some(GroupOp::Add { name, issues }) => {
+            group::check_name(&name)?;
+            let ids = resolve_all(&forest, &issues)?;
+            if !group::exists(&forest, &name) {
+                println!("{}", words::group_created(&name));
+            }
+            for id in &ids {
+                bd::label(project, id, &group::label(&name))?;
+                println!("{}", words::group_joined(id, &name));
+            }
+        }
+        Some(GroupOp::Remove { name, issues }) => {
+            ensure!(group::exists(&forest, &name), words::group_missing(&name));
+            let ids = resolve_all(&forest, &issues)?;
+            let label = group::label(&name);
+            for id in &ids {
+                if forest.get(id).is_some_and(|x| x.labels.contains(&label)) {
+                    bd::unlabel(project, id, &label)?;
+                    println!("{}", words::group_left(id, &name));
+                } else {
+                    println!("{}", words::group_not_member(id, &name));
+                }
+            }
+        }
+        Some(GroupOp::Delete { name }) => {
+            let label = group::label(&name);
+            let tasks: Vec<&str> =
+                forest.issues().filter(|x| x.labels.contains(&label)).map(|x| x.id.as_str()).collect();
+            ensure!(!tasks.is_empty(), words::group_missing(&name));
+            println!("{}", words::group_delete(&name, tasks.len()));
+            for id in tasks {
+                bd::unlabel(project, id, &label)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `bdvr report`: отвечает агенту, поэтому по-английски.

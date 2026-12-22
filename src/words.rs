@@ -15,7 +15,7 @@ use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
 use crate::model::Issue;
 use crate::rate::{self, Level, Plan};
-use crate::review::{Finding, Place};
+use crate::review::{Finding, Place, Rules};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
 use crate::study::{Cause, Edited, Part, Turn};
 use crate::summary::{Row, Spread};
@@ -107,22 +107,37 @@ pub fn base_busy(base: &str) -> String {
     format!("ветка {base} открыта у вас, и мешают незакоммиченные файлы: закоммитьте или уберите их")
 }
 
+pub const REVIEW_OFF: &str = "ревью: выключено настройкой";
+
+/// Строка `run --dry-run`: будет ли ревью в конце спецификации или группы и какое.
+pub fn review_plan(rules: &Rules, unseen: bool, no_branch: bool) -> String {
+    if no_branch {
+        "ревью: не будет — без общей ветки".into()
+    } else if unseen {
+        "ревью: выключено флагом --no-review".into()
+    } else if !rules.enabled {
+        REVIEW_OFF.into()
+    } else {
+        let Rules { model, effort, rounds, budget, .. } = rules;
+        format!("ревью: модель {model}, усилие {effort}, кругов не больше {rounds}, предел ${budget}")
+    }
+}
+
 /// Ревью потратило деньги и не ответило.
 pub fn review_lost(error: &str) -> String {
     format!("ревью не ответило: {error}. Повторить — bdvr resume, обойтись без него — bdvr resume --no-review")
 }
 
-/// Ревью маленькой работы упёрлось в свой предел. `saved` — следующее пойдёт с полным.
-pub fn review_tight(limit: u32, saved: bool) -> String {
-    let next =
-        if saved { format!(", у следующего будет ${}", crate::review::BUDGET) } else { String::new() };
+/// Ревью маленькой работы упёрлось в свой предел. `next` — предел следующего.
+pub fn review_tight(limit: u32, next: Option<u32>) -> String {
+    let next = next.map(|full| format!(", у следующего будет ${full}")).unwrap_or_default();
     format!("истрачен предел ${limit} для работы такого размера{next}")
 }
 
 /// Круги ревью кончились, а замечания остались.
-pub fn review_stuck(findings: &[Finding]) -> String {
+pub fn review_stuck(findings: &[Finding], rounds: u32) -> String {
     format!(
-        "после трёх кругов ревью замечания остались:\n{}\nПоручить исправить ещё раз — bdvr resume, влить как есть — bdvr resume --no-review",
+        "замечания остались, а кругов ревью уже {rounds}:\n{}\nПоручить исправить ещё раз — bdvr resume, влить как есть — bdvr resume --no-review",
         points(findings)
     )
 }
@@ -1369,6 +1384,7 @@ pub fn section(section: Section) -> &'static str {
         Section::Effort => "Усилие",
         Section::Advisor => "Советник",
         Section::Rate => "Оценка",
+        Section::Review => "Ревью",
     }
 }
 
@@ -1398,6 +1414,11 @@ fn setting_help(key: &str) -> &'static str {
         "advisor.hard" => "советник сложной задачи",
         "rate.enabled" => "оценивать сложность и риск; нет — без метки идёт на models.medium",
         "rate.model" => "модель оценщика",
+        "review.enabled" => "ревью спецификации или группы перед слиянием; проект может только включить",
+        "review.model" => "модель ревью; проект может только сильнее",
+        "review.effort" => "усилие полного ревью; проект может только выше",
+        "review.rounds" => "кругов «ревью — исправление», 1–3; проект может только больше",
+        "review.budget" => "верхний предел одного ревью, $; проект может только выше",
         _ => "",
     }
 }

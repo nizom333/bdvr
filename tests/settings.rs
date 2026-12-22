@@ -19,11 +19,59 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
-    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(["rate.enabled".into(), "rate.model".into()]).collect();
+    let review = ["enabled", "model", "effort", "rounds", "budget"].map(|name| format!("review.{name}"));
+    let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
+    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
     assert_eq!(value("queue.cap", &[]), (Value::Int(40), Origin::Default));
+    let text = |t: &'static str| Value::Text(t.into());
+    assert_eq!(value("review.enabled", &[]), (Value::Bool(true), Origin::Default));
+    assert_eq!(value("review.model", &[]), (text("opus"), Origin::Default));
+    assert_eq!(value("review.effort", &[]), (text("high"), Origin::Default));
+    assert_eq!(value("review.rounds", &[]), (Value::Int(3), Origin::Default));
+    assert_eq!(value("review.budget", &[]), (Value::Int(10), Origin::Default));
+    let parse = |key: &str, given: &str| settings::find(key).unwrap().parse(given);
+    assert!(parse("review.rounds", "0").is_err() && parse("review.rounds", "4").is_err());
+    assert!(parse("review.effort", "model").is_err() && parse("review.budget", "0").is_err());
+}
+
+#[test]
+fn a_project_file_can_only_make_the_review_stronger() {
+    let text = |t: &'static str| Value::Text(t.into());
+    let review = |origin, body: &str| layer(origin, &format!(r#"{{"review":{body}}}"#));
+    let weak = r#"{"enabled":false,"model":"sonnet","effort":"low","rounds":1,"budget":2}"#;
+    // Без слова человека сильнее всего умолчание.
+    let layers = [review(Origin::Project, weak)];
+    assert_eq!(value("review.enabled", &layers), (Value::Bool(true), Origin::Default));
+    assert_eq!(value("review.model", &layers), (text("opus"), Origin::Default));
+    assert_eq!(value("review.effort", &layers), (text("high"), Origin::Default));
+    assert_eq!(value("review.rounds", &layers), (Value::Int(3), Origin::Default));
+    assert_eq!(value("review.budget", &layers), (Value::Int(10), Origin::Default));
+    // Выключил сам — согласен и файл проекта; включить обратно проект может.
+    let off = r#"{"enabled":false,"model":"haiku","effort":"low","rounds":1,"budget":2}"#;
+    let layers = [review(Origin::Project, weak), review(Origin::Person, off)];
+    assert_eq!(value("review.enabled", &layers), (Value::Bool(false), Origin::Project));
+    assert_eq!(value("review.model", &layers), (text("sonnet"), Origin::Project));
+    let strong = r#"{"enabled":true,"model":"claude-fable-5-2","effort":"max","rounds":2,"budget":20}"#;
+    let layers = [review(Origin::Project, strong), review(Origin::Person, off)];
+    assert_eq!(value("review.enabled", &layers), (Value::Bool(true), Origin::Project));
+    assert_eq!(value("review.model", &layers), (text("claude-fable-5-2"), Origin::Project));
+    assert_eq!(value("review.effort", &layers), (text("max"), Origin::Project));
+    assert_eq!(value("review.rounds", &layers), (Value::Int(2), Origin::Project));
+    assert_eq!(value("review.budget", &layers), (Value::Int(20), Origin::Project));
+    // Что сильнее, по незнакомому имени не понять: остаётся выбор человека. И прежняя версия того же
+    // семейства — не усиление.
+    for name in ["account", "glm-5", "claude-opus-4-0"] {
+        let body = format!(r#"{{"model":"{name}"}}"#);
+        assert_eq!(value("review.model", &[review(Origin::Project, &body)]), (text("opus"), Origin::Default), "{name}");
+    }
+    let own = [review(Origin::Project, r#"{"model":"fable"}"#), review(Origin::Person, r#"{"model":"glm-5"}"#)];
+    assert_eq!(value("review.model", &own), (text("glm-5"), Origin::Person));
+    // Остальных ключей это не касается.
+    let layers = [layer(Origin::Project, r#"{"queue":{"cap":1}}"#)];
+    assert_eq!(value("queue.cap", &layers), (Value::Int(1), Origin::Project));
 }
 
 #[test]

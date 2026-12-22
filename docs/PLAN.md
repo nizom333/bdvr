@@ -230,6 +230,7 @@ Supervisor и экран говорят **только через доску**. 
 - [x] Модели, усилие, советник и оценщик: `models.*`, `effort.*`, `advisor.*`, `rate.*` (bdvr-9vk.3). Проверено `tests/picks.rs` и `models_and_the_rating_come_from_the_settings`; настоящий Claude Code с полным именем модели из настроек не запускали.
 - [x] Очередь берёт умолчания из настроек (bdvr-9vk.2): ключи `queue.*`; запущенная очередь помнит значения на доске (`how.rs`), `resume` применяет только изменившиеся `queue.parallel` и `queue.ask`. Проверено `tests/how.rs` и `run_takes_defaults_from_the_settings_and_resume_applies_the_new_ones`.
 - [x] Файл проекта `.bdv/config.json` (bdvr-9vk.11): источник перед файлом человека, читается из основной папки; задача, которая его меняет, без человека не вливается. `set`/`unset --project`, разовый `bdvr config import` из bdv. Проверено `tests/settings.rs`, `project_check_decides_and_the_agent_cannot_change_it` и `config_of_the_project_wins_and_a_bdv_file_is_imported_once`.
+- [x] Ревью из настроек (bdvr-9vk.4): `review.enabled`, `model`, `effort`, `rounds`, `budget`; файл проекта может их только усилить (`only_stronger` в таблице). Проверено `tests/settings.rs`, `review_settings_turn_it_off_and_set_the_rounds` и `review_settings_reach_the_reviewer_and_a_project_cannot_turn_it_off`; настоящий Claude Code с моделью и усилием из настроек не запускали.
 
 ### 5. Опыты с токенами
 

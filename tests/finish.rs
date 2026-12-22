@@ -15,7 +15,7 @@ use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
 use bdvr::model::Issue;
 use bdvr::revert::{Revert, Span, Undo};
-use bdvr::review::{Blind, Finding, Found, Look, Place, Seen};
+use bdvr::review::{Blind, Finding, Found, Look, Place, Rules, Seen};
 use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
 
@@ -936,6 +936,7 @@ impl Project {
             tasks: tasks.iter().map(|id| issue(id)).collect(),
             risky: Vec::new(),
             unseen: false,
+            review: Default::default(),
             logs: self.dir.path().join("logs"),
             stop: Default::default(),
         }
@@ -1128,6 +1129,20 @@ fn the_third_round_calls_a_person() {
 }
 
 #[test]
+fn review_settings_turn_it_off_and_set_the_rounds() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    let off = Ending { review: Rules { enabled: false, ..Rules::default() }, ..p.ending(&["t-1"]) };
+    p.answers(vec![finding("минус", true)]);
+    assert_eq!(off.run(&p).unwrap(), Whole::Passed);
+    assert!(p.shown.borrow().is_empty(), "ревью не звали");
+    assert!(p.said.borrow().iter().any(|s| s == "ревью: выключено настройкой"), "{:?}", p.said.borrow());
+    let one = Ending { review: Rules { rounds: 1, ..Rules::default() }, ..p.ending(&["t-1"]) };
+    let whole = one.run(&p).unwrap();
+    assert_eq!(whole, Whole::Defects { findings: vec![finding("минус", true)], last: true });
+}
+
+#[test]
 fn a_failed_review_merges_nothing() {
     let p = Project::new();
     p.shared(&[("a.txt", "2\n")]);
@@ -1273,7 +1288,15 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
     let tips = work.joined(&work.tip().unwrap()).unwrap().unwrap();
     let copy = work.lay("t", &tips.task).unwrap();
     let tasks: Vec<&bdvr::model::Issue> = tasks.iter().collect();
-    let look = Look { copy: &copy, diff: work.diff(&tips, None).unwrap(), spec: None, tasks: &tasks, fixes: None };
+    let rules = Rules::default();
+    let look = Look {
+        copy: &copy,
+        rules: &rules,
+        diff: work.diff(&tips, None).unwrap(),
+        spec: None,
+        tasks: &tasks,
+        fixes: None,
+    };
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let claude = bdvr::claude::Claude {
         account: bdvr::claude::account_from_env(&home),
@@ -1288,7 +1311,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
             schema: bdvr::review::SCHEMA,
             model: bdvr::review::MODEL,
             effort: bdvr::review::EFFORT,
-            stranger: Some((&copy, &bdvr::review::budget(&look.diff).to_string())),
+            stranger: Some((&copy, &bdvr::review::budget(&look.diff, rules.budget).to_string())),
         })
         .unwrap();
     println!("{:?}", reply.spend);

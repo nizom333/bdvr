@@ -1684,6 +1684,36 @@ fn a_small_work_is_reviewed_within_a_smaller_limit() {
 }
 
 #[test]
+fn review_settings_reach_the_reviewer_and_a_project_cannot_turn_it_off() {
+    let s = Stand::new("review-set");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#,
+    );
+    fs::create_dir_all(s.root.join("project/.bdv")).unwrap();
+    s.file("project/.bdv/config.json", r#"{"review":{"enabled":false}}"#);
+    let dry = |extra: &[&str]| text(&s.run(&[&["run", "--epic", "shop-5", "--dry-run"][..], extra].concat()));
+    let plan = dry(&[]);
+    assert!(plan.contains("ревью: модель opus, усилие high, кругов не больше 3, предел $10\n"), "{plan}");
+    assert!(dry(&["--no-review"]).contains("ревью: выключено флагом --no-review\n"));
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file("home/.config/bdvr/config.json", r#"{"review":{"enabled":false}}"#);
+    assert!(dry(&[]).contains("ревью: выключено настройкой\n"));
+    let person = r#"{"review":{"model":"sonnet","effort":"low","budget":1}}"#;
+    s.file("home/.config/bdvr/config.json", person);
+    s.file("project/.bdv/config.json", "{}");
+    let out = text(&s.run(&["run", "--epic", "shop-5"]));
+    assert!(out.contains("влито в develop"), "{out}");
+    let args = fs::read_to_string(s.root.join("look-args")).unwrap();
+    for flags in ["--model\nsonnet\n", "--effort\nlow\n", "--max-budget-usd\n1\n"] {
+        assert!(args.contains(flags), "нет {flags}: {args}");
+    }
+}
+
+#[test]
 fn config_of_the_project_wins_and_a_bdv_file_is_imported_once() {
     use std::os::unix::fs::symlink;
     let s = Stand::new("config-project");

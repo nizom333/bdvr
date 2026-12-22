@@ -23,6 +23,39 @@ pub const EFFORT: &str = "high";
 /// Исправлений мало, и смотрят только их: хватает обычного уровня.
 pub const FIXES_EFFORT: &str = "medium";
 
+/// Больше кругов «ревью — исправление» на одну работу не бывает: новое найдётся всегда.
+pub const ROUNDS: u32 = 3;
+
+pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// Семейства по возрастанию силы. Нужны только чтобы файл проекта не подменил модель на слабее.
+const FAMILIES: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
+
+/// Сила модели по имени семейства. Полное имя считается по своему семейству; `account` и имена
+/// других поставщиков сравнить не с чем.
+pub fn strength(model: &str) -> Option<usize> {
+    FAMILIES.iter().position(|family| model.contains(family))
+}
+
+/// Каким быть ревью: настройки `review.*`, с которыми запущена очередь.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rules {
+    pub enabled: bool,
+    pub model: String,
+    /// Только первого, полного ревью: исправления смотрят с `FIXES_EFFORT`.
+    pub effort: String,
+    pub rounds: u32,
+    /// Верхний предел одного ревью, доллары.
+    pub budget: u32,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self { enabled: true, model: MODEL.into(), effort: EFFORT.into(), rounds: ROUNDS, budget: BUDGET }
+    }
+}
+
 /// Потолок цены в долларах. Ручное ревью одной задачи тратило 140–180 тысяч токенов, а здесь их
 /// несколько; контекст в 200 тысяч, прочитанный 40 раз из кеша Opus 5.6 по $0,20, — $1,6.
 pub const BUDGET: u32 = 10;
@@ -32,13 +65,13 @@ pub const BUDGET: u32 = 10;
 /// живом запуске — $0,11.
 const SMALLER: [(usize, u32); 2] = [(100, 2), (500, 5)];
 
-/// Потолок ревью этого `diff` в долларах.
-pub fn budget(diff: &str) -> u32 {
+/// Потолок ревью этого `diff` в долларах, не выше `most`.
+pub fn budget(diff: &str, most: u32) -> u32 {
     let head = |l: &str| l.starts_with("+++ ") || l.starts_with("--- ");
     let lines = diff.lines().filter(|l| l.starts_with(['+', '-']) && !head(l)).count();
     // Файл, чьи изменения не показаны, придётся читать целиком: по строкам его размер не виден.
     let hidden = diff.contains("its changes are not shown");
-    SMALLER.iter().find(|(most, _)| lines <= *most && !hidden).map_or(BUDGET, |(_, dollars)| *dollars)
+    SMALLER.iter().find(|(size, _)| lines <= *size && !hidden).map_or(most, |(_, dollars)| most.min(*dollars))
 }
 
 /// Запись доски: ревью этой работы не хватило меньшего предела.
@@ -77,6 +110,7 @@ pub struct Place {
 pub struct Look<'a> {
     /// Папка с этим кодом.
     pub copy: &'a Path,
+    pub rules: &'a Rules,
     pub diff: String,
     pub spec: Option<&'a Issue>,
     pub tasks: &'a [&'a Issue],
@@ -144,8 +178,11 @@ mod tests {
     #[test]
     fn a_small_work_gets_a_smaller_budget() {
         let diff = |n: usize| format!("--- a/x\n+++ b/x\n@@ -1 +1 @@\n где-то\n{}", "+строка\n".repeat(n));
-        assert_eq!([0, 100, 101, 500, 501].map(|n| budget(&diff(n))), [2, 2, 5, 5, 10]);
-        assert_eq!(budget("lock.php: changed, but its changes are not shown"), 10);
+        assert_eq!([0, 100, 101, 500, 501].map(|n| budget(&diff(n), BUDGET)), [2, 2, 5, 5, 10]);
+        assert_eq!(budget("lock.php: changed, but its changes are not shown", BUDGET), 10);
+        // Предел человека ниже опускает и меньшие, выше — поднимает только полный.
+        assert_eq!([0, 101, 501].map(|n| budget(&diff(n), 1)), [1, 1, 1]);
+        assert_eq!([0, 101, 501].map(|n| budget(&diff(n), 20)), [2, 5, 20]);
     }
 
     #[test]
@@ -154,8 +191,9 @@ mod tests {
         let spec = issue(json!({"id": "a", "title": "Оплата"}));
         let one = issue(json!({"id": "a-1", "title": "Скидка", "acceptance_criteria": "5%"}));
         let two = issue(json!({"id": "a-2", "title": "Вход", "labels": ["risk:high"]}));
-        let look =
-            Look { copy: Path::new("/c"), diff: "+x".into(), spec: Some(&spec), tasks: &[&one, &two], fixes: None };
+        let rules = Rules::default();
+        let (copy, tasks) = (Path::new("/c"), [&one, &two]);
+        let look = Look { copy, rules: &rules, diff: "+x".into(), spec: Some(&spec), tasks: &tasks, fixes: None };
         let said = |is: &Issue| if is.id == "a-1" { vec!["DECISION: так".into()] } else { Vec::new() };
         let text = prompt(&look, said, "x7");
         for part in [

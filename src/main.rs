@@ -566,6 +566,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     show_clashes(&forest, &target);
                 }
                 println!("{}", words::limits(how.cap, how.cap_tokens, budget.budget, budget.day_budget));
+                println!("{}", words::review_plan(&how.review, how.no_review, how.no_branch));
                 settings.iter().for_each(|line| println!("{line}"));
                 return Ok(code);
             }
@@ -1693,14 +1694,14 @@ impl Outside for Hands {
         let tight = review::tight(&self.name);
         // Прошлому ревью этой работы предела не хватило, а человек вернул очередь: это согласие на полный.
         let limit = match board().note::<bool>(&tight) {
-            Ok(Some(true)) => review::BUDGET,
-            _ => review::budget(&look.diff),
+            Ok(Some(true)) => look.rules.budget,
+            _ => review::budget(&look.diff, look.rules.budget),
         };
         let question = Question {
             prompt: review::prompt(look, said, &mark),
             schema: review::SCHEMA,
-            model: review::MODEL,
-            effort: if look.fixes.is_some() { review::FIXES_EFFORT } else { review::EFFORT },
+            model: &look.rules.model,
+            effort: if look.fixes.is_some() { review::FIXES_EFFORT } else { &look.rules.effort },
             stranger: Some((look.copy, &limit.to_string())),
         };
         // Без ответа неизвестно, сколько потрачено: сам по себе такой запрос не повторяется.
@@ -1720,9 +1721,9 @@ impl Outside for Hands {
             }
             // Лимит и сбой проходят сами, а потраченное впустую повторять без человека нельзя.
             Err(error) if cost == 0.0 || error.contains("resets ") => Err(Blind::Later(error)),
-            Err(_) if limit < review::BUDGET && cost >= f64::from(limit) * 0.9 => {
+            Err(_) if limit < look.rules.budget && cost >= f64::from(limit) * 0.9 => {
                 let saved = board().put(&tight, &true);
-                Err(Blind::Lost(words::review_tight(limit, saved.is_ok())))
+                Err(Blind::Lost(words::review_tight(limit, saved.ok().map(|()| look.rules.budget))))
             }
             Err(error) => Err(Blind::Lost(error)),
         }
@@ -1943,9 +1944,10 @@ impl Real {
             risky.extend(code.take(RISKY_FILES).map(|place| Place { place, why: why.clone() }));
         }
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
-        let unseen = self.board.note::<How>(how::KEY)?.is_some_and(|how| how.no_review);
+        let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
+        let (unseen, review) = (how.no_review, how.review);
         let logs = self.board.checks(&name);
-        Ok(Ending { work, name, spec, tasks, risky, unseen, logs, stop: self.halt.clone() })
+        Ok(Ending { work, name, spec, tasks, risky, unseen, review, logs, stop: self.halt.clone() })
     }
 
     fn start_whole(&mut self, work: Work) -> Result<End> {
@@ -2147,7 +2149,9 @@ impl Real {
                 self.say(None, &format!("ревью не вышло ({error}), повторю в {}", words::clock(at)));
                 return Ok(End::Running);
             }
-            Whole::Defects { findings, last: true } => return Ok(End::Stuck(words::review_stuck(&findings))),
+            Whole::Defects { findings, last: true } => {
+                return Ok(End::Stuck(words::review_stuck(&findings, ending.review.rounds)));
+            }
             // У ревью свой счёт кругов.
             Whole::Defects { findings, last: false } => {
                 let (title, text) = words::defects(&findings);

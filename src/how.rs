@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
 use crate::rate::Picks;
+use crate::review;
 use crate::settings::{self, CAP, CAP_TOKENS, Layer, MIN_FREE, Origin, Value};
 use crate::words;
 
@@ -43,6 +44,8 @@ pub struct How {
     pub base: Option<String>,
     #[serde(default)]
     pub no_review: bool,
+    #[serde(default)]
+    pub review: review::Rules,
     pub no_branch: bool,
     #[serde(default)]
     pub pace: bool,
@@ -98,6 +101,13 @@ impl How {
                 advisor: by_level("advisor"),
                 rating: value("rate.enabled", &layers).on(),
                 rater: word("rate.model"),
+            },
+            review: review::Rules {
+                enabled: value("review.enabled", &layers).on(),
+                model: word("review.model"),
+                effort: word("review.effort"),
+                rounds: number("review.rounds", review::ROUNDS),
+                budget: number("review.budget", review::BUDGET),
             },
             base: text("queue.base"),
             pace: value("queue.pace", &layers).on(),

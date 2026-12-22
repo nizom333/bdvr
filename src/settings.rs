@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value as Json};
 
-use crate::{rate, words};
+use crate::{rate, review, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
 pub const PROJECT: &str = ".bdv/config.json";
@@ -18,6 +18,7 @@ pub enum Section {
     Effort,
     Advisor,
     Rate,
+    Review,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +106,9 @@ pub struct Entry {
     pub kind: Kind,
     /// Повторяет поведение без настроек.
     pub default: Value,
+    /// Файл проекта может только усилить то, что решил человек: задачи проекта не должны ослаблять
+    /// проверку самих себя.
+    pub only_stronger: bool,
 }
 
 /// Все настройки, по разделам.
@@ -114,104 +118,203 @@ pub const TABLE: &[Entry] = &[
         section: Section::Queue,
         kind: Kind::Int { min: 1, max: 3 },
         default: Value::Int(1),
+        only_stronger: false,
     },
-    Entry { key: "queue.ask", section: Section::Queue, kind: Kind::Bool, default: Value::Bool(false) },
-    Entry { key: "queue.cap", section: Section::Queue, kind: Kind::Dollars, default: Value::Int(CAP) },
+    Entry {
+        key: "queue.ask",
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.cap",
+        section: Section::Queue,
+        kind: Kind::Dollars,
+        default: Value::Int(CAP),
+        only_stronger: false,
+    },
     Entry {
         key: "queue.cap_tokens",
         section: Section::Queue,
         kind: Kind::Int { min: 1, max: u32::MAX },
         default: Value::Int(CAP_TOKENS),
+        only_stronger: false,
     },
-    Entry { key: "queue.budget", section: Section::Queue, kind: Kind::Dollars, default: Value::Unset },
-    Entry { key: "queue.day_budget", section: Section::Queue, kind: Kind::Dollars, default: Value::Unset },
-    Entry { key: "queue.pace", section: Section::Queue, kind: Kind::Bool, default: Value::Bool(false) },
+    Entry {
+        key: "queue.budget",
+        section: Section::Queue,
+        kind: Kind::Dollars,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.day_budget",
+        section: Section::Queue,
+        kind: Kind::Dollars,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.pace",
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: false,
+    },
     Entry {
         key: "queue.prompt",
         section: Section::Queue,
         kind: Kind::Prompt,
         default: Value::Text(Cow::Borrowed("/bdvr-implement {id}")),
+        only_stronger: false,
     },
     Entry {
         key: "queue.effort",
         section: Section::Queue,
         kind: Kind::Choice(EFFORTS),
         default: Value::Text(Cow::Borrowed("auto")),
+        only_stronger: false,
     },
-    Entry { key: "queue.base", section: Section::Queue, kind: Kind::Branch, default: Value::Unset },
+    Entry {
+        key: "queue.base",
+        section: Section::Queue,
+        kind: Kind::Branch,
+        default: Value::Unset,
+        only_stronger: false,
+    },
     Entry {
         key: "queue.min_free",
         section: Section::Queue,
         kind: Kind::Int { min: 0, max: u32::MAX },
         default: Value::Int(MIN_FREE),
+        only_stronger: false,
     },
     Entry {
         key: "queue.fresh_above",
         section: Section::Queue,
         kind: Kind::Int { min: 1, max: u32::MAX },
         default: Value::Unset,
+        only_stronger: false,
     },
-    Entry { key: "queue.quiet", section: Section::Queue, kind: Kind::Bool, default: Value::Bool(false) },
+    Entry {
+        key: "queue.quiet",
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: false,
+    },
     Entry {
         key: "models.simple",
         section: Section::Models,
         kind: Kind::Model,
         default: Value::Text(Cow::Borrowed("haiku")),
+        only_stronger: false,
     },
     Entry {
         key: "models.medium",
         section: Section::Models,
         kind: Kind::Model,
         default: Value::Text(Cow::Borrowed("sonnet")),
+        only_stronger: false,
     },
     Entry {
         key: "models.hard",
         section: Section::Models,
         kind: Kind::Model,
         default: Value::Text(Cow::Borrowed("opus")),
+        only_stronger: false,
     },
     Entry {
         key: "effort.simple",
         section: Section::Effort,
         kind: Kind::Choice(LEVEL_EFFORTS),
         default: Value::Text(Cow::Borrowed("low")),
+        only_stronger: false,
     },
     Entry {
         key: "effort.medium",
         section: Section::Effort,
         kind: Kind::Choice(LEVEL_EFFORTS),
         default: Value::Text(Cow::Borrowed("medium")),
+        only_stronger: false,
     },
     Entry {
         key: "effort.hard",
         section: Section::Effort,
         kind: Kind::Choice(LEVEL_EFFORTS),
         default: Value::Text(Cow::Borrowed("medium")),
+        only_stronger: false,
     },
     Entry {
         key: "advisor.simple",
         section: Section::Advisor,
         kind: Kind::Advisor,
         default: Value::Text(Cow::Borrowed("none")),
+        only_stronger: false,
     },
     Entry {
         key: "advisor.medium",
         section: Section::Advisor,
         kind: Kind::Advisor,
         default: Value::Text(Cow::Borrowed("none")),
+        only_stronger: false,
     },
     Entry {
         key: "advisor.hard",
         section: Section::Advisor,
         kind: Kind::Advisor,
         default: Value::Text(Cow::Borrowed("none")),
+        only_stronger: false,
     },
-    Entry { key: "rate.enabled", section: Section::Rate, kind: Kind::Bool, default: Value::Bool(true) },
+    Entry {
+        key: "rate.enabled",
+        section: Section::Rate,
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        only_stronger: false,
+    },
     Entry {
         key: "rate.model",
         section: Section::Rate,
         kind: Kind::Model,
         default: Value::Text(Cow::Borrowed("sonnet")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "review.enabled",
+        section: Section::Review,
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        only_stronger: true,
+    },
+    Entry {
+        key: "review.model",
+        section: Section::Review,
+        kind: Kind::Model,
+        default: Value::Text(Cow::Borrowed(review::MODEL)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "review.effort",
+        section: Section::Review,
+        kind: Kind::Choice(review::EFFORTS),
+        default: Value::Text(Cow::Borrowed(review::EFFORT)),
+        only_stronger: true,
+    },
+    Entry {
+        key: "review.rounds",
+        section: Section::Review,
+        kind: Kind::Int { min: 1, max: review::ROUNDS },
+        default: Value::Int(review::ROUNDS),
+        only_stronger: true,
+    },
+    Entry {
+        key: "review.budget",
+        section: Section::Review,
+        kind: Kind::Dollars,
+        default: Value::Int(review::BUDGET),
+        only_stronger: true,
     },
 ];
 
@@ -250,6 +353,17 @@ impl Entry {
             }
         };
         value.filter(|v| self.allows(v))
+    }
+
+    /// Чем больше, тем строже; `None` — не сравнить.
+    fn strength(&self, value: &Value) -> Option<usize> {
+        match (self.kind, value) {
+            (_, Value::Bool(b)) => Some((*b).into()),
+            (_, Value::Int(n)) => usize::try_from(*n).ok(),
+            (Kind::Choice(all), Value::Text(t)) => all.iter().position(|word| word == t),
+            (Kind::Model, Value::Text(t)) => review::strength(t),
+            _ => None,
+        }
     }
 
     fn allows(&self, value: &Value) -> bool {
@@ -327,8 +441,18 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
 
 /// Значение настройки: из первого источника, который его назвал, иначе умолчание.
 pub fn resolve(entry: &Entry, layers: &[Layer]) -> (Value, Origin) {
-    let named = layers.iter().find_map(|l| l.values.get(entry.key).map(|v| (v.clone(), l.origin)));
-    named.unwrap_or_else(|| (entry.default.clone(), Origin::Default))
+    let first = |project: bool| {
+        let layers = layers.iter().filter(|l| project || l.origin != Origin::Project);
+        let named = layers.into_iter().find_map(|l| l.values.get(entry.key).map(|v| (v.clone(), l.origin)));
+        named.unwrap_or_else(|| (entry.default.clone(), Origin::Default))
+    };
+    let named = first(true);
+    if !entry.only_stronger || named.1 != Origin::Project {
+        return named;
+    }
+    let own = first(false);
+    let stronger = entry.strength(&named.0).zip(entry.strength(&own.0)).is_some_and(|(new, was)| new > was);
+    if named.0 == own.0 || stronger { named } else { own }
 }
 
 /// Новый текст файла: настройка записана или, без `value`, убрана; остальное как было.

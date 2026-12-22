@@ -19,7 +19,7 @@ use crate::finish::{self, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
 use crate::model::Issue;
 use crate::pace;
 use crate::proc::{self, Cmd};
-use crate::review::{Blind, Finding, Look, Place};
+use crate::review::{Blind, Finding, Look, Place, Rules};
 use crate::words;
 use crate::work::{Tips, Work};
 
@@ -31,9 +31,6 @@ const TIME: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Сколько раз начинать заново, если ветку сдвинули, пока шли прогон и ревью.
 const RACES: usize = 3;
-
-/// Больше кругов «ревью — исправление» на одну работу не бывает: новое найдётся всегда.
-const ROUNDS: u32 = 3;
 
 /// Через сколько минут повторять ревью, которому помешали сеть или сервер; дальше — как последнее.
 const AGAIN: [i64; 4] = [1, 5, 15, 30];
@@ -72,6 +69,7 @@ pub struct Ending {
     pub risky: Vec<Place>,
     /// Человек велел обойтись без ревью.
     pub unseen: bool,
+    pub review: Rules,
     /// Папка журналов прогона и памяти о ревью.
     pub logs: PathBuf,
     /// Очередь забывают: прогон убирает за собой и кончается.
@@ -109,6 +107,10 @@ impl Ending {
         // Прогон, брошенный убитой очередью, ещё идёт в папке, которую lay сейчас уберёт.
         if proc::end_orphan(&self.log(), &self.script().display().to_string())? {
             out.say("остановлен полный прогон, оставшийся от прежней очереди");
+        }
+        // Флаг человек набрал сам, а о настройке мог забыть: молчание походило бы на ревью без замечаний.
+        if !self.unseen && !self.review.enabled {
+            out.say(words::REVIEW_OFF);
         }
         for _ in 0..RACES {
             let tip = self.work.tip()?;
@@ -259,7 +261,7 @@ impl Ending {
 
     /// Всё сразу смотрят один раз, а потом — только то, что сделано после.
     fn due(&self, tips: &Tips) -> Result<Due> {
-        if self.unseen {
+        if self.unseen || !self.review.enabled {
             return Ok(Due::Nothing);
         }
         let past = self.past();
@@ -290,7 +292,7 @@ impl Ending {
             Some(_) => "ревью: только то, что изменилось после прошлого".to_owned(),
         });
         let since = Instant::now();
-        let look = Look { copy, diff, spec: self.spec.as_ref(), tasks: &tasks, fixes };
+        let look = Look { copy, rules: &self.review, diff, spec: self.spec.as_ref(), tasks: &tasks, fixes };
         let seen = match out.review(&look) {
             Ok(seen) => seen,
             Err(blind) => return Ok(Some(Whole::Blind(blind))),
@@ -300,7 +302,7 @@ impl Ending {
         past.commit = Some(tips.task.clone());
         past.findings = ours.clone();
         past.rounds += 1;
-        let last = past.rounds >= ROUNDS && !ours.is_empty();
+        let last = past.rounds >= self.review.rounds && !ours.is_empty();
         if last {
             // Человек вернёт очередь, когда разберётся: счёт начинается заново.
             past.rounds = 0;

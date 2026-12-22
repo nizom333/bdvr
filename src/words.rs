@@ -103,6 +103,7 @@ pub fn hold(hold: &Hold) -> String {
         Hold::Human => "её делает человек".into(),
         Hold::Container => "очередь берёт задачи внутри".into(),
         Hold::Status => "статус в bd не «open»".into(),
+        Hold::SharedFile(other, path) => format!("ждёт {other}: общий файл {path}"),
     }
 }
 

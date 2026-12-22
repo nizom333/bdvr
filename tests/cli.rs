@@ -1082,6 +1082,21 @@ fn a_spent_budget_outlives_the_queue_process() {
 }
 
 #[test]
+fn next_and_dry_run_name_the_shared_file() {
+    let s = Stand::new("shared-file");
+    let look = r###""description":"## Where to look\n\n- `src/x.rs`","labels":["group:rel","complexity:simple"]"###;
+    let task = |id: &str| format!(r#"{{"id":"{id}","status":"open","title":"т",{look}}}"#);
+    s.file("tasks.json", &format!("[{},{}]", task("shop-1"), task("shop-2")));
+    let why = "ждёт shop-1: общий файл src/x.rs";
+    let next = text(&s.run(&["next", "--group", "rel"]));
+    assert!(next.lines().any(|l| l.starts_with("▶ shop-2") && l.contains(why)), "{next}");
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run", "--parallel", "2"]));
+    assert!(dry.contains(&format!("⊘ shop-2  — {why}")), "{dry}");
+    let one = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(!one.contains("общий файл"), "{one}");
+}
+
+#[test]
 fn a_task_with_too_many_criteria_is_named_but_still_runs() {
     let s = Stand::new("oversized");
     let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();

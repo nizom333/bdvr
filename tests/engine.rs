@@ -8,7 +8,7 @@ use bdvr::engine::{
     SILENCE, Session, State, View, Why, Words,
 };
 use bdvr::finish::Flaw;
-use bdvr::forest::{Forest, Target};
+use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::review::UNSEEN;
 use jiff::{SignedDuration, Timestamp};
@@ -1492,4 +1492,40 @@ fn failed_change_of_sessions_keeps_the_old_one_and_its_errand() {
     e.resume();
     e.sessions(busy(&[]), t(110));
     assert_eq!(step(&mut e, &sized(view(&f, t(111), 1), "qa", 157_000, 0)), first);
+}
+
+/// a, b, c независимы; в «Where to look» у каждой — своё.
+fn looking(a: &str, b: &str, c: &str) -> Forest {
+    let all: Vec<_> = [("a", a), ("b", b), ("c", c)]
+        .iter()
+        .enumerate()
+        .map(|(i, (id, at))| {
+            json!({"id": id, "title": id, "status": "open", "labels": ["group:rel"], "created_at": t(i as i64),
+                   "description": format!("## What to build\n\n`src/all.rs`\n\n## Where to look\n\n- {at}\n")})
+        })
+        .collect();
+    Forest::new(serde_json::from_value(json!(all)).unwrap())
+}
+
+#[test]
+fn tasks_naming_the_same_file_do_not_run_together() {
+    let f = looking("`src/x.rs:10`, `src/a.rs`", "Start with: `./src/x.rs`", "`src/c.rs`");
+    let mut e = engine();
+    assert_eq!(fill(&mut e, &view(&f, t(1), 3)), ["a", "c"]);
+    let held = e.clashes(&view(&f, t(2), 3));
+    assert_eq!(held, [("b".to_owned(), Hold::SharedFile("a".into(), "src/x.rs".into()))]);
+    assert_eq!(bdvr::words::hold(&held[0].1), "ждёт a: общий файл src/x.rs");
+}
+
+#[test]
+fn folders_and_names_are_not_files_and_one_place_ignores_files() {
+    let f = looking("`src/`, `Queue`, `Queue::take`", "`src/`, `Queue`, `Queue::take`", "`src/c.rs`");
+    assert_eq!(fill(&mut engine(), &view(&f, t(1), 3)), ["a", "b", "c"]);
+    let f = looking("`x.rs`", "`x.rs`", "`x.rs`");
+    let mut e = engine();
+    assert_eq!(fill(&mut e, &view(&f, t(1), 1)), ["a"]);
+    assert!(e.clashes(&view(&f, t(2), 1)).is_empty());
+    // Показ без очереди: идёт первая, остальные ждут её.
+    let set = f.set(&Target::Group("rel".into())).unwrap();
+    assert_eq!(f.clashes(&set).get("c"), Some(&Hold::SharedFile("a".into(), "x.rs".into())));
 }

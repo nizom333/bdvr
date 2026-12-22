@@ -1,6 +1,6 @@
 //! Цикл очереди: смотрит на мир, спрашивает движок и выполняет его решения.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -11,7 +11,7 @@ use crate::board::Demand;
 use crate::claude::{Agent, Unlisted};
 use crate::engine::{Decision, Engine, Pause, Queue, Session, State, View, Why, Words};
 use crate::finish::Flaw;
-use crate::forest::{Forest, Target};
+use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
 use crate::model::Issue;
 use crate::pace::Limits;
@@ -223,6 +223,8 @@ struct Eyes {
     told: HashSet<String>,
     /// Из-за чего новые задачи ждут сейчас; сказано об этом тоже один раз.
     waits: HashSet<String>,
+    /// Какие задачи уже названы в ленте как ждущие общего файла.
+    clashes: BTreeSet<(String, String)>,
     /// Последний сбой каждого источника.
     failed: HashMap<&'static str, String>,
 }
@@ -250,6 +252,7 @@ impl Eyes {
             talks: HashMap::new(),
             told: HashSet::new(),
             waits: HashSet::new(),
+            clashes: BTreeSet::new(),
             failed: HashMap::new(),
         };
         match world.agents() {
@@ -511,6 +514,7 @@ impl Eyes {
             let decision = engine.step(&view);
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
             self.record(world, &before, engine.queue())?;
+            self.tell_clashes(world, engine.clashes(&view));
             match decision {
                 Decision::Wait | Decision::Paused => return Ok(false),
                 Decision::Finished => return Ok(true),
@@ -664,6 +668,15 @@ impl Eyes {
             world.say(None, &said);
         }
         Ok(())
+    }
+
+    /// Почему готовая задача не начата, — один раз, пока причина та же.
+    fn tell_clashes(&mut self, world: &mut impl World, clashes: Vec<(String, Hold)>) {
+        let now: BTreeSet<(String, String)> = clashes.into_iter().map(|(id, h)| (id, words::hold(&h))).collect();
+        for (id, text) in now.difference(&self.clashes) {
+            world.say(Some(id), text);
+        }
+        self.clashes = now;
     }
 
     /// Открытые задачи чужой сессии. Обычно одна; с прежним ID переименованной — все с тем же

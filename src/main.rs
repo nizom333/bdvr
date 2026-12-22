@@ -375,6 +375,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     println!("{line}");
                 }
                 let code = world.show_first(&forest, &target)?;
+                if how.parallel > 1 && !how.no_branch {
+                    show_clashes(&forest, &target);
+                }
                 println!("{}", words::limits(how.cap, budget.budget, budget.day_budget));
                 return Ok(code);
             }
@@ -831,18 +834,31 @@ impl TargetArgs {
 
 fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     let set = forest.set(target).context("нет такой цели")?;
+    let clashes = forest.clashes(&set);
     for row in set.0.iter().filter(|r| !r.closed) {
         let title = plain(forest.get(&row.id).map(|x| x.title.as_str()).unwrap_or_default());
         let why = forest.hold(&row.id).map(|h| format!("  — {}", words::hold(&h))).unwrap_or_default();
         let size = forest.get(&row.id).and_then(rate::oversized);
         let size = size.map(|n| format!("  — {}", words::oversized(n))).unwrap_or_default();
-        println!("{} {}  {title}{why}{size}", if row.ready { "▶" } else { "⊘" }, row.id);
+        let shared = clashes.get(&row.id).map(|h| format!("  — {} (при --parallel от 2)", words::hold(h)));
+        let shared = shared.unwrap_or_default();
+        println!("{} {}  {title}{why}{shared}{size}", if row.ready { "▶" } else { "⊘" }, row.id);
     }
     for line in put_off(forest, target) {
         println!("{line}");
     }
     println!("закрыто {} из {}", set.closed(), set.0.len());
     Ok(())
+}
+
+fn show_clashes(forest: &Forest, target: &Target) {
+    let set = forest.set(target).unwrap_or_default();
+    let clashes = forest.clashes(&set);
+    for row in &set.0 {
+        if let Some(hold) = clashes.get(&row.id) {
+            println!("⊘ {}  — {}", row.id, words::hold(hold));
+        }
+    }
 }
 
 /// Открытые задачи цели, в которых критериев больше, чем на одну сессию.

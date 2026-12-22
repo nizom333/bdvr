@@ -140,6 +140,11 @@ pub enum Why {
 }
 
 impl Why {
+    /// Вернётся в работу без человека.
+    pub fn returns(&self) -> bool {
+        matches!(self, Self::Limit { .. } | Self::Server { .. } | Self::NoReview { .. } | Self::Ready | Self::Recheck)
+    }
+
     /// Вернётся сама или после ответа; остальное возвращает `retry`.
     pub fn waits(&self) -> bool {
         matches!(
@@ -289,11 +294,8 @@ pub struct Queue {
 impl Queue {
     /// Есть ли что вести: агент занят или задача вернётся сама. На паузе — только начатое.
     pub fn moving(&self) -> bool {
-        let returns = |why: &Why| {
-            matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::NoReview { .. } | Why::Ready | Why::Recheck)
-        };
         self.jobs.iter().any(|j| self.leads(j))
-            || self.parked.iter().any(|p| returns(&p.why) && (self.pause.is_none() || p.session.is_some()))
+            || self.parked.iter().any(|p| p.why.returns() && (self.pause.is_none() || p.session.is_some()))
     }
 
     /// Ведёт ли очередь эту задачу сейчас. Пауза не начинает сессий и не будит ту, что остановил
@@ -1188,6 +1190,23 @@ impl Engine {
         })
     }
 
+    /// Готовые задачи, которые не начать рядом с идущими: в «Where to look» назван тот же файл.
+    pub fn clashes(&self, v: &View) -> Vec<(String, Hold)> {
+        let q = &self.queue;
+        if places(v) < 2 || q.pause.is_some() {
+            return Vec::new();
+        }
+        // Отложенная, что вернётся сама, займёт место снова: её файлы тоже заняты. Ждущая
+        // человека их не держит — иначе его молчание остановило бы и соседей.
+        let returns = q.parked.iter().filter(|p| p.why.returns()).map(|p| p.issue.as_str());
+        let going: Vec<&str> = q.jobs.iter().map(|j| j.issue.as_str()).chain(returns).collect();
+        let Some(set) = v.forest.set(&q.target) else { return Vec::new() };
+        let human = |id: &str| v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL));
+        let new = |id: &str| q.job(id).is_none() && q.parked(id).is_none() && !human(id);
+        let free = set.0.iter().filter(|r| r.ready && new(&r.id));
+        free.filter_map(|r| Some((r.id.clone(), v.forest.clash(&r.id, &going)?))).collect()
+    }
+
     /// Берёт следующую задачу, если есть место.
     fn take(&mut self, set: &Set, v: &View) -> Decision {
         let q = &self.queue;
@@ -1207,13 +1226,18 @@ impl Engine {
             taken.iter().any(|t| v.forest.within(id, t) || v.forest.within(t, id))
                 || v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL))
         });
+        let apart: Vec<String> = self.clashes(v).into_iter().map(|(id, _)| id).collect();
         // Чужой агент закончит, лимит сбросится: до тех пор берём другие.
         // Конец хода виден в списке раньше, чем READY в журнале.
         let ending = |id: &str| {
             let pulse = v.former.get(id).and_then(|(session, _)| v.pulses.get(session));
             v.idle.contains(id) && pulse.is_some_and(|p| v.now.duration_since(p.last) < QUIET)
         };
-        let Some(next) = free.without(|id| v.later.contains(id) || ending(id)).next().map(str::to_owned) else {
+        let Some(next) = free
+            .without(|id| v.later.contains(id) || ending(id) || apart.iter().any(|a| a == id))
+            .next()
+            .map(str::to_owned)
+        else {
             let waits = !q.jobs.is_empty() || q.parked.iter().any(|p| p.why.waits()) || free.next().is_some();
             return if waits {
                 self.settled()

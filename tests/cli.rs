@@ -20,7 +20,8 @@ case "$1" in create) echo "$*" >> "$STAND/written"
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   [ "$1" = label ] && sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json"; exit 0;;
-close) [ -e "$STAND/hang" ] && { rm "$STAND/hang"; touch "$STAND/closing"; sleep 3; exit 1; }
+close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2; exit 1; }
+  [ -e "$STAND/hang" ] && { rm "$STAND/hang"; touch "$STAND/closing"; sleep 3; exit 1; }
   sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
   # С последней задачей bd закрывает и её эпик.
   case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;
@@ -724,6 +725,51 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
             assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
         }
     }
+}
+
+/// Всё, что очередь помнила о прежней работе, уходит вместе с ней: иначе открытую заново задачу
+/// влили бы без взгляда со стороны и сверяли бы со старыми отпечатками.
+#[test]
+fn a_task_closed_at_start_is_reopened_as_new_work() {
+    let s = Stand::new("landed_reopened");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("risky", "");
+    s.file("looked", "");
+    s.file("hang", "");
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    let since = Instant::now();
+    while !s.root.join("closing").exists() {
+        assert!(since.elapsed() < Duration::from_secs(120), "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_millis(100));
+    }
+    queue.kill().unwrap(); // kill -9
+    queue.wait().unwrap();
+    let past = find(&s.root.join("home"), "review.json").expect("взгляд со стороны был");
+    assert!(s.run(&["stop"]).status.success());
+    // База занята одно мгновение — это не повод платить за сессию.
+    s.file("busy", "");
+    fs::remove_file(s.root.join("calls")).unwrap();
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(s.calls().is_empty(), "{out}");
+    assert!(!past.exists(), "счёт взглядов остался: {out}");
+
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file("tasks.json", &tasks.replace(r#""status":"closed""#, r#""status":"open""#));
+    s.file("check.sh", "test -e never-there || exit 1\n");
+    let script = s.root.join("check.sh");
+    let add = s.run(&["accept", "add", "shop-1", "--what", "новое", "--file", script.to_str().unwrap()]);
+    assert!(add.status.success(), "{}", text(&add));
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("приёмка: прошло"), "{out}");
+    assert!(!out.contains("проверка изменена"), "{out}");
+}
+
+fn find(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find_map(|p| if p.is_dir() { find(&p, name) } else { p.ends_with(name).then_some(p) })
 }
 
 #[test]

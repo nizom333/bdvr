@@ -1083,6 +1083,19 @@ enum Final {
     Over(Result<Whole>, Option<String>),
 }
 
+fn close_task(project: &Path, issue: &str) -> Result<()> {
+    let mut closed = bd::close(project, issue);
+    for _ in 0..CLOSE_TRIES {
+        if closed.is_ok() {
+            break;
+        }
+        // Базу на мгновение могла занять другая сессия.
+        thread::sleep(Duration::from_secs(2));
+        closed = bd::close(project, issue);
+    }
+    closed
+}
+
 /// Дописывает тем, кто ждал задачу, что она сделала и где; отдаёт, кому дописал. Повтор не
 /// дублирует записку.
 fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result<Vec<String>> {
@@ -1130,16 +1143,7 @@ impl Outside for Hands {
     }
 
     fn close(&self, issue: &str) -> Result<()> {
-        let mut closed = bd::close(&self.claude.project, issue);
-        for _ in 0..CLOSE_TRIES {
-            if closed.is_ok() {
-                break;
-            }
-            // Базу на мгновение могла занять другая сессия.
-            thread::sleep(Duration::from_secs(2));
-            closed = bd::close(&self.claude.project, issue);
-        }
-        closed
+        close_task(&self.claude.project, issue)
     }
 
     fn undock(&self, copy: &Path) -> Result<Vec<String>> {
@@ -1386,10 +1390,11 @@ impl Real {
                 }
             }
             self.say(Some(id), "уже влита: закрываю");
-            if let Err(e) = bd::close(&self.claude.project, id) {
+            if let Err(e) = close_task(&self.claude.project, id) {
                 self.say(Some(id), &format!("{e:#}"));
                 continue;
             }
+            bdvr::finish::forget(&self.board.checks(id));
             // Задачу, чью сессию очередь помнит, доведёт движок, как любую закрытую.
             let jobs = queue.jobs.iter().map(|j| (&j.issue, &j.session));
             let held = jobs.chain(queue.parked.iter().map(|p| (&p.issue, &p.session)));
@@ -1403,6 +1408,9 @@ impl Real {
     /// Всё, что следует за закрытием: строка «сделана», уборка и записка следующей задаче.
     /// Без `session` — очередь её не помнит, и отчёт берётся у последней сессии задачи.
     fn done(&mut self, issue: &str, session: Option<&str>) -> Result<()> {
+        // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
+        self.board.put(&sealed_note(issue), &None::<Prints>)?;
+        self.board.put(&git_note(issue), &None::<Prints>)?;
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         // Вместе со взглядом со стороны и прежними сессиями: столько стоила задача.
         let own: Vec<_> = runs.iter().filter(|r| r.issue == issue).collect();
@@ -1854,9 +1862,6 @@ impl World for Real {
 
     fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
         measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
-        // Откроют задачу снова — это будет другая работа, и проверки запомнятся заново.
-        self.board.put(&sealed_note(issue), &None::<Prints>)?;
-        self.board.put(&git_note(issue), &None::<Prints>)?;
         self.done(issue, Some(session))
     }
 

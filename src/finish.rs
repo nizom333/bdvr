@@ -128,6 +128,16 @@ impl From<anyhow::Error> for Flaw {
     }
 }
 
+const PAST: &str = "review.json";
+const SHOWN: &str = "settings.json";
+
+/// Задача закрыта. Откроют снова — это будет другая работа: счёт взглядов и согласия на настройки
+/// начинаются заново. `logs` — папка проверок задачи.
+pub fn forget(logs: &Path) {
+    let _ = fs::remove_file(logs.join(PAST));
+    let _ = fs::remove_file(logs.join(SHOWN));
+}
+
 /// Что именно проверяли: дерево кода и содержимое файла команды. Прошедшее второй раз не запускают.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof {
@@ -201,9 +211,7 @@ impl Finish {
         };
         self.merge(work, out)?;
         out.close(&self.issue)?;
-        // Откроют задачу снова — это будет другая работа.
-        let _ = fs::remove_file(self.past());
-        let _ = fs::remove_file(self.shown());
+        forget(&self.logs);
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
         match out.undock(&work.dir(&self.issue)) {
             Ok(names) if names.is_empty() => {}
@@ -360,11 +368,11 @@ impl Finish {
     }
 
     fn past(&self) -> PathBuf {
-        self.logs.join("review.json")
+        self.logs.join(PAST)
     }
 
     fn shown(&self) -> PathBuf {
-        self.logs.join("settings.json")
+        self.logs.join(SHOWN)
     }
 
     /// Урезанные тесты и изменённые настройки, на которые человек ещё не согласился.

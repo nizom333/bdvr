@@ -408,6 +408,37 @@ pub fn group_name_bad(name: &str) -> String {
     format!("имя группы «{name}» не годится: нужно непустое, без пробелов и запятых")
 }
 
+pub fn task_missing(id: &str) -> String {
+    format!("нет задачи {id}")
+}
+
+pub fn run_closed(id: &str) -> String {
+    format!("{id} закрыта: запускать нечего")
+}
+
+pub fn run_epic(id: &str) -> String {
+    format!("{id} — эпик: его запускают как bdvr run --epic {id}")
+}
+
+pub fn run_twice(id: &str) -> String {
+    format!("{id} названа дважды")
+}
+
+pub fn run_group_busy(name: &str, others: &[&str]) -> String {
+    let others = others.join(", ");
+    format!(
+        "в группе {name} уже есть другие задачи: {others} — назовите и их или снимите метку: bdvr group remove {name} <ID>"
+    )
+}
+
+pub fn run_group(name: &str, ids: &[&str]) -> String {
+    format!("группа {name}: {}", ids.join(", "))
+}
+
+pub fn run_held(id: &str, why: &Hold) -> String {
+    format!("{id} не начнётся: {}", hold(why))
+}
+
 pub fn group_missing(name: &str) -> String {
     format!("нет группы {name}")
 }

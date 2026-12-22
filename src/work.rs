@@ -1320,13 +1320,16 @@ fn command_words(command: &str) -> Vec<String> {
     let words = bare.split(split).chain(command.split(['"', '\''])).filter(|w| !w.is_empty());
     let words: Vec<String> = words.map(rooted).collect();
     let parts: Vec<&str> = bare.split(split).filter(|w| !w.is_empty()).collect();
-    // Цепочка `cd a && cd b` ведёт в `a/b`, но считается и каждый переход сам по себе.
+    // Цепочка `cd a && cd b` ведёт в `a/b`. Где она началась, по словам не видно (подоболочка, `;`),
+    // поэтому берётся каждый отрезок подряд идущих `cd`.
     let mut folders: Vec<String> = Vec::new();
+    let mut chains: Vec<String> = Vec::new();
     for (at, _) in parts.iter().enumerate().filter(|(_, part)| **part == "cd") {
         let Some(dir) = parts[at + 1..].iter().find(|part| !part.starts_with('-')) else { continue };
         let dir = rooted(dir);
-        let further = folders.last().map(|before| format!("{before}/{dir}"));
-        folders.extend([Some(dir), further].into_iter().flatten());
+        chains.iter_mut().for_each(|chain| *chain = format!("{chain}/{dir}"));
+        chains.push(dir);
+        folders.extend(chains.iter().cloned());
     }
     let inside: Vec<String> = folders.iter().flat_map(|dir| words.iter().map(move |w| format!("{dir}/{w}"))).collect();
     [words, inside].concat()
@@ -1421,7 +1424,13 @@ fn just_imports(body: &str) -> Vec<String> {
 /// Шаблон пути от корня репозитория. С переменной в начале путь неизвестно от чего, и папка
 /// `Makefile` к нему не приписывается. Без единой буквы шаблон поймал бы всё подряд, и его нет.
 fn pattern(base: &str, word: &str) -> Option<String> {
-    let word = fold(word);
+    let mut word = fold(word);
+    // `..` после переменной уходит неизвестно откуда: остаток ищется в любой папке.
+    if let Some((before, after)) = word.rsplit_once("../")
+        && before.contains(UNKNOWN)
+    {
+        word = format!("{UNKNOWN}/{after}");
+    }
     let path = if word.starts_with(UNKNOWN) {
         tidy_path(&word)?
     } else if word.starts_with(['/', '~']) {

@@ -1248,7 +1248,8 @@ fn scripts_of_the_hooks_in_settings_need_a_persons_word() {
             {"type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/tools/exec.js"]},
             {"type": "command", "command": "bash '$CLAUDE_PROJECT_DIR/my tools/b.sh';lint"},
             {"type": "command", "command": "cd \"$CLAUDE_PROJECT_DIR/sub\" && ./c.sh; $PWD/tools/pwd.sh; sh ${ROOT}/tools/root.sh"},
-            {"type": "command", "command": "cd -P -- deep && cd er && ./d.sh"}]}]
+            {"type": "command", "command": "cd -P -- deep && cd er && ./d.sh"},
+            {"type": "command", "command": "(cd web && ls); cd two && cd three && ./e.sh"}]}]
     }, "env": {"X": "free/env.sh"}}"#;
     let shared = [(".claude/settings.json", settings)];
     let own = [
@@ -1262,6 +1263,7 @@ fn scripts_of_the_hooks_in_settings_need_a_persons_word() {
         "tools/pwd.sh",
         "tools/root.sh",
         "deep/er/d.sh",
+        "two/three/e.sh",
     ];
     let free = ["tools/other.sh", "src/a.ts", "free/env.sh", "web/tools/stop.sh"];
     let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "x\n")).collect();
@@ -1282,7 +1284,7 @@ fn hook_scripts_are_read_from_the_shared_branch_and_through_links() {
 #[test]
 fn files_included_by_the_build_files_need_a_persons_word() {
     let make = "include mk/a.mk $(TOP)/top.mk # not/c.mk\n-include $(wildcard parts/*.mk)\nsinclude \\\n  b.mk\n\
-                -include $(DEPS)\ninclude $(DIR)tail.mk\ninclude mid/$(D)end.mk ./$(D)/far.mk\n";
+                -include $(DEPS)\ninclude $(DIR)tail.mk\ninclude mid/$(D)end.mk ./$(D)/far.mk $(D)/../up.mk\n";
     let shared = [
         (".bdv/check", "make test\n"),
         ("Makefile", make),
@@ -1305,6 +1307,7 @@ fn files_included_by_the_build_files_need_a_persons_word() {
         "mid/a/b/end.mk",
         "x/y/far.mk",
         "far.mk",
+        "any/where/up.mk",
     ];
     let free = ["not/c.mk", "parts/x.sh", "parts/sub/x.mk", "other.mk", "rules.mk", "not/d.just", "c.just"];
     let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "y\n")).collect();

@@ -4,6 +4,7 @@ mod ui;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -34,6 +35,7 @@ use bdvr::flaky;
 use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use bdvr::handoff;
 use bdvr::how::{self, How};
+use bdvr::import;
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::{Limits, STALE};
@@ -43,7 +45,7 @@ use bdvr::rate::{self, Level, Picks, Rated};
 use bdvr::report::{self, Report};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
-use bdvr::settings::{self, Layer, Value};
+use bdvr::settings::{self, Layer, Origin, Value};
 use bdvr::setup;
 use bdvr::study;
 use bdvr::tidy;
@@ -149,14 +151,24 @@ enum ConfigOp {
         key: String,
         #[arg(allow_hyphen_values = true)]
         value: String,
+        /// В файл проекта .bdv/config.json, а не в свой; можно писать --project
+        #[arg(long)]
+        in_project: bool,
     },
-    /// Убрать настройку из файла: снова действует умолчание
-    Unset { key: String },
+    /// Убрать настройку из файла: снова действует следующая по порядку
+    Unset {
+        key: String,
+        /// Из файла проекта .bdv/config.json; можно писать --project
+        #[arg(long)]
+        in_project: bool,
+    },
+    /// Перенести настройки из прежней программы bdv; её файл не меняется
+    Import,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Показать настройки или изменить их: ~/.config/bdvr/config.json. Из них берёт умолчания bdvr run
+    /// Настройки: .bdv/config.json проекта и ~/.config/bdvr/config.json. Из них берёт умолчания bdvr run
     #[command(args_conflicts_with_subcommands = true)]
     Config {
         /// Только эта настройка
@@ -436,8 +448,8 @@ impl Asked {
 
     /// Как вести новую очередь и какие у неё пределы расходов. Второе — действующие настройки по
     /// строке на ключ, для `--dry-run`.
-    fn settle(self, home: &Path, budget: Budget) -> (How, Budget, Vec<String>) {
-        let (files, skipped) = config::layers(home);
+    fn settle(self, home: &Path, project: &Path, budget: Budget) -> (How, Budget, Vec<String>) {
+        let (files, skipped) = config::layers(home, project);
         skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
         let layers: Vec<Layer> = std::iter::once(self.layer(budget)).chain(files).collect();
         let shown = settings::TABLE.iter().map(|entry| {
@@ -488,13 +500,25 @@ fn mark_stop(board: &Path) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    match run(Cli::parse_from(spelled(std::env::args_os().collect()))) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("bdvr: {e:#}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// `config set|unset … --project` — в файл проекта. Имя занято общим флагом папки, а два одинаковых
+/// clap не принимает, поэтому после этих слов оно читается как `--in-project`.
+fn spelled(mut args: Vec<OsString>) -> Vec<OsString> {
+    let edit = args.windows(2).position(|w| w[0] == "config" && (w[1] == "set" || w[1] == "unset"));
+    if let Some(at) = edit {
+        for arg in args.iter_mut().skip(at + 2).filter(|a| *a == "--project") {
+            *arg = "--in-project".into();
+        }
+    }
+    args
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
@@ -510,12 +534,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let home = std::env::home_dir().context("нет домашней папки")?;
     let root = home.join(".config/bdvr");
     match cli.command.unwrap_or(Command::Ui) {
-        Command::Config { key, op } => config_cmd(&home, key.as_deref(), op)?,
+        Command::Config { key, op } => config_cmd(&home, &project, key.as_deref(), op)?,
         Command::Ui => ui::run(&project, &home, &root)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
-        Command::Accept(op) => return accept_cmd(op, &home, &main_tree(&project), &here),
+        Command::Accept(op) => return accept_cmd(op, &home, &work::main_tree(&project), &here),
         Command::Spec { title, name, flags } => {
-            let id = bd::spec(&main_tree(&project), &title, name.as_deref(), &flags)?;
+            let id = bd::spec(&work::main_tree(&project), &title, name.as_deref(), &flags)?;
             println!("{id}");
         }
         Command::Next(target) => {
@@ -525,7 +549,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Run { target, how, budget, dry_run, detach } => {
             let forest = Forest::new(bd::list(&project)?);
             let target = target.resolve(&forest)?;
-            let (how, budget, settings) = how.settle(&home, budget);
+            let (how, budget, settings) = how.settle(&home, &project, budget);
             if let Target::Epic(top) = &target
                 && let Some(said) = deferred_epic(&forest, top)
             {
@@ -572,14 +596,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 board.put(how::KEY, &how)?;
             }
             if board.running() {
-                pass_resume(&board, &home, parallel, budget)?;
+                pass_resume(&board, &home, &project, parallel, budget)?;
                 println!("передано очереди: она идёт дальше");
                 return Ok(ExitCode::SUCCESS);
             }
             let lock = board.lock()?;
             let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
-            let (how, _) =
-                revise(&board, &home, parallel)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
+            let (how, _) = revise(&board, &home, &project, parallel)?
+                .context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
             // Сразу на доску: фоновый запуск прочтёт пределы оттуда.
             queue.budget = budget.budget.map(driver::micros).or(queue.budget);
             queue.day_budget = budget.day_budget.map(driver::micros).or(queue.day_budget);
@@ -668,7 +692,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Report { issue } => {
             // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
-            let main = if project.join(".git").is_file() { main_tree(&project) } else { project };
+            let main = if project.join(".git").is_file() { work::main_tree(&project) } else { project };
             return hand_in(&root, &main, &issue);
         }
         Command::Bench { set, add, model, effort, runs, cap, agree } => {
@@ -836,8 +860,8 @@ fn pass(board: &Board, demand: &Demand) -> Result<()> {
 }
 
 /// `how::revise` с нынешними файлами настроек; изменения печатаются.
-fn revise(board: &Board, home: &Path, parallel: Option<u8>) -> Result<Option<(How, Vec<String>)>> {
-    let (files, skipped) = config::layers(home);
+fn revise(board: &Board, home: &Path, project: &Path, parallel: Option<u8>) -> Result<Option<(How, Vec<String>)>> {
+    let (files, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     let revised = how::revise(board, parallel, &files)?;
     revised.iter().flat_map(|(_, said)| said).for_each(|line| println!("{line}"));
@@ -845,35 +869,71 @@ fn revise(board: &Board, home: &Path, parallel: Option<u8>) -> Result<Option<(Ho
 }
 
 /// `resume` идущей очереди: настройки и пределы — поручением ей.
-fn pass_resume(board: &Board, home: &Path, parallel: Option<u8>, limits: Budget) -> Result<()> {
-    let how = revise(board, home, parallel)?.map(|(how, _)| how);
+fn pass_resume(board: &Board, home: &Path, project: &Path, parallel: Option<u8>, limits: Budget) -> Result<()> {
+    let how = revise(board, home, project, parallel)?.map(|(how, _)| how);
     let Budget { budget, day_budget } = limits;
     let (parallel, ask) = (how.as_ref().map(|h| h.parallel).or(parallel), how.map(|h| h.ask));
     board.demand(&Demand::Resume { parallel, ask, budget, day_budget })
 }
 
+/// `bdvr config import`: то, чему есть ключ, — из файла bdv в файл человека. Заданное здесь не
+/// затирается, поэтому повтор ничего не меняет.
+fn import_bdv(home: &Path) -> Result<()> {
+    let from = config::bdv(home);
+    let text = match std::fs::read_to_string(&from) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("{}", words::no_bdv(&from));
+            return Ok(());
+        }
+        Err(e) => return Err(e).with_context(|| format!("не прочитать {}", from.display())),
+    };
+    let found = import::bdv(&text).map_err(|why| anyhow!("{}: {why}", from.display()))?;
+    let path = config::person(home);
+    let own = std::fs::read_to_string(&path).ok().map(|text| settings::layer(Origin::Person, &text).0);
+    for (name, why) in &found.skipped {
+        println!("{}", words::not_imported(name, why));
+    }
+    for import::Taken { from, entry, value } in found.taken {
+        let set =
+            own.as_ref().is_some_and(|own| settings::resolve(entry, std::slice::from_ref(own)).1 == Origin::Person);
+        if set {
+            println!("{}", words::not_imported(&from, &words::already_set(entry.key)));
+        } else {
+            let line = words::imported(entry.key, &value, &from);
+            config::save(&path, entry, Some(value), true)?;
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
 /// `bdvr config`: показать настройки или поменять одну в файле человека.
-fn config_cmd(home: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()> {
+fn config_cmd(home: &Path, project: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()> {
     let found = |key: &str| settings::find(key).map_err(|why| anyhow!(why));
-    let save = |entry, value| config::save(&config::person(home), entry, value);
+    let save = |entry, value, shared: bool| {
+        let path = if shared { config::project(project)? } else { config::person(home) };
+        config::save(&path, entry, value, !shared)
+    };
     let changed = match op {
-        Some(ConfigOp::Set { key, value }) => {
+        Some(ConfigOp::Set { key, value, in_project }) => {
             let entry = found(&key)?;
-            save(entry, Some(entry.parse(&value).map_err(|why| anyhow!(why))?))?;
+            save(entry, Some(entry.parse(&value).map_err(|why| anyhow!(why))?), in_project)?;
             Some(entry)
         }
-        Some(ConfigOp::Unset { key }) => {
+        Some(ConfigOp::Unset { key, in_project }) => {
             let entry = found(&key)?;
-            save(entry, None)?;
+            save(entry, None, in_project)?;
             Some(entry)
         }
+        Some(ConfigOp::Import) => return import_bdv(home),
         None => None,
     };
     let one = match changed {
         Some(entry) => Some(entry),
         None => key.map(found).transpose()?,
     };
-    let (layers, skipped) = config::layers(home);
+    let (layers, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     let line = |entry| {
         let (value, origin) = settings::resolve(entry, &layers);
@@ -892,23 +952,6 @@ fn config_cmd(home: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()
         }
     }
     Ok(())
-}
-
-/// Основная папка проекта, даже из его worktree: проверки задачи хранятся по ней.
-fn main_tree(project: &Path) -> PathBuf {
-    let out = process::Command::new("git")
-        .args(["-C"])
-        .arg(project)
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok());
-    let common = out.map(|o| PathBuf::from(o.trim_end()));
-    common
-        .filter(|c| c.ends_with(".git"))
-        .and_then(|c| c.parent().map(Path::to_owned))
-        .unwrap_or_else(|| project.to_owned())
 }
 
 /// `bdvr accept`: отвечает агенту, который пишет или проходит проверки, поэтому по-английски.

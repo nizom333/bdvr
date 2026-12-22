@@ -1684,6 +1684,66 @@ fn a_small_work_is_reviewed_within_a_smaller_limit() {
 }
 
 #[test]
+fn config_of_the_project_wins_and_a_bdv_file_is_imported_once() {
+    use std::os::unix::fs::symlink;
+    let s = Stand::new("config-project");
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let line = |key: &str| ok(&["config", key]).split_whitespace().collect::<Vec<_>>().join(" ");
+    let file = s.root.join("project/.bdv/config.json");
+
+    ok(&["config", "unset", "queue.cap", "--project"]);
+    assert!(!file.exists(), "убирать было нечего");
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file("home/.config/bdvr/config.json", r#"{"queue":{"cap":15}}"#);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"mine":{"a":1}}"#).unwrap();
+    ok(&["config", "set", "queue.cap", "25", "--project"]);
+    let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(json, serde_json::json!({"mine":{"a":1},"queue":{"cap":25}}));
+    assert!(line("queue.cap").starts_with("queue.cap 25 этот проект "), "{}", line("queue.cap"));
+    // Рабочая копия задачи свой файл не подсовывает: читается папка проекта.
+    s.git(&["worktree", "add", "-q", "../copy"]);
+    fs::create_dir_all(s.root.join("copy/.bdv")).unwrap();
+    s.file("copy/.bdv/config.json", r#"{"queue":{"cap":99}}"#);
+    let inner = text(&s.command(&["config", "queue.cap"]).current_dir(s.root.join("copy")).output().unwrap());
+    assert!(inner.contains("этот проект") && inner.contains("25"), "{inner}");
+    let dry = ok(&["run", "--all", "--no-branch", "--dry-run"]);
+    assert!(dry.lines().any(|l| l.starts_with("queue.cap") && l.contains("25") && l.contains("этот проект")), "{dry}");
+    ok(&["config", "unset", "queue.cap", "--project"]);
+    assert!(line("queue.cap").starts_with("queue.cap 15 все проекты "));
+    assert!(fs::read_to_string(&file).unwrap().contains("mine"));
+
+    // Ссылку сторож слияния не видит: правка её цели прошла бы мимо него.
+    fs::remove_file(&file).unwrap();
+    fs::write(s.root.join("project/elsewhere.json"), r#"{"queue":{"cap":99}}"#).unwrap();
+    symlink("../elsewhere.json", &file).unwrap();
+    assert!(line("queue.cap").starts_with("queue.cap 15 все проекты "));
+    assert!(!s.run(&["config", "set", "queue.cap", "3", "--project"]).status.success());
+    assert!(fs::read_to_string(s.root.join("project/elsewhere.json")).unwrap().contains("99"));
+    fs::remove_file(&file).unwrap();
+
+    // bdv: взятое записано в файл человека, заданное раньше не затирается.
+    let old = r#"{"ui":{"parallel":"3","tests":"later"},"agent":{"task_budget_usd":7}}"#;
+    fs::create_dir_all(s.root.join("home/.config/bdv")).unwrap();
+    s.file("home/.config/bdv/config.json", old);
+    let said = ok(&["config", "import"]);
+    for word in ["queue.parallel = 3", "ui.tests", "agent.task_budget_usd", "queue.cap"] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+    assert!(line("queue.parallel").starts_with("queue.parallel 3 все проекты "));
+    assert!(line("queue.cap").starts_with("queue.cap 15 все проекты "));
+    assert_eq!(fs::read_to_string(s.root.join("home/.config/bdv/config.json")).unwrap(), old);
+    let bdvr = s.root.join("home/.config/bdvr/config.json");
+    let was = fs::read_to_string(&bdvr).unwrap();
+    assert!(!ok(&["config", "import"]).contains("queue.parallel = 3"));
+    assert_eq!(fs::read_to_string(&bdvr).unwrap(), was);
+}
+
+#[test]
 fn config_shows_and_changes_the_file_of_the_person() {
     use std::os::unix::fs::symlink;
     let s = Stand::new("config");

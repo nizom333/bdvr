@@ -8,6 +8,9 @@ use serde_json::{Map, Value as Json};
 
 use crate::{rate, words};
 
+/// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
+pub const PROJECT: &str = ".bdv/config.json";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Queue,
@@ -89,6 +92,7 @@ pub const LEVEL_EFFORTS: &[&str] = &["model", "low", "medium", "high", "xhigh", 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Flag,
+    Project,
     Person,
     Default,
 }
@@ -285,7 +289,7 @@ impl Layer {
 }
 
 /// Разделы файла; не тот вид — словами, что не так.
-fn sections(text: &str) -> Result<Map<String, Json>, String> {
+pub(crate) fn sections(text: &str) -> Result<Map<String, Json>, String> {
     match serde_json::from_str(text) {
         Ok(Json::Object(top)) => Ok(top),
         Ok(_) => Err(words::NOT_SECTIONS.into()),

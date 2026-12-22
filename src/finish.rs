@@ -16,6 +16,7 @@ use crate::environ;
 use crate::proc::{self, Cmd};
 use crate::review::{Blind, Finding, Look, Place, Seen};
 use crate::rules;
+use crate::settings;
 use crate::work::{self, Cut, Range, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
@@ -222,9 +223,12 @@ impl Finish {
                 return Err(Flaw::TestsCut { tests: cut });
             }
             let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
-            // Список переменных — тоже часть проверок: своей строкой задача выдала бы себе токен.
-            if work.shared_file(&tips, SCRIPT)?.is_err() || work.shared_file(&tips, environ::FILE)?.is_err() {
-                return Err(Flaw::CheckChanged);
+            // Список переменных и настройки проекта — тоже часть проверок: своей строкой задача
+            // выдала бы себе токен или выключила бы их.
+            for file in [SCRIPT, environ::FILE, settings::PROJECT] {
+                if work.shared_file(&tips, file)?.is_err() {
+                    return Err(Flaw::CheckChanged);
+                }
             }
             if let Some(script) = check {
                 self.check(work, &script, &tips, &copy, out)?;

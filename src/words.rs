@@ -440,7 +440,7 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),
         Flaw::Accept { what } => format!("не прошла приёмка\n{what}"),
         Flaw::CheckChanged => {
-            "задача меняет проверку проекта (.bdv/check, .bdv/final или .bdv/env): внесите эту правку в общую ветку сами".into()
+            "задача меняет проверку проекта (.bdv/check, .bdv/final, .bdv/env или .bdv/config.json): внесите эту правку в общую ветку сами".into()
         }
         Flaw::UserFiles => "общая ветка открыта у вас, и мешают ваши незакоммиченные файлы".into(),
         Flaw::AcceptBroken { what } => format!("сломана приёмочная проверка\n{what}"),
@@ -1338,6 +1338,30 @@ pub fn not_saved(path: &Path, why: &str) -> String {
     format!("{}: {why}. Файл не тронут: исправьте его или удалите", path.display())
 }
 
+pub fn not_plain(path: &Path) -> String {
+    format!("{}: ссылка или имя в другом регистре, настройки проекта берутся только из обычного файла", path.display())
+}
+
+pub const NO_SUCH_HERE: &str = "такой настройки здесь нет";
+pub const ONLY_ID: &str = "подставляется только {id}";
+pub const NO_UNLIMITED: &str = "«без потолка» здесь нет, действует queue.cap";
+
+pub fn imported(key: &str, value: &Value, from: &str) -> String {
+    format!("взято: {key} = {} (из {from})", shown(value))
+}
+
+pub fn not_imported(name: &str, why: &str) -> String {
+    format!("пропущено: {name} — {why}")
+}
+
+pub fn already_set(key: &str) -> String {
+    format!("{key} уже задано в bdvr, оставлено как есть")
+}
+
+pub fn no_bdv(path: &Path) -> String {
+    format!("{}: файла нет, переносить нечего", path.display())
+}
+
 pub fn section(section: Section) -> &'static str {
     match section {
         Section::Queue => "Очередь",
@@ -1383,6 +1407,7 @@ pub fn setting(entry: &Entry, value: &Value, origin: Origin) -> String {
     let value = shown(value);
     let origin = match origin {
         Origin::Flag => "флаг запуска",
+        Origin::Project => "этот проект",
         Origin::Person => "все проекты",
         Origin::Default => "умолчание",
     };

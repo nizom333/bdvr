@@ -16,14 +16,14 @@ use bdvr::journal::Journal;
 use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::tree;
-use bdvr::{accept, bd, config};
+use bdvr::{accept, bd, config, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 
-use crate::{LIMITS, drop_task, main_tree, plain, start_in_background};
+use crate::{LIMITS, drop_task, plain, start_in_background};
 
 /// Как часто перерисовывать; клавиша будит сразу.
 const FRAME: Duration = Duration::from_millis(500);
@@ -47,7 +47,7 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
     };
     let shot = Shared::default();
     watch_board(Arc::clone(&shot), Board::open(root, project)?, claude.clone());
-    let tasks = Tasks { board: Board::open(root, project)?, checks: accept::root(home), at: main_tree(project) };
+    let tasks = Tasks { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
     watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
     let mut app = App { project: project.to_owned(), board, claude, shot, ui: Ui::default() };
@@ -157,7 +157,8 @@ fn read_board(
     let today = now.to_zoned_datetime(TimeZone::system()).start_of_day()?.timestamp();
     let (queue, running) = (board.queue()?, board.running());
     let how = board.note(how::KEY)?;
-    let settled = bdvr::how::How::new(bdvr::settings::Layer::flags([]), config::layers(&claude.home).0);
+    let settled =
+        bdvr::how::How::new(bdvr::settings::Layer::flags([]), config::layers(&claude.home, &claude.project).0);
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
@@ -253,7 +254,7 @@ impl App {
             Action::Pause => self.pass(&Demand::Pause, "новых задач очередь не возьмёт, начатые доведёт до конца"),
             Action::Resume if self.board.running() => {
                 // Как `bdvr resume`: новые `queue.parallel` и `queue.ask` доходят и отсюда.
-                let (files, _) = config::layers(&self.claude.home);
+                let (files, _) = config::layers(&self.claude.home, &self.claude.project);
                 let how = how::revise(&self.board, None, &files)?.map(|(how, _)| how);
                 let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
                 self.pass(&Demand::Resume { parallel, ask, budget: None, day_budget: None }, "очередь идёт дальше")

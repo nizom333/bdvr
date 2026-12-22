@@ -960,3 +960,20 @@ fn reason(done: &Done) -> String {
     let main = lines().find(|l| ["CONFLICT", "error:", "fatal:"].iter().any(|s| l.starts_with(s)));
     main.or_else(|| lines().next_back()).unwrap_or("без сообщения").to_owned()
 }
+
+/// Основная папка проекта, даже из его worktree: проверки задачи хранятся по ней.
+pub fn main_tree(project: &Path) -> PathBuf {
+    let out = std::process::Command::new("git")
+        .args(["-C"])
+        .arg(project)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    let common = out.map(|o| PathBuf::from(o.trim_end()));
+    common
+        .filter(|c| c.ends_with(".git"))
+        .and_then(|c| c.parent().map(Path::to_owned))
+        .unwrap_or_else(|| project.to_owned())
+}

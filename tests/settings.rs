@@ -1,5 +1,6 @@
 //! Таблица настроек и порядок источников: без файлов и без запуска Claude.
 
+use bdvr::import;
 use bdvr::settings::{self, Layer, Origin, TABLE, Value};
 
 fn layer(origin: Origin, text: &str) -> Layer {
@@ -28,10 +29,13 @@ fn an_untouched_setting_keeps_todays_behaviour() {
 #[test]
 fn the_first_source_that_names_a_key_wins() {
     let flag = layer(Origin::Flag, r#"{"queue":{"parallel":3}}"#);
-    let person = layer(Origin::Person, r#"{"queue":{"parallel":2,"cap":15}}"#);
-    let layers = [flag, person];
+    let project = layer(Origin::Project, r#"{"queue":{"parallel":1,"cap":25,"pace":true}}"#);
+    let person = layer(Origin::Person, r#"{"queue":{"parallel":2,"cap":15,"pace":false,"quiet":true}}"#);
+    let layers = [flag, project, person];
     assert_eq!(value("queue.parallel", &layers), (Value::Int(3), Origin::Flag));
-    assert_eq!(value("queue.cap", &layers), (Value::Int(15), Origin::Person));
+    assert_eq!(value("queue.cap", &layers), (Value::Int(25), Origin::Project));
+    assert_eq!(value("queue.pace", &layers), (Value::Bool(true), Origin::Project));
+    assert_eq!(value("queue.quiet", &layers), (Value::Bool(true), Origin::Person));
     assert_eq!(value("queue.ask", &layers), (Value::Bool(false), Origin::Default));
 }
 
@@ -123,4 +127,45 @@ fn words_of_a_setting_are_checked_like_its_numbers() {
     let (read, skipped) = settings::layer(Origin::Person, r#"{"queue":{"prompt":"/x","effort":3,"base":"dev"}}"#);
     assert_eq!(skipped.len(), 2, "{skipped:?}");
     assert_eq!(value("queue.base", &[read]), (Value::Text("dev".into()), Origin::Person));
+}
+
+#[test]
+fn a_bdv_file_gives_what_has_a_key_here_and_names_the_rest() {
+    let old = r#"{
+        "ui": {"parallel": "3", "queue": "ask", "rate": "off", "tests": "later", "tree": "37"},
+        "agent": {"models": {"medium": "claude-sonnet-5-5", "hard": "account"}, "advisors": {"medium": "none"},
+                  "task_budget_usd": -1, "queue_command": "/go {id}", "last_account": "/x"},
+        "app": {"projects": []}
+    }"#;
+    let found = import::bdv(old).unwrap();
+    let taken: Vec<_> = found.taken.iter().map(|t| (t.entry.key, t.value.clone())).collect();
+    let text = |t: &'static str| Value::Text(t.into());
+    assert_eq!(
+        taken,
+        [
+            ("advisor.medium", text("none")),
+            ("models.hard", text("account")),
+            ("models.medium", text("claude-sonnet-5-5")),
+            ("queue.prompt", text("/go {id}")),
+            ("queue.parallel", Value::Int(3)),
+            ("queue.ask", Value::Bool(true)),
+            ("rate.enabled", Value::Bool(false)),
+        ]
+    );
+    let skipped: Vec<_> = found.skipped.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(skipped, ["agent.last_account", "agent.task_budget_usd", "app", "ui.tests", "ui.tree"]);
+    let why = |name: &str| found.skipped.iter().find(|s| s.0 == name).unwrap().1.clone();
+    assert!(why("agent.task_budget_usd").contains("без потолка"));
+
+    let found = import::bdv(r#"{"agent":{"task_budget_usd":25,"queue_command":"/go {title}"}}"#).unwrap();
+    assert_eq!(
+        found.taken.iter().map(|t| (t.entry.key, t.value.clone())).collect::<Vec<_>>(),
+        [("queue.cap", Value::Int(25))]
+    );
+    assert_eq!(found.skipped[0].0, "agent.queue_command");
+
+    // Пустое и ноль в bdv — «по умолчанию»: переносить нечего.
+    let found = import::bdv(r#"{"ui":{"parallel":""},"agent":{"task_budget_usd":0}}"#).unwrap();
+    assert!(found.taken.is_empty() && found.skipped.is_empty());
+    assert!(import::bdv("{").is_err());
 }

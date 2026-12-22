@@ -27,6 +27,7 @@ pub mod places;
 pub mod price;
 pub mod proc;
 pub mod rate;
+pub mod revert;
 pub mod review;
 pub mod rules;
 pub mod screen;

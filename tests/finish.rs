@@ -12,6 +12,7 @@ use bdvr::accept::{self, Added, Prints};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::model::Issue;
+use bdvr::revert::{Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Look, Place, Seen};
 use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
@@ -1466,4 +1467,103 @@ fn an_old_merge_does_not_explain_a_hook_changed_since() {
     git(&p.main(), &["update-index", "--assume-unchanged", ".githooks/pre-commit"]);
     let Err(Flaw::GitChanged { names, .. }) = p.finish() else { panic!() };
     assert_eq!(names, [".githooks/pre-commit"]);
+}
+
+impl Project {
+    /// Делает задачу до слияния в `rel` и отдаёт границы её работы.
+    fn land(&self, files: &[(&str, &str)]) -> Span {
+        self.task(files);
+        self.finish().unwrap();
+        let (from, to) = self.ranges.borrow().last().unwrap().clone();
+        Span { from, to, undone: None }
+    }
+
+    fn revert(&self, spans: &mut [Span]) -> Result<Undo> {
+        let work = self.work();
+        let logs = self.dir.path().join("logs");
+        let revert = Revert { work: &work, branch: "rel", issue: "t-1", title: "Скидка", logs };
+        revert.run(spans, &|_| {}, &|_| Ok(()))
+    }
+
+    fn tip(&self) -> String {
+        git(&self.main(), &["rev-parse", "rel"])
+    }
+}
+
+#[test]
+fn revert_takes_out_one_task_and_leaves_the_rest() {
+    let p = Project::new();
+    p.shared(&[("both.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")]);
+    // Пока задача шла, в её ветку влили чужое.
+    let at = p.task(&[("sale.txt", "скидка"), ("both.txt", "1 скидка\n2\n3\n4\n5\n6\n7\n8\n9\n")]);
+    p.shared(&[("other.txt", "чужое")]);
+    git(&at, &["merge", "-q", "-m", "свежее", "rel"]);
+    p.commit(&at, &[("sale.txt", "скидка 5%")]);
+    p.finish().unwrap();
+    let (from, to) = p.ranges.borrow().last().unwrap().clone();
+    let mut spans = [Span { from, to, undone: None }];
+    p.shared(&[("later.txt", "позже"), ("both.txt", "1 скидка\n2\n3\n4\n5\n6\n7\n8\n9 позже\n")]);
+
+    let before = p.tip();
+    let Undo::Done { commit } = p.revert(&mut spans).unwrap() else { panic!("не откатилась") };
+    assert_eq!(p.tip(), commit);
+    assert_eq!(git(&p.main(), &["log", "-1", "--format=%P|%s", "rel"]), format!("{before}|Revert t-1: Скидка"));
+    assert_eq!(p.rel("both.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9 позже");
+    assert_eq!((p.rel("other.txt"), p.rel("later.txt")), ("чужое".into(), "позже".into()));
+    assert!(!git(&p.main(), &["ls-tree", "--name-only", "rel"]).contains("sale.txt"));
+
+    let again = p.revert(&mut spans).unwrap_err().to_string();
+    assert!(again.contains("откат уже сделан") && again.contains(&commit), "{again}");
+    assert_eq!(p.tip(), commit);
+}
+
+#[test]
+fn a_task_merged_twice_is_reverted_in_one_commit() {
+    let p = Project::new();
+    let first = p.land(&[("sale.txt", "раз")]);
+    let mut spans = [first, p.land(&[("sale.txt", "два"), ("more.txt", "ещё")])];
+    let before = p.tip();
+    assert!(matches!(p.revert(&mut spans).unwrap(), Undo::Done { .. }));
+    assert_eq!(git(&p.main(), &["rev-parse", "rel^"]), before);
+    let left = git(&p.main(), &["ls-tree", "--name-only", "rel"]);
+    assert!(!left.contains("sale.txt") && !left.contains("more.txt"), "{left}");
+    assert!(spans.iter().all(|s| s.undone.is_some()));
+}
+
+#[test]
+fn a_revert_that_cannot_be_made_changes_nothing() {
+    let p = Project::new();
+    let mut spans = [p.land(&[("sale.txt", "скидка")])];
+    let mine = spans.clone();
+    let refused = |spans: &mut [Span]| p.revert(spans).unwrap_err().to_string();
+    assert!(refused(&mut []).contains("слияние не записано"));
+
+    let early = Span { to: git(&p.main(), &["commit-tree", "rel^{tree}", "-m", "нигде"]), ..mine[0].clone() };
+    assert!(refused(&mut [early]).contains("не влита в rel"));
+
+    // Те же строки меняли позже.
+    p.shared(&[("sale.txt", "скидка 10%")]);
+    let before = p.tip();
+    assert_eq!(p.revert(&mut spans).unwrap(), Undo::Conflict { files: "sale.txt".into() });
+    assert_eq!((p.tip(), &spans), (before, &mine));
+}
+
+#[test]
+fn a_revert_is_checked_before_the_branch_moves_and_keeps_the_files_of_the_user() {
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "[ -e sale.txt ] || { echo нужна скидка; exit 3; }\n")]);
+    let mut spans = [p.land(&[("sale.txt", "скидка")])];
+    let before = p.tip();
+    let failed = p.revert(&mut spans).unwrap();
+    assert_eq!(failed, Undo::Failed { code: Some(3), tail: "нужна скидка".into() });
+    assert_eq!(p.tip(), before);
+    assert!(!p.main().join(".claude/worktrees/t-1-revert-final").exists(), "папка проверки убрана");
+
+    p.shared(&[(".bdv/check", "true\n"), ("mine.txt", "было\n")]);
+    // Ветка открыта у человека, и он в ней что-то пишет.
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    fs::write(p.main().join("mine.txt"), "моё\n").unwrap();
+    assert!(matches!(p.revert(&mut spans).unwrap(), Undo::Done { .. }));
+    assert_eq!(fs::read_to_string(p.main().join("mine.txt")).unwrap(), "моё\n");
+    assert!(!p.main().join("sale.txt").exists());
 }

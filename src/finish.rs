@@ -20,10 +20,10 @@ use crate::work::{self, Cut, Range, Tips, Work};
 /// Проверка проекта перед слиянием: её пишет человек.
 pub const CHECK: &str = ".bdv/check";
 
-const CHECK_TIME: Duration = Duration::from_secs(20 * 60);
+pub(crate) const CHECK_TIME: Duration = Duration::from_secs(20 * 60);
 
 /// Сколько последних строк вывода видит агент: ошибка в конце, а остальное он оплатил бы.
-const CHECK_TAIL: usize = 40;
+pub(crate) const CHECK_TAIL: usize = 40;
 const ACCEPT_TAIL: usize = 15;
 
 /// Сколько раз начинать заново, если общую ветку сдвинули, пока шла проверка.
@@ -443,7 +443,7 @@ fn names(output: &str, path: &str) -> bool {
 }
 
 /// Последние строки вывода.
-fn tail(log: &Path, most: usize) -> String {
+pub(crate) fn tail(log: &Path, most: usize) -> String {
     let all = fs::read(log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let lines: Vec<&str> = all.trim_end().lines().collect();
     let end = lines[lines.len().saturating_sub(most)..].join("\n");

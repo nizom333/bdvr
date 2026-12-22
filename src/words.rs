@@ -275,6 +275,32 @@ pub fn whole(code: i32, log: &str) -> String {
 /// Пометка задачи, в которой не сказано, что значит «готово».
 pub const NO_CRITERIA: &str = "нет критериев приёмки";
 
+pub fn reverted(base: &str, commit: &str) -> String {
+    format!("убрана из {base} коммитом {commit}")
+}
+
+/// Комментарий задачи после отката. Без предупреждения вторая попытка слила бы старую ветку, а git
+/// счёл бы её уже влитой.
+pub fn revert_comment(base: &str, commit: &str) -> String {
+    format!(
+        "Работа задачи убрана из `{base}` коммитом {commit}. Делать заново — в новой ветке от `{base}`: прежнюю ветку git считает уже влитой, и её изменения не вернутся. Вернуть всё как было: `git revert {commit}`."
+    )
+}
+
+pub fn revert_conflict(base: &str, files: &str) -> String {
+    format!("не откатить: более поздняя работа меняла те же строки. В {base} ничего не изменилось. Файлы:\n{files}")
+}
+
+pub fn revert_failed(base: &str, code: Option<i32>, tail: &str) -> String {
+    let how = code.map_or("не уложилась в срок".to_owned(), |c| format!("не прошла, код {c}"));
+    format!("не откатить: без этой задачи проверка проекта {how}. В {base} ничего не изменилось.\n{tail}")
+}
+
+/// Что сделать самому, если `bd` не ответил после отката.
+pub fn by_hand(id: &str) -> String {
+    format!("bd label add {id} ready-for-human, затем bd reopen {id}")
+}
+
 /// Почему задача отложена.
 pub fn trouble(why: &Why) -> String {
     match why {

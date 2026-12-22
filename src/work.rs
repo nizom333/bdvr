@@ -545,7 +545,37 @@ impl Work {
         self.git(&self.project, &["branch", "-D", &self.into]).map(drop)
     }
 
-    fn commit(&self, branch: &str) -> Result<String> {
+    /// Есть ли коммит `old` в истории `new`. Коммита больше нет в репозитории — значит, нет.
+    pub fn holds(&self, old: &str, new: &str) -> Result<bool> {
+        Ok(self.raw(&self.project, &["cat-file", "-e", old])?.code == Some(0)
+            && self.ask(&self.project, &["merge-base", "--is-ancestor", old, new])?)
+    }
+
+    /// Коммит поверх `tip` без того, что появилось между `from` и `to`. Это слияние, где общее
+    /// начало — `to`, а другая сторона — `from`. Ошибка — файлы, которые не слились.
+    pub fn without(&self, tip: &str, from: &str, to: &str, message: &str) -> Result<Result<String, String>> {
+        let base = format!("--merge-base={to}");
+        let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", &base, tip, from];
+        let merge = self.raw(&self.project, &args)?;
+        let mut lines = merge.out.lines();
+        let tree = lines.next().unwrap_or_default();
+        match merge.code {
+            Some(0) => {
+                let commit = self.git(&self.project, &["commit-tree", tree, "-p", tip, "-m", message])?;
+                Ok(Ok(commit.trim().to_owned()))
+            }
+            Some(1) => Ok(Err(lines.collect::<Vec<_>>().join("\n"))),
+            _ => bail!("git merge-tree: {}", reason(&merge)),
+        }
+    }
+
+    /// Один коммит поверх `tip` с деревом коммита `now`.
+    pub fn squash(&self, tip: &str, now: &str, message: &str) -> Result<String> {
+        let tree = self.tree(now)?;
+        Ok(self.git(&self.project, &["commit-tree", &tree, "-p", tip, "-m", message])?.trim().to_owned())
+    }
+
+    pub fn commit(&self, branch: &str) -> Result<String> {
         let out = self.git(&self.project, &["rev-parse", "--verify", &format!("refs/heads/{branch}^{{commit}}")])?;
         Ok(out.trim().to_owned())
     }

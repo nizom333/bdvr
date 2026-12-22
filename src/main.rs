@@ -33,6 +33,7 @@ use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::proc;
 use bdvr::rate::{self, Level, Rated};
+use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
 use bdvr::setup::{self, Report};
 use bdvr::study;
@@ -211,6 +212,15 @@ enum Command {
         /// Все итоги целиком: для скриптов и агентов
         #[arg(long)]
         json: bool,
+    },
+    /// Убрать из develop одну влитую задачу: один коммит, остальные задачи остаются
+    ///
+    /// Перед этим на результате проходит .bdv/check. Задача открывается снова с меткой ready-for-human.
+    Revert {
+        issue: String,
+        /// Из какой ветки убрать
+        #[arg(long, value_name = "ВЕТКА", default_value = setup::BASE)]
+        base: String,
     },
     /// Убрать задачу из очереди или вернуть убранную
     Drop { issue: String },
@@ -556,6 +566,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None => show_spend(&board, &claude)?,
             }
         }
+        Command::Revert { issue, base } => return undo(&root, &project, &issue, &base),
         Command::Drop { issue } => {
             let board = Board::open(&root, &project)?;
             let id = find(&project, &issue)?;
@@ -766,6 +777,41 @@ fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<
 fn find(project: &Path, issue: &str) -> Result<String> {
     let forest = Forest::new(bd::list(project)?);
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
+}
+
+/// `bdvr revert`: сначала ветка, потом доска и `bd`. Очередь может идти: ветку сдвигают, только
+/// если её вершина прежняя.
+fn undo(root: &Path, project: &Path, issue: &str, base: &str) -> Result<ExitCode> {
+    let forest = Forest::new(bd::list(project)?);
+    let id = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?;
+    let title = forest.get(id).map(|is| is.title.clone()).unwrap_or_default();
+    let board = Board::open(root, project)?;
+    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None };
+    let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
+    let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id) };
+    let undock = |at: &Path| dock::clean(at, project).map(drop);
+    let commit = match revert.run(&mut spans, &|text| println!("{text}"), &undock)? {
+        Undo::Done { commit } => commit,
+        Undo::Conflict { files } => {
+            println!("{}", plain(&words::revert_conflict(base, &files)));
+            return Ok(ExitCode::FAILURE);
+        }
+        Undo::Failed { code, tail } => {
+            println!("{}", plain(&words::revert_failed(base, code, &tail)));
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let said = words::reverted(base, &commit);
+    println!("{id}: {said}");
+    board.put(&revert::note(id), &spans).context("откат сделан, но не записан на доску")?;
+    board.tell(Timestamp::now(), Some(id), &said)?;
+    // Сначала метка: открытую без неё идущая очередь успела бы взять.
+    bd::label(project, id, HUMAN_LABEL)
+        .and_then(|()| if forest.get(id).is_some_and(Issue::closed) { bd::reopen(project, id) } else { Ok(()) })
+        .and_then(|()| bd::comment(project, id, &words::revert_comment(base, &commit)))
+        .with_context(|| format!("откат сделан, но задача {id} не открыта заново: {}", words::by_hand(id)))?;
+    println!("{id}: снова открыта с меткой {HUMAN_LABEL}: очередь сама её не возьмёт");
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Убирает задачу из очереди или возвращает убранную; отвечает, что вышло.
@@ -1330,8 +1376,19 @@ impl Outside for Hands {
 
     fn forwarded(&self, range: Range) {
         let mut ranges = self.ranges();
-        ranges.push(range);
+        ranges.push(range.clone());
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(issue) = &self.issue {
+            let key = revert::note(issue);
+            let spans = board.note::<Vec<Span>>(&key).map(Option::unwrap_or_default);
+            let saved = spans.and_then(|mut spans| {
+                spans.push(Span { from: range.0, to: range.1, undone: None });
+                board.put(&key, &spans)
+            });
+            if let Err(e) = saved {
+                self.say(&format!("границы её работы не записаны, bdvr revert её не откатит: {e:#}"));
+            }
+        }
         // Не записалось — очередь лишний раз спросит о хуках из этого слияния.
         if let Err(e) = board.put(&forwarded_note(&self.into), &ranges) {
             self.say(&format!("влитое не записано: {e:#}"));

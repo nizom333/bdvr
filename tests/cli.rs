@@ -1349,3 +1349,30 @@ fn a_task_without_criteria_is_named_before_the_start_and_waits_for_a_person() {
     assert!(s.run(&["retry", "shop-1"]).status.success());
     assert_eq!(queue.wait().unwrap().code(), Some(0), "{}", text(&s.run(&["log"])));
 }
+
+#[test]
+fn a_merged_task_is_reverted_after_the_queue_is_forgotten_and_waits_for_a_person() {
+    let s = Stand::new("revert");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    let early = s.run(&["revert", "shop-1", "--base", "rel-integration"]);
+    assert_eq!(early.status.code(), Some(1), "{}", text(&early));
+    assert_eq!(s.run(&["run", "--group", "rel"]).status.code(), Some(0));
+    assert!(s.run(&["stop"]).status.success());
+    let nowhere = text(&s.run(&["revert", "shop-1"]));
+    assert!(nowhere.contains("нет ветки develop"), "{nowhere}");
+
+    let out = s.run(&["revert", "shop-1", "--base", "rel-integration"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let tip = s.git(&["rev-parse", "rel-integration"]).trim().to_owned();
+    assert!(text(&out).contains(&format!("убрана из rel-integration коммитом {tip}")), "{}", text(&out));
+    assert_eq!(s.git(&["log", "-1", "--format=%s", "rel-integration"]).trim(), "Revert shop-1: Схема");
+    assert!(!s.git(&["ls-tree", "--name-only", "rel-integration"]).contains("shop-1.txt"));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    let label = written.find("label add shop-1 ready-for-human").expect("метка");
+    assert!(label < written.find("reopen shop-1").expect("открыта"), "{written}");
+    assert!(written.contains(&format!("коммитом {tip}")), "{written}");
+    // Очередь сама её не возьмёт.
+    fs::remove_file(s.root.join("calls")).unwrap();
+    s.run(&["run", "--group", "rel"]);
+    assert!(s.calls().is_empty());
+}

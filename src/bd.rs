@@ -59,6 +59,10 @@ pub fn reopen(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["reopen", issue]).map(drop)
 }
 
+pub fn comment(project: &Path, issue: &str, text: &str) -> Result<()> {
+    bd(project, &["comments", "add", issue, text]).map(drop)
+}
+
 /// Записано ли в комментарии решение, вопрос или ответ.
 pub fn decides(comment: &str) -> bool {
     [DECISION, QUESTION, ANSWER].iter().any(|mark| comment.trim_start().starts_with(mark))

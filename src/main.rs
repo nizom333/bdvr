@@ -23,6 +23,7 @@ use bdvr::accept::Prints;
 use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
+use bdvr::config;
 use bdvr::digest;
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
@@ -41,6 +42,7 @@ use bdvr::rate::{self, Level, Rated};
 use bdvr::report::{self, Report};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
+use bdvr::settings;
 use bdvr::setup;
 use bdvr::study;
 use bdvr::tidy;
@@ -144,7 +146,27 @@ enum AcceptOp {
 }
 
 #[derive(Subcommand)]
+enum ConfigOp {
+    /// Записать значение в файл настроек
+    Set {
+        key: String,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Убрать настройку из файла: снова действует умолчание
+    Unset { key: String },
+}
+
+#[derive(Subcommand)]
 enum Command {
+    /// Показать настройки или изменить их: ~/.config/bdvr/config.json. Очередь их пока не читает
+    #[command(args_conflicts_with_subcommands = true)]
+    Config {
+        /// Только эта настройка
+        key: Option<String>,
+        #[command(subcommand)]
+        op: Option<ConfigOp>,
+    },
     /// Открыть экран: что ждёт вас, что в работе, что дальше
     Ui,
     /// Показать задачи по порядку выполнения
@@ -477,6 +499,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let home = std::env::home_dir().context("нет домашней папки")?;
     let root = home.join(".config/bdvr");
     match cli.command.unwrap_or(Command::Ui) {
+        Command::Config { key, op } => config_cmd(&home, key.as_deref(), op)?,
         Command::Ui => ui::run(&project, &home, &root)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return accept_cmd(op, &home, &main_tree(&project), &here),
@@ -797,6 +820,48 @@ fn pass(board: &Board, demand: &Demand) -> Result<()> {
             "записано; очередь стоит: bdvr resume"
         }
     );
+    Ok(())
+}
+
+/// `bdvr config`: показать настройки или поменять одну в файле человека.
+fn config_cmd(home: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()> {
+    let found = |key: &str| settings::find(key).map_err(|why| anyhow!(why));
+    let save = |entry, value| config::save(&config::person(home), entry, value);
+    let changed = match op {
+        Some(ConfigOp::Set { key, value }) => {
+            let entry = found(&key)?;
+            save(entry, Some(entry.parse(&value).map_err(|why| anyhow!(why))?))?;
+            Some(entry)
+        }
+        Some(ConfigOp::Unset { key }) => {
+            let entry = found(&key)?;
+            save(entry, None)?;
+            Some(entry)
+        }
+        None => None,
+    };
+    let one = match changed {
+        Some(entry) => Some(entry),
+        None => key.map(found).transpose()?,
+    };
+    let (layers, skipped) = config::layers(home);
+    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+    let line = |entry| {
+        let (value, origin) = settings::resolve(entry, &layers);
+        words::setting(entry, value, origin)
+    };
+    match one {
+        Some(entry) => println!("{}", line(entry)),
+        None => {
+            let mut section = None;
+            for entry in settings::TABLE {
+                if section.replace(entry.section) != Some(entry.section) {
+                    println!("{}", words::section(entry.section));
+                }
+                println!("  {}", line(entry));
+            }
+        }
+    }
     Ok(())
 }
 

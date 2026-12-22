@@ -1,5 +1,7 @@
 //! Слова очереди: человеку — что случилось и что сделать, сессии — почему её продолжают.
 
+use std::path::Path;
+
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
@@ -14,6 +16,7 @@ use crate::journal::{Paid, Spend};
 use crate::model::Issue;
 use crate::rate::{self, Level};
 use crate::review::{Finding, Place};
+use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
 use crate::study::{Cause, Edited, Part, Turn};
 use crate::summary::{Row, Spread};
 use crate::tidy::{Defect, Kind, Spot};
@@ -1262,6 +1265,67 @@ pub fn clock(at: Timestamp) -> String {
     let zone = TimeZone::system();
     let (at, now) = (at.to_zoned_datetime(zone.clone()), Timestamp::now().to_zoned_datetime(zone));
     at.strftime(if at.date() == now.date() { "%H:%M" } else { "%d.%m %H:%M" }).to_string()
+}
+
+pub const NOT_SECTIONS: &str = "в файле должен быть объект с разделами";
+
+pub fn not_json(error: &str) -> String {
+    format!("не JSON ({error})")
+}
+
+pub fn not_a_section(name: &str) -> String {
+    format!("«{name}» — не раздел: внутри должны быть ключи с значениями")
+}
+
+pub fn no_setting(key: &str, known: &str) -> String {
+    format!("нет настройки «{key}». Есть: {known}")
+}
+
+pub fn bad_value(key: &str, given: &str, kind: Setting) -> String {
+    let allowed = match kind {
+        Setting::Bool => "да или нет".to_owned(),
+        Setting::Int { min, max } => format!("целое от {min} до {max}"),
+        Setting::Dollars => "целое число долларов, от 1".to_owned(),
+    };
+    format!("{key}: «{given}» не подходит. Допустимо: {allowed}")
+}
+
+pub fn skipped(path: &Path, why: &str) -> String {
+    format!("{}: {why} — пропущено", path.display())
+}
+
+pub fn not_saved(path: &Path, why: &str) -> String {
+    format!("{}: {why}. Файл не тронут: исправьте его или удалите", path.display())
+}
+
+pub fn section(section: Section) -> &'static str {
+    match section {
+        Section::Queue => "Очередь",
+    }
+}
+
+fn setting_help(key: &str) -> &'static str {
+    match key {
+        "queue.parallel" => "сколько задач делать сразу, 1–3",
+        "queue.ask" => "спрашивать перед каждой следующей задачей",
+        "queue.cap" => "потолок цены задачи, $ по прайсу API",
+        _ => "",
+    }
+}
+
+/// Строка `bdvr config`: ключ, значение, откуда оно, пояснение.
+pub fn setting(entry: &Entry, value: Value, origin: Origin) -> String {
+    let value = match value {
+        Value::Bool(true) => "да".to_owned(),
+        Value::Bool(false) => "нет".to_owned(),
+        Value::Int(n) => n.to_string(),
+    };
+    let origin = match origin {
+        Origin::Flag => "флаг запуска",
+        Origin::Person => "все проекты",
+        Origin::Default => "умолчание",
+    };
+    format!("{:<16} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
 }
 
 #[cfg(test)]

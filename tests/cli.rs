@@ -1647,3 +1647,74 @@ fn a_small_work_is_reviewed_within_a_smaller_limit() {
     assert!(out.contains("влито в develop"), "{out}");
     assert_eq!(limit(), "10", "вернув очередь, человек согласился на полный предел");
 }
+
+#[test]
+fn config_shows_and_changes_the_file_of_the_person() {
+    use std::os::unix::fs::symlink;
+    let s = Stand::new("config");
+    let file = s.root.join("home/.config/bdvr/config.json");
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let refused = |args: &[&str], said: &str| {
+        let was = fs::read_to_string(&file).ok();
+        let out = s.run(args);
+        assert!(!out.status.success() && text(&out).contains(said), "{args:?}: {}", text(&out));
+        assert_eq!(fs::read_to_string(&file).ok(), was, "{args:?}");
+    };
+
+    let all = ok(&["config"]);
+    let line = |all: &str, key: &str| {
+        let found = all.lines().find(|l| l.contains(key)).unwrap_or_else(|| panic!("{key}: {all}"));
+        found.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert!(all.starts_with("Очередь\n"), "{all}");
+    assert!(line(&all, "queue.parallel").starts_with("queue.parallel 1 умолчание "), "{all}");
+    assert!(line(&all, "queue.ask").starts_with("queue.ask нет умолчание "), "{all}");
+    assert!(line(&all, "queue.cap").starts_with("queue.cap 40 умолчание "), "{all}");
+    refused(&["config", "set", "queue.parallel", "4"], "от 1 до 3");
+    refused(&["config", "set", "queue.cap", "-5"], "целое число долларов");
+    refused(&["config", "set", "queue.speed", "1"], "queue.parallel, queue.ask, queue.cap");
+    refused(&["config", "queue.speed"], "нет настройки");
+    ok(&["config", "unset", "queue.cap"]);
+    assert!(!file.exists(), "убирать было нечего");
+
+    ok(&["config", "set", "queue.parallel", "2"]);
+    ok(&["config", "set", "queue.ask", "да"]);
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(mode(file.parent().unwrap()), 0o700);
+    let one = ok(&["config", "queue.parallel"]);
+    assert_eq!(one.lines().count(), 1, "{one}");
+    assert!(line(&one, "queue.parallel").starts_with("queue.parallel 2 все проекты "), "{one}");
+    ok(&["config", "unset", "queue.parallel"]);
+    assert!(line(&ok(&["config", "queue.parallel"]), "queue").starts_with("queue.parallel 1 умолчание "));
+
+    s.file("home/.config/bdvr/config.json", r#"{"queue":{"parallel":7,"cap":15},"mine":{"a":1}}"#);
+    let out = s.run(&["config"]);
+    let warned = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success() && warned.contains("queue.parallel") && warned.contains("mine.a"), "{warned}");
+    let all = String::from_utf8(out.stdout).unwrap();
+    assert!(line(&all, "queue.parallel").starts_with("queue.parallel 1 умолчание "), "{all}");
+    assert!(line(&all, "queue.cap").starts_with("queue.cap 15 все проекты "), "{all}");
+    ok(&["config", "set", "queue.ask", "нет"]);
+    assert!(fs::read_to_string(&file).unwrap().contains(r#""mine""#));
+
+    s.file("home/.config/bdvr/config.json", "{ cap: 15");
+    assert!(text(&s.run(&["config"])).contains("не JSON"));
+    refused(&["config", "set", "queue.cap", "20"], "не JSON");
+
+    // Файл из своих dotfiles остаётся ссылкой, а $XDG_CONFIG_HOME переносит его целиком.
+    fs::remove_file(&file).unwrap();
+    s.file("dotfiles.json", "{}");
+    symlink(s.root.join("dotfiles.json"), &file).unwrap();
+    ok(&["config", "set", "queue.cap", "20"]);
+    assert!(fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+    assert!(fs::read_to_string(s.root.join("dotfiles.json")).unwrap().contains("20"));
+    let out =
+        s.command(&["config", "set", "queue.cap", "25"]).env("XDG_CONFIG_HOME", s.root.join("xdg")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(fs::read_to_string(s.root.join("xdg/bdvr/config.json")).unwrap().contains("25"));
+}

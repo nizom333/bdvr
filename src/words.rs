@@ -17,8 +17,8 @@ use crate::model::Issue;
 use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place, Rules};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
-use crate::study::{Cause, Edited, Part, Turn};
-use crate::summary::{Row, Spread};
+use crate::study::{Cause, Edited, Part, Purpose, Turn};
+use crate::summary::{Group, Row, Shares, Spread};
 use crate::tidy::{Defect, Kind, Spot};
 
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
@@ -770,6 +770,43 @@ pub fn one_line(text: &str) -> String {
     text.split(|c: char| c.is_control()).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// Назначения в порядке, в котором их показывают.
+const PURPOSES: [(Purpose, &str); 7] = [
+    (Purpose::Search, "поиск"),
+    (Purpose::Read, "чтение файлов"),
+    (Purpose::Edit, "правки"),
+    (Purpose::Test, "тесты и сборка"),
+    (Purpose::Git, "git и bd"),
+    (Purpose::Returns, "возвраты"),
+    (Purpose::Other, "прочее"),
+];
+
+/// Сводка `bdvr spend` по назначениям: о влитых задачах.
+pub fn purposes(all: &[Shares]) -> Vec<String> {
+    if all.iter().all(|s| s.tasks == 0) {
+        return Vec::new();
+    }
+    let line =
+        |name: &str, cells: Vec<String>| cells.iter().fold(format!("{name:<14}"), |line, c| format!("{line}  {c:>10}"));
+    let title = |g| match g {
+        Group::All => "все",
+        Group::Simple => "простые",
+        Group::Medium => "средние",
+        Group::Hard => "сложные",
+        Group::Unrated => "без оценки",
+    };
+    let mut out = vec![
+        "на что ушли токены влитых задач: медиана доли, поэтому в сумме не ровно 100%".to_owned(),
+        line("назначение", all.iter().map(|s| title(s.group).to_owned()).collect()),
+        line("задач", all.iter().map(|s| s.tasks.to_string()).collect()),
+    ];
+    out.extend(PURPOSES.iter().map(|(purpose, name)| {
+        let cell = |s: &Shares| s.permille.get(purpose).map_or_else(|| "—".to_owned(), |n| share(*n, 1000));
+        line(name, all.iter().map(cell).collect())
+    }));
+    out
+}
+
 /// Разбор расхода сессии по строкам.
 pub fn study(t: &Total) -> Vec<String> {
     let s = &t.study;
@@ -806,6 +843,19 @@ pub fn study(t: &Total) -> Vec<String> {
         out.push(format!("субагенты: {}", part(&s.helpers)));
     }
     out.push(format!("токены: {}", parts(&t.spend)));
+    if !s.purposes.is_empty() {
+        out.push("на что ушли токены:".into());
+        out.extend(PURPOSES.iter().map(|(purpose, name)| {
+            let p = s.purposes.get(purpose).copied().unwrap_or_default();
+            format!(
+                "  {name}: запросов {}, {} токенов, {}, вывод {} знаков",
+                p.requests,
+                tokens(p.tokens),
+                share(p.tokens, t.spend.tokens()),
+                p.chars
+            )
+        }));
+    }
     let advisor = t.spend.advisor;
     if advisor.calls > 0 {
         let calls = match (advisor.calls % 10, advisor.calls % 100) {

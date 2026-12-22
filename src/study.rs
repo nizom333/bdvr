@@ -48,6 +48,179 @@ impl Edited {
     }
 }
 
+/// На что ушёл вызов. Порядок — старшинство: запрос с несколькими вызовами идёт по первому из них
+/// в этом списке.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    Edit,
+    Test,
+    Read,
+    Search,
+    Git,
+    Other,
+    /// Всё после возврата, чем бы запрос ни занимался.
+    Returns,
+}
+
+impl Purpose {
+    pub const ALL: [Self; 7] =
+        [Self::Edit, Self::Test, Self::Read, Self::Search, Self::Git, Self::Other, Self::Returns];
+}
+
+/// Расход на одно назначение.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spent {
+    pub requests: u32,
+    pub micros: u64,
+    pub tokens: u64,
+    /// Сколько знаков вывода его вызовы оставили в контексте самой сессии.
+    pub chars: u64,
+}
+
+/// Начало команды Bash и её назначение; чего здесь нет — «прочее». Правку узнаёт [`edits`].
+const BASH: [(&str, Purpose); 45] = {
+    use Purpose::{Git, Read, Search, Test};
+    [
+        ("grep", Search),
+        ("rg", Search),
+        ("find", Search),
+        ("fd", Search),
+        ("ls", Search),
+        ("tree", Search),
+        ("cat", Read),
+        ("sed", Read),
+        ("head", Read),
+        ("tail", Read),
+        ("nl", Read),
+        ("wc", Read),
+        ("git", Git),
+        ("bd", Git),
+        ("bdvr", Git),
+        ("cargo test", Test),
+        ("cargo build", Test),
+        ("cargo check", Test),
+        ("cargo clippy", Test),
+        ("cargo fmt", Test),
+        ("cargo nextest", Test),
+        ("make", Test),
+        ("npm test", Test),
+        ("npm run", Test),
+        ("pnpm test", Test),
+        ("pnpm run", Test),
+        ("yarn test", Test),
+        ("npx tsc", Test),
+        ("npx jest", Test),
+        ("npx vitest", Test),
+        ("tsc", Test),
+        ("jest", Test),
+        ("vitest", Test),
+        ("eslint", Test),
+        ("pytest", Test),
+        ("python -m pytest", Test),
+        ("python3 -m pytest", Test),
+        ("phpunit", Test),
+        ("php artisan test", Test),
+        ("composer test", Test),
+        ("go test", Test),
+        ("go build", Test),
+        ("swift test", Test),
+        ("swift build", Test),
+        ("xcodebuild", Test),
+    ]
+};
+
+/// Слова перед программой, которые ничего не меняют в назначении.
+const BEFORE: [&str; 7] = ["do", "then", "else", "if", "time", "timeout", "nohup"];
+
+/// Назначение вызова.
+pub fn purpose(tool: &str, command: &str) -> Purpose {
+    if edits(tool, command) {
+        return Purpose::Edit;
+    }
+    match tool {
+        "Read" => Purpose::Read,
+        "Grep" | "Glob" | "LS" | "LSP" => Purpose::Search,
+        "Bash" => statements(command).iter().map(|s| program(s)).min().unwrap_or(Purpose::Other),
+        _ => Purpose::Other,
+    }
+}
+
+/// Команды в тексте: без тел heredoc и без того, что стоит после `|`, — фильтр вывода назначения не
+/// меняет. Разделители внутри кавычек не считаются.
+fn statements(command: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    let (mut current, mut quote, mut piped) = (String::new(), None, false);
+    let mut body: Option<&str> = None;
+    for line in command.lines() {
+        if let Some(end) = body {
+            if line.trim() == end {
+                body = None;
+            }
+            continue;
+        }
+        if quote.is_none() {
+            body = heredoc(line);
+        }
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            let redirect = c == '&' && (current.ends_with(['>', '<']) || chars.peek() == Some(&'>'));
+            match (quote, c) {
+                (Some(q), _) if c == q => quote = None,
+                (None, '"' | '\'') => quote = Some(c),
+                (None, ';' | '|' | '&') if !redirect => {
+                    let pipe = c == '|' && chars.next_if_eq(&'|').is_none();
+                    if !piped {
+                        all.push(std::mem::take(&mut current));
+                    }
+                    current.clear();
+                    piped = pipe;
+                    continue;
+                }
+                _ => {}
+            }
+            current.push(c);
+        }
+        if quote.is_none() {
+            if !piped {
+                all.push(std::mem::take(&mut current));
+            }
+            current.clear();
+            piped = false;
+        }
+    }
+    all
+}
+
+/// Назначение одной команды по таблице [`BASH`].
+fn program(statement: &str) -> Purpose {
+    let words: Vec<&str> = statement
+        .split_whitespace()
+        .map(|w| w.trim_start_matches(['(', '{']))
+        .skip_while(|w| {
+            let assigned = w.split_once('=').is_some_and(|(name, _)| !name.contains('/'));
+            w.is_empty() || assigned || BEFORE.contains(w) || w.starts_with(|c: char| c.is_ascii_digit())
+        })
+        .collect();
+    let Some(first) = words.first() else { return Purpose::Other };
+    let name = first.rsplit('/').next().unwrap_or_default();
+    BASH.iter()
+        .find(|(start, _)| {
+            let mut start = start.split(' ');
+            start.next() == Some(name)
+                && start.zip(words.iter().skip(1).map(Some).chain(std::iter::repeat(None))).all(|(a, b)| b == Some(&a))
+        })
+        .map_or(Purpose::Other, |(_, p)| *p)
+}
+
+/// Слово, которым кончается тело heredoc, начатого в этой строке.
+fn heredoc(line: &str) -> Option<&str> {
+    let (_, after) = line.split_once("<<").filter(|(_, right)| !right.starts_with('<'))?;
+    let end = after.trim_start_matches('-').trim_start().split([' ', '>', '|', ';', ')']).next()?;
+    Some(end.trim_matches(['"', '\'', '\\'])).filter(|e| !e.is_empty())
+}
+
 /// Вывод, который остался в контексте: за него платит каждый следующий запрос.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -80,6 +253,8 @@ pub struct Study {
     pub first: u64,
     pub peak: u64,
     pub tools: BTreeMap<String, Tool>,
+    /// Все запросы сессии и субагентов по назначениям: токены в сумме дают расход сессии.
+    pub purposes: BTreeMap<Purpose, Spent>,
     pub biggest: Vec<Output>,
     /// Ходы самой сессии по порядку; вместе они дают `all`.
     pub turns: Vec<Turn>,
@@ -178,10 +353,8 @@ fn paths<'a>(command: &'a str, cwd: &str) -> Vec<&'a str> {
             }
             continue;
         }
-        if let Some((_, after)) = line.split_once("<<").filter(|(left, right)| writer(left) && !right.starts_with('<'))
-        {
-            let end = after.trim_start_matches('-').trim_start().split([' ', '>', '|', ';', ')']).next();
-            body = end.map(|e| e.trim_matches(['"', '\'', '\\'])).filter(|e| !e.is_empty());
+        if line.split_once("<<").is_some_and(|(left, _)| writer(left)) {
+            body = heredoc(line);
         }
         let words = line.split(|c: char| c.is_whitespace() || "\"'`();|&<>=,[]".contains(c));
         found.extend(words.filter(|w| (!cwd.is_empty() && w.starts_with(cwd) || !temporary(w)) && is_file(w)));
@@ -246,7 +419,36 @@ fn writes(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::edits;
+    use super::{Purpose, edits, purpose};
+
+    #[test]
+    fn tells_what_a_call_is_for() {
+        use Purpose::{Edit, Git, Other, Read, Search, Test};
+        for (command, expected) in [
+            ("grep -rn 'fn a' src", Search),
+            ("cd /p && rg foo | head -5", Search),
+            ("ls src", Search),
+            ("sed -n '1,9p' a.rs", Read),
+            ("cat a.rs | grep x", Read),
+            ("sed -i '' 's/a/b/' a.rs", Edit),
+            ("cargo test --test engine", Test),
+            ("cargo metadata", Other),
+            ("make check > $L 2>&1; tail -n 5 $L", Test),
+            ("RUST_LOG=1 timeout 60 ./vendor/bin/phpunit", Test),
+            ("git log --oneline && ls", Search),
+            ("export BEADS_DIR=/p/.beads && bd show x", Git),
+            ("bd create --description=\"a; cargo test\"", Git),
+            ("bd comments add x -f - <<'EOF'\ncargo test\nEOF", Git),
+            ("docker compose up -d", Other),
+            ("python3 script.py", Other),
+            ("", Other),
+        ] {
+            assert_eq!(purpose("Bash", command), expected, "{command}");
+        }
+        for (tool, expected) in [("Grep", Search), ("Glob", Search), ("Read", Read), ("Edit", Edit), ("Agent", Other)] {
+            assert_eq!(purpose(tool, ""), expected, "{tool}");
+        }
+    }
 
     #[test]
     fn tells_an_edit_from_reading() {

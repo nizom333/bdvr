@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::report::{Report, Status};
 use crate::stop::Mark;
-use crate::study::{self, Cause, Edited, Output, Part, Study, Tool, Turn};
+use crate::study::{self, Cause, Edited, Output, Part, Purpose, Spent, Study, Tool, Turn};
 use crate::{pace, price, words};
 
 /// Программы, которые только читают файлы: по их доводам видно, что раздуло контекст.
@@ -186,6 +186,7 @@ struct Open {
     step: usize,
     tool: String,
     what: String,
+    purpose: Purpose,
 }
 
 /// Где начался ход.
@@ -236,6 +237,10 @@ pub struct Journal {
     requested: Option<Timestamp>,
     tools: BTreeMap<String, Tool>,
     biggest: Vec<Output>,
+    /// Назначение запроса по его вызовам, свои и субагентов.
+    purposes: HashMap<String, Purpose>,
+    /// Знаки вывода по назначениям вызовов.
+    chars: BTreeMap<Purpose, u64>,
     model: String,
     halt: Option<Halt>,
     /// Последние слова сессии — отчёт с `READY`.
@@ -323,6 +328,13 @@ impl Journal {
                     self.returned.insert(id.to_owned());
                 }
             }
+        }
+        let id = message["id"].as_str().or(r["uuid"].as_str()).unwrap_or_default();
+        for part in message["content"].as_array().into_iter().flatten().filter(|p| p["type"] == "tool_use") {
+            let tool = part["name"].as_str().unwrap_or_default();
+            let purpose = study::purpose(tool, part["input"]["command"].as_str().unwrap_or_default());
+            let known = self.purposes.entry(id.to_owned()).or_insert(purpose);
+            *known = (*known).min(purpose);
         }
         if helper || r["isSidechain"] == true {
             return;
@@ -433,7 +445,12 @@ impl Journal {
             Some(command) if self.doing == tool => short(command),
             _ => self.doing.clone(),
         };
-        let open = Open { call: self.calls.len() - 1, step, tool: tool.to_owned(), what };
+        let purpose = if self.asked.last().is_some_and(|id| self.returned.contains(id)) {
+            Purpose::Returns
+        } else {
+            study::purpose(tool, part["input"]["command"].as_str().unwrap_or_default())
+        };
+        let open = Open { call: self.calls.len() - 1, step, tool: tool.to_owned(), what, purpose };
         self.open.insert(part["id"].as_str().unwrap_or_default().to_owned(), open);
     }
 
@@ -454,6 +471,7 @@ impl Journal {
                 .map(|t| t.chars().count())
                 .sum(),
         };
+        *self.chars.entry(open.purpose).or_default() += chars as u64;
         self.biggest.push(Output { what: open.what, chars, request: self.asked.len() as u32 });
         self.biggest.sort_by_key(|o| std::cmp::Reverse(o.chars));
         self.biggest.truncate(study::BIGGEST);
@@ -595,9 +613,29 @@ impl Journal {
             first: all.first().map(context).unwrap_or_default(),
             peak: all.iter().map(context).max().unwrap_or_default(),
             tools: self.tools.clone(),
+            purposes: self.purposes(),
             biggest: self.biggest.clone(),
             turns,
         }
+    }
+
+    fn purposes(&self) -> BTreeMap<Purpose, Spent> {
+        let mut all: BTreeMap<Purpose, Spent> = BTreeMap::new();
+        for (id, s) in &self.spend {
+            let purpose = if self.returned.contains(id) {
+                Purpose::Returns
+            } else {
+                self.purposes.get(id).copied().unwrap_or(Purpose::Other)
+            };
+            let own = all.entry(purpose).or_default();
+            own.requests += 1;
+            own.micros += s.micros;
+            own.tokens += s.tokens();
+        }
+        for (purpose, chars) in &self.chars {
+            all.entry(*purpose).or_default().chars += chars;
+        }
+        all
     }
 
     /// `all` — расход запросов `asked` по порядку.

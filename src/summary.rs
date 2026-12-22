@@ -1,14 +1,17 @@
 //! Сводка по сложности: сколько обычно стоит влитая задача. Всё берётся с доски — журналы сессий
 //! Claude Code удаляет, а сводка от этого меняться не должна.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
 
 use crate::board::{Board, Event, Run};
 use crate::engine::Queue;
 use crate::journal::Spend;
 use crate::rate::{self, Level};
-use crate::study::Cause;
+use crate::study::{Cause, Purpose};
 use crate::words;
 
 /// Когда задача ждала человека; без конца — ждёт до сих пор.
@@ -43,6 +46,26 @@ pub struct Row {
     pub time: Option<Spread>,
     pub requests: Option<Spread>,
     pub tokens: Option<Spread>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Group {
+    All,
+    Simple,
+    Medium,
+    Hard,
+    Unrated,
+}
+
+/// На что уходили токены влитых задач одной группы.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shares {
+    pub group: Group,
+    /// Задачи, у которых разобраны все сессии.
+    pub tasks: usize,
+    /// Медиана доли назначения по задачам, в тысячных; без задач пусто.
+    pub permille: BTreeMap<Purpose, u64>,
 }
 
 /// Замечает по очереди, кто из задач начал и перестал ждать человека.
@@ -87,10 +110,12 @@ struct Task {
     time: u64,
     requests: u64,
     tokens: u64,
+    /// Доли назначений в тысячных; `None` — не все сессии разобраны.
+    purposes: Option<BTreeMap<Purpose, u64>>,
 }
 
-/// Строки сводки: простые, средние и сложные есть всегда, задачи без оценки — только если нашлись.
-pub fn by_level(board: &Board) -> Result<Vec<Row>> {
+/// Все влитые задачи доски.
+fn merged(board: &Board) -> Result<Vec<Task>> {
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let events = board.events(None, u32::MAX)?;
     let mut tasks = Vec::new();
@@ -101,6 +126,12 @@ pub fn by_level(board: &Board) -> Result<Vec<Row>> {
             tasks.extend(task(board, &r.issue, &runs, &events)?);
         }
     }
+    Ok(tasks)
+}
+
+/// Строки сводки: простые, средние и сложные есть всегда, задачи без оценки — только если нашлись.
+pub fn by_level(board: &Board) -> Result<Vec<Row>> {
+    let tasks = merged(board)?;
     let mut rows = Vec::new();
     for level in [Some(Level::Simple), Some(Level::Medium), Some(Level::Hard), None] {
         let own: Vec<&Task> = tasks.iter().filter(|t| t.level == level).collect();
@@ -121,6 +152,33 @@ pub fn by_level(board: &Board) -> Result<Vec<Row>> {
         });
     }
     Ok(rows)
+}
+
+/// Доли назначений: по всем влитым задачам и по сложности.
+pub fn by_purpose(board: &Board) -> Result<Vec<Shares>> {
+    let tasks = merged(board)?;
+    let groups = [
+        (Group::All, None),
+        (Group::Simple, Some(Some(Level::Simple))),
+        (Group::Medium, Some(Some(Level::Medium))),
+        (Group::Hard, Some(Some(Level::Hard))),
+        (Group::Unrated, Some(None)),
+    ];
+    let mut all = Vec::new();
+    for (group, level) in groups {
+        let own: Vec<_> =
+            tasks.iter().filter(|t| level.is_none_or(|l| t.level == l)).filter_map(|t| t.purposes.as_ref()).collect();
+        if group == Group::Unrated && own.is_empty() {
+            continue;
+        }
+        let mut permille = BTreeMap::new();
+        for purpose in own.iter().flat_map(|t| t.keys()) {
+            let of = own.iter().map(|t| t.get(purpose).copied().unwrap_or_default()).collect();
+            permille.insert(*purpose, Spread::of(of).map_or(0, |s| s.median));
+        }
+        all.push(Shares { group, tasks: own.len(), permille });
+    }
+    Ok(all)
 }
 
 /// Сколько секунд заняла задача от запуска до слияния, без ожидания человека.
@@ -163,6 +221,8 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Op
     }
     let (mut all, mut requests, mut head) = (Spend::default(), 0, (0, 0));
     let mut silent = false;
+    let mut purposes: BTreeMap<Purpose, u64> = BTreeMap::new();
+    let mut studied = true;
     for r in &spent {
         let study = &r.total.study;
         all += r.total.spend;
@@ -171,10 +231,23 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Op
             head.0 += study.first * u64::from(study.all.requests);
             head.1 += r.total.spend.tokens();
         }
+        for (purpose, p) in &study.purposes {
+            *purposes.entry(*purpose).or_default() += p.tokens;
+        }
+        studied &= r.side() || r.total.spend.tokens() == 0 || !study.purposes.is_empty();
         // Напоминание про READY — тоже возврат, но лентой о нём не говорят.
         silent |= study.turns.iter().any(|t| t.cause == Cause::NoReady);
     }
+    let sum: u64 = purposes.values().sum();
+    let purposes = (studied && sum > 0).then(|| {
+        // Назначение, которого у задачи не было, — нуль, а не пропуск.
+        Purpose::ALL
+            .iter()
+            .map(|p| (*p, (purposes.get(p).copied().unwrap_or_default() * 1000 + sum / 2) / sum))
+            .collect()
+    });
     Ok(Some(Task {
+        purposes,
         level: board.note::<Option<Level>>(&rate::level_note(issue))?.flatten(),
         first_try: !silent && !own().any(|e| e.text.starts_with(words::RETURNED)),
         head,

@@ -332,7 +332,12 @@ fn runs_the_group_to_the_end() {
     fs::remove_dir_all(s.root.join("home/.claude/projects")).unwrap();
     assert_eq!(text(&s.run(&["spend", "2"])), study, "журнал удалён, а разбор остался");
     assert_eq!(levels(&text(&s.run(&["spend"]))), levels(&spend), "и сводка тоже");
-    assert!(text(&s.run(&["spend", "--json"])).contains("\"reading\": null"));
+    let json = text(&s.run(&["spend", "--json"]));
+    assert!(json.contains("\"reading\": null") && json.contains("\"group\": \"all\""), "{json}");
+    for line in ["на что ушли токены влитых задач", "тесты и сборка"] {
+        assert!(spend.contains(line), "нет {line}: {spend}");
+    }
+    assert!(study.contains("на что ушли токены:") && json.contains("\"purposes\""), "{study}");
     let row = |name: &str| spend.lines().find(|l| l.starts_with(name)).unwrap_or_default().to_owned();
     assert!(row("задача").ends_with("по прайсу API"), "{spend}");
     assert!(row("оценка задач").ends_with("$0,03"), "{spend}");

@@ -706,7 +706,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             match id {
                 _ if json => {
                     let runs = spent(&board, &claude, id.as_deref())?;
-                    println!("{}", serde_json::to_string_pretty(&runs)?);
+                    let all = match id {
+                        Some(_) => serde_json::to_value(&runs)?,
+                        None => serde_json::json!({"runs": runs, "purposes": summary::by_purpose(&board)?}),
+                    };
+                    println!("{}", serde_json::to_string_pretty(&all)?);
                 }
                 Some(id) => show_study(&board, &claude, &id)?,
                 None => show_spend(&board, &claude)?,
@@ -1395,9 +1399,11 @@ fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>
         all.retain(|r| issue.is_none_or(|i| r.issue == i));
         Ok(all)
     };
-    // Разбор без токенов или без ходов записан прежней версией.
-    let stale =
-        |r: &&Run| !r.side() && (r.ended.is_none() || r.total.study.all.tokens == 0 || r.total.study.turns.is_empty());
+    // Разбор без токенов, ходов или назначений записан прежней версией.
+    let stale = |r: &&Run| {
+        let s = &r.total.study;
+        !r.side() && (r.ended.is_none() || s.all.tokens == 0 || s.turns.is_empty() || s.purposes.is_empty())
+    };
     for r in runs()?.iter().filter(stale) {
         measure(board, claude, &r.session, None)?;
     }
@@ -1485,6 +1491,11 @@ fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     println!();
     for line in words::levels(&summary::by_level(board)?) {
         println!("{line}");
+    }
+    let purposes = words::purposes(&summary::by_purpose(board)?);
+    if !purposes.is_empty() {
+        println!();
+        purposes.iter().for_each(|line| println!("{line}"));
     }
     Ok(())
 }

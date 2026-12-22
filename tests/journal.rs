@@ -9,7 +9,7 @@ use bdvr::engine::Words;
 use bdvr::finish::Flaw;
 use bdvr::journal::{Advisor, Call, Halt, HaltKind, Journal, Paid, Spend};
 use bdvr::stop::{self, Mark};
-use bdvr::study::{Cause, Output, Part, Tool};
+use bdvr::study::{Cause, Output, Part, Purpose, Spent, Tool};
 use bdvr::words;
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -654,4 +654,72 @@ fn the_mark_stays_inside_the_board() {
     assert_eq!(stop::read(dir.path(), ID), None);
     let hook = stop::command(Path::new("/opt/bdvr"), Path::new("/home/o'k/board"));
     assert_eq!(hook, r"'/opt/bdvr' hook stop '/home/o'\''k/board' || true");
+}
+
+/// Запрос с одним вызовом и его выводом из `chars` знаков.
+fn step(n: u32, tool: &str, input: Value, chars: usize) -> String {
+    let part = json!({"type": "tool_use", "id": format!("c{n}"), "name": tool, "input": input});
+    let done = json!({"type": "tool_result", "tool_use_id": format!("c{n}"), "content": "я".repeat(chars)});
+    says(n, &format!("m{n}"), &part, u64::from(n))
+        + &json!({"type": "user", "timestamp": "2026-12-20T00:00:30Z", "message": {"content": [done]}}).to_string()
+        + "\n"
+}
+
+#[test]
+fn tokens_are_divided_by_what_the_request_did() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let bash = |command: &str| json!({"command": command});
+    add(&path, &step(1, "Grep", json!({"pattern": "x"}), 10));
+    add(&path, &step(2, "Read", json!({"file_path": "/p/a.rs"}), 20));
+    add(&path, &step(3, "Edit", json!({"file_path": "/p/a.rs"}), 3));
+    add(&path, &step(4, "Bash", bash("cargo test"), 40));
+    add(&path, &step(5, "Bash", bash("git status"), 5));
+    // Два вызова одним запросом: запрос — по правке, вывод — каждому своему.
+    add(&path, &step(6, "Edit", json!({"file_path": "/p/b.rs"}), 1));
+    let second = json!({"type": "tool_use", "id": "x", "name": "Grep", "input": {"pattern": "y"}});
+    add(&path, &says(6, "m6", &second, 6));
+    add(
+        &path,
+        &(json!({"type": "user", "timestamp": "2026-12-20T00:00:06Z", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "x", "content": "ещё"}]}})
+        .to_string()
+            + "\n"),
+    );
+    add(&path, &says(7, "m7", &json!({"type": "text", "text": "Готово\nREADY"}), 7));
+    add(
+        &path,
+        &(json!({"type": "user", "timestamp": "2026-12-20T00:00:08Z",
+        "message": {"content": "Проверка проекта не прошла"}})
+        .to_string()
+            + "\n"),
+    );
+    add(&path, &step(9, "Bash", bash("cargo test"), 100));
+    let helper = dir.path().join("projects/p").join(ID).join("subagents/agent-1.jsonl");
+    let search = json!({"type": "tool_use", "id": "h", "name": "Glob", "input": {"pattern": "*"}});
+    add(&helper, &says(10, "h1", &search, 10));
+
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    let s = j.study();
+    let got = |p: Purpose| {
+        let Spent { requests, tokens, chars, .. } = s.purposes.get(&p).copied().unwrap_or_default();
+        (requests, tokens, chars)
+    };
+    // Вход 1 + запись 100 + чтение 1000 + ответ n.
+    assert_eq!(got(Purpose::Search), (2, 1102 + 1111, 13));
+    assert_eq!(got(Purpose::Read), (1, 1103, 20));
+    assert_eq!(got(Purpose::Edit), (2, 1104 + 1107, 4));
+    assert_eq!(got(Purpose::Test), (1, 1105, 40));
+    assert_eq!(got(Purpose::Git), (1, 1106, 5));
+    assert_eq!(got(Purpose::Returns), (1, 1110, 100));
+    assert_eq!(got(Purpose::Other), (1, 1108, 0));
+    assert_eq!(s.purposes.values().map(|p| p.tokens).sum::<u64>(), j.spend().tokens());
+
+    let lines = words::study(&Total::from(&j)).join("\n");
+    for line in
+        ["на что ушли токены:", "  поиск: запросов 2, 2 тыс. токенов, 22%, вывод 13 знаков", "  возвраты: запросов 1, "]
+    {
+        assert!(lines.contains(line), "нет {line}: {lines}");
+    }
 }

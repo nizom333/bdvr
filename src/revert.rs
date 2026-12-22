@@ -137,7 +137,7 @@ impl Revert<'_> {
         fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
         let (file, log) = (self.logs.join("revert.sh"), self.logs.join("revert.log"));
         fs::write(&file, script).context("не записать проверку проекта")?;
-        let at = self.work.lay(&format!("{}-revert", self.issue), commit)?;
+        let at = self.work.lay(&format!("{}-revert", self.issue), commit, say)?;
         say("проверяю проект без этой задачи");
         let code = proc::logged(
             &Cmd {
@@ -150,7 +150,7 @@ impl Revert<'_> {
             },
             &log,
         );
-        if let Err(e) = undock(&at).and_then(|()| self.work.lift(&at)) {
+        if let Err(e) = undock(&at).and_then(|()| self.work.lift(&at, say)) {
             say(&format!("папка проверки осталась: {e:#}"));
         }
         let code = code?;

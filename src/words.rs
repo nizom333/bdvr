@@ -1998,6 +1998,12 @@ pub fn running_with(parallel: u8, ask: bool, pace: bool, cap: u32, run: Option<u
     said.join(", ")
 }
 
+/// Сервер базы, поднятый в удаляемой копии, не остановился.
+pub fn dolt_left(copy: &Path, pid: u32) -> String {
+    let name = copy.file_name().unwrap_or_default().to_string_lossy();
+    format!("сервер базы в копии {name} не остановился (процесс {pid}): остановите его сами")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

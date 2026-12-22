@@ -1711,7 +1711,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
     tasks[1].description = "Показ заказа: чужой заказ не показывать, ответ 404.".into();
     let work = p.work();
     let tips = work.joined(&work.tip().unwrap()).unwrap().unwrap();
-    let copy = work.lay("t", &tips.task).unwrap();
+    let copy = work.lay("t", &tips.task, &|_| {}).unwrap();
     let tasks: Vec<&bdvr::model::Issue> = tasks.iter().collect();
     let rules = Rules::default();
     let look = Look {
@@ -2124,7 +2124,7 @@ fn hooks_and_signing_programs_from_the_config_are_not_run() {
     git(&main, &["update-ref", "refs/heads/rel", "t-1"]);
     fs::write(at.join("a.txt"), "2\n").unwrap();
     let _ = fs::remove_file(&trace);
-    work.tidy("t-1").unwrap();
+    work.tidy("t-1", &|_| {}).unwrap();
     assert!(!at.exists() && !trace.exists(), "уборка");
 }
 

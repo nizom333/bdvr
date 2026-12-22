@@ -1476,6 +1476,8 @@ fn light_start_turns_personal_plugins_off() {
     assert!(out.contains("disableBundledSkills"), "{out}");
     assert!(out.contains("--tools=Bash,Read,Edit,Write,Skill"), "у проекта есть свой скилл: {out}");
     assert!(out.contains(r#""CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS":"1""#), "{out}");
+    let base = format!(r#""BEADS_DIR":"{}""#, s.root.join("project/.beads").display());
+    assert!(out.contains(&base), "нет {base}: {out}");
     assert!(out.contains(r#""hooks":{"Stop":[{"hooks":[{"#) && out.contains(" hook stop "), "{out}");
     assert!(out.contains(r#""promptCacheTtl":"5m""#), "час кеша сессии задачи не нужен: {out}");
     assert!(!out.contains("k3y-value"));
@@ -1874,6 +1876,10 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     for part in ["--max-budget-usd\n2\n", "--model\nhaiku\n", "--effort\nlow\n", "Bash(bd *)", "/bench/small/**)"] {
         assert!(args.contains(part), "нет {part}: {args}");
     }
+    // Пробная сессия настоящую базу задач не видит.
+    assert!(args.contains(r#""BEADS_DIR":""#), "{args}");
+    let base = format!(r#""BEADS_DIR":"{}""#, s.root.join("project/.beads").display());
+    assert!(!args.contains(&base), "{args}");
     let dirs = fs::read_to_string(s.root.join("bench-dirs")).unwrap();
     assert!(dirs.lines().count() == 6 && dirs.lines().all(|d| !Path::new(d).exists()), "{dirs}");
     assert!(dirs.lines().all(|d| !d.starts_with(s.root.to_str().unwrap())), "{dirs}");

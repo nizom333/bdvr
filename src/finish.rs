@@ -251,7 +251,7 @@ impl Finish {
             Ok(names) => out.say(&format!("убран Docker задачи: {}", names.join(", "))),
             Err(e) => out.say(&format!("Docker задачи не убран: {e:#}")),
         }
-        if let Err(e) = work.tidy(&self.issue) {
+        if let Err(e) = work.tidy(&self.issue, &|text| out.say(text)) {
             out.say(&format!("рабочая копия осталась: {e:#}"));
         }
         Ok(())

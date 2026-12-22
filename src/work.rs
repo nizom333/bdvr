@@ -14,6 +14,7 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::accept::{self, Prints};
+use crate::dolt;
 use crate::finish::{self, Flaw};
 use crate::guard::{self, Pair};
 use crate::proc::{self, Cmd, Done};
@@ -635,11 +636,12 @@ impl Work {
     }
 
     /// Убирает копию и ветку задачи, код которой уже в общей ветке. Несохранённое git удалить не даст.
-    pub fn tidy(&self, issue: &str) -> Result<()> {
+    pub fn tidy(&self, issue: &str, say: &dyn Fn(&str)) -> Result<()> {
         let branch = rules::task_branch(issue);
         ensure!(self.landed(issue)?, "код ветки {branch} не влит: оставляю её");
         let at = self.dir(issue);
         if at.exists() {
+            dolt::stop(&at, &self.project, say);
             self.git(&self.project, &["worktree", "remove", &at.display().to_string()])?;
         }
         // Влито — проверено выше; -d сверял бы с веткой папки проекта.
@@ -753,10 +755,10 @@ impl Work {
 
     /// Раскладывает коммит в отдельную папку без ветки. Папку, которая осталась от прерванного
     /// прогона, заменяет: своего в ней ничего нет.
-    pub fn lay(&self, name: &str, commit: &str) -> Result<PathBuf> {
+    pub fn lay(&self, name: &str, commit: &str, say: &dyn Fn(&str)) -> Result<PathBuf> {
         let at = self.project.join(".claude/worktrees").join(format!("{}-final", rules::task_branch(name)));
         if self.trees()?.iter().any(|t| t.path == at && t.branch.is_none()) {
-            self.lift(&at)?;
+            self.lift(&at, say)?;
         }
         ensure!(!at.exists(), "папка {} занята", at.display());
         self.git(&self.project, &["worktree", "add", "-q", "--detach", &at.display().to_string(), commit])?;
@@ -765,7 +767,8 @@ impl Work {
     }
 
     /// Убирает папку прогона вместе с тем, что он в ней создал.
-    pub fn lift(&self, at: &Path) -> Result<()> {
+    pub fn lift(&self, at: &Path, say: &dyn Fn(&str)) -> Result<()> {
+        dolt::stop(at, &self.project, say);
         self.git(&self.project, &["worktree", "remove", "--force", &at.display().to_string()]).map(drop)
     }
 

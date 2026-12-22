@@ -13,6 +13,8 @@ out=$(sh scripts/stand.sh) && dir=$(echo "$out" | sed -n 1p) && epic=$(echo "$ou
 b=target/debug/bdvr
 ```
 
+A task session has `BEADS_DIR` set to the real task base: start every command that uses `$dir` with `unset BEADS_DIR;`.
+
 Go through the part you changed; each line says what a correct run prints:
 
 - order of tasks: `$b -C "$dir" next --epic "$epic"` — three lines starting with `▶`, then `закрыто 0 из 3`;

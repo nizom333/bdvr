@@ -1167,6 +1167,134 @@ fn login_access_and_migration_paths_are_risky() {
     }
 }
 
+/// Задача меняет `paths`, записывая каждому своё содержимое; `shared` уже в общей ветке.
+fn edited(shared: &[(&str, &str)], files: &[(&str, &str)]) -> Vec<String> {
+    let p = Project::new();
+    git(&p.main(), &["config", "core.excludesFile", "/dev/null"]);
+    p.shared(&[(".gitignore", "vendor\n.env\n.claude/worktrees\n")]);
+    if !shared.is_empty() {
+        p.shared(shared);
+    }
+    p.task(files);
+    match p.finish() {
+        Ok(()) => Vec::new(),
+        Err(Flaw::TestsCut { mut tests }) => {
+            tests.sort();
+            tests
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn agents_commands_and_skills_that_declare_hooks_need_a_persons_word() {
+    let hooks =
+        "---\nname: a\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: x\n---\ntext\n";
+    let plain = "---\nname: a\ndescription: about hooks\n---\nhooks: не во frontmatter\n";
+    // Было и осталось, появились, убраны; другие записи того же ключа.
+    let shared = [(".claude/agents/had.md", hooks), (".claude/skills/gone/SKILL.md", hooks)];
+    let got = edited(
+        &shared,
+        &[
+            (".claude/agents/had.md", &format!("{hooks}more\n")),
+            (".claude/skills/gone/SKILL.md", plain),
+            (".claude/commands/new.md", hooks),
+            ("web/.claude/skills/q/SKILL.md", "\u{feff}---\r\n\"Hooks\" : {}\r\n---\r\n"),
+            (".claude/agents/flow.md", "---\n{name: a, hooks: {}}\n---\n"),
+            (".claude/agents/escaped.md", "---\n\"\\x68ooks\": {}\n---\n"),
+            (".claude/agents/plain.md", plain),
+            (".claude/commands/bare.md", "hooks:\n"),
+            (".claude/rules/api.md", hooks),
+            ("docs/agents/a.md", hooks),
+        ],
+    );
+    let want = runs_commands(&[
+        ".claude/agents/escaped.md",
+        ".claude/agents/flow.md",
+        ".claude/agents/had.md",
+        ".claude/commands/new.md",
+        ".claude/skills/gone/SKILL.md",
+        "web/.claude/skills/q/SKILL.md",
+    ]);
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_link_among_skills_needs_a_persons_word() {
+    let p = Project::new();
+    p.shared(&[(".gitignore", "vendor\n.env\n.claude/worktrees\n"), ("docs/s/SKILL.md", "---\nhooks: {}\n---\n")]);
+    let at = p.task(&[("a.txt", "2\n")]);
+    fs::create_dir_all(at.join(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink("../../docs/s", at.join(".claude/skills/s")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(cut_lines(&p), runs_commands(&[".claude/skills/s"]));
+}
+
+#[test]
+fn scripts_of_the_hooks_in_settings_need_a_persons_word() {
+    let settings = r#"{"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/tools/stop.sh --x src"}]}],
+        "PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "python3 ./tools/check.py && sh ${CLAUDE_PROJECT_DIR}/tools/../ci/a.sh"},
+            {"type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/tools/exec.js"]},
+            {"type": "command", "command": "bash '$CLAUDE_PROJECT_DIR/my tools/b.sh';lint"}]}]
+    }, "env": {"X": "free/env.sh"}}"#;
+    let shared = [(".claude/settings.json", settings)];
+    let own = ["tools/stop.sh", "tools/check.py", "ci/a.sh", "tools/exec.js", "my tools/b.sh", "Lint"];
+    let free = ["tools/other.sh", "src/a.ts", "free/env.sh", "web/tools/stop.sh"];
+    let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "x\n")).collect();
+    assert_eq!(edited(&shared, &files), runs_commands(&own));
+}
+
+#[test]
+fn hook_scripts_are_read_from_the_shared_branch_and_through_links() {
+    let settings = r#"{"hooks": {"Stop": [{"hooks": [{"command": "run/stop.sh"}]}]}}"#;
+    let p = Project::new();
+    p.shared(&[("conf/settings.json", settings), ("real/stop.sh", "a\n")]);
+    link(&p, &[(".claude", "conf"), ("run", "real")]);
+    // Задача убирает хук из настроек и тут же меняет его скрипт.
+    p.task(&[("conf/settings.json", "{}\n"), ("real/stop.sh", "b\n")]);
+    assert_eq!(cut_lines(&p), runs_commands(&["conf/settings.json", "real/stop.sh"]));
+}
+
+#[test]
+fn files_included_by_the_build_files_need_a_persons_word() {
+    let make = "include mk/a.mk $(TOP)/top.mk # not/c.mk\n-include $(wildcard parts/*.mk)\nsinclude \\\n  b.mk\n\
+                -include $(DEPS)\n";
+    let shared = [
+        (".bdv/check", "make test\n"),
+        ("Makefile", make),
+        ("mk/a.mk", "include mk/deep.mk\n"),
+        ("justfile", "import 'just/a.just'\nimport? \"b.just\"\n# import 'not/d.just'\n"),
+        ("just/a.just", "import 'c.just'\n"),
+        ("web/Makefile", "include rules.mk\n"),
+    ];
+    let own = [
+        "mk/a.mk",
+        "mk/deep.mk",
+        "top.mk",
+        "parts/x.mk",
+        "b.mk",
+        "just/a.just",
+        "just/c.just",
+        "b.just",
+        "web/rules.mk",
+    ];
+    let free = ["not/c.mk", "parts/x.sh", "parts/sub/x.mk", "other.mk", "rules.mk", "not/d.just", "c.just"];
+    let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "y\n")).collect();
+    assert_eq!(edited(&shared, &files), builds_the_check(&own));
+    // Проверка не зовёт make — и подключаемое не выполняет.
+    assert_eq!(edited(&shared[1..], &files), Vec::<String>::new());
+}
+
+#[test]
+fn files_of_editors_and_shells_that_run_commands_need_a_persons_word() {
+    let paths = [".envrc", "web/.envrc", ".vscode/tasks.json", "web/.VSCode/Tasks.json"];
+    assert_eq!(guarded(&[], &paths), runs_commands(&paths));
+    let free = [".vscode/settings.json", "docs/tasks.json", ".envrc.example"];
+    assert_eq!(guarded(&[], &free), Vec::<String>::new());
+}
+
 fn issue(id: &str) -> Issue {
     serde_json::from_value(serde_json::json!({"id": id, "title": id})).unwrap()
 }

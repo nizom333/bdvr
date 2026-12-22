@@ -1567,6 +1567,8 @@ fn hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task() {
     p.commit(&at, &[(".githooks/pre-push", "exit 0\n")]);
     let others = p.git_sealed.borrow().clone();
     assert_eq!(p.finish(), Ok(()));
+    // Своё слияние согласовано сразу: следующей спецификации, которая о нём не знает, спрашивать не о чем.
+    assert_eq!(*p.git_sealed.borrow(), Some(bdvr::work::git_prints(&p.main()).unwrap()));
     // Вторая задача, запущенная тогда же, хуков не трогала.
     *p.git_sealed.borrow_mut() = others.clone();
     p.work().start("t-1").unwrap();

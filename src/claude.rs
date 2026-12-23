@@ -638,7 +638,12 @@ fn strip_ansi(s: &str) -> String {
 
 /// Папка аккаунта по переменной окружения; основная — `None`.
 pub fn account_from_env(home: &Path) -> Option<PathBuf> {
-    std::env::var_os(ACCOUNT_VAR).map(PathBuf::from).filter(|d| d != &home.join(".claude"))
+    account_of(None, home)
+}
+
+/// Аккаунт очереди: записанный при запуске сильнее переменной окружения. Основной — `None`.
+pub fn account_of(recorded: Option<PathBuf>, home: &Path) -> Option<PathBuf> {
+    recorded.or_else(|| std::env::var_os(ACCOUNT_VAR).map(PathBuf::from)).filter(|d| d != &home.join(".claude"))
 }
 
 #[cfg(test)]

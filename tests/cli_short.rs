@@ -964,3 +964,39 @@ fn config_measure_tells_what_the_session_keys_cost() {
     assert_eq!(cost("session.keep_plugins"), "старт сессии, токены: с умолчанием 1002, сейчас 1002");
     assert!(!ok(&["config", "queue.cap"]).contains("старт сессии"));
 }
+
+#[test]
+fn config_shows_the_accounts_and_their_limits_with_age() {
+    let s = Stand::new("config-accounts");
+    let work = s.root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let file = s.root.join("home/.config/bdvr/config.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let listed = format!(
+        r#"{{"accounts":[{{"name":"work","dir":"{}"}},{{"name":"gone","dir":"~/.claude-gone"}}]}}"#,
+        work.display()
+    );
+    fs::write(&file, listed).unwrap();
+    // Чужой аккаунт на этой же машине: его не называли.
+    fs::create_dir_all(s.root.join("home/.claude-stranger")).unwrap();
+    s.file("usage-work", r#"{"result":"Current week (all models): 7% used · resets 11am (Asia/Tashkent)"}"#);
+
+    let all = text(&s.run(&["config"]));
+    let accounts = all.split_once("\nАккаунты\n").unwrap_or_else(|| panic!("{all}")).1;
+    let want = ["  main  ", "20% потрачено", "  work  ", "7% потрачено", "  gone  ", "папки нет"];
+    let mut rest = accounts;
+    for part in want {
+        rest = rest.split_once(part).unwrap_or_else(|| panic!("нет {part:?} по порядку: {accounts}")).1;
+    }
+    assert!(accounts.contains("(показание: "), "{accounts}");
+    assert!(!all.contains("stranger") && !s.root.join("home/.claude-gone").exists(), "{all}");
+
+    // Свежее показание второй раз не снимают.
+    s.file("usage-work", r#"{"result":"Current week (all models): 90% used · resets 11am (Asia/Tashkent)"}"#);
+    assert!(text(&s.run(&["config"])).contains("7% потрачено"));
+
+    for args in [&["queue.account", "nope"][..], &["queue.account", "work", "--project"]] {
+        let refused = s.run(&[&["config", "set"][..], args].concat());
+        assert!(!refused.status.success(), "{args:?}: {}", text(&refused));
+    }
+}

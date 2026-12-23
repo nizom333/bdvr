@@ -75,6 +75,10 @@ pub trait World {
     /// Записывает, какие готовые задачи и почему очередь пока не начинает.
     fn delays(&mut self, delays: &[Delay]) -> Result<()>;
     fn limits(&mut self) -> Result<Limits>;
+    /// Другие аккаунты человека, где для такой задачи есть запас: имена.
+    fn spare(&mut self, _model: Option<&str>, _week_limit: u32) -> Vec<String> {
+        Vec::new()
+    }
     /// Сколько стоили сессии проекта, начатые с `since`, в миллионных долях доллара.
     fn spent(&mut self, since: Timestamp) -> Result<u64>;
     /// Сессии каждой задачи, пока она не сделана, и чего стоила каждая; без ревью и оценки.
@@ -1155,7 +1159,15 @@ impl Eyes {
                     Reason::Pace { window, until },
                 ),
             };
-            why.insert(key, (None, text));
+            let mut text = text;
+            // Спрашиваем, только когда строка будет сказана: это запрос на каждый аккаунт.
+            if !matches!(block.cause, Cause::Pace) && !self.waits.contains(&key) && !why.contains_key(&key) {
+                let names = world.spare(world.model(is).as_deref(), opt.week_limit);
+                if !names.is_empty() {
+                    text = format!("{text}. {}", words::spare(&names));
+                }
+            }
+            why.entry(key).or_insert((None, text));
             later.insert(row.id.clone());
             // Живую сессию прежней очереди эта возьмёт как свою: лимиты её не задерживают.
             let former = self.former.get(&row.id).and_then(|(session, _)| self.state_of(session));
@@ -1163,7 +1175,22 @@ impl Eyes {
                 delay(&mut delays, reason, &row.id);
             }
         }
-        for (_, (issue, text)) in why.iter().filter(|(key, _)| !self.waits.contains(*key)) {
+        // Сессию остановил сам лимит: задача ждёт сброса, а у другого аккаунта он может быть.
+        for p in queue.parked.iter().filter(|p| matches!(p.why, Why::Limit { .. })) {
+            let key = format!("{} запас", p.issue);
+            let mut text = String::new();
+            if !self.waits.contains(&key) {
+                let model = self.forest.get(&p.issue).and_then(|is| world.model(is));
+                let names = world.spare(model.as_deref(), opt.week_limit);
+                if !names.is_empty() {
+                    text = words::spare(&names);
+                }
+            }
+            // Ключ запоминается и без запаса: не спрашивать на каждом шаге.
+            why.insert(key, (Some(p.issue.clone()), text));
+        }
+        let fresh = why.iter().filter(|(key, (_, text))| !self.waits.contains(*key) && !text.is_empty());
+        for (_, (issue, text)) in fresh {
             world.say(issue.as_deref(), text);
         }
         self.waits = why.into_keys().collect();

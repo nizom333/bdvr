@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use bdvr::board::{Board, Demand};
-use bdvr::claude::{self, Claude};
+use bdvr::claude::Claude;
 use bdvr::forest::Forest;
 use bdvr::how;
 use bdvr::journal::Journal;
@@ -27,7 +27,7 @@ use ratatui::crossterm::execute;
 
 use crate::app::commands::drop_task;
 use crate::app::queue::start_in_background;
-use crate::app::{LIMITS, plain};
+use crate::app::{LIMITS, plain, queue_account};
 
 /// Как часто перерисовывать; клавиша будит сразу.
 const FRAME: Duration = Duration::from_millis(500);
@@ -43,7 +43,7 @@ type Shared = Arc<Mutex<Shot>>;
 pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
     ensure!(stdin().is_terminal() && stdout().is_terminal(), "экрану нужен терминал; без него — bdvr status");
     let claude = Claude {
-        account: claude::account_from_env(home),
+        account: queue_account(&Board::open(root, project)?, home),
         home: home.to_owned(),
         project: project.to_owned(),
         in_place: false,
@@ -105,7 +105,7 @@ fn spent_by(board: &Board) -> Result<HashMap<String, u64>> {
 }
 
 /// Задачи и сессии: каждый ответ ждут до нескольких секунд, поэтому отдельно от доски.
-fn watch_world(shot: Shared, claude: Claude, tasks: Tasks) {
+fn watch_world(shot: Shared, mut claude: Claude, tasks: Tasks) {
     thread::spawn(move || {
         let (mut agents_at, mut tasks_at) = (None::<Instant>, None::<Instant>);
         let mut queue = None;
@@ -124,6 +124,10 @@ fn watch_world(shot: Shared, claude: Claude, tasks: Tasks) {
                 moved
             };
             let due = |at: Option<Instant>, every| moved || at.is_none_or(|t| t.elapsed() >= every);
+            // Новую очередь могли начать на другом аккаунте, пока экран открыт.
+            if moved {
+                claude.account = queue_account(&tasks.board, &claude.home);
+            }
             if due(agents_at, AGENTS_EVERY) {
                 if let Some(agents) = heard(&shot, "claude", claude.agents()) {
                     see(&shot).agents = agents;
@@ -371,8 +375,8 @@ impl App {
 
     /// Открывает сессию новой вкладкой: экран остаётся в своей.
     fn open_tab(&self, session: &str) -> Result<String> {
-        let account = self.claude.account.as_deref();
-        let cmd = tab::command(env, account, &self.project, session).context("терминал не умеет вкладки")?;
+        let account = queue_account(&self.board, &self.claude.home);
+        let cmd = tab::command(env, account.as_deref(), &self.project, session).context("терминал не умеет вкладки")?;
         proc::run(&cmd).context("вкладка не открылась")?;
         Ok(format!("сессия {session} открыта новой вкладкой"))
     }
@@ -382,7 +386,8 @@ impl App {
     fn open(&self, session: &str, terminal: &mut DefaultTerminal) -> Result<String> {
         execute!(std::io::stdout(), DisableBracketedPaste)?;
         ratatui::restore();
-        let status = self.claude.attach(session).status();
+        let account = queue_account(&self.board, &self.claude.home);
+        let status = Claude { account, ..self.claude.clone() }.attach(session).status();
         *terminal = ratatui::init();
         execute!(std::io::stdout(), EnableBracketedPaste)?;
         let status = status.context("claude attach не запустился")?;

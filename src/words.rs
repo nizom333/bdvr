@@ -2543,6 +2543,7 @@ pub fn allowed(kind: Setting) -> String {
         Setting::Choice(all) => all.join(", "),
         Setting::Model => "haiku, sonnet, opus, fable, account или полное имя модели без пробелов".to_owned(),
         Setting::Advisor => "none, haiku, sonnet, opus, fable или полное имя модели без пробелов".to_owned(),
+        Setting::Account => "имя аккаунта из accounts или main".to_owned(),
         Setting::Key => "один знак: латинская буква, цифра или знак; h j k l, q и пробел служебные".to_owned(),
     }
 }
@@ -2565,8 +2566,43 @@ pub fn key_taken(key: &Value, holder: &str) -> String {
 }
 
 pub fn key_is_personal(key: &str) -> String {
-    format!("{key}: клавиши задаются только в вашем файле, не в файле проекта")
+    format!("{key}: задаётся только в вашем файле, не в файле проекта")
 }
+
+pub const NOT_ACCOUNTS: &str = "accounts — не список";
+
+pub fn bad_account(item: &str) -> String {
+    format!(
+        "accounts: запись {item} пропущена. Нужны name (не «main» и не повтор; буквы, цифры, ._-@) и dir (полный путь или с ~/)"
+    )
+}
+
+pub fn no_account(name: &str, known: &str) -> String {
+    format!("нет аккаунта «{name}». Есть: {known}. Новый — в accounts вашего файла настроек")
+}
+
+/// Очередь упёрлась в лимит, а у других аккаунтов он есть.
+pub fn spare(names: &[String]) -> String {
+    format!(
+        "запас есть на аккаунте: {}. Сама очередь не переключается; перейти: bdvr stop, затем bdvr run … --account {}",
+        names.join(", "),
+        names[0]
+    )
+}
+
+pub const ACCOUNTS: &str = "Аккаунты";
+
+pub fn account(name: &str, dir: &Path) -> String {
+    format!("  {name}  {}", dir.display())
+}
+
+/// Окно лимита подписки и возраст показания.
+pub fn account_limit(window: &str, used: f64, resets: Timestamp, age: SignedDuration) -> String {
+    format!("    лимит «{window}»: {used:.0}% потрачено, сброс {} (показание: {})", clock(resets), long_ago(age))
+}
+
+pub const NO_ACCOUNT_DIR: &str = "    папки нет: войдите в аккаунт командой CLAUDE_CONFIG_DIR=<папка> claude";
+pub const NO_READING: &str = "    лимиты не прочитались";
 
 pub fn skipped(path: &Path, why: &str) -> String {
     format!("{}: {why} — пропущено", path.display())
@@ -2637,6 +2673,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.min_free" => "не начинать задачу, пока свободно меньше, ГБ",
         "queue.fresh_above" => "исправления — новой сессии, если контекст прежней больше, тыс. токенов",
         "queue.quiet" => "не звать уведомлениями",
+        "queue.account" => "аккаунт Claude Code для сессий очереди, имя из accounts",
         "queue.launches" => "сколько раз запускать одну задачу, потом она ждёт вас, 1–10",
         "queue.log_days" => "журналы очереди старше стольких дней убирает bdvr clean",
         "queue.fixes" => "сколько раз агент исправляет не прошедшее проверку, потом задача ждёт вас, 0–10",
@@ -2716,6 +2753,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.min_free" => "Свободное место, ГБ",
         "queue.fresh_above" => "Новая сессия выше, тыс.",
         "queue.quiet" => "Без уведомлений",
+        "queue.account" => "Аккаунт",
         "queue.launches" => "Запусков задачи",
         "queue.fixes" => "Исправлений задачи",
         "queue.log_days" => "Хранить журналы, дней",

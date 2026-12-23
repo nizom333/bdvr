@@ -147,6 +147,11 @@ pub(crate) fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String
 
 /// Очередь стоит или её никто не ведёт: этими словами говорят `bdvr status` и `bdvr list`.
 pub(crate) fn queue_line(q: &Queue, running: bool) -> Option<String> {
+    // В причине паузы бывает чужой текст: вывод проверки или bd.
+    pause_line(q, running).map(|line| plain(&line))
+}
+
+fn pause_line(q: &Queue, running: bool) -> Option<String> {
     let nobody = || format!("{}. Продолжить: bdvr resume", words::NOBODY);
     match &q.pause {
         None if running => None,

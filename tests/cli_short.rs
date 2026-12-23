@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bdvr::board::Board;
-use bdvr::engine::{Parked, Queue, Why, Words};
+use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
 use jiff::Timestamp;
 
@@ -752,6 +752,17 @@ fn list_tells_what_the_queue_knows() {
         )
     );
 
+    // Начатых нет: иначе вместо причины паузы было бы «очередь никто не ведёт».
+    let mut stands = queue.clone();
+    stands.jobs.clear();
+    stands.pause = Some(Pause::Whole { error: "проверка\u{1b}[2J упала".into() });
+    board.save(&stands).unwrap();
+    for command in ["list", "status"] {
+        let said = text(&s.run(&[command]));
+        assert!(said.contains("проверка[2J упала") && !said.contains('\u{1b}'), "{command}: {said}");
+    }
+
+    board.save(&queue).unwrap();
     s.file("null", "");
     let out = s.run(&["list"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));

@@ -57,6 +57,8 @@ pub enum Hold {
     Deferred(Option<String>),
     /// В неё вливают другие задачи (`bdvr merge`): `(она, влитые)`.
     Merging(String, Vec<String>),
+    /// Её делит `bdvr split`.
+    Splitting(String),
     /// Ждёт открытый блокер.
     Waits(String),
     /// Блокер ждёт тот, в чём она лежит: `(родитель, его блокер)`.
@@ -208,6 +210,9 @@ impl Forest {
         let x = &self.issues[i];
         if x.closed() {
             return Some(Hold::Closed);
+        }
+        if x.held() && x.splitting() {
+            return Some(Hold::Splitting(x.id.clone()));
         }
         if x.held() {
             return Some(Hold::Merging(x.id.clone(), x.merging().map(str::to_owned).collect()));

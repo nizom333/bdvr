@@ -1244,7 +1244,7 @@ fn a_task_with_too_many_criteria_is_named_but_still_runs() {
     let title = r#""title":"Схема","#;
     s.file("tasks.json", &tasks.replacen(title, &format!(r#"{title}"description":"{criteria}","#), 1));
     let next = text(&s.run(&["next", "--group", "rel"]));
-    let mark = "велика для одной сессии: 7 критериев";
+    let mark = "велика для одной сессии: 7 критериев; поделить: bdvr split shop-1";
     assert!(next.lines().any(|l| l.contains("shop-1") && l.ends_with(mark)), "{next}");
     assert!(next.lines().all(|l| !l.contains("shop-2") || !l.contains("велика")), "{next}");
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
@@ -1263,13 +1263,15 @@ fn dry_run_starts_nothing() {
     assert!(text(&out).contains("/bdvr-implement shop-1"), "{}", text(&out));
     assert!(s.calls().is_empty());
     assert!(
-        text(&out).contains("пределы: задача $40 или 20 млн токенов на все её сессии, запуск нет, сутки нет"),
+        text(&out)
+            .contains("пределы: задача $40 или 20 млн токенов на все её сессии (баг — 3 млн), запуск нет, сутки нет"),
         "{}",
         text(&out)
     );
     let limited = text(&s.run(&["run", "--group", "rel", "--dry-run", "--budget", "10", "--day-budget", "25"]));
     assert!(
-        limited.contains("пределы: задача $40 или 20 млн токенов на все её сессии, запуск $10, сутки $25"),
+        limited
+            .contains("пределы: задача $40 или 20 млн токенов на все её сессии (баг — 3 млн), запуск $10, сутки $25"),
         "{limited}"
     );
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
@@ -1442,6 +1444,25 @@ fn a_task_over_the_token_limit_waits_for_a_person_and_the_limit_is_remembered() 
     assert!(s.run(&["retry", "1"]).status.success());
     let more = text(&s.run(&["resume"]));
     assert!(more.contains("сессия sshop-1 продолжена") && !more.contains("больше потолка"), "{more}");
+}
+
+#[test]
+fn a_bug_session_is_told_to_reproduce_first_and_the_dry_run_names_its_limit() {
+    let s = Stand::new("bug_rule");
+    s.file("looked", "");
+    let task = |kind| {
+        format!(r#"[{{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"],"issue_type":"{kind}"}}]"#)
+    };
+    let dry = |args: &[&str]| text(&s.run(&[&["run", "--group", "rel", "--dry-run"], args].concat()));
+    s.file("tasks.json", &task("bug"));
+    let bug = dry(&[]);
+    assert!(bug.contains("20 млн токенов на все её сессии (баг — 3 млн)"), "{bug}");
+    assert!(bug.contains("first write a test that fails") && bug.contains("`question`"), "{bug}");
+    assert!(dry(&["--prompt", "сделай {id}"]).contains("first write a test that fails"), "и чужой команде");
+    assert!(dry(&["--cap-tokens", "1"]).contains("(баг — 1 млн)"), "меньший из двух");
+    s.file("tasks.json", &task("task"));
+    let other = dry(&[]);
+    assert!(!other.contains("first write a test"), "{other}");
 }
 
 #[test]
@@ -1992,7 +2013,10 @@ fn run_takes_defaults_from_the_settings_and_resume_applies_the_new_ones() {
     let out = dry(&[]);
     assert!(line(&out, "queue.ask").starts_with("queue.ask да все проекты"), "{out}");
     assert!(line(&out, "queue.pace").starts_with("queue.pace нет умолчание"), "{out}");
-    assert!(out.contains("пределы: задача $12 или 20 млн токенов на все её сессии, запуск $90, сутки нет"), "{out}");
+    assert!(
+        out.contains("пределы: задача $12 или 20 млн токенов на все её сессии (баг — 3 млн), запуск $90, сутки нет"),
+        "{out}"
+    );
     assert!(!out.contains("--effort"), "model — без флага усилия: {out}");
     let out = dry(&["--ask=false", "--cap", "5", "--effort", "high", "--budget", "3"]);
     assert!(line(&out, "queue.ask").starts_with("queue.ask нет флаг запуска"), "{out}");

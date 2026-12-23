@@ -1,0 +1,1 @@
+This task is a bug: first write a test that fails because of it, then fix it; in the report's `verified` name the test and say it failed without the fix. Cannot reproduce it: do not fix by guess, hand in a `question`.

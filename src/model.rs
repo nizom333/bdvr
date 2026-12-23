@@ -9,6 +9,15 @@ pub const HUMAN_LABEL: &str = "ready-for-human";
 /// Метка главной задачи, пока `bdvr merge` вливает в неё другую: после двоеточия — ID влитой.
 pub const MERGING_PREFIX: &str = "merging:";
 
+/// Метка задачи, которую `bdvr split` спрятал от очереди на время деления.
+pub const SPLITTING_PREFIX: &str = "splitting:";
+
+/// То же, но отложенной не им: после деления она такой и останется.
+pub const SPLIT_KEPT_PREFIX: &str = "split-kept:";
+
+/// Метка заведённой им части: по ней повтор её находит.
+pub const PART_PREFIX: &str = "part:";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(from = "String")]
 pub enum Status {
@@ -81,9 +90,15 @@ impl Issue {
         self.labels.iter().filter_map(|l| l.strip_prefix(MERGING_PREFIX))
     }
 
-    /// Отложена не человеком, а на время `bdvr merge`: она вернётся, и это по-прежнему работа.
+    /// Спрятана на время `bdvr split`.
+    pub fn splitting(&self) -> bool {
+        self.labels.iter().any(|l| l.starts_with(SPLITTING_PREFIX))
+    }
+
+    /// Отложена не человеком, а на время `bdvr merge` или `split`: она вернётся, и это по-прежнему
+    /// работа.
     pub fn held(&self) -> bool {
-        self.status == Status::Deferred && self.merging().next().is_some()
+        self.status == Status::Deferred && (self.merging().next().is_some() || self.splitting())
     }
 
     /// Блокеры задачи, закрытые и открытые.

@@ -9,7 +9,7 @@ use crate::board::Board;
 use crate::engine::Patience;
 use crate::rate::Picks;
 use crate::review;
-use crate::settings::{self, CAP, CAP_TOKENS, Checks, Layer, MIN_FREE, Origin, Value, WEEK_LIMIT};
+use crate::settings::{self, CAP, CAP_TOKENS, CAP_TOKENS_BUG, Checks, Layer, MIN_FREE, Origin, Value, WEEK_LIMIT};
 use crate::words;
 
 /// Запись о запуске на доске.
@@ -21,6 +21,10 @@ fn cap() -> u32 {
 
 fn cap_tokens() -> u32 {
     CAP_TOKENS
+}
+
+fn cap_tokens_bug() -> u32 {
+    CAP_TOKENS_BUG
 }
 
 fn min_free() -> u32 {
@@ -63,6 +67,8 @@ pub struct How {
     pub cap: u32,
     #[serde(default = "cap_tokens")]
     pub cap_tokens: u32,
+    #[serde(default = "cap_tokens_bug")]
+    pub cap_tokens_bug: u32,
     #[serde(default = "min_free")]
     pub min_free: u32,
     #[serde(default)]
@@ -185,6 +191,7 @@ impl How {
             week_limit: limit_of_week(&layers),
             cap: number("queue.cap", CAP),
             cap_tokens: number("queue.cap_tokens", CAP_TOKENS),
+            cap_tokens_bug: number("queue.cap_tokens_bug", CAP_TOKENS_BUG),
             min_free: number("queue.min_free", MIN_FREE),
             fresh_above: value("queue.fresh_above", &layers).int(),
             patience: patience(&layers),

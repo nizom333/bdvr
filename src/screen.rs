@@ -817,6 +817,8 @@ fn deferral(shot: &Shot, id: &str) -> Result<bool, String> {
     let held = |q: &Queue| q.job(id).is_some() || q.parked(id).is_some_and(|p| p.why.returns() || p.why.open());
     if issue.closed() {
         Err(words::defer_closed(id))
+    } else if issue.held() && issue.splitting() {
+        Err(words::defer_splitting(id))
     } else if issue.held() || merged() {
         Err(words::defer_merging(id))
     } else if issue.status == Status::Deferred {

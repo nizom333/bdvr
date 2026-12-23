@@ -81,7 +81,7 @@ pub(crate) fn deferred_epic(forest: &Forest, top: &str) -> Option<String> {
     let whose = match &h {
         Hold::Deferred(whose) => whose,
         // `bd undefer` вернул бы её без чужой работы: слияние доделывает сама команда.
-        Hold::Merging(..) => return Some(format!("{top}: {}", words::hold(&h))),
+        Hold::Merging(..) | Hold::Splitting(_) => return Some(format!("{top}: {}", words::hold(&h))),
         _ => return None,
     };
     let back = whose.as_deref().unwrap_or(top);

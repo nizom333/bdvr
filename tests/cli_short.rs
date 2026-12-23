@@ -769,3 +769,53 @@ fn list_tells_what_the_queue_knows() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("shop-1  P0  Схема"), "{}", text(&out));
     assert!(String::from_utf8_lossy(&out.stderr).contains("сессии не прочитались"), "{}", text(&out));
 }
+
+/// Где бы ни отказал `bd`, критерии остаются у исходной, она спрятана от очереди, а повтор заводит
+/// только недостающее.
+#[test]
+fn split_shows_the_parts_and_a_repeat_finishes_a_broken_one() {
+    let criteria: String = (1..=13).map(|n| format!("- [ ] к{n}\\n")).collect();
+    let tasks = format!(
+        r###"[{{"id":"shop-1","status":"open","title":"Оплата","description":"{criteria}## Where to look\n- `a.rs`","labels":["group:rel"]}},
+{{"id":"shop-2","status":"open","title":"Отчёт","labels":["group:rel"],"dependencies":[{{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}}]}}]"###
+    );
+    for (name, refuse) in [
+        ("part", "create --title=Оплата (часть 3"),
+        ("waiter", "dep add shop-2"),
+        ("last", "update shop-1 --description"),
+    ] {
+        let s = Stand::new(&format!("split_{name}"));
+        s.file("tasks.json", &tasks);
+        s.file("check.sh", "test -e paid.txt\n");
+        let added = s.run(&["accept", "add", "shop-1", "--what", "оплата", "--file", "../check.sh"]);
+        assert!(added.status.success(), "{}", text(&added));
+        let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+        let now = || fs::read_to_string(s.root.join("tasks.json")).unwrap();
+
+        let dry = text(&s.run(&["split", "1", "--dry-run"]));
+        assert!(dry.contains("Часть 3: новая задача, ждёт часть 2") && dry.matches("`a.rs`").count() == 3, "{dry}");
+        assert!(dry.contains("shop-2 ждёт последнюю часть"), "{dry}");
+        assert!(dry.contains("проверки переходят к последней части: 1"), "{dry}");
+        assert_eq!(written(), "");
+
+        s.file("refuse", refuse);
+        let failed = s.run(&["split", "1"]);
+        assert!(!failed.status.success() && text(&failed).contains("bdvr split shop-1"), "{name}: {}", text(&failed));
+        assert!(now().contains(r#""id":"shop-1","status":"deferred""#), "{name}: {}", now());
+
+        let done = s.run(&["split", "1"]);
+        let said = text(&done);
+        assert!(done.status.success() && said.contains("shop-1 → shop-p2 → shop-p3"), "{name}: {said}");
+        assert!(said.contains("проверки переходят к shop-p3: 1"), "{name}: {said}");
+        let log = written();
+        assert!(log.starts_with("update shop-1 --status deferred --add-label splitting:"), "{log}");
+        assert_eq!(log.matches("create --title").count(), 2, "{name}: {log}");
+        assert!(log.contains("--deps=shop-1") && log.contains("--deps=shop-p2"), "{log}");
+        assert!(log.contains("dep add shop-2 shop-p3\ndep remove shop-2 shop-1\n"), "{log}");
+        assert!(log.lines().last().unwrap().contains("--status open --remove-label splitting:"), "{log}");
+        assert!(now().contains(r#""id":"shop-1","status":"open""#) && !now().contains("splitting:"), "{}", now());
+        // Проверка ещё не проходит: она есть у последней части и её нет у исходной.
+        let code = |id| s.run(&["accept", "run", id]).status.code();
+        assert_eq!((code("shop-1"), code("shop-p3")), (Some(0), Some(3)), "{name}");
+    }
+}

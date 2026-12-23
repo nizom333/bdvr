@@ -1462,6 +1462,16 @@ fn work_held_for_cut_tests_is_checked_again_once_the_queue_may_accept_them() {
     assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: Vec::new() });
 }
 
+/// Прежняя версия не записывала, может ли очередь принять строки сама: такую работу проверяют ещё раз.
+#[test]
+fn work_held_by_an_older_version_is_checked_again_too() {
+    let flaw = Flaw::TestsCut { tests: vec!["tests/a: файл удалён".into()], free: false };
+    let mut old = serde_json::to_string(&flaw).unwrap();
+    old = old.replace(",\"free\":false", "");
+    assert!(!old.contains("free"), "{old}");
+    assert!(matches!(serde_json::from_str(&old).unwrap(), Flaw::TestsCut { free: true, .. }));
+}
+
 /// Хуки и файлы сборки очередь принять не может: проверять такую работу заново незачем, а
 /// вернувшись, две такие снова остановили бы очередь до того, как она возьмёт новую.
 #[test]

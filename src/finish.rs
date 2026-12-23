@@ -55,6 +55,10 @@ pub(crate) fn whole_minutes(time: Duration) -> u32 {
     u32::try_from(time.as_secs() / 60).unwrap_or(u32::MAX)
 }
 
+fn unknown_is_free() -> bool {
+    true
+}
+
 fn usual_minutes() -> u32 {
     settings::TASK_MINUTES
 }
@@ -91,8 +95,9 @@ pub enum Flaw {
     TestsCut {
         tests: Vec<String>,
         /// Все строки может принять и очередь (`Cut::free`): только такую работу есть смысл
-        /// проверять заново, когда ей это разрешили.
-        #[serde(default)]
+        /// проверять заново, когда ей это разрешили. Запись прежней версии этого не говорит: её
+        /// проверяют один раз, и ответ становится известен.
+        #[serde(default = "unknown_is_free")]
         free: bool,
     },
     /// Не прошла проверка проекта; `code: None` — не уложилась в срок.

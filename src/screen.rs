@@ -918,7 +918,10 @@ fn decide(shot: &Shot, id: &str) -> String {
     let parked = shot.parked(id).map(|p| &p.why);
     let halted =
         shot.queue.as_ref().is_some_and(|q| q.pause == Some(Pause::Stopped) && q.job(id).is_some_and(|j| j.stopped));
-    if ask(shot, id).is_ok() {
+    // Готовая работа ждёт согласия, а не слов агенту.
+    if parked.is_some_and(Why::consent) && retry(shot, id).is_ok() {
+        key("retry", "согласиться")
+    } else if ask(shot, id).is_ok() {
         key("answer", "ответить")
     } else if halted {
         key("pause", "продолжить")

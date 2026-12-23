@@ -3,6 +3,7 @@
 use bdvr::board::{Delay, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
+use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
 use bdvr::how::How;
 use bdvr::journal::{Journal, Spend};
@@ -115,6 +116,10 @@ fn what_needs_a_person_is_named_on_top_with_its_key() {
     let narrow = seen_at(&shot, &mut Ui::default(), 50, 20);
     let first = narrow.lines().next().unwrap().trim_end();
     assert!(first.ends_with("… → a ответить") && first.contains("2 задачи"), "{first}");
+
+    let flaw = Flaw::TestsCut { tests: vec!["tests/b: файл удалён".into()], free: true };
+    shot.queue.as_mut().unwrap().parked[0].why = Why::Check { flaw, repeated: false };
+    assert!(top(&shot).ends_with("→ r согласиться"), "согласие — не ответ агенту: {}", top(&shot));
 
     shot.queue.as_mut().unwrap().parked.clear();
     assert!(top(&shot).contains("1 задача: «Задача e» — сделайте её сами и закройте → bd close e"), "{}", top(&shot));

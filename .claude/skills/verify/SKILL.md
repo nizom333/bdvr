@@ -22,6 +22,8 @@ Go through the part you changed; each line says what a correct run prints:
 - project check: `$b -C "$dir" setup; echo $?` — findings, exit code 0;
 - something that must fail: `$b -C "$dir" next --epic nope; echo $?` — `нет эпика nope`, exit code 1.
 
+When you are done, stop the stand's database server, or it runs until the computer restarts: `sh scripts/stand.sh --stop "$dir"`.
+
 A real queue (`run` without `--dry-run`) starts paid sessions and needs the stand folder trusted in Claude Code, which only the person can confirm. Do not start one: say in your report that it was not run.
 
 Report the commands you ran and the lines you saw.

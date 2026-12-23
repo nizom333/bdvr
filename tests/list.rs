@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::forest::{Forest, Hold, Target};
-use bdvr::list::{self, Fold, Row};
+use bdvr::list::{self, By, Counts, Fold, Mark, Row};
 use bdvr::model::Issue;
+use bdvr::words;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -51,15 +52,20 @@ fn parked(issue: &str, why: Why) -> Parked {
     Parked { issue: issue.into(), session: None, since: Timestamp::UNIX_EPOCH, why, words: Words::GoOn }
 }
 
-/// Список одной строкой на строку: шапка со счётом, задачи со своими словами.
+/// Список одной строкой на строку: шапка со счётом, задачи со своими словами, а без них — с этапом.
 fn seen(forest: &Forest, queue: Option<&Queue>, agents: &[Agent], fold: &Fold) -> Vec<String> {
     let mark = |open: bool| if open { '▾' } else { '▸' };
-    list::rows(forest, queue, agents, fold)
+    list::rows(forest, queue, agents, fold, |_, _, _| None)
         .iter()
         .map(|row| match row {
-            Row::Spec { title, open, ready, waiting, closed, .. } => {
-                format!("{} {title}: {ready}/{waiting}/{closed}", mark(*open))
+            Row::Part { mark: of, count, open, why } if why.is_empty() => {
+                format!("{} {} {count}", mark(*open), words::part(*of))
             }
+            Row::Part { mark: of, count, open, why } => format!("{} {} {count}: {why}", mark(*open), words::part(*of)),
+            Row::Spec { title, open, counts: Counts { ready, waiting, later, closed }, .. } => {
+                format!("{} {title}: {ready}/{waiting}/{later}/{closed}", mark(*open))
+            }
+            Row::Task { id, words, stage, .. } if words.is_empty() => format!("  {id} [{stage}]"),
             Row::Task { id, words, .. } => format!("  {id} — {words}"),
             Row::Done { count, open, .. } => format!("  {} сделано {count}", mark(*open)),
             Row::More { count, open, .. } => format!("  {} ещё {count}", mark(*open)),
@@ -69,6 +75,135 @@ fn seen(forest: &Forest, queue: Option<&Queue>, agents: &[Agent], fold: &Fold) -
 
 fn ids(rows: &[String]) -> Vec<&str> {
     rows.iter().filter(|r| r.starts_with("  p")).filter_map(|r| r.split_whitespace().next()).collect()
+}
+
+/// Вид по этапам.
+fn specs() -> Fold {
+    view(|v| v.by = By::Specs)
+}
+
+#[test]
+fn by_default_the_list_goes_by_state_and_the_put_off_and_the_done_are_folded() {
+    let mut done = task("p-1.7", "p-1", "closed");
+    done["closed_at"] = json!("2026-12-20T09:00:00Z");
+    let mut last = task("p-1.8", "p-1", "closed");
+    last["closed_at"] = json!("2026-12-21T09:00:00Z");
+    let mut urgent = task("p-1.6", "p-1", "open");
+    urgent["priority"] = 0.into();
+    let f = forest(vec![
+        epic("p-1", ""),
+        task("p-1.1", "p-1", "deferred"),
+        after(task("p-1.2", "p-1", "open"), &["p-1.3"]),
+        task("p-1.3", "p-1", "open"),
+        task("p-1.4", "p-1", "in_progress"),
+        human(task("p-1.5", "p-1", "open")),
+        urgent,
+        done,
+        last,
+        task("p-2", "", "open"),
+    ]);
+    let rows = seen(&f, None, &[], &Fold::default());
+    assert_eq!(
+        rows,
+        [
+            "▾ Нужно от вас 1: сделайте сами и закройте",
+            "  p-1.5 [Спека p-1]",
+            "▾ В работе 1: не из этой очереди",
+            "  p-1.4 [Спека p-1]",
+            "▾ Можно начать 3",
+            // Порядок очереди: сначала срочная, дальше кто раньше заведён.
+            "  p-1.6 [Спека p-1]",
+            "  p-2 []",
+            "  p-1.3 [Спека p-1]",
+            "▾ Ждут 1: пока закроют 1.3",
+            "  p-1.2 [Спека p-1]",
+            "▸ Отложены 1",
+            "▸ Сделано 2",
+        ]
+    );
+    let queue = f.set(&Target::Project).unwrap().0.into_iter().map(|r| r.id).filter(|id| f.hold(id).is_none());
+    assert_eq!(queue.collect::<Vec<_>>(), ["p-1.6", "p-2", "p-1.3"], "тот же порядок, что у очереди");
+    let done = seen(&f, None, &[], &view(|v| v.closed = true));
+    assert_eq!(done[11..], ["▾ Сделано 2", "  p-1.8 [Спека p-1]", "  p-1.7 [Спека p-1]"], "свежее — первым");
+}
+
+#[test]
+fn a_reason_shared_by_a_whole_part_is_said_once_in_its_head() {
+    let f = forest(vec![
+        task("p-1", "", "open"),
+        human(task("p-2", "", "open")),
+        human(task("p-3", "", "in_progress")),
+        after(task("p-4", "", "open"), &["p-1", "p-2"]),
+        after(task("p-5", "", "open"), &["p-1", "p-2"]),
+        task("p-6", "", "in_progress"),
+        task("p-7", "", "in_progress"),
+    ]);
+    let rows = seen(&f, None, &[], &Fold::default());
+    assert_eq!(rows[..3], ["▾ Нужно от вас 2", "  p-2 — сделайте сами и закройте", "  p-3 — делаете вы"]);
+    assert_eq!(rows[3..6], ["▾ В работе 2: не из этой очереди", "  p-6 []", "  p-7 []"]);
+    assert_eq!(rows[8..], ["▾ Ждут 2: пока закроют 1 и ещё 1", "  p-4 []", "  p-5 []"]);
+}
+
+#[test]
+fn a_word_from_the_outside_replaces_the_usual_one() {
+    let f = forest(vec![task("p-1", "", "open"), task("p-2", "", "open")]);
+    let rows = list::rows(&f, None, &[], &Fold::default(), |id, mark, said| {
+        assert_eq!((mark, said), (Mark::Ready, ""));
+        (id == "p-2").then(|| "мало места на диске".to_owned())
+    });
+    let words = |row: &Row| match row {
+        Row::Task { words, .. } => words.clone(),
+        Row::Part { why, .. } => format!("раздел:{why}"),
+        _ => String::new(),
+    };
+    assert_eq!(rows.iter().map(words).collect::<Vec<_>>(), ["раздел:", "", "мало места на диске"]);
+}
+
+#[test]
+fn the_number_is_short_and_is_not_repeated_in_the_title() {
+    let named = |id: &str, title: &str| {
+        let mut x = task(id, "", "open");
+        x["title"] = title.into();
+        x
+    };
+    let f = forest(vec![
+        named("my-shop-4", "4. Заявка"),
+        named("my-shop-5", "5 столбцов в таблице"),
+        named("my-shop-6", "7. Чужой номер"),
+        named("my-shop-8", "8."),
+        named("my-shop-9", "9) Скобка"),
+    ]);
+    let rows = list::rows(&f, None, &[], &Fold::default(), |_, _, _| None);
+    let shown: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Task { number, title, .. } => Some(format!("{number}|{title}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, ["4|Заявка", "5|5 столбцов в таблице", "6|7. Чужой номер", "8|8.", "9|Скобка"]);
+}
+
+#[test]
+fn a_part_is_folded_by_hand_and_the_chosen_task_stays_in_sight_in_every_view() {
+    let f = filtered();
+    let folded = |keep: &str| {
+        seen(
+            &f,
+            None,
+            &[],
+            &view(|v| (v.specs, v.keep) = ([(Mark::Ready.id().into(), false)].into(), [keep.into()].into())),
+        )
+    };
+    assert_eq!(folded("p-1.2")[..2], ["▸ Можно начать 1", "  p-1.2 [Спека p-1]"]);
+    assert_eq!(folded("p-1.3")[..2], ["▸ Можно начать 1", "▾ Ждут 1: пока закроют 1.2"]);
+    for by in [By::State, By::Specs, By::Groups] {
+        for id in ["p-1.1", "p-1.2", "p-2.1", "p-3.1"] {
+            let rows = seen(&f, None, &[], &view(|v| (v.by, v.keep) = (by, [id.into()].into())));
+            assert!(ids(&rows).contains(&id), "{by:?}, {id}: {rows:#?}");
+        }
+    }
+    assert_eq!([By::State, By::Specs, By::Groups].map(By::next), [By::Specs, By::Groups, By::State]);
 }
 
 #[test]
@@ -84,13 +219,13 @@ fn two_levels_with_nested_epics_inside_and_the_rest_last() {
         task("p-3.1", "p-3", "open"),
     ]);
     assert_eq!(
-        seen(&f, None, &[], &Fold::default()),
+        seen(&f, None, &[], &specs()),
         [
-            "▾ Спека p-1: 2/0/0",
-            "  p-1.1.1 — готова к началу",
-            "  p-1.2 — готова к началу",
-            "▸ Спека p-3: 1/0/0",
-            "▸ Без спеки: 1/0/0",
+            "▾ Спека p-1: 2/0/0/0",
+            "  p-1.1.1 — можно начать",
+            "  p-1.2 — можно начать",
+            "▸ Спека p-3: 1/0/0/0",
+            "▸ Без этапа: 1/0/0/0",
         ]
     );
 }
@@ -101,7 +236,8 @@ fn nothing_to_show_is_an_empty_list() {
     let mut shut = epic("p-1", "");
     shut["status"] = "closed".into();
     let f = forest(vec![shut, task("p-1.1", "p-1", "closed"), task("p-2", "", "closed"), epic("p-3", "")]);
-    assert_eq!(seen(&f, None, &[], &Fold::default()), [""; 0], "сделанное целиком и пустое не показываются");
+    assert_eq!(seen(&f, None, &[], &specs()), [""; 0], "сделанное целиком и пустое не показываются");
+    assert_eq!(seen(&f, None, &[], &Fold::default()), ["▸ Сделано 2"]);
 }
 
 #[test]
@@ -119,7 +255,7 @@ fn inside_a_spec_the_order_is_that_of_bdvr_next() {
     ]);
     let next: Vec<String> = f.set(&Target::Project).unwrap().0.into_iter().map(|r| r.id).collect();
     assert_eq!(next, ["p-1.3", "p-1.2", "p-1.1"]);
-    let rows = seen(&f, None, &[], &Fold::default());
+    let rows = seen(&f, None, &[], &specs());
     assert_eq!(ids(&rows), ["p-1.3", "p-1.2", "p-1.1", "p-1.4"], "отложенной в наборе нет: она в конце");
 }
 
@@ -147,7 +283,7 @@ fn every_task_says_in_words_what_is_with_it() {
     q.parked.push(parked("p-1.5", Why::Ready));
     q.dropped.insert("p-1.2".into());
     let agents = [Agent { id: "s1".into(), state: "working".into(), ..Agent::default() }];
-    let fold = Fold { more: HashSet::from(["p-1".to_owned()]), ..Fold::default() };
+    let fold = Fold { more: HashSet::from(["p-1".to_owned()]), ..specs() };
     let rows = seen(&f, Some(&q), &agents, &fold);
     let said = |id: &str| {
         let head = format!("  {id} — ");
@@ -155,36 +291,41 @@ fn every_task_says_in_words_what_is_with_it() {
     };
     assert_eq!(said("p-1.1"), "агент работает");
     assert_eq!(said("p-1.2"), "убрана из очереди");
-    assert_eq!(said("p-1.3"), "ждёт «Задача p-1.2»");
-    assert_eq!(said("p-1.4"), "ждёт «Задача p-1.2» и ещё 2");
+    assert_eq!(said("p-1.3"), "ждёт 1.2");
+    assert_eq!(said("p-1.4"), "ждёт 1.2 и ещё 2");
     assert_eq!(said("p-1.5"), "ждёт свободного места");
     assert_eq!(said("p-1.6"), "отложена");
     assert_eq!(said("p-1.7"), "очередь её не берёт: статус в bd не «open»");
-    assert_eq!(said("p-1.8"), "сделайте её сами и закройте");
+    assert_eq!(said("p-1.8"), "сделайте сами и закройте");
     assert_eq!(said("p-1.9"), "ответьте на вопрос: Синий или зелёный?");
     assert_eq!(said("p-1.10"), "в работе не из этой очереди");
     assert!(said("p-1.11").ends_with("bdvr merge p-1.11 p-1.2"), "что сделать с недоделанным слиянием: {rows:#?}");
+
+    // Её сессию остановили вместе с ней, а отметка «в работе» в bd осталась.
+    q.dropped.insert("p-1.10".into());
+    let rows = seen(&f, Some(&q), &agents, &Fold::default());
+    assert!(rows.contains(&"▸ Отложены 3".to_owned()), "{rows:#?}");
 }
 
 #[test]
-fn a_waiting_task_is_named_by_title_through_its_epic_too() {
+fn a_task_waits_through_its_epic_too_and_an_unknown_one_is_named_by_id() {
     let f = forest(vec![
         epic("p-1", ""),
         task("p-1.1", "p-1", "open"),
         after(epic("p-2", ""), &["p-1.1"]),
         task("p-2.1", "p-2", "open"),
-        after(task("p-3", "", "open"), &["p-0"]),
+        after(task("p-3", "", "open"), &["x-0"]),
     ]);
-    let fold = Fold { specs: [("p-2".into(), true), (String::new(), true)].into(), ..Fold::default() };
+    let fold = Fold { specs: [("p-2".into(), true), (String::new(), true)].into(), ..specs() };
     let rows = seen(&f, None, &[], &fold);
-    assert!(rows.contains(&"  p-2.1 — ждёт «Задача p-1.1»".to_owned()), "{rows:#?}");
-    assert!(rows.contains(&"  p-3 — ждёт «p-0»".to_owned()), "названия нет — ID: {rows:#?}");
+    assert!(rows.contains(&"  p-2.1 — ждёт 1.1".to_owned()), "{rows:#?}");
+    assert!(rows.contains(&"  p-3 — ждёт x-0".to_owned()), "чужой номер целиком: {rows:#?}");
 }
 
 #[test]
 fn a_session_is_told_by_what_it_does_now() {
     let f = forest(vec![epic("p-1", ""), task("p-1.1", "p-1", "in_progress")]);
-    let said = |q: &Queue, agents: &[Agent]| seen(&f, Some(q), agents, &Fold::default()).pop().unwrap();
+    let said = |q: &Queue, agents: &[Agent]| seen(&f, Some(q), agents, &specs()).pop().unwrap();
     let agent = |state: &str, waiting: &str| {
         [Agent { id: "s".into(), state: state.into(), waiting_for: waiting.into(), ..Agent::default() }]
     };
@@ -214,8 +355,8 @@ fn open_by_default_are_specs_with_work_or_a_person_needed() {
         ]
     };
     let heads = |rows: Vec<String>| rows.into_iter().filter(|r| !r.starts_with(' ')).collect::<Vec<_>>();
-    let open = heads(seen(&forest(all()), None, &[], &Fold::default()));
-    assert_eq!(open, ["▸ Спека p-1: 1/0/0", "▾ Спека p-2: 0/0/0", "▾ Спека p-3: 0/0/0", "▸ Спека p-4: 1/0/0"]);
+    let open = heads(seen(&forest(all()), None, &[], &specs()));
+    assert_eq!(open, ["▸ Спека p-1: 1/0/0/0", "▾ Спека p-2: 0/0/0/0", "▾ Спека p-3: 0/0/0/0", "▸ Спека p-4: 1/0/0/0"]);
 
     let calm = forest(vec![
         epic("p-0", ""),
@@ -225,8 +366,9 @@ fn open_by_default_are_specs_with_work_or_a_person_needed() {
         epic("p-4", ""),
         task("p-4.1", "p-4", "open"),
     ]);
-    let open = heads(seen(&calm, None, &[], &Fold::default()));
-    assert_eq!(open, ["▸ Спека p-0: 0/1/0", "▾ Спека p-1: 1/0/0", "▸ Спека p-4: 1/0/0"], "первая, где есть что начать");
+    let open = heads(seen(&calm, None, &[], &specs()));
+    let first = ["▸ Спека p-0: 0/1/0/0", "▾ Спека p-1: 1/0/0/0", "▸ Спека p-4: 1/0/0/0"];
+    assert_eq!(open, first, "первая, где есть что начать");
 }
 
 #[test]
@@ -239,9 +381,9 @@ fn a_folded_spec_still_shows_work_and_what_needs_a_person() {
         human(task("p-1.4", "p-1", "open")),
         after(task("p-1.5", "p-1", "open"), &["p-1.3"]),
     ]);
-    let fold = Fold { specs: [("p-1".into(), false)].into(), ..Fold::default() };
+    let fold = Fold { specs: [("p-1".into(), false)].into(), ..specs() };
     let rows = seen(&f, None, &[], &fold);
-    assert_eq!(rows[0], "▸ Спека p-1: 1/1/1");
+    assert_eq!(rows[0], "▸ Спека p-1: 1/1/0/1");
     assert_eq!(ids(&rows), ["p-1.2", "p-1.4"]);
     assert_eq!(rows.len(), 3, "ни «сделано», ни «ещё»: {rows:#?}");
 }
@@ -253,7 +395,7 @@ fn done_is_one_line_and_so_is_what_goes_after_the_nearest_five() {
     all.push(human(task("p-1.11", "p-1", "open")));
     all.push(task("p-1.12", "p-1", "in_progress"));
     let f = forest(all);
-    let mut fold = Fold::default();
+    let mut fold = specs();
     let rows = seen(&f, None, &[], &fold);
     assert_eq!(rows[1], "  ▸ сделано 2");
     assert_eq!(ids(&rows), ["p-1.3", "p-1.4", "p-1.5", "p-1.6", "p-1.7", "p-1.11", "p-1.12"]);
@@ -274,10 +416,10 @@ fn five_tasks_need_no_more_line_and_all_done_is_one_line() {
     let mut all = vec![epic("p-1", "")];
     all.extend((1..=5).map(|n| task(&format!("p-1.{n}"), "p-1", "open")));
     all.extend([epic("p-2", ""), task("p-2.1", "p-2", "closed")]);
-    let fold = Fold { specs: [("p-2".into(), true)].into(), ..Fold::default() };
+    let fold = Fold { specs: [("p-2".into(), true)].into(), ..specs() };
     let rows = seen(&forest(all), None, &[], &fold);
     assert_eq!(rows.len(), 8, "{rows:#?}");
-    assert_eq!(rows[6..], ["▾ Спека p-2: 0/0/1", "  ▸ сделано 1"]);
+    assert_eq!(rows[6..], ["▾ Спека p-2: 0/0/0/1", "  ▸ сделано 1"]);
 }
 
 fn view(change: impl FnOnce(&mut Fold)) -> Fold {
@@ -312,26 +454,33 @@ fn filtered() -> Forest {
 #[test]
 fn closed_tasks_and_specs_show_up_when_asked() {
     let f = filtered();
-    let usual = seen(&f, None, &[], &Fold::default());
+    let usual = seen(&f, None, &[], &specs());
     assert!(usual.contains(&"  ▸ сделано 1".to_owned()) && !usual.iter().any(|r| r.contains("p-2")), "{usual:?}");
-    let all = seen(&f, None, &[], &view(|v| v.closed = true));
+    let all = seen(&f, None, &[], &view(|v| (v.by, v.closed) = (By::Specs, true)));
     assert_eq!(all[1..3], ["  ▾ сделано 1", "  p-1.1 — сделана"]);
-    assert!(all.contains(&"▸ Спека p-2: 0/0/1".to_owned()), "{all:?}");
+    assert!(all.contains(&"▸ Спека p-2: 0/0/0/1".to_owned()), "{all:?}");
 }
 
 #[test]
 fn a_search_shows_what_it_found_with_its_spec() {
     let f = filtered();
-    let found = |find: &str| seen(&f, None, &[], &view(|v| v.find = find.into()));
-    assert_eq!(found("ЭКРАН"), ["▾ Спека p-1: 0/1/0", "  p-1.3 — ждёт «Задача p-1.2»"]);
-    assert_eq!(ids(&found("спека p-1")), ["p-1.2", "p-1.3"], "по названию спеки — все её задачи");
-    assert_eq!(found("нет такой"), [""; 0]);
+    let found = |by: By, find: &str| seen(&f, None, &[], &view(|v| (v.by, v.find) = (by, find.into())));
+    assert_eq!(found(By::Specs, "ЭКРАН"), ["▾ Спека p-1: 0/1/0/0", "  p-1.3 — ждёт 1.2"]);
+    assert_eq!(found(By::State, "ЭКРАН"), ["▾ Ждут 1: пока закроют 1.2", "  p-1.3 [Спека p-1]"]);
+    for by in [By::State, By::Specs, By::Groups] {
+        assert_eq!(ids(&found(by, "спека p-1")), ["p-1.2", "p-1.3"], "по названию этапа — все его задачи: {by:?}");
+        assert_eq!(found(by, "нет такой"), [""; 0]);
+    }
+    // Отложенное и сделанное свёрнуты, но найденное видно сразу.
+    assert_eq!(found(By::State, "p-3.1"), ["▾ Отложены 1", "  p-3.1 [Спека p-3]"]);
 }
 
 #[test]
 fn only_ready_leaves_what_the_queue_takes_now() {
-    let rows = seen(&filtered(), None, &[], &view(|v| v.ready = true));
-    assert_eq!(rows, ["▾ Спека p-1: 1/0/0", "  p-1.2 — готова к началу"]);
+    let rows = |by: By| seen(&filtered(), None, &[], &view(|v| (v.by, v.ready) = (by, true)));
+    assert_eq!(rows(By::Specs), ["▾ Спека p-1: 1/0/0/0", "  p-1.2 — можно начать"]);
+    assert_eq!(rows(By::State), ["▾ Можно начать 1", "  p-1.2 [Спека p-1]"]);
+    assert_eq!(rows(By::Groups), ["▾ Без группы: 1/0/0/0", "  p-1.2 — можно начать"]);
 }
 
 #[test]
@@ -350,18 +499,18 @@ fn groups_gather_tasks_from_different_specs_and_the_rest_goes_last() {
     ]);
     let groups = |closed: bool| {
         let open = ["group:rel", "group:ui", "group:"].map(|g| (g.to_owned(), true)).into();
-        seen(&f, None, &[], &view(|v| (v.groups, v.closed, v.specs) = (true, closed, open)))
+        seen(&f, None, &[], &view(|v| (v.by, v.closed, v.specs) = (By::Groups, closed, open)))
     };
     let heads = |rows: &[String]| rows.iter().filter(|r| !r.starts_with(' ')).cloned().collect::<Vec<_>>();
-    assert_eq!(heads(&groups(false)), ["▾ rel: 2/0/0", "▾ ui: 1/0/0", "▾ Без группы: 1/0/0"]);
+    assert_eq!(heads(&groups(false)), ["▾ rel: 2/0/0/0", "▾ ui: 1/0/0/0", "▾ Без группы: 1/0/0/0"]);
     assert_eq!(ids(&groups(false)), ["p-1.1", "p-2.1", "p-2.1", "p-1.2"], "с двумя метками — в обеих");
-    assert_eq!(heads(&groups(true))[0], "▸ old: 0/0/1", "с закрытыми видна и сделанная группа");
+    assert_eq!(heads(&groups(true))[0], "▸ old: 0/0/0/1", "с закрытыми видна и сделанная группа");
 }
 
 #[test]
 fn the_chosen_task_is_not_folded_away() {
     let f = filtered();
-    let kept = |id: &str| seen(&f, None, &[], &view(|v| v.keep = Some(id.into())));
+    let kept = |id: &str| seen(&f, None, &[], &view(|v| (v.by, v.keep) = (By::Specs, [id.into()].into())));
     assert_eq!(kept("p-1.1")[1..3], ["  ▸ сделано 1", "  p-1.1 — сделана"]);
     assert!(kept("p-2.1").contains(&"  p-2.1 — сделана".to_owned()), "и в скрытой целиком спеке");
 }

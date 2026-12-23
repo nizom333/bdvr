@@ -13,6 +13,7 @@ use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Why, Words}
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
+use bdvr::machine::Strain;
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::report::{Report, Status as Handed};
@@ -122,6 +123,8 @@ struct Fake {
     no_tasks: std::ops::Range<i64>,
     /// Секунды, в которые на диске тесно.
     cramped: std::ops::Range<i64>,
+    /// Секунды, в которые компьютер перегружен.
+    strained: Vec<std::ops::Range<i64>>,
     /// Секунды, в которые сервер базы Dolt остановлен; удачный запуск их обрывает.
     dolt_down: std::ops::Range<i64>,
     /// `bd dolt start` отказывает.
@@ -219,6 +222,7 @@ impl Fake {
             unlisted: 0..0,
             no_tasks: 0..0,
             cramped: 0..0,
+            strained: Vec::new(),
             dolt_down: 0..0,
             dolt_stuck: false,
             dolt_deaf: false,
@@ -634,8 +638,8 @@ impl World for Fake {
         self.guard = None;
         Ok(false)
     }
-    fn overloaded(&mut self) -> bool {
-        false
+    fn overloaded(&mut self) -> Option<Strain> {
+        self.strained.iter().any(|r| r.contains(&self.secs())).then_some(Strain::Load)
     }
     fn free_space(&mut self) -> Option<u64> {
         Some(if self.cramped.contains(&self.secs()) { 1_200_000_000 } else { 100_000_000_000 })
@@ -1275,6 +1279,79 @@ fn delays_name_the_full_disk_and_a_session_of_someone_else() {
     driver::run(&mut engine, &mut w, OPT).unwrap();
     let session = Delay { why: Reason::Session { session: "x0".into() }, tasks: vec!["t-0".into()] };
     assert_eq!(w.delays, [vec![], vec![session]]);
+}
+
+#[test]
+fn an_overloaded_computer_delays_tasks_and_is_named_once() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    // Двадцать секунд просвета хватает начать одну задачу, а период перегрузки они не кончают.
+    w.strained = vec![0..300, 320..600];
+    let (out, _) = w.run(1);
+    assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+    let waits = |tasks: &[&str]| {
+        let tasks = tasks.iter().map(ToString::to_string).collect();
+        vec![Delay { why: Reason::Machine { strain: Strain::Load }, tasks }]
+    };
+    // Пока идёт t-0, задача t-1 ждёт места, а не компьютера.
+    assert_eq!(w.delays, [vec![], waits(&["t-0", "t-1"]), vec![], waits(&["t-1"]), vec![]]);
+    assert_eq!(told(&w, &words::strained(Strain::Load)), 1, "{:?}", w.said);
+    assert!(w.first_launch.is_some_and(|at| (300..320).contains(&at)), "{:?}", w.first_launch);
+}
+
+#[test]
+fn a_new_overload_after_a_long_calm_is_named_again() {
+    let mut w = Fake::new(&[Plan::Closes; 60]);
+    w.strained = vec![0..60, 1000..1100];
+    let (out, _) = w.run(1);
+    assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+    assert_eq!(told(&w, &words::strained(Strain::Load)), 2, "{:?}", w.said);
+}
+
+#[test]
+fn one_overload_is_named_once_though_nobody_waited_for_it_for_a_while() {
+    // В просвете начата t-0 и молчит час: всё это время t-1 ждёт места, а перегрузка всё та же.
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    w.strained = vec![0..300, 320..9000];
+    w.demands = vec![(3 * 3600, Demand::Stop)];
+    let (_, q) = w.run(1);
+    assert_eq!(q.done, ["t-1"], "после перегрузки начата сама: {:?}", w.said);
+    let strained = |tasks: &[&str]| Delay {
+        why: Reason::Machine { strain: Strain::Load },
+        tasks: tasks.iter().map(ToString::to_string).collect(),
+    };
+    assert!(w.delays.contains(&vec![strained(&["t-0", "t-1"])]), "{:?}", w.delays);
+    assert!(w.delays.contains(&vec![strained(&["t-1"])]), "дождалась места и ждёт компьютера: {:?}", w.delays);
+    assert_eq!(told(&w, &words::strained(Strain::Load)), 1, "{:?}", w.said);
+}
+
+#[test]
+fn an_overload_with_nothing_to_start_is_not_mentioned() {
+    // Единственное место занято всю перегрузку: t-1 ждёт его, а не компьютера. Мест два — она ждёт
+    // общий файл.
+    for parallel in [1, 2] {
+        let mut w = Fake::new(&[Plan::Closes; 2]);
+        for is in &mut w.issues {
+            is.description = "## Where to look\n- `src/pay.rs`".into();
+        }
+        w.strained.push(5..20);
+        let (out, _) = w.run(parallel);
+        assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+        assert_eq!(told(&w, &words::strained(Strain::Load)), 0, "{:?}", w.said);
+        assert!(w.delays.iter().all(Vec::is_empty), "{parallel}: {:?}", w.delays);
+    }
+}
+
+#[test]
+fn a_task_held_by_a_limit_does_not_also_blame_the_computer() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.strained.push(0..600);
+    let resets = w.now + SignedDuration::from_hours(1);
+    w.limits = Limits(vec![Window { span: Span::Week, model: None, used: 90.0, resets }]);
+    let (out, _) = w.run(1);
+    assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+    let named: Vec<_> = w.delays.iter().flatten().map(|d| &d.why).collect();
+    assert!(matches!(named[..], [Reason::WeekLimit { .. }]), "лимит держит дольше: {named:?}");
+    assert_eq!(told(&w, &words::strained(Strain::Load)), 0, "{:?}", w.said);
 }
 
 #[test]

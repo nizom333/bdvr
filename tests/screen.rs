@@ -6,6 +6,9 @@ use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::forest::{Forest, Target};
 use bdvr::how::How;
 use bdvr::journal::{Journal, Spend};
+use bdvr::list::{By, Fold};
+use bdvr::machine::Strain;
+use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::prefs::saved;
 use bdvr::screen::{Action, Shot, Tab, Ui, draw};
@@ -90,11 +93,13 @@ fn seen(shot: &Shot, ui: &mut Ui) -> String {
     seen_at(shot, ui, 140, 40)
 }
 
-/// Половины экрана 140×40 без строки «Нужно от вас»: список и карточка.
+/// Список и карточка рядом: без верхней строки и низа экрана.
 fn halves(screen: &str) -> (String, String) {
-    let lines = screen.lines().filter(|l| !l.contains("Нужно от вас")).take(36);
-    let cut = |l: &str| (l.chars().take(60).collect::<String>(), l.chars().skip(60).collect::<String>());
-    let (list, card): (Vec<_>, Vec<_>) = lines.map(cut).unzip();
+    let framed = screen.lines().skip(1).take_while(|l| l.starts_with(['╭', '│', '╰']));
+    let framed: Vec<Vec<char>> = framed.map(|l| l.chars().collect()).collect();
+    let at = framed[0].iter().rposition(|c| *c == '╭').unwrap();
+    let half = |cells: &[char]| cells.iter().collect::<String>();
+    let (list, card): (Vec<_>, Vec<_>) = framed.iter().map(|l| (half(&l[..at]), half(&l[at..]))).unzip();
     (list.join("\n"), card.join("\n"))
 }
 
@@ -102,41 +107,131 @@ fn on(issue: &str) -> Ui {
     Ui { selected: Some(issue.into()), ..Ui::default() }
 }
 
+/// Курсор на `issue` в виде по этапам: там у этапа есть своя строка.
+fn by_specs(issue: &str) -> Ui {
+    Ui { view: Fold { by: By::Specs, ..Fold::default() }, ..on(issue) }
+}
+
+/// Карточка на весь экран: слова в ней не разорваны переносом.
+fn card(shot: &Shot, issue: &str) -> String {
+    seen(shot, &mut Ui { whole: true, ..on(issue) })
+}
+
+fn line(screen: &str, number: usize) -> &str {
+    screen.lines().nth(number).unwrap().trim_end()
+}
+
+fn of(tasks: serde_json::Value) -> Option<Forest> {
+    Some(Forest::new(serde_json::from_value(tasks).unwrap()))
+}
+
 fn press(ui: &mut Ui, shot: &Shot, c: char) -> Option<Action> {
     ui.press(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), shot)
 }
 
 #[test]
-fn what_needs_a_person_is_named_on_top_with_its_key() {
-    let mut shot = shot();
-    let top = |shot: &Shot| seen(shot, &mut Ui::default()).lines().next().unwrap().trim_end().to_owned();
-    assert_eq!(top(&shot), " Нужно от вас: 2 задачи: «Задача b» — ответьте на вопрос: Синий или зелёный? → a ответить");
-    // Узкий экран режет слова, а не клавишу.
-    let narrow = seen_at(&shot, &mut Ui::default(), 50, 20);
-    let first = narrow.lines().next().unwrap().trim_end();
-    assert!(first.ends_with("… → a ответить") && first.contains("2 задачи"), "{first}");
+fn the_top_line_names_the_project_the_queue_and_how_many_tasks_are_in_each_part() {
+    let mut shot = Shot { project: "магазин".into(), ..shot() };
+    let top = |shot: &Shot, width| line(&seen_at(shot, &mut Ui::default(), width, 30), 0).to_owned();
+    assert_eq!(
+        top(&shot, 140),
+        " магазин   ▶ очередь идёт   закрыто 1 из 7   ● нужно от вас 2   ● в работе 1   ▶ можно начать 1   ○ ждут 1   \
+         ‖ отложены 1   ✓ сделано 1"
+    );
+    // Число, которому не хватило места, пропадает целиком, а не обрезается. Разделы нужнее, чем сколько
+    // закрыла очередь, а сколько закрыла очередь — нужнее, чем сколько отложено и сделано.
+    assert_eq!(top(&shot, 80), " магазин   ▶ очередь идёт   ● нужно от вас 2   ● в работе 1   ▶ можно начать 1");
+    assert_eq!(
+        top(&shot, 112),
+        " магазин   ▶ очередь идёт   закрыто 1 из 7   ● нужно от вас 2   ● в работе 1   ▶ можно начать 1   ○ ждут 1"
+    );
 
-    shot.queue.as_mut().unwrap().parked.clear();
-    assert!(top(&shot).contains("1 задача: «Задача e» — сделайте её сами и закройте → bd close e"), "{}", top(&shot));
-
-    // Решать нечего — строки нет.
-    let task = json!([{"id": "c", "title": "Задача c", "status": "open", "created_at": t(0)}]);
-    shot.forest = Some(Forest::new(serde_json::from_value(task).unwrap()));
+    shot.queue.as_mut().unwrap().pause = Some(Pause::User);
+    assert!(top(&shot, 140).contains("‖ доводит начатое"), "{}", top(&shot, 140));
     shot.queue = None;
-    let screen = seen(&shot, &mut Ui::default());
-    assert!(!screen.contains("Нужно от вас") && screen.starts_with('╭'), "{screen}");
+    assert!(top(&shot, 140).starts_with(" магазин   очереди нет   ● нужно от вас 1   ● в работе 2 "));
+    for command in ["bd close", "bdvr", "→"] {
+        assert!(!top(&shot, 140).contains(command), "наверху — не команды");
+    }
 }
 
 #[test]
-fn a_small_terminal_shows_the_name_and_the_state_of_the_chosen_task() {
-    let title = "Переписать расчёт доставки для заказов из нескольких складов сразу";
-    let task = json!([{"id": "c", "title": title, "status": "open", "created_at": t(0)}]);
-    let shot = Shot { forest: Some(Forest::new(serde_json::from_value(task).unwrap())), ..Shot::default() };
-    let screen = seen_at(&shot, &mut Ui::default(), 80, 24);
-    let list: Vec<String> = screen.lines().map(|l| l.chars().take(40).collect()).collect();
-    let at = list.iter().position(|l| l.contains("▶ c ")).unwrap_or_else(|| panic!("{screen}"));
-    assert!(list[at].contains("▶ c Переписать расчёт доставки для…"), "по словам: {screen}");
-    assert!(list[at + 1].contains("готова к началу"), "{screen}");
+fn a_task_that_needs_a_person_says_in_its_card_how_to_decide_it() {
+    let mut shot = shot();
+    assert!(card(&shot, "b").contains("● Ждёт ответа → a ответить"), "{}", card(&shot, "b"));
+    assert!(card(&shot, "e").contains("● Сделайте сами и закройте → bd close e"), "{}", card(&shot, "e"));
+    shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Ended)];
+    assert!(card(&shot, "b").contains("→ r вернуть в работу"), "{}", card(&shot, "b"));
+    (shot.agents[0].state, shot.agents[0].waiting_for) = ("blocked".into(), "permission".into());
+    assert!(card(&shot, "a").contains("Просит разрешения → o открыть сессию"), "{}", card(&shot, "a"));
+}
+
+/// Длинные названия, этапы и причины: то, из-за чего строке не хватает места.
+fn long_names() -> Shot {
+    let long = "Переписать расчёт доставки для заказов из нескольких складов сразу";
+    let task = |id: &str, title: &str, deps: serde_json::Value| json!({"id": id, "title": title, "parent": "shop-1", "status": "open", "dependencies": deps, "created_at": t(0)});
+    let waits = |id: &str| json!([{"issue_id": id, "depends_on_id": "shop-1.1", "type": "blocks"}]);
+    let forest = of(json!([
+        {"id": "shop-1", "title": "Доставка по всем городам", "issue_type": "epic", "status": "open"},
+        task("shop-1.1", long, json!([])),
+        task("shop-1.2", "Чат", json!([])),
+        task("shop-1.10", long, waits("shop-1.10")),
+        {"id": "shop-2", "title": "Вход", "status": "open", "created_at": t(1),
+         "dependencies": [{"issue_id": "shop-2", "depends_on_id": "shop-1.2", "type": "blocks"}]},
+    ]));
+    Shot { now: t(30), today: t(0), forest, ..Shot::default() }
+}
+
+#[test]
+fn a_task_is_one_line_with_its_number_name_and_reason() {
+    let shot = long_names();
+    let list = |width| halves(&seen_at(&shot, &mut Ui::default(), width, 24)).0;
+    let row = |list: &str, start: &str| {
+        let found = list.lines().find(|l| l.contains(start)).unwrap_or_else(|| panic!("нет «{start}»: {list}"));
+        found.trim_matches(['│', ' ', '▌']).to_owned()
+    };
+    // 80 столбцов: место отдано названию, оно режется по словам.
+    let narrow = list(80);
+    assert_eq!(narrow.lines().next().unwrap().chars().count(), 48, "списку — больше половины");
+    assert_eq!(row(&narrow, "▶ 1.1 "), "▶ 1.1   Переписать расчёт доставки для…");
+    assert_eq!(row(&narrow, "▶ 1.2 "), "▶ 1.2   Чат          Доставка по всем городам");
+    assert_eq!(row(&narrow, "○ 1.10"), "○ 1.10  Переписать расчёт доставки для…");
+    // Ещё уже: обрывок этапа в одно слово не показан.
+    assert_eq!(row(&list(60), "▶ 1.2 "), "▶ 1.2   Чат");
+    // 120: у причины ожидания место есть всегда, и у коротких названий видно всё.
+    let middle = list(120);
+    assert_eq!(middle.lines().next().unwrap().chars().count(), 72);
+    let waits = row(&middle, "○ 1.10");
+    assert!(waits.starts_with("○ 1.10  Переписать расчёт доставки для заказов из… "), "{middle}");
+    assert!(waits.ends_with(" ждёт 1.1"), "{middle}");
+    assert!(row(&middle, "○ 2 ").ends_with("ждёт 1.2"), "{middle}");
+    // 190: название целиком.
+    let wide = list(190);
+    assert_eq!(wide.lines().next().unwrap().chars().count(), 114);
+    for all in ["заказов из нескольких складов сразу", "ждёт 1.1", "Доставка по всем городам"]
+    {
+        assert!(wide.contains(all), "{all}: {wide}");
+    }
+    // Каждая задача — ровно одна строка.
+    for list in [narrow, middle, wide] {
+        assert_eq!(list.lines().filter(|l| l.contains(['▶', '○'])).count(), 4, "{list}");
+    }
+}
+
+#[test]
+fn an_empty_project_and_a_search_without_results_are_said_in_words() {
+    let mut shot =
+        Shot { now: t(30), today: t(0), project: "новый".into(), forest: of(json!([])), ..Shot::default() };
+    for width in [80, 120, 190] {
+        let screen = seen_at(&shot, &mut Ui::default(), width, 24);
+        assert!(screen.contains("Открытых задач нет.") && line(&screen, 0) == " новый   очереди нет", "{screen}");
+    }
+    shot.forest = long_names().forest;
+    let mut ui = Ui::default();
+    for c in "/нет такой".chars() {
+        press(&mut ui, &shot, c);
+    }
+    assert!(seen(&shot, &mut ui).contains("Ничего не найдено."));
 }
 
 #[test]
@@ -144,7 +239,7 @@ fn every_action_of_the_queue_and_of_the_tasks_works_from_one_list() {
     let shot = shot();
     let mut ui = Ui::default();
     let screen = seen(&shot, &mut ui);
-    assert!(screen.contains("Задачи проекта") && !screen.contains("Очередь ─"), "{screen}");
+    assert!(screen.contains("Задачи проекта"), "{screen}");
     key(&mut ui, &shot, KeyCode::Tab);
     assert_eq!(ui.tab, Tab::Settings, "вкладки две");
     key(&mut ui, &shot, KeyCode::Tab);
@@ -152,7 +247,7 @@ fn every_action_of_the_queue_and_of_the_tasks_works_from_one_list() {
     for c in ['z', 'g', 'v'] {
         press(&mut ui, &shot, c);
     }
-    assert!(ui.view.closed && ui.view.ready && ui.view.groups);
+    assert!(ui.view.closed && ui.view.ready && ui.view.by == By::Specs);
     press(&mut ui, &shot, '/');
     assert!(ui.finding);
 }
@@ -169,25 +264,28 @@ fn a_task_outside_the_queue_is_not_removed_from_it() {
 #[test]
 fn done_tasks_are_counted_and_open_on_demand() {
     let (shot, mut ui) = (shot(), Ui::default());
-    let screen = seen(&shot, &mut ui);
-    assert!(screen.contains("▸ сделано 1") && !screen.contains("Задача g"), "{screen}");
-    // Вверх до строки «сделано»: она сразу под спекой.
-    for _ in 0..10 {
-        press(&mut ui, &shot, 'k');
+    let list = |ui: &mut Ui| halves(&seen(&shot, ui)).0;
+    assert!(list(&mut ui).contains("▸ Сделано · 1") && !list(&mut ui).contains("Задача g"), "{}", list(&mut ui));
+    for _ in 0..20 {
+        press(&mut ui, &shot, 'j');
     }
-    press(&mut ui, &shot, 'j');
     key(&mut ui, &shot, KeyCode::Enter);
-    assert!(halves(&seen(&shot, &mut ui)).0.contains("✓ g Задача g"));
+    assert!(list(&mut ui).contains("✓ g  Задача g"), "{}", list(&mut ui));
     key(&mut ui, &shot, KeyCode::Left);
-    assert!(!halves(&seen(&shot, &mut ui)).0.contains("✓ g Задача g"));
-    // Влево от задачи — к спеке, ещё раз — свернуть: ждущие вас и идущие остаются видны.
-    press(&mut ui, &shot, 'j');
+    assert!(!list(&mut ui).contains("Задача g"), "{}", list(&mut ui));
+    press(&mut ui, &shot, 'z');
+    assert!(list(&mut ui).contains("✓ g  Задача g"), "то же одной клавишей: {}", list(&mut ui));
+}
+
+#[test]
+fn a_folded_stage_counts_its_tasks_and_keeps_the_busy_ones_in_sight() {
+    let (shot, mut ui) = (shot(), by_specs("c"));
+    // Влево от задачи — к шапке, ещё раз — свернуть.
     key(&mut ui, &shot, KeyCode::Left);
     key(&mut ui, &shot, KeyCode::Left);
-    let screen = seen(&shot, &mut ui);
-    let (list, _) = halves(&screen);
-    assert!(list.contains("▸ Без спеки · можно начать 1 · ждут 2 · сделано 1"), "{screen}");
-    assert!(list.contains("Задача b") && !list.contains("Задача d"), "{screen}");
+    let (list, _) = halves(&seen(&shot, &mut ui));
+    assert!(list.contains("▸ Без этапа · можно начать 1 · ждут 1 · отложено 1 · сделано 1"), "{list}");
+    assert!(list.contains("Задача b") && list.contains("Задача a") && !list.contains("Задача d"), "{list}");
 }
 
 #[test]
@@ -226,9 +324,59 @@ fn answer_goes_to_the_task_it_was_written_for() {
 }
 
 #[test]
+fn a_card_promises_only_what_will_happen() {
+    let person = json!({"id": "q-1", "title": "Договор", "status": "open", "labels": ["ready-for-human"],
+        "dependencies": [{"issue_id": "q-1", "depends_on_id": "p-1.1", "type": "blocks"}]});
+    let two = json!({"id": "q-2", "title": "Отчёт", "status": "open", "dependencies": [
+        {"issue_id": "q-2", "depends_on_id": "p-1.1", "type": "blocks"},
+        {"issue_id": "q-2", "depends_on_id": "p-1.2", "type": "blocks"}]});
+    let mut all: Vec<Issue> = project().forest.unwrap().issues().cloned().collect();
+    all.extend([person, two].map(|is| serde_json::from_value::<Issue>(is).unwrap()));
+    all.iter_mut().filter(|is| is.id == "p-1").for_each(|is| is.status = Status::InProgress);
+    let mut shot = Shot { forest: Some(Forest::new(all)), ..project() };
+    let first = |shot: &Shot, id: &str| line(&card(shot, id), 3).trim_matches(['│', ' ']).to_owned();
+
+    // Без очереди сама не начнётся ни одна.
+    assert_eq!(first(&shot, "p-1.2"), "○ Ждёт p-1.1");
+    shot.queue = Some(Queue::new(Target::Epic("p-1".into()), t(0)));
+    shot.running = true;
+    assert_eq!(first(&shot, "p-1.2"), "○ Ждёт p-1.1: начнётся сама, когда ту закроют");
+    assert_eq!(first(&shot, "q-2"), "○ Ждёт p-1.1 и ещё 1", "в эту очередь не входит");
+    shot.queue = Some(Queue::new(Target::Project, t(0)));
+    assert_eq!(first(&shot, "q-2"), "○ Ждёт p-1.1 и ещё 1: начнётся сама, когда их закроют");
+    assert_eq!(first(&shot, "q-1"), "○ Ждёт p-1.1", "задачу человека очередь не начнёт");
+
+    // `b` вернула бы только саму задачу, а отложен эпик.
+    assert_eq!(first(&shot, "p-2.1"), "‖ Лежит в отложенном p-2 → верните p-2");
+    let (_, epic) = halves(&seen(&shot, &mut by_specs("p-2")));
+    assert!(epic.contains("Отложена → b вернуть"), "{epic}");
+    let (_, epic) = halves(&seen(&shot, &mut by_specs("p-1")));
+    assert!(epic.contains("В работе") && !epic.contains("не из этой очереди"), "очередь идёт по нему: {epic}");
+
+    // Убранную из очереди закрыли руками: возвращать нечего.
+    let mut shot = self::shot();
+    let mut all: Vec<Issue> = shot.forest.unwrap().issues().cloned().collect();
+    all.iter_mut().filter(|is| is.id == "f").for_each(|is| is.status = Status::Closed);
+    shot.forest = Some(Forest::new(all));
+    assert_eq!(first(&shot, "f"), "✓ Закрыта");
+}
+
+#[test]
 fn unstarted_task_shows_its_text_and_what_it_waits_for() {
-    let text = seen(&shot(), &mut on("d"));
-    assert!(text.contains("ждёт «Задача c»") && text.contains("c Задача c") && text.contains("Описание d"), "{text}");
+    let (list, card) = halves(&seen(&shot(), &mut on("d")));
+    assert!(list.contains("Ждут · 1 — пока закроют c") && list.contains("○ d  Задача d"), "{list}");
+    assert!(card.contains("○ Ждёт c: начнётся сама, когда ту закроют"), "{card}");
+    assert!(card.contains("c Задача c") && card.contains("Описание d"), "{card}");
+}
+
+#[test]
+fn a_ready_task_says_whether_this_queue_will_take_it() {
+    let mut shot = shot();
+    assert!(card(&shot, "c").contains("▶ Готова: очередь её возьмёт"), "{}", card(&shot, "c"));
+    shot.queue.as_mut().unwrap().target = Target::Epic("a".into());
+    assert!(card(&shot, "c").contains("▶ Готова, но в эту очередь не входит"), "{}", card(&shot, "c"));
+    shot.queue = None;
+    assert!(card(&shot, "c").contains("▶ Готова к началу → s начать"), "{}", card(&shot, "c"));
 }
 
 /// Задача с меткой для человека — не вопрос агента: клавиши очереди ей не помогут, а что делать — видно.
@@ -236,22 +384,41 @@ fn unstarted_task_shows_its_text_and_what_it_waits_for() {
 fn a_task_for_a_person_says_what_to_do() {
     let (shot, mut ui) = (shot(), on("e"));
     let text = seen(&shot, &mut ui);
-    assert!(text.contains("сделайте её сами и закройте") && text.contains("Её делает человек"), "{text}");
-    assert!(text.contains("сделайте и закройте: bd close e"), "{text}");
+    assert!(
+        text.contains("сделайте сами и закройте") && text.contains("Сделайте сами и закройте → bd close e"),
+        "{text}"
+    );
     assert_eq!(press(&mut ui, &shot, 'r'), None);
     assert!(seen(&shot, &mut ui).contains("задача для вас: сделайте её и закройте командой bd close"));
 }
 
 #[test]
 fn done_task_shows_its_price_and_last_words() {
-    let text = seen(&shot(), &mut on("g"));
+    let text = card(&shot(), "g");
     assert!(
         text.contains("$3.40 · новое 0 · из кеша 1,4 млн · вызовов 48 · opus-5-5") && text.contains("Готово"),
         "{text}"
     );
-    assert!(text.contains("закрыто 1 из 7 · за очередь 1,4 млн токенов, 7 мин работы сессий │"), "{text}");
-    assert!(text.contains("неделя 30% при норме 15%"), "{text}");
-    assert!(text.contains("при норме 15% │ $3,40 по прайсу API"), "{text}");
+    let status = line(&text, 39);
+    assert!(status.starts_with(" неделя 30% (норма 15%)"), "{status}");
+    assert!(status.ends_with("за очередь 1,4 млн токенов, 7 мин работы сессий │ $3,40 по прайсу API"), "{status}");
+}
+
+#[test]
+fn old_limits_say_their_age_in_words_and_a_narrow_line_loses_only_the_details() {
+    let mut shot = shot();
+    let status = |shot: &Shot, width| line(&seen_at(shot, &mut Ui::default(), width, 24), 23).to_owned();
+    let narrow = status(&shot, 80);
+    assert!(narrow.starts_with(" неделя 30% (норма 15%)") && narrow.contains("за очередь 1,4 млн токенов"), "{narrow}");
+    assert!(!narrow.contains('$'), "деньги — справка, им места уже нет: {narrow}");
+    for (mins, said) in [(45, "45 мин назад"), (193, "3 ч назад"), (60 * 50, "2 дн назад")] {
+        shot.limits.as_mut().unwrap().0 = t(30 - mins);
+        assert!(
+            status(&shot, 140).contains(said) && !status(&shot, 140).contains("устарело"),
+            "{}",
+            status(&shot, 140)
+        );
+    }
 }
 
 #[test]
@@ -302,7 +469,7 @@ fn stuck_task_is_returned_and_a_limited_one_is_not_bothered() {
         seen(&shot, &mut on("b")).contains("лимит подписки потрачен"),
         "вернётся сама: от человека ничего не нужно"
     );
-    assert!(seen(&shot, &mut on("b")).contains("Нужно от вас: 2 задачи"), "b и e, но не c");
+    assert!(seen(&shot, &mut on("b")).contains("● нужно от вас 2 "), "b и e, но не c");
     assert!(seen(&shot, &mut on("b")).contains("Стоит уже $41.00, больше потолка"));
 }
 
@@ -379,19 +546,20 @@ fn any_size_is_drawn_and_long_text_scrolls() {
 #[test]
 fn project_name_is_not_repeated_in_the_list() {
     let task = |id: &str| json!({"id": id, "title": "Чат", "status": "open", "created_at": t(0)});
-    let all = json!([task("my-shop-2.1"), task("my-shop-3")]);
-    let shot = Shot { forest: Some(Forest::new(serde_json::from_value(all).unwrap())), ..Shot::default() };
-    let text = seen(&shot, &mut Ui::default());
-    assert!(text.contains("▶ 2.1 Чат") && text.contains("▶ 3 Чат") && text.contains(" my-shop-2.1 Чат "), "{text}");
+    let shot = Shot { forest: of(json!([task("my-shop-2.1"), task("my-shop-3")])), ..Shot::default() };
+    let (list, card) = halves(&seen(&shot, &mut Ui::default()));
+    assert!(list.contains("▶ 2.1  Чат") && list.contains("▶ 3    Чат"), "номера столбцом: {list}");
+    assert!(card.contains(" my-shop-2.1 "), "в карточке — полный номер: {card}");
 }
 
 #[test]
-fn finished_queue_says_how_it_ended() {
+fn a_past_queue_is_not_mentioned_once_it_is_gone() {
     let mut shot = Shot { queue: None, running: false, ..shot() };
-    shot.events.push(Event { at: t(20), issue: None, text: "всё сделано".into() });
-    assert!(seen(&shot, &mut Ui::default()).contains("Всё сделано"));
-    shot.today = t(25);
-    assert!(!seen(&shot, &mut Ui::default()).contains("Всё сделано"), "вчерашнее не новость");
+    let quiet = seen(&shot, &mut Ui::default());
+    shot.events.push(Event {
+        at: t(20), issue: None, text: "Программу заменили: очередь остановлена".into()
+    });
+    assert_eq!(seen(&shot, &mut Ui::default()), quiet, "очереди нет — и говорить о ней нечего");
 }
 
 #[test]
@@ -485,27 +653,107 @@ fn project() -> Shot {
 }
 
 #[test]
-fn specs_and_their_tasks_are_seen_with_reasons_and_the_numbers_only_in_the_card() {
+fn tasks_are_seen_with_reasons_and_the_numbers_only_in_the_card() {
     let shot = project();
     let mut ui = Ui::default();
     let screen = seen(&shot, &mut ui);
     let (list, card) = halves(&screen);
-    assert!(list.contains("▾ Оплата") && list.contains("▸ Потом · ждут 1"), "{screen}");
-    assert!(list.contains("▶ 1.1 Схема") && list.contains("ждёт «Схема»"), "{screen}");
+    assert!(list.contains("▶ 1.1  Схема") && list.contains("○ 1.2  Экран"), "{screen}");
+    assert!(list.contains("Ждут · 1 — пока закроют 1.1"), "{screen}");
     for hidden in ["P1", "hard", "$1.25", "opus"] {
         assert!(!list.contains(hidden), "{hidden} — только в карточке: {screen}");
     }
-    assert!(card.contains("Готова: очередь её возьмёт · P1 · hard · рискованная"), "{screen}");
+    assert!(card.contains("▶ Готова к началу → s начать") && card.contains("P1 · hard · рискованная"), "{screen}");
     assert!(card.contains("$1.25 по прайсу API · приёмочных проверок: 2"), "{screen}");
     assert!(card.contains("модель opus, усилие medium, без советника"), "{screen}");
     assert!(card.contains("блокирует   p-1.2"), "{screen}");
     assert!(card.contains("Критерии приёмки") && card.contains("1. total считается"), "{screen}");
     assert!(card.contains("Комментарии · 1") && card.contains("какая валюта"), "{screen}");
     assert_eq!(ui.looking(&shot).as_deref(), Some("p-1.1"), "его комментарии и читать");
+    let (_, card) = halves(&seen(&shot, &mut on("p-1.2")));
+    assert!(card.contains("Ждёт p-1.1") && !card.contains("модель"), "сложность не оценена — модели ещё нет: {card}");
+}
+
+#[test]
+fn the_view_goes_by_state_by_stages_and_by_groups_around_the_chosen_task() {
+    let shot = project();
+    let mut ui = on("p-1.2");
+    for (title, head) in [
+        ("Задачи проекта", "Ждут · 1"),
+        ("Задачи по этапам", "▾ Оплата"),
+        ("Задачи по группам", "▾ Без группы"),
+        ("Задачи проекта", "Ждут · 1"),
+    ] {
+        let (list, card) = halves(&seen(&shot, &mut ui));
+        assert!(list.contains(title) && list.contains(head), "{title}: {list}");
+        assert!(list.lines().any(|l| l.contains("▌") && l.contains("Экран")), "{title}, под курсором — та же: {list}");
+        assert!(card.contains(" p-1.2 "), "{title}: {card}");
+        press(&mut ui, &shot, 'v');
+    }
+    // У этапа своя карточка, у раздела — пояснение.
+    let (list, card) = halves(&seen(&shot, &mut by_specs("p-1")));
+    assert!(list.contains("▸ Потом · ") && card.contains("Очередь берёт задачи внутри"), "{list}\n{card}");
+    let (_, card) = halves(&seen(&shot, &mut on("state:waits")));
+    assert!(card.contains("Ждут") && card.contains("Начать эти задачи пока нельзя"), "{card}");
+}
+
+#[test]
+fn the_card_opens_on_the_whole_screen_and_leads_from_task_to_task() {
+    let shot = project();
+    let mut ui = Ui::default();
+    let beside = seen_at(&shot, &mut ui, 80, 24);
+    assert!(beside.contains("Задачи проекта") && beside.contains("Enter карточка"), "{beside}");
+    key(&mut ui, &shot, KeyCode::Enter);
+    let whole = seen_at(&shot, &mut ui, 80, 24);
+    assert!(!whole.contains("Задачи проекта") && whole.contains("Enter к списку"), "{whole}");
+    assert!(line(&whole, 1).starts_with("╭ p-1.1 ─") && line(&whole, 1).chars().count() == 80, "{whole}");
+    // Вниз — сразу к следующей задаче, мимо шапки раздела.
     press(&mut ui, &shot, 'j');
-    assert!(seen(&shot, &mut ui).contains("Ждёт p-1.1"), "причина словами");
-    key(&mut ui, &shot, KeyCode::Left);
-    assert!(seen(&shot, &mut ui).contains("Очередь берёт задачи внутри"), "карточка спеки");
+    assert!(line(&seen_at(&shot, &mut ui, 80, 24), 1).starts_with("╭ p-1.2 ─"));
+    for back in [KeyCode::Esc, KeyCode::Left, KeyCode::Enter, KeyCode::Char('v')] {
+        (ui.whole, ui.view.by) = (true, By::State);
+        assert_eq!(key(&mut ui, &shot, back), None, "{back:?} не закрывает экран");
+        assert!(seen(&shot, &mut ui).contains("Задачи "), "{back:?} возвращает список");
+    }
+    assert_eq!(ui.selected.as_deref(), Some("p-1.2"));
+    // Задачу удалили, пока её читали.
+    ui.whole = true;
+    assert!(seen(&Shot { forest: of(json!([])), ..project() }, &mut ui).contains("Задачи ") && !ui.whole);
+}
+
+#[test]
+fn a_key_pressed_over_a_card_never_acts_on_another_task() {
+    let mut shot = Shot { queue: Some(Queue::new(Target::Project, t(0))), running: true, ..project() };
+    let reading = || Ui { view: Fold { ready: true, ..Fold::default() }, whole: true, ..on("p-1.1") };
+    let (mut ui, mut late) = (reading(), reading());
+    assert!(line(&seen(&shot, &mut ui), 1).starts_with("╭ p-1.1 ─"));
+    // Пока карточку читали, задачу закрыли: из готовых она ушла, а готовой стала p-1.2.
+    let tasks = shot.forest.as_ref().unwrap().issues().cloned();
+    let closed = tasks.map(|is| if is.id == "p-1.1" { Issue { status: Status::Closed, ..is } } else { is }).collect();
+    shot.forest = Some(Forest::new(closed));
+    assert_eq!(press(&mut late, &shot, 'x'), None, "клавиша раньше перерисовки: убрали бы p-1.2");
+    assert!(!late.whole);
+    let screen = seen(&shot, &mut ui);
+    assert!(screen.contains("Задачи проекта") && !ui.whole, "{screen}");
+    assert_eq!(
+        press(&mut ui, &shot, 'x'),
+        Some(Action::Drop { issue: "p-1.2".into() }),
+        "в списке видно, на чём курсор"
+    );
+}
+
+#[test]
+fn the_card_begins_with_the_whole_name_and_keeps_its_lines_readable() {
+    let title = "Переписать расчёт доставки для заказов из нескольких складов сразу, с учётом выходных и праздников";
+    let task = json!([{"id": "c", "title": title, "status": "open", "description": "слово ".repeat(200)}]);
+    let shot = Shot { forest: of(task), ..Shot::default() };
+    for width in [80, 120, 300] {
+        let (_, card) = halves(&seen_at(&shot, &mut Ui::default(), width, 60));
+        let lines: Vec<&str> = card.lines().map(|l| l.trim_matches(['│', '╭', '╮', '╰', '╯', '─', ' '])).collect();
+        let state = lines.iter().position(|l| l.starts_with('▶')).unwrap();
+        assert_eq!(lines[1..state].join(" "), title, "{width}: название целиком и первым");
+        assert!(lines.iter().all(|l| l.chars().count() <= 100), "{width}: {card}");
+    }
 }
 
 #[test]
@@ -521,24 +769,29 @@ fn a_task_too_big_for_one_session_is_marked_in_its_card() {
 #[test]
 fn the_list_is_searched_and_a_queue_starts_only_when_confirmed() {
     let shot = project();
-    let mut ui = Ui::default();
+    let mut ui = by_specs("p-1.1");
     for c in "/экран".chars() {
         key(&mut ui, &shot, KeyCode::Char(c));
     }
     key(&mut ui, &shot, KeyCode::Enter);
-    let (list, _) = halves(&seen(&shot, &mut ui));
-    assert!(list.contains("1.2 Экран") && !list.contains("1.1 Схема") && !list.contains("Потом"), "{list}");
+    for by in [By::Specs, By::Groups, By::State] {
+        ui.view.by = by;
+        let (list, _) = halves(&seen(&shot, &mut ui));
+        assert!(list.contains("1.2  Экран") && !list.contains("Схема") && !list.contains("Потом"), "{by:?}: {list}");
+    }
     key(&mut ui, &shot, KeyCode::Esc);
     assert!(ui.view.find.is_empty());
-    key(&mut ui, &shot, KeyCode::Left);
+
+    let mut ui = by_specs("p-1");
     assert_eq!(press(&mut ui, &shot, 's'), None);
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("с вопросом")), "{:?}", ui.flash);
     assert_eq!(press(&mut ui, &shot, 's'), Some(Action::Run { epic: "p-1".into() }));
-    for _ in 0..3 {
-        assert_eq!(press(&mut ui, &shot, 'j'), None);
-    }
+    let mut ui = by_specs("p-2");
     assert_eq!(press(&mut ui, &shot, 's'), None, "отложенный эпик не запускается");
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("отложена")), "{:?}", ui.flash);
+    let mut ui = on("state:ready");
+    assert_eq!(press(&mut ui, &shot, 's'), None, "раздел — не задача");
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("выберите такую строку")), "{:?}", ui.flash);
     let busy = Shot { queue: Some(Queue::new(Target::Project, t(0))), ..project() };
     let mut ui = Ui::default();
     assert_eq!(press(&mut ui, &busy, 's'), None);
@@ -557,6 +810,7 @@ fn groups_are_seen_and_started_from_their_row() {
     let mut shot = Shot { now: t(30), today: t(0), ..Shot::default() };
     shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
     let mut ui = Ui::default();
+    press(&mut ui, &shot, 'м');
     press(&mut ui, &shot, 'м');
     let screen = seen(&shot, &mut ui);
     assert!(screen.contains("▾ rel") && screen.contains("▸ ui · можно начать 1"), "{screen}");
@@ -582,7 +836,7 @@ fn groups_are_seen_and_started_from_their_row() {
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("не группа")), "{:?}", ui.flash);
 
     press(&mut ui, &shot, 'v');
-    assert!(seen(&shot, &mut ui).contains("Оплата"), "обратно по спекам");
+    assert_eq!(ui.view.by, By::State, "по кругу");
 }
 
 #[test]
@@ -797,13 +1051,48 @@ fn every_theme_repaints_every_tab_and_the_terminal_one_keeps_its_colors() {
             let cells = buffer.content();
             let plain = cells.iter().any(|c| named.contains(&c.fg));
             let themed = cells.iter().any(|c| matches!(c.fg, Color::Rgb(..)));
-            let reversed = cells.iter().any(|c| c.modifier.contains(Modifier::REVERSED));
             let as_terminal = name == "terminal";
-            assert_eq!((plain, themed, reversed), (as_terminal, !as_terminal, as_terminal), "{name}, {tab}");
+            assert_eq!((plain, themed), (as_terminal, !as_terminal), "{name}, {tab}");
             // Рамка: бледная у терминала, своим цветом у темы.
             let corner = cells.iter().find(|c| c.symbol() == "╭").unwrap();
             assert_eq!(corner.modifier.contains(Modifier::DIM), as_terminal, "{name}, {tab}");
             key(&mut ui, &shot, KeyCode::Tab);
+        }
+    }
+}
+
+#[test]
+fn the_chosen_row_is_calm_and_is_seen_without_color_too() {
+    for name in ["terminal", "nord", "gruvbox", "solarized", "dracula"] {
+        let mut shot = shot();
+        shot.files = set_up(&format!(r#"{{"ui":{{"theme":"{name}"}}}}"#));
+        let buffer = frame(&shot, &mut on("b"), 140);
+        let row = |text: &str| {
+            let (at, y) = found(&buffer, text);
+            (at, buffer.content()[y * 140..(y + 1) * 140].to_vec())
+        };
+        let (at, chosen) = row("b  Задача b");
+        let (sign, text) = (&chosen[at - 2], &chosen[at]);
+        assert_eq!((chosen[at - 3].symbol(), sign.symbol()), ("▌", "●"), "{name}: черта видна и без цвета");
+        assert!(text.modifier.contains(Modifier::BOLD) && !text.modifier.contains(Modifier::REVERSED), "{name}");
+        assert!(
+            text.bg != Color::Reset && text.fg != Color::Reset,
+            "{name}: свои и фон, и текст — читается в любой теме"
+        );
+        // Знак того же цвета, что у такой же задачи без курсора.
+        let (at, other) = row("e  Задача e");
+        assert_eq!((sign.fg, other[at - 2].symbol()), (other[at - 2].fg, "●"), "{name}");
+        assert_ne!(sign.bg, other[at - 2].bg, "{name}");
+
+        // Бледное справа на сером фоне не прочесть: под курсором оно обычное.
+        let mut shot = long_names();
+        shot.files = set_up(&format!(r#"{{"ui":{{"theme":"{name}"}}}}"#));
+        for (issue, dim) in [("shop-1.1", true), ("shop-1.2", false)] {
+            let buffer = frame(&shot, &mut on(issue), 140);
+            let (_, y) = found(&buffer, "1.2   Чат");
+            let row = &buffer.content()[y * 140..y * 140 + 80];
+            let stage = row.iter().rfind(|c| c.symbol() == "м").unwrap();
+            assert_eq!(stage.modifier.contains(Modifier::DIM), dim, "{name}, {issue}");
         }
     }
 }
@@ -832,10 +1121,9 @@ fn the_card_goes_right_or_under_the_list_and_the_list_width_is_set() {
     let mut shot = shot();
     let auto = |shot: &Shot| {
         let buffer = frame(shot, &mut on("b"), 200);
-        found(&buffer, "╭ b Задача b")
+        found(&buffer, "╭ b ─")
     };
-    // Над списком — строка «Нужно от вас».
-    assert_eq!(auto(&shot), (60, 1));
+    assert_eq!(auto(&shot), (120, 1), "списку — больше половины");
     shot.files = set_up(r#"{"ui":{"list_width":20}}"#);
     assert_eq!(auto(&shot), (40, 1));
     shot.files = set_up(r#"{"ui":{"card":"bottom","list_width":20}}"#);
@@ -848,11 +1136,79 @@ fn the_hint_tells_where_the_session_opens() {
     let mut shot = shot();
     let mut ui = on("a");
     shot.tabs = true;
-    assert!(seen(&shot, &mut ui).contains("o открыть сессию (назад — Ctrl+Z)"), "без настройки — поверх");
+    assert!(seen(&shot, &mut ui).contains("o сессия (назад — Ctrl+Z)"), "без настройки — поверх");
     shot.files = set_up(r#"{"ui":{"open":"tab"}}"#);
     assert!(shot.opens_tab() && seen(&shot, &mut ui).contains("o сессия вкладкой"));
     shot.tabs = false;
     assert!(!shot.opens_tab() && seen(&shot, &mut ui).contains("Ctrl+Z"), "терминал без вкладок — поверх");
+}
+
+#[test]
+fn the_bottom_names_only_keys_that_act_here_whole_and_not_more_than_six() {
+    let mut shot = shot();
+    let keys = |shot: &Shot, ui: &mut Ui, width| line(&seen_at(shot, ui, width, 24), 22).to_owned();
+    for queue in [shot.queue.clone(), None] {
+        shot.queue = queue;
+        for issue in ["a", "b", "c", "d", "e", "f", "g", "state:ready", "state:done"] {
+            for width in [80, 120, 190] {
+                let said = keys(&shot, &mut on(issue), width);
+                let count = said.split("   ").count();
+                assert!((2..=6).contains(&count) && said.ends_with("   ? все клавиши"), "{issue}, {width}: {said}");
+                assert!(said.chars().count() <= width.into() && !said.contains('…'), "{issue}, {width}: {said}");
+            }
+        }
+    }
+    shot.queue = self::shot().queue;
+    let said = |issue| keys(&shot, &mut on(issue), 80);
+    assert_eq!(said("a"), " ↑↓ выбор   Enter карточка   o сессия (назад — Ctrl+Z)   p пауза   ? все клавиши");
+    assert_eq!(said("b"), " a ответить   c проверить как есть   x убрать   p пауза   ? все клавиши");
+    assert!(said("f").contains("x вернуть в очередь") && said("state:done").contains("Enter раскрыть"));
+    // Под отбором найденное видно всегда: сворачивать нечего, и потом раздел не окажется свёрнут.
+    let mut ui = Ui { view: Fold { find: "задача c".into(), ..Fold::default() }, ..on("state:ready") };
+    assert!(!keys(&shot, &mut ui, 80).contains("свернуть"), "{}", keys(&shot, &mut ui, 80));
+    key(&mut ui, &shot, KeyCode::Left);
+    ui.view.find.clear();
+    assert!(seen(&shot, &mut ui).contains("▶ c  Задача c"), "{}", seen(&shot, &mut ui));
+    // Клавиша, которая здесь ничего не сделает, не названа.
+    assert!(!said("a").contains("x убрать") && !said("c").contains("s начать") && !said("c").contains("o сессия"));
+}
+
+/// Полный список клавиш.
+fn all_keys(shot: &Shot) -> String {
+    let mut ui = Ui::default();
+    press(&mut ui, shot, '?');
+    seen_at(shot, &mut ui, 80, 24)
+}
+
+#[test]
+fn all_the_keys_are_listed_by_a_question_mark_until_escape() {
+    let mut shot = shot();
+    shot.files = set_up(r#"{"keys":{"drop":"d","copy":"?"}}"#);
+    let page = all_keys(&shot);
+    for (key, what) in [("d", "Убрать задачу"), ("a", "Ответить"), ("Tab", "Настройки"), ("q", "Выход")]
+    {
+        let named = page.lines().any(|l| l.contains(&format!(" {key} ")) && l.contains(what));
+        assert!(named, "{key} {what}: {page}");
+    }
+    for e in TABLE.iter().filter(|e| e.key.starts_with("keys.")) {
+        assert!(page.contains(words::setting_title(e.key)), "{}: {page}", e.key);
+    }
+    for (key, what) in words::SERVICE_KEYS {
+        assert!(page.contains(key) && page.contains(what), "на 80 столбцах видно целиком: {key} {what}: {page}");
+    }
+    assert_eq!(shot.key("copy"), 'y', "«?» служебная: в файле её не слушают");
+
+    let mut ui = on("a");
+    press(&mut ui, &shot, '?');
+    for c in ['p', 'z', 'j'] {
+        assert_eq!(press(&mut ui, &shot, c), None, "пока список открыт, клавиши только читают");
+    }
+    assert!(ui.help && !ui.view.closed && ui.selected.as_deref() == Some("a"));
+    assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None, "Esc закрывает список, а не экран");
+    assert!(!ui.help && seen(&shot, &mut ui).contains("Задачи проекта"));
+    press(&mut ui, &shot, '?');
+    key(&mut ui, &shot, KeyCode::Tab);
+    assert!(!ui.help && ui.tab == Tab::Settings, "оттуда — в настройки, где клавиши меняют");
 }
 
 #[test]
@@ -916,13 +1272,16 @@ fn reassigned_keys_act_and_are_shown_and_the_old_ones_do_nothing() {
 
     shot.queue = None;
     let screen = seen(&shot, &mut ui);
-    for hint in ["f поиск", "n начать очередь", "s закрытые", "m только готовые", "w по группам"]
+    assert!(screen.contains("f поиск"), "{screen}");
+    assert!(seen(&shot, &mut on("c")).contains("n начать"));
+    let all = all_keys(&shot);
+    for (key, what) in [("s", "Закрытые задачи"), ("m", "Только готовые"), ("w", "Вид списка")]
     {
-        assert!(screen.contains(hint), "{hint}: {screen}");
+        assert!(all.lines().any(|l| l.contains(&format!(" {key} ")) && l.contains(what)), "{key} {what}: {all}");
     }
     for old in ['/', '.', 'z', 'g', 'v'] {
         press(&mut ui, &shot, old);
-        assert!(!ui.finding && !ui.view.closed && !ui.view.ready && !ui.view.groups, "{old}");
+        assert!(!ui.finding && !ui.view.closed && !ui.view.ready && ui.view.by == By::State, "{old}");
     }
     press(&mut ui, &shot, 's');
     assert!(ui.view.closed && ui.confirm.is_none(), "s теперь показывает закрытые");
@@ -962,18 +1321,18 @@ fn a_task_at_work_tells_how_long_it_goes_and_whether_the_agent_is_alive() {
     shot.journals.insert("sa".into(), journal);
 
     shot.now = t(23);
-    let working = seen(&shot, &mut on("a"));
+    let working = card(&shot, "a");
     assert!(working.contains("Работает") && !working.contains("олчит"), "{working}");
     assert!(working.contains("идёт 3 мин") && working.contains("писал в журнал 3 мин назад"), "{working}");
 
     shot.now = t(50);
-    let (list, card) = halves(&seen(&shot, &mut on("a")));
+    let (list, beside) = halves(&seen(&shot, &mut on("a")));
     assert!(list.contains("молчит 30 мин") && !list.contains("агент работает"), "{list}");
-    assert!(card.contains("Молчит 30 мин") && !card.contains("Работает"), "{card}");
+    assert!(beside.contains("Молчит 30 мин") && !beside.contains("Работает"), "{beside}");
 
     // Из получаса молчания компьютер спал 27 минут.
     shot.sleeps = vec![(t(21), t(48))];
-    let woke = seen(&shot, &mut on("a"));
+    let woke = card(&shot, "a");
     assert!(woke.contains("Работает") && !woke.contains("олчит"), "{woke}");
     assert!(woke.contains("идёт 3 мин") && woke.contains("сон компьютера"), "{woke}");
 }
@@ -999,9 +1358,12 @@ fn a_delayed_ready_task_says_why_and_till_when_instead_of_can_start() {
         (week(), format!("предел недели: сброс {at}")),
         (Reason::Disk { free: 1, need: 2 }, "мало места на диске".to_owned()),
         (Reason::Session { session: "x0".into() }, "занята сессией x0".to_owned()),
+        (Reason::Machine { strain: Strain::Load }, "компьютер перегружен".to_owned()),
+        (Reason::Machine { strain: Strain::Memory }, "не хватает памяти".to_owned()),
     ] {
-        let (list, _) = halves(&seen(&delayed(why), &mut Ui::default()));
-        assert!(list.contains(&said) && !list.contains("готова к началу"), "{said}\n{list}");
+        let (list, card) = halves(&seen(&delayed(why), &mut on("c")));
+        assert!(list.contains(&format!("Можно начать · 1 — {said}")), "{said}\n{list}");
+        assert!(card.contains("Готова, но подождёт: "), "{card}");
     }
 }
 
@@ -1016,6 +1378,8 @@ fn a_delay_is_named_where_the_queue_explains_itself_with_the_count() {
     assert!(news.trim_end().ends_with('…'), "{news}");
     assert!(text.contains("Задачи проекта") && text.contains("Задача c"), "список на месте: {text}");
 
+    let text = seen(&delayed(Reason::Machine { strain: Strain::Load }), &mut Ui::default());
+    assert!(text.contains("Ждёт 1: компьютер перегружен. "), "причина без второго «ждут»: {text}");
     let text = seen(&delayed(Reason::Disk { free: 1_000_000_000, need: 5_000_000_000 }), &mut Ui::default());
     assert!(text.contains("Ждёт 1: на диске свободно 1.0 ГБ"), "{text}");
 
@@ -1031,7 +1395,7 @@ fn without_a_driver_or_delays_nothing_is_said() {
     for shot in [nobody, gone, shot()] {
         let text = seen(&shot, &mut Ui::default());
         assert!(!text.contains("предел недели") && !text.contains("Ждёт 1"), "{text}");
-        assert!(text.contains("готова к началу"), "{text}");
+        assert!(text.contains("Можно начать · ") && !text.contains("Можно начать · 1 —"), "{text}");
     }
 }
 
@@ -1049,15 +1413,19 @@ fn space_marks_tasks_and_escape_clears_the_marks() {
     shot.queue = None;
     let mut ui = on("c");
     press(&mut ui, &shot, ' ');
-    assert_eq!((marked(&ui), ui.selected.as_deref()), (vec!["c"], Some("d")), "отмечена и курсор дальше");
+    assert_eq!((marked(&ui), ui.selected.as_deref()), (vec!["c"], Some("f")), "отмечена и курсор дальше");
     press(&mut ui, &shot, ' ');
-    assert_eq!(marked(&ui), ["c", "d"]);
-    let screen = seen(&shot, &mut ui);
-    assert!(screen.contains("▣ ▶ c Задача c") && screen.contains("▣ ○ d Задача d"), "{screen}");
-    assert!(screen.contains(" отмечено: 2 · "), "{screen}");
+    assert_eq!(marked(&ui), ["c", "f"]);
+    for by in [By::State, By::Specs, By::Groups] {
+        ui.view.by = by;
+        let screen = seen(&shot, &mut ui);
+        assert!(screen.contains("▣ c  Задача c") && screen.contains("▣ f  Задача f"), "{by:?}: {screen}");
+        assert!(screen.contains(" отмечено: 2   s начать очередь на них "), "{by:?}: {screen}");
+    }
+    ui.view.by = By::State;
     ui.selected = Some("c".into());
     press(&mut ui, &shot, ' ');
-    assert_eq!(marked(&ui), ["d"], "второй раз снимает");
+    assert_eq!(marked(&ui), ["f"], "второй раз снимает");
     assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None, "Esc снимает отметки, а не закрывает экран");
     assert!(marked(&ui).is_empty() && !seen(&shot, &mut ui).contains("отмечено"));
     assert_eq!(key(&mut ui, &shot, KeyCode::Esc), Some(Action::Quit));
@@ -1066,7 +1434,7 @@ fn space_marks_tasks_and_escape_clears_the_marks() {
 #[test]
 fn epics_and_closed_tasks_are_not_marked() {
     let shot = project();
-    let mut ui = on("p-1");
+    let mut ui = by_specs("p-1");
     press(&mut ui, &shot, ' ');
     assert!(marked(&ui).is_empty() && said(&ui).contains("p-1 — эпик"), "{}", said(&ui));
     assert_eq!(press(&mut ui, &shot, 't'), None);
@@ -1174,15 +1542,15 @@ fn a_task_or_an_epic_is_deferred_after_a_question_and_a_deferred_one_is_returned
     assert_eq!(press(&mut ui, &shot, 'и'), None, "спрашивает заново");
     assert_eq!(press(&mut ui, &shot, 'и'), Some(Action::Defer { issue: "p-1.1".into() }));
     // Эпик — и открытый, и отложенный.
-    let mut ui = on("p-1");
+    let mut ui = by_specs("p-1");
     press(&mut ui, &shot, 'b');
     assert_eq!(press(&mut ui, &shot, 'b'), Some(Action::Defer { issue: "p-1".into() }));
-    let mut ui = on("p-2");
+    let mut ui = by_specs("p-2");
     press(&mut ui, &shot, 'b');
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("Вернуть p-2 из отложенных?")), "{:?}", ui.flash);
     assert_eq!(press(&mut ui, &shot, 'b'), Some(Action::Undefer { issue: "p-2".into() }));
-    assert!(seen_at(&shot, &mut on("p-1.1"), 220, 40).contains("b отложить"));
-    assert!(seen_at(&shot, &mut on("p-2"), 220, 40).contains("b вернуть из отложенных"));
+    assert!(seen(&shot, &mut by_specs("p-2")).contains("b вернуть"));
+    assert!(all_keys(&shot).contains("Отложить или вернуть"));
 }
 
 #[test]
@@ -1210,8 +1578,8 @@ fn a_led_a_closed_and_a_task_hidden_by_merge_are_not_deferred_and_the_reason_is_
     let mut ui = on("a");
     press(&mut ui, &shot, 'b');
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("ведёт очередь")), "{:?}", ui.flash);
-    // Строка «Без спеки» — не задача.
-    let mut ui = on("");
+    // Строка «Без этапа» — не задача.
+    let mut ui = by_specs("");
     assert_eq!(press(&mut ui, &shot, 'b'), None);
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("задачу или эпик")), "{:?}", ui.flash);
 }
@@ -1235,8 +1603,8 @@ fn a_parked_task_the_queue_returns_by_itself_is_not_deferred() {
 fn the_id_of_the_chosen_task_is_copied_and_control_characters_are_refused() {
     let mut shot = project();
     assert_eq!(press(&mut on("p-1.1"), &shot, 'y'), Some(Action::Copy { issue: "p-1.1".into() }));
-    assert_eq!(press(&mut on("p-1"), &shot, 'н'), Some(Action::Copy { issue: "p-1".into() }));
-    assert!(seen_at(&shot, &mut on("p-1.1"), 220, 40).contains("y скопировать ID"));
+    assert_eq!(press(&mut by_specs("p-1"), &shot, 'н'), Some(Action::Copy { issue: "p-1".into() }));
+    assert!(all_keys(&shot).contains("Скопировать ID"));
     let bad = json!([{"id": "x\u{1b}]0;y\u{7}", "title": "Злая", "status": "open", "created_at": t(0)}]);
     shot.forest = Some(Forest::new(serde_json::from_value(bad).unwrap()));
     let mut ui = on("x\u{1b}]0;y\u{7}");

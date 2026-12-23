@@ -943,7 +943,9 @@ fn stop_waits_for_the_check_that_merges() {
     assert!(tasks.contains(r#""shop-1","status":"closed""#), "влитая работа не осталась в открытой задаче: {tasks}");
 }
 
-/// Стенд с проверкой проекта, рядом с которой `secs` секунд идёт проверка безопасности.
+/// Стенд с проверкой проекта, рядом с которой идёт проверка безопасности. Она кончается через `secs`
+/// секунд после проверки проекта: срок от своего начала медленная машина не выдержит. Не дождалась за
+/// две минуты — кончается сама: очередь ждёт её, вместо того чтобы проверять.
 fn guarded(name: &str, secs: u32) -> Stand {
     let s = Stand::new(name);
     let dir = s.root.join("project/.bdv");
@@ -954,19 +956,22 @@ fn guarded(name: &str, secs: u32) -> Stand {
     fs::write(dir.join("check"), check).unwrap();
     s.git(&["add", "-A"]);
     s.git(&["commit", "-qm", "проверка"]);
-    s.file("security_reminder_hook.py", &format!("sleep {secs}; touch '{}'\n", over.display()));
+    let wait = format!("n=0; until [ -e '{}' ] || [ $n = 120 ]; do sleep 1; n=$((n + 1)); done", ran.display());
+    s.file("security_reminder_hook.py", &format!("{wait}; sleep {secs}; touch '{}'\n", over.display()));
     s
 }
 
 #[test]
 fn project_check_runs_beside_the_security_review_and_the_merge_waits_for_it() {
-    let s = guarded("guard_beside", 6);
+    let s = guarded("guard_beside", 3);
     s.file("looked", "");
     let out = s.run(&["run", "shop-1"]);
     let log = text(&s.run(&["log"]));
     assert!(out.status.success(), "{}{log}", text(&out));
-    assert!(s.root.join("guard-over").exists(), "слияние дождалось: {log}");
     assert_eq!(fs::read_to_string(s.root.join("ran")).unwrap(), "рядом\n", "{log}");
+    let at = |file: &str| fs::metadata(s.root.join(file)).unwrap().modified().unwrap();
+    let merged = at("project/.git/refs/heads/run-shop-1-integration");
+    assert!(merged >= at("guard-over"), "слияние дождалось: {log}");
     assert!(log.contains("жду проверку безопасности") && log.contains("не дожидаясь проверки безопасности"), "{log}");
 }
 

@@ -898,6 +898,7 @@ fn an_urgent_bug_the_queue_will_not_take_is_told_why() {
     // В работе вне очереди: очередь её не возьмёт, пока её не сдадут или статус не вернут.
     let working = bug("shop-7");
     assert!(working.contains("в работе вне очереди") && working.contains("--status open"), "{working}");
+    assert!(!working.contains("очередь возьмёт"), "работу человека очередь не подхватит: {working}");
 }
 
 #[test]

@@ -475,6 +475,8 @@ pub struct View<'a> {
     pub pulses: HashMap<String, Pulse>,
     /// Сессии, коммиты которых ещё проверяют на безопасность.
     pub guarded: HashSet<String>,
+    /// Задачи, чью работу агент изменил после того, как её начали проверять.
+    pub changed: HashSet<String>,
     /// Сколько ждать новую сессию в списке: `LAUNCH_GRACE`, а в тестах настоящей программы меньше.
     pub grace: SignedDuration,
     /// С какого времени компьютер не спал: во сне молчат все.
@@ -529,6 +531,18 @@ pub enum Decision {
         issue: String,
         /// На что человек согласился.
         agreed: Vec<String>,
+        /// Коммит ещё проверяют на безопасность: вливать только после `Merge`.
+        hold: bool,
+    },
+    /// Проверка безопасности кончилась: начатую с `hold` работу можно вливать.
+    Merge {
+        issue: String,
+        /// Сессия с тех пор писала в журнал: сверить, тот ли код проверен.
+        stirred: bool,
+    },
+    /// Остановить проверку, начатую с `hold`: её работа уже другая. Ответ — `checked`, какой угодно.
+    Drop {
+        issue: String,
     },
     /// Узнать, нет ли у задачи вопроса без ответа; ответ — `talk`.
     ReadTalk {
@@ -571,6 +585,15 @@ enum Check {
     Failed(Flaw),
 }
 
+/// Проверка, начатая раньше, чем кончилась проверка безопасности.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Ждёт разрешения вливать; внутри — последняя запись журнала сессии на её начало.
+    Waits(Option<Timestamp>),
+    /// Отброшена, но ещё не ответила: новой до ответа не начать.
+    Dropped,
+}
+
 #[derive(Debug)]
 pub struct Engine {
     queue: Queue,
@@ -584,6 +607,7 @@ pub struct Engine {
     limits_asked: Option<String>,
     /// Задачи, чью сессию сейчас меняют на новую.
     renewing: HashSet<String>,
+    held: BTreeMap<String, Held>,
 }
 
 impl Engine {
@@ -602,6 +626,7 @@ impl Engine {
             yes_for: None,
             limits_asked: None,
             renewing: HashSet::new(),
+            held: BTreeMap::new(),
         }
     }
 
@@ -758,6 +783,9 @@ impl Engine {
 
     /// Ответ на `Check`: работа влита, а задача закрыта — или что помешало.
     pub fn checked(&mut self, issue: &str, result: Result<(), Flaw>) {
+        if self.held.remove(issue) == Some(Held::Dropped) {
+            return;
+        }
         if self.queue.job(issue).is_some() {
             if result.is_ok() {
                 self.queue.merged.insert(issue.to_owned());
@@ -829,6 +857,9 @@ impl Engine {
     }
 
     pub fn step(&mut self, v: &View) -> Decision {
+        if let Some(d) = self.outdated(v) {
+            return d;
+        }
         let set = v.forest.set(&self.queue.target);
         let paused = self.queue.pause.is_some();
         if set.is_none() && !paused {
@@ -883,6 +914,23 @@ impl Engine {
             return self.stop_at(why);
         }
         self.take(&set, v)
+    }
+
+    /// Отбрасывает проверку, которой уже не разрешат вливать: агент изменил работу, или задачу
+    /// закрыли, отложили, вернули сессии.
+    fn outdated(&mut self, v: &View) -> Option<Decision> {
+        let old = |id: &str| {
+            v.changed.contains(id)
+                || self.queue.job(id).is_none_or(|j| j.stopped)
+                || v.forest.get(id).is_none_or(Issue::closed)
+        };
+        let waits = self.held.iter().filter(|(_, h)| matches!(h, Held::Waits(_)));
+        let issue = waits.map(|(id, _)| id).find(|id| old(id))?.clone();
+        self.held.insert(issue.clone(), Held::Dropped);
+        if let Some(seen) = self.seen.get_mut(&issue) {
+            seen.check = None;
+        }
+        Some(Decision::Drop { issue })
     }
 
     /// Предел расходов, до которого дошли.
@@ -1071,7 +1119,9 @@ impl Engine {
         };
         let ended = *seen.ended.get_or_insert(v.now);
         // Вместе с сессией закрылась бы и проверка, а найденное ею пропало бы.
-        if job.session.as_ref().is_some_and(|s| v.guarded.contains(s)) {
+        let guarded = job.session.as_ref().is_some_and(|s| v.guarded.contains(s));
+        let asked = matches!(seen.talk, Some(Some(_)));
+        if guarded && (!ready || asked) {
             return Decision::Wait;
         }
         // Закрытие могло ещё не дойти: решаем по задачам, прочитанным после конца сессии.
@@ -1086,7 +1136,7 @@ impl Engine {
             return d;
         }
         if ready {
-            return self.check(job, v);
+            return self.check(job, v, guarded);
         }
         self.queue.halts.remove(&job.issue);
         let n = self.queue.nudges.entry(job.issue.clone()).or_default();
@@ -1119,14 +1169,33 @@ impl Engine {
     }
 
     /// Готовая работа: проверить её, а если не прошла — вернуть агенту или позвать человека.
-    fn check(&mut self, job: &Job, v: &View) -> Decision {
+    /// `guarded` — проверка безопасности ещё идёт: проверять уже можно, вливать и возвращать — нет.
+    fn check(&mut self, job: &Job, v: &View, guarded: bool) -> Decision {
         let check = &mut self.seen.entry(job.issue.clone()).or_default().check;
+        let last = job.session.as_ref().and_then(|s| v.pulses.get(s)).map(|p| p.last);
+        match self.held.get(&job.issue).copied() {
+            Some(Held::Dropped) => return Decision::Wait,
+            Some(Held::Waits(since)) => {
+                // Эту память стирают и `resume`, и побудка, а проверка всё ещё идёт.
+                *check = Some(Check::Running);
+                if guarded {
+                    return Decision::Wait;
+                }
+                self.held.remove(&job.issue);
+                return Decision::Merge { issue: job.issue.clone(), stirred: last != since };
+            }
+            None => {}
+        }
         let flaw = match check {
             None => {
                 *check = Some(Check::Running);
+                if guarded {
+                    self.held.insert(job.issue.clone(), Held::Waits(last));
+                }
                 let agreed = self.queue.agreed.get(&job.issue).cloned().unwrap_or_default();
-                return Decision::Check { issue: job.issue.clone(), agreed };
+                return Decision::Check { issue: job.issue.clone(), agreed, hold: guarded };
             }
+            Some(_) if guarded => return Decision::Wait,
             // Влитую закроет ближайшее чтение задач.
             Some(Check::Running | Check::Merged) => return Decision::Wait,
             Some(Check::Failed(flaw)) => flaw.clone(),

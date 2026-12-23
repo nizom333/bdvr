@@ -33,6 +33,9 @@ const BLOCKS: [&str; 12] =
 /// Папки зависимостей: в git их нет, и каждая сессия ставила бы их заново.
 const DEPS: [&str; 2] = ["vendor", "node_modules"];
 
+/// Папки сборки и кеша: в копию не идут, даже если их назвал `.worktreeinclude`.
+const BUILT: [&str; 5] = ["target", "dist", "build", ".cache", "coverage"];
+
 /// Знаки того, что тест пропущен, а не починен.
 const SKIPS: [&str; 15] = [
     "markTestSkipped",
@@ -132,8 +135,9 @@ impl Work {
         self.project.join(".claude/worktrees").join(rules::task_branch(issue))
     }
 
-    /// Готовит ветку и рабочую копию задачи; начатые раньше отдаёт как есть.
-    pub fn start(&self, issue: &str) -> Result<()> {
+    /// Готовит ветку и рабочую копию задачи; начатые раньше отдаёт как есть. Возвращает строки
+    /// для ленты.
+    pub fn start(&self, issue: &str) -> Result<Vec<String>> {
         let (branch, at) = (rules::task_branch(issue), self.dir(issue));
         if !self.has(&self.into)? {
             let from = self.source()?;
@@ -144,7 +148,7 @@ impl Work {
         }
         if let Some(tree) = self.trees()?.into_iter().find(|t| t.branch.as_ref() == Some(&branch)) {
             if tree.path == at && at.exists() {
-                return Ok(());
+                return Ok(Vec::new());
             }
             ensure!(!tree.path.exists(), "ветка {branch} открыта в другой папке: {}", tree.path.display());
             // Папку удалили руками, а запись о ней у git осталась.
@@ -156,36 +160,70 @@ impl Work {
         } else {
             self.git(&self.project, &["worktree", "add", "-q", "--no-track", "-b", &branch, &path, &self.into])?;
         }
-        self.bring(&at);
-        Ok(())
+        Ok(self.bring(&at))
     }
 
     /// Приносит в новую копию то, чего нет в git: зависимости и файлы из `.worktreeinclude`.
-    /// Не вышло — сессия поставит их сама.
-    fn bring(&self, at: &Path) {
+    /// Не вышло — сессия поставит их сама. Возвращает строки для ленты.
+    fn bring(&self, at: &Path) -> Vec<String> {
         let inner = fs::read_dir(&self.project).into_iter().flatten().flatten().map(|e| e.path());
         let parents = inner.filter(|p| p.is_dir() && !p.ends_with(".claude")).chain([self.project.clone()]);
         let deps = parents.flat_map(|p| DEPS.map(|d| p.join(d))).filter(|p| p.is_dir());
-        let mut found: Vec<PathBuf> =
-            deps.filter_map(|p| p.strip_prefix(&self.project).ok().map(Path::to_owned)).collect();
-        if self.project.join(".worktreeinclude").exists() {
-            let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-from=.worktreeinclude"];
-            let listed = self.git(&self.project, &args).unwrap_or_default();
-            found.extend(listed.split('\0').filter(|f| !f.is_empty() && !f.starts_with(".claude/")).map(Into::into));
-        }
-        for path in found {
-            let (from, to) = (self.project.join(&path), at.join(&path));
+        let deps: Vec<PathBuf> = deps.filter_map(|p| p.strip_prefix(&self.project).ok().map(Path::to_owned)).collect();
+        let (files, dropped) = self.included_files(&deps);
+        let (mut left, mut why) = (Vec::new(), String::new());
+        for (path, dep) in deps.iter().map(|p| (p, true)).chain(files.iter().map(|p| (p, false))) {
+            let (from, to) = (self.project.join(path), at.join(path));
             let ignored = self.ask(&self.project, &["check-ignore", "-q", &path.display().to_string()]);
             if to.exists() || !ignored.is_ok_and(|yes| yes) {
                 continue;
             }
-            if path.is_relative() && path.components().count() > 1 && !DEPS.iter().any(|d| path.ends_with(d)) {
+            if !dep && path.components().count() > 1 {
                 let _ = to.parent().map(fs::create_dir_all);
             }
-            if clone(&from, &to).is_err() {
-                let _ = fs::remove_dir_all(&to);
+            let Err(e) = clone(&from, &to) else { continue };
+            let _ = fs::remove_dir_all(&to);
+            if dep {
+                left.push(path.display().to_string());
+                why = format!("{e:#}");
+            } else {
+                // Названный человеком файл нужен и без клона, в отличие от гигабайтов зависимостей.
+                let _ = fs::copy(&from, &to);
             }
         }
+        left.sort();
+        let mut lines = Vec::new();
+        if !left.is_empty() {
+            lines.push(words::deps_left(&left, &why));
+        }
+        if !dropped.is_empty() {
+            lines.push(words::not_brought(&dropped));
+        }
+        lines.extend(deps.iter().filter_map(|d| behind(at, d)));
+        lines
+    }
+
+    /// Файлы из `.worktreeinclude`, которые стоит принести, и то из названного, что не приносится.
+    fn included_files(&self, deps: &[PathBuf]) -> (Vec<PathBuf>, BTreeSet<String>) {
+        let (mut files, mut dropped) = (Vec::new(), BTreeSet::new());
+        if !self.project.join(".worktreeinclude").exists() {
+            return (files, dropped);
+        }
+        let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-from=.worktreeinclude"];
+        let listed = self.git(&self.project, &args).unwrap_or_default();
+        for name in listed.split('\0').filter(|f| !f.is_empty()) {
+            let path = Path::new(name);
+            if under(name, ".claude/worktrees") {
+                dropped.insert(".claude/worktrees".to_owned());
+            } else if name.starts_with(".claude/") || deps.iter().any(|d| path.starts_with(d)) {
+                continue;
+            } else if let Some(skipped) = junk(name) {
+                dropped.insert(skipped);
+            } else {
+                files.push(path.to_owned());
+            }
+        }
+        (files, dropped)
     }
 
     /// Готова ли работа к проверке: закоммичена и содержит весь код общей ветки. Новый код
@@ -235,6 +273,11 @@ impl Work {
 
     pub fn tips(&self, issue: &str) -> Result<Tips> {
         Ok(Tips { task: self.commit(&rules::task_branch(issue))?, into: self.tip()? })
+    }
+
+    /// Изменил ли агент работу после коммита `seen`: новый коммит или незакоммиченное в копии.
+    pub fn moved(&self, issue: &str, seen: &str) -> Result<bool> {
+        Ok(self.tips(issue)?.task != seen || !self.dirty(&self.dir(issue))?.is_empty())
     }
 
     /// Незакоммиченное в папке; пусто — чисто.
@@ -938,7 +981,7 @@ impl Work {
         }
         ensure!(!at.exists(), "папка {} занята", at.display());
         self.git(&self.project, &["worktree", "add", "-q", "--detach", &at.display().to_string(), commit])?;
-        self.bring(&at);
+        self.bring(&at).iter().for_each(|line| say(line));
         Ok(at)
     }
 
@@ -1252,14 +1295,77 @@ fn stamp_runnable(dir: &Path, name: &str, prints: &mut Prints) -> Result<()> {
     Ok(())
 }
 
+/// Что в названном `.worktreeinclude` — сборка, кеш, журнал или репозиторий git: путь для ленты.
+/// Внутри зависимостей такие папки нужны.
+fn junk(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.trim_end_matches('/').split('/').collect();
+    let own = parts.iter().position(|p| DEPS.contains(p)).unwrap_or(parts.len());
+    // Имя с косой чертой на конце — вложенный репозиторий: вместе с ним пришёл бы и `.git`.
+    let folders = if name.ends_with('/') { parts.len() } else { parts.len() - 1 };
+    if let Some(i) = parts[..own.min(folders)].iter().position(|p| BUILT.contains(p) || *p == ".git") {
+        return Some(parts[..=i].join("/"));
+    }
+    let log = own == parts.len() && name.ends_with(".log");
+    (log || name.ends_with('/') || parts.last() == Some(&".git")).then(|| parts.join("/"))
+}
+
+/// Строка для ленты, когда зависимости в копии отстали от lock-файла её ветки. Сама очередь ничего
+/// не ставит. Сравнивать не с чем — строки нет.
+fn behind(at: &Path, deps: &Path) -> Option<String> {
+    let folder = deps.parent()?;
+    let read = |name: PathBuf| -> Option<Value> { serde_json::from_slice(&fs::read(at.join(name)).ok()?).ok() };
+    let (stale, command) = if deps.ends_with("vendor") {
+        let lock = read(folder.join("composer.lock"))?;
+        let installed = read(deps.join("composer/installed.json"))?;
+        (composer_behind(&lock, &installed), "composer install")
+    } else {
+        let lock = read(folder.join("package-lock.json"))?;
+        let installed = read(deps.join(".package-lock.json"))?;
+        (npm_behind(&lock, &installed), "npm ci")
+    };
+    stale.then(|| words::deps_behind(command, &folder.display().to_string()))
+}
+
+fn composer_behind(lock: &Value, installed: &Value) -> bool {
+    // Composer 1 писал список без обёртки.
+    let Some(have) = installed.get("packages").unwrap_or(installed).as_array() else { return false };
+    let mark = |p: &Value| [&p["name"], &p["version"], &p["dist"]["reference"]].map(Value::to_string);
+    let have: BTreeSet<_> = have.iter().map(mark).collect();
+    // Поставили с `--no-dev` — пакеты разработки и не должны стоять.
+    let dev = installed["dev"].as_bool() != Some(false);
+    let wanted = ["packages", "packages-dev"].into_iter().take(1 + usize::from(dev));
+    wanted.filter_map(|k| lock[k].as_array()).flatten().any(|p| !have.contains(&mark(p)))
+}
+
+fn npm_behind(lock: &Value, installed: &Value) -> bool {
+    let (Some(want), Some(have)) = (lock["packages"].as_object(), installed["packages"].as_object()) else {
+        return false;
+    };
+    want.iter().filter(|(path, _)| path.contains("node_modules/")).any(|(path, p)| match have.get(path) {
+        Some(found) => found["version"] != p["version"],
+        // Пакет для другой системы в `.package-lock.json` не записан.
+        None => p["optional"] != true && p["devOptional"] != true,
+    })
+}
+
 /// Клон копированием при записи: места почти не занимает, а правки не доходят до оригинала.
-/// Где так нельзя, не копируем ничего: полная копия съела бы диск.
+/// Где так нельзя, не копирует ничего: полная копия съела бы диск. Ссылка остаётся ссылкой.
+#[cfg(target_os = "macos")]
 fn clone(from: &Path, to: &Path) -> Result<()> {
-    let flags: &[&str] = if cfg!(target_os = "macos") { &["-cR"] } else { &["-a", "--reflink=always"] };
+    if from.is_symlink() {
+        return Ok(std::os::unix::fs::symlink(fs::read_link(from)?, to)?);
+    }
+    // Не `cp -c`: там, где клон невозможен, он молча копирует всё.
+    let from = fs::File::open(from)?;
+    Ok(rustix::fs::fclonefileat(&from, rustix::fs::CWD, to, rustix::fs::CloneFlags::empty())?)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone(from: &Path, to: &Path) -> Result<()> {
     let paths = [from, to].map(|p| p.display().to_string());
     proc::run(&Cmd {
         program: "cp".into(),
-        args: flags.iter().map(ToString::to_string).chain(paths).collect(),
+        args: ["-a", "--reflink=always"].map(str::to_owned).into_iter().chain(paths).collect(),
         only: None,
         env: Vec::new(),
         dir: PathBuf::from("/"),

@@ -61,6 +61,11 @@ pub fn sessions(all: &Overview) -> String {
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
+pub const CHECKS: &str = "агент закончил: проверяю и вливаю";
+/// Проверка проекта, начатая вместе с проверкой безопасности.
+pub const CHECKS_EARLY: &str = "проверяю работу, не дожидаясь проверки безопасности: волью после неё";
+pub const CHECK_OUTDATED: &str = "агент изменил работу во время проверки: её результат отброшен";
+pub const CHECK_DROPPED: &str = "проверка остановлена, ничего не влито";
 pub const DOLT_RAISED: &str = "сервер базы Dolt был остановлен — поднял его";
 
 pub fn dolt_down(line: &str) -> String {
@@ -2419,6 +2424,23 @@ pub fn running_with(parallel: u8, ask: bool, pace: bool, cap: u32, run: Option<u
 pub fn dolt_left(copy: &Path, pid: u32) -> String {
     let name = copy.file_name().unwrap_or_default().to_string_lossy();
     format!("сервер базы в копии {name} не остановился (процесс {pid}): остановите его сами")
+}
+
+pub fn deps_left(folders: &[String], why: &str) -> String {
+    format!("зависимости не принесены в копию ({}): клон невозможен — {why}", folders.join(", "))
+}
+
+pub fn not_brought(paths: &std::collections::BTreeSet<String>) -> String {
+    // Журналов бывают сотни, а строка ленты одна.
+    let shown: Vec<&str> = paths.iter().take(10).map(String::as_str).collect();
+    let more = paths.len() - shown.len();
+    let more = if more == 0 { String::new() } else { format!(" и ещё {more}") };
+    format!("из .worktreeinclude не принесены сборка, кеш и журналы: {}{more}", shown.join(", "))
+}
+
+pub fn deps_behind(command: &str, folder: &str) -> String {
+    let folder = if folder.is_empty() { String::new() } else { format!(" в папке {folder}") };
+    format!("зависимости в копии отстали от lock-файла ветки: нужна {command}{folder}")
 }
 
 #[cfg(test)]

@@ -88,6 +88,7 @@ dependencies = [
  "jiff",
  "ratatui",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

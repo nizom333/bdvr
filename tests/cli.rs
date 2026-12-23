@@ -160,6 +160,7 @@ if [ "$1" = -p ]; then
 fi
 if [ "$1" = stop ]; then
   echo "$2" >> "$STAND/stops"
+  [ -e "$STAND/security_reminder_hook.py" ] && echo '[]' > "$STAND/agents.json"
   # Из списка сессия уходит сразу, а её процесс живёт ещё немного.
   [ -e "$STAND/slow" ] && { echo '[]' > "$STAND/agents.json"; (sleep 0.5; kill "$(cat "$STAND/slow")") >/dev/null 2>&1 & }
   exit
@@ -231,6 +232,11 @@ cat >> "$p/$sid-full.jsonl" <<END
 END
 if [ -s "$STAND/slow" ] || [ ! -e "$STAND/slow" ]; then :; else
   sleep 60 >/dev/null 2>&1 & echo $! > "$STAND/slow"
+  echo "[{\"id\":\"$sid\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
+fi
+# Под процессом сессии идёт проверка безопасности её коммита.
+if [ -e "$STAND/security_reminder_hook.py" ]; then
+  (sh "$STAND/security_reminder_hook.py"; sleep 1) >/dev/null 2>&1 &
   echo "[{\"id\":\"$sid\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
 fi
 if [ -e "$STAND/hooked" ]; then
@@ -1321,6 +1327,48 @@ fn stop_waits_for_the_check_that_merges() {
     assert!(log.contains("жду конца проверки shop-1") && log.contains("shop-1: влита"), "{log}");
     let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
     assert!(tasks.contains(r#""shop-1","status":"closed""#), "влитая работа не осталась в открытой задаче: {tasks}");
+}
+
+/// Стенд с проверкой проекта, рядом с которой `secs` секунд идёт проверка безопасности.
+fn guarded(name: &str, secs: u32) -> Stand {
+    let s = Stand::new(name);
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    let (over, ran) = (s.root.join("guard-over"), s.root.join("ran"));
+    let when = format!("[ -e '{}' ] && echo после || echo рядом", over.display());
+    let check = format!("{{ {when}; }} >> '{}' # BDV_INTO: ответ не запоминают\n", ran.display());
+    fs::write(dir.join("check"), check).unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    s.file("security_reminder_hook.py", &format!("sleep {secs}; touch '{}'\n", over.display()));
+    s
+}
+
+#[test]
+fn project_check_runs_beside_the_security_review_and_the_merge_waits_for_it() {
+    let s = guarded("guard_beside", 6);
+    s.file("looked", "");
+    let out = s.run(&["run", "shop-1"]);
+    let log = text(&s.run(&["log"]));
+    assert!(out.status.success(), "{}{log}", text(&out));
+    assert!(s.root.join("guard-over").exists(), "слияние дождалось: {log}");
+    assert_eq!(fs::read_to_string(s.root.join("ran")).unwrap(), "рядом\n", "{log}");
+    assert!(log.contains("жду проверку безопасности") && log.contains("не дожидаясь проверки безопасности"), "{log}");
+}
+
+#[test]
+fn stop_does_not_wait_for_a_merge_nobody_allowed() {
+    let s = guarded("guard_stop", 25);
+    let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["log"], "не дожидаясь проверки безопасности");
+    let since = Instant::now();
+    assert!(s.run(&["stop"]).status.success());
+    assert!(queue.wait().unwrap().success());
+    assert!(since.elapsed() < Duration::from_secs(15), "{:?}", since.elapsed());
+    let log = text(&s.run(&["log"]));
+    assert!(!log.contains("shop-1: влита"), "{log}");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(!tasks.contains(r#""shop-1","status":"closed""#), "{tasks}");
 }
 
 #[test]

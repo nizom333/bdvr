@@ -32,6 +32,7 @@ use bdvr::environ;
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
 use bdvr::forest::{Forest, Hold, Target};
+use bdvr::gate::Gate;
 use bdvr::handoff;
 use bdvr::how::{self, How};
 use bdvr::journal::{Journal, Pulse, Spend};
@@ -722,6 +723,8 @@ pub(crate) struct Real {
     pub(crate) accept: PathBuf,
     /// Чьи проверки сейчас идут.
     pub(crate) checking: HashSet<String>,
+    /// Их разрешения вливать.
+    gates: HashMap<String, Arc<Gate>>,
     /// Проверки идут по одной: каждая вливает в общую ветку и занимает компьютер целиком.
     pub(crate) turn: Arc<Mutex<()>>,
     pub(crate) news: (Sender<News>, Receiver<News>),
@@ -792,6 +795,7 @@ impl Real {
             told_git: None,
             accept: accept::root(home),
             checking: HashSet::new(),
+            gates: HashMap::new(),
             turn: Arc::default(),
             news: mpsc::channel(),
             whole: Final::default(),
@@ -888,8 +892,12 @@ impl Real {
             self.halt.store(true, Ordering::SeqCst);
             self.say(None, "останавливаю полный прогон");
         }
-        if !self.checking.is_empty() {
-            let mut ids: Vec<_> = self.checking.iter().cloned().collect();
+        // Без разрешения они ничего не влили, а дать его уже некому: сданную работу возьмёт
+        // следующая очередь.
+        self.gates.values().for_each(|g| g.drop_check());
+        let merging = |id: &&String| self.gates.get(*id).is_none_or(|g| g.wait().is_some());
+        let mut ids: Vec<_> = self.checking.iter().filter(merging).cloned().collect();
+        if !ids.is_empty() {
             ids.sort();
             self.say(None, &format!("жду конца проверки {}: она вливает работу", ids.join(", ")));
         }
@@ -1274,7 +1282,8 @@ impl Real {
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
         if let Some(work) = &self.work {
-            work.start(&is.id).context("рабочая копия задачи не создана")?;
+            let lines = work.start(&is.id).context("рабочая копия задачи не создана")?;
+            lines.iter().for_each(|line| self.say(Some(&is.id), line));
         }
         digest::titled(&self.board, &is.id, &is.title)?;
         // Копия уже есть: файлы для сообщения берутся из неё, а не из папки человека.
@@ -1450,10 +1459,33 @@ impl World for Real {
         self.work.as_ref().map_or(Ok(true), |w| w.landed(issue))
     }
 
-    fn check(&mut self, is: &Issue, agreed: Vec<String>) {
+    fn merge(&mut self, issue: &str, stirred: bool) {
+        if let Some(gate) = self.gates.get(issue) {
+            gate.open(stirred);
+        }
+    }
+
+    fn drop_check(&mut self, issue: &str) {
+        if let Some(gate) = self.gates.get(issue) {
+            gate.drop_check();
+        }
+    }
+
+    fn changed(&mut self, issue: &str) -> Result<bool> {
+        let Some(seen) = self.gates.get(issue).and_then(|g| g.seen()) else { return Ok(false) };
+        let Some(work) = &self.work else { return Ok(false) };
+        // Как у самой проверки: иначе фильтры, на которые человек согласился недавно, молчали бы и
+        // файлы под ними казались бы изменёнными.
+        let agreed = self.board.note::<Prints>(GIT)?.map(Arc::new);
+        Work { agreed, ..work.clone() }.moved(issue, &seen)
+    }
+
+    fn check(&mut self, is: &Issue, agreed: Vec<String>, hold: bool) {
         if !self.checking.insert(is.id.clone()) {
             return;
         }
+        let gate = Arc::new(if hold { Gate::shut() } else { Gate::default() });
+        self.gates.insert(is.id.clone(), Arc::clone(&gate));
         // Не прочиталось — не вливать: иначе сверять было бы не с чем. Сроки — из записи доски:
         // `resume` мог поменять их у идущей очереди.
         let prints = self.sealed(&is.id).and_then(|sealed| {
@@ -1479,6 +1511,7 @@ impl World for Real {
             sealed,
             git: None,
             times,
+            gate,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
         let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();
@@ -1495,16 +1528,30 @@ impl World for Real {
         };
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
-            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
-            // Только сейчас: пока ждали очереди, человек мог согласиться на новые в соседней задаче.
-            let git = hands.board.lock().unwrap_or_else(PoisonError::into_inner).note::<Prints>(GIT);
+            let wait_turn = || turn.lock().unwrap_or_else(PoisonError::into_inner);
+            // Только со своей очередью: пока её ждали, человек мог согласиться на новые в соседней задаче.
+            let prints = || hands.board.lock().unwrap_or_else(PoisonError::into_inner).note::<Prints>(GIT);
+            let mut ahead = None;
+            if finish.gate.is_shut() && finish.starts_early() {
+                let _turn = wait_turn();
+                // Не прочитались или их нет — скажет об этом само слияние.
+                if let Ok(Some(git)) = prints() {
+                    finish.git = Some(git);
+                    let early = panic::catch_unwind(AssertUnwindSafe(|| finish.ahead(&hands)));
+                    ahead = early.unwrap_or_default();
+                }
+            }
+            // Разрешения ждут, не занимая очереди: соседней задаче она нужна сейчас.
+            finish.gate.wait();
+            let _turn = wait_turn();
+            let git = prints();
             let run = panic::catch_unwind(AssertUnwindSafe(|| {
                 // Запись снимают, начиная задачу. Нет её — сверять не с чем, и решает человек.
                 if finish.work.is_some() && git.as_ref().is_ok_and(Option::is_none) {
                     hands.say(words::GIT_UNSEALED);
                 }
                 finish.git = git?.or_else(|| finish.work.is_some().then(Prints::new));
-                finish.run(&hands)
+                finish.run(ahead, &hands)
             }));
             let result =
                 run.unwrap_or_else(|_| Err(Flaw::Failed { error: "проверка упала сама".into() }));
@@ -1529,6 +1576,7 @@ impl World for Real {
                 }
                 News::Done { issue, result } => {
                     self.checking.remove(&issue);
+                    self.gates.remove(&issue);
                     done.push((issue, result));
                 }
             }

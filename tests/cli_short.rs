@@ -851,7 +851,8 @@ fn an_urgent_bug_the_queue_will_not_take_is_told_why() {
         r#"[{"id":"shop-4","status":"open","title":"Схема","labels":["group:rel"]},
 {"id":"shop-5","status":"open","issue_type":"bug","title":"Падает","labels":["group:rel"]},
 {"id":"shop-6","status":"open","issue_type":"bug","title":"Ждёт","labels":["group:rel"],
- "dependencies":[{"issue_id":"shop-6","depends_on_id":"shop-4","type":"blocks"}]}]"#,
+ "dependencies":[{"issue_id":"shop-6","depends_on_id":"shop-4","type":"blocks"}]},
+{"id":"shop-7","status":"in_progress","issue_type":"bug","title":"В работе","labels":["group:rel"]}]"#,
     );
     let project = s.root.join("project").canonicalize().unwrap();
     let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
@@ -882,6 +883,10 @@ fn an_urgent_bug_the_queue_will_not_take_is_told_why() {
     board.save(&queue).unwrap();
     let parked = bug("shop-5");
     assert!(parked.contains("Синий или зелёный?") && parked.contains("bdvr answer shop-5"), "{parked}");
+
+    // В работе вне очереди: очередь её не возьмёт, пока её не сдадут или статус не вернут.
+    let working = bug("shop-7");
+    assert!(working.contains("в работе вне очереди") && working.contains("--status open"), "{working}");
 }
 
 #[test]

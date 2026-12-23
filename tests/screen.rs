@@ -1027,3 +1027,128 @@ fn without_a_driver_or_delays_nothing_is_said() {
         assert!(text.contains("готова к началу"), "{text}");
     }
 }
+
+fn marked(ui: &Ui) -> Vec<&str> {
+    ui.marked.iter().map(String::as_str).collect()
+}
+
+fn said(ui: &Ui) -> &str {
+    ui.flash.as_deref().unwrap_or_default()
+}
+
+#[test]
+fn space_marks_tasks_and_escape_clears_the_marks() {
+    let mut shot = shot();
+    shot.queue = None;
+    let mut ui = on("c");
+    press(&mut ui, &shot, ' ');
+    assert_eq!((marked(&ui), ui.selected.as_deref()), (vec!["c"], Some("d")), "отмечена и курсор дальше");
+    press(&mut ui, &shot, ' ');
+    assert_eq!(marked(&ui), ["c", "d"]);
+    let screen = seen(&shot, &mut ui);
+    assert!(screen.contains("▣ ▶ c Задача c") && screen.contains("▣ ○ d Задача d"), "{screen}");
+    assert!(screen.contains(" отмечено: 2 · "), "{screen}");
+    ui.selected = Some("c".into());
+    press(&mut ui, &shot, ' ');
+    assert_eq!(marked(&ui), ["d"], "второй раз снимает");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None, "Esc снимает отметки, а не закрывает экран");
+    assert!(marked(&ui).is_empty() && !seen(&shot, &mut ui).contains("отмечено"));
+    assert_eq!(key(&mut ui, &shot, KeyCode::Esc), Some(Action::Quit));
+}
+
+#[test]
+fn epics_and_closed_tasks_are_not_marked() {
+    let shot = project();
+    let mut ui = on("p-1");
+    press(&mut ui, &shot, ' ');
+    assert!(marked(&ui).is_empty() && said(&ui).contains("p-1 — эпик"), "{}", said(&ui));
+    assert_eq!(press(&mut ui, &shot, 't'), None);
+    assert!(ui.naming.is_none() && said(&ui).contains("p-1 — эпик"), "{}", said(&ui));
+
+    let mut shot = self::shot();
+    shot.queue = None;
+    let mut ui = Ui { selected: Some("g".into()), ..Ui::default() };
+    ui.view.closed = true;
+    ui.view.ready = false;
+    seen(&shot, &mut ui);
+    press(&mut ui, &shot, ' ');
+    assert!(marked(&ui).is_empty() && said(&ui).contains("g закрыта"), "{}", said(&ui));
+}
+
+/// Снимок после обновления: у `gone` задачи больше нет, `closed` — закрыта.
+fn refreshed(gone: &str, closed: &str) -> Shot {
+    let task = |id: &str| json!({"id": id, "title": id, "status": if id == closed { "closed" } else { "open" }});
+    let all: Vec<_> = ["a", "b", "c", "d"].into_iter().filter(|id| *id != gone).map(task).collect();
+    let forest = Forest::new(serde_json::from_value(all.into()).unwrap());
+    Shot { now: t(30), today: t(0), forest: Some(forest), ..Shot::default() }
+}
+
+#[test]
+fn marks_survive_a_refresh_and_drop_the_gone_and_the_closed() {
+    let shot = refreshed("", "");
+    let mut ui = on("a");
+    for _ in 0..3 {
+        press(&mut ui, &shot, ' ');
+    }
+    seen(&refreshed("", ""), &mut ui);
+    assert_eq!(marked(&ui), ["a", "b", "c"]);
+    seen(&Shot::default(), &mut ui);
+    assert_eq!(marked(&ui), ["a", "b", "c"], "задачи не прочитались — отметки ждут");
+    seen(&refreshed("a", "b"), &mut ui);
+    assert_eq!(marked(&ui), ["c"]);
+}
+
+#[test]
+fn start_on_marked_tasks_is_asked_once() {
+    let shot = refreshed("", "");
+    let mut ui = on("a");
+    press(&mut ui, &shot, ' ');
+    press(&mut ui, &shot, ' ');
+    assert_eq!(press(&mut ui, &shot, 's'), None);
+    assert!(said(&ui).contains("отмеченных задачах (2)") && said(&ui).contains("с вопросом"), "{}", said(&ui));
+    let run = Action::RunMarked { issues: vec!["a".into(), "b".into()] };
+    assert_eq!(press(&mut ui, &shot, 's'), Some(run));
+
+    // Пока спрашивали, состав отметок сменился: спросить заново.
+    assert_eq!(press(&mut ui, &shot, 's'), None);
+    assert_eq!(press(&mut ui, &refreshed("a", ""), 's'), None);
+    assert!(said(&ui).contains("(1)"), "{}", said(&ui));
+
+    let busy = Shot { queue: Some(Queue::new(Target::Project, t(0))), ..refreshed("", "") };
+    assert_eq!(press(&mut ui, &busy, 's'), None);
+    assert_eq!(press(&mut ui, &busy, 's'), None);
+    assert!(said(&ui).contains("очередь уже есть"), "{}", said(&ui));
+}
+
+#[test]
+fn a_group_is_written_from_the_marked_or_the_chosen_tasks() {
+    let shot = refreshed("", "");
+    let group = |name: &str, ids: &[&str]| {
+        Some(Action::Group { name: name.into(), issues: ids.iter().map(ToString::to_string).collect() })
+    };
+    let mut ui = on("c");
+    assert_eq!(press(&mut ui, &shot, 'е'), None, "t в русской раскладке");
+    for c in "rel q".chars() {
+        assert_eq!(press(&mut ui, &shot, c), None);
+    }
+    assert!(seen(&shot, &mut ui).contains("› rel q"));
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+    assert!(said(&ui).contains("не годится") && ui.naming.is_some(), "имя можно поправить: {}", said(&ui));
+    key(&mut ui, &shot, KeyCode::Backspace);
+    key(&mut ui, &shot, KeyCode::Backspace);
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), group("rel", &["c"]));
+
+    press(&mut ui, &shot, 't');
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None, "пустое имя — отмена");
+    assert!(ui.naming.is_none());
+    press(&mut ui, &shot, 't');
+    key(&mut ui, &shot, KeyCode::Esc);
+    assert!(ui.naming.is_none());
+
+    ui.selected = Some("a".into());
+    press(&mut ui, &shot, ' ');
+    press(&mut ui, &shot, ' ');
+    press(&mut ui, &shot, 't');
+    ui.paste("ui\n");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), group("ui", &["a", "b"]));
+}

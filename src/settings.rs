@@ -534,6 +534,13 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "keys.group",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("t")),
+        only_stronger: false,
+    },
+    Entry {
         key: "keys.start",
         section: Section::Keys,
         kind: Kind::Key,

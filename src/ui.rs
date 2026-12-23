@@ -18,7 +18,7 @@ use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::settings::{self, Value};
 use bdvr::tab;
-use bdvr::{accept, bd, config, proc, work};
+use bdvr::{accept, bd, config, proc, words, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
@@ -247,7 +247,13 @@ impl App {
                 None => {}
                 Some(Action::Quit) => return Ok(()),
                 Some(act) => {
-                    let said = self.perform(act, terminal).unwrap_or_else(|e| format!("{e:#}"));
+                    // Сделанное с отмеченными снимает отметки; после отказа они на месте.
+                    let on_marked = matches!(act, Action::RunMarked { .. } | Action::Group { .. });
+                    let done = self.perform(act, terminal);
+                    if on_marked && done.is_ok() {
+                        self.ui.marked.clear();
+                    }
+                    let said = done.unwrap_or_else(|e| format!("{e:#}"));
                     self.ui.flash = Some(said).filter(|s| !s.is_empty());
                 }
             }
@@ -283,6 +289,19 @@ impl App {
             Action::Open { session } => self.open(&session, terminal),
             Action::Run { epic } => self.start("--epic", &epic),
             Action::RunGroup { group } => self.start("--group", &group),
+            Action::RunMarked { issues } => {
+                let mut args = vec!["run".to_owned()];
+                args.extend(issues);
+                args.extend(["--ask".to_owned(), "--detach".to_owned()]);
+                self.bdvr(&args)
+            }
+            Action::Group { name, issues } => {
+                let count = issues.len();
+                let mut args: Vec<String> = ["group", "add", "--"].map(str::to_owned).to_vec();
+                args.push(name.clone());
+                args.extend(issues);
+                self.bdvr(&args).map(|_| words::grouped(&name, count))
+            }
             Action::Set { key, value, shared } => self.set(key, value, shared),
         }
     }
@@ -307,18 +326,25 @@ impl App {
         s.looking = picked;
     }
 
-    /// Та же очередь, что `bdvr run --epic <id>` (или `--group <имя>`) `--ask --detach`: этой же программой.
+    /// Та же очередь, что `bdvr run --epic <id>` (или `--group <имя>`) `--ask --detach`.
     fn start(&self, flag: &str, target: &str) -> Result<String> {
+        let args = ["run", flag, target, "--ask", "--detach"].map(str::to_owned);
+        Ok(self.bdvr(&args).unwrap_or_else(|e| e.to_string()))
+    }
+
+    /// Команда этой же программы; от её слов остаётся последняя строка, у отказа — в ошибке.
+    fn bdvr(&self, args: &[String]) -> Result<String> {
         let out = std::process::Command::new(std::env::current_exe()?)
             .arg("-C")
             .arg(&self.project)
-            .args(["run", flag, target, "--ask", "--detach"])
+            .args(args)
             .stdin(std::process::Stdio::null())
             .output()
-            .context("очередь не запустилась")?;
+            .context("команда не запустилась")?;
         let said = String::from_utf8_lossy(if out.status.success() { &out.stdout } else { &out.stderr }).into_owned();
-        let last = said.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("очередь идёт в фоне");
-        Ok(plain(last))
+        let last = said.lines().rfind(|l| !l.trim().is_empty()).map(plain);
+        ensure!(out.status.success(), last.unwrap_or_else(|| "команда не вышла".into()));
+        Ok(last.unwrap_or_else(|| "очередь идёт в фоне".into()))
     }
 
     fn pass(&self, demand: &Demand, done: &str) -> Result<String> {

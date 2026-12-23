@@ -442,6 +442,39 @@ pub fn run_epic(id: &str) -> String {
     format!("{id} — эпик: его запускают как bdvr run --epic {id}")
 }
 
+pub fn mark_epic(id: &str) -> String {
+    format!("{id} — эпик: его не отмечают, очередь на нём начинают с его строки")
+}
+
+pub fn mark_closed(id: &str) -> String {
+    format!("{id} закрыта: отмечать нечего")
+}
+
+/// Пробел или группа на строке, за которой нет задачи.
+pub const MARK_NOT_A_TASK: &str = "отмечают задачи: выберите строку задачи";
+
+pub fn marked(count: usize) -> String {
+    format!("отмечено: {count}")
+}
+
+pub fn run_marked_ask(count: usize, yes: char) -> String {
+    format!(
+        "Начать очередь на отмеченных задачах ({count}) с вопросом перед каждой задачей? {yes} — да, другая клавиша — нет"
+    )
+}
+
+pub fn group_ask(issues: &[String]) -> String {
+    let what = match issues {
+        [one] => one.clone(),
+        _ => format!("отмеченные задачи ({})", issues.len()),
+    };
+    format!("Имя группы, куда записать {what} · Enter — записать, Esc — отмена")
+}
+
+pub fn grouped(name: &str, count: usize) -> String {
+    format!("записано в группу {name}: {count}")
+}
+
 pub fn run_twice(id: &str) -> String {
     format!("{id} названа дважды")
 }
@@ -2192,7 +2225,8 @@ pub fn setting_help(key: &str) -> &'static str {
         "keys.closed" => "показать или скрыть закрытые, в списке задач",
         "keys.ready" => "только готовые или все, в списке задач",
         "keys.groups" => "вид по группам или по спекам, в списке задач",
-        "keys.start" => "начать очередь на выбранной строке списка",
+        "keys.group" => "записать отмеченные или выбранную задачу в группу, в списке задач",
+        "keys.start" => "начать очередь на отмеченных задачах или на выбранной строке",
         _ => "",
     }
 }
@@ -2257,6 +2291,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "keys.closed" => "Закрытые задачи",
         "keys.ready" => "Только готовые",
         "keys.groups" => "Вид по группам",
+        "keys.group" => "Записать в группу",
         "keys.start" => "Начать очередь",
         _ => "",
     }

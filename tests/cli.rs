@@ -1258,13 +1258,15 @@ fn dry_run_starts_nothing() {
     assert!(text(&out).contains("/bdvr-implement shop-1"), "{}", text(&out));
     assert!(s.calls().is_empty());
     assert!(
-        text(&out).contains("пределы: задача $40 или 20 млн токенов на все её сессии, запуск нет, сутки нет"),
+        text(&out)
+            .contains("пределы: задача $40 или 20 млн токенов на все её сессии (баг — 3 млн), запуск нет, сутки нет"),
         "{}",
         text(&out)
     );
     let limited = text(&s.run(&["run", "--group", "rel", "--dry-run", "--budget", "10", "--day-budget", "25"]));
     assert!(
-        limited.contains("пределы: задача $40 или 20 млн токенов на все её сессии, запуск $10, сутки $25"),
+        limited
+            .contains("пределы: задача $40 или 20 млн токенов на все её сессии (баг — 3 млн), запуск $10, сутки $25"),
         "{limited}"
     );
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
@@ -2006,7 +2008,10 @@ fn run_takes_defaults_from_the_settings_and_resume_applies_the_new_ones() {
     let out = dry(&[]);
     assert!(line(&out, "queue.ask").starts_with("queue.ask да все проекты"), "{out}");
     assert!(line(&out, "queue.pace").starts_with("queue.pace нет умолчание"), "{out}");
-    assert!(out.contains("пределы: задача $12 или 20 млн токенов на все её сессии, запуск $90, сутки нет"), "{out}");
+    assert!(
+        out.contains("пределы: задача $12 или 20 млн токенов на все её сессии (баг — 3 млн), запуск $90, сутки нет"),
+        "{out}"
+    );
     assert!(!out.contains("--effort"), "model — без флага усилия: {out}");
     let out = dry(&["--ask=false", "--cap", "5", "--effort", "high", "--budget", "3"]);
     assert!(line(&out, "queue.ask").starts_with("queue.ask нет флаг запуска"), "{out}");

@@ -122,6 +122,8 @@ pub trait World {
     fn started(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Последние сессии незаконченных задач, запущенные до `since`: задача → сессия и когда запущена.
     fn former(&mut self, since: Timestamp) -> Result<HashMap<String, (String, Timestamp)>>;
+    /// Сессии, запущенные на других аккаунтах, чем у очереди.
+    fn away(&self) -> HashSet<String>;
     /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
     fn finished(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Закрыть сессию, которая пока не нужна: она держит память.
@@ -1243,6 +1245,7 @@ impl Eyes {
             pulses,
             grace: world.brief(LAUNCH_GRACE),
             former: self.former.clone(),
+            away: world.away(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             changed: self.changed.clone(),
             awake: self.awake,

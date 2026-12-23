@@ -58,6 +58,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         later: HashSet::new(),
         idle: HashSet::new(),
         former: HashMap::new(),
+        away: HashSet::new(),
         blind: false,
         busy: HashSet::new(),
         fresh_above: None,
@@ -376,6 +377,22 @@ fn limit_holds_everybody_until_the_reset() {
     e.sessions(busy(&[]), until);
     assert_eq!(step(&mut e, &view(&f, until, 1)), wake("a", Words::Halted), "начатая — раньше новых");
     assert!(e.queue().nudges.is_empty() && pause(&e).is_none());
+}
+
+/// Сессия прежней очереди на другом аккаунте упёрлась в его лимит: на своём запас есть.
+#[test]
+fn limit_of_another_account_holds_only_its_session() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress"), ("b", "open")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    let reset = t(3600);
+    let cut = pulse(t(100), Some((HaltKind::Limit, Some(reset))), 0);
+    let away = |v| View { away: HashSet::from(["qa".into()]), ..v };
+    e.sessions(busy(&["qa"]), t(110));
+    let v = away(with(view(&f, t(100) + QUIET, 1), "qa", cut));
+    assert_eq!(step(&mut e, &v), launch("b"), "новые задачи идут на своём аккаунте");
+    let until = reset + SignedDuration::from_mins(1);
+    assert_eq!(why(&e, "a"), Some(&Why::Limit { until }));
 }
 
 #[test]

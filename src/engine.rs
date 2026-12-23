@@ -465,6 +465,8 @@ pub struct View<'a> {
     /// Сессии, которые запустила прежняя очередь, а довести не успела: задача → сессия и когда
     /// запущена. Их журналы — тоже в `pulses`.
     pub former: HashMap<String, (String, Timestamp)>,
+    /// Сессии на другом аккаунте, чем у очереди: лимит у них свой.
+    pub away: HashSet<String>,
     /// Список сессий не прочитался: пустые `busy` и `idle` ничего не значат.
     pub blind: bool,
     /// Задачи, над которыми прямо сейчас работает сессия не из очереди.
@@ -1096,7 +1098,7 @@ impl Engine {
                 && halt.at > job.since
                 && v.now.duration_since(halt.at) >= QUIET
             {
-                return self.halted_by(job, halt, v.now);
+                return self.halted_by(job, halt, v);
             }
             // Готовую работу осталось влить, а это бесплатно.
             if !ready && let Some(why) = self.beyond(&job.issue, job.session.as_deref(), v) {
@@ -1261,13 +1263,16 @@ impl Engine {
     }
 
     /// Ход оборвал отказ API: вернуть задачу, когда он пройдёт.
-    fn halted_by(&mut self, job: &Job, halt: &Halt, now: Timestamp) -> Decision {
+    fn halted_by(&mut self, job: &Job, halt: &Halt, v: &View) -> Decision {
+        let now = v.now;
         let why = match halt.kind {
             HaltKind::Access => Why::NoAccess,
             HaltKind::Limit => {
                 let until = halt.until.map_or(halt.at + LIMIT_RETRY, |at| at + AFTER_RESET);
-                // Лимит общий: новым и остальным ждать того же.
-                self.queue.limit = self.queue.limit.max(Some(until));
+                // Лимит общий для аккаунта: новым и остальным на нём ждать того же.
+                if !job.session.as_ref().is_some_and(|s| v.away.contains(s)) {
+                    self.queue.limit = self.queue.limit.max(Some(until));
+                }
                 Why::Limit { until }
             }
             HaltKind::Server => self.retry_at(&job.issue, now).map_or(Why::Broken, |until| Why::Server { until }),

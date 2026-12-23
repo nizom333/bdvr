@@ -1,6 +1,6 @@
 //! Цикл очереди в поддельном мире с виртуальными часами: час работы — миллисекунды.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -139,6 +139,8 @@ struct Fake {
     first_launch: Option<i64>,
     /// Сессии, запущенные прежней очередью.
     former: HashMap<String, (String, Timestamp)>,
+    /// Сессии на другом аккаунте.
+    away: HashSet<String>,
     /// Что доска помнит о сессиях задач.
     costs: HashMap<String, Vec<(String, Cost)>>,
     /// Отчёты, сданные командой.
@@ -233,6 +235,7 @@ impl Fake {
             dolt_starts: Vec::new(),
             first_launch: None,
             former: HashMap::new(),
+            away: HashSet::new(),
             costs: HashMap::new(),
             keep: None,
             hidden: None,
@@ -551,6 +554,9 @@ impl World for Fake {
     fn started(&mut self, _: &str, _: &str) -> Result<()> {
         Ok(())
     }
+    fn away(&self) -> HashSet<String> {
+        self.away.clone()
+    }
     fn former(&mut self, _: Timestamp) -> Result<HashMap<String, (String, Timestamp)>> {
         Ok(self.former.clone())
     }
@@ -860,6 +866,14 @@ fn night_goes_on_after_the_limit_resets() {
     assert_eq!((out, q.done), (Outcome::Finished, vec!["t-0".to_owned(), "t-1".into()]));
     assert_eq!((w.launches, w.words), (2, vec![Words::Halted]));
     assert!(w.now > "2026-12-19T15:00:00Z".parse().unwrap());
+}
+
+#[test]
+fn limit_of_a_session_on_another_account_does_not_stop_new_tasks() {
+    let mut w = Fake::new(&[Plan::Limited, Plan::Closes]);
+    w.away.insert("s0".into());
+    let (out, q) = w.run(1);
+    assert_eq!((out, q.done), (Outcome::Finished, vec!["t-1".to_owned(), "t-0".into()]), "{:?}", w.said);
 }
 
 #[test]

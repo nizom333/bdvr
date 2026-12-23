@@ -1865,6 +1865,10 @@ impl World for Real {
         Ok(open.map(|r| (r.issue, (r.session, r.started))).collect())
     }
 
+    fn away(&self) -> HashSet<String> {
+        self.claude.away.iter().map(|a| a.session.clone()).collect()
+    }
+
     fn pulse(&mut self, session: &str) -> Option<Pulse> {
         if !self.journals.contains_key(session) {
             let full = self.claude.full_id(session)?;

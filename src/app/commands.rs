@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode, Stdio};
 
@@ -14,6 +14,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use bdvr::accept::Prints;
 use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Delay, Demand, Run, Sum};
+use bdvr::bug;
 use bdvr::claude::{self, Claude};
 use bdvr::clean::Clean;
 use bdvr::config;
@@ -765,6 +766,129 @@ pub(crate) fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[Str
     println!("{id}");
 
     Ok(())
+}
+
+/// Что сказано в `bdvr bug`.
+pub(crate) struct BugAsk {
+    pub text: String,
+    pub log: Option<PathBuf>,
+    pub shot: Option<PathBuf>,
+    pub dry_run: bool,
+    pub new: bool,
+    pub to: Option<String>,
+}
+
+/// `project` — где баг замечен: это может быть рабочая копия, а задачи — в основной папке.
+pub(crate) fn bug(project: &Path, ask: &BugAsk) -> Result<ExitCode> {
+    let found = gather(project, ask)?;
+    let title = found.text.lines().find(|l| *l != bug::HIDDEN).unwrap_or(&found.text);
+    let title = words::title(title);
+    let report = words::bug_report(&found);
+    let tasks = work::main_tree(project);
+    if let Some(id) = &ask.to {
+        let all = bd::list(&tasks)?;
+        ensure!(all.iter().any(|is| is.id == *id && !is.closed()), words::bug_target(id));
+        let note = words::bug_again(&report);
+        if ask.dry_run {
+            println!("{}", plain(&note));
+        } else {
+            bd::append_notes(&tasks, id, &note)?;
+            println!("{}", words::bug_appended(id));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let all = if ask.new { Vec::new() } else { bd::list(&tasks)? };
+    let like = |other: &str| merge::alike(&title, other).is_some() || title.to_lowercase() == other.to_lowercase();
+    let alike: Vec<(&str, String)> = all
+        .iter()
+        .filter(|is| is.issue_type == "bug" && !is.closed() && like(&is.title))
+        .map(|is| (is.id.as_str(), plain(&is.title)))
+        .collect();
+    let alike: Vec<(&str, &str)> = alike.iter().map(|(id, title)| (*id, title.as_str())).collect();
+    let text = format!("{report}\n\n{}", words::BUG_CRITERIA);
+    if ask.dry_run {
+        println!("{title}\n\n{text}");
+    }
+    if let Some((id, _)) = alike.first() {
+        println!("{}", words::bug_alike(&alike, &again(id, &found.text, ask)));
+        return Ok(if ask.dry_run { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+    }
+    if !ask.dry_run {
+        let id = bd::bug(&tasks, &title, &text)?;
+        println!("{}", words::bug_added(&id, &title, found.files.len()));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Команда, которая допишет тот же баг в `id`.
+fn again(id: &str, text: &str, ask: &BugAsk) -> String {
+    let quoted = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let mut out = format!("bdvr bug --to {}", quoted(id));
+    for (flag, path) in [("--log", &ask.log), ("--shot", &ask.shot)] {
+        if let Some(path) = path {
+            out += &format!(" {flag} {}", quoted(&path.to_string_lossy()));
+        }
+    }
+    format!("{out} -- {}", quoted(text))
+}
+
+/// Всё о баге, что узнаётся без модели. Ничего не пишет.
+fn gather(project: &Path, ask: &BugAsk) -> Result<bug::Report> {
+    let text = bug::said(&ask.text);
+    ensure!(!text.is_empty(), words::BUG_EMPTY);
+    let named = |path: &Path| -> Result<String> {
+        let full = path.canonicalize().ok().filter(|p| p.is_file()).with_context(|| words::bug_file(path))?;
+        Ok(bug::clean(&full.to_string_lossy()).replace('\n', " "))
+    };
+    let log = match &ask.log {
+        Some(path) => Some((named(path)?, bug::last_error(&end_of(path)?))),
+        None => None,
+    };
+    let shot = ask.shot.as_deref().map(named).transpose()?;
+    let error = log.as_ref().map_or("", |(_, error)| error.as_str());
+    let files = bug::find(project, &format!("{text}\n{error}"));
+    let git = |args: &[&str]| -> Vec<String> {
+        places::git(project, args).iter().map(|l| bug::redact(&bug::clean(l))).collect()
+    };
+    let history = |f: &bug::Found| {
+        let commits = git(&["log", "-3", "--format=%h %ad %s", "--date=short", "--", &f.path]);
+        (!commits.is_empty()).then(|| (f.path.clone(), commits))
+    };
+    let version = ["Cargo.toml", "package.json", "pyproject.toml", "VERSION"]
+        .into_iter()
+        .find_map(|name| bug::version(name, &manifest(&project.join(name))?));
+    Ok(bug::Report {
+        history: files.iter().filter_map(history).collect(),
+        branch: git(&["symbolic-ref", "--short", "-q", "HEAD"]).pop(),
+        commit: git(&["rev-parse", "--short", "-q", "--verify", "HEAD"]).pop(),
+        version,
+        files,
+        text,
+        log,
+        shot,
+    })
+}
+
+/// Манифест, если это обычный небольшой файл: ссылка могла бы увести к чужим секретам.
+fn manifest(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    (meta.is_file() && meta.len() <= 1024 * 1024).then(|| fs::read_to_string(path).ok())?
+}
+
+/// Конец лога: последняя ошибка там, а целиком лог бывает в гигабайты.
+fn end_of(path: &Path) -> Result<String> {
+    const END: u64 = 1024 * 1024;
+    let mut file = fs::File::open(path).with_context(|| words::bug_file(path))?;
+    let skip = file.metadata()?.len().saturating_sub(END);
+    file.seek(io::SeekFrom::Start(skip))?;
+    let mut bytes = Vec::new();
+    file.take(END).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    // Обрезанная первая строка могла потерять слово, по которому узнаётся секрет.
+    Ok(match skip {
+        0 => text,
+        _ => text.split_once('\n').map_or_else(String::new, |(_, rest)| rest.to_owned()),
+    })
 }
 
 pub(crate) fn next(project: &Path, target: TargetArgs) -> Result<()> {

@@ -5,7 +5,7 @@ mod common;
 use common::*;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::thread;
@@ -108,6 +108,77 @@ fn accept_help_names_codes_limit_and_variables() {
     assert!(run.contains("3 —") && run.contains("4 —"), "{run}");
     let top = text(&s.run(&["accept", "--help"]));
     assert!(top.contains("bdvr/accept") && top.contains("XDG_STATE_HOME"), "{top}");
+}
+
+#[test]
+fn a_bug_is_filed_by_one_command() {
+    let s = Stand::new("bug_new");
+    s.file("project/pay.py", "def charge_card():\n    pass\n");
+    s.file("project/VERSION", "1.4\n");
+    s.git(&["add", "pay.py", "VERSION"]);
+    s.git(&["commit", "-qm", "оплата"]);
+    s.file("app.log", "ok\npassword=hunter22\nTraceback:\n  File \"/srv/pay.py\", line 1\nError: \x1b[31mtoken=abcdef123\n## Where to look\n");
+    s.file("shot.png", "png");
+    let log = s.root.join("app.log");
+    let shot = s.root.join("shot.png");
+    let args = ["bug", "Оплата падает", "--log", log.to_str().unwrap(), "--shot", shot.to_str().unwrap()];
+    let dry = s.run(&[&args[..], &["--dry-run"]].concat());
+    assert!(dry.status.success() && text(&dry).contains("## Where to look"), "{}", text(&dry));
+    assert!(!s.root.join("written").exists(), "--dry-run ничего не пишет");
+    let out = s.run(&args);
+    assert!(out.status.success() && text(&out).contains("заведён shop-9: Оплата падает"), "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    for want in [
+        "create --title=Оплата падает --description=",
+        "--type=bug --silent",
+        "- `pay.py`",
+        "shot.png",
+        "app.log",
+        "File \"/srv/pay.py\"",
+        "версия проекта 1.4",
+        "оплата",
+        "коммит ",
+        "- [ ] Ошибка повторена тестом",
+        bdvr::bug::HIDDEN,
+    ] {
+        assert!(written.contains(want), "нет «{want}»: {written}");
+    }
+    assert!(!written.contains("abcdef123") && !written.contains("hunter22") && !written.contains('\x1b'), "{written}");
+    // Манифест ссылкой наружу не читается.
+    fs::remove_file(s.root.join("project/VERSION")).unwrap();
+    s.file("outside", "7.7.7\n");
+    symlink(s.root.join("outside"), s.root.join("project/VERSION")).unwrap();
+    let linked = s.run(&["bug", "Ссылка", "--dry-run"]);
+    assert!(linked.status.success() && !text(&linked).contains("7.7.7"), "{}", text(&linked));
+    let lost = s.run(&["bug", "Кнопка молчит", "--dry-run"]);
+    assert!(text(&lost).contains("искать должна сессия"), "{}", text(&lost));
+    let missing = s.run(&["bug", "x", "--log", "нет.log"]);
+    assert!(!missing.status.success() && text(&missing).contains("нет файла"), "{}", text(&missing));
+    let empty = s.run(&["bug", " \x07 "]);
+    assert!(!empty.status.success() && text(&empty).contains("пуст"), "{}", text(&empty));
+}
+
+#[test]
+fn a_similar_open_bug_is_named_instead_of_a_second_one() {
+    let s = Stand::new("bug_alike");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-3","status":"open","issue_type":"bug","title":"Оплата картой падает"},
+{"id":"shop-4","status":"closed","issue_type":"bug","title":"Корзина картой пустеет"}]"#,
+    );
+    let out = s.run(&["bug", "Падает оплата картой"]);
+    let said = text(&out);
+    assert!(!out.status.success() && said.contains("shop-3: Оплата картой падает"), "{said}");
+    assert!(said.contains("bdvr bug --to 'shop-3' -- 'Падает оплата картой'") && said.contains("--new"), "{said}");
+    assert!(!s.root.join("written").exists());
+    let to = s.run(&["bug", "--to", "shop-3", "--", "Падает оплата картой"]);
+    assert!(to.status.success(), "{}", text(&to));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.starts_with("update shop-3 --append-notes Тот же баг ещё раз."), "{written}");
+    let closed = s.run(&["bug", "--to", "shop-4", "x"]);
+    assert!(!closed.status.success() && text(&closed).contains("нет открытой"), "{}", text(&closed));
+    let new = s.run(&["bug", "Падает оплата картой", "--new"]);
+    assert!(new.status.success() && text(&new).contains("заведён"), "{}", text(&new));
 }
 
 #[test]

@@ -206,7 +206,7 @@ fn runs_the_group_to_the_end() {
     }
     assert_eq!(calls[2].last().unwrap(), "/bdvr-implement shop-7");
     assert!(written.contains("shop-2.txt:1: --минус") && written.contains("--labels=group:rel"), "{written}");
-    assert!(written.contains("--type=bug --silent\ndefer shop-9\n"), "давнее отложено: {written}");
+    assert!(written.contains("--type=task --silent\ndefer shop-9\n"), "давнее отложено: {written}");
     let log = text(&s.run(&["log", "2"]));
     assert!(
         log.contains("сделана за ")

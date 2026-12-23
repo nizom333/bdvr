@@ -82,12 +82,10 @@ pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
         for &y in &pool[i + 1..] {
             let (a, b) = if order(y) < order(x) { (y, x) } else { (x, y) };
             let chained = |p: &Pair| (p.keep == a.id && p.other == b.id) || (p.keep == b.id && p.other == a.id);
-            let (ours, theirs) = (stems(&a.title), stems(&b.title));
-            let both = ours.iter().filter(|(stem, _)| theirs.contains_key(*stem));
-            let shared: Vec<String> = both.map(|(_, word)| word.clone()).collect();
-            let all = ours.len() + theirs.len() - shared.len();
-            // Меньше двух общих слов или меньше 30% всех — совпадение случайно (`bdv merge`).
-            if shared.len() >= 2 && shared.len() * 10 >= all * 3 && !out.iter().any(chained) && fits(a, b) {
+            if let Some(shared) = alike(&a.title, &b.title)
+                && !out.iter().any(chained)
+                && fits(a, b)
+            {
                 similar.push(pair(a, b, Reason::Similar(shared)));
             }
         }
@@ -98,6 +96,16 @@ pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
     });
     out.extend(similar);
     out
+}
+
+/// Общие слова двух похожих заголовков. Меньше двух или меньше 30% всех — совпадение случайно
+/// (`bdv merge`).
+pub fn alike(a: &str, b: &str) -> Option<Vec<String>> {
+    let (ours, theirs) = (stems(a), stems(b));
+    let both = ours.iter().filter(|(stem, _)| theirs.contains_key(*stem));
+    let shared: Vec<String> = both.map(|(_, word)| word.clone()).collect();
+    let all = ours.len() + theirs.len() - shared.len();
+    (shared.len() >= 2 && shared.len() * 10 >= all * 3).then_some(shared)
 }
 
 /// Кто из пары главный: выше приоритет, затем раньше создана.

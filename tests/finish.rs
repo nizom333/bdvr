@@ -317,6 +317,101 @@ fn a_copy_is_given_back_and_brings_what_git_does_not_have() {
     assert!(at.join("a.txt").exists(), "папку удалили руками");
 }
 
+/// Файлы в папке человека, которых нет в git.
+fn lying(p: &Project, files: &[(&str, &str)]) {
+    for (file, body) in files {
+        let path = p.main().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+}
+
+#[test]
+fn build_folders_and_logs_are_not_brought_even_when_named() {
+    let p = Project::new();
+    p.commit(
+        &p.main(),
+        &[(".gitignore", "vendor\nnode_modules\n.env*\n*.log\ntarget\ndist\nbuild\n.cache\ncoverage\n.claude\n")],
+    );
+    git(&p.main(), &["branch", "-f", "rel"]);
+    let kept = [".env.testing", "api/.env", "node_modules/x/dist/index.js", "node_modules/x/build/a.log"];
+    let dropped = ["target/a", "api/dist/b", "build/c", ".cache/d", "coverage/e", "app.log", ".claude/worktrees/o/f"];
+    for file in kept.iter().chain(&dropped) {
+        lying(&p, &[(file, "1")]);
+    }
+    let all = ".env*\ntarget/\ndist/\nbuild/\n.cache/\ncoverage/\n*.log\n.git\n.claude/\n";
+    lying(&p, &[(".worktreeinclude", all)]);
+    let said = p.work().start("t-1").unwrap();
+    let at = p.work().dir("t-1");
+    kept.iter().for_each(|f| assert!(at.join(f).exists(), "нет {f}"));
+    dropped.iter().for_each(|f| assert!(!at.join(f).exists(), "принесён {f}"));
+    let [line] = &said[..] else { panic!("одна строка: {said:?}") };
+    for named in ["target", "api/dist", "build", ".cache", "coverage", "app.log", ".claude/worktrees"] {
+        assert!(line.contains(named), "{named}: {line}");
+    }
+    assert_eq!(p.work().start("t-1").unwrap(), [""; 0], "готовая копия — без строк");
+}
+
+#[test]
+fn without_a_clone_dependencies_are_skipped_and_files_still_come() {
+    let p = Project::new();
+    p.commit(&p.main(), &[(".gitignore", "vendor\nnode_modules\n.env*\n.claude\n")]);
+    git(&p.main(), &["branch", "-f", "rel"]);
+    lying(&p, &[("vendor/.env", "1"), ("node_modules/a", "1"), (".env", "KEY=1"), (".worktreeinclude", ".env*\n")]);
+    // Нечитаемую папку клонировать нельзя — так же, как на чужом диске.
+    let locked = [p.main().join("vendor"), p.main().join("node_modules")];
+    let mode = |m| locked.iter().for_each(|d| fs::set_permissions(d, fs::Permissions::from_mode(m)).unwrap());
+    mode(0o000);
+    let said = p.work().start("t-1");
+    mode(0o755);
+    let (said, at) = (said.unwrap(), p.work().dir("t-1"));
+    assert!(!at.join("vendor").exists() && !at.join("node_modules").exists());
+    assert_eq!(fs::read_to_string(at.join(".env")).unwrap(), "KEY=1");
+    let [line] = &said[..] else { panic!("одна строка: {said:?}") };
+    assert!(line.contains("vendor") && line.contains("node_modules") && line.contains("denied"), "{line}");
+}
+
+#[test]
+fn a_linked_dependency_folder_stays_a_link() {
+    let p = Project::new();
+    lying(&p, &[("store/lib", "1")]);
+    std::os::unix::fs::symlink(p.main().join("store"), p.main().join("vendor")).unwrap();
+    p.work().start("t-1").unwrap();
+    assert!(p.work().dir("t-1").join("vendor").is_symlink());
+}
+
+#[test]
+fn dependencies_behind_the_lock_file_of_the_branch_are_named() {
+    let p = Project::new();
+    p.commit(&p.main(), &[(".gitignore", "vendor\nnode_modules\n.claude\n")]);
+    let composer = r#"{"packages":[{"name":"a/b","version":"2.0"}],"packages-dev":[{"name":"d/e","version":"1.0"}]}"#;
+    let npm = r#"{"packages":{"":{},"node_modules/x":{"version":"1.0.0"},"node_modules/o":{"version":"1.0.0","optional":true}}}"#;
+    p.commit(&p.main(), &[("composer.lock", composer), ("web/package-lock.json", npm)]);
+    git(&p.main(), &["branch", "-f", "rel"]);
+    lying(
+        &p,
+        &[
+            ("vendor/composer/installed.json", r#"{"packages":[{"name":"a/b","version":"1.0"}],"dev":false}"#),
+            ("web/node_modules/.package-lock.json", r#"{"packages":{"node_modules/x":{"version":"1.0.0"}}}"#),
+        ],
+    );
+    let said = p.work().start("t-1").unwrap();
+    let [line] = &said[..] else { panic!("только composer: {said:?}") };
+    assert!(line.contains("composer install"), "{line}");
+    lying(
+        &p,
+        &[
+            ("vendor/composer/installed.json", r#"{"packages":[{"name":"a/b","version":"2.0"}],"dev":false}"#),
+            ("web/node_modules/.package-lock.json", r#"{"packages":{}}"#),
+        ],
+    );
+    let said = p.work().start("t-2").unwrap();
+    let [line] = &said[..] else { panic!("только npm: {said:?}") };
+    assert!(line.contains("npm ci") && line.contains("web"), "{line}");
+    fs::remove_file(p.main().join("web/node_modules/.package-lock.json")).unwrap();
+    assert_eq!(p.work().start("t-3").unwrap(), [""; 0], "нечего сравнивать — нет строки");
+}
+
 #[test]
 fn new_code_goes_to_the_agent_only_when_it_touched_the_same_files() {
     let p = Project::new();

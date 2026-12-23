@@ -2407,6 +2407,23 @@ pub fn dolt_left(copy: &Path, pid: u32) -> String {
     format!("сервер базы в копии {name} не остановился (процесс {pid}): остановите его сами")
 }
 
+pub fn deps_left(folders: &[String], why: &str) -> String {
+    format!("зависимости не принесены в копию ({}): клон невозможен — {why}", folders.join(", "))
+}
+
+pub fn not_brought(paths: &std::collections::BTreeSet<String>) -> String {
+    // Журналов бывают сотни, а строка ленты одна.
+    let shown: Vec<&str> = paths.iter().take(10).map(String::as_str).collect();
+    let more = paths.len() - shown.len();
+    let more = if more == 0 { String::new() } else { format!(" и ещё {more}") };
+    format!("из .worktreeinclude не принесены сборка, кеш и журналы: {}{more}", shown.join(", "))
+}
+
+pub fn deps_behind(command: &str, folder: &str) -> String {
+    let folder = if folder.is_empty() { String::new() } else { format!(" в папке {folder}") };
+    format!("зависимости в копии отстали от lock-файла ветки: нужна {command}{folder}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

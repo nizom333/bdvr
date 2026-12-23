@@ -2905,7 +2905,8 @@ impl Real {
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
         if let Some(work) = &self.work {
-            work.start(&is.id).context("рабочая копия задачи не создана")?;
+            let lines = work.start(&is.id).context("рабочая копия задачи не создана")?;
+            lines.iter().for_each(|line| self.say(Some(&is.id), line));
         }
         digest::titled(&self.board, &is.id, &is.title)?;
         // Копия уже есть: файлы для сообщения берутся из неё, а не из папки человека.

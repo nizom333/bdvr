@@ -486,6 +486,20 @@ fn files(description: &str) -> BTreeSet<String> {
 
 /// Они же в порядке упоминания; повторы остаются.
 pub fn named(description: &str) -> Vec<String> {
+    places(description).into_iter().map(|p| p.path).collect()
+}
+
+/// Упоминание файла в «Where to look».
+#[derive(Debug)]
+pub struct Place {
+    pub path: String,
+    /// Что в нём названо: запись «`путь`: `имя`, `имя`».
+    pub names: Vec<String>,
+    /// Файл задача создаёт сама: `new:путь`.
+    pub new: bool,
+}
+
+pub fn places(description: &str) -> Vec<Place> {
     // Разделов несколько у объединённой задачи (`bdvr merge`).
     let mut inside = false;
     let section = description.lines().filter(move |l| {
@@ -495,8 +509,35 @@ pub fn named(description: &str) -> Vec<String> {
         }
         inside
     });
-    let quoted = section.flat_map(|l| l.split('`').skip(1).step_by(2));
-    quoted.filter_map(file).collect()
+    let mut out = Vec::new();
+    for line in section {
+        // Нечётные части — текст в обратных кавычках, чётные — между ними.
+        let parts: Vec<&str> = line.split('`').collect();
+        let mut i = 1;
+        while i < parts.len() {
+            let (quoted, new) = match parts[i].strip_prefix("new:") {
+                Some(quoted) => (quoted, true),
+                None => (parts[i], false),
+            };
+            let Some(path) = file(quoted) else {
+                i += 2;
+                continue;
+            };
+            let mut names = Vec::new();
+            let mut before = ":";
+            // Имя вида `Queue.step` похоже на файл, поэтому путь здесь узнаётся по «/».
+            while parts.get(i + 1).is_some_and(|between| between.trim() == before)
+                && parts.get(i + 2).is_some_and(|n| !n.contains('/') && !n.starts_with("new:"))
+            {
+                names.push(parts[i + 2].to_owned());
+                before = ",";
+                i += 2;
+            }
+            out.push(Place { path, names, new });
+            i += 2;
+        }
+    }
+    out
 }
 
 /// Сказано ли, с чего начинать.
@@ -509,7 +550,7 @@ fn where_heading(line: &str) -> bool {
 }
 
 /// Путь без `./` и номера строки, если это файл.
-fn file(quoted: &str) -> Option<String> {
+pub(crate) fn file(quoted: &str) -> Option<String> {
     let path = quoted.split(':').next().unwrap_or_default();
     let path = path.strip_prefix("./").unwrap_or(path);
     let name = path.rsplit('/').next().unwrap_or_default();

@@ -71,6 +71,8 @@ pub struct Ending {
     pub risky: Vec<Place>,
     /// Что в задачах убрано и изменено без человека (`queue.accept_changes`): это проверяет ревью.
     pub accepted: Vec<(String, String)>,
+    /// Какие файлы задач очередь слила с чужими правками и проверила сама: как `accepted`.
+    pub overlapped: Vec<(String, String)>,
     /// `queue.accept_changes`: рискованные места только называются, слияние их не ждёт.
     pub accept_changes: bool,
     /// Человек велел обойтись без ревью.
@@ -103,11 +105,29 @@ struct Past {
     git: Option<String>,
     /// Принятое без человека, что ревью уже проверило.
     accepted: BTreeSet<String>,
+    /// Совпавшие файлы, что ревью уже видело.
+    overlapped: BTreeSet<String>,
 }
 
 /// Запись доски: что в задаче принято без человека.
 pub fn accepted_note(issue: &str) -> String {
     format!("accepted {issue}")
+}
+
+/// Запись доски: какие файлы задачи слиты с чужими правками без её агента.
+pub fn overlap_note(issue: &str) -> String {
+    format!("overlap {issue}")
+}
+
+/// Чего ревью ещё не видело: под чем запомнить и сами строки. Коммит в отметке нужен задаче,
+/// открытой заново: та же строка от неё — уже другое изменение.
+fn fresh(all: &[(String, String)], seen: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+    let new = all.iter().map(|(at, line)| (format!("{at} {line}"), line));
+    let (marks, mut lines): (Vec<_>, Vec<_>) =
+        new.filter(|(mark, _)| !seen.contains(mark)).map(|(mark, line)| (mark, line.clone())).unzip();
+    lines.sort();
+    lines.dedup();
+    (marks, lines)
 }
 
 /// Что делать с ревью.
@@ -131,7 +151,7 @@ impl Ending {
         }
         // Ревью выключили уже после приёма: сливать молча то, что никто не смотрел, нельзя.
         if self.unseen || !self.review.enabled {
-            let (_, left) = self.unchecked(&self.past());
+            let (_, left) = fresh(&self.accepted, &self.past().accepted);
             if !left.is_empty() {
                 out.say(&words::accepted_unseen(&left));
             }
@@ -296,17 +316,6 @@ impl Ending {
         }
     }
 
-    /// Принятое, чего ревью ещё не видело: сами строки и под чем их запомнить. Коммит в отметке нужен
-    /// задаче, открытой заново: та же строка от неё — уже другое изменение.
-    fn unchecked(&self, past: &Past) -> (Vec<String>, Vec<String>) {
-        let new = self.accepted.iter().map(|(at, line)| (format!("{at} {line}"), line));
-        let (marks, mut lines): (Vec<_>, Vec<_>) =
-            new.filter(|(mark, _)| !past.accepted.contains(mark)).map(|(mark, line)| (mark, line.clone())).unzip();
-        lines.sort();
-        lines.dedup();
-        (marks, lines)
-    }
-
     /// Диапазоны задач, принятое в которых ревью ещё не видело. Запись без диапазона — от прежней
     /// версии программы: по ней брать нечего.
     fn accepted_ranges(&self, past: &Past) -> Vec<Range> {
@@ -348,13 +357,15 @@ impl Ending {
             Some(_) => "ревью: только то, что изменилось после прошлого".to_owned(),
         });
         let since = Instant::now();
-        let (marks, accepted) = self.unchecked(&past);
+        let (marks, accepted) = fresh(&self.accepted, &past.accepted);
+        let (overlaps, overlapped) = fresh(&self.overlapped, &past.overlapped);
         if !accepted.is_empty() {
             let ranges = self.accepted_ranges(&past);
             self.work.lay_before(tips, past.commit.as_deref(), &ranges, &copy.join(review::BEFORE))?;
         }
         let (spec, rules, accepted_now) = (self.spec.as_ref(), &self.review, accepted.as_slice());
-        let look = Look { copy, rules, diff, spec, tasks: &tasks, fixes, accepted: accepted_now };
+        let (tasks_now, overlapped) = (tasks.as_slice(), overlapped.as_slice());
+        let look = Look { copy, rules, diff, spec, tasks: tasks_now, fixes, accepted: accepted_now, overlapped };
         let seen = match out.review(&look) {
             Ok(seen) => seen,
             Err(blind) => return Ok(Some(Whole::Blind(blind))),
@@ -363,6 +374,7 @@ impl Ending {
         past.tasks.extend(tasks.iter().map(|t| t.id.clone()));
         past.commit = Some(tips.task.clone());
         past.accepted.extend(marks);
+        past.overlapped.extend(overlaps);
         past.findings = ours.clone();
         past.rounds += 1;
         let last = past.rounds >= self.review.rounds && !ours.is_empty();

@@ -311,7 +311,7 @@ fn names_why_merged_tasks_were_returned_and_first_tries_by_model() {
         b.tell(at(3), Some(issue), "сделана").unwrap();
     };
     let back = |flaw: Flaw| format!("{}{}", words::RETURNED, words::flaw(&flaw));
-    let check = |code, tail: &str| Flaw::Check { code, tail: tail.into(), minutes: 20 };
+    let check = |code, tail: &str| Flaw::Check { code, tail: tail.into(), minutes: 20, both: String::new() };
     let red = "FAIL tests/cart.rs::total_sum\n1 failed";
     let flaky = "FAIL tests/mail.rs::sends_once\n1 failed";
     b.add_flaky(&Flaky { at: at(0), issue: "x".into(), tail: flaky.into() }).unwrap();
@@ -319,7 +319,7 @@ fn names_why_merged_tasks_were_returned_and_first_tries_by_model() {
     let files = || "a.rs".to_owned();
     // Дважды по одной причине — задача одна.
     task("t-1", "opus", vec![], vec![back(check(Some(1), red)), back(check(Some(1), red))]);
-    let accept = Flaw::Accept { what: "- нет кнопки".into() };
+    let accept = Flaw::Accept { what: "- нет кнопки".into(), both: String::new() };
     task("t-2", "opus", vec![], vec![back(accept), back(Flaw::Conflict { files: files() })]);
     let silent = vec![Turn { cause: Cause::NoReady, ..Turn::default() }];
     task("t-3", "opus", silent, vec![back(Flaw::Uncommitted { files: files() })]);

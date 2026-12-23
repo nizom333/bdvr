@@ -6,14 +6,17 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
 use bdvr::board::Flaky;
 use bdvr::ending::{self, Ending, Whole};
+use bdvr::engine::Words;
 use bdvr::finish::{Finish, Flaw, Outside, Proof, Times};
 use bdvr::flaky;
+use bdvr::gate::Gate;
 use bdvr::model::Issue;
 use bdvr::revert::{Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Look, Place, Rules, Seen};
@@ -44,6 +47,8 @@ struct Project {
     accept_changes: Cell<bool>,
     /// Что очередь приняла без человека, и коммит задачи при каждой строке.
     accepted: RefCell<Vec<String>>,
+    overlaps: RefCell<Vec<String>>,
+    told_overlaps: RefCell<Vec<Vec<String>>>,
     accepted_at: RefCell<Vec<String>>,
     /// Записать принятое некуда.
     board_full: Cell<bool>,
@@ -77,6 +82,7 @@ impl Outside for Project {
         let old = ["tests/a_test.sh", "tests/new.rs", ".claude/skills/bdvr/SKILL.md"];
         let old = old.iter().filter_map(|f| fs::read_to_string(before.join(f)).ok()).collect();
         self.asked.borrow_mut().push((look.accepted.to_vec(), old));
+        self.told_overlaps.borrow_mut().push(look.overlapped.to_vec());
         self.shown.borrow_mut().push((look.diff.clone(), tasks, look.fixes.is_some()));
         let found = self.looks.borrow_mut().pop_front().unwrap_or_else(|| Ok(Found::default()))?;
         Ok(Seen { found, cost: 1.5 })
@@ -87,6 +93,10 @@ impl Outside for Project {
         }
         self.accepted.borrow_mut().extend(lines.iter().cloned());
         self.accepted_at.borrow_mut().extend(lines.iter().map(|_| at.to_owned()));
+        Ok(())
+    }
+    fn overlapped(&self, files: &str, _at: &str) -> Result<()> {
+        self.overlaps.borrow_mut().push(files.to_owned());
         Ok(())
     }
     fn look(&self, places: &[Place], _range: (String, String)) {
@@ -157,6 +167,8 @@ impl Project {
             times: Cell::default(),
             accept_changes: Cell::default(),
             accepted: RefCell::default(),
+            overlaps: RefCell::default(),
+            told_overlaps: RefCell::default(),
             accepted_at: RefCell::default(),
             board_full: Cell::default(),
             asked: RefCell::default(),
@@ -237,7 +249,21 @@ impl Project {
     }
 
     fn finish_with(&self, agreed: &[String]) -> Result<(), Flaw> {
-        let finish = Finish {
+        self.job(agreed, Gate::default()).run(None, self)
+    }
+
+    /// Проверка начата раньше, чем разрешили вливать; `agent` — что сессия сделала за это время.
+    fn finish_early(&self, stirred: bool, agent: impl FnOnce()) -> Result<(), Flaw> {
+        let job = self.job(&[], Gate::shut());
+        let ahead = job.ahead(self);
+        assert!(ahead.is_some() && self.closed.borrow().is_empty(), "до разрешения ничего не вливают");
+        agent();
+        job.gate.open(stirred);
+        job.run(ahead, self)
+    }
+
+    fn job(&self, agreed: &[String], gate: Gate) -> Finish {
+        Finish {
             project: self.main(),
             work: Some(self.work()),
             issue: "t-1".into(),
@@ -248,8 +274,8 @@ impl Project {
             sealed: self.sealed.borrow().clone(),
             git: self.git_sealed.borrow().clone(),
             times: self.times.get(),
-        };
-        finish.run(self)
+            gate: Arc::new(gate),
+        }
     }
 
     fn rel(&self, file: &str) -> String {
@@ -266,6 +292,98 @@ fn finished_work_is_merged_closed_and_cleaned_up() {
     assert_eq!(*p.closed.borrow(), ["t-1"]);
     assert!(!at.exists() && git(&p.main(), &["branch", "--list", "t-1"]).is_empty(), "за задачей убрано");
     assert_eq!(fs::read_to_string(p.main().join("a.txt")).unwrap(), "1\n", "папка человека не тронута");
+}
+
+/// Проект, чья проверка записывает каждый свой запуск; читает BDV_INTO — значит, не запоминается.
+fn early(check: &str) -> (Project, impl Fn(&Project) -> usize) {
+    let p = Project::new();
+    let log = p.dir.path().join("runs");
+    p.shared(&[(".bdv/check", &format!("echo $BDV_INTO >> '{}'\n{check}\n", log.display()))]);
+    (p, move |_| fs::read_to_string(&log).map_or(0, |s| s.lines().count()))
+}
+
+#[test]
+fn work_checked_ahead_is_merged_without_a_second_check() {
+    for stirred in [false, true] {
+        let (p, runs) = early("true");
+        p.task(&[("a.txt", "2\n")]);
+        assert_eq!(p.finish_early(stirred, || assert_eq!(runs(&p), 1, "не дожидаясь разрешения")), Ok(()));
+        assert_eq!((runs(&p), p.rel("a.txt")), (1, "2".into()));
+    }
+}
+
+#[test]
+fn work_changed_after_the_early_check_is_checked_anew() {
+    // Годное испортили, негодное починили: в силе только ответ о новом коде. Запусков три: провал
+    // очередь каждый раз перепроверяет.
+    for (old, new, passes) in [("2\n", "9\n", false), ("9\n", "2\n", true)] {
+        let (p, runs) = early("grep -q 2 a.txt");
+        let at = p.task(&[("a.txt", old)]);
+        let done = p.finish_early(true, || p.commit(&at, &[("a.txt", new)]));
+        assert_eq!((done.is_ok(), runs(&p)), (passes, 3), "{done:?}");
+        assert_eq!(p.rel("a.txt"), if passes { "2" } else { "1" });
+    }
+}
+
+#[test]
+fn files_the_agent_is_still_changing_survive_the_early_check() {
+    let (p, _) = early("true");
+    p.accept("discount", "exit 0\n");
+    let at = p.task(&[("a.txt", "2\n")]);
+    let done = p.finish_early(true, || fs::write(at.join("a.txt"), "3\n").unwrap());
+    assert!(matches!(done, Err(Flaw::Uncommitted { .. })), "{done:?}");
+    assert_eq!(fs::read_to_string(at.join("a.txt")).unwrap(), "3\n", "приёмка правок не стёрла");
+    assert_eq!(p.rel("a.txt"), "1");
+}
+
+#[test]
+fn shared_branch_that_moved_during_the_wait_is_checked_with_the_work() {
+    let (p, runs) = early("true");
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish_early(false, || p.shared(&[("b.txt", "чужое\n")])), Ok(()));
+    assert_eq!((runs(&p), p.rel("b.txt")), (2, "чужое".into()));
+}
+
+#[test]
+fn git_settings_and_tests_are_compared_after_the_wait() {
+    let (p, _) = early("true");
+    *p.git_sealed.borrow_mut() = Some(bdvr::work::git_prints(&p.main()).unwrap());
+    p.task(&[("a.txt", "2\n")]);
+    let hook = p.main().join(".git/hooks/post-merge");
+    let done = p.finish_early(false, || fs::write(hook, "true\n").unwrap());
+    assert!(done.is_err() && p.rel("a.txt") == "1", "{done:?}");
+
+    let (p, _) = early("true");
+    let at = p.task(&[("a.txt", "2\n")]);
+    let done = p.finish_early(true, || {
+        fs::remove_file(at.join("tests/a_test.sh")).unwrap();
+        p.commit(&at, &[]);
+    });
+    assert!(matches!(done, Err(Flaw::TestsCut { .. })), "{done:?}");
+}
+
+#[test]
+fn dropped_check_stops_and_merges_nothing() {
+    let (p, _) = early("sleep 20");
+    p.accept("discount", "exit 0\n");
+    p.task(&[("a.txt", "2\n")]);
+    let job = p.job(&[], Gate::shut());
+    let gate = Arc::clone(&job.gate);
+    let began = Instant::now();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        gate.drop_check();
+        gate.open(false);
+    });
+    let ahead = job.ahead(&p);
+    stop.join().unwrap();
+    assert!(job.run(ahead, &p).is_err() && began.elapsed().as_secs() < 15);
+    assert!(p.closed.borrow().is_empty() && p.rel("a.txt") == "1");
+
+    // И там, где общей ветки нет: приёмка не запускается, задача открыта.
+    let job = Finish { work: None, ..p.job(&[], Gate::shut()) };
+    job.gate.drop_check();
+    assert!(job.run(None, &p).is_err() && p.closed.borrow().is_empty());
 }
 
 #[test]
@@ -307,6 +425,101 @@ fn a_copy_is_given_back_and_brings_what_git_does_not_have() {
     assert!(at.join("a.txt").exists(), "папку удалили руками");
 }
 
+/// Файлы в папке человека, которых нет в git.
+fn lying(p: &Project, files: &[(&str, &str)]) {
+    for (file, body) in files {
+        let path = p.main().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+}
+
+#[test]
+fn build_folders_and_logs_are_not_brought_even_when_named() {
+    let p = Project::new();
+    p.commit(
+        &p.main(),
+        &[(".gitignore", "vendor\nnode_modules\n.env*\n*.log\ntarget\ndist\nbuild\n.cache\ncoverage\n.claude\n")],
+    );
+    git(&p.main(), &["branch", "-f", "rel"]);
+    let kept = [".env.testing", "api/.env", "node_modules/x/dist/index.js", "node_modules/x/build/a.log"];
+    let dropped = ["target/a", "api/dist/b", "build/c", ".cache/d", "coverage/e", "app.log", ".claude/worktrees/o/f"];
+    for file in kept.iter().chain(&dropped) {
+        lying(&p, &[(file, "1")]);
+    }
+    let all = ".env*\ntarget/\ndist/\nbuild/\n.cache/\ncoverage/\n*.log\n.git\n.claude/\n";
+    lying(&p, &[(".worktreeinclude", all)]);
+    let said = p.work().start("t-1").unwrap();
+    let at = p.work().dir("t-1");
+    kept.iter().for_each(|f| assert!(at.join(f).exists(), "нет {f}"));
+    dropped.iter().for_each(|f| assert!(!at.join(f).exists(), "принесён {f}"));
+    let [line] = &said[..] else { panic!("одна строка: {said:?}") };
+    for named in ["target", "api/dist", "build", ".cache", "coverage", "app.log", ".claude/worktrees"] {
+        assert!(line.contains(named), "{named}: {line}");
+    }
+    assert_eq!(p.work().start("t-1").unwrap(), [""; 0], "готовая копия — без строк");
+}
+
+#[test]
+fn without_a_clone_dependencies_are_skipped_and_files_still_come() {
+    let p = Project::new();
+    p.commit(&p.main(), &[(".gitignore", "vendor\nnode_modules\n.env*\n.claude\n")]);
+    git(&p.main(), &["branch", "-f", "rel"]);
+    lying(&p, &[("vendor/.env", "1"), ("node_modules/a", "1"), (".env", "KEY=1"), (".worktreeinclude", ".env*\n")]);
+    // Нечитаемую папку клонировать нельзя — так же, как на чужом диске.
+    let locked = [p.main().join("vendor"), p.main().join("node_modules")];
+    let mode = |m| locked.iter().for_each(|d| fs::set_permissions(d, fs::Permissions::from_mode(m)).unwrap());
+    mode(0o000);
+    let said = p.work().start("t-1");
+    mode(0o755);
+    let (said, at) = (said.unwrap(), p.work().dir("t-1"));
+    assert!(!at.join("vendor").exists() && !at.join("node_modules").exists());
+    assert_eq!(fs::read_to_string(at.join(".env")).unwrap(), "KEY=1");
+    let [line] = &said[..] else { panic!("одна строка: {said:?}") };
+    assert!(line.contains("vendor") && line.contains("node_modules") && line.contains("denied"), "{line}");
+}
+
+#[test]
+fn a_linked_dependency_folder_stays_a_link() {
+    let p = Project::new();
+    lying(&p, &[("store/lib", "1")]);
+    std::os::unix::fs::symlink(p.main().join("store"), p.main().join("vendor")).unwrap();
+    p.work().start("t-1").unwrap();
+    assert!(p.work().dir("t-1").join("vendor").is_symlink());
+}
+
+#[test]
+fn dependencies_behind_the_lock_file_of_the_branch_are_named() {
+    let p = Project::new();
+    p.commit(&p.main(), &[(".gitignore", "vendor\nnode_modules\n.claude\n")]);
+    let composer = r#"{"packages":[{"name":"a/b","version":"2.0"}],"packages-dev":[{"name":"d/e","version":"1.0"}]}"#;
+    let npm = r#"{"packages":{"":{},"node_modules/x":{"version":"1.0.0"},"node_modules/o":{"version":"1.0.0","optional":true}}}"#;
+    p.commit(&p.main(), &[("composer.lock", composer), ("web/package-lock.json", npm)]);
+    git(&p.main(), &["branch", "-f", "rel"]);
+    lying(
+        &p,
+        &[
+            ("vendor/composer/installed.json", r#"{"packages":[{"name":"a/b","version":"1.0"}],"dev":false}"#),
+            ("web/node_modules/.package-lock.json", r#"{"packages":{"node_modules/x":{"version":"1.0.0"}}}"#),
+        ],
+    );
+    let said = p.work().start("t-1").unwrap();
+    let [line] = &said[..] else { panic!("только composer: {said:?}") };
+    assert!(line.contains("composer install"), "{line}");
+    lying(
+        &p,
+        &[
+            ("vendor/composer/installed.json", r#"{"packages":[{"name":"a/b","version":"2.0"}],"dev":false}"#),
+            ("web/node_modules/.package-lock.json", r#"{"packages":{}}"#),
+        ],
+    );
+    let said = p.work().start("t-2").unwrap();
+    let [line] = &said[..] else { panic!("только npm: {said:?}") };
+    assert!(line.contains("npm ci") && line.contains("web"), "{line}");
+    fs::remove_file(p.main().join("web/node_modules/.package-lock.json")).unwrap();
+    assert_eq!(p.work().start("t-3").unwrap(), [""; 0], "нечего сравнивать — нет строки");
+}
+
 #[test]
 fn new_code_goes_to_the_agent_only_when_it_touched_the_same_files() {
     let p = Project::new();
@@ -317,6 +530,123 @@ fn new_code_goes_to_the_agent_only_when_it_touched_the_same_files() {
     p.shared(&[("b.txt", "чужое\n"), ("README.md", "1\n2\n3\n4\n5\n6\nсемь\n")]);
     assert_eq!(p.finish(), Ok(()), "файлов задачи он не задел");
     assert_eq!((p.rel("m.txt"), p.rel("b.txt")), ("один\n2\n3\n4\n5\n6\nсемь".into(), "чужое".into()));
+}
+
+const SEVEN: &str = "1\n2\n3\n4\n5\n6\n7\n";
+
+/// Задача правит первую строку `m.txt`, общая ветка — последнюю; `check` — проверка проекта.
+fn apart(check: &str) -> (Project, PathBuf) {
+    let p = Project::new();
+    p.shared(&[("m.txt", SEVEN), (".bdv/check", check)]);
+    let at = p.task(&[("m.txt", "один\n2\n3\n4\n5\n6\n7\n")]);
+    p.shared(&[("m.txt", "1\n2\n3\n4\n5\n6\nсемь\n")]);
+    (p, at)
+}
+
+#[test]
+fn a_clean_merge_of_different_places_is_checked_by_the_queue() {
+    let (p, _) = apart("grep -q один m.txt && grep -q семь m.txt\n");
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.rel("m.txt"), "один\n2\n3\n4\n5\n6\nсемь");
+    let said = words::overlapped("m.txt");
+    assert_eq!(p.said.borrow().iter().filter(|s| **s == said).count(), 1);
+    assert_eq!(*p.overlaps.borrow(), ["m.txt"]);
+}
+
+#[test]
+fn acceptance_checks_alone_are_enough_to_skip_the_return() {
+    let p = Project::new();
+    p.shared(&[("m.txt", SEVEN)]);
+    p.task(&[("m.txt", "один\n2\n3\n4\n5\n6\n7\n")]);
+    p.accept("one", "grep -q один m.txt\n");
+    p.shared(&[("m.txt", "1\n2\n3\n4\n5\n6\nсемь\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(*p.overlaps.borrow(), ["m.txt"]);
+}
+
+#[test]
+fn a_failed_check_names_the_overlapping_files_until_the_work_is_merged() {
+    let (p, at) = apart("test -e fixed || { echo сломано; exit 1; }\n");
+    let broken = Flaw::Check { code: Some(1), tail: "сломано".into(), minutes: 20, both: "m.txt".into() };
+    assert_eq!(p.finish(), Err(broken.clone()));
+    let told = words::wake("t-1", &Words::Fix(broken.clone()));
+    assert!(told.contains("сломано") && told.contains("m.txt"), "{told}");
+    // Общая ветка уже влита, и новое слияние совпадений не найдёт: список помнит очередь.
+    p.commit(&at, &[("other.txt", "мимо\n")]);
+    assert_eq!(p.finish(), Err(broken));
+    assert!(p.overlaps.borrow().is_empty());
+    p.commit(&at, &[("fixed", "")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(*p.overlaps.borrow(), ["m.txt"]);
+}
+
+#[test]
+fn a_failed_acceptance_names_the_overlapping_files() {
+    let p = Project::new();
+    p.shared(&[("m.txt", SEVEN)]);
+    p.task(&[("m.txt", "один\n2\n3\n4\n5\n6\n7\n")]);
+    p.accept("seven", "grep -q '^7$' m.txt\n");
+    p.shared(&[("m.txt", "1\n2\n3\n4\n5\n6\nсемь\n")]);
+    let Err(flaw @ Flaw::Accept { .. }) = p.finish() else { panic!() };
+    let told = words::wake("t-1", &Words::Fix(flaw));
+    assert!(told.contains("seven работает") && told.contains("m.txt"), "{told}");
+}
+
+/// Правки строк `ours` и `theirs` (с единицы) в одном файле; проверка проходит всегда.
+fn both_edit(name: &str, body: &str, ours: usize, theirs: usize) -> Result<(), Flaw> {
+    let p = Project::new();
+    p.shared(&[(name, body), (".bdv/check", "true\n")]);
+    let change = |at: usize| {
+        let lines =
+            body.lines().enumerate().map(|(i, l)| if i + 1 == at { format!("{l} // правка") } else { l.into() });
+        lines.map(|l| l + "\n").collect::<String>()
+    };
+    p.task(&[(name, &change(ours))]);
+    p.shared(&[(name, &change(theirs))]);
+    p.finish()
+}
+
+#[test]
+fn near_lines_or_one_function_still_go_to_the_agent() {
+    let same = |name: &str| Err(Flaw::NewCode { files: name.into() });
+    let plain = "1\n2\n3\n4\n5\n6\n7\n8\n";
+    assert_eq!(both_edit("m.txt", plain, 1, 5), same("m.txt"), "между ними три строки");
+    assert_eq!(both_edit("m.txt", plain, 1, 6), Ok(()), "четыре");
+
+    let one = "fn one() {\n    a();\n    b();\n    c();\n    d();\n    e();\n    f();\n}\n";
+    assert_eq!(both_edit("a.rs", one, 2, 7), same("a.rs"));
+    let method = "class A {\n    public void run(int x) {\n        a();\n        b();\n        c();\n        d();\n        e();\n    }\n}\n";
+    assert_eq!(both_edit("A.java", method, 3, 7), same("A.java"));
+    let spawn =
+        "fn one() {\n    a();\n    b();\n    c();\n    d();\n    thread::spawn(move || {\n        e();\n    });\n}\n";
+    assert_eq!(both_edit("a.rs", spawn, 2, 7), same("a.rs"), "замыкание не функция");
+
+    let two = "impl A {\n    fn one(&self) {\n        a();\n        x();\n    }\n\n    fn two(&self) {\n        b();\n    }\n}\n";
+    assert_eq!(both_edit("a.rs", two, 3, 8), Ok(()), "impl — не функция");
+    let py = "class A:\n    def one(self):\n        a()\n        x()\n        y()\n\n    def two(self):\n        b()\n";
+    assert_eq!(both_edit("a.py", py, 3, 8), Ok(()));
+}
+
+#[test]
+fn a_file_both_sides_added_goes_to_the_agent() {
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "true\n")]);
+    p.task(&[("new.txt", "то же\n")]);
+    p.shared(&[("new.txt", "то же\n"), ("b.txt", "чужое\n")]);
+    assert_eq!(p.finish(), Err(Flaw::NewCode { files: "new.txt".into() }));
+}
+
+#[test]
+fn the_review_is_told_which_files_two_tasks_changed() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    let line = "t-1: m.txt".to_owned();
+    let ending = || Ending { overlapped: vec![("один..два".into(), line.clone())], ..p.ending(&["t-1"]) };
+    assert_eq!(ending().run(&p).unwrap(), Whole::Passed);
+    assert_eq!(*p.told_overlaps.borrow(), [vec![line.clone()]]);
+    p.shared(&[("a.txt", "3\n")]);
+    assert_eq!(ending().run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.told_overlaps.borrow()[1], Vec::<String>::new(), "второй раз не показывают");
 }
 
 #[test]
@@ -417,21 +747,30 @@ fn a_check_that_passes_the_second_time_is_flaky_and_the_work_is_merged() {
 #[test]
 fn a_check_that_fails_twice_goes_back_to_the_agent() {
     let (p, done, runs) = failing("FAIL b_test", 1, false);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL b_test".into(), minutes: 20 }), 2));
+    assert_eq!(
+        (done, runs),
+        (Err(Flaw::Check { code: Some(1), tail: "FAIL b_test".into(), minutes: 20, both: String::new() }), 2)
+    );
     assert!(p.flaky.borrow().is_empty());
 }
 
 #[test]
 fn a_failure_that_names_a_file_of_the_task_is_not_flaky() {
     let (p, done, runs) = failing("FAIL /w/shop/a.txt:3", 1, true);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL /w/shop/a.txt:3".into(), minutes: 20 }), 1));
+    assert_eq!(
+        (done, runs),
+        (Err(Flaw::Check { code: Some(1), tail: "FAIL /w/shop/a.txt:3".into(), minutes: 20, both: String::new() }), 1)
+    );
     assert!(p.flaky.borrow().is_empty());
 }
 
 #[test]
 fn a_check_ended_by_a_signal_is_not_repeated() {
     let (p, done, runs) = failing("Killed", 137, true);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20 }), 1));
+    assert_eq!(
+        (done, runs),
+        (Err(Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20, both: String::new() }), 1)
+    );
     assert!(p.flaky.borrow().is_empty());
 }
 
@@ -482,7 +821,7 @@ fn acceptance_tells_a_missing_behaviour_from_a_broken_check() {
     let at = p.task(&[("a.txt", "2\n")]);
     p.accept("discount", "echo 5 > left.txt; echo x >> a.txt; echo нет скидки; exit 1\n");
     p.accept("price", "grep -q 2 a.txt\n");
-    let Err(Flaw::Accept { what }) = p.finish() else { panic!() };
+    let Err(Flaw::Accept { what, .. }) = p.finish() else { panic!() };
     assert_eq!(what, "- discount работает\nнет скидки");
     assert_eq!(p.work().dirty(&at).unwrap(), "", "следов проверки нет");
     p.accept("discount", "no-such-command\n");
@@ -580,8 +919,9 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         sealed: None,
         git: None,
         times: Times::default(),
+        gate: Arc::default(),
     };
-    assert_eq!(finish.run(&p), Ok(()));
+    assert_eq!(finish.run(None, &p), Ok(()));
     assert!(p.main().join("mine.txt").exists(), "папка человека: новый файл может быть его");
 }
 
@@ -1405,6 +1745,7 @@ impl Project {
                     .collect()
             },
             accept_changes: false,
+            overlapped: Vec::new(),
             unseen: false,
             review: Default::default(),
             minutes: 120,
@@ -1768,6 +2109,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
         tasks: &tasks,
         fixes: None,
         accepted: &[],
+        overlapped: &[],
     };
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let claude = bdvr::claude::Claude {
@@ -2389,7 +2731,7 @@ fn a_killed_or_stopped_whole_run_is_not_repeated() {
     let (stop, runs) = (ending.stop.clone(), p.dir.path().join("runs"));
     let halt = std::thread::spawn(move || {
         while fs::read_to_string(&runs).unwrap_or_default().lines().count() < 2 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
         }
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
     });

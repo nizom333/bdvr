@@ -16,6 +16,7 @@ use crate::engine::{
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
+use crate::machine::Strain;
 use crate::model::Issue;
 use crate::pace::{Cause, Limits};
 use crate::rate;
@@ -38,6 +39,10 @@ const SLEPT: SignedDuration = SignedDuration::from_mins(1);
 
 /// Сколько занятая сессия не пишет в журнал, прежде чем сказать об этом.
 const QUIET_TOO_LONG: SignedDuration = SignedDuration::from_mins(30);
+
+/// Перегрузка кончилась, если компьютер свободен столько: около порога нагрузка скачет, и лента повторяла
+/// бы одно и то же.
+const CALM: SignedDuration = SignedDuration::from_mins(10);
 
 /// Сколько ждать проверку безопасности: самая долгая за 20.12.2026 заняла полторы минуты.
 const GUARD_TIME: SignedDuration = SignedDuration::from_mins(5);
@@ -89,7 +94,14 @@ pub trait World {
     /// последняя проверка, если `words` не о ней.
     fn renew(&mut self, issue: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String>;
     /// Начать проверку и слияние готовой работы, не дожидаясь их конца. Уже начатую не повторяет.
-    fn check(&mut self, issue: &Issue, agreed: Vec<String>);
+    /// С `hold` проверяет проект сразу, а вливает только после `merge`.
+    fn check(&mut self, issue: &Issue, agreed: Vec<String>, hold: bool);
+    /// Разрешает вливать; `stirred` — сначала сверить, тот ли код проверен.
+    fn merge(&mut self, issue: &str, stirred: bool);
+    /// Останавливает проверку, которой не разрешили вливать; ответит она через `checked`.
+    fn drop_check(&mut self, issue: &str);
+    /// Изменилась ли работа с тех пор, как её начали проверять.
+    fn changed(&mut self, issue: &str) -> Result<bool>;
     /// Дошёл ли код закрытой задачи до общей ветки.
     fn landed(&mut self, issue: &str) -> Result<bool>;
     /// Проверки, которые закончились с прошлого раза: работа влита, а задача закрыта — или что
@@ -111,7 +123,8 @@ pub trait World {
     fn guarded(&mut self, agent: &Agent) -> Result<bool>;
     /// Идёт ли у сессии команда — по её процессам.
     fn running(&mut self, agent: &Agent) -> Result<bool>;
-    fn overloaded(&mut self) -> bool;
+    /// Чего не хватает компьютеру; `None` — новую сессию он потянет.
+    fn overloaded(&mut self) -> Option<Strain>;
     /// Свободное место в байтах там, где создаётся рабочая копия задачи; `None` — копии не будет
     /// или узнать не вышло.
     fn free_space(&mut self) -> Option<u64>;
@@ -201,6 +214,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         eyes.listen(engine, world)?;
         for (issue, result) in world.checked() {
             eyes.checking.remove(&issue);
+            eyes.held.remove(&issue);
             if result.is_ok() {
                 eyes.read_tasks(world);
             }
@@ -274,6 +288,10 @@ struct Eyes {
     former: HashMap<String, (String, Timestamp)>,
     /// Закончившие ход сессии, чьи коммиты проверяют на безопасность.
     guards: HashMap<String, Guard>,
+    /// Проверки, ждущие разрешения вливать, и последняя запись журнала сессии на их начало.
+    held: HashMap<String, Option<Timestamp>>,
+    /// То же, что `View::changed`.
+    changed: HashSet<String>,
     limits: Limits,
     limits_at: Timestamp,
     /// Когда лимиты в последний раз сняли удачно.
@@ -293,6 +311,11 @@ struct Eyes {
     told: HashSet<String>,
     /// Из-за чего новые задачи ждут сейчас; сказано об этом тоже один раз.
     waits: HashSet<String>,
+    /// Чего не хватает компьютеру.
+    strain: Option<Strain>,
+    /// Когда не хватало в последний раз и сказано ли уже об этом.
+    strained: Option<Timestamp>,
+    strain_told: bool,
     /// Задержки, записанные на доску; `None` — ещё ничего не записано.
     delays: Option<Vec<Delay>>,
     /// Какие задачи уже названы в ленте как ждущие общего файла.
@@ -329,6 +352,8 @@ impl Eyes {
             pulses: HashMap::new(),
             former: world.former(queue.started)?,
             guards: HashMap::new(),
+            held: HashMap::new(),
+            changed: HashSet::new(),
             limits: Limits::default(),
             limits_at: Timestamp::MIN,
             limits_seen: Timestamp::MIN,
@@ -343,6 +368,9 @@ impl Eyes {
             waits: HashSet::new(),
             deaf: false,
             dolt_tried: None,
+            strain: None,
+            strained: None,
+            strain_told: false,
             delays: None,
             clashes: BTreeSet::new(),
             failed: HashMap::new(),
@@ -490,6 +518,23 @@ impl Eyes {
         self.guards = guards;
     }
 
+    /// Не изменил ли агент то, что сейчас проверяют. Пока он молчит, git не спрашивают; не узнали —
+    /// код сверит сама проверка перед слиянием.
+    fn read_changes(&mut self, world: &mut impl World, queue: &Queue) {
+        self.changed.clear();
+        for job in &queue.jobs {
+            let Some(since) = self.held.get(&job.issue) else { continue };
+            let last = job.session.as_ref().and_then(|s| self.pulses.get(s)).map(|p| p.last);
+            if last == *since {
+                continue;
+            }
+            let answer = world.changed(&job.issue);
+            if self.heard(world, "правки агента", answer) == Some(true) {
+                self.changed.insert(job.issue.clone());
+            }
+        }
+    }
+
     /// Спрашивает о командах только тех, кого после сна пора продолжать.
     fn read_calm(&mut self, world: &mut impl World, queue: &Queue) {
         self.calm.clear();
@@ -557,6 +602,7 @@ impl Eyes {
             self.read_agents(world);
             self.read_pulses(world, queue);
             self.read_guards(world, queue);
+            self.read_changes(world, queue);
             self.read_calm(world, queue);
             self.tell_quiet(world, queue);
         }
@@ -661,16 +707,20 @@ impl Eyes {
     fn advance(&mut self, engine: &mut Engine, world: &mut impl World, opt: Options) -> Result<bool> {
         for _ in 0..MAX_DECISIONS {
             let before = engine.queue().clone();
-            let later = self.later(world, &before, opt);
+            let (later, mut delays) = self.later(world, &before, opt);
+            self.strain = world.overloaded();
             let spent = self.spent(world, &before);
             self.read_past(world, &before);
             let mut view = self.view(world, &before, opt, later);
             view.hold |= spent.is_none();
             [view.spent, view.spent_today] = spent.unwrap_or_default();
+            let startable = engine.startable(&view);
             let decision = engine.step(&view);
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
             self.record(world, &before, engine.queue())?;
             self.tell_clashes(world, engine.clashes(&view));
+            self.tell_strain(world, &startable, &mut delays);
+            self.write_delays(world, delays);
             match decision {
                 Decision::Wait | Decision::Paused => return Ok(false),
                 Decision::Finished => return Ok(true),
@@ -706,11 +756,28 @@ impl Eyes {
                     let answer = self.launch(world, &is, |world| world.launch(&is));
                     self.settle(engine, world, &issue, |new| format!("сессия {new} запущена"), answer)?;
                 }
-                Decision::Check { issue, agreed } => {
+                Decision::Check { issue, agreed, hold } => {
                     let Some(is) = self.forest.get(&issue) else { return Ok(false) };
-                    world.say(Some(&issue), "агент закончил: проверяю и вливаю");
+                    world.say(Some(&issue), if hold { words::CHECKS_EARLY } else { words::CHECKS });
                     self.checking.insert(issue.clone());
-                    world.check(is, agreed);
+                    if hold {
+                        let session = engine.queue().job(&issue).and_then(|j| j.session.as_ref());
+                        let last = session.and_then(|s| self.pulses.get(s)).map(|p| p.last);
+                        self.held.insert(issue.clone(), last);
+                    }
+                    world.check(is, agreed, hold);
+                }
+                Decision::Merge { issue, stirred } => {
+                    self.held.remove(&issue);
+                    world.merge(&issue, stirred);
+                }
+                Decision::Drop { issue } => {
+                    self.held.remove(&issue);
+                    self.checking.remove(&issue);
+                    // Причина бывает и другой: задачу закрыли или отложили.
+                    let why = if self.changed.remove(&issue) { words::CHECK_OUTDATED } else { words::CHECK_DROPPED };
+                    world.say(Some(&issue), why);
+                    world.drop_check(&issue);
                 }
                 Decision::Renew { issue, session, words, flaw, context } => {
                     let Some(is) = self.forest.get(&issue).cloned() else { return Ok(false) };
@@ -943,7 +1010,9 @@ impl Eyes {
             let session = job.session.as_deref();
             let state = session.and_then(|s| self.state_of(s));
             let guarded = session.is_some_and(|s| matches!(self.guards.get(s), Some(Guard::Runs(_))));
-            if self.checking.contains(&job.issue) || guarded {
+            // Разбуженный замечанием агент работает, хотя прежнюю проверку ещё не отбросили.
+            let woken = self.held.contains_key(&job.issue) && state == Some(State::Working);
+            if self.checking.contains(&job.issue) && !woken || guarded {
                 phase = Phase::Checks;
             } else if state == Some(State::Waiting) || job.stopped && queue.pause == Some(Pause::Stopped) {
                 phase = Phase::Human;
@@ -978,9 +1047,31 @@ impl Eyes {
         }
     }
 
-    /// Задачи, за которые пока не браться, — с объяснением, один раз на причину. Ждущие готовые
-    /// пишутся на доску задержками.
-    fn later(&mut self, world: &mut impl World, queue: &Queue, opt: Options) -> HashSet<String> {
+    /// Кого держит только перегрузка: каждому задержка, а в ленте одна строка на всю перегрузку.
+    fn tell_strain(&mut self, world: &mut impl World, startable: &[String], delays: &mut Vec<Delay>) {
+        let (Some(strain), now) = (self.strain, world.now()) else { return };
+        // Время идёт и тогда, когда ждать некому: перегрузка от этого не кончилась.
+        if self.strained.replace(now).is_none_or(|at| now.duration_since(at) >= CALM) {
+            self.strain_told = false;
+        }
+        startable.iter().for_each(|id| delay(delays, Reason::Machine { strain }, id));
+        if !startable.is_empty() && !std::mem::replace(&mut self.strain_told, true) {
+            world.say(None, &words::strained(strain));
+        }
+    }
+
+    fn write_delays(&mut self, world: &mut impl World, delays: Vec<Delay>) {
+        if self.delays.as_ref() != Some(&delays) {
+            let written = world.delays(&delays);
+            if self.heard(world, "задержки", written).is_some() {
+                self.delays = Some(delays);
+            }
+        }
+    }
+
+    /// Задачи, за которые пока не браться, — с объяснением, один раз на причину; ждущие готовые — ещё и
+    /// задержками.
+    fn later(&mut self, world: &mut impl World, queue: &Queue, opt: Options) -> (HashSet<String>, Vec<Delay>) {
         let now = world.now();
         let mut later = HashSet::new();
         let mut why = BTreeMap::new();
@@ -1070,13 +1161,7 @@ impl Eyes {
             world.say(issue.as_deref(), text);
         }
         self.waits = why.into_keys().collect();
-        if self.delays.as_ref() != Some(&delays) {
-            let written = world.delays(&delays);
-            if self.heard(world, "задержки", written).is_some() {
-                self.delays = Some(delays);
-            }
-        }
-        later
+        (later, delays)
     }
 
     fn sessions(&self) -> Option<Vec<Session>> {
@@ -1113,7 +1198,7 @@ impl Eyes {
             parallel: opt.parallel,
             ask: opt.ask,
             // Без списка сессий неизвестно, нет ли у задачи уже своей.
-            hold: self.agents.is_none() || world.overloaded(),
+            hold: self.agents.is_none() || self.strain.is_some(),
             later,
             blind: self.agents.is_none(),
             busy: busy.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
@@ -1126,6 +1211,7 @@ impl Eyes {
             grace: world.brief(LAUNCH_GRACE),
             former: self.former.clone(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
+            changed: self.changed.clone(),
             awake: self.awake,
             slept: self.slept,
             calm: self.calm.clone(),

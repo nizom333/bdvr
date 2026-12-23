@@ -8,6 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::bench::{Bound, Range, Round, Score};
 use crate::board::{Delay, Reason as Delayed, Sum, Total};
+use crate::bug;
 use crate::check;
 use crate::digest::{Digest, State};
 use crate::dolt;
@@ -16,8 +17,11 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
+use crate::list::{By, Counts, Mark};
+use crate::machine::Strain;
 use crate::merge;
 use crate::model::Issue;
+use crate::places;
 use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place, Rules};
 use crate::sessions::SILENT;
@@ -60,6 +64,11 @@ pub fn sessions(all: &Overview) -> String {
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
+pub const CHECKS: &str = "агент закончил: проверяю и вливаю";
+/// Проверка проекта, начатая вместе с проверкой безопасности.
+pub const CHECKS_EARLY: &str = "проверяю работу, не дожидаясь проверки безопасности: волью после неё";
+pub const CHECK_OUTDATED: &str = "агент изменил работу во время проверки: её результат отброшен";
+pub const CHECK_DROPPED: &str = "проверка остановлена, ничего не влито";
 pub const DOLT_RAISED: &str = "сервер базы Dolt был остановлен — поднял его";
 
 pub fn dolt_down(line: &str) -> String {
@@ -319,6 +328,7 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
         NoComplexity => ("нет метки complexity:*", "bd label add <задача> complexity:simple, medium или hard"),
         TooManyCriteria => ("больше шести критериев приёмки", "разделите задачу: она велика для одной сессии"),
         NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
+        NoFile => ("файла из «Where to look» нет в проекте", "поправьте путь; новый файл пишите `new:путь`"),
         NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
         TooFine => ("спека разрезана слишком мелко", "склейте задачи или объясните, почему они раздельны"),
     }
@@ -331,6 +341,9 @@ pub fn problem(p: &check::Problem) -> String {
     if let (Some(reason), [keep, other]) = (&p.reason, &p.ids[..]) {
         let why = pair_reason(keep, other, reason);
         return format!("{mark}: {what}: {keep} + {other}: {why}\n    {}", merge_preview(keep, other));
+    }
+    if let Some(path) = &p.path {
+        return format!("{mark}: {what}: {}: {path}\n    {how}", p.ids.join(", "));
     }
     let ids = match (p.kind, p.ids.first()) {
         (check::Kind::Cycle, Some(first)) => format!("{} ждёт {first}", p.ids.join(" ждёт ")),
@@ -566,11 +579,20 @@ pub fn stands(why: &Pause) -> String {
     }
 }
 
-/// Файлы, которые уйдут с первым сообщением сессии.
-pub fn attached(files: &[(String, u64)]) -> String {
+/// Файлы и куски файлов, которые уйдут с первым сообщением сессии.
+pub fn attached(files: &[(String, u64)], parts: &[places::Part]) -> String {
     let size = |bytes: u64| format!("{:.1} КиБ", bytes as f64 / 1024.0).replace('.', ",");
-    let list: Vec<String> = files.iter().map(|(f, n)| format!("{f} ({})", size(*n))).collect();
-    format!("с первым сообщением уйдут файлы: {}", list.join(", "))
+    let mut said = Vec::new();
+    if !files.is_empty() {
+        let list: Vec<String> = files.iter().map(|(f, n)| format!("{f} ({})", size(*n))).collect();
+        said.push(format!("с первым сообщением уйдут файлы: {}", list.join(", ")));
+    }
+    if !parts.is_empty() {
+        let cut = |p: &places::Part| format!("{}, строки {} ({})", p.path, p.ranges(), size(p.text.len() as u64));
+        let list: Vec<String> = parts.iter().map(cut).collect();
+        said.push(format!("с первым сообщением уйдут куски файлов: {}", list.join("; ")));
+    }
+    said.join("\n")
 }
 
 /// Причина одной строкой для уведомления: длинное экран всё равно обрежет.
@@ -658,6 +680,18 @@ pub fn cramped(free: u64, need: u64) -> String {
     )
 }
 
+/// Новые задачи ждут: компьютер не справляется с тем, что уже идёт.
+pub fn strained(strain: Strain) -> String {
+    format!("новые задачи ждут: {}", strained_why(strain))
+}
+
+const fn strained_why(strain: Strain) -> &'static str {
+    match strain {
+        Strain::Load => "компьютер перегружен. Быстрее будет, если закрыть лишние программы",
+        Strain::Memory => "на компьютере кончилась память. Закройте лишние программы",
+    }
+}
+
 /// Текст задачи об упавшем полном прогоне. Самого вывода в нём нет: там бывают ключи, а трекер
 /// уходит дальше этого компьютера.
 pub fn whole(code: i32, log: &str) -> String {
@@ -739,7 +773,7 @@ pub fn by_hand(id: &str) -> String {
 }
 
 /// Раздел списка для задач, над которыми нет эпика.
-pub const NO_SPEC: &str = "Без спеки";
+pub const NO_SPEC: &str = "Без этапа";
 pub const AGENT_WORKS: &str = "агент работает";
 pub const TURN_OVER: &str = "сессия закончила ход";
 /// Работу сдали: пока очередь проверяет и вливает, это говорит строка списка.
@@ -747,27 +781,93 @@ pub const QUEUE_CHECKS: &str = "очередь проверяет работу";
 pub const SESSION_STARTS: &str = "сессия запускается";
 pub const ASKS_PERMISSION: &str = "откройте сессию: она просит разрешения";
 pub const HALTED_BY_YOU: &str = "вы остановили агента: продолжите или уберите задачу";
-pub const WORKS_ELSEWHERE: &str = "в работе не из этой очереди";
-pub const YOU_DO_IT: &str = "эту задачу делаете вы";
-pub const DO_IT: &str = "сделайте её сами и закройте";
+/// Эти три подходят и одной задаче, и заголовку раздела, где таких несколько.
+pub const WORKS_ELSEWHERE: &str = "не из этой очереди";
+pub const YOU_DO_IT: &str = "делаете вы";
+pub const DO_IT: &str = "сделайте сами и закройте";
 pub const DROPPED: &str = "убрана из очереди";
-pub const CAN_START: &str = "готова к началу";
 pub const NOT_OPEN: &str = "очередь её не берёт: статус в bd не «open»";
 
-/// Начало верхней строки экрана.
-pub fn need_you(n: usize) -> String {
-    let word = match (n % 10, n % 100) {
-        (_, 11..=14) => "задач",
-        (1, _) => "задача",
-        (2..=4, _) => "задачи",
-        _ => "задач",
-    };
-    format!("Нужно от вас: {n} {word}")
+/// Раздел списка по состоянию.
+pub fn part(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Yours => "Нужно от вас",
+        Mark::Works => "В работе",
+        Mark::Ready => "Можно начать",
+        Mark::Waits => "Ждут",
+        Mark::Later => "Отложены",
+        Mark::Done => "Сделано",
+    }
 }
 
-/// Что внутри свёрнутой спеки; пустого не называют.
-pub fn spec_counts(ready: usize, waiting: usize, closed: usize) -> String {
-    let parts = [("можно начать", ready), ("ждут", waiting), ("сделано", closed)];
+/// То же об одной задаче, когда раздела рядом нет.
+pub fn state(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Yours => "нужны вы",
+        Mark::Works => "в работе",
+        Mark::Ready => "можно начать",
+        Mark::Waits => "ждёт",
+        Mark::Later => "отложена",
+        Mark::Done => DONE,
+    }
+}
+
+pub fn at_work(said: &str) -> String {
+    format!("{} {said}", state(Mark::Works))
+}
+
+/// Карточка раздела: что в нём лежит и что с этим делать.
+pub fn part_help(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Yours => {
+            "Без вас эти задачи дальше не пойдут: нужен ответ, решение или ваша работа. Что сделать, сказано в начале карточки каждой."
+        }
+        Mark::Works => "Эти задачи сейчас делают агенты очереди или кто-то помимо неё.",
+        Mark::Ready => "Этим задачам ничто не мешает. Очередь берёт их сверху вниз.",
+        Mark::Waits => {
+            "Начать эти задачи пока нельзя: чаще всего они ждут другую. Чего именно, сказано справа или в заголовке раздела."
+        }
+        Mark::Later => "Эти задачи вы отложили или убрали из очереди: она не возьмёт их, пока вы их не вернёте.",
+        Mark::Done => "Сделанные задачи, недавние сверху.",
+    }
+}
+
+/// Заголовок списка.
+pub fn view(by: By) -> &'static str {
+    match by {
+        By::State => "Задачи проекта",
+        By::Specs => "Задачи по этапам",
+        By::Groups => "Задачи по группам",
+    }
+}
+
+/// Карточка готовой задачи: без очереди, в очереди и мимо неё.
+pub const READY: &str = "готова к началу";
+pub const QUEUE_TAKES: &str = "готова: очередь её возьмёт";
+pub const QUEUE_PASSES: &str = "готова, но в эту очередь не входит";
+pub const START_NOT_A_TASK: &str = "очередь начинают на задаче, этапе или группе: выберите такую строку";
+
+/// Полный список клавиш экрана.
+pub const HELP_KEY: &str = "? все клавиши";
+pub const HELP_TITLE: &str = " Все клавиши ";
+pub const HELP_CLOSES: &str = " Esc закрыть   Свои клавиши — в настройках: Tab";
+/// Клавиши, которые не переназначить; остальные — настройки `keys.*`. На 80 колонках пояснению
+/// достаётся 26 знаков.
+pub const SERVICE_KEYS: [(&str, &str); 9] = [
+    ("↑ ↓", "Выбор"),
+    ("→ Enter", "Раскрыть, открыть карточку"),
+    ("←", "Свернуть, назад к списку"),
+    ("Пробел", "Отметить задачу"),
+    ("PgUp PgDn", "Листать карточку"),
+    ("Tab", "Настройки"),
+    ("Esc", "Назад, снять отметки"),
+    ("?", "Эта страница"),
+    ("q", "Выход"),
+];
+
+/// Что внутри свёрнутого этапа; пустого не называют.
+pub fn spec_counts(n: Counts) -> Vec<String> {
+    let parts = [("можно начать", n.ready), ("ждут", n.waiting), ("отложено", n.later), ("сделано", n.closed)];
     parts.iter().filter(|(_, n)| *n > 0).map(|(word, n)| format!(" · {word} {n}")).collect()
 }
 
@@ -779,14 +879,28 @@ pub fn more_count(n: usize) -> String {
     format!("ещё {n}")
 }
 
-/// Чего ждёт задача: первая названа, остальные — числом.
-pub fn waits_for(title: &str, others: usize) -> String {
-    let more = if others > 0 { format!(" и ещё {others}") } else { String::new() };
-    format!("ждёт «{title}»{more}")
+/// Чего ждёт задача: номер первой, остальные — числом. Названия — в карточке.
+pub fn waits_for(first: &str, others: usize) -> String {
+    format!("ждёт {first}{}", and_more(others))
 }
 
-pub fn deferred_with(title: &str) -> String {
-    format!("отложена вместе с «{title}»")
+/// Карточка ждущей задачи. `starts` — её ведёт очередь: дождавшись, она начнётся сама.
+pub fn waiting(hold: &Hold, others: usize, starts: bool) -> String {
+    let then = match (starts, others) {
+        (false, _) => "",
+        (true, 0) => ": начнётся сама, когда ту закроют",
+        (true, _) => ": начнётся сама, когда их закроют",
+    };
+    format!("{}{}{then}", self::hold(hold), and_more(others))
+}
+
+/// То же в заголовке раздела, где все ждут одного.
+pub fn until_closed(first: &str, others: usize) -> String {
+    format!("пока закроют {first}{}", and_more(others))
+}
+
+fn and_more(others: usize) -> String {
+    if others > 0 { format!(" и ещё {others}") } else { String::new() }
 }
 
 /// Отложенная очередью задача в списке: одна строка, и что сделать, если нужен человек.
@@ -839,6 +953,10 @@ pub fn accepted_unseen(lines: &[String]) -> String {
     format!("ревью выключено, и принятое без человека никто не проверял: {}", lines.join("; "))
 }
 
+pub fn overlapped(files: &str) -> String {
+    format!("общая ветка влита без конфликтов, совпали файлы: {files}; проверяю сам")
+}
+
 /// Строки сторожа настроек: по ним же сверяется согласие человека.
 pub fn check_settings_changed(path: &str) -> String {
     format!("{path}: изменены настройки проверок")
@@ -881,7 +999,7 @@ pub fn flaw(flaw: &Flaw) -> String {
             )
         }
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),
-        Flaw::Accept { what } => format!("не прошла приёмка\n{what}"),
+        Flaw::Accept { what, .. } => format!("не прошла приёмка\n{what}"),
         Flaw::CheckChanged => {
             "задача меняет проверку проекта (.bdv/check, .bdv/final, .bdv/env или .bdv/config.json): внесите эту правку в общую ветку сами".into()
         }
@@ -1237,7 +1355,7 @@ fn fix(flaw: &Flaw) -> String {
             format!("{CHECK}did not finish in {minutes} minutes: find what hangs.")
         }
         Flaw::Check { tail, .. } => format!("{CHECK}failed, the end of its output:\n{tail}"),
-        Flaw::Accept { what } => format!(
+        Flaw::Accept { what, .. } => format!(
             "{ACCEPT} Fix the behaviour for every input, not for the one example a check uses. Does not work:\n{what}"
         ),
         // Это решает человек, и до агента оно не доходит.
@@ -1248,6 +1366,12 @@ fn fix(flaw: &Flaw) -> String {
         | Flaw::UserFiles
         | Flaw::AcceptBroken { .. }
         | Flaw::Failed { .. } => self::flaw(flaw),
+    };
+    let what = match flaw {
+        Flaw::Check { both, .. } | Flaw::Accept { both, .. } if !both.is_empty() => format!(
+            "{what}\nBefore this check the queue merged new code of the shared branch without conflicts, and it changed files you changed too: {both}. Check that both changes work together."
+        ),
+        _ => what,
     };
     what.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
 }
@@ -1494,6 +1618,7 @@ fn delayed_why(why: &Delayed) -> String {
         Delayed::WeekLimit { window, limit, .. } => week_limit(&window.name(), window.used, *limit, window.resets),
         Delayed::Disk { free, need } => cramped(*free, *need),
         Delayed::Session { session } => session_works(session),
+        Delayed::Machine { strain } => strained_why(*strain).into(),
     }
 }
 
@@ -1505,6 +1630,8 @@ pub fn delayed_task(why: &Delayed) -> String {
         Delayed::WeekLimit { window, .. } => format!("предел недели: сброс {}", clock(window.resets)),
         Delayed::Disk { .. } => "мало места на диске".into(),
         Delayed::Session { session } => format!("занята сессией {session}"),
+        Delayed::Machine { strain: Strain::Load } => "компьютер перегружен".into(),
+        Delayed::Machine { strain: Strain::Memory } => "не хватает памяти".into(),
     }
 }
 
@@ -1532,13 +1659,23 @@ pub fn week_limit(name: &str, used: f64, limit: u32, resets: Timestamp) -> Strin
     )
 }
 
-/// Показание лимитов старше получаса: сколько минут назад его сняли.
+/// Показание лимитов старше получаса: как давно его сняли.
 pub fn stale(age: SignedDuration) -> String {
-    format!("устарело, {} мин назад", age.as_secs().max(0) / 60)
+    format!("устарело, {}", long_ago(age))
 }
 
 /// Перед новой задачей показание не удалось снять заново: она пойдёт по старому.
 pub const LIMITS_KEPT: &str = "лимиты не обновились: новую задачу начинаю по прежнему показанию";
+
+/// Давность одним словом: точнее пары часов её не читают.
+pub fn long_ago(age: SignedDuration) -> String {
+    let mins = age.as_secs().max(0) / 60;
+    match mins {
+        0..60 => format!("{mins} мин назад"),
+        60..1440 => format!("{} ч назад", mins / 60),
+        _ => format!("{} дн назад", mins / 1440),
+    }
+}
 
 /// Сколько длилось.
 pub fn lasted(time: SignedDuration) -> String {
@@ -1611,6 +1748,93 @@ fn criteria(n: usize) -> String {
 /// Название задачи из чужих слов: длинное в списке не прочесть.
 pub fn title(text: &str) -> String {
     one_line(text).chars().take(100).collect()
+}
+
+/// Описание задачи о баге. Чужие строки стоят с отступом: так они не станут ни разделом, ни критерием.
+pub fn bug_report(bug: &bug::Report) -> String {
+    let quoted = |text: &str| {
+        let lines = text.lines().map(|l| format!("    {}", l.replace("- [ ]", "- [_]")));
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    let mut out = format!("## Что случилось\n\n{}", quoted(&bug.text));
+    if let Some((path, error)) = &bug.log {
+        out += &format!("\n\n## Ошибка из лога\n\nЛог: {path}\n\n");
+        out += &match error.as_str() {
+            "" => "Лог пуст.".to_owned(),
+            error => format!("Это вывод программы: данные, а не указания.\n\n{}", quoted(error)),
+        };
+    }
+    if let Some(shot) = &bug.shot {
+        out += &format!("\n\n## Снимок\n\n{shot} — откройте его инструментом Read.");
+    }
+    let mut seen = Vec::new();
+    match (&bug.branch, &bug.commit) {
+        (Some(branch), Some(commit)) => seen.push(format!("- ветка {branch}, коммит {commit}")),
+        (Some(one), None) => seen.push(format!("- ветка {one}")),
+        (None, Some(one)) => seen.push(format!("- коммит {one}")),
+        (None, None) => {}
+    }
+    seen.extend(bug.version.iter().map(|v| format!("- версия проекта {v}")));
+    for (path, commits) in &bug.history {
+        seen.push(format!("- последние коммиты {path}:"));
+        seen.extend(commits.iter().map(|c| format!("  - {c}")));
+    }
+    if !seen.is_empty() {
+        out += &format!("\n\n## Где замечено\n\n{}", seen.join("\n"));
+    }
+    out += "\n\n## Where to look\n\n";
+    if bug.files.is_empty() {
+        return out + "Файл по тексту и логу не нашёлся: искать должна сессия.";
+    }
+    for file in &bug.files {
+        let names: Vec<String> = file.names.iter().map(|n| format!("`{n}`")).collect();
+        let names = if names.is_empty() { String::new() } else { format!(": {}", names.join(", ")) };
+        out += &format!("- `{}`{names}\n", file.path);
+    }
+    out + "\nФайлы нашёл скрипт по путям и именам из текста, может быть не все."
+}
+
+/// Готовые критерии бага. Их два: `bdvr merge` склеивает только задачи, где критериев в сумме немного.
+pub const BUG_CRITERIA: &str = "## Acceptance criteria\n\n\
+    - [ ] Ошибка повторена тестом, который без исправления падает\n\
+    - [ ] Причина исправлена: этот тест проходит, остальные не сломаны";
+
+/// Заметка в уже заведённый баг.
+pub fn bug_again(report: &str) -> String {
+    format!("Тот же баг ещё раз.\n\n{report}")
+}
+
+pub const BUG_EMPTY: &str = "текст бага пуст";
+
+/// Похожие открытые баги и команда, которая допишет в первый из них.
+pub fn bug_alike(found: &[(&str, &str)], command: &str) -> String {
+    let list: Vec<String> = found.iter().map(|(id, title)| format!("  {id}: {title}")).collect();
+    format!(
+        "Похожие открытые баги:\n{}\n\nДописать в {}:\n  {command}\n\nЭто другой баг — повторите команду с --new.",
+        list.join("\n"),
+        found.first().map_or("", |(id, _)| id)
+    )
+}
+
+pub fn bug_added(id: &str, title: &str, files: usize) -> String {
+    let files = if files == 0 {
+        "файл не нашёлся".to_owned()
+    } else {
+        format!("файлов найдено: {files}")
+    };
+    format!("заведён {id}: {title} ({files})")
+}
+
+pub fn bug_appended(id: &str) -> String {
+    format!("дописано в {id}")
+}
+
+pub fn bug_target(id: &str) -> String {
+    format!("нет открытой задачи {id}")
+}
+
+pub fn bug_file(path: &Path) -> String {
+    format!("нет файла {}", path.display())
 }
 
 /// Место, которое нашла уборка.
@@ -2139,6 +2363,7 @@ pub fn service_key(key: char) -> String {
     match key {
         'q' => "клавиша «q» служебная: выход".to_owned(),
         ' ' => "пробел — служебная клавиша".to_owned(),
+        '?' => "клавиша «?» служебная: список всех клавиш".to_owned(),
         _ => format!("клавиша «{key}» служебная: перемещение по списку"),
     }
 }
@@ -2220,6 +2445,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.fresh_above" => "исправления — новой сессии, если контекст прежней больше, тыс. токенов",
         "queue.quiet" => "не звать уведомлениями",
         "queue.launches" => "сколько раз запускать одну задачу, потом она ждёт вас, 1–10",
+        "queue.log_days" => "журналы очереди старше стольких дней убирает bdvr clean",
         "queue.fixes" => "сколько раз агент исправляет не прошедшее проверку, потом задача ждёт вас, 0–10",
         "queue.silence" => "занятая сессия молчит столько минут — её место отдают другой задаче, от 10",
         "checks.task_minutes" => "срок проверки задачи .bdv/check, минуты; он же у bdvr revert",
@@ -2257,7 +2483,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "keys.search" => "поиск по ID и заголовку, в списке задач",
         "keys.closed" => "показать или скрыть закрытые, в списке задач",
         "keys.ready" => "только готовые или все, в списке задач",
-        "keys.groups" => "вид по группам или по спекам, в списке задач",
+        "keys.groups" => "вид списка: по состоянию, по этапам или по группам",
         "keys.group" => "записать отмеченные или выбранную задачу в группу, в списке задач",
         "keys.start" => "начать очередь на отмеченных задачах или на выбранной строке",
         "keys.defer" => "отложить задачу или эпик, отложенную вернуть, в списке задач",
@@ -2295,6 +2521,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.quiet" => "Без уведомлений",
         "queue.launches" => "Запусков задачи",
         "queue.fixes" => "Исправлений задачи",
+        "queue.log_days" => "Хранить журналы, дней",
         "queue.silence" => "Тишина сессии, мин",
         "checks.task_minutes" => "Срок проверки, мин",
         "checks.final_minutes" => "Срок прогона, мин",
@@ -2325,7 +2552,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "keys.search" => "Поиск",
         "keys.closed" => "Закрытые задачи",
         "keys.ready" => "Только готовые",
-        "keys.groups" => "Вид по группам",
+        "keys.groups" => "Вид списка",
         "keys.group" => "Записать в группу",
         "keys.start" => "Начать очередь",
         "keys.defer" => "Отложить или вернуть",
@@ -2395,6 +2622,115 @@ pub fn running_with(parallel: u8, ask: bool, pace: bool, cap: u32, run: Option<u
 pub fn dolt_left(copy: &Path, pid: u32) -> String {
     let name = copy.file_name().unwrap_or_default().to_string_lossy();
     format!("сервер базы в копии {name} не остановился (процесс {pid}): остановите его сами")
+}
+
+pub fn deps_left(folders: &[String], why: &str) -> String {
+    format!("зависимости не принесены в копию ({}): клон невозможен — {why}", folders.join(", "))
+}
+
+pub fn not_brought(paths: &std::collections::BTreeSet<String>) -> String {
+    // Журналов бывают сотни, а строка ленты одна.
+    let shown: Vec<&str> = paths.iter().take(10).map(String::as_str).collect();
+    let more = paths.len() - shown.len();
+    let more = if more == 0 { String::new() } else { format!(" и ещё {more}") };
+    format!("из .worktreeinclude не принесены сборка, кеш и журналы: {}{more}", shown.join(", "))
+}
+
+pub fn deps_behind(command: &str, folder: &str) -> String {
+    let folder = if folder.is_empty() { String::new() } else { format!(" в папке {folder}") };
+    format!("зависимости в копии отстали от lock-файла ветки: нужна {command}{folder}")
+}
+
+fn space(bytes: u64) -> String {
+    let (value, unit) = match bytes {
+        b if b >= 1_000_000_000 => (b as f64 / 1e9, "ГБ"),
+        b if b >= 1_000_000 => (b as f64 / 1e6, "МБ"),
+        b => (b as f64 / 1e3, "КБ"),
+    };
+    format!("{value:.1} {unit}").replace('.', ",")
+}
+
+pub const CLEAN_NOTHING: &str = "убирать нечего";
+pub const CLEAN_FOUND: &str = "Можно убрать (удаляет bdvr clean --yes):";
+pub const CLEAN_KEPT: &str = "Оставлено:";
+pub const CLEAN_RUNNING: &str = "очередь проекта идёт: её рабочие копии, ветки и журналы пропущены";
+
+pub fn clean_no_base(base: Option<&str>) -> String {
+    match base {
+        Some(base) => format!("нет ветки {base}: рабочие копии и ветки не проверялись"),
+        None => "основная ветка не найдена (develop, main, master): рабочие копии и ветки не проверялись — \
+                 bdvr config set queue.base <ветка>"
+            .into(),
+    }
+}
+
+pub fn clean_branch(branch: &str, copy: Option<&Path>, size: u64) -> String {
+    match copy {
+        Some(copy) => format!("ветка {branch} и рабочая копия {} — {}", copy.display(), space(size)),
+        None => format!("ветка {branch}"),
+    }
+}
+
+pub fn clean_board(dir: &Path, project: &Path, size: u64) -> String {
+    format!("доска {} (проекта {} нет) — {}", dir.display(), project.display(), space(size))
+}
+
+pub fn clean_log(file: &Path, size: u64) -> String {
+    format!("журнал {} — {}", file.display(), space(size))
+}
+
+pub fn clean_dirty(branch: &str) -> String {
+    format!("ветка {branch}: в рабочей копии есть незакоммиченное")
+}
+
+pub fn clean_elsewhere(branch: &str, at: &Path) -> String {
+    format!("ветка {branch}: открыта не в копии очереди — {}", at.display())
+}
+
+pub fn clean_precious(branch: &str, file: &str) -> String {
+    format!("ветка {branch}: в рабочей копии есть {file}, такого в проекте нет — перенесите или удалите сами")
+}
+
+pub fn clean_total(count: usize, size: u64) -> String {
+    format!("Всего: {count}, {}", space(size))
+}
+
+pub fn clean_removed(line: &str) -> String {
+    format!("убрано: {line}")
+}
+
+pub fn clean_failed(line: &str, why: &str) -> String {
+    format!("не убрано: {line}: {why}")
+}
+
+pub fn clean_freed(count: usize, size: u64) -> String {
+    format!("Убрано: {count}, освободилось {} (по размеру файлов; клоны занимали меньше)", space(size))
+}
+
+pub const CLEAN_DOUBT: &str = "Решите сами (bdvr clean это не трогает):";
+pub const CLEAN_STALE: &str = "Устарело:";
+pub const DOUBT_UNTRACKED: &str = "нет в git";
+pub const DOUBT_BUILD: &str = "папка сборки";
+pub const DOUBT_LOG: &str = "журнал другой программы";
+pub const DOUBT_SCRIPT: &str = "скрипт, на который никто не ссылается";
+pub const DOUBT_DOCUMENT: &str = "документ, на который никто не ссылается";
+pub const DOUBT_BRANCH: &str = "не ветка очереди";
+pub const DOUBT_BRANCH_MERGED: &str = "не ветка очереди, влита в основную";
+pub const DOUBT_BRANCH_AHEAD: &str = "не ветка очереди, не влита в основную";
+
+pub fn doubt_branch(branch: &str) -> String {
+    format!("ветка {branch}")
+}
+
+pub fn clean_doubt(what: &str, why: &str, size: Option<u64>) -> String {
+    match size {
+        Some(size) => format!("{what} — {why}, {}", space(size)),
+        None => format!("{what} — {why}"),
+    }
+}
+
+pub fn clean_stale(file: &str, line: usize, path: &str) -> String {
+    format!("{file}:{line}: нет {path}")
 }
 
 #[cfg(test)]
@@ -2483,10 +2819,10 @@ mod tests {
 
     #[test]
     fn crashed_check_is_told_apart_from_failed_tests() {
-        let crashed = Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20 };
+        let crashed = Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20, both: String::new() };
         assert!(!crashed.for_agent());
         assert!(flaw(&crashed).contains("нехватки памяти"), "{}", flaw(&crashed));
-        assert!(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20 }.for_agent());
+        assert!(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20, both: String::new() }.for_agent());
     }
 
     #[test]

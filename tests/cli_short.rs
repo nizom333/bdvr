@@ -1,0 +1,662 @@
+//! Настоящая программа, команды без очереди: config, accept, merge, group, check и другие.
+
+mod common;
+
+use common::*;
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use bdvr::board::Board;
+use bdvr::engine::Queue;
+use bdvr::forest::Target;
+use jiff::Timestamp;
+
+#[test]
+fn places_are_shared_and_freed_with_their_holder() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("places");
+    fs::create_dir_all(&dir).unwrap();
+    let first = free_place(&dir, 2).unwrap();
+    let _second = free_place(&dir, 2).unwrap();
+    assert!(free_place(&dir, 2).is_none(), "третьего места нет");
+    drop(first);
+    // Соседний поток теста между fork и exec на миг держит копию замка.
+    let since = Instant::now();
+    while free_place(&dir, 2).is_none() {
+        assert!(since.elapsed() < Duration::from_secs(5), "брошенное место снова свободно");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Код выхода 2 заставил бы сессию продолжать.
+#[test]
+fn the_stop_hook_never_keeps_the_session_going() {
+    let s = Stand::new("stop_hook_garbage");
+    let out = s.command(&["hook", "stop", "board"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+#[test]
+fn acceptance_checks_are_kept_by_bdvr_and_old_ones_come_over() {
+    let s = Stand::new("accept");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let state = s.root.join("home/.local/state");
+    // Проверка, записанная прежде `bdv accept add`: та же папка задачи в каталоге bdv.
+    let old = bdvr::accept::dir(&state.join("bdv/accept"), &project, "shop-1");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("check-1.sh"), "# what: старое поведение\nexit 1\n").unwrap();
+    let list = text(&s.run(&["accept", "list", "shop-1"]));
+    assert!(list.contains("check-1  старое поведение") && list.contains("bdvr/accept"), "{list}");
+
+    let script = s.root.join("check.sh");
+    let add = |body: &str| {
+        fs::write(&script, body).unwrap();
+        s.run(&["accept", "add", "shop-1", "--what", "поле есть", "--file", script.to_str().unwrap()])
+    };
+    let saved = add("echo 'нет поля total'\nexit 1\n");
+    assert!(saved.status.success() && text(&saved).contains("saved check-2"), "{}", text(&saved));
+    assert!(text(&saved).contains("нет поля total"), "автор видит, отчего она упала: {}", text(&saved));
+    let proves = add("exit 0\n");
+    assert!(proves.status.code() == Some(1) && text(&proves).contains("proves nothing"), "{}", text(&proves));
+    let broken = add("echo 'команда не найдена'\nexit 2\n");
+    assert!(broken.status.code() == Some(1) && text(&broken).contains("exit code 2"), "{}", text(&broken));
+    assert!(text(&broken).contains("команда не найдена"), "{}", text(&broken));
+
+    let run = s.run(&["accept", "run", "1"]);
+    assert_eq!(run.status.code(), Some(3), "{}", text(&run));
+    assert!(text(&run).contains("failed: 2 of 2") && text(&run).contains("- поле есть"), "{}", text(&run));
+
+    // Переписанная мимо add не запускается, и в списке это видно.
+    let own = bdvr::accept::dir(&state.join("bdvr/accept"), &project, "shop-1").join("check-1.sh");
+    fs::write(own, "# what: старое поведение\nexit 0\n").unwrap();
+    let list = text(&s.run(&["accept", "list", "shop-1"]));
+    assert!(list.contains("старое поведение  — изменена") && !list.contains("поле есть  —"), "{list}");
+    let run = s.run(&["accept", "run", "shop-1"]);
+    assert_eq!(run.status.code(), Some(4), "{}", text(&run));
+    assert!(text(&run).contains("check-1: проверка изменена после записи"), "{}", text(&run));
+    // Настройка папки тут не поможет: не чинить и перезапускать, а спросить человека.
+    let said = text(&run);
+    assert!(said.contains("QUESTION:") && !said.contains("set it up and run again"), "{said}");
+    assert!(text(&s.run(&["accept", "rm", "shop-1", "check-1"])).contains("removed: 1"));
+    assert!(text(&s.run(&["accept", "rm", "shop-1"])).contains("removed: 1"));
+    let run = s.run(&["accept", "run", "shop-1"]);
+    assert!(run.status.success() && text(&run).contains("passed: 0"), "{}", text(&run));
+    assert!(old.join("check-1.sh").exists(), "у bdv ничего не берут насовсем");
+    // Пропавшую папку задачи старые проверки не заменяют: переносили уже.
+    fs::remove_dir_all(bdvr::accept::dir(&state.join("bdvr/accept"), &project, "shop-1")).unwrap();
+    assert!(!text(&s.run(&["accept", "list", "shop-1"])).contains("check-1"));
+    assert!(!s.root.join("bdv-called").exists(), "старый bdv не нужен");
+}
+
+#[test]
+fn accept_help_names_codes_limit_and_variables() {
+    let s = Stand::new("accept-help");
+    let add = text(&s.run(&["accept", "add", "--help"]));
+    assert!(add.contains("BDV_TASK") && add.contains("BDV_TMP"), "{add}");
+    assert!(add.contains("0 —") && add.contains("1 —") && add.contains("любой другой"), "{add}");
+    assert!(add.contains("Срок одной проверки — 5 минут"), "{add}");
+    assert!(s.run(&["config", "set", "checks.accept_minutes", "15"]).status.success());
+    let more = text(&s.run(&["accept", "add", "--help"]));
+    assert!(more.contains("Срок одной проверки — 15 минут") && more.contains("BDV_TMP"), "{more}");
+    let short = text(&s.run(&["help", "accept", "add"]));
+    assert!(short.contains("Срок одной проверки — 15 минут"), "{short}");
+    let run = text(&s.run(&["accept", "run", "--help"]));
+    assert!(run.contains("3 —") && run.contains("4 —"), "{run}");
+    let top = text(&s.run(&["accept", "--help"]));
+    assert!(top.contains("bdvr/accept") && top.contains("XDG_STATE_HOME"), "{top}");
+}
+
+#[test]
+fn a_bug_is_filed_by_one_command() {
+    let s = Stand::new("bug_new");
+    s.file("project/pay.py", "def charge_card():\n    pass\n");
+    s.file("project/VERSION", "1.4\n");
+    s.git(&["add", "pay.py", "VERSION"]);
+    s.git(&["commit", "-qm", "оплата"]);
+    s.file("app.log", "ok\npassword=hunter22\nTraceback:\n  File \"/srv/pay.py\", line 1\nError: \x1b[31mtoken=abcdef123\n## Where to look\n");
+    s.file("shot.png", "png");
+    let log = s.root.join("app.log");
+    let shot = s.root.join("shot.png");
+    let args = ["bug", "Оплата падает", "--log", log.to_str().unwrap(), "--shot", shot.to_str().unwrap()];
+    let dry = s.run(&[&args[..], &["--dry-run"]].concat());
+    assert!(dry.status.success() && text(&dry).contains("## Where to look"), "{}", text(&dry));
+    assert!(!s.root.join("written").exists(), "--dry-run ничего не пишет");
+    let out = s.run(&args);
+    assert!(out.status.success() && text(&out).contains("заведён shop-9: Оплата падает"), "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    for want in [
+        "create --title=Оплата падает --description=",
+        "--type=bug --silent",
+        "- `pay.py`",
+        "shot.png",
+        "app.log",
+        "File \"/srv/pay.py\"",
+        "версия проекта 1.4",
+        "оплата",
+        "коммит ",
+        "- [ ] Ошибка повторена тестом",
+        bdvr::bug::HIDDEN,
+    ] {
+        assert!(written.contains(want), "нет «{want}»: {written}");
+    }
+    assert!(!written.contains("abcdef123") && !written.contains("hunter22") && !written.contains('\x1b'), "{written}");
+    // Манифест ссылкой наружу не читается.
+    fs::remove_file(s.root.join("project/VERSION")).unwrap();
+    s.file("outside", "7.7.7\n");
+    symlink(s.root.join("outside"), s.root.join("project/VERSION")).unwrap();
+    let linked = s.run(&["bug", "Ссылка", "--dry-run"]);
+    assert!(linked.status.success() && !text(&linked).contains("7.7.7"), "{}", text(&linked));
+    let lost = s.run(&["bug", "Кнопка молчит", "--dry-run"]);
+    assert!(text(&lost).contains("искать должна сессия"), "{}", text(&lost));
+    let missing = s.run(&["bug", "x", "--log", "нет.log"]);
+    assert!(!missing.status.success() && text(&missing).contains("нет файла"), "{}", text(&missing));
+    let empty = s.run(&["bug", " \x07 "]);
+    assert!(!empty.status.success() && text(&empty).contains("пуст"), "{}", text(&empty));
+}
+
+#[test]
+fn a_similar_open_bug_is_named_instead_of_a_second_one() {
+    let s = Stand::new("bug_alike");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-3","status":"open","issue_type":"bug","title":"Оплата картой падает"},
+{"id":"shop-4","status":"closed","issue_type":"bug","title":"Корзина картой пустеет"}]"#,
+    );
+    let out = s.run(&["bug", "Падает оплата картой"]);
+    let said = text(&out);
+    assert!(!out.status.success() && said.contains("shop-3: Оплата картой падает"), "{said}");
+    assert!(said.contains("bdvr bug --to 'shop-3' -- 'Падает оплата картой'") && said.contains("--new"), "{said}");
+    assert!(!s.root.join("written").exists());
+    let to = s.run(&["bug", "--to", "shop-3", "--", "Падает оплата картой"]);
+    assert!(to.status.success(), "{}", text(&to));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.starts_with("update shop-3 --append-notes Тот же баг ещё раз."), "{written}");
+    let closed = s.run(&["bug", "--to", "shop-4", "x"]);
+    assert!(!closed.status.success() && text(&closed).contains("нет открытой"), "{}", text(&closed));
+    let new = s.run(&["bug", "Падает оплата картой", "--new"]);
+    assert!(new.status.success() && text(&new).contains("заведён"), "{}", text(&new));
+}
+
+#[test]
+fn spec_gets_a_readable_id_without_overwriting_a_task() {
+    let s = Stand::new("spec");
+    let out = s.run(&["spec", "Оплата", "--name", "pay", "--body-file", "-"]);
+    assert_eq!(text(&out).trim(), "shop-pay", "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.contains("create --type=epic --title=Оплата --silent --body-file -"), "{written}");
+    assert!(written.contains("rename shop-9 shop-pay"), "сначала обычный ID, потом имя: {written}");
+    let taken = s.run(&["spec", "Схема", "--name", "1"]);
+    assert!(!taken.status.success() && text(&taken).contains("не годится"), "{}", text(&taken));
+    let own = s.run(&["spec", "Схема", "--id", "shop-1"]);
+    assert!(!own.status.success() && text(&own).contains("--id"), "{}", text(&own));
+}
+
+#[test]
+fn check_says_what_the_tasks_lack_and_changes_nothing() {
+    let s = Stand::new("check");
+    // Стенд без эпика, сложности и «Where to look»: это предупреждения, код 0.
+    let out = s.run(&["check", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let said = text(&out);
+    assert!(said.contains("предупреждение: нет метки complexity:*: shop-1, shop-2"), "{said}");
+    assert!(said.ends_with("ошибок нет\n"), "{said}");
+
+    // Мимо `file`: он дописал бы критерии.
+    let tasks = r#"[{"id":"shop-1","status":"deferred","title":"Схема"}]"#;
+    fs::write(s.root.join("tasks.json"), tasks).unwrap();
+    let out = s.run(&["check", "--all", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    let first = &json["problems"][0];
+    assert_eq!((&first["kind"], &first["level"]), (&"no-criteria".into(), &"error".into()), "{json}");
+    assert_eq!(first["ids"], serde_json::json!(["shop-1"]));
+    assert_eq!(json["problems"][1]["level"], "warning", "{json}");
+
+    for bad in [
+        &["check"][..],
+        &["check", "--all", "--group", "rel"],
+        &["check", "--group", "nope"],
+        &["check", "--epic", "nope"],
+    ] {
+        let out = s.run(bad);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}: {}", text(&out));
+    }
+    assert!(!s.root.join("written").exists(), "проверка только читает");
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn check_warns_about_pairs_to_merge_except_those_the_queue_has_taken() {
+    let s = Stand::new("check-pairs");
+    // `shop-2` ждёт только `shop-1`: такую пару предлагает `bdvr merge`.
+    let out = s.run(&["check", "--all"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let said = text(&out);
+    let warned = "предупреждение: спека разрезана слишком мелко: shop-1 + shop-2: shop-2 ждёт только shop-1\n    \
+                  bdvr merge shop-1 shop-2 --dry-run\n";
+    assert!(said.contains(warned) && said.ends_with("ошибок нет\n"), "{said}");
+    let json: serde_json::Value = serde_json::from_slice(&s.run(&["check", "--all", "--json"]).stdout).unwrap();
+    let pair = json["problems"].as_array().unwrap().iter().find(|p| p["kind"] == "too-fine").unwrap();
+    assert_eq!((&pair["level"], &pair["ids"]), (&"warning".into(), &serde_json::json!(["shop-1", "shop-2"])), "{json}");
+    assert_eq!(pair["reason"], "shop-2 ждёт только shop-1", "{json}");
+    assert_eq!(pair["command"], "bdvr merge shop-1 shop-2 --dry-run", "{json}");
+    assert!(!s.root.join("written").exists(), "проверка только читает");
+
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::UNIX_EPOCH);
+    queue
+        .jobs
+        .push(serde_json::from_value(serde_json::json!({"issue": "shop-2", "since": Timestamp::UNIX_EPOCH})).unwrap());
+    board.save(&queue).unwrap();
+    let out = s.run(&["check", "--all"]);
+    assert!(!text(&out).contains("слишком мелко"), "{}", text(&out));
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn screen_needs_a_terminal() {
+    let s = Stand::new("no_terminal");
+    let out = s.run(&[]);
+    assert!(!out.status.success() && text(&out).contains("bdvr status"), "{}", text(&out));
+}
+
+#[test]
+fn a_digest_without_a_queue_says_so() {
+    let s = Stand::new("digest");
+    let out = s.run(&["digest"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out).contains("очереди сейчас нет") && text(&out).contains("ничего не было"), "{}", text(&out));
+    assert_eq!(s.run(&["digest", "--since", "вчера"]).status.code(), Some(1));
+}
+
+#[test]
+fn config_shows_and_changes_the_file_of_the_person() {
+    use std::os::unix::fs::symlink;
+    let s = Stand::new("config");
+    let file = s.root.join("home/.config/bdvr/config.json");
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let refused = |args: &[&str], said: &str| {
+        let was = fs::read_to_string(&file).ok();
+        let out = s.run(args);
+        assert!(!out.status.success() && text(&out).contains(said), "{args:?}: {}", text(&out));
+        assert_eq!(fs::read_to_string(&file).ok(), was, "{args:?}");
+    };
+
+    let all = ok(&["config"]);
+    let line = |all: &str, key: &str| {
+        let found = all.lines().find(|l| l.contains(key)).unwrap_or_else(|| panic!("{key}: {all}"));
+        found.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert!(all.starts_with("Очередь\n"), "{all}");
+    assert!(line(&all, "queue.parallel").starts_with("queue.parallel 1 умолчание "), "{all}");
+    assert!(line(&all, "queue.ask").starts_with("queue.ask нет умолчание "), "{all}");
+    assert!(line(&all, "queue.cap").starts_with("queue.cap 40 умолчание "), "{all}");
+    refused(&["config", "set", "queue.parallel", "4"], "от 1 до 3");
+    refused(&["config", "set", "queue.cap", "-5"], "целое число долларов");
+    refused(&["config", "set", "queue.speed", "1"], "queue.parallel, queue.ask, queue.cap");
+    refused(&["config", "queue.speed"], "нет настройки");
+    ok(&["config", "unset", "queue.cap"]);
+    assert!(!file.exists(), "убирать было нечего");
+
+    refused(&["config", "set", "keys.drop", "p"], "клавиша «p» занята: «Пауза очереди» (keys.pause)");
+    refused(&["config", "set", "keys.drop", "q"], "выход");
+    refused(&["config", "set", "keys.drop", "d", "--project"], "только в вашем файле");
+    ok(&["config", "set", "keys.drop", "d"]);
+    ok(&["config", "set", "keys.pause", "x"]);
+    refused(&["config", "unset", "keys.drop"], "клавиша «x» занята");
+    ok(&["config", "unset", "keys.pause"]);
+    ok(&["config", "unset", "keys.drop"]);
+
+    ok(&["config", "set", "queue.parallel", "2"]);
+    ok(&["config", "set", "queue.ask", "да"]);
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(mode(file.parent().unwrap()), 0o700);
+    let one = ok(&["config", "queue.parallel"]);
+    assert_eq!(one.lines().count(), 1, "{one}");
+    assert!(line(&one, "queue.parallel").starts_with("queue.parallel 2 все проекты "), "{one}");
+    ok(&["config", "unset", "queue.parallel"]);
+    assert!(line(&ok(&["config", "queue.parallel"]), "queue").starts_with("queue.parallel 1 умолчание "));
+
+    s.file("home/.config/bdvr/config.json", r#"{"queue":{"parallel":7,"cap":15},"mine":{"a":1}}"#);
+    let out = s.run(&["config"]);
+    let warned = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success() && warned.contains("queue.parallel") && warned.contains("mine.a"), "{warned}");
+    let all = String::from_utf8(out.stdout).unwrap();
+    assert!(line(&all, "queue.parallel").starts_with("queue.parallel 1 умолчание "), "{all}");
+    assert!(line(&all, "queue.cap").starts_with("queue.cap 15 все проекты "), "{all}");
+    ok(&["config", "set", "queue.ask", "нет"]);
+    assert!(fs::read_to_string(&file).unwrap().contains(r#""mine""#));
+
+    s.file("home/.config/bdvr/config.json", "{ cap: 15");
+    assert!(text(&s.run(&["config"])).contains("не JSON"));
+    refused(&["config", "set", "queue.cap", "20"], "не JSON");
+
+    // Файл из своих dotfiles остаётся ссылкой, а $XDG_CONFIG_HOME переносит его целиком.
+    fs::remove_file(&file).unwrap();
+    s.file("dotfiles.json", "{}");
+    symlink(s.root.join("dotfiles.json"), &file).unwrap();
+    ok(&["config", "set", "queue.cap", "20"]);
+    assert!(fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+    assert!(fs::read_to_string(s.root.join("dotfiles.json")).unwrap().contains("20"));
+    let out =
+        s.command(&["config", "set", "queue.cap", "25"]).env("XDG_CONFIG_HOME", s.root.join("xdg")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(fs::read_to_string(s.root.join("xdg/bdvr/config.json")).unwrap().contains("25"));
+}
+
+#[test]
+fn status_lists_every_session_of_the_project_and_tasks_without_one() {
+    let s = Stand::new("sessions");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"in_progress","title":"Схема"},{"id":"shop-2","status":"in_progress","title":"API"},
+{"id":"shop-3","status":"open","title":"Отчёт"}]"#,
+    );
+    // Рабочая копия задачи лежит вне папки проекта.
+    s.git(&["worktree", "add", "-q", "../copy"]);
+    let at = |dir: &str| s.root.join(dir).display().to_string();
+    let (project, copy, other) = (at("project"), at("copy"), at("home"));
+    let agent = |id: &str, name: &str, cwd: &str, rest: &str| {
+        format!(r#"{{"id":"{id}","sessionId":"{id}-full","kind":"background","name":"{name}","cwd":"{cwd}",{rest}}}"#)
+    };
+    let agents = [
+        agent("done1", "shop-2 API", &project, r#""status":"idle","state":"working""#),
+        agent("busy1", "shop-1 Схема", &copy, r#""pid":1,"state":"working""#),
+        agent("mute1", r"раз\u001bбор", &project, r#""pid":1,"state":"working""#),
+        agent("back1", "shop-3 Отчёт", &project, r#""pid":1,"state":"done""#),
+        agent("asks1", "вопрос", &project, r#""pid":1,"state":"blocked","waitingFor":"input needed""#),
+        agent("alien", "shop-2 чужой проект", &other, r#""pid":1,"state":"working""#),
+        format!(
+            r#"{{"sessionId":"term0000-long","kind":"interactive","name":"сама","cwd":"{project}","pid":1,"status":"idle"}}"#
+        ),
+    ];
+    s.file("agents.json", &format!("[{}]", agents.join(",")));
+    let journals = s.root.join("home/.claude/projects/p");
+    fs::create_dir_all(&journals).unwrap();
+    let journal = |id: &str, body: String| fs::write(journals.join(format!("{id}-full.jsonl")), body).unwrap();
+    let said = |at: Timestamp| {
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{at}\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"иду\"}}]}}}}\n"
+        )
+    };
+    let now = Timestamp::now();
+    let old = now - jiff::SignedDuration::from_mins(20);
+    journal("busy1", said(now));
+    journal("mute1", said(old));
+    let started = format!(
+        "{{\"type\":\"user\",\"timestamp\":\"{old}\",\"toolUseResult\":{{\"backgroundTaskId\":\"b1\"}},\"message\":{{\"content\":[]}}}}\n"
+    );
+    let ended = format!("{{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"{old}\"}}\n");
+    journal("back1", said(old) + &started + &ended);
+    // Так `claude agents` часами называет закончившую [замер 22.12.2026]: верить надо журналу.
+    journal("done1", said(old) + &ended);
+
+    let out = s.run(&["status", "--sessions"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let lines: Vec<String> = text(&out).lines().map(str::to_owned).collect();
+    assert_eq!(
+        lines,
+        [
+            "asks1  —  ждёт вас  вопрос",
+            "mute1  —  молчит  разбор",
+            "busy1  shop-1  работает  shop-1 Схема",
+            "back1  shop-3  ждёт свою команду  shop-3 Отчёт",
+            "done1  shop-2  закончила  shop-2 API",
+            "term0000  —  закончила  сама",
+            "в работе без сессии: shop-2",
+        ]
+    );
+
+    let json: serde_json::Value = serde_json::from_slice(&s.run(&["status", "--sessions", "--json"]).stdout).unwrap();
+    assert_eq!(json["sessions"][0]["state"], "waits_for_user", "{json}");
+    assert_eq!(json["sessions"][3]["state"], "waits_for_command", "{json}");
+    assert_eq!(json["sessions"][2]["issue"], "shop-1", "{json}");
+    assert_eq!(json["without_session"], serde_json::json!(["shop-2"]), "{json}");
+
+    // Конец фоновой команды пришёл уведомлением: сессия больше ничего не ждёт.
+    let notice = format!(
+        "{{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"{old}\",\"content\":\"<task-notification>\\n<task-id>b1</task-id>\\n<status>completed</status>\"}}\n"
+    );
+    journal("back1", said(old) + &started + &ended + &notice);
+    assert!(text(&s.run(&["status", "--sessions"])).contains("back1  shop-3  закончила"));
+
+    s.file("null", "");
+    let out = text(&s.run(&["status", "--sessions"]));
+    assert!(out.contains("не прочитался") && !out.contains("сессий в проекте нет"), "{out}");
+    s.file("empty", "");
+    let json: serde_json::Value = serde_json::from_slice(&s.run(&["status", "--sessions", "--json"]).stdout).unwrap();
+    assert!(json["sessions"].is_null() && json["error"].is_string(), "{json}");
+
+    assert!(text(&s.run(&["status"])).contains("очереди нет"));
+    s.file("agents.json", "[]");
+    let out = text(&s.run(&["status", "--sessions"]));
+    assert!(out.contains("сессий в проекте нет") && out.contains("в работе без сессии: shop-1, shop-2"), "{out}");
+}
+
+#[test]
+fn group_lists_closed_count_and_the_next_task() {
+    let s = Stand::new("group_list");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["group:rel"],
+ "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]},
+{"id":"shop-3","status":"closed","title":"Старое","labels":["group:api"]}]"#,
+    );
+    let out = text(&s.run(&["group"]));
+    assert!(out.contains("rel: закрыто 0 из 2, следующая shop-1"), "{out}");
+    assert!(out.contains("api: закрыто 1 из 1, следующей нет"), "{out}");
+    let json = text(&s.run(&["group", "--json"]));
+    assert!(json.contains("\"name\": \"rel\"") && json.contains("\"next\": \"shop-1\""), "{json}");
+    assert!(json.contains("\"closed\": 1") && json.contains("\"total\": 1"), "{json}");
+}
+
+#[test]
+fn group_with_no_groups_says_how_to_make_one() {
+    let s = Stand::new("group_none");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["complexity:simple"]}]"#);
+    let out = text(&s.run(&["group"]));
+    assert!(out.contains("групп нет") && out.contains("bdvr group add"), "{out}");
+    assert!(text(&s.run(&["group", "--json"])).trim() == "[]", "{out}");
+}
+
+#[test]
+fn group_add_takes_short_numbers_and_an_unknown_task_changes_nothing() {
+    let s = Stand::new("group_add");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["complexity:simple"]}]"#,
+    );
+    let refused = s.run(&["group", "add", "api", "2", "nope-5"]);
+    assert!(!refused.status.success() && text(&refused).contains("нет задачи nope-5"), "{}", text(&refused));
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(!tasks.contains("group:api"), "{tasks}");
+
+    let added = text(&s.run(&["group", "add", "api", "2"]));
+    assert!(added.contains("группа api создана") && added.contains("shop-2 в группе api"), "{added}");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(tasks.contains(r#""labels":["group:api","complexity:simple"]"#), "{tasks}");
+
+    let again = text(&s.run(&["group", "add", "api", "2"]));
+    assert!(!again.contains("создана"), "{again}");
+    assert!(text(&s.run(&["group"])).contains("api: закрыто 0 из 1, следующая shop-2"));
+}
+
+#[test]
+fn group_name_with_space_or_comma_is_refused() {
+    let s = Stand::new("group_name");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["complexity:simple"]}]"#);
+    for name in ["два слова", "rel,api", ""] {
+        let out = s.run(&["group", "add", name, "1"]);
+        assert!(!out.status.success() && text(&out).contains("не годится"), "{name}: {}", text(&out));
+    }
+    assert!(!fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("group:"));
+}
+
+#[test]
+fn group_remove_takes_tasks_out_and_keeps_them() {
+    let s = Stand::new("group_remove");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["complexity:simple","group:rel"]}]"#,
+    );
+    let out = text(&s.run(&["group", "remove", "rel", "2", "1"]));
+    assert!(out.contains("shop-2 снят с группы rel") && out.contains("shop-1 снят с группы rel"), "{out}");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(!tasks.contains("group:rel") && tasks.contains(r#""shop-1""#) && tasks.contains(r#""shop-2""#), "{tasks}");
+    let gone = text(&s.run(&["group", "remove", "rel", "1"]));
+    assert!(gone.contains("нет группы rel"), "{gone}");
+}
+
+#[test]
+fn group_remove_of_a_task_outside_the_group_is_skipped() {
+    let s = Stand::new("group_skip");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["complexity:simple"]}]"#,
+    );
+    let out = text(&s.run(&["group", "remove", "rel", "2"]));
+    assert!(out.contains("shop-2 не в группе rel: пропущена"), "{out}");
+    assert!(!out.contains("снят с группы"), "{out}");
+}
+
+#[test]
+fn group_delete_names_the_count_and_keeps_the_tasks() {
+    let s = Stand::new("group_delete");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"closed","title":"API","labels":["complexity:simple","group:rel"]}]"#,
+    );
+    let out = text(&s.run(&["group", "delete", "rel"]));
+    assert!(out.contains("в группе rel задач: 2") && out.contains("сами задачи остаются"), "{out}");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(!tasks.contains("group:rel") && tasks.contains(r#""id":"shop-1""#), "{tasks}");
+    assert!(text(&s.run(&["group"])).contains("групп нет"));
+    assert!(text(&s.run(&["group", "delete", "rel"])).contains("нет группы rel"));
+}
+
+#[test]
+fn merge_names_pairs_shows_changes_and_survives_a_broken_bd() {
+    let s = Stand::new("merge");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","description":"Первое","labels":["complexity:simple"]},
+{"id":"shop-2","status":"open","title":"API","description":"Второе","labels":["complexity:medium"],
+ "dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]}]"#,
+    );
+    let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+    let pairs = text(&s.run(&["merge"]));
+    assert!(pairs.contains("shop-2 ждёт только shop-1") && pairs.contains("bdvr merge shop-1 shop-2"), "{pairs}");
+
+    let dry = text(&s.run(&["merge", "1", "2", "--dry-run"]));
+    assert!(dry.contains("Второе") && dry.contains("shop-2 закрывается как дубль shop-1"), "{dry}");
+    assert_eq!(written(), "");
+
+    s.file("broke", "");
+    let failed = s.run(&["merge", "1", "2"]);
+    assert!(!failed.status.success() && text(&failed).contains("database is locked"), "{}", text(&failed));
+    // Текст уже у главной, а вторая ещё открыта.
+    let first = written();
+    assert!(first.contains("update shop-1 --description=Первое") && first.contains("Второе"), "{first}");
+    assert!(first.contains("--add-label complexity:medium --remove-label complexity:simple"), "{first}");
+    assert!(first.contains("dep remove shop-2 shop-1") && !first.contains("duplicate"), "{first}");
+    // Открытая и ничего не ждущая задача досталась бы идущей очереди: сначала она откладывается.
+    assert!(first.find("defer shop-2").unwrap() < first.find("dep remove").unwrap(), "{first}");
+    assert!(text(&failed).contains("задачи отложены"), "{}", text(&failed));
+
+    let done = s.run(&["merge", "1", "2"]);
+    assert!(done.status.success(), "{}", text(&done));
+    assert!(written().contains("duplicate shop-2 --of shop-1\n"), "{}", written());
+}
+
+/// Отказ, пока задачи только прячутся: главная остаётся у очереди, а повтор возможен.
+#[test]
+fn a_merge_that_did_not_begin_leaves_the_main_task_to_the_queue() {
+    for (name, refuse) in [("source", "defer shop-2"), ("main", "update shop-1 --status deferred")] {
+        let s = Stand::new(&format!("merge_not_begun_{name}"));
+        s.file(
+            "tasks.json",
+            r#"[{"id":"shop-1","status":"open","title":"Схема","description":"Первое","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","description":"Второе","labels":["group:rel"]}]"#,
+        );
+        s.file("refuse", refuse);
+        let failed = s.run(&["merge", "1", "2"]);
+        assert!(!failed.status.success() && text(&failed).contains("bd undefer shop-2"), "{}", text(&failed));
+        let tasks = || fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        assert!(tasks().contains(r#""id":"shop-1","status":"open""#), "{name}: {}", tasks());
+        assert!(!tasks().contains("merging:"), "{name}: {}", tasks());
+
+        let done = s.run(&["merge", "1", "2"]);
+        assert!(done.status.success(), "{name}: {}", text(&done));
+        assert!(!tasks().contains("merging:"), "{name}: {}", tasks());
+    }
+}
+
+/// Проект в подпапке репозитория остаётся собой и из рабочей копии: у него своя база и доска.
+#[test]
+fn status_sessions_keeps_a_project_in_a_subfolder() {
+    let s = Stand::new("sessions_subfolder");
+    fs::create_dir_all(s.root.join("project/apps/web/.beads")).unwrap();
+    s.file("project/apps/web/.beads/keep", "");
+    fs::create_dir_all(s.root.join("project/apps/web/.bdv")).unwrap();
+    s.file("project/apps/web/.bdv/env", "STAND\n");
+    s.git(&["add", "apps"]);
+    s.git(&["commit", "-qm", "подпроект"]);
+    s.git(&["worktree", "add", "-q", "../copy"]);
+    let agent = |id: &str, cwd: &str| {
+        let cwd = s.root.join(cwd).display().to_string();
+        format!(r#"{{"id":"{id}","sessionId":"{id}-full","kind":"background","name":"{id}","cwd":"{cwd}","pid":1}}"#)
+    };
+    s.file("agents.json", &format!("[{},{}]", agent("inside1", "project/apps/web"), agent("above1", "project")));
+    for dir in ["project/apps/web", "copy/apps/web"] {
+        let out = s.command(&["status", "--sessions"]).current_dir(s.root.join(dir)).output().unwrap();
+        let said = text(&out);
+        assert!(out.status.success() && said.contains("inside1") && !said.contains("above1"), "{dir}: {said}");
+    }
+}
+
+#[test]
+fn merge_moves_acceptance_checks_to_the_main_task() {
+    let s = Stand::new("merge_checks");
+    for id in ["shop-1", "shop-2"] {
+        let script = format!("test -e {id}.txt\n");
+        s.file("check.sh", &script);
+        let added = s.run(&["accept", "add", id, "--what", id, "--file", "../check.sh"]);
+        assert!(added.status.success(), "{}", text(&added));
+    }
+    let dry = text(&s.run(&["merge", "shop-1", "shop-2", "--dry-run"]));
+    assert!(dry.contains("проверки переходят к shop-1: 1"), "{dry}");
+    assert!(text(&s.run(&["accept", "list", "shop-2"])).contains("check-1"));
+
+    let done = s.run(&["merge", "shop-1", "shop-2"]);
+    assert!(done.status.success(), "{}", text(&done));
+    let main = text(&s.run(&["accept", "list", "shop-1"]));
+    assert!(main.contains("check-1") && main.contains("check-1-2") && main.contains("shop-2"), "{main}");
+    let gone = text(&s.run(&["accept", "list", "shop-2"]));
+    assert!(!gone.contains("check-1"), "{gone}");
+
+    s.file(
+        "tasks.json",
+        &fs::read_to_string(s.root.join("tasks.json")).unwrap().replace(
+            r#""id":"shop-1","status":"open""#,
+            r###""description":"## Из задачи shop-2: API","id":"shop-1","status":"open""###,
+        ),
+    );
+    let again = text(&s.run(&["merge", "shop-1", "shop-2"]));
+    assert!(again.contains("всё уже объединено"), "{again}");
+}

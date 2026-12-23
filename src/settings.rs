@@ -88,6 +88,9 @@ pub const CAP: u32 = 40;
 /// Потолок ловит сбившуюся с пути, а не просто большую.
 pub const CAP_TOKENS: u32 = 20;
 
+/// Сколько дней `bdvr clean` не трогает журналы очереди. Число выбрано, не измерено.
+pub const LOG_DAYS: u32 = 30;
+
 /// Свободное место для рабочей копии задачи, ГБ.
 pub const MIN_FREE: u32 = 5;
 /// Сколько процентов недельного лимита тратить: решение владельца 22.12.2026 (bdvr-limits.1).
@@ -279,6 +282,13 @@ pub const TABLE: &[Entry] = &[
         section: Section::Queue,
         kind: Kind::Int { min: 10, max: u32::MAX },
         default: Value::Int(engine::SILENCE_MINUTES),
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.log_days",
+        section: Section::Queue,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(LOG_DAYS),
         only_stronger: false,
     },
     Entry {

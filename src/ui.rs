@@ -25,7 +25,9 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 
-use crate::{LIMITS, drop_task, plain, start_in_background};
+use crate::app::commands::drop_task;
+use crate::app::queue::start_in_background;
+use crate::app::{LIMITS, plain};
 
 /// Как часто перерисовывать; клавиша будит сразу.
 const FRAME: Duration = Duration::from_millis(500);
@@ -48,7 +50,11 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
         marks: None,
     };
     let shot = Shared::default();
-    see(&shot).tabs = tab::command(env, None, project, "").is_some();
+    {
+        let mut s = see(&shot);
+        s.tabs = tab::command(env, None, project, "").is_some();
+        s.project = project.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    }
     watch_board(Arc::clone(&shot), Board::open(root, project)?, claude.clone());
     let tasks = Tasks { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
     watch_world(Arc::clone(&shot), claude.clone(), tasks);

@@ -19,7 +19,7 @@ check: ## Перед коммитом: формат, линтер, все тес
 		&& echo "ok: формат, линтер, тесты ($$(grep -c '\.\.\. ok$$' $(LOG)) тестов, части: $(PARTS))" \
 		|| { echo "провал, лог: $(LOG)"; grep -n -E '^(error|warning)|FAILED|panicked|^Diff in' $(LOG) | head -20; exit 1; }
 
-test: ## Тесты одной части: make test T=engine (имя файла из tests/)
+test: ## Одна часть: make test T=engine (имя из tests/; программа: cli — с очередью, cli_short — без)
 	@test -n "$(T)" || { echo "назовите часть: make test T=engine"; exit 2; }
 	@mkdir -p target
 	@cargo test --offline --test $(T) > $(LOG) 2>&1 \

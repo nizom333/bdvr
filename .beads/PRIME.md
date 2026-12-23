@@ -1,0 +1,1 @@
+Tasks live in beads: `bd show <id>`, `bd ready`, `bd search <words>`, `bd create --title=… --description=…`, `bd comments add <id> -f <file>`, `bd close <id>`. Do not use `bd edit`: it opens an editor. In a session started by the bdvr queue its rule decides how to finish: the queue closes the task, not the session.

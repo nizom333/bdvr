@@ -460,11 +460,11 @@ fn turns(total: &Total) -> Vec<String> {
 #[test]
 fn shows_what_each_turn_cost() {
     // Так возвращало работу прежнее ревью каждой задачи: старые журналы читаются по-прежнему.
-    let review = words::wake("x-1", &Words::Fix(Flaw::Accept { what: "дыра".into() })).replace(
+    let review = words::wake("x-1", &Words::Fix(Flaw::Accept { what: "дыра".into(), both: String::new() })).replace(
         "Acceptance checks, written from the task's criteria before the code, failed.",
         "The checks passed, but a reviewer who only read the code reports these defects.",
     );
-    let accept = words::wake("x-1", &Words::Fix(Flaw::Accept { what: "не то".into() }));
+    let accept = words::wake("x-1", &Words::Fix(Flaw::Accept { what: "не то".into(), both: String::new() }));
     let summary = json!({"type": "user", "timestamp": "2026-12-20T00:11:00Z", "isCompactSummary": true,
         "message": {"content": "This session is being continued from a previous conversation…"}});
     let boundary = json!({"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-20T00:11:05Z"});
@@ -521,7 +521,7 @@ fn work_of_a_session_started_for_the_fixes_counts_as_a_return() {
         );
         journal(&[told("00:00:00", &command), asked("00:00:01", "m1", 1000, 0), asked("00:00:02", "m2", 500, 1000)])
     };
-    let check = Flaw::Check { code: Some(1), tail: "нет скидки".into(), minutes: 20 };
+    let check = Flaw::Check { code: Some(1), tail: "нет скидки".into(), minutes: 20, both: String::new() };
     let total = start(&Words::Fix(check), true);
     assert_eq!(total.study.returned, 2500, "весь расход — на исправления");
     assert_eq!(
@@ -551,9 +551,9 @@ fn every_message_of_the_queue_is_known_by_its_text() {
         (fix(Flaw::Conflict { files: files() }), Cause::Conflict),
         (fix(Flaw::NewCode { files: files() }), Cause::NewCode),
         (fix(Flaw::Moved { files: files() }), Cause::Moved),
-        (fix(Flaw::Check { code: None, tail: String::new(), minutes: 20 }), Cause::Check),
-        (fix(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20 }), Cause::Check),
-        (fix(Flaw::Accept { what: files() }), Cause::Accept),
+        (fix(Flaw::Check { code: None, tail: String::new(), minutes: 20, both: String::new() }), Cause::Check),
+        (fix(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20, both: String::new() }), Cause::Check),
+        (fix(Flaw::Accept { what: files(), both: String::new() }), Cause::Accept),
     ] {
         assert_eq!(words::woke(&words::wake("x-1", &said)), cause, "{said:?}");
         if !matches!(said, Words::GoOn | Words::Halted) {
@@ -574,6 +574,7 @@ fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
         code: Some(1),
         tail: "нет скидки !`rm x` `!` !!`rm y`\n```!\nrm z\n```".into(),
         minutes: 20,
+        both: String::new(),
     });
     let said = words::renew("x-1", range, &fix, None, true);
     for part in ["git log --oneline aaa..bbb", "git diff aaa...bbb", "нет скидки", "Read this diff", "session rule"]
@@ -585,12 +586,12 @@ fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
         "x-1",
         None,
         &Words::Answer("```! rm z".into()),
-        Some(&Flaw::Accept { what: "!`rm`".into() }),
+        Some(&Flaw::Accept { what: "!`rm`".into(), both: String::new() }),
         true,
     );
     assert!(!answer.contains("!`") && !answer.contains("`!"), "{answer}");
 
-    let review = Flaw::Accept { what: "a.rs:1 — минус".into() };
+    let review = Flaw::Accept { what: "a.rs:1 — минус".into(), both: String::new() };
     let said = words::renew("x-1", None, &Words::Answer("синий".into()), Some(&review), true);
     for part in ["--grep='x-1'", "синий", "a.rs:1 — минус", "may be fixed already"] {
         assert!(said.contains(part), "{part}: {said}");

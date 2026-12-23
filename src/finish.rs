@@ -2,7 +2,7 @@
 //! Модель здесь не нужна, поэтому агенту возвращается только то, что он должен исправить.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use crate::accept::{self, Answer, Prints};
 use crate::board::Flaky;
 use crate::ending::SCRIPT;
 use crate::environ;
+use crate::gate::Gate;
 use crate::guard;
 use crate::proc::{self, Cmd};
 use crate::review::{Blind, Finding, Look, Place, Seen};
@@ -107,10 +108,16 @@ pub enum Flaw {
         /// Срок, в который её ждали: называется, когда она в него не уложилась.
         #[serde(default = "usual_minutes")]
         minutes: u32,
+        /// Файлы, которые меняли и задача, и влитый перед проверкой код общей ветки.
+        #[serde(default)]
+        both: String,
     },
     /// Нет поведения, которое обещает задача.
     Accept {
         what: String,
+        /// Как у `Check`.
+        #[serde(default)]
+        both: String,
     },
     /// Задача меняет проверку проекта: проверяемый не правит проверку себе.
     CheckChanged,
@@ -141,6 +148,14 @@ pub enum Flaw {
 }
 
 impl Flaw {
+    /// Дописывает к непрошедшей проверке совпавшие файлы: агент их не проверял.
+    fn over(mut self, files: &str) -> Self {
+        if let Self::Check { both, .. } | Self::Accept { both, .. } = &mut self {
+            *both = files.to_owned();
+        }
+        self
+    }
+
     /// Исправит ли это агент; остальное решает человек.
     pub fn for_agent(&self) -> bool {
         // Код выше 128 — проверку оборвал сигнал: память, сбой, kill. Кода агента это не судит.
@@ -167,11 +182,15 @@ impl From<anyhow::Error> for Flaw {
 }
 
 const SHOWN: &str = "settings.json";
+/// Совпавшие файлы, которые очередь проверяет сама: повторное слияние их уже не найдёт, а они
+/// нужны и агенту после провала, и ревью.
+const OVERLAP: &str = "overlap";
 
 /// Задача закрыта. Откроют снова — это будет другая работа: согласия на настройки
 /// спрашиваются заново. `logs` — папка проверок задачи.
 pub fn forget(logs: &Path) {
     let _ = fs::remove_file(logs.join(SHOWN));
+    let _ = fs::remove_file(logs.join(OVERLAP));
 }
 
 /// Что именно проверяли: дерево кода и содержимое файла команды. Прошедшее второй раз не запускают.
@@ -220,8 +239,25 @@ pub trait Outside {
     fn accepted(&self, _lines: &[String], _at: &str) -> Result<()> {
         Ok(())
     }
+    /// Эти файлы меняли и задача, и общая ветка, а слитое проверила только очередь: ревью всей
+    /// работы посмотрит, не противоречат ли правки друг другу. `at` — диапазон коммитов задачи.
+    fn overlapped(&self, _files: &str, _at: &str) -> Result<()> {
+        Ok(())
+    }
     /// Эти места в `range` человека просят прочесть.
     fn look(&self, _places: &[Place], _range: Range) {}
+}
+
+/// Чем кончилась проверка, начатая до разрешения вливать.
+pub struct Ahead(Result<Judged, Flaw>);
+
+/// Код, прошедший проверку проекта.
+struct Judged {
+    tips: Tips,
+    /// Файлы, совпавшие с общей веткой.
+    overlap: String,
+    /// Что принято без человека.
+    accepted: Vec<String>,
 }
 
 /// Строка, ждущая человека, и может ли её принять очередь (`Cut::free`).
@@ -248,13 +284,17 @@ pub struct Finish {
     /// Хуки и настройки git, с которыми согласился человек (`work::git_prints`), одни на проект.
     pub git: Option<Prints>,
     pub times: Times,
+    /// Закрыта — проверить проект сейчас, а остальное, когда разрешат.
+    pub gate: Arc<Gate>,
 }
 
 impl Finish {
     /// Доводит работу до закрытой задачи. Повтор после сбоя безопасен: влитое вливается снова
     /// без следа.
-    pub fn run(&self, out: &dyn Outside) -> Result<(), Flaw> {
-        fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))?;
+    /// `ahead` — что проверено, пока ждали разрешения вливать.
+    pub fn run(&self, ahead: Option<Ahead>, out: &dyn Outside) -> Result<(), Flaw> {
+        let stirred = self.gate.wait().ok_or_else(dropped)?;
+        self.logs_ready()?;
         // До первой команды git: настройки репозитория решают, что ещё она выполнит.
         let now = self.untouched(out)?;
         let Some(work) = &self.work else {
@@ -262,7 +302,8 @@ impl Finish {
             return Ok(out.close(&self.issue)?);
         };
         let work = &Work { agreed: now.map(Arc::new), ..work.clone() };
-        self.merge(work, out)?;
+        let early = ahead.map_or(Ok(None), |a| self.still(work, a, stirred, out))?;
+        self.merge(work, early, out)?;
         out.close(&self.issue)?;
         forget(&self.logs);
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
@@ -277,32 +318,92 @@ impl Finish {
         Ok(())
     }
 
-    fn merge(&self, work: &Work, out: &dyn Outside) -> Result<(), Flaw> {
+    fn logs_ready(&self) -> Result<()> {
+        fs::create_dir_all(&self.logs).with_context(|| format!("не создать {}", self.logs.display()))
+    }
+
+    /// Есть ли что проверять, не дожидаясь разрешения: приёмочные проверки ждут его всегда.
+    pub fn starts_early(&self) -> bool {
+        let script = |w: &Work| w.find(&w.tip()?, CHECK);
+        self.work.as_ref().is_some_and(|w| script(w).is_ok_and(|s| s.is_some()))
+    }
+
+    /// Проверяет проект, пока вливать ещё нельзя. Ответ — для `run`: провал ждёт разрешения вместе
+    /// с успехом, потому что его причину агент мог уже исправить.
+    pub fn ahead(&self, out: &dyn Outside) -> Option<Ahead> {
+        let work = self.work.as_ref().filter(|_| self.gate.is_shut())?;
+        let judge = || {
+            self.logs_ready()?;
+            let now = self.untouched(out)?;
+            self.judge(&Work { agreed: now.map(Arc::new), ..work.clone() }, out)
+        };
+        Some(Ahead(judge()))
+    }
+
+    /// Годится ли проверенное заранее. `None` — проверять с начала: агент за это время изменил
+    /// работу, или общая ветка ушла вперёд.
+    fn still(&self, work: &Work, ahead: Ahead, stirred: bool, out: &dyn Outside) -> Result<Option<Judged>, Flaw> {
+        let judged = ahead.0;
+        // До кода проверка не дошла: терять нечего.
+        let Some(seen) = self.gate.seen() else { return Ok(None) };
+        let tips = work.tips(&self.issue)?;
+        let old = match &judged {
+            // Агент мог и убрать лишнее, не сделав коммита.
+            Err(Flaw::Uncommitted { .. } | Flaw::Conflict { .. }) => stirred,
+            _ if stirred => work.moved(&self.issue, &seen)?,
+            // Не разбуженная сессия файлов не меняла: их оставила сама проверка, и скажет об этом `Moved`.
+            _ => tips.task != seen,
+        };
+        if old {
+            if let Err(Flaw::NewCode { files }) = &judged {
+                // Влито, и второй раз слияние об этих файлах не скажет: пусть о них знает ревью.
+                self.keep_overlap(files.split(", "))?;
+            }
+            out.say(words::CHECK_OUTDATED);
+            return Ok(None);
+        }
+        Ok(Some(judged?).filter(|j| j.tips.into == tips.into))
+    }
+
+    /// Всё, что решается по коду работы, вместе с проверкой проекта.
+    fn judge(&self, work: &Work, out: &dyn Outside) -> Result<Judged, Flaw> {
+        let settled = work.settle(&self.issue);
+        // И после отказа: слияние двигает ветку раньше, чем возвращает работу.
+        self.gate.saw(&work.tips(&self.issue)?.task);
+        let (tips, both) = settled?;
+        let overlap = self.overlap(work, &tips, &both, out)?;
+        let (cut, accepted) = self.unagreed(work, &tips)?;
+        if !cut.is_empty() {
+            let (tests, free): (Vec<_>, Vec<_>) = cut.into_iter().unzip();
+            return Err(Flaw::TestsCut { tests, free: free.iter().all(|f| *f) });
+        }
+        let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
+        // Список переменных и настройки проекта — тоже часть проверок: своей строкой задача
+        // выдала бы себе токен или выключила бы их.
+        for file in [SCRIPT, environ::FILE, settings::PROJECT] {
+            if work.shared_file(&tips, file)?.is_err() {
+                return Err(Flaw::CheckChanged);
+            }
+        }
+        // Настройки читаются с диска, а не из git: `.BDV/config.json` ляжет в ту же папку.
+        if work.touches(&tips, settings::PROJECT)? {
+            return Err(Flaw::CheckChanged);
+        }
+        if let Some(script) = check {
+            self.check(work, &script, &tips, &work.dir(&self.issue), out).map_err(|f| f.over(&overlap))?;
+        }
+        Ok(Judged { tips, overlap, accepted })
+    }
+
+    fn merge(&self, work: &Work, mut early: Option<Judged>, out: &dyn Outside) -> Result<(), Flaw> {
         let copy = work.dir(&self.issue);
         let mut told = Vec::new();
         for _ in 0..RACES {
-            let tips = work.settle(&self.issue)?;
-            let (cut, accepted) = self.unagreed(work, &tips)?;
-            if !cut.is_empty() {
-                let (tests, free): (Vec<_>, Vec<_>) = cut.into_iter().unzip();
-                return Err(Flaw::TestsCut { tests, free: free.iter().all(|f| *f) });
-            }
-            let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
-            // Список переменных и настройки проекта — тоже часть проверок: своей строкой задача
-            // выдала бы себе токен или выключила бы их.
-            for file in [SCRIPT, environ::FILE, settings::PROJECT] {
-                if work.shared_file(&tips, file)?.is_err() {
-                    return Err(Flaw::CheckChanged);
-                }
-            }
-            // Настройки читаются с диска, а не из git: `.BDV/config.json` ляжет в ту же папку.
-            if work.touches(&tips, settings::PROJECT)? {
-                return Err(Flaw::CheckChanged);
-            }
-            if let Some(script) = check {
-                self.check(work, &script, &tips, &copy, out)?;
-            }
-            self.accept(&copy, Some(work), out)?;
+            let judged = early.take().map_or_else(|| self.judge(work, out), Ok)?;
+            let Judged { tips, overlap, accepted } = judged;
+            // Только с разрешения: приёмка убирает за собой правки в копии, а с ними убрала бы и
+            // начатое проснувшимся агентом.
+            self.accept(&copy, Some(work), out).map_err(|f| f.over(&overlap))?;
             // Проверки выполняют код задачи: он мог дотянуться до хуков уже после сверки.
             self.untouched(out)?;
             // Проверки шли минуты: вливается только то, что они видели.
@@ -316,6 +417,9 @@ impl Finish {
                 out.accepted(&fresh, &format!("{}..{}", tips.into, tips.task))?;
                 fresh.iter().for_each(|line| out.say(&words::accepted_change(line)));
                 told.extend(fresh);
+            }
+            if !overlap.is_empty() {
+                out.overlapped(&overlap, &format!("{}..{}", tips.into, tips.task))?;
             }
             let before = tips.into.clone();
             let seen = RefCell::new(None);
@@ -338,6 +442,32 @@ impl Finish {
             }
         }
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
+    }
+
+    /// Все файлы этой задачи, совпавшие с общей веткой; `both` — из слияния, что прошло сейчас.
+    /// Без проверок в очереди их проверит только агент.
+    fn overlap(&self, work: &Work, tips: &Tips, both: &[String], out: &dyn Outside) -> Result<String, Flaw> {
+        let file = self.logs.join(OVERLAP);
+        let kept = fs::read_to_string(&file).unwrap_or_default();
+        let mut all: BTreeSet<&str> = kept.lines().collect();
+        if !both.is_empty() {
+            let checked = !matches!(work.shared_file(tips, CHECK)?, Ok(None))
+                || !accept::list(&self.accept, &self.project, &self.issue)?.is_empty();
+            if !checked {
+                return Err(Flaw::NewCode { files: both.join(", ") });
+            }
+            out.say(&words::overlapped(&both.join(", ")));
+            all.extend(both.iter().map(String::as_str));
+            self.keep_overlap(both.iter().map(String::as_str))?;
+        }
+        Ok(all.into_iter().collect::<Vec<_>>().join(", "))
+    }
+
+    fn keep_overlap<'a>(&self, files: impl Iterator<Item = &'a str>) -> Result<()> {
+        let file = self.logs.join(OVERLAP);
+        let kept = fs::read_to_string(&file).unwrap_or_default();
+        let all: BTreeSet<String> = kept.lines().map(str::to_owned).chain(files.map(str::to_owned)).collect();
+        fs::write(&file, all.into_iter().collect::<Vec<_>>().join("\n")).context("не записать совпавшие файлы")
     }
 
     /// Сверяет хуки и настройки git с согласованными; отдаёт, каковы они сейчас.
@@ -384,7 +514,11 @@ impl Finish {
             out.prove(&proof, code == Some(0));
         }
         let minutes = whole_minutes(self.times.check);
-        if code == Some(0) { Ok(()) } else { Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL), minutes }) }
+        if code == Some(0) {
+            Ok(())
+        } else {
+            Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL), minutes, both: String::new() })
+        }
     }
 
     fn check_once(
@@ -404,7 +538,7 @@ impl Finish {
             timeout: self.times.check,
         };
         let since = Instant::now();
-        let code = proc::logged(&cmd, log)?;
+        let code = proc::stoppable(&cmd, log, self.gate.stop())?;
         let how = code.map_or_else(
             || words::late(whole_minutes(self.times.check), "checks.task_minutes"),
             |code| verdict(Some(code)),
@@ -471,7 +605,7 @@ impl Finish {
         if !broken.is_empty() {
             return Err(Flaw::AcceptBroken { what: broken.join("\n") });
         }
-        if missing.is_empty() { Ok(()) } else { Err(Flaw::Accept { what: missing.join("\n") }) }
+        if missing.is_empty() { Ok(()) } else { Err(Flaw::Accept { what: missing.join("\n"), both: String::new() }) }
     }
 
     /// Файлы влитой работы, самые изменённые первыми.
@@ -601,6 +735,11 @@ pub(crate) fn absorb(work: &Work, seen: Prints, ranges: &[Range], out: &dyn Outs
         Ok(next) => out.reseal_git(&next),
         Err(e) => out.say(&words::git_unread(&e)),
     }
+}
+
+/// Ответ отброшенной проверки: движок его не читает, а в ленту он идёт, только когда очередь выходит.
+fn dropped() -> Flaw {
+    Flaw::Failed { error: words::CHECK_DROPPED.into() }
 }
 
 fn verdict(code: Option<i32>) -> String {

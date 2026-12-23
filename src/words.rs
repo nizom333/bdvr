@@ -11,7 +11,7 @@ use crate::board::{Delay, Reason as Delayed, Sum, Total};
 use crate::bug;
 use crate::check;
 use crate::digest::{Digest, State};
-use crate::dolt;
+use crate::dolt::{self, Lost};
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::flaky;
@@ -2714,6 +2714,14 @@ pub fn clean_log(file: &Path, size: u64) -> String {
     format!("журнал {} — {}", file.display(), space(size))
 }
 
+pub fn clean_server(server: &Lost) -> String {
+    let Lost { pid, project, memory } = server;
+    format!("сервер базы, процесс {pid} (проекта {} нет) — {} памяти", project.display(), space(*memory))
+}
+
+/// Почему осиротевший сервер базы остался.
+pub const CLEAN_SERVER_STAYS: &str = "не остановился за 5 секунд, остановите его сами";
+
 pub fn clean_dirty(branch: &str) -> String {
     format!("ветка {branch}: в рабочей копии есть незакоммиченное")
 }
@@ -2727,7 +2735,9 @@ pub fn clean_precious(branch: &str, file: &str) -> String {
 }
 
 pub fn clean_total(count: usize, size: u64) -> String {
-    format!("Всего: {count}, {}", space(size))
+    // У серверов базы места на диске нет.
+    let size = if size == 0 { String::new() } else { format!(", {}", space(size)) };
+    format!("Всего: {count}{size}")
 }
 
 pub fn clean_removed(line: &str) -> String {
@@ -2739,6 +2749,9 @@ pub fn clean_failed(line: &str, why: &str) -> String {
 }
 
 pub fn clean_freed(count: usize, size: u64) -> String {
+    if size == 0 {
+        return format!("Убрано: {count}");
+    }
     format!("Убрано: {count}, освободилось {} (по размеру файлов; клоны занимали меньше)", space(size))
 }
 

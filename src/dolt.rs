@@ -3,8 +3,9 @@
 //!
 //! `bd` без `BEADS_DIR` поднимает в рабочей копии свой сервер Dolt, и тот переживает её:
 //! 23.12.2026 на компьютере было 36 таких серверов, 818 МБ. Перед удалением копии он
-//! останавливается.
+//! останавливается, а уже осиротевшие находит `bdvr clean`.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::clean::vanished;
 use crate::proc::alive;
 use crate::words;
 
@@ -61,32 +63,101 @@ pub fn stop(copy: &Path, project: &Path, say: &dyn Fn(&str)) {
         None if !alive(pid) => return,
         None => return say(&words::dolt_left(copy, pid)),
     }
+    if !terminate(pid) {
+        say(&words::dolt_left(copy, pid));
+    }
+}
+
+/// Сервер базы, проекта которого больше нет.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lost {
+    pub pid: u32,
+    pub project: PathBuf,
+    /// Занятая память, в байтах.
+    pub memory: u64,
+}
+
+/// Осиротевшие серверы всего компьютера: остались от учебных проектов и удалённых копий.
+pub fn lost() -> Vec<Lost> {
+    let all = printed(Command::new("ps").args(["-axww", "-o", "pid=,rss=,command="]));
+    let servers: Vec<(u32, u64)> = all.lines().filter_map(server).collect();
+    let pids: Vec<u32> = servers.iter().map(|(pid, _)| *pid).collect();
+    let mut at = cwds(&pids);
+    let one = |(pid, memory)| {
+        // bd запускает сервер в `.beads/dolt` проекта. Другой сервер — не его, и чей он, неизвестно.
+        let dir = at.remove(&pid).filter(|dir| dir.ends_with(".beads/dolt"))?;
+        let project = dir.ancestors().nth(2)?.to_owned();
+        vanished(&project).then_some(Lost { pid, project, memory })
+    };
+    servers.into_iter().filter_map(one).collect()
+}
+
+/// Останавливает `server`, если он и сейчас осиротевший: его номер мог достаться другому процессу, а
+/// папка — вернуться. `None` — останавливать уже нечего, `false` — не остановился.
+pub fn stop_lost(server: &Lost) -> Option<bool> {
+    lost().iter().any(|now| (now.pid, &now.project) == (server.pid, &server.project)).then(|| terminate(server.pid))
+}
+
+fn terminate(pid: u32) -> bool {
     let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).stderr(Stdio::null()).status();
     let until = Instant::now() + GRACE;
     while alive(pid) {
         if Instant::now() >= until {
-            return say(&words::dolt_left(copy, pid));
+            return false;
         }
         thread::sleep(Duration::from_millis(50));
     }
+    true
 }
 
 fn is_server(pid: u32) -> bool {
-    let line = printed(Command::new("ps").args(["-ww", "-o", "command=", "-p", &pid.to_string()]));
-    // Путь к программе может быть с пробелами, поэтому делим по подкоманде.
-    line.split_once(" sql-server").is_some_and(|(program, _)| Path::new(program).file_name() == Some("dolt".as_ref()))
+    serves(&printed(Command::new("ps").args(["-ww", "-o", "command=", "-p", &pid.to_string()])))
 }
 
-/// Рабочая папка процесса: в Linux — из `/proc`, в macOS её называет только `lsof`.
+fn serves(command: &str) -> bool {
+    // Путь к программе может быть с пробелами, поэтому делим по подкоманде.
+    command
+        .split_once(" sql-server")
+        .is_some_and(|(program, _)| Path::new(program).file_name() == Some("dolt".as_ref()))
+}
+
+/// Номер и память сервера из строки `ps -o pid=,rss=,command=`; память там в КиБ.
+fn server(line: &str) -> Option<(u32, u64)> {
+    let (pid, rest) = line.trim_start().split_once(' ')?;
+    let (memory, command) = rest.trim_start().split_once(' ')?;
+    serves(command.trim_start()).then_some((pid.parse().ok()?, memory.parse::<u64>().ok()? * 1024))
+}
+
 fn cwd(pid: u32) -> Option<PathBuf> {
-    if let Ok(at) = fs::read_link(format!("/proc/{pid}/cwd")) {
-        return Some(at);
+    cwds(&[pid]).remove(&pid)
+}
+
+/// Рабочие папки процессов: в Linux — из `/proc`, в macOS их называет только `lsof`. Один вызов на
+/// всех: под нагрузкой он отвечает долго. Удалённую папку тоже называют оба.
+fn cwds(pids: &[u32]) -> HashMap<u32, PathBuf> {
+    let linux = |pid: &u32| {
+        let at = fs::read_link(format!("/proc/{pid}/cwd")).ok()?.to_string_lossy().into_owned();
+        Some((*pid, PathBuf::from(at.strip_suffix(" (deleted)").unwrap_or(&at))))
+    };
+    let known: HashMap<u32, PathBuf> = pids.iter().filter_map(linux).collect();
+    if !known.is_empty() || pids.is_empty() {
+        return known;
     }
     // У службы в PATH может не быть /usr/sbin, а без локали lsof искажает не латиницу.
     let system = Path::new("/usr/sbin/lsof");
     let mut lsof = Command::new(if system.exists() { system } else { Path::new("lsof") });
-    lsof.args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]).env_remove("LC_ALL").env("LC_CTYPE", "en_US.UTF-8");
-    printed(&mut lsof).lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from)
+    let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    lsof.args(["-a", "-p", &list, "-d", "cwd", "-Fn"]).env_remove("LC_ALL").env("LC_CTYPE", "en_US.UTF-8");
+    let mut pid = None;
+    let mut found = HashMap::new();
+    for line in printed(&mut lsof).lines() {
+        match line.split_at_checked(1) {
+            Some(("p", number)) => pid = number.parse().ok(),
+            Some(("n", at)) => found.extend(pid.map(|pid| (pid, PathBuf::from(at)))),
+            _ => {}
+        }
+    }
+    found
 }
 
 fn printed(command: &mut Command) -> String {

@@ -51,7 +51,7 @@ impl Project {
 
     fn clean(&self) -> Clean {
         let work = Work { project: self.main.clone(), into: String::new(), base: Some("main".into()), agreed: None };
-        Clean { work, root: self.boards.clone(), log_days: 30, now: Timestamp::now() }
+        Clean { work, root: self.boards.clone(), log_days: 30, now: Timestamp::now(), servers: Vec::new() }
     }
 
     fn report(&self, tasks: &[Issue]) -> Report {

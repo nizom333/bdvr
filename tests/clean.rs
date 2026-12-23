@@ -7,7 +7,8 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use bdvr::board::Board;
-use bdvr::clean::{Clean, Found, Junk, Removed};
+use bdvr::clean::{Clean, Found, Junk, Removed, vanished};
+use bdvr::dolt::Lost;
 use bdvr::model::{Issue, Status};
 use bdvr::work::Work;
 use jiff::Timestamp;
@@ -58,7 +59,7 @@ impl Project {
 
     fn clean(&self) -> Clean {
         let work = Work { project: self.main.clone(), into: String::new(), base: Some("main".into()), agreed: None };
-        Clean { work, root: self.boards.clone(), log_days: 30, now: Timestamp::now() }
+        Clean { work, root: self.boards.clone(), log_days: 30, now: Timestamp::now(), servers: Vec::new() }
     }
 
     fn copy(&self, id: &str) -> PathBuf {
@@ -95,6 +96,7 @@ fn names(found: &Found) -> Vec<String> {
         Junk::Branch { name, .. } => name.clone(),
         Junk::Board { dir, .. } => format!("доска {}", dir.file_name().unwrap().to_string_lossy()),
         Junk::Log(file) => file.file_name().unwrap().to_string_lossy().into_owned(),
+        Junk::Server(server) => format!("сервер {}", server.pid),
     };
     found.items.iter().map(|i| name(&i.junk)).collect()
 }
@@ -272,29 +274,22 @@ fn only_old_logs_of_the_queue_go() {
 fn only_boards_of_vanished_projects_go() {
     let p = Project::new();
     let base = p.main.parent().unwrap();
-    let board = |name: &str, project: Option<&Path>| {
-        let board = Board::open(&p.boards, Path::new(name)).unwrap();
-        if let Some(project) = project {
-            board.remember_project(project).unwrap();
-        }
-        board.dir().to_owned()
-    };
-    let gone = board("/w/gone", Some(&base.join("gone")));
-    let kept = [
-        board("/w/alive", Some(&p.main)),
-        board("/w/unknown", None),
-        board("/w/unmounted", Some(&base.join("disk/proj"))),
-    ];
-    let busy = Board::open(&p.boards, Path::new("/w/busy")).unwrap();
-    busy.remember_project(&base.join("busy")).unwrap();
+    let open = |project: &Path| Board::open(&p.boards, project).unwrap();
+    let board = |project: &Path| open(project).dir().to_owned();
+    let gone = board(&base.join("gone"));
+    // Доска прежней версии пути проекта не знает.
+    let old = open(&base.join("unknown"));
+    old.put("projects", &Vec::<PathBuf>::new()).unwrap();
+    fs::create_dir(base.join("alive")).unwrap();
+    let kept = [board(&base.join("alive")), old.dir().to_owned(), board(&base.join("disk/proj"))];
+    let busy = open(&base.join("busy"));
     let lock = busy.lock().unwrap();
     // Одно старое имя папки на два проекта: жив хотя бы один — доска нужна.
-    let shared = Board::open(&p.boards, Path::new("/w/shared")).unwrap();
-    shared.remember_project(&base.join("gone-too")).unwrap();
-    shared.remember_project(&p.main).unwrap();
+    let shared = open(&base.join("shared"));
+    shared.put("projects", &[base.join("gone-too"), p.main.clone()]).unwrap();
     put(&p.boards.join("config.json"), "{}");
     let outside = base.join("elsewhere");
-    fs::rename(board("/w/linked", Some(&base.join("linked"))), &outside).unwrap();
+    fs::rename(board(&base.join("linked")), &outside).unwrap();
     symlink(&outside, p.boards.join("linked")).unwrap();
 
     let (found, removed) = p.run(&[]);
@@ -307,6 +302,31 @@ fn only_boards_of_vanished_projects_go() {
     drop(lock);
     let (next, _) = p.run(&[]);
     assert_eq!(next.items.len(), 1, "очередь кончилась — её доску исчезнувшего проекта можно убрать");
+}
+
+#[test]
+fn a_folder_is_vanished_only_if_the_one_above_is_there() {
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("диск/проект");
+    assert!(!vanished(&project), "нет и папки над проектом: может быть, отключён диск");
+    fs::create_dir_all(&project).unwrap();
+    assert!(!vanished(&project));
+    fs::remove_dir(&project).unwrap();
+    assert!(vanished(&project));
+    assert!(!vanished(Path::new("/Volumes/нет-такого-диска")));
+}
+
+#[test]
+fn an_orphaned_server_is_listed_with_its_memory_and_checked_again() {
+    let p = Project::new();
+    // Процесса с таким номером нет: пока список читали, сервер остановили.
+    let server = Lost { pid: 99_999_999, project: "/work/удалённый".into(), memory: 22_000_000 };
+    let clean = Clean { servers: vec![server], ..p.clean() };
+    let found = clean.scan(&[]).unwrap();
+    let line = "сервер базы, процесс 99999999 (проекта /work/удалённый нет) — 22,0 МБ памяти";
+    assert_eq!(found.items.iter().map(|i| (i.line(), i.size)).collect::<Vec<_>>(), [(line.to_owned(), 0)]);
+    let done = clean.remove(&found.items, &[], &|said| panic!("останавливать нечего: {said}")).unwrap();
+    assert_eq!((done.count, done.kept), (0, vec![]));
 }
 
 #[test]

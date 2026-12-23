@@ -342,8 +342,9 @@ impl Board {
         Some(file)
     }
 
-    /// Запоминает, чья это доска: без пути `bdvr clean` её не удалит.
-    pub fn remember_project(&self, project: &Path) -> Result<()> {
+    /// Запоминает, чья это доска: без пути `bdvr clean` её не удалит. Доски заводят и команды, которые
+    /// только читают: 24.12.2026 от удалённых учебных проектов осталась 51.
+    fn remember(&self, project: &Path) -> Result<()> {
         let mut all: Vec<PathBuf> = self.note(PROJECTS)?.unwrap_or_default();
         if !all.iter().any(|p| p == project) {
             all.push(project.to_owned());
@@ -375,7 +376,9 @@ impl Board {
             other => bail!("{}: доска версии {other}, а нужна {VERSION}", path.display()),
         }
         tx.commit()?;
-        Ok(Self { db, dir })
+        let board = Self { db, dir };
+        board.remember(project)?;
+        Ok(board)
     }
 
     pub fn dir(&self) -> &Path {

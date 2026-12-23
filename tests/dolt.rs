@@ -8,7 +8,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bdvr::dolt;
+use bdvr::dolt::{self, Lost};
 use bdvr::proc::alive;
 use bdvr::work::Work;
 
@@ -132,5 +132,49 @@ fn removing_a_copy_stops_its_server() {
             work.tidy("t-1", &|_| {}).unwrap();
         }
         assert!(!copy.exists() && !alive(server.0), "lifted: {lifted}");
+    }
+}
+
+/// Осиротевшие серверы этого теста: на компьютере бывают и чужие.
+fn lost(dir: &tempfile::TempDir) -> Vec<Lost> {
+    let root = dir.path().canonicalize().unwrap();
+    let mut all: Vec<Lost> = dolt::lost().into_iter().filter(|l| l.project.starts_with(&root)).collect();
+    all.sort_by(|a, b| a.project.cmp(&b.project));
+    all
+}
+
+#[test]
+fn servers_of_vanished_projects_are_found_and_stopped() {
+    let (dir, project, copy) = places();
+    let live = start(&project.join(".beads/dolt"), "dolt", "'exit 0'");
+    let orphan = start(&copy.join(".beads/dolt"), "dolt", "'exit 0'");
+    assert_eq!(lost(&dir), [], "обе папки на месте");
+    fs::remove_dir_all(&copy).unwrap();
+    let found = lost(&dir);
+    assert_eq!(found.iter().map(|l| l.pid).collect::<Vec<_>>(), [orphan.0], "{found:?}");
+    assert_eq!(found[0].project, project.canonicalize().unwrap().join(".claude/worktrees/t-1"));
+    assert!(found[0].memory > 100_000, "память — в байтах: {found:?}");
+    assert_eq!(dolt::stop_lost(&found[0]), Some(true));
+    assert!(!alive(orphan.0) && alive(live.0));
+    assert_eq!(dolt::stop_lost(&found[0]), None, "уже остановлен");
+}
+
+#[test]
+fn a_server_is_not_lost_while_anything_is_unclear() {
+    let (dir, project, copy) = places();
+    // Базу удалили, а проект жив; диск проекта отключён: нет и папки над ним; программа не bd или не dolt.
+    let emptied = start(&project.join(".beads/dolt"), "dolt", "'exit 0'");
+    let unplugged = start(&dir.path().join("диск/проекты/п/.beads/dolt"), "dolt", "'exit 0'");
+    let own = start(&dir.path().join("своя/папка/база"), "dolt", "'exit 0'");
+    let other = start(&copy.join(".beads/dolt"), "server", "'exit 0'");
+    for gone in [project.join(".beads"), dir.path().join("диск"), dir.path().join("своя"), copy.clone()] {
+        fs::remove_dir_all(gone).unwrap();
+    }
+    assert_eq!(lost(&dir), []);
+    // Папка вернулась, пока список читали: сервер снова чей-то.
+    let back = Lost { pid: emptied.0, project: project.clone(), memory: 0 };
+    assert_eq!(dolt::stop_lost(&back), None);
+    for server in [&emptied, &unplugged, &own, &other] {
+        assert!(alive(server.0));
     }
 }

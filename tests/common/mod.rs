@@ -164,6 +164,8 @@ if [ "$1" = -p ]; then
 fi
 if [ "$1" = stop ]; then
   echo "$2" >> "$STAND/stops"
+  # Как у настоящего: остановленной в списке нет. Иначе очередь ждала бы её свои 20 секунд.
+  sed -i.bak "s/{\"id\":\"$2\"[^}]*}//;s/,,/,/;s/\[,/[/;s/,\]/]/" "$STAND/agents.json"
   [ -e "$STAND/security_reminder_hook.py" ] && echo '[]' > "$STAND/agents.json"
   # Из списка сессия уходит сразу, а её процесс живёт ещё немного.
   [ -e "$STAND/slow" ] && { echo '[]' > "$STAND/agents.json"; (sleep 0.5; kill "$(cat "$STAND/slow")") >/dev/null 2>&1 & }

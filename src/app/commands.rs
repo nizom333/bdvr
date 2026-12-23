@@ -21,6 +21,7 @@ use bdvr::claude::{self, Claude};
 use bdvr::clean::Clean;
 use bdvr::config;
 use bdvr::digest;
+use bdvr::dolt;
 use bdvr::engine::{Engine, Queue};
 use bdvr::environ;
 use bdvr::finish;
@@ -1129,7 +1130,8 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, yes: bool) -> Resu
             break;
         }
     }
-    let clean = Clean { work, root: root.to_owned(), log_days, now: Timestamp::now() };
+    let servers = dolt::lost();
+    let clean = Clean { work, root: root.to_owned(), log_days, now: Timestamp::now(), servers };
     let found = clean.scan(&bd::list(project)?)?;
     if clean.work.base.is_none() {
         println!("{}", plain(&words::clean_no_base(named.as_deref())));

@@ -1,17 +1,18 @@
 //! `bdvr clean`: мусор проекта, который можно убрать без модели. Удаляется только то, про что
 //! известно, что оно не нужно; всё сомнительное остаётся. Что считается мусором, решают
-//! `branch`, `gone` и `old`: по ним строится список, и по ним же каждая запись проверяется
-//! ещё раз перед удалением.
+//! `branch`, `gone`, `old` и `dolt::lost`: по ним строится список, и по ним же каждая запись
+//! проверяется ещё раз перед удалением.
 
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use jiff::Timestamp;
 
 use crate::board::Board;
+use crate::dolt::{self, Lost};
 use crate::forest::GROUP_PREFIX;
 use crate::model::Issue;
 use crate::work::{BUILT, DEPS, Work};
@@ -25,6 +26,8 @@ pub struct Clean {
     pub root: PathBuf,
     pub log_days: u32,
     pub now: Timestamp,
+    /// Осиротевшие серверы базы: `dolt::lost`.
+    pub servers: Vec<Lost>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,11 +43,13 @@ pub enum Junk {
         project: PathBuf,
     },
     Log(PathBuf),
+    Server(Lost),
 }
 
 #[derive(Debug, Clone)]
 pub struct Item {
     pub junk: Junk,
+    /// Место на диске; у процесса — ноль.
     pub size: u64,
 }
 
@@ -54,6 +59,7 @@ impl Item {
             Junk::Branch { name, copy } => words::clean_branch(name, copy.as_deref(), self.size),
             Junk::Board { dir, project } => words::clean_board(dir, project, self.size),
             Junk::Log(file) => words::clean_log(file, self.size),
+            Junk::Server(server) => words::clean_server(server),
         }
     }
 }
@@ -101,6 +107,7 @@ impl Clean {
         boards.sort();
         let idle = boards.iter().filter(|dir| **dir != own).filter_map(|dir| gone(dir).map(|item| (dir, item)));
         found.items.extend(idle.filter(|(dir, _)| Board::hold(dir).is_some()).map(|(_, item)| item));
+        found.items.extend(self.servers.iter().map(|s| Item { junk: Junk::Server(s.clone()), size: 0 }));
         Ok(found)
     }
 
@@ -140,6 +147,9 @@ impl Clean {
                 Junk::Log(file) => self.old(file).filter(|_| logs(&own).contains(file)).map(|now| {
                     let removed = fs::remove_file(file).with_context(|| file.display().to_string());
                     (now, removed)
+                }),
+                Junk::Server(server) => dolt::stop_lost(server).map(|stopped| {
+                    (item.clone(), if stopped { Ok(()) } else { Err(anyhow!(words::CLEAN_SERVER_STAYS)) })
                 }),
             };
             match removed {

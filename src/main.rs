@@ -217,6 +217,12 @@ enum Command {
         #[arg(long, value_name = "ДОЛЛАРЫ")]
         agree: Option<u32>,
     },
+    /// Мусор проекта: влитые копии и ветки очереди, доски исчезнувших проектов, старые журналы
+    Clean {
+        /// Удалить; без него — только список
+        #[arg(long)]
+        yes: bool,
+    },
     /// Найти плохие места в коде и завести о них до пяти отложенных задач
     ///
     /// Места ищет скрипт: длинные файлы и функции, повторы, пропущенные тесты, часто меняемые файлы.
@@ -514,6 +520,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Tidy { every: Some(n), .. } => commands::tidy_every(&root, &project, n)?,
         Command::Tidy { dry_run: true, .. } => commands::tidy_dry_run(&project)?,
         Command::Tidy { .. } => commands::tidy(&root, &home, project)?,
+        Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), yes)?,
         Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, &base),
         Command::Drop { issue } => commands::drop_one(&root, &project, &issue)?,
         Command::Group { json, op } => commands::group_cmd(&project, json, op)?,

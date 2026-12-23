@@ -890,6 +890,33 @@ impl Work {
         Ok(out.split_terminator('\0').map(str::to_owned).collect())
     }
 
+    /// Что в проекте под git.
+    pub(crate) fn tracked(&self) -> Result<Vec<String>> {
+        let out = self.git(&self.project, &["ls-files", "-z"])?;
+        Ok(out.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// Чего нет в git и что не названо в `.gitignore`.
+    pub(crate) fn unignored(&self) -> Result<Vec<String>> {
+        let out = self.git(&self.project, &["ls-files", "-o", "-z", "--exclude-standard"])?;
+        Ok(out.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// Где в файлах под git встречаются `names`: пары «файл, имя».
+    pub(crate) fn mentions(&self, names: &[&str]) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        // Порциями: у командной строки есть предел длины.
+        for part in names.chunks(500) {
+            let mut args = vec!["grep", "-z", "-o", "-I", "-F", "--no-textconv", "--no-color", "--full-name"];
+            part.iter().for_each(|name| args.extend(["-e", name]));
+            let done = self.raw(&self.project, &args)?;
+            ensure!(matches!(done.code, Some(0 | 1)), "git grep: {}", reason(&done));
+            let found = done.out.lines().filter_map(|l| l.split_once('\0'));
+            out.extend(found.map(|(file, name)| (file.to_owned(), name.to_owned())));
+        }
+        Ok(out)
+    }
+
     /// Вершина общей ветки.
     pub fn tip(&self) -> Result<String> {
         self.commit(&self.into)

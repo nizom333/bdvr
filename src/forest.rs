@@ -550,7 +550,7 @@ fn where_heading(line: &str) -> bool {
 }
 
 /// Путь без `./` и номера строки, если это файл.
-fn file(quoted: &str) -> Option<String> {
+pub(crate) fn file(quoted: &str) -> Option<String> {
     let path = quoted.split(':').next().unwrap_or_default();
     let path = path.strip_prefix("./").unwrap_or(path);
     let name = path.rsplit('/').next().unwrap_or_default();

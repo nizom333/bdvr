@@ -50,38 +50,211 @@ pub fn hint(files: &[String]) -> Option<String> {
 /// контексте на всю сессию, а окупаются тем, что файл не открывают отдельным запросом.
 const ATTACHED: u64 = 30 * 1024;
 
+/// Файл больше этого не режем: такой обычно собран программой.
+const LARGEST: u64 = 1024 * 1024;
+/// Объявлений одного имени больше — непонятно, какое нужно.
+const OFTEN: usize = 3;
+/// Сколько строк брать от одного объявления: длиннее сессия дочитает сама.
+const LONGEST: usize = 100;
+
 /// Файлы из «Where to look», которые уходят с первым сообщением.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Attached {
     /// Путь в проекте и размер в байтах.
     pub files: Vec<(String, u64)>,
-    /// Не поместились: их сессия откроет сама.
+    /// Куски больших файлов.
+    pub parts: Vec<Part>,
+    /// Не поместились или названное в них не нашлось: их сессия откроет сама.
     pub rest: Vec<String>,
+}
+
+/// Куски одного файла.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Part {
+    pub path: String,
+    /// Номера строк с единицы, концы включительно.
+    pub lines: Vec<(usize, usize)>,
+    /// Те же строки с номерами.
+    pub text: String,
+}
+
+impl Part {
+    /// «3, 10-20».
+    pub fn ranges(&self) -> String {
+        let one = |&(a, b): &(usize, usize)| if a == b { a.to_string() } else { format!("{a}-{b}") };
+        self.lines.iter().map(one).collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// Что приложить из рабочей копии `dir`. `closed` — папки и файлы, закрытые сессиям.
 pub fn attach(dir: &Path, is: &Issue, closed: &[PathBuf]) -> Attached {
     let mut out = Attached::default();
-    let named = forest::named(&is.description);
+    let mut wanted: Vec<(String, Vec<String>)> = Vec::new();
+    for place in forest::places(&is.description) {
+        match wanted.iter_mut().find(|(path, _)| *path == place.path) {
+            Some((_, names)) => names.extend(place.names),
+            None => wanted.push((place.path, place.names)),
+        }
+    }
     let Ok(root) = dir.canonicalize() else { return out };
-    if named.is_empty() {
+    if wanted.is_empty() {
         return out;
     }
-    let tracked = git(dir, &["-c", "core.quotePath=false", "ls-files"]);
+    let tracked = tracked(dir);
     let mut left = ATTACHED;
-    for path in named {
-        if out.rest.contains(&path) || out.files.iter().any(|(f, _)| *f == path) || !tracked.contains(&path) {
+    for (path, names) in wanted {
+        if !tracked.contains(&path) {
             continue;
         }
         let Some(size) = plain(&root, &path, closed) else { continue };
         if size <= left {
             left -= size;
             out.files.push((path, size));
-        } else {
+            continue;
+        }
+        let (part, whole) = cut(&root.join(&path), &path, &names, left);
+        if !whole {
             out.rest.push(path);
+        }
+        if let Some(part) = part {
+            left -= part.text.len() as u64;
+            out.parts.push(part);
         }
     }
     out
+}
+
+/// Файлы проекта `dir` из git.
+pub fn tracked(dir: &Path) -> Vec<String> {
+    git(dir, &["-c", "core.quotePath=false", "ls-files"])
+}
+
+/// Куски вокруг объявлений `names` не больше `left` байт и все ли имена в них попали.
+fn cut(at: &Path, path: &str, names: &[String], left: u64) -> (Option<Part>, bool) {
+    let small = at.metadata().is_ok_and(|m| m.len() <= LARGEST);
+    let body = small.then(|| fs::read_to_string(at).ok()).flatten().filter(|b| !b.contains('\0'));
+    let Some(body) = body else { return (None, false) };
+    let lines: Vec<&str> = body.lines().collect();
+    let mut part = Part { path: path.to_owned(), ..Part::default() };
+    let mut whole = !names.is_empty();
+    for name in names {
+        let name = bare(name);
+        let found: Vec<usize> = (0..lines.len()).filter(|&i| declares(lines[i], name)).collect();
+        if found.is_empty() || found.len() > OFTEN {
+            whole = false;
+            continue;
+        }
+        let ranges = merged(part.lines.iter().copied().chain(found.into_iter().map(|i| block(&lines, i))));
+        let text = numbered(&lines, &ranges);
+        if text.len() as u64 <= left {
+            (part.lines, part.text) = (ranges, text);
+        } else {
+            whole = false;
+        }
+    }
+    ((!part.lines.is_empty()).then_some(part), whole)
+}
+
+/// `Queue::take()`, `Cart.apply` и `Vec<T>` — ищется само имя.
+fn bare(name: &str) -> &str {
+    let name = name.split(['(', '<']).next().unwrap_or_default().trim().trim_end_matches('!');
+    name.rsplit([':', '.']).next().unwrap_or_default()
+}
+
+/// Объявляет ли строка имя. Без разбора языка: перед именем слово объявления, а у метода без
+/// такого слова (TypeScript, Java) — скобка после имени и «{» в конце строки.
+fn declares(line: &str, name: &str) -> bool {
+    const WORDS: [&str; 17] = [
+        "fn",
+        "function",
+        "func",
+        "def",
+        "struct",
+        "enum",
+        "trait",
+        "type",
+        "class",
+        "interface",
+        "const",
+        "static",
+        "mod",
+        "namespace",
+        "record",
+        "impl",
+        "macro_rules!",
+    ];
+    const NOT_A_METHOD: [&str; 9] = ["if", "while", "for", "switch", "return", "match", "new", "else", "await"];
+    let code = line.trim();
+    if name.is_empty() || ["//", "/*", "*", "#"].iter().any(|c| code.starts_with(c)) {
+        return false;
+    }
+    let part_of_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    code.match_indices(name).any(|(at, _)| {
+        let (before, after) = (&code[..at], &code[at + name.len()..]);
+        if before.ends_with(part_of_word) || after.starts_with(part_of_word) {
+            return false;
+        }
+        let head = before.trim_end_matches(['*', '&', ' ']);
+        let head = head.strip_suffix(" mut").unwrap_or(head);
+        let last = head.rsplit(char::is_whitespace).next().unwrap_or_default();
+        // Переменная внутри функции — не то объявление, что ищут.
+        let top = !line.starts_with(char::is_whitespace) && ["let", "var", "val"].contains(&last);
+        // Получатель метода в Go: `func (q *Queue) Step`.
+        let receiver = head.starts_with("func (") && head.ends_with(')');
+        let method = after.starts_with(['(', '<'])
+            && code.ends_with('{')
+            && !before.contains(['.', '(', '=', '"', '\''])
+            && !NOT_A_METHOD.contains(&before.split_whitespace().next().unwrap_or(name));
+        WORDS.contains(&last) || top || receiver || method
+    })
+}
+
+/// Строки объявления: комментарии над ним и всё, что вложено в него по отступам.
+fn block(lines: &[&str], at: usize) -> (usize, usize) {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let above = |line: &str| ["//", "#", "/*", "*", "@"].iter().any(|c| line.trim_start().starts_with(c));
+    let mut first = at;
+    while first > 0 && at - first < LONGEST && above(lines[first - 1]) {
+        first -= 1;
+    }
+    let base = indent(lines[at]);
+    let mut last = at;
+    for (i, line) in lines.iter().enumerate().skip(at + 1).take(LONGEST) {
+        let code = line.trim();
+        if code.is_empty() {
+            continue;
+        }
+        // На отступе объявления его продолжают скобки подписи, а заканчивает закрывающая.
+        let goes_on = indent(line) == base && (code.starts_with(['{', ')', ']']) || code == "where");
+        if indent(line) > base || goes_on {
+            last = i;
+            continue;
+        }
+        if indent(line) == base && (code.starts_with('}') || code == "end") {
+            last = i;
+        }
+        break;
+    }
+    (first + 1, last + 1)
+}
+
+/// Пересекающиеся и соседние — одним куском.
+fn merged(ranges: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+    let mut sorted: Vec<(usize, usize)> = ranges.collect();
+    sorted.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (first, last) in sorted {
+        match out.last_mut() {
+            Some(before) if first <= before.1 + 1 => before.1 = before.1.max(last),
+            _ => out.push((first, last)),
+        }
+    }
+    out
+}
+
+fn numbered(lines: &[&str], ranges: &[(usize, usize)]) -> String {
+    let numbers = ranges.iter().flat_map(|&(first, last)| first..=last);
+    numbers.map(|n| format!("{n}\t{}\n", lines[n - 1])).collect()
 }
 
 /// Размер файла, если это обычный текст внутри `root`, а не ссылка наружу и не закрытое.
@@ -99,22 +272,42 @@ fn plain(root: &Path, path: &str, closed: &[PathBuf]) -> Option<u64> {
 }
 
 impl Attached {
-    /// Строки для первого сообщения. Содержимое вкладывает сам Claude Code по `@пути`: тогда файл
-    /// считается прочитанным и его можно сразу править, а команда или `@имя` внутри него остаются
-    /// текстом [проба 22.12.2026]. Содержимое в самом сообщении прошло бы через подстановки скилла.
-    pub fn message(&self, dir: &Path) -> Option<String> {
-        if self.files.is_empty() {
-            return None;
+    /// Содержимое файла с кусками; `None` — кусков нет.
+    pub fn excerpts(&self) -> Option<String> {
+        let part = |p: &Part| format!("\n=== {}, lines {} ===\n{}", p.path, p.ranges(), p.text);
+        (!self.parts.is_empty()).then(|| {
+            let parts: String = self.parts.iter().map(part).collect();
+            format!("Parts of files, not whole files; the number before a line is its number in the file.\n{parts}")
+        })
+    }
+
+    /// Строки для первого сообщения; `excerpts` — куда положены куски. Содержимое вкладывает сам
+    /// Claude Code по `@пути`: тогда файл считается прочитанным и его можно сразу править, а команда
+    /// или `@имя` внутри него остаются текстом [проба 22.12.2026]. Содержимое в самом сообщении прошло
+    /// бы через подстановки скилла. Файл вне рабочей копии так же читается [проба 23.12.2026].
+    pub fn message(&self, dir: &Path, excerpts: &Path) -> Option<String> {
+        let mut said = Vec::new();
+        if !self.files.is_empty() {
+            let paths: Vec<String> =
+                self.files.iter().map(|(f, _)| format!("@\"{}\"", dir.join(f).display())).collect();
+            said.push(format!(
+                "Files from `Where to look`, attached in full from your worktree, no need to open them: {}",
+                paths.join(" ")
+            ));
         }
-        let paths: Vec<String> = self.files.iter().map(|(f, _)| format!("@\"{}\"", dir.join(f).display())).collect();
-        let mut said = format!(
-            "Files from `Where to look`, attached in full from your worktree, no need to open them: {}",
-            paths.join(" ")
-        );
+        if !self.parts.is_empty() {
+            let cut: Vec<String> = self.parts.iter().map(|p| format!("{} (lines {})", p.path, p.ranges())).collect();
+            said.push(format!(
+                "Parts of bigger files from your worktree, cut around the names in `Where to look`: {}. They are in \
+                 @\"{}\". This is not the files themselves: before editing one, Read the lines you are going to change.",
+                cut.join(", "),
+                excerpts.display()
+            ));
+        }
         if !self.rest.is_empty() {
-            said += &format!("\nToo big to attach, open them yourself: {}", self.rest.join(", "));
+            said.push(format!("Too big to attach, open them yourself: {}", self.rest.join(", ")));
         }
-        Some(said)
+        (!said.is_empty()).then(|| said.join("\n"))
     }
 }
 

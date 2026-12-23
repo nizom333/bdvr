@@ -104,6 +104,15 @@ pub struct Tips {
     pub into: String,
 }
 
+/// Что прежняя сессия оставила в ветке задачи; обе строки пусты — никто не начинал.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Left {
+    /// Коммиты поверх общей ветки, новые первыми: `git log --oneline`.
+    pub commits: String,
+    /// Незакоммиченное: `git status --porcelain`.
+    pub changes: String,
+}
+
 /// Что принесло в общую ветку одно слияние очереди: коммит до него и после.
 pub type Range = (String, String);
 
@@ -273,6 +282,14 @@ impl Work {
 
     pub fn tips(&self, issue: &str) -> Result<Tips> {
         Ok(Tips { task: self.commit(&rules::task_branch(issue))?, into: self.tip()? })
+    }
+
+    /// Что в ветке задачи уже сделано. Слияния общей ветки не в счёт: их делает очередь.
+    pub fn left(&self, issue: &str) -> Result<Left> {
+        let tips = self.tips(issue)?;
+        let own = format!("{}..{}", tips.into, tips.task);
+        let commits = self.git(&self.project, &["log", "--oneline", "--no-decorate", "--no-merges", &own])?;
+        Ok(Left { commits: commits.trim_end().to_owned(), changes: self.dirty(&self.dir(issue))? })
     }
 
     /// Изменил ли агент работу после коммита `seen`: новый коммит или незакоммиченное в копии.

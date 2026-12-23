@@ -183,9 +183,13 @@ done
 [ "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" = 1 ] || echo "$*" >> "$STAND/swapped"
 [ -e "$STAND/broken" ] && { echo "Workspace not trusted" >&2; exit 1; }
 for last; do :; done
-# Сменившей сессии вслед за командой говорят, что не так: её задача — в первой строке.
 first=$(printf '%s\n' "$last" | head -1); id=${first##* }; sid=s$id
-[ "$first" = "$last" ] || sid=r$id
+# Сменившей сессии вслед за командой говорят о прежней.
+case "$last" in *"An earlier session worked on this task"*) sid=r$id;; esac
+# Справка и куски живут, пока задача в работе: тесту остаётся копия.
+printf '%s\n' "$last" | grep -oE '@"[^"]*/(briefs|excerpts)/[^"]*"' | while read -r told; do
+  told=${told#@\"}; told=${told%\"}; cp "$told" "$STAND/handed-$(basename "$(dirname "$told")")"
+done
 ready='\nREADY'
 if [ "$2" = --resume ]; then sid=$(basename "$3" -full); id=${sid#?}; fi
 # Конец хода и READY знает только хук из настроек: в журнале их нет.

@@ -10,7 +10,7 @@ Task: $ARGUMENTS
 
 The session rule in the system prompt says where to work and how to finish, and wins over this file. No rule there: work on the current branch, commit, run `bdvr accept run <id>` (exit code 3: fix and run again; 4: ask the user), then `bd close <id>`.
 
-1. **Find.** `bd show <id>` and its parent. Open what `Where to look` names; go outwards only when the work needs it. No such section: `grep -n` a name from the task. Go on when you can name the files you will change and the example you follow.
+1. **Find.** The task, its comments, its epic and the state of its branch are in the attached file (none attached: `bd show <id>`, its parent, `bd comments <id>`). Open what `Where to look` names and is not attached; go outwards only when the work needs it. No such section: `grep -n` a name from the task. Go on when you can name the files you will change and the example you follow.
 2. **Build.** Where behaviour changes, first a failing test through the public interface, its expected value taken from the task. If the task contradicts the code, trust the code and record the decision.
    Reuse first: what the project already has, then the standard library and dependencies already in use, then your own code. Add no settings, generality or fallbacks the task does not ask for. Input checks, security, data protection and tests are not cut.
    Comment only where the code does not show why (working around someone's bug, order of steps, a measurement), in one or two lines; do not restate the code. The project's comment rules win.

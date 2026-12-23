@@ -61,7 +61,7 @@ fn small_named_files_are_attached_in_order_and_the_rest_is_named() {
     let dir = project();
     put(dir.path(), "src/big.rs", &[b'x'; 31 * 1024]);
     put(dir.path(), "src/half.rs", &[b'x'; 20 * 1024]);
-    put(dir.path(), "src/more.rs", &[b'x'; 20 * 1024]);
+    put(dir.path(), "src/more.rs", &[b'y'; 20 * 1024]);
     git(dir.path(), &["add", "."]);
     let is = task(
         "## Where to look\n- `src/price.rs`, `src/big.rs:12`\n- `src/half.rs`, `src/more.rs`, `src/cart.rs`, `src/price.rs`\n## Other\n`docs/note.md`",
@@ -74,6 +74,23 @@ fn small_named_files_are_attached_in_order_and_the_rest_is_named() {
     let said = got.message(Path::new("/копия задачи"), Path::new("/куски.md")).unwrap();
     assert!(said.contains(r#"@"/копия задачи/src/price.rs" @"/копия задачи/src/half.rs""#), "{said}");
     assert!(said.ends_with("open them yourself: src/big.rs, src/more.rs"), "{said}");
+}
+
+#[test]
+fn a_copy_of_an_attached_file_is_named_instead_of_attached() {
+    let dir = project();
+    for (file, body) in [("skills/x.md", "one text"), (".claude/x.md", "one text"), ("docs/x.md", "two text")] {
+        put(dir.path(), file, body.as_bytes());
+    }
+    git(dir.path(), &["add", "."]);
+    let is = task("## Where to look\n`skills/x.md`, `.claude/x.md`, `docs/x.md`");
+    let got = places::attach(dir.path(), &is, &[]);
+    let names: Vec<&str> = got.files.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(names, ["skills/x.md", "docs/x.md"], "тот же размер — ещё не то же содержимое");
+    assert_eq!(got.same, [(".claude/x.md".to_owned(), "skills/x.md".to_owned())]);
+    let said = got.message(Path::new("/копия"), Path::new("/куски.md")).unwrap();
+    assert!(said.ends_with("the same as an attached file: .claude/x.md = skills/x.md"), "{said}");
+    assert!(!said.contains("/копия/.claude"), "{said}");
 }
 
 #[test]

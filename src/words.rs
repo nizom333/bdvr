@@ -579,20 +579,35 @@ pub fn stands(why: &Pause) -> String {
     }
 }
 
-/// Файлы и куски файлов, которые уйдут с первым сообщением сессии.
-pub fn attached(files: &[(String, u64)], parts: &[places::Part]) -> String {
+/// Что уйдёт с первым сообщением сессии; `brief` — размер справки о задаче.
+pub fn attached(brief: Option<usize>, files: &places::Attached) -> Vec<String> {
     let size = |bytes: u64| format!("{:.1} КиБ", bytes as f64 / 1024.0).replace('.', ",");
     let mut said = Vec::new();
-    if !files.is_empty() {
-        let list: Vec<String> = files.iter().map(|(f, n)| format!("{f} ({})", size(*n))).collect();
+    if let Some(n) = brief {
+        said.push(format!("с первым сообщением уйдёт описание задачи с комментариями и эпиком ({})", size(n as u64)));
+    }
+    if !files.files.is_empty() {
+        let list: Vec<String> = files.files.iter().map(|(f, n)| format!("{f} ({})", size(*n))).collect();
         said.push(format!("с первым сообщением уйдут файлы: {}", list.join(", ")));
     }
-    if !parts.is_empty() {
+    if !files.parts.is_empty() {
         let cut = |p: &places::Part| format!("{}, строки {} ({})", p.path, p.ranges(), size(p.text.len() as u64));
-        let list: Vec<String> = parts.iter().map(cut).collect();
+        let list: Vec<String> = files.parts.iter().map(cut).collect();
         said.push(format!("с первым сообщением уйдут куски файлов: {}", list.join("; ")));
     }
-    said.join("\n")
+    said
+}
+
+pub const INTERRUPTED: &str = "очередь прервана; продолжить: bdvr resume";
+
+/// Папку проекта удалили или перенесли, пока шла очередь.
+pub fn vanished(project: &Path) -> String {
+    format!("папки проекта {} больше нет, очередь закончена; вернёте папку — продолжит bdvr resume", project.display())
+}
+
+/// Лента: описание задачи не собралось заранее.
+pub fn no_brief(why: &str) -> String {
+    format!("описание задачи с комментариями заранее не собрать: {why}. Сессия прочтёт их сама")
 }
 
 /// Причина одной строкой для уведомления: длинное экран всё равно обрежет.

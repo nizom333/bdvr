@@ -22,6 +22,7 @@ use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
 use bdvr::board::{Board, Delay, Demand, Flaky, Sum, Total};
+use bdvr::brief;
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::config;
 use bdvr::digest;
@@ -686,6 +687,16 @@ impl Outside for Hands {
     }
 }
 
+/// Начало сессии задачи.
+#[derive(Default)]
+pub(crate) struct Opening {
+    pub(crate) prompt: String,
+    /// Файлы рабочей копии, названные в сообщении.
+    pub(crate) attached: places::Attached,
+    /// Что написать до запуска: пробный запуск этого не делает.
+    texts: Vec<(PathBuf, String)>,
+}
+
 /// Настоящий мир: bd, claude и диск.
 pub(crate) struct Real {
     pub(crate) claude: Claude,
@@ -1041,6 +1052,9 @@ impl Real {
                 Err(e) => self.say(Some(issue), &format!("рабочая копия осталась: {e:#}")),
             }
         }
+        for at in self.handouts(issue) {
+            let _ = fs::remove_file(at);
+        }
         match hand_over(&self.claude.project, &self.board, issue, &report) {
             Ok(told) if told.is_empty() => {}
             Ok(told) => self.say(Some(issue), &format!("записка дописана: {}", told.join(", "))),
@@ -1208,31 +1222,38 @@ impl Real {
         rate::Asked { model: self.model.as_deref(), effort: self.effort.as_deref(), advisor: self.advisor.as_deref() }
     }
 
-    /// Первое сообщение сессии. Свой скилл получает и файлы, если задача их не называет; чужой
-    /// команде лишняя строка может помешать.
-    pub(crate) fn prompt(&self, is: &Issue) -> String {
+    /// Первое сообщение сессии и то, что оно прикладывает. Свой скилл получает справку о задаче и её
+    /// файлы; чужой команде лишняя строка может помешать.
+    pub(crate) fn opening(&self, is: &Issue, brief: Option<String>) -> Opening {
         let prompt = self.prompt.replace("{id}", &is.id);
+        if light::own_skill(&prompt).is_none() {
+            return Opening { prompt, ..Opening::default() };
+        }
         // В копии задачи — код её ветки; до запуска копии ещё нет.
         let copy = self.work.as_ref().map(|w| w.dir(&is.id)).filter(|dir| dir.exists());
         let at = copy.as_deref().unwrap_or(&self.claude.project);
-        if light::own_skill(&prompt).is_none() {
-            return prompt;
-        }
-        let files = self.attached(is).message(at, &self.excerpts(&is.id));
-        let files = files.or_else(|| places::hint(&places::find(at, is)));
-        files.map_or(prompt.clone(), |files| format!("{prompt}\n\n{files}"))
+        let attached = places::attach(at, is, &light::closed(&self.claude.home, &self.accept));
+        let [about, excerpts] = self.handouts(&is.id);
+        let files = attached.message(at, &excerpts).or_else(|| places::hint(&places::find(at, is)));
+        let known = brief.is_some().then(|| brief::message(&about));
+        let prompt = [Some(prompt), known, files].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let texts = [(about, brief), (excerpts, attached.excerpts())];
+        let texts = texts.into_iter().filter_map(|(at, text)| Some((at, text?))).collect();
+        Opening { prompt, attached, texts }
     }
 
-    /// Куски больших файлов задачи: вне рабочей копии, чтобы не попали в коммит.
-    pub(crate) fn excerpts(&self, issue: &str) -> PathBuf {
-        self.board.dir().join("excerpts").join(format!("{}.md", rules::task_branch(issue)))
+    /// Справка о задаче и куски её больших файлов: вне рабочей копии, чтобы не попали в коммит.
+    fn handouts(&self, issue: &str) -> [PathBuf; 2] {
+        let name = format!("{}.md", rules::task_branch(issue));
+        ["briefs", "excerpts"].map(|dir| self.board.dir().join(dir).join(&name))
     }
 
-    /// Файлы, которые уйдут с первым сообщением.
-    pub(crate) fn attached(&self, is: &Issue) -> places::Attached {
-        let copy = self.work.as_ref().map(|w| w.dir(&is.id)).filter(|dir| dir.exists());
-        let at = copy.as_deref().unwrap_or(&self.claude.project);
-        places::attach(at, is, &light::closed(&self.claude.home, &self.accept))
+    /// Что о задаче уже известно.
+    fn brief(&self, is: &Issue, forest: &Forest) -> Result<String> {
+        let comments = bd::comments(&self.claude.project, &is.id)?;
+        let copy = self.work.as_ref().filter(|w| w.dir(&is.id).exists());
+        let left = copy.map(|w| w.left(&is.id)).transpose()?;
+        Ok(brief::text(forest, is, &comments, left.as_ref()))
     }
 
     /// Узнаёт сложность и риск задачи `issue` и заодно остальных неоценённых задач очереди: одна
@@ -1287,12 +1308,16 @@ impl Real {
             lines.iter().for_each(|line| self.say(Some(&is.id), line));
         }
         digest::titled(&self.board, &is.id, &is.title)?;
+        let known = || bd::list(&self.claude.project).and_then(|all| self.brief(is, &Forest::new(all)));
+        // Без справки сессия прочтёт задачу сама: останавливать её из-за этого незачем.
+        let brief = light::own_skill(&self.prompt).map(|_| known()).transpose().unwrap_or_else(|e| {
+            self.say(Some(&is.id), &words::no_brief(&format!("{e:#}")));
+            None
+        });
         // Копия уже есть: файлы для сообщения берутся из неё, а не из папки человека.
-        let prompt = self.prompt(is);
-        // Пробный запуск сюда не доходит: он только называет строки.
-        if let Some(excerpts) = self.attached(is).excerpts().filter(|_| light::own_skill(&prompt).is_some()) {
-            let at = self.excerpts(&is.id);
-            let written = at.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&at, excerpts));
+        let Opening { prompt, texts, .. } = self.opening(is, brief);
+        for (at, text) in texts {
+            let written = at.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&at, text));
             written.with_context(|| format!("не записать {}", at.display()))?;
         }
         let prompt = why.map_or(prompt.clone(), |why| format!("{prompt}\n\n{why}"));
@@ -1345,15 +1370,16 @@ impl Real {
         };
         let plan = self.picks.plan(self.asked(), Level::of(is));
         let [model, effort, advisor] = [plan.model, plan.effort, plan.advisor].map(Option::flatten);
-        let cmd = self.claude.launch_cmd(is, &self.prompt(is), &self.rule, model, effort, advisor)?;
+        let brief = light::own_skill(&self.prompt).map(|_| self.brief(is, forest)).transpose()?;
+        let size = brief.as_ref().map(String::len);
+        let Opening { prompt, attached, .. } = self.opening(is, brief);
+        let cmd = self.claude.launch_cmd(is, &prompt, &self.rule, model, effort, advisor)?;
         println!("{}", cmd.program);
         for a in &cmd.args {
             println!("  {a}");
         }
-        let attached = self.attached(is);
-        let sends = !attached.files.is_empty() || !attached.parts.is_empty();
-        if light::own_skill(&self.prompt).is_some() && sends {
-            println!("{}", words::attached(&attached.files, &attached.parts));
+        for line in words::attached(size, &attached) {
+            println!("{line}");
         }
         println!("{}", words::passed(&environ::passed(&cmd.command())));
         for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {

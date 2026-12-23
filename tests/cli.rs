@@ -132,7 +132,8 @@ fn runs_the_group_to_the_end() {
     assert!(!s.git(&["branch"]).contains("shop-") && !s.git(&["worktree", "list"]).contains("shop-"));
     let calls = s.calls();
     assert_eq!(calls.len(), 3, "две задачи и исправление по ревью");
-    assert_eq!(calls[0].last().unwrap(), "/bdvr-implement shop-1");
+    assert_eq!(calls[0][calls[0].len() - 3..][..2], ["/bdvr-implement shop-1", ""], "первой строкой — команда скилла");
+    assert!(calls[0].last().unwrap().ends_with("/briefs/shop-1.md\""), "за ней — справка о задаче: {:?}", calls[0]);
     assert!(calls[0].iter().any(|a| a == "--tools=Bash,Read,Edit,Write"), "своих скиллов у проекта нет");
     assert!(calls[0].iter().any(|a| a == "--no-chrome"));
     let rule = |c: &[String]| {
@@ -204,7 +205,7 @@ fn runs_the_group_to_the_end() {
     ] {
         assert!(args.contains(flags), "{args}");
     }
-    assert_eq!(calls[2].last().unwrap(), "/bdvr-implement shop-7");
+    assert!(calls[2].iter().any(|a| a == "/bdvr-implement shop-7"));
     assert!(written.contains("shop-2.txt:1: --минус") && written.contains("--labels=group:rel"), "{written}");
     assert!(written.contains("--type=task --silent\ndefer shop-9\n"), "давнее отложено: {written}");
     let log = text(&s.run(&["log", "2"]));
@@ -1111,7 +1112,7 @@ fn advisor_goes_to_medium_tasks_is_counted_and_survives_resume() {
     let more = s.run(&["resume"]);
     assert_eq!(more.status.code(), Some(0), "{}", text(&more));
     let advised = |id: &str| {
-        let call = s.calls().into_iter().find(|c| c.last().is_some_and(|p| p.ends_with(id))).unwrap();
+        let call = s.calls().into_iter().find(|c| c.contains(&format!("/bdvr-implement {id}"))).unwrap();
         call.windows(2).any(|w| w == ["--advisor", "opus"])
     };
     assert!(!advised("shop-1") && advised("shop-2"), "простой — без советника, средней — opus");
@@ -1151,7 +1152,7 @@ fn a_refused_advisor_does_not_take_the_others_away() {
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let advisor = |id: &str| {
-        let call = s.calls().into_iter().find(|c| c.last().is_some_and(|p| p.ends_with(id))).unwrap();
+        let call = s.calls().into_iter().find(|c| c.contains(&format!("/bdvr-implement {id}"))).unwrap();
         call.windows(2).find(|w| w[0] == "--advisor").map(|w| w[1].clone())
     };
     assert_eq!((advisor("shop-1"), advisor("shop-2").as_deref()), (None, Some("opus")));
@@ -1626,25 +1627,35 @@ fn files_named_in_the_task_come_with_the_first_message() {
     s.git(&["commit", "-qm", "код"]);
     s.file(
         "tasks.json",
-        r###"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"],"description":"## Where to look\n- `cart.rs`, `gone.rs`\n- `big.rs`: `total`"}]"###,
+        r###"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"],"parent":"shop-5","description":"## Where to look\n- `cart.rs`, `gone.rs`\n- `big.rs`: `total`"},
+{"id":"shop-5","status":"open","title":"Витрина","issue_type":"epic","description":"цель: арбузы"}]"###,
     );
     s.file("looked", "");
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains("уйдёт описание задачи с комментариями и эпиком (") && !dry.contains("арбузы"), "{dry}");
     assert!(dry.contains("с первым сообщением уйдут файлы: cart.rs (0,0 КиБ)") && !dry.contains("fn cart"), "{dry}");
     assert!(dry.contains("уйдут куски файлов: big.rs, строки 4001-4003") && !dry.contains("kumkvat"), "{dry}");
     let checked = text(&s.run(&["check", "--group", "rel"]));
     assert!(checked.contains("файла из «Where to look» нет в проекте: shop-1: gone.rs"), "{checked}");
     let own = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "сделай {id}"]));
-    assert!(!own.contains("cart.rs"), "чужая команда — без добавок: {own}");
+    assert!(!own.contains("cart.rs") && !own.contains("описание задачи"), "чужая команда — без добавок: {own}");
     assert_eq!(s.run(&["run", "--group", "rel"]).status.code(), Some(0));
     // Файл — из рабочей копии задачи, хотя до запуска её ещё не было.
     let calls = s.calls().concat().join("\n");
     assert!(calls.contains("/.claude/worktrees/shop-1/cart.rs\""), "{calls}");
     // Куски — отдельным файлом вне рабочей копии; в сообщении их текста нет.
     let at = calls.split("@\"").find_map(|c| c.split_once("excerpts/shop-1.md\"")).map(|c| c.0).unwrap();
-    let excerpts = fs::read_to_string(format!("{at}excerpts/shop-1.md")).unwrap();
+    assert!(!at.contains("worktrees/shop-1") && calls.contains(&format!("@\"{at}briefs/shop-1.md\"")), "{calls}");
+    let handed = |name: &str| fs::read_to_string(s.root.join(name)).unwrap();
+    let excerpts = handed("handed-excerpts");
     assert!(excerpts.contains("4002\t    kumkvat();") && !calls.contains("kumkvat"), "{excerpts}\n{calls}");
-    assert!(!at.contains("worktrees/shop-1"), "{at}");
+    // Справка — тоже, и о ветке в ней сказано по уже готовой копии.
+    let brief = handed("handed-briefs");
+    assert!(brief.contains("# Epic shop-5: Витрина") && brief.contains("цель: арбузы"), "{brief}");
+    assert!(brief.contains("you are the first") && !calls.contains("арбузы"), "{brief}\n{calls}");
+    for name in ["briefs", "excerpts"] {
+        assert!(!Path::new(&format!("{at}{name}/shop-1.md")).exists(), "после задачи {name} не нужны");
+    }
 }
 
 #[test]

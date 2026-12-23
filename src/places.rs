@@ -66,6 +66,8 @@ pub struct Attached {
     pub parts: Vec<Part>,
     /// Не поместились или названное в них не нашлось: их сессия откроет сама.
     pub rest: Vec<String>,
+    /// Копии уже приложенного: путь и файл с тем же содержимым.
+    pub same: Vec<(String, String)>,
 }
 
 /// Куски одного файла.
@@ -107,6 +109,14 @@ pub fn attach(dir: &Path, is: &Issue, closed: &[PathBuf]) -> Attached {
             continue;
         }
         let Some(size) = plain(&root, &path, closed) else { continue };
+        let body = || fs::read(root.join(&path)).ok();
+        let copy = |(of, n): &&(String, u64)| {
+            *n == size && body().is_some_and(|b| fs::read(root.join(of)).is_ok_and(|o| o == b))
+        };
+        if let Some((of, _)) = out.files.iter().find(copy) {
+            out.same.push((path, of.clone()));
+            continue;
+        }
         if size <= left {
             left -= size;
             out.files.push((path, size));
@@ -303,6 +313,10 @@ impl Attached {
                 cut.join(", "),
                 excerpts.display()
             ));
+        }
+        if !self.same.is_empty() {
+            let pairs: Vec<String> = self.same.iter().map(|(path, of)| format!("{path} = {of}")).collect();
+            said.push(format!("Not attached, byte for byte the same as an attached file: {}", pairs.join(", ")));
         }
         if !self.rest.is_empty() {
             said.push(format!("Too big to attach, open them yourself: {}", self.rest.join(", ")));

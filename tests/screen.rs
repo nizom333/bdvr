@@ -3,6 +3,7 @@
 use bdvr::board::{Delay, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
+use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
 use bdvr::how::How;
 use bdvr::journal::{Journal, Spend};
@@ -162,6 +163,10 @@ fn a_task_that_needs_a_person_says_in_its_card_how_to_decide_it() {
     assert!(card(&shot, "e").contains("● Сделайте сами и закройте → bd close e"), "{}", card(&shot, "e"));
     shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Ended)];
     assert!(card(&shot, "b").contains("→ r вернуть в работу"), "{}", card(&shot, "b"));
+    // Готовая работа ждёт согласия, а не слов агенту.
+    let flaw = Flaw::TestsCut { tests: vec!["tests/b: файл удалён".into()], free: true };
+    shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Check { flaw, repeated: false })];
+    assert!(card(&shot, "b").contains("→ r согласиться"), "{}", card(&shot, "b"));
     (shot.agents[0].state, shot.agents[0].waiting_for) = ("blocked".into(), "permission".into());
     assert!(card(&shot, "a").contains("Просит разрешения → o открыть сессию"), "{}", card(&shot, "a"));
 }

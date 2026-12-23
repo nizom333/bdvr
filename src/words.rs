@@ -16,6 +16,7 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
+use crate::machine::Strain;
 use crate::merge;
 use crate::model::Issue;
 use crate::places;
@@ -675,6 +676,18 @@ pub fn cramped(free: u64, need: u64) -> String {
         gb(free),
         gb(need)
     )
+}
+
+/// Новые задачи ждут: компьютер не справляется с тем, что уже идёт.
+pub fn strained(strain: Strain) -> String {
+    format!("новые задачи ждут: {}", strained_why(strain))
+}
+
+const fn strained_why(strain: Strain) -> &'static str {
+    match strain {
+        Strain::Load => "компьютер перегружен. Быстрее будет, если закрыть лишние программы",
+        Strain::Memory => "на компьютере кончилась память. Закройте лишние программы",
+    }
 }
 
 /// Текст задачи об упавшем полном прогоне. Самого вывода в нём нет: там бывают ключи, а трекер
@@ -1523,6 +1536,7 @@ fn delayed_why(why: &Delayed) -> String {
         Delayed::WeekLimit { window, limit, .. } => week_limit(&window.name(), window.used, *limit, window.resets),
         Delayed::Disk { free, need } => cramped(*free, *need),
         Delayed::Session { session } => session_works(session),
+        Delayed::Machine { strain } => strained_why(*strain).into(),
     }
 }
 
@@ -1534,6 +1548,8 @@ pub fn delayed_task(why: &Delayed) -> String {
         Delayed::WeekLimit { window, .. } => format!("предел недели: сброс {}", clock(window.resets)),
         Delayed::Disk { .. } => "мало места на диске".into(),
         Delayed::Session { session } => format!("занята сессией {session}"),
+        Delayed::Machine { strain: Strain::Load } => "компьютер перегружен".into(),
+        Delayed::Machine { strain: Strain::Memory } => "не хватает памяти".into(),
     }
 }
 

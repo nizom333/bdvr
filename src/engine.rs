@@ -1393,41 +1393,68 @@ impl Engine {
         free.filter_map(|r| Some((r.id.clone(), v.forest.clash(&r.id, &going)?))).collect()
     }
 
-    /// Берёт следующую задачу, если есть место.
-    fn take(&mut self, set: &Set, v: &View) -> Decision {
+    /// Готовые задачи, которые очередь начала бы прямо сейчас, потяни компьютер ещё одну сессию.
+    pub fn startable(&self, v: &View) -> Vec<String> {
+        if self.queue.pause.is_some() || !self.room(v) {
+            return Vec::new();
+        }
+        let set = v.forest.set(&self.queue.target).map(|s| self.left(&s)).unwrap_or_default();
+        // Задачу без критериев и ту, у которой уже есть сессия, очередь отложит: компьютер ей ни к чему.
+        let parks = |id: &str| v.idle.contains(id) || !self.queue.bare.contains(id) && unclear(v, id);
+        let free = self.free(&self.apart(&set, v), v);
+        free.0.into_iter().filter(|r| r.ready && !parks(&r.id)).map(|r| r.id).collect()
+    }
+
+    /// Есть ли место ещё одной сессии.
+    fn room(&self, v: &View) -> bool {
         let q = &self.queue;
         let opened = q.parked.iter().filter(|p| p.why.open()).count();
-        // Без общей ветки все сессии правят одну папку: начатое в ней сначала заканчивают.
-        let begun = v.alone && q.parked.iter().any(|p| p.session.is_some());
-        if begun && q.jobs.is_empty() && !q.parked.iter().any(|p| p.why.waits()) {
-            return self.stop_at(Pause::NothingReady);
-        }
-        if q.jobs.len() >= places(v) || q.jobs.len() + opened >= places(v) + SPARE || begun {
-            return self.settled();
-        }
-        // Рядом идут только независимые задачи: не вложенные друг в друга.
+        q.jobs.len() < places(v) && q.jobs.len() + opened < places(v) + SPARE && !self.begun(v)
+    }
+
+    /// Без общей ветки все сессии правят одну папку: начатое в ней сначала заканчивают.
+    fn begun(&self, v: &View) -> bool {
+        v.alone && self.queue.parked.iter().any(|p| p.session.is_some())
+    }
+
+    /// Задачи набора не для человека и не вложенные в начатые: рядом идут только независимые.
+    fn apart(&self, set: &Set, v: &View) -> Set {
+        let q = &self.queue;
         let taken: Vec<&str> =
             q.jobs.iter().map(|j| j.issue.as_str()).chain(q.parked.iter().map(|p| p.issue.as_str())).collect();
-        let free = set.without(|id| {
+        set.without(|id| {
             taken.iter().any(|t| v.forest.within(id, t) || v.forest.within(t, id))
                 || v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL))
-        });
-        let apart: Vec<String> = self.clashes(v).into_iter().map(|(id, _)| id).collect();
-        // Чужой агент закончит, лимит сбросится: до тех пор берём другие.
+        })
+    }
+
+    /// Из них те, которым сейчас ничто не мешает. Чужой агент закончит, лимит сбросится: до тех пор берём
+    /// другие.
+    fn free(&self, apart: &Set, v: &View) -> Set {
+        let clashes: Vec<String> = self.clashes(v).into_iter().map(|(id, _)| id).collect();
         // Конец хода виден в списке раньше, чем READY в журнале.
         let ending = |id: &str| {
             let pulse = v.former.get(id).and_then(|(session, _)| v.pulses.get(session));
             v.idle.contains(id) && pulse.is_some_and(|p| v.now.duration_since(p.last) < QUIET)
         };
-        let Some(next) = free
-            .without(|id| v.later.contains(id) || ending(id) || apart.iter().any(|a| a == id))
-            .next()
-            .map(str::to_owned)
-        else {
+        apart.without(|id| v.later.contains(id) || ending(id) || clashes.iter().any(|c| c == id))
+    }
+
+    /// Берёт следующую задачу, если есть место.
+    fn take(&mut self, set: &Set, v: &View) -> Decision {
+        let q = &self.queue;
+        if self.begun(v) && q.jobs.is_empty() && !q.parked.iter().any(|p| p.why.waits()) {
+            return self.stop_at(Pause::NothingReady);
+        }
+        if !self.room(v) {
+            return self.settled();
+        }
+        let apart = self.apart(set, v);
+        let Some(next) = self.free(&apart, v).next().map(str::to_owned) else {
             // Слияние задач идёт секунды; оборванное назовёт `bdvr status`.
             let merging = set.0.iter().any(|r| v.forest.get(&r.id).is_some_and(Issue::held));
             let parked = q.parked.iter().any(|p| p.why.waits());
-            let waits = !q.jobs.is_empty() || parked || merging || free.next().is_some();
+            let waits = !q.jobs.is_empty() || parked || merging || apart.next().is_some();
             return if waits {
                 self.settled()
             } else if set.0.is_empty() || set.all_closed() {
@@ -1437,7 +1464,7 @@ impl Engine {
             };
         };
         // Раньше оценки и лимитов: на неё не уходит ни одного токена.
-        if !self.queue.bare.contains(&next) && v.forest.get(&next).is_some_and(rate::unspecified) {
+        if !self.queue.bare.contains(&next) && unclear(v, &next) {
             return self.park(&next, None, Why::NoCriteria, v.now);
         }
         // Вернувший задачу человек уже разрешил ей новую сессию: сюда она не попадёт.
@@ -1544,6 +1571,11 @@ fn returned(words: &Words) -> bool {
 }
 
 /// Сколько задач идёт сразу.
+/// Что считать готовым, не записано.
+fn unclear(v: &View, id: &str) -> bool {
+    v.forest.get(id).is_some_and(rate::unspecified)
+}
+
 fn places(v: &View) -> usize {
     if v.alone { 1 } else { v.parallel.max(1) }
 }

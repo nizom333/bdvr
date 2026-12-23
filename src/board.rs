@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::engine::{Cost, Patience, Queue};
 use crate::finish::Proof;
 use crate::journal::{Journal, Spend};
+use crate::machine::Strain;
 use crate::pace::Window;
 use crate::study::Study;
 use crate::words::DONE;
@@ -277,11 +278,30 @@ pub struct Delay {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reason {
-    Spent { window: Window, until: Timestamp },
-    WeekLimit { window: Window, limit: u32, until: Timestamp },
-    Pace { window: Window, until: Timestamp },
-    Disk { free: u64, need: u64 },
-    Session { session: String },
+    Spent {
+        window: Window,
+        until: Timestamp,
+    },
+    WeekLimit {
+        window: Window,
+        limit: u32,
+        until: Timestamp,
+    },
+    Pace {
+        window: Window,
+        until: Timestamp,
+    },
+    Disk {
+        free: u64,
+        need: u64,
+    },
+    Session {
+        session: String,
+    },
+    /// Число нагрузки сюда не пишется: оно меняется на каждом шаге.
+    Machine {
+        strain: Strain,
+    },
 }
 
 #[derive(Debug)]

@@ -833,6 +833,7 @@ fn task_of_the_user_is_never_given_to_an_agent() {
         .unwrap(),
     );
     let mut e = engine();
+    assert_eq!(e.startable(&view(&f, t(0), 3)), ["b"]);
     assert_eq!(fill(&mut e, &view(&f, t(0), 3)), ["b"]);
 }
 
@@ -1883,6 +1884,40 @@ fn folders_and_names_are_not_files_and_one_place_ignores_files() {
     // Показ без очереди: идёт первая, остальные ждут её.
     let set = f.set(&Target::Group("rel".into())).unwrap();
     assert_eq!(f.clashes(&set).get("c"), Some(&Hold::SharedFile("a".into(), "x.rs".into())));
+}
+
+#[test]
+fn startable_are_only_those_the_queue_would_begin_right_now() {
+    let f = wide(&[]);
+    let mut e = engine();
+    assert_eq!(e.startable(&view(&f, t(0), 2)), ["a", "b", "c", "d"], "e ждёт a");
+    assert_eq!(fill(&mut e, &view(&f, t(0), 2)), ["a", "b"]);
+    assert!(e.startable(&view(&f, t(1), 2)).is_empty(), "места нет");
+    assert_eq!(e.startable(&view(&f, t(1), 3)), ["c", "d"]);
+    // У одной занят её агент, у другой уже есть сессия, которую надо продолжить.
+    let of = |id: &str| HashSet::from([id.to_owned()]);
+    assert_eq!(e.startable(&View { later: of("c"), ..view(&f, t(1), 3) }), ["d"]);
+    assert_eq!(e.startable(&View { idle: of("d"), ..view(&f, t(1), 3) }), ["c"]);
+    assert!(e.startable(&View { alone: true, ..view(&f, t(1), 3) }).is_empty(), "папка одна на всех");
+    e.pause();
+    assert!(e.startable(&view(&f, t(1), 3)).is_empty(), "на паузе");
+
+    // Общий файл с начатой задачей.
+    let f = looking("`src/x.rs`", "`src/x.rs`", "`src/c.rs`");
+    let mut e = engine();
+    assert_eq!(step(&mut e, &view(&f, t(1), 3)), launch("a"));
+    e.launched("a", "qa".into(), t(1));
+    assert_eq!(e.startable(&view(&f, t(2), 3)), ["c"]);
+
+    // Задачу без критериев очередь отложит, а возвращённую человеком начнёт и на перегруженном компьютере:
+    // ни ту ни другую он не держит.
+    let (mut e, f) = (engine(), unclear(&["a", "b"]));
+    let strained = View { hold: true, ..view(&f, t(0), 1) };
+    assert_eq!(e.startable(&strained), ["c"]);
+    (0..2).for_each(|_| assert_eq!(step(&mut e, &strained), Decision::Wait));
+    assert!(e.retry("a"));
+    assert_eq!(e.startable(&strained), ["c"]);
+    assert_eq!(step(&mut e, &strained), launch("a"));
 }
 
 /// a, b, c независимы; критериев нет у тех, кто в `bare`.

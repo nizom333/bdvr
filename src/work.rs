@@ -31,10 +31,10 @@ const BLOCKS: [&str; 12] =
     ["if", "for", "foreach", "while", "switch", "catch", "match", "else", "return", "using", "lock", "synchronized"];
 
 /// Папки зависимостей: в git их нет, и каждая сессия ставила бы их заново.
-const DEPS: [&str; 2] = ["vendor", "node_modules"];
+pub(crate) const DEPS: [&str; 2] = ["vendor", "node_modules"];
 
 /// Папки сборки и кеша: в копию не идут, даже если их назвал `.worktreeinclude`.
-const BUILT: [&str; 5] = ["target", "dist", "build", ".cache", "coverage"];
+pub(crate) const BUILT: [&str; 5] = ["target", "dist", "build", ".cache", "coverage"];
 
 /// Знаки того, что тест пропущен, а не починен.
 const SKIPS: [&str; 15] = [
@@ -124,9 +124,9 @@ impl Cut {
     }
 }
 
-struct Tree {
-    path: PathBuf,
-    branch: Option<String>,
+pub(crate) struct Tree {
+    pub(crate) path: PathBuf,
+    pub(crate) branch: Option<String>,
 }
 
 impl Work {
@@ -859,12 +859,62 @@ impl Work {
         let branch = rules::task_branch(issue);
         ensure!(self.landed(issue)?, "код ветки {branch} не влит: оставляю её");
         let at = self.dir(issue);
-        if at.exists() {
-            dolt::stop(&at, &self.project, say);
+        self.drop_branch(&branch, at.exists().then_some(&at), say)
+    }
+
+    /// Убирает копию и ветку, про которую уже проверено, что она влита.
+    pub(crate) fn drop_branch(&self, branch: &str, at: Option<&PathBuf>, say: &dyn Fn(&str)) -> Result<()> {
+        if let Some(at) = at {
+            dolt::stop(at, &self.project, say);
             self.git(&self.project, &["worktree", "remove", &at.display().to_string()])?;
         }
-        // Влито — проверено выше; -d сверял бы с веткой папки проекта.
-        self.git(&self.project, &["branch", "-D", &branch]).map(drop)
+        // -d сверял бы с веткой папки проекта.
+        self.git(&self.project, &["branch", "-D", branch]).map(drop)
+    }
+
+    /// Локальные ветки репозитория.
+    pub(crate) fn branches(&self) -> Result<Vec<String>> {
+        let out = self.git(&self.project, &["for-each-ref", "--format=%(refname)", "refs/heads"])?;
+        Ok(out.lines().filter_map(|l| l.strip_prefix("refs/heads/")).map(str::to_owned).collect())
+    }
+
+    /// Все ли коммиты ветки `branch` есть в ветке `into`.
+    pub(crate) fn contains(&self, into: &str, branch: &str) -> Result<bool> {
+        let (branch, into) = (format!("refs/heads/{branch}"), format!("refs/heads/{into}"));
+        self.ask(&self.project, &["merge-base", "--is-ancestor", &branch, &into])
+    }
+
+    /// Всё, чего в копии нет в git, вместе с игнорируемым. Вложенный репозиторий — с `/` на конце.
+    pub(crate) fn untracked(&self, at: &Path) -> Result<Vec<String>> {
+        let out = self.git(at, &["ls-files", "-o", "-z"])?;
+        Ok(out.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// Что в проекте под git.
+    pub(crate) fn tracked(&self) -> Result<Vec<String>> {
+        let out = self.git(&self.project, &["ls-files", "-z"])?;
+        Ok(out.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// Чего нет в git и что не названо в `.gitignore`.
+    pub(crate) fn unignored(&self) -> Result<Vec<String>> {
+        let out = self.git(&self.project, &["ls-files", "-o", "-z", "--exclude-standard"])?;
+        Ok(out.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// Где в файлах под git встречаются `names`: пары «файл, имя».
+    pub(crate) fn mentions(&self, names: &[&str]) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        // Порциями: у командной строки есть предел длины.
+        for part in names.chunks(500) {
+            let mut args = vec!["grep", "-z", "-o", "-I", "-F", "--no-textconv", "--no-color", "--full-name"];
+            part.iter().for_each(|name| args.extend(["-e", name]));
+            let done = self.raw(&self.project, &args)?;
+            ensure!(matches!(done.code, Some(0 | 1)), "git grep: {}", reason(&done));
+            let found = done.out.lines().filter_map(|l| l.split_once('\0'));
+            out.extend(found.map(|(file, name)| (file.to_owned(), name.to_owned())));
+        }
+        Ok(out)
     }
 
     /// Вершина общей ветки.
@@ -1003,7 +1053,7 @@ impl Work {
         self.ask(&self.project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
     }
 
-    fn trees(&self) -> Result<Vec<Tree>> {
+    pub(crate) fn trees(&self) -> Result<Vec<Tree>> {
         let out = self.git(&self.project, &["worktree", "list", "--porcelain"])?;
         let trees = out.split("\n\n").filter_map(|block| {
             let field = |name: &str| block.lines().find_map(|l| l.strip_prefix(name));

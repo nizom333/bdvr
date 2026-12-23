@@ -78,9 +78,14 @@ pub fn decides(comment: &str) -> bool {
 /// решает человек. Возвращает её ID.
 pub fn found(project: &Path, from: Option<&str>, title: &str, text: &str) -> Result<String> {
     let link = from.map(|id| format!("--deps=discovered-from:{id}"));
-    let id = create(project, title, text, link)?;
+    let id = create(project, title, text, "task", link)?;
     bd(project, &["defer", &id])?;
     Ok(id)
+}
+
+/// Заводит баг человека. Свои задачи очередь заводит типом `task`: `bug` — только то, что сломано у людей.
+pub fn bug(project: &Path, title: &str, text: &str) -> Result<String> {
+    create(project, title, text, "bug", None)
 }
 
 /// Заводит задачу под целью очереди и возвращает её ID.
@@ -90,14 +95,15 @@ pub fn add(project: &Path, target: &Target, title: &str, text: &str) -> Result<S
         Target::Group(name) => Some(format!("--labels={GROUP_PREFIX}{name}")),
         Target::Project => None,
     };
-    create(project, title, text, place)
+    create(project, title, text, "task", place)
 }
 
-fn create(project: &Path, title: &str, text: &str, place: Option<String>) -> Result<String> {
+fn create(project: &Path, title: &str, text: &str, kind: &str, place: Option<String>) -> Result<String> {
     let (title, text) = (format!("--title={title}"), format!("--description={text}"));
     let mut args = vec!["create", &title, &text];
     args.extend(place.as_deref());
-    args.extend(["--type=bug", "--silent"]);
+    let kind = format!("--type={kind}");
+    args.extend([&kind, "--silent"]);
     let out = bd(project, &args)?;
     Ok(proc::first_line(&out).context("bd create не назвал задачу")?.to_owned())
 }

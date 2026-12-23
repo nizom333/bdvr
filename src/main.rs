@@ -217,6 +217,14 @@ enum Command {
         #[arg(long, value_name = "ДОЛЛАРЫ")]
         agree: Option<u32>,
     },
+    /// Мусор проекта: влитые копии и ветки очереди, доски исчезнувших проектов, старые журналы
+    ///
+    /// Ещё показывает, что решает человек, и пути из документов, которых нет: это не удаляется.
+    Clean {
+        /// Удалить; без него — только список
+        #[arg(long)]
+        yes: bool,
+    },
     /// Найти плохие места в коде и завести о них до пяти отложенных задач
     ///
     /// Места ищет скрипт: длинные файлы и функции, повторы, пропущенные тесты, часто меняемые файлы.
@@ -257,6 +265,28 @@ enum Command {
         /// Только показать изменения
         #[arg(long, requires = "issues")]
         dry_run: bool,
+    },
+    /// Записать баг одной командой: ветку, коммит, версию и файлы соберёт скрипт
+    ///
+    /// Похожий открытый баг не заводится второй раз: программа называет его и команду, которая допишет в него.
+    Bug {
+        /// Что случилось, словами
+        text: String,
+        /// Лог: в задачу пойдёт последняя ошибка из него
+        #[arg(long, value_name = "ФАЙЛ")]
+        log: Option<PathBuf>,
+        /// Снимок экрана: в задаче будет путь к нему
+        #[arg(long, value_name = "СНИМОК")]
+        shot: Option<PathBuf>,
+        /// Только показать задачу, ничего не записывая
+        #[arg(long)]
+        dry_run: bool,
+        /// Завести новый, даже если есть похожий
+        #[arg(long)]
+        new: bool,
+        /// Дописать в эту задачу вместо новой
+        #[arg(long, value_name = "ID", conflicts_with = "new")]
+        to: Option<String>,
     },
     /// Зовёт Claude Code из настроек сессии задачи
     #[command(subcommand, hide = true)]
@@ -484,6 +514,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return commands::accept_cmd(op, &home, &work::main_tree(&project), &here),
         Command::Spec { title, name, flags } => commands::spec(&project, &title, name.as_deref(), &flags)?,
+        Command::Bug { text, log, shot, dry_run, new, to } => {
+            let ask = commands::BugAsk { text, log, shot, dry_run, new, to };
+            return commands::bug(&project, &ask);
+        }
         Command::Next(target) => commands::next(&project, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, &target, json));
@@ -514,6 +548,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Tidy { every: Some(n), .. } => commands::tidy_every(&root, &project, n)?,
         Command::Tidy { dry_run: true, .. } => commands::tidy_dry_run(&project)?,
         Command::Tidy { .. } => commands::tidy(&root, &home, project)?,
+        Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), yes)?,
         Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, &base),
         Command::Drop { issue } => commands::drop_one(&root, &project, &issue)?,
         Command::Group { json, op } => commands::group_cmd(&project, json, op)?,

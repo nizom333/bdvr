@@ -1862,6 +1862,7 @@ pub(crate) fn start(
     }
     let lock = world.board.lock()?;
     world.board.remember_program(&std::env::current_exe()?)?;
+    world.board.remember_project(project)?;
     ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
     if let Some(line) = &drift {
         world.say(None, line);
@@ -1910,6 +1911,7 @@ pub(crate) fn resume(
     }
     let lock = board.lock()?;
     board.remember_program(&std::env::current_exe()?)?;
+    board.remember_project(project)?;
     let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
     let (how, _) =
         revise(&board, home, project, parallel)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;

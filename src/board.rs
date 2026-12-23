@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -40,6 +40,9 @@ const QUEUE: &str = "queue";
 const DELAYS: &str = "delays";
 /// Отпечаток файла программы, которая ведёт очередь.
 const PROGRAM: &str = "program";
+/// Папки проектов, чьи очереди писали на эту доску. Старое имя папки у `/w/app.rs` и `/w/app-rs`
+/// общее, поэтому их бывает больше одной.
+const PROJECTS: &str = "projects";
 
 /// Начало записи о нестабильной проверке; дальше — время в наносекундах, поэтому они идут по порядку.
 const FLAKY: &str = "flaky ";
@@ -311,16 +314,50 @@ pub struct Board {
 }
 
 impl Board {
+    /// Папка доски проекта; есть ли она, не проверяется.
+    pub fn place(root: &Path, project: &Path) -> PathBuf {
+        let old = legacy(project);
+        match root.join(&old) {
+            old_dir if !old.is_empty() && old_dir.is_dir() => old_dir,
+            _ => root.join(folder(project)),
+        }
+    }
+
+    /// Пути проектов, записанные на доске в папке `dir`; пусто — их нет или доску не прочитать.
+    /// Ничего не создаёт.
+    pub fn projects_of(dir: &Path) -> Vec<PathBuf> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let read = || -> Option<Vec<PathBuf>> {
+            let db = Connection::open_with_flags(dir.join("board.db"), flags).ok()?;
+            db.busy_timeout(Duration::from_secs(1)).ok()?;
+            Self { db, dir: dir.to_owned() }.note(PROJECTS).ok()?
+        };
+        read().unwrap_or_default()
+    }
+
+    /// Замок очереди доски в папке `dir`; `None` — его держит идущая очередь или взять не вышло.
+    pub fn hold(dir: &Path) -> Option<File> {
+        let file = File::create(dir.join("lock")).ok()?;
+        file.try_lock().ok()?;
+        Some(file)
+    }
+
+    /// Запоминает, чья это доска: без пути `bdvr clean` её не удалит.
+    pub fn remember_project(&self, project: &Path) -> Result<()> {
+        let mut all: Vec<PathBuf> = self.note(PROJECTS)?.unwrap_or_default();
+        if !all.iter().any(|p| p == project) {
+            all.push(project.to_owned());
+            self.put(PROJECTS, &all)?;
+        }
+        Ok(())
+    }
+
     /// Доска проекта `project` внутри `root`; новую создаёт.
     pub fn open(root: &Path, project: &Path) -> Result<Self> {
         // Папка под старым именем не переименовывается: её может держать живой процесс прежней
         // сборки, а на доске лежат абсолютные пути. Если она есть, работаем с ней; новое имя
         // с хешем — только для проектов, у которых доски ещё нет.
-        let old = legacy(project);
-        let dir = match root.join(&old) {
-            old_dir if !old.is_empty() && old_dir.is_dir() => old_dir,
-            _ => root.join(folder(project)),
-        };
+        let dir = Self::place(root, project);
         // Только хозяину, даже если папка уже была: в словах агента бывает чужое.
         let made = fs::create_dir_all(&dir).and_then(|()| fs::set_permissions(&dir, Permissions::from_mode(0o700)));
         made.with_context(|| format!("не создать {}", dir.display()))?;

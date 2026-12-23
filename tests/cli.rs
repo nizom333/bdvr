@@ -1492,6 +1492,12 @@ fn a_bug_is_filed_by_one_command() {
         assert!(written.contains(want), "нет «{want}»: {written}");
     }
     assert!(!written.contains("abcdef123") && !written.contains("hunter22") && !written.contains('\x1b'), "{written}");
+    // Манифест ссылкой наружу не читается.
+    fs::remove_file(s.root.join("project/VERSION")).unwrap();
+    s.file("outside", "7.7.7\n");
+    symlink(s.root.join("outside"), s.root.join("project/VERSION")).unwrap();
+    let linked = s.run(&["bug", "Ссылка", "--dry-run"]);
+    assert!(linked.status.success() && !text(&linked).contains("7.7.7"), "{}", text(&linked));
     let lost = s.run(&["bug", "Кнопка молчит", "--dry-run"]);
     assert!(text(&lost).contains("искать должна сессия"), "{}", text(&lost));
     let missing = s.run(&["bug", "x", "--log", "нет.log"]);

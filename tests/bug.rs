@@ -113,3 +113,36 @@ fn the_version_is_read_from_the_manifest() {
     assert_eq!(bug::version("VERSION", "3.1\n").as_deref(), Some("3.1"));
     assert_eq!(bug::version("VERSION", "\n"), None);
 }
+
+#[test]
+fn secrets_that_slipped_past_the_first_patterns_are_cut() {
+    let secret = [
+        "secretAccessKey: abcdefgh1234",
+        "AccountKey=abcdefgh1234;EndpointSuffix=x",
+        "SharedAccessKey=abcdefgh1234",
+        "privateKey = \"abcdefgh\"",
+        "passphrase: correct-horse",
+        "got wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY back",
+        "https://abc123def456@github.com/a/b.git",
+        "postgres://admin:pa/55@db/shop",
+    ];
+    for line in secret {
+        assert_eq!(bug::redact(line), HIDDEN, "{line}");
+    }
+    for line in ["https://unpkg.com/react@18.2.0/index.js:3", "http://localhost:3000/users/a@b.com"] {
+        assert_eq!(bug::redact(line), line);
+    }
+}
+
+#[test]
+fn every_invisible_character_is_removed() {
+    let hidden = "pass\u{ad}wo\u{34f}rd\u{61c}\u{180e}\u{2064}\u{206a}\u{fe0f}\u{fff9}\u{e0041}\u{e007f}=x";
+    assert_eq!(bug::clean(hidden), "password=x");
+}
+
+#[test]
+fn only_a_version_is_read_as_a_version() {
+    assert_eq!(bug::version("VERSION", "1.2.0-rc.1+build5").as_deref(), Some("1.2.0-rc.1+build5"));
+    assert_eq!(bug::version("VERSION", "-----BEGIN OPENSSH PRIVATE KEY-----"), None);
+    assert_eq!(bug::version("VERSION", "machine host password hunter2"), None);
+}

@@ -855,7 +855,7 @@ fn gather(project: &Path, ask: &BugAsk) -> Result<bug::Report> {
     };
     let version = ["Cargo.toml", "package.json", "pyproject.toml", "VERSION"]
         .into_iter()
-        .find_map(|name| bug::version(name, &fs::read_to_string(project.join(name)).ok()?));
+        .find_map(|name| bug::version(name, &manifest(&project.join(name))?));
     Ok(bug::Report {
         history: files.iter().filter_map(history).collect(),
         branch: git(&["symbolic-ref", "--short", "-q", "HEAD"]).pop(),
@@ -866,6 +866,12 @@ fn gather(project: &Path, ask: &BugAsk) -> Result<bug::Report> {
         log,
         shot,
     })
+}
+
+/// Манифест, если это обычный небольшой файл: ссылка могла бы увести к чужим секретам.
+fn manifest(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    (meta.is_file() && meta.len() <= 1024 * 1024).then(|| fs::read_to_string(path).ok())?
 }
 
 /// Конец лога: последняя ошибка там, а целиком лог бывает в гигабайты.

@@ -57,13 +57,19 @@ pub fn clean(text: &str) -> String {
             }
             continue;
         }
-        let unseen =
-            matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-        if (!c.is_control() || matches!(c, '\n' | '\t')) && !unseen {
+        if (!c.is_control() || matches!(c, '\n' | '\t')) && !unseen(c) {
             out.push(c);
         }
     }
     out
+}
+
+/// Знак, которого не видно: форматные и те, что Юникод велит пропускать при показе.
+fn unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Заменяет на [`HIDDEN`] строки, похожие на секрет. Ошибается в сторону вырезания.
@@ -90,12 +96,19 @@ fn secret(line: &str) -> bool {
     let lower = line.to_lowercase();
     assigned(&lower)
         || in_url(line)
-        || line.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=.:".contains(c))).any(token)
+        || line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=.:/".contains(c)))
+            .any(|word| word.split('/').any(token) || base64(word))
 }
 
 /// «password=…», «"api_key": "…"», «Bearer …», «--token …».
 fn assigned(lower: &str) -> bool {
-    const KEYS: [&str; 15] = [
+    const KEYS: [&str; 20] = [
+        "accesskey",
+        "accesskeyid",
+        "accountkey",
+        "privatekey",
+        "passphrase",
         "password",
         "passwd",
         "pwd",
@@ -139,12 +152,28 @@ fn assigned(lower: &str) -> bool {
     })
 }
 
-/// «схема://имя:пароль@узел».
+/// «схема://имя:пароль@узел» и «схема://токен@узел». `@` в пути после узла — не секрет.
 fn in_url(line: &str) -> bool {
     line.split("://").skip(1).any(|rest| {
-        let host = rest.split(['/', ' ', '"', '\'']).next().unwrap_or_default();
-        host.rsplit_once('@').is_some_and(|(user, _)| user.contains(':'))
+        let rest = rest.split([' ', '"', '\'']).next().unwrap_or_default();
+        let host = rest.split('/').next().unwrap_or_default();
+        // «/» внутри пароля: до него не порт, а `@` дальше.
+        let broken = host.split_once(':').is_some_and(|(_, port)| !port.bytes().all(|b| b.is_ascii_digit()));
+        host.contains('@') || broken && rest.contains('@')
     })
+}
+
+/// Случайная строка base64. Со «/» — только длиной секрета AWS: длиннее и короче бывают пути.
+fn base64(word: &str) -> bool {
+    let has = |f: fn(&u8) -> bool| word.bytes().any(|b| f(&b));
+    let long = match word.contains('/') {
+        true => word.len() == 40 && !word.starts_with('/'),
+        false => word.len() >= 32,
+    };
+    long && !word.contains(['.', ':', '_', '-'])
+        && has(u8::is_ascii_uppercase)
+        && has(u8::is_ascii_lowercase)
+        && has(u8::is_ascii_digit)
 }
 
 /// Слово, похожее на ключ само по себе: известная приставка или длинная случайная строка.
@@ -157,13 +186,7 @@ fn token(word: &str) -> bool {
     let telegram = word
         .split_once(':')
         .is_some_and(|(id, key)| id.len() >= 8 && id.bytes().all(|b| b.is_ascii_digit()) && key.len() >= 30);
-    let has = |f: fn(&u8) -> bool| word.bytes().any(|b| f(&b));
-    let random = word.len() >= 32
-        && !word.contains(['.', ':', '_', '-'])
-        && has(u8::is_ascii_uppercase)
-        && has(u8::is_ascii_lowercase)
-        && has(u8::is_ascii_digit);
-    known || aws || telegram || random
+    known || aws || telegram
 }
 
 /// Текст человека для задачи: очищен, без секретов, не длиннее предела.
@@ -309,6 +332,10 @@ pub fn version(name: &str, body: &str) -> Option<String> {
             })?
         }
     };
-    let found = short(clean(&found).trim(), 40);
-    (!found.is_empty()).then_some(found)
+    // Только похожее на версию: в манифесте может оказаться что угодно.
+    let found = found.trim();
+    let shaped = found.len() <= 40
+        && found.contains(|c: char| c.is_ascii_digit())
+        && found.chars().all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c));
+    (shaped && !secret(found)).then(|| found.to_owned())
 }

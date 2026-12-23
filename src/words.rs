@@ -15,9 +15,9 @@ use crate::dolt::{self, Lost};
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::flaky;
-use crate::forest::Hold;
+use crate::forest::{Hold, Target};
 use crate::journal::{Paid, Spend};
-use crate::list::{By, Counts, Mark};
+use crate::list::{By, Counts, Line, Mark};
 use crate::machine::Strain;
 use crate::merge;
 use crate::model::Issue;
@@ -311,6 +311,7 @@ pub fn hold(hold: &Hold) -> String {
         Hold::Deferred(None) => "отложена".into(),
         Hold::Deferred(Some(top)) => format!("лежит в отложенном {top}"),
         Hold::Merging(keep, others) => merge_unfinished(keep, others),
+        Hold::Splitting(id) => split_unfinished(id),
         Hold::Waits(b) => format!("ждёт {b}"),
         Hold::ParentWaits(p, b) => format!("{p} ждёт {b}"),
         Hold::Human => "её делает человек".into(),
@@ -327,11 +328,15 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
         NoCriteria => (NO_CRITERIA, "допишите строки «- [ ]» в описание: что видно, когда задача готова"),
         Cycle => ("зависимости по кругу", "уберите одну из них: bd dep remove <задача> <блокер>"),
         NoComplexity => ("нет метки complexity:*", "bd label add <задача> complexity:simple, medium или hard"),
-        TooManyCriteria => ("больше шести критериев приёмки", "разделите задачу: она велика для одной сессии"),
+        TooManyCriteria => (
+            "больше шести критериев приёмки, у complexity:hard — больше трёх",
+            "разделите задачу: она велика для одной сессии. Показать деление: bdvr split <задача> --dry-run",
+        ),
         NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
         NoFile => ("файла из «Where to look» нет в проекте", "поправьте путь; новый файл пишите `new:путь`"),
         NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
         TooFine => ("спека разрезана слишком мелко", "склейте задачи или объясните, почему они раздельны"),
+        Repeated => ("в одном файле три бага и больше", REPEATED),
     }
 }
 
@@ -396,6 +401,7 @@ pub fn pair(p: &merge::Pair) -> String {
 pub fn pair_reason(keep: &str, other: &str, reason: &merge::Reason) -> String {
     match reason {
         merge::Reason::Chain => format!("{other} ждёт только {keep}"),
+        merge::Reason::SharedFile(file) => format!("общий файл {file}"),
         merge::Reason::Similar(words) => format!("в заголовках общее: {}", words.join(", ")),
     }
 }
@@ -426,6 +432,60 @@ pub fn merge_changes(plan: &merge::Plan, checks: usize) -> Vec<String> {
         out.push(format!("{keep} снова доступна очереди"));
     }
     out
+}
+
+pub fn split_refused(id: &str, why: &str) -> String {
+    format!("{id}: {why} — делить нельзя")
+}
+
+pub fn split_small(id: &str, n: usize, limit: usize) -> String {
+    format!("{id}: {} при пределе {limit} — делить нечего", criteria(n))
+}
+
+pub fn split_title(title: &str, k: usize, total: usize) -> String {
+    format!("{title} (часть {k} из {total})")
+}
+
+pub fn split_unfinished(id: &str) -> String {
+    format!("{id} делится на части; если деление оборвалось, доделайте: bdvr split {id}")
+}
+
+pub fn split_half(id: &str) -> String {
+    format!("деление не доделано, критерии целы — повторите команду: bdvr split {id}")
+}
+
+pub fn split_changed(id: &str, mark: &str) -> String {
+    format!(
+        "{id}: описание, критерии или сложность изменены после начала деления. Верните прежние и повторите \
+         команду или уберите лишние части и метку: bd update {id} --remove-label {mark} --status open"
+    )
+}
+
+/// Одна часть в показе `bdvr split`: `name` — её ID, если уже есть.
+pub fn split_part(k: usize, name: Option<&str>, title: &str, after: Option<usize>) -> String {
+    let name = name.map_or_else(|| "новая задача".to_owned(), str::to_owned);
+    let after = after.map_or_else(String::new, |n| format!(", ждёт часть {n}"));
+    format!("── Часть {k}: {name}{after}\n{title}")
+}
+
+/// Что станет с ждавшими и проверками.
+pub fn split_changes(waiters: &[String], last: Option<&str>, checks: usize) -> Vec<String> {
+    // У ещё не заведённой части нет ID.
+    let (waited, given) =
+        last.map_or(("последнюю часть", "последней части"), |id| (id, id));
+    let mut out: Vec<String> = waiters.iter().map(|w| format!("{w} ждёт {waited}")).collect();
+    if checks > 0 {
+        out.push(format!("приёмочные проверки переходят к {given}: {checks}"));
+    }
+    out
+}
+
+pub fn split_done(keep: &str, ids: &[String]) -> String {
+    format!("{keep} поделена: {}", ids.join(" → "))
+}
+
+pub fn defer_splitting(id: &str) -> String {
+    format!("{id} спрятана на время bdvr split: вернётся сама")
 }
 
 /// Название строки задач без метки `group:`.
@@ -657,10 +717,11 @@ pub fn pause(why: &Pause) -> String {
 }
 
 /// Действующие пределы расходов: в долларах, а у задачи ещё и в миллионах токенов.
-pub fn limits(cap: u32, cap_tokens: u32, run: Option<u32>, day: Option<u32>) -> String {
+pub fn limits(cap: u32, cap_tokens: u32, cap_bug: u32, run: Option<u32>, day: Option<u32>) -> String {
     let said = |limit: Option<u32>| limit.map_or("нет".to_owned(), |l| format!("${l}"));
+    let bug = cap_tokens.min(cap_bug);
     format!(
-        "пределы: задача ${cap} или {cap_tokens} млн токенов на все её сессии, запуск {}, сутки {}",
+        "пределы: задача ${cap} или {cap_tokens} млн токенов на все её сессии (баг — {bug} млн), запуск {}, сутки {}",
         said(run),
         said(day)
     )
@@ -803,6 +864,43 @@ pub const YOU_DO_IT: &str = "делаете вы";
 pub const DO_IT: &str = "сделайте сами и закройте";
 pub const DROPPED: &str = "убрана из очереди";
 pub const NOT_OPEN: &str = "очередь её не берёт: статус в bd не «open»";
+
+/// Вывод `bdvr list`: те же разделы и слова, что на экране; отложенные — только по просьбе.
+pub fn listing(lines: &[Line], deferred: bool) -> String {
+    if lines.is_empty() {
+        return "Незакрытых задач нет.".to_owned();
+    }
+    let hidden = |l: &&Line| !deferred && l.mark == Mark::Later;
+    let shown: Vec<&Line> = lines.iter().filter(|l| !hidden(l)).collect();
+    let wide = shown.iter().map(|l| l.id.chars().count()).max().unwrap_or_default();
+    let row = |l: &Line| {
+        let said = match l.mark {
+            Mark::Waits if !l.waits_for.is_empty() => format!("ждёт {}", l.waits_for.join(", ")),
+            // Раздел уже сказал это.
+            Mark::Ready | Mark::Later if l.words == state(l.mark) => String::new(),
+            Mark::Works if l.words == at_work(WORKS_ELSEWHERE) => WORKS_ELSEWHERE.to_owned(),
+            _ => l.words.clone(),
+        };
+        let said = if said.is_empty() { said } else { format!(" — {said}") };
+        format!("\n  {:wide$}  P{}  {}{said}", l.id, l.priority, l.title)
+    };
+    let mut blocks = Vec::new();
+    for mark in Mark::ALL {
+        let inside: Vec<_> = shown.iter().filter(|l| l.mark == mark).collect();
+        if inside.is_empty() {
+            continue;
+        }
+        let elsewhere = inside.iter().any(|l| l.words == at_work(WORKS_ELSEWHERE));
+        let hint = if elsewhere { ". Есть ли у них сессия: bdvr status --sessions" } else { "" };
+        let rows: String = inside.iter().map(|l| row(l)).collect();
+        blocks.push(format!("{} ({}){hint}{rows}", part(mark), inside.len()));
+    }
+    let put_off = lines.iter().filter(hidden).count();
+    if put_off > 0 {
+        blocks.push(format!("Отложено: {put_off}. Показать: bdvr list --deferred"));
+    }
+    blocks.join("\n\n")
+}
 
 /// Раздел списка по состоянию.
 pub fn part(mark: Mark) -> &'static str {
@@ -1860,6 +1958,33 @@ pub fn bug_added(id: &str, title: &str, files: usize) -> String {
     format!("заведён {id}: {title} ({files})")
 }
 
+const REPEATED: &str = "найдите и исправьте общую причину, а не каждый баг по отдельности";
+
+/// Совет после `bdvr bug`: в файле бага это уже не первый.
+pub fn bug_repeated(file: &str, ids: &[String]) -> String {
+    format!("в {file} это не первый баг: {} — {REPEATED}", ids.join(", "))
+}
+
+/// Что дальше со срочным багом `id`: `queue` — цель очереди, берёт ли она его и идёт ли.
+pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, bool, bool)>) -> String {
+    if deferred {
+        return format!("{id} отложен: вернуть — bd undefer {id}");
+    }
+    match queue {
+        None => format!("очереди нет; запустить: bdvr run {id}"),
+        Some((_, true, true)) => format!("очередь возьмёт {id} первым из готовых; начатое не прервёт"),
+        Some((_, true, false)) => format!("очередь возьмёт {id} первым из готовых, но стоит: bdvr resume"),
+        Some((target, false, _)) => {
+            let how = match target {
+                Target::Group(name) => format!("bdvr group add {name} {id}"),
+                Target::Epic(epic) => format!("bd update {id} --parent {epic}"),
+                Target::Project => format!("bdvr retry {id}"),
+            };
+            format!("{id} не входит в цель очереди; добавить его: {how}")
+        }
+    }
+}
+
 pub fn bug_appended(id: &str) -> String {
     format!("дописано в {id}")
 }
@@ -2016,7 +2141,10 @@ pub fn old_defect(f: &Finding) -> String {
 
 /// Пометка о критериях для списка задач: их нет или слишком много.
 pub fn sizing(is: &Issue) -> Option<String> {
-    if rate::unspecified(is) { Some(NO_CRITERIA.into()) } else { rate::oversized(is).map(oversized) }
+    if rate::unspecified(is) {
+        return Some(NO_CRITERIA.into());
+    }
+    rate::oversized(is).map(|n| format!("{}; поделить: bdvr split {}", oversized(n), is.id))
 }
 
 /// Пометка задачи, в которой критериев больше, чем помещается в одну сессию.
@@ -2027,7 +2155,7 @@ pub fn oversized(n: usize) -> String {
 /// Строка ленты при запуске очереди: все такие задачи разом.
 pub fn oversized_list(tasks: &[(&str, usize)]) -> String {
     let list: Vec<_> = tasks.iter().map(|(id, n)| format!("{id} ({})", criteria(*n))).collect();
-    format!("велики для одной сессии: {}", list.join(", "))
+    format!("велики для одной сессии: {}. Поделить: bdvr split <ID> --dry-run", list.join(", "))
 }
 
 /// Строка ленты перед первой сессией: скилл проекта не тот, что вшит в программу. Очередь всё равно
@@ -2469,6 +2597,9 @@ pub fn setting_help(key: &str) -> &'static str {
         }
         "queue.cap" => "потолок цены задачи, $ по прайсу API",
         "queue.cap_tokens" => "потолок токенов задачи, в миллионах",
+        "queue.cap_tokens_bug" => {
+            "потолок токенов бага, в миллионах; действует меньший из двух, проект может только ниже"
+        }
         "queue.budget" => "предел расходов на запуск очереди, $",
         "queue.day_budget" => "предел расходов на сутки по проекту, $",
         "queue.pace" => "не брать новых задач, пока лимит подписки тратится быстрее времени",
@@ -2544,6 +2675,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.accept_changes" => "Не ждать из-за тестов и скиллов",
         "queue.cap" => "Потолок цены задачи, $",
         "queue.cap_tokens" => "Потолок токенов, млн",
+        "queue.cap_tokens_bug" => "Потолок токенов бага, млн",
         "queue.budget" => "Предел на запуск, $",
         "queue.day_budget" => "Предел на сутки, $",
         "queue.pace" => "Темп по лимиту подписки",

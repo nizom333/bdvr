@@ -15,7 +15,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens budget day_budget pace week_limit accept_changes prompt effort base min_free fresh_above quiet launches fixes silence log_days";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes prompt effort base min_free fresh_above quiet launches fixes silence log_days";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -209,6 +209,17 @@ fn an_edit_keeps_the_rest_of_the_file() {
         assert!(settings::edit(Some(broken), parallel, Some(Value::Int(2))).is_err(), "{broken}");
         assert!(settings::edit(Some(broken), parallel, None).is_err(), "{broken}");
     }
+}
+
+#[test]
+fn a_project_file_can_only_lower_the_bug_token_limit() {
+    let limit = |origin, n: u32| layer(origin, &format!(r#"{{"queue":{{"cap_tokens_bug":{n}}}}}"#));
+    let got = |layers: &[Layer]| value("queue.cap_tokens_bug", layers);
+    assert_eq!(got(&[]), (Value::Int(3), Origin::Default));
+    assert_eq!(got(&[limit(Origin::Project, 2)]), (Value::Int(2), Origin::Project));
+    assert_eq!(got(&[limit(Origin::Project, 9)]), (Value::Int(3), Origin::Default));
+    assert_eq!(got(&[limit(Origin::Person, 9)]), (Value::Int(9), Origin::Person));
+    assert_eq!(got(&[limit(Origin::Project, 9), limit(Origin::Person, 5)]), (Value::Int(5), Origin::Person));
 }
 
 #[test]

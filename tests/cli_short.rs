@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bdvr::board::Board;
-use bdvr::engine::Queue;
+use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
 use jiff::Timestamp;
 
@@ -670,4 +670,196 @@ fn merge_moves_acceptance_checks_to_the_main_task() {
     );
     let again = text(&s.run(&["merge", "shop-1", "shop-2"]));
     assert!(again.contains("всё уже объединено"), "{again}");
+}
+
+#[test]
+fn list_prints_the_unfinished_tasks_by_state() {
+    let s = Stand::new("list_no_queue");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Ключи","labels":["ready-for-human"]},
+{"id":"shop-2","status":"in_progress","title":"Домен","labels":["ready-for-human"]},
+{"id":"shop-3","status":"in_progress","title":"Страница\u001b[2J\nоплаты","priority":1},
+{"id":"shop-4","status":"open","title":"Отчёт"},
+{"id":"shop-5","status":"open","title":"Выгрузка",
+ "dependencies":[{"issue_id":"shop-5","depends_on_id":"shop-4","type":"blocks"},
+ {"issue_id":"shop-5","depends_on_id":"shop-1","type":"blocks"}]},
+{"id":"shop-6","status":"deferred","title":"Потом"},
+{"id":"shop-7","status":"closed","title":"Готовое"},
+{"id":"shop-8","status":"deferred","title":"Слить","labels":["merging:shop-9"]}]"#,
+    );
+    let out = s.run(&["list"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let merging = "  shop-8  P0  Слить — ";
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (start, rest) = said.split_once(merging).unwrap_or_else(|| panic!("{said}"));
+    let (why, end) = rest.split_once('\n').unwrap();
+    assert!(why.ends_with("bdvr merge shop-8 shop-9"), "{said}");
+    assert_eq!(
+        format!("{start}{merging}…\n{end}"),
+        "Нужно от вас (2)
+  shop-1  P0  Ключи — сделайте сами и закройте
+  shop-2  P0  Домен — делаете вы
+
+В работе (1). Есть ли у них сессия: bdvr status --sessions
+  shop-3  P1  Страница[2J оплаты — не из этой очереди
+
+Можно начать (1)
+  shop-4  P0  Отчёт
+
+Ждут (2)
+  shop-5  P0  Выгрузка — ждёт shop-4, shop-1
+  shop-8  P0  Слить — …
+
+Отложено: 1. Показать: bdvr list --deferred
+"
+    );
+    let all = text(&s.run(&["list", "--deferred"]));
+    assert!(all.ends_with("\n\nОтложены (1)\n  shop-6  P0  Потом\n"), "{all}");
+    assert!(!all.contains("Отложено:") && !all.contains("Готовое"), "{all}");
+    assert!(!s.root.join("calls").exists());
+
+    s.file("tasks.json", r#"[{"id":"shop-7","status":"closed","title":"Готовое"}]"#);
+    let out = s.run(&["list"]);
+    assert_eq!((out.status.code(), text(&out).as_str()), (Some(0), "Незакрытых задач нет.\n"));
+}
+
+#[test]
+fn list_tells_what_the_queue_knows() {
+    let s = Stand::new("list_queue");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема"},{"id":"shop-2","status":"open","title":"API"}]"#,
+    );
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::now());
+    let job = serde_json::json!({"issue": "shop-1", "session": "s1", "since": Timestamp::now()});
+    queue.jobs.push(serde_json::from_value(job).unwrap());
+    queue.parked.push(Parked {
+        issue: "shop-2".into(),
+        session: None,
+        since: Timestamp::now(),
+        why: Why::Question { text: "Синий или зелёный?".into() },
+        words: Words::GoOn,
+    });
+    board.save(&queue).unwrap();
+    s.file("agents.json", r#"[{"id":"s1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+
+    let status = text(&s.run(&["status"]));
+    let nobody = status.lines().find(|l| l.contains("bdvr resume")).unwrap_or_else(|| panic!("{status}"));
+    let out = s.run(&["list"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "{nobody}
+
+Нужно от вас (1)
+  shop-2  P0  API — ответьте на вопрос: Синий или зелёный?
+
+В работе (1)
+  shop-1  P0  Схема — агент работает
+"
+        )
+    );
+
+    // Начатых нет: иначе вместо причины паузы было бы «очередь никто не ведёт».
+    let mut stands = queue.clone();
+    stands.jobs.clear();
+    stands.pause = Some(Pause::Whole { error: "проверка\u{1b}[2J упала".into() });
+    board.save(&stands).unwrap();
+    for command in ["list", "status"] {
+        let said = text(&s.run(&[command]));
+        assert!(said.contains("проверка[2J упала") && !said.contains('\u{1b}'), "{command}: {said}");
+    }
+
+    board.save(&queue).unwrap();
+    s.file("null", "");
+    let out = s.run(&["list"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("shop-1  P0  Схема"), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("сессии не прочитались"), "{}", text(&out));
+}
+
+/// Где бы ни отказал `bd`, критерии остаются у исходной, она спрятана от очереди, а повтор заводит
+/// только недостающее.
+#[test]
+fn split_shows_the_parts_and_a_repeat_finishes_a_broken_one() {
+    let criteria: String = (1..=13).map(|n| format!("- [ ] к{n}\\n")).collect();
+    let tasks = format!(
+        r###"[{{"id":"shop-1","status":"open","title":"Оплата","description":"{criteria}## Where to look\n- `a.rs`","labels":["group:rel"]}},
+{{"id":"shop-2","status":"open","title":"Отчёт","labels":["group:rel"],"dependencies":[{{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}}]}}]"###
+    );
+    for (name, refuse) in [
+        ("part", "create --title=Оплата (часть 3"),
+        ("waiter", "dep add shop-2"),
+        ("last", "update shop-1 --description"),
+    ] {
+        let s = Stand::new(&format!("split_{name}"));
+        s.file("tasks.json", &tasks);
+        s.file("check.sh", "test -e paid.txt\n");
+        let added = s.run(&["accept", "add", "shop-1", "--what", "оплата", "--file", "../check.sh"]);
+        assert!(added.status.success(), "{}", text(&added));
+        let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+        let now = || fs::read_to_string(s.root.join("tasks.json")).unwrap();
+
+        let dry = text(&s.run(&["split", "1", "--dry-run"]));
+        assert!(dry.contains("Часть 3: новая задача, ждёт часть 2") && dry.matches("`a.rs`").count() == 3, "{dry}");
+        assert!(dry.contains("shop-2 ждёт последнюю часть"), "{dry}");
+        assert!(dry.contains("проверки переходят к последней части: 1"), "{dry}");
+        assert_eq!(written(), "");
+
+        s.file("refuse", refuse);
+        let failed = s.run(&["split", "1"]);
+        assert!(!failed.status.success() && text(&failed).contains("bdvr split shop-1"), "{name}: {}", text(&failed));
+        assert!(now().contains(r#""id":"shop-1","status":"deferred""#), "{name}: {}", now());
+
+        let done = s.run(&["split", "1"]);
+        let said = text(&done);
+        assert!(done.status.success() && said.contains("shop-1 → shop-p2 → shop-p3"), "{name}: {said}");
+        assert!(said.contains("проверки переходят к shop-p3: 1"), "{name}: {said}");
+        let log = written();
+        assert!(log.starts_with("update shop-1 --status deferred --add-label splitting:"), "{log}");
+        assert_eq!(log.matches("create --title").count(), 2, "{name}: {log}");
+        assert!(log.contains("--deps=shop-1") && log.contains("--deps=shop-p2"), "{log}");
+        assert!(log.contains("dep add shop-2 shop-p3\ndep remove shop-2 shop-1\n"), "{log}");
+        assert!(log.lines().last().unwrap().contains("--status open --remove-label splitting:"), "{log}");
+        assert!(now().contains(r#""id":"shop-1","status":"open""#) && !now().contains("splitting:"), "{}", now());
+        // Проверка ещё не проходит: она есть у последней части и её нет у исходной.
+        let code = |id| s.run(&["accept", "run", id]).status.code();
+        assert_eq!((code("shop-1"), code("shop-p3")), (Some(0), Some(3)), "{name}");
+    }
+}
+
+#[test]
+fn an_urgent_bug_is_marked_and_told_how_to_start() {
+    let s = Stand::new("bug_urgent");
+    let project = s.root.join("project");
+    let out = s.run(&["bug", "Оплата падает", "--urgent"]);
+    assert!(out.status.success() && text(&out).contains("bdvr run shop-7"), "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.contains("--priority=0 --labels=urgent"), "{written}");
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    board.save(&Queue::new(Target::Project, Timestamp::now())).unwrap();
+    let inside = text(&s.run(&["bug", "Корзина пустеет", "--urgent"]));
+    assert!(inside.contains("очередь возьмёт shop-7 первым") && inside.contains("bdvr resume"), "{inside}");
+    board.save(&Queue::new(Target::Group("pay".into()), Timestamp::now())).unwrap();
+    let outside = text(&s.run(&["bug", "Письмо молчит", "--urgent"]));
+    assert!(outside.contains("bdvr group add pay shop-7"), "{outside}");
+}
+
+#[test]
+fn a_third_bug_in_one_file_points_at_the_cause() {
+    let s = Stand::new("bug_repeated");
+    s.file("project/pay.py", "def charge_card():\n    pass\n");
+    s.git(&["add", "pay.py"]);
+    s.git(&["commit", "-qm", "оплата"]);
+    let old = |id: &str| {
+        format!(
+            r###"{{"id":"{id}","status":"open","issue_type":"bug","title":"{id}","description":"## Where to look\n- `pay.py`"}}"###
+        )
+    };
+    s.file("tasks.json", &format!("[{},{}]", old("shop-1"), old("shop-2")));
+    let out = text(&s.run(&["bug", "Ошибка в pay.py"]));
+    assert!(out.contains("pay.py") && out.contains("shop-1, shop-2, shop-9") && out.contains("причину"), "{out}");
 }

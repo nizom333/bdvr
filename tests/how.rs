@@ -17,13 +17,15 @@ fn a_flag_beats_the_file_and_the_file_beats_the_default() {
     let how = How::new(flags(&[]), vec![]);
     assert_eq!((how.parallel, how.ask, how.pace, how.quiet), (1, false, false, false));
     assert_eq!((how.cap, how.cap_tokens, how.min_free, how.fresh_above), (40, 20, 5, None));
+    assert_eq!(how.cap_tokens_bug, 3);
     assert_eq!((how.prompt.as_str(), how.effort.as_deref(), how.base), ("/bdvr-implement {id}", None, None));
 
-    let text = r#"{"queue":{"parallel":3,"ask":true,"pace":true,"cap":7,"cap_tokens":2,"min_free":0,
+    let text = r#"{"queue":{"parallel":3,"ask":true,"pace":true,"cap":7,"cap_tokens":2,"cap_tokens_bug":1,"min_free":0,
         "fresh_above":90,"quiet":true,"prompt":"/mine {id}","effort":"model","base":"main"}}"#;
     let how = How::new(flags(&[]), file(text));
     assert_eq!((how.parallel, how.ask, how.pace, how.quiet), (3, true, true, true));
     assert_eq!((how.cap, how.cap_tokens, how.min_free, how.fresh_above), (7, 2, 0, Some(90)));
+    assert_eq!(how.cap_tokens_bug, 1);
     assert_eq!(
         (how.prompt.as_str(), how.effort.as_deref(), how.base.as_deref()),
         ("/mine {id}", Some("model"), Some("main"))

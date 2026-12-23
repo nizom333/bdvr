@@ -103,6 +103,12 @@ enum Command {
     },
     /// Открыть экран: что ждёт вас, что в работе, что дальше
     Ui,
+    /// Незакрытые задачи проекта одним списком: что ждёт вас, что в работе, что дальше
+    List {
+        /// Показать и отложенные
+        #[arg(long)]
+        deferred: bool,
+    },
     /// Показать задачи по порядку выполнения
     Next(TargetArgs),
     /// Проверить, готовы ли задачи к очереди; ничего не меняет. Код 0 — ошибок нет, 1 — есть, 2 — неверные аргументы
@@ -270,6 +276,14 @@ enum Command {
         #[command(subcommand)]
         op: Option<GroupOp>,
     },
+    /// Поделить слишком большую задачу на части по порядку критериев
+    Split {
+        #[arg(value_name = "ID")]
+        issue: String,
+        /// Только показать деление
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Объединить похожие мелкие задачи: без ID называет пары, ничего не меняя
     Merge {
         /// Главная задача и те, что в неё влить
@@ -300,6 +314,9 @@ enum Command {
         /// Дописать в эту задачу вместо новой
         #[arg(long, value_name = "ID", conflicts_with = "new")]
         to: Option<String>,
+        /// Срочный: очередь возьмёт его первым из готовых, начатое не прерывая
+        #[arg(long)]
+        urgent: bool,
     },
     /// Зовёт Claude Code из настроек сессии задачи
     #[command(subcommand, hide = true)]
@@ -531,10 +548,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return commands::accept_cmd(op, &home, &work::main_tree(&project), &here),
         Command::Spec { title, name, flags } => commands::spec(&project, &title, name.as_deref(), &flags)?,
-        Command::Bug { text, log, shot, dry_run, new, to } => {
-            let ask = commands::BugAsk { text, log, shot, dry_run, new, to };
-            return commands::bug(&project, &ask);
+        Command::Bug { text, log, shot, dry_run, new, to, urgent } => {
+            let ask = commands::BugAsk { text, log, shot, dry_run, new, to, urgent };
+            return commands::bug(&root, &project, &ask);
         }
+        Command::List { deferred } => commands::list(&root, &home, &project, deferred)?,
         Command::Next(target) => commands::next(&project, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, &target, json));
@@ -569,6 +587,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, &base),
         Command::Drop { issue } => commands::drop_one(&root, &project, &issue)?,
         Command::Group { json, op } => commands::group_cmd(&project, json, op)?,
+        Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &issue, dry_run)?,
         Command::Merge { issues, dry_run } => commands::merge(&root, &home, &project, &issues, dry_run)?,
         Command::Stop => return queue::stop(&root, &project),
         Command::Setup { json, accept, skills, force, prompt, apply, model, budget } => {

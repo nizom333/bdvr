@@ -9,10 +9,11 @@ use std::process::{self, ExitCode, Stdio};
 use std::sync::Arc;
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, reviews, show_queue, spent, tidy_up,
+    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, queue_line, reviews, show_queue, spent,
+    tidy_up,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
 use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Delay, Demand, Run, Sum};
@@ -25,12 +26,12 @@ use bdvr::dolt;
 use bdvr::engine::{Engine, Queue};
 use bdvr::environ;
 use bdvr::finish;
-use bdvr::forest::{Forest, Target};
+use bdvr::forest::{self, Forest, Target};
 use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Spend};
 use bdvr::merge;
-use bdvr::model::{HUMAN_LABEL, Issue};
+use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::report::{self};
@@ -40,6 +41,7 @@ use bdvr::sessions;
 use bdvr::settings::{self, Origin, Value};
 use bdvr::setup;
 use bdvr::spans::{self, Mark, Sleep};
+use bdvr::split;
 use bdvr::tidy;
 use bdvr::words;
 use bdvr::work::{self, Work};
@@ -325,6 +327,45 @@ pub(crate) fn merge_cmd(project: &Path, checks: &Path, board: &Board, issues: &[
     Ok(())
 }
 
+/// `bdvr split`: деление названной задачи.
+pub(crate) fn split(root: &Path, home: &Path, project: &Path, issue: &str, dry_run: bool) -> Result<()> {
+    let project = work::main_folder(project);
+    let board = Board::open(root, &project)?;
+    let checks = accept::root(home);
+    let forest = Forest::new(bd::list(&project)?);
+    let id = resolve_all(&forest, &[issue.to_owned()])?.remove(0);
+    let plan = split::plan(&forest, &id, &taken_by_queue(&board)?)?;
+    let tree = work::main_tree(&project);
+    // `counts` только читает, а `list` переносит проверки из bdv: для --dry-run это уже запись.
+    let count = |id: &str| {
+        let folder = accept::dir(&checks, &tree, id).file_name().map(|n| n.to_string_lossy().into_owned());
+        folder.and_then(|f| accept::counts(&checks, &tree).get(&f).copied()).unwrap_or(0)
+    };
+    let mut moved = count(&id);
+    let last = if dry_run {
+        for (k, part) in plan.parts.iter().enumerate() {
+            let name = part.id.as_deref();
+            println!("{}", plain(&words::split_part(k + 1, name, &part.title, (k > 0).then_some(k))));
+            println!("{}", plain(part.description.trim_end()));
+            if !part.acceptance.trim().is_empty() {
+                println!("\n{}", plain(part.acceptance.trim_end()));
+            }
+            println!();
+        }
+        plan.parts.last().and_then(|p| p.id.clone())
+    } else {
+        let ids = split::apply(&project, &checks, &tree, &plan)?;
+        println!("{}", plain(&words::split_done(&id, &ids)));
+        ids.last().cloned()
+    };
+    // Прошлый запуск мог уже перенести проверки.
+    if let Some(last) = last.as_deref().filter(|_| moved == 0 || !dry_run) {
+        moved = count(last);
+    }
+    words::split_changes(&plan.waiters, last.as_deref(), moved).iter().for_each(|line| println!("{}", plain(line)));
+    Ok(())
+}
+
 /// `bdvr report`: отвечает агенту, поэтому по-английски.
 pub(crate) fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCode> {
     let text = io::read_to_string(io::stdin()).context("cannot read the report from stdin")?;
@@ -436,7 +477,8 @@ pub(crate) fn check_cmd(root: &Path, project: &Path, target: &TargetArgs, json: 
     // Доска одна на проект, из какой бы рабочей копии ни звали.
     let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
     let tracked = places::tracked(project);
-    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked).context("нет такой цели")?;
+    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked, Timestamp::now())
+        .context("нет такой цели")?;
     let ok = !problems.iter().any(|p| p.kind.error());
     if json {
         let listed: Vec<_> = problems
@@ -804,10 +846,11 @@ pub(crate) struct BugAsk {
     pub dry_run: bool,
     pub new: bool,
     pub to: Option<String>,
+    pub urgent: bool,
 }
 
 /// `project` — где баг замечен: это может быть рабочая копия, а задачи — в основной папке.
-pub(crate) fn bug(project: &Path, ask: &BugAsk) -> Result<ExitCode> {
+pub(crate) fn bug(root: &Path, project: &Path, ask: &BugAsk) -> Result<ExitCode> {
     let found = gather(project, ask)?;
     let title = found.text.lines().find(|l| *l != bug::HIDDEN).unwrap_or(&found.text);
     let title = words::title(title);
@@ -815,21 +858,24 @@ pub(crate) fn bug(project: &Path, ask: &BugAsk) -> Result<ExitCode> {
     let tasks = work::main_tree(project);
     if let Some(id) = &ask.to {
         let all = bd::list(&tasks)?;
-        ensure!(all.iter().any(|is| is.id == *id && !is.closed()), words::bug_target(id));
+        let Some(old) = all.iter().find(|is| is.id == *id && !is.closed()).cloned() else {
+            bail!(words::bug_target(id));
+        };
         let note = words::bug_again(&report);
         if ask.dry_run {
             println!("{}", plain(&note));
         } else {
             bd::append_notes(&tasks, id, &note)?;
             println!("{}", words::bug_appended(id));
+            advise(root, &tasks, ask.urgent, all, old)?;
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let all = if ask.new { Vec::new() } else { bd::list(&tasks)? };
+    let all = bd::list(&tasks)?;
     let like = |other: &str| merge::alike(&title, other).is_some() || title.to_lowercase() == other.to_lowercase();
     let alike: Vec<(&str, String)> = all
         .iter()
-        .filter(|is| is.issue_type == "bug" && !is.closed() && like(&is.title))
+        .filter(|is| !ask.new && is.issue_type == "bug" && !is.closed() && like(&is.title))
         .map(|is| (is.id.as_str(), plain(&is.title)))
         .collect();
     let alike: Vec<(&str, &str)> = alike.iter().map(|(id, title)| (*id, title.as_str())).collect();
@@ -842,16 +888,60 @@ pub(crate) fn bug(project: &Path, ask: &BugAsk) -> Result<ExitCode> {
         return Ok(if ask.dry_run { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     if !ask.dry_run {
-        let id = bd::bug(&tasks, &title, &text)?;
+        let id = bd::bug(&tasks, &title, &text, ask.urgent)?;
         println!("{}", words::bug_added(&id, &title, found.files.len()));
+        let new = Issue {
+            id,
+            issue_type: "bug".to_owned(),
+            description: text,
+            labels: ask.urgent.then(|| URGENT_LABEL.to_owned()).into_iter().collect(),
+            created_at: Timestamp::now(),
+            ..Issue::default()
+        };
+        advise(root, &tasks, false, all, new)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Что сказать о записанном баге: повторы в его файлах и, если он срочный, попадёт ли в очередь.
+/// `mark` — пометить срочным: новый заведён таким сразу.
+fn advise(root: &Path, tasks: &Path, mark: bool, mut all: Vec<Issue>, mut bug: Issue) -> Result<()> {
+    if mark {
+        bd::urgent(tasks, &bug.id)?;
+        bug.labels.push(URGENT_LABEL.to_owned());
+    }
+    let (id, files) = (bug.id.clone(), forest::named(&bug.description));
+    let urgent = bug.labels.iter().any(|l| l == URGENT_LABEL);
+    let deferred = bug.status == Status::Deferred;
+    // Заведённый только что в прочитанном списке ещё не стоит.
+    all.retain(|is| is.id != id);
+    all.push(bug);
+    for (file, ids) in bug::repeated(&all, Timestamp::now()) {
+        if files.contains(&file) {
+            println!("{}", plain(&words::bug_repeated(&file, &ids)));
+        }
+    }
+    if !urgent {
+        return Ok(());
+    }
+    let board = Board::open(root, &work::main_folder(tasks))?;
+    let queue = board.queue()?;
+    let forest = Forest::new(all);
+    let taken = queue.as_ref().map(|q| {
+        let inside = forest.set(&q.target).is_some_and(|s| s.0.iter().any(|r| r.id == id));
+        (&q.target, inside, board.running())
+    });
+    println!("{}", plain(&words::bug_urgent(&id, deferred, taken)));
+    Ok(())
 }
 
 /// Команда, которая допишет тот же баг в `id`.
 fn again(id: &str, text: &str, ask: &BugAsk) -> String {
     let quoted = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let mut out = format!("bdvr bug --to {}", quoted(id));
+    if ask.urgent {
+        out += " --urgent";
+    }
     for (flag, path) in [("--log", &ask.log), ("--shot", &ask.shot)] {
         if let Some(path) = path {
             out += &format!(" {flag} {}", quoted(&path.to_string_lossy()));
@@ -917,6 +1007,54 @@ fn end_of(path: &Path) -> Result<String> {
         0 => text,
         _ => text.split_once('\n').map_or_else(String::new, |(_, rest)| rest.to_owned()),
     })
+}
+
+/// Незакрытые задачи проекта по разделам экрана: печатает раз и выходит. Очередь не нужна.
+pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> Result<()> {
+    let project = work::main_folder(project);
+    let board = Board::open(root, &project)?;
+    let forest = Forest::new(bd::list(&project)?);
+    let queue = board.queue()?;
+    let running = board.running();
+    let account = claude::account_from_env(home);
+    let claude = Claude { account, home: home.to_owned(), project, in_place: false, marks: None };
+    // Слова задач вне очереди от сессий не зависят: без задач в ней Claude Code не зовём.
+    let busy = queue.as_ref().is_some_and(|q| !q.jobs.is_empty() || !q.parked.is_empty());
+    let agents = if busy {
+        claude.agents().unwrap_or_else(|e| {
+            eprintln!("bdvr: сессии не прочитались: {}", plain(&format!("{e:#}")));
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    let journals = claude.journals(queue.as_ref(), &mut HashMap::new());
+    let delays = if running { board.delays()? } else { Vec::new() };
+    let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
+    let known = bdvr::list::Known {
+        queue: queue.as_ref(),
+        agents: &agents,
+        journals: &journals,
+        delays: &delays,
+        sleeps: &sleeps,
+        now: Timestamp::now(),
+    };
+    if let Some(line) = queue.as_ref().and_then(|q| queue_line(q, running)) {
+        println!("{line}\n");
+    }
+    let lines = bdvr::list::flat(&forest, &known);
+    // Управляющие знаки и переносы из чужого текста не должны ломать строку задачи.
+    let one_line = |text: &str| plain(&text.replace(['\n', '\t'], " "));
+    let lines: Vec<_> = lines
+        .into_iter()
+        .map(|mut l| {
+            (l.id, l.title, l.words) = (one_line(&l.id), one_line(&l.title), one_line(&l.words));
+            l.waits_for = l.waits_for.iter().map(|b| one_line(b)).collect();
+            l
+        })
+        .collect();
+    println!("{}", words::listing(&lines, deferred));
+    Ok(())
 }
 
 pub(crate) fn next(project: &Path, target: TargetArgs) -> Result<()> {

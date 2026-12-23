@@ -160,6 +160,7 @@ const OPT: Options = Options {
     pace: false,
     week_limit: 85,
     cap: Cost { micros: 40_000_000, tokens: 20_000_000 },
+    cap_bug_tokens: 3_000_000,
     min_free: 5_000_000_000,
     fresh_above: None,
     patience: Patience { launches: 3, fixes: 3, silence: 60 },

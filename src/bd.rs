@@ -9,8 +9,9 @@ use serde::Deserialize;
 
 use crate::dolt::{self, Down};
 use crate::forest::{GROUP_PREFIX, Target};
-use crate::model::Issue;
+use crate::model::{Issue, URGENT_LABEL};
 use crate::proc::{self, Cmd};
+use crate::split;
 
 /// Метки комментариев: решение сессии, её вопрос и ответ на него.
 const DECISION: &str = "DECISION:";
@@ -78,14 +79,22 @@ pub fn decides(comment: &str) -> bool {
 /// решает человек. Возвращает её ID.
 pub fn found(project: &Path, from: Option<&str>, title: &str, text: &str) -> Result<String> {
     let link = from.map(|id| format!("--deps=discovered-from:{id}"));
-    let id = create(project, title, text, "task", link)?;
+    let id = create(project, title, text, "task", &Vec::from_iter(link))?;
     bd(project, &["defer", &id])?;
     Ok(id)
 }
 
 /// Заводит баг человека. Свои задачи очередь заводит типом `task`: `bug` — только то, что сломано у людей.
-pub fn bug(project: &Path, title: &str, text: &str) -> Result<String> {
-    create(project, title, text, "bug", None)
+pub fn bug(project: &Path, title: &str, text: &str, urgent: bool) -> Result<String> {
+    // Сразу при заведении: идущая очередь не должна увидеть срочный баг обычным.
+    let extra = ["--priority=0".to_owned(), format!("--labels={URGENT_LABEL}")];
+    create(project, title, text, "bug", if urgent { &extra } else { &[] })
+}
+
+/// Делает заведённую задачу срочной.
+pub fn urgent(project: &Path, id: &str) -> Result<()> {
+    bd(project, &["update", id, "--priority=0", &format!("--add-label={URGENT_LABEL}")])?;
+    Ok(())
 }
 
 /// Заводит задачу под целью очереди и возвращает её ID.
@@ -95,13 +104,13 @@ pub fn add(project: &Path, target: &Target, title: &str, text: &str) -> Result<S
         Target::Group(name) => Some(format!("--labels={GROUP_PREFIX}{name}")),
         Target::Project => None,
     };
-    create(project, title, text, "task", place)
+    create(project, title, text, "task", &Vec::from_iter(place))
 }
 
-fn create(project: &Path, title: &str, text: &str, kind: &str, place: Option<String>) -> Result<String> {
+fn create(project: &Path, title: &str, text: &str, kind: &str, extra: &[String]) -> Result<String> {
     let (title, text) = (format!("--title={title}"), format!("--description={text}"));
     let mut args = vec!["create", &title, &text];
-    args.extend(place.as_deref());
+    args.extend(extra.iter().map(String::as_str));
     let kind = format!("--type={kind}");
     args.extend([&kind, "--silent"]);
     let out = bd(project, &args)?;
@@ -153,6 +162,46 @@ pub fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -
         bail!("спека заведена как {id}, но переименовать её в {to} не вышло: {e:#}");
     }
     Ok(to)
+}
+
+/// Заводит часть поделённой задачи, которая сразу ждёт `on`: очередь не застанет её свободной.
+pub fn part(project: &Path, plan: &split::Plan, part: &split::Part, on: &str) -> Result<String> {
+    let labels: Vec<&str> = plan.labels.iter().map(String::as_str).chain([part.label.as_str()]).collect();
+    let mut args = vec![
+        "create".to_owned(),
+        format!("--title={}", part.title),
+        format!("--description={}", part.description),
+        format!("--type={}", plan.issue_type),
+        format!("--priority={}", plan.priority),
+        format!("--labels={}", labels.join(",")),
+        format!("--deps={on}"),
+    ];
+    if !plan.parent.is_empty() {
+        args.extend([format!("--parent={}", plan.parent), "--no-inherit-labels".to_owned()]);
+    }
+    if !part.acceptance.is_empty() {
+        args.push(format!("--acceptance={}", part.acceptance));
+    }
+    if !plan.notes.is_empty() {
+        args.push(format!("--notes={}", plan.notes));
+    }
+    args.push("--silent".to_owned());
+    let out = bd(project, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    Ok(proc::first_line(&out).context("bd create не назвал задачу")?.to_owned())
+}
+
+/// Оставляет поделённой задаче её критерии и одной командой снимает метку деления, а спрятанную
+/// возвращает. `acceptance` пустое — поле очищается: его критерии ушли в другие части.
+pub fn trim(project: &Path, issue: &str, description: &str, acceptance: &str, reopen: bool, mark: &str) -> Result<()> {
+    let description = format!("--description={description}");
+    let field = format!("--acceptance={acceptance}");
+    let mut args = vec!["update", issue, &description];
+    args.push(&field);
+    if reopen {
+        args.extend(["--status", "open"]);
+    }
+    args.extend(["--remove-label", mark]);
+    bd(project, &args).map(drop)
 }
 
 /// Новое описание задачи и, если названы, приоритет и метки.

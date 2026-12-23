@@ -204,3 +204,25 @@ fn keys_after_a_sign_and_every_webhook_form_are_cut() {
         assert_eq!(bug::redact(&line), HIDDEN, "{line}");
     }
 }
+
+#[test]
+fn three_bugs_of_a_month_in_one_file_point_at_the_cause() {
+    let now: jiff::Timestamp = "2026-12-24T00:00:00Z".parse().unwrap();
+    let report = |id: &str, kind: &str, closed: Option<&str>, files: &str| {
+        let status = if closed.is_some() { "closed" } else { "open" };
+        serde_json::json!({"id": id, "issue_type": kind, "status": status, "closed_at": closed,
+            "description": format!("## Where to look\n{files}\n")})
+    };
+    let issues: Vec<bdvr::model::Issue> = serde_json::from_value(serde_json::json!([
+        report("a", "bug", None, "- `pay.rs`\n- `pay.rs:4`\n- `mail.rs`"),
+        report("b", "bug", Some("2026-11-24T00:00:00Z"), "- `pay.rs`\n- `mail.rs`"),
+        report("c", "bug", Some("2026-11-23T23:59:59Z"), "- `mail.rs`"),
+        report("d", "bug", None, "- `pay.rs`"),
+        report("e", "task", None, "- `mail.rs`"),
+    ]))
+    .unwrap();
+    let found = bug::repeated(&issues, now);
+    assert_eq!(found, [("pay.rs".to_owned(), vec!["a".to_owned(), "b".into(), "d".into()])].into());
+    assert!(bug::repeated(&issues[..2], now).is_empty());
+    assert!(bug::repeated(&[], now).is_empty());
+}

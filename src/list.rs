@@ -4,10 +4,16 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
+use jiff::{SignedDuration, Timestamp};
+
+use crate::board::Delay;
 use crate::claude::Agent;
 use crate::engine::{Pause, Queue, State};
 use crate::forest::{Forest, Hold, Target};
+use crate::journal::Journal;
 use crate::model::{HUMAN_LABEL, Issue, Status};
+use crate::sessions::SILENT;
+use crate::spans::{self, Sleep};
 use crate::words;
 
 /// Сколько незаконченных задач этапа видно сразу: число из критериев bdvr-0bv.1.
@@ -233,6 +239,101 @@ struct Bunch<'a> {
     /// Его самого видно и без незаконченных задач: открытый этап и закрытый, когда просят закрытые.
     standing: bool,
     tasks: Vec<Task<'a>>,
+}
+
+/// Что о задачах знают очередь, Claude Code, журналы сессий и доска: по этому слова точнее тех,
+/// что видны по beads. Зовут и экран, и `bdvr list`.
+#[derive(Clone, Copy)]
+pub struct Known<'a> {
+    pub queue: Option<&'a Queue>,
+    pub agents: &'a [Agent],
+    /// По сессиям.
+    pub journals: &'a HashMap<String, Journal>,
+    /// Запись о задержках переживает процесс очереди: пока её никто не ведёт, здесь пусто.
+    pub delays: &'a [Delay],
+    pub sleeps: &'a [Sleep],
+    pub now: Timestamp,
+}
+
+impl<'a> Known<'a> {
+    pub fn session(&self, id: &str) -> Option<&'a str> {
+        let queue = self.queue?;
+        let job = queue.job(id).and_then(|j| j.session.as_deref());
+        job.or_else(|| queue.parked(id)?.session.as_deref())
+    }
+
+    /// Живая сессия задачи в списке Claude Code.
+    pub fn agent(&self, id: &str) -> Option<&'a Agent> {
+        let session = self.session(id)?;
+        self.agents.iter().find(|a| a.id == session)
+    }
+
+    pub fn journal(&self, id: &str) -> Option<&'a Journal> {
+        self.journals.get(self.session(id)?)
+    }
+
+    pub fn delay(&self, id: &str) -> Option<&'a Delay> {
+        self.delays.iter().find(|d| d.tasks.iter().any(|t| t == id))
+    }
+
+    /// Сколько назад агент задачи писал в журнал; сон компьютера не в счёт.
+    pub fn quiet(&self, id: &str) -> Option<SignedDuration> {
+        let at = self.journal(id)?.active()?;
+        Some(self.now.duration_since(at) - spans::asleep(self.sleeps, at, self.now))
+    }
+
+    /// Работу задачи сдали: сессия словом READY или человек за неё.
+    pub fn handed(&self, id: &str) -> bool {
+        let by_person = self.queue.is_some_and(|q| q.handed.contains(id));
+        by_person || self.journal(id).is_some_and(Journal::ready)
+    }
+
+    /// Занятый агент, который молчит, а работу не сдал.
+    pub fn silent(&self, id: &str) -> Option<SignedDuration> {
+        let busy = self.agent(id).is_some_and(|a| a.state() == State::Working);
+        let handed = self.journal(id).is_some_and(Journal::ready);
+        self.quiet(id).filter(|quiet| busy && !handed && *quiet >= SILENT)
+    }
+
+    /// Слова точнее `said`: сдана, молчит, ждёт лимита или места.
+    pub fn closer(&self, id: &str, mark: Mark, said: &str) -> Option<String> {
+        if (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {
+            Some(words::QUEUE_CHECKS.into())
+        } else if said == words::AGENT_WORKS {
+            self.silent(id).map(words::silent)
+        } else if mark == Mark::Ready {
+            self.delay(id).map(|d| words::delayed_task(&d.why))
+        } else {
+            None
+        }
+    }
+}
+
+/// Незакрытая задача без разделов и свёрток.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub id: String,
+    pub title: String,
+    pub priority: i64,
+    /// Отложенную и убранную из очереди отличает [`Mark::Later`].
+    pub mark: Mark,
+    pub words: String,
+    /// Открытые блокеры, свои и того, в чём она лежит.
+    pub waits_for: Vec<String>,
+}
+
+/// Все незакрытые задачи списка, каждая по разу, в порядке `bdvr next`.
+pub fn flat(forest: &Forest, known: &Known) -> Vec<Line> {
+    let all = tasks(forest, known.queue, known.agents, |id, mark, said| known.closer(id, mark, said));
+    let line = |t: Task| Line {
+        id: t.is.id.clone(),
+        title: t.is.title.clone(),
+        priority: t.is.priority,
+        mark: t.mark,
+        words: t.alone(),
+        waits_for: forest.waits_for(&t.is.id).into_iter().map(str::to_owned).collect(),
+    };
+    all.into_iter().filter(|t| t.mark != Mark::Done).map(line).collect()
 }
 
 /// Строки списка. `closer` — слова о задаче точнее здешних: журналы сессий и доску знает только экран.

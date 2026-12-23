@@ -1,6 +1,6 @@
 //! Фоновые сессии Claude Code: запуск, продолжение и список.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -14,9 +14,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::engine::State;
+use crate::engine::{Queue, State};
 use crate::environ;
-use crate::journal::Spend;
+use crate::journal::{Journal, Spend};
 use crate::model::Issue;
 use crate::pace::{self, Limits};
 use crate::price;
@@ -499,6 +499,34 @@ impl Claude {
 
     pub fn account_dir(&self) -> PathBuf {
         self.account.clone().unwrap_or_else(|| self.home.join(".claude"))
+    }
+
+    /// Дочитывает журналы сессий очереди и отдаёт их по сессиям. `cache` хранит прочитанное: по
+    /// сессии — её полный id и журнал; кто читает один раз, передаёт пустой.
+    pub fn journals(
+        &self,
+        queue: Option<&Queue>,
+        cache: &mut HashMap<String, (String, Journal)>,
+    ) -> HashMap<String, Journal> {
+        let sessions: Vec<&String> = queue
+            .into_iter()
+            .flat_map(|q| {
+                let jobs = q.jobs.iter().filter_map(|j| j.session.as_ref());
+                jobs.chain(q.parked.iter().filter_map(|p| p.session.as_ref()))
+            })
+            .collect();
+        cache.retain(|id, _| sessions.contains(&id));
+        for id in sessions {
+            if !cache.contains_key(id)
+                && let Some(full) = self.full_id(id)
+            {
+                cache.insert(id.clone(), (full, Journal::default()));
+            }
+            if let Some((full, journal)) = cache.get_mut(id) {
+                journal.read(&self.account_dir(), full);
+            }
+        }
+        cache.iter().map(|(id, (_, j))| (id.clone(), j.clone())).collect()
     }
 
     /// Полный id сессии по началу: так называется её журнал.

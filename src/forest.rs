@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Issue, Status};
+use crate::model::{Issue, Status, URGENT_LABEL};
 
 pub const GROUP_PREFIX: &str = "group:";
 
@@ -57,6 +57,8 @@ pub enum Hold {
     Deferred(Option<String>),
     /// В неё вливают другие задачи (`bdvr merge`): `(она, влитые)`.
     Merging(String, Vec<String>),
+    /// Её делит `bdvr split`.
+    Splitting(String),
     /// Ждёт открытый блокер.
     Waits(String),
     /// Блокер ждёт тот, в чём она лежит: `(родитель, его блокер)`.
@@ -208,6 +210,9 @@ impl Forest {
         let x = &self.issues[i];
         if x.closed() {
             return Some(Hold::Closed);
+        }
+        if x.held() && x.splitting() {
+            return Some(Hold::Splitting(x.id.clone()));
         }
         if x.held() {
             return Some(Hold::Merging(x.id.clone(), x.merging().map(str::to_owned).collect()));
@@ -417,7 +422,7 @@ impl Forest {
     }
 
     /// Порядок выполнения: задача идёт сразу за тем своим блокером, что закончится
-    /// последним; среди равных — по приоритету, дате создания и ID.
+    /// последним; среди равных — по приоритету, дате создания и ID. Срочные из готовых — впереди всех.
     fn in_order(&self, list: Vec<usize>) -> Set {
         let members: HashSet<usize> = list.iter().copied().collect();
         let mut depth = HashMap::new();
@@ -449,6 +454,9 @@ impl Forest {
             rows.push(Row { id: x.id.clone(), closed: x.closed(), ready: self.ready(i) });
             stack.extend(after.get(&Some(i)).into_iter().flatten().rev());
         }
+        // После обхода: готовая срочная ничего не ждёт, а стоять может за закрытым блокером.
+        let urgent = |id: &str| self.get(id).is_some_and(|x| x.labels.iter().any(|l| l == URGENT_LABEL));
+        rows.sort_by_key(|r| !(r.ready && urgent(&r.id)));
         Set(rows)
     }
 

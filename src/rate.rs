@@ -31,6 +31,15 @@ const DESCRIPTION: usize = 3000;
 /// Но 311.4 с 9 критериями по готовому образцу стоила 1,4 млн, поэтому это сигнал, а не запрет.
 pub const CRITERIA: usize = 6;
 
+/// То же для `complexity:hard`: сложная задача на opus с первого раза прошла 1 из 4 (`bdvr spend`,
+/// 23.12.2026).
+pub const HARD_CRITERIA: usize = 3;
+
+/// Сколько критериев помещается в одну сессию этой задачи.
+pub fn limit(is: &Issue) -> usize {
+    if Level::of(is) == Some(Level::Hard) { HARD_CRITERIA } else { CRITERIA }
+}
+
 /// Сколько критериев у слишком большой задачи: строк `- [ ]`, см. [`criteria`]. У эпика и закрытой
 /// задачи не считаются: их уже не делать одной сессией.
 pub fn oversized(is: &Issue) -> Option<usize> {
@@ -38,7 +47,7 @@ pub fn oversized(is: &Issue) -> Option<usize> {
         return None;
     }
     let count = criteria(is);
-    (count > CRITERIA).then_some(count)
+    (count > limit(is)).then_some(count)
 }
 
 /// Не сказано, что значит «готово»: нет ни строки `- [ ]` в описании, ни текста в поле критериев.
@@ -296,6 +305,8 @@ mod tests {
         assert_eq!(oversized(&task(7, "open", "task")), Some(7));
         assert_eq!(oversized(&task(10, "closed", "task")), None);
         assert_eq!(oversized(&task(10, "open", "epic")), None);
+        let hard = |n| Issue { labels: vec![Level::Hard.label()], ..task(n, "open", "task") };
+        assert_eq!((oversized(&hard(3)), oversized(&hard(4))), (None, Some(4)));
     }
 
     #[test]

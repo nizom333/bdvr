@@ -99,3 +99,26 @@ fn reads_nulls_and_unknown_status() {
     assert_eq!(f.resolve("2"), None);
     assert!(f.set(&Target::Group("nope".into())).is_none());
 }
+
+#[test]
+fn an_urgent_task_is_first_among_ready_and_does_not_jump_its_blockers() {
+    let urgent = json!({"labels": ["urgent"], "priority": 0});
+    let mut fixed = urgent.clone();
+    fixed["dependencies"] = blocks("late", &["done"]);
+    let mut stuck = urgent.clone();
+    stuck["dependencies"] = blocks("stuck", &["a"]);
+    let f = forest(json!([
+        issue("a", "open", 1, json!({"priority": 0})),
+        issue("busy", "in_progress", 2, urgent.clone()),
+        issue("done", "closed", 3, json!({"priority": 3})),
+        issue("late", "open", 9, fixed),
+        issue("stuck", "open", 4, stuck),
+        issue("new", "open", 8, urgent),
+    ]));
+    let set = f.set(&Target::Project).unwrap();
+    assert_eq!(ready(&set), ["new", "late", "a"], "срочные раньше старого P0, между собой по дате");
+    assert_eq!(set.next(), Some("new"));
+    let order = ids(&set);
+    let at = |id| order.iter().position(|x| *x == id).unwrap();
+    assert!(at("stuck") > at("a"), "ждущая не обгоняет блокер: {order:?}");
+}

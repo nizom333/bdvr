@@ -32,7 +32,6 @@ use crate::page;
 use crate::prefs::{self, Prefs};
 use crate::rate::{self, Level};
 use crate::report::Report;
-use crate::sessions::SILENT;
 use crate::settings::{self, Layer, Value};
 use crate::spans::{self, Sleep};
 use crate::theme::{self, BAD, HEAD, OK, WARN, WORK};
@@ -200,19 +199,29 @@ impl Shot {
         self.queue.as_ref()?.parked(issue)
     }
 
+    /// То, по чему `list` уточняет слова о задачах.
+    fn known(&self) -> list::Known<'_> {
+        list::Known {
+            queue: self.queue.as_ref(),
+            agents: &self.agents,
+            journals: &self.journals,
+            delays: self.delays(),
+            sleeps: &self.sleeps,
+            now: self.now,
+        }
+    }
+
     fn session(&self, issue: &str) -> Option<&str> {
-        let job = self.queue.as_ref()?.job(issue).and_then(|j| j.session.as_deref());
-        job.or_else(|| self.parked(issue)?.session.as_deref())
+        self.known().session(issue)
     }
 
     /// Живая сессия задачи в списке Claude Code.
     fn agent(&self, issue: &str) -> Option<&Agent> {
-        let session = self.session(issue)?;
-        self.agents.iter().find(|a| a.id == session)
+        self.known().agent(issue)
     }
 
     fn journal(&self, issue: &str) -> Option<&Journal> {
-        self.journals.get(self.session(issue)?)
+        self.known().journal(issue)
     }
 
     /// Откроется ли сессия новой вкладкой.
@@ -239,20 +248,8 @@ impl Shot {
     /// Строки списка; пока задачи не прочитаны, их нет.
     fn list(&self, view: &Fold) -> Vec<list::Row> {
         let Some(forest) = &self.forest else { return Vec::new() };
-        list::rows(forest, self.queue.as_ref(), &self.agents, view, |id, mark, said| self.closer(id, mark, said))
-    }
-
-    /// Слова о задаче точнее тех, что видны по beads: сдана, молчит, ждёт лимита или места.
-    fn closer(&self, id: &str, mark: Mark, said: &str) -> Option<String> {
-        if (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {
-            Some(words::QUEUE_CHECKS.into())
-        } else if said == words::AGENT_WORKS {
-            self.silent(id).map(words::silent)
-        } else if mark == Mark::Ready {
-            self.delay(id).map(|d| words::delayed_task(&d.why))
-        } else {
-            None
-        }
+        let known = self.known();
+        list::rows(forest, known.queue, known.agents, view, |id, mark, said| known.closer(id, mark, said))
     }
 
     fn sign(&self, id: &str) -> Span<'static> {
@@ -266,26 +263,17 @@ impl Shot {
     }
 
     fn delay(&self, id: &str) -> Option<&Delay> {
-        self.delays().iter().find(|d| d.tasks.iter().any(|t| t == id))
+        self.known().delay(id)
     }
 
     /// Сколько назад агент задачи писал в журнал; сон компьютера не в счёт.
     fn quiet(&self, id: &str) -> Option<SignedDuration> {
-        let at = self.journal(id)?.active()?;
-        Some(self.now.duration_since(at) - spans::asleep(&self.sleeps, at, self.now))
-    }
-
-    /// Работу задачи сдали: сессия словом READY или человек за неё.
-    fn handed(&self, id: &str) -> bool {
-        let by_person = self.queue.as_ref().is_some_and(|q| q.handed.contains(id));
-        by_person || self.journal(id).is_some_and(Journal::ready)
+        self.known().quiet(id)
     }
 
     /// Занятый агент, который молчит, а работу не сдал.
     fn silent(&self, id: &str) -> Option<SignedDuration> {
-        let busy = self.agent(id).is_some_and(|a| a.state() == State::Working);
-        let handed = self.journal(id).is_some_and(Journal::ready);
-        self.quiet(id).filter(|quiet| busy && !handed && *quiet >= SILENT)
+        self.known().silent(id)
     }
 
     /// Задачу ведёт или уже сделала эта очередь: о ней есть сессия, события и вопросы.
@@ -829,6 +817,8 @@ fn deferral(shot: &Shot, id: &str) -> Result<bool, String> {
     let held = |q: &Queue| q.job(id).is_some() || q.parked(id).is_some_and(|p| p.why.returns() || p.why.open());
     if issue.closed() {
         Err(words::defer_closed(id))
+    } else if issue.held() && issue.splitting() {
+        Err(words::defer_splitting(id))
     } else if issue.held() || merged() {
         Err(words::defer_merging(id))
     } else if issue.status == Status::Deferred {

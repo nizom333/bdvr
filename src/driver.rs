@@ -170,6 +170,7 @@ pub struct Options {
     pub week_limit: u32,
     /// Потолок задачи — на все её сессии вместе.
     pub cap: Cost,
+    pub cap_bug_tokens: u64,
     /// Со свободным местом меньше этого, в байтах, новую задачу не начинать.
     pub min_free: u64,
     /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
@@ -1222,6 +1223,7 @@ impl Eyes {
             calm: self.calm.clone(),
             limits_seen: self.limits_seen,
             cap: opt.cap,
+            cap_bug_tokens: opt.cap_bug_tokens,
             past: self.past.clone(),
             spent: 0,
             spent_today: 0,

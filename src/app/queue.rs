@@ -276,6 +276,7 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
         pace: how.pace,
         week_limit: how.week_limit,
         cap: Cost { micros: u64::from(how.cap) * 1_000_000, tokens: u64::from(how.cap_tokens) * 1_000_000 },
+        cap_bug_tokens: u64::from(how.cap_tokens_bug) * 1_000_000,
         min_free: u64::from(how.min_free) * 1_000_000_000,
         fresh_above: how.fresh_above.map(|thousands| u64::from(thousands) * 1000),
         patience: how.patience,
@@ -1233,8 +1234,14 @@ impl Real {
     /// файлы; чужой команде лишняя строка может помешать.
     pub(crate) fn opening(&self, is: &Issue, brief: Option<String>) -> Opening {
         let prompt = self.prompt.replace("{id}", &is.id);
-        if light::own_skill(&prompt).is_none() {
-            return Opening { prompt, ..Opening::default() };
+        let own = light::own_skill(&prompt).is_some();
+        // Правило бага — в сообщении: системный промпт у всех сессий один ради кеша.
+        let bug = (is.issue_type == "bug").then(|| rules::bug().to_owned());
+        let said = |known: Option<String>, files: Option<String>| {
+            [Some(prompt), known, files, bug].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+        };
+        if !own {
+            return Opening { prompt: said(None, None), ..Opening::default() };
         }
         // В копии задачи — код её ветки; до запуска копии ещё нет.
         let copy = self.work.as_ref().map(|w| w.dir(&is.id)).filter(|dir| dir.exists());
@@ -1242,8 +1249,7 @@ impl Real {
         let attached = places::attach(at, is, &light::closed(&self.claude.home, &self.accept));
         let [about, excerpts] = self.handouts(&is.id);
         let files = attached.message(at, &excerpts).or_else(|| places::hint(&places::find(at, is)));
-        let known = brief.is_some().then(|| brief::message(&about));
-        let prompt = [Some(prompt), known, files].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let prompt = said(brief.is_some().then(|| brief::message(&about)), files);
         let texts = [(about, brief), (excerpts, attached.excerpts())];
         let texts = texts.into_iter().filter_map(|(at, text)| Some((at, text?))).collect();
         Opening { prompt, attached, texts }
@@ -1904,7 +1910,7 @@ pub(crate) fn start(
         if how.parallel > 1 && !how.no_branch {
             show_clashes(&forest, &target);
         }
-        println!("{}", words::limits(how.cap, how.cap_tokens, budget.budget, budget.day_budget));
+        println!("{}", words::limits(how.cap, how.cap_tokens, how.cap_tokens_bug, budget.budget, budget.day_budget));
         println!("{}", words::review_plan(&how.review, how.no_review, how.no_branch));
         settings.iter().for_each(|line| println!("{line}"));
         return Ok(code);

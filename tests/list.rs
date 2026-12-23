@@ -1,12 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use bdvr::board::{Delay, Reason};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::forest::{Forest, Hold, Target};
-use bdvr::list::{self, By, Counts, Fold, Mark, Row};
+use bdvr::journal::Journal;
+use bdvr::list::{self, By, Counts, Fold, Known, Line, Mark, Row};
 use bdvr::model::Issue;
 use bdvr::words;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
 /// Заведены по порядку номеров: при равном приоритете так же и выполняются.
@@ -525,4 +527,87 @@ fn tells_why_the_queue_does_not_take_a_task() {
     assert_eq!(f.hold("p-1.1"), Some(Hold::Closed));
     assert_eq!(bdvr::words::hold(&f.hold("p-3.1").unwrap()), "лежит в отложенном p-3");
     assert_eq!(f.blocks("p-1.2"), ["p-1.3"]);
+}
+
+fn known<'a>(queue: Option<&'a Queue>, agents: &'a [Agent], journals: &'a HashMap<String, Journal>) -> Known<'a> {
+    Known { queue, agents, journals, delays: &[], sleeps: &[], now: Timestamp::UNIX_EPOCH }
+}
+
+#[test]
+fn the_flat_list_has_every_unfinished_task_once_as_the_unfolded_specs_do() {
+    let mut urgent = task("p-1.7", "p-1", "open");
+    urgent["priority"] = 0.into();
+    let f = forest(vec![
+        epic("p-1", ""),
+        task("p-1.1", "p-1", "open"),
+        task("p-1.2", "p-1", "deferred"),
+        task("p-1.3", "p-1", "open"),
+        after(task("p-1.4", "p-1", "open"), &["p-1.1", "p-1.3"]),
+        task("p-1.5", "p-1", "open"),
+        task("p-1.6", "p-1", "closed"),
+        urgent,
+        task("p-1.8", "p-1", "in_progress"),
+    ]);
+    let mut q = queue();
+    q.jobs.push(job("p-1.1", Some("s1")));
+    q.parked.push(parked("p-1.3", Why::Ready));
+    q.dropped.insert("p-1.5".into());
+    let agents = [Agent { id: "s1".into(), state: "working".into(), ..Agent::default() }];
+    let journals = HashMap::new();
+    let lines = list::flat(&f, &known(Some(&q), &agents, &journals));
+
+    let order: Vec<&str> = lines.iter().map(|l| l.id.as_str()).collect();
+    let next: Vec<String> = f.set(&Target::Project).unwrap().0.into_iter().map(|r| r.id).collect();
+    let next: Vec<&str> = next.iter().map(String::as_str).filter(|id| *id != "p-1.6").collect();
+    // Отложенных в наборе `bdvr next` нет: они после него.
+    assert_eq!(order[..next.len()], next[..]);
+    assert_eq!(order[next.len()..], ["p-1.2"]);
+
+    let fold = Fold { more: HashSet::from(["p-1".to_owned()]), ..specs() };
+    let rows = list::rows(&f, Some(&q), &agents, &fold, |_, _, _| None);
+    let mut same: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Task { id, mark, words, .. } => Some((id.as_str(), *mark, words.as_str())),
+            _ => None,
+        })
+        .collect();
+    let mut flat: Vec<_> = lines.iter().map(|l| (l.id.as_str(), l.mark, l.words.as_str())).collect();
+    same.sort_by_key(|r| r.0);
+    flat.sort_by_key(|r| r.0);
+    assert_eq!(flat, same);
+    let blockers = |id: &str| lines.iter().find(|l| l.id == id).map(|l: &Line| l.waits_for.clone()).unwrap();
+    assert_eq!(blockers("p-1.4"), ["p-1.1", "p-1.3"]);
+}
+
+#[test]
+fn a_journal_and_the_board_make_the_words_closer() {
+    let f = forest(vec![task("p-1", "", "open"), task("p-2", "", "open"), task("p-3", "", "open")]);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("list-closer/projects/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = |session: &str, text: &str| {
+        let line = json!({"type": "assistant", "timestamp": Timestamp::UNIX_EPOCH,
+                          "message": {"id": "m", "content": [{"type": "text", "text": text}]}});
+        std::fs::write(dir.join(format!("{session}.jsonl")), format!("{line}\n")).unwrap();
+        let mut j = Journal::default();
+        j.read(dir.parent().unwrap().parent().unwrap(), session);
+        (session.to_owned(), j)
+    };
+    let journals = HashMap::from([journal("handed", "Готово\nREADY"), journal("quiet", "Смотрю")]);
+    let mut q = queue();
+    q.jobs.push(job("p-1", Some("handed")));
+    q.jobs.push(job("p-2", Some("quiet")));
+    let agent = |id: &str, state: &str| Agent { id: id.into(), state: state.into(), ..Agent::default() };
+    let agents = [agent("handed", "done"), agent("quiet", "working")];
+    let delays = [Delay { why: disk(), tasks: vec!["p-3".into()] }];
+    let now = Timestamp::UNIX_EPOCH + SignedDuration::from_mins(7);
+    let known = Known { delays: &delays, now, ..known(Some(&q), &agents, &journals) };
+    let said: HashMap<String, String> = list::flat(&f, &known).into_iter().map(|l| (l.id, l.words)).collect();
+    assert_eq!(said["p-1"], "очередь проверяет работу");
+    assert_eq!(said["p-2"], "молчит 7 мин");
+    assert_eq!(said["p-3"], words::delayed_task(&disk()));
+}
+
+fn disk() -> Reason {
+    Reason::Disk { free: 1, need: 5 }
 }

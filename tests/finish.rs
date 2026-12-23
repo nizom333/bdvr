@@ -12,6 +12,7 @@ use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
 use bdvr::board::Flaky;
 use bdvr::ending::{self, Ending, Whole};
+use bdvr::engine::Words;
 use bdvr::finish::{Finish, Flaw, Outside, Proof, Times};
 use bdvr::flaky;
 use bdvr::model::Issue;
@@ -44,6 +45,8 @@ struct Project {
     accept_changes: Cell<bool>,
     /// Что очередь приняла без человека, и коммит задачи при каждой строке.
     accepted: RefCell<Vec<String>>,
+    overlaps: RefCell<Vec<String>>,
+    told_overlaps: RefCell<Vec<Vec<String>>>,
     accepted_at: RefCell<Vec<String>>,
     /// Записать принятое некуда.
     board_full: Cell<bool>,
@@ -77,6 +80,7 @@ impl Outside for Project {
         let old = ["tests/a_test.sh", "tests/new.rs", ".claude/skills/bdvr/SKILL.md"];
         let old = old.iter().filter_map(|f| fs::read_to_string(before.join(f)).ok()).collect();
         self.asked.borrow_mut().push((look.accepted.to_vec(), old));
+        self.told_overlaps.borrow_mut().push(look.overlapped.to_vec());
         self.shown.borrow_mut().push((look.diff.clone(), tasks, look.fixes.is_some()));
         let found = self.looks.borrow_mut().pop_front().unwrap_or_else(|| Ok(Found::default()))?;
         Ok(Seen { found, cost: 1.5 })
@@ -87,6 +91,10 @@ impl Outside for Project {
         }
         self.accepted.borrow_mut().extend(lines.iter().cloned());
         self.accepted_at.borrow_mut().extend(lines.iter().map(|_| at.to_owned()));
+        Ok(())
+    }
+    fn overlapped(&self, files: &str, _at: &str) -> Result<()> {
+        self.overlaps.borrow_mut().push(files.to_owned());
         Ok(())
     }
     fn look(&self, places: &[Place], _range: (String, String)) {
@@ -157,6 +165,8 @@ impl Project {
             times: Cell::default(),
             accept_changes: Cell::default(),
             accepted: RefCell::default(),
+            overlaps: RefCell::default(),
+            told_overlaps: RefCell::default(),
             accepted_at: RefCell::default(),
             board_full: Cell::default(),
             asked: RefCell::default(),
@@ -319,6 +329,123 @@ fn new_code_goes_to_the_agent_only_when_it_touched_the_same_files() {
     assert_eq!((p.rel("m.txt"), p.rel("b.txt")), ("один\n2\n3\n4\n5\n6\nсемь".into(), "чужое".into()));
 }
 
+const SEVEN: &str = "1\n2\n3\n4\n5\n6\n7\n";
+
+/// Задача правит первую строку `m.txt`, общая ветка — последнюю; `check` — проверка проекта.
+fn apart(check: &str) -> (Project, PathBuf) {
+    let p = Project::new();
+    p.shared(&[("m.txt", SEVEN), (".bdv/check", check)]);
+    let at = p.task(&[("m.txt", "один\n2\n3\n4\n5\n6\n7\n")]);
+    p.shared(&[("m.txt", "1\n2\n3\n4\n5\n6\nсемь\n")]);
+    (p, at)
+}
+
+#[test]
+fn a_clean_merge_of_different_places_is_checked_by_the_queue() {
+    let (p, _) = apart("grep -q один m.txt && grep -q семь m.txt\n");
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.rel("m.txt"), "один\n2\n3\n4\n5\n6\nсемь");
+    let said = words::overlapped("m.txt");
+    assert_eq!(p.said.borrow().iter().filter(|s| **s == said).count(), 1);
+    assert_eq!(*p.overlaps.borrow(), ["m.txt"]);
+}
+
+#[test]
+fn acceptance_checks_alone_are_enough_to_skip_the_return() {
+    let p = Project::new();
+    p.shared(&[("m.txt", SEVEN)]);
+    p.task(&[("m.txt", "один\n2\n3\n4\n5\n6\n7\n")]);
+    p.accept("one", "grep -q один m.txt\n");
+    p.shared(&[("m.txt", "1\n2\n3\n4\n5\n6\nсемь\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(*p.overlaps.borrow(), ["m.txt"]);
+}
+
+#[test]
+fn a_failed_check_names_the_overlapping_files_until_the_work_is_merged() {
+    let (p, at) = apart("test -e fixed || { echo сломано; exit 1; }\n");
+    let broken = Flaw::Check { code: Some(1), tail: "сломано".into(), minutes: 20, both: "m.txt".into() };
+    assert_eq!(p.finish(), Err(broken.clone()));
+    let told = words::wake("t-1", &Words::Fix(broken.clone()));
+    assert!(told.contains("сломано") && told.contains("m.txt"), "{told}");
+    // Общая ветка уже влита, и новое слияние совпадений не найдёт: список помнит очередь.
+    p.commit(&at, &[("other.txt", "мимо\n")]);
+    assert_eq!(p.finish(), Err(broken));
+    assert!(p.overlaps.borrow().is_empty());
+    p.commit(&at, &[("fixed", "")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(*p.overlaps.borrow(), ["m.txt"]);
+}
+
+#[test]
+fn a_failed_acceptance_names_the_overlapping_files() {
+    let p = Project::new();
+    p.shared(&[("m.txt", SEVEN)]);
+    p.task(&[("m.txt", "один\n2\n3\n4\n5\n6\n7\n")]);
+    p.accept("seven", "grep -q '^7$' m.txt\n");
+    p.shared(&[("m.txt", "1\n2\n3\n4\n5\n6\nсемь\n")]);
+    let Err(flaw @ Flaw::Accept { .. }) = p.finish() else { panic!() };
+    let told = words::wake("t-1", &Words::Fix(flaw));
+    assert!(told.contains("seven работает") && told.contains("m.txt"), "{told}");
+}
+
+/// Правки строк `ours` и `theirs` (с единицы) в одном файле; проверка проходит всегда.
+fn both_edit(name: &str, body: &str, ours: usize, theirs: usize) -> Result<(), Flaw> {
+    let p = Project::new();
+    p.shared(&[(name, body), (".bdv/check", "true\n")]);
+    let change = |at: usize| {
+        let lines =
+            body.lines().enumerate().map(|(i, l)| if i + 1 == at { format!("{l} // правка") } else { l.into() });
+        lines.map(|l| l + "\n").collect::<String>()
+    };
+    p.task(&[(name, &change(ours))]);
+    p.shared(&[(name, &change(theirs))]);
+    p.finish()
+}
+
+#[test]
+fn near_lines_or_one_function_still_go_to_the_agent() {
+    let same = |name: &str| Err(Flaw::NewCode { files: name.into() });
+    let plain = "1\n2\n3\n4\n5\n6\n7\n8\n";
+    assert_eq!(both_edit("m.txt", plain, 1, 5), same("m.txt"), "между ними три строки");
+    assert_eq!(both_edit("m.txt", plain, 1, 6), Ok(()), "четыре");
+
+    let one = "fn one() {\n    a();\n    b();\n    c();\n    d();\n    e();\n    f();\n}\n";
+    assert_eq!(both_edit("a.rs", one, 2, 7), same("a.rs"));
+    let method = "class A {\n    public void run(int x) {\n        a();\n        b();\n        c();\n        d();\n        e();\n    }\n}\n";
+    assert_eq!(both_edit("A.java", method, 3, 7), same("A.java"));
+    let spawn =
+        "fn one() {\n    a();\n    b();\n    c();\n    d();\n    thread::spawn(move || {\n        e();\n    });\n}\n";
+    assert_eq!(both_edit("a.rs", spawn, 2, 7), same("a.rs"), "замыкание не функция");
+
+    let two = "impl A {\n    fn one(&self) {\n        a();\n        x();\n    }\n\n    fn two(&self) {\n        b();\n    }\n}\n";
+    assert_eq!(both_edit("a.rs", two, 3, 8), Ok(()), "impl — не функция");
+    let py = "class A:\n    def one(self):\n        a()\n        x()\n        y()\n\n    def two(self):\n        b()\n";
+    assert_eq!(both_edit("a.py", py, 3, 8), Ok(()));
+}
+
+#[test]
+fn a_file_both_sides_added_goes_to_the_agent() {
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "true\n")]);
+    p.task(&[("new.txt", "то же\n")]);
+    p.shared(&[("new.txt", "то же\n"), ("b.txt", "чужое\n")]);
+    assert_eq!(p.finish(), Err(Flaw::NewCode { files: "new.txt".into() }));
+}
+
+#[test]
+fn the_review_is_told_which_files_two_tasks_changed() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    let line = "t-1: m.txt".to_owned();
+    let ending = || Ending { overlapped: vec![("один..два".into(), line.clone())], ..p.ending(&["t-1"]) };
+    assert_eq!(ending().run(&p).unwrap(), Whole::Passed);
+    assert_eq!(*p.told_overlaps.borrow(), [vec![line.clone()]]);
+    p.shared(&[("a.txt", "3\n")]);
+    assert_eq!(ending().run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.told_overlaps.borrow()[1], Vec::<String>::new(), "второй раз не показывают");
+}
+
 #[test]
 fn code_merged_by_others_meanwhile_is_not_lost() {
     let p = Project::new();
@@ -417,21 +544,30 @@ fn a_check_that_passes_the_second_time_is_flaky_and_the_work_is_merged() {
 #[test]
 fn a_check_that_fails_twice_goes_back_to_the_agent() {
     let (p, done, runs) = failing("FAIL b_test", 1, false);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL b_test".into(), minutes: 20 }), 2));
+    assert_eq!(
+        (done, runs),
+        (Err(Flaw::Check { code: Some(1), tail: "FAIL b_test".into(), minutes: 20, both: String::new() }), 2)
+    );
     assert!(p.flaky.borrow().is_empty());
 }
 
 #[test]
 fn a_failure_that_names_a_file_of_the_task_is_not_flaky() {
     let (p, done, runs) = failing("FAIL /w/shop/a.txt:3", 1, true);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(1), tail: "FAIL /w/shop/a.txt:3".into(), minutes: 20 }), 1));
+    assert_eq!(
+        (done, runs),
+        (Err(Flaw::Check { code: Some(1), tail: "FAIL /w/shop/a.txt:3".into(), minutes: 20, both: String::new() }), 1)
+    );
     assert!(p.flaky.borrow().is_empty());
 }
 
 #[test]
 fn a_check_ended_by_a_signal_is_not_repeated() {
     let (p, done, runs) = failing("Killed", 137, true);
-    assert_eq!((done, runs), (Err(Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20 }), 1));
+    assert_eq!(
+        (done, runs),
+        (Err(Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20, both: String::new() }), 1)
+    );
     assert!(p.flaky.borrow().is_empty());
 }
 
@@ -482,7 +618,7 @@ fn acceptance_tells_a_missing_behaviour_from_a_broken_check() {
     let at = p.task(&[("a.txt", "2\n")]);
     p.accept("discount", "echo 5 > left.txt; echo x >> a.txt; echo нет скидки; exit 1\n");
     p.accept("price", "grep -q 2 a.txt\n");
-    let Err(Flaw::Accept { what }) = p.finish() else { panic!() };
+    let Err(Flaw::Accept { what, .. }) = p.finish() else { panic!() };
     assert_eq!(what, "- discount работает\nнет скидки");
     assert_eq!(p.work().dirty(&at).unwrap(), "", "следов проверки нет");
     p.accept("discount", "no-such-command\n");
@@ -1405,6 +1541,7 @@ impl Project {
                     .collect()
             },
             accept_changes: false,
+            overlapped: Vec::new(),
             unseen: false,
             review: Default::default(),
             minutes: 120,
@@ -1768,6 +1905,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
         tasks: &tasks,
         fixes: None,
         accepted: &[],
+        overlapped: &[],
     };
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let claude = bdvr::claude::Claude {

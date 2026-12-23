@@ -839,6 +839,10 @@ pub fn accepted_unseen(lines: &[String]) -> String {
     format!("ревью выключено, и принятое без человека никто не проверял: {}", lines.join("; "))
 }
 
+pub fn overlapped(files: &str) -> String {
+    format!("общая ветка влита без конфликтов, совпали файлы: {files}; проверяю сам")
+}
+
 /// Строки сторожа настроек: по ним же сверяется согласие человека.
 pub fn check_settings_changed(path: &str) -> String {
     format!("{path}: изменены настройки проверок")
@@ -881,7 +885,7 @@ pub fn flaw(flaw: &Flaw) -> String {
             )
         }
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),
-        Flaw::Accept { what } => format!("не прошла приёмка\n{what}"),
+        Flaw::Accept { what, .. } => format!("не прошла приёмка\n{what}"),
         Flaw::CheckChanged => {
             "задача меняет проверку проекта (.bdv/check, .bdv/final, .bdv/env или .bdv/config.json): внесите эту правку в общую ветку сами".into()
         }
@@ -1237,7 +1241,7 @@ fn fix(flaw: &Flaw) -> String {
             format!("{CHECK}did not finish in {minutes} minutes: find what hangs.")
         }
         Flaw::Check { tail, .. } => format!("{CHECK}failed, the end of its output:\n{tail}"),
-        Flaw::Accept { what } => format!(
+        Flaw::Accept { what, .. } => format!(
             "{ACCEPT} Fix the behaviour for every input, not for the one example a check uses. Does not work:\n{what}"
         ),
         // Это решает человек, и до агента оно не доходит.
@@ -1248,6 +1252,12 @@ fn fix(flaw: &Flaw) -> String {
         | Flaw::UserFiles
         | Flaw::AcceptBroken { .. }
         | Flaw::Failed { .. } => self::flaw(flaw),
+    };
+    let what = match flaw {
+        Flaw::Check { both, .. } | Flaw::Accept { both, .. } if !both.is_empty() => format!(
+            "{what}\nBefore this check the queue merged new code of the shared branch without conflicts, and it changed files you changed too: {both}. Check that both changes work together."
+        ),
+        _ => what,
     };
     what.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
 }
@@ -2483,10 +2493,10 @@ mod tests {
 
     #[test]
     fn crashed_check_is_told_apart_from_failed_tests() {
-        let crashed = Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20 };
+        let crashed = Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20, both: String::new() };
         assert!(!crashed.for_agent());
         assert!(flaw(&crashed).contains("нехватки памяти"), "{}", flaw(&crashed));
-        assert!(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20 }.for_agent());
+        assert!(Flaw::Check { code: Some(1), tail: String::new(), minutes: 20, both: String::new() }.for_agent());
     }
 
     #[test]

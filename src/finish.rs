@@ -2,7 +2,7 @@
 //! Модель здесь не нужна, поэтому агенту возвращается только то, что он должен исправить.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,10 +102,16 @@ pub enum Flaw {
         /// Срок, в который её ждали: называется, когда она в него не уложилась.
         #[serde(default = "usual_minutes")]
         minutes: u32,
+        /// Файлы, которые меняли и задача, и влитый перед проверкой код общей ветки.
+        #[serde(default)]
+        both: String,
     },
     /// Нет поведения, которое обещает задача.
     Accept {
         what: String,
+        /// Как у `Check`.
+        #[serde(default)]
+        both: String,
     },
     /// Задача меняет проверку проекта: проверяемый не правит проверку себе.
     CheckChanged,
@@ -136,6 +142,14 @@ pub enum Flaw {
 }
 
 impl Flaw {
+    /// Дописывает к непрошедшей проверке совпавшие файлы: агент их не проверял.
+    fn over(mut self, files: &str) -> Self {
+        if let Self::Check { both, .. } | Self::Accept { both, .. } = &mut self {
+            *both = files.to_owned();
+        }
+        self
+    }
+
     /// Исправит ли это агент; остальное решает человек.
     pub fn for_agent(&self) -> bool {
         // Код выше 128 — проверку оборвал сигнал: память, сбой, kill. Кода агента это не судит.
@@ -162,11 +176,15 @@ impl From<anyhow::Error> for Flaw {
 }
 
 const SHOWN: &str = "settings.json";
+/// Совпавшие файлы, которые очередь проверяет сама: повторное слияние их уже не найдёт, а они
+/// нужны и агенту после провала, и ревью.
+const OVERLAP: &str = "overlap";
 
 /// Задача закрыта. Откроют снова — это будет другая работа: согласия на настройки
 /// спрашиваются заново. `logs` — папка проверок задачи.
 pub fn forget(logs: &Path) {
     let _ = fs::remove_file(logs.join(SHOWN));
+    let _ = fs::remove_file(logs.join(OVERLAP));
 }
 
 /// Что именно проверяли: дерево кода и содержимое файла команды. Прошедшее второй раз не запускают.
@@ -213,6 +231,11 @@ pub trait Outside {
     /// Эти изменения задачи очередь приняла без человека: их посмотрит ревью всей работы. `at` —
     /// диапазон коммитов задачи `от..до`.
     fn accepted(&self, _lines: &[String], _at: &str) -> Result<()> {
+        Ok(())
+    }
+    /// Эти файлы меняли и задача, и общая ветка, а слитое проверила только очередь: ревью всей
+    /// работы посмотрит, не противоречат ли правки друг другу. `at` — диапазон коммитов задачи.
+    fn overlapped(&self, _files: &str, _at: &str) -> Result<()> {
         Ok(())
     }
     /// Эти места в `range` человека просят прочесть.
@@ -276,7 +299,8 @@ impl Finish {
         let copy = work.dir(&self.issue);
         let mut told = Vec::new();
         for _ in 0..RACES {
-            let tips = work.settle(&self.issue)?;
+            let (tips, both) = work.settle(&self.issue)?;
+            let overlap = self.overlap(work, &tips, &both, out)?;
             let (cut, accepted) = self.unagreed(work, &tips)?;
             if !cut.is_empty() {
                 let (tests, free): (Vec<_>, Vec<_>) = cut.into_iter().unzip();
@@ -295,9 +319,9 @@ impl Finish {
                 return Err(Flaw::CheckChanged);
             }
             if let Some(script) = check {
-                self.check(work, &script, &tips, &copy, out)?;
+                self.check(work, &script, &tips, &copy, out).map_err(|f| f.over(&overlap))?;
             }
-            self.accept(&copy, Some(work), out)?;
+            self.accept(&copy, Some(work), out).map_err(|f| f.over(&overlap))?;
             // Проверки выполняют код задачи: он мог дотянуться до хуков уже после сверки.
             self.untouched(out)?;
             // Проверки шли минуты: вливается только то, что они видели.
@@ -311,6 +335,9 @@ impl Finish {
                 out.accepted(&fresh, &format!("{}..{}", tips.into, tips.task))?;
                 fresh.iter().for_each(|line| out.say(&words::accepted_change(line)));
                 told.extend(fresh);
+            }
+            if !overlap.is_empty() {
+                out.overlapped(&overlap, &format!("{}..{}", tips.into, tips.task))?;
             }
             let before = tips.into.clone();
             let seen = RefCell::new(None);
@@ -333,6 +360,26 @@ impl Finish {
             }
         }
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
+    }
+
+    /// Все файлы этой задачи, совпавшие с общей веткой; `both` — из слияния, что прошло сейчас.
+    /// Без проверок в очереди их проверит только агент.
+    fn overlap(&self, work: &Work, tips: &Tips, both: &[String], out: &dyn Outside) -> Result<String, Flaw> {
+        let file = self.logs.join(OVERLAP);
+        let kept = fs::read_to_string(&file).unwrap_or_default();
+        let mut all: BTreeSet<&str> = kept.lines().collect();
+        if !both.is_empty() {
+            let checked = !matches!(work.shared_file(tips, CHECK)?, Ok(None))
+                || !accept::list(&self.accept, &self.project, &self.issue)?.is_empty();
+            if !checked {
+                return Err(Flaw::NewCode { files: both.join(", ") });
+            }
+            out.say(&words::overlapped(&both.join(", ")));
+            all.extend(both.iter().map(String::as_str));
+            let lines: Vec<&str> = all.iter().copied().collect();
+            fs::write(&file, lines.join("\n")).context("не записать совпавшие файлы")?;
+        }
+        Ok(all.into_iter().collect::<Vec<_>>().join(", "))
     }
 
     /// Сверяет хуки и настройки git с согласованными; отдаёт, каковы они сейчас.
@@ -379,7 +426,11 @@ impl Finish {
             out.prove(&proof, code == Some(0));
         }
         let minutes = whole_minutes(self.times.check);
-        if code == Some(0) { Ok(()) } else { Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL), minutes }) }
+        if code == Some(0) {
+            Ok(())
+        } else {
+            Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL), minutes, both: String::new() })
+        }
     }
 
     fn check_once(
@@ -466,7 +517,7 @@ impl Finish {
         if !broken.is_empty() {
             return Err(Flaw::AcceptBroken { what: broken.join("\n") });
         }
-        if missing.is_empty() { Ok(()) } else { Err(Flaw::Accept { what: missing.join("\n") }) }
+        if missing.is_empty() { Ok(()) } else { Err(Flaw::Accept { what: missing.join("\n"), both: String::new() }) }
     }
 
     /// Файлы влитой работы, самые изменённые первыми.

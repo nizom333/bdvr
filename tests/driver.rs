@@ -703,7 +703,7 @@ fn does_every_task_once_and_closes_the_sessions() {
 #[test]
 fn ready_work_is_merged_by_the_queue() {
     let mut w = Fake::new(&[Plan::Ready; 3]);
-    let flaw = Flaw::Accept { what: "- скидка".into() };
+    let flaw = Flaw::Accept { what: "- скидка".into(), both: String::new() };
     w.flaws = vec![flaw.clone()];
     let (out, q) = w.run(2);
     assert_eq!((out, q.done.len(), w.launches, w.checks), (Outcome::Finished, 3, 3, 4));
@@ -751,7 +751,7 @@ fn answer_goes_to_the_session_that_asked() {
 
 #[test]
 fn big_session_gives_its_fixes_to_a_new_one() {
-    let flaw = Flaw::Accept { what: "a.rs:1 — ошибка".into() };
+    let flaw = Flaw::Accept { what: "a.rs:1 — ошибка".into(), both: String::new() };
     for slow in [false, true] {
         let mut w = Fake::new(&[Plan::Ready]);
         w.flaws = vec![flaw.clone()];

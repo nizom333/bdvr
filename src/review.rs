@@ -142,12 +142,16 @@ pub struct Look<'a> {
     pub fixes: Option<&'a [Finding]>,
     /// Что очередь приняла без человека: проверить, не потеряно ли покрытие.
     pub accepted: &'a [String],
+    /// Какие файлы меняли две задачи, а слитое проверяли только тесты.
+    pub overlapped: &'a [String],
 }
 
 /// Папка копии, где лежат прежние версии изменённых тестов и скиллов.
 pub const BEFORE: &str = ".bdvr-before";
 
 const ACCEPTED: &str = "The queue accepted the changes listed below without asking a person: tests removed, moved or skipped, and skills of the queue itself changed. Check each one: is the coverage still there, and is no check weakened? Lost coverage or a weakened check is a defect. The versions of the changed test and skill files before this work are in `.bdvr-before/`. A file that several tasks changed may have a second state in `.bdvr-before/<commit>/`, where `<commit>` starts an \"Accepted change\" section of the diff.";
+
+const OVERLAPPED: &str = "Each task listed below changed the listed files while other work changed them too. Git merged them without conflicts and only the checks ran on the result: no one read the two changes together. Look in these files for changes that contradict each other, which the tests may miss.";
 
 /// Ответ проверяющего.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -193,6 +197,10 @@ pub fn prompt(look: &Look, said: impl Fn(&Issue) -> Vec<String>, mark: &str) -> 
     if !look.accepted.is_empty() {
         let lines: Vec<_> = look.accepted.iter().map(|line| format!("- {line}")).collect();
         out += &format!("\n\n{ACCEPTED}\n\n<accepted-{mark}>\n{}\n</accepted-{mark}>", lines.join("\n"));
+    }
+    if !look.overlapped.is_empty() {
+        let lines: Vec<_> = look.overlapped.iter().map(|line| format!("- {line}")).collect();
+        out += &format!("\n\n{OVERLAPPED}\n\n<overlapped-{mark}>\n{}\n</overlapped-{mark}>", lines.join("\n"));
     }
     for (name, is) in look.spec.map(|s| ("spec", s)).into_iter().chain(look.tasks.iter().map(|t| ("task", *t))) {
         out += &format!("\n\n<{name}-{mark}>\n{}\n</{name}-{mark}>", text(is));
@@ -249,6 +257,7 @@ mod tests {
             tasks: &tasks,
             fixes: None,
             accepted: &[],
+            overlapped: &[],
         };
         let said = |is: &Issue| if is.id == "a-1" { vec!["DECISION: так".into()] } else { Vec::new() };
         let text = prompt(&look, said, "x7");
@@ -260,7 +269,10 @@ mod tests {
         ] {
             assert!(text.contains(part), "нет {part}: {text}");
         }
-        assert!(!text.contains("reviewed before"));
+        assert!(!text.contains("reviewed before") && !text.contains("<overlapped-"));
+        let lines = ["a-1: src/a.rs".to_owned()];
+        let text = prompt(&Look { overlapped: &lines, ..look.clone() }, said, "x7");
+        assert!(text.contains("<overlapped-x7>\n- a-1: src/a.rs\n</overlapped-x7>"), "{text}");
         let found =
             json!({"findings": [{"place": "a:1", "what": "минус", "example": "−1 → 0", "ours": true}], "read": []});
         let found = parse(found).unwrap().findings;

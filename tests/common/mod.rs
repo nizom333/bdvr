@@ -123,7 +123,9 @@ exit 0
 "#;
 
 pub const CLAUDE: &str = r#"#!/bin/sh
+account=$(basename "${CLAUDE_CONFIG_DIR:-main}")
 if [ "$1" = agents ]; then
+  echo "$account" >> "$STAND/listed"
   # По разу на каждый вид непонятного ответа, дальше — настоящий список.
   for odd in null empty bare; do
     [ -e "$STAND/$odd" ] || continue
@@ -139,7 +141,8 @@ if [ "$1" = rm ]; then
   exit 0
 fi
 if [ "$2" = /usage ]; then
-  cat "$STAND/usage" 2>/dev/null || echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'
+  echo "$*" >> "$STAND/usage-args"
+  cat "$STAND/usage-$account" 2>/dev/null || cat "$STAND/usage" 2>/dev/null || echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'
   exit
 fi
 # Замер старта: один запрос, с MCP-серверами он больше.
@@ -257,7 +260,8 @@ if [ -e "$STAND/lazy" ]; then ready=; else
 fi
 advised=
 case "$*" in *--advisor*) advised=',"iterations":[{"type":"advisor_message","model":"claude-opus-5-5","input_tokens":90000,"output_tokens":9000}]';; esac
-p="$HOME/.claude/projects/p"
+echo "$account" >> "$STAND/accounts"
+p="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/p"
 mkdir -p "$p"
 now=$(date -u -v+1S +%FT%TZ 2>/dev/null || date -u -d +1sec +%FT%TZ)
 # Задание сменившей сессии — первой строкой журнала, как у настоящей.

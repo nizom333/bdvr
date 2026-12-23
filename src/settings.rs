@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
@@ -52,6 +53,68 @@ pub enum Kind {
     Advisor,
     /// Клавиша действия на экране: один знак. Только в файле человека.
     Key,
+    /// Имя аккаунта из `accounts`. Только в файле человека.
+    Account,
+}
+
+/// Основной аккаунт, `~/.claude`: есть всегда, записывать его не надо.
+pub const MAIN: &str = "main";
+
+/// Список аккаунтов в файле человека — массив рядом с разделами.
+const ACCOUNTS: &str = "accounts";
+
+/// Аккаунт Claude Code: имя и его папка настроек.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+/// Основной и названные человеком. Чужие папки `~/.claude-*` никто не ищет.
+pub fn accounts(layers: &[Layer], home: &Path) -> Vec<Account> {
+    let main = Account { name: MAIN.into(), dir: home.join(".claude") };
+    let listed = layers.iter().flat_map(|l| &l.accounts).map(|(name, dir)| {
+        let dir = dir.strip_prefix("~/").map_or_else(|| PathBuf::from(dir), |rest| home.join(rest));
+        Account { name: name.clone(), dir }
+    });
+    std::iter::once(main).chain(listed).collect()
+}
+
+/// Аккаунт по имени; отказ называет все имена.
+pub fn account(layers: &[Layer], home: &Path, name: &str) -> Result<Account, String> {
+    let mut all = accounts(layers, home);
+    match all.iter().position(|a| a.name == name) {
+        Some(at) => Ok(all.swap_remove(at)),
+        None => Err(words::no_account(name, &all.iter().map(|a| &*a.name).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// Записи `accounts`; негодная пропускается одна, а не весь список.
+fn listed(json: &Json, skipped: &mut Vec<String>) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = Vec::new();
+    let Some(items) = json.as_array() else {
+        skipped.push(words::NOT_ACCOUNTS.into());
+        return all;
+    };
+    for item in items {
+        let text = |key| item.get(key).and_then(Json::as_str);
+        match (text("name"), text("dir")) {
+            (Some(name), Some(dir))
+                if name != MAIN
+                    && plain_name(name)
+                    && (dir.starts_with('/') || dir.starts_with("~/"))
+                    && !all.iter().any(|(n, _)| n == name) =>
+            {
+                all.push((name.to_owned(), dir.to_owned()));
+            }
+            _ => skipped.push(words::bad_account(&item.to_string())),
+        }
+    }
+    all
+}
+
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_alphanumeric() || "._-@".contains(c))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,6 +406,13 @@ pub const TABLE: &[Entry] = &[
         section: Section::Queue,
         kind: Kind::Int { min: 1, max: u32::MAX },
         default: Value::Int(LOG_DAYS),
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.account",
+        section: Section::Queue,
+        kind: Kind::Account,
+        default: Value::Unset,
         only_stronger: false,
     },
     Entry {
@@ -692,6 +762,7 @@ impl Entry {
                 Some(Value::Text(Cow::Owned(text.to_owned())))
             }
             Kind::Names => names(text),
+            Kind::Account => plain_name(text).then(|| Value::Text(Cow::Owned(text.to_owned()))),
             Kind::Key => return keys::parse(self.key, text),
         };
         value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
@@ -708,6 +779,7 @@ impl Entry {
                 json.as_str().map(|t| Value::Text(Cow::Owned(t.to_owned())))
             }
             Kind::Names => json.as_str().and_then(names),
+            Kind::Account => json.as_str().filter(|t| plain_name(t)).map(|t| Value::Text(Cow::Owned(t.to_owned()))),
             Kind::Key => json.as_str().and_then(|t| keys::parse(self.key, t).ok()),
         };
         value.filter(|v| self.allows(v))
@@ -738,7 +810,7 @@ impl Entry {
             (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
             // Негодные имена сюда не доходят: их отсеял `names`.
-            (Kind::Names, Value::Text(_)) => true,
+            (Kind::Names | Kind::Account, Value::Text(_)) => true,
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
             (Kind::Model, Value::Text(t)) => names_model(t) && t != rate::NONE,
             (Kind::Advisor, Value::Text(t)) => names_model(t) && t != rate::ACCOUNT,
@@ -773,13 +845,15 @@ fn names_model(text: &str) -> bool {
 pub struct Layer {
     origin: Origin,
     values: BTreeMap<&'static str, Value>,
+    /// Имя и папка, как записаны.
+    accounts: Vec<(String, String)>,
 }
 
 impl Layer {
     /// Названное флагами запуска: их уже проверил разбор командной строки. Незаданное — `Unset`.
     pub fn flags(named: impl IntoIterator<Item = (&'static str, Value)>) -> Self {
         let values = named.into_iter().filter(|(_, v)| *v != Value::Unset).collect();
-        Self { origin: Origin::Flag, values }
+        Self { origin: Origin::Flag, values, accounts: Vec::new() }
     }
 
     pub fn origin(&self) -> Origin {
@@ -819,7 +893,7 @@ pub fn weakens(layers: &[Layer], origin: Origin, entry: &Entry, value: Option<Va
     let at = seen.iter().position(|l| l.origin == origin).unwrap_or_else(|| {
         // Файл проекта старше файла человека.
         let at = if origin == Origin::Project { 0 } else { seen.len() };
-        seen.insert(at, Layer { origin, values: BTreeMap::new() });
+        seen.insert(at, Layer { origin, values: BTreeMap::new(), accounts: Vec::new() });
         at
     });
     match value {
@@ -844,18 +918,27 @@ pub(crate) fn sections(text: &str) -> Result<Map<String, Json>, String> {
 pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
     let mut values = BTreeMap::new();
     let mut skipped = Vec::new();
+    let mut accounts = Vec::new();
     let top = sections(text).unwrap_or_else(|why| {
         skipped.push(why);
         Map::new()
     });
     for (section, body) in &top {
+        if section == ACCOUNTS {
+            // Файл в git не должен уводить сессии в другую папку.
+            match origin {
+                Origin::Project => skipped.push(words::key_is_personal(ACCOUNTS)),
+                _ => accounts = listed(body, &mut skipped),
+            }
+            continue;
+        }
         let Some(body) = body.as_object() else {
             skipped.push(words::not_a_section(section));
             continue;
         };
         for (name, json) in body {
             match find(&format!("{section}.{name}")) {
-                Ok(entry) if entry.kind == Kind::Key && origin == Origin::Project => {
+                Ok(entry) if matches!(entry.kind, Kind::Key | Kind::Account) && origin == Origin::Project => {
                     skipped.push(words::key_is_personal(entry.key));
                 }
                 Ok(entry) => match entry.read(json) {
@@ -869,12 +952,19 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
         }
     }
     keys::untangle(&mut values, &mut skipped);
-    (Layer { origin, values }, skipped)
+    (Layer { origin, values, accounts }, skipped)
 }
 
 /// Почему эту правку нельзя записать вовсе: клавиша занята другим действием или пишется не туда.
 /// Без `value` — сброс.
 pub fn refusal(layers: &[Layer], entry: &Entry, value: Option<&Value>, shared: bool) -> Option<String> {
+    if entry.kind == Kind::Account {
+        if shared {
+            return Some(words::key_is_personal(entry.key));
+        }
+        // Папка здесь не нужна: сверяется только имя.
+        return value.and_then(Value::text).and_then(|name| account(layers, Path::new(""), name).err());
+    }
     if entry.kind != Kind::Key {
         return None;
     }

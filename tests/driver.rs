@@ -57,6 +57,8 @@ struct Fake {
     plans: Vec<Plan>,
     agents: Vec<(Agent, Timestamp)>,
     said: Vec<String>,
+    /// Другие аккаунты, где есть запас.
+    spare: Vec<String>,
     phases: Vec<(String, Phase, Timestamp)>,
     sleeps: Vec<(Timestamp, Timestamp)>,
     launches: usize,
@@ -179,6 +181,7 @@ impl Fake {
             plans: plans.to_vec(),
             agents: Vec::new(),
             said: Vec::new(),
+            spare: Vec::new(),
             phases: Vec::new(),
             sleeps: Vec::new(),
             launches: 0,
@@ -524,6 +527,9 @@ impl World for Fake {
     }
     fn limits(&mut self) -> Result<Limits> {
         Ok(self.limits.clone())
+    }
+    fn spare(&mut self, _model: Option<&str>, _week_limit: u32) -> Vec<String> {
+        self.spare.clone()
     }
     fn question(&mut self, issue: &str) -> Result<Option<String>> {
         Ok(self.questions.get(issue).cloned())
@@ -988,6 +994,25 @@ fn spent_limit_delays_new_tasks_and_pace_only_when_asked() {
         assert!(w.secs() >= starts_at && (starts_at > 0 || w.secs() < 300), "{used} {pace}: {}", w.secs());
         assert_eq!(w.said.iter().filter(|s| s.contains("лимит")).count(), usize::from(starts_at > 0), "{:?}", w.said);
     }
+}
+
+/// Упёрлась в лимит — называет аккаунт с запасом один раз: и когда ждут новые задачи, и когда лимит
+/// остановил сессию.
+#[test]
+fn the_queue_names_the_account_with_room_when_a_limit_stops_it() {
+    let told = |w: &Fake| w.said.iter().filter(|s| s.contains("запас есть на аккаунте: work")).count();
+
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.spare = vec!["work".into()];
+    let resets = w.now + SignedDuration::from_hours(1);
+    w.limits = Limits(vec![Window { span: Span::Session, model: None, used: 100.0, resets }]);
+    w.run(1);
+    assert_eq!(told(&w), 1, "{:?}", w.said);
+
+    let mut w = Fake::new(&[Plan::Limited, Plan::Closes]);
+    w.spare = vec!["work".into()];
+    w.run(1);
+    assert_eq!(told(&w), 1, "{:?}", w.said);
 }
 
 /// Случай bdvr-weq.1: очередь перезапустили с `--pace` посреди работы сессии, и READY она не услышала.

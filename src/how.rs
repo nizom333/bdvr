@@ -1,7 +1,7 @@
 //! Как ведётся очередь: значения, с которыми её запустили. Живут на доске, поэтому правка файла
 //! настроек идущую очередь не меняет; исключения применяет `revise`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use jiff::Timestamp;
@@ -94,6 +94,9 @@ pub struct How {
     pub session: Session,
     #[serde(default)]
     pub quiet: bool,
+    /// Папка аккаунта, на котором начата очередь; `None` — запись старше этого поля.
+    #[serde(default)]
+    pub account: Option<PathBuf>,
     /// Что о `queue.parallel`, `queue.ask` и `queue.week_limit` говорили настройки, когда их смотрели в последний раз:
     /// `revise` применяет только то, что с тех пор изменилось, и не затирает флаги запуска.
     #[serde(default)]

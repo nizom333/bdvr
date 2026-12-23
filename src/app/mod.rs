@@ -4,15 +4,16 @@ pub(crate) mod commands;
 pub(crate) mod queue;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use bdvr::bd;
 use bdvr::board::{Board, Run, Total};
-use bdvr::claude::{Claude, Question, Reply};
+use bdvr::claude::{self, Claude, Question, Reply};
 use bdvr::config;
 use bdvr::engine::{Pause, Queue};
 use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
+use bdvr::how::{self, How};
 use bdvr::journal::Journal;
 use bdvr::report::{self, Report};
 use bdvr::security::{self, Reviews};
@@ -65,6 +66,12 @@ pub(crate) fn checks_of(home: &Path, project: &Path) -> Checks {
 }
 
 /// Задача по её номеру, можно коротко.
+/// Аккаунт, на котором начата очередь проекта: без него не увидеть её сессий.
+pub(crate) fn queue_account(board: &Board, home: &Path) -> Option<PathBuf> {
+    let recorded = board.note::<How>(how::KEY).ok().flatten().and_then(|h| h.account);
+    claude::account_of(recorded, home)
+}
+
 pub(crate) fn find(project: &Path, issue: &str) -> Result<String> {
     let forest = Forest::new(bd::list(project)?);
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())

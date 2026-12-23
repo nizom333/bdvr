@@ -8,9 +8,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::pace::Limits;
 use crate::settings::{self, Entry, Layer, Origin, Value};
 use crate::{accept, words, work};
 
@@ -174,6 +176,24 @@ fn parse(origin: Origin, path: &Path, text: &str, skipped: &mut Vec<String>) -> 
     skipped.extend(why.iter().map(|why| words::skipped(path, why)));
     layer
 }
+
+/// Последние показания лимитов подписки по папкам аккаунтов: доска у каждого проекта своя, а лимит общий.
+fn readings(home: &Path) -> BTreeMap<String, (Timestamp, Limits)> {
+    let text = fs::read_to_string(person(home).with_file_name(READINGS)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+pub fn reading(home: &Path, account: &Path) -> Option<(Timestamp, Limits)> {
+    readings(home).remove(&account.display().to_string())
+}
+
+pub fn remember_reading(home: &Path, account: &Path, at: Timestamp, limits: &Limits) -> Result<()> {
+    let mut all = readings(home);
+    all.insert(account.display().to_string(), (at, limits.clone()));
+    write(&person(home).with_file_name(READINGS), &serde_json::to_string(&all)?, true)
+}
+
+const READINGS: &str = "limits.json";
 
 /// Записывает настройку в файл или, без `value`, убирает; `false` — менять было нечего.
 /// `private` — файл человека: он и папка только хозяину. Файл проекта лежит в git с обычными правами.

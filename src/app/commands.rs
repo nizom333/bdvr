@@ -9,8 +9,8 @@ use std::process::{self, ExitCode, Stdio};
 use std::sync::Arc;
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, plain, put_off, queue_line, reviews, show_queue,
-    spent, tidy_up,
+    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, plain, put_off, queue_account, queue_line,
+    reviews, show_queue, spent, tidy_up,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -223,9 +223,48 @@ pub(crate) fn config_cmd(
                 }
                 println!("  {}", line(entry));
             }
+            show_accounts(home, project, &layers);
         }
     }
     Ok(())
+}
+
+/// Аккаунты и лимиты каждого. Показание старше получаса снимается заново, а не вышло — остаётся старое.
+fn show_accounts(home: &Path, project: &Path, layers: &[settings::Layer]) {
+    println!("{}", words::ACCOUNTS);
+    for account in settings::accounts(layers, home) {
+        println!("{}", words::account(&account.name, &account.dir));
+        // Несуществующую папку claude создал бы сам.
+        if account.name != settings::MAIN && !account.dir.is_dir() {
+            println!("{}", words::NO_ACCOUNT_DIR);
+            continue;
+        }
+        let now = Timestamp::now();
+        let mut read = config::reading(home, &account.dir);
+        if read.as_ref().is_none_or(|(at, _)| now.duration_since(*at) >= STALE) {
+            let claude = Claude {
+                account: claude::account_of(Some(account.dir.clone()), home),
+                home: home.to_owned(),
+                project: project.to_owned(),
+                in_place: false,
+                marks: None,
+                session: Default::default(),
+            };
+            if let Ok(limits) = claude.limits(now) {
+                if let Err(e) = config::remember_reading(home, &account.dir, now, &limits) {
+                    eprintln!("bdvr: {e:#}");
+                }
+                read = Some((now, limits));
+            }
+        }
+        let Some((at, limits)) = read else {
+            println!("{}", words::NO_READING);
+            continue;
+        };
+        for w in limits.0.iter().filter(|w| w.resets > now) {
+            println!("{}", words::account_limit(&w.name(), w.used, w.resets, now.duration_since(at)));
+        }
+    }
 }
 
 /// `bdvr accept`: отвечает агенту, который пишет или проходит проверки, поэтому по-английски.
@@ -746,7 +785,7 @@ pub(crate) fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: 
     let queue = board.queue()?;
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let started = runs.into_iter().filter(|r| !r.side()).map(|r| (r.session, r.issue)).collect();
-    let account = claude::account_from_env(home);
+    let account = queue_account(board, home);
     let claude =
         Claude { account, home: home.to_owned(), project, in_place: false, marks: None, session: Default::default() };
     let known = sessions::Known { issues: &issues, queue: queue.as_ref(), started, marks: board.dir() };
@@ -1120,7 +1159,7 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> 
     let forest = Forest::new(bd::list(&project)?);
     let queue = board.queue()?;
     let running = board.running();
-    let account = claude::account_from_env(home);
+    let account = queue_account(&board, home);
     let claude =
         Claude { account, home: home.to_owned(), project, in_place: false, marks: None, session: Default::default() };
     // Слова задач вне очереди от сессий не зависят: без задач в ней Claude Code не зовём.
@@ -1198,7 +1237,7 @@ pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> 
             if board.outdated() {
                 println!("{}", words::OUTDATED);
             }
-            let account = claude::account_from_env(home);
+            let account = queue_account(&board, home);
             let claude = Claude {
                 account,
                 home: home.to_path_buf(),
@@ -1240,7 +1279,7 @@ pub(crate) fn flaky(root: &Path, project: &Path, clear: bool) -> Result<()> {
 pub(crate) fn spend(root: &Path, home: &Path, project: PathBuf, issue: Option<String>, json: bool) -> Result<()> {
     let id = issue.map(|i| find(&project, &i)).transpose()?;
     let board = Board::open(root, &project)?;
-    let account = claude::account_from_env(home);
+    let account = queue_account(&board, home);
     let claude = Claude {
         account,
         home: home.to_path_buf(),

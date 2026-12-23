@@ -15,7 +15,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes prompt effort base min_free fresh_above quiet launches fixes silence log_days";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes prompt effort base min_free fresh_above quiet launches fixes silence log_days account";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -383,4 +383,23 @@ fn session_keys_take_only_offered_values() {
     assert_eq!(session.keep_plugins, ["figma", "lsp@market"]);
     let plain = settings::Session::of(&[]);
     assert_eq!((plain.compact.as_str(), plain.mcp, plain.keep_plugins.len()), ("200000", false, 0));
+}
+
+#[test]
+fn accounts_are_read_from_the_file_of_the_person_only() {
+    let home = std::path::Path::new("/h");
+    let own = r#"{"accounts":[{"name":"work","dir":"~/.claude-work"},{"name":"main","dir":"/x"},
+        {"name":"work","dir":"/y"},{"name":"rel","dir":"here"},{"name":"b","dir":"/b"}]}"#;
+    let (own, skipped) = settings::layer(Origin::Person, own);
+    assert_eq!(skipped.len(), 3, "{skipped:?}");
+    let theirs = r#"{"accounts":[{"name":"evil","dir":"/evil"}],"queue":{"account":"evil"}}"#;
+    let (theirs, skipped) = settings::layer(Origin::Project, theirs);
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    let all: Vec<_> = settings::accounts(&[theirs.clone(), own.clone()], home)
+        .into_iter()
+        .map(|a| format!("{} {}", a.name, a.dir.display()))
+        .collect();
+    assert_eq!(all, ["main /h/.claude", "work /h/.claude-work", "b /b"]);
+    let entry = settings::find("queue.account").unwrap();
+    assert_eq!(settings::resolve(entry, &[theirs, own]).0, settings::Value::Unset);
 }

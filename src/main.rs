@@ -130,7 +130,7 @@ enum Command {
         #[command(flatten)]
         target: TargetArgs,
         #[command(flatten)]
-        how: Asked,
+        how: Box<Asked>,
         #[command(flatten)]
         budget: Budget,
         /// Только показать команду первой сессии, ничего не запуская
@@ -394,6 +394,9 @@ struct Asked {
     /// Команда сессии; {id} — задача
     #[arg(long)]
     prompt: Option<String>,
+    /// Аккаунт Claude Code из accounts настроек или main; по умолчанию — queue.account, без него — CLAUDE_CONFIG_DIR
+    #[arg(long, value_name = "ИМЯ")]
+    account: Option<String>,
     /// Модель всех сессий; по умолчанию — по сложности задачи (haiku, sonnet, opus)
     #[arg(long)]
     model: Option<String>,
@@ -560,7 +563,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return Ok(commands::check(&root, &project, &target, json));
         }
         Command::Run { issues, target, how, budget, dry_run, detach } => {
-            return queue::start(&root, &home, &project, issues, target, how, budget, dry_run, detach);
+            return queue::start(&root, &home, &project, issues, target, *how, budget, dry_run, detach);
         }
         Command::Resume { parallel, budget, no_review, detach, stay } => {
             return queue::resume(&root, &home, &project, parallel, budget, no_review, detach, stay);

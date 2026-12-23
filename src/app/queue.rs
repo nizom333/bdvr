@@ -121,12 +121,18 @@ impl Asked {
             ("queue.min_free", int(self.min_free)),
             ("queue.fresh_above", int(self.fresh_above)),
             ("queue.quiet", flag(self.quiet)),
+            ("queue.account", text(&self.account)),
         ])
     }
 
     /// Как вести новую очередь и какие у неё пределы расходов. Второе — действующие настройки по
     /// строке на ключ, для `--dry-run`.
-    pub(crate) fn settle(self, home: &Path, project: &Path, budget: Budget) -> (How, Budget, Vec<String>, Stamp) {
+    pub(crate) fn settle(
+        self,
+        home: &Path,
+        project: &Path,
+        budget: Budget,
+    ) -> Result<(How, Budget, Vec<String>, Stamp)> {
         let (files, skipped, read) = config::applied(home, project);
         skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
         let layers: Vec<Layer> = std::iter::once(self.layer(budget)).chain(files).collect();
@@ -137,12 +143,19 @@ impl Asked {
         let shown = shown.collect();
         let limit = |key| settings::find(key).ok().and_then(|e| settings::resolve(e, &layers).0.int());
         let budget = Budget { budget: limit("queue.budget"), day_budget: limit("queue.day_budget") };
+        // Названный явно сильнее переменной окружения; не назван — она, без неё основной.
+        let named = settings::find("queue.account").ok().map(|e| settings::resolve(e, &layers).0);
+        let account = match named.as_ref().and_then(Value::text) {
+            Some(name) => settings::account(&layers, home, name).map_err(|why| anyhow!(why))?.dir,
+            None => claude::account_from_env(home).unwrap_or_else(|| home.join(".claude")),
+        };
         let mut layers = layers.into_iter();
         let flags = layers.next().unwrap_or_else(|| Layer::flags([]));
         let mut how = How::new(flags, layers.collect());
         (how.model, how.advisor, how.branch) = (self.model, self.advisor, self.branch);
         (how.no_review, how.no_branch) = (self.no_review, self.no_branch);
-        (how, budget, shown, read)
+        how.account = Some(account);
+        Ok((how, budget, shown, read))
     }
 }
 
@@ -834,7 +847,7 @@ impl Real {
         Ok(Self {
             proofs: Arc::new(Mutex::new(board.twin()?)),
             claude: Claude {
-                account: claude::account_from_env(home),
+                account: claude::account_of(how.account.clone(), home),
                 home: home.to_owned(),
                 project: project.to_owned(),
                 in_place: how.no_branch,
@@ -1866,7 +1879,30 @@ impl World for Real {
         let now = Timestamp::now();
         let limits = self.claude.limits(now)?;
         self.board.put(LIMITS, &(now, &limits))?;
+        // Только для `bdvr config`: не записалось — очереди это не мешает.
+        let _ = config::remember_reading(&self.claude.home, &self.claude.account_dir(), now, &limits);
         Ok(limits)
+    }
+
+    fn spare(&mut self, model: Option<&str>, week_limit: u32) -> Vec<String> {
+        let (layers, _) = config::layers(&self.claude.home, &self.claude.project);
+        let own = self.claude.account_dir();
+        let others =
+            settings::accounts(&layers, &self.claude.home).into_iter().filter(|a| a.dir != own && a.dir.is_dir());
+        others
+            .filter(|a| {
+                let other = Claude {
+                    account: claude::account_of(Some(a.dir.clone()), &self.claude.home),
+                    ..self.claude.clone()
+                };
+                let now = Timestamp::now();
+                other.limits(now).is_ok_and(|limits| {
+                    let _ = config::remember_reading(&self.claude.home, &a.dir, now, &limits);
+                    limits.verdict(model, week_limit, false, now).block.is_none()
+                })
+            })
+            .map(|a| a.name)
+            .collect()
     }
 
     fn question(&mut self, issue: &str) -> Result<Option<String>> {
@@ -2027,7 +2063,7 @@ pub(crate) fn start(
         held = run.held;
         target
     };
-    let (how, budget, settings, read) = how.settle(home, project, budget);
+    let (how, budget, settings, read) = how.settle(home, project, budget)?;
     if let Target::Epic(top) = &target
         && let Some(said) = deferred_epic(&forest, top)
     {

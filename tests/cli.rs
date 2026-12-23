@@ -2456,3 +2456,64 @@ fn dry_run_of_named_tasks_writes_nothing() {
     assert_eq!(written(&s), "", "{said}");
     assert!(s.calls().is_empty(), "{said}");
 }
+
+/// Аккаунт `work` в файле человека; отдаёт его папку.
+fn with_account(s: &Stand) -> String {
+    let work = s.root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let file = s.root.join("home/.config/bdvr/config.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let work = work.display().to_string();
+    std::fs::write(file, format!(r#"{{"accounts":[{{"name":"work","dir":"{work}"}}]}}"#)).unwrap();
+    work
+}
+
+/// По строке на запуск поддельного claude: имя папки аккаунта из `CLAUDE_CONFIG_DIR`, без неё — `main`.
+fn seen(s: &Stand, file: &str) -> Vec<String> {
+    let all = std::fs::read_to_string(s.root.join(file)).unwrap_or_default();
+    all.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_chosen_account_runs_the_queue_whatever_the_variable_says_later() {
+    let s = Stand::new("account-named");
+    s.file("looked", "");
+    with_account(&s);
+    s.file("usage-main", r#"{"result":"Current week (all models): 5% used · resets 11am (Asia/Tashkent)"}"#);
+    let unknown = s.run(&["run", "--group", "rel", "--account", "nope"]);
+    assert!(text(&unknown).contains("нет аккаунта «nope». Есть: main, work"), "{}", text(&unknown));
+
+    let mut queue = s.command(&["run", "--group", "rel", "--account", "work", "--week-limit", "10"]).spawn().unwrap();
+    s.until(&["log"], "запас есть на аккаунте: main. Сама очередь не переключается");
+    queue.kill().unwrap(); // kill -9: очередь остаётся на доске, поднимет её resume
+    queue.wait().unwrap();
+    assert!(seen(&s, "accounts").is_empty(), "{:?}", seen(&s, "accounts"));
+    assert!(s.run(&["status", "--sessions"]).status.success());
+    assert_eq!(seen(&s, "listed").last().map(String::as_str), Some("work"), "сессии очереди видны на её аккаунте");
+
+    assert!(s.run(&["config", "set", "queue.week_limit", "30"]).status.success());
+    let resumed = s.command(&["resume"]).env("CLAUDE_CONFIG_DIR", s.root.join("other")).output().unwrap();
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    let launched = seen(&s, "accounts");
+    assert!(!launched.is_empty() && launched.iter().all(|a| a == "work"), "{launched:?}");
+}
+
+#[test]
+fn main_account_named_aloud_drops_the_variable_and_the_setting_is_the_default() {
+    for (account, flag, want) in [("main", true, "main"), ("work", false, "work")] {
+        let s = Stand::new(&format!("account-{account}"));
+        s.file("looked", "");
+        let work = with_account(&s);
+        let mut args = vec!["run", "--group", "rel"];
+        if flag {
+            args.extend(["--account", account]);
+        } else {
+            assert!(s.run(&["config", "set", "queue.account", account]).status.success());
+        }
+        let other = if flag { work } else { s.root.join("other").display().to_string() };
+        let ran = s.command(&args).env("CLAUDE_CONFIG_DIR", other).output().unwrap();
+        assert!(ran.status.success(), "{}", text(&ran));
+        let launched = seen(&s, "accounts");
+        assert!(!launched.is_empty() && launched.iter().all(|a| a == want), "{launched:?}");
+    }
+}

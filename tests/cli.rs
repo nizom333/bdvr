@@ -8,6 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bdvr::board::Board;
+use bdvr::engine::Queue;
+use bdvr::forest::Target;
 use jiff::Timestamp;
 
 /// Папка теста со своим домом, проектом и программами bd и claude в PATH.
@@ -1540,6 +1542,35 @@ fn check_says_what_the_tasks_lack_and_changes_nothing() {
         assert_eq!(out.status.code(), Some(2), "{bad:?}: {}", text(&out));
     }
     assert!(!s.root.join("written").exists(), "проверка только читает");
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn check_warns_about_pairs_to_merge_except_those_the_queue_has_taken() {
+    let s = Stand::new("check-pairs");
+    // `shop-2` ждёт только `shop-1`: такую пару предлагает `bdvr merge`.
+    let out = s.run(&["check", "--all"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let said = text(&out);
+    let warned = "предупреждение: спека разрезана слишком мелко: shop-1 + shop-2: shop-2 ждёт только shop-1\n    \
+                  bdvr merge shop-1 shop-2 --dry-run\n";
+    assert!(said.contains(warned) && said.ends_with("ошибок нет\n"), "{said}");
+    let json: serde_json::Value = serde_json::from_slice(&s.run(&["check", "--all", "--json"]).stdout).unwrap();
+    let pair = json["problems"].as_array().unwrap().iter().find(|p| p["kind"] == "too-fine").unwrap();
+    assert_eq!((&pair["level"], &pair["ids"]), (&"warning".into(), &serde_json::json!(["shop-1", "shop-2"])), "{json}");
+    assert_eq!(pair["reason"], "shop-2 ждёт только shop-1", "{json}");
+    assert_eq!(pair["command"], "bdvr merge shop-1 shop-2 --dry-run", "{json}");
+    assert!(!s.root.join("written").exists(), "проверка только читает");
+
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::UNIX_EPOCH);
+    queue
+        .jobs
+        .push(serde_json::from_value(serde_json::json!({"issue": "shop-2", "since": Timestamp::UNIX_EPOCH})).unwrap());
+    board.save(&queue).unwrap();
+    let out = s.run(&["check", "--all"]);
+    assert!(!text(&out).contains("слишком мелко"), "{}", text(&out));
     assert!(s.calls().is_empty());
 }
 

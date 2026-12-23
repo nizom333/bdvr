@@ -1,7 +1,10 @@
 //! Готовы ли задачи к очереди: чего в них не хватает.
 
-use bdvr::check::{Kind, Problem, check};
+use std::collections::HashSet;
+
+use bdvr::check::{Kind, check};
 use bdvr::forest::{Forest, Target};
+use bdvr::merge::Reason;
 use serde_json::{Value, json};
 
 /// Задача, в которой есть всё: в эпике `e`, с критерием, сложностью и местом начала.
@@ -17,7 +20,17 @@ fn found(tasks: Vec<Value>, target: &Target) -> Vec<(Kind, Vec<String>)> {
     let mut all = vec![json!({"id": "e", "title": "e", "status": "open", "issue_type": "epic"})];
     all.extend(tasks);
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
-    check(&forest, target).unwrap().into_iter().map(|Problem { kind, ids }| (kind, ids)).collect()
+    check(&forest, target, &HashSet::new()).unwrap().into_iter().map(|p| (p.kind, p.ids)).collect()
+}
+
+/// Предложенные к объединению пары с причиной.
+fn too_fine(tasks: Vec<Value>, target: &Target, taken: &[&str]) -> Vec<(Vec<String>, Reason)> {
+    let mut all = vec![json!({"id": "e", "title": "e", "status": "open", "issue_type": "epic"})];
+    all.extend(tasks);
+    let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
+    let taken: HashSet<String> = taken.iter().map(|&id| id.to_owned()).collect();
+    let problems = check(&forest, target, &taken).unwrap().into_iter();
+    problems.filter_map(|p| Some((p.ids, p.reason?))).collect()
 }
 
 fn blocks(id: &str, on: &str) -> Value {
@@ -82,7 +95,7 @@ fn only_the_target_is_checked() {
     let tasks = vec![bare("a", "rel"), bare("b", "other")];
     assert_eq!(found(tasks, &Target::Group("rel".into())), [one(Kind::NoComplexity, &["a"])]);
     let forest = Forest::new(Vec::new());
-    assert!(check(&forest, &Target::Group("rel".into())).is_none());
+    assert!(check(&forest, &Target::Group("rel".into()), &HashSet::new()).is_none());
 }
 
 #[test]
@@ -130,4 +143,24 @@ fn criteria_of_both_places_count_towards_the_size() {
     let field = "- [ ] x\n".repeat(8);
     let task = good("a", json!({"description": "## Where to look\n", "acceptance_criteria": field}));
     assert_eq!(found(vec![task], &Target::Project), [one(Kind::TooManyCriteria, &["a"])]);
+}
+
+#[test]
+fn pairs_that_merge_would_offer_are_a_warning_with_the_reason() {
+    let tasks = vec![good("a", json!({})), good("b", json!({"dependencies": blocks("b", "a")}))];
+    let pair = vec![(vec!["a".to_owned(), "b".to_owned()], Reason::Chain)];
+    assert_eq!(too_fine(tasks.clone(), &Target::Project, &[]), pair);
+    assert_eq!(too_fine(tasks.clone(), &Target::Epic("e".into()), &[]), pair);
+    assert_eq!(found(tasks.clone(), &Target::Project), [one(Kind::TooFine, &["a", "b"])]);
+    assert!(!Kind::TooFine.error());
+    for taken in ["a", "b"] {
+        assert_eq!(too_fine(tasks.clone(), &Target::Project, &[taken]), [], "{taken}");
+    }
+}
+
+#[test]
+fn a_pair_half_outside_the_target_is_not_named() {
+    let group = json!({"labels": ["complexity:simple", "group:rel"]});
+    let tasks = vec![good("a", group), good("b", json!({"dependencies": blocks("b", "a")}))];
+    assert_eq!(too_fine(tasks, &Target::Group("rel".into()), &[]), []);
 }

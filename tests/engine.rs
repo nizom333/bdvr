@@ -72,6 +72,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         calm: HashSet::new(),
         limits_seen: now,
         cap: Cost { micros: 40_000_000, tokens: 20_000_000 },
+        cap_bug_tokens: 3_000_000,
         past: HashMap::new(),
         spent: 0,
         spent_today: 0,
@@ -572,6 +573,28 @@ fn tokens_of_all_sessions_of_a_task_have_their_own_limit() {
     assert_eq!(step(&mut e, &at(15_000_000, 26_000_000)), Decision::Wait);
     step(&mut e, &at(15_000_000, 27_000_000));
     assert_eq!(why(&e, "a"), Some(&spent(42_000_000)));
+}
+
+#[test]
+fn a_bug_has_a_lower_token_limit_of_its_own() {
+    let f = |kind: &str| {
+        let task = |id: &str| {
+            json!({"id": id, "title": id, "status": "open", "issue_type": kind, "acceptance_criteria": "готово",
+                "labels": ["group:rel"], "created_at": "2026-12-20T00:00:00Z"})
+        };
+        Forest::new(serde_json::from_value(json!([task("a"), task("b")])).unwrap())
+    };
+    let past = |tokens| HashMap::from([("a".to_owned(), Cost { micros: 0, tokens })]);
+    let run = |kind, tokens, cap_bug_tokens| {
+        let (mut e, f) = (engine(), f(kind));
+        step(&mut e, &View { past: past(tokens), cap_bug_tokens, ..view(&f, t(0), 1) });
+        why(&e, "a").cloned()
+    };
+    let spent = |tokens| Some(Why::Cost { micros: 0, tokens, by_tokens: true });
+    assert_eq!(run("bug", 3_000_000, 3_000_000), None, "ровно потолок");
+    assert_eq!(run("bug", 3_000_001, 3_000_000), spent(3_000_001));
+    assert_eq!(run("task", 3_000_001, 3_000_000), None, "задаче — обычный потолок");
+    assert_eq!(run("bug", 20_000_001, 50_000_000), spent(20_000_001), "действует меньший");
 }
 
 #[test]

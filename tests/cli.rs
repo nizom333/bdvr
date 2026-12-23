@@ -1440,6 +1440,25 @@ fn a_task_over_the_token_limit_waits_for_a_person_and_the_limit_is_remembered() 
 }
 
 #[test]
+fn a_bug_session_is_told_to_reproduce_first_and_the_dry_run_names_its_limit() {
+    let s = Stand::new("bug_rule");
+    s.file("looked", "");
+    let task = |kind| {
+        format!(r#"[{{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"],"issue_type":"{kind}"}}]"#)
+    };
+    let dry = |args: &[&str]| text(&s.run(&[&["run", "--group", "rel", "--dry-run"], args].concat()));
+    s.file("tasks.json", &task("bug"));
+    let bug = dry(&[]);
+    assert!(bug.contains("20 млн токенов на все её сессии (баг — 3 млн)"), "{bug}");
+    assert!(bug.contains("first write a test that fails") && bug.contains("`question`"), "{bug}");
+    assert!(dry(&["--prompt", "сделай {id}"]).contains("first write a test that fails"), "и чужой команде");
+    assert!(dry(&["--cap-tokens", "1"]).contains("(баг — 1 млн)"), "меньший из двух");
+    s.file("tasks.json", &task("task"));
+    let other = dry(&[]);
+    assert!(!other.contains("first write a test"), "{other}");
+}
+
+#[test]
 fn a_task_without_criteria_is_named_before_the_start_and_waits_for_a_person() {
     let s = Stand::new("no_criteria");
     let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},

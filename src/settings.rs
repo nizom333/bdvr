@@ -88,6 +88,9 @@ pub const CAP: u32 = 40;
 /// Потолок ловит сбившуюся с пути, а не просто большую.
 pub const CAP_TOKENS: u32 = 20;
 
+/// Потолок токенов бага, в миллионах: баг чинится короткой сессией. Число из спецификации bdvr-bh7.7.
+pub const CAP_TOKENS_BUG: u32 = 3;
+
 /// Сколько дней `bdvr clean` не трогает журналы очереди. Число выбрано, не измерено.
 pub const LOG_DAYS: u32 = 30;
 
@@ -185,6 +188,13 @@ pub const TABLE: &[Entry] = &[
         kind: Kind::Int { min: 1, max: u32::MAX },
         default: Value::Int(CAP_TOKENS),
         only_stronger: false,
+    },
+    Entry {
+        key: "queue.cap_tokens_bug",
+        section: Section::Queue,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(CAP_TOKENS_BUG),
+        only_stronger: true,
     },
     Entry {
         key: "queue.budget",
@@ -635,6 +645,9 @@ impl Entry {
             // Здесь строже «нет»: проект может только вернуть ожидание человека.
             (_, Value::Bool(b)) => Some((*b != (self.key == "queue.accept_changes")).into()),
             (Kind::Percent, Value::Int(n)) => usize::try_from(*n).ok().map(|n| usize::MAX - n),
+            (_, Value::Int(n)) if self.key == "queue.cap_tokens_bug" => {
+                usize::try_from(*n).ok().map(|n| usize::MAX - n)
+            }
             (_, Value::Int(n)) => usize::try_from(*n).ok(),
             (Kind::Choice(all), Value::Text(t)) => all.iter().position(|word| word == t),
             (Kind::Model, Value::Text(t)) => review::strength(t),

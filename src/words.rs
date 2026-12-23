@@ -639,10 +639,11 @@ pub fn pause(why: &Pause) -> String {
 }
 
 /// Действующие пределы расходов: в долларах, а у задачи ещё и в миллионах токенов.
-pub fn limits(cap: u32, cap_tokens: u32, run: Option<u32>, day: Option<u32>) -> String {
+pub fn limits(cap: u32, cap_tokens: u32, cap_bug: u32, run: Option<u32>, day: Option<u32>) -> String {
     let said = |limit: Option<u32>| limit.map_or("нет".to_owned(), |l| format!("${l}"));
+    let bug = cap_tokens.min(cap_bug);
     format!(
-        "пределы: задача ${cap} или {cap_tokens} млн токенов на все её сессии, запуск {}, сутки {}",
+        "пределы: задача ${cap} или {cap_tokens} млн токенов на все её сессии (баг — {bug} млн), запуск {}, сутки {}",
         said(run),
         said(day)
     )
@@ -2326,6 +2327,9 @@ pub fn setting_help(key: &str) -> &'static str {
         }
         "queue.cap" => "потолок цены задачи, $ по прайсу API",
         "queue.cap_tokens" => "потолок токенов задачи, в миллионах",
+        "queue.cap_tokens_bug" => {
+            "потолок токенов бага, в миллионах; действует меньший из двух, проект может только ниже"
+        }
         "queue.budget" => "предел расходов на запуск очереди, $",
         "queue.day_budget" => "предел расходов на сутки по проекту, $",
         "queue.pace" => "не брать новых задач, пока лимит подписки тратится быстрее времени",
@@ -2401,6 +2405,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.accept_changes" => "Не ждать из-за тестов и скиллов",
         "queue.cap" => "Потолок цены задачи, $",
         "queue.cap_tokens" => "Потолок токенов, млн",
+        "queue.cap_tokens_bug" => "Потолок токенов бага, млн",
         "queue.budget" => "Предел на запуск, $",
         "queue.day_budget" => "Предел на сутки, $",
         "queue.pace" => "Темп по лимиту подписки",

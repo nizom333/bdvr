@@ -489,6 +489,8 @@ pub struct View<'a> {
     pub limits_seen: Timestamp,
     /// Потолок задачи — на все её сессии вместе.
     pub cap: Cost,
+    /// Потолок токенов бага: действует меньший из двух.
+    pub cap_bug_tokens: u64,
     /// Чего стоили прежние сессии каждой задачи — все, кроме той, что записана за ней в очереди.
     pub past: HashMap<String, Cost>,
     /// Потрачено с начала этой очереди и за сегодня; считается, только когда есть такой предел.
@@ -1501,7 +1503,9 @@ impl Engine {
             all += Cost { micros: p.micros, tokens: p.tokens };
         }
         let of = |sums: &BTreeMap<String, u64>| sums.get(issue).copied().unwrap_or_default();
-        let by_tokens = all.tokens > v.cap.tokens + of(&self.queue.paid_tokens);
+        let bug = v.forest.get(issue).is_some_and(|is| is.issue_type == "bug");
+        let cap = if bug { v.cap.tokens.min(v.cap_bug_tokens) } else { v.cap.tokens };
+        let by_tokens = all.tokens > cap + of(&self.queue.paid_tokens);
         let dear = all.micros > v.cap.micros + of(&self.queue.paid);
         (by_tokens || dear).then_some(Why::Cost { micros: all.micros, tokens: all.tokens, by_tokens })
     }

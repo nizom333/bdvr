@@ -77,6 +77,10 @@ struct Fake {
     slow_launch: bool,
     /// С этой секунды первое чтение задач длится час: закрыли крышку.
     nap: Option<i64>,
+    /// С этой секунды первое чтение задач висит до срока `bd` и отваливается; компьютер не спит.
+    hang: Option<i64>,
+    /// Сколько всего проспал компьютер: этого `uptime` не считает.
+    slept: SignedDuration,
     /// Секунды, после которых компьютер засыпает на час между шагами.
     naps: Vec<i64>,
     /// У сессий идёт команда.
@@ -178,6 +182,8 @@ impl Fake {
             tasks_fail: 0..0,
             slow_launch: false,
             nap: None,
+            hang: None,
+            slept: SignedDuration::ZERO,
             naps: Vec::new(),
             busy: false,
             poll: None,
@@ -208,6 +214,11 @@ impl Fake {
 
     fn secs(&self) -> i64 {
         self.now.duration_since("2026-12-19T12:00:00Z".parse().unwrap()).as_secs()
+    }
+
+    fn sleep_an_hour(&mut self) {
+        self.now += SignedDuration::from_hours(1);
+        self.slept += SignedDuration::from_hours(1);
     }
 
     /// Мир живёт: сессии работают 30 секунд.
@@ -335,6 +346,9 @@ impl World for Fake {
     fn now(&self) -> Timestamp {
         self.now
     }
+    fn uptime(&self) -> Duration {
+        Duration::from_secs(u64::try_from(self.secs() - self.slept.as_secs()).unwrap())
+    }
     fn brief(&self, d: SignedDuration) -> SignedDuration {
         self.poll.filter(|_| d == SignedDuration::from_secs(5)).map_or(d, SignedDuration::from_secs)
     }
@@ -342,7 +356,7 @@ impl World for Fake {
         self.now += SignedDuration::try_from(d).unwrap();
         if self.naps.first().is_some_and(|at| self.secs() >= *at) {
             self.naps.remove(0);
-            self.now += SignedDuration::from_hours(1);
+            self.sleep_an_hour();
         }
         self.live();
         assert!(self.secs() < 24 * 3600, "очередь зависла");
@@ -357,7 +371,12 @@ impl World for Fake {
         }
         if self.nap.is_some_and(|at| self.secs() >= at) {
             self.nap = None;
-            self.now += SignedDuration::from_hours(1);
+            self.sleep_an_hour();
+        }
+        if self.hang.is_some_and(|at| self.secs() >= at) {
+            self.hang = None;
+            self.now += SignedDuration::from_secs(60);
+            bail!("bd не ответил за 60 с");
         }
         if self.no_tasks.contains(&self.secs()) {
             return Ok(Vec::new());
@@ -806,6 +825,12 @@ fn sleep_during_a_read_is_not_silence() {
     assert!(q.stuck.is_empty());
 }
 
+#[test]
+fn a_hung_read_of_tasks_is_not_sleep() {
+    let (words, said, _) = slept_with_a_hung_session(|w| w.hang = Some(120));
+    assert_eq!((words, said), (vec![], 0));
+}
+
 /// Зависшая сессия и вторая задача; сколько раз продолжали и что сказано в ленте о сне.
 fn slept_with_a_hung_session(prepare: impl FnOnce(&mut Fake)) -> (Vec<Words>, usize, Queue) {
     let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
@@ -975,6 +1000,16 @@ fn dolt_server_that_does_not_start_is_told_once_and_tried_again_rarely() {
         assert!(told[0].contains(reason) && told[0].contains("bd dolt start"), "{told:?}");
         assert!(!w.said.iter().any(|s| s.starts_with("dial tcp")), "{:?}", w.said);
     }
+}
+
+#[test]
+fn queue_that_cannot_start_the_dolt_server_does_not_promise_to_wait() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    (w.dolt_down, w.dolt_stuck) = (0..1000, true);
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    let why = driver::run(&mut engine, &mut w, OPT).unwrap_err().to_string();
+    assert!(why.contains("порт занят") && why.contains("bd dolt start"), "{why}");
+    assert!(why.contains("очередь не запущена") && !why.contains("Жду"), "{why}");
 }
 
 #[test]

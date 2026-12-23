@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -653,7 +653,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Run { issues, target, how, budget, dry_run, detach } => {
             let mut forest = Forest::new(bd::list(&project)?);
-            let (mut add, mut said) = (Vec::new(), Vec::new());
+            let (mut add, mut said, mut held) = (Vec::new(), Vec::new(), Vec::new());
             let target = if issues.is_empty() {
                 target.resolve(&forest)?
             } else {
@@ -663,7 +663,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 let rows = forest.set(&target).unwrap_or_default().0;
                 let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
                 said.push(words::run_group(target.name(), &ids));
-                said.extend(run.held.iter().map(|(id, why)| words::run_held(id, why)));
+                held = run.held;
                 target
             };
             let (how, budget, settings) = how.settle(&home, &project, budget);
@@ -674,6 +674,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let mut world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
             let drift = skill_check(&world)?;
+            // Сданную прежней очередью работу новая возьмёт, хоть задача и в работе.
+            let former = world.former(Timestamp::now())?;
+            for (id, why) in &held {
+                let handed = matches!(why, Hold::Working)
+                    && former.get(id).is_some_and(|(s, _)| world.pulse(s).is_some_and(|p| p.ready));
+                if !handed {
+                    said.push(words::run_held(id, why));
+                }
+            }
             if dry_run {
                 said.iter().for_each(|line| println!("{}", plain(line)));
                 if let Some(line) = &drift {
@@ -2861,6 +2870,12 @@ impl Real {
 impl World for Real {
     fn now(&self) -> Timestamp {
         Timestamp::now()
+    }
+
+    fn uptime(&self) -> Duration {
+        // `Instant` во сне не идёт [замер 23.12.2026: macOS, `CLOCK_UPTIME_RAW`].
+        static FROM: LazyLock<Instant> = LazyLock::new(Instant::now);
+        FROM.elapsed()
     }
 
     fn sleep(&mut self, d: Duration) {

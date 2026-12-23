@@ -1820,6 +1820,10 @@ fn waiting_person_is_called_only_for_what_does_not_move_by_itself() {
     queue.pause = Some(Pause::User);
     assert!(asked(&queue, true, &[]).1, "на паузе и без начатой сессии вести нечего");
     assert!(asked(&queue, false, &[]).1, "никто не ведёт");
+    // Очередь ещё не прочла `retry`, а он снимет паузу.
+    queue.pause = Some(Pause::NothingReady);
+    assert!(!asked(&queue, true, &["d"]).1);
+    assert!(asked(&queue, false, &["d"]).1, "читать поручение некому");
 }
 
 #[test]

@@ -353,7 +353,8 @@ impl Queue {
         let asks = |p: &&Parked| !p.why.returns() && !told.contains(p.issue.as_str());
         Needs {
             tasks: self.parked.iter().filter(asks).collect(),
-            stands: !led || self.pause.is_some() && !self.moving(),
+            // Непрочитанное поручение может снять паузу: о ней скажет следующий взгляд.
+            stands: !led || self.pause.is_some() && !self.moving() && told.is_empty(),
         }
     }
 

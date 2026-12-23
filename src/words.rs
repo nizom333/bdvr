@@ -65,11 +65,17 @@ pub fn dolt_down(line: &str) -> String {
 }
 
 pub fn dolt_not_raised(why: &anyhow::Error) -> String {
+    format!("{}. Жду и пробую не чаще раза в 5 минут; вручную: {}", not_raised(why), dolt::RAISE)
+}
+
+/// То же на запуске очереди: ждать здесь некому, процесс выходит.
+pub fn dolt_not_started(why: &anyhow::Error) -> String {
+    format!("{}; очередь не запущена. Поднимите сервер: {}, затем bdvr resume", not_raised(why), dolt::RAISE)
+}
+
+fn not_raised(why: &anyhow::Error) -> String {
     let why = why.downcast_ref::<dolt::Down>().map_or_else(|| format!("{why:#}"), |down| down.0.clone());
-    format!(
-        "сервер базы Dolt остановлен, поднять его не вышло: {why}. Жду и пробую не чаще раза в 5 минут; вручную: {}",
-        dolt::RAISE
-    )
+    format!("сервер базы Dolt остановлен, поднять его не вышло: {why}")
 }
 
 pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
@@ -791,6 +797,8 @@ pub fn wake_price(micros: u64) -> String {
 
 /// Процесса очереди нет.
 pub const NOBODY: &str = "очередь никто не ведёт";
+/// Пометка к причине остановки: вся строка [`OUTDATED`] рядом с ней не помещается.
+pub const OUTDATED_MARK: &str = "bdvr прежней версии";
 pub const OUTDATED: &str = "очередь идёт на прежней версии bdvr. Перейти: bdvr pause, дождаться начатых, bdvr resume";
 pub const LEFT_FOR_NEW: &str = "программу заменили, очередь вышла: bdvr resume запустит новую версию";
 

@@ -46,6 +46,8 @@ const MAX_DECISIONS: usize = 100;
 /// Всё, что вне очереди.
 pub trait World {
     fn now(&self) -> Timestamp;
+    /// Сколько компьютер не спал: во сне эти часы стоят. Расхождение с `now` и есть сон.
+    fn uptime(&self) -> Duration;
     fn sleep(&mut self, d: Duration);
     /// Срок, который меряют по часам, а не по работе сессии. Тестам настоящей программы незачем
     /// ждать его целиком.
@@ -218,13 +220,21 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             return Ok(Outcome::Paused);
         }
         world.keep_awake(moving);
-        let before = world.now();
+        let before = mark(world);
         world.sleep(TICK);
         eyes.woke(world, before);
         if eyes.refresh(world, queue) {
             engine.sessions(eyes.sessions(), eyes.agents_at);
         }
     }
+}
+
+/// Показания обоих часов перед вызовом.
+#[derive(Clone, Copy)]
+struct Mark(Timestamp, Duration);
+
+fn mark(world: &impl World) -> Mark {
+    Mark(world.now(), world.uptime())
 }
 
 /// Проверка безопасности того, что закоммитила сессия.
@@ -283,7 +293,7 @@ impl Eyes {
         // Вслепую не начинаем: у задачи уже может быть сессия. А по пустому списку движок забыл бы
         // начатое и назвал эпик законченным.
         let issues = match world.tasks() {
-            Err(e) if e.is::<Down>() => raise(world).map_err(|why| anyhow!(words::dolt_not_raised(&why)))?,
+            Err(e) if e.is::<Down>() => raise(world).map_err(|why| anyhow!(words::dolt_not_started(&why)))?,
             answer => answer?,
         };
         let begun = !(queue.jobs.is_empty() && queue.parked.is_empty() && queue.done.is_empty());
@@ -341,21 +351,24 @@ impl Eyes {
         }
     }
 
-    /// Вызов, начатый в `since`, длился дольше минуты: компьютер мог уснуть и посреди него.
-    fn woke(&mut self, world: &impl World, since: Timestamp) {
-        if world.now().duration_since(since) >= SLEPT {
+    /// С `since` компьютер проспал минуту или дольше: уснуть он мог и посреди вызова. Долгий вызов
+    /// сам по себе не сон — у `bd` один только срок ответа минута.
+    fn woke(&mut self, world: &impl World, since: Mark) {
+        let up = SignedDuration::try_from(world.uptime().saturating_sub(since.1)).unwrap_or_default();
+        if world.now().duration_since(since.0) - up >= SLEPT {
             self.awake = world.now();
             self.slept = Some(self.awake);
         }
     }
 
     fn read_tasks(&mut self, world: &mut impl World) -> bool {
-        let at = world.now();
+        let before = mark(world);
+        let at = before.0;
         let answer = match world.tasks() {
             Err(e) if e.is::<Down>() => self.revive(world, e),
             answer => answer,
         };
-        self.woke(world, at);
+        self.woke(world, before);
         // С `--all` в списке и закрытые: непустой проект пустым не становится.
         let known = self.forest.issues().next().is_some();
         let answer = answer.and_then(|all| {
@@ -389,9 +402,10 @@ impl Eyes {
     }
 
     fn read_agents(&mut self, world: &mut impl World) {
-        self.agents_at = world.now();
+        let before = mark(world);
+        self.agents_at = before.0;
         let answer = world.agents();
-        self.woke(world, self.agents_at);
+        self.woke(world, before);
         self.agents = self.heard(world, "сессии", answer);
     }
 
@@ -469,9 +483,10 @@ impl Eyes {
     }
 
     fn read_limits(&mut self, world: &mut impl World) {
-        self.limits_at = world.now();
+        let before = mark(world);
+        self.limits_at = before.0;
         let answer = world.limits();
-        self.woke(world, self.limits_at);
+        self.woke(world, before);
         // Не узнали — запускать можно: настоящий отказ виден в журнале сессии.
         match self.heard(world, "лимиты", answer) {
             Some(limits) => {
@@ -485,10 +500,11 @@ impl Eyes {
     /// Устаревшее показание перед новой задачей. Не снялось — задача идёт по старому, и об этом
     /// одна строка.
     fn refresh_limits(&mut self, world: &mut impl World) {
-        let at = world.now();
+        let before = mark(world);
+        let at = before.0;
         self.limits_at = at;
         let answer = world.limits();
-        self.woke(world, at);
+        self.woke(world, before);
         match answer {
             Ok(limits) => {
                 self.limits = limits;
@@ -671,10 +687,10 @@ impl Eyes {
                 }
                 Decision::Wake { issue, session, words } => {
                     tell_returned(world, &issue, &words);
-                    let at = world.now();
+                    let before = mark(world);
                     let answer = world.wake(&issue, &session, &words);
                     // До `launched`: сон посреди вызова не должен продолжить ту же сессию ещё раз.
-                    self.woke(world, at);
+                    self.woke(world, before);
                     self.settle(engine, world, &issue, |same| format!("сессия {same} продолжена"), answer)?;
                 }
             }
@@ -725,9 +741,9 @@ impl Eyes {
         start: impl FnOnce(&mut W) -> Result<String>,
     ) -> Result<String> {
         let known: HashSet<String> = self.agents.iter().flatten().map(|a| a.id.clone()).collect();
-        let at = world.now();
+        let before = mark(world);
         let answer = start(world);
-        self.woke(world, at);
+        self.woke(world, before);
         answer.or_else(|e| {
             self.read_agents(world);
             let new = self.agents.iter().flatten().find(|a| a.issue() == is.id && !known.contains(&a.id));

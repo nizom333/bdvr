@@ -2788,6 +2788,18 @@ fn a_named_task_waiting_for_an_unnamed_one_is_said_and_the_rest_go() {
 }
 
 #[test]
+fn a_named_task_left_in_progress_is_said() {
+    let s = Stand::new("named_in_progress");
+    s.file(
+        "tasks.json",
+        &LOOSE.replacen(r#""id":"shop-1","status":"open""#, r#""id":"shop-1","status":"in_progress""#, 1),
+    );
+    let said = text(&s.run(&["run", "1", "3"]));
+    assert!(said.contains("shop-1 не начнётся: в работе"), "{said}");
+    assert!(said.contains("сделано: shop-3"), "{said}");
+}
+
+#[test]
 fn named_tasks_are_refused_before_bd_is_written() {
     let s = Stand::new("named_refused");
     s.file("tasks.json", LOOSE);

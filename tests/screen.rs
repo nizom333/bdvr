@@ -877,4 +877,10 @@ fn queue_on_the_previous_program_is_named_in_one_line() {
     assert!(!seen(&shot(), &mut Ui::default()).contains("прежней версии"));
     let old = Shot { outdated: true, ..shot() };
     assert!(seen(&old, &mut Ui::default()).contains(line), "{}", seen(&old, &mut Ui::default()));
+    // Чего очередь ждёт от человека, эта строка не заслоняет.
+    let mut stands = Shot { outdated: true, ..shot() };
+    stands.queue.as_mut().unwrap().pause = Some(Pause::Whole { error: "прочтите код".into() });
+    stands.queue.as_mut().unwrap().jobs.clear();
+    let said = seen(&stands, &mut Ui::default());
+    assert!(said.contains("Очередь стоит: задачи сделаны, но не всё: прочтите код · bdvr прежней версии"), "{said}");
 }

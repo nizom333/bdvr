@@ -83,7 +83,7 @@ pub fn gather(forest: &Forest, issues: &[String]) -> Result<Gathered> {
         let hold = forest.hold(id)?;
         let goes = match &hold {
             Hold::Waits(b) | Hold::ParentWaits(_, b) => ids.contains(&b.as_str()),
-            Hold::Working | Hold::Container => true,
+            Hold::Container => true,
             _ => false,
         };
         (!goes).then(|| (id.to_owned(), hold))

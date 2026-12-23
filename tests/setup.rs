@@ -16,6 +16,15 @@ fn kinds(r: &setup::Report) -> Vec<Kind> {
 }
 
 #[test]
+fn skill_read_by_every_question_about_the_queue_stays_short() {
+    let words = include_str!("../skills/bdvr/SKILL.md").split_whitespace().count();
+    assert!(
+        words < 400,
+        "в skills/bdvr/SKILL.md {words} слов, нужно меньше 400: не пересказывайте `--help`, сократите текст и скопируйте его в .claude/skills/bdvr/SKILL.md"
+    );
+}
+
+#[test]
 fn empty_project_is_not_ready() {
     let dir = tempfile::tempdir().unwrap();
     let r = setup::check(dir.path());

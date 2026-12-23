@@ -24,6 +24,7 @@ use bdvr::accept::Prints;
 use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Delay, Demand, Flaky, Run, Sum, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
+use bdvr::clean::Clean;
 use bdvr::config;
 use bdvr::digest;
 use bdvr::driver::{self, End, Options, Outcome, World};
@@ -315,6 +316,12 @@ enum Command {
         /// Согласие на названную границу: та же сумма в долларах
         #[arg(long, value_name = "ДОЛЛАРЫ")]
         agree: Option<u32>,
+    },
+    /// Мусор проекта: влитые копии и ветки очереди, доски исчезнувших проектов, старые журналы
+    Clean {
+        /// Удалить; без него — только список
+        #[arg(long)]
+        yes: bool,
     },
     /// Найти плохие места в коде и завести о них до пяти отложенных задач
     ///
@@ -706,6 +713,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let lock = world.board.lock()?;
             world.board.remember_program(&std::env::current_exe()?)?;
+            world.board.remember_project(&project)?;
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
             if let Some(line) = &drift {
                 world.say(None, line);
@@ -743,6 +751,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let lock = board.lock()?;
             board.remember_program(&std::env::current_exe()?)?;
+            board.remember_project(&project)?;
             let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
             let (how, _) = revise(&board, &home, &project, parallel)?
                 .context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
@@ -920,6 +929,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let claude = Claude { account, home, project, in_place: false, marks: None };
             tidy_up(&board, &claude, &|text| println!("{}", plain(text)))?;
         }
+        Command::Clean { yes } => clean_cmd(&root, &home, &work::main_folder(&project), yes)?,
         Command::Revert { issue, base } => return undo(&root, &home, &project, &issue, &base),
         Command::Drop { issue } => {
             let board = Board::open(&root, &project)?;
@@ -1088,6 +1098,69 @@ fn import_bdv(home: &Path) -> Result<()> {
 }
 
 /// `bdvr config`: показать настройки или поменять одну в файле человека.
+fn clean_cmd(root: &Path, home: &Path, project: &Path, yes: bool) -> Result<()> {
+    let (layers, skipped) = config::layers(home, project);
+    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+    let value = |key| settings::find(key).ok().map(|e| settings::resolve(e, &layers).0);
+    let named = value("queue.base").and_then(|v| v.text().map(str::to_owned));
+    let log_days = value("queue.log_days").and_then(|v| v.int()).unwrap_or(settings::LOG_DAYS);
+    // Как в `undo`: фильтры, подложенные после согласия, `git status` не выполнит.
+    let dir = Board::place(root, project);
+    let agreed = match dir.join("board.db").is_file() {
+        true => Board::open(root, project)?.note::<Prints>(GIT)?,
+        false => None,
+    };
+    let agreed = match agreed {
+        Some(prints) => prints,
+        None => work::git_prints(project)?,
+    };
+    let mut work =
+        Work { project: project.to_owned(), into: String::new(), base: None, agreed: Some(Arc::new(agreed)) };
+    let candidates: &[&str] = &[setup::BASE, "main", "master"];
+    let candidates = named.as_deref().map_or_else(|| candidates.to_vec(), |n| vec![n]);
+    for name in candidates {
+        if work.has(name)? {
+            work.base = Some(name.to_owned());
+            break;
+        }
+    }
+    let clean = Clean { work, root: root.to_owned(), log_days, now: Timestamp::now() };
+    let found = clean.scan(&bd::list(project)?)?;
+    if clean.work.base.is_none() {
+        println!("{}", words::clean_no_base(named.as_deref()));
+    }
+    let kept = if yes {
+        let done = clean.remove(&found.items, &bd::list(project)?, &|line| println!("{}", plain(line)))?;
+        if done.count == 0 {
+            println!("{}", words::CLEAN_NOTHING);
+        } else {
+            println!("{}", words::clean_freed(done.count, done.freed));
+        }
+        // Причины из списка `--yes` тоже называет.
+        let mut kept = found.kept;
+        done.kept.into_iter().for_each(|line| {
+            if !kept.contains(&line) {
+                kept.push(line);
+            }
+        });
+        kept
+    } else {
+        if found.items.is_empty() {
+            println!("{}", words::CLEAN_NOTHING);
+        } else {
+            println!("{}", words::CLEAN_FOUND);
+            found.items.iter().for_each(|i| println!("  {}", plain(&i.line())));
+            println!("{}", words::clean_total(found.items.len(), found.items.iter().map(|i| i.size).sum()));
+        }
+        found.kept
+    };
+    if !kept.is_empty() {
+        println!("{}", words::CLEAN_KEPT);
+        kept.iter().for_each(|line| println!("  {}", plain(line)));
+    }
+    Ok(())
+}
+
 fn config_cmd(home: &Path, project: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()> {
     let found = |key: &str| settings::find(key).map_err(|why| anyhow!(why));
     let save = |entry, value: Option<Value>, shared: bool| {

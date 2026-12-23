@@ -142,6 +142,12 @@ if [ "$2" = /usage ]; then
   cat "$STAND/usage" 2>/dev/null || echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'
   exit
 fi
+# Замер старта: один запрос, с MCP-серверами он больше.
+case "$*" in *--max-turns*)
+  echo x >> "$STAND/measured"
+  n=1000; case "$*" in *--mcp-config*) n=1500;; esac
+  echo "{\"is_error\":true,\"subtype\":\"error_max_turns\",\"total_cost_usd\":0.03,\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":$n}}"; exit 1;;
+esac
 case "$*" in *spots*)
   echo tidy >> "$STAND/tidied"; cat > "$STAND/tidy-prompt"
   echo '{"structured_output":{"tasks":[{"title":"Разделить total","spots":[0],"what":"Две работы","check":"Две функции"}],"rules":[]},"total_cost_usd":0.5,"usage":{"input_tokens":1000}}'; exit;;

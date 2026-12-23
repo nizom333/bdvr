@@ -12,7 +12,9 @@ use crate::config::{self, Stamp};
 use crate::engine::Patience;
 use crate::rate::Picks;
 use crate::review;
-use crate::settings::{self, CAP, CAP_TOKENS, CAP_TOKENS_BUG, Checks, Layer, MIN_FREE, Origin, Value, WEEK_LIMIT};
+use crate::settings::{
+    self, CAP, CAP_TOKENS, CAP_TOKENS_BUG, Checks, Layer, MIN_FREE, Origin, Session, Value, WEEK_LIMIT,
+};
 use crate::words;
 
 /// Запись о запуске на доске.
@@ -87,6 +89,8 @@ pub struct How {
     pub patience: Patience,
     #[serde(default)]
     pub checks: Checks,
+    #[serde(default)]
+    pub session: Session,
     #[serde(default)]
     pub quiet: bool,
     /// Что о `queue.parallel`, `queue.ask` и `queue.week_limit` говорили настройки, когда их смотрели в последний раз:
@@ -206,6 +210,7 @@ impl How {
             fresh_above: value("queue.fresh_above", &layers).int(),
             patience: patience(&layers),
             checks: Checks::of(&layers),
+            session: Session::of(&layers),
             quiet: value("queue.quiet", &layers).on(),
             set_parallel,
             set_ask,
@@ -223,7 +228,7 @@ impl How {
     }
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
-    /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `queue.launches`,
+    /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
     /// `queue.fixes` и `queue.silence`: флагов у них нет, а неверную модель или короткий срок иначе
     /// не исправить. Отдаёт строки
     /// о том, что изменилось.
@@ -290,6 +295,21 @@ impl How {
         ] {
             if was != now {
                 said.push(words::changed(key, &Value::Int(was), &Value::Int(now)));
+            }
+        }
+        let now = Session::of(files);
+        let was = std::mem::replace(&mut self.session, now.clone());
+        let list = |names: &[String]| match names {
+            [] => Value::Unset,
+            _ => Value::Text(names.join(",").into()),
+        };
+        for (key, was, now) in [
+            ("session.compact", Value::Text(was.compact.into()), Value::Text(now.compact.into())),
+            ("session.mcp", Value::Bool(was.mcp), Value::Bool(now.mcp)),
+            ("session.keep_plugins", list(&was.keep_plugins), list(&now.keep_plugins)),
+        ] {
+            if was != now {
+                said.push(words::changed(key, &was, &now));
             }
         }
         let now = rules(files);

@@ -48,6 +48,7 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
         project: project.to_owned(),
         in_place: false,
         marks: None,
+        session: Default::default(),
     };
     let shot = Shared::default();
     {

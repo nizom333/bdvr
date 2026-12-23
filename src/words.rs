@@ -2572,6 +2572,7 @@ pub fn allowed(kind: Setting) -> String {
         Setting::Percent => "целое от 1 до 100, проценты".to_owned(),
         Setting::Prompt => "команда с {id} — на это место встанет задача".to_owned(),
         Setting::Branch => "имя ветки".to_owned(),
+        Setting::Names => "имена через запятую: буквы, цифры, «.», «_», «-», «@»".to_owned(),
         Setting::Choice(all) => all.join(", "),
         Setting::Model => "haiku, sonnet, opus, fable, account или полное имя модели без пробелов".to_owned(),
         Setting::Advisor => "none, haiku, sonnet, opus, fable или полное имя модели без пробелов".to_owned(),
@@ -2641,6 +2642,7 @@ pub fn section(section: Section) -> &'static str {
         Section::Rate => "Оценка",
         Section::Review => "Ревью",
         Section::Checks => "Проверки",
+        Section::Session => "Сессии",
         Section::Ui => "Экран",
         Section::Keys => "Клавиши",
     }
@@ -2675,6 +2677,9 @@ pub fn setting_help(key: &str) -> &'static str {
         "checks.task_minutes" => "срок проверки задачи .bdv/check, минуты; он же у bdvr revert",
         "checks.final_minutes" => "срок полного прогона .bdv/final, минуты",
         "checks.accept_minutes" => "срок одной приёмочной проверки, минуты",
+        "session.compact" => "на скольких токенах сессия сжимает контекст; auto — решает Claude Code",
+        "session.mcp" => "давать сессии MCP-серверы из .mcp.json проекта; их описания идут в каждый запрос",
+        "session.keep_plugins" => "плагины, которые остаются в сессии сверх security-guidance, через запятую",
         "models.simple" => "модель простой задачи",
         "models.medium" => "модель средней задачи",
         "models.hard" => "модель сложной задачи",
@@ -2751,6 +2756,9 @@ pub fn setting_title(key: &str) -> &'static str {
         "checks.task_minutes" => "Срок проверки, мин",
         "checks.final_minutes" => "Срок прогона, мин",
         "checks.accept_minutes" => "Срок приёмки, мин",
+        "session.compact" => "Потолок контекста",
+        "session.mcp" => "MCP-серверы проекта",
+        "session.keep_plugins" => "Оставить плагины",
         "models.simple" | "effort.simple" | "advisor.simple" => "Простая задача",
         "models.medium" | "effort.medium" | "advisor.medium" => "Средняя задача",
         "models.hard" | "effort.hard" | "advisor.hard" => "Сложная задача",
@@ -2825,6 +2833,23 @@ pub fn shown(value: &Value) -> String {
         Value::Text(t) => t.to_string(),
         Value::Unset => "—".to_owned(),
     }
+}
+
+pub const NOT_MEASURED: &str = "не замерено";
+
+/// Строка под ключом `session.*`: сколько токенов в начале сессии.
+pub fn start_cost(default: Option<u64>, current: Option<u64>, key: &str) -> String {
+    let shown = |n: Option<u64>| n.map_or_else(|| NOT_MEASURED.to_owned(), |n| n.to_string());
+    if default.is_none() && current.is_none() {
+        return format!("      старт сессии: {NOT_MEASURED}");
+    }
+    let note = if key == "session.compact" { " (от этого ключа не зависит)" } else { "" };
+    format!("      старт сессии, токены: с умолчанием {}, сейчас {}{note}", shown(default), shown(current))
+}
+
+pub fn measured(what: &str, tokens: u64, dollars: f64) -> String {
+    let price = format!("{dollars:.2}").replace('.', ",");
+    format!("замер: {what} — {tokens} токенов на старте, сессия стоила ${price}")
 }
 
 /// Строка ленты: `resume` применил к идущей очереди другое значение.

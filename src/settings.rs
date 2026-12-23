@@ -21,6 +21,7 @@ pub enum Section {
     Rate,
     Review,
     Checks,
+    Session,
     Ui,
     Keys,
 }
@@ -41,6 +42,8 @@ pub enum Kind {
     Percent,
     /// Имя ветки.
     Branch,
+    /// Имена через запятую, одной строкой.
+    Names,
     /// Одно из перечисленных слов.
     Choice(&'static [&'static str]),
     /// Семейство, `account` или полное имя модели.
@@ -127,6 +130,41 @@ impl Checks {
             task_minutes: minutes("checks.task_minutes", TASK_MINUTES),
             final_minutes: minutes("checks.final_minutes", FINAL_MINUTES),
             accept_minutes: minutes("checks.accept_minutes", ACCEPT_MINUTES),
+        }
+    }
+}
+
+/// Значения `--autocompact`; `auto` — размер выбирает сам Claude Code. Ниже 150 тыс. не предлагается: в bdv
+/// с таким потолком сессии сжимались каждые пять-шесть ответов (`DefaultCompact` в beads-viewer).
+pub const COMPACTS: &[&str] = &["150000", "200000", "300000", "auto"];
+/// Меньше — не дешевле: после сжатия контекст пишется заново.
+pub const COMPACT: &str = "200000";
+
+/// Что получает сессия задачи на старте: раздел `session.*`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub compact: String,
+    /// MCP-серверы из `.mcp.json` проекта.
+    pub mcp: bool,
+    /// Плагины сверх защитных, которые остаются в лёгкой сессии.
+    pub keep_plugins: Vec<String>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self { compact: COMPACT.into(), mcp: false, keep_plugins: Vec::new() }
+    }
+}
+
+impl Session {
+    pub fn of(layers: &[Layer]) -> Self {
+        let value = |key| find(key).ok().map_or(Value::Unset, |e| resolve(e, layers).0);
+        let keep = value("session.keep_plugins");
+        Self {
+            compact: value("session.compact").text().unwrap_or(COMPACT).to_owned(),
+            mcp: value("session.mcp").on(),
+            keep_plugins: keep.text().map(|t| t.split(',').map(str::to_owned).collect()).unwrap_or_default(),
         }
     }
 }
@@ -456,6 +494,27 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "session.compact",
+        section: Section::Session,
+        kind: Kind::Choice(COMPACTS),
+        default: Value::Text(Cow::Borrowed(COMPACT)),
+        only_stronger: false,
+    },
+    Entry {
+        key: "session.mcp",
+        section: Section::Session,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: false,
+    },
+    Entry {
+        key: "session.keep_plugins",
+        section: Section::Session,
+        kind: Kind::Names,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
         key: "ui.theme",
         section: Section::Ui,
         kind: Kind::Choice(theme::NAMES),
@@ -619,6 +678,7 @@ impl Entry {
             Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 Some(Value::Text(Cow::Owned(text.to_owned())))
             }
+            Kind::Names => names(text),
             Kind::Key => return keys::parse(self.key, text),
         };
         value.filter(|v| self.allows(v)).ok_or_else(|| words::bad_value(self.key, text, self.kind))
@@ -634,6 +694,7 @@ impl Entry {
             Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 json.as_str().map(|t| Value::Text(Cow::Owned(t.to_owned())))
             }
+            Kind::Names => json.as_str().and_then(names),
             Kind::Key => json.as_str().and_then(|t| keys::parse(self.key, t).ok()),
         };
         value.filter(|v| self.allows(v))
@@ -663,6 +724,8 @@ impl Entry {
             (Kind::Percent, Value::Int(n)) => (1..=100).contains(n),
             (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
+            // Негодные имена сюда не доходят: их отсеял `names`.
+            (Kind::Names, Value::Text(_)) => true,
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
             (Kind::Model, Value::Text(t)) => names_model(t) && t != rate::NONE,
             (Kind::Advisor, Value::Text(t)) => names_model(t) && t != rate::ACCOUNT,
@@ -670,6 +733,20 @@ impl Entry {
             _ => false,
         }
     }
+}
+
+/// Список имён без пробелов и повторов; `None` — пусто или это не имена.
+fn names(text: &str) -> Option<Value> {
+    let mut all: Vec<&str> = Vec::new();
+    for name in text.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        if name.starts_with('-') || !name.chars().all(|c| c.is_alphanumeric() || "._-@".contains(c)) {
+            return None;
+        }
+        if !all.contains(&name) {
+            all.push(name);
+        }
+    }
+    (!all.is_empty()).then(|| Value::Text(Cow::Owned(all.join(","))))
 }
 
 /// Полное имя модели проверить нечем — ошибку назовёт Claude Code. Здесь только то, что точно не имя:

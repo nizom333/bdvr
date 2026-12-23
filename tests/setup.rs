@@ -395,7 +395,7 @@ fn a_command_planted_in_git_config_does_not_run() {
 
     let calls: [(&str, &dyn Fn()); 3] = [
         ("setup", &|| drop(setup::check(dir.path()))),
-        ("light", &|| _ = bdvr::light::tools(dir.path(), "/bdvr-implement a-1")),
+        ("light", &|| _ = bdvr::light::tools(dir.path(), dir.path(), "/bdvr-implement a-1", &[])),
         ("places", &|| drop(bdvr::places::git(dir.path(), &["ls-files"]))),
     ];
     for (name, call) in calls {

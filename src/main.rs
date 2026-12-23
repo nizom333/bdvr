@@ -89,6 +89,8 @@ enum ConfigOp {
     },
     /// Перенести настройки из прежней программы bdv; её файл не меняется
     Import,
+    /// Замерить, сколько токенов в начале сессии с настройками session.*: короткие платные сессии
+    Measure,
 }
 
 #[derive(Subcommand)]
@@ -543,7 +545,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let home = std::env::home_dir().context("нет домашней папки")?;
     let root = home.join(".config/bdvr");
     match cli.command.unwrap_or(Command::Ui) {
-        Command::Config { key, op } => commands::config_cmd(&home, &project, key.as_deref(), op)?,
+        Command::Config { key, op } => commands::config_cmd(&home, &root, &project, key.as_deref(), op)?,
         Command::Ui => ui::run(&project, &home, &root)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return commands::accept_cmd(op, &home, &work::main_tree(&project), &here),

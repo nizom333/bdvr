@@ -2134,6 +2134,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
         project: p.main(),
         in_place: false,
         marks: None,
+        session: Default::default(),
     };
     let reply = claude
         .ask(&bdvr::claude::Question {

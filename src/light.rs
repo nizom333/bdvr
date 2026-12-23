@@ -10,6 +10,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::accept;
+use crate::claude::Claude;
 use crate::setup::SKILLS;
 use crate::work::INERT;
 
@@ -156,13 +157,20 @@ pub fn own_skill(prompt: &str) -> Option<&str> {
     SKILLS.iter().any(|(own, _)| *own == name).then_some(name)
 }
 
-/// Флаг с инструментами сессии.
-pub fn tools(project: &Path, prompt: &str) -> &'static str {
+/// Флаг с инструментами сессии. `keep` — оставленные человеком плагины: их скиллы без `Skill` не
+/// вызвать.
+pub fn tools(account: &Path, project: &Path, prompt: &str, keep: &[String]) -> &'static str {
+    let kept = || enabled_plugins(&account.join("settings.json")).iter().any(|p| keeps(keep, p));
     match own_skill(prompt) {
         None => IDLE_TOOLS,
-        Some(_) if has_skills(project) => TOOLS,
+        Some(_) if has_skills(project) || kept() => TOOLS,
         Some(_) => TOOLS_ALONE,
     }
+}
+
+/// Назван ли плагин в списке: сравнивается имя без `@…`.
+fn keeps(keep: &[String], plugin: &str) -> bool {
+    keep.iter().any(|k| short(k) == short(plugin))
 }
 
 /// Есть ли у проекта скиллы, команды или плагины, которые сессия может вызвать сама. Наши не в счёт:
@@ -221,7 +229,7 @@ struct Worktree {
     isolation: &'static str,
 }
 
-/// Значение `--settings` для сессии с командой `prompt`. `in_place` — сессия правит саму папку
+/// Значение `--settings` для сессии `claude` с командой `prompt`. `in_place` — сессия правит саму папку
 /// проекта: без разрешения Claude Code фоновой этого не даёт.
 ///
 /// `checks` — где лежат приёмочные проверки: сессии они закрыты.
@@ -230,10 +238,8 @@ struct Worktree {
 /// фоновую сессию запускает служба Claude Code со своим окружением, а не `claude --bg` [замер
 /// 21.12.2026, 2.1.353]. `--resume` без флагов эти настройки сохраняет [тот же замер].
 pub fn settings(
-    account: &Path,
-    project: &Path,
+    claude: &Claude,
     prompt: &str,
-    in_place: bool,
     checks: &Path,
     env: &BTreeMap<String, String>,
     stop: Option<&str>,
@@ -242,8 +248,8 @@ pub fn settings(
     let hooks = stop.map(|command| {
         serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": STOP_SECONDS}]}]})
     });
-    let worktree = in_place.then_some(Worktree { isolation: "none" });
-    let (plugins, skills) = idle(account, project, prompt);
+    let worktree = claude.in_place.then_some(Worktree { isolation: "none" });
+    let (plugins, skills) = idle(&claude.account_dir(), &claude.project, prompt, &claude.session.keep_plugins);
     let no_bundled = own_skill(prompt).is_some();
     serde_json::to_string(&Overrides {
         cache: CACHE,
@@ -261,7 +267,7 @@ type Idle = (BTreeMap<String, bool>, BTreeMap<String, &'static str>);
 
 /// Личные плагины и скиллы, которые выключаются. Если неизвестно, из какого плагина команда,
 /// плагины не трогаются: без него сессия не начнёт работу.
-fn idle(account: &Path, project: &Path, prompt: &str) -> Idle {
+fn idle(account: &Path, project: &Path, prompt: &str, also: &[String]) -> Idle {
     let on = enabled_plugins(&account.join("settings.json"));
     let mut keep: Vec<String> = KEEP.map(String::from).to_vec();
     let mut known = true;
@@ -279,7 +285,7 @@ fn idle(account: &Path, project: &Path, prompt: &str) -> Idle {
     let plugins: BTreeMap<_, _> = on
         .into_iter()
         .chain([CHARTS.to_owned()])
-        .filter(|p| known && !keep.iter().any(|k| k == short(p)) && !own.contains(p))
+        .filter(|p| known && !keeps(&keep, p) && !keeps(also, p) && !own.contains(p))
         .map(|p| (p, false))
         .collect();
     let mut skills: BTreeMap<_, _> =
@@ -383,8 +389,8 @@ mod tests {
         };
         let bare = tempfile::tempdir().unwrap();
         write(bare.path(), ".claude/skills/bdvr-implement/SKILL.md");
-        assert_eq!(tools(bare.path(), ours), TOOLS_ALONE, "наш скилл вызывает очередь");
-        assert_eq!(tools(bare.path(), "/their-own a-1"), IDLE_TOOLS);
+        assert_eq!(tools(bare.path(), bare.path(), ours, &[]), TOOLS_ALONE, "наш скилл вызывает очередь");
+        assert_eq!(tools(bare.path(), bare.path(), "/their-own a-1", &[]), IDLE_TOOLS);
         for file in [".claude/skills/verify/SKILL.md", ".claude/commands/ship.md", "app/.claude/skills/api/SKILL.md"] {
             let dir = tempfile::tempdir().unwrap();
             write(dir.path(), file);
@@ -392,12 +398,12 @@ mod tests {
                 let git = std::process::Command::new("git").arg("-C").arg(dir.path()).args(args).status();
                 assert!(git.unwrap().success());
             }
-            assert_eq!(tools(dir.path(), ours), TOOLS, "{file}");
+            assert_eq!(tools(dir.path(), dir.path(), ours, &[]), TOOLS, "{file}");
         }
         let plugin = tempfile::tempdir().unwrap();
         write(plugin.path(), ".claude/settings.json");
         std::fs::write(plugin.path().join(".claude/settings.json"), r#"{"enabledPlugins":{"a@b":true}}"#).unwrap();
-        assert_eq!(tools(plugin.path(), ours), TOOLS, "плагин проекта может нести скиллы");
+        assert_eq!(tools(plugin.path(), plugin.path(), ours, &[]), TOOLS, "плагин проекта может нести скиллы");
     }
 
     /// Скилл `bdvr` для разговора не нужен сессии задачи, но стоит в контексте, если его не выключить.
@@ -409,13 +415,13 @@ mod tests {
         let own = account.path().join("skills/bdvr-implement");
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("SKILL.md"), "---\nname: bdvr-implement\n---\n").unwrap();
-        let (_, skills) = super::idle(account.path(), project.path(), "/bdvr-implement a-1");
+        let (_, skills) = super::idle(account.path(), project.path(), "/bdvr-implement a-1", &[]);
         assert_eq!(skills.get("bdvr"), Some(&"off"));
         assert!(!skills.contains_key("bdvr-implement"), "свой скилл, который ведёт задачу, не выключаем");
         for prompt in ["/implement a-1", "сделай a-1", "/nobody a-1"] {
             std::fs::create_dir_all(project.path().join(".claude/commands")).unwrap();
             std::fs::write(project.path().join(".claude/commands/implement.md"), "x").unwrap();
-            let (_, skills) = super::idle(account.path(), project.path(), prompt);
+            let (_, skills) = super::idle(account.path(), project.path(), prompt, &[]);
             assert_eq!(skills.get("bdvr"), Some(&"off"), "своя команда очереди: {prompt}");
         }
     }

@@ -943,8 +943,12 @@ fn obstacle(queue: &Queue, forest: &Forest, id: &str) -> Option<String> {
     if let Some(p) = queue.parked(id) {
         return Some(words::bug_parked(p));
     }
-    let hold = forest.hold(id).filter(|h| *h != Hold::Working)?;
-    Some(words::bug_held(id, &hold))
+    match forest.hold(id)? {
+        // Начатое самой очередью она и продолжит, не прерывая.
+        Hold::Working if queue.job(id).is_some() => None,
+        Hold::Working => Some(words::bug_working(id)),
+        hold => Some(words::bug_held(id, &hold)),
+    }
 }
 
 /// Команда, которая допишет тот же баг в `id`.

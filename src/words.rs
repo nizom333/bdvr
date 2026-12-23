@@ -1978,6 +1978,14 @@ pub fn bug_held(id: &str, why: &Hold) -> String {
     format!("очередь пока не возьмёт {id}: {}", hold(why))
 }
 
+/// Задача в работе вне очереди: статус «in_progress» очередь не возьмёт, пока работу не сдадут.
+pub fn bug_working(id: &str) -> String {
+    format!(
+        "{id} в работе вне очереди: очередь возьмёт его, когда прежняя очередь сдаст работу; \
+         если сессии нет, вернуть в open: bd update {id} --status open"
+    )
+}
+
 /// Что дальше со срочным багом `id`: `queue` — цель очереди, идёт ли очередь и входит ли он в цель;
 /// для вошедшего — что мешает его взять.
 pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, Option<Option<String>>, bool)>) -> String {

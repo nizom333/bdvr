@@ -35,7 +35,7 @@ fn a_change_runs_the_parts_that_name_it() {
 
 #[test]
 fn a_settings_change_leaves_the_queue_alone() {
-    for file in ["src/config.rs", "src/settings.rs", "src/prefs.rs", "src/group.rs", "src/merge.rs"] {
+    for file in ["src/config.rs", "src/settings.rs", "src/prefs.rs", "src/group.rs", "src/merge.rs", "src/split.rs"] {
         let chosen = parts(&[file]);
         let words: Vec<_> = chosen.split(' ').collect();
         assert!(words.contains(&"--test=cli_short") && !words.contains(&"--test=cli"), "{file}: {chosen}");

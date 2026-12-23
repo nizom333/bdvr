@@ -141,6 +141,7 @@ if [ "$1" = rm ]; then
   exit 0
 fi
 if [ "$2" = /usage ]; then
+  echo "$*" >> "$STAND/usage-args"
   cat "$STAND/usage-$account" 2>/dev/null || cat "$STAND/usage" 2>/dev/null || echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'
   exit
 fi

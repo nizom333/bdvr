@@ -989,6 +989,9 @@ fn config_shows_the_accounts_and_their_limits_with_age() {
         rest = rest.split_once(part).unwrap_or_else(|| panic!("нет {part:?} по порядку: {accounts}")).1;
     }
     assert!(accounts.contains("(показание: "), "{accounts}");
+    // Настройки проекта могут запускать программы (apiKeyHelper), а лимиты — дело аккаунта.
+    let asked = fs::read_to_string(s.root.join("usage-args")).unwrap();
+    assert!(!asked.is_empty() && asked.lines().all(|l| l.contains("--setting-sources user")), "{asked}");
     assert!(!all.contains("stranger") && !s.root.join("home/.claude-gone").exists(), "{all}");
 
     // Свежее показание второй раз не снимают.

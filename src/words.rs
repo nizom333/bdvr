@@ -7,7 +7,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::bench::{Bound, Range, Round, Score};
-use crate::board::{Sum, Total};
+use crate::board::{Delay, Reason as Delayed, Sum, Total};
 use crate::check;
 use crate::digest::{Digest, State};
 use crate::dolt;
@@ -1366,10 +1366,25 @@ pub fn limit_holds(name: &str, how: &str, until: Timestamp) -> String {
     format!("лимит «{name}» {how}: новые задачи — с {}", clock(until))
 }
 
-/// `only` — модели, задачи на которых держит окно; пусто — держит все.
-pub fn no_new_tasks(only: &[&str]) -> String {
-    let on = if only.is_empty() { String::new() } else { format!(" на {}", only.join(", ")) };
-    format!("новых задач{on} не берёт")
+pub const SPENT_HOW: &str = "потрачен";
+pub const PACE_HOW: &str = "тратится быстрее времени";
+
+/// Почему задача ждёт чужую сессию.
+pub fn session_works(session: &str) -> String {
+    format!("над ней уже работает сессия {session}: подожду")
+}
+
+/// Задержка одной строкой `bdvr status`: кто ждёт и почему.
+pub fn delay(delay: &Delay) -> String {
+    let why = match &delay.why {
+        Delayed::Spent { window, until } => limit_holds(&window.name(), SPENT_HOW, *until),
+        Delayed::Pace { window, until } => limit_holds(&window.name(), PACE_HOW, *until),
+        Delayed::WeekLimit { window, limit, .. } => week_limit(&window.name(), window.used, *limit, window.resets),
+        Delayed::Disk { free, need } => cramped(*free, *need),
+        Delayed::Session { session } => session_works(session),
+    };
+    let wait = if delay.tasks.len() == 1 { "ждёт" } else { "ждут" };
+    format!("{wait} {}: {why}", delay.tasks.join(", "))
 }
 
 /// Недельный лимит дошёл до предела человека: сколько, где предел, когда сброс и как поднять.

@@ -249,6 +249,7 @@ Supervisor и экран говорят **только через доску**. 
 - [x] Свои клавиши экрана (bdvr-9vk.10): `keys.*` в файле человека, перевод нажатой клавиши в клавишу по умолчанию (`keys.rs`), раздел «Клавиши» на вкладке «Настройки». Проверено `tests/settings.rs`, `tests/screen.rs` и `config_shows_and_changes_the_file_of_the_person`.
 - [x] Предел недельного лимита `queue.week_limit`, по умолчанию 85 (bdvr-limits.1): недельное окно, общее или модели задачи, дошло до предела — новых задач нет, начатые доводятся; «5 часов» держит только на 99%. `resume` берёт новое значение, файл проекта может только понизить. Проверено тестами `pace`, `tests/settings.rs`, `tests/how.rs`, `tests/driver.rs`.
 - [x] Число попыток и сроки проверок из настроек (bdvr-limits.3): `queue.launches`, `queue.fixes`, `queue.silence`, `checks.task_minutes`, `final_minutes`, `accept_minutes`; умолчания прежние, `resume` читает их заново, вышедший срок назван вместе с ключом. Проверено `tests/engine.rs`, `tests/settings.rs`, `tests/how.rs`, `tests/finish.rs`; с настоящим Claude Code не запускали.
+- [x] Задержки в `status` (bdvr-s87): что очередь не начинает и почему, решает она сама (`pace::Limits::verdict`, `driver::later`) и пишет на доску; `status` печатает запись и второй раз не считает, в `--json` — поле `delayed`. Проверено тестами `pace`, `tests/driver.rs`, `tests/cli.rs`; с настоящим Claude Code не запускали.
 
 ### 5. Опыты с токенами
 

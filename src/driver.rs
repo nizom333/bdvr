@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::board::Demand;
+use crate::board::{Delay, Demand, Reason};
 use crate::claude::{Agent, Unlisted};
 use crate::dolt::Down;
 use crate::engine::{
@@ -17,7 +17,7 @@ use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
 use crate::model::Issue;
-use crate::pace::Limits;
+use crate::pace::{Cause, Limits};
 use crate::rate;
 use crate::report::Report;
 use crate::words;
@@ -60,6 +60,8 @@ pub trait World {
     fn agents(&mut self) -> Result<Vec<Agent>>;
     /// Что видно в журнале сессии; `None` — журнала ещё нет.
     fn pulse(&mut self, session: &str) -> Option<Pulse>;
+    /// Записывает, какие готовые задачи и почему очередь пока не начинает.
+    fn delays(&mut self, delays: &[Delay]) -> Result<()>;
     fn limits(&mut self) -> Result<Limits>;
     /// Сколько стоили сессии проекта, начатые с `since`, в миллионных долях доллара.
     fn spent(&mut self, since: Timestamp) -> Result<u64>;
@@ -274,6 +276,8 @@ struct Eyes {
     told: HashSet<String>,
     /// Из-за чего новые задачи ждут сейчас; сказано об этом тоже один раз.
     waits: HashSet<String>,
+    /// Задержки, записанные на доску; `None` — ещё ничего не записано.
+    delays: Option<Vec<Delay>>,
     /// Какие задачи уже названы в ленте как ждущие общего файла.
     clashes: BTreeSet<(String, String)>,
     /// Уведомление не вышло: сказать об этом довольно одного раза.
@@ -289,6 +293,8 @@ struct Eyes {
 
 impl Eyes {
     fn open(world: &mut impl World, queue: &Queue) -> Result<Self> {
+        // Прежняя запись не должна выдавать себя за решения этой очереди, пока она читает задачи.
+        world.delays(&[])?;
         let now = world.now();
         // Вслепую не начинаем: у задачи уже может быть сессия. А по пустому списку движок забыл бы
         // начатое и назвал эпик законченным.
@@ -317,6 +323,7 @@ impl Eyes {
             waits: HashSet::new(),
             deaf: false,
             dolt_tried: None,
+            delays: None,
             clashes: BTreeSet::new(),
             failed: HashMap::new(),
             past: HashMap::new(),
@@ -898,71 +905,104 @@ impl Eyes {
         }
     }
 
-    /// Задачи, за которые пока не браться, — с объяснением, один раз на причину.
+    /// Задачи, за которые пока не браться, — с объяснением, один раз на причину. Ждущие готовые
+    /// пишутся на доску задержками.
     fn later(&mut self, world: &mut impl World, queue: &Queue, opt: Options) -> HashSet<String> {
         let now = world.now();
         let mut later = HashSet::new();
         let mut why = BTreeMap::new();
+        let mut delays = Vec::new();
+        let ready: Vec<_> = self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready).collect();
+        // Начнёт ли очередь эту задачу сама: взятые, убранные и ждущие человека — нет.
+        let waiting: HashSet<&str> = ready
+            .iter()
+            .map(|r| r.id.as_str())
+            .filter(|id| !ours_issue(queue, id) && !queue.dropped.contains(*id))
+            .filter(|id| {
+                self.forest
+                    .get(id)
+                    .is_some_and(|is| !for_person(is) && (queue.bare.contains(*id) || !rate::unspecified(is)))
+            })
+            .collect();
         for a in self.agents.iter().flatten().filter(|a| a.state() != State::Done && !ours(queue, &a.id)) {
             for id in self.issues_of(a) {
                 later.insert(id.to_owned());
-                let text = format!("над ней уже работает сессия {}: подожду", a.id);
-                why.insert(format!("{} {id}", a.id), (Some(id.to_owned()), text));
+                why.insert(format!("{} {id}", a.id), (Some(id.to_owned()), words::session_works(&a.id)));
+                if waiting.contains(id) {
+                    delay(&mut delays, Reason::Session { session: a.id.clone() }, id);
+                }
             }
         }
-        let ready: Vec<_> = self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready).collect();
         // Место спрашиваем, только когда есть что начинать.
         let free = ready.iter().any(|r| !ours_issue(queue, &r.id)).then(|| world.free_space()).flatten();
         if let Some(free) = free.filter(|free| *free < opt.min_free) {
             why.insert("место".to_owned(), (None, words::cramped(free, opt.min_free)));
             later.extend(ready.iter().map(|r| r.id.clone()));
+            // До десятой гигабайта, как в словах: иначе запись менялась бы на каждом шаге.
+            let free = (free + 50_000_000) / 100_000_000 * 100_000_000;
+            for row in ready.iter().filter(|r| waiting.contains(r.id.as_str())) {
+                delay(&mut delays, Reason::Disk { free, need: opt.min_free }, &row.id);
+            }
         }
         // Окно всех моделей держит любую задачу, окно одной — смотря какая у задачи модель.
-        let held = |l: &Limits| l.over(opt.week_limit, now).next().is_some() || l.spent_until(now).is_some();
-        let by_model = held(&self.limits) && !held(&self.limits.of_model(None));
-        for row in ready {
+        let by_model = self.limits.verdict(None, opt.week_limit, opt.pace, now).by_model;
+        for row in &ready {
             let Some(is) = self.forest.get(&row.id) else { continue };
             // Задаче с сессией, без критериев или уже отложенной новой сессии сейчас не будет.
             // Задачу человека очередь не берёт, поэтому оценивать её незачем: оценщик на ней ошибётся.
-            let person = is.labels.iter().any(|l| l == crate::model::HUMAN_LABEL);
             let starts = || !queue.jobs.iter().any(|j| j.issue == row.id) && !later.contains(&row.id);
             if by_model
                 && queue.pause.is_none()
                 && starts()
-                && !person
+                && !for_person(is)
                 && !rate::unspecified(is)
                 && world.model(is).is_none()
             {
                 world.size(is);
             }
-            let limits = self.limits.of_model(world.model(is).as_deref());
-            let spent = limits.spent_until(now);
-            let over = limits.over(opt.week_limit, now).max_by_key(|(_, at)| *at);
-            // Что держит дольше, о том и речь; при равенстве — «потрачен»: подъём предела тут не поможет.
-            let hard = over.into_iter().chain(spent).max_by_key(|(_, at)| *at).map(|(window, until)| {
-                let name = window.name();
-                if spent.is_some_and(|(w, at)| (w, at) == (window, until)) {
-                    (format!("{name} потрачен"), words::limit_holds(&name, "потрачен", until))
-                } else {
+            let verdict = self.limits.verdict(world.model(is).as_deref(), opt.week_limit, opt.pace, now);
+            let Some(block) = verdict.block else { continue };
+            let (window, until) = (block.window, block.until);
+            let name = window.name();
+            let (key, text, reason) = match block.cause {
+                Cause::Spent => (
+                    format!("{name} потрачен"),
+                    words::limit_holds(&name, words::SPENT_HOW, until),
+                    Reason::Spent { window, until },
+                ),
+                Cause::WeekLimit => {
                     let text = words::week_limit(&name, window.used, opt.week_limit, window.resets);
-                    (format!("{name} {}", opt.week_limit), format!("{text}. Новых задач до тех пор нет"))
+                    (
+                        format!("{name} {}", opt.week_limit),
+                        format!("{text}. Новых задач до тех пор нет"),
+                        Reason::WeekLimit { window, limit: opt.week_limit, until },
+                    )
                 }
-            });
-            let ahead = || {
-                let (window, until) = limits.ahead_until(now).filter(|_| opt.pace)?;
-                let (name, how) = (window.name(), "тратится быстрее времени");
                 // Срок сдвигается с каждым чтением лимитов: повтором это не считается.
-                Some((format!("{name} {how}"), words::limit_holds(&name, how, until)))
+                Cause::Pace => (
+                    format!("{name} {}", words::PACE_HOW),
+                    words::limit_holds(&name, words::PACE_HOW, until),
+                    Reason::Pace { window, until },
+                ),
             };
-            if let Some((key, text)) = hard.or_else(ahead) {
-                why.insert(key, (None, text));
-                later.insert(row.id);
+            why.insert(key, (None, text));
+            later.insert(row.id.clone());
+            // Живую сессию прежней очереди эта возьмёт как свою: лимиты её не задерживают.
+            let former = self.former.get(&row.id).and_then(|(session, _)| self.state_of(session));
+            if waiting.contains(row.id.as_str()) && former.is_none_or(|state| state == State::Done) {
+                delay(&mut delays, reason, &row.id);
             }
         }
         for (_, (issue, text)) in why.iter().filter(|(key, _)| !self.waits.contains(*key)) {
             world.say(issue.as_deref(), text);
         }
         self.waits = why.into_keys().collect();
+        if self.delays.as_ref() != Some(&delays) {
+            let written = world.delays(&delays);
+            if self.heard(world, "задержки", written).is_some() {
+                self.delays = Some(delays);
+            }
+        }
         later
     }
 
@@ -1054,6 +1094,19 @@ fn tell_returned(world: &mut impl World, issue: &str, words: &Words) {
 /// Доллары из командной строки в миллионные доли.
 pub fn micros(dollars: u32) -> u64 {
     u64::from(dollars) * 1_000_000
+}
+
+/// Добавляет задачу к задержке с той же причиной.
+fn delay(delays: &mut Vec<Delay>, why: Reason, task: &str) {
+    match delays.iter_mut().find(|d| d.why == why) {
+        Some(d) => d.tasks.push(task.to_owned()),
+        None => delays.push(Delay { why, tasks: vec![task.to_owned()] }),
+    }
+}
+
+/// Задачу делает человек.
+fn for_person(is: &Issue) -> bool {
+    is.labels.iter().any(|l| l == crate::model::HUMAN_LABEL)
 }
 
 /// Задача уже взята очередью: ждёт она не места на диске.

@@ -45,7 +45,7 @@ while IFS= read -r file || [ -n "$file" ]; do
     # Кого ещё касается модуль из этих двух списков, по именам в tests/ не узнать.
     case "$name" in
     driver | engine | finish | ending | work | claude) add --test=cli ;;
-    config | settings | prefs | accept | check | group | merge) add --test=cli_short ;;
+    config | settings | prefs | accept | check | group | merge | split) add --test=cli_short ;;
     *) [ -n "$own" ] || both ;;
     esac ;;
   src/*.md | skills/*) add --lib; add --test=setup; add --test=cli ;;

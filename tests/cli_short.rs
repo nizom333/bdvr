@@ -686,7 +686,8 @@ fn list_prints_the_unfinished_tasks_by_state() {
  {"issue_id":"shop-5","depends_on_id":"shop-1","type":"blocks"}]},
 {"id":"shop-6","status":"deferred","title":"Потом"},
 {"id":"shop-7","status":"closed","title":"Готовое"},
-{"id":"shop-8","status":"deferred","title":"Слить","labels":["merging:shop-9"]}]"#,
+{"id":"shop-8","status":"deferred","title":"Слить","labels":["merging:shop-9"],
+ "dependencies":[{"issue_id":"shop-8","depends_on_id":"shop-1","type":"blocks"}]}]"#,
     );
     let out = s.run(&["list"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
@@ -708,8 +709,8 @@ fn list_prints_the_unfinished_tasks_by_state() {
   shop-4  P0  Отчёт
 
 Ждут (2)
-  shop-5  P0  Выгрузка — ждёт shop-4, shop-1
   shop-8  P0  Слить — …
+  shop-5  P0  Выгрузка — ждёт shop-4, shop-1
 
 Отложено: 1. Показать: bdvr list --deferred
 "
@@ -829,6 +830,69 @@ fn split_shows_the_parts_and_a_repeat_finishes_a_broken_one() {
         let code = |id| s.run(&["accept", "run", id]).status.code();
         assert_eq!((code("shop-1"), code("shop-p3")), (Some(0), Some(3)), "{name}");
     }
+}
+
+/// Отложенную человеком задачу делят целиком в отложенные: иначе очередь взяла бы части, ждущие
+/// отложенную, и встала бы.
+#[test]
+fn split_of_a_deferred_task_defers_every_part() {
+    let criteria: String = (1..=13).map(|n| format!("- [ ] к{n}\\n")).collect();
+    let s = Stand::new("split_deferred");
+    s.file(
+        "tasks.json",
+        &format!(r#"[{{"id":"shop-1","status":"deferred","title":"Оплата","description":"{criteria}"}}]"#),
+    );
+    let now = || fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file("refuse", "defer shop-p2");
+    let failed = s.run(&["split", "1"]);
+    assert!(!failed.status.success() && text(&failed).contains("bdvr split shop-1"), "{}", text(&failed));
+    let done = s.run(&["split", "1"]);
+    assert!(done.status.success(), "{}", text(&done));
+    for id in ["shop-1", "shop-p2", "shop-p3"] {
+        assert!(now().contains(&format!(r#""id":"{id}","status":"deferred""#)), "{id}: {}", now());
+    }
+}
+
+/// Задачу, которую очередь сейчас не возьмёт, срочный баг не обещает взять и называет, что мешает.
+#[test]
+fn an_urgent_bug_the_queue_will_not_take_is_told_why() {
+    let s = Stand::new("bug_held");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-4","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-5","status":"open","issue_type":"bug","title":"Падает","labels":["group:rel"]},
+{"id":"shop-6","status":"open","issue_type":"bug","title":"Ждёт","labels":["group:rel"],
+ "dependencies":[{"issue_id":"shop-6","depends_on_id":"shop-4","type":"blocks"}]}]"#,
+    );
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let bug = |to: &str| {
+        let out = s.run(&["bug", "снова падает", "--to", to, "--urgent"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let said = text(&out);
+        assert!(!said.contains("первым из готовых"), "{said}");
+        said
+    };
+    let mut queue = Queue::new(Target::Group("rel".into()), Timestamp::now());
+    queue.dropped.insert("shop-5".into());
+    board.save(&queue).unwrap();
+    let dropped = bug("shop-5");
+    assert!(dropped.contains("убран из очереди") && dropped.contains("bdvr drop shop-5"), "{dropped}");
+
+    let waits = bug("shop-6");
+    assert!(waits.contains("ждёт shop-4") && waits.contains("bdvr resume"), "{waits}");
+
+    queue.dropped.clear();
+    queue.parked.push(Parked {
+        issue: "shop-5".into(),
+        session: None,
+        since: Timestamp::now(),
+        why: Why::Question { text: "Синий или зелёный?".into() },
+        words: Words::GoOn,
+    });
+    board.save(&queue).unwrap();
+    let parked = bug("shop-5");
+    assert!(parked.contains("Синий или зелёный?") && parked.contains("bdvr answer shop-5"), "{parked}");
 }
 
 #[test]

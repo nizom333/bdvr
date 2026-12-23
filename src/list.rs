@@ -318,20 +318,25 @@ pub struct Line {
     /// Отложенную и убранную из очереди отличает [`Mark::Later`].
     pub mark: Mark,
     pub words: String,
-    /// Открытые блокеры, свои и того, в чём она лежит.
+    /// Открытые блокеры, свои и того, в чём она лежит; только когда из-за них задача и ждёт.
     pub waits_for: Vec<String>,
 }
 
 /// Все незакрытые задачи списка, каждая по разу, в порядке `bdvr next`.
 pub fn flat(forest: &Forest, known: &Known) -> Vec<Line> {
     let all = tasks(forest, known.queue, known.agents, |id, mark, said| known.closer(id, mark, said));
+    // У спрятанной на время merge или split свои слова с командой: блокеры их не заменяют.
+    let blockers = |id: &str| match forest.hold(id) {
+        Some(Hold::Waits(_) | Hold::ParentWaits(..)) => forest.waits_for(id).into_iter().map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
     let line = |t: Task| Line {
         id: t.is.id.clone(),
         title: t.is.title.clone(),
         priority: t.is.priority,
         mark: t.mark,
         words: t.alone(),
-        waits_for: forest.waits_for(&t.is.id).into_iter().map(str::to_owned).collect(),
+        waits_for: blockers(&t.is.id),
     };
     all.into_iter().filter(|t| t.mark != Mark::Done).map(line).collect()
 }

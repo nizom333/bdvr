@@ -23,6 +23,8 @@ pub struct Part {
     pub label: String,
     /// Заведена, но предыдущую часть не ждёт: связь надо поставить.
     pub unlinked: bool,
+    /// Исходную отложил человек, а эта часть ещё нет: отложить и её.
+    pub defer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,8 +97,10 @@ pub fn plan(forest: &Forest, id: &str, taken: &HashSet<String>) -> Result<Plan> 
         let previous = parts.last().and_then(|p| p.id.as_deref());
         let unlinked =
             k > 0 && found.is_some_and(|p| !p.closed() && previous.is_none_or(|on| !p.blockers().any(|b| b == on)));
+        // Открытая часть отложенной работы попала бы в набор очереди и ждала бы отложенную.
+        let defer = k > 0 && x.status == Status::Deferred && !hold && found.is_none_or(|p| p.status == Status::Open);
         let id = found.map(|p| p.id.clone());
-        parts.push(Part { id, title, description, acceptance, label, unlinked });
+        parts.push(Part { id, title, description, acceptance, label, unlinked, defer });
     }
 
     let own: HashSet<&str> = parts.iter().filter_map(|p| p.id.as_deref()).collect();
@@ -179,6 +183,9 @@ fn write(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<Vec<
             }
             None => bd::part(project, plan, part, previous)?,
         };
+        if part.defer {
+            bd::defer(project, &id)?;
+        }
         ids.push(id);
     }
     let last = ids.last().map_or(keep.as_str(), String::as_str);

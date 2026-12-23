@@ -1965,16 +1965,32 @@ pub fn bug_repeated(file: &str, ids: &[String]) -> String {
     format!("в {file} это не первый баг: {} — {REPEATED}", ids.join(", "))
 }
 
-/// Что дальше со срочным багом `id`: `queue` — цель очереди, берёт ли она его и идёт ли.
-pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, bool, bool)>) -> String {
+pub fn bug_dropped(id: &str) -> String {
+    format!("{id} убран из очереди; вернуть: bdvr drop {id}")
+}
+
+pub fn bug_parked(p: &Parked) -> String {
+    let how = back(p).map_or_else(|| "вернётся сам".to_owned(), |command| format!("вернуть: {command}"));
+    format!("{} отложен очередью ({}); {how}", p.issue, parked_task(&p.why))
+}
+
+pub fn bug_held(id: &str, why: &Hold) -> String {
+    format!("очередь пока не возьмёт {id}: {}", hold(why))
+}
+
+/// Что дальше со срочным багом `id`: `queue` — цель очереди, идёт ли очередь и входит ли он в цель;
+/// для вошедшего — что мешает его взять.
+pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, Option<Option<String>>, bool)>) -> String {
     if deferred {
         return format!("{id} отложен: вернуть — bd undefer {id}");
     }
     match queue {
         None => format!("очереди нет; запустить: bdvr run {id}"),
-        Some((_, true, true)) => format!("очередь возьмёт {id} первым из готовых; начатое не прервёт"),
-        Some((_, true, false)) => format!("очередь возьмёт {id} первым из готовых, но стоит: bdvr resume"),
-        Some((target, false, _)) => {
+        Some((_, Some(None), true)) => format!("очередь возьмёт {id} первым из готовых; начатое не прервёт"),
+        Some((_, Some(None), false)) => format!("очередь возьмёт {id} первым из готовых, но стоит: bdvr resume"),
+        Some((_, Some(Some(obstacle)), true)) => obstacle,
+        Some((_, Some(Some(obstacle)), false)) => format!("{obstacle}. Очередь стоит: bdvr resume"),
+        Some((target, None, _)) => {
             let how = match target {
                 Target::Group(name) => format!("bdvr group add {name} {id}"),
                 Target::Epic(epic) => format!("bd update {id} --parent {epic}"),

@@ -26,7 +26,7 @@ use bdvr::dolt;
 use bdvr::engine::{Engine, Queue};
 use bdvr::environ;
 use bdvr::finish;
-use bdvr::forest::{self, Forest, Target};
+use bdvr::forest::{self, Forest, Hold, Target};
 use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Spend};
@@ -929,10 +929,22 @@ fn advise(root: &Path, tasks: &Path, mark: bool, mut all: Vec<Issue>, mut bug: I
     let forest = Forest::new(all);
     let taken = queue.as_ref().map(|q| {
         let inside = forest.set(&q.target).is_some_and(|s| s.0.iter().any(|r| r.id == id));
-        (&q.target, inside, board.running())
+        (&q.target, inside.then(|| obstacle(q, &forest, &id)), board.running())
     });
     println!("{}", plain(&words::bug_urgent(&id, deferred, taken)));
     Ok(())
+}
+
+/// Почему очередь не возьмёт задачу своей цели; `None` — возьмёт.
+fn obstacle(queue: &Queue, forest: &Forest, id: &str) -> Option<String> {
+    if queue.dropped.contains(id) {
+        return Some(words::bug_dropped(id));
+    }
+    if let Some(p) = queue.parked(id) {
+        return Some(words::bug_parked(p));
+    }
+    let hold = forest.hold(id).filter(|h| *h != Hold::Working)?;
+    Some(words::bug_held(id, &hold))
 }
 
 /// Команда, которая допишет тот же баг в `id`.

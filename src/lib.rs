@@ -30,6 +30,7 @@ pub mod import;
 pub mod journal;
 pub mod keys;
 pub mod light;
+pub mod list;
 pub mod machine;
 pub mod merge;
 pub mod model;

@@ -659,6 +659,41 @@ pub fn by_hand(id: &str) -> String {
     format!("bd label add {id} ready-for-human, затем bd reopen {id}")
 }
 
+/// Раздел списка для задач, над которыми нет эпика.
+pub const NO_SPEC: &str = "Без спеки";
+pub const AGENT_WORKS: &str = "агент работает";
+pub const TURN_OVER: &str = "сессия закончила ход";
+pub const SESSION_STARTS: &str = "сессия запускается";
+pub const ASKS_PERMISSION: &str = "откройте сессию: она просит разрешения";
+pub const HALTED_BY_YOU: &str = "вы остановили агента: продолжите или уберите задачу";
+pub const WORKS_ELSEWHERE: &str = "в работе не из этой очереди";
+pub const YOU_DO_IT: &str = "эту задачу делаете вы";
+pub const DO_IT: &str = "сделайте её сами и закройте";
+pub const DROPPED: &str = "убрана из очереди";
+pub const CAN_START: &str = "готова к началу";
+pub const NOT_OPEN: &str = "очередь её не берёт: статус в bd не «open»";
+
+/// Чего ждёт задача: первая названа, остальные — числом.
+pub fn waits_for(title: &str, others: usize) -> String {
+    let more = if others > 0 { format!(" и ещё {others}") } else { String::new() };
+    format!("ждёт «{title}»{more}")
+}
+
+pub fn deferred_with(title: &str) -> String {
+    format!("отложена вместе с «{title}»")
+}
+
+/// Отложенная очередью задача в списке: одна строка, и что сделать, если нужен человек.
+pub fn parked_task(why: &Why) -> String {
+    let said = trouble(why);
+    let first = said.lines().next().unwrap_or_default();
+    match why {
+        Why::Question { text } => format!("ответьте на вопрос: {}", text.lines().next().unwrap_or_default()),
+        _ if why.returns() => first.to_owned(),
+        _ => format!("нужны вы: {first}"),
+    }
+}
+
 /// Почему задача отложена.
 pub fn trouble(why: &Why) -> String {
     match why {

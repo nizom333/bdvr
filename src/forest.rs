@@ -138,6 +138,43 @@ impl Forest {
         out
     }
 
+    /// Всё, что может стоять в списке задач: без эпиков и служебного, по ID.
+    pub fn listed(&self) -> Vec<&str> {
+        let task = |&i: &usize| self.shown(i) && self.issues[i].issue_type != "epic";
+        self.sorted((0..self.issues.len()).filter(task).collect())
+    }
+
+    /// Верхние задачи и все эпики, по ID: среди них и спеки.
+    pub fn roots_and_epics(&self) -> Vec<&str> {
+        let top = |&i: &usize| self.shown(i) && (!self.parent.contains_key(&i) || self.issues[i].issue_type == "epic");
+        self.sorted((0..self.issues.len()).filter(top).collect())
+    }
+
+    /// Спека задачи: самый верхний эпик над ней или она сама.
+    pub fn spec(&self, id: &str) -> Option<&str> {
+        let &i = self.index.get(id)?;
+        let epics = std::iter::once(i).chain(self.ancestors(i)).filter(|&p| self.issues[p].issue_type == "epic");
+        epics.last().map(|p| self.issues[p].id.as_str())
+    }
+
+    /// Задачу делают саму: очередь берёт такую.
+    pub fn is_task(&self, id: &str) -> bool {
+        self.index.get(id).is_some_and(|&i| self.is_work(i))
+    }
+
+    /// Открытые блокеры задачи и того, в чём она лежит; свои — первыми.
+    pub fn waits_for(&self, id: &str) -> Vec<&str> {
+        let Some(&i) = self.index.get(id) else { return Vec::new() };
+        let parents = self.ancestors(i).take_while(|&p| !self.issues[p].closed());
+        let mut out = Vec::new();
+        for b in std::iter::once(i).chain(parents).flat_map(|i| self.issues[i].blockers()) {
+            if self.get(b).is_none_or(|b| !b.closed()) && !out.contains(&b) {
+                out.push(b);
+            }
+        }
+        out
+    }
+
     pub fn issues(&self) -> impl Iterator<Item = &Issue> {
         self.issues.iter()
     }

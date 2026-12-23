@@ -2583,3 +2583,16 @@ fn the_same_line_from_a_new_commit_is_shown_to_the_review_again() {
     assert_eq!(seen("два").run(&p).unwrap(), Whole::Passed);
     assert_eq!(p.asked.borrow()[1].0, std::slice::from_ref(&line));
 }
+
+/// Команды стоят в `SKILL.md`, а меняется соседний скрипт: папку скилла надо найти там, где файлы
+/// лежат на самом деле. Не нашлась — решает человек.
+#[test]
+fn a_script_beside_a_skill_that_runs_commands_waits_wherever_the_folder_really_is() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    p.shared(&[("tools/bdvr/SKILL.md", "!`sh tools/bdvr/x.sh`\n"), ("tools/bdvr/x.sh", "true\n")]);
+    link(&p, &[(".claude/skills/bdvr", "../../tools/bdvr")]);
+    p.task(&[(".gitignore", "vendor\n.env\n"), ("tools/bdvr/x.sh", "false\n")]);
+    let line = words::flow_skill_changed("tools/bdvr/x.sh");
+    assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line] }));
+}

@@ -440,21 +440,24 @@ impl Work {
         Ok(false)
     }
 
-    /// Выполняет ли что-то сам скилл, файл которого изменён: смотрятся этот файл и `SKILL.md` его
-    /// папки, в задаче и в общей ветке.
+    /// Выполняет ли что-то сам скилл, файл которого изменён: смотрятся этот файл и `SKILL.md` во всех
+    /// папках над ним, в задаче и в общей ветке. Путь настоящий, а не через ссылку, поэтому папка скилла
+    /// находится и в подпроекте, и за ссылкой. `SKILL.md` не найден или сам ссылка — тоже «да».
     fn acts(&self, tips: &Tips, path: &str) -> Result<bool> {
-        let folder: Vec<&str> = path.split('/').take(3).collect();
-        let main = format!("{}/SKILL.md", folder.join("/"));
+        let above = Path::new(path).ancestors().skip(1);
+        let skills: Vec<String> = above.map(|dir| dir.join("SKILL.md").to_string_lossy().into_owned()).collect();
+        let mut owned = false;
         for tip in [&tips.into, &tips.task] {
-            for file in [path, &main] {
+            for file in skills.iter().map(String::as_str).chain([path]) {
                 let entry = self.entry(tip, file)?;
-                let id = entry_parts(&entry).filter(|(_, kind, _)| *kind == "blob").map(|(_, _, id)| id);
-                if id.map(|id| self.blob(id)).transpose()?.is_some_and(|body| runs_by_itself(&body)) {
+                let Some((mode, "blob", id)) = entry_parts(&entry) else { continue };
+                if mode == "120000" || runs_by_itself(&self.blob(id)?) {
                     return Ok(true);
                 }
+                owned |= file.ends_with("SKILL.md");
             }
         }
-        Ok(false)
+        Ok(!owned)
     }
 
     /// Идёт ли проверка проекта через `make` или `just`. Читается общая ветка: выполняется она.

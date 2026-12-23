@@ -20,7 +20,7 @@ fn found(tasks: Vec<Value>, target: &Target) -> Vec<(Kind, Vec<String>)> {
     let mut all = vec![json!({"id": "e", "title": "e", "status": "open", "issue_type": "epic"})];
     all.extend(tasks);
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
-    check(&forest, target, &HashSet::new()).unwrap().into_iter().map(|p| (p.kind, p.ids)).collect()
+    check(&forest, target, &HashSet::new(), &[]).unwrap().into_iter().map(|p| (p.kind, p.ids)).collect()
 }
 
 /// Предложенные к объединению пары с причиной.
@@ -29,7 +29,7 @@ fn too_fine(tasks: Vec<Value>, target: &Target, taken: &[&str]) -> Vec<(Vec<Stri
     all.extend(tasks);
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
     let taken: HashSet<String> = taken.iter().map(|&id| id.to_owned()).collect();
-    let problems = check(&forest, target, &taken).unwrap().into_iter();
+    let problems = check(&forest, target, &taken, &[]).unwrap().into_iter();
     problems.filter_map(|p| Some((p.ids, p.reason?))).collect()
 }
 
@@ -95,7 +95,7 @@ fn only_the_target_is_checked() {
     let tasks = vec![bare("a", "rel"), bare("b", "other")];
     assert_eq!(found(tasks, &Target::Group("rel".into())), [one(Kind::NoComplexity, &["a"])]);
     let forest = Forest::new(Vec::new());
-    assert!(check(&forest, &Target::Group("rel".into()), &HashSet::new()).is_none());
+    assert!(check(&forest, &Target::Group("rel".into()), &HashSet::new(), &[]).is_none());
 }
 
 #[test]
@@ -163,4 +163,21 @@ fn a_pair_half_outside_the_target_is_not_named() {
     let group = json!({"labels": ["complexity:simple", "group:rel"]});
     let tasks = vec![good("a", group), good("b", json!({"dependencies": blocks("b", "a")}))];
     assert_eq!(too_fine(tasks, &Target::Group("rel".into()), &[]), []);
+}
+
+#[test]
+fn a_file_the_project_does_not_have_is_a_warning_with_task_and_path() {
+    let tracked: Vec<String> = ["src/a.rs", "README.md"].map(String::from).to_vec();
+    let text = "## Where to look\n- `src/a.rs`: `Queue.step`, `gone`\n- `./src/gone.rs:12`, `src/gone.rs`, `a.rs`, `Queue.take`, `gone.md`\n\
+        - `new:src/x.rs`: `step`, затем `src/x.rs`\n";
+    let all = vec![
+        json!({"id": "e", "title": "e", "status": "open", "issue_type": "epic"}),
+        good("t", json!({"description": format!("- [ ] x\n{text}")})),
+    ];
+    let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
+    let problems = check(&forest, &Target::Project, &HashSet::new(), &tracked).unwrap();
+    let got: Vec<_> = problems.iter().map(|p| (p.kind, p.ids.join(","), p.path.clone().unwrap())).collect();
+    let missing = |path: &str| (Kind::NoFile, "t".to_owned(), path.to_owned());
+    assert_eq!(got, [missing("gone.md"), missing("src/gone.rs")]);
+    assert!(!Kind::NoFile.error());
 }

@@ -1593,7 +1593,8 @@ fn check_cmd(root: &Path, project: &Path, target: &TargetArgs, json: bool) -> Re
     let forest = Forest::new(bd::list(project)?);
     // Доска одна на проект, из какой бы рабочей копии ни звали.
     let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
-    let problems = check::check(&forest, &target.resolve(&forest)?, &taken).context("нет такой цели")?;
+    let tracked = places::tracked(project);
+    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked).context("нет такой цели")?;
     let ok = !problems.iter().any(|p| p.kind.error());
     if json {
         let listed: Vec<_> = problems
@@ -1602,6 +1603,9 @@ fn check_cmd(root: &Path, project: &Path, target: &TargetArgs, json: bool) -> Re
                 let level = if p.kind.error() { "error" } else { "warning" };
                 let message = words::lack(p.kind).0;
                 let mut listed = serde_json::json!({"kind": p.kind, "level": level, "ids": p.ids, "message": message});
+                if let Some(path) = &p.path {
+                    listed["path"] = path.as_str().into();
+                }
                 if let (Some(reason), [keep, other]) = (&p.reason, &p.ids[..]) {
                     listed["reason"] = words::pair_reason(keep, other, reason).into();
                     listed["command"] = words::merge_preview(keep, other).into();
@@ -2846,8 +2850,14 @@ impl Real {
         if light::own_skill(&prompt).is_none() {
             return prompt;
         }
-        let files = self.attached(is).message(at).or_else(|| places::hint(&places::find(at, is)));
+        let files = self.attached(is).message(at, &self.excerpts(&is.id));
+        let files = files.or_else(|| places::hint(&places::find(at, is)));
         files.map_or(prompt.clone(), |files| format!("{prompt}\n\n{files}"))
+    }
+
+    /// Куски больших файлов задачи: вне рабочей копии, чтобы не попали в коммит.
+    fn excerpts(&self, issue: &str) -> PathBuf {
+        self.board.dir().join("excerpts").join(format!("{issue}.md"))
     }
 
     /// Файлы, которые уйдут с первым сообщением.
@@ -2910,6 +2920,12 @@ impl Real {
         digest::titled(&self.board, &is.id, &is.title)?;
         // Копия уже есть: файлы для сообщения берутся из неё, а не из папки человека.
         let prompt = self.prompt(is);
+        // Пробный запуск сюда не доходит: он только называет строки.
+        if let Some(excerpts) = self.attached(is).excerpts().filter(|_| light::own_skill(&prompt).is_some()) {
+            let at = self.excerpts(&is.id);
+            let written = at.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&at, excerpts));
+            written.with_context(|| format!("не записать {}", at.display()))?;
+        }
         let prompt = why.map_or(prompt.clone(), |why| format!("{prompt}\n\n{why}"));
         let effort = self.picks.effort(self.effort.as_deref(), level).map(str::to_owned);
         // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
@@ -2965,9 +2981,10 @@ impl Real {
         for a in &cmd.args {
             println!("  {a}");
         }
-        let attached = self.attached(is).files;
-        if light::own_skill(&self.prompt).is_some() && !attached.is_empty() {
-            println!("{}", words::attached(&attached));
+        let attached = self.attached(is);
+        let sends = !attached.files.is_empty() || !attached.parts.is_empty();
+        if light::own_skill(&self.prompt).is_some() && sends {
+            println!("{}", words::attached(&attached.files, &attached.parts));
         }
         println!("{}", words::passed(&environ::passed(&cmd.command())));
         for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {

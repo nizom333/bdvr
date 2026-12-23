@@ -2108,21 +2108,31 @@ fn a_question_calls_the_person_once_and_quiet_calls_nobody() {
 fn files_named_in_the_task_come_with_the_first_message() {
     let s = Stand::new("attached");
     s.file("project/cart.rs", "fn cart() {}\n");
-    s.git(&["add", "cart.rs"]);
+    let big = format!("{}fn total() {{\n    kumkvat();\n}}\n", "filler();\n".repeat(4000));
+    s.file("project/big.rs", &big);
+    s.git(&["add", "cart.rs", "big.rs"]);
     s.git(&["commit", "-qm", "код"]);
     s.file(
         "tasks.json",
-        r###"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"],"description":"## Where to look\n- `cart.rs`"}]"###,
+        r###"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"],"description":"## Where to look\n- `cart.rs`, `gone.rs`\n- `big.rs`: `total`"}]"###,
     );
     s.file("looked", "");
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
     assert!(dry.contains("с первым сообщением уйдут файлы: cart.rs (0,0 КиБ)") && !dry.contains("fn cart"), "{dry}");
+    assert!(dry.contains("уйдут куски файлов: big.rs, строки 4001-4003") && !dry.contains("kumkvat"), "{dry}");
+    let checked = text(&s.run(&["check", "--group", "rel"]));
+    assert!(checked.contains("файла из «Where to look» нет в проекте: shop-1: gone.rs"), "{checked}");
     let own = text(&s.run(&["run", "--group", "rel", "--dry-run", "--prompt", "сделай {id}"]));
     assert!(!own.contains("cart.rs"), "чужая команда — без добавок: {own}");
     assert_eq!(s.run(&["run", "--group", "rel"]).status.code(), Some(0));
     // Файл — из рабочей копии задачи, хотя до запуска её ещё не было.
     let calls = s.calls().concat().join("\n");
     assert!(calls.contains("/.claude/worktrees/shop-1/cart.rs\""), "{calls}");
+    // Куски — отдельным файлом вне рабочей копии; в сообщении их текста нет.
+    let at = calls.split("@\"").find_map(|c| c.split_once("excerpts/shop-1.md\"")).map(|c| c.0).unwrap();
+    let excerpts = fs::read_to_string(format!("{at}excerpts/shop-1.md")).unwrap();
+    assert!(excerpts.contains("4002\t    kumkvat();") && !calls.contains("kumkvat"), "{excerpts}\n{calls}");
+    assert!(!at.contains("worktrees/shop-1"), "{at}");
 }
 
 #[test]

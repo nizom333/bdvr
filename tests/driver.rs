@@ -1338,8 +1338,49 @@ fn an_overload_with_nothing_to_start_is_not_mentioned() {
         let (out, _) = w.run(parallel);
         assert_eq!(out, Outcome::Finished, "{:?}", w.said);
         assert_eq!(told(&w, &words::strained(Strain::Load)), 0, "{:?}", w.said);
-        assert!(w.delays.iter().all(Vec::is_empty), "{parallel}: {:?}", w.delays);
+        let blamed = w.delays.iter().flatten().any(|d| matches!(d.why, Reason::Machine { .. }));
+        assert!(!blamed, "{parallel}: {:?}", w.delays);
     }
+}
+
+/// Задачи, у которых в «Where to look» один и тот же файл.
+fn sharing_a_file(count: usize) -> Fake {
+    let mut w = Fake::new(&vec![Plan::Closes; count]);
+    for is in &mut w.issues {
+        is.description = "## Where to look\n- `src/pay.rs`".into();
+    }
+    w
+}
+
+#[test]
+fn a_task_held_by_a_shared_file_is_delayed_until_the_file_is_free() {
+    let mut w = sharing_a_file(3);
+    let (out, _) = w.run(2);
+    assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+    let held = |with: &str, tasks: &[&str]| {
+        let why = Reason::File { with: with.into(), path: "src/pay.rs".into() };
+        vec![Delay { why, tasks: tasks.iter().map(ToString::to_string).collect() }]
+    };
+    let named: Vec<_> = w.delays.iter().filter(|d| !d.is_empty()).cloned().collect();
+    assert_eq!(named, [held("t-0", &["t-1", "t-2"]), held("t-1", &["t-2"])]);
+    assert_eq!(w.delays.last(), Some(&vec![]), "файл свободен, и ждать нечего");
+    assert_eq!(told(&w, "ждёт t-0: общий файл src/pay.rs"), 2, "в ленте — как прежде: {:?}", w.said);
+
+    // Место одно: задача ждёт его, а не файла.
+    let mut w = sharing_a_file(2);
+    let _ = w.run(1);
+    assert!(w.delays.iter().all(Vec::is_empty), "{:?}", w.delays);
+}
+
+#[test]
+fn a_task_of_someone_else_does_not_also_blame_a_shared_file() {
+    let mut w = sharing_a_file(2);
+    let other: Agent = serde_json::from_value(json!({"id": "x0", "name": "t-1 задача", "state": "working"})).unwrap();
+    w.agents.push((other, w.now));
+    w.demands = vec![(60, Demand::Stop)];
+    let _ = w.run(2);
+    let named: Vec<_> = w.delays.iter().flatten().filter(|d| d.tasks.contains(&"t-1".to_owned())).collect();
+    assert!(!named.is_empty() && named.iter().all(|d| matches!(d.why, Reason::Session { .. })), "{:?}", w.delays);
 }
 
 #[test]

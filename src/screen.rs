@@ -1672,7 +1672,9 @@ fn news(shot: &Shot, ui: &Ui, width: usize) -> Option<Line<'static>> {
         None => None,
     });
     // Предел недели первым: только его человек может поднять.
-    let mut delays: Vec<&Delay> = shot.delays().iter().collect();
+    // Общий файл — обычный порядок, а не помеха: о нём говорит строка задачи.
+    let trouble = |d: &&Delay| !matches!(d.why, Reason::File { .. });
+    let mut delays: Vec<&Delay> = shot.delays().iter().filter(trouble).collect();
     delays.sort_by_key(|d| !matches!(d.why, Reason::WeekLimit { .. }));
     let delays = delays.into_iter().map(words::delayed_news);
     let said: Vec<String> = stands.into_iter().chain(delays).collect();

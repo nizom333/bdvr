@@ -1388,7 +1388,7 @@ impl Engine {
         // человека их не держит — иначе его молчание остановило бы и соседей.
         let returns = q.parked.iter().filter(|p| p.why.returns()).map(|p| p.issue.as_str());
         let going: Vec<&str> = q.jobs.iter().map(|j| j.issue.as_str()).chain(returns).collect();
-        let Some(set) = v.forest.set(&q.target) else { return Vec::new() };
+        let Some(set) = v.forest.set(&q.target).map(|s| self.left(&s)) else { return Vec::new() };
         let human = |id: &str| v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL));
         let new = |id: &str| q.job(id).is_none() && q.parked(id).is_none() && !human(id);
         let free = set.0.iter().filter(|r| r.ready && new(&r.id));

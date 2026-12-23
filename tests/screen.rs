@@ -1365,6 +1365,7 @@ fn a_delayed_ready_task_says_why_and_till_when_instead_of_can_start() {
         (Reason::Session { session: "x0".into() }, "занята сессией x0".to_owned()),
         (Reason::Machine { strain: Strain::Load }, "компьютер перегружен".to_owned()),
         (Reason::Machine { strain: Strain::Memory }, "не хватает памяти".to_owned()),
+        (Reason::File { with: "a".into(), path: "src/x.rs".into() }, "общий файл с a".to_owned()),
     ] {
         let (list, card) = halves(&seen(&delayed(why), &mut on("c")));
         assert!(list.contains(&format!("Можно начать · 1 — {said}")), "{said}\n{list}");
@@ -1387,6 +1388,9 @@ fn a_delay_is_named_where_the_queue_explains_itself_with_the_count() {
     assert!(text.contains("Ждёт 1: компьютер перегружен. "), "причина без второго «ждут»: {text}");
     let text = seen(&delayed(Reason::Disk { free: 1_000_000_000, need: 5_000_000_000 }), &mut Ui::default());
     assert!(text.contains("Ждёт 1: на диске свободно 1.0 ГБ"), "{text}");
+    // Общий файл — обычный порядок, а не помеха: о нём говорит строка задачи.
+    let text = seen(&delayed(Reason::File { with: "a".into(), path: "src/x.rs".into() }), &mut Ui::default());
+    assert!(text.contains("общий файл с a") && !text.contains("Ждёт 1"), "{text}");
 
     shot.queue.as_mut().unwrap().pause = Some(Pause::User);
     let text = seen(&shot, &mut Ui::default());

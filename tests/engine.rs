@@ -1901,6 +1901,9 @@ fn tasks_naming_the_same_file_do_not_run_together() {
     let held = e.clashes(&view(&f, t(2), 3));
     assert_eq!(held, [("b".to_owned(), Hold::SharedFile("a".into(), "src/x.rs".into()))]);
     assert_eq!(bdvr::words::hold(&held[0].1), "ждёт a: общий файл src/x.rs");
+    // Убранную из очереди файл не держит: её и так не начнут.
+    assert!(e.toggle_drop("b"));
+    assert!(e.clashes(&view(&f, t(2), 3)).is_empty());
 }
 
 #[test]

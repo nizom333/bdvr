@@ -724,7 +724,7 @@ impl Eyes {
             let decision = engine.step(&view);
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
             self.record(world, &before, engine.queue())?;
-            self.tell_clashes(world, engine.clashes(&view));
+            self.tell_clashes(world, engine.queue(), engine.clashes(&view), &mut delays);
             self.tell_strain(world, &startable, &mut delays);
             self.write_delays(world, delays);
             match decision {
@@ -967,8 +967,22 @@ impl Eyes {
         Ok(())
     }
 
-    /// Почему готовая задача не начата, — один раз, пока причина та же.
-    fn tell_clashes(&mut self, world: &mut impl World, clashes: Vec<(String, Hold)>) {
+    /// Кого держит общий файл: каждому задержка, если нет другой, и строка в ленте — одна, пока причина та же.
+    fn tell_clashes(
+        &mut self,
+        world: &mut impl World,
+        queue: &Queue,
+        clashes: Vec<(String, Hold)>,
+        delays: &mut Vec<Delay>,
+    ) {
+        for (id, hold) in &clashes {
+            if let Hold::SharedFile(with, path) = hold
+                && self.starts_itself(queue, id)
+                && !delays.iter().any(|d| d.tasks.contains(id))
+            {
+                delay(delays, Reason::File { with: with.clone(), path: path.clone() }, id);
+            }
+        }
         let now: BTreeSet<(String, String)> = clashes.into_iter().map(|(id, h)| (id, words::hold(&h))).collect();
         for (id, text) in now.difference(&self.clashes) {
             world.say(Some(id), text);
@@ -1075,6 +1089,12 @@ impl Eyes {
         }
     }
 
+    /// Начнёт ли очередь готовую задачу сама: взятые, убранные и ждущие человека — нет.
+    fn starts_itself(&self, queue: &Queue, id: &str) -> bool {
+        let alone = |is: &Issue| !for_person(is) && (queue.bare.contains(id) || !rate::unspecified(is));
+        !ours_issue(queue, id) && !queue.dropped.contains(id) && self.forest.get(id).is_some_and(alone)
+    }
+
     /// Задачи, за которые пока не браться, — с объяснением, один раз на причину; ждущие готовые — ещё и
     /// задержками.
     fn later(&mut self, world: &mut impl World, queue: &Queue, opt: Options) -> (HashSet<String>, Vec<Delay>) {
@@ -1083,17 +1103,8 @@ impl Eyes {
         let mut why = BTreeMap::new();
         let mut delays = Vec::new();
         let ready: Vec<_> = self.forest.set(&queue.target).into_iter().flat_map(|s| s.0).filter(|r| r.ready).collect();
-        // Начнёт ли очередь эту задачу сама: взятые, убранные и ждущие человека — нет.
-        let waiting: HashSet<&str> = ready
-            .iter()
-            .map(|r| r.id.as_str())
-            .filter(|id| !ours_issue(queue, id) && !queue.dropped.contains(*id))
-            .filter(|id| {
-                self.forest
-                    .get(id)
-                    .is_some_and(|is| !for_person(is) && (queue.bare.contains(*id) || !rate::unspecified(is)))
-            })
-            .collect();
+        let waiting: HashSet<&str> =
+            ready.iter().map(|r| r.id.as_str()).filter(|id| self.starts_itself(queue, id)).collect();
         for a in self.agents.iter().flatten().filter(|a| a.state() != State::Done && !ours(queue, &a.id)) {
             for id in self.issues_of(a) {
                 later.insert(id.to_owned());

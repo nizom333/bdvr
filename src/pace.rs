@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, ensure};
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp, ToSpan};
+use jiff::{SignedDuration, Timestamp, ToSpan, Unit};
 use serde::{Deserialize, Serialize};
 
 /// На сколько процентов можно обогнать линию: в начале окна она на нуле.
@@ -85,6 +85,31 @@ impl Window {
     }
 }
 
+/// Почему лимит пока не даёт начать новую задачу.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    Spent,
+    WeekLimit,
+    Pace,
+}
+
+/// Окно, из-за которого новая задача ждёт, и до какого времени.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub cause: Cause,
+    pub window: Window,
+    pub until: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Verdict {
+    /// `None` — свободно.
+    pub block: Option<Block>,
+    /// Потраченным лимитом или пределом недели держат только окна моделей: ждать ли задаче,
+    /// решает её модель, и неизвестную стоит спросить у оценщика. Темп ради этого не спрашивают.
+    pub by_model: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Limits(pub Vec<Window>);
 
@@ -92,6 +117,25 @@ impl Limits {
     /// Окна, которые касаются сессий модели `model` (`None` — модель аккаунта, неизвестна).
     pub fn of_model(&self, model: Option<&str>) -> Self {
         Self(self.0.iter().filter(|w| w.covers(model)).cloned().collect())
+    }
+
+    /// Можно ли начать новую задачу модели `model`. Из нескольких причин — самая долгая, при
+    /// равном сроке: потрачен, предел недели, темп.
+    pub fn verdict(&self, model: Option<&str>, week_limit: u32, pace: bool, now: Timestamp) -> Verdict {
+        let hard = |l: &Self| l.spent_until(now).is_some() || l.over(week_limit, now).next().is_some();
+        let by_model = hard(self) && !hard(&self.of_model(None));
+        let own = self.of_model(model);
+        let ahead = own.ahead_until(now).filter(|_| pace).map(|(w, at)| (Cause::Pace, w, at));
+        let week = own.over(week_limit, now).max_by_key(|(_, at)| *at).map(|(w, at)| (Cause::WeekLimit, w, at));
+        let spent = own.spent_until(now).map(|(w, at)| (Cause::Spent, w, at));
+        // `max_by_key` из равных берёт последнюю.
+        let longest = ahead.into_iter().chain(week).chain(spent).max_by_key(|(_, _, at)| *at);
+        let block = longest.map(|(cause, window, at)| {
+            // Срок темпа считается в дробях и без округления дрожал бы от вызова к вызову.
+            let until = at.round(Unit::Second).unwrap_or(at);
+            Block { cause, window: window.clone(), until }
+        });
+        Verdict { block, by_model }
     }
 
     /// Лимит потрачен: до какого времени ничего не запускать и не продолжать.
@@ -252,6 +296,64 @@ mod tests {
         assert_eq!(over(&one(Span::Week, 85.0), now), 1);
         assert_eq!(over(&one(Span::Session, 100.0), now), 0);
         assert_eq!(over(&one(Span::Week, 100.0), resets + AFTER_RESET), 0, "после сброса старая цифра не держит");
+    }
+
+    #[test]
+    fn verdict_names_the_longest_reason() {
+        use Cause::{Pace, Spent, WeekLimit};
+        // Прошли сутки недели и час пятичасового окна.
+        let now = t("2026-12-20T00:00:00Z");
+        let week_ends = t("2026-12-26T00:00:00Z");
+        let five_ends = now + SignedDuration::from_hours(4);
+        let week = |model: Option<&str>, used| Window {
+            span: Span::Week,
+            model: model.map(str::to_owned),
+            used,
+            resets: week_ends,
+        };
+        let five = |used| Window { span: Span::Session, model: None, used, resets: five_ends };
+        // Темп недели на 60%: линия догонит за 7 × (60 − 10 − 100/7) / 100 суток.
+        let paced = t("2026-12-22T12:00:00Z");
+        // Окна, модель задачи, темп — что держит и зависит ли ответ от модели.
+        type Case<'a> = (Vec<Window>, Option<&'a str>, bool, Option<(Cause, Span, Timestamp)>, bool);
+        let cases: [Case; 13] = [
+            (vec![], None, true, None, false),
+            (vec![week(None, 20.0), five(20.0)], None, true, None, false),
+            (vec![five(100.0)], None, false, Some((Spent, Span::Session, five_ends + AFTER_RESET)), false),
+            (vec![week(None, 85.0)], None, false, Some((WeekLimit, Span::Week, week_ends + AFTER_RESET)), false),
+            (vec![week(None, 60.0)], None, false, None, false),
+            (vec![week(None, 60.0)], None, true, Some((Pace, Span::Week, paced)), false),
+            // Темп дольше потраченных пяти часов.
+            (vec![five(100.0), week(None, 60.0)], None, true, Some((Pace, Span::Week, paced)), false),
+            // Предел недели дольше потраченных пяти часов.
+            (
+                vec![five(100.0), week(None, 90.0)],
+                None,
+                false,
+                Some((WeekLimit, Span::Week, week_ends + AFTER_RESET)),
+                false,
+            ),
+            // Равный срок: потрачен раньше предела.
+            (vec![week(None, 100.0)], None, true, Some((Spent, Span::Week, week_ends + AFTER_RESET)), false),
+            (vec![week(Some("Fable"), 90.0)], None, false, None, true),
+            (vec![week(Some("Fable"), 90.0)], Some("opus"), false, None, true),
+            (
+                vec![week(Some("Fable"), 90.0)],
+                Some("claude-fable-5-2"),
+                false,
+                Some((WeekLimit, Span::Week, week_ends + AFTER_RESET)),
+                true,
+            ),
+            // Темп окна модели оценщика не зовёт.
+            (vec![week(Some("Fable"), 60.0)], None, true, None, false),
+        ];
+        for (i, (windows, model, pace, block, by_model)) in cases.into_iter().enumerate() {
+            let got = Limits(windows).verdict(model, 85, pace, now);
+            assert_eq!(got.block.map(|b| (b.cause, b.window.span, b.until)), block, "случай {i}");
+            assert_eq!(got.by_model, by_model, "случай {i}");
+        }
+        let later = Limits(vec![week(None, 100.0)]).verdict(None, 85, true, week_ends + AFTER_RESET);
+        assert_eq!(later.block, None, "после сброса старая цифра не держит");
     }
 
     #[test]

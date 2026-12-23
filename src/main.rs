@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
 use bdvr::bench::{self, Bench};
-use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
+use bdvr::board::{Board, Delay, Demand, Flaky, Run, Sum, Total};
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::config;
 use bdvr::digest;
@@ -39,7 +39,7 @@ use bdvr::import;
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::merge;
 use bdvr::model::{HUMAN_LABEL, Issue};
-use bdvr::pace::{Limits, SPENT, STALE};
+use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::proc;
 use bdvr::rate::{self, Level, Picks, Rated};
@@ -787,9 +787,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Status { json, sessions: false } => {
             let board = Board::open(&root, &project)?;
+            // Записи умершего процесса — уже не решения очереди.
+            let delayed = if board.running() { board.delays()? } else { Vec::new() };
             match board.queue()? {
                 Some(q) if json => {
-                    let said = Said { queue: &q, outdated: board.outdated() };
+                    let said = Said { queue: &q, outdated: board.outdated(), delayed };
                     println!("{}", serde_json::to_string_pretty(&said)?);
                 }
                 Some(q) => {
@@ -797,6 +799,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         println!("{}", words::OUTDATED);
                     }
                     show_queue(&q, board.running());
+                    delayed.iter().for_each(|d| println!("{}", words::delay(d)));
                     show_limits(&board)?;
                 }
                 None if json => println!("null"),
@@ -1822,6 +1825,7 @@ struct Said<'a> {
     #[serde(flatten)]
     queue: &'a Queue,
     outdated: bool,
+    delayed: Vec<Delay>,
 }
 
 fn show_queue(q: &Queue, running: bool) {
@@ -1901,32 +1905,18 @@ fn show_limits(board: &Board) -> Result<()> {
     let now = Timestamp::now();
     let age = now.duration_since(at);
     let old = if age >= STALE { format!(", {}", words::stale(age)) } else { String::new() };
+    let week_limit = board.note::<How>(how::KEY)?.map_or(bdvr::settings::WEEK_LIMIT, |how| how.week_limit);
     for w in limits.0.iter().filter(|w| w.resets > now) {
+        let limit =
+            if w.span == bdvr::pace::Span::Week { format!(", предел {week_limit}%") } else { String::new() };
         println!(
-            "лимит «{}»: {:.0}% потрачено, {:.0}% времени прошло, сброс {} (на {}){old}",
+            "лимит «{}»: {:.0}% потрачено{limit}, {:.0}% времени прошло, сброс {} (на {}){old}",
             w.name(),
             w.used,
             w.line(now),
             words::clock(w.resets),
             words::clock(at)
         );
-    }
-    let how = board.note::<How>(how::KEY)?.unwrap_or_default();
-    // Модели, на которых очередь может начать задачу: окно чужой модели её не держит.
-    let models = Level::ALL.map(|l| how.picks.model(how.model.as_deref(), Some(l)));
-    for (w, _) in limits.over(how.week_limit, now).filter(|(w, _)| w.used < SPENT) {
-        let mut held: Vec<_> = models.iter().filter(|m| w.covers(**m)).collect();
-        if held.is_empty() {
-            continue;
-        }
-        let only = if held.len() < models.len() {
-            held.dedup();
-            held.into_iter().filter_map(|m| *m).collect()
-        } else {
-            Vec::new()
-        };
-        let why = words::week_limit(&w.name(), w.used, how.week_limit, w.resets);
-        println!("{}: {why}", words::no_new_tasks(&only));
     }
     Ok(())
 }
@@ -3122,6 +3112,10 @@ impl World for Real {
 
     fn costs(&mut self) -> Result<HashMap<String, Vec<(String, Cost)>>> {
         self.board.costs()
+    }
+
+    fn delays(&mut self, delays: &[Delay]) -> Result<()> {
+        self.board.save_delays(delays)
     }
 
     fn limits(&mut self) -> Result<Limits> {

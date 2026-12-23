@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::engine::{Cost, Patience, Queue};
 use crate::finish::Proof;
 use crate::journal::{Journal, Spend};
+use crate::pace::Window;
 use crate::study::Study;
 use crate::words::DONE;
 
@@ -35,6 +36,7 @@ const TABLES: &str = "
     CREATE TABLE demand (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;";
 
 const QUEUE: &str = "queue";
+const DELAYS: &str = "delays";
 /// Отпечаток файла программы, которая ведёт очередь.
 const PROGRAM: &str = "program";
 
@@ -261,6 +263,24 @@ fn proof_note(epic: &str, proof: &Proof) -> String {
     format!("proof {epic} {}\n{}", proof.tree, proof.script)
 }
 
+/// Почему очередь пока не начинает готовую задачу (см. `GLOSSARY.md`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Delay {
+    #[serde(flatten)]
+    pub why: Reason,
+    pub tasks: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reason {
+    Spent { window: Window, until: Timestamp },
+    WeekLimit { window: Window, limit: u32, until: Timestamp },
+    Pace { window: Window, until: Timestamp },
+    Disk { free: u64, need: u64 },
+    Session { session: String },
+}
+
 #[derive(Debug)]
 pub struct Board {
     db: Connection,
@@ -410,9 +430,18 @@ impl Board {
         Ok(())
     }
 
+    /// Что очередь записала последним. Читать это стоит, только пока её кто-то ведёт.
+    pub fn delays(&self) -> Result<Vec<Delay>> {
+        Ok(self.note(DELAYS)?.unwrap_or_default())
+    }
+
+    pub fn save_delays(&self, delays: &[Delay]) -> Result<()> {
+        self.put(DELAYS, &delays)
+    }
+
     /// Забывает очередь и невыполненные поручения; история и нестабильные проверки остаются.
     pub fn clear(&self) -> Result<()> {
-        self.db.execute("DELETE FROM note WHERE key = ?1", [QUEUE])?;
+        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2)", [QUEUE, DELAYS])?;
         self.db.execute("DELETE FROM demand", [])?;
         self.forget_proofs()
     }

@@ -330,6 +330,18 @@ impl Stand {
         fs::write(self.root.join(name), body).unwrap();
     }
 
+    /// Журнал плагина безопасности: по одной проверке у каждой сессии.
+    pub fn secured(&self, sessions: &[&str]) {
+        fs::create_dir_all(self.root.join("home/.claude/security")).unwrap();
+        let log = sessions.iter().map(|id| {
+            format!(
+                "[2026-12-24 01:06:49.382] Review usage: review=commit session={id}-full model=claude-opus-5-6 calls=3 \
+                 in=18 out=6920 cache_read=204921 cache_write=130265 est_cost_usd=0.2500\n"
+            )
+        });
+        self.file("home/.claude/security/log.txt", &log.collect::<String>());
+    }
+
     pub fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git").current_dir(self.root.join("project")).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", text(&out));

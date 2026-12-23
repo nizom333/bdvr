@@ -16,7 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note, show_queue, tidy_up,
+    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note, secured, show_queue,
+    tidy_up,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -1513,6 +1514,11 @@ impl World for Real {
         }
         let gate = Arc::new(if hold { Gate::shut() } else { Gate::default() });
         self.gates.insert(is.id.clone(), Arc::clone(&gate));
+        // Журнал проверок безопасности переписывается по кругу и конца долгой задачи может не дождаться.
+        let runs = self.board.runs(Timestamp::UNIX_EPOCH).unwrap_or_default();
+        if let Some(run) = runs.iter().rfind(|r| r.issue == is.id && !r.side()) {
+            let _ = secured(&self.board, &self.claude, &run.session);
+        }
         // Не прочиталось — не вливать: иначе сверять было бы не с чем. Сроки — из записи доски:
         // `resume` мог поменять их у идущей очереди.
         let prints = self.sealed(&is.id).and_then(|sealed| {

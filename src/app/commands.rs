@@ -8,7 +8,9 @@ use std::process::{self, ExitCode, Stdio};
 
 use std::sync::Arc;
 
-use crate::app::{GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, show_queue, spent, tidy_up};
+use crate::app::{
+    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, reviews, show_queue, spent, tidy_up,
+};
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
 use anyhow::{Context, Result, anyhow, ensure};
 use bdvr::accept::Prints;
@@ -32,6 +34,7 @@ use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::report::{self};
 use bdvr::revert::{self, Revert, Span, Undo};
+use bdvr::security::Reviews;
 use bdvr::sessions;
 use bdvr::settings::{self, Origin, Value};
 use bdvr::setup;
@@ -508,6 +511,9 @@ pub(crate) fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<
         let all: Sum = looks.iter().copied().collect();
         println!("ревью: {}, {}", looks.len(), words::amount(&all.spend));
     }
+    if let Some(line) = words::security(&reviews(board, &runs)?, sum.spend.micros, None) {
+        println!("{line}");
+    }
     for e in board.events(Some(issue), u32::MAX)? {
         if let Some(why) = e.text.strip_prefix(words::RETURNED) {
             println!("возврат от очереди: {}", plain(why.lines().next().unwrap_or_default()));
@@ -568,6 +574,10 @@ pub(crate) fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
         println!("{row}");
     }
     println!("{}", words::row("всего", Some(time), false, &all, &format!("сессий {}", runs.len())));
+    let (checks, price, tasks) = checked_tasks(board, &runs)?;
+    if let Some(line) = words::security(&checks, price, Some(tasks)) {
+        println!("{line}");
+    }
     println!();
     for line in words::levels(&summary::by_level(board)?) {
         println!("{line}");
@@ -582,6 +592,23 @@ pub(crate) fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
         part.iter().for_each(|line| println!("{}", plain(line)));
     }
     Ok(())
+}
+
+/// Проверки безопасности всех задач, цена и число тех, о чьих проверках известно: журнал плагина
+/// короткий, и доля от всего расхода была бы занижена.
+fn checked_tasks(board: &Board, runs: &[Run]) -> Result<(Reviews, u64, usize)> {
+    let (mut all, mut price, mut tasks) = (Reviews::default(), 0, 0);
+    let issues: HashSet<&str> = runs.iter().map(|r| r.issue.as_str()).collect();
+    for issue in issues {
+        let own = || runs.iter().filter(|r| r.issue == issue);
+        let one = reviews(board, own())?;
+        if one.count > 0 {
+            all += &one;
+            price += own().collect::<Sum>().spend.micros;
+            tasks += 1;
+        }
+    }
+    Ok((all, price, tasks))
 }
 
 pub(crate) fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: bool) -> Result<()> {

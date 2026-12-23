@@ -120,6 +120,7 @@ fn runs_the_group_to_the_end() {
     let s = Stand::new("to_the_end");
     fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
     s.file("home/.config/bdvr/config.json", r#"{"review":{"fixes_effort":"xhigh"}}"#);
+    s.secured(&["sshop-2", "alien"]);
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
@@ -176,8 +177,15 @@ fn runs_the_group_to_the_end() {
     ] {
         assert!(levels(&spend).contains(row), "нет {row}: {spend}");
     }
-    fs::remove_dir_all(s.root.join("home/.claude/projects")).unwrap();
-    assert_eq!(text(&s.run(&["spend", "2"])), study, "журнал удалён, а разбор остался");
+    let checks = "342 тыс. токенов, $0,25, ещё 50% к цене";
+    assert!(study.contains(&format!("проверки безопасности Claude Code: 1, {checks} задачи; в суммы")), "{study}");
+    let all = format!("Claude Code: 1 (задач с ними: 1), {checks} этих задач; в суммы и потолки не входят\n");
+    assert!(spend.contains(&all), "у shop-1 проверок не было, её цена в долю не входит: {spend}");
+    assert!(!text(&s.run(&["spend", "1"])).contains("проверки безопасности"));
+    for journal in ["projects", "security"] {
+        fs::remove_dir_all(s.root.join("home/.claude").join(journal)).unwrap();
+    }
+    assert_eq!(text(&s.run(&["spend", "2"])), study, "журналы удалены, а разбор остался");
     assert_eq!(levels(&text(&s.run(&["spend"]))), levels(&spend), "и сводка тоже");
     let json = text(&s.run(&["spend", "--json"]));
     assert!(json.contains("\"reading\": null") && json.contains("\"group\": \"all\""), "{json}");
@@ -261,10 +269,12 @@ fn big_session_is_replaced_by_a_new_one_for_the_fixes() {
     let s = Stand::new("fresh_above");
     // Контекст поддельной сессии — миллион токенов; проверка проекта возвращает shop-2.
     s.file("looked", "");
-    let check = "[ ! -e shop-2.txt ] || [ -e \"$STAND/fixed\" ] || { touch \"$STAND/fixed\"; echo 'shop-2.txt: --минус'; exit 1; }\n";
+    // Журнал проверок безопасности до конца задачи не доживает.
+    let check = "[ ! -e shop-2.txt ] || [ -e \"$STAND/fixed\" ] || { touch \"$STAND/fixed\"; rm -r \"$STAND/home/.claude/security\"; echo 'shop-2.txt: --минус'; exit 1; }\n";
     s.file("project/.bdv/check", check);
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
+    s.secured(&["sshop-2"]);
     let out = s.run(&["run", "--group", "rel", "--fresh-above", "100"]);
     let said = text(&out);
     assert_eq!(out.status.code(), Some(0), "{said}");
@@ -282,6 +292,7 @@ fn big_session_is_replaced_by_a_new_one_for_the_fixes() {
     assert_eq!(s.git(&["show", "rel-integration:shop-2.txt"]), "shop-2\nshop-2\n", "та же ветка");
     let spend = text(&s.run(&["spend", "shop-2"]));
     assert!(spend.contains("сессия sshop-2") && spend.contains("сессия rshop-2"), "{spend}");
+    assert!(spend.contains("проверки безопасности Claude Code: 1, "), "записано, пока задача шла: {spend}");
     assert!(spend.contains("ход 1 (возврат: проверка проекта)"), "{spend}");
     assert!(said.contains("возвраты 1,0 млн"), "итог задачи: {said}");
 }

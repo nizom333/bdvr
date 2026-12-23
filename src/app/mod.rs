@@ -15,6 +15,7 @@ use bdvr::engine::{Pause, Queue};
 use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use bdvr::journal::Journal;
 use bdvr::report::{self, Report};
+use bdvr::security::{self, Reviews};
 use bdvr::settings::Checks;
 use bdvr::tidy;
 use bdvr::words;
@@ -125,7 +126,29 @@ pub(crate) fn measure(board: &Board, claude: &Claude, session: &str, ended: Opti
     };
     let total = total.unwrap_or_default();
     board.measured(session, &total, ended)?;
+    // Справочные цифры: из-за них ни задача, ни отчёт о расходе не срываются.
+    let _ = secured(board, claude, session);
     Ok(total)
+}
+
+/// Дописывает на доску проверки безопасности сессии.
+pub(crate) fn secured(board: &Board, claude: &Claude, session: &str) -> Result<()> {
+    let known: Reviews = board.note(&security::note(session))?.unwrap_or_default();
+    let mut now = known.clone();
+    now.read(&claude.account_dir(), session);
+    if now != known {
+        board.put(&security::note(session), &now)?;
+    }
+    Ok(())
+}
+
+/// Проверки безопасности названных сессий вместе.
+pub(crate) fn reviews<'a>(board: &Board, runs: impl IntoIterator<Item = &'a Run>) -> Result<Reviews> {
+    let mut all = Reviews::default();
+    for r in runs {
+        all += &board.note::<Reviews>(&security::note(&r.session))?.unwrap_or_default();
+    }
+    Ok(all)
 }
 
 pub(crate) fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String>) {

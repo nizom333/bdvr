@@ -24,6 +24,7 @@ use crate::model::Issue;
 use crate::places;
 use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place, Rules};
+use crate::security::Reviews;
 use crate::sessions::SILENT;
 use crate::sessions::{Doing, Overview};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
@@ -1431,6 +1432,25 @@ pub fn purposes(all: &[Shares]) -> Vec<String> {
         line(name, all.iter().map(cell).collect())
     }));
     out
+}
+
+/// Проверки безопасности, которых нет в цене задач: одной или всех `tasks`, о чьих проверках известно.
+/// `price` — цена самих этих задач.
+pub fn security(all: &Reviews, price: u64, tasks: Option<usize>) -> Option<String> {
+    let (known, whose) = match tasks {
+        Some(n) => (format!(" (задач с ними: {n})"), "этих задач"),
+        None => (String::new(), "задачи"),
+    };
+    let more =
+        if price == 0 { String::new() } else { format!(", ещё {} к цене {whose}", share(all.micros, price)) };
+    (all.count > 0).then(|| {
+        format!(
+            "проверки безопасности Claude Code: {}{known}, {} токенов, {}{more}; в суммы и потолки не входят",
+            all.count,
+            tokens(all.tokens),
+            money(all.micros)
+        )
+    })
 }
 
 /// Разбор расхода сессии по строкам.

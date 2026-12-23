@@ -37,13 +37,6 @@ pub(crate) fn sealed_note(issue: &str) -> String {
 /// предыдущая.
 pub(crate) const GIT: &str = "git";
 
-/// Запись доски: личный файл настроек, с которым согласился человек (`config::Stamp`). Как и `GIT`,
-/// одна на проект и живёт между запусками.
-pub(crate) const PERSON: &str = "person";
-
-/// Запись доски: несогласованное содержимое личного файла, которое прочли `run` или `resume`.
-pub(crate) const LOADED: &str = "person loaded";
-
 /// Сколько событий показывает `bdvr log`.
 pub(crate) const LOG: u32 = 50;
 

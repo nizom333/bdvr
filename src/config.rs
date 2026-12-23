@@ -39,9 +39,9 @@ pub struct Stamp {
 pub struct Personal {
     pub path: PathBuf,
     pub sealed: Stamp,
-    /// Что прочли `run` или `resume`, когда это было не согласованное: очередь живёт с этим, даже
-    /// если файл потом вернули.
-    pub loaded: Option<Stamp>,
+    /// Всё несогласованное, что прочли `run` и `resume`: очередь живёт с этим, даже если файл потом
+    /// вернули, а следующий `resume` прежнее не отменяет.
+    pub loaded: Vec<Stamp>,
 }
 
 impl Stamp {
@@ -139,11 +139,21 @@ pub fn project(folder: &Path) -> Result<PathBuf> {
 
 /// Источники по старшинству и всё, что в них пропущено. Новый источник — ещё один `read`.
 pub fn layers(home: &Path, folder: &Path) -> (Vec<Layer>, Vec<String>) {
+    let (layers, skipped, _) = applied(home, folder);
+    (layers, skipped)
+}
+
+/// То же и файл человека, из которого взят его слой. Читается он один раз: прочитанный второй раз
+/// ради сверки мог бы уже быть другим.
+pub fn applied(home: &Path, folder: &Path) -> (Vec<Layer>, Vec<String>, Stamp) {
     let mut skipped = Vec::new();
     let project = project(folder).map_err(|why| skipped.push(why.to_string())).ok();
     let project = project.and_then(|path| read(Origin::Project, &path, &mut skipped));
-    let person = read(Origin::Person, &person(home), &mut skipped);
-    ([project, person].into_iter().flatten().collect(), skipped)
+    let path = person(home);
+    let stamp = Stamp::of(&path).map_err(|why| skipped.push(words::skipped(&path, &format!("{why:#}"))));
+    let stamp = stamp.unwrap_or_default();
+    let person = stamp.text.as_deref().map(|text| parse(Origin::Person, &path, text, &mut skipped));
+    ([project, person].into_iter().flatten().collect(), skipped, stamp)
 }
 
 fn read(origin: Origin, path: &Path, skipped: &mut Vec<String>) -> Option<Layer> {
@@ -156,9 +166,13 @@ fn read(origin: Origin, path: &Path, skipped: &mut Vec<String>) -> Option<Layer>
             return None;
         }
     };
-    let (layer, why) = settings::layer(origin, &text);
+    Some(parse(origin, path, &text, skipped))
+}
+
+fn parse(origin: Origin, path: &Path, text: &str, skipped: &mut Vec<String>) -> Layer {
+    let (layer, why) = settings::layer(origin, text);
     skipped.extend(why.iter().map(|why| words::skipped(path, why)));
-    Some(layer)
+    layer
 }
 
 /// Записывает настройку в файл или, без `value`, убирает; `false` — менять было нечего.

@@ -1,11 +1,14 @@
 //! Как ведётся очередь: значения, с которыми её запустили. Живут на доске, поэтому правка файла
 //! настроек идущую очередь не меняет; исключения применяет `revise`.
 
+use std::path::Path;
+
 use anyhow::Result;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
+use crate::config::{self, Stamp};
 use crate::engine::Patience;
 use crate::rate::Picks;
 use crate::review;
@@ -14,6 +17,13 @@ use crate::words;
 
 /// Запись о запуске на доске.
 pub const KEY: &str = "how";
+
+/// Запись доски: личный файл настроек, с которым согласился человек (`config::Stamp`). Как и
+/// отпечаток git, одна на проект и живёт между запусками.
+pub const PERSON: &str = "person";
+
+/// Запись доски: несогласованные содержимые личного файла, которые прочли `run` и `resume`.
+pub const LOADED: &str = "person loaded";
 
 fn cap() -> u32 {
     CAP
@@ -305,6 +315,28 @@ impl How {
 }
 
 /// `revise` записи на доске: изменения — в ленту и на экран вызывающего. Отдаёт запись и строки.
+/// Запоминает прочитанный личный файл, если на него не соглашались. `fresh` — новый запуск: прежнее
+/// прочитанное с ним не живёт.
+pub fn keep_loaded(board: &Board, read: &Stamp, fresh: bool) -> Result<()> {
+    let mut all: Vec<Stamp> = if fresh { Vec::new() } else { board.note(LOADED)?.unwrap_or_default() };
+    let sealed = board.note::<Stamp>(PERSON)?;
+    if sealed.is_some_and(|sealed| !sealed.same(read)) && !all.iter().any(|known| known.same(read)) {
+        all.push(read.clone());
+    }
+    board.put(LOADED, &all)
+}
+
+/// Что вышло у `revise` и что в файлах настроек пропущено.
+pub type Reloaded = (Option<(How, Vec<String>)>, Vec<String>);
+
+/// `revise` с нынешними файлами настроек. Только так их берут идущей очереди: иначе прочитанное
+/// осталось бы без согласия.
+pub fn reload(board: &Board, home: &Path, project: &Path, parallel: Option<u8>) -> Result<Reloaded> {
+    let (files, skipped, read) = config::applied(home, project);
+    keep_loaded(board, &read, false)?;
+    Ok((revise(board, parallel, &files)?, skipped))
+}
+
 pub fn revise(board: &Board, flag: Option<u8>, files: &[Layer]) -> Result<Option<(How, Vec<String>)>> {
     let Some(mut how) = board.note::<How>(KEY)? else { return Ok(None) };
     let said = how.revise(flag, files);

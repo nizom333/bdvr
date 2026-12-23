@@ -1,7 +1,9 @@
 //! С чем запускается очередь и что `resume` берёт из настроек заново.
 
+use bdvr::board::Board;
+use bdvr::config::Stamp;
 use bdvr::engine::Patience;
-use bdvr::how::How;
+use bdvr::how::{self, How};
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
 
 fn file(text: &str) -> Vec<Layer> {
@@ -177,4 +179,20 @@ fn resume_takes_the_new_word_about_accepting_changes() {
     let said = how.revise(None, &file(r#"{"queue":{"accept_changes":false}}"#));
     assert!(!how.accept_changes);
     assert_eq!(said, ["настройка queue.accept_changes: было да, стало нет"]);
+}
+
+#[test]
+fn a_second_resume_does_not_forget_the_unagreed_file_of_the_first() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = Board::open(dir.path(), dir.path()).unwrap();
+    let file = |text: &str| Stamp { link: None, text: Some(text.to_owned()) };
+    let kept = || board.note::<Vec<Stamp>>(how::LOADED).unwrap().unwrap();
+    board.put(how::PERSON, &file("{}")).unwrap();
+    let (off, other) = (file(r#"{"review":{"enabled":false}}"#), file(r#"{"queue":{"cap":5}}"#));
+    for read in [&off, &other, &file("{ }"), &off] {
+        how::keep_loaded(&board, read, false).unwrap();
+    }
+    assert_eq!(kept(), [off.clone(), other.clone()]);
+    how::keep_loaded(&board, &other, true).unwrap();
+    assert_eq!(kept(), [other]);
 }

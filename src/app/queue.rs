@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOADED, LOG, PERSON, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note,
-    secured, show_queue, tidy_up,
+    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note, secured, show_queue,
+    tidy_up,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -37,7 +37,7 @@ use bdvr::flaky;
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::gate::Gate;
 use bdvr::handoff;
-use bdvr::how::{self, How};
+use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::machine::Strain;
 use bdvr::model::{HUMAN_LABEL, Issue};
@@ -126,8 +126,8 @@ impl Asked {
 
     /// Как вести новую очередь и какие у неё пределы расходов. Второе — действующие настройки по
     /// строке на ключ, для `--dry-run`.
-    pub(crate) fn settle(self, home: &Path, project: &Path, budget: Budget) -> (How, Budget, Vec<String>) {
-        let (files, skipped) = config::layers(home, project);
+    pub(crate) fn settle(self, home: &Path, project: &Path, budget: Budget) -> (How, Budget, Vec<String>, Stamp) {
+        let (files, skipped, read) = config::applied(home, project);
         skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
         let layers: Vec<Layer> = std::iter::once(self.layer(budget)).chain(files).collect();
         let shown = settings::TABLE.iter().map(|entry| {
@@ -142,7 +142,7 @@ impl Asked {
         let mut how = How::new(flags, layers.collect());
         (how.model, how.advisor, how.branch) = (self.model, self.advisor, self.branch);
         (how.no_review, how.no_branch) = (self.no_review, self.no_branch);
-        (how, budget, shown)
+        (how, budget, shown, read)
     }
 }
 
@@ -192,12 +192,6 @@ pub(crate) fn pass(board: &Board, demand: &Demand) -> Result<()> {
     Ok(())
 }
 
-/// Личный файл, прочитанный для очереди, если это не согласованное содержимое.
-fn unagreed(board: &Board, read: &Stamp) -> Result<Option<Stamp>> {
-    let sealed = board.note::<Stamp>(PERSON)?;
-    Ok(sealed.filter(|sealed| !sealed.same(read)).map(|_| read.clone()))
-}
-
 /// `how::revise` с нынешними файлами настроек; изменения печатаются.
 pub(crate) fn revise(
     board: &Board,
@@ -205,13 +199,8 @@ pub(crate) fn revise(
     project: &Path,
     parallel: Option<u8>,
 ) -> Result<Option<(How, Vec<String>)>> {
-    // Только добавляет: прочитанное при `run` действует и после `resume`.
-    if let Some(read) = unagreed(board, &Stamp::of(&config::person(home))?)? {
-        board.put(LOADED, &Some(read))?;
-    }
-    let (files, skipped) = config::layers(home, project);
+    let (revised, skipped) = how::reload(board, home, project, parallel)?;
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
-    let revised = how::revise(board, parallel, &files)?;
     revised.iter().flat_map(|(_, said)| said).for_each(|line| println!("{line}"));
     Ok(revised)
 }
@@ -660,9 +649,12 @@ impl Outside for Hands {
     fn heeded_person(&self, loaded: &Stamp) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         // Новый `resume` мог тем временем прочесть другое: то остаётся.
-        if board.note::<Option<Stamp>>(LOADED).ok().flatten().flatten().as_ref() == Some(loaded)
-            && let Err(e) = board.put(LOADED, &None::<Stamp>)
-        {
+        let forget = || -> Result<()> {
+            let mut all: Vec<Stamp> = board.note(LOADED)?.unwrap_or_default();
+            all.retain(|one| one != loaded);
+            board.put(LOADED, &all)
+        };
+        if let Err(e) = forget() {
             self.say(&format!("согласие на личный файл настроек не записано: {e:#}"));
         }
     }
@@ -903,7 +895,7 @@ impl Real {
         }
         let path = config::person(&self.claude.home);
         let sealed = self.board.note(PERSON)?.unwrap_or_default();
-        let loaded = self.board.note::<Option<Stamp>>(LOADED)?.flatten();
+        let loaded = self.board.note::<Vec<Stamp>>(LOADED)?.unwrap_or_default();
         let person = Some(Personal { path, sealed, loaded });
         let stop = self.halt.clone();
         Ok(Ending {
@@ -1282,7 +1274,7 @@ impl Real {
         if sealed.same(&now) {
             return Ok(());
         }
-        let what = words::person_changed(&Personal { path, sealed, loaded: None }, &now);
+        let what = words::person_changed(&Personal { path, sealed, loaded: Vec::new() }, &now);
         if self.told_person.as_ref() != Some(&what) {
             self.say(Some(issue), &words::person_changed_early(&what));
             self.told_person = Some(what);
@@ -1662,7 +1654,7 @@ impl World for Real {
             let person = || -> Result<Personal> {
                 let board = hands.board.lock().unwrap_or_else(PoisonError::into_inner);
                 let sealed = board.note(PERSON)?.unwrap_or_default();
-                let loaded = board.note::<Option<Stamp>>(LOADED)?.flatten();
+                let loaded = board.note::<Vec<Stamp>>(LOADED)?.unwrap_or_default();
                 Ok(Personal { path: path.clone(), sealed, loaded })
             };
             let mut ahead = None;
@@ -1965,8 +1957,7 @@ pub(crate) fn start(
         held = run.held;
         target
     };
-    let read = Stamp::of(&config::person(home))?;
-    let (how, budget, settings) = how.settle(home, project, budget);
+    let (how, budget, settings, read) = how.settle(home, project, budget);
     if let Target::Epic(top) = &target
         && let Some(said) = deferred_epic(&forest, top)
     {
@@ -2009,7 +2000,7 @@ pub(crate) fn start(
     }
     said.iter().for_each(|line| world.say(None, line));
     world.board.put(how::KEY, &how)?;
-    world.board.put(LOADED, &unagreed(&world.board, &read)?)?;
+    how::keep_loaded(&world.board, &read, true)?;
     let big = oversized(&forest, &target);
     if !big.is_empty() {
         world.say(None, &words::oversized_list(&big));

@@ -127,9 +127,9 @@ impl Outside for Project {
             person.sealed = stamp.clone();
         }
     }
-    fn heeded_person(&self, _: &Stamp) {
+    fn heeded_person(&self, loaded: &Stamp) {
         if let Some(person) = self.person.borrow_mut().as_mut() {
-            person.loaded = None;
+            person.loaded.retain(|one| one != loaded);
         }
     }
     fn forwarded(&self, range: (String, String)) {
@@ -3057,7 +3057,8 @@ fn personal(p: &Project, text: Option<&str>) -> PathBuf {
     if let Some(text) = text {
         fs::write(&path, text).unwrap();
     }
-    *p.person.borrow_mut() = Some(Personal { path: path.clone(), sealed: Stamp::of(&path).unwrap(), loaded: None });
+    *p.person.borrow_mut() =
+        Some(Personal { path: path.clone(), sealed: Stamp::of(&path).unwrap(), loaded: Vec::new() });
     path
 }
 

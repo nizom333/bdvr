@@ -706,7 +706,7 @@ pub(crate) fn same_git(
 /// То же для личного файла настроек.
 pub(crate) fn same_person(person: &Personal, agreed: &dyn Fn(&str) -> bool, out: &dyn Outside) -> Result<(), Flaw> {
     let now = Stamp::of(&person.path)?;
-    if let Some(loaded) = &person.loaded {
+    for loaded in &person.loaded {
         if !person.sealed.same(loaded) && !agreed(&loaded.mark()) {
             let mut what = words::person_changed(person, loaded);
             if !loaded.same(&now) {

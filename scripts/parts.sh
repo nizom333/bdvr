@@ -17,7 +17,8 @@ while IFS= read -r file || [ -n "$file" ]; do
   seen=1
   case "$file" in
   src/lib.rs) echo all; exit ;;
-  src/main.rs | src/ui.rs) add --bins; add --test=cli ;;
+  # Программа. Раньше src/*.rs: там имя файла — это модуль ядра.
+  src/main.rs | src/ui.rs | src/app/*) add --bins; add --test=cli ;;
   src/*.rs)
     name=$(basename "$file" .rs)
     # Модуля больше нет — кого это касается, по имени не узнать.

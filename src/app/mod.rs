@@ -1,0 +1,185 @@
+//! Программа `bdvr`: код команд. Здесь — общее для коротких команд и очереди.
+
+pub(crate) mod commands;
+pub(crate) mod queue;
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow};
+use bdvr::bd;
+use bdvr::board::{Board, Run, Total};
+use bdvr::claude::{Claude, Question, Reply};
+use bdvr::config;
+use bdvr::engine::{Pause, Queue};
+use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
+use bdvr::journal::Journal;
+use bdvr::report::{self, Report};
+use bdvr::settings::Checks;
+use bdvr::tidy;
+use bdvr::words;
+use jiff::Timestamp;
+
+/// Код выхода очереди, которая ждёт человека.
+pub(crate) const WAITS: u8 = 3;
+
+/// Запись доски: лимиты подписки и когда их узнали.
+pub(crate) const LIMITS: &str = "limits";
+
+/// Запись доски: отпечатки приёмочных проверок задачи на момент запуска её первой сессии.
+pub(crate) fn sealed_note(issue: &str) -> String {
+    format!("sealed {issue}")
+}
+
+/// Запись доски: хуки и настройки git, с которыми согласился человек (`work::git_prints`). Одна на
+/// проект и живёт между запусками: своя у каждой задачи приняла бы за норму то, что подложила
+/// предыдущая.
+pub(crate) const GIT: &str = "git";
+
+/// Сколько событий показывает `bdvr log`.
+pub(crate) const LOG: u32 = 50;
+
+/// Сроки проверок по настройкам, какие они сейчас: для команд мимо очереди.
+pub(crate) fn checks_of(home: &Path, project: &Path) -> Checks {
+    let (files, skipped) = config::layers(home, project);
+    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+    Checks::of(&files)
+}
+
+/// Задача по её номеру, можно коротко.
+pub(crate) fn find(project: &Path, issue: &str) -> Result<String> {
+    let forest = Forest::new(bd::list(project)?);
+    Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
+}
+
+/// Отчёт задачи, если он сдан последней её сессией.
+pub(crate) fn handed_in(board: &Board, issue: &str) -> Result<Option<Report>> {
+    let began = board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| r.issue == issue && !r.side()).map(|r| r.started);
+    let report: Option<Report> = board.note(&report::note(issue))?;
+    Ok(report.filter(|r| began.is_none_or(|at| r.at >= at)))
+}
+
+/// Отложенное в эпике или группе: в наборе его нет, а без этих строк молчание читалось бы как
+/// «всё готово». У всего проекта отложенного бывает много, и оно ему не мешает.
+pub(crate) fn put_off(forest: &Forest, target: &Target) -> Vec<String> {
+    let mut out: Vec<String> = match target {
+        Target::Epic(top) => deferred_epic(forest, top).into_iter().collect(),
+        Target::Group(_) => Vec::new(),
+        Target::Project => return Vec::new(),
+    };
+    for id in forest.put_off(target) {
+        let why = forest.hold(id).map(|h| words::hold(&h)).unwrap_or_default();
+        let title = plain(forest.get(id).map(|x| x.title.as_str()).unwrap_or_default());
+        out.push(format!("‖ {id}  {title}  — {why}"));
+    }
+    out
+}
+
+/// Эпик отложен сам или вместе с тем, в чём лежит: очередь не возьмёт ничего из него.
+pub(crate) fn deferred_epic(forest: &Forest, top: &str) -> Option<String> {
+    let h = forest.hold(top)?;
+    let whose = match &h {
+        Hold::Deferred(whose) => whose,
+        // `bd undefer` вернул бы её без чужой работы: слияние доделывает сама команда.
+        Hold::Merging(..) => return Some(format!("{top}: {}", words::hold(&h))),
+        _ => return None,
+    };
+    let back = whose.as_deref().unwrap_or(top);
+    Some(format!("{top}: {} — очередь не возьмёт из него ничего. Вернуть: bd undefer {back}", words::hold(&h)))
+}
+
+/// Чужой текст для терминала: управляющие знаки могли бы стереть экран или подделать вывод.
+pub(crate) fn plain(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
+/// Сессии задачи или всех задач. Итог обновляется из журнала, если сессия не закончена или разбора
+/// у неё ещё нет.
+pub(crate) fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>> {
+    let runs = || -> Result<Vec<Run>> {
+        let mut all = board.runs(Timestamp::UNIX_EPOCH)?;
+        all.retain(|r| issue.is_none_or(|i| r.issue == i));
+        Ok(all)
+    };
+    // Разбор без токенов, ходов или назначений записан прежней версией.
+    let stale = |r: &&Run| {
+        let s = &r.total.study;
+        !r.side() && (r.ended.is_none() || s.all.tokens == 0 || s.turns.is_empty() || s.purposes.is_empty())
+    };
+    for r in runs()?.iter().filter(stale) {
+        measure(board, claude, &r.session, None)?;
+    }
+    runs()
+}
+
+/// Читает журнал сессии и записывает её итог; журнала нет — прежний итог остаётся.
+pub(crate) fn measure(board: &Board, claude: &Claude, session: &str, ended: Option<Timestamp>) -> Result<Total> {
+    let mut journal = Journal::default();
+    if let Some(full) = claude.full_id(session) {
+        journal.read(&claude.account_dir(), &full);
+    }
+    let total = if journal.calls().is_empty() {
+        board.runs(Timestamp::UNIX_EPOCH)?.into_iter().find(|r| r.session == session).map(|r| r.total)
+    } else {
+        Some(Total::from(&journal))
+    };
+    let total = total.unwrap_or_default();
+    board.measured(session, &total, ended)?;
+    Ok(total)
+}
+
+pub(crate) fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String>) {
+    for p in &q.parked {
+        println!("{}: {}", p.issue, plain(&words::parked(p)));
+    }
+    for j in &q.jobs {
+        let state = if j.stopped { "остановлена" } else { "в работе" };
+        let more = live.get(&j.issue).map(|l| format!(" · {l}")).unwrap_or_default();
+        println!("{}: {state}, сессия {}{more}", j.issue, j.session.as_deref().unwrap_or("—"));
+    }
+    if !q.done.is_empty() {
+        println!("сделано: {}", q.done.join(", "));
+    }
+    match &q.pause {
+        None if running => {}
+        Some(why @ Pause::Budget { .. }) => println!("{}", words::pause(why)),
+        _ if !running && q.moving() => println!("{}. Продолжить: bdvr resume", words::NOBODY),
+        None => println!("{}. Продолжить: bdvr resume", words::NOBODY),
+        Some(why) if q.moving() => println!("новых задач не берёт, начатые доводит: {}", words::pause(why)),
+        Some(why) => println!("очередь стоит: {}", words::pause(why)),
+    }
+}
+
+/// Уборка: скрипт находит места, модель выбирает, задачи ждут человека.
+pub(crate) fn tidy_up(board: &Board, claude: &Claude, say: &dyn Fn(&str)) -> Result<()> {
+    let issues = bd::list(&claude.project)?;
+    let working: Vec<String> = board.queue()?.iter().flat_map(|q| &q.jobs).map(|j| j.issue.clone()).collect();
+    let spots = tidy::fresh(tidy::scan(&claude.project), &issues, &working);
+    let defects = tidy::defects(board)?;
+    if spots.is_empty() && defects.is_empty() {
+        say(words::TIDY_NOTHING);
+        return Ok(());
+    }
+    let mark = format!("{:x}", Timestamp::now().as_nanosecond());
+    let Reply { answer, spend, .. } = claude.ask(&Question {
+        prompt: tidy::prompt(&spots, &defects, &mark),
+        schema: tidy::SCHEMA,
+        model: tidy::MODEL,
+        effort: tidy::EFFORT,
+        stranger: Some((&claude.project, tidy::BUDGET)),
+    })?;
+    board.reviewed("уборка", spend, Timestamp::now())?;
+    say(&format!("уборка: {}", words::amount(&spend)));
+    let chores = tidy::choose(answer.map_err(|e| anyhow!("{e}"))?, &spots, &defects)?;
+    let mut ids = Vec::new();
+    for chore in &chores {
+        let id = bd::found(&claude.project, None, &chore.title, &chore.text)?;
+        bd::label(&claude.project, &id, &format!("{GROUP_PREFIX}{}", tidy::GROUP))?;
+        let used: Vec<_> = chore.defects.iter().map(|i| &defects[*i]).collect();
+        tidy::ruled(board, &used)?;
+        say(&format!("заведена {id}: {}", chore.title));
+        ids.push(id);
+    }
+    say(&if ids.is_empty() { words::TIDY_NONE.to_owned() } else { words::tidied(&ids) });
+    Ok(())
+}

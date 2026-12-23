@@ -145,6 +145,18 @@ pub enum Action {
     Drop {
         issue: String,
     },
+    /// Отложить, как `bd defer`.
+    Defer {
+        issue: String,
+    },
+    /// Вернуть отложенную, как `bd undefer`.
+    Undefer {
+        issue: String,
+    },
+    /// Положить ID в буфер обмена.
+    Copy {
+        issue: String,
+    },
     /// Начать очередь на задаче или эпике, с вопросом перед каждой задачей.
     Run {
         epic: String,
@@ -470,6 +482,8 @@ impl Ui {
             KeyCode::Char('t') => self.group(shot, row?),
             KeyCode::Char('s') if !self.marked.is_empty() => return self.start_marked(shot, confirm),
             KeyCode::Char('s') => return self.start(shot, row?, confirm),
+            KeyCode::Char('b') => return self.defer(shot, &row?, confirm),
+            KeyCode::Char('y') => return self.copy(&row?),
             KeyCode::Char(c) => {
                 let id = task?;
                 let act = match c {
@@ -622,6 +636,37 @@ impl Ui {
         None
     }
 
+    /// Как `start`: первое нажатие спрашивает, второе на той же строке откладывает или возвращает.
+    fn defer(&mut self, shot: &Shot, row: &list::Row, confirm: Option<String>) -> Option<Action> {
+        let Some(id) = named_task(row) else {
+            self.flash = Some(words::DEFER_NOT_A_TASK.into());
+            return None;
+        };
+        match deferral(shot, id) {
+            Ok(back) => {
+                // Вопрос помнит направление: задачу могли отложить, пока человек думал.
+                let asked = format!("{} {id}", if back { "undefer" } else { "defer" });
+                if confirm.as_ref() == Some(&asked) {
+                    let issue = id.to_owned();
+                    return Some(if back { Action::Undefer { issue } } else { Action::Defer { issue } });
+                }
+                self.flash = Some(words::defer_ask(id, back, shot.key("defer")));
+                self.confirm = Some(asked);
+            }
+            Err(e) => self.flash = Some(e),
+        }
+        None
+    }
+
+    fn copy(&mut self, row: &list::Row) -> Option<Action> {
+        match named_task(row) {
+            Some(id) if plain_id(id) => return Some(Action::Copy { issue: id.to_owned() }),
+            Some(_) => self.flash = Some(words::ODD_ID.into()),
+            None => self.flash = Some(words::COPY_NOT_A_TASK.into()),
+        }
+        None
+    }
+
     fn asked(&mut self, act: Asked) -> Option<Action> {
         act.map_err(|e| self.flash = Some(e.into_owned())).ok()
     }
@@ -702,6 +747,37 @@ fn drop_or_return(shot: &Shot, id: &str) -> Asked {
         return Err("эта задача не из этой очереди".into());
     }
     Ok(Action::Drop { issue: id.to_owned() })
+}
+
+/// Задача или эпик строки: не группа, не «Без спеки» и не свёртка.
+fn named_task(row: &list::Row) -> Option<&str> {
+    match row {
+        list::Row::Task { id, .. } => Some(id),
+        list::Row::Spec { id, .. } if !id.is_empty() && group_of(id).is_none() => Some(id),
+        _ => None,
+    }
+}
+
+/// ID приходит из bd и уходит в терминал: управляющим знакам там не место.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c))
+}
+
+/// Вернуть (`true`) или отложить задачу; отказ говорит почему.
+fn deferral(shot: &Shot, id: &str) -> Result<bool, String> {
+    let forest = shot.forest.as_ref().ok_or(NOT_READ)?;
+    let issue = forest.get(id).ok_or_else(|| words::task_missing(id))?;
+    if issue.closed() {
+        Err(words::defer_closed(id))
+    } else if issue.held() {
+        Err(words::defer_merging(id))
+    } else if issue.status == Status::Deferred {
+        Ok(true)
+    } else if shot.queue.as_ref().is_some_and(|q| q.job(id).is_some()) {
+        Err(words::defer_led(id))
+    } else {
+        Ok(false)
+    }
 }
 
 /// Почему задачу нельзя отметить; `None` — можно.
@@ -1484,6 +1560,13 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, row:
     hints.push(hint("closed", if ui.view.closed { "скрыть закрытые" } else { "закрытые" }));
     hints.push(hint("ready", if ui.view.ready { "все" } else { "только готовые" }));
     hints.push(hint("groups", if ui.view.groups { "по спекам" } else { "по группам" }));
+    if let Some(id) = row.and_then(named_task) {
+        let what = |back| if back { "вернуть из отложенных" } else { "отложить" };
+        hints.extend(deferral(shot, id).map(|back| hint("defer", what(back))));
+        if plain_id(id) {
+            hints.push(hint("copy", "скопировать ID"));
+        }
+    }
     hints.extend(["PgUp PgDn текст", "Tab настройки", "q выход"].map(str::to_owned));
     f.render_widget(Line::from(format!(" {}", hints.join(" · "))).dim(), keys);
 }

@@ -453,6 +453,36 @@ pub fn mark_closed(id: &str) -> String {
 /// Пробел или группа на строке, за которой нет задачи.
 pub const MARK_NOT_A_TASK: &str = "отмечают задачи: выберите строку задачи";
 
+pub const DEFER_NOT_A_TASK: &str = "откладывают задачу или эпик: выберите их строку";
+pub const COPY_NOT_A_TASK: &str = "копировать нечего: выберите задачу или эпик";
+pub const ODD_ID: &str = "в ID задачи есть посторонние знаки: не копируется";
+
+pub fn defer_closed(id: &str) -> String {
+    format!("{id} закрыта: откладывать нечего")
+}
+
+pub fn defer_merging(id: &str) -> String {
+    format!("{id} спрятана на время bdvr merge: вернётся сама")
+}
+
+pub fn defer_led(id: &str) -> String {
+    format!("{id} сейчас ведёт очередь: такую не откладывают")
+}
+
+pub fn defer_ask(id: &str, back: bool, yes: char) -> String {
+    let what =
+        if back { format!("Вернуть {id} из отложенных") } else { format!("Отложить {id}") };
+    format!("{what}? {yes} — да, другая клавиша — нет")
+}
+
+pub fn deferred(id: &str, back: bool) -> String {
+    format!("{id}: {}", if back { "возвращена из отложенных" } else { "отложена" })
+}
+
+pub fn copied(id: &str) -> String {
+    format!("скопировано: {id}")
+}
+
 pub fn marked(count: usize) -> String {
     format!("отмечено: {count}")
 }
@@ -2227,6 +2257,8 @@ pub fn setting_help(key: &str) -> &'static str {
         "keys.groups" => "вид по группам или по спекам, в списке задач",
         "keys.group" => "записать отмеченные или выбранную задачу в группу, в списке задач",
         "keys.start" => "начать очередь на отмеченных задачах или на выбранной строке",
+        "keys.defer" => "отложить задачу или эпик, отложенную вернуть, в списке задач",
+        "keys.copy" => "скопировать ID задачи, в списке задач",
         _ => "",
     }
 }
@@ -2293,6 +2325,8 @@ pub fn setting_title(key: &str) -> &'static str {
         "keys.groups" => "Вид по группам",
         "keys.group" => "Записать в группу",
         "keys.start" => "Начать очередь",
+        "keys.defer" => "Отложить или вернуть",
+        "keys.copy" => "Скопировать ID",
         _ => "",
     }
 }

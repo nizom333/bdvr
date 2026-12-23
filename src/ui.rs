@@ -18,7 +18,7 @@ use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::settings::{self, Value};
 use bdvr::tab;
-use bdvr::{accept, bd, config, proc, words, work};
+use bdvr::{accept, bd, clip, config, proc, words, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
@@ -285,6 +285,20 @@ impl App {
                 Ok(refused.map_or_else(|| "очередь идёт в фоне".into(), |(_, said)| said))
             }
             Action::Drop { issue } => Ok(format!("{issue}: {}", drop_task(&self.board, &issue)?)),
+            Action::Defer { issue } => {
+                bd::defer(&self.project, &issue)?;
+                self.reread();
+                Ok(words::deferred(&issue, false))
+            }
+            Action::Undefer { issue } => {
+                bd::undefer(&self.project, &issue)?;
+                self.reread();
+                Ok(words::deferred(&issue, true))
+            }
+            Action::Copy { issue } => {
+                clip::copy(std::process::Command::new("pbcopy"), &issue, &mut stdout())?;
+                Ok(words::copied(&issue))
+            }
             Action::Open { session } if see(&self.shot).opens_tab() => self.open_tab(&session),
             Action::Open { session } => self.open(&session, terminal),
             Action::Run { epic } => self.start("--epic", &epic),
@@ -317,6 +331,14 @@ impl App {
         let mut s = see(&self.shot);
         (s.files, s.skipped) = (files, skipped);
         Ok(said)
+    }
+
+    /// Сразу перечитывает задачи, чтобы изменённая не стояла в списке по-старому. Не вышло —
+    /// их прочитает поток задач: само изменение уже сделано.
+    fn reread(&self) {
+        if let Some(all) = heard(&self.shot, "bd", bd::list(&self.project)) {
+            see(&self.shot).forest = Some(Forest::new(all));
+        }
     }
 
     /// Сообщает потоку задач, чьи комментарии нужны.

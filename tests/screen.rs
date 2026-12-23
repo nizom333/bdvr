@@ -1152,3 +1152,70 @@ fn a_group_is_written_from_the_marked_or_the_chosen_tasks() {
     ui.paste("ui\n");
     assert_eq!(key(&mut ui, &shot, KeyCode::Enter), group("ui", &["a", "b"]));
 }
+
+#[test]
+fn a_task_or_an_epic_is_deferred_after_a_question_and_a_deferred_one_is_returned() {
+    let shot = project();
+    let mut ui = on("p-1.1");
+    assert_eq!(press(&mut ui, &shot, 'b'), None);
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("Отложить p-1.1? b — да")), "{:?}", ui.flash);
+    assert_eq!(press(&mut ui, &shot, 'b'), Some(Action::Defer { issue: "p-1.1".into() }));
+    // Другая клавиша снимает вопрос; русская раскладка называет ту же клавишу.
+    for c in ['b', 'z', 'z'] {
+        assert_eq!(press(&mut ui, &shot, c), None);
+    }
+    assert_eq!(press(&mut ui, &shot, 'и'), None, "спрашивает заново");
+    assert_eq!(press(&mut ui, &shot, 'и'), Some(Action::Defer { issue: "p-1.1".into() }));
+    // Эпик — и открытый, и отложенный.
+    let mut ui = on("p-1");
+    press(&mut ui, &shot, 'b');
+    assert_eq!(press(&mut ui, &shot, 'b'), Some(Action::Defer { issue: "p-1".into() }));
+    let mut ui = on("p-2");
+    press(&mut ui, &shot, 'b');
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("Вернуть p-2 из отложенных?")), "{:?}", ui.flash);
+    assert_eq!(press(&mut ui, &shot, 'b'), Some(Action::Undefer { issue: "p-2".into() }));
+    assert!(seen_at(&shot, &mut on("p-1.1"), 220, 40).contains("b отложить"));
+    assert!(seen_at(&shot, &mut on("p-2"), 220, 40).contains("b вернуть из отложенных"));
+}
+
+#[test]
+fn a_led_a_closed_and_a_task_hidden_by_merge_are_not_deferred_and_the_reason_is_named() {
+    let mut shot = shot();
+    let all = json!([
+        json!({"id": "a", "title": "Задача a", "status": "in_progress", "created_at": t(0)}),
+        json!({"id": "g", "title": "Задача g", "status": "closed", "created_at": t(0)}),
+        json!({"id": "m", "title": "Задача m", "status": "deferred", "labels": ["merging:a"], "created_at": t(0)}),
+    ]);
+    shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    for (id, why) in [("a", "ведёт очередь"), ("g", "закрыта"), ("m", "bdvr merge")] {
+        let mut ui = on(id);
+        ui.view.closed = true;
+        for _ in 0..2 {
+            assert_eq!(press(&mut ui, &shot, 'b'), None, "{id}");
+            assert!(ui.flash.as_deref().is_some_and(|f| f.contains(why)), "{id}: {:?}", ui.flash);
+        }
+    }
+    // Очередь остановила сессию, но задачу не отпустила.
+    shot.queue.as_mut().unwrap().jobs[0].stopped = true;
+    let mut ui = on("a");
+    press(&mut ui, &shot, 'b');
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("ведёт очередь")), "{:?}", ui.flash);
+    // Строка «Без спеки» — не задача.
+    let mut ui = on("");
+    assert_eq!(press(&mut ui, &shot, 'b'), None);
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("задачу или эпик")), "{:?}", ui.flash);
+}
+
+#[test]
+fn the_id_of_the_chosen_task_is_copied_and_control_characters_are_refused() {
+    let mut shot = project();
+    assert_eq!(press(&mut on("p-1.1"), &shot, 'y'), Some(Action::Copy { issue: "p-1.1".into() }));
+    assert_eq!(press(&mut on("p-1"), &shot, 'н'), Some(Action::Copy { issue: "p-1".into() }));
+    assert!(seen_at(&shot, &mut on("p-1.1"), 220, 40).contains("y скопировать ID"));
+    let bad = json!([{"id": "x\u{1b}]0;y\u{7}", "title": "Злая", "status": "open", "created_at": t(0)}]);
+    shot.forest = Some(Forest::new(serde_json::from_value(bad).unwrap()));
+    let mut ui = on("x\u{1b}]0;y\u{7}");
+    assert_eq!(press(&mut ui, &shot, 'y'), None);
+    let said = ui.flash.unwrap_or_default();
+    assert!(said.contains("не копируется") && !said.chars().any(char::is_control), "{said:?}");
+}

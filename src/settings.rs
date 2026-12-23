@@ -547,6 +547,20 @@ pub const TABLE: &[Entry] = &[
         default: Value::Text(Cow::Borrowed("s")),
         only_stronger: false,
     },
+    Entry {
+        key: "keys.defer",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("b")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.copy",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("y")),
+        only_stronger: false,
+    },
 ];
 
 /// Настройка по ключу; отказ называет все ключи.

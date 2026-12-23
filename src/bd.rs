@@ -180,6 +180,10 @@ pub fn defer(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["defer", issue]).map(drop)
 }
 
+pub fn undefer(project: &Path, issue: &str) -> Result<()> {
+    bd(project, &["undefer", issue]).map(drop)
+}
+
 /// Меняет статус вместе с метками одной командой: сбой не оставит одно без другого.
 pub fn mark(project: &Path, issue: &str, status: &str, flag: &str, labels: &[String]) -> Result<()> {
     let mut args = vec!["update", issue, "--status", status];

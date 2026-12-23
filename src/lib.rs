@@ -11,6 +11,7 @@ pub mod bench;
 pub mod board;
 pub mod check;
 pub mod claude;
+pub mod clip;
 pub mod config;
 pub mod digest;
 pub mod dock;

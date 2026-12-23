@@ -23,10 +23,12 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         .map(|name| format!("review.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
+    let session = ["compact", "mcp", "keep_plugins"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "open"].map(|name| format!("ui.{name}"));
     let own = "pause answer open retry check drop search closed ready groups group start defer copy";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
-    let keys: Vec<_> = keys.into_iter().chain(by_level).chain(other).chain(checks).chain(ui).chain(own).collect();
+    let keys: Vec<_> =
+        keys.into_iter().chain(by_level).chain(other).chain(checks).chain(session).chain(ui).chain(own).collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
@@ -356,4 +358,26 @@ fn a_project_file_can_only_turn_accepting_changes_off() {
     assert_eq!(value(key, &layers), (Value::Bool(true), Origin::Project));
     let flag = Layer::flags([(key, Value::Bool(true))]);
     assert_eq!(value(key, &[flag]), (Value::Bool(true), Origin::Flag));
+}
+
+/// Что получает сессия на старте: `session.*`.
+#[test]
+fn session_keys_take_only_offered_values() {
+    let compact = settings::find("session.compact").unwrap();
+    assert_eq!(compact.options(), ["150000", "200000", "300000", "auto"]);
+    assert!(compact.parse("100000").is_err() && compact.parse("off").is_err());
+    let keep = settings::find("session.keep_plugins").unwrap();
+    for bad in ["", " , ", "a b", "-x,--bare"] {
+        assert!(keep.parse(bad).is_err(), "{bad:?}");
+    }
+    let (file, skipped) = settings::layer(
+        Origin::Project,
+        r#"{"session":{"mcp":true,"compact":"auto","keep_plugins":" figma , lsp@market ,figma"}}"#,
+    );
+    assert_eq!(skipped, Vec::<String>::new());
+    let session = settings::Session::of(&[file]);
+    assert_eq!((session.compact.as_str(), session.mcp), ("auto", true));
+    assert_eq!(session.keep_plugins, ["figma", "lsp@market"]);
+    let plain = settings::Session::of(&[]);
+    assert_eq!((plain.compact.as_str(), plain.mcp, plain.keep_plugins.len()), ("200000", false, 0));
 }

@@ -21,6 +21,8 @@ use crate::model::Issue;
 use crate::pace::{self, Limits};
 use crate::price;
 use crate::proc::{self, Cmd};
+use crate::rules;
+use crate::settings::Session;
 use crate::stop;
 use crate::words;
 use crate::{accept, light, rate};
@@ -43,9 +45,6 @@ pub const COMMAND_MARK: &str = "shell-snapshots";
 /// `--strict-mcp-config` и `--tools`. Сессии задачи она не нужна: всё о задаче — в bd.
 /// <https://code.claude.com/docs/en/memory.md>
 pub const NO_MEMORY: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
-
-/// С какого размера сессия сжимает контекст. Меньше — не дешевле: после сжатия он пишется заново.
-const COMPACT_AT: &str = "200000";
 
 /// Сколько ждать, пока остановленная сессия закончится.
 const STOP_TIME: Duration = Duration::from_secs(20);
@@ -163,6 +162,8 @@ pub struct Claude {
     pub in_place: bool,
     /// Папка доски для отметок о конце хода; `None` — сессии этот `Claude` не запускает.
     pub marks: Option<PathBuf>,
+    /// Настройки `session.*`.
+    pub session: Session,
 }
 
 /// `claude agents --json` ответил `null` или ничем: это не пустой список, а никакой.
@@ -235,7 +236,14 @@ impl Claude {
         let mut args: Vec<String> = vec!["--bg".into(), "-n".into(), session_name(&is.id, &is.title)];
         args.extend(["--append-system-prompt".into(), rule.to_owned()]);
         // У каждой сессии были бы свои процессы MCP-серверов человека и их описания в контексте.
-        args.extend(["--strict-mcp-config".into(), "--no-chrome".into(), light::tools(&self.project, prompt).into()]);
+        args.push("--strict-mcp-config".into());
+        // Только серверы проекта: без `--strict-mcp-config` пришли бы и все личные.
+        let servers = self.project.join(".mcp.json");
+        if self.session.mcp && servers.is_file() {
+            args.extend(["--mcp-config".into(), servers.display().to_string()]);
+        }
+        let tools = light::tools(&self.account_dir(), &self.project, prompt, &self.session.keep_plugins);
+        args.extend(["--no-chrome".into(), tools.into()]);
         // Окружения запуска сессии мало: его ей заменяет служба Claude Code своим. Лишнее
         // перекрываем пустым — убрать переменную настройки не умеют.
         let added = environ::added(&self.project);
@@ -254,17 +262,9 @@ impl Claude {
             Some(board) => Some(stop::command(&std::env::current_exe().context("не найти саму программу")?, board)),
             None => None,
         };
-        let settings = light::settings(
-            &self.account_dir(),
-            &self.project,
-            prompt,
-            self.in_place,
-            &accept::root(&self.home),
-            &env,
-            stop.as_deref(),
-        )?;
+        let settings = light::settings(self, prompt, &accept::root(&self.home), &env, stop.as_deref())?;
         args.extend(["--settings".into(), settings]);
-        args.extend(["--autocompact".into(), COMPACT_AT.into()]);
+        args.extend(["--autocompact".into(), self.session.compact.clone()]);
         if let Some(model) = model {
             check_text(model)?;
             args.extend(["--model".into(), model.to_owned()]);
@@ -464,6 +464,35 @@ impl Claude {
         Ok(Tried { spend: a.spend(t.model), requests: a.num_turns })
     }
 
+    /// Сколько токенов в начале сессии очереди: один запрос короткой сессии с теми же флагами.
+    /// Второе — его цена в долларах.
+    ///
+    /// Инструмент, который модель успеет позвать, не выполнится: его отклоняет хук, а на начало
+    /// контекста хук не влияет [замер 24.12.2026, 2.1.357: с `--max-turns 1` расход — один запрос].
+    pub fn start_size(&self, model: &str) -> Result<(u64, f64)> {
+        let is = Issue { id: "measure".into(), title: "замер старта".into(), ..Issue::default() };
+        let rule = rules::session(&self.project, Some("measure-integration"), crate::settings::CAP);
+        let prompt = "/bdvr-implement measure: это замер старта, ничего не делай и ответь OK";
+        let mut cmd = self.launch_cmd(&is, prompt, &rule, Some(model), Some("low"), None)?;
+        let head = ["-p", "--output-format", "json", "--no-session-persistence", "--max-budget-usd", "1"];
+        cmd.args.splice(..3, head.into_iter().chain(["--max-turns", "1"]).map(String::from));
+        let at = cmd.args.iter().position(|a| a == "--settings").context("нет настроек сессии")? + 1;
+        let mut settings: Value = serde_json::from_str(&cmd.args[at])?;
+        settings["hooks"]["PreToolUse"] = serde_json::json!([{"hooks": [{"type": "command", "command": "exit 2"}]}]);
+        cmd.args[at] = settings.to_string();
+        self.hand_over_added(&mut cmd)?;
+        cmd.timeout = ASK_TIME;
+        let a = Answer::parse(&proc::output(&cmd)?)?;
+        // Оба отказа — после первого запроса: его расход уже посчитан.
+        let stopped = ["error_max_turns", "error_max_budget_usd"].contains(&a.subtype.as_str());
+        let tokens = a.usage.input_tokens + a.usage.cache_creation_input_tokens + a.usage.cache_read_input_tokens;
+        if tokens == 0 || a.is_error && !stopped {
+            let why = a.result.filter(|r| !r.trim().is_empty()).or(a.errors.into_iter().next());
+            bail!("замер не удался: {}", why.unwrap_or(a.subtype));
+        }
+        Ok((tokens, a.total_cost_usd))
+    }
+
     /// Спрашивает модель о проекте, давая только читать.
     pub fn ask(&self, q: &Question) -> Result<Reply> {
         let mut cmd = self.quick(&["--effort", q.effort, "--tools", "Read,Grep,Glob", "--json-schema", q.schema]);
@@ -637,6 +666,7 @@ mod tests {
             project: "/nowhere/project".into(),
             in_place: false,
             marks: None,
+            session: Session::default(),
         };
         let is = Issue { id: "shop-1".into(), title: "Оплата".into(), ..Issue::default() };
         let longest = |prompt: &str| {
@@ -648,6 +678,47 @@ mod tests {
         assert_eq!(longest("/bdvr-implement shop-1"), "250000");
         // В сессии очереди переменная уже стоит, и чужой команде её перекрывают пустой.
         assert_ne!(longest("/nobody shop-1"), "250000", "чужая команда может ждать дольше");
+    }
+
+    #[test]
+    fn session_settings_reach_the_launch_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let (account, project) = (dir.path().join("account"), dir.path().join("project"));
+        fs::create_dir_all(&account).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        // Без своего скилла команда чужая, и плагины не трогаются.
+        fs::create_dir_all(account.join("skills/bdvr-implement")).unwrap();
+        fs::write(account.join("skills/bdvr-implement/SKILL.md"), "x").unwrap();
+        fs::write(account.join("settings.json"), r#"{"enabledPlugins":{"figma@m":true,"other@m":true}}"#).unwrap();
+        let mut claude = Claude {
+            account: Some(account),
+            home: dir.path().into(),
+            project: project.clone(),
+            in_place: false,
+            marks: None,
+            session: Session::default(),
+        };
+        let is = Issue { id: "shop-1".into(), title: "Оплата".into(), ..Issue::default() };
+        let launch = |claude: &Claude| {
+            let args = claude.launch_cmd(&is, "/bdvr-implement shop-1", "rule", None, None, None).unwrap().args;
+            let after = |flag: &str| args.iter().position(|a| a == flag).map(|at| args[at + 1].clone());
+            let settings: Value = serde_json::from_str(&after("--settings").unwrap()).unwrap();
+            (after("--autocompact"), after("--mcp-config"), args.clone(), settings["enabledPlugins"].clone())
+        };
+        let (compact, mcp, args, plugins) = launch(&claude);
+        assert_eq!((compact.as_deref(), mcp), (Some("200000"), None));
+        assert!(args.iter().any(|a| a == "--tools=Bash,Read,Edit,Write"));
+        assert_eq!(plugins["figma@m"], false);
+
+        claude.session = Session { compact: "auto".into(), mcp: true, keep_plugins: vec!["figma".into()] };
+        assert_eq!(launch(&claude).1, None, "без .mcp.json подключать нечего");
+        fs::write(project.join(".mcp.json"), "{}").unwrap();
+        let (compact, mcp, args, plugins) = launch(&claude);
+        assert_eq!(compact.as_deref(), Some("auto"));
+        assert_eq!(mcp, Some(project.join(".mcp.json").display().to_string()));
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"), "чужие серверы человека не берутся");
+        assert!(args.iter().any(|a| a == "--tools=Bash,Read,Edit,Write,Skill"), "скиллы плагина надо чем вызвать");
+        assert!(plugins.get("figma@m").is_none() && plugins["other@m"] == false, "{plugins}");
     }
 
     #[test]

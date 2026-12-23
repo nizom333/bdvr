@@ -14,6 +14,8 @@ use crate::app::{
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use std::collections::BTreeMap;
+
 use bdvr::accept::Prints;
 use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Delay, Demand, Run, Sum};
@@ -38,7 +40,7 @@ use bdvr::report::{self};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::security::Reviews;
 use bdvr::sessions;
-use bdvr::settings::{self, Origin, Value};
+use bdvr::settings::{self, Origin, Section, Session, Value};
 use bdvr::setup;
 use bdvr::spans::{self, Mark, Sleep};
 use bdvr::split;
@@ -93,8 +95,80 @@ pub(crate) fn import_bdv(home: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Запись на доске о замерах старта.
+const MEASURED: &str = "measure";
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Measured {
+    default: Option<u64>,
+    /// Ключ → значение, с которым мерили, и токены.
+    changed: BTreeMap<String, (String, u64)>,
+}
+
+/// Ключи, от которых зависит начало сессии, отдельно от умолчаний: потолок сжатия на него не влияет.
+fn on_start(session: &Session) -> [(&'static str, Session); 2] {
+    let usual = Session::default();
+    [
+        ("session.mcp", Session { mcp: session.mcp, ..usual.clone() }),
+        ("session.keep_plugins", Session { keep_plugins: session.keep_plugins.clone(), ..usual }),
+    ]
+}
+
+fn value_of(key: &str, layers: &[settings::Layer]) -> Result<String> {
+    let entry = settings::find(key).map_err(|why| anyhow!(why))?;
+    Ok(words::shown(&settings::resolve(entry, layers).0))
+}
+
+/// `bdvr config measure`: по одной короткой сессии на умолчания и на каждый изменённый ключ.
+fn measure(home: &Path, root: &Path, project: &Path) -> Result<()> {
+    let (layers, skipped) = config::layers(home, project);
+    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+    let model = value_of("models.medium", &layers)?;
+    let run = |what: &str, session: Session| -> Result<u64> {
+        let account = claude::account_from_env(home);
+        let claude = Claude {
+            account,
+            home: home.to_owned(),
+            project: project.to_owned(),
+            in_place: false,
+            marks: None,
+            session,
+        };
+        let (tokens, dollars) = claude.start_size(&model)?;
+        println!("{}", words::measured(what, tokens, dollars));
+        Ok(tokens)
+    };
+    let mut measured =
+        Measured { default: Some(run("умолчания", Session::default())?), changed: BTreeMap::new() };
+    for (key, session) in on_start(&Session::of(&layers)) {
+        if session != Session::default() {
+            let value = value_of(key, &layers)?;
+            let tokens = run(&format!("{key} {value}"), session)?;
+            measured.changed.insert(key.to_owned(), (value, tokens));
+        }
+    }
+    Board::open(root, project)?.put(MEASURED, &measured)
+}
+
+/// Строка о цене ключа `session.*` на старте сессии.
+fn start_cost(measured: &Measured, entry: &settings::Entry, value: &Value) -> String {
+    let current = if entry.key == "session.compact" || *value == entry.default {
+        measured.default
+    } else {
+        let saved = measured.changed.get(entry.key).filter(|(with, _)| *with == words::shown(value));
+        saved.map(|(_, tokens)| *tokens)
+    };
+    words::start_cost(measured.default, current, entry.key)
+}
+
 /// `bdvr config`: показать настройки или поменять одну в файле человека.
-pub(crate) fn config_cmd(home: &Path, project: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()> {
+pub(crate) fn config_cmd(
+    home: &Path,
+    root: &Path,
+    project: &Path,
+    key: Option<&str>,
+    op: Option<ConfigOp>,
+) -> Result<()> {
     let found = |key: &str| settings::find(key).map_err(|why| anyhow!(why));
     let save = |entry, value: Option<Value>, shared: bool| {
         let (files, _) = config::layers(home, project);
@@ -116,6 +190,7 @@ pub(crate) fn config_cmd(home: &Path, project: &Path, key: Option<&str>, op: Opt
             Some(entry)
         }
         Some(ConfigOp::Import) => return import_bdv(home),
+        Some(ConfigOp::Measure) => return measure(home, root, project),
         None => None,
     };
     let one = match changed {
@@ -124,9 +199,18 @@ pub(crate) fn config_cmd(home: &Path, project: &Path, key: Option<&str>, op: Opt
     };
     let (layers, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
-    let line = |entry| {
+    // Без доски замера не было, а заводить её ради показа незачем.
+    let measured: Measured = match Board::place(root, project).exists() {
+        true => Board::open(root, project)?.note(MEASURED)?.unwrap_or_default(),
+        false => Measured::default(),
+    };
+    let line = |entry: &settings::Entry| {
         let (value, origin) = settings::resolve(entry, &layers);
-        words::setting(entry, &value, origin)
+        let line = words::setting(entry, &value, origin);
+        match entry.section {
+            Section::Session => format!("{line}\n{}", start_cost(&measured, entry, &value)),
+            _ => line,
+        }
     };
     match one {
         Some(entry) => println!("{}", line(entry)),
@@ -660,7 +744,8 @@ pub(crate) fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: 
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let started = runs.into_iter().filter(|r| !r.side()).map(|r| (r.session, r.issue)).collect();
     let account = claude::account_from_env(home);
-    let claude = Claude { account, home: home.to_owned(), project, in_place: false, marks: None };
+    let claude =
+        Claude { account, home: home.to_owned(), project, in_place: false, marks: None, session: Default::default() };
     let known = sessions::Known { issues: &issues, queue: queue.as_ref(), started, marks: board.dir() };
     // Не прочитались комментарии — о вопросе не знаем: сессия остаётся «закончила».
     let asked = |id: &str| matches!(bd::question(&claude.project, id), Ok(Some(_)));
@@ -1033,7 +1118,8 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> 
     let queue = board.queue()?;
     let running = board.running();
     let account = claude::account_from_env(home);
-    let claude = Claude { account, home: home.to_owned(), project, in_place: false, marks: None };
+    let claude =
+        Claude { account, home: home.to_owned(), project, in_place: false, marks: None, session: Default::default() };
     // Слова задач вне очереди от сессий не зависят: без задач в ней Claude Code не зовём.
     let busy = queue.as_ref().is_some_and(|q| !q.jobs.is_empty() || !q.parked.is_empty());
     let agents = if busy {
@@ -1110,7 +1196,14 @@ pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> 
                 println!("{}", words::OUTDATED);
             }
             let account = claude::account_from_env(home);
-            let claude = Claude { account, home: home.to_path_buf(), project, in_place: false, marks: None };
+            let claude = Claude {
+                account,
+                home: home.to_path_buf(),
+                project,
+                in_place: false,
+                marks: None,
+                session: Default::default(),
+            };
             show_queue(&q, board.running(), &live(&board, &claude, &q)?);
             delayed.iter().for_each(|d| println!("{}", words::delay(d)));
             show_limits(&board)?;
@@ -1145,7 +1238,14 @@ pub(crate) fn spend(root: &Path, home: &Path, project: PathBuf, issue: Option<St
     let id = issue.map(|i| find(&project, &i)).transpose()?;
     let board = Board::open(root, &project)?;
     let account = claude::account_from_env(home);
-    let claude = Claude { account, home: home.to_path_buf(), project, in_place: false, marks: None };
+    let claude = Claude {
+        account,
+        home: home.to_path_buf(),
+        project,
+        in_place: false,
+        marks: None,
+        session: Default::default(),
+    };
     match id {
         _ if json => {
             let runs = spent(&board, &claude, id.as_deref())?;
@@ -1192,8 +1292,14 @@ pub(crate) fn bench(
 ) -> Result<ExitCode> {
     let board = Board::open(root, project)?;
     let account = claude::account_from_env(home);
-    let claude =
-        Claude { account, home: home.to_path_buf(), project: project.to_path_buf(), in_place: true, marks: None };
+    let claude = Claude {
+        account,
+        home: home.to_path_buf(),
+        project: project.to_path_buf(),
+        in_place: true,
+        marks: None,
+        session: Session::of(&config::layers(home, project).0),
+    };
     let bench = Bench::open(&claude, board.dir(), &set)?;
     if !add.is_empty() {
         return bench_add(&bench, &board, &accept::root(home), &add);
@@ -1251,7 +1357,14 @@ pub(crate) fn tidy_dry_run(project: &Path) -> Result<()> {
 pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
     let board = Board::open(root, &project)?;
     let account = claude::account_from_env(home);
-    let claude = Claude { account, home: home.to_path_buf(), project, in_place: false, marks: None };
+    let claude = Claude {
+        account,
+        home: home.to_path_buf(),
+        project,
+        in_place: false,
+        marks: None,
+        session: Default::default(),
+    };
     tidy_up(&board, &claude, &|text| println!("{}", plain(text)))?;
 
     Ok(())

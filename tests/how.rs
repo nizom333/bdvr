@@ -178,3 +178,14 @@ fn resume_takes_the_new_word_about_accepting_changes() {
     assert!(!how.accept_changes);
     assert_eq!(said, ["настройка queue.accept_changes: было да, стало нет"]);
 }
+
+#[test]
+fn the_session_settings_go_with_the_queue_and_resume_reads_them_again() {
+    let set = r#"{"session":{"compact":"300000","mcp":true,"keep_plugins":"figma,lsp"}}"#;
+    let mut how = How::new(flags(&[]), file(set));
+    assert_eq!((how.session.compact.as_str(), how.session.mcp), ("300000", true));
+    assert_eq!(how.session.keep_plugins, ["figma", "lsp"]);
+    let said = how.revise(None, &[]);
+    assert_eq!(how.session, settings::Session::default());
+    assert!(said.contains(&"настройка session.keep_plugins: было figma,lsp, стало —".to_owned()), "{said:?}");
+}

@@ -933,3 +933,34 @@ fn a_third_bug_in_one_file_points_at_the_cause() {
     let out = text(&s.run(&["bug", "Ошибка в pay.py"]));
     assert!(out.contains("pay.py") && out.contains("shop-1, shop-2, shop-9") && out.contains("причину"), "{out}");
 }
+
+#[test]
+fn config_measure_tells_what_the_session_keys_cost() {
+    let s = Stand::new("measure");
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    // Строка под ключом.
+    let cost = |key: &str| {
+        let all = ok(&["config", key]);
+        all.lines().nth(1).unwrap_or_default().trim().to_owned()
+    };
+    let sessions = || fs::read_to_string(s.root.join("measured")).map_or(0, |t| t.lines().count());
+    assert_eq!(cost("session.mcp"), "старт сессии: не замерено");
+    ok(&["config", "measure"]);
+    assert_eq!(sessions(), 1, "всё по умолчанию — одна сессия");
+    assert_eq!(cost("session.mcp"), "старт сессии, токены: с умолчанием 1002, сейчас 1002");
+    s.file("project/.mcp.json", "{}");
+    ok(&["config", "set", "session.mcp", "да"]);
+    ok(&["config", "set", "session.compact", "300000"]);
+    assert_eq!(cost("session.mcp"), "старт сессии, токены: с умолчанием 1002, сейчас не замерено");
+    ok(&["config", "measure"]);
+    assert_eq!(sessions(), 3, "умолчание и изменённый ключ; потолок сжатия на старт не влияет");
+    assert_eq!(cost("session.mcp"), "старт сессии, токены: с умолчанием 1002, сейчас 1502");
+    let same = "старт сессии, токены: с умолчанием 1002, сейчас 1002 (от этого ключа не зависит)";
+    assert_eq!(cost("session.compact"), same);
+    assert_eq!(cost("session.keep_plugins"), "старт сессии, токены: с умолчанием 1002, сейчас 1002");
+    assert!(!ok(&["config", "queue.cap"]).contains("старт сессии"));
+}

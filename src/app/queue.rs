@@ -811,6 +811,7 @@ impl Real {
                 project: project.to_owned(),
                 in_place: how.no_branch,
                 marks: Some(board.dir().to_owned()),
+                session: how.session.clone(),
             },
             board,
             target: target.clone(),

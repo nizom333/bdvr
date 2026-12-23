@@ -8,7 +8,9 @@ use std::process::{self, ExitCode, Stdio};
 
 use std::sync::Arc;
 
-use crate::app::{GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, show_queue, spent, tidy_up};
+use crate::app::{
+    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, queue_line, show_queue, spent, tidy_up,
+};
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
 use anyhow::{Context, Result, anyhow, ensure};
 use bdvr::accept::Prints;
@@ -889,6 +891,54 @@ fn end_of(path: &Path) -> Result<String> {
         0 => text,
         _ => text.split_once('\n').map_or_else(String::new, |(_, rest)| rest.to_owned()),
     })
+}
+
+/// Незакрытые задачи проекта по разделам экрана: печатает раз и выходит. Очередь не нужна.
+pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> Result<()> {
+    let project = work::main_folder(project);
+    let board = Board::open(root, &project)?;
+    let forest = Forest::new(bd::list(&project)?);
+    let queue = board.queue()?;
+    let running = board.running();
+    let account = claude::account_from_env(home);
+    let claude = Claude { account, home: home.to_owned(), project, in_place: false, marks: None };
+    // Слова задач вне очереди от сессий не зависят: без задач в ней Claude Code не зовём.
+    let busy = queue.as_ref().is_some_and(|q| !q.jobs.is_empty() || !q.parked.is_empty());
+    let agents = if busy {
+        claude.agents().unwrap_or_else(|e| {
+            eprintln!("bdvr: сессии не прочитались: {}", plain(&format!("{e:#}")));
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    let journals = claude.journals(queue.as_ref(), &mut HashMap::new());
+    let delays = if running { board.delays()? } else { Vec::new() };
+    let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
+    let known = bdvr::list::Known {
+        queue: queue.as_ref(),
+        agents: &agents,
+        journals: &journals,
+        delays: &delays,
+        sleeps: &sleeps,
+        now: Timestamp::now(),
+    };
+    if let Some(line) = queue.as_ref().and_then(|q| queue_line(q, running)) {
+        println!("{line}\n");
+    }
+    let lines = bdvr::list::flat(&forest, &known);
+    // Управляющие знаки и переносы из чужого текста не должны ломать строку задачи.
+    let one_line = |text: &str| plain(&text.replace(['\n', '\t'], " "));
+    let lines: Vec<_> = lines
+        .into_iter()
+        .map(|mut l| {
+            (l.id, l.title, l.words) = (one_line(&l.id), one_line(&l.title), one_line(&l.words));
+            l.waits_for = l.waits_for.iter().map(|b| one_line(b)).collect();
+            l
+        })
+        .collect();
+    println!("{}", words::listing(&lines, deferred));
+    Ok(())
 }
 
 pub(crate) fn next(project: &Path, target: TargetArgs) -> Result<()> {

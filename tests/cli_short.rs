@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bdvr::board::Board;
-use bdvr::engine::Queue;
+use bdvr::engine::{Parked, Queue, Why, Words};
 use bdvr::forest::Target;
 use jiff::Timestamp;
 
@@ -659,4 +659,102 @@ fn merge_moves_acceptance_checks_to_the_main_task() {
     );
     let again = text(&s.run(&["merge", "shop-1", "shop-2"]));
     assert!(again.contains("всё уже объединено"), "{again}");
+}
+
+#[test]
+fn list_prints_the_unfinished_tasks_by_state() {
+    let s = Stand::new("list_no_queue");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Ключи","labels":["ready-for-human"]},
+{"id":"shop-2","status":"in_progress","title":"Домен","labels":["ready-for-human"]},
+{"id":"shop-3","status":"in_progress","title":"Страница\u001b[2J\nоплаты","priority":1},
+{"id":"shop-4","status":"open","title":"Отчёт"},
+{"id":"shop-5","status":"open","title":"Выгрузка",
+ "dependencies":[{"issue_id":"shop-5","depends_on_id":"shop-4","type":"blocks"},
+ {"issue_id":"shop-5","depends_on_id":"shop-1","type":"blocks"}]},
+{"id":"shop-6","status":"deferred","title":"Потом"},
+{"id":"shop-7","status":"closed","title":"Готовое"},
+{"id":"shop-8","status":"deferred","title":"Слить","labels":["merging:shop-9"]}]"#,
+    );
+    let out = s.run(&["list"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let merging = "  shop-8  P0  Слить — ";
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (start, rest) = said.split_once(merging).unwrap_or_else(|| panic!("{said}"));
+    let (why, end) = rest.split_once('\n').unwrap();
+    assert!(why.ends_with("bdvr merge shop-8 shop-9"), "{said}");
+    assert_eq!(
+        format!("{start}{merging}…\n{end}"),
+        "Нужно от вас (2)
+  shop-1  P0  Ключи — сделайте сами и закройте
+  shop-2  P0  Домен — делаете вы
+
+В работе (1). Есть ли у них сессия: bdvr status --sessions
+  shop-3  P1  Страница[2J оплаты — не из этой очереди
+
+Можно начать (1)
+  shop-4  P0  Отчёт
+
+Ждут (2)
+  shop-5  P0  Выгрузка — ждёт shop-4, shop-1
+  shop-8  P0  Слить — …
+
+Отложено: 1. Показать: bdvr list --deferred
+"
+    );
+    let all = text(&s.run(&["list", "--deferred"]));
+    assert!(all.ends_with("\n\nОтложены (1)\n  shop-6  P0  Потом\n"), "{all}");
+    assert!(!all.contains("Отложено:") && !all.contains("Готовое"), "{all}");
+    assert!(!s.root.join("calls").exists());
+
+    s.file("tasks.json", r#"[{"id":"shop-7","status":"closed","title":"Готовое"}]"#);
+    let out = s.run(&["list"]);
+    assert_eq!((out.status.code(), text(&out).as_str()), (Some(0), "Незакрытых задач нет.\n"));
+}
+
+#[test]
+fn list_tells_what_the_queue_knows() {
+    let s = Stand::new("list_queue");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема"},{"id":"shop-2","status":"open","title":"API"}]"#,
+    );
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::now());
+    let job = serde_json::json!({"issue": "shop-1", "session": "s1", "since": Timestamp::now()});
+    queue.jobs.push(serde_json::from_value(job).unwrap());
+    queue.parked.push(Parked {
+        issue: "shop-2".into(),
+        session: None,
+        since: Timestamp::now(),
+        why: Why::Question { text: "Синий или зелёный?".into() },
+        words: Words::GoOn,
+    });
+    board.save(&queue).unwrap();
+    s.file("agents.json", r#"[{"id":"s1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+
+    let status = text(&s.run(&["status"]));
+    let nobody = status.lines().find(|l| l.contains("bdvr resume")).unwrap_or_else(|| panic!("{status}"));
+    let out = s.run(&["list"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "{nobody}
+
+Нужно от вас (1)
+  shop-2  P0  API — ответьте на вопрос: Синий или зелёный?
+
+В работе (1)
+  shop-1  P0  Схема — агент работает
+"
+        )
+    );
+
+    s.file("null", "");
+    let out = s.run(&["list"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("shop-1  P0  Схема"), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("сессии не прочитались"), "{}", text(&out));
 }

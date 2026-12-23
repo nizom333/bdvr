@@ -184,25 +184,7 @@ fn read_board(
             reports.insert(id.clone(), report);
         }
     }
-    let sessions: Vec<String> = queue
-        .iter()
-        .flat_map(|q| {
-            let jobs = q.jobs.iter().filter_map(|j| j.session.clone());
-            jobs.chain(q.parked.iter().filter_map(|p| p.session.clone()))
-        })
-        .collect();
-    journals.retain(|id, _| sessions.contains(id));
-    for id in sessions {
-        if !journals.contains_key(&id)
-            && let Some(full) = claude.full_id(&id)
-        {
-            journals.insert(id.clone(), (full, Journal::default()));
-        }
-        if let Some((full, journal)) = journals.get_mut(&id) {
-            journal.read(&claude.account_dir(), full);
-        }
-    }
-    let seen = journals.iter().map(|(id, (_, j))| (id.clone(), j.clone())).collect();
+    let seen = claude.journals(queue.as_ref(), journals);
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.outdated, s.delays) = (outdated, delays);

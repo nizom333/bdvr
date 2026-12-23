@@ -90,6 +90,12 @@ enum Command {
     },
     /// Открыть экран: что ждёт вас, что в работе, что дальше
     Ui,
+    /// Незакрытые задачи проекта одним списком: что ждёт вас, что в работе, что дальше
+    List {
+        /// Показать и отложенные
+        #[arg(long)]
+        deferred: bool,
+    },
     /// Показать задачи по порядку выполнения
     Next(TargetArgs),
     /// Проверить, готовы ли задачи к очереди; ничего не меняет. Код 0 — ошибок нет, 1 — есть, 2 — неверные аргументы
@@ -518,6 +524,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let ask = commands::BugAsk { text, log, shot, dry_run, new, to };
             return commands::bug(&project, &ask);
         }
+        Command::List { deferred } => commands::list(&root, &home, &project, deferred)?,
         Command::Next(target) => commands::next(&project, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, &target, json));

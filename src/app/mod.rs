@@ -140,13 +140,21 @@ pub(crate) fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String
     if !q.done.is_empty() {
         println!("сделано: {}", q.done.join(", "));
     }
+    if let Some(line) = queue_line(q, running) {
+        println!("{line}");
+    }
+}
+
+/// Очередь стоит или её никто не ведёт: этими словами говорят `bdvr status` и `bdvr list`.
+pub(crate) fn queue_line(q: &Queue, running: bool) -> Option<String> {
+    let nobody = || format!("{}. Продолжить: bdvr resume", words::NOBODY);
     match &q.pause {
-        None if running => {}
-        Some(why @ Pause::Budget { .. }) => println!("{}", words::pause(why)),
-        _ if !running && q.moving() => println!("{}. Продолжить: bdvr resume", words::NOBODY),
-        None => println!("{}. Продолжить: bdvr resume", words::NOBODY),
-        Some(why) if q.moving() => println!("новых задач не берёт, начатые доводит: {}", words::pause(why)),
-        Some(why) => println!("очередь стоит: {}", words::pause(why)),
+        None if running => None,
+        Some(why @ Pause::Budget { .. }) => Some(words::pause(why)),
+        _ if !running && q.moving() => Some(nobody()),
+        None => Some(nobody()),
+        Some(why) if q.moving() => Some(format!("новых задач не берёт, начатые доводит: {}", words::pause(why))),
+        Some(why) => Some(format!("очередь стоит: {}", words::pause(why))),
     }
 }
 

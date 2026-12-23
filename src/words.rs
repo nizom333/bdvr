@@ -17,7 +17,7 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
-use crate::list::{By, Counts, Mark};
+use crate::list::{By, Counts, Line, Mark};
 use crate::machine::Strain;
 use crate::merge;
 use crate::model::Issue;
@@ -787,6 +787,43 @@ pub const YOU_DO_IT: &str = "делаете вы";
 pub const DO_IT: &str = "сделайте сами и закройте";
 pub const DROPPED: &str = "убрана из очереди";
 pub const NOT_OPEN: &str = "очередь её не берёт: статус в bd не «open»";
+
+/// Вывод `bdvr list`: те же разделы и слова, что на экране; отложенные — только по просьбе.
+pub fn listing(lines: &[Line], deferred: bool) -> String {
+    if lines.is_empty() {
+        return "Незакрытых задач нет.".to_owned();
+    }
+    let hidden = |l: &&Line| !deferred && l.mark == Mark::Later;
+    let shown: Vec<&Line> = lines.iter().filter(|l| !hidden(l)).collect();
+    let wide = shown.iter().map(|l| l.id.chars().count()).max().unwrap_or_default();
+    let row = |l: &Line| {
+        let said = match l.mark {
+            Mark::Waits if !l.waits_for.is_empty() => format!("ждёт {}", l.waits_for.join(", ")),
+            // Раздел уже сказал это.
+            Mark::Ready | Mark::Later if l.words == state(l.mark) => String::new(),
+            Mark::Works if l.words == at_work(WORKS_ELSEWHERE) => WORKS_ELSEWHERE.to_owned(),
+            _ => l.words.clone(),
+        };
+        let said = if said.is_empty() { said } else { format!(" — {said}") };
+        format!("\n  {:wide$}  P{}  {}{said}", l.id, l.priority, l.title)
+    };
+    let mut blocks = Vec::new();
+    for mark in Mark::ALL {
+        let inside: Vec<_> = shown.iter().filter(|l| l.mark == mark).collect();
+        if inside.is_empty() {
+            continue;
+        }
+        let elsewhere = inside.iter().any(|l| l.words == at_work(WORKS_ELSEWHERE));
+        let hint = if elsewhere { ". Есть ли у них сессия: bdvr status --sessions" } else { "" };
+        let rows: String = inside.iter().map(|l| row(l)).collect();
+        blocks.push(format!("{} ({}){hint}{rows}", part(mark), inside.len()));
+    }
+    let put_off = lines.iter().filter(hidden).count();
+    if put_off > 0 {
+        blocks.push(format!("Отложено: {put_off}. Показать: bdvr list --deferred"));
+    }
+    blocks.join("\n\n")
+}
 
 /// Раздел списка по состоянию.
 pub fn part(mark: Mark) -> &'static str {

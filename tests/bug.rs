@@ -146,3 +146,23 @@ fn only_a_version_is_read_as_a_version() {
     assert_eq!(bug::version("VERSION", "-----BEGIN OPENSSH PRIVATE KEY-----"), None);
     assert_eq!(bug::version("VERSION", "machine host password hunter2"), None);
 }
+
+#[test]
+fn random_keys_inside_paths_and_broken_urls_are_cut() {
+    let secret = [
+        "GET https://api.shop.io/hooks/Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z failed",
+        "got Ab3dEf6hIj9kLm2n/Op5qRs8tUv1wXy4z+Ab3dEf6hIj9kLm2n/Op5qRs8tUv1wXy4z== back",
+        "KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY.",
+        "postgres://admin:12/pw@db/shop",
+        "postgres://admin:/pw@db/shop",
+        "https://admin:12/pw@db/shop",
+    ];
+    for line in secret {
+        assert_eq!(bug::redact(line), HIDDEN, "{line}");
+    }
+    for line in
+        ["https://cdn.shop.io:443/npm/react@18/x.js", "http://127.0.0.1:80/a@b", "at /srv/app/src/cart/total.rs:5"]
+    {
+        assert_eq!(bug::redact(line), line);
+    }
+}

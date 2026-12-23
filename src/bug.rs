@@ -96,9 +96,7 @@ fn secret(line: &str) -> bool {
     let lower = line.to_lowercase();
     assigned(&lower)
         || in_url(line)
-        || line
-            .split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=.:/".contains(c)))
-            .any(|word| word.split('/').any(token) || base64(word))
+        || line.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=.:/".contains(c))).any(random)
 }
 
 /// «password=…», «"api_key": "…"», «Bearer …», «--token …».
@@ -152,22 +150,37 @@ fn assigned(lower: &str) -> bool {
     })
 }
 
-/// «схема://имя:пароль@узел» и «схема://токен@узел». `@` в пути после узла — не секрет.
+/// «схема://имя:пароль@узел» и «схема://токен@узел». `@` в пути веб-адреса — не секрет.
 fn in_url(line: &str) -> bool {
-    line.split("://").skip(1).any(|rest| {
-        let rest = rest.split([' ', '"', '\'']).next().unwrap_or_default();
+    let parts: Vec<&str> = line.split("://").collect();
+    parts.windows(2).any(|pair| {
+        let web = ["http", "https", "ws", "wss"].iter().any(|s| {
+            pair[0].strip_suffix(s).is_some_and(|head| !head.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '+'))
+        });
+        let rest = pair[1].split([' ', '"', '\'']).next().unwrap_or_default();
         let host = rest.split('/').next().unwrap_or_default();
-        // «/» внутри пароля: до него не порт, а `@` дальше.
-        let broken = host.split_once(':').is_some_and(|(_, port)| !port.bytes().all(|b| b.is_ascii_digit()));
-        host.contains('@') || broken && rest.contains('@')
+        if host.contains('@') {
+            return true;
+        }
+        // «/» внутри пароля: до него «имя:начало», а `@` дальше. Отличить это от порта можно только у веб-адреса.
+        let Some((name, port)) = host.split_once(':') else { return false };
+        let server = name == "localhost" || name.contains('.') || name.starts_with('[');
+        let port = name.starts_with('[') || port.parse::<u16>().is_ok();
+        rest.contains('@') && !(web && server && port)
     })
 }
 
-/// Случайная строка base64. Со «/» — только длиной секрета AWS: длиннее и короче бывают пути.
+/// Случайный ключ: сам по себе, частью пути или со «/» внутри.
+fn random(word: &str) -> bool {
+    let whole = |piece: &str| base64(piece.trim_end_matches('.'));
+    word.split('/').any(|part| token(part) || base64(part)) || word.split(['=', ':']).any(whole)
+}
+
+/// Случайная строка base64. Со «/» — от длины секрета AWS, а длиннее — не с «/» в начале: это путь.
 fn base64(word: &str) -> bool {
     let has = |f: fn(&u8) -> bool| word.bytes().any(|b| f(&b));
     let long = match word.contains('/') {
-        true => word.len() == 40 && !word.starts_with('/'),
+        true => word.len() == 40 || word.len() > 40 && !word.starts_with('/'),
         false => word.len() >= 32,
     };
     long && !word.contains(['.', ':', '_', '-'])

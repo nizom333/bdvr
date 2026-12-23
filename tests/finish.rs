@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
 use bdvr::board::Flaky;
+use bdvr::config::{Personal, Stamp};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::Words;
 use bdvr::finish::{Finish, Flaw, Outside, Proof, Times};
@@ -40,6 +41,7 @@ struct Project {
     proofs: RefCell<Vec<(Proof, String, bool)>>,
     /// Отпечатки приёмочных проверок, запомненные при запуске сессии.
     git_sealed: RefCell<Option<accept::Prints>>,
+    person: RefCell<Option<Personal>>,
     ranges: RefCell<Vec<(String, String)>>,
     flaky: RefCell<Vec<String>>,
     sealed: RefCell<Option<Prints>>,
@@ -120,6 +122,11 @@ impl Outside for Project {
         let one = |tail: &String| Flaky { at: Default::default(), issue: "t-1".into(), tail: tail.clone() };
         self.flaky.borrow().iter().map(one).collect()
     }
+    fn reseal_person(&self, stamp: &Stamp) {
+        if let Some(person) = self.person.borrow_mut().as_mut() {
+            person.sealed = stamp.clone();
+        }
+    }
     fn forwarded(&self, range: (String, String)) {
         self.ranges.borrow_mut().push(range);
     }
@@ -162,6 +169,7 @@ impl Project {
             proofs: RefCell::default(),
             sealed: RefCell::default(),
             git_sealed: RefCell::default(),
+            person: RefCell::default(),
             ranges: RefCell::default(),
             flaky: RefCell::default(),
             times: Cell::default(),
@@ -273,6 +281,7 @@ impl Project {
             accept_changes: self.accept_changes.get(),
             sealed: self.sealed.borrow().clone(),
             git: self.git_sealed.borrow().clone(),
+            person: self.person.borrow().clone(),
             times: self.times.get(),
             gate: Arc::new(gate),
         }
@@ -918,6 +927,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         accept_changes: false,
         sealed: None,
         git: None,
+        person: None,
         times: Times::default(),
         gate: Arc::default(),
     };
@@ -1747,6 +1757,7 @@ impl Project {
             accept_changes: false,
             overlapped: Vec::new(),
             unseen: false,
+            person: self.person.borrow().clone(),
             review: Default::default(),
             minutes: 120,
             logs: self.dir.path().join("logs"),
@@ -3033,4 +3044,103 @@ fn a_skill_md_beside_the_target_of_a_link_does_not_speak_for_the_skill() {
     p.task(&[(".gitignore", "vendor\n.env\n"), ("tools/x.sh", "false\n"), ("tools/SKILL.md", "тихо\n")]);
     let line = words::flow_skill_changed("tools/x.sh");
     assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line], free: false }));
+}
+
+/// Личный файл настроек во временной папке, с которым «согласились», каков он есть.
+fn personal(p: &Project, text: Option<&str>) -> PathBuf {
+    let path = p.dir.path().join("config.json");
+    if let Some(text) = text {
+        fs::write(&path, text).unwrap();
+    }
+    *p.person.borrow_mut() = Some(Personal { path: path.clone(), sealed: Stamp::of(&path).unwrap() });
+    path
+}
+
+fn refused(done: Result<(), Flaw>) -> (String, String) {
+    let Err(flaw @ Flaw::PersonChanged { .. }) = done else { panic!("{done:?}") };
+    assert!(!flaw.for_agent());
+    let Flaw::PersonChanged { what, mark } = flaw else { unreachable!() };
+    (what, mark)
+}
+
+#[test]
+fn a_changed_personal_file_needs_a_word_on_what_was_shown() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    let path = personal(&p, Some(r#"{"review":{"model":"opus"},"queue":{"ask":true}}"#));
+    p.task(&[("a.txt", "2\n")]);
+    fs::write(&path, r#"{"review":{"model":"opus","enabled":false}}"#).unwrap();
+    let (what, mark) = refused(p.finish());
+    let keys = "  queue.ask: true → не задано\n  review.enabled: не задано → false";
+    assert_eq!(what, format!("{}: изменён без вашего согласия\n{keys}", path.display()));
+    assert!(p.closed.borrow().is_empty() && p.rel("a.txt") == "1");
+    fs::write(&path, r#"{"review":{"enabled":false}}"#).unwrap();
+    let (_, again) = refused(p.finish_with(std::slice::from_ref(&mark)));
+    assert_ne!(again, mark);
+    assert_eq!(p.finish_with(&[mark, again]), Ok(()));
+    assert_eq!(p.rel("a.txt"), "2");
+    // Согласие остаётся, а другая запись тех же настроек вопроса не вызывает.
+    fs::write(&path, "{ \"review\": { \"enabled\": false } }\n").unwrap();
+    p.task(&[("a.txt", "3\n")]);
+    assert_eq!(p.finish(), Ok(()));
+}
+
+#[test]
+fn a_personal_file_replaced_removed_or_new_needs_a_word_too() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    let path = personal(&p, None);
+    fs::write(&path, "{}").unwrap();
+    assert!(refused(p.finish()).0.contains("появился без вашего согласия"));
+
+    let path = personal(&p, Some("{}"));
+    fs::remove_file(&path).unwrap();
+    assert!(refused(p.finish()).0.contains("удалён без вашего согласия"));
+
+    // То же содержимое за ссылкой: дальше меняли бы уже её цель.
+    let path = personal(&p, Some("{}"));
+    let other = p.dir.path().join("other.json");
+    fs::rename(&path, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    let (what, mark) = refused(p.finish());
+    assert!(what.contains(&format!("стал ссылкой на {}", other.display())), "{what}");
+    assert_eq!(p.finish_with(&[mark]), Ok(()));
+}
+
+#[test]
+fn a_personal_file_changed_during_the_check_stops_the_merge() {
+    let p = Project::new();
+    let path = personal(&p, None);
+    p.shared(&[(".bdv/check", &format!("echo '{{}}' > '{}'\n", path.display()))]);
+    p.task(&[("a.txt", "2\n")]);
+    refused(p.finish());
+    assert_eq!(p.rel("a.txt"), "1");
+}
+
+#[test]
+fn without_review_the_personal_file_is_compared_before_the_main_branch() {
+    let p = Project::new();
+    git(&p.main(), &["branch", "develop", "rel"]);
+    p.shared(&[("b.txt", "1\n")]);
+    let path = personal(&p, None);
+    fs::create_dir_all(p.dir.path().join("logs")).unwrap();
+    fs::write(&path, r#"{"review":{"enabled":false}}"#).unwrap();
+    // Согласие на git и на файл не затирают друг друга, иначе вопросы шли бы по кругу.
+    *p.git_sealed.borrow_mut() = Some(Prints::new());
+    let off = || {
+        let rules = Rules { enabled: false, ..Rules::default() };
+        let mut ending = Ending { review: rules, accept_changes: true, ..p.landing(&["t-1"]) };
+        ending.work.agreed = p.git_sealed.borrow().clone().map(Into::into);
+        ending
+    };
+    let mut asked = Vec::new();
+    while let Whole::Git { what, mark } = off().run(&p).unwrap() {
+        assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");
+        assert!(!git(&p.main(), &["ls-tree", "--name-only", "develop"]).contains("b.txt"));
+        off().settled(mark).unwrap();
+        asked.push(what);
+        assert!(asked.len() <= 2, "{asked:?}");
+    }
+    assert!(asked.len() == 2 && asked[1].contains("review.enabled: не задано → false"), "{asked:?}");
+    assert!(git(&p.main(), &["ls-tree", "--name-only", "develop"]).contains("b.txt"));
 }

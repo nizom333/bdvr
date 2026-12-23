@@ -73,6 +73,10 @@ fn resume_after_allowing_changes_takes_up_the_work_held_for_a_removed_test() {
     let out = s.run(&["run", "--group", "rel"]);
     assert!(!text(&out).contains("сделано: shop-1"), "{}", text(&out));
     assert_eq!(s.run(&["config", "set", "queue.accept_changes", "true"]).status.code(), Some(0));
+    // Свою настройку человек тоже подтверждает — один раз.
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("config.json: появился без вашего согласия"), "{out}");
+    s.run(&["retry", "shop-1"]);
     let out = s.run(&["resume"]);
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
 }
@@ -348,6 +352,21 @@ fn a_hook_left_by_the_session_waits_for_a_person() {
     let retry = text(&s.run(&["retry", "shop-1"]));
     let out = text(&s.run(&["resume"]));
     assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{retry}\n{out}");
+}
+
+/// Личный файл настроек вне git, а выключить им можно и ревью.
+#[test]
+fn a_personal_file_rewritten_by_the_session_waits_for_a_person() {
+    let s = Stand::new("silence");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("silence", "");
+    let closed = || fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed");
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("config.json: появился без вашего согласия"), "{out}");
+    assert!(out.contains("review.enabled: не задано → false") && !closed(), "{out}");
+    let retry = text(&s.run(&["retry", "shop-1"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(closed(), "{retry}\n{out}");
 }
 
 /// Отпечаток один на проект: подменённое между задачами следующая задача за норму не принимает.
@@ -1968,6 +1987,9 @@ fn a_wrong_review_model_calls_the_human_and_resume_takes_the_fixed_one() {
     assert!(out.contains("ревью не ответило") && out.contains("claude-opus-5-55"), "{out}");
     s.file("home/.config/bdvr/config.json", r#"{"review":{"model":"sonnet"}}"#);
     let out = text(&s.run(&["resume"]));
+    assert!(out.contains("review.model: \"claude-opus-5-55\" → \"sonnet\""), "{out}");
+    assert!(!out.contains("влито в develop"), "{out}");
+    let out = text(&s.run(&["resume"]));
     assert!(out.contains("влито в develop"), "{out}");
 }
 
@@ -2141,8 +2163,11 @@ fn run_takes_defaults_from_the_settings_and_resume_applies_the_new_ones() {
     set("queue.ask", "нет");
     set("queue.cap", "1");
     let more = s.run(&["resume"]);
-    assert_eq!(more.status.code(), Some(0), "{}", text(&more));
     assert!(text(&more).contains("настройка queue.ask: было да, стало нет"), "{}", text(&more));
+    // Правка настроек во время очереди — ещё и согласие на новый файл.
+    s.run(&["retry", "shop-2"]);
+    let more = s.run(&["resume"]);
+    assert_eq!(more.status.code(), Some(0), "{}", text(&more));
     assert!(text(&s.run(&["log"])).contains("настройка queue.ask: было да, стало нет"));
 }
 

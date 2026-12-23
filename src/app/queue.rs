@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note, secured, show_queue,
-    tidy_up,
+    GIT, LIMITS, LOG, PERSON, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note, secured,
+    show_queue, tidy_up,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -26,7 +26,7 @@ use bdvr::board::{Board, Delay, Demand, Flaky, Sum, Total};
 use bdvr::brief;
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::clean;
-use bdvr::config;
+use bdvr::config::{self, Personal, Stamp};
 use bdvr::digest;
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
@@ -640,6 +640,13 @@ impl Outside for Hands {
         }
     }
 
+    fn reseal_person(&self, stamp: &Stamp) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = board.put(PERSON, stamp) {
+            self.say(&format!("согласие на личный файл настроек не записано: {e:#}"));
+        }
+    }
+
     fn forwarded(&self, range: Range) {
         let mut ranges = self.ranges();
         ranges.push(range.clone());
@@ -755,6 +762,8 @@ pub(crate) struct Real {
     pub(crate) work: Option<Work>,
     /// Какие изменённые настройки git уже назвали: повторять на каждой задаче незачем.
     pub(crate) told_git: Option<String>,
+    /// То же о личном файле настроек.
+    pub(crate) told_person: Option<String>,
     /// Папка приёмочных проверок.
     pub(crate) accept: PathBuf,
     /// Чьи проверки сейчас идут.
@@ -829,6 +838,7 @@ impl Real {
             awake: None,
             work,
             told_git: None,
+            told_person: None,
             accept: accept::root(home),
             checking: HashSet::new(),
             gates: HashMap::new(),
@@ -871,6 +881,8 @@ impl Real {
             let files: Vec<(String, String)> = self.board.note(&ending::overlap_note(&is.id))?.unwrap_or_default();
             overlapped.extend(files.into_iter().map(|(at, line)| (at, format!("{}: {line}", is.id))));
         }
+        let path = config::person(&self.claude.home);
+        let person = Some(Personal { path, sealed: self.board.note(PERSON)?.unwrap_or_default() });
         let stop = self.halt.clone();
         Ok(Ending {
             work,
@@ -882,6 +894,7 @@ impl Real {
             overlapped,
             accept_changes,
             unseen,
+            person,
             review,
             minutes,
             logs,
@@ -1237,6 +1250,24 @@ impl Real {
         Ok(())
     }
 
+    /// То же, что `seal_git`, для личного файла настроек: запомнить или назвать изменённое.
+    pub(crate) fn seal_person(&mut self, issue: &str) -> Result<()> {
+        let path = config::person(&self.claude.home);
+        let now = Stamp::of(&path)?;
+        let Some(sealed) = self.board.note::<Stamp>(PERSON)? else {
+            return self.board.put(PERSON, &now);
+        };
+        if sealed.same(&now) {
+            return Ok(());
+        }
+        let what = words::person_changed(&Personal { path, sealed }, &now);
+        if self.told_person.as_ref() != Some(&what) {
+            self.say(Some(issue), &words::person_changed_early(&what));
+            self.told_person = Some(what);
+        }
+        Ok(())
+    }
+
     pub(crate) fn was_risky(&self, issue: &str) -> bool {
         self.board.note::<String>(&rate::risk_note(issue)).ok().flatten().is_some_and(|risk| risk != "low")
     }
@@ -1334,6 +1365,7 @@ impl Real {
         let model = self.picks.model(self.model.as_deref(), level).map(str::to_owned);
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
+        self.seal_person(&is.id)?;
         if let Some(work) = &self.work {
             let lines = work.start(&is.id).context("рабочая копия задачи не создана")?;
             lines.iter().for_each(|line| self.say(Some(&is.id), line));
@@ -1581,6 +1613,7 @@ impl World for Real {
             accept_changes,
             sealed,
             git: None,
+            person: None,
             times,
             gate,
         };
@@ -1597,17 +1630,24 @@ impl World for Real {
             epic,
             into,
         };
+        let path = config::person(&self.claude.home);
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
             let wait_turn = || turn.lock().unwrap_or_else(PoisonError::into_inner);
             // Только со своей очередью: пока её ждали, человек мог согласиться на новые в соседней задаче.
             let prints = || hands.board.lock().unwrap_or_else(PoisonError::into_inner).note::<Prints>(GIT);
+            // Записи нет — сверяют с пустым: есть файл, значит спросить.
+            let person = || -> Result<Personal> {
+                let board = hands.board.lock().unwrap_or_else(PoisonError::into_inner);
+                Ok(Personal { path: path.clone(), sealed: board.note(PERSON)?.unwrap_or_default() })
+            };
             let mut ahead = None;
             if finish.gate.is_shut() && finish.starts_early() {
                 let _turn = wait_turn();
                 // Не прочитались или их нет — скажет об этом само слияние.
-                if let Ok(Some(git)) = prints() {
+                if let (Ok(Some(git)), Ok(person)) = (prints(), person()) {
                     finish.git = Some(git);
+                    finish.person = Some(person);
                     let early = panic::catch_unwind(AssertUnwindSafe(|| finish.ahead(&hands)));
                     ahead = early.unwrap_or_default();
                 }
@@ -1615,13 +1655,14 @@ impl World for Real {
             // Разрешения ждут, не занимая очереди: соседней задаче она нужна сейчас.
             finish.gate.wait();
             let _turn = wait_turn();
-            let git = prints();
+            let (git, person) = (prints(), person());
             let run = panic::catch_unwind(AssertUnwindSafe(|| {
                 // Запись снимают, начиная задачу. Нет её — сверять не с чем, и решает человек.
                 if finish.work.is_some() && git.as_ref().is_ok_and(Option::is_none) {
                     hands.say(words::GIT_UNSEALED);
                 }
                 finish.git = git?.or_else(|| finish.work.is_some().then(Prints::new));
+                finish.person = Some(person?);
                 finish.run(ahead, &hands)
             }));
             let result =

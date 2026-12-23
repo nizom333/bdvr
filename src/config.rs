@@ -1,15 +1,18 @@
 //! Файлы настроек человека и проекта: где лежат, как читаются и пишутся. Что в них значит, решает
 //! `settings`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 use crate::settings::{self, Entry, Layer, Origin, Value};
-use crate::{words, work};
+use crate::{accept, words, work};
 
 /// `$XDG_CONFIG_HOME`, без переменной — `~/.config`.
 fn base(home: &Path) -> PathBuf {
@@ -20,6 +23,94 @@ fn base(home: &Path) -> PathBuf {
 
 pub fn person(home: &Path) -> PathBuf {
     base(home).join("bdvr/config.json")
+}
+
+/// Файл человека, каков он на диске. Хранится целиком: по хешам не назвать, что стало другим.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    /// Куда ведёт ссылка на его месте.
+    pub link: Option<String>,
+    /// `None` — файла нет.
+    pub text: Option<String>,
+}
+
+/// Файл человека и то его содержимое, с которым он согласился.
+#[derive(Debug, Clone)]
+pub struct Personal {
+    pub path: PathBuf,
+    pub sealed: Stamp,
+}
+
+impl Stamp {
+    pub fn of(path: &Path) -> Result<Self> {
+        let fail = || format!("не прочитать {}", path.display());
+        let gone = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
+        let link = match path.symlink_metadata() {
+            Ok(found) if found.is_symlink() => Some(fs::read_link(path).with_context(fail)?.display().to_string()),
+            Ok(_) => None,
+            Err(e) if gone(&e) => None,
+            Err(e) => return Err(e).with_context(fail),
+        };
+        // Канал на месте файла повесил бы чтение.
+        let text = match fs::metadata(path) {
+            Ok(found) => {
+                ensure!(found.is_file(), "{}: это не файл", path.display());
+                Some(String::from_utf8_lossy(&fs::read(path).with_context(fail)?).into_owned())
+            }
+            Err(e) if gone(&e) => None,
+            Err(e) => return Err(e).with_context(fail),
+        };
+        Ok(Self { link, text })
+    }
+
+    fn json(&self) -> Option<Json> {
+        serde_json::from_str(self.text.as_deref()?).ok()
+    }
+
+    /// Одни и те же настройки: пробелы и порядок строк не в счёт.
+    pub fn same(&self, other: &Self) -> bool {
+        let text = match (self.json(), other.json()) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.text == other.text,
+        };
+        text && self.link == other.link
+    }
+
+    /// Отметка согласия: на это содержимое и никакое другое.
+    pub fn mark(&self) -> String {
+        let text = self.json().map(|j| j.to_string()).or_else(|| self.text.clone());
+        format!("{MARK}{}", accept::fingerprint(format!("{:?}{text:?}", self.link).as_bytes()))
+    }
+
+    /// Ключи, что стали другими: имя, было, стало. Не разобранный файл ключей не имеет.
+    pub fn changed(&self, now: &Self) -> Vec<(String, Option<String>, Option<String>)> {
+        let keys = |stamp: &Self| {
+            let mut all = BTreeMap::new();
+            if let Some(json) = stamp.json() {
+                flatten("", &json, &mut all);
+            }
+            all
+        };
+        let (old, new) = (keys(self), keys(now));
+        let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        let differ = names.into_iter().filter(|name| old.get(*name) != new.get(*name));
+        differ.map(|name| (name.clone(), old.get(name).cloned(), new.get(name).cloned())).collect()
+    }
+}
+
+/// Начало отметки согласия на файл человека: по нему её отличают от согласия на настройки git.
+pub const MARK: &str = "person ";
+
+fn flatten(name: &str, json: &Json, all: &mut BTreeMap<String, String>) {
+    match json.as_object() {
+        Some(map) => {
+            for (key, value) in map {
+                let inner = if name.is_empty() { key.clone() } else { format!("{name}.{key}") };
+                flatten(&inner, value, all);
+            }
+        }
+        None => drop(all.insert(name.to_owned(), json.to_string())),
+    }
 }
 
 /// Файл прежней программы bdv; его только читают.

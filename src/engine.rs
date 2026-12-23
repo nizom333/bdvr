@@ -203,8 +203,13 @@ impl Why {
     pub fn consent(&self) -> bool {
         matches!(
             self,
-            Self::Check { flaw: Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. }, .. }
-                | Self::Cost { .. }
+            Self::Check {
+                flaw: Flaw::TestsCut { .. }
+                    | Flaw::ChecksChanged { .. }
+                    | Flaw::GitChanged { .. }
+                    | Flaw::PersonChanged { .. },
+                ..
+            } | Self::Cost { .. }
         )
     }
 
@@ -712,7 +717,13 @@ impl Engine {
             Why::Check { flaw: Flaw::TestsCut { ref tests, .. }, .. } => {
                 q.agreed.entry(issue.to_owned()).or_default().extend(tests.iter().cloned());
             }
-            Why::Check { flaw: Flaw::ChecksChanged { ref mark, .. } | Flaw::GitChanged { ref mark, .. }, .. } => {
+            Why::Check {
+                flaw:
+                    Flaw::ChecksChanged { ref mark, .. }
+                    | Flaw::GitChanged { ref mark, .. }
+                    | Flaw::PersonChanged { ref mark, .. },
+                ..
+            } => {
                 q.agreed.entry(issue.to_owned()).or_default().push(mark.clone());
             }
             _ => {}

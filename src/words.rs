@@ -10,6 +10,7 @@ use crate::bench::{Bound, Range, Round, Score};
 use crate::board::{Delay, Reason as Delayed, Sum, Total};
 use crate::bug;
 use crate::check;
+use crate::config::{Personal, Stamp};
 use crate::digest::{Digest, State};
 use crate::dolt::{self, Lost};
 use crate::engine::{Parked, Pause, Why, Words};
@@ -157,6 +158,29 @@ pub fn git_changed(names: &[String], keys: &BTreeMap<String, Vec<String>>) -> St
         format!("{name}: изменён без вашего согласия{}", what.unwrap_or_default())
     };
     names.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Личный файл настроек стал другим. Кто его менял, очередь не знает, как и с настройками git.
+pub fn person_changed(person: &Personal, now: &Stamp) -> String {
+    let was = &person.sealed;
+    let how = match (&was.text, &now.text, &now.link) {
+        _ if was.link != now.link => match &now.link {
+            Some(to) => format!("стал ссылкой на {to}"),
+            None => "был ссылкой, а теперь нет".to_owned(),
+        },
+        (None, Some(_), _) => "появился".to_owned(),
+        (Some(_), None, _) => "удалён".to_owned(),
+        _ => "изменён".to_owned(),
+    };
+    let mut lines = vec![format!("{}: {how} без вашего согласия", person.path.display())];
+    let or = |value: Option<String>| value.unwrap_or_else(|| "не задано".to_owned());
+    lines.extend(was.changed(now).into_iter().map(|(key, old, new)| format!("  {key}: {} → {}", or(old), or(new))));
+    lines.join("\n")
+}
+
+/// Начало задачи с изменённым личным файлом: она пойдёт, а встанет перед слиянием.
+pub fn person_changed_early(what: &str) -> String {
+    format!("личный файл настроек не тот, с которым вы согласились: перед слиянием задача спросит вас.\n{what}")
 }
 
 /// Сверять настройки git не с чем: ниже назовут все, какие есть.
@@ -1121,6 +1145,7 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::AcceptBroken { what } => format!("сломана приёмочная проверка\n{what}"),
         Flaw::ChecksChanged { names, .. } => names.iter().map(|n| check_touched(n)).collect::<Vec<_>>().join("\n"),
         Flaw::GitChanged { names, keys, .. } => git_changed(names, keys),
+        Flaw::PersonChanged { what, .. } => what.clone(),
         Flaw::Failed { error } => error.clone(),
     }
 }
@@ -1152,9 +1177,11 @@ pub fn returned_for(event: &str) -> Option<Reason> {
 /// Что очередь сделает с задачей, которую вернул человек.
 pub fn retried(why: &Why) -> &'static str {
     match why {
-        Why::Check { flaw: Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. }, .. } => {
-            "согласие принято: проверю остальное и волью"
-        }
+        Why::Check {
+            flaw:
+                Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. } | Flaw::PersonChanged { .. },
+            ..
+        } => "согласие принято: проверю остальное и волью",
         Why::Check { .. } => "проверю работу ещё раз",
         _ => "вернётся, как будет место",
     }
@@ -1326,7 +1353,10 @@ pub fn parked(p: &Parked) -> String {
         }
         Why::Check { flaw, .. } => {
             let again = match flaw {
-                Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. } => "согласиться",
+                Flaw::TestsCut { .. }
+                | Flaw::ChecksChanged { .. }
+                | Flaw::GitChanged { .. }
+                | Flaw::PersonChanged { .. } => "согласиться",
                 _ => "проверить ещё раз",
             };
             format!("{what}\n  {again}: bdvr retry {id}, сказать агенту, что делать: bdvr answer {id} \"…\"")
@@ -1476,6 +1506,7 @@ fn fix(flaw: &Flaw) -> String {
         Flaw::TestsCut { .. }
         | Flaw::ChecksChanged { .. }
         | Flaw::GitChanged { .. }
+        | Flaw::PersonChanged { .. }
         | Flaw::CheckChanged
         | Flaw::UserFiles
         | Flaw::AcceptBroken { .. }

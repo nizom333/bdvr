@@ -1,7 +1,9 @@
 //! Настоящая программа против поддельных bd и claude.
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::cell::OnceCell;
+use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -16,6 +18,29 @@ use jiff::{SignedDuration, Timestamp};
 /// Папка теста со своим домом, проектом и программами bd и claude в PATH.
 struct Stand {
     root: PathBuf,
+}
+
+/// Общая для всех рабочих копий машины папка: не в target (у каждой копии свой) и не в TMPDIR (у сессий бывает разный).
+fn shared() -> PathBuf {
+    let dir = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/bdvr-tests");
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Подделка, записанная один раз на машину; стенды ссылаются на неё. Каждый новый исполняемый файл при первом запуске
+/// проверяет macOS: 227 мс против 13 мс на повторном [замер 23.12.2026].
+fn script(name: &str, body: &str) -> PathBuf {
+    let mut h = DefaultHasher::new();
+    body.hash(&mut h);
+    let path = shared().join(format!("{name}-{:016x}", h.finish()));
+    if !path.exists() {
+        // Готовый файл появляется под своим именем целиком: соседний прогон не увидит его недописанным.
+        let tmp = path.with_extension(format!("{}-{:?}", std::process::id(), thread::current().id()));
+        fs::write(&tmp, body).unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&tmp, &path).unwrap();
+    }
+    path
 }
 
 /// bd отдаёт tasks.json, закрывает задачи и запоминает, что в него писали. claude --bg коммитит файл в рабочей копии
@@ -58,6 +83,12 @@ cat "$STAND/tasks.json"
 const DF: &str = r#"#!/bin/sh
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "disk 100 1 $(cat "$STAND/free" 2>/dev/null || echo 999999999) 1% /"
+"#;
+/// Без подделки очередь читает настоящую нагрузку машины и на занятой не начинает сессию, а тест ждёт до своего
+/// срока [опыт 23.12.2026: 121 с против 31 с].
+const SYSCTL: &str = r#"#!/bin/sh
+touch "$STAND/load-asked"
+printf '{ 1.00 1.00 1.00 }\n1\n'
 "#;
 /// Настоящих уведомлений в тестах нет: каждый аргумент — строкой в called.
 const OSASCRIPT: &str = r#"#!/bin/sh
@@ -209,8 +240,35 @@ fn specified(tasks: &str) -> String {
     tasks.replace(HAVE, r#"{"id""#).replace(r#"{"id""#, HAVE)
 }
 
+/// Берёт свободное место из `total`: замок на файл. Он снимается сам, даже если прогон убит.
+fn free_place(dir: &Path, total: usize) -> Option<File> {
+    (0..total).find_map(|i| {
+        let file = File::create(dir.join(format!("place-{i}"))).unwrap();
+        file.try_lock().is_ok().then_some(file)
+    })
+}
+
+/// Тесты всех прогонов машины вместе занимают не больше мест, чем ядер: по одному на поток теста, до его конца. Без
+/// этого два прогона сразу не укладывались в свои сроки [замер 23.12.2026]. Одиночному прогону мест хватает всегда.
+fn take_place() {
+    thread_local!(static PLACE: OnceCell<File> = const { OnceCell::new() });
+    let total = thread::available_parallelism().map_or(1, |n| n.get());
+    PLACE.with(|place| {
+        place.get_or_init(|| {
+            loop {
+                match free_place(&shared(), total) {
+                    Some(file) => break file,
+                    None => thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        });
+    });
+}
+
 impl Stand {
     fn new(name: &str) -> Self {
+        // Раньше всего остального: пока мест нет, сроки теста ещё не идут.
+        take_place();
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = fs::remove_dir_all(&root);
         let skill = "project/.claude/skills/bdvr-implement";
@@ -221,10 +279,10 @@ impl Stand {
         fs::write(root.join(skill).join("SKILL.md"), include_str!("../skills/bdvr-implement/SKILL.md")).unwrap();
         // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
         let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
-        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF), ("osascript", OSASCRIPT)] {
-            let path = root.join("bin").join(name);
-            fs::write(&path, body).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        for (name, body) in
+            [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF), ("sysctl", SYSCTL), ("osascript", OSASCRIPT)]
+        {
+            symlink(script(name, body), root.join("bin").join(name)).unwrap();
         }
         let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
 {"id":"shop-2","status":"open","title":"API","labels":["group:rel"],
@@ -299,6 +357,22 @@ impl Stand {
 
 fn text(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+}
+
+#[test]
+fn places_are_shared_and_freed_with_their_holder() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("places");
+    fs::create_dir_all(&dir).unwrap();
+    let first = free_place(&dir, 2).unwrap();
+    let _second = free_place(&dir, 2).unwrap();
+    assert!(free_place(&dir, 2).is_none(), "третьего места нет");
+    drop(first);
+    // Соседний поток теста между fork и exec на миг держит копию замка.
+    let since = Instant::now();
+    while free_place(&dir, 2).is_none() {
+        assert!(since.elapsed() < Duration::from_secs(5), "брошенное место снова свободно");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -391,6 +465,7 @@ fn runs_the_group_to_the_end() {
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
+    assert!(s.root.join("load-asked").exists(), "нагрузку очередь спрашивает у стенда, а не у машины");
     assert_eq!(
         s.git(&["ls-tree", "--name-only", "rel-integration"]),
         ".bdv\n.claude\nshop-1.txt\nshop-2.txt\nshop-7.txt\n",

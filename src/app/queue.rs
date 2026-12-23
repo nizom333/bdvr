@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note, secured, show_queue,
-    tidy_up,
+    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, repair_note, sealed_note,
+    secured, show_queue, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -748,6 +748,8 @@ pub(crate) struct Real {
     pub(crate) target: Target,
     pub(crate) prompt: String,
     pub(crate) rule: String,
+    /// Правило запрещает сессиям запускать тесты.
+    pub(crate) tests_later: bool,
     /// Модель, которую назвал человек.
     pub(crate) model: Option<String>,
     /// `run --effort`: уровень всех сессий; `None` — по настройкам уровней.
@@ -837,7 +839,8 @@ impl Real {
             board,
             target: target.clone(),
             prompt: how.prompt.clone(),
-            rule: rules::session(project, into.as_deref(), how.cap),
+            rule: rules::session(project, into.as_deref(), how.cap, how.tests_later(target)),
+            tests_later: how.tests_later(target),
             model: how.model.clone(),
             effort: how.effort.clone(),
             advisor: how.advisor.clone(),
@@ -1198,6 +1201,7 @@ impl Real {
 
     pub(crate) fn open_task(&mut self, title: &str, text: &str) -> Result<End> {
         let id = bd::add(&self.claude.project, &self.target, title, text)?;
+        self.board.put(&repair_note(&id), &true)?;
         self.say(None, &format!("заведена {id}: {title}"));
         Ok(End::More)
     }
@@ -1292,6 +1296,13 @@ impl Real {
         rate::Asked { model: self.model.as_deref(), effort: self.effort.as_deref(), advisor: self.advisor.as_deref() }
     }
 
+    /// Обойдётся ли сессия задачи без запуска тестов: баг повторяют падающим тестом, а задача об
+    /// упавшем прогоне, ревью или слиянии без них — догадка.
+    fn untested(&self, is: &Issue) -> bool {
+        let repair = || self.board.note::<bool>(&repair_note(&is.id)).ok().flatten().unwrap_or(false);
+        self.tests_later && is.issue_type != "bug" && !repair()
+    }
+
     /// Первое сообщение сессии и то, что оно прикладывает. Свой скилл получает справку о задаче и её
     /// файлы; чужой команде лишняя строка может помешать.
     pub(crate) fn opening(&self, is: &Issue, brief: Option<String>) -> Opening {
@@ -1299,8 +1310,9 @@ impl Real {
         let own = light::own_skill(&prompt).is_some();
         // Правило бага — в сообщении: системный промпт у всех сессий один ради кеша.
         let bug = (is.issue_type == "bug").then(|| rules::bug().to_owned());
+        let tests = (self.tests_later && !self.untested(is)).then(|| rules::runs_tests().to_owned());
         let said = |known: Option<String>, files: Option<String>| {
-            [Some(prompt), known, files, bug].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+            [Some(prompt), known, files, bug, tests].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
         };
         if !own {
             return Opening { prompt: said(None, None), ..Opening::default() };
@@ -1423,6 +1435,7 @@ impl Real {
                 advisor = None;
             }
         }
+        self.board.put(&untested_note(&is.id), &self.untested(is))?;
         self.claude.launch(is, &prompt, &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
     }
 
@@ -1608,9 +1621,10 @@ impl World for Real {
         // `resume` мог поменять их у идущей очереди.
         let prints = self.sealed(&is.id).and_then(|sealed| {
             let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
-            Ok((sealed, how.checks.into(), how.accepts()))
+            let untested = self.board.note::<bool>(&untested_note(&is.id))?.unwrap_or(false);
+            Ok((sealed, how.checks.into(), how.accepts(), untested))
         });
-        let (sealed, times, accept_changes) = match prints {
+        let (sealed, times, accept_changes, tests_later) = match prints {
             Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
@@ -1626,6 +1640,7 @@ impl World for Real {
             logs: self.board.checks(&is.id),
             agreed,
             accept_changes,
+            tests_later,
             sealed,
             git: None,
             person: None,
@@ -1974,6 +1989,9 @@ pub(crate) fn start(
         if !handed {
             said.push(words::run_held(id, why));
         }
+    }
+    if how.session.tests_later && !how.tests_later(&target) {
+        said.push(words::TESTS_NOW.to_owned());
     }
     if dry_run {
         said.iter().for_each(|line| println!("{}", plain(line)));

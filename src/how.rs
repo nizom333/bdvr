@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::board::Board;
 use crate::config::{self, Stamp};
 use crate::engine::Patience;
+use crate::forest::Target;
 use crate::rate::Picks;
 use crate::review;
 use crate::settings::{
@@ -227,6 +228,11 @@ impl How {
         self.accept_changes && self.review.enabled && !self.no_review
     }
 
+    /// Не запускают ли сессии тесты: только у эпика с общей веткой — у остальных нет прогона в конце.
+    pub fn tests_later(&self, target: &Target) -> bool {
+        self.session.tests_later && !self.no_branch && matches!(target, Target::Epic(_))
+    }
+
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
     /// `queue.fixes` и `queue.silence`: флагов у них нет, а неверную модель или короткий срок иначе
@@ -299,6 +305,7 @@ impl How {
         }
         let now = Session::of(files);
         let was = std::mem::replace(&mut self.session, now.clone());
+        let tests = |later: bool| Value::Text(if later { "later" } else { "part" }.into());
         let list = |names: &[String]| match names {
             [] => Value::Unset,
             _ => Value::Text(names.join(",").into()),
@@ -307,6 +314,7 @@ impl How {
             ("session.compact", Value::Text(was.compact.into()), Value::Text(now.compact.into())),
             ("session.mcp", Value::Bool(was.mcp), Value::Bool(now.mcp)),
             ("session.keep_plugins", list(&was.keep_plugins), list(&now.keep_plugins)),
+            ("session.tests", tests(was.tests_later), tests(now.tests_later)),
         ] {
             if was != now {
                 said.push(words::changed(key, &was, &now));

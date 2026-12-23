@@ -222,7 +222,7 @@ impl<'a> Bench<'a> {
             is: &is,
             prompt: &prompt,
             // Папки `.beads` там нет: настоящая база задач недостижима, даже если запрет обойдут.
-            rule: &rules::session(&place.0, None, cap),
+            rule: &rules::session(&place.0, None, cap, false),
             model,
             effort,
             cap,

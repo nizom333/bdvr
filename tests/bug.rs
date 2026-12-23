@@ -1,0 +1,115 @@
+//! Чистые части `bdvr bug`: чужой текст, секреты, последняя ошибка, поиск файлов.
+
+use std::fs;
+use std::process::Command;
+
+use bdvr::bug::{self, HIDDEN};
+
+#[test]
+fn control_characters_and_terminal_codes_are_removed() {
+    let dirty = "a\x1b[31mred\x1b[0m\x07\r\n\u{202e}b\u{200b}\tc\x1b]0;title\x07d";
+    assert_eq!(bug::clean(dirty), "ared\nb\tcd");
+}
+
+#[test]
+fn lines_that_look_like_secrets_are_cut() {
+    let secret = [
+        "password=hunter2",
+        "DB_PASSWORD: \"s3cr3t-value\"",
+        "{\"api_key\": \"abcd1234\"}",
+        "export STRIPE_SECRET_KEY=sk_live_abc123",
+        "Authorization: Bearer abcdef123456",
+        "curl -H 'Bearer abcdef1234567890'",
+        "cookie: session=deadbeef99",
+        "token => 'abcdef'",
+        "пароль: qwerty12",
+        "postgres://admin:pa55@db:5432/shop",
+        "got ghp_abcdefghijklmnopqrstuvwxyz0123456789 back",
+        "key AKIAIOSFODNN7EXAMPLE",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+        "bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+        "value wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY9",
+        "run --password hunter22 now",
+    ];
+    for line in secret {
+        assert_eq!(bug::redact(line), HIDDEN, "{line}");
+    }
+    let pem = "до\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n-----END RSA PRIVATE KEY-----\nпосле";
+    assert_eq!(bug::redact(pem), format!("до\n{HIDDEN}\n{HIDDEN}\n{HIDDEN}\n{HIDDEN}\nпосле"));
+}
+
+#[test]
+fn ordinary_error_lines_are_kept() {
+    let kept = [
+        "error: unexpected token: }",
+        "tokenizer: failed to read",
+        "SyntaxError: Unexpected token '<' at position 0",
+        "missing primary_key: id",
+        "at src/cart/total.rs:12:5",
+        "commit 9a7f6de0c1b2a3d4e5f60718293a4b5c6d7e8f90",
+        "https://example.com:8080/path?x=1",
+        "пароль не подходит",
+        "thread 'main' panicked at src/main.rs:3:5:",
+    ];
+    for line in kept {
+        assert_eq!(bug::redact(line), line);
+    }
+}
+
+#[test]
+fn the_last_error_of_a_log_is_taken_with_its_trace() {
+    let python = "INFO start\nERROR old one\nINFO next\nTraceback (most recent call last):\n  File \"shop/pay.py\", line 3, in pay\n    charge()\nValueError: bad sum\nINFO bye";
+    assert_eq!(
+        bug::last_error(python),
+        "Traceback (most recent call last):\n  File \"shop/pay.py\", line 3, in pay\n    charge()\nValueError: bad sum"
+    );
+    let rust = "ok\nthread 'main' panicked at src/a.rs:3:5:\nindex out of bounds\nnote: run with RUST_BACKTRACE=1\n\ntest result: ok. 5 passed; 0 failed";
+    assert_eq!(
+        bug::last_error(rust),
+        "thread 'main' panicked at src/a.rs:3:5:\nindex out of bounds\nnote: run with RUST_BACKTRACE=1"
+    );
+    // Ошибки не видно — конец лога; пустой лог — пусто.
+    let quiet: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+    let tail = bug::last_error(&quiet);
+    assert!(tail.starts_with("line 11\n") && tail.ends_with("line 30"), "{tail}");
+    assert_eq!(bug::last_error("\n\n"), "");
+    // Секрет в строке с ошибкой вырезан, а блок всё равно найден.
+    assert_eq!(bug::last_error("a\nError: password=hunter2\nb"), HIDDEN);
+    // Длинное ограничено.
+    let long = format!("Error: {}\n{}", "x ".repeat(1000), "  at f()\n".repeat(200));
+    let cut = bug::last_error(&long);
+    assert!(cut.lines().count() <= 40 && cut.lines().all(|l| l.chars().count() <= 301), "{}", cut.len());
+}
+
+#[test]
+fn files_are_found_by_paths_and_names_without_quotes() {
+    let dir = tempfile::tempdir().unwrap();
+    let git =
+        |args: &[&str]| assert!(Command::new("git").arg("-C").arg(dir.path()).args(args).status().unwrap().success());
+    git(&["init", "-q"]);
+    for (file, body) in [
+        ("shop/pay.py", "def charge_card():\n    pass\n"),
+        ("shop/cart.py", "class CartTotal:\n    pass\n"),
+        ("docs/other.md", "nothing\n"),
+    ] {
+        fs::create_dir_all(dir.path().join(file).parent().unwrap()).unwrap();
+        fs::write(dir.path().join(file), body).unwrap();
+    }
+    git(&["add", "."]);
+    let files = |text: &str| bug::find(dir.path(), text).into_iter().map(|f| f.path).collect::<Vec<_>>();
+    assert_eq!(files("File \"/home/u/proj/shop/pay.py\", line 3"), ["shop/pay.py"]);
+    assert_eq!(files("см. pay.py:12 и CartTotal"), ["shop/pay.py", "shop/cart.py"]);
+    assert_eq!(bug::find(dir.path(), "в charge_card() падает")[0].names, ["charge_card"]);
+    assert!(files("кнопка не нажимается, unknown_thing").is_empty());
+}
+
+#[test]
+fn the_version_is_read_from_the_manifest() {
+    let cargo = "[dependencies]\nx = { version = \"9\" }\n[package]\nname = \"a\"\nversion = \"1.2.3\"\n";
+    assert_eq!(bug::version("Cargo.toml", cargo).as_deref(), Some("1.2.3"));
+    assert_eq!(bug::version("Cargo.toml", "[package]\nversion.workspace = true\n"), None);
+    assert_eq!(bug::version("package.json", "{\"version\": \"0.4.0\"}").as_deref(), Some("0.4.0"));
+    assert_eq!(bug::version("pyproject.toml", "[project]\nversion = '2.0'\n").as_deref(), Some("2.0"));
+    assert_eq!(bug::version("VERSION", "3.1\n").as_deref(), Some("3.1"));
+    assert_eq!(bug::version("VERSION", "\n"), None);
+}

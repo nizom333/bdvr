@@ -258,6 +258,28 @@ enum Command {
         #[arg(long, requires = "issues")]
         dry_run: bool,
     },
+    /// Записать баг одной командой: ветку, коммит, версию и файлы соберёт скрипт
+    ///
+    /// Похожий открытый баг не заводится второй раз: программа называет его и команду, которая допишет в него.
+    Bug {
+        /// Что случилось, словами
+        text: String,
+        /// Лог: в задачу пойдёт последняя ошибка из него
+        #[arg(long, value_name = "ФАЙЛ")]
+        log: Option<PathBuf>,
+        /// Снимок экрана: в задаче будет путь к нему
+        #[arg(long, value_name = "СНИМОК")]
+        shot: Option<PathBuf>,
+        /// Только показать задачу, ничего не записывая
+        #[arg(long)]
+        dry_run: bool,
+        /// Завести новый, даже если есть похожий
+        #[arg(long)]
+        new: bool,
+        /// Дописать в эту задачу вместо новой
+        #[arg(long, value_name = "ID", conflicts_with = "new")]
+        to: Option<String>,
+    },
     /// Зовёт Claude Code из настроек сессии задачи
     #[command(subcommand, hide = true)]
     Hook(HookOp),
@@ -484,6 +506,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return commands::accept_cmd(op, &home, &work::main_tree(&project), &here),
         Command::Spec { title, name, flags } => commands::spec(&project, &title, name.as_deref(), &flags)?,
+        Command::Bug { text, log, shot, dry_run, new, to } => {
+            let ask = commands::BugAsk { text, log, shot, dry_run, new, to };
+            return commands::bug(&project, &ask);
+        }
         Command::Next(target) => commands::next(&project, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, &target, json));

@@ -1827,6 +1827,7 @@ fn delayed_why(why: &Delayed) -> String {
         Delayed::Pace { window, until } => limit_holds(&window.name(), PACE_HOW, *until),
         Delayed::WeekLimit { window, limit, .. } => week_limit(&window.name(), window.used, *limit, window.resets),
         Delayed::Disk { free, need } => cramped(*free, *need),
+        Delayed::File { path, .. } => format!("{} — {path}", delayed_task(why)),
         Delayed::Session { session } => session_works(session),
         Delayed::Machine { strain } => strained_why(*strain).into(),
     }
@@ -1839,6 +1840,7 @@ pub fn delayed_task(why: &Delayed) -> String {
         Delayed::Pace { until, .. } => format!("опережает темп: с {}", clock(*until)),
         Delayed::WeekLimit { window, .. } => format!("предел недели: сброс {}", clock(window.resets)),
         Delayed::Disk { .. } => "мало места на диске".into(),
+        Delayed::File { with, .. } => format!("общий файл с {with}"),
         Delayed::Session { session } => format!("занята сессией {session}"),
         Delayed::Machine { strain: Strain::Load } => "компьютер перегружен".into(),
         Delayed::Machine { strain: Strain::Memory } => "не хватает памяти".into(),
@@ -3095,6 +3097,18 @@ mod tests {
         let text = whole(1, "/tmp/final.log");
         assert!(text.contains("на ветке, от которой начат эпик"), "{text}");
         assert!(text.contains("`QUESTION:`"), "{text}");
+    }
+
+    #[test]
+    fn a_shared_file_is_named_in_status_and_only_its_task_in_the_list() {
+        let why = Delayed::File { with: "shop-1".into(), path: "src/x.rs".into() };
+        assert_eq!(delayed_task(&why), "общий файл с shop-1");
+        let held = Delay { why, tasks: vec!["shop-2".into()] };
+        assert_eq!(delay(&held), "ждёт shop-2: общий файл с shop-1 — src/x.rs");
+        // Так запись лежит на доске и в `status --json`.
+        let json = serde_json::json!({"kind": "file", "with": "shop-1", "path": "src/x.rs", "tasks": ["shop-2"]});
+        assert_eq!(serde_json::to_value(&held).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Delay>(json).unwrap(), held);
     }
 
     #[test]

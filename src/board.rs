@@ -310,6 +310,11 @@ pub enum Reason {
         free: u64,
         need: u64,
     },
+    /// Тот же файл из «Where to look» меняет `with`.
+    File {
+        with: String,
+        path: String,
+    },
     Session {
         session: String,
     },

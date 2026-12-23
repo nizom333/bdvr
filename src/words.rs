@@ -318,6 +318,7 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
         TooManyCriteria => ("больше шести критериев приёмки", "разделите задачу: она велика для одной сессии"),
         NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
         NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
+        TooFine => ("спека разрезана слишком мелко", "склейте задачи или объясните, почему они раздельны"),
     }
 }
 
@@ -325,6 +326,10 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
 pub fn problem(p: &check::Problem) -> String {
     let (what, how) = lack(p.kind);
     let mark = if p.kind.error() { "ошибка" } else { "предупреждение" };
+    if let (Some(reason), [keep, other]) = (&p.reason, &p.ids[..]) {
+        let why = pair_reason(keep, other, reason);
+        return format!("{mark}: {what}: {keep} + {other}: {why}\n    {}", merge_preview(keep, other));
+    }
     let ids = match (p.kind, p.ids.first()) {
         (check::Kind::Cycle, Some(first)) => format!("{} ждёт {first}", p.ids.join(" ждёт ")),
         _ => p.ids.join(", "),
@@ -368,11 +373,20 @@ pub fn merged_from(id: &str) -> String {
 /// Пара, которую стоит объединить, и команда для этого.
 pub fn pair(p: &merge::Pair) -> String {
     let (keep, other) = (&p.keep, &p.other);
-    let why = match &p.reason {
+    let why = pair_reason(keep, other, &p.reason);
+    format!("{keep} + {other}: {why}\n    bdvr merge {keep} {other}")
+}
+
+pub fn pair_reason(keep: &str, other: &str, reason: &merge::Reason) -> String {
+    match reason {
         merge::Reason::Chain => format!("{other} ждёт только {keep}"),
         merge::Reason::Similar(words) => format!("в заголовках общее: {}", words.join(", ")),
-    };
-    format!("{keep} + {other}: {why}\n    bdvr merge {keep} {other}")
+    }
+}
+
+/// Команда из предупреждения `bdvr check`: сначала посмотреть, что изменится.
+pub fn merge_preview(keep: &str, other: &str) -> String {
+    format!("bdvr merge {keep} {other} --dry-run")
 }
 
 /// Что меняет объединение. `checks` — сколько проверок перейдёт к главной.

@@ -646,7 +646,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         // 1 занят найденными ошибками, поэтому любой сбой здесь — 2, как у неверных аргументов.
         Command::Check { target, json } => {
-            return Ok(check_cmd(&project, &target, json).unwrap_or_else(|e| {
+            return Ok(check_cmd(&root, &project, &target, json).unwrap_or_else(|e| {
                 eprintln!("bdvr: {e:#}");
                 ExitCode::from(2)
             }));
@@ -1277,13 +1277,17 @@ fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
     Ok(())
 }
 
+/// Взятые очередью: их сессии уже прочитали описание.
+fn taken_by_queue(board: &Board) -> Result<HashSet<String>> {
+    Ok(board.queue()?.map_or_else(HashSet::new, |q| {
+        q.jobs.into_iter().map(|j| j.issue).chain(q.parked.into_iter().map(|p| p.issue)).collect()
+    }))
+}
+
 /// `bdvr merge`: пары или объединение названных задач.
 fn merge_cmd(project: &Path, checks: &Path, board: &Board, issues: &[String], dry_run: bool) -> Result<()> {
     let forest = Forest::new(bd::list(project)?);
-    // Взятые очередью: их сессии уже прочитали описание.
-    let taken: HashSet<String> = board.queue()?.map_or_else(HashSet::new, |q| {
-        q.jobs.into_iter().map(|j| j.issue).chain(q.parked.into_iter().map(|p| p.issue)).collect()
-    });
+    let taken = taken_by_queue(board)?;
     let Some((keep, others)) = issues.split_first() else {
         let pairs = merge::suggest(&forest, &taken);
         if pairs.is_empty() {
@@ -1570,16 +1574,24 @@ fn show_next(forest: &Forest, target: &Target) -> Result<()> {
     Ok(())
 }
 
-fn check_cmd(project: &Path, target: &TargetArgs, json: bool) -> Result<ExitCode> {
+fn check_cmd(root: &Path, project: &Path, target: &TargetArgs, json: bool) -> Result<ExitCode> {
     let forest = Forest::new(bd::list(project)?);
-    let problems = check::check(&forest, &target.resolve(&forest)?).context("нет такой цели")?;
+    // Доска одна на проект, из какой бы рабочей копии ни звали.
+    let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
+    let problems = check::check(&forest, &target.resolve(&forest)?, &taken).context("нет такой цели")?;
     let ok = !problems.iter().any(|p| p.kind.error());
     if json {
         let listed: Vec<_> = problems
             .iter()
             .map(|p| {
                 let level = if p.kind.error() { "error" } else { "warning" };
-                serde_json::json!({"kind": p.kind, "level": level, "ids": p.ids, "message": words::lack(p.kind).0})
+                let message = words::lack(p.kind).0;
+                let mut listed = serde_json::json!({"kind": p.kind, "level": level, "ids": p.ids, "message": message});
+                if let (Some(reason), [keep, other]) = (&p.reason, &p.ids[..]) {
+                    listed["reason"] = words::pair_reason(keep, other, reason).into();
+                    listed["command"] = words::merge_preview(keep, other).into();
+                }
+                listed
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&serde_json::json!({"ok": ok, "problems": listed}))?);

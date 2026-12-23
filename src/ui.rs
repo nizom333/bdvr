@@ -290,9 +290,9 @@ impl App {
             Action::Run { epic } => self.start("--epic", &epic),
             Action::RunGroup { group } => self.start("--group", &group),
             Action::RunMarked { issues } => {
-                let mut args = vec!["run".to_owned()];
+                // После `--` ID не прочитается как флаг.
+                let mut args: Vec<String> = ["run", "--ask", "--detach", "--"].map(str::to_owned).to_vec();
                 args.extend(issues);
-                args.extend(["--ask".to_owned(), "--detach".to_owned()]);
                 self.bdvr(&args)
             }
             Action::Group { name, issues } => {

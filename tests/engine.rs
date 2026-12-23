@@ -1225,7 +1225,7 @@ fn checking<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
 }
 
 fn failed(tail: &str) -> Flaw {
-    Flaw::Check { code: Some(1), tail: tail.into(), minutes: 20 }
+    Flaw::Check { code: Some(1), tail: tail.into(), minutes: 20, both: String::new() }
 }
 
 #[test]
@@ -1378,21 +1378,21 @@ fn shifted_cut_of_a_long_output_is_the_same_error() {
 
 #[test]
 fn other_exit_code_is_another_error() {
-    let other = Flaw::Check { code: Some(2), tail: "нет скидки".into(), minutes: 20 };
+    let other = Flaw::Check { code: Some(2), tail: "нет скидки".into(), minutes: 20, both: String::new() };
     let flaws = [failed("нет скидки"), other.clone(), failed("нет скидки"), other.clone()];
     assert_eq!(parked_after(&flaws), stopped(other, false));
 }
 
 #[test]
 fn another_flaw_between_breaks_the_row() {
-    let accept = Flaw::Accept { what: "нет скидки".into() };
+    let accept = Flaw::Accept { what: "нет скидки".into(), both: String::new() };
     let flaws = [failed("нет скидки"), accept, failed("нет скидки"), failed("нет скидки")];
     assert_eq!(parked_after(&flaws), stopped(failed("нет скидки"), true));
 }
 
 #[test]
 fn other_flaws_are_counted_as_before() {
-    let accept = Flaw::Accept { what: "нет скидки".into() };
+    let accept = Flaw::Accept { what: "нет скидки".into(), both: String::new() };
     let flaws = vec![accept.clone(); MAX_FIXES as usize + 1];
     assert_eq!(parked_after(&flaws), stopped(accept, false));
 }

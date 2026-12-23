@@ -170,6 +170,13 @@ if [ -e "$STAND/lazy" ]; then ready=; else
   fi
   # Задача убирает тест, который был в проекте.
   [ -e "$STAND/cuts" ] && git -C ".claude/worktrees/$id" rm -q --ignore-unmatch tests/old_test.sh
+  # Пока задача в работе, другая правит тот же файл в другом месте общей ветки.
+  if [ -e "$STAND/meets" ] && [ "$id" = shop-1 ]; then
+    sed -i.bak '1s/.*/mine/' ".claude/worktrees/$id/m.txt" && rm ".claude/worktrees/$id/m.txt.bak"
+    into=$(git for-each-ref --format='%(refname:short)' 'refs/heads/*integration')
+    git worktree add -q "$STAND/other" "$into" && sed -i.bak '7s/.*/theirs/' "$STAND/other/m.txt" && rm "$STAND/other/m.txt.bak"
+    git -C "$STAND/other" commit -qam other && git worktree remove "$STAND/other"
+  fi
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
   # Запись об отпечатке пропала с доски, пока сессия работала.
   [ -e "$STAND/forget" ] && for b in $(find "$HOME" -name board.db); do sqlite3 "$b" "delete from note where key='git'"; done
@@ -381,6 +388,23 @@ fn with_accept_changes_a_removed_test_reaches_the_review_and_the_digest() {
     assert_eq!(looks.matches("tests removed, moved or skipped").count(), 1, "второму ревью показывать нечего: {looks}");
     let digest = text(&s.run(&["digest", "--since", "00:00"]));
     assert!(digest.contains("Принято без вас:") && digest.contains(line), "{digest}");
+}
+
+#[test]
+fn files_merged_without_the_agent_reach_the_review() {
+    let s = Stand::new("overlap");
+    fs::create_dir_all(s.root.join("project/.bdv")).unwrap();
+    s.file("project/.bdv/check", "true\n");
+    s.file("project/m.txt", "1\n2\n3\n4\n5\n6\n7\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "общий файл"]);
+    s.file("meets", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("совпали файлы: m.txt; проверяю сам") && !log.contains("новый код"), "{log}");
+    let looks = fs::read_to_string(s.root.join("looks")).unwrap();
+    assert!(looks.contains("<overlapped-") && looks.contains("- shop-1: m.txt"), "{looks}");
 }
 
 #[test]

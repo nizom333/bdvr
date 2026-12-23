@@ -23,6 +23,13 @@ use crate::setup::SKILLS;
 use crate::study::is_test;
 use crate::{ending, words};
 
+/// Столько строк общего предка между правками двух задач — ещё одно место.
+const NEAR: usize = 3;
+
+/// Слова, с которых блок в скобках начинается не как функция.
+const BLOCKS: [&str; 12] =
+    ["if", "for", "foreach", "while", "switch", "catch", "match", "else", "return", "using", "lock", "synchronized"];
+
 /// Папки зависимостей: в git их нет, и каждая сессия ставила бы их заново.
 const DEPS: [&str; 2] = ["vendor", "node_modules"];
 
@@ -182,9 +189,10 @@ impl Work {
     }
 
     /// Готова ли работа к проверке: закоммичена и содержит весь код общей ветки. Новый код
-    /// вливается здесь же. Задел он файлы задачи — сессия проверяет их ещё раз; не задел — хватит
-    /// проверок очереди: возврат стоит дороже, чем находит.
-    pub fn settle(&self, issue: &str) -> Result<Tips, Flaw> {
+    /// вливается здесь же. Правит он рядом с задачей — сессия проверяет всё ещё раз; в других местах
+    /// тех же файлов — их имена отданы вместе с вершинами, и хватит проверок очереди: возврат стоит
+    /// дороже, чем находит.
+    pub fn settle(&self, issue: &str) -> Result<(Tips, Vec<String>), Flaw> {
         let (branch, at) = (rules::task_branch(issue), self.dir(issue));
         let open = self.trees()?.iter().any(|t| t.path.exists() && t.branch.as_ref() == Some(&branch) && t.path == at);
         if !open {
@@ -199,17 +207,19 @@ impl Work {
         }
         let tips = self.tips(issue)?;
         if self.ask(&self.project, &["merge-base", "--is-ancestor", &tips.into, &tips.task])? {
-            return Ok(tips);
+            return Ok((tips, Vec::new()));
         }
         let both = self.both(&tips)?;
+        // До слияния: после него общим началом станет сама общая ветка.
+        let close = self.close(&tips, &both)?;
         let text = format!("Merge branch '{}' into {branch}", self.into);
         let merge = self.raw(&at, &["merge", "-q", "-m", &text, &tips.into])?;
         if merge.code == Some(0) {
-            if !both.is_empty() {
+            if close {
                 return Err(Flaw::NewCode { files: both.join(", ") });
             }
             // Общая ветка — та, что влита: за это время её могли сдвинуть, и `forward` это увидит.
-            return Ok(Tips { task: self.tips(issue)?.task, into: tips.into });
+            return Ok((Tips { task: self.tips(issue)?.task, into: tips.into }, both));
         }
         if self.merging(&at)? {
             return Err(Flaw::Conflict { files: self.unmerged(&at)? });
@@ -488,6 +498,58 @@ impl Work {
             Ok(all.into_iter().flat_map(|(_, old, new)| [old, new]).filter(|f| !f.ends_with(".md")).collect())
         };
         Ok(names(&tips.task)?.intersection(&names(&tips.into)?).cloned().collect())
+    }
+
+    /// Правят ли обе стороны хоть в одном из этих файлов одно и то же место: между правками не
+    /// больше `NEAR` строк общего предка или над ними одно объявление функции.
+    fn close(&self, tips: &Tips, files: &[String]) -> Result<bool> {
+        if files.is_empty() {
+            return Ok(false);
+        }
+        let base = self.git(&self.project, &["merge-base", &tips.into, &tips.task])?;
+        let base = base.trim();
+        for path in files {
+            let (ours, theirs) = (self.hunks(base, &tips.task, path)?, self.hunks(base, &tips.into, path)?);
+            // Без кусков не сравнить: двоичный файл, одна смена прав.
+            if ours.is_empty() || theirs.is_empty() {
+                return Ok(true);
+            }
+            let body = self.text(base, path)?.unwrap_or_default();
+            let declared: Vec<usize> =
+                body.lines().enumerate().filter(|(_, line)| function(line)).map(|(i, _)| i).collect();
+            // Функции над куском и объявленные в нём самом; вставка стоит после строки `start`.
+            let owners = |(start, end): (usize, usize)| {
+                let at = if start == end { start.saturating_sub(1) } else { start };
+                let above = declared.iter().rev().find(|&&i| i <= at);
+                let inside = declared.iter().filter(move |&&i| start <= i && i < end);
+                above.into_iter().chain(inside).copied().collect::<BTreeSet<_>>()
+            };
+            for &one in &ours {
+                let mine = owners(one);
+                let near = |two: &(usize, usize)| one.0.max(two.0).saturating_sub(one.1.min(two.1)) <= NEAR;
+                if theirs.iter().any(|two| near(two) || !mine.is_disjoint(&owners(*two))) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Что в `path` изменено от `base` до `tip`: строки `base` с нуля, конец не входит.
+    fn hunks(&self, base: &str, tip: &str, path: &str) -> Result<Vec<(usize, usize)>> {
+        // Без контекста: три строки вокруг склеили бы правки первой и седьмой.
+        let args = ["--literal-pathspecs", "diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv"];
+        let rest = ["-U0", "--inter-hunk-context=0", base, tip, "--", path];
+        let diff = self.git(&self.project, &[&args[..], &rest].concat())?;
+        let range = |line: &str| {
+            let old = line.strip_prefix("@@ -")?.split(' ').next()?;
+            let (at, count) = old.split_once(',').unwrap_or((old, "1"));
+            let (at, count): (usize, usize) = (at.parse().ok()?, count.parse().ok()?);
+            // У вставки `at` — строка, после которой она стоит.
+            let start = if count == 0 { at } else { at - 1 };
+            Some((start, start + count))
+        };
+        Ok(diff.lines().filter_map(range).collect())
     }
 
     /// Изменённые файлы: вид изменения, прежнее имя и новое.
@@ -1711,6 +1773,32 @@ fn langs(marker: &str) -> &'static [&'static str] {
 
 fn exts(lang: &str) -> &'static [&'static str] {
     LANGS.iter().find(|(n, _)| *n == lang).map_or(&[], |(_, exts)| exts)
+}
+
+/// Объявляет ли строка функцию: по словам многих языков, а без них — по виду `имя(…) {`.
+/// `impl` и `class` функциями не считаются, вызов с замыканием — тоже.
+fn function(line: &str) -> bool {
+    let text = line.trim();
+    if ["//", "#", "*", "/*"].iter().any(|c| text.starts_with(c)) {
+        return false;
+    }
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if matches!(word, "fn" | "def" | "function" | "func" | "fun" | "sub") {
+            let named = |c: char| c.is_alphabetic() || c == '_' || c == '&' || (c == '(' && word == "func");
+            return words.peek().is_some_and(|name| name.starts_with(named));
+        }
+    }
+    // Стрелка в константе верхнего уровня; с отступом это чаще замыкание внутри функции.
+    if ["const ", "export const "].iter().any(|s| line.starts_with(s)) && text.contains("=>") {
+        return true;
+    }
+    let Some(head) = text.strip_suffix('{').map(str::trim_end) else { return false };
+    let Some((name, _)) = head.split_once('(') else { return false };
+    let typed = head.ends_with(')') || head.contains("):") || head.contains(") throws ");
+    let plain = name.chars().all(|c| c.is_alphanumeric() || " _<>[]*&?$#".contains(c));
+    let first = name.split([' ', '<']).next().unwrap_or_default();
+    typed && plain && !first.is_empty() && !BLOCKS.contains(&first)
 }
 
 /// Объявляет ли строка тест. Закомментированная — нет: так тест тоже выключают.

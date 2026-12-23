@@ -2295,6 +2295,18 @@ impl Outside for Hands {
         Ok(())
     }
 
+    fn overlapped(&self, files: &str, at: &str) -> Result<()> {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = ending::overlap_note(&self.name);
+        let mut all: Vec<(String, String)> = board.note(&key)?.unwrap_or_default();
+        let record = (at.to_owned(), files.to_owned());
+        if !all.contains(&record) {
+            all.push(record);
+            board.put(&key, &all)?;
+        }
+        Ok(())
+    }
+
     fn look(&self, places: &[Place], range: Range) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let one = digest::Look { at: Timestamp::now(), name: self.name.clone(), places: places.to_vec(), range };
@@ -2449,13 +2461,29 @@ impl Real {
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
         let accept_changes = how.accept_changes;
         let logs = self.board.checks(&name);
-        let mut accepted = Vec::new();
+        let (mut accepted, mut overlapped) = (Vec::new(), Vec::new());
         for is in &tasks {
             let lines: Vec<(String, String)> = self.board.note(&ending::accepted_note(&is.id))?.unwrap_or_default();
             accepted.extend(lines.into_iter().map(|(at, line)| (at, format!("{}: {line}", is.id))));
+            let files: Vec<(String, String)> = self.board.note(&ending::overlap_note(&is.id))?.unwrap_or_default();
+            overlapped.extend(files.into_iter().map(|(at, line)| (at, format!("{}: {line}", is.id))));
         }
         let stop = self.halt.clone();
-        Ok(Ending { work, name, spec, tasks, risky, accepted, accept_changes, unseen, review, minutes, logs, stop })
+        Ok(Ending {
+            work,
+            name,
+            spec,
+            tasks,
+            risky,
+            accepted,
+            overlapped,
+            accept_changes,
+            unseen,
+            review,
+            minutes,
+            logs,
+            stop,
+        })
     }
 
     fn start_whole(&mut self, work: Work) -> Result<End> {
@@ -2671,6 +2699,7 @@ impl Real {
                 // Влитое и просмотренное следующему ревью этой цели не показывают.
                 for is in &ending.tasks {
                     self.board.put(&ending::accepted_note(&is.id), &Vec::<(String, String)>::new())?;
+                    self.board.put(&ending::overlap_note(&is.id), &Vec::<(String, String)>::new())?;
                 }
                 if let Err(e) = ending.tidy() {
                     self.say(None, &format!("ветка {} осталась: {e:#}", ending.work.into));

@@ -14,7 +14,7 @@ use crate::{stop, work};
 
 /// Сколько занятая сессия не пишет в журнал, прежде чем сказать «молчит»: как `silent` у bdv
 /// (`bdv status --help`).
-const SILENT: SignedDuration = SignedDuration::from_mins(5);
+pub const SILENT: SignedDuration = SignedDuration::from_mins(5);
 
 /// Законченные сессии, которые пора убрать из списка Claude: они есть на доске проекта (`board`:
 /// сессия → задача), и их задача закрыта. Чужую по имени от своей не отличить, поэтому имя не в счёт.

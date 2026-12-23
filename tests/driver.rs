@@ -16,6 +16,7 @@ use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::report::{Report, Status as Handed};
+use bdvr::spans::Phase;
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
@@ -55,6 +56,8 @@ struct Fake {
     plans: Vec<Plan>,
     agents: Vec<(Agent, Timestamp)>,
     said: Vec<String>,
+    phases: Vec<(String, Phase, Timestamp)>,
+    sleeps: Vec<(Timestamp, Timestamp)>,
     launches: usize,
     wakes: usize,
     list_fails: bool,
@@ -165,6 +168,8 @@ impl Fake {
             plans: plans.to_vec(),
             agents: Vec::new(),
             said: Vec::new(),
+            phases: Vec::new(),
+            sleeps: Vec::new(),
             launches: 0,
             wakes: 0,
             list_fails: false,
@@ -612,6 +617,12 @@ impl World for Fake {
         }
         Ok(())
     }
+    fn phase(&mut self, issue: &str, at: Timestamp, phase: Phase) {
+        self.phases.push((issue.to_owned(), phase, at));
+    }
+    fn slept(&mut self, from: Timestamp, to: Timestamp) {
+        self.sleeps.push((from, to));
+    }
     fn say(&mut self, issue: Option<&str>, text: &str) {
         self.said.push(format!("{} {text}", issue.unwrap_or("-")));
     }
@@ -820,6 +831,26 @@ fn says_when_a_session_goes_quiet_then_gives_its_place() {
     let said = |what: &str| w.said.iter().filter(|s| s.contains(what)).count();
     assert_eq!((said("полчаса ничего не пишет"), said("давно ничего не пишет")), (1, 1), "{:?}", w.said);
     assert!(!w.retired.contains(&"s0".into()), "вдруг там долгая команда");
+}
+
+#[test]
+fn what_the_task_is_doing_is_marked_for_the_breakdown_of_its_time() {
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    w.demands = vec![(2 * 3600, Demand::Stop)];
+    w.run(1);
+    let of: Vec<_> = w.phases.iter().filter(|p| p.0 == "t-0").collect();
+    let phases: Vec<Phase> = of.iter().map(|p| p.1).collect();
+    // Отмечается только смена: молчит с последней записи журнала, потом место отдают.
+    assert_eq!(phases, [Phase::Works, Phase::Silent, Phase::Human], "{of:?}");
+    assert!(of[1].2.duration_since(of[0].2) < SignedDuration::from_mins(1), "{of:?}");
+    assert!(w.sleeps.is_empty());
+
+    let mut w = Fake::new(&[Plan::Hangs]);
+    w.naps = vec![600];
+    w.demands = vec![(4500, Demand::Stop)];
+    w.run(1);
+    let long: Vec<_> = w.sleeps.iter().map(|(from, to)| to.duration_since(*from)).collect();
+    assert_eq!(long, [SignedDuration::from_hours(1)]);
 }
 
 #[test]

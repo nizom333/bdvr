@@ -20,6 +20,8 @@ use crate::model::Issue;
 use crate::pace::{Cause, Limits};
 use crate::rate;
 use crate::report::Report;
+use crate::sessions::SILENT;
+use crate::spans::Phase;
 use crate::words;
 
 const TICK: Duration = Duration::from_secs(2);
@@ -128,6 +130,14 @@ pub trait World {
     fn call(&mut self, issue: Option<&str>, why: &str) -> Result<()>;
     /// Сказать человеку, что произошло с задачей, а без неё — с очередью.
     fn say(&mut self, issue: Option<&str>, text: &str);
+    /// Когда сессия вместе с помощниками в последний раз писала в журнал.
+    fn wrote(&mut self, _session: &str) -> Option<Timestamp> {
+        None
+    }
+    /// С `at` задача в `phase`: по отметкам раскладывается её время.
+    fn phase(&mut self, _issue: &str, _at: Timestamp, _phase: Phase) {}
+    /// Компьютер проспал это время.
+    fn slept(&mut self, _from: Timestamp, _to: Timestamp) {}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -190,6 +200,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         }
         eyes.listen(engine, world)?;
         for (issue, result) in world.checked() {
+            eyes.checking.remove(&issue);
             if result.is_ok() {
                 eyes.read_tasks(world);
             }
@@ -211,6 +222,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         }
         eyes.call(engine, world)?;
         let queue = engine.queue();
+        eyes.keep_time(world, queue);
         let mut moving = queue.moving() || ending;
         if queue.pause.is_some() && !moving {
             moving = engine.awaits(&eyes.view(world, queue, opt, HashSet::new()));
@@ -272,6 +284,11 @@ struct Eyes {
     calm: HashSet<String>,
     /// Сколько комментариев было у спросившей задачи, когда их читали.
     talks: HashMap<String, u64>,
+    /// Задачи, чью работу сейчас проверяют и вливают.
+    checking: HashSet<String>,
+    /// Что о задачах уже отмечено и какие сны ещё не записаны.
+    phases: HashMap<String, Phase>,
+    naps: Vec<(Timestamp, Timestamp)>,
     /// О чём человеку уже сказано, чтобы не повторять.
     told: HashSet<String>,
     /// Из-за чего новые задачи ждут сейчас; сказано об этом тоже один раз.
@@ -320,6 +337,9 @@ impl Eyes {
             calm: HashSet::new(),
             talks: HashMap::new(),
             told: HashSet::new(),
+            checking: HashSet::new(),
+            phases: HashMap::new(),
+            naps: Vec::new(),
             waits: HashSet::new(),
             deaf: false,
             dolt_tried: None,
@@ -362,8 +382,10 @@ impl Eyes {
     /// сам по себе не сон — у `bd` один только срок ответа минута.
     fn woke(&mut self, world: &impl World, since: Mark) {
         let up = SignedDuration::try_from(world.uptime().saturating_sub(since.1)).unwrap_or_default();
-        if world.now().duration_since(since.0) - up >= SLEPT {
+        let nap = world.now().duration_since(since.0) - up;
+        if nap >= SLEPT {
             self.awake = world.now();
+            self.naps.push((self.awake - nap, self.awake));
             self.slept = Some(self.awake);
         }
     }
@@ -684,6 +706,7 @@ impl Eyes {
                 Decision::Check { issue, agreed } => {
                     let Some(is) = self.forest.get(&issue) else { return Ok(false) };
                     world.say(Some(&issue), "агент закончил: проверяю и вливаю");
+                    self.checking.insert(issue.clone());
                     world.check(is, agreed);
                 }
                 Decision::Renew { issue, session, words, flaw, context } => {
@@ -901,6 +924,51 @@ impl Eyes {
                 self.told.remove(session);
             } else if self.told.insert(session.clone()) {
                 world.say(Some(&job.issue), &format!("полчаса ничего не пишет. Посмотреть: claude attach {session}"));
+            }
+        }
+    }
+
+    /// Отмечает, что сейчас с каждой задачей очереди; пишется только смена.
+    fn keep_time(&mut self, world: &mut impl World, queue: &Queue) {
+        for (from, to) in std::mem::take(&mut self.naps) {
+            world.slept(from, to);
+        }
+        let now = world.now();
+        let mut all = Vec::new();
+        for job in &queue.jobs {
+            let (mut phase, mut at) = (Phase::Works, now);
+            let session = job.session.as_deref();
+            let state = session.and_then(|s| self.state_of(s));
+            let guarded = session.is_some_and(|s| matches!(self.guards.get(s), Some(Guard::Runs(_))));
+            if self.checking.contains(&job.issue) || guarded {
+                phase = Phase::Checks;
+            } else if state == Some(State::Waiting) || job.stopped && queue.pause == Some(Pause::Stopped) {
+                phase = Phase::Human;
+            } else if job.stopped {
+                phase = Phase::Limit;
+            } else if state == Some(State::Working)
+                && let Some(session) = session
+                && let Some(last) = world.wrote(session).or_else(|| self.pulses.get(session).map(|p| p.last))
+            {
+                // Молчание до запуска, до сна и во сне — не этой сессии.
+                let last = last.max(job.since).max(self.awake);
+                if now.duration_since(last) >= world.brief(SILENT) {
+                    (phase, at) = (Phase::Silent, last);
+                }
+            }
+            all.push((job.issue.clone(), phase, at));
+        }
+        for p in &queue.parked {
+            let phase = match () {
+                () if self.checking.contains(&p.issue) => Phase::Checks,
+                () if p.why.returns() => Phase::Limit,
+                () => Phase::Human,
+            };
+            all.push((p.issue.clone(), phase, now));
+        }
+        for (issue, phase, at) in all {
+            if self.phases.insert(issue.clone(), phase) != Some(phase) {
+                world.phase(&issue, at, phase);
             }
         }
     }

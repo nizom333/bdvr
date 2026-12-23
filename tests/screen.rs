@@ -939,3 +939,33 @@ fn queue_on_the_previous_program_is_named_in_one_line() {
     let said = seen(&stands, &mut Ui::default());
     assert!(said.contains("Очередь стоит: задачи сделаны, но не всё: прочтите код · bdvr прежней версии"), "{said}");
 }
+
+#[test]
+fn a_task_at_work_tells_how_long_it_goes_and_whether_the_agent_is_alive() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    let message = json!({"id": "m1", "model": "claude-opus-5-5", "content": [{"type": "text", "text": "Смотрю"}]});
+    let line = json!({"type": "assistant", "timestamp": t(20), "message": message}).to_string() + "\n";
+    std::fs::write(at.join("full.jsonl"), line).unwrap();
+    let mut journal = Journal::default();
+    journal.read(dir.path(), "full");
+    let mut shot = shot();
+    shot.journals.insert("sa".into(), journal);
+
+    shot.now = t(23);
+    let working = seen(&shot, &mut on("a"));
+    assert!(working.contains("Работает") && !working.contains("олчит"), "{working}");
+    assert!(working.contains("идёт 3 мин") && working.contains("писал в журнал 3 мин назад"), "{working}");
+
+    shot.now = t(50);
+    let (list, card) = halves(&seen(&shot, &mut on("a")));
+    assert!(list.contains("молчит 30 мин") && !list.contains("агент работает"), "{list}");
+    assert!(card.contains("Молчит 30 мин") && !card.contains("Работает"), "{card}");
+
+    // Из получаса молчания компьютер спал 27 минут.
+    shot.sleeps = vec![(t(21), t(48))];
+    let woke = seen(&shot, &mut on("a"));
+    assert!(woke.contains("Работает") && !woke.contains("олчит"), "{woke}");
+    assert!(woke.contains("идёт 3 мин") && woke.contains("сон компьютера"), "{woke}");
+}

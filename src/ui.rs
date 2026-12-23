@@ -168,6 +168,7 @@ fn read_board(
     let settled = bdvr::how::How::new(bdvr::settings::Layer::flags([]), files.clone());
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
+    let sleeps = board.note(bdvr::spans::SLEEPS)?.unwrap_or_default();
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
     let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
     let mut reports = HashMap::new();
@@ -200,6 +201,7 @@ fn read_board(
     s.outdated = outdated;
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled) = (reports, settled);
+    s.sleeps = sleeps;
     (s.files, s.skipped) = (files, skipped);
     Ok(())
 }

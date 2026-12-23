@@ -31,7 +31,9 @@ use crate::page;
 use crate::prefs::{self, Prefs};
 use crate::rate::{self, Level};
 use crate::report::Report;
+use crate::sessions::SILENT;
 use crate::settings::{self, Layer, Value};
+use crate::spans::{self, Sleep};
 use crate::theme::{self, BAD, HEAD, OK, WARN, WORK};
 use crate::words::{self, dollars};
 
@@ -77,6 +79,8 @@ pub struct Shot {
     pub events: Vec<Event>,
     /// Сессии этой очереди и сегодняшние.
     pub runs: Vec<Run>,
+    /// Когда компьютер спал, пока шла очередь.
+    pub sleeps: Vec<Sleep>,
     /// Что не прочиталось: откуда и почему.
     pub troubles: BTreeMap<&'static str, String>,
     /// Чего стоила каждая задача за всё время, по прайсу API.
@@ -213,7 +217,29 @@ impl Shot {
     /// Строки списка; пока задачи не прочитаны, их нет.
     fn list(&self, view: &Fold) -> Vec<list::Row> {
         let rows = |f| list::rows(f, self.queue.as_ref(), &self.agents, view);
-        self.forest.as_ref().map(rows).unwrap_or_default()
+        let mut rows = self.forest.as_ref().map(rows).unwrap_or_default();
+        for row in &mut rows {
+            if let list::Row::Task { id, words: said, .. } = row
+                && said == words::AGENT_WORKS
+                && let Some(quiet) = self.silent(id)
+            {
+                *said = words::silent(quiet);
+            }
+        }
+        rows
+    }
+
+    /// Сколько назад агент задачи писал в журнал; сон компьютера не в счёт.
+    fn quiet(&self, id: &str) -> Option<SignedDuration> {
+        let at = self.journal(id)?.active()?;
+        Some(self.now.duration_since(at) - spans::asleep(&self.sleeps, at, self.now))
+    }
+
+    /// Занятый агент, который молчит, а работу не сдал.
+    fn silent(&self, id: &str) -> Option<SignedDuration> {
+        let busy = self.agent(id).is_some_and(|a| a.state() == State::Working);
+        let handed = self.journal(id).is_some_and(Journal::ready);
+        self.quiet(id).filter(|quiet| busy && !handed && *quiet >= SILENT)
     }
 
     /// Задачу ведёт или уже сделала эта очередь: о ней есть сессия, события и вопросы.
@@ -982,7 +1008,9 @@ fn card(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
         (Group::Yours, _) => "Эту задачу делаете вы".into(),
         (Group::Works, _) if shot.session(id).is_none() => "В работе не из этой очереди".into(),
         (Group::Works, _) => match agent.map(Agent::state) {
-            Some(State::Working) => "Работает".into(),
+            Some(State::Working) => {
+                shot.silent(id).map_or_else(|| "Работает".into(), |quiet| capital(&words::silent(quiet)))
+            }
             _ if handed => "Работа сдана: очередь проверяет её и вливает".into(),
             Some(_) => "Сессия закончила ход".into(),
             None => "Сессия запускается".into(),
@@ -1040,8 +1068,13 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
             if handed {
                 out.push(format!("работала {}", ago(last, from)));
             } else {
-                out.push(format!("тихо {}", ago(shot.now, last)));
-                out.push(format!("идёт {}", ago(shot.now, from)));
+                // Задачу могли делать несколько сессий: идёт она с первой.
+                let own = shot.runs.iter().filter(|r| r.issue == id && !r.side());
+                let from = own.map(|r| r.started).fold(from, Timestamp::min);
+                let asleep = spans::asleep(&shot.sleeps, from, shot.now);
+                out.push(format!("идёт {}", words::lasted(shot.now.duration_since(from) - asleep)));
+                out.extend(shot.quiet(id).map(words::wrote));
+                out.extend((asleep >= SignedDuration::from_mins(1)).then(|| words::slept(asleep)));
             }
         }
         out.extend((!j.model().is_empty()).then(|| short(j.model())));

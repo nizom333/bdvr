@@ -1,0 +1,106 @@
+//! Куда ушло время задачи: очередь отмечает на доске, что с задачей происходит, а раскладка по
+//! отметкам — чистая.
+
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+
+/// Что с задачей. `Limit` — ждёт без человека: лимит подписки, сбой сервера или своё место.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Works,
+    Checks,
+    Limit,
+    Human,
+    Silent,
+}
+
+/// С `at` и до следующей отметки задача в `phase`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub at: Timestamp,
+    pub phase: Phase,
+}
+
+/// Компьютер спал с первого времени по второе.
+pub type Sleep = (Timestamp, Timestamp);
+
+/// Ключ записи доски с отметками задачи и ключ записи со всеми снами.
+pub fn note(issue: &str) -> String {
+    format!("phases {issue}")
+}
+pub const SLEEPS: &str = "sleeps";
+
+/// Добавляет отметку, если фаза сменилась. Отметка задним числом (молчание началось с последней
+/// записи журнала) не раньше предыдущей.
+pub fn push(marks: &mut Vec<Mark>, at: Timestamp, phase: Phase) -> bool {
+    let last = marks.last();
+    if last.is_some_and(|m| m.phase == phase) {
+        return false;
+    }
+    let at = last.map_or(at, |m| at.max(m.at));
+    marks.push(Mark { at, phase });
+    true
+}
+
+/// Пять частей в сумме дают всё время без сна.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Split {
+    pub works: SignedDuration,
+    pub checks: SignedDuration,
+    pub limit: SignedDuration,
+    pub human: SignedDuration,
+    pub silent: SignedDuration,
+    pub asleep: SignedDuration,
+}
+
+impl Split {
+    /// На что ушло больше всего; `None` — времени не было.
+    pub fn most(&self) -> Option<(Phase, SignedDuration)> {
+        let all = [
+            (Phase::Works, self.works),
+            (Phase::Checks, self.checks),
+            (Phase::Limit, self.limit),
+            (Phase::Human, self.human),
+            (Phase::Silent, self.silent),
+        ];
+        all.into_iter().filter(|(_, d)| d.is_positive()).max_by_key(|(_, d)| *d)
+    }
+}
+
+/// Сколько из отрезка `from`–`to` компьютер проспал. Сны могут повторяться и пересекаться.
+pub fn asleep(sleeps: &[Sleep], from: Timestamp, to: Timestamp) -> SignedDuration {
+    let mut sorted = sleeps.to_vec();
+    sorted.sort();
+    let mut done = from;
+    let mut all = SignedDuration::ZERO;
+    for (start, end) in sorted {
+        let (start, end) = (start.max(done), end.min(to));
+        if end > start {
+            all += end.duration_since(start);
+            done = end;
+        }
+    }
+    all
+}
+
+/// Время от `from` до `to` по фазам. До первой отметки агент работает: задача только запущена.
+pub fn split(marks: &[Mark], sleeps: &[Sleep], from: Timestamp, to: Timestamp) -> Split {
+    let mut out = Split { asleep: asleep(sleeps, from, to), ..Split::default() };
+    let mut at = from;
+    let mut phase = Phase::Works;
+    let end = Mark { at: to, phase: Phase::Works };
+    for next in marks.iter().chain([&end]) {
+        let until = next.at.clamp(at, to.max(at));
+        let time = until.duration_since(at) - asleep(sleeps, at, until);
+        *match phase {
+            Phase::Works => &mut out.works,
+            Phase::Checks => &mut out.checks,
+            Phase::Limit => &mut out.limit,
+            Phase::Human => &mut out.human,
+            Phase::Silent => &mut out.silent,
+        } += time;
+        (at, phase) = (until, next.phase);
+    }
+    out
+}

@@ -59,6 +59,12 @@ const DF: &str = r#"#!/bin/sh
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "disk 100 1 $(cat "$STAND/free" 2>/dev/null || echo 999999999) 1% /"
 "#;
+/// Без подделки очередь читает настоящую нагрузку машины и на занятой не начинает сессию, а тест ждёт до своего
+/// срока [опыт 23.12.2026: 121 с против 31 с].
+const SYSCTL: &str = r#"#!/bin/sh
+touch "$STAND/load-asked"
+printf '{ 1.00 1.00 1.00 }\n1\n'
+"#;
 /// Настоящих уведомлений в тестах нет: каждый аргумент — строкой в called.
 const OSASCRIPT: &str = r#"#!/bin/sh
 printf '%s\n' "$@" >> "$STAND/called"
@@ -228,7 +234,9 @@ impl Stand {
         fs::write(root.join(skill).join("SKILL.md"), include_str!("../skills/bdvr-implement/SKILL.md")).unwrap();
         // bdvr не зовёт старый bdv ни за чем: вызов оставит след.
         let bdv = "#!/bin/sh\necho \"$*\" >> \"$STAND/bdv-called\"\nexit 1\n";
-        for (name, body) in [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF), ("osascript", OSASCRIPT)] {
+        for (name, body) in
+            [("bd", BD), ("claude", CLAUDE), ("bdv", bdv), ("df", DF), ("sysctl", SYSCTL), ("osascript", OSASCRIPT)]
+        {
             let path = root.join("bin").join(name);
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();

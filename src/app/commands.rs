@@ -9,8 +9,8 @@ use std::process::{self, ExitCode, Stdio};
 use std::sync::Arc;
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, plain, put_off, queue_account, queue_line,
-    reviews, show_queue, spent, tidy_up,
+    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, plain, put_off, queue_claude, queue_line, reviews,
+    show_queue, spent, tidy_up,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -134,6 +134,7 @@ fn measure(home: &Path, root: &Path, project: &Path) -> Result<()> {
             in_place: false,
             marks: None,
             session,
+            away: Vec::new(),
         };
         let (tokens, dollars) = claude.start_size(&model)?;
         println!("{}", words::measured(what, tokens, dollars));
@@ -249,6 +250,7 @@ fn show_accounts(home: &Path, project: &Path, layers: &[settings::Layer]) {
                 in_place: false,
                 marks: None,
                 session: Default::default(),
+                away: Vec::new(),
             };
             if let Ok(limits) = claude.limits(now) {
                 if let Err(e) = config::remember_reading(home, &account.dir, now, &limits) {
@@ -785,9 +787,7 @@ pub(crate) fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: 
     let queue = board.queue()?;
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let started = runs.into_iter().filter(|r| !r.side()).map(|r| (r.session, r.issue)).collect();
-    let account = queue_account(board, home);
-    let claude =
-        Claude { account, home: home.to_owned(), project, in_place: false, marks: None, session: Default::default() };
+    let claude = queue_claude(board, home, &project);
     let known = sessions::Known { issues: &issues, queue: queue.as_ref(), started, marks: board.dir() };
     // Не прочитались комментарии — о вопросе не знаем: сессия остаётся «закончила».
     let asked = |id: &str| matches!(bd::question(&claude.project, id), Ok(Some(_)));
@@ -814,9 +814,9 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
     let mut out = HashMap::new();
     for job in &q.jobs {
         let mut journal = Journal::default();
-        let full = job.session.as_deref().and_then(|s| claude.full_id(s));
-        let pulse = full.and_then(|full| {
-            journal.read(&claude.account_dir(), &full);
+        let known = job.session.as_deref().and_then(|s| Some((s, claude.full_id(s)?)));
+        let pulse = known.and_then(|(session, full)| {
+            journal.read(&claude.of(session).account_dir(), &full);
             journal.pulse_after(stop::read(board.dir(), &full).as_ref())
         });
         let own = runs.iter().filter(|r| r.issue == job.issue && !r.side());
@@ -1159,9 +1159,7 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> 
     let forest = Forest::new(bd::list(&project)?);
     let queue = board.queue()?;
     let running = board.running();
-    let account = queue_account(&board, home);
-    let claude =
-        Claude { account, home: home.to_owned(), project, in_place: false, marks: None, session: Default::default() };
+    let claude = queue_claude(&board, home, &project);
     // Слова задач вне очереди от сессий не зависят: без задач в ней Claude Code не зовём.
     let busy = queue.as_ref().is_some_and(|q| !q.jobs.is_empty() || !q.parked.is_empty());
     let agents = if busy {
@@ -1237,15 +1235,7 @@ pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> 
             if board.outdated() {
                 println!("{}", words::OUTDATED);
             }
-            let account = queue_account(&board, home);
-            let claude = Claude {
-                account,
-                home: home.to_path_buf(),
-                project,
-                in_place: false,
-                marks: None,
-                session: Default::default(),
-            };
+            let claude = queue_claude(&board, home, &project);
             show_queue(&q, board.running(), &live(&board, &claude, &q)?);
             delayed.iter().for_each(|d| println!("{}", words::delay(d)));
             show_limits(&board)?;
@@ -1279,15 +1269,7 @@ pub(crate) fn flaky(root: &Path, project: &Path, clear: bool) -> Result<()> {
 pub(crate) fn spend(root: &Path, home: &Path, project: PathBuf, issue: Option<String>, json: bool) -> Result<()> {
     let id = issue.map(|i| find(&project, &i)).transpose()?;
     let board = Board::open(root, &project)?;
-    let account = queue_account(&board, home);
-    let claude = Claude {
-        account,
-        home: home.to_path_buf(),
-        project,
-        in_place: false,
-        marks: None,
-        session: Default::default(),
-    };
+    let claude = queue_claude(&board, home, &project);
     match id {
         _ if json => {
             let runs = spent(&board, &claude, id.as_deref())?;
@@ -1341,6 +1323,7 @@ pub(crate) fn bench(
         in_place: true,
         marks: None,
         session: Session::of(&config::layers(home, project).0),
+        away: Vec::new(),
     };
     let bench = Bench::open(&claude, board.dir(), &set)?;
     if !add.is_empty() {
@@ -1406,6 +1389,7 @@ pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
         in_place: false,
         marks: None,
         session: Default::default(),
+        away: Vec::new(),
     };
     tidy_up(&board, &claude, &|text| println!("{}", plain(text)))?;
 

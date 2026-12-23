@@ -2517,3 +2517,94 @@ fn main_account_named_aloud_drops_the_variable_and_the_setting_is_the_default() 
         assert!(!launched.is_empty() && launched.iter().all(|a| a == want), "{launched:?}");
     }
 }
+
+/// Очередь остановили посреди работы сессии и начали на другом аккаунте, как сама она и советует.
+#[test]
+fn a_queue_on_another_account_waits_for_the_session_of_the_former_one() {
+    let s = Stand::new("account-former");
+    let _stopped = Stopped(&s);
+    with_account(&s);
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    for (file, text) in [("looked", ""), ("wordless", ""), ("apart", "main")] {
+        s.file(file, text);
+    }
+    assert!(s.run(&["run", "--group", "rel", "--account", "main", "--detach"]).status.success());
+    s.until(&["log"], "сессия sshop-1 запущена");
+    let copy = s.root.join("project/.claude/worktrees/shop-1");
+    let agent = r#"{"id":"sshop-1","kind":"background","name":"shop-1 x","state":"working","cwd":"#;
+    s.file("agents.json", &format!("[{agent}{copy:?}}}]"));
+    assert!(s.run(&["stop"]).status.success());
+    s.until(&["status"], "очереди нет");
+
+    assert!(s.run(&["run", "--group", "rel", "--account", "work", "--detach"]).status.success());
+    // Второй опрос сессий — уже после решения, начинать ли задачу.
+    let polled = || seen(&s, "listed").iter().filter(|a| *a == "work").count() >= 3;
+    for _ in 0..200 {
+        if polled() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(polled(), "{}", text(&s.run(&["log"])));
+    assert_eq!(seen(&s, "accounts"), ["main"], "вторая сессия в той же копии: {}", text(&s.run(&["log"])));
+    let sessions = text(&s.run(&["status", "--sessions"]));
+    assert!(sessions.contains("sshop-1"), "{sessions}");
+
+    // Слово READY сессия пишет в журнал своего, прежнего аккаунта.
+    let journal = s.root.join("home/.claude/projects/p/sshop-1-full.jsonl");
+    let mut said = fs::read_to_string(&journal).unwrap();
+    let last = said.lines().last().unwrap().replace(" без слова", "\\nREADY").replace(r#""id":"m""#, r#""id":"n""#);
+    said.push_str(&last);
+    said.push('\n');
+    fs::write(&journal, said).unwrap();
+    s.file("agents.json", "[]");
+    s.until(&["status"], "очереди нет");
+    let log = text(&s.run(&["log", "shop-1"]));
+    assert!(log.contains("влита в rel-integration"), "{log}");
+    assert_eq!(seen(&s, "accounts"), ["main"], "{log}");
+}
+
+/// `session.*` поменяли у идущей очереди: `resume` доносит их до следующих сессий без её перезапуска.
+#[test]
+fn a_running_queue_starts_the_next_sessions_with_the_settings_of_resume() {
+    let s = Stand::new("session-live");
+    let _stopped = Stopped(&s);
+    fs::create_dir_all(s.root.join("project/.bdv")).unwrap();
+    fs::write(s.root.join("project/.mcp.json"), "{}").unwrap();
+    fs::write(s.root.join("project/.bdv/config.json"), r#"{"session":{"tests":"later"}}"#).unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "настройки"]);
+    s.file("looked", "");
+    s.file("wordless", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","parent":"shop-5"},
+{"id":"shop-7","status":"open","title":"API","parent":"shop-5","dependencies":[{"issue_id":"shop-7","depends_on_id":"shop-6","type":"blocks"}]}]"#,
+    );
+    assert!(s.run(&["run", "--epic", "shop-5", "--detach"]).status.success());
+    s.until(&["log"], "сессия sshop-6 запущена");
+    assert!(s.run(&["config", "set", "session.tests", "part", "--project"]).status.success());
+    assert!(s.run(&["config", "set", "session.mcp", "true", "--project"]).status.success());
+    let resumed = text(&s.run(&["resume"]));
+    assert!(resumed.contains("session.tests") && resumed.contains("session.mcp"), "{resumed}");
+    assert!(resumed.contains("передано очереди"), "{resumed}");
+
+    fs::remove_file(s.root.join("wordless")).unwrap();
+    thread::sleep(Duration::from_secs(1)); // отчёт старше последних слов подделки не в счёт
+    s.file("report.json", r#"{"status":"ready","changed":["x"],"verified":["x"],"not_verified":[]}"#);
+    let mut report = s.command(&["report", "shop-6"]);
+    report.current_dir(s.root.join("project/.claude/worktrees/shop-6"));
+    let handed = report.stdin(fs::File::open(s.root.join("report.json")).unwrap()).output().unwrap();
+    assert!(handed.status.success(), "{}", text(&handed));
+    s.file("agents.json", "[]");
+    s.until(&["log"], "сессия sshop-7 запущена");
+    let calls = s.calls();
+    let of = |id: &str| {
+        let call = calls.iter().find(|c| c.iter().any(|a| a.contains(&format!("/bdvr-implement {id}"))));
+        call.unwrap_or_else(|| panic!("нет запуска {id}: {calls:?}")).join("\n")
+    };
+    let (before, after) = (of("shop-6"), of("shop-7"));
+    assert!(before.contains("write them, but do not run any") && !before.contains("--mcp-config"), "{before}");
+    assert!(!after.contains("write them, but do not run any") && after.contains("--mcp-config"), "{after}");
+}

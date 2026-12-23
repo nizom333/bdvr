@@ -126,7 +126,7 @@ fn doing(
     let full = if a.session_id.is_empty() { claude.full_id(id) } else { Some(a.session_id.clone()) };
     let mut journal = Journal::default();
     let pulse = full.and_then(|full| {
-        journal.read(&claude.account_dir(), &full);
+        journal.read(&claude.of(id).account_dir(), &full);
         journal.pulse_after(stop::read(known.marks, &full).as_ref())
     });
     let ended = pulse.as_ref().is_some_and(|p| p.ended);

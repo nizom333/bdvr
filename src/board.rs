@@ -49,6 +49,8 @@ const FLAKY: &str = "flaky ";
 
 /// Начало имени ревью: в id сессий Claude Code пробелов нет.
 const REVIEW: &str = "review ";
+/// Начало записи о папке аккаунта, на котором запущена сессия; дальше — её id.
+const HOME: &str = "account ";
 /// Оценка сложности задач очереди: одна на несколько задач, поэтому ни одной из них.
 const RATE: &str = "rate ";
 
@@ -140,6 +142,16 @@ pub struct Run {
     /// `None` — ещё идёт, или задачу убрали из очереди.
     pub ended: Option<Timestamp>,
     pub total: Total,
+}
+
+/// Сессия не на том аккаунте, на котором идёт очередь.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Away {
+    pub session: String,
+    /// Папка её аккаунта.
+    pub account: PathBuf,
+    /// Последняя у своей задачи и не закончена: может ещё работать.
+    pub open: bool,
 }
 
 /// Проверка проекта, которая упала и прошла на том же коде.
@@ -552,6 +564,36 @@ impl Board {
             params![session, issue, at.as_millisecond()],
         )?;
         Ok(())
+    }
+
+    /// Запоминает аккаунт сессии; разбуженная остаётся на прежнем.
+    pub fn lives(&self, session: &str, account: &Path) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO note VALUES (?1, ?2)",
+            params![format!("{HOME}{session}"), serde_json::to_string(account)?],
+        )?;
+        Ok(())
+    }
+
+    /// Сессии, запущенные на других аккаунтах, чем `own`.
+    pub fn away(&self, own: &Path) -> Result<Vec<Away>> {
+        // Пробел в id — у ревью и оценок: задачу они не вели.
+        let mut q = self.db.prepare_cached(
+            "SELECT r.session, n.body, r.ended IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM run l WHERE l.issue = r.issue AND instr(l.session, ' ') = 0
+                 AND (l.started, l.rowid) > (r.started, r.rowid))
+             FROM run r JOIN note n ON n.key = ?1 || r.session ORDER BY r.started, r.rowid",
+        )?;
+        let rows: Vec<(String, String, bool)> =
+            q.query_map([HOME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut all = Vec::new();
+        for (session, body, open) in rows {
+            let account: PathBuf = serde_json::from_str(&body).context("на доске испорчена запись об аккаунте")?;
+            if account != own {
+                all.push(Away { session, account, open });
+            }
+        }
+        Ok(all)
     }
 
     /// Записывает итог сессии; `ended` — если она закончена.

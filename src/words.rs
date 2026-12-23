@@ -2667,6 +2667,11 @@ pub fn spare(names: &[String]) -> String {
     )
 }
 
+/// Список сессий другого аккаунта, где работает сессия прежней очереди.
+pub fn account_unlisted(dir: &Path) -> String {
+    format!("сессии прежней очереди на аккаунте {}", dir.display())
+}
+
 pub const ACCOUNTS: &str = "Аккаунты";
 
 pub fn account(name: &str, dir: &Path) -> String {

@@ -844,21 +844,24 @@ impl Real {
             w.agreed = board.note::<Prints>(GIT)?.map(Arc::new);
         }
         ensure!(how.prompt.contains("{id}"), "в --prompt нет {{id}}: сессия не узнает свою задачу");
-        Ok(Self {
+        let account = claude::account_of(how.account.clone(), home);
+        let away = board.away(&account.clone().unwrap_or_else(|| home.join(".claude")))?;
+        let mut world = Self {
             proofs: Arc::new(Mutex::new(board.twin()?)),
             claude: Claude {
-                account: claude::account_of(how.account.clone(), home),
+                account,
                 home: home.to_owned(),
                 project: project.to_owned(),
                 in_place: how.no_branch,
                 marks: Some(board.dir().to_owned()),
-                session: how.session.clone(),
+                session: Default::default(),
+                away,
             },
             board,
             target: target.clone(),
             prompt: how.prompt.clone(),
-            rule: rules::session(project, into.as_deref(), how.cap, how.tests_later(target)),
-            tests_later: how.tests_later(target),
+            rule: String::new(),
+            tests_later: false,
             model: how.model.clone(),
             effort: how.effort.clone(),
             advisor: how.advisor.clone(),
@@ -882,7 +885,17 @@ impl Real {
             blind: 0,
             halt: Arc::default(),
             signal: Arc::default(),
-        })
+        };
+        world.heed(how);
+        Ok(world)
+    }
+
+    /// Берёт `session.*`: с ними запускаются следующие сессии.
+    fn heed(&mut self, how: &How) {
+        let into = self.work.as_ref().map(|w| w.into.as_str());
+        self.tests_later = how.tests_later(&self.target);
+        self.rule = rules::session(&self.claude.project, into, how.cap, self.tests_later);
+        self.claude.session = how.session.clone();
     }
 
     /// Всё, что сделано под этой целью. Прочитано заново: метки и задачи могли смениться.
@@ -1455,6 +1468,10 @@ impl Real {
 
     /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
     pub(crate) fn start(&mut self, is: &Issue, level: Option<Level>, why: Option<&str>) -> Result<String> {
+        // С доски: `resume` мог поменять настройки у идущей очереди.
+        if let Some(how) = self.board.note::<How>(how::KEY)? {
+            self.heed(&how);
+        }
         let model = self.picks.model(self.model.as_deref(), level).map(str::to_owned);
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
@@ -1587,6 +1604,8 @@ impl World for Real {
     }
 
     fn agents(&mut self) -> Result<Vec<Agent>> {
+        // Прежняя сессия могла закончиться: её аккаунт спрашивать больше незачем.
+        self.claude.away = self.board.away(&self.claude.account_dir())?;
         self.claude.agents()
     }
 
@@ -1829,6 +1848,8 @@ impl World for Real {
     }
 
     fn started(&mut self, issue: &str, session: &str) -> Result<()> {
+        // Раньше записи о сессии: без аккаунта следующая очередь искала бы её у себя.
+        self.board.lives(session, &self.claude.of(session).account_dir())?;
         self.board.started(session, issue, Timestamp::now())
     }
 
@@ -1850,7 +1871,7 @@ impl World for Real {
             self.journals.insert(session.to_owned(), (full, Journal::default()));
         }
         let (full, journal) = self.journals.get_mut(session)?;
-        journal.read(&self.claude.account_dir(), full);
+        journal.read(&self.claude.of(session).account_dir(), full);
         let pulse = journal.pulse_after(stop::read(self.board.dir(), full).as_ref())?;
         // Пределы расходов считаются по доске, а итог сессии записывается только в её конце.
         // Ключ — обе цены: у модели не из прайса `micros` всегда ноль, а растёт `guessed`.

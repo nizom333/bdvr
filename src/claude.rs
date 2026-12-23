@@ -1,6 +1,6 @@
 //! Фоновые сессии Claude Code: запуск, продолжение и список.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::board::Away;
 use crate::engine::{Queue, State};
 use crate::environ;
 use crate::journal::{Journal, Spend};
@@ -164,6 +165,8 @@ pub struct Claude {
     pub marks: Option<PathBuf>,
     /// Настройки `session.*`.
     pub session: Session,
+    /// Сессии прежних очередей на других аккаунтах: `claude` этого аккаунта о них не знает.
+    pub away: Vec<Away>,
 }
 
 /// `claude agents --json` ответил `null` или ничем: это не пустой список, а никакой.
@@ -350,14 +353,15 @@ impl Claude {
     /// Из списка сессия уходит раньше, чем заканчивается её процесс, а пока он жив, Claude Code
     /// считает её занятой [замер 20.12.2026: до секунды с лишним].
     pub fn stop(&self, session: &str) -> Result<()> {
-        let listed = self.agents().unwrap_or_default();
+        let own = self.of(session);
+        let listed = own.agents().unwrap_or_default();
         let pid = listed.iter().find(|a| a.id == session).and_then(|a| a.pid);
-        let stopped = proc::run(&self.cmd(vec!["stop".into(), session.to_owned()]));
+        let stopped = proc::run(&own.cmd(vec!["stop".into(), session.to_owned()]));
         let since = Instant::now();
         while since.elapsed() < STOP_TIME {
             // Недоступный сейчас список мог стать доступным к следующему опросу.
             let gone = !pid.is_some_and(proc::alive)
-                && match self.agents() {
+                && match own.agents() {
                     Ok(all) => !all.iter().any(|a| a.id == session),
                     Err(e) if e.is::<Unlisted>() && since.elapsed() + Duration::from_secs(1) < STOP_TIME => false,
                     Err(e) => return Err(e),
@@ -374,7 +378,7 @@ impl Claude {
     /// Убирает законченную сессию из списка; переписка остаётся. Ключей, которые удаляют рабочую
     /// копию вопреки отказу, здесь нет нарочно.
     pub fn rm(&self, session: &str) -> Result<()> {
-        proc::run(&self.cmd(vec!["rm".into(), session.to_owned()]))?;
+        proc::run(&self.of(session).cmd(vec!["rm".into(), session.to_owned()]))?;
         Ok(())
     }
 
@@ -386,22 +390,23 @@ impl Claude {
     /// стоила $2,10 при $1,49 за всю работу до неё. Поэтому её не ведём, а закрываем.
     pub fn wake(&self, session: &str, text: &str) -> Result<String> {
         check_text(text)?;
-        self.stop(session)?;
+        let own = self.of(session);
+        own.stop(session)?;
         // Полный id: по короткому продолжается копия.
-        let full = self.full_id(session).with_context(|| format!("нет журнала сессии {session}"))?;
+        let full = own.full_id(session).with_context(|| format!("нет журнала сессии {session}"))?;
         for _ in 0..WAKE_TRIES {
             let args = vec!["--bg".into(), "--resume".into(), full.clone(), text.to_owned()];
-            let out = proc::run(&self.cmd(args))?;
+            let out = proc::run(&own.cmd(args))?;
             let woken = named(&out)?;
             if woken == session {
                 return Ok(woken);
             }
-            self.stop(&woken)?;
+            own.stop(&woken)?;
         }
         bail!("вместо сессии {session} Claude Code продолжает её копию")
     }
 
-    /// Фоновые сессии аккаунта во всех проектах.
+    /// Фоновые сессии во всех проектах: своего аккаунта и тех, где ещё идут сессии прежних очередей.
     pub fn agents(&self) -> Result<Vec<Agent>> {
         Ok(self.all_agents()?.into_iter().filter(|a| a.kind == "background").collect())
     }
@@ -418,6 +423,17 @@ impl Claude {
     }
 
     fn listing(&self, more: &[&str]) -> Result<Vec<Agent>> {
+        let mut all = self.listing_here(more)?;
+        // Закрытых на другом аккаунте ищут, только когда спросили и о законченных.
+        let away = self.away.iter().filter(|a| a.open || !more.is_empty()).map(|a| &a.account);
+        for account in away.collect::<BTreeSet<_>>().into_iter().filter(|dir| dir.is_dir()) {
+            let there = self.on(account).listing_here(more);
+            all.extend(there.with_context(|| words::account_unlisted(account))?);
+        }
+        Ok(all)
+    }
+
+    fn listing_here(&self, more: &[&str]) -> Result<Vec<Agent>> {
         let args = ["agents", "--json"].iter().chain(more).map(|a| (*a).to_owned()).collect();
         let out = proc::run(&self.cmd(args))?;
         if out.trim().is_empty() {
@@ -532,6 +548,17 @@ impl Claude {
         self.account.clone().unwrap_or_else(|| self.home.join(".claude"))
     }
 
+    /// Этот же `Claude` на аккаунте `dir`.
+    fn on(&self, dir: &Path) -> Self {
+        Self { account: account_of(Some(dir.to_owned()), &self.home), away: Vec::new(), ..self.clone() }
+    }
+
+    /// Этот же `Claude` на аккаунте, где запущена сессия.
+    pub fn of(&self, session: &str) -> Self {
+        let away = self.away.iter().find(|a| a.session == session);
+        away.map_or_else(|| Self { away: Vec::new(), ..self.clone() }, |a| self.on(&a.account))
+    }
+
     /// Дочитывает журналы сессий очереди и отдаёт их по сессиям. `cache` хранит прочитанное: по
     /// сессии — её полный id и журнал; кто читает один раз, передаёт пустой.
     pub fn journals(
@@ -554,7 +581,7 @@ impl Claude {
                 cache.insert(id.clone(), (full, Journal::default()));
             }
             if let Some((full, journal)) = cache.get_mut(id) {
-                journal.read(&self.account_dir(), full);
+                journal.read(&self.of(id).account_dir(), full);
             }
         }
         cache.iter().map(|(id, (_, j))| (id.clone(), j.clone())).collect()
@@ -562,7 +589,7 @@ impl Claude {
 
     /// Полный id сессии по началу: так называется её журнал.
     pub fn full_id(&self, session: &str) -> Option<String> {
-        let projects = std::fs::read_dir(self.account_dir().join("projects")).ok()?;
+        let projects = std::fs::read_dir(self.of(session).account_dir().join("projects")).ok()?;
         projects.flatten().filter_map(|p| std::fs::read_dir(p.path()).ok()).flatten().flatten().find_map(|f| {
             let name = f.file_name().into_string().ok()?;
             Some(name.strip_suffix(".jsonl")?.to_owned()).filter(|id| id.starts_with(session))
@@ -571,7 +598,7 @@ impl Claude {
 
     /// Открывает сессию в этом терминале.
     pub fn attach(&self, session: &str) -> std::process::Command {
-        self.cmd(vec!["attach".into(), session.to_owned()]).command()
+        self.of(session).cmd(vec!["attach".into(), session.to_owned()]).command()
     }
 
     fn cmd(&self, args: Vec<String>) -> Cmd {
@@ -674,6 +701,7 @@ mod tests {
             in_place: false,
             marks: None,
             session: Session::default(),
+            away: Vec::new(),
         };
         let is = Issue { id: "shop-1".into(), title: "Оплата".into(), ..Issue::default() };
         let longest = |prompt: &str| {
@@ -704,6 +732,7 @@ mod tests {
             in_place: false,
             marks: None,
             session: Session::default(),
+            away: Vec::new(),
         };
         let is = Issue { id: "shop-1".into(), title: "Оплата".into(), ..Issue::default() };
         let launch = |claude: &Claude| {
@@ -727,6 +756,27 @@ mod tests {
         assert!(args.iter().any(|a| a == "--strict-mcp-config"), "чужие серверы человека не берутся");
         assert!(args.iter().any(|a| a == "--tools=Bash,Read,Edit,Write,Skill"), "скиллы плагина надо чем вызвать");
         assert!(plugins.get("figma@m").is_none() && plugins["other@m"] == false, "{plugins}");
+    }
+
+    #[test]
+    fn a_session_is_reached_on_the_account_it_was_started_on() {
+        let away = |session: &str, dir: &str| Away { session: session.into(), account: dir.into(), open: true };
+        let claude = Claude {
+            account: Some("/h/work".into()),
+            home: "/h".into(),
+            project: "/p".into(),
+            in_place: false,
+            marks: None,
+            session: Session::default(),
+            away: vec![away("s1", "/h/.claude"), away("s2", "/h/spare")],
+        };
+        let variable = |session: &str| {
+            let cmd = claude.of(session).cmd(vec![]);
+            cmd.env.into_iter().find(|(name, _)| name == ACCOUNT_VAR).and_then(|(_, dir)| dir)
+        };
+        assert_eq!(variable("s1"), None, "основному аккаунту переменная мешает");
+        assert_eq!(variable("s2"), Some("/h/spare".into()));
+        assert_eq!(variable("new"), Some("/h/work".into()));
     }
 
     #[test]

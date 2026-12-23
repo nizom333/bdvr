@@ -4,7 +4,7 @@ pub(crate) mod commands;
 pub(crate) mod queue;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use bdvr::bd;
@@ -65,13 +65,24 @@ pub(crate) fn checks_of(home: &Path, project: &Path) -> Checks {
     Checks::of(&files)
 }
 
-/// Задача по её номеру, можно коротко.
-/// Аккаунт, на котором начата очередь проекта: без него не увидеть её сессий.
-pub(crate) fn queue_account(board: &Board, home: &Path) -> Option<PathBuf> {
+/// `Claude` на аккаунте, на котором начата очередь проекта, вместе с сессиями на других: иначе их не
+/// увидеть. Только смотреть: сессий задач он не запускает.
+pub(crate) fn queue_claude(board: &Board, home: &Path, project: &Path) -> Claude {
     let recorded = board.note::<How>(how::KEY).ok().flatten().and_then(|h| h.account);
-    claude::account_of(recorded, home)
+    let mut claude = Claude {
+        account: claude::account_of(recorded, home),
+        home: home.to_owned(),
+        project: project.to_owned(),
+        in_place: false,
+        marks: None,
+        session: Default::default(),
+        away: Vec::new(),
+    };
+    claude.away = board.away(&claude.account_dir()).unwrap_or_default();
+    claude
 }
 
+/// Задача по её номеру, можно коротко.
 pub(crate) fn find(project: &Path, issue: &str) -> Result<String> {
     let forest = Forest::new(bd::list(project)?);
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
@@ -141,7 +152,7 @@ pub(crate) fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Resu
 pub(crate) fn measure(board: &Board, claude: &Claude, session: &str, ended: Option<Timestamp>) -> Result<Total> {
     let mut journal = Journal::default();
     if let Some(full) = claude.full_id(session) {
-        journal.read(&claude.account_dir(), &full);
+        journal.read(&claude.of(session).account_dir(), &full);
     }
     let total = if journal.calls().is_empty() {
         board.runs(Timestamp::UNIX_EPOCH)?.into_iter().find(|r| r.session == session).map(|r| r.total)
@@ -159,7 +170,7 @@ pub(crate) fn measure(board: &Board, claude: &Claude, session: &str, ended: Opti
 pub(crate) fn secured(board: &Board, claude: &Claude, session: &str) -> Result<()> {
     let known: Reviews = board.note(&security::note(session))?.unwrap_or_default();
     let mut now = known.clone();
-    now.read(&claude.account_dir(), session);
+    now.read(&claude.of(session).account_dir(), session);
     if now != known {
         board.put(&security::note(session), &now)?;
     }

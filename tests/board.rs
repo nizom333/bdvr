@@ -290,6 +290,29 @@ fn flaky_checks_outlive_the_queue_until_the_person_clears_them() {
 }
 
 #[test]
+fn a_session_keeps_the_account_it_was_started_on() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let (main, work) = (Path::new("/h/.claude"), Path::new("/h/.claude-work"));
+    let start = |session: &str, issue: &str, account, at: &str| {
+        board.lives(session, account).unwrap();
+        board.started(session, issue, t(at)).unwrap();
+    };
+    start("a", "shop-1", main, "2026-12-21T00:00:00Z");
+    start("b", "shop-1", main, "2026-12-21T01:00:00Z");
+    board.reviewed("shop-1", Spend::default(), t("2026-12-21T02:00:00Z")).unwrap();
+    start("c", "shop-2", work, "2026-12-21T03:00:00Z");
+    board.started("old", "shop-3", t("2026-12-21T04:00:00Z")).unwrap(); // запущена прежней сборкой
+    let away = |own| -> Vec<_> { board.away(own).unwrap().into_iter().map(|a| (a.session, a.open)).collect() };
+    assert_eq!(away(work), [("a".into(), false), ("b".into(), true)], "работать может только последняя");
+    // Очередь другого аккаунта разбудила сессию: та осталась, где была.
+    start("b", "shop-1", work, "2026-12-21T05:00:00Z");
+    board.measured("b", &Total::default(), Some(t("2026-12-21T06:00:00Z"))).unwrap();
+    assert_eq!(away(work), [("a".into(), false), ("b".into(), false)]);
+    assert_eq!(away(main), [("c".into(), true)]);
+}
+
+#[test]
 fn costs_are_kept_by_task_until_it_is_done() {
     let dir = TempDir::new().unwrap();
     let board = open(&dir);

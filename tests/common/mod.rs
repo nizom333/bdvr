@@ -131,6 +131,8 @@ if [ "$1" = agents ]; then
     [ -e "$STAND/$odd" ] || continue
     rm "$STAND/$odd"; [ $odd = null ] && echo null; [ $odd = bare ] && echo '[null,{}]'; exit 0
   done
+  # Настоящий claude называет сессии только своего аккаунта.
+  [ -e "$STAND/apart" ] && [ "$(cat "$STAND/apart")" != "$account" ] && { echo '[]'; exit; }
   # Законченные сессии настоящий claude показывает только с --all.
   [ "$3" = --all ] && [ -e "$STAND/all.json" ] && { cat "$STAND/all.json"; exit; }
   cat "$STAND/agents.json"; exit

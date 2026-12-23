@@ -2660,6 +2660,32 @@ pub fn clean_freed(count: usize, size: u64) -> String {
     format!("Убрано: {count}, освободилось {} (по размеру файлов; клоны занимали меньше)", space(size))
 }
 
+pub const CLEAN_DOUBT: &str = "Решите сами (bdvr clean это не трогает):";
+pub const CLEAN_STALE: &str = "Устарело:";
+pub const DOUBT_UNTRACKED: &str = "нет в git";
+pub const DOUBT_BUILD: &str = "папка сборки";
+pub const DOUBT_LOG: &str = "журнал другой программы";
+pub const DOUBT_SCRIPT: &str = "скрипт, на который никто не ссылается";
+pub const DOUBT_DOCUMENT: &str = "документ, на который никто не ссылается";
+pub const DOUBT_BRANCH: &str = "не ветка очереди";
+pub const DOUBT_BRANCH_MERGED: &str = "не ветка очереди, влита в основную";
+pub const DOUBT_BRANCH_AHEAD: &str = "не ветка очереди, не влита в основную";
+
+pub fn doubt_branch(branch: &str) -> String {
+    format!("ветка {branch}")
+}
+
+pub fn clean_doubt(what: &str, why: &str, size: Option<u64>) -> String {
+    match size {
+        Some(size) => format!("{what} — {why}, {}", space(size)),
+        None => format!("{what} — {why}"),
+    }
+}
+
+pub fn clean_stale(file: &str, line: usize, path: &str) -> String {
+    format!("{file}:{line}: нет {path}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

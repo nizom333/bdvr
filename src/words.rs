@@ -17,6 +17,8 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
+use crate::list::{By, Counts, Mark};
+use crate::machine::Strain;
 use crate::merge;
 use crate::model::Issue;
 use crate::places;
@@ -679,6 +681,18 @@ pub fn cramped(free: u64, need: u64) -> String {
     )
 }
 
+/// Новые задачи ждут: компьютер не справляется с тем, что уже идёт.
+pub fn strained(strain: Strain) -> String {
+    format!("новые задачи ждут: {}", strained_why(strain))
+}
+
+const fn strained_why(strain: Strain) -> &'static str {
+    match strain {
+        Strain::Load => "компьютер перегружен. Быстрее будет, если закрыть лишние программы",
+        Strain::Memory => "на компьютере кончилась память. Закройте лишние программы",
+    }
+}
+
 /// Текст задачи об упавшем полном прогоне. Самого вывода в нём нет: там бывают ключи, а трекер
 /// уходит дальше этого компьютера.
 pub fn whole(code: i32, log: &str) -> String {
@@ -760,7 +774,7 @@ pub fn by_hand(id: &str) -> String {
 }
 
 /// Раздел списка для задач, над которыми нет эпика.
-pub const NO_SPEC: &str = "Без спеки";
+pub const NO_SPEC: &str = "Без этапа";
 pub const AGENT_WORKS: &str = "агент работает";
 pub const TURN_OVER: &str = "сессия закончила ход";
 /// Работу сдали: пока очередь проверяет и вливает, это говорит строка списка.
@@ -768,27 +782,93 @@ pub const QUEUE_CHECKS: &str = "очередь проверяет работу";
 pub const SESSION_STARTS: &str = "сессия запускается";
 pub const ASKS_PERMISSION: &str = "откройте сессию: она просит разрешения";
 pub const HALTED_BY_YOU: &str = "вы остановили агента: продолжите или уберите задачу";
-pub const WORKS_ELSEWHERE: &str = "в работе не из этой очереди";
-pub const YOU_DO_IT: &str = "эту задачу делаете вы";
-pub const DO_IT: &str = "сделайте её сами и закройте";
+/// Эти три подходят и одной задаче, и заголовку раздела, где таких несколько.
+pub const WORKS_ELSEWHERE: &str = "не из этой очереди";
+pub const YOU_DO_IT: &str = "делаете вы";
+pub const DO_IT: &str = "сделайте сами и закройте";
 pub const DROPPED: &str = "убрана из очереди";
-pub const CAN_START: &str = "готова к началу";
 pub const NOT_OPEN: &str = "очередь её не берёт: статус в bd не «open»";
 
-/// Начало верхней строки экрана.
-pub fn need_you(n: usize) -> String {
-    let word = match (n % 10, n % 100) {
-        (_, 11..=14) => "задач",
-        (1, _) => "задача",
-        (2..=4, _) => "задачи",
-        _ => "задач",
-    };
-    format!("Нужно от вас: {n} {word}")
+/// Раздел списка по состоянию.
+pub fn part(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Yours => "Нужно от вас",
+        Mark::Works => "В работе",
+        Mark::Ready => "Можно начать",
+        Mark::Waits => "Ждут",
+        Mark::Later => "Отложены",
+        Mark::Done => "Сделано",
+    }
 }
 
-/// Что внутри свёрнутой спеки; пустого не называют.
-pub fn spec_counts(ready: usize, waiting: usize, closed: usize) -> String {
-    let parts = [("можно начать", ready), ("ждут", waiting), ("сделано", closed)];
+/// То же об одной задаче, когда раздела рядом нет.
+pub fn state(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Yours => "нужны вы",
+        Mark::Works => "в работе",
+        Mark::Ready => "можно начать",
+        Mark::Waits => "ждёт",
+        Mark::Later => "отложена",
+        Mark::Done => DONE,
+    }
+}
+
+pub fn at_work(said: &str) -> String {
+    format!("{} {said}", state(Mark::Works))
+}
+
+/// Карточка раздела: что в нём лежит и что с этим делать.
+pub fn part_help(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Yours => {
+            "Без вас эти задачи дальше не пойдут: нужен ответ, решение или ваша работа. Что сделать, сказано в начале карточки каждой."
+        }
+        Mark::Works => "Эти задачи сейчас делают агенты очереди или кто-то помимо неё.",
+        Mark::Ready => "Этим задачам ничто не мешает. Очередь берёт их сверху вниз.",
+        Mark::Waits => {
+            "Начать эти задачи пока нельзя: чаще всего они ждут другую. Чего именно, сказано справа или в заголовке раздела."
+        }
+        Mark::Later => "Эти задачи вы отложили или убрали из очереди: она не возьмёт их, пока вы их не вернёте.",
+        Mark::Done => "Сделанные задачи, недавние сверху.",
+    }
+}
+
+/// Заголовок списка.
+pub fn view(by: By) -> &'static str {
+    match by {
+        By::State => "Задачи проекта",
+        By::Specs => "Задачи по этапам",
+        By::Groups => "Задачи по группам",
+    }
+}
+
+/// Карточка готовой задачи: без очереди, в очереди и мимо неё.
+pub const READY: &str = "готова к началу";
+pub const QUEUE_TAKES: &str = "готова: очередь её возьмёт";
+pub const QUEUE_PASSES: &str = "готова, но в эту очередь не входит";
+pub const START_NOT_A_TASK: &str = "очередь начинают на задаче, этапе или группе: выберите такую строку";
+
+/// Полный список клавиш экрана.
+pub const HELP_KEY: &str = "? все клавиши";
+pub const HELP_TITLE: &str = " Все клавиши ";
+pub const HELP_CLOSES: &str = " Esc закрыть   Свои клавиши — в настройках: Tab";
+/// Клавиши, которые не переназначить; остальные — настройки `keys.*`. На 80 колонках пояснению
+/// достаётся 26 знаков.
+pub const SERVICE_KEYS: [(&str, &str); 9] = [
+    ("↑ ↓", "Выбор"),
+    ("→ Enter", "Раскрыть, открыть карточку"),
+    ("←", "Свернуть, назад к списку"),
+    ("Пробел", "Отметить задачу"),
+    ("PgUp PgDn", "Листать карточку"),
+    ("Tab", "Настройки"),
+    ("Esc", "Назад, снять отметки"),
+    ("?", "Эта страница"),
+    ("q", "Выход"),
+];
+
+/// Что внутри свёрнутого этапа; пустого не называют.
+pub fn spec_counts(n: Counts) -> Vec<String> {
+    let parts = [("можно начать", n.ready), ("ждут", n.waiting), ("отложено", n.later), ("сделано", n.closed)];
     parts.iter().filter(|(_, n)| *n > 0).map(|(word, n)| format!(" · {word} {n}")).collect()
 }
 
@@ -800,14 +880,28 @@ pub fn more_count(n: usize) -> String {
     format!("ещё {n}")
 }
 
-/// Чего ждёт задача: первая названа, остальные — числом.
-pub fn waits_for(title: &str, others: usize) -> String {
-    let more = if others > 0 { format!(" и ещё {others}") } else { String::new() };
-    format!("ждёт «{title}»{more}")
+/// Чего ждёт задача: номер первой, остальные — числом. Названия — в карточке.
+pub fn waits_for(first: &str, others: usize) -> String {
+    format!("ждёт {first}{}", and_more(others))
 }
 
-pub fn deferred_with(title: &str) -> String {
-    format!("отложена вместе с «{title}»")
+/// Карточка ждущей задачи. `starts` — её ведёт очередь: дождавшись, она начнётся сама.
+pub fn waiting(hold: &Hold, others: usize, starts: bool) -> String {
+    let then = match (starts, others) {
+        (false, _) => "",
+        (true, 0) => ": начнётся сама, когда ту закроют",
+        (true, _) => ": начнётся сама, когда их закроют",
+    };
+    format!("{}{}{then}", self::hold(hold), and_more(others))
+}
+
+/// То же в заголовке раздела, где все ждут одного.
+pub fn until_closed(first: &str, others: usize) -> String {
+    format!("пока закроют {first}{}", and_more(others))
+}
+
+fn and_more(others: usize) -> String {
+    if others > 0 { format!(" и ещё {others}") } else { String::new() }
 }
 
 /// Отложенная очередью задача в списке: одна строка, и что сделать, если нужен человек.
@@ -1525,6 +1619,7 @@ fn delayed_why(why: &Delayed) -> String {
         Delayed::WeekLimit { window, limit, .. } => week_limit(&window.name(), window.used, *limit, window.resets),
         Delayed::Disk { free, need } => cramped(*free, *need),
         Delayed::Session { session } => session_works(session),
+        Delayed::Machine { strain } => strained_why(*strain).into(),
     }
 }
 
@@ -1536,6 +1631,8 @@ pub fn delayed_task(why: &Delayed) -> String {
         Delayed::WeekLimit { window, .. } => format!("предел недели: сброс {}", clock(window.resets)),
         Delayed::Disk { .. } => "мало места на диске".into(),
         Delayed::Session { session } => format!("занята сессией {session}"),
+        Delayed::Machine { strain: Strain::Load } => "компьютер перегружен".into(),
+        Delayed::Machine { strain: Strain::Memory } => "не хватает памяти".into(),
     }
 }
 
@@ -1563,13 +1660,23 @@ pub fn week_limit(name: &str, used: f64, limit: u32, resets: Timestamp) -> Strin
     )
 }
 
-/// Показание лимитов старше получаса: сколько минут назад его сняли.
+/// Показание лимитов старше получаса: как давно его сняли.
 pub fn stale(age: SignedDuration) -> String {
-    format!("устарело, {} мин назад", age.as_secs().max(0) / 60)
+    format!("устарело, {}", long_ago(age))
 }
 
 /// Перед новой задачей показание не удалось снять заново: она пойдёт по старому.
 pub const LIMITS_KEPT: &str = "лимиты не обновились: новую задачу начинаю по прежнему показанию";
+
+/// Давность одним словом: точнее пары часов её не читают.
+pub fn long_ago(age: SignedDuration) -> String {
+    let mins = age.as_secs().max(0) / 60;
+    match mins {
+        0..60 => format!("{mins} мин назад"),
+        60..1440 => format!("{} ч назад", mins / 60),
+        _ => format!("{} дн назад", mins / 1440),
+    }
+}
 
 /// Сколько длилось.
 pub fn lasted(time: SignedDuration) -> String {
@@ -2257,6 +2364,7 @@ pub fn service_key(key: char) -> String {
     match key {
         'q' => "клавиша «q» служебная: выход".to_owned(),
         ' ' => "пробел — служебная клавиша".to_owned(),
+        '?' => "клавиша «?» служебная: список всех клавиш".to_owned(),
         _ => format!("клавиша «{key}» служебная: перемещение по списку"),
     }
 }
@@ -2379,7 +2487,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "keys.search" => "поиск по ID и заголовку, в списке задач",
         "keys.closed" => "показать или скрыть закрытые, в списке задач",
         "keys.ready" => "только готовые или все, в списке задач",
-        "keys.groups" => "вид по группам или по спекам, в списке задач",
+        "keys.groups" => "вид списка: по состоянию, по этапам или по группам",
         "keys.group" => "записать отмеченные или выбранную задачу в группу, в списке задач",
         "keys.start" => "начать очередь на отмеченных задачах или на выбранной строке",
         "keys.defer" => "отложить задачу или эпик, отложенную вернуть, в списке задач",
@@ -2449,7 +2557,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "keys.search" => "Поиск",
         "keys.closed" => "Закрытые задачи",
         "keys.ready" => "Только готовые",
-        "keys.groups" => "Вид по группам",
+        "keys.groups" => "Вид списка",
         "keys.group" => "Записать в группу",
         "keys.start" => "Начать очередь",
         "keys.defer" => "Отложить или вернуть",

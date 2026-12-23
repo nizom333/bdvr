@@ -4,6 +4,8 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::proc::{self, Cmd};
 
 /// Нагрузка на ядро, с которой компьютер перегружен: тесты нескольких агентов дают 1–2.
@@ -11,6 +13,14 @@ const LOAD_PER_CPU: f64 = 4.0;
 
 /// `kern.memorystatus_vm_pressure_level`: 1 — норма, 2 — тесно, 4 — память кончилась.
 const MEMORY_CRITICAL: f64 = 4.0;
+
+/// Чего не хватает компьютеру.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Strain {
+    Load,
+    Memory,
+}
 
 /// Свободные байты на диске папки `dir`; `None` — узнать не вышло, а это не повод стоять.
 pub fn free(dir: &Path) -> Option<u64> {
@@ -33,8 +43,8 @@ fn available(out: &str) -> Option<u64> {
     words.get(used.checked_sub(1)?)?.parse::<u64>().ok().map(|kb| kb * 1024)
 }
 
-/// Не узнать нагрузку — не повод стоять: `false`.
-pub fn overloaded() -> bool {
+/// Не узнать нагрузку — не повод стоять: `None`.
+pub fn overloaded() -> Option<Strain> {
     let cmd = Cmd {
         program: "sysctl".into(),
         args: ["-n", "vm.loadavg", "kern.memorystatus_vm_pressure_level"].map(String::from).to_vec(),
@@ -44,22 +54,23 @@ pub fn overloaded() -> bool {
         timeout: Duration::from_secs(5),
     };
     let cpus = thread::available_parallelism().map_or(1, usize::from);
-    proc::run(&cmd).is_ok_and(|out| too_much(&out, cpus))
+    proc::run(&cmd).ok().and_then(|out| too_much(&out, cpus))
 }
 
-/// Ответ sysctl: «{ 3.10 2.90 2.80 }» и уровень памяти на следующей строке.
-fn too_much(out: &str, cpus: usize) -> bool {
+/// Ответ sysctl: «{ 3.10 2.90 2.80 }» и уровень памяти на следующей строке. Память называется первой:
+/// без неё растёт и нагрузка.
+fn too_much(out: &str, cpus: usize) -> Option<Strain> {
     let numbers: Vec<f64> = out.split_whitespace().filter_map(|w| w.replace(',', ".").parse().ok()).collect();
     let load = numbers.first().copied().unwrap_or_default();
     let memory = numbers.get(3).copied().unwrap_or_default();
     #[allow(clippy::cast_precision_loss)]
     let limit = LOAD_PER_CPU * cpus as f64;
-    load >= limit || memory >= MEMORY_CRITICAL
+    if memory >= MEMORY_CRITICAL { Some(Strain::Memory) } else { (load >= limit).then_some(Strain::Load) }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{available, too_much};
+    use super::{Strain, available, too_much};
 
     #[test]
     fn reads_free_space() {
@@ -72,10 +83,11 @@ mod tests {
 
     #[test]
     fn reads_load_and_memory() {
-        assert!(!too_much("{ 3.10 2.90 2.80 }\n1\n", 8));
-        assert!(too_much("{ 32.00 9.00 8.00 }\n1\n", 8));
-        assert!(too_much("{ 3.10 2.90 2.80 }\n4\n", 8));
-        assert!(too_much("{ 32,00 9,00 8,00 }\n1\n", 8), "запятая в дробях");
-        assert!(!too_much("", 8), "нагрузка неизвестна");
+        assert_eq!(too_much("{ 3.10 2.90 2.80 }\n1\n", 8), None);
+        assert_eq!(too_much("{ 32.00 9.00 8.00 }\n1\n", 8), Some(Strain::Load));
+        assert_eq!(too_much("{ 3.10 2.90 2.80 }\n4\n", 8), Some(Strain::Memory));
+        assert_eq!(too_much("{ 90.00 9.00 8.00 }\n4\n", 8), Some(Strain::Memory), "причина — память");
+        assert_eq!(too_much("{ 32,00 9,00 8,00 }\n1\n", 8), Some(Strain::Load), "запятая в дробях");
+        assert_eq!(too_much("", 8), None, "нагрузка неизвестна");
     }
 }

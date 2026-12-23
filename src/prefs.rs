@@ -4,7 +4,7 @@
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Style, Stylize};
+use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
@@ -296,7 +296,7 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, prefs: &Prefs) {
         }
     }
     let title = format!(" Настройки · правка — в «{}» ", words::origin(prefs.origin()));
-    let list = List::new(items).block(frame().title(title)).highlight_style(Style::new().reversed());
+    let list = theme::chosen(List::new(items).block(frame().title(title)));
     f.render_stateful_widget(list, area, &mut ListState::default().with_selected(Some(at)));
 }
 

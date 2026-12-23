@@ -9,8 +9,8 @@ use ratatui::crossterm::event::KeyCode;
 use crate::settings::{self, Entry, Kind, Layer, TABLE, Value};
 use crate::words;
 
-/// Клавиши, которые не отдаются действиям: перемещение, выход и пробел.
-const SERVICE: [char; 6] = ['h', 'j', 'k', 'l', 'q', ' '];
+/// Клавиши, которые не отдаются действиям: перемещение, выход, пробел и список всех клавиш.
+const SERVICE: [char; 7] = ['h', 'j', 'k', 'l', 'q', ' ', '?'];
 
 const RUSSIAN: &str = "йцукенгшщзхъфывапролджэячсмитьбЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБёЁ";
 const LATIN: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<`~";

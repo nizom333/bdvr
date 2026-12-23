@@ -36,6 +36,7 @@ use bdvr::gate::Gate;
 use bdvr::handoff;
 use bdvr::how::{self, How};
 use bdvr::journal::{Journal, Pulse, Spend};
+use bdvr::machine::Strain;
 use bdvr::model::{HUMAN_LABEL, Issue};
 use bdvr::pace::Limits;
 use bdvr::places;
@@ -1738,7 +1739,7 @@ impl World for Real {
         proc::under(pid, claude::COMMAND_MARK)
     }
 
-    fn overloaded(&mut self) -> bool {
+    fn overloaded(&mut self) -> Option<Strain> {
         machine::overloaded()
     }
 

@@ -1,5 +1,5 @@
-//! Экран в терминале: слева список задач по спекам, справа выбранная, сверху — что нужно от
-//! человека, внизу строка ответа и клавиши. Две вкладки: задачи и настройки.
+//! Экран в терминале: сверху проект, очередь и число задач в каждом разделе, слева список, справа выбранная
+//! задача, внизу клавиши, лимиты и расход. Две вкладки: задачи и настройки.
 //!
 //! `Shot` — снимок всего, что видно. Рисование и клавиши зависят только от него, поэтому
 //! проверяются без терминала. Очередью экран не управляет: он просит о действии, а выполняет
@@ -25,9 +25,9 @@ use crate::group;
 use crate::how::How;
 use crate::journal::{Call, Journal, Spend};
 use crate::keys;
-use crate::list::{self, Fold, Mark, group_of};
+use crate::list::{self, By, Fold, Mark, group_of};
 use crate::model::{HUMAN_LABEL, Issue, Status};
-use crate::pace::{Limits, SLACK, STALE};
+use crate::pace::{Limits, SLACK, STALE, Window};
 use crate::page;
 use crate::prefs::{self, Prefs};
 use crate::rate::{self, Level};
@@ -50,9 +50,14 @@ const STEPS: usize = 200;
 
 const PAGE: u16 = 10;
 
+/// Шире строки карточки не бывают: длиннее глаз теряет начало следующей.
+const READABLE: u16 = 100;
+
 /// Всё, что видно сейчас.
 #[derive(Default)]
 pub struct Shot {
+    /// Имя проекта: его папка.
+    pub project: String,
     /// Умеет ли терминал экрана открыть вкладку.
     pub tabs: bool,
     pub now: Timestamp,
@@ -108,18 +113,6 @@ enum Group {
     Dropped,
     Done,
     Open,
-}
-
-impl Group {
-    fn mark(self) -> Span<'static> {
-        match self {
-            Self::Waits | Self::Yours => "●".fg(WARN),
-            Self::Works => "●".fg(WORK),
-            Self::Open => "○".into(),
-            Self::Dropped => "×".dim(),
-            Self::Done => "✓".fg(OK),
-        }
-    }
 }
 
 /// Чего хочет человек.
@@ -222,7 +215,6 @@ impl Shot {
         self.journals.get(self.session(issue)?)
     }
 
-    /// Задачи очереди, а без неё — всего проекта.
     /// Откроется ли сессия новой вкладкой.
     pub fn opens_tab(&self) -> bool {
         self.tabs && self.setting("ui.open").text() == Some("tab")
@@ -238,6 +230,7 @@ impl Shot {
         settings::find(key).map_or(Value::Unset, |e| settings::resolve(e, &self.files).0)
     }
 
+    /// Задачи очереди, а без неё — всего проекта.
     fn set(&self) -> Option<Set> {
         let target = self.queue.as_ref().map_or(&Target::Project, |q| &q.target);
         self.forest.as_ref()?.set(target)
@@ -245,23 +238,35 @@ impl Shot {
 
     /// Строки списка; пока задачи не прочитаны, их нет.
     fn list(&self, view: &Fold) -> Vec<list::Row> {
-        let rows = |f| list::rows(f, self.queue.as_ref(), &self.agents, view);
-        let mut rows = self.forest.as_ref().map(rows).unwrap_or_default();
-        for row in &mut rows {
-            let list::Row::Task { id, words: said, .. } = row else { continue };
-            if (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {
-                *said = words::QUEUE_CHECKS.into();
-            } else if said == words::AGENT_WORKS
-                && let Some(quiet) = self.silent(id)
-            {
-                *said = words::silent(quiet);
-            } else if said == words::CAN_START
-                && let Some(delay) = self.delays().iter().find(|d| d.tasks.contains(id))
-            {
-                *said = words::delayed_task(&delay.why);
-            }
+        let Some(forest) = &self.forest else { return Vec::new() };
+        list::rows(forest, self.queue.as_ref(), &self.agents, view, |id, mark, said| self.closer(id, mark, said))
+    }
+
+    /// Слова о задаче точнее тех, что видны по beads: сдана, молчит, ждёт лимита или места.
+    fn closer(&self, id: &str, mark: Mark, said: &str) -> Option<String> {
+        if (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {
+            Some(words::QUEUE_CHECKS.into())
+        } else if said == words::AGENT_WORKS {
+            self.silent(id).map(words::silent)
+        } else if mark == Mark::Ready {
+            self.delay(id).map(|d| words::delayed_task(&d.why))
+        } else {
+            None
         }
-        rows
+    }
+
+    fn sign(&self, id: &str) -> Span<'static> {
+        let mark = |f: &Forest| Some(list::mark(f, self.queue.as_ref(), &self.agents, f.get(id)?));
+        self.forest.as_ref().and_then(mark).map(sign).unwrap_or_default()
+    }
+
+    /// Очередь идёт и по этой задаче: в списке весь проект, а она может идти по одному эпику или группе.
+    fn queued(&self, id: &str) -> bool {
+        self.queue.is_some() && self.set().is_some_and(|s| s.0.iter().any(|r| r.id == id))
+    }
+
+    fn delay(&self, id: &str) -> Option<&Delay> {
+        self.delays().iter().find(|d| d.tasks.iter().any(|t| t == id))
     }
 
     /// Сколько назад агент задачи писал в журнал; сон компьютера не в счёт.
@@ -344,7 +349,7 @@ fn returns(why: &Why) -> bool {
 pub struct Ui {
     /// ID выбранной строки списка.
     pub selected: Option<String>,
-    /// Под какой спекой или группой она выбрана: задача с двумя метками стоит под обеими.
+    /// Под какой шапкой она выбрана: задача с двумя метками групп стоит под обеими.
     pub under: String,
     /// Ответ, который набирают, и на какую задачу.
     pub input: Option<(String, String)>,
@@ -363,14 +368,18 @@ pub struct Ui {
     pub marked: Vec<String>,
     /// Имя группы, которое набирают, и для каких задач.
     pub naming: Option<(Vec<String>, String)>,
+    /// Открыт полный список клавиш.
+    pub help: bool,
+    /// Карточка на весь экран: рядом со списком на узком терминале её не прочесть.
+    pub whole: bool,
     pub prefs: Prefs,
 }
 
 impl Ui {
-    /// Строки списка: выбранную задачу свёртка не прячет.
+    /// Строки списка: выбранную и отмеченные задачи свёртка не прячет.
     fn rows(&self, shot: &Shot) -> Vec<list::Row> {
         let mut view = self.view.clone();
-        view.keep.clone_from(&self.selected);
+        view.keep = self.selected.iter().chain(&self.marked).cloned().collect();
         shot.list(&view)
     }
 
@@ -400,6 +409,18 @@ impl Ui {
         }
     }
 
+    /// Строка — та самая задача, чью карточку читают. Её могли удалить или спрятать отбором.
+    fn reads(&self, row: Option<&list::Row>) -> bool {
+        matches!(row, Some(list::Row::Task { id, .. }) if self.selected.as_ref() == Some(id))
+    }
+
+    /// Соседняя строка; у карточки на весь экран — соседняя задача, мимо шапок.
+    fn step(&self, rows: &[list::Row], at: usize, down: bool) -> usize {
+        let stop = |i: &usize| !self.whole || matches!(rows[*i], list::Row::Task { .. });
+        let next = if down { (at + 1..rows.len()).find(stop) } else { (0..at).rev().find(stop) };
+        next.unwrap_or(at)
+    }
+
     fn go(&mut self, rows: &[list::Row], to: usize) {
         self.pick(rows, to.min(rows.len().saturating_sub(1)));
         self.back = 0;
@@ -421,6 +442,14 @@ impl Ui {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control {
             return matches!(key.code, KeyCode::Char('c' | 'с')).then_some(Action::Quit);
+        }
+        if self.help {
+            self.help =
+                !matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Tab | KeyCode::Char('?' | 'q' | 'й'));
+            // Со списка клавиш идут и менять их.
+            if key.code != KeyCode::Tab {
+                return None;
+            }
         }
         self.prune(shot);
         let busy = self.input.is_some()
@@ -466,22 +495,35 @@ impl Ui {
             _ if self.naming.is_some() => return self.named(key),
             _ => {}
         }
+        // Клавиша могла прийти раньше перерисовки: человек ещё читает карточку, а под курсором уже другая
+        // задача.
+        if self.whole && !self.reads(row.as_ref()) {
+            self.whole = false;
+            return None;
+        }
         let code = keys::pressed(&shot.files, key.code);
         let confirm = self.confirm.take();
         self.flash = None;
         // Выбор держится за задачу, а не за место: очередь переставляет и сворачивает строки.
         let at = at.unwrap_or(0);
         self.pick(&rows, at);
+        // Отбор и вид меняют список: его надо видеть.
+        self.whole &= !matches!(code, KeyCode::Char('/' | 'z' | 'g' | 'v'));
         match code {
+            KeyCode::Esc if self.whole => self.whole = false,
             KeyCode::Esc if !self.marked.is_empty() => self.marked.clear(),
             KeyCode::Esc if !self.view.find.is_empty() => self.view.find.clear(),
             KeyCode::Char('q') | KeyCode::Esc => return Some(Action::Quit),
-            KeyCode::Down | KeyCode::Char('j') => self.go(&rows, at + 1),
-            KeyCode::Up | KeyCode::Char('k') => self.go(&rows, at.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => self.go(&rows, self.step(&rows, at, true)),
+            KeyCode::Up | KeyCode::Char('k') => self.go(&rows, self.step(&rows, at, false)),
             KeyCode::Char('/') => self.finding = true,
-            KeyCode::Char('z') => self.view.closed = !self.view.closed,
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('z') => {
+                self.view.closed = !self.view.closed;
+                self.view.specs.remove(Mark::Done.id());
+            }
             KeyCode::Char('g') => self.view.ready = !self.view.ready,
-            KeyCode::Char('v') => (self.view.groups, self.back) = (!self.view.groups, 0),
+            KeyCode::Char('v') => (self.view.by, self.back) = (self.view.by.next(), 0),
             KeyCode::Char('p') => return self.asked(pause(shot)),
             KeyCode::Right | KeyCode::Enter | KeyCode::Left | KeyCode::Char('l' | 'h') => {
                 self.fold(code, &rows, at);
@@ -516,27 +558,32 @@ impl Ui {
         None
     }
 
-    /// Стрелки и `Enter`: раскрыть, свернуть, войти внутрь или выйти к спеке.
+    /// Стрелки и `Enter`: раскрыть раздел или карточку, свернуть, выйти к шапке.
     fn fold(&mut self, code: KeyCode, rows: &[list::Row], at: usize) {
         let Some(row) = rows.get(at) else { return };
         let out = matches!(code, KeyCode::Left | KeyCode::Char('h'));
-        let flip = |set: &mut HashSet<String>, spec: &String| {
-            if !set.remove(spec) {
-                set.insert(spec.clone());
+        if self.view.filtering() && !matches!(row, list::Row::Task { .. }) && (out || code == KeyCode::Enter) {
+            return;
+        }
+        let flip = |set: &mut HashSet<String>, under: &String| {
+            if !set.remove(under) {
+                set.insert(under.clone());
             }
         };
         match row {
-            list::Row::Spec { id, open, .. } if *open == out => drop(self.view.specs.insert(id.clone(), !out)),
-            list::Row::Done { spec, open, .. } if *open == out => flip(&mut self.view.done, spec),
-            list::Row::More { spec, open, .. } if *open == out => flip(&mut self.view.more, spec),
+            list::Row::Task { .. } if self.whole => self.whole = code != KeyCode::Enter && !out,
+            list::Row::Task { .. } if !out => self.whole = true,
+            list::Row::Part { open, .. } | list::Row::Spec { open, .. } if *open == out => {
+                self.view.specs.insert(row.key().0.to_owned(), !out);
+            }
+            list::Row::Done { under, open, .. } if *open == out => flip(&mut self.view.done, under),
+            list::Row::More { under, open, .. } if *open == out => flip(&mut self.view.more, under),
             _ if out => {
-                let spec = row.key().1;
-                let head = rows.iter().position(|r| matches!(r, list::Row::Spec { id, .. } if id == spec));
+                let head = rows.iter().position(|r| r.head() && r.key().0 == row.key().1);
                 if let Some(head) = head.filter(|&head| head != at) {
                     self.go(rows, head);
                 }
             }
-            list::Row::Task { .. } => {}
             _ if code != KeyCode::Enter => self.go(rows, at + 1),
             _ => {}
         }
@@ -558,7 +605,7 @@ impl Ui {
                     Some(i) => drop(self.marked.remove(i)),
                     None => self.marked.push(id),
                 }
-                self.go(rows, at + 1);
+                self.go(rows, self.step(rows, at, true));
             }
             Err(e) => self.flash = Some(e),
         }
@@ -622,7 +669,10 @@ impl Ui {
     fn start(&mut self, shot: &Shot, row: list::Row, confirm: Option<String>) -> Option<Action> {
         let id = match row {
             list::Row::Spec { id, .. } | list::Row::Task { id, .. } => id,
-            _ => return None,
+            _ => {
+                self.flash = Some(words::START_NOT_A_TASK.into());
+                return None;
+            }
         };
         if confirm.as_ref() == Some(&id) {
             return Some(match group_of(&id) {
@@ -749,15 +799,13 @@ fn drop_or_return(shot: &Shot, id: &str) -> Asked {
     if q.job(id).is_some_and(|j| !j.stopped) {
         return Err("её сейчас делает агент".into());
     }
-    // В списке весь проект, а очередь может идти по одному эпику или группе.
-    let inside = || shot.set().is_some_and(|s| s.0.iter().any(|r| r.id == id));
-    if !(shot.led(id) || q.dropped.contains(id) || inside()) {
+    if !(shot.led(id) || q.dropped.contains(id) || shot.queued(id)) {
         return Err("эта задача не из этой очереди".into());
     }
     Ok(Action::Drop { issue: id.to_owned() })
 }
 
-/// Задача или эпик строки: не группа, не «Без спеки» и не свёртка.
+/// Задача или эпик строки: не раздел, не группа, не «Без этапа» и не свёртка.
 fn named_task(row: &list::Row) -> Option<&str> {
     match row {
         list::Row::Task { id, .. } => Some(id),
@@ -834,7 +882,7 @@ fn run(shot: &Shot, id: &str) -> Result<(), String> {
     let (target, name) = match group_of(id) {
         Some("") => return Err("это не группа: запустите задачу или эпик".into()),
         Some(name) => (Target::Group(name.to_owned()), format!("группе {name}")),
-        None if id.is_empty() => return Err("это не спека: запустите задачу или эпик".into()),
+        None if id.is_empty() => return Err(words::START_NOT_A_TASK.into()),
         None => {
             match forest.hold(id) {
                 Some(Hold::Container) | None => {}
@@ -859,57 +907,105 @@ pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     theme::paint(f.buffer_mut(), shot.setting("ui.theme").text().unwrap_or_default());
 }
 
-/// Список и карточка задачи: рядом или друг под другом, как велят `ui.card` и `ui.list_width`.
-/// `auto` — ширина списка, пока её не задали.
-fn split(area: Rect, shot: &Shot, auto: u16) -> [Rect; 2] {
+/// Список и карточка задачи: рядом или друг под другом, как велят `ui.card` и `ui.list_width`. Пока
+/// ширину не задали, списку — три пятых, а карточке не больше, чем нужно читаемой строке.
+fn split(area: Rect, shot: &Shot) -> [Rect; 2] {
     if shot.setting("ui.card").text() == Some("bottom") {
         return Layout::vertical([Constraint::Percentage(40), Constraint::Fill(1)]).areas(area);
     }
     let percent = shot.setting("ui.list_width").int().and_then(|n| u16::try_from(n).ok());
-    let side = percent.map_or(auto, |p| area.width.saturating_mul(p) / 100);
-    Layout::horizontal([Constraint::Length(side), Constraint::Fill(1)]).areas(area)
+    let side = |p| u16::try_from(u32::from(area.width) * u32::from(p) / 100).unwrap_or(area.width);
+    let auto = || side(60).max(area.width.saturating_sub(READABLE + 2));
+    Layout::horizontal([Constraint::Length(percent.map_or_else(auto, side)), Constraint::Fill(1)]).areas(area)
 }
 
 fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     ui.prune(shot);
-    let banner = (ui.tab == Tab::Tasks).then(|| banner(shot, usize::from(f.area().width))).flatten();
-    let [top, main, news, keys, status] = Layout::vertical([
-        Constraint::Length(u16::from(banner.is_some())),
-        Constraint::Fill(1),
+    let width = usize::from(f.area().width);
+    let news = news(shot, ui, width);
+    // Пустая строка сообщений отдана списку; настройкам она нужна всегда.
+    let said = ui.tab == Tab::Settings || news.is_some();
+    let [top, main, news_at, keys, status] = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(u16::from(said)),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(f.area());
-    f.render_widget(status_line(shot), status);
+    f.render_widget(top_line(shot, width), top);
+    f.render_widget(status_line(shot, width), status);
     if ui.tab == Tab::Settings {
-        prefs::draw(f, [main, news, keys], shot, &ui.prefs, ui.flash.as_deref());
+        prefs::draw(f, [main, news_at, keys], shot, &ui.prefs, ui.flash.as_deref());
         return;
     }
-    if let Some(banner) = banner {
-        f.render_widget(banner, top);
+    if ui.help {
+        draw_keys(f, main, shot);
+        f.render_widget(Line::from(words::HELP_CLOSES).dim(), keys);
+        return;
     }
     let rows = ui.rows(shot);
-    let row = ui.at(&rows).map(|i| &rows[i]);
+    let at = ui.at(&rows);
+    let row = at.map(|i| &rows[i]);
+    // Задача могла исчезнуть, пока её читали: тогда снова виден список, а не карточка соседней.
+    ui.whole &= ui.reads(row);
     if shot.forest.is_none() {
         draw_empty(f, main, "Читаю задачи…");
+    } else if ui.whole {
+        draw_card(f, main, shot, ui, row);
     } else {
-        let [side, body] = split(main, shot, (main.width / 2).min(60));
-        draw_list(f, side, ui, &rows, ui.at(&rows));
+        let [side, body] = split(main, shot);
+        draw_list(f, side, ui, &rows, at);
         draw_card(f, body, shot, ui, row);
     }
-    draw_bottom(f, news, keys, shot, ui, row);
+    if let Some(news) = news {
+        f.render_widget(news, news_at);
+    }
+    f.render_widget(keys_line(shot, ui, row, width), keys);
 }
 
-/// Верхняя строка: сколько задач ждёт человека, что решить по первой и какой клавишей.
-fn banner(shot: &Shot, width: usize) -> Option<Line<'static>> {
-    let all = list::yours(shot.forest.as_ref()?, shot.queue.as_ref(), &shot.agents);
-    let first = all.first()?;
-    let how = format!(" → {}", decide(shot, &first.id));
-    let said = format!(" {}: «{}» — {}", words::need_you(all.len()), first.title, first.words);
-    // Клавиша видна всегда: режется то, что перед ней.
-    let said = cut_words(&said, width.saturating_sub(how.chars().count()));
-    Some(Line::from(vec![said.fg(WARN).bold(), how.fg(WARN)]))
+/// Верхняя строка: проект, идёт ли очередь, сколько задач в каждом разделе. Число, которому не хватило
+/// места, пропадает целиком: обрезанное обманывает.
+fn top_line(shot: &Shot, width: usize) -> Line<'static> {
+    let queue = match (&shot.queue, shot.running) {
+        (None, _) => "очереди нет".dim(),
+        (Some(q), true) if q.pause.is_none() => "▶ очередь идёт".fg(OK),
+        (Some(q), true) if q.moving() => "‖ доводит начатое".fg(WARN),
+        (Some(_), _) => "‖ очередь стоит".fg(WARN),
+    };
+    let counts = shot.forest.as_ref().map(|f| list::counts(f, shot.queue.as_ref(), &shot.agents));
+    let part = |(i, (mark, n)): (usize, (Mark, usize))| {
+        let said = format!(" {} {n}", lower(words::part(mark)));
+        let said = if mark == Mark::Yours { said.fg(WARN).bold() } else { said.into() };
+        (3 + i, mark, Line::from(vec![sign(mark), said]))
+    };
+    let counts = counts.into_iter().flatten().enumerate().map(part);
+    let (rest, now): (Vec<_>, Vec<_>) = counts.partition(|(_, mark, _)| matches!(mark, Mark::Later | Mark::Done));
+    let closed = shot.set().filter(|_| shot.queue.is_some());
+    let closed = closed.map(|set| Line::from(format!("закрыто {} из {}", set.closed(), set.0.len())));
+    // Число — место слева направо, а порядок здесь — кому места хватит раньше: разделы нужнее хода очереди,
+    // а он — отложенных и сделанных.
+    let mut parts = vec![(0, Line::from(cut(&shot.project, 30).bold())), (1, Line::from(queue))];
+    parts.extend(now.into_iter().map(|(place, _, part)| (place, part)));
+    parts.extend(closed.map(|part| (2, part)));
+    parts.extend(rest.into_iter().map(|(place, _, part)| (place, part)));
+    let mut room = width.saturating_sub(1);
+    let mut taken: Vec<(usize, Line)> = Vec::new();
+    for (place, part) in parts.into_iter().filter(|(_, p)| p.width() > 0) {
+        let takes = part.width() + if taken.is_empty() { 0 } else { GAP.len() };
+        if takes > room {
+            break;
+        }
+        room -= takes;
+        taken.push((place, part));
+    }
+    taken.sort_by_key(|(place, _)| *place);
+    let mut line = Line::from(" ");
+    for (i, (_, part)) in taken.into_iter().enumerate() {
+        line.push_span(if i > 0 { GAP } else { "" });
+        line.extend(part.spans);
+    }
+    line
 }
 
 /// Чем человек решает дело этой задачи.
@@ -935,77 +1031,125 @@ pub(crate) fn frame() -> Block<'static> {
     Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().dim())
 }
 
-/// Сколько байт в начале номеров одинаково: имя проекта занимало бы место названия задачи.
-fn same_prefix(ids: &[&str]) -> usize {
-    let Some(first) = ids.first() else { return 0 };
-    let starts = first.rmatch_indices('-').map(|(i, _)| i + 1);
-    starts.into_iter().find(|&i| ids.iter().all(|id| id.starts_with(&first[..i]))).unwrap_or(0)
-}
-
-/// Значок задачи в карточке: что с ней сейчас для очереди.
-fn hold_mark(hold: Option<&Hold>) -> Span<'static> {
-    match hold {
-        None => "▶".fg(OK),
-        Some(Hold::Closed) => "✓".fg(OK),
-        Some(Hold::Working) => "●".fg(WORK),
-        Some(Hold::Deferred(_) | Hold::Merging(..)) => "‖".dim(),
-        Some(Hold::Waits(_) | Hold::ParentWaits(..) | Hold::SharedFile(..)) => "⊘".fg(WARN),
-        Some(Hold::Human) => "◆".fg(WARN),
-        Some(Hold::Container) => "○".into(),
-        Some(Hold::Status) => "?".dim(),
-    }
-}
-
-/// Задача занимает две строки: название и что с ней; спека, «сделано» и «ещё» — одну.
-/// Знак отмеченной задачи в списке.
+/// Знак отмеченной задачи в списке: стоит на месте её знака состояния.
 const MARKED: &str = "▣";
 
+/// Знак состояния: один и тот же в верхней строке, в списке и в карточке.
+fn sign(mark: Mark) -> Span<'static> {
+    match mark {
+        Mark::Yours => "●".fg(WARN),
+        Mark::Works => "●".fg(WORK),
+        Mark::Ready => "▶".fg(OK),
+        Mark::Waits => "○".dim(),
+        Mark::Later => "‖".dim(),
+        Mark::Done => "✓".fg(OK),
+    }
+}
+
+/// Самый длинный номер, под который отводится столбец: длиннее сдвигает только своё название.
+const NUMBER: usize = 10;
+/// С такого места под название и причину причине место есть всегда, а уже — название важнее.
+const ROOMY: usize = 50;
+/// Сколько тогда достаётся причине.
+const REASON: usize = 26;
+/// Короче обрывок причины уже ничего не говорит; обрывок этапа — короче `REASON`.
+const SCRAP: usize = 12;
+
+/// Строка задачи: знак, номер, название, справа — чего она ждёт или из какого этапа.
+fn task_line(row: &list::Row, marked: bool, indent: usize, number_room: usize, room: usize) -> Line<'static> {
+    let list::Row::Task { number, title, mark, words, stage, .. } = row else { return Line::default() };
+    let wide = |s: &str| Span::raw(s).width();
+    let number = format!("{number}{}", " ".repeat(number_room.saturating_sub(wide(number))));
+    let left = room.saturating_sub(indent + 2 + wide(&number) + 2);
+    let kept = if words.is_empty() || left < ROOMY { 0 } else { (wide(words) + 2).min(REASON) };
+    let title = cut_words(title, left.saturating_sub(kept));
+    let rest = left.saturating_sub(wide(&title) + 2);
+    let (note, least) = if words.is_empty() { (stage, REASON) } else { (words, SCRAP) };
+    let note = if wide(note) <= rest || rest >= least { cut_words(note, rest) } else { String::new() };
+    let gap = " ".repeat(left.saturating_sub(wide(&title) + wide(&note)));
+    let note = if words.is_empty() || *mark != Mark::Yours { note.dim() } else { note.fg(WARN) };
+    let sign = if marked { MARKED.fg(HEAD) } else { sign(*mark) };
+    Line::from(vec![" ".repeat(indent).into(), sign, format!(" {number}  {title}{gap}").into(), note])
+}
+
+/// Шапка этапа или группы: название важнее чисел, а число, которому не хватило места, пропадает целиком.
+fn spec_line(title: &str, open: bool, counts: list::Counts, marked: bool, room: usize) -> Line<'static> {
+    let counts = if open { Vec::new() } else { words::spec_counts(counts) };
+    let all: usize = counts.iter().map(|c| c.chars().count()).sum();
+    let left = room.saturating_sub(2);
+    let title = cut_words(title, left.saturating_sub(all).max(left * 3 / 5));
+    let mut rest = left.saturating_sub(title.chars().count());
+    let fits = counts.into_iter().take_while(|c| {
+        let fits = c.chars().count() <= rest;
+        rest = rest.saturating_sub(c.chars().count());
+        fits
+    });
+    let fold = if marked { MARKED.fg(HEAD) } else { fold(open).into() };
+    Line::from(vec![fold, " ".into(), title.bold(), fits.collect::<String>().dim()])
+}
+
+fn fold(open: bool) -> &'static str {
+    if open { "▾" } else { "▸" }
+}
+
+/// Заголовок раздела: сколько в нём и причина, если у всех она одна.
+fn part_line(mark: Mark, count: usize, open: bool, why: &str, room: usize) -> Line<'static> {
+    let name = words::part(mark);
+    let name = match mark {
+        Mark::Yours => name.fg(WARN).bold(),
+        Mark::Works => name.fg(WORK).bold(),
+        Mark::Ready => name.fg(OK).bold(),
+        _ => name.bold(),
+    };
+    // Раскрытый раздел — обычный вид, стрелка нужна свёрнутому.
+    let mut line = Line::from(if open { vec![name] } else { vec![fold(open).into(), " ".into(), name] });
+    line.push_span(format!(" · {count}"));
+    if !why.is_empty() {
+        let why = cut_words(why, room.saturating_sub(line.width() + 3));
+        line.push_span(format!(" — {why}").dim());
+    }
+    line
+}
+
 fn draw_list(f: &mut Frame, area: Rect, ui: &Ui, rows: &[list::Row], at: Option<usize>) {
-    let room = usize::from(area.width).saturating_sub(2);
-    let ids = rows.iter().filter(|r| matches!(r, list::Row::Task { .. })).map(|r| r.key().0);
-    let same = same_prefix(&ids.collect::<Vec<_>>());
-    let fold = |open: bool| if open { '▾' } else { '▸' };
+    // Рамка с двух сторон и столбец курсора.
+    let room = usize::from(area.width).saturating_sub(3);
+    let numbers = rows.iter().filter_map(|r| match r {
+        list::Row::Task { number, .. } => Some(Span::raw(number.as_str()).width()),
+        _ => None,
+    });
+    let number_room = numbers.filter(|n| *n <= NUMBER).max().unwrap_or(0);
+    let parts = rows.iter().filter(|r| matches!(r, list::Row::Part { .. })).count();
+    // Пустая строка между разделами — только пока из-за неё не приходится листать.
+    let apart = rows.len() + parts.saturating_sub(1) <= usize::from(area.height).saturating_sub(2);
+    let by_state = ui.view.by == By::State;
     let mut items = Vec::new();
-    for row in rows {
-        items.push(match row {
-            list::Row::Spec { id, title, open, ready, waiting, closed, .. } => {
-                let counts = if *open { String::new() } else { words::spec_counts(*ready, *waiting, *closed) };
-                let title = cut_words(title, room.saturating_sub(counts.chars().count() + 3));
-                let before = if ui.marked.contains(id) { MARKED.fg(HEAD) } else { " ".into() };
-                let fold = format!("{} ", fold(*open)).into();
-                ListItem::new(Line::from(vec![before, fold, title.bold(), counts.dim()]))
+    let mut chosen = None;
+    for (i, row) in rows.iter().enumerate() {
+        if apart && i > 0 && matches!(row, list::Row::Part { .. }) {
+            items.push(ListItem::new(""));
+        }
+        if at == Some(i) {
+            chosen = Some(items.len());
+        }
+        items.push(ListItem::new(match row {
+            list::Row::Part { mark, count, open, why } => part_line(*mark, *count, *open, why, room),
+            list::Row::Spec { id, title, open, counts } => {
+                spec_line(title, *open, *counts, ui.marked.contains(id), room)
             }
-            list::Row::Task { id, title, mark, words, .. } => {
-                let before = if ui.marked.contains(id) {
-                    vec![" ".into(), MARKED.fg(HEAD), " ".into()]
-                } else {
-                    vec!["   ".into()]
-                };
-                let id = &id[same.min(id.len())..];
-                let (sign, said) = match mark {
-                    Mark::Yours => ("●".fg(WARN), Style::new().fg(WARN)),
-                    Mark::Works => ("●".fg(WORK), Style::new().dim()),
-                    Mark::Ready => ("▶".fg(OK), Style::new().dim()),
-                    Mark::Waits => ("○".dim(), Style::new().dim()),
-                    Mark::Done => ("✓".fg(OK), Style::new().dim()),
-                };
-                let title = cut_words(title, room.saturating_sub(id.chars().count() + 6));
-                let mut head = Line::from(before);
-                head.extend([sign, format!(" {id} {title}").into()]);
-                let words = cut_words(words, room.saturating_sub(5));
-                ListItem::new(vec![head, Line::from(vec!["     ".into(), Span::styled(words, said)])])
+            list::Row::Task { id, .. } => {
+                task_line(row, ui.marked.contains(id), if by_state { 0 } else { 2 }, number_room, room)
             }
             list::Row::Done { count, open, .. } => {
-                ListItem::new(Line::from(format!("   {} {}", fold(*open), words::done_count(*count))).dim())
+                Line::from(format!("  {} {}", fold(*open), words::done_count(*count))).dim()
             }
             list::Row::More { count, open, .. } => {
-                ListItem::new(Line::from(format!("   {} {}", fold(*open), words::more_count(*count))).dim())
+                Line::from(format!("  {} {}", fold(*open), words::more_count(*count))).dim()
             }
-        });
+        }));
     }
     let view = &ui.view;
-    let mut title =
-        String::from(if view.groups { " Задачи по группам " } else { " Задачи проекта " });
+    let mut title = format!(" {} ", words::view(view.by));
     if view.ready {
         title.push_str("· только готовые ");
     }
@@ -1015,8 +1159,8 @@ fn draw_list(f: &mut Frame, area: Rect, ui: &Ui, rows: &[list::Row], at: Option<
     if !view.find.is_empty() {
         title.push_str(&format!("· «{}» ", cut(&view.find, 20)));
     }
-    let list = List::new(items).block(frame().title(title)).highlight_style(Style::new().reversed());
-    f.render_stateful_widget(list, area, &mut ListState::default().with_selected(at));
+    let list = theme::chosen(List::new(items).block(frame().title(title)));
+    f.render_stateful_widget(list, area, &mut ListState::default().with_selected(chosen));
 }
 
 fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&list::Row>) {
@@ -1025,33 +1169,33 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
         let filtered = ui.view.ready || !ui.view.find.is_empty();
         return draw_empty(f, area, if filtered { "Ничего не найдено." } else { "Открытых задач нет." });
     };
-    // У «сделано» и «ещё» своей карточки нет: видна их спека.
+    // У «сделано» и «ещё» своей карточки нет: видна их шапка.
     let id = match row {
         list::Row::Task { id, .. } if shot.led(id) => return draw_task(f, area, shot, id, ui),
         list::Row::Task { id, .. } => id.as_str(),
         _ => row.key().1,
     };
+    let part = Mark::ALL.into_iter().find(|mark| mark.id() == id);
     let group = group_of(id);
-    let title = match group {
-        Some(name) => cut(group_title(name), usize::from(area.width).saturating_sub(4)),
-        None if id.is_empty() => words::NO_SPEC.to_owned(),
-        None => {
-            let room = usize::from(area.width).saturating_sub(id.chars().count() + 6);
-            format!("{id} {}", cut(shot.title(id), room))
-        }
+    let title = match (part, group) {
+        (Some(mark), _) => words::part(mark),
+        (_, Some(name)) => group_title(name),
+        _ if id.is_empty() => words::NO_SPEC,
+        _ => id,
     };
-    let block = frame().title(format!(" {title} "));
+    let block = frame().title(format!(" {} ", cut(title, usize::from(area.width).saturating_sub(4))));
     let inside = block.inner(area);
     f.render_widget(block, area);
-    let width = usize::from(inside.width);
+    let width = usize::from(inside.width.min(READABLE));
     let groups = if group.is_some() { forest.groups() } else { Vec::new() };
-    let lines = match group {
-        Some(name) => about_group(forest, name, group_tasks(&groups, name), width),
-        None if id.is_empty() => {
+    let lines = match (part, group) {
+        (Some(mark), _) => wrap(words::part_help(mark), width).into_iter().map(Line::from).collect(),
+        (_, Some(name)) => about_group(shot, forest, name, group_tasks(&groups, name), width),
+        _ if id.is_empty() => {
             let loose: Vec<&str> = forest.listed().into_iter().filter(|id| forest.spec(id).is_none()).collect();
-            about_group(forest, "", &loose, width)
+            about_group(shot, forest, "", &loose, width)
         }
-        None => about(shot, forest, id, width),
+        _ => about(shot, forest, id, width),
     };
     ui.back = ui.back.min((lines.len() as u16).saturating_sub(inside.height));
     f.render_widget(Paragraph::new(lines).scroll((ui.back, 0)), inside);
@@ -1070,7 +1214,7 @@ fn closed_among(forest: &Forest, ids: &[&str]) -> usize {
 }
 
 /// Карточка группы: сколько сделано и что в ней, у настоящей группы — в порядке очереди.
-fn about_group(forest: &Forest, name: &str, tasks: &[&str], width: usize) -> Vec<Line<'static>> {
+fn about_group(shot: &Shot, forest: &Forest, name: &str, tasks: &[&str], width: usize) -> Vec<Line<'static>> {
     let count = format!("задач {}, закрыто {}", tasks.len(), closed_among(forest, tasks));
     let mut out = vec![Line::from(count).dim(), Line::default()];
     let queued = forest.set(&Target::Group(name.to_owned())).filter(|_| !name.is_empty());
@@ -1082,7 +1226,7 @@ fn about_group(forest: &Forest, name: &str, tasks: &[&str], width: usize) -> Vec
     for id in order {
         let title = forest.get(id).map_or("", |is| is.title.as_str());
         out.push(Line::from(vec![
-            hold_mark(forest.hold(id).as_ref()),
+            shot.sign(id),
             format!(" {id}").into(),
             format!(" {}", cut(title, width.saturating_sub(id.chars().count() + 4))).dim(),
         ]));
@@ -1103,26 +1247,58 @@ fn labels(is: &Issue) -> Vec<String> {
     out
 }
 
+/// Название целиком: в списке оно могло не поместиться.
+fn whole_title(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
+    let title = shot.issue(id).map_or("", list::own_title);
+    wrap(&clean(title), width).into_iter().map(|l| Line::from(l).bold()).collect()
+}
+
+/// Одна фраза: что с задачей, которую очередь не вела, и что сделать вам.
+fn fate(shot: &Shot, forest: &Forest, is: &Issue) -> String {
+    if !is.closed() && shot.queue.as_ref().is_some_and(|q| q.dropped.contains(&is.id)) {
+        return format!("{} → {} вернуть", words::DROPPED, shot.key("drop"));
+    }
+    let human = is.labels.iter().any(|l| l == HUMAN_LABEL);
+    match &forest.hold(&is.id) {
+        None => match shot.delay(&is.id) {
+            Some(d) => format!("готова, но подождёт: {}", words::delayed_task(&d.why)),
+            None if shot.queue.is_none() => format!("{} → {} начать", words::READY, shot.key("start")),
+            None if shot.queued(&is.id) => words::QUEUE_TAKES.into(),
+            None => words::QUEUE_PASSES.into(),
+        },
+        Some(Hold::Human) => format!("{} → bd close {}", words::DO_IT, is.id),
+        Some(Hold::Working) if human => format!("{} → bd close {}", words::YOU_DO_IT, is.id),
+        // Очередь может идти по самому эпику, а «не из этой очереди» — о задачах.
+        Some(Hold::Working) if is.issue_type != "epic" => words::at_work(words::WORKS_ELSEWHERE),
+        Some(waits @ (Hold::Waits(_) | Hold::ParentWaits(..))) => {
+            let others = forest.waits_for(&is.id).len().saturating_sub(1);
+            words::waiting(waits, others, shot.queued(&is.id) && !human)
+        }
+        Some(put_off @ Hold::Deferred(None)) => format!("{} → {} вернуть", words::hold(put_off), shot.key("defer")),
+        // Клавиша вернула бы только саму задачу.
+        Some(put_off @ Hold::Deferred(Some(top))) => format!("{} → верните {top}", words::hold(put_off)),
+        Some(hold) => words::hold(hold),
+    }
+}
+
 /// Карточка задачи, которую очередь не вела, и эпика: что с ней, сколько стоила, связи и текст.
 fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'static>> {
     let Some(is) = forest.get(id) else { return Vec::new() };
-    let hold = forest.hold(id);
-    let state = hold.as_ref().map_or_else(|| "готова: очередь её возьмёт".to_owned(), words::hold);
     // Карточка узкая: строки переносятся, а не обрезаются у края.
     let folded = |text: String| {
         let lines = wrap(&text, width.saturating_sub(2));
         lines.into_iter().map(|l| format!("  {l}")).collect::<Vec<_>>()
     };
-    let mut out: Vec<Line> =
-        folded(format!("{} · {}", capital(&state), labels(is).join(" · "))).into_iter().map(Line::from).collect();
-    if let Some(first) = out.first_mut() {
-        let said = first.to_string().trim_start().to_owned();
-        *first = Line::from(vec![hold_mark(hold.as_ref()), format!(" {said}").into()]);
-    }
+    let mut out = whole_title(shot, id, width);
+    let mut said = folded(capital(&fate(shot, forest, is))).into_iter();
+    out.extend(said.next().map(|first| Line::from(vec![shot.sign(id), format!(" {}", first.trim_start()).bold()])));
+    out.extend(said.map(|l| Line::from(l).bold()));
+    out.extend(folded(labels(is).join(" · ")).into_iter().map(|l| Line::from(l).dim()));
     if let Some(said) = words::sizing(is) {
         out.extend(folded(capital(&said)).into_iter().map(|l| Line::from(l.trim_start().to_owned()).fg(WARN)));
     }
-    if !is.closed() && is.issue_type != "epic" {
+    // Без оценки сложности ни модель, ни усилие ещё не известны: говорить не о чем.
+    if !is.closed() && is.issue_type != "epic" && Level::of(is).is_some() {
         // Идущая очередь помнит, с чем её запустили; без неё — настройки.
         let how = shot.how.as_ref().filter(|_| shot.queue.is_some()).unwrap_or(&shot.settled);
         let asked =
@@ -1131,9 +1307,6 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
         out.extend(folded(plan).into_iter().map(|l| Line::from(l).dim()));
     }
     let mut facts = Vec::new();
-    if shot.queue.as_ref().is_some_and(|q| q.dropped.contains(id)) {
-        facts.push("убрана из очереди".to_owned());
-    }
     if let Some(&m) = shot.spent_by.get(id).filter(|m| **m > 0) {
         facts.push(format!("${:.2} по прайсу API", dollars(m)));
     }
@@ -1195,12 +1368,12 @@ fn draw_empty(f: &mut Frame, area: Rect, text: &str) {
 }
 
 fn draw_task(f: &mut Frame, area: Rect, shot: &Shot, id: &str, ui: &mut Ui) {
-    let room = usize::from(area.width).saturating_sub(id.chars().count() + 6);
-    let block = frame().title(format!(" {id} {} ", cut(shot.title(id), room)));
-    let inside = block.inner(area);
+    let block = frame().title(format!(" {} ", cut(id, usize::from(area.width).saturating_sub(4))));
+    let mut inside = block.inner(area);
     f.render_widget(block, area);
+    inside.width = inside.width.min(READABLE);
     let width = usize::from(inside.width);
-    let head = card(shot, id, width);
+    let head = [whole_title(shot, id, width), card(shot, id, width)].concat();
     let height = (head.len() as u16).min(inside.height / 2);
     let [top, _, body] =
         Layout::vertical([Constraint::Length(height), Constraint::Length(1), Constraint::Fill(1)]).areas(inside);
@@ -1248,7 +1421,7 @@ fn card(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
     let state = match (group, parked) {
         (_, Some(Why::Question { .. })) => "Ждёт ответа".into(),
         (_, Some(why)) => capital(&clean(words::trouble(why).lines().next().unwrap_or_default())),
-        (Group::Waits, _) if agent.is_some() => format!("Просит разрешения: откройте сессию — {}", shot.key("open")),
+        (Group::Waits, _) if agent.is_some() => "Просит разрешения".into(),
         (Group::Waits, _) if shot.session(id).is_some() => "Агента остановили".into(),
         (Group::Waits, _) => "Ждёт вас".into(),
         (Group::Yours, _) => "Эту задачу делаете вы".into(),
@@ -1265,14 +1438,19 @@ fn card(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
         (Group::Dropped, _) => "Убрана из очереди".into(),
         (Group::Done, _) => "Сделана".into(),
     };
+    // Ждёт вас — сразу и чем это решить.
+    let state = match group {
+        Group::Waits | Group::Yours => format!("{state} → {}", decide(shot, id)),
+        _ => state,
+    };
     let facts = facts(shot, id, handed).join(" · ");
     let mut out: Vec<Line> = Vec::new();
     let wide = |s: &str| Span::raw(s).width();
     if !facts.is_empty() && 2 + wide(&state) + 3 + wide(&facts) <= width {
-        out.push(Line::from(vec![group.mark(), " ".into(), state.bold(), format!(" · {facts}").dim()]));
+        out.push(Line::from(vec![shot.sign(id), " ".into(), state.bold(), format!(" · {facts}").dim()]));
     } else {
         for (i, text) in wrap(&state, width.saturating_sub(2)).into_iter().enumerate() {
-            let mark = if i == 0 { group.mark() } else { " ".into() };
+            let mark = if i == 0 { shot.sign(id) } else { " ".into() };
             out.push(Line::from(vec![mark, " ".into(), text.bold()]));
         }
         out.extend(wrap(&facts, width.saturating_sub(2)).into_iter().map(|l| Line::from(format!("  {l}")).dim()));
@@ -1299,17 +1477,10 @@ fn card(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
     out
 }
 
-/// Цена, токены, время и модель — по журналу идущей сессии, а без него — по итогам на доске.
+/// Время, цена, токены и модель — по журналу идущей сессии, а без него — по итогам на доске.
 fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(j) = shot.journal(id) {
-        let spend = j.spend();
-        out.extend((!words::unpriced(&spend)).then(|| format!("${:.2}", dollars(spend.micros))));
-        out.extend((spend != Spend::default()).then(|| words::volume(&spend)));
-        out.push(format!("вызовов {}", j.calls().len()));
-        if j.failed() > 0 {
-            out.push(format!("с ошибкой {}", j.failed()));
-        }
         if let (Some(from), Some(last)) = (j.started(), j.last()) {
             if handed {
                 out.push(format!("работала {}", ago(last, from)));
@@ -1322,6 +1493,13 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
                 out.extend(shot.quiet(id).map(words::wrote));
                 out.extend((asleep >= SignedDuration::from_mins(1)).then(|| words::slept(asleep)));
             }
+        }
+        let spend = j.spend();
+        out.extend((!words::unpriced(&spend)).then(|| format!("${:.2}", dollars(spend.micros))));
+        out.extend((spend != Spend::default()).then(|| words::volume(&spend)));
+        out.push(format!("вызовов {}", j.calls().len()));
+        if j.failed() > 0 {
+            out.push(format!("с ошибкой {}", j.failed()));
         }
         out.extend((!j.model().is_empty()).then(|| short(j.model())));
         if j.compactions() > 0 {
@@ -1480,30 +1658,18 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, row: Option<&list::Row>) {
-    let current = match row {
-        Some(list::Row::Task { id, .. }) => Some(id.as_str()),
-        _ => None,
-    };
+/// Строка под списком: что набирают, ответ на клавишу, сбой чтения, почему очередь стоит и чего ждут
+/// задачи. Сказать нечего — `None`.
+fn news(shot: &Shot, ui: &Ui, width: usize) -> Option<Line<'static>> {
+    let hint = |text: String| Some(Line::from(format!(" {text}")).dim());
     if ui.finding {
-        f.render_widget(Line::from(" Поиск по ID и заголовку · Enter — оставить, Esc — сбросить").dim(), news);
-        f.render_widget(Line::from(vec![" / ".fg(WARN), ui.view.find.clone().into(), "▏".fg(WARN)]), keys);
-        return;
+        return hint("Поиск по ID и заголовку · Enter — оставить, Esc — сбросить".into());
     }
-    if let Some((issue, text)) = &ui.input {
-        let hint = format!(" Ответ на вопрос {issue} · Enter — отправить, Esc — отмена, PgUp PgDn — листать вопрос");
-        f.render_widget(Line::from(hint).dim(), news);
-        // Видно конец набранного: там курсор.
-        let room = usize::from(keys.width).saturating_sub(4);
-        let tail: String = text.chars().skip(text.chars().count().saturating_sub(room)).collect();
-        f.render_widget(Line::from(vec![" › ".fg(WARN), tail.into(), "▏".fg(WARN)]), keys);
-        return;
+    if let Some((issue, _)) = &ui.input {
+        return hint(format!("Ответ на вопрос {issue} · Enter — отправить, Esc — отмена, PgUp PgDn — листать вопрос"));
     }
-    if let Some((issues, name)) = &ui.naming {
-        let hint = ui.flash.clone().unwrap_or_else(|| words::group_ask(issues));
-        f.render_widget(Line::from(format!(" {hint}")).dim(), news);
-        f.render_widget(Line::from(vec![" › ".fg(WARN), name.clone().into(), "▏".fg(WARN)]), keys);
-        return;
+    if let Some((issues, _)) = &ui.naming {
+        return hint(ui.flash.clone().unwrap_or_else(|| words::group_ask(issues)));
     }
     let stands = shot.queue.as_ref().and_then(|q| match &q.pause {
         _ if !shot.running && q.moving() => Some("Очередь никто не ведёт".to_owned()),
@@ -1512,9 +1678,6 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, row:
         None if !shot.running => Some("Очередь никто не ведёт".into()),
         None => None,
     });
-    // Очереди уже нет: чем она закончилась сегодня.
-    let ended = || shot.events.iter().rfind(|e| e.issue.is_none() && e.at >= shot.today);
-    let stands = stands.or_else(|| ended().filter(|_| shot.queue.is_none()).map(|e| capital(&e.text)));
     // Предел недели первым: только его человек может поднять.
     let mut delays: Vec<&Delay> = shot.delays().iter().collect();
     delays.sort_by_key(|d| !matches!(d.why, Reason::WeekLimit { .. }));
@@ -1522,98 +1685,174 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, row:
     let said: Vec<String> = stands.into_iter().chain(delays).collect();
     let stands = (!said.is_empty()).then(|| said.join(" · "));
     // Причина остановки важнее: по ней человек знает, чего от него ждут.
+    let outdated = shot.outdated && shot.queue.is_some();
     let stands = match stands {
-        Some(why) if shot.outdated => Some(format!("{why} · {}", words::OUTDATED_MARK)),
-        None => shot.outdated.then(|| capital(words::OUTDATED)),
+        Some(why) if outdated => Some(format!("{why} · {}", words::OUTDATED_MARK)),
+        None => outdated.then(|| capital(words::OUTDATED)),
         why => why,
     };
-    let news_text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).or(stands);
-    let text = cut_words(&news_text.unwrap_or_default(), usize::from(news.width).saturating_sub(2));
-    f.render_widget(Line::from(format!(" {text}")).fg(WARN), news);
-
-    // Только то, что сейчас сработает; для задачи человека — что делать ему.
-    let close =
-        current.filter(|id| shot.group(id) == Group::Yours).map(|id| format!("сделайте и закройте: bd close {id}"));
-    let hint = |name: &str, what: &str| format!("{} {what}", shot.key(name));
-    let mut hints = Vec::new();
-    // Отмеченное первым: в узком окне обрезается конец строки.
-    if !ui.marked.is_empty() {
-        hints.extend([words::marked(ui.marked.len()), "Пробел отметить".into(), "Esc снять".into()]);
-        hints.push(hint("group", "в группу"));
-        if shot.queue.is_none() {
-            hints.push(hint("start", "начать очередь на них"));
-        }
-    }
-    hints.extend(close);
-    if let Some(id) = current {
-        hints.extend(ask(shot, id).map(|()| hint("answer", "ответить")));
-        let opens = if shot.opens_tab() {
-            "сессия вкладкой"
-        } else {
-            "открыть сессию (назад — Ctrl+Z)"
-        };
-        hints.extend(open(shot, id).map(|_| hint("open", opens)));
-        hints.extend(retry(shot, id).map(|_| hint("retry", "вернуть в работу")));
-        hints.extend(check(shot, id).map(|_| hint("check", "проверить как есть")));
-        let gone = shot.group(id) == Group::Dropped;
-        let what = if gone { "вернуть в очередь" } else { "убрать" };
-        hints.extend(drop_or_return(shot, id).map(|_| hint("drop", what)));
-    }
-    let paused = |a| if a == Action::Pause { "пауза" } else { "продолжить очередь" };
-    hints.extend(pause(shot).map(|a| hint("pause", paused(a))));
-    hints.extend(["↑↓ выбор", "→← раскрыть"].map(str::to_owned));
-    if ui.marked.is_empty() && row.is_some_and(|r| markable(shot, r).is_ok()) {
-        hints.extend(["Пробел отметить".to_owned(), hint("group", "в группу")]);
-    }
-    if shot.queue.is_none() && ui.marked.is_empty() {
-        hints.push(hint("start", "начать очередь"));
-    }
-    hints.push(hint("search", "поиск"));
-    hints.push(hint("closed", if ui.view.closed { "скрыть закрытые" } else { "закрытые" }));
-    hints.push(hint("ready", if ui.view.ready { "все" } else { "только готовые" }));
-    hints.push(hint("groups", if ui.view.groups { "по спекам" } else { "по группам" }));
-    if let Some(id) = row.and_then(named_task) {
-        let what = |back| if back { "вернуть из отложенных" } else { "отложить" };
-        hints.extend(deferral(shot, id).map(|back| hint("defer", what(back))));
-        if plain_id(id) {
-            hints.push(hint("copy", "скопировать ID"));
-        }
-    }
-    hints.extend(["PgUp PgDn текст", "Tab настройки", "q выход"].map(str::to_owned));
-    f.render_widget(Line::from(format!(" {}", hints.join(" · "))).dim(), keys);
+    let text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).or(stands)?;
+    Some(Line::from(format!(" {}", cut_words(&text, width.saturating_sub(2)))).fg(WARN))
 }
 
-fn status_line(shot: &Shot) -> Line<'static> {
-    let mut line = vec![match (&shot.queue, shot.running) {
-        (None, _) => " очереди нет".into(),
-        (Some(q), true) if q.pause.is_none() => " ▶ очередь идёт".fg(OK),
-        (Some(q), true) if q.moving() => " ‖ доводит начатое".fg(WARN),
-        (Some(_), _) => " ‖ очередь стоит".fg(WARN),
-    }];
-    if let Some(set) = shot.set().filter(|_| shot.queue.is_some()) {
-        line.push(format!(" · закрыто {} из {}", set.closed(), set.0.len()).into());
+/// Больше клавиш внизу не помещается в один взгляд; остальные — по `?`.
+const KEYS: usize = 6;
+/// Между числами верхней строки и между клавишами нижней.
+const GAP: &str = "   ";
+
+/// Нижняя строка: набираемый текст или клавиши, которые сработают для выбранной строки.
+fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Line<'static> {
+    let typed = |sign: &'static str, text: &str| {
+        // Видно конец набранного: там курсор.
+        let tail: String = text.chars().skip(text.chars().count().saturating_sub(width.saturating_sub(4))).collect();
+        Line::from(vec![sign.fg(WARN), tail.into(), "▏".fg(WARN)])
+    };
+    if ui.finding {
+        return typed(" / ", &ui.view.find);
     }
-    if let (Some(q), Some(h)) = (&shot.queue, &shot.how) {
+    let answer = ui.input.as_ref().map(|(_, text)| text);
+    if let Some(text) = answer.or(ui.naming.as_ref().map(|(_, name)| name)) {
+        return typed(" › ", text);
+    }
+    let last = words::HELP_KEY;
+    let wide = |s: &str| s.chars().count() + GAP.len();
+    let mut all: Vec<_> = hints(shot, ui, row).into_iter().enumerate().collect();
+    // Берём по важности, а показываем в прежнем порядке.
+    all.sort_by_key(|(_, (weight, _))| *weight);
+    let mut room = width.saturating_sub(1 + last.chars().count());
+    let mut taken = Vec::new();
+    for (place, (_, text)) in all {
+        if taken.len() + 1 < KEYS && wide(&text) <= room {
+            room -= wide(&text);
+            taken.push((place, text));
+        }
+    }
+    taken.sort_unstable();
+    let taken = taken.into_iter().map(|(_, text)| text + GAP).collect::<String>();
+    Line::from(format!(" {taken}{last}")).dim()
+}
+
+/// Что можно нажать сейчас, слева направо: важность (меньше — нужнее) и подсказка.
+fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>) -> Vec<(u8, String)> {
+    let key = |name: &str, what: &str| format!("{} {what}", shot.key(name));
+    if !ui.marked.is_empty() {
+        let start = shot.queue.is_none().then(|| (1, key("start", "начать очередь на них")));
+        let mut out = vec![(0, words::marked(ui.marked.len()))];
+        out.extend(start);
+        out.extend([(2, key("group", "в группу")), (4, "Пробел отметить".into()), (3, "Esc снять".into())]);
+        return out;
+    }
+    let mut out = vec![(6, "↑↓ выбор".to_owned())];
+    match row {
+        Some(list::Row::Task { id, .. }) => {
+            out.extend(ask(shot, id).map(|()| (0, key("answer", "ответить"))));
+            out.push((7, if ui.whole { "Enter к списку" } else { "Enter карточка" }.to_owned()));
+            let opens =
+                if shot.opens_tab() { "сессия вкладкой" } else { "сессия (назад — Ctrl+Z)" };
+            out.extend(open(shot, id).map(|_| (1, key("open", opens))));
+            out.extend(retry(shot, id).map(|_| (1, key("retry", "вернуть в работу"))));
+            out.extend(check(shot, id).map(|_| (3, key("check", "проверить как есть"))));
+            let gone = shot.group(id) == Group::Dropped;
+            let what = if gone { "вернуть в очередь" } else { "убрать" };
+            out.extend(drop_or_return(shot, id).map(|_| (if gone { 1 } else { 5 }, key("drop", what))));
+        }
+        Some(
+            list::Row::Part { open, .. }
+            | list::Row::Spec { open, .. }
+            | list::Row::Done { open, .. }
+            | list::Row::More { open, .. },
+        ) if !ui.view.filtering() => out.push((2, if *open { "← свернуть" } else { "Enter раскрыть" }.to_owned())),
+        _ => {}
+    }
+    let paused = |a| if a == Action::Pause { "пауза" } else { "продолжить очередь" };
+    out.extend(pause(shot).map(|a| (4, key("pause", paused(a)))));
+    if let Some(id) = row.and_then(named_task) {
+        out.extend(run(shot, id).map(|()| (2, key("start", "начать"))));
+        // Отложить — редкое дело, а отложенной больше предложить нечего.
+        out.extend(deferral(shot, id).ok().filter(|back| *back).map(|_| (1, key("defer", "вернуть"))));
+    }
+    if shot.queue.is_none() && row.is_some_and(|r| markable(shot, r).is_ok()) {
+        out.push((8, "Пробел отметить".into()));
+    }
+    out.push((9, key("search", "поиск")));
+    out
+}
+
+/// Полный список клавиш: служебные слева, действия — со своими клавишами человека — справа.
+fn draw_keys(f: &mut Frame, area: Rect, shot: &Shot) {
+    let block = frame().title(words::HELP_TITLE);
+    let inside = block.inner(area);
+    f.render_widget(block, area);
+    let line = |key: &str, what: &str| {
+        Line::from(vec![format!(" {key}{} ", " ".repeat(11usize.saturating_sub(key.chars().count()))).bold(), {
+            what.to_owned().into()
+        }])
+    };
+    let service: Vec<Line> = words::SERVICE_KEYS.iter().map(|(key, what)| line(key, what)).collect();
+    let own = keys::actions().filter_map(|e| Some((shot.key(e.key.strip_prefix("keys.")?), e.key)));
+    let own: Vec<Line> = own.map(|(key, name)| line(&key.to_string(), words::setting_title(name))).collect();
+    let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Fill(1)]).areas(inside);
+    f.render_widget(Text::from(service), left);
+    f.render_widget(Text::from(own), right);
+}
+
+/// Нижняя строка: слева лимиты против нормы, справа расход. Не помещается — уходит самое ненужное:
+/// доллары (это справка), с чем запущена очередь, время сессий, нормы там, где они не превышены.
+fn status_line(shot: &Shot, width: usize) -> Line<'static> {
+    let mut line = Line::default();
+    for less in 0..=4 {
+        let (left, right) = (limits(shot, less), spending(shot, less));
+        let gap = width.saturating_sub(left.width() + right.width() + 1);
+        let fits = left.width() + right.width() + 4 <= width;
+        line = left;
+        line.push_span(" ".repeat(gap.max(3)));
+        line.extend(right.spans);
+        if fits {
+            break;
+        }
+    }
+    line
+}
+
+fn limits(shot: &Shot, less: u8) -> Line<'static> {
+    let mut line = Line::from(" ");
+    let windows: Vec<&Window> = shot.limits.iter().flat_map(|(_, l)| &l.0).filter(|w| w.resets > shot.now).collect();
+    for w in &windows {
+        let norm = w.line(shot.now);
+        let over = w.used > norm + SLACK;
+        if line.width() > 1 {
+            line.push_span(" · ".dim());
+        }
+        line.push_span(format!("{} ", w.name()));
+        let used = format!("{:.0}%", w.used);
+        line.push_span(if over { used.fg(BAD) } else { used.into() });
+        if over || less < 4 {
+            line.push_span(format!(" (норма {norm:.0}%)").dim());
+        }
+    }
+    let age = shot.limits.as_ref().map(|(at, _)| shot.now.duration_since(*at)).filter(|age| *age >= STALE);
+    if let Some(age) = age.filter(|_| !windows.is_empty()) {
+        line.push_span(format!(" · {}", words::long_ago(age)).fg(WARN));
+    }
+    if let (Some(q), Some(h)) = (&shot.queue, shot.how.as_ref().filter(|_| less < 2)) {
         let said = words::running_with(h.parallel, h.ask, h.pace, h.cap, q.budget, q.day_budget);
-        line.push(format!(" · {said}").into());
+        let gap = if line.width() > 1 { " │ " } else { "" };
+        line.push_span(format!("{gap}{said}").dim());
     }
+    line
+}
+
+fn spending(shot: &Shot, less: u8) -> Line<'static> {
     let whose = if shot.queue.is_some() { "за очередь" } else { "сегодня" };
     let (spend, time) = shot.spent();
-    let (tokens, time) = (words::tokens(spend.tokens()), words::lasted(time));
-    line.push(format!(" · {whose} {tokens} токенов, {time} работы сессий").into());
-    for w in shot.limits.iter().flat_map(|(_, l)| &l.0).filter(|w| w.resets > shot.now) {
-        let norm = w.line(shot.now);
-        let used = format!("{:.0}%", w.used);
-        line.push(format!(" │ {} ", w.name()).into());
-        line.push(if w.used > norm + SLACK { used.fg(BAD) } else { used.into() });
-        line.push(format!(" при норме {norm:.0}%").dim());
+    let mut line = Line::from(format!("{whose} {} токенов", words::tokens(spend.tokens())));
+    if less < 3 {
+        line.push_span(format!(", {} работы сессий", words::lasted(time)));
     }
-    if let Some((at, _)) = shot.limits.as_ref().filter(|(at, _)| shot.now.duration_since(*at) >= STALE) {
-        line.push(format!(" │ {}", words::stale(shot.now.duration_since(*at))).fg(WARN));
+    if less < 1 {
+        line.push_span(format!(" │ {} по прайсу API", words::money(spend.micros)).dim());
     }
-    // Доллары — справка: в узком окне обрезаются они, а не лимиты.
-    line.push(format!(" │ {} по прайсу API", words::money(spend.micros)).dim());
-    Line::from(line)
+    line
 }
 
 /// Без управляющих символов: слова агента не должны двигать курсор терминала.
@@ -1641,6 +1880,11 @@ pub(crate) fn cut(text: &str, room: usize) -> String {
         return text;
     }
     text.chars().take(room.saturating_sub(1)).chain(['…']).collect()
+}
+
+fn lower(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
 }
 
 fn capital(text: &str) -> String {

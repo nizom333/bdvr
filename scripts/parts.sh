@@ -54,7 +54,8 @@ while IFS= read -r file || [ -n "$file" ]; do
   tests/*.rs)
     [ -e "$file" ] || { echo all; exit; }
     add "--test=$(basename "$file" .rs)" ;;
-  docs/* | README.md | CLAUDE.md | AGENTS.md | scripts/stand.sh | .claude/skills/*) ;;
+  scripts/stand.sh) add --test=stand ;;
+  docs/* | README.md | CLAUDE.md | AGENTS.md | .claude/skills/*) ;;
   # Cargo, Makefile, скрипты проверок и всё незнакомое.
   *) echo all; exit ;;
   esac

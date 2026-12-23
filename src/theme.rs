@@ -2,8 +2,9 @@
 //! готовом кадре, поэтому новому месту на экране знать о темах не нужно.
 
 use ratatui::buffer::Buffer;
-use ratatui::style::{Color, Modifier};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
+use ratatui::widgets::{HighlightSpacing, List};
 
 /// Ждёт человека, предупреждение, поле ввода.
 pub const WARN: Color = Color::Yellow;
@@ -30,6 +31,16 @@ pub struct Theme {
     pub selected: (Color, Color),
 }
 
+/// Выбранная строка у терминала со своими цветами: светлое на сером. Каков его фон, программа не знает,
+/// поэтому задаёт оба цвета: такая пара читается и на тёмном, и на светлом.
+const SELECTED: (Color, Color) = (Color::Indexed(239), Color::Indexed(255));
+
+/// Список с курсором: фон строки и черта слева — по ней строку видно и без цвета.
+pub fn chosen(list: List) -> List {
+    let style = Style::new().reversed().bold();
+    list.highlight_style(style).highlight_symbol("▌").highlight_spacing(HighlightSpacing::Always)
+}
+
 const fn rgb(hex: u32) -> Color {
     let [_, r, g, b] = hex.to_be_bytes();
     Color::Rgb(r, g, b)
@@ -54,7 +65,7 @@ const GRUVBOX: Theme = theme([0xFABD2F, 0x8EC07C, 0xB8BB26, 0xFB4934, 0x83A598, 
 const SOLARIZED: Theme = theme([0xB58900, 0x2AA198, 0x859900, 0xDC322F, 0x268BD2, 0x586E75, 0x073642, 0xEEE8D5]);
 const DRACULA: Theme = theme([0xF1FA8C, 0x8BE9FD, 0x50FA7B, 0xFF5555, 0xBD93F9, 0x6272A4, 0x44475A, 0xF8F8F2]);
 
-/// `None` — цвета терминала: заменять нечего.
+/// `None` — цвета терминала: заменять нечего, кроме строки под курсором.
 pub fn find(name: &str) -> Option<Theme> {
     match name {
         "nord" => Some(NORD),
@@ -73,22 +84,28 @@ pub fn samples(name: &str) -> Vec<Span<'static>> {
 
 /// Перекрашивает нарисованный кадр в тему `name`.
 pub fn paint(buffer: &mut Buffer, name: &str) {
-    let Some(theme) = find(name) else { return };
-    let swap = [(WARN, theme.warn), (WORK, theme.work), (OK, theme.ok), (BAD, theme.bad), (HEAD, theme.head)];
-    let themed = |color: Color| swap.iter().find(|s| s.0 == color).map_or(color, |s| s.1);
+    let theme = find(name);
+    let swap = theme.map(|t| [(WARN, t.warn), (WORK, t.work), (OK, t.ok), (BAD, t.bad), (HEAD, t.head)]);
+    let themed = |color: Color| swap.iter().flatten().find(|s| s.0 == color).map_or(color, |s| s.1);
+    let (back, text) = theme.map_or(SELECTED, |t| t.selected);
     for cell in &mut buffer.content {
         (cell.fg, cell.bg) = (themed(cell.fg), themed(cell.bg));
         // Бледные линии — это рамки и черты таблиц.
-        if cell.fg == Color::Reset && cell.modifier.contains(Modifier::DIM) && is_line(cell.symbol()) {
+        if let Some(theme) = theme
+            && cell.fg == Color::Reset
+            && cell.modifier.contains(Modifier::DIM)
+            && is_line(cell.symbol())
+        {
             cell.fg = theme.line;
             cell.modifier.remove(Modifier::DIM);
         }
-        // Перевёрнуты только строки под курсором списка.
+        // Перевёрнуты только строки под курсором списка. Знак сохраняет свой цвет, а бледное на сером
+        // не прочесть.
         if cell.modifier.contains(Modifier::REVERSED) {
-            cell.modifier.remove(Modifier::REVERSED);
-            cell.bg = theme.selected.0;
+            cell.modifier.remove(Modifier::REVERSED | Modifier::DIM);
+            cell.bg = back;
             if cell.fg == Color::Reset {
-                cell.fg = theme.selected.1;
+                cell.fg = text;
             }
         }
     }

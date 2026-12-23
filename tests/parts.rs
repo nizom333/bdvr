@@ -26,6 +26,7 @@ fn a_change_runs_the_parts_that_name_it() {
     // Файлы программы лежат в своей папке: имя `merge` или `config` занято и модулем ядра.
     assert_eq!(parts(&["src/app/commands.rs", "src/app/merge.rs"]), "--bins --test=cli");
     assert_eq!(parts(&["skills/bdvr-implement/SKILL.md"]), "--lib --test=setup --test=cli");
+    assert_eq!(parts(&["scripts/stand.sh"]), "--test=stand");
     assert_eq!(parts(&["README.md", "docs/RESEARCH.md"]), "none");
 }
 

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -259,6 +260,35 @@ pub fn tests_later(end: bool) -> String {
             "тесты не запускались, и прогона в конце эпика не будет: в общей ветке нет ни {SCRIPT}, ни {PROJECT_CHECK}"
         )
     }
+}
+
+/// Лента: приёмочные проверки задачи ждут конца эпика.
+pub fn accept_later(count: usize) -> String {
+    format!("приёмка отложена до конца эпика, проверок: {count}")
+}
+
+/// Лента: итог приёмочных проверок; `whose` — задачи они или всего эпика.
+pub fn acceptance(whose: &str, count: usize, failed: usize, took: Duration) -> String {
+    format!("{whose}: прошло {} из {count}, {} с", count - failed, took.as_secs())
+}
+
+/// Отложенные приёмочные проверки не те, что были у задач; имена — «задача: проверка».
+pub fn later_changed(names: &[String]) -> String {
+    let lines: Vec<_> = names.iter().map(|n| format!("{n}: проверка изменена, пока ждала конца эпика")).collect();
+    lines.join("\n")
+}
+
+pub fn later_broken(what: &str) -> String {
+    format!("сломана приёмочная проверка\n{what}\n  исправьте её и продолжите: bdvr resume")
+}
+
+/// Комментарий задаче, которую открыла снова приёмка в конце эпика.
+pub fn later_failed(what: &str) -> String {
+    let text = format!(
+        "Задача открыта снова: в конце эпика не прошли её приёмочные проверки. Её код уже в общей ветке, и поверх него лежит работа следующих задач: сломать поведение могли и они. Исправить поведение для любых данных, а не для одного примера из проверки, и запустить тесты этой части. Проверки очередь повторит сама в конце эпика.\n\nНе работает:\n{what}"
+    );
+    // Вывод чужой программы: с нулевым знаком bd не запустился бы.
+    text.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect()
 }
 
 pub const TESTS_NOW: &str = "session.tests: later здесь не действует: прогон в конце есть только у эпика с общей веткой, и тесты запускают сессии";

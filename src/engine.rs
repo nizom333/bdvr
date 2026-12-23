@@ -1073,7 +1073,11 @@ impl Engine {
         // Откроют снова — счёт прежних сессий начнётся заново, и разрешённое сверх потолка тоже.
         self.queue.paid.remove(issue);
         self.queue.paid_tokens.remove(issue);
-        self.queue.done.push(issue.to_owned());
+        self.queue.launches.remove(issue);
+        self.queue.fixes.remove(issue);
+        if !self.queue.done.iter().any(|d| d == issue) {
+            self.queue.done.push(issue.to_owned());
+        }
         self.queue.stuck.clear();
         if v.unmerged.contains(issue) && !self.queue.merged.contains(issue) {
             return self.stop_at(Pause::Unmerged { issue: issue.to_owned() });

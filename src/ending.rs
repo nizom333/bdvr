@@ -8,21 +8,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::accept::Prints;
+use crate::accept::{self, Check, Prints};
 use crate::board::Flaky;
 use crate::config::{self, Personal};
 use crate::environ;
-use crate::finish::{self, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
+use crate::finish::{self, Accepted, Accepting, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
 use crate::model::Issue;
 use crate::pace;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Blind, Finding, Look, Place, Rules};
+use crate::rules;
 use crate::words;
 use crate::work::{Range, Tips, Work};
 
@@ -35,6 +36,9 @@ const RACES: usize = 3;
 /// Через сколько минут повторять ревью, которому помешали сеть или сервер; дальше — как последнее.
 const AGAIN: [i64; 4] = [1, 5, 15, 30];
 
+/// Начало отметки о приёмочных проверках: по нему `settled` отличает её от отметки настроек git.
+const LATER_MARK: &str = "отложенные ";
+
 /// Чем кончилось.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Whole {
@@ -42,6 +46,10 @@ pub enum Whole {
     Passed,
     /// Полный прогон не прошёл.
     Failed { code: i32 },
+    /// Отложенные приёмочные проверки не прошли: ID задачи и что в ней не работает, с выводом.
+    Missing { tasks: Vec<(String, String)> },
+    /// Сломана сама приёмочная проверка.
+    Broken { what: String },
     /// Не уложился в срок.
     Late { minutes: u32 },
     /// Общая ветка не сливается с основной.
@@ -53,7 +61,8 @@ pub enum Whole {
     /// Перед слиянием эти места читает человек; `code` — каков в них код. Показал их — запомни
     /// через `shown`: очередь продолжат, значит, человек согласен.
     Read { places: Vec<Place>, code: String },
-    /// Хуки или настройки git не те, с которыми согласился человек; `mark` — каковы они теперь.
+    /// Хуки, настройки git, личный файл или отложенные приёмочные проверки не те, с которыми
+    /// согласился человек; `mark` — каковы они теперь.
     /// Показал их — запомни через `settled`, как и места для чтения.
     Git { what: String, mark: String },
 }
@@ -83,6 +92,12 @@ pub struct Ending {
     pub review: Rules,
     /// `checks.final_minutes`: срок полного прогона.
     pub minutes: u32,
+    /// Задачи, чьи приёмочные проверки отложены (`session.tests: later`), и отпечатки этих проверок.
+    pub later: Vec<(String, Prints)>,
+    /// Папка приёмочных проверок всех проектов.
+    pub accept: PathBuf,
+    /// `checks.accept_minutes`: срок одной приёмочной проверки.
+    pub accept_limit: Duration,
     /// Папка журналов прогона и памяти о ревью.
     pub logs: PathBuf,
     /// Очередь забывают: прогон убирает за собой и кончается.
@@ -108,6 +123,8 @@ struct Past {
     git: Option<String>,
     /// Какой личный файл настроек: своим полем, иначе согласия затирали бы друг друга.
     person: Option<String>,
+    /// Какие приёмочные проверки.
+    checks: Option<String>,
     /// Принятое без человека, что ревью уже проверило.
     accepted: BTreeSet<String>,
     /// Совпавшие файлы, что ревью уже видело.
@@ -133,6 +150,13 @@ fn fresh(all: &[(String, String)], seen: &BTreeSet<String>) -> (Vec<String>, Vec
     lines.sort();
     lines.dedup();
     (marks, lines)
+}
+
+/// Отложенные приёмочные проверки, какие они сейчас.
+struct Later {
+    /// Задача и её проверки; задач без проверок здесь нет.
+    checks: Vec<(String, Vec<Check>)>,
+    mark: String,
 }
 
 /// Что делать с ревью.
@@ -203,6 +227,11 @@ impl Ending {
 
     /// Проверяет и смотрит коммит; `None` — замечаний нет.
     fn judge(&self, tips: &Tips, out: &dyn Outside) -> Result<Option<Whole>> {
+        // До полного прогона: он бывает долгим, а об изменённых проверках спросят всё равно.
+        let later = match self.postponed(out)? {
+            Ok(later) => later,
+            Err(whole) => return Ok(Some(whole)),
+        };
         let proof = self.proof(&tips.task, out)?;
         let proof = proof.filter(|p| {
             // Свежая копия коммита ничем от него не отличается: прошедшее дерево не проверяют снова.
@@ -210,12 +239,21 @@ impl Ending {
             done.iter().for_each(|at| out.say(&finish::again("полный прогон", at)));
             done.is_none()
         });
+        let accept = match later.checks.is_empty() {
+            true => None,
+            false => Some(Proof { tree: self.work.tree(&tips.task)?, script: later.mark }),
+        };
+        let accept = accept.filter(|p| {
+            let done = out.proven(p);
+            done.iter().for_each(|at| out.say(&finish::again("приёмка эпика", at)));
+            done.is_none()
+        });
         let due = self.due(tips)?;
-        if proof.is_none() && matches!(due, Due::Nothing) {
+        if proof.is_none() && accept.is_none() && matches!(due, Due::Nothing) {
             return Ok(None);
         }
         let at = self.work.lay(&self.name, &tips.task, &|text| out.say(text))?;
-        let whole = self.judge_in(&at, tips, proof.as_ref(), due, out);
+        let whole = self.judge_in(&at, tips, (proof.as_ref(), accept.as_ref()), due, out);
         if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at, &|text| out.say(text))) {
             out.say(&format!("папка полного прогона осталась: {e:#}"));
         }
@@ -226,13 +264,19 @@ impl Ending {
         &self,
         at: &Path,
         tips: &Tips,
-        proof: Option<&Proof>,
+        (proof, accept): (Option<&Proof>, Option<&Proof>),
         due: Due,
         out: &dyn Outside,
     ) -> Result<Option<Whole>> {
         // Ревью — последним: смотреть то, что не проходит проверок, рано.
         if let Some(proof) = proof
             && let Some(whole) = self.check(proof, &tips.task, at, out)?
+        {
+            return Ok(Some(whole));
+        }
+        // После прогона, как и у задачи: он готовит папку, где проверкам работать.
+        if let Some(proof) = accept
+            && let Some(whole) = self.accept(proof, at, tips, out)?
         {
             return Ok(Some(whole));
         }
@@ -295,6 +339,83 @@ impl Ending {
             Some(0) => None,
             Some(code) => Some(Whole::Failed { code }),
             None => Some(Whole::Late { minutes: self.minutes }),
+        })
+    }
+
+    /// Отложенные приёмочные проверки, если они те же, что были у задач; ошибка внутри — изменились.
+    fn postponed(&self, out: &dyn Outside) -> Result<Result<Later, Whole>> {
+        let (mut checks, mut now) = (Vec::new(), Vec::new());
+        let (mut names, mut all) = (Vec::new(), Prints::new());
+        for (issue, sealed) in &self.later {
+            let own = accept::list(&self.accept, &self.work.project, issue)?;
+            let prints = accept::prints(&own);
+            names.extend(accept::differ(sealed, &prints).into_iter().map(|name| format!("{issue}: {name}")));
+            all.extend(prints.iter().map(|(name, print)| (format!("{issue}: {name}"), print.clone())));
+            now.push((issue, prints));
+            if !own.is_empty() {
+                checks.push((issue.clone(), own));
+            }
+        }
+        let mark = format!("{LATER_MARK}{}", accept::mark(&all));
+        if !names.is_empty() {
+            if self.past().checks.as_ref() != Some(&mark) {
+                return Ok(Err(Whole::Git { what: words::later_changed(&names), mark }));
+            }
+            for (issue, prints) in now {
+                out.postponed(issue, &prints)?;
+            }
+        }
+        Ok(Ok(Later { checks, mark }))
+    }
+
+    /// Приёмочные проверки всех задач на готовом целом. Проходят все: каждая не прошедшая
+    /// открывает свою задачу, и узнать о них лучше за один прогон.
+    fn accept(&self, proof: &Proof, at: &Path, tips: &Tips, out: &dyn Outside) -> Result<Option<Whole>> {
+        // Ещё раз: полный прогон выполнял код задач, а он мог дотянуться и до проверок.
+        let later = match self.postponed(out)? {
+            Ok(later) => later,
+            Err(whole) => return Ok(Some(whole)),
+        };
+        let since = Instant::now();
+        let untouched = || {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(Flaw::Failed { error: "остановлено посреди приёмки".into() });
+            }
+            self.untouched(out).map(drop)
+        };
+        let (mut tasks, mut broken) = (Vec::new(), Vec::new());
+        let (mut count, mut failed) = (0, 0);
+        for (issue, checks) in &later.checks {
+            let logs = self.logs.join(rules::task_branch(issue));
+            fs::create_dir_all(&logs).with_context(|| format!("не создать {}", logs.display()))?;
+            // Веток задач уже нет: вместо них коммиты, и `git diff` между ними показывает весь эпик.
+            let env = [("BDV_INTO", &tips.into), ("BDV_TASK", &tips.task)];
+            let place = Accepting {
+                project: &self.work.project,
+                at,
+                work: Some(&self.work),
+                env: env.map(|(name, commit)| (name.to_owned(), commit.clone())).to_vec(),
+                logs: &logs,
+                limit: self.accept_limit,
+                untouched: &untouched,
+            };
+            let Accepted { missing, broken: bad } = match place.run(checks) {
+                Ok(accepted) => accepted,
+                Err(flaw) => return stopped(flaw).map(Some),
+            };
+            count += checks.len();
+            failed += missing.len() + bad.len();
+            if !missing.is_empty() {
+                tasks.push((issue.clone(), missing.join("\n")));
+            }
+            broken.extend(bad.iter().map(|what| format!("{issue}: {what}")));
+        }
+        out.say(&words::acceptance("приёмка эпика", count, failed, since.elapsed()));
+        out.prove(proof, failed == 0);
+        Ok(if !broken.is_empty() {
+            Some(Whole::Broken { what: broken.join("\n") })
+        } else {
+            (!tasks.is_empty()).then_some(Whole::Missing { tasks })
         })
     }
 
@@ -432,12 +553,15 @@ impl Ending {
         Ok(None)
     }
 
-    /// Человеку показали эти настройки git или личный файл: очередь продолжат — значит, он согласен.
+    /// Человеку показали эти настройки git, личный файл или приёмочные проверки: очередь продолжат — значит, он согласен.
     pub fn settled(&self, mark: String) -> Result<()> {
         let past = self.past();
-        self.remember(&match mark.starts_with(config::MARK) {
-            true => Past { person: Some(mark), ..past },
-            false => Past { git: Some(mark), ..past },
+        self.remember(&if mark.starts_with(config::MARK) {
+            Past { person: Some(mark), ..past }
+        } else if mark.starts_with(LATER_MARK) {
+            Past { checks: Some(mark), ..past }
+        } else {
+            Past { git: Some(mark), ..past }
         })
     }
 

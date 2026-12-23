@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, repair_note, sealed_note,
-    secured, show_queue, tidy_up, untested_note,
+    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, plain, put_off, repair_note,
+    sealed_note, secured, show_queue, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -632,6 +632,11 @@ impl Outside for Hands {
         }
     }
 
+    fn postponed(&self, issue: &str, prints: &Prints) -> Result<()> {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        board.put(&later_note(issue), &Some(prints))
+    }
+
     fn reseal_git(&self, prints: &Prints) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(e) = board.put(GIT, prints) {
@@ -889,9 +894,18 @@ impl Real {
         let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
         let accept_changes = how.accept_changes;
+        let accept_limit = bdvr::finish::minutes(how.checks.accept_minutes);
         let logs = self.board.checks(&name);
         let (mut accepted, mut overlapped) = (Vec::new(), Vec::new());
+        let mut later = Vec::new();
         for is in &tasks {
+            // По записи, а не по настройке: её могли сменить, а проверки уже отложены. В ветке группы
+            // кода задач, влитых в ветку эпика, нет.
+            if spec.is_some()
+                && let Some(prints) = self.postponed(&is.id)?
+            {
+                later.push((is.id.clone(), prints));
+            }
             let lines: Vec<(String, String)> = self.board.note(&ending::accepted_note(&is.id))?.unwrap_or_default();
             accepted.extend(lines.into_iter().map(|(at, line)| (at, format!("{}: {line}", is.id))));
             let files: Vec<(String, String)> = self.board.note(&ending::overlap_note(&is.id))?.unwrap_or_default();
@@ -915,6 +929,9 @@ impl Real {
             person,
             review,
             minutes,
+            later,
+            accept: self.accept.clone(),
+            accept_limit,
             logs,
             stop,
         })
@@ -1124,6 +1141,7 @@ impl Real {
         let ending = self.ending(work)?;
         let note = whole_note(&ending.name);
         let log = ending.log().display().to_string();
+        let mut failed = Vec::new();
         if !matches!(whole, Whole::Blind(_)) {
             self.blind = 0;
         }
@@ -1141,6 +1159,10 @@ impl Real {
                 for is in &ending.tasks {
                     self.board.put(&ending::accepted_note(&is.id), &Vec::<(String, String)>::new())?;
                     self.board.put(&ending::overlap_note(&is.id), &Vec::<(String, String)>::new())?;
+                    // Группа отложенных проверок не запускала: они ждут своего эпика.
+                    if ending.spec.is_some() {
+                        self.board.put(&later_note(&is.id), &None::<Prints>)?;
+                    }
                 }
                 if let Err(e) = ending.tidy() {
                     self.say(None, &format!("ветка {} осталась: {e:#}", ending.work.into));
@@ -1186,15 +1208,27 @@ impl Real {
                 return self.open_task(&title, &text);
             }
             Whole::Conflict { base, files } => words::conflict(&base, &files),
+            Whole::Broken { what } => return Ok(End::Stuck(words::later_broken(&what))),
+            Whole::Missing { tasks } => {
+                failed = tasks;
+                let ids: Vec<&str> = failed.iter().map(|(id, _)| id.as_str()).collect();
+                let whats: Vec<&str> = failed.iter().map(|(_, what)| what.as_str()).collect();
+                (format!("приёмка {}", ids.join(", ")), whats.join("\n"))
+            }
             Whole::Failed { code } => ("Полный прогон не проходит".into(), words::whole(code, &log)),
         };
         let tries = self.board.note::<u32>(&note)?.unwrap_or(0);
         if tries >= WHOLE_TRIES {
             // Человек вернёт очередь, когда разберётся: счёт начинается заново.
             self.board.put(&note, &0)?;
-            return Ok(End::Stuck(format!("и после исправлений не выходит: {title}. Вывод прогона: {log}")));
+            let seen = if failed.is_empty() {
+                format!("Вывод прогона: {log}")
+            } else {
+                format!("Не прошло:\n{text}")
+            };
+            return Ok(End::Stuck(format!("и после исправлений не выходит: {title}. {seen}")));
         }
-        let end = self.open_task(&title, &text)?;
+        let end = if failed.is_empty() { self.open_task(&title, &text)? } else { self.open_again(&failed)? };
         self.board.put(&note, &(tries + 1))?;
         Ok(end)
     }
@@ -1203,6 +1237,20 @@ impl Real {
         let id = bd::add(&self.claude.project, &self.target, title, text)?;
         self.board.put(&repair_note(&id), &true)?;
         self.say(None, &format!("заведена {id}: {title}"));
+        Ok(End::More)
+    }
+
+    /// Открывает снова задачи, чьи отложенные приёмочные проверки не прошли: ID и что не работает.
+    fn open_again(&mut self, failed: &[(String, String)]) -> Result<End> {
+        for (id, what) in failed {
+            // Сверять и дальше с теми же отпечатками: новый запуск снял бы их заново.
+            self.board.put(&sealed_note(id), &self.postponed(id)?)?;
+            self.board.put(&repair_note(id), &true)?;
+            // Сначала комментарий: оборванное посередине повторит следующий прогон.
+            bd::comment(&self.claude.project, id, &words::later_failed(what))?;
+            bd::reopen(&self.claude.project, id)?;
+            self.say(Some(id), &format!("открыта снова: не прошла приёмка в конце эпика\n{what}"));
+        }
         Ok(End::More)
     }
 
@@ -1231,6 +1279,11 @@ impl Real {
     /// Не прочиталось — ошибка, а не «сверять не с чем».
     pub(crate) fn sealed(&self, issue: &str) -> Result<Option<Prints>> {
         Ok(self.board.note::<Option<Prints>>(&sealed_note(issue))?.flatten())
+    }
+
+    /// Отпечатки проверок задачи, отложенных до конца эпика.
+    fn postponed(&self, issue: &str) -> Result<Option<Prints>> {
+        Ok(self.board.note::<Option<Prints>>(&later_note(issue))?.flatten())
     }
 
     /// Общая ветка вместе с согласованными настройками git: их меняют и согласия в соседнем потоке.
@@ -1622,9 +1675,9 @@ impl World for Real {
         let prints = self.sealed(&is.id).and_then(|sealed| {
             let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
             let untested = self.board.note::<bool>(&untested_note(&is.id))?.unwrap_or(false);
-            Ok((sealed, how.checks.into(), how.accepts(), untested))
+            Ok((sealed, how.checks.into(), how.accepts(), (untested, how.tests_later(&self.target))))
         });
-        let (sealed, times, accept_changes, tests_later) = match prints {
+        let (sealed, times, accept_changes, (tests_later, accept_later)) = match prints {
             Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
@@ -1641,6 +1694,7 @@ impl World for Real {
             agreed,
             accept_changes,
             tests_later,
+            accept_later,
             sealed,
             git: None,
             person: None,

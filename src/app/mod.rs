@@ -32,6 +32,12 @@ pub(crate) fn sealed_note(issue: &str) -> String {
     format!("sealed {issue}")
 }
 
+/// Запись доски: отпечатки приёмочных проверок задачи, отложенных до конца эпика. `sealed_note`
+/// стирается с закрытием задачи, а эта живёт, пока эпик не пройдёт целиком.
+pub(crate) fn later_note(issue: &str) -> String {
+    format!("later {issue}")
+}
+
 /// Запись доски: запрещено ли последней сессии задачи запускать тесты. Настройку могли сменить, пока
 /// сессия шла, а правило у неё прежнее.
 pub(crate) fn untested_note(issue: &str) -> String {

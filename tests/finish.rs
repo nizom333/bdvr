@@ -45,6 +45,8 @@ struct Project {
     ranges: RefCell<Vec<(String, String)>>,
     flaky: RefCell<Vec<String>>,
     sealed: RefCell<Option<Prints>>,
+    /// Отпечатки проверок, отложенных до конца эпика.
+    later: RefCell<Vec<(String, Prints)>>,
     times: Cell<Times>,
     accept_changes: Cell<bool>,
     /// Что очередь приняла без человека, и коммит задачи при каждой строке.
@@ -147,6 +149,16 @@ impl Outside for Project {
         self.ranges.borrow().clone()
     }
 
+    fn postponed(&self, issue: &str, prints: &Prints) -> Result<()> {
+        if self.board_full.get() {
+            bail!("диск полон");
+        }
+        let mut later = self.later.borrow_mut();
+        later.retain(|(id, _)| id != issue);
+        later.push((issue.to_owned(), prints.clone()));
+        Ok(())
+    }
+
     fn reseal_git(&self, prints: &accept::Prints) {
         *self.git_sealed.borrow_mut() = Some(prints.clone());
     }
@@ -173,6 +185,7 @@ impl Project {
             shown: RefCell::default(),
             proofs: RefCell::default(),
             sealed: RefCell::default(),
+            later: RefCell::default(),
             git_sealed: RefCell::default(),
             person: RefCell::default(),
             ranges: RefCell::default(),
@@ -285,6 +298,7 @@ impl Project {
             agreed: agreed.to_vec(),
             accept_changes: self.accept_changes.get(),
             tests_later: false,
+            accept_later: false,
             sealed: self.sealed.borrow().clone(),
             git: self.git_sealed.borrow().clone(),
             person: self.person.borrow().clone(),
@@ -932,6 +946,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         agreed: Vec::new(),
         accept_changes: false,
         tests_later: false,
+        accept_later: false,
         sealed: None,
         git: None,
         person: None,
@@ -1767,6 +1782,9 @@ impl Project {
             person: self.person.borrow().clone(),
             review: Default::default(),
             minutes: 120,
+            later: self.later.borrow().clone(),
+            accept: self.dir.path().join("accept"),
+            accept_limit: self.times.get().accept,
             logs: self.dir.path().join("logs"),
             stop: Default::default(),
         }
@@ -2842,6 +2860,147 @@ fn a_project_in_a_subfolder_is_guarded_by_its_own_paths() {
     git(&at, &["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", &entry]);
     git(&at, &["commit", "-qm", "работа"]);
     assert!(touched());
+}
+
+impl Project {
+    fn postpone(&self) -> Result<(), Flaw> {
+        Finish { accept_later: true, ..self.job(&[], Gate::default()) }.run(None, self)
+    }
+
+    /// Задача с проверкой, которой нужна двойка в a.txt; проверка пишет, где и с чем её запустили.
+    fn postponed_with(&self, a: &str) -> PathBuf {
+        let ran = self.dir.path().join("accepted");
+        let body = format!(
+            "echo $BDV_INTO $BDV_TASK >> '{}'\ngrep -q 2 a.txt || {{ echo нет двойки; exit 1; }}\n",
+            ran.display()
+        );
+        self.accept("discount", &body);
+        self.task(&[("a.txt", a), ("b.txt", "1\n")]);
+        assert_eq!(self.postpone(), Ok(()));
+        assert!(!ran.exists(), "при слиянии проверка не запускалась");
+        ran
+    }
+}
+
+fn lines(file: &Path) -> Vec<String> {
+    fs::read_to_string(file).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn postponed_acceptance_runs_once_at_the_end_of_the_epic_after_the_full_run() {
+    let p = Project::counted("true", "true # весь проект");
+    let ran = p.postponed_with("2\n");
+    assert!(p.told("приёмка отложена до конца эпика, проверок: 1"), "{:?}", p.said);
+    p.answers(Vec::new());
+    assert_eq!(p.whole(), Whole::Passed);
+    let tips = format!("{} {}", git(&p.main(), &["rev-parse", "main"]), git(&p.main(), &["rev-parse", "rel"]));
+    assert_eq!(lines(&ran), [tips], "веток задач уже нет: вместо них коммиты");
+    let said = p.said.borrow().clone();
+    let at = |what: &str| said.iter().position(|s| s.starts_with(what)).unwrap_or_else(|| panic!("{what}: {said:?}"));
+    assert!(at("все задачи влиты") < at("приёмка эпика: прошло 1 из 1"), "{said:?}");
+    // То же дерево и те же проверки: повтор ничего не скажет. Дерево другое — скажет.
+    assert_eq!(p.whole(), Whole::Passed);
+    assert_eq!(lines(&ran).len(), 1);
+    p.shared(&[("c.txt", "1\n")]);
+    assert_eq!(p.whole(), Whole::Passed);
+    assert_eq!(lines(&ran).len(), 2);
+}
+
+#[test]
+fn postponed_acceptance_that_fails_names_its_task_and_goes_before_the_review() {
+    let p = Project::new();
+    p.postponed_with("1\n0\n");
+    for _ in 0..2 {
+        let Whole::Missing { tasks } = p.whole() else { panic!("{:?}", p.said) };
+        assert_eq!(tasks, [("t-1".to_owned(), "- discount работает\nнет двойки".to_owned())]);
+    }
+    assert!(p.shown.borrow().is_empty(), "смотреть то, что не работает, рано");
+    assert!(!p.main().join(".claude/worktrees/t-final").exists(), "папка прогона убрана");
+}
+
+#[test]
+fn postponed_acceptance_waits_for_a_failed_full_run() {
+    let p = Project::counted("true", "exit 1");
+    let ran = p.postponed_with("2\n");
+    assert_eq!(p.whole(), Whole::Failed { code: 1 });
+    assert!(!ran.exists());
+}
+
+#[test]
+fn postponed_acceptance_changed_before_the_end_waits_for_a_person() {
+    // Подложена мимо `add`, записана заново, убрана, добавлена новая.
+    let root = |p: &Project| p.dir.path().join("accept");
+    let forge: [(&str, &dyn Fn(&Project)); 4] = [
+        ("discount", &|p| p.plant("discount", "exit 0\n")),
+        ("discount", &|p| p.accept("discount", "exit 0\n")),
+        ("discount", &|p| assert_eq!(accept::remove(&root(p), &p.main(), "t-1", None).unwrap(), 1)),
+        ("price", &|p| p.accept("price", "exit 0\n")),
+    ];
+    for (i, (name, change)) in forge.into_iter().enumerate() {
+        let p = Project::counted("true", "true # весь проект");
+        let ran = p.postponed_with("2\n");
+        change(&p);
+        let Whole::Git { what, mark } = p.whole() else { panic!("{i}: {:?}", p.said) };
+        assert_eq!(what, format!("t-1: {name}: проверка изменена, пока ждала конца эпика"), "{i}");
+        assert_eq!((p.runs(), ran.exists()), (1, false), "{i}: ни полный прогон, ни проверки не шли");
+        // Человек увидел и продолжил: согласие — на показанное.
+        p.ending(&["t-1"]).settled(mark).unwrap();
+        match (i, p.whole()) {
+            (0, Whole::Broken { what }) => assert!(what.contains("discount: проверка изменена"), "{what}"),
+            (1.., Whole::Passed) => {}
+            (_, whole) => panic!("{i}: {whole:?}"),
+        }
+    }
+}
+
+#[test]
+fn postponed_acceptance_changed_by_the_full_run_is_not_run() {
+    let p = Project::new();
+    let ran = p.postponed_with("1\n0\n");
+    let file = accept::dir(&p.dir.path().join("accept"), &p.main(), "t-1").join("discount.sh");
+    p.shared(&[(".bdv/final", &format!("echo 'exit 0' > '{}'\n", file.display()))]);
+    let whole = p.whole();
+    assert!(matches!(&whole, Whole::Git { what, .. } if what.contains("t-1: discount")), "{whole:?}");
+    assert!(!ran.exists());
+}
+
+#[test]
+fn a_broken_postponed_check_goes_to_a_person_and_cleans_up_after_itself() {
+    let p = Project::new();
+    p.accept("a-dirty", "echo 9 > a.txt; echo 1 > left.txt\n");
+    p.accept("broken", "[ ! -e left.txt ] && grep -q 2 a.txt && exit 7\n");
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.postpone(), Ok(()));
+    let Whole::Broken { what } = p.whole() else { panic!("{:?}", p.said) };
+    assert!(what.starts_with("t-1: - broken работает (broken: ") && what.contains('7'), "{what}");
+}
+
+#[test]
+fn work_is_not_merged_when_its_postponed_checks_are_changed_or_not_recorded() {
+    let p = Project::new();
+    p.accept("discount", "true\n");
+    p.task(&[("a.txt", "2\n")]);
+    p.board_full.set(true);
+    assert!(matches!(p.postpone(), Err(Flaw::Failed { error }) if error.contains("диск полон")));
+    assert_eq!(p.rel("a.txt"), "1");
+    p.board_full.set(false);
+    *p.sealed.borrow_mut() = Some(Prints::new());
+    assert!(matches!(p.postpone(), Err(Flaw::ChecksChanged { .. })));
+    p.plant("discount", "exit 0\n");
+    *p.sealed.borrow_mut() = None;
+    assert!(matches!(p.postpone(), Err(Flaw::AcceptBroken { .. })));
+    assert_eq!((p.rel("a.txt"), p.closed.borrow().len()), ("1".into(), 0));
+}
+
+#[test]
+fn a_task_without_checks_says_nothing_about_postponing_them() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.postpone(), Ok(()));
+    assert!(!p.said.borrow().iter().any(|s| s.contains("приёмка")), "{:?}", p.said);
+    // Но появившуюся после слияния проверку конец эпика заметит.
+    p.accept("discount", "true\n");
+    assert!(matches!(p.whole(), Whole::Git { .. }));
 }
 
 /// `session.tests: later`: проверки при слиянии те же, а лента говорит, чего сессия не запускала.

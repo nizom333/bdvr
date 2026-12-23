@@ -2040,3 +2040,21 @@ fn paused_queue_with_a_task_in_hand_does_not_stand_yet() {
     assert!(!e.queue().needs(true, &HashSet::new()).stands);
     assert!(e.queue().needs(false, &HashSet::new()).stands);
 }
+
+/// Приёмка в конце эпика открывает закрытую задачу снова: прежние запуски ей не в счёт.
+#[test]
+fn a_task_opened_again_after_the_end_is_launched_with_a_new_count() {
+    let (open, closed) = (pair("open", "closed"), pair("closed", "closed"));
+    let mut q = Queue::new(Target::Group("rel".into()), t(0));
+    q.launches.insert("a".into(), MAX_LAUNCHES - 1);
+    q.fixes.insert("a".into(), MAX_FIXES);
+    let mut e = Engine::new(q);
+    assert_eq!(step(&mut e, &view(&open, t(0), 1)), launch("a"));
+    e.launched("a", "qa".into(), t(1));
+    assert_eq!(e.step(&view(&closed, t(3), 1)), Decision::ListSessions);
+    e.sessions(busy(&[]), t(100));
+    step(&mut e, &view(&closed, t(101), 1));
+    assert_eq!(e.queue().done, ["a"]);
+    assert_eq!(step(&mut e, &view(&open, t(102), 1)), launch("a"), "{:?}", e.queue());
+    assert!(e.queue().fixes.is_empty());
+}

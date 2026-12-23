@@ -9,8 +9,8 @@ use std::process::{self, ExitCode, Stdio};
 use std::sync::Arc;
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, queue_line, reviews, show_queue, spent,
-    tidy_up,
+    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, plain, put_off, queue_line, reviews, show_queue,
+    spent, tidy_up,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -511,6 +511,8 @@ pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: 
     let said = words::reverted(base, &commit);
     println!("{id}: {said}");
     board.put(&revert::note(id), &spans).context("откат сделан, но не записан на доску")?;
+    // Кода в ветке больше нет: отложенные проверки в конце эпика упали бы зря.
+    board.put(&later_note(id), &None::<Prints>)?;
     board.tell(Timestamp::now(), Some(id), &said)?;
     // Сначала метка: открытую без неё идущая очередь успела бы взять.
     bd::label(project, id, HUMAN_LABEL)

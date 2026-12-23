@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::accept::{self, Answer, Prints};
+use crate::accept::{self, Answer, Check, Prints};
 use crate::board::Flaky;
 use crate::config::{Personal, Stamp};
 use crate::ending::SCRIPT;
@@ -234,6 +234,11 @@ pub trait Outside {
     fn flakes(&self) -> Vec<Flaky>;
     /// Человек согласился с новыми проверками: впредь сверять с этими отпечатками.
     fn reseal(&self, prints: &Prints);
+    /// Приёмочные проверки задачи отложены до конца эпика: до него их отпечатки хранят. Не
+    /// записалось — ошибка: незапущенных проверок никто не хватился бы.
+    fn postponed(&self, _issue: &str, _prints: &Prints) -> Result<()> {
+        bail!("отпечатки отложенных проверок хранить негде")
+    }
     /// То же о хуках и настройках git: этот отпечаток — один на проект.
     fn reseal_git(&self, prints: &Prints);
     /// То же о личном файле настроек, тоже один на проект.
@@ -293,6 +298,8 @@ pub struct Finish {
     pub accept_changes: bool,
     /// Сессии запретили запускать тесты (`session.tests: later`): об этом говорит лента.
     pub tests_later: bool,
+    /// Приёмочные проверки пройдут один раз, в конце эпика: здесь только сверяются отпечатки.
+    pub accept_later: bool,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
     /// Хуки и настройки git, с которыми согласился человек (`work::git_prints`), одни на проект.
@@ -325,6 +332,12 @@ impl Finish {
             let tip = work.tip()?;
             let has = |file| work.find(&tip, file).map(|found| found.is_some());
             out.say(&words::tests_later(has(SCRIPT)? || has(CHECK)?));
+        }
+        if self.accept_later {
+            let count = accept::list(&self.accept, &self.project, &self.issue)?.len();
+            if count > 0 {
+                out.say(&words::accept_later(count));
+            }
         }
         forget(&self.logs);
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
@@ -473,7 +486,7 @@ impl Finish {
         let mut all: BTreeSet<&str> = kept.lines().collect();
         if !both.is_empty() {
             let checked = !matches!(work.shared_file(tips, CHECK)?, Ok(None))
-                || !accept::list(&self.accept, &self.project, &self.issue)?.is_empty();
+                || !self.accept_later && !accept::list(&self.accept, &self.project, &self.issue)?.is_empty();
             if !checked {
                 return Err(Flaw::NewCode { files: both.join(", ") });
             }
@@ -587,46 +600,30 @@ impl Finish {
                 out.reseal(&now);
             }
         }
+        if self.accept_later {
+            let forged: Vec<_> =
+                checks.iter().filter(|c| c.changed()).map(|c| words::accept_changed(&c.name)).collect();
+            if !forged.is_empty() {
+                return Err(Flaw::AcceptBroken { what: forged.join("\n") });
+            }
+            // До слияния: влитую и закрытую после обрыва задачу иначе не проверил бы никто.
+            return Ok(out.postponed(&self.issue, &accept::prints(&checks))?);
+        }
         if checks.is_empty() {
             return Ok(());
         }
-        let into = work.map(|w| w.into.as_str());
         let since = Instant::now();
-        let (mut missing, mut broken) = (Vec::new(), Vec::new());
-        for c in &checks {
-            let log = self.logs.join(format!("accept-{}.log", c.name));
-            let said = |why: &str| format!("- {}{why}\n{}", c.what, tail(&log, ACCEPT_TAIL));
-            let limit = self.times.accept;
-            let before = work.map(|_| accept::untracked(at));
-            let answer = c.run(at, &environ::added(&self.project), &self.env(into), &log, limit);
-            if let (Some(work), Some(before)) = (work, before) {
-                // Иначе файлы и правки проверки сочли бы работой задачи.
-                for left in accept::untracked(at).iter().filter(|f| !before.contains(f)) {
-                    let _ = fs::remove_file(at.join(left));
-                }
-                // Убирается и тогда, когда проверка сменила настройки git: после согласия человека
-                // её правки никто не снимет. Но сказать сначала о настройках.
-                let git = self.untouched(out);
-                let restored = work.restore(at);
-                git?;
-                restored?;
-            }
-            match answer? {
-                Answer::Works => {}
-                Answer::Missing => missing.push(said("")),
-                // Тоже к человеку: верить такой проверке нельзя, а чинить её агенту не дают.
-                Answer::Broken(_) if c.changed() => broken.push(words::accept_changed(&c.name)),
-                Answer::Broken(code) => {
-                    let how = code.map_or_else(
-                        || words::late(whole_minutes(limit), "checks.accept_minutes"),
-                        |code| verdict(Some(code)),
-                    );
-                    broken.push(said(&format!(" ({}: {how})", c.name)));
-                }
-            }
-        }
-        let passed = checks.len() - missing.len() - broken.len();
-        out.say(&format!("приёмка: прошло {passed} из {}, {} с", checks.len(), since.elapsed().as_secs()));
+        let place = Accepting {
+            project: &self.project,
+            at,
+            work,
+            env: self.env(work.map(|w| w.into.as_str())),
+            logs: &self.logs,
+            limit: self.times.accept,
+            untouched: &|| self.untouched(out).map(drop),
+        };
+        let Accepted { missing, broken } = place.run(&checks)?;
+        out.say(&words::acceptance("приёмка", checks.len(), missing.len() + broken.len(), since.elapsed()));
         if !broken.is_empty() {
             return Err(Flaw::AcceptBroken { what: broken.join("\n") });
         }
@@ -690,6 +687,65 @@ impl Finish {
     fn env(&self, into: Option<&str>) -> Vec<(String, String)> {
         let into = into.map(|b| ("BDV_INTO".to_owned(), b.to_owned()));
         into.into_iter().chain([("BDV_TASK".to_owned(), rules::task_branch(&self.issue))]).collect()
+    }
+}
+
+/// Где и как запускать приёмочные проверки: в копии задачи или, отложенные, в папке полного прогона.
+pub(crate) struct Accepting<'a> {
+    pub project: &'a Path,
+    pub at: &'a Path,
+    /// `at` — рабочая копия, а не папка человека.
+    pub work: Option<&'a Work>,
+    pub env: Vec<(String, String)>,
+    pub logs: &'a Path,
+    pub limit: Duration,
+    /// Сверка настроек git и личного файла после каждой проверки: она выполняет код задачи.
+    pub untouched: &'a dyn Fn() -> Result<(), Flaw>,
+}
+
+/// Что не прошло: по пункту на проверку, с концом её вывода.
+pub(crate) struct Accepted {
+    /// Поведения нет.
+    pub missing: Vec<String>,
+    /// Сломана или изменена сама проверка.
+    pub broken: Vec<String>,
+}
+
+impl Accepting<'_> {
+    pub fn run(&self, checks: &[Check]) -> Result<Accepted, Flaw> {
+        let (mut missing, mut broken) = (Vec::new(), Vec::new());
+        for c in checks {
+            let log = self.logs.join(format!("accept-{}.log", c.name));
+            let said = |why: &str| format!("- {}{why}\n{}", c.what, tail(&log, ACCEPT_TAIL));
+            let before = self.work.map(|_| accept::untracked(self.at));
+            let answer = c.run(self.at, &environ::added(self.project), &self.env, &log, self.limit);
+            if let (Some(work), Some(before)) = (self.work, before) {
+                // Иначе файлы и правки проверки сочли бы работой задачи.
+                for left in accept::untracked(self.at).iter().filter(|f| !before.contains(f)) {
+                    let _ = fs::remove_file(self.at.join(left));
+                }
+                // Убирается и тогда, когда проверка сменила настройки git: после согласия человека
+                // её правки никто не снимет. Но сказать сначала о настройках.
+                let git = (self.untouched)();
+                let restored = work.restore(self.at);
+                git?;
+                restored?;
+            }
+            match answer? {
+                Answer::Works => {}
+                Answer::Missing => missing.push(said("")),
+                // Тоже к человеку: верить такой проверке нельзя, а чинить её агенту не дают.
+                Answer::Broken(_) if c.changed() => broken.push(words::accept_changed(&c.name)),
+                Answer::Broken(code) => {
+                    let how = code.map_or_else(
+                        || words::late(whole_minutes(self.limit), "checks.accept_minutes"),
+                        |code| verdict(Some(code)),
+                    );
+                    broken.push(said(&format!(" ({}: {how})", c.name)));
+                }
+            }
+        }
+        Ok(Accepted { missing, broken })
     }
 }
 

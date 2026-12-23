@@ -596,6 +596,65 @@ fn tests_for_later_change_the_rule_and_the_repair_of_the_full_run_still_runs_the
     assert!(repair.contains("This task runs tests"), "{repair}");
 }
 
+/// Проект с `session.tests: later`; проверка `shop-6` ждёт второй работы над задачей.
+fn postponing(name: &str) -> Stand {
+    let s = Stand::new(name);
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("final"), "true\n").unwrap();
+    fs::write(dir.join("config.json"), r#"{"session":{"tests":"later"}}"#).unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    s.file("looked", ""); // ревью дефектов не найдёт
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple","group:rel"],"parent":"shop-5"}]"#,
+    );
+    s.file("check.sh", "[ \"$(grep -c shop-6 shop-6.txt)\" -ge 2 ] || { echo мало; exit 1; }\n");
+    let script = s.root.join("check.sh");
+    let add =
+        s.run(&["accept", "add", "shop-6", "--name", "price", "--what", "цена", "--file", script.to_str().unwrap()]);
+    assert!(add.status.success(), "{}", text(&add));
+    s
+}
+
+#[test]
+fn acceptance_at_the_end_of_the_epic_opens_its_task_again() {
+    let s = postponing("accept_later");
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    let mut from = 0;
+    for line in [
+        "shop-6: приёмка отложена до конца эпика, проверок: 1",
+        "приёмка эпика: прошло 0 из 1",
+        "shop-6: открыта снова: не прошла приёмка в конце эпика",
+        "shop-6: приёмка отложена до конца эпика, проверок: 1",
+        "приёмка эпика: прошло 1 из 1",
+        "shop-5: проверен целиком и закрыт",
+    ] {
+        from += said[from..].find(line).unwrap_or_else(|| panic!("нет «{line}» дальше по ленте: {said}")) + line.len();
+    }
+    assert!(!said.contains("заведена"), "новой задачи нет: {said}");
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    let (told, opened) = (written.find("Не работает:").unwrap(), written.find("reopen shop-6").unwrap());
+    assert!(told < opened && written[told..opened].contains("цена\nмало"), "{written}");
+    let calls = s.calls();
+    let own: Vec<String> =
+        calls.iter().map(|c| c.join("\n")).filter(|c| c.contains("/bdvr-implement shop-6")).collect();
+    assert_eq!(own.len(), 2);
+    assert!(!own[0].contains("This task runs tests") && own[1].contains("This task runs tests"), "{own:?}");
+}
+
+#[test]
+fn acceptance_of_a_group_is_not_postponed() {
+    let s = postponing("accept_group");
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    assert!(said.contains("приёмка: прошло 0 из 1") && said.contains("приёмка: прошло 1 из 1"), "{said}");
+    assert!(!said.contains("отложена") && !said.contains("прогон в конце эпика"), "{said}");
+}
+
 /// Цель очереди — одна задача: она и есть «эпик», и влитая закрытой остаётся до конца.
 #[test]
 fn a_single_task_target_is_not_reopened_for_the_full_run() {

@@ -2930,7 +2930,8 @@ fn postponed_acceptance_waits_for_a_failed_full_run() {
 fn postponed_acceptance_changed_before_the_end_waits_for_a_person() {
     // Подложена мимо `add`, записана заново, убрана, добавлена новая.
     let root = |p: &Project| p.dir.path().join("accept");
-    let forge: [(&str, &dyn Fn(&Project)); 4] = [
+    type Change<'a> = &'a dyn Fn(&Project);
+    let forge: [(&str, Change); 4] = [
         ("discount", &|p| p.plant("discount", "exit 0\n")),
         ("discount", &|p| p.accept("discount", "exit 0\n")),
         ("discount", &|p| assert_eq!(accept::remove(&root(p), &p.main(), "t-1", None).unwrap(), 1)),

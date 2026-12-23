@@ -308,6 +308,7 @@ pub fn hold(hold: &Hold) -> String {
         Hold::Deferred(None) => "отложена".into(),
         Hold::Deferred(Some(top)) => format!("лежит в отложенном {top}"),
         Hold::Merging(keep, others) => merge_unfinished(keep, others),
+        Hold::Splitting(id) => split_unfinished(id),
         Hold::Waits(b) => format!("ждёт {b}"),
         Hold::ParentWaits(p, b) => format!("{p} ждёт {b}"),
         Hold::Human => "её делает человек".into(),
@@ -324,7 +325,10 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
         NoCriteria => (NO_CRITERIA, "допишите строки «- [ ]» в описание: что видно, когда задача готова"),
         Cycle => ("зависимости по кругу", "уберите одну из них: bd dep remove <задача> <блокер>"),
         NoComplexity => ("нет метки complexity:*", "bd label add <задача> complexity:simple, medium или hard"),
-        TooManyCriteria => ("больше шести критериев приёмки", "разделите задачу: она велика для одной сессии"),
+        TooManyCriteria => (
+            "больше шести критериев приёмки, у complexity:hard — больше трёх",
+            "разделите задачу: она велика для одной сессии. Показать деление: bdvr split <задача> --dry-run",
+        ),
         NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
         NoFile => ("файла из «Where to look» нет в проекте", "поправьте путь; новый файл пишите `new:путь`"),
         NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
@@ -423,6 +427,60 @@ pub fn merge_changes(plan: &merge::Plan, checks: usize) -> Vec<String> {
         out.push(format!("{keep} снова доступна очереди"));
     }
     out
+}
+
+pub fn split_refused(id: &str, why: &str) -> String {
+    format!("{id}: {why} — делить нельзя")
+}
+
+pub fn split_small(id: &str, n: usize, limit: usize) -> String {
+    format!("{id}: {} при пределе {limit} — делить нечего", criteria(n))
+}
+
+pub fn split_title(title: &str, k: usize, total: usize) -> String {
+    format!("{title} (часть {k} из {total})")
+}
+
+pub fn split_unfinished(id: &str) -> String {
+    format!("{id} делится на части; если деление оборвалось, доделайте: bdvr split {id}")
+}
+
+pub fn split_half(id: &str) -> String {
+    format!("деление не доделано, критерии целы — повторите команду: bdvr split {id}")
+}
+
+pub fn split_changed(id: &str, mark: &str) -> String {
+    format!(
+        "{id}: описание, критерии или сложность изменены после начала деления. Верните прежние и повторите \
+         команду или уберите лишние части и метку: bd update {id} --remove-label {mark} --status open"
+    )
+}
+
+/// Одна часть в показе `bdvr split`: `name` — её ID, если уже есть.
+pub fn split_part(k: usize, name: Option<&str>, title: &str, after: Option<usize>) -> String {
+    let name = name.map_or_else(|| "новая задача".to_owned(), str::to_owned);
+    let after = after.map_or_else(String::new, |n| format!(", ждёт часть {n}"));
+    format!("── Часть {k}: {name}{after}\n{title}")
+}
+
+/// Что станет с ждавшими и проверками.
+pub fn split_changes(waiters: &[String], last: Option<&str>, checks: usize) -> Vec<String> {
+    // У ещё не заведённой части нет ID.
+    let (waited, given) =
+        last.map_or(("последнюю часть", "последней части"), |id| (id, id));
+    let mut out: Vec<String> = waiters.iter().map(|w| format!("{w} ждёт {waited}")).collect();
+    if checks > 0 {
+        out.push(format!("приёмочные проверки переходят к {given}: {checks}"));
+    }
+    out
+}
+
+pub fn split_done(keep: &str, ids: &[String]) -> String {
+    format!("{keep} поделена: {}", ids.join(" → "))
+}
+
+pub fn defer_splitting(id: &str) -> String {
+    format!("{id} спрятана на время bdvr split: вернётся сама")
 }
 
 /// Название строки задач без метки `group:`.
@@ -1874,7 +1932,10 @@ pub fn old_defect(f: &Finding) -> String {
 
 /// Пометка о критериях для списка задач: их нет или слишком много.
 pub fn sizing(is: &Issue) -> Option<String> {
-    if rate::unspecified(is) { Some(NO_CRITERIA.into()) } else { rate::oversized(is).map(oversized) }
+    if rate::unspecified(is) {
+        return Some(NO_CRITERIA.into());
+    }
+    rate::oversized(is).map(|n| format!("{}; поделить: bdvr split {}", oversized(n), is.id))
 }
 
 /// Пометка задачи, в которой критериев больше, чем помещается в одну сессию.
@@ -1885,7 +1946,7 @@ pub fn oversized(n: usize) -> String {
 /// Строка ленты при запуске очереди: все такие задачи разом.
 pub fn oversized_list(tasks: &[(&str, usize)]) -> String {
     let list: Vec<_> = tasks.iter().map(|(id, n)| format!("{id} ({})", criteria(*n))).collect();
-    format!("велики для одной сессии: {}", list.join(", "))
+    format!("велики для одной сессии: {}. Поделить: bdvr split <ID> --dry-run", list.join(", "))
 }
 
 /// Строка ленты перед первой сессией: скилл проекта не тот, что вшит в программу. Очередь всё равно

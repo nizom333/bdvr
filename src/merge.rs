@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail, ensure};
 
 use crate::forest::{Forest, GROUP_PREFIX};
-use crate::model::{HUMAN_LABEL, Issue, MERGING_PREFIX, Status};
+use crate::model::{HUMAN_LABEL, Issue, MERGING_PREFIX, SPLIT_KEPT_PREFIX, Status};
 use crate::rate::{self, Level};
 use crate::{accept, bd, words};
 
@@ -138,6 +138,7 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
     ensure!(!busy(main), words::merge_refused(keep, "уже в работе"));
     // Задачу с подзадачами очередь не берёт и после их закрытия: влитая работа пропала бы.
     ensure!(!forest.has_children(keep), words::merge_refused(keep, "у неё есть подзадачи"));
+    ensure!(!dividing(main), words::split_unfinished(keep));
     for id in others.iter().map(String::as_str) {
         let x = get(id)?;
         // Раздел уже есть: прошлый запуск записал текст и оборвался позже.
@@ -151,6 +152,7 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
         ensure!(!busy(x), words::merge_refused(id, "уже в работе"));
         ensure!(group.insert(id), words::merge_refused(id, "названа дважды"));
         ensure!(x.merging().next().is_none(), unfinished(x));
+        ensure!(!dividing(x), words::split_unfinished(id));
         // Подзадачи остались бы открытыми под закрытой задачей.
         let kids = forest.children(id).into_iter().any(|c| forest.get(c).is_some_and(|c| !c.closed()));
         ensure!(!kids, words::merge_refused(id, "у неё открытые подзадачи"));
@@ -248,6 +250,11 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
         add_blocks,
         remove_blocks,
     })
+}
+
+/// Начатое `bdvr split` не доделано: его части посчитаны по тексту, который слияние поменяет.
+fn dividing(x: &Issue) -> bool {
+    x.splitting() || x.labels.iter().any(|l| l.starts_with(SPLIT_KEPT_PREFIX))
 }
 
 fn mark(id: &str) -> String {

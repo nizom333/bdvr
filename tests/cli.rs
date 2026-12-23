@@ -1239,7 +1239,7 @@ fn a_task_with_too_many_criteria_is_named_but_still_runs() {
     let title = r#""title":"Схема","#;
     s.file("tasks.json", &tasks.replacen(title, &format!(r#"{title}"description":"{criteria}","#), 1));
     let next = text(&s.run(&["next", "--group", "rel"]));
-    let mark = "велика для одной сессии: 7 критериев";
+    let mark = "велика для одной сессии: 7 критериев; поделить: bdvr split shop-1";
     assert!(next.lines().any(|l| l.contains("shop-1") && l.ends_with(mark)), "{next}");
     assert!(next.lines().all(|l| !l.contains("shop-2") || !l.contains("велика")), "{next}");
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));

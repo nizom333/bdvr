@@ -47,6 +47,10 @@ pub const BD: &str = r#"#!/bin/sh
 # Один отказ на команде, которая начинается со слов из файла refuse.
 [ -e "$STAND/refuse" ] && case "$*" in "$(cat "$STAND/refuse")"*) rm "$STAND/refuse"; echo 'database is locked' >&2; exit 1;; esac
 case "$1" in create) echo "$*" >> "$STAND/written"
+  # Часть из bdvr split видна следующему чтению с меткой и связью: по ним её узнаёт повтор.
+  case "$*" in *part:*) label=$(echo "$*" | grep -o 'part:[a-z0-9:-]*' | head -1); id=shop-p${label##*:}
+    on=$(echo "$*" | grep -o -- '--deps=[a-z0-9-]*' | head -1); on=${on#--deps=}
+    sed -i.bak '$ s/]$/,{"id":"'$id'","status":"open","title":"x","labels":["'$label'"],"dependencies":[{"issue_id":"'$id'","depends_on_id":"'$on'","type":"blocks"}]}]/' "$STAND/tasks.json"; echo $id; exit;; esac
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) g=$(echo "$*" | grep -o 'group:[a-z0-9-]*' | head -1); sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple","'"${g:-group:rel}"'"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   # Статус и метки из update и defer видны следующему чтению.

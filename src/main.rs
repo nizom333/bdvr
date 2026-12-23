@@ -255,6 +255,14 @@ enum Command {
         #[command(subcommand)]
         op: Option<GroupOp>,
     },
+    /// Поделить слишком большую задачу на части по порядку критериев
+    Split {
+        #[arg(value_name = "ID")]
+        issue: String,
+        /// Только показать деление
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Объединить похожие мелкие задачи: без ID называет пары, ничего не меняя
     Merge {
         /// Главная задача и те, что в неё влить
@@ -550,6 +558,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, &base),
         Command::Drop { issue } => commands::drop_one(&root, &project, &issue)?,
         Command::Group { json, op } => commands::group_cmd(&project, json, op)?,
+        Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &issue, dry_run)?,
         Command::Merge { issues, dry_run } => commands::merge(&root, &home, &project, &issues, dry_run)?,
         Command::Stop => return queue::stop(&root, &project),
         Command::Setup { json, accept, skills, force, prompt, apply, model, budget } => {

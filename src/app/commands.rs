@@ -36,6 +36,7 @@ use bdvr::sessions;
 use bdvr::settings::{self, Origin, Value};
 use bdvr::setup;
 use bdvr::spans::{self, Mark, Sleep};
+use bdvr::split;
 use bdvr::tidy;
 use bdvr::words;
 use bdvr::work::{self, Work};
@@ -318,6 +319,45 @@ pub(crate) fn merge_cmd(project: &Path, checks: &Path, board: &Board, issues: &[
         println!("{}", words::ALREADY_MERGED);
     }
     changes.iter().for_each(|line| println!("{}", plain(line)));
+    Ok(())
+}
+
+/// `bdvr split`: деление названной задачи.
+pub(crate) fn split(root: &Path, home: &Path, project: &Path, issue: &str, dry_run: bool) -> Result<()> {
+    let project = work::main_folder(project);
+    let board = Board::open(root, &project)?;
+    let checks = accept::root(home);
+    let forest = Forest::new(bd::list(&project)?);
+    let id = resolve_all(&forest, &[issue.to_owned()])?.remove(0);
+    let plan = split::plan(&forest, &id, &taken_by_queue(&board)?)?;
+    let tree = work::main_tree(&project);
+    // `counts` только читает, а `list` переносит проверки из bdv: для --dry-run это уже запись.
+    let count = |id: &str| {
+        let folder = accept::dir(&checks, &tree, id).file_name().map(|n| n.to_string_lossy().into_owned());
+        folder.and_then(|f| accept::counts(&checks, &tree).get(&f).copied()).unwrap_or(0)
+    };
+    let mut moved = count(&id);
+    let last = if dry_run {
+        for (k, part) in plan.parts.iter().enumerate() {
+            let name = part.id.as_deref();
+            println!("{}", plain(&words::split_part(k + 1, name, &part.title, (k > 0).then_some(k))));
+            println!("{}", plain(part.description.trim_end()));
+            if !part.acceptance.trim().is_empty() {
+                println!("\n{}", plain(part.acceptance.trim_end()));
+            }
+            println!();
+        }
+        plan.parts.last().and_then(|p| p.id.clone())
+    } else {
+        let ids = split::apply(&project, &checks, &tree, &plan)?;
+        println!("{}", plain(&words::split_done(&id, &ids)));
+        ids.last().cloned()
+    };
+    // Прошлый запуск мог уже перенести проверки.
+    if let Some(last) = last.as_deref().filter(|_| moved == 0 || !dry_run) {
+        moved = count(last);
+    }
+    words::split_changes(&plan.waiters, last.as_deref(), moved).iter().for_each(|line| println!("{}", plain(line)));
     Ok(())
 }
 

@@ -412,9 +412,11 @@ impl Board {
         }
     }
 
-    /// Ведёт ли кто-нибудь очередь сейчас.
+    /// Ведёт ли кто-нибудь очередь сейчас. Спрашивают общим замком: с исключительным два вопроса сразу
+    /// принимали друг друга за очередь, и `bdvr resume` рядом с открытым экраном отдавал поручение никому.
     pub fn running(&self) -> bool {
-        matches!(self.try_lock(), Ok(None))
+        let file = File::create(self.dir.join("lock"));
+        file.is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
     }
 
     /// Запоминает, какой программой ведётся очередь. Зовётся под замком очереди.

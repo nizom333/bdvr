@@ -1688,6 +1688,27 @@ fn stand_processes(s: &Stand) -> Vec<String> {
 }
 
 #[test]
+fn resume_leads_the_queue_itself_when_the_running_one_was_just_ending() {
+    let s = Stand::new("resume_late");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("asked", "");
+    let mut first = s.command(&["run", "--group", "rel"]).spawn().unwrap();
+    s.until(&["status"], "какой цвет?");
+    assert!(s.run(&["pause"]).status.success());
+    first.wait().unwrap();
+    // Очередь, которая прочла поручения в последний раз, но замок ещё держит.
+    let project = s.root.join("project").canonicalize().unwrap();
+    let lock = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap().lock().unwrap();
+    let late = s.command(&["resume"]).stdout(Stdio::piped()).spawn().unwrap();
+    s.until(&["log"], "сессия sshop-1 запущена");
+    thread::sleep(Duration::from_millis(500));
+    drop(lock);
+    s.until(&["pause"], "новых задач очередь не возьмёт");
+    let said = text(&late.wait_with_output().unwrap());
+    assert!(!said.contains("передано очереди"), "передавать было некому: {said}");
+}
+
+#[test]
 fn a_question_calls_the_person_once_and_quiet_calls_nobody() {
     let one = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#;
     // Вопрос очередь ждёт, пока её не поставят на паузу.

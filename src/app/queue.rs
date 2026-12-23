@@ -149,6 +149,22 @@ impl Asked {
 /// Сколько ждать команду уведомлений: дольше очередь не стоит.
 pub(crate) const CALL_TIME: Duration = Duration::from_secs(5);
 
+/// Сколько `resume` ждёт, пока идущая очередь прочтёт поручение: читает она их на каждом шаге, а шаг
+/// бывает долгим — оценка задач или слияние.
+const HEARD_WAIT: Duration = Duration::from_secs(3);
+
+/// Прочла ли очередь поручения. `false` — она как раз заканчивала, и прочесть их уже некому.
+fn heard(board: &Board) -> Result<bool> {
+    let since = Instant::now();
+    while board.running() {
+        if since.elapsed() >= HEARD_WAIT || board.demands()?.is_empty() {
+            return Ok(true);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(board.demands()?.is_empty())
+}
+
 /// Передаёт поручение очереди; если её никто не ведёт — она прочтёт его, когда продолжится.
 pub(crate) fn pass(board: &Board, demand: &Demand) -> Result<()> {
     let engine = Engine::new(board.queue()?.context("очереди нет")?);
@@ -1960,8 +1976,10 @@ pub(crate) fn resume(
     }
     if board.running() {
         pass_resume(&board, home, project, parallel, budget)?;
-        println!("передано очереди: она идёт дальше");
-        return Ok(ExitCode::SUCCESS);
+        if heard(&board)? {
+            println!("передано очереди: она идёт дальше");
+            return Ok(ExitCode::SUCCESS);
+        }
     }
     let lock = board.lock()?;
     board.remember_program(&std::env::current_exe()?)?;

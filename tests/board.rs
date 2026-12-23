@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::thread;
 use std::time::Duration;
 
 use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
@@ -154,6 +155,18 @@ fn one_queue_per_project() {
     drop(lock);
     assert!(!b.running());
     b.lock().unwrap();
+}
+
+#[test]
+fn two_questions_at_once_do_not_take_each_other_for_a_queue() {
+    let dir = TempDir::new().unwrap();
+    // Экран и `bdvr status` спрашивают каждый через своё подключение.
+    let ask = || {
+        let board = open(&dir);
+        (0..5000).filter(|_| board.running()).count()
+    };
+    let seen: usize = thread::scope(|s| [s.spawn(ask), s.spawn(ask)].map(|t| t.join().unwrap()).iter().sum());
+    assert_eq!(seen, 0, "`resume` отдал бы поручение очереди, которой нет");
 }
 
 #[test]

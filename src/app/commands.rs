@@ -1,0 +1,1081 @@
+//! Короткие команды: спросить или поправить и выйти. Очередь они не ведут.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{self, ExitCode, Stdio};
+
+use std::sync::Arc;
+
+use crate::app::{GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, show_queue, spent, tidy_up};
+use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
+use anyhow::{Context, Result, anyhow, ensure};
+use bdvr::accept::Prints;
+use bdvr::bench::{self, Bench};
+use bdvr::board::{Board, Delay, Demand, Run, Sum};
+use bdvr::claude::{self, Claude};
+use bdvr::clean::Clean;
+use bdvr::config;
+use bdvr::digest;
+use bdvr::engine::{Engine, Queue};
+use bdvr::environ;
+use bdvr::finish;
+use bdvr::forest::{Forest, Target};
+use bdvr::how::{self, How};
+use bdvr::import;
+use bdvr::journal::{Journal, Spend};
+use bdvr::merge;
+use bdvr::model::{HUMAN_LABEL, Issue};
+use bdvr::pace::{Limits, STALE};
+use bdvr::places;
+use bdvr::report::{self};
+use bdvr::revert::{self, Revert, Span, Undo};
+use bdvr::sessions;
+use bdvr::settings::{self, Origin, Value};
+use bdvr::setup;
+use bdvr::spans::{self, Mark, Sleep};
+use bdvr::tidy;
+use bdvr::words;
+use bdvr::work::{self, Work};
+use bdvr::{accept, check, dock};
+use bdvr::{bd, group, stop, summary};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
+
+/// Всегда успех: код выхода 2 заставил бы сессию продолжать.
+pub(crate) fn mark_stop(board: &Path) -> ExitCode {
+    let written = std::io::read_to_string(std::io::stdin())
+        .map_err(anyhow::Error::from)
+        .and_then(|input| stop::record(board, &input, Timestamp::now()));
+    if let Err(e) = written {
+        eprintln!("bdvr: {e:#}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// `bdvr config import`: то, чему есть ключ, — из файла bdv в файл человека. Заданное здесь не
+/// затирается, поэтому повтор ничего не меняет.
+pub(crate) fn import_bdv(home: &Path) -> Result<()> {
+    let from = config::bdv(home);
+    let text = match std::fs::read_to_string(&from) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("{}", words::no_bdv(&from));
+            return Ok(());
+        }
+        Err(e) => return Err(e).with_context(|| format!("не прочитать {}", from.display())),
+    };
+    let found = import::bdv(&text).map_err(|why| anyhow!("{}: {why}", from.display()))?;
+    let path = config::person(home);
+    let own = std::fs::read_to_string(&path).ok().map(|text| settings::layer(Origin::Person, &text).0);
+    for (name, why) in &found.skipped {
+        println!("{}", words::not_imported(name, why));
+    }
+    for import::Taken { from, entry, value } in found.taken {
+        let set =
+            own.as_ref().is_some_and(|own| settings::resolve(entry, std::slice::from_ref(own)).1 == Origin::Person);
+        if set {
+            println!("{}", words::not_imported(&from, &words::already_set(entry.key)));
+        } else {
+            let line = words::imported(entry.key, &value, &from);
+            config::save(&path, entry, Some(value), true)?;
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+/// `bdvr config`: показать настройки или поменять одну в файле человека.
+pub(crate) fn config_cmd(home: &Path, project: &Path, key: Option<&str>, op: Option<ConfigOp>) -> Result<()> {
+    let found = |key: &str| settings::find(key).map_err(|why| anyhow!(why));
+    let save = |entry, value: Option<Value>, shared: bool| {
+        let (files, _) = config::layers(home, project);
+        if let Some(why) = settings::refusal(&files, entry, value.as_ref(), shared) {
+            return Err(anyhow!(why));
+        }
+        let path = if shared { config::project(project)? } else { config::person(home) };
+        config::save(&path, entry, value, !shared)
+    };
+    let changed = match op {
+        Some(ConfigOp::Set { key, value, in_project }) => {
+            let entry = found(&key)?;
+            save(entry, Some(entry.parse(&value).map_err(|why| anyhow!(why))?), in_project)?;
+            Some(entry)
+        }
+        Some(ConfigOp::Unset { key, in_project }) => {
+            let entry = found(&key)?;
+            save(entry, None, in_project)?;
+            Some(entry)
+        }
+        Some(ConfigOp::Import) => return import_bdv(home),
+        None => None,
+    };
+    let one = match changed {
+        Some(entry) => Some(entry),
+        None => key.map(found).transpose()?,
+    };
+    let (layers, skipped) = config::layers(home, project);
+    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+    let line = |entry| {
+        let (value, origin) = settings::resolve(entry, &layers);
+        words::setting(entry, &value, origin)
+    };
+    match one {
+        Some(entry) => println!("{}", line(entry)),
+        None => {
+            let mut section = None;
+            for entry in settings::TABLE {
+                if section.replace(entry.section) != Some(entry.section) {
+                    println!("{}", words::section(entry.section));
+                }
+                println!("  {}", line(entry));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `bdvr accept`: отвечает агенту, который пишет или проходит проверки, поэтому по-английски.
+pub(crate) fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<ExitCode> {
+    use bdvr::accept::{Added, Answer};
+    let root = accept::root(home);
+    match op {
+        AcceptOp::Add { issue, what, name, file } => {
+            let issue = find(project, &issue)?;
+            let script = match file {
+                Some(f) => fs::read_to_string(&f).with_context(|| format!("cannot read {}", f.display()))?,
+                None => std::io::read_to_string(std::io::stdin())?,
+            };
+            let minutes = checks_of(home, project).accept_minutes;
+            let limit = finish::minutes(minutes);
+            match accept::add(&root, project, &issue, name.as_deref(), &what, &script, here, limit)? {
+                Added::Saved { check, tail } => println!("{}", words::accept_saved(&check.name, &tail)),
+                Added::Proves => {
+                    eprintln!("{}", words::ACCEPT_PROVES);
+                    return Ok(ExitCode::FAILURE);
+                }
+                Added::Broken { code, tail } => {
+                    eprintln!("{}", words::accept_broken(code, &tail, minutes));
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        AcceptOp::List { issue: None } => {
+            let tasks = accept::tasks(&root, project);
+            println!("{}", if tasks.is_empty() { "no checks".to_owned() } else { tasks.join("\n") });
+        }
+        AcceptOp::List { issue: Some(issue) } => {
+            let checks = accept::list(&root, project, &find(project, &issue)?)?;
+            if checks.is_empty() {
+                println!("no checks");
+            }
+            for c in checks {
+                let mark = if c.changed() { words::ACCEPT_CHANGED_MARK } else { "" };
+                println!("{}  {}{mark}\n    {}", c.name, c.what, c.path.display());
+            }
+        }
+        AcceptOp::Rm { issue, name } => {
+            let n = accept::remove(&root, project, &find(project, &issue)?, name.as_deref())?;
+            println!("removed: {n}");
+        }
+        AcceptOp::Run { issue } => {
+            let issue = find(project, &issue)?;
+            let checks = accept::list(&root, project, &issue)?;
+            let env = [("BDV_TASK".to_owned(), bdvr::rules::task_branch(&issue))];
+            let limit = finish::minutes(checks_of(home, project).accept_minutes);
+            let (mut missing, mut broken, mut changed) = (Vec::new(), Vec::new(), Vec::new());
+            for c in &checks {
+                // Рядом с самой проверкой: папка своя, а не общая /tmp, где имя можно подложить заранее.
+                let log = accept::dir(&root, project, &issue).join(format!(".{}.run.log", c.name));
+                let answer = c.run(here, &environ::added(project), &env, &log, limit);
+                let out = fs::read_to_string(&log).unwrap_or_default();
+                let _ = fs::remove_file(&log);
+                let tail: Vec<&str> = out.trim_end().lines().collect();
+                let said = format!("- {}\n{}", c.what, tail[tail.len().saturating_sub(15)..].join("\n"));
+                match answer? {
+                    Answer::Works => {}
+                    Answer::Missing => missing.push(said),
+                    Answer::Broken(_) if c.changed() => changed.push(words::accept_changed(&c.name)),
+                    Answer::Broken(_) => broken.push(said),
+                }
+            }
+            // Совет свой у каждой беды: сломанную чинят настройкой папки, изменённую — только человек.
+            if !changed.is_empty() {
+                eprintln!("{}\n{}", words::ACCEPT_CHANGED_RUN, changed.join("\n"));
+            }
+            if !broken.is_empty() {
+                eprintln!("{}\n{}", words::ACCEPT_BROKEN_RUN, broken.join("\n"));
+            }
+            if !changed.is_empty() || !broken.is_empty() {
+                return Ok(ExitCode::from(4));
+            }
+            if !missing.is_empty() {
+                eprintln!("{}\n{}", words::accept_missing(missing.len(), checks.len()), missing.join("\n"));
+                return Ok(ExitCode::from(3));
+            }
+            println!("acceptance checks passed: {}", checks.len());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Полные ID всех задач; одна неизвестная — отказ до любых изменений.
+pub(crate) fn resolve_all(forest: &Forest, issues: &[String]) -> Result<Vec<String>> {
+    issues.iter().map(|id| Ok(forest.resolve(id).with_context(|| format!("нет задачи {id}"))?.to_owned())).collect()
+}
+
+/// `bdvr group`: список групп, и сбор их по задачам. Метку пишет `bd label`, а имя проверяет `group`.
+pub(crate) fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
+    let forest = Forest::new(bd::list(project)?);
+    match op {
+        None => {
+            let sums = group::summaries(&forest);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sums)?);
+            } else if sums.is_empty() {
+                println!("{}", words::NO_GROUPS);
+            } else {
+                for s in &sums {
+                    println!("{}", plain(&words::group_line(&s.name, s.closed, s.total, s.next.as_deref())));
+                }
+            }
+        }
+        Some(GroupOp::Add { name, issues }) => {
+            group::check_name(&name)?;
+            let ids = resolve_all(&forest, &issues)?;
+            if !group::exists(&forest, &name) {
+                println!("{}", plain(&words::group_created(&name)));
+            }
+            for id in &ids {
+                bd::label(project, id, &group::label(&name))?;
+                println!("{}", plain(&words::group_joined(id, &name)));
+            }
+        }
+        Some(GroupOp::Remove { name, issues }) => {
+            ensure!(group::exists(&forest, &name), words::group_missing(&name));
+            let ids = resolve_all(&forest, &issues)?;
+            let label = group::label(&name);
+            for id in &ids {
+                if forest.get(id).is_some_and(|x| x.labels.contains(&label)) {
+                    bd::unlabel(project, id, &label)?;
+                    println!("{}", plain(&words::group_left(id, &name)));
+                } else {
+                    println!("{}", plain(&words::group_not_member(id, &name)));
+                }
+            }
+        }
+        Some(GroupOp::Delete { name }) => {
+            let label = group::label(&name);
+            let tasks: Vec<&str> =
+                forest.issues().filter(|x| x.labels.contains(&label)).map(|x| x.id.as_str()).collect();
+            ensure!(!tasks.is_empty(), words::group_missing(&name));
+            println!("{}", plain(&words::group_delete(&name, tasks.len())));
+            for id in tasks {
+                bd::unlabel(project, id, &label)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Взятые очередью: их сессии уже прочитали описание.
+pub(crate) fn taken_by_queue(board: &Board) -> Result<HashSet<String>> {
+    Ok(board.queue()?.map_or_else(HashSet::new, |q| {
+        q.jobs.into_iter().map(|j| j.issue).chain(q.parked.into_iter().map(|p| p.issue)).collect()
+    }))
+}
+
+/// `bdvr merge`: пары или объединение названных задач.
+pub(crate) fn merge_cmd(project: &Path, checks: &Path, board: &Board, issues: &[String], dry_run: bool) -> Result<()> {
+    let forest = Forest::new(bd::list(project)?);
+    let taken = taken_by_queue(board)?;
+    let Some((keep, others)) = issues.split_first() else {
+        let pairs = merge::suggest(&forest, &taken);
+        if pairs.is_empty() {
+            println!("{}", words::NOTHING_TO_MERGE);
+        }
+        pairs.iter().for_each(|p| println!("{}", plain(&words::pair(p))));
+        return Ok(());
+    };
+    let keep = resolve_all(&forest, std::slice::from_ref(keep))?.remove(0);
+    let plan = merge::plan(&forest, &keep, &resolve_all(&forest, others)?, &taken)?;
+    let tree = work::main_tree(project);
+    // `counts` только читает, а `list` переносит проверки из bdv: для --dry-run это уже запись.
+    let counts = accept::counts(checks, &tree);
+    let folder = |id: &str| accept::dir(checks, &tree, id).file_name().map(|n| n.to_string_lossy().into_owned());
+    let moved = plan.sources.iter().filter_map(|id| counts.get(&folder(id)?)).sum();
+    if dry_run {
+        if !plan.added.is_empty() {
+            println!("{}\n", plain(plan.added.trim_start()));
+        }
+    } else {
+        merge::apply(project, checks, &tree, &plan)?;
+    }
+    let changes = words::merge_changes(&plan, moved);
+    if changes.is_empty() {
+        println!("{}", words::ALREADY_MERGED);
+    }
+    changes.iter().for_each(|line| println!("{}", plain(line)));
+    Ok(())
+}
+
+/// `bdvr report`: отвечает агенту, поэтому по-английски.
+pub(crate) fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCode> {
+    let text = io::read_to_string(io::stdin()).context("cannot read the report from stdin")?;
+    let report = match report::parse(&text, Timestamp::now()) {
+        Ok(report) => report,
+        Err(e) => {
+            eprintln!("the report is not saved: {e}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let id = find(project, issue)?;
+    let board = Board::open(root, project)?;
+    let queue = board.queue()?;
+    // Отложенную сессию человек мог продолжить сам: очередь ждёт её и дальше.
+    let led = queue.is_some_and(|q| q.job(&id).is_some() || q.parked.iter().any(|p| p.issue == id));
+    if !led {
+        eprintln!("the report is not saved: no queue is working on {id} now");
+        return Ok(ExitCode::FAILURE);
+    }
+    // Вопрос живёт в комментариях задачи: там его видят человек, экран и ответ на него.
+    if report.status == report::Status::Question && bd::question(project, &id)?.as_ref() != Some(&report.question) {
+        bd::ask(project, &id, &report.question)?;
+    }
+    board.put(&report::note(&id), &report)?;
+    println!("the report on {id} is saved: end your turn");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `bdvr revert`: сначала ветка, потом доска и `bd`. Очередь может идти: ветку сдвигают, только
+/// если её вершина прежняя.
+pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: &str) -> Result<ExitCode> {
+    let forest = Forest::new(bd::list(project)?);
+    let id = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?;
+    let title = forest.get(id).map(|is| is.title.clone()).unwrap_or_default();
+    let board = Board::open(root, project)?;
+    // Отпечатка нет — за норму идёт то, что есть сейчас: команду дал сам человек. Подложенное
+    // проверкой проекта уже не выполнится.
+    let agreed = match board.note::<Prints>(GIT)? {
+        Some(prints) => prints,
+        None => work::git_prints(project)?,
+    };
+    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed: Some(Arc::new(agreed)) };
+    let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
+    let minutes = checks_of(home, project).task_minutes;
+    let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id), minutes };
+    let undock = |at: &Path| dock::clean(at, project).map(drop);
+    let commit = match revert.run(&mut spans, &|text| println!("{text}"), &undock)? {
+        Undo::Done { commit } => commit,
+        Undo::Conflict { files } => {
+            println!("{}", plain(&words::revert_conflict(base, &files)));
+            return Ok(ExitCode::FAILURE);
+        }
+        Undo::Failed { code, tail } => {
+            println!("{}", plain(&words::revert_failed(base, code, &tail, minutes)));
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let said = words::reverted(base, &commit);
+    println!("{id}: {said}");
+    board.put(&revert::note(id), &spans).context("откат сделан, но не записан на доску")?;
+    board.tell(Timestamp::now(), Some(id), &said)?;
+    // Сначала метка: открытую без неё идущая очередь успела бы взять.
+    bd::label(project, id, HUMAN_LABEL)
+        .and_then(|()| if forest.get(id).is_some_and(Issue::closed) { bd::reopen(project, id) } else { Ok(()) })
+        .and_then(|()| bd::comment(project, id, &words::revert_comment(base, &commit)))
+        .with_context(|| format!("откат сделан, но задача {id} не открыта заново: {}", words::by_hand(id)))?;
+    println!("{id}: снова открыта с меткой {HUMAN_LABEL}: очередь сама её не возьмёт");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Убирает задачу из очереди или возвращает убранную; отвечает, что вышло.
+pub(crate) fn drop_task(board: &Board, id: &str) -> Result<&'static str> {
+    if board.running() {
+        board.demand(&Demand::Drop { issue: id.to_owned() })?;
+        return Ok("передано очереди");
+    }
+    let _lock = board.lock()?;
+    let mut engine = Engine::new(board.queue()?.context("очереди нет")?);
+    ensure!(engine.toggle_drop(id), "{id} сейчас делает агент");
+    board.save(engine.queue())?;
+    Ok(if engine.queue().dropped.contains(id) {
+        "убрана из очереди"
+    } else {
+        "снова в очереди"
+    })
+}
+
+pub(crate) fn show_next(forest: &Forest, target: &Target) -> Result<()> {
+    let set = forest.set(target).context("нет такой цели")?;
+    let clashes = forest.clashes(&set);
+    for row in set.0.iter().filter(|r| !r.closed) {
+        let title = plain(forest.get(&row.id).map(|x| x.title.as_str()).unwrap_or_default());
+        let why = forest.hold(&row.id).map(|h| format!("  — {}", words::hold(&h))).unwrap_or_default();
+        let size = forest.get(&row.id).and_then(words::sizing);
+        let size = size.map(|said| format!("  — {said}")).unwrap_or_default();
+        let shared = clashes.get(&row.id).map(|h| format!("  — {} (при --parallel от 2)", words::hold(h)));
+        let shared = shared.unwrap_or_default();
+        println!("{} {}  {title}{why}{shared}{size}", if row.ready { "▶" } else { "⊘" }, row.id);
+    }
+    for line in put_off(forest, target) {
+        println!("{line}");
+    }
+    println!("закрыто {} из {}", set.closed(), set.0.len());
+    Ok(())
+}
+
+pub(crate) fn check_cmd(root: &Path, project: &Path, target: &TargetArgs, json: bool) -> Result<ExitCode> {
+    let forest = Forest::new(bd::list(project)?);
+    // Доска одна на проект, из какой бы рабочей копии ни звали.
+    let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
+    let tracked = places::tracked(project);
+    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked).context("нет такой цели")?;
+    let ok = !problems.iter().any(|p| p.kind.error());
+    if json {
+        let listed: Vec<_> = problems
+            .iter()
+            .map(|p| {
+                let level = if p.kind.error() { "error" } else { "warning" };
+                let message = words::lack(p.kind).0;
+                let mut listed = serde_json::json!({"kind": p.kind, "level": level, "ids": p.ids, "message": message});
+                if let Some(path) = &p.path {
+                    listed["path"] = path.as_str().into();
+                }
+                if let (Some(reason), [keep, other]) = (&p.reason, &p.ids[..]) {
+                    listed["reason"] = words::pair_reason(keep, other, reason).into();
+                    listed["command"] = words::merge_preview(keep, other).into();
+                }
+                listed
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"ok": ok, "problems": listed}))?);
+    } else {
+        for p in &problems {
+            println!("{}", plain(&words::problem(p)));
+        }
+        println!("{}", words::verdict(ok));
+    }
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+pub(crate) fn show_log(board: &Board, issue: Option<&str>) -> Result<()> {
+    for e in board.events(issue, LOG)? {
+        let at = e.at.to_zoned_datetime(TimeZone::system()).strftime("%d.%m %H:%M").to_string();
+        let about = e.issue.filter(|_| issue.is_none()).map(|i| format!("{i}: ")).unwrap_or_default();
+        println!("{at}  {about}{}", plain(&e.text));
+    }
+    if let Some(report) = issue.map(|id| handed_in(board, id)).transpose()?.flatten() {
+        println!("\nАгент в конце: {}", plain(&report.text()));
+    } else if let Some(run) =
+        board.runs(Timestamp::UNIX_EPOCH)?.iter().rfind(|r| Some(r.issue.as_str()) == issue && !r.side())
+        && !run.total.report.is_empty()
+    {
+        println!("\nАгент в конце: {}", plain(&run.total.report));
+    }
+    Ok(())
+}
+
+pub(crate) fn show_flaky(board: &Board) -> Result<()> {
+    let all = board.flaky()?;
+    if all.is_empty() {
+        println!("нестабильных проверок не было");
+    }
+    for f in all {
+        println!("{}  {}", f.at.to_zoned_datetime(TimeZone::system()).strftime("%d.%m %H:%M"), f.issue);
+        f.tail.lines().for_each(|l| println!("    {}", plain(l)));
+    }
+    Ok(())
+}
+
+/// На что ушли запросы каждой сессии задачи.
+pub(crate) fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<()> {
+    let runs = spent(board, claude, Some(issue))?;
+    ensure!(!runs.is_empty(), "{issue}: сессий из очереди не было");
+    let going = going(board.queue()?.as_ref(), &runs, issue);
+    let sum: Sum = runs.iter().collect();
+    println!("{}", words::summary(issue, took(&sum, going), &sum));
+    for r in runs.iter().filter(|r| !r.side()) {
+        println!("сессия {} · {} · {}", r.session, plain(&r.total.model), words::amount(&r.total.spend));
+        for line in words::study(&r.total) {
+            println!("  {}", plain(&line));
+        }
+    }
+    let looks: Vec<_> = runs.iter().filter(|r| r.review()).collect();
+    if !looks.is_empty() {
+        let all: Sum = looks.iter().copied().collect();
+        println!("ревью: {}, {}", looks.len(), words::amount(&all.spend));
+    }
+    for e in board.events(Some(issue), u32::MAX)? {
+        if let Some(why) = e.text.strip_prefix(words::RETURNED) {
+            println!("возврат от очереди: {}", plain(why.lines().next().unwrap_or_default()));
+        }
+    }
+    Ok(())
+}
+
+/// Задачу ещё делают. Сессию забытой очереди никто не закрыл, но и ждать её нечего.
+pub(crate) fn going(queue: Option<&Queue>, runs: &[Run], issue: &str) -> bool {
+    queue.is_some_and(|q| q.job(issue).is_some() || q.parked(issue).is_some())
+        && runs.iter().any(|r| r.issue == issue && !r.side() && r.ended.is_none())
+}
+
+/// Время задачи: у идущей — до этой минуты; `None` — конец неизвестен.
+pub(crate) fn took(sum: &Sum, going: bool) -> Option<SignedDuration> {
+    let to = if going { Some(Timestamp::now()) } else { sum.to };
+    Some(to?.duration_since(sum.from?))
+}
+
+/// Расход задач: строка на задачу и итог.
+pub(crate) fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
+    let runs = spent(board, claude, None)?;
+    let queue = board.queue()?;
+    let mut issues: Vec<&str> = Vec::new();
+    for r in &runs {
+        if !issues.contains(&r.issue.as_str()) {
+            issues.push(&r.issue);
+        }
+    }
+    let mut rows = Vec::new();
+    let mut time = SignedDuration::ZERO;
+    for issue in issues {
+        let own = || runs.iter().filter(|r| r.issue == issue);
+        let sum: Sum = own().collect();
+        let going = going(queue.as_ref(), &runs, issue);
+        let took = took(&sum, going);
+        time += took.unwrap_or_default();
+        let mut models: Vec<String> = Vec::new();
+        for r in own().filter(|r| !r.side() && !r.total.model.is_empty()) {
+            let model = plain(&r.total.model);
+            if !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        // У оценки задачи своей нет: одна сессия на все.
+        let rating = own().all(Run::rating);
+        let name = if rating { "оценка задач" } else { issue };
+        let model = match models.join(", ") {
+            none if none.is_empty() && own().any(|r| !r.side()) => "журнала нет".into(),
+            all => all,
+        };
+        rows.push(words::row(name, took, going, &sum, &model));
+    }
+    let all: Sum = runs.iter().collect();
+    println!("{}", words::table_head());
+    for row in rows {
+        println!("{row}");
+    }
+    println!("{}", words::row("всего", Some(time), false, &all, &format!("сессий {}", runs.len())));
+    println!();
+    for line in words::levels(&summary::by_level(board)?) {
+        println!("{line}");
+    }
+    let parts = [
+        words::returns(&summary::returns(board)?),
+        words::models(&summary::by_model(board)?),
+        words::purposes(&summary::by_purpose(board)?),
+    ];
+    for part in parts.iter().filter(|p| !p.is_empty()) {
+        println!();
+        part.iter().for_each(|line| println!("{}", plain(line)));
+    }
+    Ok(())
+}
+
+pub(crate) fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: bool) -> Result<()> {
+    let issues = bd::list(&project)?;
+    let queue = board.queue()?;
+    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    let started = runs.into_iter().filter(|r| !r.side()).map(|r| (r.session, r.issue)).collect();
+    let account = claude::account_from_env(home);
+    let claude = Claude { account, home: home.to_owned(), project, in_place: false, marks: None };
+    let known = sessions::Known { issues: &issues, queue: queue.as_ref(), started, marks: board.dir() };
+    // Не прочитались комментарии — о вопросе не знаем: сессия остаётся «закончила».
+    let asked = |id: &str| matches!(bd::question(&claude.project, id), Ok(Some(_)));
+    let all = sessions::overview(&claude, &known, Timestamp::now(), asked);
+    println!("{}", if json { serde_json::to_string_pretty(&all)? } else { plain(&words::sessions(&all)) });
+    Ok(())
+}
+
+/// `status --json`: очередь с доски и то, чего на доске нет.
+#[derive(serde::Serialize)]
+pub(crate) struct Said<'a> {
+    #[serde(flatten)]
+    pub(crate) queue: &'a Queue,
+    pub(crate) outdated: bool,
+    pub(crate) delayed: Vec<Delay>,
+}
+
+/// Строка о каждой задаче в работе: сколько идёт, что делается и когда агент писал в журнал.
+pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<String, String>> {
+    let now = Timestamp::now();
+    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
+    let running = board.running();
+    let mut out = HashMap::new();
+    for job in &q.jobs {
+        let mut journal = Journal::default();
+        let full = job.session.as_deref().and_then(|s| claude.full_id(s));
+        let pulse = full.and_then(|full| {
+            journal.read(&claude.account_dir(), &full);
+            journal.pulse_after(stop::read(board.dir(), &full).as_ref())
+        });
+        let own = runs.iter().filter(|r| r.issue == job.issue && !r.side());
+        let from = own.map(|r| r.started).min().unwrap_or(job.since);
+        let marks: Vec<Mark> = board.note(&spans::note(&job.issue))?.unwrap_or_default();
+        let asleep = spans::asleep(&sleeps, from, now);
+        let quiet = journal.active().map(|at| now.duration_since(at) - spans::asleep(&sleeps, at, now));
+        let said = words::live(&words::Live {
+            time: now.duration_since(from) - asleep - spans::split(&marks, &sleeps, from, now).closed,
+            asleep,
+            phase: marks.last().filter(|_| running).map(|m| m.phase),
+            quiet,
+            handed: pulse.as_ref().is_some_and(|p| p.ready),
+            ended: pulse.as_ref().is_some_and(|p| p.ended),
+            doing: &plain(journal.doing()),
+        });
+        out.insert(job.issue.clone(), said);
+    }
+    Ok(out)
+}
+
+/// Сколько лимита потрачено и сколько его прошло по времени.
+pub(crate) fn show_limits(board: &Board) -> Result<()> {
+    let Some((at, limits)) = board.note::<(Timestamp, Limits)>(LIMITS)? else { return Ok(()) };
+    let now = Timestamp::now();
+    let age = now.duration_since(at);
+    let old = if age >= STALE { format!(", {}", words::stale(age)) } else { String::new() };
+    let week_limit = board.note::<How>(how::KEY)?.map_or(bdvr::settings::WEEK_LIMIT, |how| how.week_limit);
+    for w in limits.0.iter().filter(|w| w.resets > now) {
+        let limit =
+            if w.span == bdvr::pace::Span::Week { format!(", предел {week_limit}%") } else { String::new() };
+        println!(
+            "лимит «{}»: {:.0}% потрачено{limit}, {:.0}% времени прошло, сброс {} (на {}){old}",
+            w.name(),
+            w.used,
+            w.line(now),
+            words::clock(w.resets),
+            words::clock(at)
+        );
+    }
+    Ok(())
+}
+
+/// Кладёт закрытые задачи в набор для сравнения. Исходный коммит — с которого их влила очередь.
+pub(crate) fn bench_add(bench: &Bench, board: &Board, checks: &Path, ids: &[String]) -> Result<ExitCode> {
+    let forest = Forest::new(bd::list(&bench.claude.project)?);
+    let mut code = ExitCode::SUCCESS;
+    for id in ids {
+        let id = forest.resolve(id).with_context(|| format!("нет задачи {id}"))?;
+        let is = forest.get(id).with_context(|| format!("нет задачи {id}"))?;
+        let added = (|| {
+            ensure!(is.closed(), "{id}: ещё не сделана");
+            let spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
+            let first = spans.first().with_context(|| format!("{id}: на доске нет границ её работы"))?;
+            bench.add(is, &first.from, checks)
+        })();
+        match added {
+            Ok(n) => println!("{id}: в наборе, проверок {n}"),
+            Err(e) => {
+                println!("{}", plain(&format!("{e:#}")));
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    Ok(code)
+}
+
+pub(crate) fn show_setup(report: &setup::Report) {
+    for l in &report.loaded {
+        println!("{:>5} строк {:>6} знаков  {}", l.lines, l.chars, l.path);
+    }
+    if !report.loaded.is_empty() {
+        println!("{:>5} строк {:>6} знаков  всего в начале каждой сессии\n", report.lines, report.chars);
+    }
+    for f in &report.findings {
+        let mark = match f.level {
+            setup::Level::Stop => "стоп",
+            setup::Level::Fix => "исправить",
+            setup::Level::Note => "к сведению",
+        };
+        println!("{mark}: {}\n    {}", f.what, f.how);
+    }
+    if report.ready() {
+        println!("\nочередь начинать можно");
+    } else {
+        println!("\nочередь начинать нельзя: сначала уберите «стоп»");
+    }
+}
+
+/// Одна сессия изучает проект и правит его инструкции. Ей хватает чтения и правки файлов:
+/// команд она не запускает, поэтому потолок цены и разрешение на правки — весь её доступ.
+pub(crate) fn apply_setup(
+    project: &Path,
+    account: &Path,
+    main_account: bool,
+    report: &setup::Report,
+    model: &str,
+    budget: f64,
+) -> Result<ExitCode> {
+    let mut claude = process::Command::new("claude");
+    environ::limit(&mut claude, &environ::added(project));
+    if main_account {
+        // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
+        claude.env_remove("CLAUDE_CONFIG_DIR");
+    }
+    for var in bdvr::claude::SWAPS {
+        claude.env_remove(var);
+    }
+    claude.env(bdvr::claude::NO_MEMORY.0, bdvr::claude::NO_MEMORY.1);
+    let status = claude
+        .current_dir(project)
+        .args(["-p", &setup::prompt(report, budget), "--model", model])
+        .args(["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"])
+        .args(["--strict-mcp-config", "--no-session-persistence", "--max-budget-usd", &budget.to_string()])
+        // Настройки проекта могут запускать команды (хуки, apiKeyHelper): сессия настройки берёт
+        // только настройки человека и идёт без хуков.
+        .args(["--setting-sources", "user", "--settings", r#"{"disableAllHooks":true}"#])
+        .stdin(Stdio::null())
+        .status()
+        .context("не запустился claude")?;
+    ensure!(status.success(), "сессия настройки закончилась ошибкой");
+    setup::runnable(project);
+    setup::prime(project).context("короткая справка beads не записана")?;
+    println!();
+    let after = setup_report(project, account);
+    show_setup(&after);
+    println!(
+        "\nправки не закоммичены: посмотрите git status и git diff и закоммитьте: сессии задач видят только коммит"
+    );
+    Ok(if after.ready() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Проверка проекта и компьютера одним отчётом.
+pub(crate) fn setup_report(project: &Path, account: &Path) -> setup::Report {
+    let mut report = setup::check(project);
+    report.findings.extend(setup::environment());
+    report.findings.extend(setup::flow_skills(project, account));
+    report.findings.sort_by_key(|f| f.level);
+    report
+}
+
+pub(crate) fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -> Result<()> {
+    let id = bd::spec(&work::main_tree(project), title, name, flags)?;
+    println!("{id}");
+
+    Ok(())
+}
+
+pub(crate) fn next(project: &Path, target: TargetArgs) -> Result<()> {
+    let forest = Forest::new(bd::list(project)?);
+    show_next(&forest, &target.resolve(&forest)?)?;
+
+    Ok(())
+}
+
+// 1 занят найденными ошибками, поэтому любой сбой здесь — 2, как у неверных аргументов.
+pub(crate) fn check(root: &Path, project: &Path, target: &TargetArgs, json: bool) -> ExitCode {
+    check_cmd(root, project, target, json).unwrap_or_else(|e| {
+        eprintln!("bdvr: {e:#}");
+        ExitCode::from(2)
+    })
+}
+
+pub(crate) fn sessions(root: &Path, home: &Path, project: &Path, json: bool) -> Result<()> {
+    let project = work::main_folder(project);
+    let board = Board::open(root, &project)?;
+    show_sessions(&board, home, project, json)?;
+
+    Ok(())
+}
+
+pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> Result<()> {
+    let board = Board::open(root, &project)?;
+    // Записи умершего процесса — уже не решения очереди.
+    let delayed = if board.running() { board.delays()? } else { Vec::new() };
+    match board.queue()? {
+        Some(q) if json => {
+            let said = Said { queue: &q, outdated: board.outdated(), delayed };
+            println!("{}", serde_json::to_string_pretty(&said)?);
+        }
+        Some(q) => {
+            if board.outdated() {
+                println!("{}", words::OUTDATED);
+            }
+            let account = claude::account_from_env(home);
+            let claude = Claude { account, home: home.to_path_buf(), project, in_place: false, marks: None };
+            show_queue(&q, board.running(), &live(&board, &claude, &q)?);
+            delayed.iter().for_each(|d| println!("{}", words::delay(d)));
+            show_limits(&board)?;
+        }
+        None if json => println!("null"),
+        None => println!("очереди нет"),
+    }
+
+    Ok(())
+}
+
+pub(crate) fn log(root: &Path, project: &Path, issue: Option<String>) -> Result<()> {
+    let id = issue.map(|i| find(project, &i)).transpose()?;
+    show_log(&Board::open(root, project)?, id.as_deref())?;
+
+    Ok(())
+}
+
+pub(crate) fn flaky(root: &Path, project: &Path, clear: bool) -> Result<()> {
+    let board = Board::open(root, project)?;
+    if clear {
+        board.clear_flaky()?;
+        println!("список нестабильных проверок пуст");
+    } else {
+        show_flaky(&board)?;
+    }
+
+    Ok(())
+}
+
+pub(crate) fn spend(root: &Path, home: &Path, project: PathBuf, issue: Option<String>, json: bool) -> Result<()> {
+    let id = issue.map(|i| find(&project, &i)).transpose()?;
+    let board = Board::open(root, &project)?;
+    let account = claude::account_from_env(home);
+    let claude = Claude { account, home: home.to_path_buf(), project, in_place: false, marks: None };
+    match id {
+        _ if json => {
+            let runs = spent(&board, &claude, id.as_deref())?;
+            let all = match id {
+                Some(_) => serde_json::to_value(&runs)?,
+                None => serde_json::json!({
+                    "runs": runs,
+                    "purposes": summary::by_purpose(&board)?,
+                    "returns": summary::returns(&board)?,
+                    "models": summary::by_model(&board)?,
+                }),
+            };
+            println!("{}", serde_json::to_string_pretty(&all)?);
+        }
+        Some(id) => show_study(&board, &claude, &id)?,
+        None => show_spend(&board, &claude)?,
+    }
+
+    Ok(())
+}
+
+pub(crate) fn digest(root: &Path, project: &Path, since: Option<String>, json: bool) -> Result<()> {
+    let now = ZonedDateTime::now();
+    let from = digest::since(since.as_deref(), &now)?;
+    let board = Board::open(root, project)?;
+    let all = digest::collect(&board, from, now.timestamp(), board.running())?;
+    println!("{}", if json { all.json()? } else { words::digest(&all) });
+
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments, reason = "поля команды, как их разобрал clap")]
+pub(crate) fn bench(
+    root: &Path,
+    home: &Path,
+    project: &Path,
+    set: String,
+    add: Vec<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    runs: u32,
+    cap: u32,
+    agree: Option<u32>,
+) -> Result<ExitCode> {
+    let board = Board::open(root, project)?;
+    let account = claude::account_from_env(home);
+    let claude =
+        Claude { account, home: home.to_path_buf(), project: project.to_path_buf(), in_place: true, marks: None };
+    let bench = Bench::open(&claude, board.dir(), &set)?;
+    if !add.is_empty() {
+        return bench_add(&bench, &board, &accept::root(home), &add);
+    }
+    let rounds = bench.rounds()?;
+    let (Some(model), Some(effort)) = (model, effort) else {
+        let tasks = bench.tasks()?;
+        println!("в наборе {set} задач: {}", tasks.len());
+        tasks.iter().for_each(|t| println!("  {} {}", t.id, plain(&t.title)));
+        if let Some((new, old)) = rounds.split_last() {
+            println!("{}", words::bench_table(new, old.last()));
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    let tasks = bench.tasks()?.len();
+    ensure!(tasks > 0, "набор {set} пуст: bdvr bench {set} --add <закрытая задача>");
+    let bound = bench::bound(tasks, runs, cap, &model);
+    println!("{}", words::bench_bound(&bound, cap));
+    if agree != Some(bound.dollars) {
+        println!("{}", words::bench_agree(bound.dollars));
+        return Ok(ExitCode::from(WAITS));
+    }
+    let round = bench.run(&model, &effort, runs, cap, &|task, cell| {
+        let spend = Spend { micros: cell.micros, input: cell.tokens, ..Spend::default() };
+        // Сделанное дороже записи на доску: не записалось — прогон идёт дальше.
+        if let Err(e) = board.reviewed("замер", spend, Timestamp::now()) {
+            eprintln!("расход не записан на доску: {e:#}");
+        }
+        let took = words::lasted(SignedDuration::from_secs(i64::try_from(cell.secs).unwrap_or_default()));
+        let end = if cell.accepted { "принята" } else { "не принята" };
+        println!("{}: {end}, {}, {took}", task.id, words::amount(&spend));
+    })?;
+    println!("{}", words::bench_table(&round, rounds.last()));
+
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn tidy_every(root: &Path, project: &Path, n: u32) -> Result<()> {
+    tidy::every(&Board::open(root, project)?, n)?;
+    println!("{}", words::tidy_every(n));
+
+    Ok(())
+}
+
+pub(crate) fn tidy_dry_run(project: &Path) -> Result<()> {
+    let spots = tidy::fresh(tidy::scan(project), &bd::list(project)?, &[]);
+    if spots.is_empty() {
+        println!("{}", words::TIDY_NOTHING);
+    }
+    spots.iter().for_each(|s| println!("{}", plain(&words::spot(s))));
+
+    Ok(())
+}
+
+pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
+    let board = Board::open(root, &project)?;
+    let account = claude::account_from_env(home);
+    let claude = Claude { account, home: home.to_path_buf(), project, in_place: false, marks: None };
+    tidy_up(&board, &claude, &|text| println!("{}", plain(text)))?;
+
+    Ok(())
+}
+
+/// `bdvr clean`: список мусора, а с `yes` — удаление.
+pub(crate) fn clean(root: &Path, home: &Path, project: &Path, yes: bool) -> Result<()> {
+    let (layers, skipped) = config::layers(home, project);
+    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
+    let value = |key| settings::find(key).ok().map(|e| settings::resolve(e, &layers).0);
+    let named = value("queue.base").and_then(|v| v.text().map(str::to_owned));
+    let log_days = value("queue.log_days").and_then(|v| v.int()).unwrap_or(settings::LOG_DAYS);
+    // Как в `undo`: фильтры, подложенные после согласия, `git status` не выполнит.
+    let dir = Board::place(root, project);
+    let agreed = match dir.join("board.db").is_file() {
+        true => Board::open(root, project)?.note::<Prints>(GIT)?,
+        false => None,
+    };
+    let agreed = match agreed {
+        Some(prints) => prints,
+        None => work::git_prints(project)?,
+    };
+    let mut work =
+        Work { project: project.to_owned(), into: String::new(), base: None, agreed: Some(Arc::new(agreed)) };
+    let candidates: &[&str] = &[setup::BASE, "main", "master"];
+    let candidates = named.as_deref().map_or_else(|| candidates.to_vec(), |n| vec![n]);
+    for name in candidates {
+        if work.has(name)? {
+            work.base = Some(name.to_owned());
+            break;
+        }
+    }
+    let clean = Clean { work, root: root.to_owned(), log_days, now: Timestamp::now() };
+    let found = clean.scan(&bd::list(project)?)?;
+    if clean.work.base.is_none() {
+        println!("{}", plain(&words::clean_no_base(named.as_deref())));
+    }
+    let kept = if yes {
+        let done = clean.remove(&found.items, &bd::list(project)?, &|line| println!("{}", plain(line)))?;
+        if done.count == 0 {
+            println!("{}", words::CLEAN_NOTHING);
+        } else {
+            println!("{}", words::clean_freed(done.count, done.freed));
+        }
+        // Причины из списка `--yes` тоже называет.
+        let mut kept = found.kept;
+        done.kept.into_iter().for_each(|line| {
+            if !kept.contains(&line) {
+                kept.push(line);
+            }
+        });
+        kept
+    } else {
+        if found.items.is_empty() {
+            println!("{}", words::CLEAN_NOTHING);
+        } else {
+            println!("{}", words::CLEAN_FOUND);
+            found.items.iter().for_each(|i| println!("  {}", plain(&i.line())));
+            println!("{}", words::clean_total(found.items.len(), found.items.iter().map(|i| i.size).sum()));
+        }
+        found.kept
+    };
+    if !kept.is_empty() {
+        println!("{}", words::CLEAN_KEPT);
+        kept.iter().for_each(|line| println!("  {}", plain(line)));
+    }
+    Ok(())
+}
+
+pub(crate) fn drop_one(root: &Path, project: &Path, issue: &str) -> Result<()> {
+    let board = Board::open(root, project)?;
+    let id = find(project, issue)?;
+    println!("{id}: {}", drop_task(&board, &id)?);
+
+    Ok(())
+}
+
+pub(crate) fn merge(root: &Path, home: &Path, project: &Path, issues: &[String], dry_run: bool) -> Result<()> {
+    let project = work::main_folder(project);
+    let board = Board::open(root, &project)?;
+    merge_cmd(&project, &accept::root(home), &board, issues, dry_run)?;
+
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments, reason = "поля команды, как их разобрал clap")]
+pub(crate) fn setup(
+    home: &Path,
+    project: PathBuf,
+    json: bool,
+    accept: bool,
+    skills: bool,
+    force: bool,
+    prompt: bool,
+    apply: bool,
+    model: String,
+    budget: f64,
+) -> Result<ExitCode> {
+    let other = claude::account_from_env(home);
+    let account = other.clone().unwrap_or_else(|| home.join(".claude"));
+    if accept {
+        let done = setup::accept(&project)?;
+        done.moved.iter().for_each(|name| println!("перенесён: {name}"));
+        done.kept.iter().for_each(|name| println!("оставлен в .bdv/setup, такой файл уже есть: {name}"));
+        if done.moved.is_empty() && done.kept.is_empty() {
+            println!("черновиков нет");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if skills {
+        let done = setup::install(&project, force)?;
+        println!("{}", words::skills_installed(&done.placed, &done.kept));
+        let shared = setup::flow_skills(&project, &account).into_iter().filter(|f| f.kind == setup::Kind::SharedSkills);
+        shared.for_each(|f| println!("{}\n  {}", f.what, f.how));
+        return Ok(ExitCode::SUCCESS);
+    }
+    let report = setup_report(&project, &account);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if prompt {
+        println!("{}", setup::prompt(&report, budget));
+    } else if apply {
+        return apply_setup(&project, &account, other.is_none(), &report, &model, budget);
+    } else {
+        show_setup(&report);
+        println!("{}", words::withheld(&environ::withheld(&environ::added(&project))));
+    }
+    if !report.ready() {
+        return Ok(ExitCode::FAILURE);
+    }
+
+    Ok(ExitCode::SUCCESS)
+}

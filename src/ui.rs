@@ -25,7 +25,9 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 
-use crate::{LIMITS, drop_task, plain, start_in_background};
+use crate::app::commands::drop_task;
+use crate::app::queue::start_in_background;
+use crate::app::{LIMITS, plain};
 
 /// Как часто перерисовывать; клавиша будит сразу.
 const FRAME: Duration = Duration::from_millis(500);

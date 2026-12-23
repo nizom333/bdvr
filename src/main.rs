@@ -2238,18 +2238,20 @@ impl Outside for Hands {
         }
     }
 
-    fn accepted(&self, lines: &[String]) {
+    fn accepted(&self, lines: &[String], at: &str) -> Result<()> {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let key = ending::accepted_note(&self.name);
         // Открытая заново задача приносит новые строки к прежним, ещё не просмотренным.
-        let saved = board.note::<Vec<String>>(&key).and_then(|old| {
-            let mut all = old.unwrap_or_default();
-            all.extend(lines.iter().filter(|line| !all.contains(line)).cloned().collect::<Vec<_>>());
-            board.put(&key, &all)
-        });
-        if let Err(e) = saved {
-            self.say(&format!("принятое без человека не записано для ревью: {e:#}"));
+        // Не записанное ревью не увидит: ошибка останавливает слияние.
+        let mut all: Vec<(String, String)> = board.note(&key)?.unwrap_or_default();
+        for line in lines {
+            let record = (at.to_owned(), line.clone());
+            if !all.contains(&record) {
+                all.push(record);
+            }
         }
+        board.put(&key, &all)?;
+        Ok(())
     }
 
     fn look(&self, places: &[Place], range: Range) {
@@ -2408,8 +2410,8 @@ impl Real {
         let logs = self.board.checks(&name);
         let mut accepted = Vec::new();
         for is in &tasks {
-            let lines: Vec<String> = self.board.note(&ending::accepted_note(&is.id))?.unwrap_or_default();
-            accepted.extend(lines.iter().map(|line| format!("{}: {line}", is.id)));
+            let lines: Vec<(String, String)> = self.board.note(&ending::accepted_note(&is.id))?.unwrap_or_default();
+            accepted.extend(lines.into_iter().map(|(at, line)| (at, format!("{}: {line}", is.id))));
         }
         let stop = self.halt.clone();
         Ok(Ending { work, name, spec, tasks, risky, accepted, accept_changes, unseen, review, minutes, logs, stop })
@@ -2620,7 +2622,7 @@ impl Real {
                 }
                 // Влитое и просмотренное следующему ревью этой цели не показывают.
                 for is in &ending.tasks {
-                    self.board.put(&ending::accepted_note(&is.id), &Vec::<String>::new())?;
+                    self.board.put(&ending::accepted_note(&is.id), &Vec::<(String, String)>::new())?;
                 }
                 if let Err(e) = ending.tidy() {
                     self.say(None, &format!("ветка {} осталась: {e:#}", ending.work.into));

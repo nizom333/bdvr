@@ -270,6 +270,8 @@ impl Work {
                 {
                     (line, free) = (Some(words::hook_changed(path)), false);
                 }
+                // Такой скилл выполняет команду или берёт права без вопроса раньше, чем его увидит ревью.
+                free = free && !self.acts(tips, path)?;
                 if let Some(line) = line {
                     cut.push(Cut { line, settings: Some(path.clone()), free });
                 }
@@ -433,6 +435,23 @@ impl Work {
                 (Some("120000"), _, _) => return Ok(true),
                 (_, Some("blob"), Some(id)) if declares_hooks(&self.blob(id)?) => return Ok(true),
                 _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    /// Выполняет ли что-то сам скилл, файл которого изменён: смотрятся этот файл и `SKILL.md` его
+    /// папки, в задаче и в общей ветке.
+    fn acts(&self, tips: &Tips, path: &str) -> Result<bool> {
+        let folder: Vec<&str> = path.split('/').take(3).collect();
+        let main = format!("{}/SKILL.md", folder.join("/"));
+        for tip in [&tips.into, &tips.task] {
+            for file in [path, &main] {
+                let entry = self.entry(tip, file)?;
+                let id = entry_parts(&entry).filter(|(_, kind, _)| *kind == "blob").map(|(_, _, id)| id);
+                if id.map(|id| self.blob(id)).transpose()?.is_some_and(|body| runs_by_itself(&body)) {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -1334,6 +1353,17 @@ fn flow_skill(path: &str) -> bool {
 fn among_skills(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     parts.windows(2).any(|w| w[0] == ".claude" && ["agents", "commands", "skills"].contains(&w[1]))
+}
+
+fn entry_parts(entry: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = entry.split_whitespace();
+    Some((parts.next()?, parts.next()?, parts.next()?))
+}
+
+/// Команды, которые Claude Code выполняет при загрузке скилла (`!` перед кодом), и права из
+/// `allowed-tools` (https://code.claude.com/docs/en/skills).
+fn runs_by_itself(body: &str) -> bool {
+    body.contains("!`") || body.contains("```!") || body.to_lowercase().contains("allowed-tools")
 }
 
 /// Есть ли во frontmatter ключ `hooks`. YAML не разбирается: лишний вопрос человеку дешевле

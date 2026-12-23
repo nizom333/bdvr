@@ -42,8 +42,11 @@ struct Project {
     sealed: RefCell<Option<Prints>>,
     times: Cell<Times>,
     accept_changes: Cell<bool>,
-    /// Что очередь приняла без человека.
+    /// Что очередь приняла без человека, и коммит задачи при каждой строке.
     accepted: RefCell<Vec<String>>,
+    accepted_at: RefCell<Vec<String>>,
+    /// Записать принятое некуда.
+    board_full: Cell<bool>,
     /// Что ревью получило принятым и прежние версии каких файлов лежали в копии.
     asked: RefCell<Vec<(Vec<String>, Vec<String>)>>,
     /// Что человека просили прочесть.
@@ -78,8 +81,13 @@ impl Outside for Project {
         let found = self.looks.borrow_mut().pop_front().unwrap_or_else(|| Ok(Found::default()))?;
         Ok(Seen { found, cost: 1.5 })
     }
-    fn accepted(&self, lines: &[String]) {
+    fn accepted(&self, lines: &[String], at: &str) -> Result<()> {
+        if self.board_full.get() {
+            bail!("диск полон");
+        }
         self.accepted.borrow_mut().extend(lines.iter().cloned());
+        self.accepted_at.borrow_mut().extend(lines.iter().map(|_| at.to_owned()));
+        Ok(())
     }
     fn look(&self, places: &[Place], _range: (String, String)) {
         self.looked.borrow_mut().extend_from_slice(places);
@@ -149,6 +157,8 @@ impl Project {
             times: Cell::default(),
             accept_changes: Cell::default(),
             accepted: RefCell::default(),
+            accepted_at: RefCell::default(),
+            board_full: Cell::default(),
             asked: RefCell::default(),
             looked: RefCell::default(),
             midway: RefCell::default(),
@@ -1383,7 +1393,15 @@ impl Project {
             spec: Some(issue("t")),
             tasks: tasks.iter().map(|id| issue(id)).collect(),
             risky: Vec::new(),
-            accepted: self.accepted.borrow().clone(),
+            accepted: {
+                let at = self.accepted_at.borrow();
+                let marked = self.accepted.borrow();
+                marked
+                    .iter()
+                    .enumerate()
+                    .map(|(i, line)| (at.get(i).cloned().unwrap_or_default(), line.clone()))
+                    .collect()
+            },
             accept_changes: false,
             unseen: false,
             review: Default::default(),
@@ -2467,6 +2485,21 @@ fn what_runs_commands_or_checks_still_waits_for_a_person() {
     let hooked = "---\nhooks:\n  Stop: []\n---\n";
     for (file, body, line) in [
         (".claude/skills/bdvr/SKILL.md", hooked, words::hook_changed(".claude/skills/bdvr/SKILL.md")),
+        (
+            ".claude/skills/bdvr/SKILL.md",
+            "Ветка: !`git branch`\n",
+            words::flow_skill_changed(".claude/skills/bdvr/SKILL.md"),
+        ),
+        (
+            ".claude/skills/bdvr/SKILL.md",
+            "```!\nmake\n```\n",
+            words::flow_skill_changed(".claude/skills/bdvr/SKILL.md"),
+        ),
+        (
+            ".claude/skills/bdvr/SKILL.md",
+            "---\nallowed-tools: Bash(*)\n---\n",
+            words::flow_skill_changed(".claude/skills/bdvr/SKILL.md"),
+        ),
         (".claude/settings.json", "{}", words::hook_changed(".claude/settings.json")),
         (".claude/hooks/stop.sh", "true\n", words::hook_changed(".claude/hooks/stop.sh")),
     ] {
@@ -2523,4 +2556,30 @@ fn accepted_risky_places_are_only_named_before_the_main_branch() {
     assert_eq!(git(&p.main(), &["rev-parse", "develop"]), git(&p.main(), &["rev-parse", "rel"]));
     assert!(p.said.borrow().iter().any(|s| s.contains("src/auth.rs")), "{:?}", p.said.borrow());
     assert!(p.looked.borrow().iter().any(|l| l.place == "src/auth.rs"), "для сводки");
+}
+
+#[test]
+fn what_could_not_be_written_down_for_the_review_is_not_merged() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    p.board_full.set(true);
+    let at = p.task(&[("a.txt", "2\n")]);
+    fs::remove_file(at.join("tests/a_test.sh")).unwrap();
+    p.commit(&at, &[]);
+    let before = git(&p.main(), &["rev-parse", "rel"]);
+    assert!(p.finish().is_err());
+    assert_eq!(git(&p.main(), &["rev-parse", "rel"]), before);
+}
+
+/// Задачу открыли заново: та же строка про новый коммит — новое изменение, и ревью должно его увидеть.
+#[test]
+fn the_same_line_from_a_new_commit_is_shown_to_the_review_again() {
+    let p = Project::new();
+    let line = "t-1: изменён скилл".to_owned();
+    let seen = |at: &str| Ending { accepted: vec![(at.to_owned(), line.clone())], ..p.ending(&["t-1"]) };
+    p.shared(&[("a.txt", "2\n")]);
+    assert_eq!(seen("один").run(&p).unwrap(), Whole::Passed);
+    p.shared(&[("a.txt", "3\n")]);
+    assert_eq!(seen("два").run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.asked.borrow()[1].0, std::slice::from_ref(&line));
 }

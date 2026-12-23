@@ -70,7 +70,7 @@ pub struct Ending {
     /// Что в рискованных задачах прочесть человеку.
     pub risky: Vec<Place>,
     /// Что в задачах убрано и изменено без человека (`queue.accept_changes`): это проверяет ревью.
-    pub accepted: Vec<String>,
+    pub accepted: Vec<(String, String)>,
     /// `queue.accept_changes`: рискованные места только называются, слияние их не ждёт.
     pub accept_changes: bool,
     /// Человек велел обойтись без ревью.
@@ -131,7 +131,7 @@ impl Ending {
         }
         // Ревью выключили уже после приёма: сливать молча то, что никто не смотрел, нельзя.
         if self.unseen || !self.review.enabled {
-            let left = self.unchecked(&self.past());
+            let (_, left) = self.unchecked(&self.past());
             if !left.is_empty() {
                 out.say(&words::accepted_unseen(&left));
             }
@@ -296,8 +296,15 @@ impl Ending {
         }
     }
 
-    fn unchecked(&self, past: &Past) -> Vec<String> {
-        self.accepted.iter().filter(|line| !past.accepted.contains(*line)).cloned().collect()
+    /// Принятое, чего ревью ещё не видело: сами строки и под чем их запомнить. Коммит в отметке нужен
+    /// задаче, открытой заново: та же строка от неё — уже другое изменение.
+    fn unchecked(&self, past: &Past) -> (Vec<String>, Vec<String>) {
+        let new = self.accepted.iter().map(|(at, line)| (format!("{at} {line}"), line));
+        let (marks, mut lines): (Vec<_>, Vec<_>) =
+            new.filter(|(mark, _)| !past.accepted.contains(mark)).map(|(mark, line)| (mark, line.clone())).unzip();
+        lines.sort();
+        lines.dedup();
+        (marks, lines)
     }
 
     /// Всё сразу смотрят один раз, а потом — только то, что сделано после.
@@ -333,7 +340,7 @@ impl Ending {
             Some(_) => "ревью: только то, что изменилось после прошлого".to_owned(),
         });
         let since = Instant::now();
-        let accepted = self.unchecked(&past);
+        let (marks, accepted) = self.unchecked(&past);
         if !accepted.is_empty() {
             self.work.lay_before(tips, past.commit.as_deref(), &copy.join(review::BEFORE))?;
         }
@@ -346,7 +353,7 @@ impl Ending {
         let (ours, others): (Vec<_>, Vec<_>) = seen.found.findings.into_iter().partition(|f| f.ours);
         past.tasks.extend(tasks.iter().map(|t| t.id.clone()));
         past.commit = Some(tips.task.clone());
-        past.accepted.extend(accepted);
+        past.accepted.extend(marks);
         past.findings = ours.clone();
         past.rounds += 1;
         let last = past.rounds >= self.review.rounds && !ours.is_empty();

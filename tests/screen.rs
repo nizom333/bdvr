@@ -1,6 +1,6 @@
 //! Экран на готовом снимке: что видно и что делают клавиши.
 
-use bdvr::board::{Event, Run, Total};
+use bdvr::board::{Delay, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::forest::{Forest, Target};
@@ -10,6 +10,7 @@ use bdvr::pace::{Limits, Span, Window};
 use bdvr::prefs::saved;
 use bdvr::screen::{Action, Shot, Tab, Ui, draw};
 use bdvr::settings::{Layer, Origin, TABLE, Value, find, layer};
+use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -968,4 +969,61 @@ fn a_task_at_work_tells_how_long_it_goes_and_whether_the_agent_is_alive() {
     let woke = seen(&shot, &mut on("a"));
     assert!(woke.contains("Работает") && !woke.contains("олчит"), "{woke}");
     assert!(woke.contains("идёт 3 мин") && woke.contains("сон компьютера"), "{woke}");
+}
+
+/// c можно брать, но очередь начнёт её позже.
+fn delayed(why: Reason) -> Shot {
+    Shot { delays: vec![Delay { why, tasks: vec!["c".into()] }], ..shot() }
+}
+
+fn week() -> Reason {
+    let window = Window { span: Span::Week, model: None, used: 90.0, resets: t(60) };
+    Reason::WeekLimit { window, limit: 85, until: t(61) }
+}
+
+#[test]
+fn a_delayed_ready_task_says_why_and_till_when_instead_of_can_start() {
+    let until = t(60);
+    let window = Window { span: Span::Week, model: None, used: 100.0, resets: until };
+    let at = words::clock(until);
+    for (why, said) in [
+        (Reason::Spent { window: window.clone(), until }, format!("лимит потрачен: с {at}")),
+        (Reason::Pace { window, until }, format!("опережает темп: с {at}")),
+        (week(), format!("предел недели: сброс {at}")),
+        (Reason::Disk { free: 1, need: 2 }, "мало места на диске".to_owned()),
+        (Reason::Session { session: "x0".into() }, "занята сессией x0".to_owned()),
+    ] {
+        let (list, _) = halves(&seen(&delayed(why), &mut Ui::default()));
+        assert!(list.contains(&said) && !list.contains("готова к началу"), "{said}\n{list}");
+    }
+}
+
+#[test]
+fn a_delay_is_named_where_the_queue_explains_itself_with_the_count() {
+    let mut shot = delayed(week());
+    shot.delays[0].tasks.push("c2".into());
+    let text = seen_at(&shot, &mut Ui::default(), 80, 24);
+    let news = text.lines().find(|l| l.contains("Ждут 2")).unwrap_or_else(|| panic!("{text}"));
+    assert!(news.contains("предел недели 85%"), "{news}");
+    assert!(news.contains("bdvr config set queue.week_limit <N>, bdvr resume"), "{news}");
+    assert!(news.trim_end().ends_with('…'), "{news}");
+    assert!(text.contains("Задачи проекта") && text.contains("Задача c"), "список на месте: {text}");
+
+    let text = seen(&delayed(Reason::Disk { free: 1_000_000_000, need: 5_000_000_000 }), &mut Ui::default());
+    assert!(text.contains("Ждёт 1: на диске свободно 1.0 ГБ"), "{text}");
+
+    shot.queue.as_mut().unwrap().pause = Some(Pause::User);
+    let text = seen(&shot, &mut Ui::default());
+    assert!(text.contains("начатые доводит") && text.contains("Ждут 2"), "{text}");
+}
+
+#[test]
+fn without_a_driver_or_delays_nothing_is_said() {
+    let nobody = Shot { running: false, ..delayed(week()) };
+    let gone = Shot { queue: None, ..delayed(week()) };
+    for shot in [nobody, gone, shot()] {
+        let text = seen(&shot, &mut Ui::default());
+        assert!(!text.contains("предел недели") && !text.contains("Ждёт 1"), "{text}");
+        assert!(text.contains("готова к началу"), "{text}");
+    }
 }

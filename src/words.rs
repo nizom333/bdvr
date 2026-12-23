@@ -1418,15 +1418,45 @@ pub fn session_works(session: &str) -> String {
 
 /// Задержка одной строкой `bdvr status`: кто ждёт и почему.
 pub fn delay(delay: &Delay) -> String {
-    let why = match &delay.why {
+    let wait = if delay.tasks.len() == 1 { "ждёт" } else { "ждут" };
+    format!("{wait} {}: {}", delay.tasks.join(", "), delayed_why(&delay.why))
+}
+
+fn delayed_why(why: &Delayed) -> String {
+    match why {
         Delayed::Spent { window, until } => limit_holds(&window.name(), SPENT_HOW, *until),
         Delayed::Pace { window, until } => limit_holds(&window.name(), PACE_HOW, *until),
         Delayed::WeekLimit { window, limit, .. } => week_limit(&window.name(), window.used, *limit, window.resets),
         Delayed::Disk { free, need } => cramped(*free, *need),
         Delayed::Session { session } => session_works(session),
+    }
+}
+
+/// Задержка на месте «готова к началу» в списке экрана: там строка около 30 знаков.
+pub fn delayed_task(why: &Delayed) -> String {
+    match why {
+        Delayed::Spent { until, .. } => format!("лимит потрачен: с {}", clock(*until)),
+        Delayed::Pace { until, .. } => format!("опережает темп: с {}", clock(*until)),
+        Delayed::WeekLimit { window, .. } => format!("предел недели: сброс {}", clock(window.resets)),
+        Delayed::Disk { .. } => "мало места на диске".into(),
+        Delayed::Session { session } => format!("занята сессией {session}"),
+    }
+}
+
+/// Задержка в строке экрана о том, почему очередь стоит. У предела недели команда стоит раньше
+/// названия окна и срока: на 80 колонках обрезается конец.
+pub fn delayed_news(delay: &Delay) -> String {
+    let count = delay.tasks.len();
+    let wait = if count % 10 == 1 && count % 100 != 11 { "Ждёт" } else { "Ждут" };
+    let why = match &delay.why {
+        Delayed::WeekLimit { window, limit, .. } => format!(
+            "предел недели {limit}% · bdvr config set queue.week_limit <N>, bdvr resume · лимит «{}», сброс {}",
+            window.name(),
+            clock(window.resets)
+        ),
+        why => delayed_why(why),
     };
-    let wait = if delay.tasks.len() == 1 { "ждёт" } else { "ждут" };
-    format!("{wait} {}: {why}", delay.tasks.join(", "))
+    format!("{wait} {count}: {why}")
 }
 
 /// Недельный лимит дошёл до предела человека: сколько, где предел, когда сброс и как поднять.

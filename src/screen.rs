@@ -17,7 +17,7 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, Wrap};
 
-use crate::board::{Event, Run};
+use crate::board::{Delay, Event, Reason, Run};
 use crate::claude::Agent;
 use crate::engine::{Parked, Pause, Queue, State, Why};
 use crate::forest::{Forest, Hold, Set, Target};
@@ -70,6 +70,8 @@ pub struct Shot {
     pub running: bool,
     /// Очередь идёт на прежней версии программы.
     pub outdated: bool,
+    /// Какие готовые задачи очередь начнёт позже и почему: с доски, не свой расчёт.
+    pub delays: Vec<Delay>,
     /// `None` — задачи ещё не прочитаны.
     pub forest: Option<Forest>,
     pub agents: Vec<Agent>,
@@ -170,6 +172,11 @@ impl Shot {
         self.forest.as_ref()?.get(id)
     }
 
+    /// Запись о задержках переживает процесс очереди: верить ей можно, пока очередь ведут.
+    fn delays(&self) -> &[Delay] {
+        if self.running && self.queue.is_some() { &self.delays } else { &[] }
+    }
+
     fn title(&self, id: &str) -> &str {
         self.issue(id).map(|x| x.title.as_str()).unwrap_or_default()
     }
@@ -219,11 +226,15 @@ impl Shot {
         let rows = |f| list::rows(f, self.queue.as_ref(), &self.agents, view);
         let mut rows = self.forest.as_ref().map(rows).unwrap_or_default();
         for row in &mut rows {
-            if let list::Row::Task { id, words: said, .. } = row
-                && said == words::AGENT_WORKS
+            let list::Row::Task { id, words: said, .. } = row else { continue };
+            if said == words::AGENT_WORKS
                 && let Some(quiet) = self.silent(id)
             {
                 *said = words::silent(quiet);
+            } else if said == words::CAN_START
+                && let Some(delay) = self.delays().iter().find(|d| d.tasks.contains(id))
+            {
+                *said = words::delayed_task(&delay.why);
             }
         }
         rows
@@ -1263,6 +1274,12 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, row:
     // Очереди уже нет: чем она закончилась сегодня.
     let ended = || shot.events.iter().rfind(|e| e.issue.is_none() && e.at >= shot.today);
     let stands = stands.or_else(|| ended().filter(|_| shot.queue.is_none()).map(|e| capital(&e.text)));
+    // Предел недели первым: только его человек может поднять.
+    let mut delays: Vec<&Delay> = shot.delays().iter().collect();
+    delays.sort_by_key(|d| !matches!(d.why, Reason::WeekLimit { .. }));
+    let delays = delays.into_iter().map(words::delayed_news);
+    let said: Vec<String> = stands.into_iter().chain(delays).collect();
+    let stands = (!said.is_empty()).then(|| said.join(" · "));
     // Причина остановки важнее: по ней человек знает, чего от него ждут.
     let stands = match stands {
         Some(why) if shot.outdated => Some(format!("{why} · {}", words::OUTDATED_MARK)),
@@ -1270,7 +1287,7 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, row:
         why => why,
     };
     let news_text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).or(stands);
-    let text = cut(&news_text.unwrap_or_default(), usize::from(news.width).saturating_sub(2));
+    let text = cut_words(&news_text.unwrap_or_default(), usize::from(news.width).saturating_sub(2));
     f.render_widget(Line::from(format!(" {text}")).fg(WARN), news);
 
     // Только то, что сейчас сработает; для задачи человека — что делать ему.

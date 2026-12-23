@@ -23,6 +23,7 @@ pub mod environ;
 pub mod finish;
 pub mod flaky;
 pub mod forest;
+pub mod gate;
 pub mod group;
 pub mod guard;
 pub mod handoff;

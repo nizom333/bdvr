@@ -60,6 +60,11 @@ pub fn sessions(all: &Overview) -> String {
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
+pub const CHECKS: &str = "агент закончил: проверяю и вливаю";
+/// Проверка проекта, начатая вместе с проверкой безопасности.
+pub const CHECKS_EARLY: &str = "проверяю работу, не дожидаясь проверки безопасности: волью после неё";
+pub const CHECK_OUTDATED: &str = "агент изменил работу во время проверки: её результат отброшен";
+pub const CHECK_DROPPED: &str = "проверка остановлена, ничего не влито";
 pub const DOLT_RAISED: &str = "сервер базы Dolt был остановлен — поднял его";
 
 pub fn dolt_down(line: &str) -> String {

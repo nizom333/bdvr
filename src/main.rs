@@ -2857,7 +2857,7 @@ impl Real {
 
     /// Куски больших файлов задачи: вне рабочей копии, чтобы не попали в коммит.
     fn excerpts(&self, issue: &str) -> PathBuf {
-        self.board.dir().join("excerpts").join(format!("{issue}.md"))
+        self.board.dir().join("excerpts").join(format!("{}.md", rules::task_branch(issue)))
     }
 
     /// Файлы, которые уйдут с первым сообщением.

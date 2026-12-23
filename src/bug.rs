@@ -96,6 +96,7 @@ fn secret(line: &str) -> bool {
     let lower = line.to_lowercase();
     assigned(&lower)
         || in_url(line)
+        || webhook(&lower)
         || line.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=.:/".contains(c))).any(random)
 }
 
@@ -170,23 +171,43 @@ fn in_url(line: &str) -> bool {
     })
 }
 
-/// Случайный ключ: сам по себе, частью пути или со «/» внутри.
-fn random(word: &str) -> bool {
-    let whole = |piece: &str| base64(piece.trim_end_matches('.'));
-    word.split('/').any(|part| token(part) || base64(part)) || word.split(['=', ':']).any(whole)
+/// Адрес, по которому пишут без пароля: он сам и есть секрет.
+fn webhook(lower: &str) -> bool {
+    ["hooks.slack.com/services/", "discord.com/api/webhooks/", "discordapp.com/api/webhooks/"]
+        .iter()
+        .any(|at| lower.contains(at))
 }
 
-/// Случайная строка base64. Со «/» — от длины секрета AWS, а длиннее — не с «/» в начале: это путь.
-fn base64(word: &str) -> bool {
-    let has = |f: fn(&u8) -> bool| word.bytes().any(|b| f(&b));
-    let long = match word.contains('/') {
-        true => word.len() == 40 || word.len() > 40 && !word.starts_with('/'),
+/// Нет длинных слов из строчных букв: в путях и именах они есть, в случайной строке почти не бывает.
+fn wordless(word: &str) -> bool {
+    word.split(|c: char| !c.is_ascii_lowercase()).all(|run| run.len() < 6)
+}
+
+/// Случайный ключ: сам по себе, частью пути или со «/» внутри.
+fn random(word: &str) -> bool {
+    // «=» в конце — добивка base64, а не присваивание: с ней строка бывает короче.
+    let padded = word.ends_with('=');
+    let whole = |piece: &str| base64(piece.trim_end_matches('.'), padded);
+    word.split('/').any(|part| token(part) || base64(part, false) || urlsafe(part)) || word.split(['=', ':']).any(whole)
+}
+
+/// Случайная строка base64. Со «/» — от длины секрета AWS; с «/» в начале это путь, если в нём есть слова.
+fn base64(word: &str, padded: bool) -> bool {
+    let long = match word.contains('/') && !padded && !word.contains('+') {
+        true => word.len() >= 40 && (!word.starts_with('/') || wordless(word)),
         false => word.len() >= 32,
     };
-    long && !word.contains(['.', ':', '_', '-'])
-        && has(u8::is_ascii_uppercase)
-        && has(u8::is_ascii_lowercase)
-        && has(u8::is_ascii_digit)
+    long && !word.contains(['.', ':', '_', '-']) && mixed(word)
+}
+
+/// То же с «-» и «_». Так пишут и имена тестов, поэтому здесь слов быть не должно.
+fn urlsafe(word: &str) -> bool {
+    word.len() >= 32 && word.contains(['-', '_']) && !word.contains(['.', ':', '=']) && mixed(word) && wordless(word)
+}
+
+fn mixed(word: &str) -> bool {
+    let has = |f: fn(&u8) -> bool| word.bytes().any(|b| f(&b));
+    has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase) && has(u8::is_ascii_digit)
 }
 
 /// Слово, похожее на ключ само по себе: известная приставка или длинная случайная строка.
@@ -197,6 +218,8 @@ fn token(word: &str) -> bool {
     let known = word.len() >= 16 && PREFIXES.iter().any(|p| word.starts_with(p));
     let aws = word.len() == 20 && word.starts_with("AKIA");
     let telegram = word
+        .strip_prefix("bot")
+        .unwrap_or(word)
         .split_once(':')
         .is_some_and(|(id, key)| id.len() >= 8 && id.bytes().all(|b| b.is_ascii_digit()) && key.len() >= 30);
     known || aws || telegram

@@ -166,3 +166,24 @@ fn random_keys_inside_paths_and_broken_urls_are_cut() {
         assert_eq!(bug::redact(line), line);
     }
 }
+
+#[test]
+fn bot_webhook_and_urlsafe_keys_are_cut() {
+    let secret = [
+        "POST https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage",
+        "https://hooks.slack.com/services/T00000000/B00000000/abcdefgh",
+        "https://discord.com/api/webhooks/1234567890/abcdefgh",
+        "GET /v1/reset/Ab3-dEf6h_Ij9kLm2nOp5qRs8-tUv1wXy4z",
+        "got /Ab3dEf6hIj9kLm2nOp5qRs/tUv1wXy4zAb3dEf6hIj back",
+        "got Ab3dEf6hIj9kLm2n/Op5qRs8tUv1wXy4z+Ab3d= back",
+    ];
+    for line in secret {
+        assert_eq!(bug::redact(line), HIDDEN, "{line}");
+    }
+    for line in [
+        "--- FAIL: TestCheckout_WithEmptyCart_Returns400Error",
+        "at /home/User2/Projects/ShopApp/handlers/PaymentHandler",
+    ] {
+        assert_eq!(bug::redact(line), line);
+    }
+}

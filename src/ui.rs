@@ -18,7 +18,6 @@ use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::settings::{self, Value};
 use bdvr::tab;
-use bdvr::tree;
 use bdvr::{accept, bd, config, proc, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -81,7 +80,7 @@ fn heard<T>(shot: &Shared, what: &'static str, answer: Result<T>) -> Option<T> {
     }
 }
 
-/// Откуда дереву брать цену задач и их проверки.
+/// Откуда списку брать цену задач и их проверки.
 struct Tasks {
     board: Board,
     checks: std::path::PathBuf,
@@ -104,7 +103,7 @@ fn watch_world(shot: Shared, claude: Claude, tasks: Tasks) {
         let (mut agents_at, mut tasks_at) = (None::<Instant>, None::<Instant>);
         let mut queue = None;
         loop {
-            // Комментарии — только у задачи, которую смотрят в дереве, и сразу, как её выбрали.
+            // Комментарии — только у задачи, которую смотрят в списке, и сразу, как её выбрали.
             let looking = see(&shot).looking.clone();
             let have = see(&shot).comments.as_ref().map(|(id, _)| id.clone());
             if let Some(id) = looking.filter(|id| have.as_ref() != Some(id) || tasks_at.is_none()) {
@@ -224,6 +223,7 @@ impl App {
 
     fn serve(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         loop {
+            self.look();
             terminal.draw(|f| screen::draw(f, &see(&self.shot), &mut self.ui))?;
             if !event::poll(FRAME)? {
                 continue;
@@ -240,7 +240,6 @@ impl App {
                 continue;
             }
             let act = self.ui.press(key, &see(&self.shot));
-            self.look();
             match act {
                 None => {}
                 Some(Action::Quit) => return Ok(()),
@@ -301,12 +300,7 @@ impl App {
     /// Сообщает потоку задач, чьи комментарии нужны.
     fn look(&self) {
         let mut s = see(&self.shot);
-        let picked = (self.ui.tab == Tab::Tasks)
-            .then(|| s.forest.as_ref().map(|f| tree::rows(f, &self.ui.tree)))
-            .flatten()
-            .and_then(|nodes| self.ui.looking(&nodes).map(|i| nodes[i].id.clone()))
-            // У строки группы комментариев нет.
-            .filter(|id| tree::group_of(id).is_none());
+        let picked = (self.ui.tab == Tab::Tasks).then(|| self.ui.looking(&s)).flatten();
         s.looking = picked;
     }
 

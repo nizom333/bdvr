@@ -55,6 +55,5 @@ pub mod summary;
 pub mod tab;
 pub mod theme;
 pub mod tidy;
-pub mod tree;
 pub mod words;
 pub mod work;

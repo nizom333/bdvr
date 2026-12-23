@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
-use bdvr::forest::{Forest, Target};
+use bdvr::forest::{Forest, Hold, Target};
 use bdvr::list::{self, Fold, Row};
 use bdvr::model::Issue;
 use jiff::Timestamp;
@@ -278,4 +278,102 @@ fn five_tasks_need_no_more_line_and_all_done_is_one_line() {
     let rows = seen(&forest(all), None, &[], &fold);
     assert_eq!(rows.len(), 8, "{rows:#?}");
     assert_eq!(rows[6..], ["▾ Спека p-2: 0/0/1", "  ▸ сделано 1"]);
+}
+
+fn view(change: impl FnOnce(&mut Fold)) -> Fold {
+    let mut view = Fold::default();
+    change(&mut view);
+    view
+}
+
+fn named(mut x: Value, title: &str) -> Value {
+    x["title"] = title.into();
+    x
+}
+
+/// Спека с готовой и ждущей задачей, целиком закрытая спека и отложенная.
+fn filtered() -> Forest {
+    let mut later = epic("p-3", "");
+    later["status"] = "deferred".into();
+    let mut old = epic("p-2", "");
+    old["status"] = "closed".into();
+    forest(vec![
+        epic("p-1", ""),
+        task("p-1.1", "p-1", "closed"),
+        task("p-1.2", "p-1", "open"),
+        after(named(task("p-1.3", "p-1", "open"), "Экран оплаты"), &["p-1.2"]),
+        old,
+        task("p-2.1", "p-2", "closed"),
+        later,
+        task("p-3.1", "p-3", "open"),
+    ])
+}
+
+#[test]
+fn closed_tasks_and_specs_show_up_when_asked() {
+    let f = filtered();
+    let usual = seen(&f, None, &[], &Fold::default());
+    assert!(usual.contains(&"  ▸ сделано 1".to_owned()) && !usual.iter().any(|r| r.contains("p-2")), "{usual:?}");
+    let all = seen(&f, None, &[], &view(|v| v.closed = true));
+    assert_eq!(all[1..3], ["  ▾ сделано 1", "  p-1.1 — сделана"]);
+    assert!(all.contains(&"▸ Спека p-2: 0/0/1".to_owned()), "{all:?}");
+}
+
+#[test]
+fn a_search_shows_what_it_found_with_its_spec() {
+    let f = filtered();
+    let found = |find: &str| seen(&f, None, &[], &view(|v| v.find = find.into()));
+    assert_eq!(found("ЭКРАН"), ["▾ Спека p-1: 0/1/0", "  p-1.3 — ждёт «Задача p-1.2»"]);
+    assert_eq!(ids(&found("спека p-1")), ["p-1.2", "p-1.3"], "по названию спеки — все её задачи");
+    assert_eq!(found("нет такой"), [""; 0]);
+}
+
+#[test]
+fn only_ready_leaves_what_the_queue_takes_now() {
+    let rows = seen(&filtered(), None, &[], &view(|v| v.ready = true));
+    assert_eq!(rows, ["▾ Спека p-1: 1/0/0", "  p-1.2 — готова к началу"]);
+}
+
+#[test]
+fn groups_gather_tasks_from_different_specs_and_the_rest_goes_last() {
+    let labeled = |mut x: Value, labels: &[&str]| {
+        x["labels"] = json!(labels);
+        x
+    };
+    let f = forest(vec![
+        epic("p-1", ""),
+        labeled(task("p-1.1", "p-1", "open"), &["group:rel"]),
+        task("p-1.2", "p-1", "open"),
+        epic("p-2", ""),
+        labeled(task("p-2.1", "p-2", "open"), &["group:rel", "group:ui"]),
+        labeled(task("p-2.2", "p-2", "closed"), &["group:old"]),
+    ]);
+    let groups = |closed: bool| {
+        let open = ["group:rel", "group:ui", "group:"].map(|g| (g.to_owned(), true)).into();
+        seen(&f, None, &[], &view(|v| (v.groups, v.closed, v.specs) = (true, closed, open)))
+    };
+    let heads = |rows: &[String]| rows.iter().filter(|r| !r.starts_with(' ')).cloned().collect::<Vec<_>>();
+    assert_eq!(heads(&groups(false)), ["▾ rel: 2/0/0", "▾ ui: 1/0/0", "▾ Без группы: 1/0/0"]);
+    assert_eq!(ids(&groups(false)), ["p-1.1", "p-2.1", "p-2.1", "p-1.2"], "с двумя метками — в обеих");
+    assert_eq!(heads(&groups(true))[0], "▸ old: 0/0/1", "с закрытыми видна и сделанная группа");
+}
+
+#[test]
+fn the_chosen_task_is_not_folded_away() {
+    let f = filtered();
+    let kept = |id: &str| seen(&f, None, &[], &view(|v| v.keep = Some(id.into())));
+    assert_eq!(kept("p-1.1")[1..3], ["  ▸ сделано 1", "  p-1.1 — сделана"]);
+    assert!(kept("p-2.1").contains(&"  p-2.1 — сделана".to_owned()), "и в скрытой целиком спеке");
+}
+
+#[test]
+fn tells_why_the_queue_does_not_take_a_task() {
+    let f = filtered();
+    assert_eq!(f.hold("p-1.2"), None);
+    assert_eq!(f.hold("p-1.3"), Some(Hold::Waits("p-1.2".into())));
+    assert_eq!(f.hold("p-3.1"), Some(Hold::Deferred(Some("p-3".into()))));
+    assert_eq!(f.hold("p-1"), Some(Hold::Container));
+    assert_eq!(f.hold("p-1.1"), Some(Hold::Closed));
+    assert_eq!(bdvr::words::hold(&f.hold("p-3.1").unwrap()), "лежит в отложенном p-3");
+    assert_eq!(f.blocks("p-1.2"), ["p-1.3"]);
 }

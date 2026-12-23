@@ -675,8 +675,9 @@ impl Engine {
         self.queue.jobs.retain(|j| j.session.is_some() || j.stopped);
         let stuck: Vec<_> =
             self.queue.parked.iter().filter(|p| !p.why.waits() && !p.why.consent()).map(|p| p.issue.clone()).collect();
+        // Застрявшие не бывают `Limit` (см. `returns`), поэтому аккаунт тут не важен.
         for issue in stuck {
-            self.retry(&issue);
+            self.retry(&issue, &HashSet::new());
         }
         self.queue.stuck.clear();
         self.seen.clear();
@@ -700,7 +701,8 @@ impl Engine {
     }
 
     /// Человек возвращает отложенную задачу. `false` — она не отложена или ждёт ответа.
-    pub fn retry(&mut self, issue: &str) -> bool {
+    /// `away` — сессии на чужом аккаунте: их лимит не лимит очереди.
+    pub fn retry(&mut self, issue: &str, away: &HashSet<String>) -> bool {
         if !self.takes_retry(issue) {
             return false;
         }
@@ -708,7 +710,9 @@ impl Engine {
         let Some(p) = q.parked.iter_mut().find(|p| p.issue == issue) else { return false };
         match p.why {
             Why::Question { .. } | Why::Dialog => return false,
-            Why::Limit { .. } => q.limit = None,
+            // Лимит очереди держит задачи своего аккаунта; снимать его ради чужой сессии нельзя.
+            Why::Limit { .. } if !p.session.as_ref().is_some_and(|s| away.contains(s)) => q.limit = None,
+            Why::Limit { .. } => {}
             Why::NoCriteria => {
                 q.bare.insert(issue.to_owned());
             }

@@ -287,7 +287,7 @@ fn question_gives_the_place_to_the_next_task() {
     assert_eq!(e.step(&view(&f, now, 1)), launch("b"));
     e.launched("b", "qb".into(), now);
     assert_eq!(why(&e, "a"), Some(&Why::Question { text: "синий?".into() }));
-    assert!(!e.retry("a"), "ей нужен ответ, а не ещё одна попытка");
+    assert!(!e.retry("a", &HashSet::new()), "ей нужен ответ, а не ещё одна попытка");
 
     // Ответ ждёт места, а не новой задачи.
     assert!(e.answered("a", Words::Answer("да".into())) && !e.answered("a", Words::Hint));
@@ -416,6 +416,27 @@ fn own_limit_does_not_hold_a_session_of_another_account() {
     e.launched("a", "qa".into(), until);
     assert_eq!(step(&mut e, &away(view(&f, until + QUIET, 2))), Decision::Wait, "свою держит свой лимит");
     assert_eq!(jobs(&e), ["a"]);
+}
+
+/// Возврат задачи прежнего аккаунта не снимает лимит своего: он держит задачи на нём.
+#[test]
+fn returning_a_session_of_another_account_keeps_own_limit() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress"), ("b", "in_progress")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 2));
+    let (soon, late) = (t(3600), t(100_000));
+    let pulses = HashMap::from([
+        ("qa".to_owned(), pulse(t(100), Some((HaltKind::Limit, Some(soon))), 0)),
+        ("qb".to_owned(), pulse(t(100), Some((HaltKind::Limit, Some(late))), 0)),
+    ]);
+    let away = |v| View { away: HashSet::from(["qa".into()]), ..v };
+    step(&mut e, &away(View { pulses, ..view(&f, t(100) + QUIET, 2) }));
+    let own = late + SignedDuration::from_mins(1);
+    assert_eq!(e.queue().limit, Some(own), "свой лимит записан в очередь");
+    assert!(e.retry("a", &HashSet::from(["qa".into()])));
+    assert_eq!(e.queue().limit, Some(own), "возврат чужой задачи лимит своего не снимает");
+    assert!(e.retry("b", &HashSet::from(["qa".into()])));
+    assert_eq!(e.queue().limit, None, "свою задачу вернули: лимит снят");
 }
 
 /// Задача a на чужом аккаунте, задачу b свой лимит отложил на сутки с лишним.
@@ -618,7 +639,7 @@ fn expensive_task_is_parked_until_the_user_allows_as_much_again() {
     assert_eq!(why(&e, "a"), Some(&dear(41)));
     e.resume();
     assert_eq!(why(&e, "a"), Some(&dear(41)), "новый потолок — только своим словом");
-    assert!(e.retry("a") && pause(&e).is_none());
+    assert!(e.retry("a", &HashSet::new()) && pause(&e).is_none());
     e.sessions(busy(&[]), t(90));
     assert_eq!(step(&mut e, &view(&f, t(90), 1)), wake("a", Words::GoOn));
     e.launched("a", "qa".into(), t(90));
@@ -643,7 +664,7 @@ fn tokens_of_all_sessions_of_a_task_have_their_own_limit() {
     assert_eq!(why(&e, "a"), Some(&spent(21_000_000)));
     assert!(words::trouble(why(&e, "a").unwrap()).contains("потрачено 21,0 млн токенов, больше потолка"));
     // Разрешили ещё столько же, и очередь помнит это после перезапуска.
-    assert!(e.retry("a"));
+    assert!(e.retry("a", &HashSet::new()));
     let mut e = Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap());
     e.sessions(busy(&[]), t(90));
     assert_eq!(step(&mut e, &at(15_000_000, 6_000_000)), wake("a", Words::GoOn));
@@ -688,7 +709,7 @@ fn ready_work_is_merged_over_the_limit_but_a_returned_one_waits_for_a_person() {
     e.sessions(state("qa", State::Done), t(100));
     step(&mut e, &v);
     assert!(matches!(why(&e, "a"), Some(Why::Cost { by_tokens: true, .. })), "побудка стоила бы ещё");
-    assert!(e.retry("a"));
+    assert!(e.retry("a", &HashSet::new()));
     assert_eq!(step(&mut e, &v), wake("a", Words::Fix(flaw)), "сказать, что не так, не забыли");
 }
 
@@ -699,7 +720,7 @@ fn a_task_over_the_limit_in_the_former_queue_is_not_started_again() {
     let v = || View { past: past.clone(), ..view(&f, t(0), 1) };
     assert_eq!(step(&mut e, &v()), Decision::Wait);
     assert!(matches!(why(&e, "a"), Some(Why::Cost { by_tokens: true, .. })));
-    assert!(e.retry("a"));
+    assert!(e.retry("a", &HashSet::new()));
     assert_eq!(step(&mut e, &v()), launch("a"));
 }
 
@@ -1603,7 +1624,7 @@ fn retried_task_forgets_the_last_error_and_a_restart_does_not() {
     e.checked("a", Err(failed("нет скидки")));
     step(&mut e, &v);
     assert_eq!(why(&e, "a"), stopped(failed("нет скидки"), true).as_ref());
-    assert!(e.retry("a"));
+    assert!(e.retry("a", &HashSet::new()));
     assert!(e.queue().failed.is_empty());
 }
 
@@ -1628,7 +1649,7 @@ fn person_decides_what_the_agent_may_not() {
     e.resume();
     assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
     // Согласие — не новая работа агента: ту же работу проверяют ещё раз.
-    assert!(e.retry("a"));
+    assert!(e.retry("a", &HashSet::new()));
     step(&mut e, &v);
     let at = t(100) + LAUNCH_GRACE;
     e.sessions(state("qa", State::Done), at);
@@ -1702,7 +1723,7 @@ fn touched_checks_are_accepted_only_by_retry() {
     step(&mut e, &v);
     e.resume();
     assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
-    assert!(e.retry("a") && why(&e, "a") == Some(&Why::Recheck));
+    assert!(e.retry("a", &HashSet::new()) && why(&e, "a") == Some(&Why::Recheck));
     assert_eq!(e.queue().agreed["a"], ["проверки abc"]);
 }
 
@@ -1715,7 +1736,7 @@ fn changed_hooks_are_accepted_only_by_retry() {
     step(&mut e, &v);
     e.resume();
     assert!(why(&e, "a").is_some_and(Why::consent), "«дальше» всей очереди — не согласие");
-    assert!(e.retry("a") && why(&e, "a") == Some(&Why::Recheck));
+    assert!(e.retry("a", &HashSet::new()) && why(&e, "a") == Some(&Why::Recheck));
     assert_eq!(e.queue().agreed["a"], ["git abc"]);
 }
 
@@ -2026,7 +2047,7 @@ fn startable_are_only_those_the_queue_would_begin_right_now() {
     let strained = View { hold: true, ..view(&f, t(0), 1) };
     assert_eq!(e.startable(&strained), ["c"]);
     (0..2).for_each(|_| assert_eq!(step(&mut e, &strained), Decision::Wait));
-    assert!(e.retry("a"));
+    assert!(e.retry("a", &HashSet::new()));
     assert_eq!(e.startable(&strained), ["c"]);
     assert_eq!(step(&mut e, &strained), launch("a"));
 }
@@ -2062,7 +2083,7 @@ fn criteria_or_a_person_bring_the_task_back() {
     // «Дальше» всей очереди — не согласие делать задачу вслепую.
     e.resume();
     assert_eq!(why(&e, "a"), Some(&Why::NoCriteria));
-    assert!(e.retry("a"));
+    assert!(e.retry("a", &HashSet::new()));
     assert_eq!(step(&mut e, &v), launch("a"));
     e.launched("a", "qa".into(), t(1));
     // Критерии дописали без всякой команды.
@@ -2076,7 +2097,7 @@ fn a_task_allowed_without_criteria_is_not_asked_about_again() {
     let (mut e, f) = (engine(), unclear(&["a"]));
     let v = view(&f, t(0), 1);
     step(&mut e, &v);
-    assert!(e.retry("a"));
+    assert!(e.retry("a", &HashSet::new()));
     assert_eq!(step(&mut e, &v), launch("a"));
     // Ответ на запуск потерян: задача снова ждёт очереди.
     let mut e = Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap());

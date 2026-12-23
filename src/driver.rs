@@ -642,7 +642,8 @@ impl Eyes {
                 Demand::Stop => return Ok(true),
                 Demand::Retry { issue } => {
                     let why = engine.queue().parked(&issue).map(|p| p.why.clone());
-                    let why = why.filter(|_| engine.retry(&issue));
+                    let away = world.away();
+                    let why = why.filter(|_| engine.retry(&issue, &away));
                     world.say(Some(&issue), why.as_ref().map_or("вернуть нечего", words::retried));
                 }
                 Demand::Check { issue } => {

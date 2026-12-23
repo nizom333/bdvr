@@ -1423,6 +1423,10 @@ impl World for Real {
         brief(d)
     }
 
+    fn every(&self, d: SignedDuration) -> SignedDuration {
+        if cfg!(debug_assertions) { d / 10 } else { d }
+    }
+
     fn tasks(&mut self) -> Result<Vec<Issue>> {
         let tasks = bd::list(&self.claude.project)?;
         // Метки оценки теперь в списке, а человек мог их и снять.

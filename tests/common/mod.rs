@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,17 @@ pub fn script(name: &str, body: &str) -> PathBuf {
         fs::rename(&tmp, &path).unwrap();
     }
     path
+}
+
+/// Папка самого git. `/usr/bin/git` в macOS — обёртка Xcode: с ней вызов вдвое дольше, 16 мс против 8, а тест очереди
+/// зовёт git до пятисот раз [замер 24.12.2026].
+fn git_home() -> &'static Path {
+    static HOME: LazyLock<PathBuf> = LazyLock::new(|| {
+        let out = Command::new("/usr/bin/git").arg("--exec-path").output();
+        let said = out.map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_owned()).unwrap_or_default();
+        if said.is_empty() { "/usr/bin".into() } else { said.into() }
+    });
+    &HOME
 }
 
 /// bd отдаёт tasks.json, закрывает задачи и запоминает, что в него писали. claude --bg коммитит файл в рабочей копии
@@ -366,7 +378,7 @@ impl Stand {
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
-        let path = format!("{}:/usr/bin:/bin:/usr/sbin", self.root.join("bin").display());
+        let path = format!("{}:{}:/usr/bin:/bin:/usr/sbin", self.root.join("bin").display(), git_home().display());
         let mut c = Command::new(env!("CARGO_BIN_EXE_bdvr"));
         c.args(args)
             .current_dir(self.root.join("project"))

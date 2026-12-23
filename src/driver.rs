@@ -61,6 +61,11 @@ pub trait World {
     fn brief(&self, d: SignedDuration) -> SignedDuration {
         d
     }
+    /// Как часто перечитывать список. Тестам настоящей программы ждать незачем и здесь: в них всё
+    /// отвечает сразу.
+    fn every(&self, d: SignedDuration) -> SignedDuration {
+        d
+    }
     fn tasks(&mut self) -> Result<Vec<Issue>>;
     /// Поднять остановленный сервер базы Dolt.
     fn start_dolt(&mut self) -> Result<()>;
@@ -591,13 +596,13 @@ impl Eyes {
     /// Перечитывает устаревшее; `true` — список сессий новый.
     fn refresh(&mut self, world: &mut impl World, queue: &Queue) -> bool {
         let now = world.now();
-        if now.duration_since(self.tasks_at) >= world.brief(TASKS_EVERY) {
+        if now.duration_since(self.tasks_at) >= world.every(TASKS_EVERY) {
             self.read_tasks(world);
         }
         if queue.pause.is_none() && now.duration_since(self.limits_at) >= LIMITS_EVERY {
             self.read_limits(world);
         }
-        let stale = now.duration_since(self.agents_at) >= world.brief(SESSIONS_EVERY);
+        let stale = now.duration_since(self.agents_at) >= world.every(SESSIONS_EVERY);
         if stale {
             self.read_agents(world);
             self.read_pulses(world, queue);

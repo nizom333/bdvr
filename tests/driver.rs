@@ -373,7 +373,7 @@ impl World for Fake {
     fn uptime(&self) -> Duration {
         Duration::from_secs(u64::try_from(self.secs() - self.slept.as_secs()).unwrap())
     }
-    fn brief(&self, d: SignedDuration) -> SignedDuration {
+    fn every(&self, d: SignedDuration) -> SignedDuration {
         self.poll.filter(|_| d == SignedDuration::from_secs(5)).map_or(d, SignedDuration::from_secs)
     }
     fn sleep(&mut self, d: Duration) {

@@ -2305,6 +2305,24 @@ fn a_relative_hooks_folder_is_counted_from_the_root_of_the_repository() {
 }
 
 #[test]
+fn a_repository_led_elsewhere_shows_in_the_prints() {
+    if own_home("a_repository_led_elsewhere_shows_in_the_prints").is_none() {
+        return;
+    }
+    let p = Project::new();
+    let before = bdvr::work::git_prints(&p.main()).unwrap();
+    git(p.dir.path(), &["init", "-q", "other"]);
+    let other = p.dir.path().join("other/.git");
+    fs::create_dir_all(other.join("hooks")).unwrap();
+    fs::write(other.join("hooks/post-merge"), "#!/bin/sh\n").unwrap();
+    // Хуки и настройки git теперь берёт из чужой папки. Поэтому, где лежит репозиторий, спрашивают каждый
+    // раз: запомненный ответ сверял бы прежнюю папку, в которой ничего не изменилось.
+    fs::write(p.main().join(".git/commondir"), other.to_str().unwrap()).unwrap();
+    let after = bdvr::work::git_prints(&p.main()).unwrap();
+    assert!(accept::differ(&before, &after).contains(&".git/hooks/post-merge".to_owned()), "{after:?}");
+}
+
+#[test]
 fn hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task() {
     if own_home("hooks_under_git_merged_by_the_queue_are_not_blamed_on_another_task").is_none() {
         return;

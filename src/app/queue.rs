@@ -261,9 +261,12 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
         Ok(gone) => world.say(None, &words::removed(gone)),
         Err(e) => world.say(None, &format!("законченные сессии не убраны из списка Claude: {e:#}")),
     }
-    // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу.
-    for signal in [SIGINT, SIGTERM, SIGHUP] {
+    // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу. У закрытого терминала
+    // второй — не просьба: zsh шлёт свой следом за системным, в ту же миллисекунду [проба 24.12.2026].
+    for signal in [SIGINT, SIGTERM] {
         signal_hook::flag::register_conditional_shutdown(signal, INTERRUPTED.into(), Arc::clone(&world.signal))?;
+    }
+    for signal in [SIGINT, SIGTERM, SIGHUP] {
         signal_hook::flag::register(signal, Arc::clone(&world.signal))?;
     }
     let opt = Options {
@@ -1252,9 +1255,11 @@ impl Real {
         ["briefs", "excerpts"].map(|dir| self.board.dir().join(dir).join(&name))
     }
 
-    /// Что о задаче уже известно.
-    fn brief(&self, is: &Issue, forest: &Forest) -> Result<String> {
-        let comments = bd::comments(&self.claude.project, &is.id)?;
+    /// Что о задаче уже известно. Сама задача — тоже из `forest`: очередь, запуская её вслед за
+    /// предыдущей, держит прочитанное до записки «Done in …».
+    fn brief(&self, issue: &str, forest: &Forest) -> Result<String> {
+        let is = forest.get(issue).context("задачи нет в списке bd")?;
+        let comments = bd::comments(&self.claude.project, issue)?;
         let copy = self.work.as_ref().filter(|w| w.dir(&is.id).exists());
         let left = copy.map(|w| w.left(&is.id)).transpose()?;
         Ok(brief::text(forest, is, &comments, left.as_ref()))
@@ -1312,7 +1317,7 @@ impl Real {
             lines.iter().for_each(|line| self.say(Some(&is.id), line));
         }
         digest::titled(&self.board, &is.id, &is.title)?;
-        let known = || bd::list(&self.claude.project).and_then(|all| self.brief(is, &Forest::new(all)));
+        let known = || bd::list(&self.claude.project).and_then(|all| self.brief(&is.id, &Forest::new(all)));
         // Без справки сессия прочтёт задачу сама: останавливать её из-за этого незачем.
         let brief = light::own_skill(&self.prompt).map(|_| known()).transpose().unwrap_or_else(|e| {
             self.say(Some(&is.id), &words::no_brief(&format!("{e:#}")));
@@ -1374,7 +1379,11 @@ impl Real {
         };
         let plan = self.picks.plan(self.asked(), Level::of(is));
         let [model, effort, advisor] = [plan.model, plan.effort, plan.advisor].map(Option::flatten);
-        let brief = light::own_skill(&self.prompt).map(|_| self.brief(is, forest)).transpose()?;
+        let brief = light::own_skill(&self.prompt).map(|_| self.brief(&is.id, forest)).transpose();
+        let brief = brief.unwrap_or_else(|e| {
+            println!("{}", words::no_brief(&format!("{e:#}")));
+            None
+        });
         let size = brief.as_ref().map(String::len);
         let Opening { prompt, attached, .. } = self.opening(is, brief);
         let cmd = self.claude.launch_cmd(is, &prompt, &self.rule, model, effort, advisor)?;

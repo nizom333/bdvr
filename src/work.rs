@@ -286,8 +286,8 @@ impl Work {
 
     /// Что в ветке задачи уже сделано. Слияния общей ветки не в счёт: их делает очередь.
     pub fn left(&self, issue: &str) -> Result<Left> {
-        let tips = self.tips(issue)?;
-        let own = format!("{}..{}", tips.into, tips.task);
+        // Очередь ещё не начата, а копия осталась от прежней: общая ветка начнётся от `source`.
+        let own = format!("{}..{}", self.source()?, self.commit(&rules::task_branch(issue))?);
         let commits = self.git(&self.project, &["log", "--oneline", "--no-decorate", "--no-merges", &own])?;
         Ok(Left { commits: commits.trim_end().to_owned(), changes: self.dirty(&self.dir(issue))? })
     }

@@ -153,7 +153,9 @@ fn cwds(pids: &[u32]) -> HashMap<u32, PathBuf> {
     for line in printed(&mut lsof).lines() {
         match line.split_at_checked(1) {
             Some(("p", number)) => pid = number.parse().ok(),
-            Some(("n", at)) => found.extend(pid.map(|pid| (pid, PathBuf::from(at)))),
+            // Редкие знаки lsof экранирует [проба 24.12.2026: U+200D, мягкий перенос, обратная черта]: такой папки
+            // нет, и сервер живого проекта сочли бы осиротевшим.
+            Some(("n", at)) if !at.contains('\\') => found.extend(pid.map(|pid| (pid, PathBuf::from(at)))),
             _ => {}
         }
     }

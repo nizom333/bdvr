@@ -23,6 +23,7 @@ fn everything_the_session_would_ask_for_is_in_one_text() {
         issue_type: "bug".into(),
         labels: vec!["complexity:simple".into()],
         parent: "shop-1".into(),
+        design: "Скидка — свойство строки чека.".into(),
         acceptance_criteria: "- [ ] скидка не больше цены".into(),
         notes: "Done in shop-3 (Цены): отрицательная цена".into(),
         ..task("shop-2", "Скидка", "## What to build\nСчитать скидку.")
@@ -43,13 +44,14 @@ fn everything_the_session_would_ask_for_is_in_one_text() {
     let order = [
         "# Task shop-2: Скидка\nbug, P2, complexity:simple",
         "Считать скидку.",
+        "## Design\nСкидка — свойство строки чека.",
         "## Acceptance criteria\n- [ ] скидка не больше цены",
         "## Notes\nDone in shop-3",
         "# Comments, oldest first\n\nDECISION: округляем вниз\n\n---\n\nPROBLEM: git ждал замок\n",
         "# Epic shop-1: Корзина",
         "Цель эпика.\n\n## Acceptance criteria\nЧек сходится.",
         "# Tasks that wait for this one\n\n- shop-4: Следующая",
-        "No commits of its own and no uncommitted changes: you are the first.",
+        "# Branch of the task\n\nNo commits of its own and no uncommitted changes.",
     ];
     assert!(order.map(at).is_sorted(), "{text}");
     assert!(!text.contains("shop-5"), "закрытая уже никого не ждёт: {text}");
@@ -60,7 +62,8 @@ fn what_is_absent_is_said_or_left_out() {
     let alone = task("shop-2", "Скидка", "Считать.");
     let text = brief::text(&Forest::new(vec![alone.clone()]), &alone, &[" ".to_owned()], None);
     assert!(text.contains("# Comments: none"), "пустой комментарий — не комментарий: {text}");
-    for no in ["# Epic", "wait for this one", "# Branch", "Acceptance", "Notes"] {
+    assert!(text.contains("# Branch of the task: none of its own"), "{text}");
+    for no in ["# Epic", "wait for this one", "Design", "Acceptance", "Notes"] {
         assert!(!text.contains(no), "{no}: {text}");
     }
 }
@@ -76,7 +79,7 @@ fn work_of_an_earlier_session_is_named() {
     assert!(both.contains("newest first:\n1a2b3c4 shop-2: скидка\nUncommitted:\n M src/cart.rs"), "{both}");
     let dirty = begun("", "?? new.rs");
     assert!(dirty.contains("newest first:\nnone\nUncommitted:\n?? new.rs"), "{dirty}");
-    assert!(!both.contains("you are the first") && !dirty.contains("you are the first"));
+    assert!(!both.contains("No commits of its own") && !dirty.contains("No commits of its own"));
 }
 
 #[test]

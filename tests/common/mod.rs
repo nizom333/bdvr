@@ -30,11 +30,13 @@ pub fn script(name: &str, body: &str) -> PathBuf {
     let mut h = DefaultHasher::new();
     body.hash(&mut h);
     let path = shared().join(format!("{name}-{:016x}", h.finish()));
-    if !path.exists() {
+    // Подделку портит запись через ссылку из стенда, и сразу всем рабочим копиям: так 24.12.2026 дважды упал полный
+    // прогон эпика. Поэтому испорченная заменяется, а своя закрыта от записи.
+    if fs::read(&path).ok().as_deref() != Some(body.as_bytes()) {
         // Готовый файл появляется под своим именем целиком: соседний прогон не увидит его недописанным.
         let tmp = path.with_extension(format!("{}-{:?}", std::process::id(), thread::current().id()));
         fs::write(&tmp, body).unwrap();
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o555)).unwrap();
         fs::rename(&tmp, &path).unwrap();
     }
     path
@@ -57,7 +59,11 @@ case "$1" in create) echo "$*" >> "$STAND/written"
   [ "$1" = update ] && { id=$2; was=; for a; do case "$was" in
     --status) now=$a;;
     --add-label) sed -i.bak "/\"id\":\"$id\"/s/\"labels\":\[/&\"$a\",/" "$STAND/tasks.json";;
-    --remove-label) sed -i.bak "/\"id\":\"$id\"/s/\"$a\",//" "$STAND/tasks.json";; esac; was=$a; done; }
+    --remove-label) sed -i.bak "/\"id\":\"$id\"/s/\"$a\",//" "$STAND/tasks.json";;
+    # Записка — без знаков, которые нужны JSON и sed; вторая встаёт перед первой: поле в задаче одно.
+    --append-notes) a=$(printf %s "$a" | tr '\n/&"\\' '     ')
+      grep -q "\"id\":\"$id\".*\"notes\":\"" "$STAND/tasks.json" && at='"notes":"' new='"notes":"'"$a " || at='"title"' new="\"notes\":\"$a\",\"title\""
+      sed -i.bak "/\"id\":\"$id\"/s/$at/$new/" "$STAND/tasks.json";; esac; was=$a; done; }
   [ -n "$now" ] && sed -i.bak "s/\"id\":\"$2\",\"status\":\"[a-z]*\"/\"id\":\"$2\",\"status\":\"$now\"/" "$STAND/tasks.json"
   [ "$1" = label ] && case "$2" in remove) for e in ",\"$4\"" "\"$4\"," "\"$4\""; do sed -i.bak "/\"id\":\"$3\"/s/$e//" "$STAND/tasks.json"; done;; *) sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json";; esac; exit 0;;
 close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2; exit 1; }
@@ -193,7 +199,7 @@ first=$(printf '%s\n' "$last" | head -1); id=${first##* }; sid=s$id
 case "$last" in *"An earlier session worked on this task"*) sid=r$id;; esac
 # Справка и куски живут, пока задача в работе: тесту остаётся копия.
 printf '%s\n' "$last" | grep -oE '@"[^"]*/(briefs|excerpts)/[^"]*"' | while read -r told; do
-  told=${told#@\"}; told=${told%\"}; cp "$told" "$STAND/handed-$(basename "$(dirname "$told")")"
+  told=${told#@\"}; told=${told%\"}; cp "$told" "$STAND/handed-$(basename "$(dirname "$told")")-$sid"
 done
 ready='\nREADY'
 if [ "$2" = --resume ]; then sid=$(basename "$3" -full); id=${sid#?}; fi

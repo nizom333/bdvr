@@ -51,6 +51,8 @@ pub struct Issue {
     pub title: String,
     pub description: String,
     #[serde(deserialize_with = "or_default")]
+    pub design: String,
+    #[serde(deserialize_with = "or_default")]
     pub acceptance_criteria: String,
     #[serde(deserialize_with = "or_default")]
     pub notes: String,

@@ -8,9 +8,11 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bdvr::clean::Clean;
 use bdvr::dolt::{self, Lost};
 use bdvr::proc::alive;
 use bdvr::work::Work;
+use jiff::Timestamp;
 
 /// Процесс с рабочей папкой `dir`; убивается в конце теста, кто бы ни упал.
 struct Server(u32);
@@ -177,4 +179,34 @@ fn a_server_is_not_lost_while_anything_is_unclear() {
     for server in [&emptied, &unplugged, &own, &other] {
         assert!(alive(server.0));
     }
+}
+
+/// Редкие знаки `lsof` пишет не как есть: такой папки не нашлось бы, хотя проект жив.
+#[test]
+fn a_live_project_with_a_rare_name_keeps_its_server() {
+    let (dir, ..) = places();
+    let names = ["семья\u{1f468}\u{200d}\u{1f469}", "обратная\\черта", "мягкий\u{ad}перенос"];
+    let servers = names.map(|name| start(&dir.path().join(name).join(".beads/dolt"), "dolt", "'exit 0'"));
+    assert_eq!(lost(&dir), []);
+    drop(servers);
+}
+
+#[test]
+fn clean_stops_what_is_lost_and_names_what_stays() {
+    let (dir, project, copy) = places();
+    let other = project.join(".claude/worktrees/t-2");
+    let easy = start(&copy.join(".beads/dolt"), "dolt", "'exit 0'");
+    let stubborn = start(&other.join(".beads/dolt"), "dolt", "''");
+    for gone in [&copy, &other] {
+        fs::remove_dir_all(gone).unwrap();
+    }
+    let work = Work { project: project.clone(), into: String::new(), base: None, agreed: None };
+    let root = dir.path().join("доски");
+    let clean = Clean { work, root, log_days: 30, now: Timestamp::now(), servers: lost(&dir) };
+    let found = clean.scan(&[]).unwrap();
+    let said = RefCell::new(Vec::new());
+    let done = clean.remove(&found.items, &[], &|t| said.borrow_mut().push(t.to_owned())).unwrap();
+    let named = |line: &str, server: &Server| line.contains(&format!("процесс {} ", server.0));
+    assert!(done.count == 1 && named(&said.borrow()[0], &easy) && !alive(easy.0), "{done:?} {said:?}");
+    assert!(done.kept.len() == 1 && named(&done.kept[0], &stubborn) && alive(stubborn.0), "{done:?}");
 }

@@ -31,7 +31,7 @@ pub fn text(forest: &Forest, is: &Issue, comments: &[String], left: Option<&Left
     if !waiting.is_empty() {
         parts.push(format!("# Tasks that wait for this one\n\n{}", waiting.join("\n")));
     }
-    parts.extend(left.map(branch));
+    parts.push(left.map_or_else(|| "# Branch of the task: none of its own".to_owned(), branch));
     parts.join("\n\n") + "\n"
 }
 
@@ -48,9 +48,13 @@ fn whole(kind: &str, is: &Issue, notes: &str) -> String {
     let about = [is.issue_type.clone(), format!("P{}", is.priority)].into_iter().chain(is.labels.iter().cloned());
     let about: Vec<String> = about.filter(|x| !x.is_empty()).collect();
     let mut out = format!("# {kind} {}: {}\n{}", is.id, is.title.trim(), about.join(", "));
-    for (title, text) in
-        [("", &*is.description), ("## Acceptance criteria\n", &*is.acceptance_criteria), ("## Notes\n", notes)]
-    {
+    let parts = [
+        ("", &*is.description),
+        ("## Design\n", &*is.design),
+        ("## Acceptance criteria\n", &*is.acceptance_criteria),
+        ("## Notes\n", notes),
+    ];
+    for (title, text) in parts {
         if !text.trim().is_empty() {
             out.push_str(&format!("\n\n{title}{}", text.trim()));
         }
@@ -76,8 +80,7 @@ fn last(epic: &Issue) -> String {
 
 fn branch(left: &Left) -> String {
     if left.commits.is_empty() && left.changes.is_empty() {
-        return "# Branch of the task\n\nNo commits of its own and no uncommitted changes: you are the first."
-            .to_owned();
+        return "# Branch of the task\n\nNo commits of its own and no uncommitted changes.".to_owned();
     }
     let or_none = |text: &str| if text.is_empty() { "none".to_owned() } else { text.to_owned() };
     format!(

@@ -152,6 +152,9 @@ fn runs_the_group_to_the_end() {
         written.contains("update shop-2 --append-notes Done in shop-1 (Схема). Files: shop-1.txt\n"),
         "следующей задаче — где лежит сделанное: {written}"
     );
+    // Её запускают тем же шагом, что закрыл первую: справка берёт задачу уже с запиской.
+    let brief = fs::read_to_string(s.root.join("handed-briefs-sshop-2")).unwrap();
+    assert!(brief.contains("## Notes\nDone in shop-1 (Схема)."), "{brief}");
     assert_eq!(written.matches("--append-notes").count(), 1, "у shop-2 нет ни ждущих, ни эпика: {written}");
     assert!(calls[0].join(" ").contains("--model haiku"), "первая запущена сразу по новой оценке: {:?}", calls[0]);
     assert!(text(&s.run(&["status"])).contains("очереди нет"));
@@ -1004,7 +1007,17 @@ fn stop_does_not_wait_for_a_merge_nobody_allowed() {
 
 #[test]
 fn killed_queue_finishes_its_check_and_stays() {
-    let s = Stand::new("term_mid_check");
+    ends_after_its_check("term_mid_check", &["-TERM"]);
+}
+
+/// zsh на закрытие терминала шлёт свой сигнал вслед за системным: это не просьба выйти сразу.
+#[test]
+fn a_queue_whose_terminal_was_closed_finishes_its_check() {
+    ends_after_its_check("hup_mid_check", &["-HUP", "-HUP"]);
+}
+
+fn ends_after_its_check(name: &str, signals: &[&str]) {
+    let s = Stand::new(name);
     let dir = s.root.join("project/.bdv");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("check"), "sleep 3\n").unwrap();
@@ -1012,7 +1025,9 @@ fn killed_queue_finishes_its_check_and_stays() {
     s.git(&["commit", "-qm", "проверка"]);
     let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
     s.until(&["log"], "проверяю и вливаю");
-    Command::new("kill").args(["-TERM", &queue.id().to_string()]).status().unwrap();
+    for signal in signals {
+        Command::new("kill").arg(signal).arg(queue.id().to_string()).status().unwrap();
+    }
     assert_eq!(queue.wait().unwrap().code(), Some(130));
     let log = text(&s.run(&["log"]));
     assert!(log.contains("жду конца проверки shop-1") && log.contains("shop-1: влита"), "{log}");
@@ -1555,6 +1570,8 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     assert_eq!(bad.status.code(), Some(1));
     assert!(text(&bad).contains("changed: expected a list of strings"), "{}", text(&bad));
     assert!(!text(&s.run(&["log", "shop-1"])).contains("Агент в конце: ## Changed"));
+    // Подделка пишет слова сессии временем на секунду вперёд, а отчёт старше последних слов не в счёт.
+    thread::sleep(Duration::from_secs(1));
     let saved = report(good);
     assert_eq!(saved.status.code(), Some(0), "{}", text(&saved));
     s.file("agents.json", "[]");
@@ -1711,12 +1728,12 @@ fn files_named_in_the_task_come_with_the_first_message() {
     let at = calls.split("@\"").find_map(|c| c.split_once("excerpts/shop-1.md\"")).map(|c| c.0).unwrap();
     assert!(!at.contains("worktrees/shop-1") && calls.contains(&format!("@\"{at}briefs/shop-1.md\"")), "{calls}");
     let handed = |name: &str| fs::read_to_string(s.root.join(name)).unwrap();
-    let excerpts = handed("handed-excerpts");
+    let excerpts = handed("handed-excerpts-sshop-1");
     assert!(excerpts.contains("4002\t    kumkvat();") && !calls.contains("kumkvat"), "{excerpts}\n{calls}");
     // Справка — тоже, и о ветке в ней сказано по уже готовой копии.
-    let brief = handed("handed-briefs");
+    let brief = handed("handed-briefs-sshop-1");
     assert!(brief.contains("# Epic shop-5: Витрина") && brief.contains("цель: арбузы"), "{brief}");
-    assert!(brief.contains("you are the first") && !calls.contains("арбузы"), "{brief}\n{calls}");
+    assert!(brief.contains("No commits of its own") && !calls.contains("арбузы"), "{brief}\n{calls}");
     for name in ["briefs", "excerpts"] {
         assert!(!Path::new(&format!("{at}{name}/shop-1.md")).exists(), "после задачи {name} не нужны");
     }

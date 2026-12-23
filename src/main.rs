@@ -1127,7 +1127,7 @@ fn clean_cmd(root: &Path, home: &Path, project: &Path, yes: bool) -> Result<()> 
     let clean = Clean { work, root: root.to_owned(), log_days, now: Timestamp::now() };
     let found = clean.scan(&bd::list(project)?)?;
     if clean.work.base.is_none() {
-        println!("{}", words::clean_no_base(named.as_deref()));
+        println!("{}", plain(&words::clean_no_base(named.as_deref())));
     }
     let kept = if yes {
         let done = clean.remove(&found.items, &bd::list(project)?, &|line| println!("{}", plain(line)))?;

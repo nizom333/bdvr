@@ -111,11 +111,11 @@ pub trait World {
     /// Свободное место в байтах там, где создаётся рабочая копия задачи; `None` — копии не будет
     /// или узнать не вышло.
     fn free_space(&mut self) -> Option<u64>;
-    /// Не давать компьютеру уснуть — или больше не мешать.
     /// Файл программы, которая ведёт очередь, заменили.
     fn replaced(&self) -> bool {
         false
     }
+    /// Не давать компьютеру уснуть — или больше не мешать.
     fn keep_awake(&mut self, on: bool);
     /// Процесс просят закончиться: Ctrl+C, kill, закрытый терминал.
     fn interrupted(&self) -> bool {
@@ -1025,7 +1025,6 @@ impl Eyes {
     }
 }
 
-/// Говорит, что работу вернули сессии и почему.
 /// Поднимает сервер базы и читает задачи, пока не остынет предохранитель bd. Ошибка — почему
 /// не вышло.
 fn raise(world: &mut impl World) -> Result<Vec<Issue>> {
@@ -1043,6 +1042,7 @@ fn raise(world: &mut impl World) -> Result<Vec<Issue>> {
     }
 }
 
+/// Говорит, что работу вернули сессии и почему.
 fn tell_returned(world: &mut impl World, issue: &str, words: &Words) {
     match words {
         Words::Fix(flaw) => world.say(Some(issue), &format!("{}{}", words::RETURNED, words::flaw(flaw))),

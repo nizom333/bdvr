@@ -43,6 +43,8 @@ fmt: ## Поправить формат
 	@cargo fmt
 
 install: ## Собрать и поставить bdvr в $(PREFIX)/bin
+	@# Рабочая копия задачи — связанное дерево git (git worktree): у него git-dir не совпадает с общим.
+	@if [ "$$(git rev-parse --git-dir 2>/dev/null)" != "$$(git rev-parse --git-common-dir 2>/dev/null)" ]; then echo "make install не ставит программу из рабочей копии задачи: ставит ведущая сессия или человек после слияния. Проверить можно сборкой: cargo build --offline, запуск target/debug/bdvr"; exit 1; fi
 	@mkdir -p target
 	@cargo install --path . --offline --locked --root $(PREFIX) > target/install.log 2>&1 \
 		|| { echo "провал, лог: target/install.log"; grep -n -E "^error" target/install.log | head -n 10; exit 1; }

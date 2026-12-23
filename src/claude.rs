@@ -245,7 +245,7 @@ impl Claude {
         // Без этого `bd` в рабочей копии поднимает там свой пустой сервер базы.
         env.insert(BEADS_DIR.into(), self.project.join(".beads").display().to_string());
         if light::own_skill(prompt).is_some() {
-            env.insert(light::NO_GIT_RULES.0.into(), light::NO_GIT_RULES.1.into());
+            env.extend([light::NO_GIT_RULES, light::LONGEST_COMMAND].map(|(name, value)| (name.into(), value.into())));
         }
         if effort.is_some() && std::env::var_os(EFFORT_VAR).is_some() {
             env.insert(EFFORT_VAR.into(), String::new());
@@ -599,6 +599,26 @@ mod tests {
     fn name_is_one_short_line() {
         assert_eq!(session_name("shop-1", "Оплата\n\u{1b}картой"), "shop-1 Оплата картой");
         assert_eq!(session_name("shop-1", &"я".repeat(80)).chars().count(), 7 + TITLE);
+    }
+
+    #[test]
+    fn a_command_of_our_session_ends_before_the_cache_expires() {
+        let claude = Claude {
+            account: Some("/nowhere/account".into()),
+            home: "/nowhere".into(),
+            project: "/nowhere/project".into(),
+            in_place: false,
+            marks: None,
+        };
+        let is = Issue { id: "shop-1".into(), title: "Оплата".into(), ..Issue::default() };
+        let longest = |prompt: &str| {
+            let cmd = claude.launch_cmd(&is, prompt, "rule", None, None, None).unwrap();
+            let at = cmd.args.iter().position(|a| a == "--settings").unwrap();
+            let settings: Value = serde_json::from_str(&cmd.args[at + 1]).unwrap();
+            settings["env"]["BASH_MAX_TIMEOUT_MS"].clone()
+        };
+        assert_eq!(longest("/bdvr-implement shop-1"), "250000");
+        assert_eq!(longest("/nobody shop-1"), Value::Null, "чужая команда может ждать дольше");
     }
 
     #[test]

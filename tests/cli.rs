@@ -522,6 +522,42 @@ fn epic_is_closed_after_the_full_run() {
     assert!(!s.git(&["branch"]).contains("integration"), "ветка спецификации убрана");
 }
 
+/// `session.tests: later`: правило сессий меняется, а задаче об упавшем прогоне тесты разрешены.
+#[test]
+fn tests_for_later_change_the_rule_and_the_repair_of_the_full_run_still_runs_them() {
+    let s = Stand::new("tests_later");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("final"), "[ -e shop-7.txt ] || exit 7\n").unwrap();
+    fs::write(dir.join("config.json"), r#"{"session":{"tests":"later"}}"#).unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    s.file("looked", ""); // ревью дефектов не найдёт
+    let group = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(group.contains("session.tests: later здесь не действует"), "{group}");
+    assert!(group.contains("run the test files that cover the code you changed"), "{group}");
+
+    let epic = r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#;
+    s.file("tasks.json", &epic.replace(r#""title":"Схема""#, r#""title":"Схема","issue_type":"bug""#));
+    let bug = text(&s.run(&["run", "--epic", "shop-5", "--dry-run"]));
+    assert!(bug.contains("This task runs tests"), "баг повторяют тестом: {bug}");
+    s.file("tasks.json", epic);
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let line = "тесты не запускались: прогон в конце эпика";
+    assert!(text(&out).contains(&format!("shop-6: {line}")), "{}", text(&out));
+    assert!(!text(&out).contains(&format!("shop-7: {line}")), "эта их запускала: {}", text(&out));
+    let calls = s.calls();
+    let of = |id: &str| {
+        let call = calls.iter().find(|c| c.iter().any(|a| a.contains(&format!("/bdvr-implement {id}"))));
+        call.unwrap_or_else(|| panic!("нет запуска {id}: {calls:?}")).join("\n")
+    };
+    let (first, repair) = (of("shop-6"), of("shop-7"));
+    assert!(first.contains("write them, but do not run any") && !first.contains("This task runs tests"), "{first}");
+    assert!(repair.contains("This task runs tests"), "{repair}");
+}
+
 /// Цель очереди — одна задача: она и есть «эпик», и влитая закрытой остаётся до конца.
 #[test]
 fn a_single_task_target_is_not_reopened_for_the_full_run() {

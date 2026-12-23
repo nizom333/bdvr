@@ -279,6 +279,8 @@ pub struct Finish {
     /// `queue.accept_changes`, и ревью всей работы будет: убранные тесты и скиллы очереди человека
     /// не ждут.
     pub accept_changes: bool,
+    /// Сессии запретили запускать тесты (`session.tests: later`): об этом говорит лента.
+    pub tests_later: bool,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
     /// Хуки и настройки git, с которыми согласился человек (`work::git_prints`), одни на проект.
@@ -305,6 +307,11 @@ impl Finish {
         let early = ahead.map_or(Ok(None), |a| self.still(work, a, stirred, out))?;
         self.merge(work, early, out)?;
         out.close(&self.issue)?;
+        if self.tests_later {
+            let tip = work.tip()?;
+            let has = |file| work.find(&tip, file).map(|found| found.is_some());
+            out.say(&words::tests_later(has(SCRIPT)? || has(CHECK)?));
+        }
         forget(&self.logs);
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
         match out.undock(&work.dir(&self.issue)) {

@@ -23,7 +23,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         .map(|name| format!("review.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
-    let session = ["compact", "mcp", "keep_plugins"].map(|name| format!("session.{name}"));
+    let session = ["compact", "mcp", "keep_plugins", "tests"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "open"].map(|name| format!("ui.{name}"));
     let own = "pause answer open retry check drop search closed ready groups group start defer copy";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
@@ -366,6 +366,9 @@ fn session_keys_take_only_offered_values() {
     let compact = settings::find("session.compact").unwrap();
     assert_eq!(compact.options(), ["150000", "200000", "300000", "auto"]);
     assert!(compact.parse("100000").is_err() && compact.parse("off").is_err());
+    let tests = settings::find("session.tests").unwrap();
+    assert_eq!((tests.options(), tests.default.text()), (vec!["part", "later"], Some("part")));
+    assert!(tests.parse("never").is_err());
     let keep = settings::find("session.keep_plugins").unwrap();
     for bad in ["", " , ", "a b", "-x,--bare"] {
         assert!(keep.parse(bad).is_err(), "{bad:?}");

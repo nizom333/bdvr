@@ -12,8 +12,9 @@ use crate::bug;
 use crate::check;
 use crate::digest::{Digest, State};
 use crate::dolt::{self, Lost};
+use crate::ending::SCRIPT;
 use crate::engine::{Parked, Pause, Why, Words};
-use crate::finish::Flaw;
+use crate::finish::{CHECK as PROJECT_CHECK, Flaw};
 use crate::flaky;
 use crate::forest::{Hold, Target};
 use crate::journal::{Paid, Spend};
@@ -222,6 +223,19 @@ pub fn base_busy(base: &str) -> String {
 }
 
 pub const REVIEW_OFF: &str = "ревью: выключено настройкой";
+
+/// Лента: сессия писала тесты, но не запускала. `end` — есть ли чем проверить эпик целиком.
+pub fn tests_later(end: bool) -> String {
+    if end {
+        "тесты не запускались: прогон в конце эпика".into()
+    } else {
+        format!(
+            "тесты не запускались, и прогона в конце эпика не будет: в общей ветке нет ни {SCRIPT}, ни {PROJECT_CHECK}"
+        )
+    }
+}
+
+pub const TESTS_NOW: &str = "session.tests: later здесь не действует: прогон в конце есть только у эпика с общей веткой, и тесты запускают сессии";
 
 /// Строка `run --dry-run`: будет ли ревью в конце спецификации или группы и какое.
 pub fn review_plan(rules: &Rules, unseen: bool, no_branch: bool) -> String {
@@ -2647,6 +2661,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "session.compact" => "на скольких токенах сессия сжимает контекст; auto — решает Claude Code",
         "session.mcp" => "давать сессии MCP-серверы из .mcp.json проекта; их описания идут в каждый запрос",
         "session.keep_plugins" => "плагины, которые остаются в сессии сверх security-guidance, через запятую",
+        "session.tests" => "part — сессия гоняет тесты своей части; later — пишет, а запускает их прогон в конце эпика",
         "models.simple" => "модель простой задачи",
         "models.medium" => "модель средней задачи",
         "models.hard" => "модель сложной задачи",
@@ -2726,6 +2741,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "session.compact" => "Потолок контекста",
         "session.mcp" => "MCP-серверы проекта",
         "session.keep_plugins" => "Оставить плагины",
+        "session.tests" => "Тесты в сессиях",
         "models.simple" | "effort.simple" | "advisor.simple" => "Простая задача",
         "models.medium" | "effort.medium" | "advisor.medium" => "Средняя задача",
         "models.hard" | "effort.hard" | "advisor.hard" => "Сложная задача",

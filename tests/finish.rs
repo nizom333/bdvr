@@ -271,6 +271,7 @@ impl Project {
             logs: self.dir.path().join("logs"),
             agreed: agreed.to_vec(),
             accept_changes: self.accept_changes.get(),
+            tests_later: false,
             sealed: self.sealed.borrow().clone(),
             git: self.git_sealed.borrow().clone(),
             times: self.times.get(),
@@ -916,6 +917,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         logs: p.dir.path().join("logs"),
         agreed: Vec::new(),
         accept_changes: false,
+        tests_later: false,
         sealed: None,
         git: None,
         times: Times::default(),
@@ -2824,6 +2826,37 @@ fn a_project_in_a_subfolder_is_guarded_by_its_own_paths() {
     git(&at, &["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", &entry]);
     git(&at, &["commit", "-qm", "работа"]);
     assert!(touched());
+}
+
+/// `session.tests: later`: проверки при слиянии те же, а лента говорит, чего сессия не запускала.
+#[test]
+fn work_with_tests_for_later_is_checked_as_usual_and_the_log_says_so() {
+    let told = |p: &Project| {
+        p.said.borrow().iter().filter(|s| s.contains("тесты не запускались")).cloned().collect::<Vec<_>>()
+    };
+    let later = |p: &Project| Finish { tests_later: true, ..p.job(&[], Gate::default()) }.run(None, p);
+
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "grep -q 2 a.txt\n")]);
+    p.accept("discount", "grep -q 3 a.txt || exit 1\n");
+    let at = p.task(&[("a.txt", "1\n0\n")]);
+    assert!(matches!(later(&p), Err(Flaw::Check { .. })), "проверка проекта идёт");
+    p.commit(&at, &[("a.txt", "2\n")]);
+    assert!(matches!(later(&p), Err(Flaw::Accept { .. })), "приёмка идёт");
+    assert_eq!(told(&p), Vec::<String>::new(), "работа ещё не влита");
+    p.commit(&at, &[("a.txt", "23\n")]);
+    assert_eq!(later(&p), Ok(()));
+    assert_eq!(told(&p), ["тесты не запускались: прогон в конце эпика"]);
+
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(later(&p), Ok(()));
+    assert!(told(&p)[0].contains("прогона в конце эпика не будет"), "обещать нечего: {:?}", told(&p));
+
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(told(&p), Vec::<String>::new());
 }
 
 /// Убранный тест и скилл очереди `queue.accept_changes` пропускает, а хуки и настройки — нет.

@@ -1,6 +1,7 @@
 //! С чем запускается очередь и что `resume` берёт из настроек заново.
 
 use bdvr::engine::Patience;
+use bdvr::forest::Target;
 use bdvr::how::How;
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
 
@@ -181,11 +182,17 @@ fn resume_takes_the_new_word_about_accepting_changes() {
 
 #[test]
 fn the_session_settings_go_with_the_queue_and_resume_reads_them_again() {
-    let set = r#"{"session":{"compact":"300000","mcp":true,"keep_plugins":"figma,lsp"}}"#;
+    let set = r#"{"session":{"compact":"300000","mcp":true,"keep_plugins":"figma,lsp","tests":"later"}}"#;
     let mut how = How::new(flags(&[]), file(set));
     assert_eq!((how.session.compact.as_str(), how.session.mcp), ("300000", true));
     assert_eq!(how.session.keep_plugins, ["figma", "lsp"]);
+    // Только там, где эпик потом проверят целиком.
+    let epic = Target::Epic("shop-5".into());
+    assert!(how.tests_later(&epic) && !how.tests_later(&Target::Group("rel".into())));
+    how.no_branch = true;
+    assert!(!how.tests_later(&epic));
     let said = how.revise(None, &[]);
+    assert!(said.contains(&"настройка session.tests: было later, стало part".to_owned()), "{said:?}");
     assert_eq!(how.session, settings::Session::default());
     assert!(said.contains(&"настройка session.keep_plugins: было figma,lsp, стало —".to_owned()), "{said:?}");
 }

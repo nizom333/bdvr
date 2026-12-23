@@ -7,9 +7,11 @@ use std::path::Path;
 
 /// Правило сессий очереди проекта `project`. `into` — общая ветка; `None` — ветки нет.
 /// `cap` — потолок цены задачи в долларах: один на очередь, поэтому начало запроса у её сессий общее.
-pub fn session(project: &Path, into: Option<&str>, cap: u32) -> String {
+/// `tests_later` — тесты пишутся, но не запускаются; без общей ветки прогона в конце нет, и там оно не действует.
+pub fn session(project: &Path, into: Option<&str>, cap: u32, tests_later: bool) -> String {
+    let tests = if tests_later { include_str!("rules-tests-later.md") } else { include_str!("rules-tests.md") };
     let branch = match into {
-        Some(into) => include_str!("rules-branch.md").replace("{into}", into),
+        Some(into) => include_str!("rules-branch.md").replace("{tests}", tests.trim()).replace("{into}", into),
         None => include_str!("rules-alone.md").to_owned(),
     };
     include_str!("rules.md")
@@ -23,6 +25,11 @@ pub fn session(project: &Path, into: Option<&str>, cap: u32) -> String {
 /// Добавка к первому сообщению сессии бага.
 pub fn bug() -> &'static str {
     include_str!("rules-bug.md").trim()
+}
+
+/// Добавка к первому сообщению задачи, которой при `session.tests: later` тесты всё же нужны.
+pub fn runs_tests() -> &'static str {
+    include_str!("rules-tests-run.md").trim()
 }
 
 /// Имя общей ветки эпика или группы.
@@ -46,12 +53,31 @@ mod tests {
 
     #[test]
     fn rule_has_no_gaps_and_no_task() {
-        for into in [Some("shop-pay-integration"), None] {
-            let rule = session(Path::new("/p/it's"), into, 40);
+        for (into, later) in [(Some("shop-pay-integration"), false), (Some("shop-pay-integration"), true), (None, true)]
+        {
+            let rule = session(Path::new("/p/it's"), into, 40, later);
             assert!(!rule.contains('{') && !rule.contains('}'), "не всё подставлено: {rule}");
             assert!(!rule.contains("BEADS_DIR"), "переменную задают настройки запуска: {rule}");
             assert!(rule.contains("up to $40 "), "{rule}");
         }
+    }
+
+    #[test]
+    fn tests_wait_for_the_end_only_where_there_is_an_end() {
+        let rule = |into, later| session(Path::new("/p"), into, 40, later);
+        let (now, later) = (rule(Some("e-integration"), false), rule(Some("e-integration"), true));
+        assert!(now.contains("run the test files that cover the code you changed"), "{now}");
+        assert!(!later.contains("run the test files that cover"), "{later}");
+        for said in [
+            "do not run any",
+            "start nothing they need",
+            "wins over the skill",
+            "formatter, linter and type checks stay",
+        ] {
+            assert!(later.contains(said) && !now.contains(said), "{said}: {later}");
+        }
+        assert!(later.contains("git diff e-integration...HEAD"), "{later}");
+        assert_eq!(rule(None, true), rule(None, false), "без общей ветки прогона в конце нет");
     }
 
     #[test]

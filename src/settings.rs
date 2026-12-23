@@ -140,6 +140,9 @@ pub const COMPACTS: &[&str] = &["150000", "200000", "300000", "auto"];
 /// Меньше — не дешевле: после сжатия контекст пишется заново.
 pub const COMPACT: &str = "200000";
 
+/// Тесты в сессии: `part` — гонять тесты своей части, `later` — писать, но не запускать.
+pub const TESTS: &[&str] = &["part", "later"];
+
 /// Что получает сессия задачи на старте: раздел `session.*`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -149,11 +152,13 @@ pub struct Session {
     pub mcp: bool,
     /// Плагины сверх защитных, которые остаются в лёгкой сессии.
     pub keep_plugins: Vec<String>,
+    /// `session.tests: later`; действует, только когда у цели есть прогон в конце (`How::tests_later`).
+    pub tests_later: bool,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Self { compact: COMPACT.into(), mcp: false, keep_plugins: Vec::new() }
+        Self { compact: COMPACT.into(), mcp: false, keep_plugins: Vec::new(), tests_later: false }
     }
 }
 
@@ -165,6 +170,7 @@ impl Session {
             compact: value("session.compact").text().unwrap_or(COMPACT).to_owned(),
             mcp: value("session.mcp").on(),
             keep_plugins: keep.text().map(|t| t.split(',').map(str::to_owned).collect()).unwrap_or_default(),
+            tests_later: value("session.tests").text() == Some("later"),
         }
     }
 }
@@ -512,6 +518,13 @@ pub const TABLE: &[Entry] = &[
         section: Section::Session,
         kind: Kind::Names,
         default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: "session.tests",
+        section: Section::Session,
+        kind: Kind::Choice(TESTS),
+        default: Value::Text(Cow::Borrowed("part")),
         only_stronger: false,
     },
     Entry {

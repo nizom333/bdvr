@@ -106,11 +106,12 @@ struct Measured {
 }
 
 /// Ключи, от которых зависит начало сессии, отдельно от умолчаний: потолок сжатия на него не влияет.
-fn on_start(session: &Session) -> [(&'static str, Session); 2] {
+fn on_start(session: &Session) -> [(&'static str, Session); 3] {
     let usual = Session::default();
     [
         ("session.mcp", Session { mcp: session.mcp, ..usual.clone() }),
-        ("session.keep_plugins", Session { keep_plugins: session.keep_plugins.clone(), ..usual }),
+        ("session.keep_plugins", Session { keep_plugins: session.keep_plugins.clone(), ..usual.clone() }),
+        ("session.tests", Session { tests_later: session.tests_later, ..usual }),
     ]
 }
 

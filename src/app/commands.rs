@@ -1136,6 +1136,16 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, yes: bool) -> Resu
         println!("{}", words::CLEAN_KEPT);
         kept.iter().for_each(|line| println!("  {}", plain(line)));
     }
+    // После удаления: отчёт о том, что в проекте осталось.
+    let report = clean.report(&bd::list(project)?)?;
+    if !report.doubt.is_empty() {
+        println!("{}", words::CLEAN_DOUBT);
+        report.doubt.iter().for_each(|d| println!("  {}", plain(&words::clean_doubt(&d.what, d.why, d.size))));
+    }
+    if !report.stale.is_empty() {
+        println!("{}", words::CLEAN_STALE);
+        report.stale.iter().for_each(|s| println!("  {}", plain(&words::clean_stale(&s.file, s.line, &s.path))));
+    }
     Ok(())
 }
 

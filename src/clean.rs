@@ -236,7 +236,7 @@ fn finished(name: &str, tasks: &[Issue]) -> bool {
 }
 
 /// Файлы, которые git не вернёт и которые не пересобрать: настройки, ключи, базы, данные.
-fn precious(file: &str) -> bool {
+pub(crate) fn precious(file: &str) -> bool {
     let parts: Vec<&str> = file.trim_end_matches('/').split('/').collect();
     let Some((name, folders)) = parts.split_last() else { return false };
     // В зависимостях и сборке всё ставится и собирается заново, в том числе чужие тестовые ключи.
@@ -292,7 +292,7 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Место на диске, без переходов по ссылкам.
-fn size(path: &Path) -> u64 {
+pub(crate) fn size(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
     let inside = if meta.is_dir() { entries(path).iter().map(|p| size(p)).sum() } else { 0 };
     meta.blocks() * 512 + inside

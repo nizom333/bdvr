@@ -2280,14 +2280,39 @@ fn the_week_limit_is_told_by_status_and_lifted_by_resume() {
     // Поддельный claude говорит: неделя потрачена на 20%.
     let held = s.run(&["run", "--group", "rel", "--week-limit", "10", "--detach"]);
     assert_eq!(held.status.code(), Some(0), "{}", text(&held));
-    s.until(&["status"], "новых задач не берёт: лимит «неделя»: потрачено 20%, предел 10%, сброс ");
+    s.until(&["status"], "ждёт shop-1: лимит «неделя»: потрачено 20%, предел 10%, сброс ");
     let status = text(&s.run(&["status"]));
     assert!(status.contains("bdvr config set queue.week_limit <N>, затем bdvr resume"), "{status}");
+    assert!(status.contains("лимит «неделя»: 20% потрачено, предел 10%, "), "{status}");
+    let json = text(&s.run(&["status", "--json"]));
+    assert!(json.contains("\"kind\": \"week_limit\"") && json.contains("\"limit\": 10"), "{json}");
     assert!(s.calls().is_empty(), "{:?}", s.calls());
     assert!(s.run(&["config", "set", "queue.week_limit", "30"]).status.success());
     let more = text(&s.run(&["resume"]));
     assert!(more.contains("настройка queue.week_limit: было 10, стало 30"), "{more}");
     s.until(&["status"], "очереди нет");
+}
+
+#[test]
+fn delays_are_told_on_pause_and_only_while_the_queue_is_led() {
+    let s = Stand::new("delays");
+    let mut queue = s.command(&["run", "--group", "rel", "--week-limit", "10"]).spawn().unwrap();
+    s.until(&["status"], "ждёт shop-1: лимит «неделя»");
+    queue.kill().unwrap(); // kill -9: запись о задержке остаётся на доске
+    queue.wait().unwrap();
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("никто не ведёт") && !status.contains("ждёт shop"), "{status}");
+    assert!(status.contains("20% потрачено, предел 10%, "), "{status}");
+    let json = text(&s.run(&["status", "--json"]));
+    assert!(json.contains("\"delayed\": []"), "{json}");
+
+    assert!(s.run(&["resume", "--detach"]).status.success());
+    s.until(&["status"], "ждёт shop-1: лимит «неделя»");
+    s.run(&["pause"]);
+    s.until(&["status"], "вы поставили её на паузу");
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("ждёт shop-1: лимит «неделя»"), "{status}");
+    assert!(s.run(&["stop"]).status.success());
 }
 
 const FABLE_SPENT: &str = r#"{"result":"Current week (all models): 40% used · resets 11am (Asia/Tashkent)\nCurrent week (Fable): 90% used · resets 11am (Asia/Tashkent)"}"#;
@@ -2300,7 +2325,9 @@ fn a_week_window_of_an_unused_model_is_not_told_by_status() {
     assert!(s.run(&["run", "--group", "rel", "--ask", "--detach"]).status.success());
     s.until(&["status"], "лимит «неделя, Fable»: 90% потрачено");
     let status = text(&s.run(&["status"]));
-    assert!(!status.contains("не берёт"), "{status}");
+    assert!(!status.contains("ждёт shop") && !status.contains("ждут shop"), "{status}");
+    let json = text(&s.run(&["status", "--json"]));
+    assert!(json.contains("\"delayed\": []"), "{json}");
     assert!(s.run(&["stop"]).status.success());
 }
 
@@ -2312,7 +2339,7 @@ fn a_week_window_of_a_model_holds_the_task_the_rater_gives_it() {
     s.file("usage", FABLE_SPENT);
     assert!(s.run(&["config", "set", "models.hard", "fable"]).status.success());
     assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
-    s.until(&["status"], "новых задач на fable не берёт: лимит «неделя, Fable»: потрачено 90%, предел 85%");
+    s.until(&["status"], ": лимит «неделя, Fable»: потрачено 90%, предел 85%");
     s.until(&["status"], "сделано: shop-1");
     std::thread::sleep(std::time::Duration::from_secs(2));
     let started = s.calls().iter().map(|c| c.join(" ")).collect::<Vec<_>>();

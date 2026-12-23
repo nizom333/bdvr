@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use bdvr::board::Demand;
+use bdvr::board::{Delay, Demand, Reason};
 use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
 use bdvr::dolt::Down;
@@ -69,6 +69,8 @@ struct Fake {
     /// Сменённые сессии: какая, что сказано новой и что нашла прежняя проверка.
     renewed: Vec<(String, Words, Option<Flaw>)>,
     limits: Limits,
+    /// Каждая запись задержек на доску по порядку.
+    delays: Vec<Vec<Delay>>,
     retired: Vec<String>,
     awake: bool,
     /// Секунды, в которые `bd` не отвечает.
@@ -177,6 +179,7 @@ impl Fake {
             words: Vec::new(),
             renewed: Vec::new(),
             limits: Limits::default(),
+            delays: Vec::new(),
             retired: Vec::new(),
             awake: false,
             tasks_fail: 0..0,
@@ -472,6 +475,10 @@ impl World for Fake {
             self.tasks_fail = self.secs()..self.secs() + 60;
         }
         end
+    }
+    fn delays(&mut self, delays: &[Delay]) -> Result<()> {
+        self.delays.push(delays.to_vec());
+        Ok(())
     }
     fn limits(&mut self) -> Result<Limits> {
         Ok(self.limits.clone())
@@ -1164,6 +1171,52 @@ fn week_limit_holds_new_tasks_of_the_week_window_only() {
             assert_eq!(told(&w, &format!("потрачено {used}%, предел 85%, сброс ")), 1, "{:?}", w.said);
         }
     }
+}
+
+#[test]
+fn delays_are_written_when_they_change_and_emptied_when_nothing_waits() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    let resets = w.now + SignedDuration::from_hours(1);
+    let window = Window { span: Span::Week, model: None, used: 90.0, resets };
+    w.limits = Limits(vec![window.clone()]);
+    let (out, _) = w.run(1);
+    assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+    let until = resets + SignedDuration::from_mins(1);
+    let waits = Delay { why: Reason::WeekLimit { window, limit: 85, until }, tasks: vec!["t-0".into(), "t-1".into()] };
+    // Пустая на старте, одна на весь час ожидания и пустая, когда предел отпустил.
+    assert_eq!(w.delays, [vec![], vec![waits], vec![]]);
+}
+
+#[test]
+fn delays_name_the_full_disk_and_a_session_of_someone_else() {
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.cramped = 0..600;
+    let _ = w.run(1);
+    let disk = Reason::Disk { free: 1_200_000_000, need: 5_000_000_000 };
+    let both = vec!["t-0".to_owned(), "t-1".to_owned()];
+    assert_eq!(w.delays, [vec![], vec![Delay { why: disk, tasks: both }], vec![]]);
+
+    let mut w = Fake::new(&[Plan::Hangs]);
+    let other: Agent = serde_json::from_value(json!({"id": "x0", "name": "t-0 задача", "state": "working"})).unwrap();
+    w.agents.push((other, w.now));
+    w.demands = vec![(60, Demand::Stop)];
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    driver::run(&mut engine, &mut w, OPT).unwrap();
+    let session = Delay { why: Reason::Session { session: "x0".into() }, tasks: vec!["t-0".into()] };
+    assert_eq!(w.delays, [vec![], vec![session]]);
+}
+
+#[test]
+fn task_for_a_person_is_not_a_delayed_one() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.issues = serde_json::from_value(json!([
+        {"id": "t-0", "status": "open", "title": "задача", "acceptance_criteria": "готово", "labels": ["ready-for-human"]},
+    ]))
+    .unwrap();
+    let resets = w.now + SignedDuration::from_hours(1);
+    w.limits = Limits(vec![Window { span: Span::Week, model: None, used: 90.0, resets }]);
+    let _ = w.run(1);
+    assert!(w.delays.iter().all(Vec::is_empty), "{:?}", w.delays);
 }
 
 #[test]

@@ -270,6 +270,7 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
         pace: how.pace,
         week_limit: how.week_limit,
         cap: Cost { micros: u64::from(how.cap) * 1_000_000, tokens: u64::from(how.cap_tokens) * 1_000_000 },
+        cap_bug_tokens: u64::from(how.cap_tokens_bug) * 1_000_000,
         min_free: u64::from(how.min_free) * 1_000_000_000,
         fresh_above: how.fresh_above.map(|thousands| u64::from(thousands) * 1000),
         patience: how.patience,
@@ -1215,12 +1216,12 @@ impl Real {
         // В копии задачи — код её ветки; до запуска копии ещё нет.
         let copy = self.work.as_ref().map(|w| w.dir(&is.id)).filter(|dir| dir.exists());
         let at = copy.as_deref().unwrap_or(&self.claude.project);
-        if light::own_skill(&prompt).is_none() {
-            return prompt;
-        }
-        let files = self.attached(is).message(at, &self.excerpts(&is.id));
-        let files = files.or_else(|| places::hint(&places::find(at, is)));
-        files.map_or(prompt.clone(), |files| format!("{prompt}\n\n{files}"))
+        let own = light::own_skill(&prompt).is_some();
+        let files = own.then(|| self.attached(is).message(at, &self.excerpts(&is.id))).flatten();
+        let files = files.or_else(|| own.then(|| places::hint(&places::find(at, is))).flatten());
+        // Правило бага — в сообщении: системный промпт у всех сессий один ради кеша.
+        let bug = (is.issue_type == "bug").then(|| rules::bug().to_owned());
+        [Some(prompt), files, bug].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
     }
 
     /// Куски больших файлов задачи: вне рабочей копии, чтобы не попали в коммит.
@@ -1855,7 +1856,7 @@ pub(crate) fn start(
         if how.parallel > 1 && !how.no_branch {
             show_clashes(&forest, &target);
         }
-        println!("{}", words::limits(how.cap, how.cap_tokens, budget.budget, budget.day_budget));
+        println!("{}", words::limits(how.cap, how.cap_tokens, how.cap_tokens_bug, budget.budget, budget.day_budget));
         println!("{}", words::review_plan(&how.review, how.no_review, how.no_branch));
         settings.iter().for_each(|line| println!("{line}"));
         return Ok(code);

@@ -20,6 +20,11 @@ pub fn session(project: &Path, into: Option<&str>, cap: u32) -> String {
         .to_owned()
 }
 
+/// Добавка к первому сообщению сессии бага.
+pub fn bug() -> &'static str {
+    include_str!("rules-bug.md").trim()
+}
+
 /// Имя общей ветки эпика или группы.
 pub fn integration_branch(owner: &str) -> String {
     format!("{}-integration", task_branch(owner))

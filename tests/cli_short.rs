@@ -819,3 +819,36 @@ fn split_shows_the_parts_and_a_repeat_finishes_a_broken_one() {
         assert_eq!((code("shop-1"), code("shop-p3")), (Some(0), Some(3)), "{name}");
     }
 }
+
+#[test]
+fn an_urgent_bug_is_marked_and_told_how_to_start() {
+    let s = Stand::new("bug_urgent");
+    let project = s.root.join("project");
+    let out = s.run(&["bug", "Оплата падает", "--urgent"]);
+    assert!(out.status.success() && text(&out).contains("bdvr run shop-7"), "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.contains("--priority=0 --labels=urgent"), "{written}");
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    board.save(&Queue::new(Target::Project, Timestamp::now())).unwrap();
+    let inside = text(&s.run(&["bug", "Корзина пустеет", "--urgent"]));
+    assert!(inside.contains("очередь возьмёт shop-7 первым") && inside.contains("bdvr resume"), "{inside}");
+    board.save(&Queue::new(Target::Group("pay".into()), Timestamp::now())).unwrap();
+    let outside = text(&s.run(&["bug", "Письмо молчит", "--urgent"]));
+    assert!(outside.contains("bdvr group add pay shop-7"), "{outside}");
+}
+
+#[test]
+fn a_third_bug_in_one_file_points_at_the_cause() {
+    let s = Stand::new("bug_repeated");
+    s.file("project/pay.py", "def charge_card():\n    pass\n");
+    s.git(&["add", "pay.py"]);
+    s.git(&["commit", "-qm", "оплата"]);
+    let old = |id: &str| {
+        format!(
+            r###"{{"id":"{id}","status":"open","issue_type":"bug","title":"{id}","description":"## Where to look\n- `pay.py`"}}"###
+        )
+    };
+    s.file("tasks.json", &format!("[{},{}]", old("shop-1"), old("shop-2")));
+    let out = text(&s.run(&["bug", "Ошибка в pay.py"]));
+    assert!(out.contains("pay.py") && out.contains("shop-1, shop-2, shop-9") && out.contains("причину"), "{out}");
+}

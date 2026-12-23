@@ -219,3 +219,42 @@ fn a_main_task_with_subtasks_takes_nothing_in() {
         assert_eq!(pairs(tasks, &[]), [], "{status}");
     }
 }
+
+fn bug(id: &str, title: &str, file: &str, more: Value) -> Value {
+    let mut v = json!({"issue_type": "bug", "description": format!("## Where to look\n- `{file}`\n")});
+    v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    task(id, title, v)
+}
+
+#[test]
+fn open_bugs_naming_one_file_are_a_pair() {
+    let found = |tasks| suggest(&forest(tasks), &HashSet::new());
+    let two = found(vec![
+        bug("a", "Оплата падает", "src/pay.rs", json!({})),
+        bug("b", "Корзина пустеет", "src/pay.rs:12", json!({})),
+        bug("c", "Письмо не уходит", "src/mail.rs", json!({})),
+    ]);
+    assert_eq!(two.len(), 1);
+    assert_eq!((two[0].keep.as_str(), two[0].other.as_str()), ("a", "b"));
+    assert_eq!(two[0].reason, Reason::SharedFile("src/pay.rs".into()));
+    // Похожие названия причину не подменяют.
+    let alike = found(vec![
+        bug("a", "Сброс пароля падает", "src/pay.rs", json!({})),
+        bug("b", "Сброс пароля молчит", "src/pay.rs", json!({})),
+    ]);
+    assert_eq!(alike.iter().map(|p| &p.reason).collect::<Vec<_>>(), [&Reason::SharedFile("src/pay.rs".into())]);
+    // Только баги и только открытые.
+    let other = found(vec![
+        bug("a", "Оплата падает", "src/pay.rs", json!({})),
+        bug("b", "Корзина пустеет", "src/pay.rs", json!({"issue_type": "task"})),
+        bug("c", "Письмо не уходит", "src/pay.rs", json!({"status": "closed"})),
+    ]);
+    assert_eq!(other, []);
+}
+
+#[test]
+fn a_merged_task_stays_urgent() {
+    let tasks = vec![task("a", "Схема", json!({})), task("b", "Экран", json!({"labels": ["urgent"]}))];
+    let merged = plan(&forest(tasks), "a", &["b".to_owned()], &HashSet::new()).unwrap();
+    assert_eq!(merged.add_labels, ["urgent"]);
+}

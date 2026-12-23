@@ -7,6 +7,10 @@ use bdvr::forest::{Forest, Target};
 use bdvr::merge::Reason;
 use serde_json::{Value, json};
 
+fn now() -> jiff::Timestamp {
+    "2026-12-24T00:00:00Z".parse().unwrap()
+}
+
 /// Задача, в которой есть всё: в эпике `e`, с критерием, сложностью и местом начала.
 fn good(id: &str, more: Value) -> Value {
     let mut v = json!({"id": id, "title": id, "status": "open", "issue_type": "task", "parent": "e",
@@ -20,7 +24,7 @@ fn found(tasks: Vec<Value>, target: &Target) -> Vec<(Kind, Vec<String>)> {
     let mut all = vec![json!({"id": "e", "title": "e", "status": "open", "issue_type": "epic"})];
     all.extend(tasks);
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
-    check(&forest, target, &HashSet::new(), &[]).unwrap().into_iter().map(|p| (p.kind, p.ids)).collect()
+    check(&forest, target, &HashSet::new(), &[], now()).unwrap().into_iter().map(|p| (p.kind, p.ids)).collect()
 }
 
 /// Предложенные к объединению пары с причиной.
@@ -29,7 +33,7 @@ fn too_fine(tasks: Vec<Value>, target: &Target, taken: &[&str]) -> Vec<(Vec<Stri
     all.extend(tasks);
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
     let taken: HashSet<String> = taken.iter().map(|&id| id.to_owned()).collect();
-    let problems = check(&forest, target, &taken, &[]).unwrap().into_iter();
+    let problems = check(&forest, target, &taken, &[], now()).unwrap().into_iter();
     problems.filter_map(|p| Some((p.ids, p.reason?))).collect()
 }
 
@@ -95,7 +99,7 @@ fn only_the_target_is_checked() {
     let tasks = vec![bare("a", "rel"), bare("b", "other")];
     assert_eq!(found(tasks, &Target::Group("rel".into())), [one(Kind::NoComplexity, &["a"])]);
     let forest = Forest::new(Vec::new());
-    assert!(check(&forest, &Target::Group("rel".into()), &HashSet::new(), &[]).is_none());
+    assert!(check(&forest, &Target::Group("rel".into()), &HashSet::new(), &[], now()).is_none());
 }
 
 #[test]
@@ -175,9 +179,28 @@ fn a_file_the_project_does_not_have_is_a_warning_with_task_and_path() {
         good("t", json!({"description": format!("- [ ] x\n{text}")})),
     ];
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
-    let problems = check(&forest, &Target::Project, &HashSet::new(), &tracked).unwrap();
+    let problems = check(&forest, &Target::Project, &HashSet::new(), &tracked, now()).unwrap();
     let got: Vec<_> = problems.iter().map(|p| (p.kind, p.ids.join(","), p.path.clone().unwrap())).collect();
     let missing = |path: &str| (Kind::NoFile, "t".to_owned(), path.to_owned());
     assert_eq!(got, [missing("gone.md"), missing("src/gone.rs")]);
     assert!(!Kind::NoFile.error());
+}
+
+#[test]
+fn repeated_bugs_are_named_and_a_shared_file_is_not_too_fine() {
+    let bug = |id: &str, more: Value| {
+        let mut v = good(id, json!({"issue_type": "bug", "title": format!("Падает оплата {id}")}));
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        v
+    };
+    let done = json!({"status": "closed", "closed_at": "2026-12-20T00:00:00Z"});
+    let tasks = vec![bug("a", json!({})), bug("b", json!({})), bug("c", done.clone())];
+    assert_eq!(found(tasks, &Target::Project), [one(Kind::Repeated, &["a", "b", "c"])]);
+    // Все закрыты: причина всё равно осталась. Чужой эпик о них не говорит.
+    let closed: Vec<Value> = ["a", "b", "c"].map(|id| bug(id, done.clone())).into();
+    assert_eq!(found(closed.clone(), &Target::Project), [one(Kind::Repeated, &["a", "b", "c"])]);
+    let mut with_other = closed;
+    with_other.push(json!({"id": "f", "title": "f", "status": "open", "issue_type": "epic"}));
+    with_other.push(good("x", json!({"parent": "f", "description": "- [ ] x\n## Where to look\n- `b.rs`"})));
+    assert_eq!(found(with_other, &Target::Epic("f".into())), []);
 }

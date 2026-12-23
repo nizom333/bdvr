@@ -12,7 +12,7 @@ use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, plain, put_off, queue_line, show_queue, spent, tidy_up,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
 use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Delay, Demand, Run, Sum};
@@ -24,12 +24,12 @@ use bdvr::digest;
 use bdvr::engine::{Engine, Queue};
 use bdvr::environ;
 use bdvr::finish;
-use bdvr::forest::{Forest, Target};
+use bdvr::forest::{self, Forest, Target};
 use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Spend};
 use bdvr::merge;
-use bdvr::model::{HUMAN_LABEL, Issue};
+use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::report::{self};
@@ -474,7 +474,8 @@ pub(crate) fn check_cmd(root: &Path, project: &Path, target: &TargetArgs, json: 
     // Доска одна на проект, из какой бы рабочей копии ни звали.
     let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
     let tracked = places::tracked(project);
-    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked).context("нет такой цели")?;
+    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked, Timestamp::now())
+        .context("нет такой цели")?;
     let ok = !problems.iter().any(|p| p.kind.error());
     if json {
         let listed: Vec<_> = problems
@@ -818,10 +819,11 @@ pub(crate) struct BugAsk {
     pub dry_run: bool,
     pub new: bool,
     pub to: Option<String>,
+    pub urgent: bool,
 }
 
 /// `project` — где баг замечен: это может быть рабочая копия, а задачи — в основной папке.
-pub(crate) fn bug(project: &Path, ask: &BugAsk) -> Result<ExitCode> {
+pub(crate) fn bug(root: &Path, project: &Path, ask: &BugAsk) -> Result<ExitCode> {
     let found = gather(project, ask)?;
     let title = found.text.lines().find(|l| *l != bug::HIDDEN).unwrap_or(&found.text);
     let title = words::title(title);
@@ -829,21 +831,24 @@ pub(crate) fn bug(project: &Path, ask: &BugAsk) -> Result<ExitCode> {
     let tasks = work::main_tree(project);
     if let Some(id) = &ask.to {
         let all = bd::list(&tasks)?;
-        ensure!(all.iter().any(|is| is.id == *id && !is.closed()), words::bug_target(id));
+        let Some(old) = all.iter().find(|is| is.id == *id && !is.closed()).cloned() else {
+            bail!(words::bug_target(id));
+        };
         let note = words::bug_again(&report);
         if ask.dry_run {
             println!("{}", plain(&note));
         } else {
             bd::append_notes(&tasks, id, &note)?;
             println!("{}", words::bug_appended(id));
+            advise(root, &tasks, ask.urgent, all, old)?;
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let all = if ask.new { Vec::new() } else { bd::list(&tasks)? };
+    let all = bd::list(&tasks)?;
     let like = |other: &str| merge::alike(&title, other).is_some() || title.to_lowercase() == other.to_lowercase();
     let alike: Vec<(&str, String)> = all
         .iter()
-        .filter(|is| is.issue_type == "bug" && !is.closed() && like(&is.title))
+        .filter(|is| !ask.new && is.issue_type == "bug" && !is.closed() && like(&is.title))
         .map(|is| (is.id.as_str(), plain(&is.title)))
         .collect();
     let alike: Vec<(&str, &str)> = alike.iter().map(|(id, title)| (*id, title.as_str())).collect();
@@ -856,16 +861,60 @@ pub(crate) fn bug(project: &Path, ask: &BugAsk) -> Result<ExitCode> {
         return Ok(if ask.dry_run { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     if !ask.dry_run {
-        let id = bd::bug(&tasks, &title, &text)?;
+        let id = bd::bug(&tasks, &title, &text, ask.urgent)?;
         println!("{}", words::bug_added(&id, &title, found.files.len()));
+        let new = Issue {
+            id,
+            issue_type: "bug".to_owned(),
+            description: text,
+            labels: ask.urgent.then(|| URGENT_LABEL.to_owned()).into_iter().collect(),
+            created_at: Timestamp::now(),
+            ..Issue::default()
+        };
+        advise(root, &tasks, false, all, new)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Что сказать о записанном баге: повторы в его файлах и, если он срочный, попадёт ли в очередь.
+/// `mark` — пометить срочным: новый заведён таким сразу.
+fn advise(root: &Path, tasks: &Path, mark: bool, mut all: Vec<Issue>, mut bug: Issue) -> Result<()> {
+    if mark {
+        bd::urgent(tasks, &bug.id)?;
+        bug.labels.push(URGENT_LABEL.to_owned());
+    }
+    let (id, files) = (bug.id.clone(), forest::named(&bug.description));
+    let urgent = bug.labels.iter().any(|l| l == URGENT_LABEL);
+    let deferred = bug.status == Status::Deferred;
+    // Заведённый только что в прочитанном списке ещё не стоит.
+    all.retain(|is| is.id != id);
+    all.push(bug);
+    for (file, ids) in bug::repeated(&all, Timestamp::now()) {
+        if files.contains(&file) {
+            println!("{}", plain(&words::bug_repeated(&file, &ids)));
+        }
+    }
+    if !urgent {
+        return Ok(());
+    }
+    let board = Board::open(root, &work::main_folder(tasks))?;
+    let queue = board.queue()?;
+    let forest = Forest::new(all);
+    let taken = queue.as_ref().map(|q| {
+        let inside = forest.set(&q.target).is_some_and(|s| s.0.iter().any(|r| r.id == id));
+        (&q.target, inside, board.running())
+    });
+    println!("{}", plain(&words::bug_urgent(&id, deferred, taken)));
+    Ok(())
 }
 
 /// Команда, которая допишет тот же баг в `id`.
 fn again(id: &str, text: &str, ask: &BugAsk) -> String {
     let quoted = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let mut out = format!("bdvr bug --to {}", quoted(id));
+    if ask.urgent {
+        out += " --urgent";
+    }
     for (flag, path) in [("--log", &ask.log), ("--shot", &ask.shot)] {
         if let Some(path) = path {
             out += &format!(" {flag} {}", quoted(&path.to_string_lossy()));

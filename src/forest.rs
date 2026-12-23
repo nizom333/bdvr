@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Issue, Status};
+use crate::model::{Issue, Status, URGENT_LABEL};
 
 pub const GROUP_PREFIX: &str = "group:";
 
@@ -422,7 +422,7 @@ impl Forest {
     }
 
     /// Порядок выполнения: задача идёт сразу за тем своим блокером, что закончится
-    /// последним; среди равных — по приоритету, дате создания и ID.
+    /// последним; среди равных — по приоритету, дате создания и ID. Срочные из готовых — впереди всех.
     fn in_order(&self, list: Vec<usize>) -> Set {
         let members: HashSet<usize> = list.iter().copied().collect();
         let mut depth = HashMap::new();
@@ -454,6 +454,9 @@ impl Forest {
             rows.push(Row { id: x.id.clone(), closed: x.closed(), ready: self.ready(i) });
             stack.extend(after.get(&Some(i)).into_iter().flatten().rev());
         }
+        // После обхода: готовая срочная ничего не ждёт, а стоять может за закрытым блокером.
+        let urgent = |id: &str| self.get(id).is_some_and(|x| x.labels.iter().any(|l| l == URGENT_LABEL));
+        rows.sort_by_key(|r| !(r.ready && urgent(&r.id)));
         Set(rows)
     }
 

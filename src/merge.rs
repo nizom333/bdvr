@@ -7,8 +7,8 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
 
-use crate::forest::{Forest, GROUP_PREFIX};
-use crate::model::{HUMAN_LABEL, Issue, MERGING_PREFIX, SPLIT_KEPT_PREFIX, Status};
+use crate::forest::{self, Forest, GROUP_PREFIX};
+use crate::model::{HUMAN_LABEL, Issue, MERGING_PREFIX, SPLIT_KEPT_PREFIX, Status, URGENT_LABEL};
 use crate::rate::{self, Level};
 use crate::{accept, bd, words};
 
@@ -17,6 +17,8 @@ use crate::{accept, bd, words};
 pub enum Reason {
     /// Вторая ждёт только первую.
     Chain,
+    /// Оба — баги, и в «Where to look» назван этот файл.
+    SharedFile(String),
     /// Общие слова заголовков.
     Similar(Vec<String>),
 }
@@ -51,7 +53,7 @@ pub struct Plan {
     pub remove_blocks: Vec<(String, String)>,
 }
 
-/// Пары задач одного эпика, сначала цепочки. `taken` — задачи, взятые очередью.
+/// Пары задач одного эпика: сначала цепочки, за ними баги с общим файлом. `taken` — задачи, взятые очередью.
 pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
     let pool: Vec<&Issue> = forest
         .issues()
@@ -77,24 +79,34 @@ pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
             out.push(pair(a, b, Reason::Chain));
         }
     }
-    let mut similar = Vec::new();
+    let bugs: HashMap<&str, BTreeSet<String>> = pool
+        .iter()
+        .filter(|x| x.issue_type == "bug")
+        .map(|x| (x.id.as_str(), forest::named(&x.description).into_iter().collect()))
+        .collect();
+    let (mut shared_file, mut similar) = (Vec::new(), Vec::new());
     for (i, &x) in pool.iter().enumerate() {
         for &y in &pool[i + 1..] {
             let (a, b) = if order(y) < order(x) { (y, x) } else { (x, y) };
             let chained = |p: &Pair| (p.keep == a.id && p.other == b.id) || (p.keep == b.id && p.other == a.id);
-            if let Some(shared) = alike(&a.title, &b.title)
-                && !out.iter().any(chained)
+            if out.iter().any(chained) {
+                continue;
+            }
+            let file = bugs.get(a.id.as_str()).zip(bugs.get(b.id.as_str()));
+            if let Some(file) = file.and_then(|(ours, theirs)| ours.intersection(theirs).next())
                 && fits(a, b)
             {
-                similar.push(pair(a, b, Reason::Similar(shared)));
+                shared_file.push(pair(a, b, Reason::SharedFile(file.clone())));
+            } else if let Some(shared) = alike(&a.title, &b.title)
+                && fits(a, b)
+            {
+                similar.push((shared.len(), pair(a, b, Reason::Similar(shared))));
             }
         }
     }
-    similar.sort_by_key(|p| match &p.reason {
-        Reason::Similar(words) => Reverse(words.len()),
-        Reason::Chain => Reverse(0),
-    });
-    out.extend(similar);
+    similar.sort_by_key(|(words, _)| Reverse(*words));
+    out.extend(shared_file);
+    out.extend(similar.into_iter().map(|(_, pair)| pair));
     out
 }
 
@@ -187,7 +199,7 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
         add_labels.insert(level.clone());
     }
     for label in all.iter().flat_map(|x| &x.labels) {
-        if label.starts_with(GROUP_PREFIX) || label == HUMAN_LABEL || label == rate::RISK {
+        if label.starts_with(GROUP_PREFIX) || label == HUMAN_LABEL || label == URGENT_LABEL || label == rate::RISK {
             add_labels.insert(label.clone());
         }
     }

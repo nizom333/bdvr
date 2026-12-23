@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::dolt::{self, Down};
 use crate::forest::{GROUP_PREFIX, Target};
-use crate::model::Issue;
+use crate::model::{Issue, URGENT_LABEL};
 use crate::proc::{self, Cmd};
 use crate::split;
 
@@ -79,14 +79,22 @@ pub fn decides(comment: &str) -> bool {
 /// решает человек. Возвращает её ID.
 pub fn found(project: &Path, from: Option<&str>, title: &str, text: &str) -> Result<String> {
     let link = from.map(|id| format!("--deps=discovered-from:{id}"));
-    let id = create(project, title, text, "task", link)?;
+    let id = create(project, title, text, "task", &Vec::from_iter(link))?;
     bd(project, &["defer", &id])?;
     Ok(id)
 }
 
 /// Заводит баг человека. Свои задачи очередь заводит типом `task`: `bug` — только то, что сломано у людей.
-pub fn bug(project: &Path, title: &str, text: &str) -> Result<String> {
-    create(project, title, text, "bug", None)
+pub fn bug(project: &Path, title: &str, text: &str, urgent: bool) -> Result<String> {
+    // Сразу при заведении: идущая очередь не должна увидеть срочный баг обычным.
+    let extra = ["--priority=0".to_owned(), format!("--labels={URGENT_LABEL}")];
+    create(project, title, text, "bug", if urgent { &extra } else { &[] })
+}
+
+/// Делает заведённую задачу срочной.
+pub fn urgent(project: &Path, id: &str) -> Result<()> {
+    bd(project, &["update", id, "--priority=0", &format!("--add-label={URGENT_LABEL}")])?;
+    Ok(())
 }
 
 /// Заводит задачу под целью очереди и возвращает её ID.
@@ -96,13 +104,13 @@ pub fn add(project: &Path, target: &Target, title: &str, text: &str) -> Result<S
         Target::Group(name) => Some(format!("--labels={GROUP_PREFIX}{name}")),
         Target::Project => None,
     };
-    create(project, title, text, "task", place)
+    create(project, title, text, "task", &Vec::from_iter(place))
 }
 
-fn create(project: &Path, title: &str, text: &str, kind: &str, place: Option<String>) -> Result<String> {
+fn create(project: &Path, title: &str, text: &str, kind: &str, extra: &[String]) -> Result<String> {
     let (title, text) = (format!("--title={title}"), format!("--description={text}"));
     let mut args = vec!["create", &title, &text];
-    args.extend(place.as_deref());
+    args.extend(extra.iter().map(String::as_str));
     let kind = format!("--type={kind}");
     args.extend([&kind, "--silent"]);
     let out = bd(project, &args)?;

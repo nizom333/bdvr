@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use jiff::Timestamp;
 use serde::Serialize;
 
+use crate::bug;
 use crate::forest::{self, Forest, Target, has_where};
 use crate::merge::{self, Reason};
 use crate::model::{HUMAN_LABEL, Issue};
@@ -24,6 +26,8 @@ pub enum Kind {
     NoEpic,
     /// Пару `bdvr merge` дешевле сделать одной задачей.
     TooFine,
+    /// Три бага и больше в одном файле: чинить стоит причину.
+    Repeated,
 }
 
 impl Kind {
@@ -41,14 +45,20 @@ pub struct Problem {
     pub ids: Vec<String>,
     /// Почему пару стоит объединить; есть только у [`Kind::TooFine`].
     pub reason: Option<Reason>,
-    /// Чего нет в проекте; есть только у [`Kind::NoFile`].
+    /// Файл, которого нет в проекте ([`Kind::NoFile`]) или в котором повторяются баги ([`Kind::Repeated`]).
     pub path: Option<String>,
 }
 
 /// Чего не хватает незакрытым задачам цели, отложенным тоже; `None` — такой цели нет.
 /// `taken` — задачи, взятые очередью: объединять их поздно. `tracked` — файлы проекта из git; пусто —
-/// сверить пути не с чем.
-pub fn check(forest: &Forest, target: &Target, taken: &HashSet<String>, tracked: &[String]) -> Option<Vec<Problem>> {
+/// сверить пути не с чем. `now` — от него считаются 30 дней закрытых багов.
+pub fn check(
+    forest: &Forest,
+    target: &Target,
+    taken: &HashSet<String>,
+    tracked: &[String],
+    now: Timestamp,
+) -> Option<Vec<Problem>> {
     let tasks = forest.unfinished(target)?;
     let lacking = |kind: Kind, lacks: &dyn Fn(&Issue) -> bool| {
         let ids: Vec<String> = tasks.iter().filter(|x| lacks(x)).map(|x| x.id.clone()).collect();
@@ -80,13 +90,26 @@ pub fn check(forest: &Forest, target: &Target, taken: &HashSet<String>, tracked:
     out.extend(lacking(Kind::NoEpic, &|x| !forest.in_epic(&x.id)));
     // Обе из цели: слияние с посторонней принесло бы в очередь чужую работу.
     let inside = |id: &str| tasks.iter().any(|x| x.id == id);
-    let pairs = merge::suggest(forest, taken).into_iter().filter(|p| inside(&p.keep) && inside(&p.other));
+    // Два бага в одном файле — не разрезанная спека: их предлагает только `bdvr merge`.
+    let pairs = merge::suggest(forest, taken)
+        .into_iter()
+        .filter(|p| !matches!(p.reason, Reason::SharedFile(_)) && inside(&p.keep) && inside(&p.other));
     out.extend(pairs.map(|p| Problem {
         kind: Kind::TooFine,
         ids: vec![p.keep, p.other],
         reason: Some(p.reason),
         path: None,
     }));
+    // Весь проект слышит и о файле, где все баги уже закрыты; эпик и группа — только о своих открытых.
+    let ours = |ids: &Vec<String>| *target == Target::Project || ids.iter().any(|id| inside(id));
+    out.extend(
+        bug::repeated(forest.issues(), now).into_iter().filter(|(_, ids)| ours(ids)).map(|(path, ids)| Problem {
+            kind: Kind::Repeated,
+            ids,
+            reason: None,
+            path: Some(path),
+        }),
+    );
     Some(out)
 }
 

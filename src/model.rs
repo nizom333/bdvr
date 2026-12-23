@@ -6,6 +6,10 @@ use serde::{Deserialize, Deserializer};
 /// Метка задачи, которую делает человек: агенту её не дают.
 pub const HUMAN_LABEL: &str = "ready-for-human";
 
+/// Метка срочной задачи (`bdvr bug --urgent`): готовой очередь берёт её раньше прочих. Одного
+/// приоритета мало: среди равных решает дата, и старый P0 шёл бы раньше.
+pub const URGENT_LABEL: &str = "urgent";
+
 /// Метка главной задачи, пока `bdvr merge` вливает в неё другую: после двоеточия — ID влитой.
 pub const MERGING_PREFIX: &str = "merging:";
 

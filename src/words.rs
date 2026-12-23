@@ -15,7 +15,7 @@ use crate::dolt;
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::Flaw;
 use crate::flaky;
-use crate::forest::Hold;
+use crate::forest::{Hold, Target};
 use crate::journal::{Paid, Spend};
 use crate::list::{By, Counts, Line, Mark};
 use crate::machine::Strain;
@@ -335,6 +335,7 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
         NoFile => ("файла из «Where to look» нет в проекте", "поправьте путь; новый файл пишите `new:путь`"),
         NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
         TooFine => ("спека разрезана слишком мелко", "склейте задачи или объясните, почему они раздельны"),
+        Repeated => ("в одном файле три бага и больше", REPEATED),
     }
 }
 
@@ -399,6 +400,7 @@ pub fn pair(p: &merge::Pair) -> String {
 pub fn pair_reason(keep: &str, other: &str, reason: &merge::Reason) -> String {
     match reason {
         merge::Reason::Chain => format!("{other} ждёт только {keep}"),
+        merge::Reason::SharedFile(file) => format!("общий файл {file}"),
         merge::Reason::Similar(words) => format!("в заголовках общее: {}", words.join(", ")),
     }
 }
@@ -1919,6 +1921,33 @@ pub fn bug_added(id: &str, title: &str, files: usize) -> String {
         format!("файлов найдено: {files}")
     };
     format!("заведён {id}: {title} ({files})")
+}
+
+const REPEATED: &str = "найдите и исправьте общую причину, а не каждый баг по отдельности";
+
+/// Совет после `bdvr bug`: в файле бага это уже не первый.
+pub fn bug_repeated(file: &str, ids: &[String]) -> String {
+    format!("в {file} это не первый баг: {} — {REPEATED}", ids.join(", "))
+}
+
+/// Что дальше со срочным багом `id`: `queue` — цель очереди, берёт ли она его и идёт ли.
+pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, bool, bool)>) -> String {
+    if deferred {
+        return format!("{id} отложен: вернуть — bd undefer {id}");
+    }
+    match queue {
+        None => format!("очереди нет; запустить: bdvr run {id}"),
+        Some((_, true, true)) => format!("очередь возьмёт {id} первым из готовых; начатое не прервёт"),
+        Some((_, true, false)) => format!("очередь возьмёт {id} первым из готовых, но стоит: bdvr resume"),
+        Some((target, false, _)) => {
+            let how = match target {
+                Target::Group(name) => format!("bdvr group add {name} {id}"),
+                Target::Epic(epic) => format!("bd update {id} --parent {epic}"),
+                Target::Project => format!("bdvr retry {id}"),
+            };
+            format!("{id} не входит в цель очереди; добавить его: {how}")
+        }
+    }
 }
 
 pub fn bug_appended(id: &str) -> String {

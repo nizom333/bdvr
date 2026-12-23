@@ -1,10 +1,13 @@
 //! Баг одной командой (`bdvr bug`): всё, что можно узнать без модели. Текст и лог — чужие: прежде
 //! чем попасть в задачу, они теряют управляющие знаки и строки, похожие на секрет.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::places;
+use jiff::{SignedDuration, Timestamp};
+
+use crate::model::Issue;
+use crate::{forest, places};
 
 /// Чем заменена строка, похожая на секрет.
 pub const HIDDEN: &str = "[строка вырезана: похожа на ключ, токен или пароль]";
@@ -19,6 +22,23 @@ const TAIL: usize = 20;
 const FILES: usize = 5;
 const COMMON: usize = 5;
 const NAMES: usize = 12;
+
+/// Столько багов в одном файле указывают на общую причину; закрытые помнятся 30 дней.
+const REPEATS: usize = 3;
+const MONTH: SignedDuration = SignedDuration::from_hours(30 * 24);
+
+/// Файлы, что названы в «Where to look» у трёх и больше багов, и эти баги.
+pub fn repeated<'a>(issues: impl IntoIterator<Item = &'a Issue>, now: Timestamp) -> BTreeMap<String, Vec<String>> {
+    let fresh = |x: &Issue| !x.closed() || x.closed_at.is_some_and(|at| now.duration_since(at) <= MONTH);
+    let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for bug in issues.into_iter().filter(|x| x.issue_type == "bug" && fresh(x)) {
+        for file in forest::named(&bug.description).into_iter().collect::<BTreeSet<_>>() {
+            files.entry(file).or_default().push(bug.id.clone());
+        }
+    }
+    files.retain(|_, bugs| bugs.len() >= REPEATS);
+    files
+}
 
 /// Всё, что собрано о баге; чужое в нём уже очищено.
 #[derive(Debug, Default)]

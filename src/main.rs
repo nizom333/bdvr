@@ -301,6 +301,9 @@ enum Command {
         /// Дописать в эту задачу вместо новой
         #[arg(long, value_name = "ID", conflicts_with = "new")]
         to: Option<String>,
+        /// Срочный: очередь возьмёт его первым из готовых, начатое не прерывая
+        #[arg(long)]
+        urgent: bool,
     },
     /// Зовёт Claude Code из настроек сессии задачи
     #[command(subcommand, hide = true)]
@@ -528,9 +531,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return commands::accept_cmd(op, &home, &work::main_tree(&project), &here),
         Command::Spec { title, name, flags } => commands::spec(&project, &title, name.as_deref(), &flags)?,
-        Command::Bug { text, log, shot, dry_run, new, to } => {
-            let ask = commands::BugAsk { text, log, shot, dry_run, new, to };
-            return commands::bug(&project, &ask);
+        Command::Bug { text, log, shot, dry_run, new, to, urgent } => {
+            let ask = commands::BugAsk { text, log, shot, dry_run, new, to, urgent };
+            return commands::bug(&root, &project, &ask);
         }
         Command::List { deferred } => commands::list(&root, &home, &project, deferred)?,
         Command::Next(target) => commands::next(&project, target)?,

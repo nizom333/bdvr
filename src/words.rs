@@ -864,7 +864,7 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::NewCode { files } => format!("новый код общей ветки менял те же файлы: {files}"),
         Flaw::Moved { files } if files.is_empty() => "работа изменилась, пока шла проверка".into(),
         Flaw::Moved { files } => format!("пока шла проверка, появились файлы\n{files}"),
-        Flaw::TestsCut { tests } => {
+        Flaw::TestsCut { tests, .. } => {
             format!("тестов стало меньше или изменены настройки, которые принимаете только вы\n{}", tests.join("\n"))
         }
         Flaw::Check { code: None, minutes, .. } => {
@@ -2492,7 +2492,7 @@ mod tests {
     #[test]
     fn consent_is_confirmed_in_words() {
         let check = |flaw| retried(&Why::Check { flaw, repeated: false });
-        assert!(check(Flaw::TestsCut { tests: vec![] }).contains("согласие принято"));
+        assert!(check(Flaw::TestsCut { tests: vec![], free: true }).contains("согласие принято"));
         assert!(!check(Flaw::CheckChanged).contains("согласие"));
         assert!(retried(&Why::Silent).contains("вернётся"));
     }

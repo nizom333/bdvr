@@ -90,6 +90,10 @@ pub enum Flaw {
     /// кого они проверяют: за два месяца в ai-getaway тесты удаляли 2 коммита из 767.
     TestsCut {
         tests: Vec<String>,
+        /// Все строки может принять и очередь (`Cut::free`): только такую работу есть смысл
+        /// проверять заново, когда ей это разрешили.
+        #[serde(default)]
+        free: bool,
     },
     /// Не прошла проверка проекта; `code: None` — не уложилась в срок.
     Check {
@@ -215,6 +219,9 @@ pub trait Outside {
     fn look(&self, _places: &[Place], _range: Range) {}
 }
 
+/// Строка, ждущая человека, и может ли её принять очередь (`Cut::free`).
+type Held = (String, bool);
+
 /// Работа одной задачи, которую пора довести до конца.
 #[derive(Debug, Clone)]
 pub struct Finish {
@@ -272,7 +279,8 @@ impl Finish {
             let tips = work.settle(&self.issue)?;
             let (cut, accepted) = self.unagreed(work, &tips)?;
             if !cut.is_empty() {
-                return Err(Flaw::TestsCut { tests: cut });
+                let (tests, free): (Vec<_>, Vec<_>) = cut.into_iter().unzip();
+                return Err(Flaw::TestsCut { tests, free: free.iter().all(|f| *f) });
             }
             let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
             // Список переменных и настройки проекта — тоже часть проверок: своей строкой задача
@@ -472,7 +480,7 @@ impl Finish {
 
     /// Урезанные тесты и изменённые настройки, на которые человек ещё не согласился: ждущие его и
     /// принятые очередью.
-    fn unagreed(&self, work: &Work, tips: &Tips) -> Result<(Vec<String>, Vec<String>)> {
+    fn unagreed(&self, work: &Work, tips: &Tips) -> Result<(Vec<Held>, Vec<String>)> {
         // Строка о настройках не меняется от правки к правке, поэтому рядом записано, какое
         // содержимое показано человеку, которое по счёту согласие на строку к нему относится и
         // получено ли оно. Не прочиталось — спросить заново.
@@ -481,7 +489,7 @@ impl Finish {
         let mut known = self.agreed.clone();
         let (mut left, mut accepted) = (Vec::new(), Vec::new());
         for Cut { line, settings, free } in work.cut_tests(tips)? {
-            let to = if self.accept_changes && free { &mut accepted } else { &mut left };
+            let take = self.accept_changes && free;
             if let Some(path) = settings {
                 let now = work.entry(&tips.task, &path)?;
                 let said = self.agreed.iter().filter(|a| **a == line).count();
@@ -493,14 +501,18 @@ impl Finish {
                 // одобренное содержимое остаётся одобренным.
                 seen.1 = seen.1.min(said + 1);
                 seen.2 |= said >= seen.1;
-                if !seen.2 {
-                    to.push(line);
+                if seen.2 {
+                    continue;
                 }
             // Согласие — на эти тесты, а не на любые следующие.
             } else if let Some(i) = known.iter().position(|k| *k == line) {
                 known.remove(i);
+                continue;
+            }
+            if take {
+                accepted.push(line);
             } else {
-                to.push(line);
+                left.push((line, free));
             }
         }
         if !shown.is_empty() {

@@ -652,10 +652,11 @@ impl Engine {
     }
 
     /// Очередь теперь сама принимает убранные тесты и скиллы (`queue.accept_changes`): отложенную из-за
-    /// них работу проверяют ещё раз. Это не согласие: хуки и настройки проверка остановит снова.
+    /// них одних работу проверяют ещё раз. Это не согласие. Ту, где есть хуки или файлы сборки, не
+    /// трогают: она снова отложилась бы и остановила очередь раньше новых задач.
     pub fn accept_cuts(&mut self) {
         for p in &mut self.queue.parked {
-            if matches!(p.why, Why::Check { flaw: Flaw::TestsCut { .. }, .. }) {
+            if matches!(p.why, Why::Check { flaw: Flaw::TestsCut { free: true, .. }, .. }) {
                 p.why = Why::Recheck;
                 self.queue.fixes.remove(&p.issue);
                 self.queue.failed.remove(&p.issue);
@@ -681,7 +682,7 @@ impl Engine {
                 q.paid.insert(issue.to_owned(), micros);
                 q.paid_tokens.insert(issue.to_owned(), tokens);
             }
-            Why::Check { flaw: Flaw::TestsCut { ref tests }, .. } => {
+            Why::Check { flaw: Flaw::TestsCut { ref tests, .. }, .. } => {
                 q.agreed.entry(issue.to_owned()).or_default().extend(tests.iter().cloned());
             }
             Why::Check { flaw: Flaw::ChecksChanged { ref mark, .. } | Flaw::GitChanged { ref mark, .. }, .. } => {

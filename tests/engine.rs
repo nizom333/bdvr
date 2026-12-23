@@ -1289,7 +1289,7 @@ fn flaw_reaches_the_agent_though_the_list_still_says_busy() {
 fn answer_reaches_the_agent_though_the_list_still_says_busy() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking_busy(&mut e, &f);
-    e.checked("a", Err(Flaw::TestsCut { tests: vec!["price".into()] }));
+    e.checked("a", Err(Flaw::TestsCut { tests: vec!["price".into()], free: true }));
     step(&mut e, &v);
     let answer = Words::Answer("верни как было".into());
     assert!(e.answered("a", answer.clone()), "{:?}", why(&e, "a"));
@@ -1428,7 +1428,7 @@ fn new_code_of_others_is_not_counted_as_a_mistake() {
 fn person_decides_what_the_agent_may_not() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);
-    let flaw = Flaw::TestsCut { tests: vec!["tests/a: файл удалён".into()] };
+    let flaw = Flaw::TestsCut { tests: vec!["tests/a: файл удалён".into()], free: true };
     e.checked("a", Err(flaw.clone()));
     step(&mut e, &v);
     assert_eq!(why(&e, "a"), Some(&Why::Check { flaw, repeated: false }));
@@ -1449,7 +1449,7 @@ fn person_decides_what_the_agent_may_not() {
 fn work_held_for_cut_tests_is_checked_again_once_the_queue_may_accept_them() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);
-    let flaw = Flaw::TestsCut { tests: vec!["tests/a: файл удалён".into()] };
+    let flaw = Flaw::TestsCut { tests: vec!["tests/a: файл удалён".into()], free: true };
     e.checked("a", Err(flaw));
     step(&mut e, &v);
     e.resume();
@@ -1460,6 +1460,31 @@ fn work_held_for_cut_tests_is_checked_again_once_the_queue_may_accept_them() {
     e.sessions(state("qa", State::Done), at);
     let v = with(view(&f, at, 1), "qa", ready(t(99)));
     assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: Vec::new() });
+}
+
+/// Хуки и файлы сборки очередь принять не может: проверять такую работу заново незачем, а
+/// вернувшись, две такие снова остановили бы очередь до того, как она возьмёт новую.
+#[test]
+fn work_the_queue_cannot_accept_does_not_come_back_on_resume() {
+    let (mut e, f) = (engine(), wide(&[]));
+    assert_eq!(fill(&mut e, &view(&f, t(0), 1)), ["a"]);
+    let check = |e: &mut Engine, id: &str, at| {
+        let session = format!("q{id}");
+        e.sessions(state(&session, State::Done), at);
+        let v = with(view(&f, at, 1), &session, ready(at));
+        assert!(matches!(step(e, &v), Decision::Check { .. }));
+        e.checked(id, Err(Flaw::TestsCut { tests: vec![".claude/settings.json: изменён".into()], free: false }));
+        step(e, &v)
+    };
+    assert_eq!(check(&mut e, "a", t(100)), launch("b"));
+    e.launched("b", "qb".into(), t(100));
+    check(&mut e, "b", t(200));
+    assert_eq!(pause(&e), Some(&Pause::Stuck { issues: vec!["a".into(), "b".into()] }));
+    let v = view(&f, t(200), 1);
+    e.resume();
+    e.accept_cuts();
+    assert_eq!(fill(&mut e, &v), ["c"]);
+    assert!(["a", "b"].iter().all(|id| why(&e, id).is_some_and(Why::consent)), "{:?}", e.queue().parked);
 }
 
 #[test]

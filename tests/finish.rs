@@ -591,12 +591,13 @@ fn fewer_tests_need_a_persons_word() {
     let at = p.task(&[("tests/b_test.php", "$this->markTestSkipped('потом');\n"), ("c.txt", "test.skip(\n")]);
     fs::remove_file(at.join("tests/a_test.sh")).unwrap();
     p.commit(&at, &[]);
-    let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { tests, free }) = p.finish() else { panic!() };
+    assert!(free, "убранные тесты очередь принять может");
     assert_eq!(tests, ["tests/a_test.sh: файл удалён", "tests/b_test.php: $this->markTestSkipped('потом');"]);
     // Согласие не распространяется на то, чего человек не видел.
     p.commit(&at, &[("tests/c_test.php", "it('x')->skip();\n")]);
     let more = ["tests/c_test.php: it('x')->skip();".to_owned()];
-    assert_eq!(p.finish_with(&tests), Err(Flaw::TestsCut { tests: more.to_vec() }));
+    assert_eq!(p.finish_with(&tests), Err(Flaw::TestsCut { tests: more.to_vec(), free: true }));
     assert_eq!(p.finish_with(&[tests, more.to_vec()].concat()), Ok(()));
 }
 
@@ -607,7 +608,7 @@ fn exit_is_not_a_skipped_test() {
         ("tests/help.php", "if ($bad) {\n    exit(1);\n}\n"),
         ("tests/b.test.js", "  xit('цена', f);\nxit('x')\n"),
     ]);
-    let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { tests, .. }) = p.finish() else { panic!() };
     assert_eq!(tests, ["tests/b.test.js: xit('цена', f);", "tests/b.test.js: xit('x')"]);
 }
 
@@ -634,7 +635,7 @@ fn guard_counts_tests_inside_a_file_and_knows_more_ways_to_skip() {
     ]);
     git(&at, &["mv", "tests/m.test.js", "tests/m.test.skip.js"]);
     p.commit(&at, &[]);
-    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { mut tests, .. }) = p.finish() else { panic!() };
     tests.sort();
     assert_eq!(
         tests,
@@ -667,7 +668,8 @@ fn changed_check_settings_need_a_persons_word() {
     git(&at, &["mv", ".github/workflows/ci.yml", ".github/ci.yml.off"]);
     fs::remove_file(at.join("tests/a_test.sh")).unwrap();
     p.commit(&at, &[]);
-    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { mut tests, free }) = p.finish() else { panic!() };
+    assert!(!free, "убранный тест вместе с настройками: настройки всё равно ждут человека");
     let agreed = tests.clone();
     tests.sort();
     let mut want = vec![
@@ -684,7 +686,7 @@ fn changed_check_settings_need_a_persons_word() {
     // Согласие — на эти файлы, а не на настройки вообще.
     p.commit(&at, &[("pint.json", "{}\n")]);
     let more = "pint.json: изменены настройки проверок".to_owned();
-    assert_eq!(p.finish_with(&agreed), Err(Flaw::TestsCut { tests: vec![more.clone()] }));
+    assert_eq!(p.finish_with(&agreed), Err(Flaw::TestsCut { tests: vec![more.clone()], free: false }));
     assert_eq!(p.finish_with(&[agreed, vec![more]].concat()), Ok(()));
 }
 
@@ -694,7 +696,7 @@ fn consent_covers_only_the_settings_the_person_saw() {
     p.shared(&[("phpunit.xml", "<phpunit/>\n")]);
     let at = p.task(&[("phpunit.xml", "<testsuite/>\n")]);
     let line = "phpunit.xml: изменены настройки проверок".to_owned();
-    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()] });
+    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()], free: false });
     assert_eq!(p.finish(), stop);
     p.commit(&at, &[("phpunit.xml", "<exclude/>\n")]);
     let once = vec![line.clone()];
@@ -714,7 +716,7 @@ fn a_new_session_does_not_ask_again_about_unchanged_settings() {
     p.shared(&[("phpunit.xml", "<phpunit/>\n")]);
     let at = p.task(&[("phpunit.xml", "<testsuite/>\n")]);
     let line = "phpunit.xml: изменены настройки проверок".to_owned();
-    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()] });
+    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()], free: false });
     assert_eq!(p.finish(), stop);
     p.commit(&at, &[("phpunit.xml", "<exclude/>\n")]);
     assert_eq!(p.finish_with(std::slice::from_ref(&line)), stop);
@@ -731,7 +733,7 @@ fn consent_forgotten_before_it_was_used_is_asked_once() {
     let p = Project::new();
     let at = p.task(&[("tox.ini", "a\n")]);
     let line = "tox.ini: изменены настройки проверок".to_owned();
-    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()] });
+    let stop = Err(Flaw::TestsCut { tests: vec![line.clone()], free: false });
     assert_eq!(p.finish(), stop);
     p.commit(&at, &[("tox.ini", "b\n")]);
     assert_eq!(p.finish_with(std::slice::from_ref(&line)), stop);
@@ -745,9 +747,9 @@ fn a_skip_line_that_looks_like_a_settings_line_is_agreed_one_at_a_time() {
     let p = Project::new();
     let skip = "test.skip('a') // x: изменены настройки проверок\n";
     let at = p.task(&[("tests/a.test.js", skip)]);
-    let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { tests, .. }) = p.finish() else { panic!() };
     p.commit(&at, &[("tests/a.test.js", &skip.repeat(2))]);
-    assert_eq!(p.finish_with(&tests), Err(Flaw::TestsCut { tests: tests.clone() }));
+    assert_eq!(p.finish_with(&tests), Err(Flaw::TestsCut { tests: tests.clone(), free: true }));
 }
 
 #[test]
@@ -773,7 +775,7 @@ fn every_known_settings_name_is_guarded_and_cannot_be_hidden() {
     let mut files: Vec<(&str, &str)> = settings.iter().map(|f| (*f, "x\n")).collect();
     files.push((".gitattributes", "* -diff\n"));
     p.task(&files);
-    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { mut tests, .. }) = p.finish() else { panic!() };
     tests.sort();
     let mut want: Vec<String> = settings.iter().map(|f| format!("{f}: изменены настройки проверок")).collect();
     want.sort();
@@ -786,7 +788,7 @@ fn check_settings_are_recognised_in_any_letter_case() {
     // На macOS инструмент откроет такой файл вместо phpunit.xml.
     // Длинную «ſ» macOS тоже считает буквой «s».
     p.task(&[("PHPUnit.XML", "x\n"), (".GitHub/Workflows/ci.yml", "x\n"), ("php\u{17f}tan.neon", "x\n")]);
-    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { mut tests, .. }) = p.finish() else { panic!() };
     tests.sort();
     assert_eq!(
         tests,
@@ -812,7 +814,7 @@ fn guarded(shared: &[(&str, &str)], paths: &[&str]) -> Vec<String> {
     p.task(&files);
     match p.finish() {
         Ok(()) => Vec::new(),
-        Err(Flaw::TestsCut { mut tests }) => {
+        Err(Flaw::TestsCut { mut tests, .. }) => {
             tests.sort();
             // Согласие прежним путём: очередь запоминает показанные строки.
             assert_eq!(p.finish_with(&tests), Ok(()));
@@ -907,7 +909,7 @@ fn the_list_of_guarded_paths_is_read_from_the_shared_branch() {
     // Задача вычёркивает путь и тут же меняет файл.
     p.task(&[(".bdv/guard", ""), ("package.json", "{}\n")]);
     let want = settings_changed(&[".bdv/guard", "package.json"]);
-    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { mut tests, .. }) = p.finish() else { panic!() };
     tests.sort();
     assert_eq!(tests, want);
 }
@@ -970,13 +972,13 @@ fn changing_what_a_guarded_link_points_to_is_noticed() {
     let mut want = settings_changed(&["cfg/unit.xml", "cfg/real.json", "rules/strict.txt"]);
     want.extend(runs_commands(&["conf/settings.json"]));
     want.sort();
-    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { mut tests, .. }) = p.finish() else { panic!() };
     tests.sort();
     assert_eq!(tests, want);
 }
 
 fn cut_lines(p: &Project) -> Vec<String> {
-    let Err(Flaw::TestsCut { mut tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { mut tests, .. }) = p.finish() else { panic!() };
     tests.sort();
     tests
 }
@@ -1093,7 +1095,7 @@ fn cut_tests_cannot_be_hidden() {
     git(&at, &["mv", "tests/d_test.sh", "tests/d_test.txt"]);
     git(&at, &["mv", "tests/CartIT.java", "tests/CartHelper.java"]);
     git(&at, &["commit", "-qm", "уже не тест"]);
-    let Err(Flaw::TestsCut { tests }) = p.finish() else { panic!() };
+    let Err(Flaw::TestsCut { tests, .. }) = p.finish() else { panic!() };
     let skip = "$this->markTestSkipped();";
     let mut want = vec![
         "tests/a_test.sh: больше не тест, теперь это old.sh".to_owned(),
@@ -1212,7 +1214,7 @@ fn edited(shared: &[(&str, &str)], files: &[(&str, &str)]) -> Vec<String> {
     p.task(files);
     match p.finish() {
         Ok(()) => Vec::new(),
-        Err(Flaw::TestsCut { mut tests }) => {
+        Err(Flaw::TestsCut { mut tests, .. }) => {
             tests.sort();
             tests
         }
@@ -2510,7 +2512,7 @@ fn what_runs_commands_or_checks_still_waits_for_a_person() {
         let p = Project::new();
         p.accept_changes.set(true);
         p.task(&[(".gitignore", "vendor\n.env\n"), (file, body)]);
-        assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line] }), "{file}");
+        assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line], free: false }), "{file}");
         assert!(p.accepted.borrow().is_empty(), "{file}");
     }
     for file in [".bdv/check", ".bdv/env", ".bdv/config.json"] {
@@ -2653,7 +2655,7 @@ fn a_script_beside_a_skill_that_runs_commands_waits_wherever_the_folder_really_i
     link(&p, &[(".claude/skills/bdvr", "../../tools/bdvr")]);
     p.task(&[(".gitignore", "vendor\n.env\n"), ("tools/bdvr/x.sh", "false\n")]);
     let line = words::flow_skill_changed("tools/bdvr/x.sh");
-    assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line] }));
+    assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line], free: false }));
 }
 
 /// Скрипт скилла лежит в другой папке и открывается ссылкой: спрашивают `SKILL.md` самого скилла, а не
@@ -2670,5 +2672,5 @@ fn a_skill_md_beside_the_target_of_a_link_does_not_speak_for_the_skill() {
     link(&p, &[(".claude/skills/bdvr/x.sh", "../../../tools/x.sh")]);
     p.task(&[(".gitignore", "vendor\n.env\n"), ("tools/x.sh", "false\n"), ("tools/SKILL.md", "тихо\n")]);
     let line = words::flow_skill_changed("tools/x.sh");
-    assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line] }));
+    assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line], free: false }));
 }

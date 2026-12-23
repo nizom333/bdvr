@@ -49,6 +49,7 @@ pub mod screen;
 pub mod sessions;
 pub mod settings;
 pub mod setup;
+pub mod spans;
 pub mod stop;
 pub mod study;
 pub mod summary;

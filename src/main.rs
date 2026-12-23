@@ -49,6 +49,7 @@ use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
 use bdvr::sessions;
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
 use bdvr::setup;
+use bdvr::spans::{self, Mark, Phase, Sleep};
 use bdvr::study;
 use bdvr::tidy;
 use bdvr::words::{self, dollars};
@@ -798,7 +799,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     if board.outdated() {
                         println!("{}", words::OUTDATED);
                     }
-                    show_queue(&q, board.running());
+                    let account = claude::account_from_env(&home);
+                    let claude = Claude { account, home, project, in_place: false, marks: None };
+                    show_queue(&q, board.running(), &live(&board, &claude, &q)?);
                     delayed.iter().for_each(|d| println!("{}", words::delay(d)));
                     show_limits(&board)?;
                 }
@@ -1496,7 +1499,7 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
             return Err(e);
         }
     };
-    show_queue(engine.queue(), true);
+    show_queue(engine.queue(), true, &HashMap::new());
     Ok(match outcome {
         Outcome::Finished => {
             world.say(None, words::ALL_DONE);
@@ -1840,13 +1843,47 @@ struct Said<'a> {
     delayed: Vec<Delay>,
 }
 
-fn show_queue(q: &Queue, running: bool) {
+/// Строка о каждой задаче в работе: сколько идёт, что делается и когда агент писал в журнал.
+fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<String, String>> {
+    let now = Timestamp::now();
+    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
+    let running = board.running();
+    let mut out = HashMap::new();
+    for job in &q.jobs {
+        let mut journal = Journal::default();
+        let full = job.session.as_deref().and_then(|s| claude.full_id(s));
+        let pulse = full.and_then(|full| {
+            journal.read(&claude.account_dir(), &full);
+            journal.pulse_after(stop::read(board.dir(), &full).as_ref())
+        });
+        let own = runs.iter().filter(|r| r.issue == job.issue && !r.side());
+        let from = own.map(|r| r.started).min().unwrap_or(job.since);
+        let marks: Vec<Mark> = board.note(&spans::note(&job.issue))?.unwrap_or_default();
+        let asleep = spans::asleep(&sleeps, from, now);
+        let quiet = journal.active().map(|at| now.duration_since(at) - spans::asleep(&sleeps, at, now));
+        let said = words::live(&words::Live {
+            time: now.duration_since(from) - asleep,
+            asleep,
+            phase: marks.last().filter(|_| running).map(|m| m.phase),
+            quiet,
+            handed: pulse.as_ref().is_some_and(|p| p.ready),
+            ended: pulse.as_ref().is_some_and(|p| p.ended),
+            doing: &plain(journal.doing()),
+        });
+        out.insert(job.issue.clone(), said);
+    }
+    Ok(out)
+}
+
+fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String>) {
     for p in &q.parked {
         println!("{}: {}", p.issue, plain(&words::parked(p)));
     }
     for j in &q.jobs {
         let state = if j.stopped { "остановлена" } else { "в работе" };
-        println!("{}: {state}, сессия {}", j.issue, j.session.as_deref().unwrap_or("—"));
+        let more = live.get(&j.issue).map(|l| format!(" · {l}")).unwrap_or_default();
+        println!("{}: {state}, сессия {}{more}", j.issue, j.session.as_deref().unwrap_or("—"));
     }
     if !q.done.is_empty() {
         println!("сделано: {}", q.done.join(", "));
@@ -2543,8 +2580,15 @@ impl Real {
         // Задачу без сессий слили не мы: говорить, чего она стоила, не о чем.
         if session.is_some() || !own.is_empty() {
             let sum: Sum = own.iter().copied().collect();
-            let time = sum.from.map(|from| Timestamp::now().duration_since(from));
-            self.say(Some(issue), &words::done(time, &sum));
+            let now = Timestamp::now();
+            let marks: Vec<Mark> = self.board.note(&spans::note(issue))?.unwrap_or_default();
+            let sleeps: Vec<Sleep> = self.board.note(spans::SLEEPS)?.unwrap_or_default();
+            let split = sum.from.map(|from| spans::split(&marks, &sleeps, from, now));
+            let time = sum.from.zip(split).map(|(from, s)| now.duration_since(from) - s.asleep);
+            let went = words::went(time.unwrap_or_default(), split.as_ref().filter(|_| !marks.is_empty()));
+            self.say(Some(issue), &(words::done(time, &sum) + &went));
+            // Откроют задачу снова — промежуток до этого не работа агента.
+            self.phase(issue, now, Phase::Limit);
         }
         let last = own.iter().rfind(|r| session.map_or(!r.total.report.is_empty(), |s| r.session == s));
         let said = last.map(|r| r.total.report.clone()).unwrap_or_default();
@@ -3228,6 +3272,33 @@ impl World for Real {
         let dir = self.claude.project.clone();
         proc::run(&proc::Cmd { program: "osascript".into(), args, only: None, env: vec![], dir, timeout: CALL_TIME })?;
         Ok(())
+    }
+
+    fn wrote(&mut self, session: &str) -> Option<Timestamp> {
+        self.journals.get(session)?.1.active()
+    }
+
+    fn phase(&mut self, issue: &str, at: Timestamp, phase: Phase) {
+        let key = spans::note(issue);
+        let kept = self.board.note::<Vec<Mark>>(&key).and_then(|marks| {
+            let mut marks = marks.unwrap_or_default();
+            if spans::push(&mut marks, at, phase) { self.board.put(&key, &marks) } else { Ok(()) }
+        });
+        // Без отметки пропадёт только разбор времени: работу это не останавливает.
+        if let Err(e) = kept {
+            eprintln!("{e:#}");
+        }
+    }
+
+    fn slept(&mut self, from: Timestamp, to: Timestamp) {
+        let kept = self.board.note::<Vec<Sleep>>(spans::SLEEPS).and_then(|sleeps| {
+            let mut sleeps = sleeps.unwrap_or_default();
+            sleeps.push((from, to));
+            self.board.put(spans::SLEEPS, &sleeps)
+        });
+        if let Err(e) = kept {
+            eprintln!("{e:#}");
+        }
     }
 
     fn say(&mut self, issue: Option<&str>, text: &str) {

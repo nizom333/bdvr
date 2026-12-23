@@ -20,8 +20,10 @@ use crate::merge;
 use crate::model::Issue;
 use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place, Rules};
+use crate::sessions::SILENT;
 use crate::sessions::{Doing, Overview};
 use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
+use crate::spans::{Phase, Split};
 use crate::study::{Cause, Edited, Part, Purpose, Turn};
 use crate::summary::{ByModel, Group, Reason, Returned, Row, Shares, Spread};
 use crate::tidy::{Defect, Kind, Spot};
@@ -1714,6 +1716,78 @@ pub fn done(time: Option<SignedDuration>, sum: &Sum) -> String {
         line.push_str(&format!(" · {upto}: задача была велика"));
     }
     line
+}
+
+/// Хвост строки о сделанной задаче: на что ушло долгое время и сколько компьютер спал. `time` —
+/// уже без сна; `split` — только когда очередь отмечала, что с задачей происходит.
+pub fn went(time: SignedDuration, split: Option<&Split>) -> String {
+    let Some(split) = split else { return String::new() };
+    let mut out = String::new();
+    if let Some((phase, most)) = split.most().filter(|_| time > LONG_TASK) {
+        let on = match phase {
+            Phase::Works => "работу агента",
+            Phase::Checks => "проверки и слияние",
+            Phase::Limit => "ожидание лимита или очереди",
+            Phase::Human => "ожидание вас",
+            Phase::Silent => "молчание агента",
+        };
+        out = format!(" · больше всего ушло на {on}: {}", lasted(most));
+    }
+    if split.asleep >= SignedDuration::from_mins(1) {
+        out.push_str(&format!(" · {}", slept(split.asleep)));
+    }
+    out
+}
+
+/// С какого времени задача долгая и о ней стоит сказать, на что оно ушло.
+const LONG_TASK: SignedDuration = SignedDuration::from_mins(30);
+
+pub fn slept(time: SignedDuration) -> String {
+    format!("сон компьютера {} не в счёт", lasted(time))
+}
+
+pub fn silent(quiet: SignedDuration) -> String {
+    format!("молчит {}", lasted(quiet))
+}
+
+pub fn wrote(ago: SignedDuration) -> String {
+    format!("писал в журнал {} назад", lasted(ago))
+}
+
+/// Что сейчас с задачей в работе, для `bdvr status`.
+pub struct Live<'a> {
+    pub time: SignedDuration,
+    pub asleep: SignedDuration,
+    /// Что отметила идущая очередь.
+    pub phase: Option<Phase>,
+    /// Сколько назад агент писал в журнал; `None` — журнала ещё нет.
+    pub quiet: Option<SignedDuration>,
+    /// Сессия сказала READY.
+    pub handed: bool,
+    pub ended: bool,
+    /// Идущий вызов; пусто — агент думает.
+    pub doing: &'a str,
+}
+
+pub fn live(l: &Live) -> String {
+    let now = match (l.phase, l.quiet) {
+        _ if l.handed || l.phase == Some(Phase::Checks) => "проверки и слияние".to_owned(),
+        (Some(Phase::Human), _) => "ждёт вас".to_owned(),
+        (Some(Phase::Limit), _) => "ждёт лимит или очередь".to_owned(),
+        (_, None) => SESSION_STARTS.to_owned(),
+        (_, Some(quiet)) if quiet >= SILENT => silent(quiet),
+        _ if l.ended => TURN_OVER.to_owned(),
+        _ if l.doing.is_empty() => "агент думает".to_owned(),
+        _ => format!("агент работает: {}", l.doing),
+    };
+    let mut out = format!("идёт {} · {now}", lasted(l.time));
+    if let Some(quiet) = l.quiet {
+        out.push_str(&format!(" · {}", wrote(quiet)));
+    }
+    if l.asleep >= SignedDuration::from_mins(1) {
+        out.push_str(&format!(" · {}", slept(l.asleep)));
+    }
+    out
 }
 
 /// Первая строка разбора задачи.

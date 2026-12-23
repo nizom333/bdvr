@@ -246,6 +246,7 @@ if [ -e "$STAND/lazy" ]; then ready=; else
   [ -e "$STAND/forget" ] && for b in $(find "$HOME" -name board.db); do sqlite3 "$b" "delete from note where key='git'"; done
   # Сессия оставляет хук в общей папке репозитория: в diff он не попадает.
   [ -e "$STAND/plant" ] && printf '#!/bin/sh\n' > .git/hooks/pre-commit
+  [ -e "$STAND/restore" ] && cp "$STAND/restore" "$HOME/.config/bdvr/config.json"
   [ -e "$STAND/silence" ] && { rm "$STAND/silence"; mkdir -p "$HOME/.config/bdvr"; echo '{"review":{"enabled":false}}' > "$HOME/.config/bdvr/config.json"; }
 fi
 advised=

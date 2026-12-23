@@ -238,6 +238,8 @@ pub trait Outside {
     fn reseal_git(&self, prints: &Prints);
     /// То же о личном файле настроек, тоже один на проект.
     fn reseal_person(&self, stamp: &Stamp);
+    /// Человек согласился с тем, что прочли `run` или `resume` (`Personal::loaded`).
+    fn heeded_person(&self, loaded: &Stamp);
     /// Очередь влила это в общую ветку.
     fn forwarded(&self, range: Range);
     /// Всё, что она влила раньше, от старого к новому.
@@ -704,6 +706,16 @@ pub(crate) fn same_git(
 /// То же для личного файла настроек.
 pub(crate) fn same_person(person: &Personal, agreed: &dyn Fn(&str) -> bool, out: &dyn Outside) -> Result<(), Flaw> {
     let now = Stamp::of(&person.path)?;
+    if let Some(loaded) = &person.loaded {
+        if !person.sealed.same(loaded) && !agreed(&loaded.mark()) {
+            let mut what = words::person_changed(person, loaded);
+            if !loaded.same(&now) {
+                what = format!("{what}\n{}", words::PERSON_LOADED);
+            }
+            return Err(Flaw::PersonChanged { what, mark: loaded.mark() });
+        }
+        out.heeded_person(loaded);
+    }
     if !person.sealed.same(&now) && !agreed(&now.mark()) {
         return Err(Flaw::PersonChanged { what: words::person_changed(person, &now), mark: now.mark() });
     }

@@ -39,6 +39,9 @@ pub struct Stamp {
 pub struct Personal {
     pub path: PathBuf,
     pub sealed: Stamp,
+    /// Что прочли `run` или `resume`, когда это было не согласованное: очередь живёт с этим, даже
+    /// если файл потом вернули.
+    pub loaded: Option<Stamp>,
 }
 
 impl Stamp {
@@ -105,7 +108,10 @@ fn flatten(name: &str, json: &Json, all: &mut BTreeMap<String, String>) {
     match json.as_object() {
         Some(map) => {
             for (key, value) in map {
-                let inner = if name.is_empty() { key.clone() } else { format!("{name}.{key}") };
+                // Имя с точкой не сливается с вложенным, а невидимые знаки в нём видны.
+                let plain = key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                let key = if plain { key.clone() } else { format!("{key:?}") };
+                let inner = if name.is_empty() { key } else { format!("{name}.{key}") };
                 flatten(&inner, value, all);
             }
         }

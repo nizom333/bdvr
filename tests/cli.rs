@@ -369,6 +369,25 @@ fn a_personal_file_rewritten_by_the_session_waits_for_a_person() {
     assert!(closed(), "{retry}\n{out}");
 }
 
+/// Очередь живёт с тем, что прочла при `resume`: вернуть файл к слиянию мало.
+#[test]
+fn a_personal_file_put_back_after_resume_read_it_still_waits_for_a_person() {
+    let s = Stand::new("put_back");
+    let config = "home/.config/bdvr/config.json";
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file(config, r#"{"queue":{"ask":true}}"#);
+    let closed = || fs::read_to_string(s.root.join("tasks.json")).unwrap().matches("closed").count();
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!((out.status.code(), closed()), (Some(3), 1), "{}", text(&out));
+    s.file(config, r#"{"review":{"enabled":false}}"#);
+    s.file("restore", r#"{"queue":{"ask":true}}"#);
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("review.enabled: не задано → false") && closed() == 1, "{out}");
+    s.run(&["retry", "shop-2"]);
+    let out = text(&s.run(&["resume"]));
+    assert_eq!(closed(), 2, "{out}");
+}
+
 /// Отпечаток один на проект: подменённое между задачами следующая задача за норму не принимает.
 #[test]
 fn settings_changed_between_tasks_are_not_the_norm_for_the_next_one() {

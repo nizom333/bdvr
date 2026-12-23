@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, PERSON, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note, secured,
-    show_queue, tidy_up,
+    GIT, LIMITS, LOADED, LOG, PERSON, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note,
+    secured, show_queue, tidy_up,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -192,6 +192,12 @@ pub(crate) fn pass(board: &Board, demand: &Demand) -> Result<()> {
     Ok(())
 }
 
+/// Личный файл, прочитанный для очереди, если это не согласованное содержимое.
+fn unagreed(board: &Board, read: &Stamp) -> Result<Option<Stamp>> {
+    let sealed = board.note::<Stamp>(PERSON)?;
+    Ok(sealed.filter(|sealed| !sealed.same(read)).map(|_| read.clone()))
+}
+
 /// `how::revise` с нынешними файлами настроек; изменения печатаются.
 pub(crate) fn revise(
     board: &Board,
@@ -199,6 +205,10 @@ pub(crate) fn revise(
     project: &Path,
     parallel: Option<u8>,
 ) -> Result<Option<(How, Vec<String>)>> {
+    // Только добавляет: прочитанное при `run` действует и после `resume`.
+    if let Some(read) = unagreed(board, &Stamp::of(&config::person(home))?)? {
+        board.put(LOADED, &Some(read))?;
+    }
     let (files, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     let revised = how::revise(board, parallel, &files)?;
@@ -647,6 +657,16 @@ impl Outside for Hands {
         }
     }
 
+    fn heeded_person(&self, loaded: &Stamp) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        // Новый `resume` мог тем временем прочесть другое: то остаётся.
+        if board.note::<Option<Stamp>>(LOADED).ok().flatten().flatten().as_ref() == Some(loaded)
+            && let Err(e) = board.put(LOADED, &None::<Stamp>)
+        {
+            self.say(&format!("согласие на личный файл настроек не записано: {e:#}"));
+        }
+    }
+
     fn forwarded(&self, range: Range) {
         let mut ranges = self.ranges();
         ranges.push(range.clone());
@@ -882,7 +902,9 @@ impl Real {
             overlapped.extend(files.into_iter().map(|(at, line)| (at, format!("{}: {line}", is.id))));
         }
         let path = config::person(&self.claude.home);
-        let person = Some(Personal { path, sealed: self.board.note(PERSON)?.unwrap_or_default() });
+        let sealed = self.board.note(PERSON)?.unwrap_or_default();
+        let loaded = self.board.note::<Option<Stamp>>(LOADED)?.flatten();
+        let person = Some(Personal { path, sealed, loaded });
         let stop = self.halt.clone();
         Ok(Ending {
             work,
@@ -1260,7 +1282,7 @@ impl Real {
         if sealed.same(&now) {
             return Ok(());
         }
-        let what = words::person_changed(&Personal { path, sealed }, &now);
+        let what = words::person_changed(&Personal { path, sealed, loaded: None }, &now);
         if self.told_person.as_ref() != Some(&what) {
             self.say(Some(issue), &words::person_changed_early(&what));
             self.told_person = Some(what);
@@ -1639,7 +1661,9 @@ impl World for Real {
             // Записи нет — сверяют с пустым: есть файл, значит спросить.
             let person = || -> Result<Personal> {
                 let board = hands.board.lock().unwrap_or_else(PoisonError::into_inner);
-                Ok(Personal { path: path.clone(), sealed: board.note(PERSON)?.unwrap_or_default() })
+                let sealed = board.note(PERSON)?.unwrap_or_default();
+                let loaded = board.note::<Option<Stamp>>(LOADED)?.flatten();
+                Ok(Personal { path: path.clone(), sealed, loaded })
             };
             let mut ahead = None;
             if finish.gate.is_shut() && finish.starts_early() {
@@ -1941,6 +1965,7 @@ pub(crate) fn start(
         held = run.held;
         target
     };
+    let read = Stamp::of(&config::person(home))?;
     let (how, budget, settings) = how.settle(home, project, budget);
     if let Target::Epic(top) = &target
         && let Some(said) = deferred_epic(&forest, top)
@@ -1984,6 +2009,7 @@ pub(crate) fn start(
     }
     said.iter().for_each(|line| world.say(None, line));
     world.board.put(how::KEY, &how)?;
+    world.board.put(LOADED, &unagreed(&world.board, &read)?)?;
     let big = oversized(&forest, &target);
     if !big.is_empty() {
         world.say(None, &words::oversized_list(&big));

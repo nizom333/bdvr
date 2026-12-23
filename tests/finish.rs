@@ -127,6 +127,11 @@ impl Outside for Project {
             person.sealed = stamp.clone();
         }
     }
+    fn heeded_person(&self, _: &Stamp) {
+        if let Some(person) = self.person.borrow_mut().as_mut() {
+            person.loaded = None;
+        }
+    }
     fn forwarded(&self, range: (String, String)) {
         self.ranges.borrow_mut().push(range);
     }
@@ -3052,7 +3057,7 @@ fn personal(p: &Project, text: Option<&str>) -> PathBuf {
     if let Some(text) = text {
         fs::write(&path, text).unwrap();
     }
-    *p.person.borrow_mut() = Some(Personal { path: path.clone(), sealed: Stamp::of(&path).unwrap() });
+    *p.person.borrow_mut() = Some(Personal { path: path.clone(), sealed: Stamp::of(&path).unwrap(), loaded: None });
     path
 }
 
@@ -3143,4 +3148,14 @@ fn without_review_the_personal_file_is_compared_before_the_main_branch() {
     }
     assert!(asked.len() == 2 && asked[1].contains("review.enabled: не задано → false"), "{asked:?}");
     assert!(git(&p.main(), &["ls-tree", "--name-only", "develop"]).contains("b.txt"));
+}
+
+#[test]
+fn a_dotted_name_does_not_hide_a_changed_key() {
+    let p = Project::new();
+    let path = personal(&p, Some(r#"{"review":{"enabled":true}}"#));
+    p.task(&[("a.txt", "2\n")]);
+    fs::write(&path, r#"{"review":{"enabled":false},"review.enabled":true}"#).unwrap();
+    let (what, _) = refused(p.finish());
+    assert!(what.contains("  \"review.enabled\": не задано → true\n  review.enabled: true → false"), "{what}");
 }

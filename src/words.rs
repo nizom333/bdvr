@@ -178,6 +178,8 @@ pub fn person_changed(person: &Personal, now: &Stamp) -> String {
     lines.join("\n")
 }
 
+pub const PERSON_LOADED: &str = "  сейчас файл другой, но очередь прочла этот при run или resume";
+
 /// Начало задачи с изменённым личным файлом: она пойдёт, а встанет перед слиянием.
 pub fn person_changed_early(what: &str) -> String {
     format!("личный файл настроек не тот, с которым вы согласились: перед слиянием задача спросит вас.\n{what}")

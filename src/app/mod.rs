@@ -41,6 +41,9 @@ pub(crate) const GIT: &str = "git";
 /// одна на проект и живёт между запусками.
 pub(crate) const PERSON: &str = "person";
 
+/// Запись доски: несогласованное содержимое личного файла, которое прочли `run` или `resume`.
+pub(crate) const LOADED: &str = "person loaded";
+
 /// Сколько событий показывает `bdvr log`.
 pub(crate) const LOG: u32 = 50;
 

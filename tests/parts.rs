@@ -19,7 +19,7 @@ fn parts(files: &[&str]) -> String {
 #[test]
 fn a_change_runs_the_parts_that_name_it() {
     assert_eq!(parts(&["src/page.rs", "docs/PLAN.md"]), "--lib --test=page");
-    assert_eq!(parts(&["src/tree.rs", "tests/tree.rs", "tests/page.rs"]), "--lib --test=tree --test=page");
+    assert_eq!(parts(&["src/list.rs", "tests/list.rs", "tests/page.rs"]), "--lib --test=list --test=page");
     // У bd.rs своей части нет: его проверяет только настоящая программа.
     assert_eq!(parts(&["src/bd.rs"]), "--lib --test=cli");
     assert_eq!(parts(&["src/main.rs"]), "--bins --test=cli");

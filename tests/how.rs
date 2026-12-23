@@ -1,7 +1,10 @@
 //! С чем запускается очередь и что `resume` берёт из настроек заново.
 
+use bdvr::board::Board;
+use bdvr::config::Stamp;
 use bdvr::engine::Patience;
-use bdvr::how::How;
+use bdvr::forest::Target;
+use bdvr::how::{self, How};
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
 
 fn file(text: &str) -> Vec<Layer> {
@@ -180,12 +183,34 @@ fn resume_takes_the_new_word_about_accepting_changes() {
 }
 
 #[test]
+fn a_second_resume_does_not_forget_the_unagreed_file_of_the_first() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = Board::open(dir.path(), dir.path()).unwrap();
+    let file = |text: &str| Stamp { link: None, text: Some(text.to_owned()) };
+    let kept = || board.note::<Vec<Stamp>>(how::LOADED).unwrap().unwrap();
+    board.put(how::PERSON, &file("{}")).unwrap();
+    let (off, other) = (file(r#"{"review":{"enabled":false}}"#), file(r#"{"queue":{"cap":5}}"#));
+    for read in [&off, &other, &file("{ }"), &off] {
+        how::keep_loaded(&board, read, false).unwrap();
+    }
+    assert_eq!(kept(), [off.clone(), other.clone()]);
+    how::keep_loaded(&board, &other, true).unwrap();
+    assert_eq!(kept(), [other]);
+}
+
+#[test]
 fn the_session_settings_go_with_the_queue_and_resume_reads_them_again() {
-    let set = r#"{"session":{"compact":"300000","mcp":true,"keep_plugins":"figma,lsp"}}"#;
+    let set = r#"{"session":{"compact":"300000","mcp":true,"keep_plugins":"figma,lsp","tests":"later"}}"#;
     let mut how = How::new(flags(&[]), file(set));
     assert_eq!((how.session.compact.as_str(), how.session.mcp), ("300000", true));
     assert_eq!(how.session.keep_plugins, ["figma", "lsp"]);
+    // Только там, где эпик потом проверят целиком.
+    let epic = Target::Epic("shop-5".into());
+    assert!(how.tests_later(&epic) && !how.tests_later(&Target::Group("rel".into())));
+    how.no_branch = true;
+    assert!(!how.tests_later(&epic));
     let said = how.revise(None, &[]);
+    assert!(said.contains(&"настройка session.tests: было later, стало part".to_owned()), "{said:?}");
     assert_eq!(how.session, settings::Session::default());
     assert!(said.contains(&"настройка session.keep_plugins: было figma,lsp, стало —".to_owned()), "{said:?}");
 }

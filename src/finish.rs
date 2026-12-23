@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Answer, Prints};
 use crate::board::Flaky;
+use crate::config::{Personal, Stamp};
 use crate::ending::SCRIPT;
 use crate::environ;
 use crate::gate::Gate;
@@ -137,6 +138,12 @@ pub enum Flaw {
         #[serde(default)]
         keys: BTreeMap<String, Vec<String>>,
     },
+    /// Личный файл настроек не тот, с которым согласился человек: он вне git, а выключить им можно и
+    /// ревью. `mark` — каков он теперь.
+    PersonChanged {
+        what: String,
+        mark: String,
+    },
     /// Сломана сама приёмочная проверка.
     AcceptBroken {
         what: String,
@@ -169,6 +176,7 @@ impl Flaw {
                 | Self::UserFiles
                 | Self::ChecksChanged { .. }
                 | Self::GitChanged { .. }
+                | Self::PersonChanged { .. }
                 | Self::AcceptBroken { .. }
                 | Self::Failed { .. }
         )
@@ -228,6 +236,10 @@ pub trait Outside {
     fn reseal(&self, prints: &Prints);
     /// То же о хуках и настройках git: этот отпечаток — один на проект.
     fn reseal_git(&self, prints: &Prints);
+    /// То же о личном файле настроек, тоже один на проект.
+    fn reseal_person(&self, stamp: &Stamp);
+    /// Человек согласился с тем, что прочли `run` или `resume` (`Personal::loaded`).
+    fn heeded_person(&self, loaded: &Stamp);
     /// Очередь влила это в общую ветку.
     fn forwarded(&self, range: Range);
     /// Всё, что она влила раньше, от старого к новому.
@@ -279,10 +291,14 @@ pub struct Finish {
     /// `queue.accept_changes`, и ревью всей работы будет: убранные тесты и скиллы очереди человека
     /// не ждут.
     pub accept_changes: bool,
+    /// Сессии запретили запускать тесты (`session.tests: later`): об этом говорит лента.
+    pub tests_later: bool,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
     /// Хуки и настройки git, с которыми согласился человек (`work::git_prints`), одни на проект.
     pub git: Option<Prints>,
+    /// Личный файл настроек, с которым согласился человек; `None` — не сверять.
+    pub person: Option<Personal>,
     pub times: Times,
     /// Закрыта — проверить проект сейчас, а остальное, когда разрешат.
     pub gate: Arc<Gate>,
@@ -305,6 +321,11 @@ impl Finish {
         let early = ahead.map_or(Ok(None), |a| self.still(work, a, stirred, out))?;
         self.merge(work, early, out)?;
         out.close(&self.issue)?;
+        if self.tests_later {
+            let tip = work.tip()?;
+            let has = |file| work.find(&tip, file).map(|found| found.is_some());
+            out.say(&words::tests_later(has(SCRIPT)? || has(CHECK)?));
+        }
         forget(&self.logs);
         // Работа влита и задача закрыта: оставшийся мусор — не повод звать человека.
         match out.undock(&work.dir(&self.issue)) {
@@ -472,9 +493,13 @@ impl Finish {
 
     /// Сверяет хуки и настройки git с согласованными; отдаёт, каковы они сейчас.
     fn untouched(&self, out: &dyn Outside) -> Result<Option<Prints>, Flaw> {
-        let Some(sealed) = &self.git else { return Ok(None) };
-        same_git(&self.project, self.work.as_ref(), sealed, &|mark| self.agreed.iter().any(|a| a == mark), out)
-            .map(Some)
+        let agreed = |mark: &str| self.agreed.iter().any(|a| a == mark);
+        let git = self.git.as_ref();
+        let git = git.map(|sealed| same_git(&self.project, self.work.as_ref(), sealed, &agreed, out)).transpose()?;
+        if let Some(person) = &self.person {
+            same_person(person, &agreed, out)?;
+        }
+        Ok(git)
     }
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
@@ -683,6 +708,28 @@ pub(crate) fn same_git(
         out.reseal_git(&now);
     }
     Ok(now)
+}
+
+/// То же для личного файла настроек.
+pub(crate) fn same_person(person: &Personal, agreed: &dyn Fn(&str) -> bool, out: &dyn Outside) -> Result<(), Flaw> {
+    let now = Stamp::of(&person.path)?;
+    for loaded in &person.loaded {
+        if !person.sealed.same(loaded) && !agreed(&loaded.mark()) {
+            let mut what = words::person_changed(person, loaded);
+            if !loaded.same(&now) {
+                what = format!("{what}\n{}", words::PERSON_LOADED);
+            }
+            return Err(Flaw::PersonChanged { what, mark: loaded.mark() });
+        }
+        out.heeded_person(loaded);
+    }
+    if !person.sealed.same(&now) && !agreed(&now.mark()) {
+        return Err(Flaw::PersonChanged { what: words::person_changed(person, &now), mark: now.mark() });
+    }
+    if now != person.sealed {
+        out.reseal_person(&now);
+    }
+    Ok(())
 }
 
 /// Чем настройки `now` отличаются от согласованных; `ranges` — что влила сама очередь.

@@ -265,8 +265,8 @@ impl App {
             Action::Pause => self.pass(&Demand::Pause, "новых задач очередь не возьмёт, начатые доведёт до конца"),
             Action::Resume if self.board.running() => {
                 // Как `bdvr resume`: новые `queue.parallel`, `queue.ask` и `queue.week_limit` доходят и отсюда.
-                let (files, _) = config::layers(&self.claude.home, &self.claude.project);
-                let how = how::revise(&self.board, None, &files)?.map(|(how, _)| how);
+                let (revised, _) = how::reload(&self.board, &self.claude.home, &self.claude.project, None)?;
+                let how = revised.map(|(how, _)| how);
                 let week_limit = how.as_ref().map(|h| h.week_limit);
                 let patience = how.as_ref().map(|h| h.patience);
                 let accept = how.as_ref().is_some_and(|h| h.accepts());

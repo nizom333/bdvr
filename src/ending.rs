@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accept::Prints;
 use crate::board::Flaky;
+use crate::config::{self, Personal};
 use crate::environ;
 use crate::finish::{self, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
 use crate::model::Issue;
@@ -77,6 +78,8 @@ pub struct Ending {
     pub accept_changes: bool,
     /// Человек велел обойтись без ревью.
     pub unseen: bool,
+    /// Личный файл настроек, с которым согласился человек: без ревью сверка тоже нужна.
+    pub person: Option<Personal>,
     pub review: Rules,
     /// `checks.final_minutes`: срок полного прогона.
     pub minutes: u32,
@@ -103,6 +106,8 @@ struct Past {
     shown: Option<String>,
     /// Какие настройки git ему уже показали.
     git: Option<String>,
+    /// Какой личный файл настроек: своим полем, иначе согласия затирали бы друг друга.
+    person: Option<String>,
     /// Принятое без человека, что ревью уже проверило.
     accepted: BTreeSet<String>,
     /// Совпавшие файлы, что ревью уже видело.
@@ -427,16 +432,25 @@ impl Ending {
         Ok(None)
     }
 
-    /// Человеку показали эти настройки git: очередь продолжат — значит, он согласен.
+    /// Человеку показали эти настройки git или личный файл: очередь продолжат — значит, он согласен.
     pub fn settled(&self, mark: String) -> Result<()> {
-        self.remember(&Past { git: Some(mark), ..self.past() })
+        let past = self.past();
+        self.remember(&match mark.starts_with(config::MARK) {
+            true => Past { person: Some(mark), ..past },
+            false => Past { git: Some(mark), ..past },
+        })
     }
 
     fn untouched(&self, out: &dyn Outside) -> Result<Option<Prints>, Flaw> {
-        let Some(sealed) = &self.work.agreed else { return Ok(None) };
-        let past = self.past().git;
-        let agreed = |mark: &str| past.as_deref() == Some(mark);
-        finish::same_git(&self.work.project, Some(&self.work), sealed, &agreed, out).map(Some)
+        let past = self.past();
+        let agreed = |mark: &str| [&past.git, &past.person].iter().any(|a| a.as_deref() == Some(mark));
+        let git = self.work.agreed.as_ref();
+        let git = git.map(|sealed| finish::same_git(&self.work.project, Some(&self.work), sealed, &agreed, out));
+        let git = git.transpose()?;
+        if let Some(person) = &self.person {
+            finish::same_person(person, &agreed, out)?;
+        }
+        Ok(git)
     }
 
     /// Человеку показали рискованные места с этим кодом.
@@ -465,7 +479,7 @@ impl Ending {
                 Ok(Ok(true))
             }
             Ok(moved) => Ok(Ok(moved)),
-            Err(flaw @ Flaw::GitChanged { .. }) => Ok(Err(flaw)),
+            Err(flaw @ (Flaw::GitChanged { .. } | Flaw::PersonChanged { .. })) => Ok(Err(flaw)),
             Err(Flaw::UserFiles) => bail!("{}", words::base_busy(base)),
             Err(flaw) => bail!("не влить в {base}: {}", words::flaw(&flaw)),
         }
@@ -503,7 +517,7 @@ impl Ending {
 fn stopped(flaw: Flaw) -> Result<Whole> {
     let what = words::flaw(&flaw);
     match flaw {
-        Flaw::GitChanged { mark, .. } => Ok(Whole::Git { what, mark }),
+        Flaw::GitChanged { mark, .. } | Flaw::PersonChanged { mark, .. } => Ok(Whole::Git { what, mark }),
         _ => bail!(what),
     }
 }

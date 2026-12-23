@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, sealed_note, secured, show_queue,
-    tidy_up,
+    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, measure, plain, put_off, repair_note, sealed_note,
+    secured, show_queue, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -26,7 +26,7 @@ use bdvr::board::{Board, Delay, Demand, Flaky, Sum, Total};
 use bdvr::brief;
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::clean;
-use bdvr::config;
+use bdvr::config::{self, Personal, Stamp};
 use bdvr::digest;
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
@@ -37,7 +37,7 @@ use bdvr::flaky;
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::gate::Gate;
 use bdvr::handoff;
-use bdvr::how::{self, How};
+use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::machine::Strain;
 use bdvr::model::{HUMAN_LABEL, Issue};
@@ -127,8 +127,13 @@ impl Asked {
 
     /// Как вести новую очередь и какие у неё пределы расходов. Второе — действующие настройки по
     /// строке на ключ, для `--dry-run`.
-    pub(crate) fn settle(self, home: &Path, project: &Path, budget: Budget) -> Result<(How, Budget, Vec<String>)> {
-        let (files, skipped) = config::layers(home, project);
+    pub(crate) fn settle(
+        self,
+        home: &Path,
+        project: &Path,
+        budget: Budget,
+    ) -> Result<(How, Budget, Vec<String>, Stamp)> {
+        let (files, skipped, read) = config::applied(home, project);
         skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
         let layers: Vec<Layer> = std::iter::once(self.layer(budget)).chain(files).collect();
         let shown = settings::TABLE.iter().map(|entry| {
@@ -150,7 +155,7 @@ impl Asked {
         (how.model, how.advisor, how.branch) = (self.model, self.advisor, self.branch);
         (how.no_review, how.no_branch) = (self.no_review, self.no_branch);
         how.account = Some(account);
-        Ok((how, budget, shown))
+        Ok((how, budget, shown, read))
     }
 }
 
@@ -207,9 +212,8 @@ pub(crate) fn revise(
     project: &Path,
     parallel: Option<u8>,
 ) -> Result<Option<(How, Vec<String>)>> {
-    let (files, skipped) = config::layers(home, project);
+    let (revised, skipped) = how::reload(board, home, project, parallel)?;
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
-    let revised = how::revise(board, parallel, &files)?;
     revised.iter().flat_map(|(_, said)| said).for_each(|line| println!("{line}"));
     Ok(revised)
 }
@@ -648,6 +652,26 @@ impl Outside for Hands {
         }
     }
 
+    fn reseal_person(&self, stamp: &Stamp) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = board.put(PERSON, stamp) {
+            self.say(&format!("согласие на личный файл настроек не записано: {e:#}"));
+        }
+    }
+
+    fn heeded_person(&self, loaded: &Stamp) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        // Новый `resume` мог тем временем прочесть другое: то остаётся.
+        let forget = || -> Result<()> {
+            let mut all: Vec<Stamp> = board.note(LOADED)?.unwrap_or_default();
+            all.retain(|one| one != loaded);
+            board.put(LOADED, &all)
+        };
+        if let Err(e) = forget() {
+            self.say(&format!("согласие на личный файл настроек не записано: {e:#}"));
+        }
+    }
+
     fn forwarded(&self, range: Range) {
         let mut ranges = self.ranges();
         ranges.push(range.clone());
@@ -737,6 +761,8 @@ pub(crate) struct Real {
     pub(crate) target: Target,
     pub(crate) prompt: String,
     pub(crate) rule: String,
+    /// Правило запрещает сессиям запускать тесты.
+    pub(crate) tests_later: bool,
     /// Модель, которую назвал человек.
     pub(crate) model: Option<String>,
     /// `run --effort`: уровень всех сессий; `None` — по настройкам уровней.
@@ -763,6 +789,8 @@ pub(crate) struct Real {
     pub(crate) work: Option<Work>,
     /// Какие изменённые настройки git уже назвали: повторять на каждой задаче незачем.
     pub(crate) told_git: Option<String>,
+    /// То же о личном файле настроек.
+    pub(crate) told_person: Option<String>,
     /// Папка приёмочных проверок.
     pub(crate) accept: PathBuf,
     /// Чьи проверки сейчас идут.
@@ -824,7 +852,8 @@ impl Real {
             board,
             target: target.clone(),
             prompt: how.prompt.clone(),
-            rule: rules::session(project, into.as_deref(), how.cap),
+            rule: rules::session(project, into.as_deref(), how.cap, how.tests_later(target)),
+            tests_later: how.tests_later(target),
             model: how.model.clone(),
             effort: how.effort.clone(),
             advisor: how.advisor.clone(),
@@ -838,6 +867,7 @@ impl Real {
             awake: None,
             work,
             told_git: None,
+            told_person: None,
             accept: accept::root(home),
             checking: HashSet::new(),
             gates: HashMap::new(),
@@ -880,6 +910,10 @@ impl Real {
             let files: Vec<(String, String)> = self.board.note(&ending::overlap_note(&is.id))?.unwrap_or_default();
             overlapped.extend(files.into_iter().map(|(at, line)| (at, format!("{}: {line}", is.id))));
         }
+        let path = config::person(&self.claude.home);
+        let sealed = self.board.note(PERSON)?.unwrap_or_default();
+        let loaded = self.board.note::<Vec<Stamp>>(LOADED)?.unwrap_or_default();
+        let person = Some(Personal { path, sealed, loaded });
         let stop = self.halt.clone();
         Ok(Ending {
             work,
@@ -891,6 +925,7 @@ impl Real {
             overlapped,
             accept_changes,
             unseen,
+            person,
             review,
             minutes,
             logs,
@@ -1179,6 +1214,7 @@ impl Real {
 
     pub(crate) fn open_task(&mut self, title: &str, text: &str) -> Result<End> {
         let id = bd::add(&self.claude.project, &self.target, title, text)?;
+        self.board.put(&repair_note(&id), &true)?;
         self.say(None, &format!("заведена {id}: {title}"));
         Ok(End::More)
     }
@@ -1246,6 +1282,24 @@ impl Real {
         Ok(())
     }
 
+    /// То же, что `seal_git`, для личного файла настроек: запомнить или назвать изменённое.
+    pub(crate) fn seal_person(&mut self, issue: &str) -> Result<()> {
+        let path = config::person(&self.claude.home);
+        let now = Stamp::of(&path)?;
+        let Some(sealed) = self.board.note::<Stamp>(PERSON)? else {
+            return self.board.put(PERSON, &now);
+        };
+        if sealed.same(&now) {
+            return Ok(());
+        }
+        let what = words::person_changed(&Personal { path, sealed, loaded: Vec::new() }, &now);
+        if self.told_person.as_ref() != Some(&what) {
+            self.say(Some(issue), &words::person_changed_early(&what));
+            self.told_person = Some(what);
+        }
+        Ok(())
+    }
+
     pub(crate) fn was_risky(&self, issue: &str) -> bool {
         self.board.note::<String>(&rate::risk_note(issue)).ok().flatten().is_some_and(|risk| risk != "low")
     }
@@ -1255,6 +1309,13 @@ impl Real {
         rate::Asked { model: self.model.as_deref(), effort: self.effort.as_deref(), advisor: self.advisor.as_deref() }
     }
 
+    /// Обойдётся ли сессия задачи без запуска тестов: баг повторяют падающим тестом, а задача об
+    /// упавшем прогоне, ревью или слиянии без них — догадка.
+    fn untested(&self, is: &Issue) -> bool {
+        let repair = || self.board.note::<bool>(&repair_note(&is.id)).ok().flatten().unwrap_or(false);
+        self.tests_later && is.issue_type != "bug" && !repair()
+    }
+
     /// Первое сообщение сессии и то, что оно прикладывает. Свой скилл получает справку о задаче и её
     /// файлы; чужой команде лишняя строка может помешать.
     pub(crate) fn opening(&self, is: &Issue, brief: Option<String>) -> Opening {
@@ -1262,8 +1323,9 @@ impl Real {
         let own = light::own_skill(&prompt).is_some();
         // Правило бага — в сообщении: системный промпт у всех сессий один ради кеша.
         let bug = (is.issue_type == "bug").then(|| rules::bug().to_owned());
+        let tests = (self.tests_later && !self.untested(is)).then(|| rules::runs_tests().to_owned());
         let said = |known: Option<String>, files: Option<String>| {
-            [Some(prompt), known, files, bug].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+            [Some(prompt), known, files, bug, tests].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
         };
         if !own {
             return Opening { prompt: said(None, None), ..Opening::default() };
@@ -1343,6 +1405,7 @@ impl Real {
         let model = self.picks.model(self.model.as_deref(), level).map(str::to_owned);
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
+        self.seal_person(&is.id)?;
         if let Some(work) = &self.work {
             let lines = work.start(&is.id).context("рабочая копия задачи не создана")?;
             lines.iter().for_each(|line| self.say(Some(&is.id), line));
@@ -1385,6 +1448,7 @@ impl Real {
                 advisor = None;
             }
         }
+        self.board.put(&untested_note(&is.id), &self.untested(is))?;
         self.claude.launch(is, &prompt, &self.rule, model.as_deref(), effort.as_deref(), advisor.as_deref())
     }
 
@@ -1570,9 +1634,10 @@ impl World for Real {
         // `resume` мог поменять их у идущей очереди.
         let prints = self.sealed(&is.id).and_then(|sealed| {
             let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
-            Ok((sealed, how.checks.into(), how.accepts()))
+            let untested = self.board.note::<bool>(&untested_note(&is.id))?.unwrap_or(false);
+            Ok((sealed, how.checks.into(), how.accepts(), untested))
         });
-        let (sealed, times, accept_changes) = match prints {
+        let (sealed, times, accept_changes, tests_later) = match prints {
             Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
@@ -1588,8 +1653,10 @@ impl World for Real {
             logs: self.board.checks(&is.id),
             agreed,
             accept_changes,
+            tests_later,
             sealed,
             git: None,
+            person: None,
             times,
             gate,
         };
@@ -1606,17 +1673,26 @@ impl World for Real {
             epic,
             into,
         };
+        let path = config::person(&self.claude.home);
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
             let wait_turn = || turn.lock().unwrap_or_else(PoisonError::into_inner);
             // Только со своей очередью: пока её ждали, человек мог согласиться на новые в соседней задаче.
             let prints = || hands.board.lock().unwrap_or_else(PoisonError::into_inner).note::<Prints>(GIT);
+            // Записи нет — сверяют с пустым: есть файл, значит спросить.
+            let person = || -> Result<Personal> {
+                let board = hands.board.lock().unwrap_or_else(PoisonError::into_inner);
+                let sealed = board.note(PERSON)?.unwrap_or_default();
+                let loaded = board.note::<Vec<Stamp>>(LOADED)?.unwrap_or_default();
+                Ok(Personal { path: path.clone(), sealed, loaded })
+            };
             let mut ahead = None;
             if finish.gate.is_shut() && finish.starts_early() {
                 let _turn = wait_turn();
                 // Не прочитались или их нет — скажет об этом само слияние.
-                if let Ok(Some(git)) = prints() {
+                if let (Ok(Some(git)), Ok(person)) = (prints(), person()) {
                     finish.git = Some(git);
+                    finish.person = Some(person);
                     let early = panic::catch_unwind(AssertUnwindSafe(|| finish.ahead(&hands)));
                     ahead = early.unwrap_or_default();
                 }
@@ -1624,13 +1700,14 @@ impl World for Real {
             // Разрешения ждут, не занимая очереди: соседней задаче она нужна сейчас.
             finish.gate.wait();
             let _turn = wait_turn();
-            let git = prints();
+            let (git, person) = (prints(), person());
             let run = panic::catch_unwind(AssertUnwindSafe(|| {
                 // Запись снимают, начиная задачу. Нет её — сверять не с чем, и решает человек.
                 if finish.work.is_some() && git.as_ref().is_ok_and(Option::is_none) {
                     hands.say(words::GIT_UNSEALED);
                 }
                 finish.git = git?.or_else(|| finish.work.is_some().then(Prints::new));
+                finish.person = Some(person?);
                 finish.run(ahead, &hands)
             }));
             let result =
@@ -1932,7 +2009,7 @@ pub(crate) fn start(
         held = run.held;
         target
     };
-    let (how, budget, settings) = how.settle(home, project, budget)?;
+    let (how, budget, settings, read) = how.settle(home, project, budget)?;
     if let Target::Epic(top) = &target
         && let Some(said) = deferred_epic(&forest, top)
     {
@@ -1948,6 +2025,9 @@ pub(crate) fn start(
         if !handed {
             said.push(words::run_held(id, why));
         }
+    }
+    if how.session.tests_later && !how.tests_later(&target) {
+        said.push(words::TESTS_NOW.to_owned());
     }
     if dry_run {
         said.iter().for_each(|line| println!("{}", plain(line)));
@@ -1975,6 +2055,7 @@ pub(crate) fn start(
     }
     said.iter().for_each(|line| world.say(None, line));
     world.board.put(how::KEY, &how)?;
+    how::keep_loaded(&world.board, &read, true)?;
     let big = oversized(&forest, &target);
     if !big.is_empty() {
         world.say(None, &words::oversized_list(&big));

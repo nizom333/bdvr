@@ -73,6 +73,10 @@ fn resume_after_allowing_changes_takes_up_the_work_held_for_a_removed_test() {
     let out = s.run(&["run", "--group", "rel"]);
     assert!(!text(&out).contains("сделано: shop-1"), "{}", text(&out));
     assert_eq!(s.run(&["config", "set", "queue.accept_changes", "true"]).status.code(), Some(0));
+    // Свою настройку человек тоже подтверждает — один раз.
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("config.json: появился без вашего согласия"), "{out}");
+    s.run(&["retry", "shop-1"]);
     let out = s.run(&["resume"]);
     assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
 }
@@ -350,6 +354,40 @@ fn a_hook_left_by_the_session_waits_for_a_person() {
     assert!(fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed"), "{retry}\n{out}");
 }
 
+/// Личный файл настроек вне git, а выключить им можно и ревью.
+#[test]
+fn a_personal_file_rewritten_by_the_session_waits_for_a_person() {
+    let s = Stand::new("silence");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("silence", "");
+    let closed = || fs::read_to_string(s.root.join("tasks.json")).unwrap().contains("closed");
+    let out = text(&s.run(&["run", "--group", "rel"]));
+    assert!(out.contains("config.json: появился без вашего согласия"), "{out}");
+    assert!(out.contains("review.enabled: не задано → false") && !closed(), "{out}");
+    let retry = text(&s.run(&["retry", "shop-1"]));
+    let out = text(&s.run(&["resume"]));
+    assert!(closed(), "{retry}\n{out}");
+}
+
+/// Очередь живёт с тем, что прочла при `resume`: вернуть файл к слиянию мало.
+#[test]
+fn a_personal_file_put_back_after_resume_read_it_still_waits_for_a_person() {
+    let s = Stand::new("put_back");
+    let config = "home/.config/bdvr/config.json";
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file(config, r#"{"queue":{"ask":true}}"#);
+    let closed = || fs::read_to_string(s.root.join("tasks.json")).unwrap().matches("closed").count();
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!((out.status.code(), closed()), (Some(3), 1), "{}", text(&out));
+    s.file(config, r#"{"review":{"enabled":false}}"#);
+    s.file("restore", r#"{"queue":{"ask":true}}"#);
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("review.enabled: не задано → false") && closed() == 1, "{out}");
+    s.run(&["retry", "shop-2"]);
+    let out = text(&s.run(&["resume"]));
+    assert_eq!(closed(), 2, "{out}");
+}
+
 /// Отпечаток один на проект: подменённое между задачами следующая задача за норму не принимает.
 #[test]
 fn settings_changed_between_tasks_are_not_the_norm_for_the_next_one() {
@@ -520,6 +558,42 @@ fn epic_is_closed_after_the_full_run() {
     assert!(!s.root.join("tidied").exists(), "уборку никто не включал");
     assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-7.txt"), "готовое влито в develop");
     assert!(!s.git(&["branch"]).contains("integration"), "ветка спецификации убрана");
+}
+
+/// `session.tests: later`: правило сессий меняется, а задаче об упавшем прогоне тесты разрешены.
+#[test]
+fn tests_for_later_change_the_rule_and_the_repair_of_the_full_run_still_runs_them() {
+    let s = Stand::new("tests_later");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("final"), "[ -e shop-7.txt ] || exit 7\n").unwrap();
+    fs::write(dir.join("config.json"), r#"{"session":{"tests":"later"}}"#).unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    s.file("looked", ""); // ревью дефектов не найдёт
+    let group = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(group.contains("session.tests: later здесь не действует"), "{group}");
+    assert!(group.contains("run the test files that cover the code you changed"), "{group}");
+
+    let epic = r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#;
+    s.file("tasks.json", &epic.replace(r#""title":"Схема""#, r#""title":"Схема","issue_type":"bug""#));
+    let bug = text(&s.run(&["run", "--epic", "shop-5", "--dry-run"]));
+    assert!(bug.contains("This task runs tests"), "баг повторяют тестом: {bug}");
+    s.file("tasks.json", epic);
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let line = "тесты не запускались: прогон в конце эпика";
+    assert!(text(&out).contains(&format!("shop-6: {line}")), "{}", text(&out));
+    assert!(!text(&out).contains(&format!("shop-7: {line}")), "эта их запускала: {}", text(&out));
+    let calls = s.calls();
+    let of = |id: &str| {
+        let call = calls.iter().find(|c| c.iter().any(|a| a.contains(&format!("/bdvr-implement {id}"))));
+        call.unwrap_or_else(|| panic!("нет запуска {id}: {calls:?}")).join("\n")
+    };
+    let (first, repair) = (of("shop-6"), of("shop-7"));
+    assert!(first.contains("write them, but do not run any") && !first.contains("This task runs tests"), "{first}");
+    assert!(repair.contains("This task runs tests"), "{repair}");
 }
 
 /// Цель очереди — одна задача: она и есть «эпик», и влитая закрытой остаётся до конца.
@@ -1968,6 +2042,9 @@ fn a_wrong_review_model_calls_the_human_and_resume_takes_the_fixed_one() {
     assert!(out.contains("ревью не ответило") && out.contains("claude-opus-5-55"), "{out}");
     s.file("home/.config/bdvr/config.json", r#"{"review":{"model":"sonnet"}}"#);
     let out = text(&s.run(&["resume"]));
+    assert!(out.contains("review.model: \"claude-opus-5-55\" → \"sonnet\""), "{out}");
+    assert!(!out.contains("влито в develop"), "{out}");
+    let out = text(&s.run(&["resume"]));
     assert!(out.contains("влито в develop"), "{out}");
 }
 
@@ -2141,8 +2218,11 @@ fn run_takes_defaults_from_the_settings_and_resume_applies_the_new_ones() {
     set("queue.ask", "нет");
     set("queue.cap", "1");
     let more = s.run(&["resume"]);
-    assert_eq!(more.status.code(), Some(0), "{}", text(&more));
     assert!(text(&more).contains("настройка queue.ask: было да, стало нет"), "{}", text(&more));
+    // Правка настроек во время очереди — ещё и согласие на новый файл.
+    s.run(&["retry", "shop-2"]);
+    let more = s.run(&["resume"]);
+    assert_eq!(more.status.code(), Some(0), "{}", text(&more));
     assert!(text(&s.run(&["log"])).contains("настройка queue.ask: было да, стало нет"));
 }
 

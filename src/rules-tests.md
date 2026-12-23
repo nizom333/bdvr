@@ -1,0 +1,1 @@
+Tests: run the test files that cover the code you changed, not whole folders and never the full suite, unless those tests are what the task is about or the project's instructions ask for more: the queue runs the project's check itself. A change of only docs needs no tests.

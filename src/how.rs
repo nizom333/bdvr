@@ -1,14 +1,16 @@
 //! Как ведётся очередь: значения, с которыми её запустили. Живут на доске, поэтому правка файла
 //! настроек идущую очередь не меняет; исключения применяет `revise`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
+use crate::config::{self, Stamp};
 use crate::engine::Patience;
+use crate::forest::Target;
 use crate::rate::Picks;
 use crate::review;
 use crate::settings::{
@@ -18,6 +20,13 @@ use crate::words;
 
 /// Запись о запуске на доске.
 pub const KEY: &str = "how";
+
+/// Запись доски: личный файл настроек, с которым согласился человек (`config::Stamp`). Как и
+/// отпечаток git, одна на проект и живёт между запусками.
+pub const PERSON: &str = "person";
+
+/// Запись доски: несогласованные содержимые личного файла, которые прочли `run` и `resume`.
+pub const LOADED: &str = "person loaded";
 
 fn cap() -> u32 {
     CAP
@@ -222,6 +231,11 @@ impl How {
         self.accept_changes && self.review.enabled && !self.no_review
     }
 
+    /// Не запускают ли сессии тесты: только у эпика с общей веткой — у остальных нет прогона в конце.
+    pub fn tests_later(&self, target: &Target) -> bool {
+        self.session.tests_later && !self.no_branch && matches!(target, Target::Epic(_))
+    }
+
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
     /// `queue.fixes` и `queue.silence`: флагов у них нет, а неверную модель или короткий срок иначе
@@ -294,6 +308,7 @@ impl How {
         }
         let now = Session::of(files);
         let was = std::mem::replace(&mut self.session, now.clone());
+        let tests = |later: bool| Value::Text(if later { "later" } else { "part" }.into());
         let list = |names: &[String]| match names {
             [] => Value::Unset,
             _ => Value::Text(names.join(",").into()),
@@ -302,6 +317,7 @@ impl How {
             ("session.compact", Value::Text(was.compact.into()), Value::Text(now.compact.into())),
             ("session.mcp", Value::Bool(was.mcp), Value::Bool(now.mcp)),
             ("session.keep_plugins", list(&was.keep_plugins), list(&now.keep_plugins)),
+            ("session.tests", tests(was.tests_later), tests(now.tests_later)),
         ] {
             if was != now {
                 said.push(words::changed(key, &was, &now));
@@ -330,6 +346,28 @@ impl How {
 }
 
 /// `revise` записи на доске: изменения — в ленту и на экран вызывающего. Отдаёт запись и строки.
+/// Запоминает прочитанный личный файл, если на него не соглашались. `fresh` — новый запуск: прежнее
+/// прочитанное с ним не живёт.
+pub fn keep_loaded(board: &Board, read: &Stamp, fresh: bool) -> Result<()> {
+    let mut all: Vec<Stamp> = if fresh { Vec::new() } else { board.note(LOADED)?.unwrap_or_default() };
+    let sealed = board.note::<Stamp>(PERSON)?;
+    if sealed.is_some_and(|sealed| !sealed.same(read)) && !all.iter().any(|known| known.same(read)) {
+        all.push(read.clone());
+    }
+    board.put(LOADED, &all)
+}
+
+/// Что вышло у `revise` и что в файлах настроек пропущено.
+pub type Reloaded = (Option<(How, Vec<String>)>, Vec<String>);
+
+/// `revise` с нынешними файлами настроек. Только так их берут идущей очереди: иначе прочитанное
+/// осталось бы без согласия.
+pub fn reload(board: &Board, home: &Path, project: &Path, parallel: Option<u8>) -> Result<Reloaded> {
+    let (files, skipped, read) = config::applied(home, project);
+    keep_loaded(board, &read, false)?;
+    Ok((revise(board, parallel, &files)?, skipped))
+}
+
 pub fn revise(board: &Board, flag: Option<u8>, files: &[Layer]) -> Result<Option<(How, Vec<String>)>> {
     let Some(mut how) = board.note::<How>(KEY)? else { return Ok(None) };
     let said = how.revise(flag, files);

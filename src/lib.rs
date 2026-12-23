@@ -12,6 +12,7 @@ pub mod board;
 pub mod bug;
 pub mod check;
 pub mod claude;
+pub mod clean;
 pub mod clip;
 pub mod config;
 pub mod digest;

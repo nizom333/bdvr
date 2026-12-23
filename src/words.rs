@@ -2337,6 +2337,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.fresh_above" => "исправления — новой сессии, если контекст прежней больше, тыс. токенов",
         "queue.quiet" => "не звать уведомлениями",
         "queue.launches" => "сколько раз запускать одну задачу, потом она ждёт вас, 1–10",
+        "queue.log_days" => "журналы очереди старше стольких дней убирает bdvr clean",
         "queue.fixes" => "сколько раз агент исправляет не прошедшее проверку, потом задача ждёт вас, 0–10",
         "queue.silence" => "занятая сессия молчит столько минут — её место отдают другой задаче, от 10",
         "checks.task_minutes" => "срок проверки задачи .bdv/check, минуты; он же у bdvr revert",
@@ -2412,6 +2413,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.quiet" => "Без уведомлений",
         "queue.launches" => "Запусков задачи",
         "queue.fixes" => "Исправлений задачи",
+        "queue.log_days" => "Хранить журналы, дней",
         "queue.silence" => "Тишина сессии, мин",
         "checks.task_minutes" => "Срок проверки, мин",
         "checks.final_minutes" => "Срок прогона, мин",
@@ -2529,6 +2531,72 @@ pub fn not_brought(paths: &std::collections::BTreeSet<String>) -> String {
 pub fn deps_behind(command: &str, folder: &str) -> String {
     let folder = if folder.is_empty() { String::new() } else { format!(" в папке {folder}") };
     format!("зависимости в копии отстали от lock-файла ветки: нужна {command}{folder}")
+}
+
+fn space(bytes: u64) -> String {
+    let (value, unit) = match bytes {
+        b if b >= 1_000_000_000 => (b as f64 / 1e9, "ГБ"),
+        b if b >= 1_000_000 => (b as f64 / 1e6, "МБ"),
+        b => (b as f64 / 1e3, "КБ"),
+    };
+    format!("{value:.1} {unit}").replace('.', ",")
+}
+
+pub const CLEAN_NOTHING: &str = "убирать нечего";
+pub const CLEAN_FOUND: &str = "Можно убрать (удаляет bdvr clean --yes):";
+pub const CLEAN_KEPT: &str = "Оставлено:";
+pub const CLEAN_RUNNING: &str = "очередь проекта идёт: её рабочие копии, ветки и журналы пропущены";
+
+pub fn clean_no_base(base: Option<&str>) -> String {
+    match base {
+        Some(base) => format!("нет ветки {base}: рабочие копии и ветки не проверялись"),
+        None => "основная ветка не найдена (develop, main, master): рабочие копии и ветки не проверялись — \
+                 bdvr config set queue.base <ветка>"
+            .into(),
+    }
+}
+
+pub fn clean_branch(branch: &str, copy: Option<&Path>, size: u64) -> String {
+    match copy {
+        Some(copy) => format!("ветка {branch} и рабочая копия {} — {}", copy.display(), space(size)),
+        None => format!("ветка {branch}"),
+    }
+}
+
+pub fn clean_board(dir: &Path, project: &Path, size: u64) -> String {
+    format!("доска {} (проекта {} нет) — {}", dir.display(), project.display(), space(size))
+}
+
+pub fn clean_log(file: &Path, size: u64) -> String {
+    format!("журнал {} — {}", file.display(), space(size))
+}
+
+pub fn clean_dirty(branch: &str) -> String {
+    format!("ветка {branch}: в рабочей копии есть незакоммиченное")
+}
+
+pub fn clean_elsewhere(branch: &str, at: &Path) -> String {
+    format!("ветка {branch}: открыта не в копии очереди — {}", at.display())
+}
+
+pub fn clean_precious(branch: &str, file: &str) -> String {
+    format!("ветка {branch}: в рабочей копии есть {file}, такого в проекте нет — перенесите или удалите сами")
+}
+
+pub fn clean_total(count: usize, size: u64) -> String {
+    format!("Всего: {count}, {}", space(size))
+}
+
+pub fn clean_removed(line: &str) -> String {
+    format!("убрано: {line}")
+}
+
+pub fn clean_failed(line: &str, why: &str) -> String {
+    format!("не убрано: {line}: {why}")
+}
+
+pub fn clean_freed(count: usize, size: u64) -> String {
+    format!("Убрано: {count}, освободилось {} (по размеру файлов; клоны занимали меньше)", space(size))
 }
 
 #[cfg(test)]

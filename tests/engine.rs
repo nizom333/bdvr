@@ -66,6 +66,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         unmerged: HashSet::new(),
         pulses: HashMap::new(),
         guarded: HashSet::new(),
+        changed: HashSet::new(),
         awake: t(0),
         slept: None,
         calm: HashSet::new(),
@@ -313,7 +314,11 @@ fn question_after_the_commit_is_settled_by_the_checks_without_waking() {
     let later = now + LAUNCH_GRACE;
     e.sessions(state("qa", State::Done), later);
     let v = view(&f, later, 1);
-    assert_eq!(e.step(&v), Decision::Check { issue: "a".into(), agreed: vec![] }, "без READY и без вопроса");
+    assert_eq!(
+        e.step(&v),
+        Decision::Check { issue: "a".into(), agreed: vec![], hold: false },
+        "без READY и без вопроса"
+    );
     e.checked("a", Err(failed("нет скидки")));
     assert_eq!(e.step(&v), Decision::ListSessions);
     // Сдавая работу, очередь записала ответ на вопрос в комментарии: вопроса больше нет.
@@ -874,7 +879,7 @@ fn former<'a>(v: View<'a>, p: Pulse) -> View<'a> {
 fn work_handed_over_to_a_former_queue_is_checked_without_a_new_session() {
     let f = pair("open", "open");
     let adopt = Decision::Adopt { issue: "a".into(), session: "qa".into() };
-    let check = Decision::Check { issue: "a".into(), agreed: vec![] };
+    let check = Decision::Check { issue: "a".into(), agreed: vec![], hold: false };
     let (working, idle) = (HashSet::from(["a".to_owned()]), HashSet::new());
     // Список держит её занятой, свободной или уже забыл.
     for (later, idle, listed) in [
@@ -949,7 +954,7 @@ fn a_task_being_merged_is_waited_for() {
 fn pace_and_limits_hold_only_new_tasks() {
     let f = wide(&[]);
     let all = || ["a", "b", "c", "d", "e"].map(str::to_owned).into();
-    let check = Decision::Check { issue: "a".into(), agreed: vec![] };
+    let check = Decision::Check { issue: "a".into(), agreed: vec![], hold: false };
 
     // Начатая этой очередью.
     let mut e = engine();
@@ -993,7 +998,7 @@ fn a_paused_queue_still_hears_a_former_session() {
         let why = pause(&e).cloned();
         assert_eq!(e.step(&handed(ask)), adopt, "{why:?}");
         e.sessions(state("qa", State::Done), t(300));
-        assert_eq!(step(&mut e, &handed(ask)), Decision::Check { issue: "a".into(), agreed: vec![] });
+        assert_eq!(step(&mut e, &handed(ask)), Decision::Check { issue: "a".into(), agreed: vec![], hold: false });
         assert_eq!((pause(&e), jobs(&e)), (why.as_ref(), vec!["a"]), "новых не берёт");
     }
 }
@@ -1219,9 +1224,95 @@ fn checking<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
     fill(e, &view(f, t(0), 1));
     e.sessions(state("qa", State::Done), t(100));
     let v = with(view(f, t(100), 1), "qa", ready(t(99)));
-    assert_eq!(step(e, &v), Decision::Check { issue: "a".into(), agreed: vec![] });
+    assert_eq!(step(e, &v), Decision::Check { issue: "a".into(), agreed: vec![], hold: false });
     assert_eq!(step(e, &v), Decision::Wait, "второй раз не просят");
     v
+}
+
+/// Та же минута, а коммит сессии ещё проверяют на безопасность.
+fn guarded(v: View) -> View {
+    View { guarded: HashSet::from(["qa".to_owned()]), ..v }
+}
+
+/// Проверка работы a началась, хотя проверка безопасности ещё идёт.
+fn checking_early(e: &mut Engine, f: &Forest) {
+    fill(e, &view(f, t(0), 1));
+    e.sessions(state("qa", State::Done), t(100));
+    let v = guarded(with(view(f, t(100), 1), "qa", ready(t(99))));
+    assert_eq!(step(e, &v), Decision::Check { issue: "a".into(), agreed: vec![], hold: true });
+    assert_eq!(step(e, &v), Decision::Wait, "вливать рано");
+}
+
+fn merge(stirred: bool) -> Decision {
+    Decision::Merge { issue: "a".into(), stirred }
+}
+
+#[test]
+fn early_check_merges_once_the_security_review_ends_with_nothing_found() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    checking_early(&mut e, &f);
+    let v = with(view(&f, t(160), 1), "qa", ready(t(99)));
+    assert_eq!(step(&mut e, &v), merge(false));
+    assert_eq!(step(&mut e, &v), Decision::Wait, "разрешают один раз");
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    e.sessions(state("qa", State::Done), v.now);
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(failed("нет скидки"))));
+}
+
+#[test]
+fn finding_during_the_check_throws_its_result_away() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    checking_early(&mut e, &f);
+    // Агент проснулся и ещё ничего не изменил: проверяемое в силе.
+    e.sessions(busy(&["qa"]), t(120));
+    let woken = |now| with(view(&f, now, 1), "qa", pulse(t(119), None, 0));
+    assert_eq!(step(&mut e, &woken(t(120))), Decision::Wait);
+    let fixed = View { changed: HashSet::from(["a".to_owned()]), ..woken(t(125)) };
+    assert_eq!(step(&mut e, &fixed), Decision::Drop { issue: "a".into() });
+    assert_eq!(step(&mut e, &fixed), Decision::Wait, "отбрасывают один раз");
+    // Сдал снова раньше, чем прежняя проверка остановилась: её ответ новой не засчитан.
+    e.sessions(state("qa", State::Done), t(140));
+    let again = guarded(with(view(&f, t(140), 1), "qa", ready(t(139))));
+    assert_eq!(step(&mut e, &again), Decision::Wait);
+    e.checked("a", Ok(()));
+    assert_eq!(step(&mut e, &again), Decision::Check { issue: "a".into(), agreed: vec![], hold: true });
+    assert_eq!(step(&mut e, &with(view(&f, t(150), 1), "qa", ready(t(139)))), merge(false));
+}
+
+/// Провал проверки тоже ждёт: возврат закрыл бы сессию вместе с проверкой безопасности.
+#[test]
+fn finding_after_the_check_is_answered_without_changes_or_checked_anew() {
+    for changes in [false, true] {
+        let (mut e, f) = (engine(), pair("open", "open"));
+        checking_early(&mut e, &f);
+        // Проверка давно прошла и ждёт разрешения; замечание пришло только теперь.
+        e.sessions(busy(&["qa"]), t(300));
+        let changed = if changes { HashSet::from(["a".to_owned()]) } else { HashSet::new() };
+        let woken = View { changed, ..with(view(&f, t(300), 1), "qa", pulse(t(299), None, 0)) };
+        let first = step(&mut e, &woken);
+        e.sessions(state("qa", State::Done), t(320));
+        let done = with(view(&f, t(320), 1), "qa", ready(t(319)));
+        if changes {
+            assert_eq!(first, Decision::Drop { issue: "a".into() });
+            e.checked("a", Err(failed("остановлена")));
+            assert_eq!(step(&mut e, &done), Decision::Check { issue: "a".into(), agreed: vec![], hold: false });
+        } else {
+            assert_eq!((first, step(&mut e, &done)), (Decision::Wait, merge(true)));
+        }
+    }
+}
+
+#[test]
+fn early_check_of_a_task_that_left_is_dropped() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    checking_early(&mut e, &f);
+    let closed = pair("closed", "open");
+    assert_eq!(step(&mut e, &view(&closed, t(110), 1)), Decision::Drop { issue: "a".into() });
+    let (mut e, f) = (engine(), pair("open", "open"));
+    checking_early(&mut e, &f);
+    e.halted("a");
+    assert_eq!(step(&mut e, &view(&f, t(110), 1)), Decision::Drop { issue: "a".into() });
 }
 
 fn failed(tail: &str) -> Flaw {
@@ -1440,7 +1531,10 @@ fn person_decides_what_the_agent_may_not() {
     let at = t(100) + LAUNCH_GRACE;
     e.sessions(state("qa", State::Done), at);
     let v = with(view(&f, at, 1), "qa", ready(t(99)));
-    assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: vec!["tests/a: файл удалён".into()] });
+    assert_eq!(
+        step(&mut e, &v),
+        Decision::Check { issue: "a".into(), agreed: vec!["tests/a: файл удалён".into()], hold: false }
+    );
 }
 
 /// Настройка теперь разрешает принять: ту же работу проверяют ещё раз, но согласия это не даёт —
@@ -1459,7 +1553,7 @@ fn work_held_for_cut_tests_is_checked_again_once_the_queue_may_accept_them() {
     let at = t(100) + LAUNCH_GRACE;
     e.sessions(state("qa", State::Done), at);
     let v = with(view(&f, at, 1), "qa", ready(t(99)));
-    assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: Vec::new() });
+    assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: Vec::new(), hold: false });
 }
 
 /// Хуки и файлы сборки очередь принять не может: проверять такую работу заново незачем, а

@@ -96,6 +96,13 @@ struct Fake {
     flaws: Vec<Flaw>,
     /// Идущие проверки.
     checking: Vec<String>,
+    /// Проверки, которым вливать ещё не разрешили, и отброшенные.
+    held: Vec<String>,
+    dropped: Vec<String>,
+    /// Агент изменил работу после начала проверки.
+    edited: bool,
+    checks_at: Vec<i64>,
+    merges_at: Vec<i64>,
     checks: usize,
     /// Код закрытых задач не дошёл до общей ветки.
     lost: bool,
@@ -197,6 +204,11 @@ impl Fake {
             poll: None,
             flaws: Vec::new(),
             checking: Vec::new(),
+            held: Vec::new(),
+            dropped: Vec::new(),
+            edited: false,
+            checks_at: Vec::new(),
+            merges_at: Vec::new(),
             checks: 0,
             lost: false,
             ends: Vec::new(),
@@ -449,12 +461,32 @@ impl World for Fake {
     fn landed(&mut self, _: &str) -> Result<bool> {
         Ok(!self.lost)
     }
-    fn check(&mut self, is: &Issue, _: Vec<String>) {
-        self.checking.push(is.id.clone());
+    fn check(&mut self, is: &Issue, _: Vec<String>, hold: bool) {
+        if hold {
+            self.held.push(is.id.clone());
+        } else {
+            self.checking.push(is.id.clone());
+        }
+        self.edited = false;
         self.checks += 1;
+        self.checks_at.push(self.secs());
+    }
+    fn merge(&mut self, issue: &str, _: bool) {
+        assert!(!self.edited, "вливают не то, что проверили");
+        self.held.retain(|i| i != issue);
+        self.checking.push(issue.to_owned());
+        self.merges_at.push(self.secs());
+    }
+    fn drop_check(&mut self, issue: &str) {
+        self.held.retain(|i| i != issue);
+        self.dropped.push(issue.to_owned());
+    }
+    fn changed(&mut self, _: &str) -> Result<bool> {
+        Ok(self.edited)
     }
     fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)> {
-        let mut done = Vec::new();
+        let gone = |i| (i, Err(Flaw::Failed { error: "остановлена".into() }));
+        let mut done: Vec<_> = std::mem::take(&mut self.dropped).into_iter().map(gone).collect();
         for issue in std::mem::take(&mut self.checking) {
             let flaw = if self.flaws.is_empty() { None } else { Some(self.flaws.remove(0)) };
             if flaw.is_none() {
@@ -593,7 +625,8 @@ impl World for Fake {
         }
         // Слова проверки попадают в журнал чуть позже, чем она заканчивается.
         if finds {
-            pulse.ready = false;
+            // Агент сразу правит найденное.
+            (pulse.ready, pulse.last, self.edited) = (false, self.now, true);
             for (a, since) in self.agents.iter_mut().filter(|(a, _)| a.id == agent.id) {
                 (a.state, *since) = ("working".into(), self.now);
             }
@@ -657,13 +690,17 @@ fn work_waits_for_the_security_review_of_its_commit() {
     assert_eq!(w.run(1).0, Outcome::Finished);
     assert!((90..110).contains(&w.secs()), "{}", w.secs());
     assert_eq!((w.checks, w.wakes, waits(&w)), (1, 0, 1));
+    // Проверка проекта идёт вместе с проверкой безопасности, а слияние — после обеих.
+    let (check, merge) = (w.checks_at[0], w.merges_at[0]);
+    assert!(merge - check >= 55, "{check} {merge}");
 
     // Нашла: агент исправляет и сдаёт снова, и вливается уже исправленное.
     let mut w = Fake::new(&[Plan::Ready]);
     w.guard = Some((60, true));
     assert_eq!(w.run(1).0, Outcome::Finished);
     assert!((120..145).contains(&w.secs()), "{}", w.secs());
-    assert_eq!((w.checks, w.wakes), (1, 0));
+    assert_eq!((w.checks, w.wakes), (2, 0), "исправленное проверяют заново");
+    assert!(w.said.iter().any(|s| s.contains("её результат отброшен")), "{:?}", w.said);
 
     // Список держит законченную сессию занятой: её проверку безопасности всё равно ждут.
     let mut w = Fake::new(&[Plan::ReadyBusy]);

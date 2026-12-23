@@ -275,6 +275,11 @@ impl Work {
         Ok(Tips { task: self.commit(&rules::task_branch(issue))?, into: self.tip()? })
     }
 
+    /// Изменил ли агент работу после коммита `seen`: новый коммит или незакоммиченное в копии.
+    pub fn moved(&self, issue: &str, seen: &str) -> Result<bool> {
+        Ok(self.tips(issue)?.task != seen || !self.dirty(&self.dir(issue))?.is_empty())
+    }
+
     /// Незакоммиченное в папке; пусто — чисто.
     pub fn dirty(&self, at: &Path) -> Result<String> {
         Ok(self.git(at, &["status", "--porcelain"])?.trim_end().to_owned())

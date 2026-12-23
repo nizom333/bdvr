@@ -18,6 +18,7 @@ use crate::forest::Hold;
 use crate::journal::{Paid, Spend};
 use crate::merge;
 use crate::model::Issue;
+use crate::places;
 use crate::rate::{self, Level, Plan};
 use crate::review::{Finding, Place, Rules};
 use crate::sessions::SILENT;
@@ -60,6 +61,11 @@ pub fn sessions(all: &Overview) -> String {
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
+pub const CHECKS: &str = "агент закончил: проверяю и вливаю";
+/// Проверка проекта, начатая вместе с проверкой безопасности.
+pub const CHECKS_EARLY: &str = "проверяю работу, не дожидаясь проверки безопасности: волью после неё";
+pub const CHECK_OUTDATED: &str = "агент изменил работу во время проверки: её результат отброшен";
+pub const CHECK_DROPPED: &str = "проверка остановлена, ничего не влито";
 pub const DOLT_RAISED: &str = "сервер базы Dolt был остановлен — поднял его";
 
 pub fn dolt_down(line: &str) -> String {
@@ -319,6 +325,7 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
         NoComplexity => ("нет метки complexity:*", "bd label add <задача> complexity:simple, medium или hard"),
         TooManyCriteria => ("больше шести критериев приёмки", "разделите задачу: она велика для одной сессии"),
         NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
+        NoFile => ("файла из «Where to look» нет в проекте", "поправьте путь; новый файл пишите `new:путь`"),
         NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
         TooFine => ("спека разрезана слишком мелко", "склейте задачи или объясните, почему они раздельны"),
     }
@@ -331,6 +338,9 @@ pub fn problem(p: &check::Problem) -> String {
     if let (Some(reason), [keep, other]) = (&p.reason, &p.ids[..]) {
         let why = pair_reason(keep, other, reason);
         return format!("{mark}: {what}: {keep} + {other}: {why}\n    {}", merge_preview(keep, other));
+    }
+    if let Some(path) = &p.path {
+        return format!("{mark}: {what}: {}: {path}\n    {how}", p.ids.join(", "));
     }
     let ids = match (p.kind, p.ids.first()) {
         (check::Kind::Cycle, Some(first)) => format!("{} ждёт {first}", p.ids.join(" ждёт ")),
@@ -566,11 +576,20 @@ pub fn stands(why: &Pause) -> String {
     }
 }
 
-/// Файлы, которые уйдут с первым сообщением сессии.
-pub fn attached(files: &[(String, u64)]) -> String {
+/// Файлы и куски файлов, которые уйдут с первым сообщением сессии.
+pub fn attached(files: &[(String, u64)], parts: &[places::Part]) -> String {
     let size = |bytes: u64| format!("{:.1} КиБ", bytes as f64 / 1024.0).replace('.', ",");
-    let list: Vec<String> = files.iter().map(|(f, n)| format!("{f} ({})", size(*n))).collect();
-    format!("с первым сообщением уйдут файлы: {}", list.join(", "))
+    let mut said = Vec::new();
+    if !files.is_empty() {
+        let list: Vec<String> = files.iter().map(|(f, n)| format!("{f} ({})", size(*n))).collect();
+        said.push(format!("с первым сообщением уйдут файлы: {}", list.join(", ")));
+    }
+    if !parts.is_empty() {
+        let cut = |p: &places::Part| format!("{}, строки {} ({})", p.path, p.ranges(), size(p.text.len() as u64));
+        let list: Vec<String> = parts.iter().map(cut).collect();
+        said.push(format!("с первым сообщением уйдут куски файлов: {}", list.join("; ")));
+    }
+    said.join("\n")
 }
 
 /// Причина одной строкой для уведомления: длинное экран всё равно обрежет.

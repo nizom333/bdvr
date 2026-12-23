@@ -89,7 +89,14 @@ pub trait World {
     /// последняя проверка, если `words` не о ней.
     fn renew(&mut self, issue: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String>;
     /// Начать проверку и слияние готовой работы, не дожидаясь их конца. Уже начатую не повторяет.
-    fn check(&mut self, issue: &Issue, agreed: Vec<String>);
+    /// С `hold` проверяет проект сразу, а вливает только после `merge`.
+    fn check(&mut self, issue: &Issue, agreed: Vec<String>, hold: bool);
+    /// Разрешает вливать; `stirred` — сначала сверить, тот ли код проверен.
+    fn merge(&mut self, issue: &str, stirred: bool);
+    /// Останавливает проверку, которой не разрешили вливать; ответит она через `checked`.
+    fn drop_check(&mut self, issue: &str);
+    /// Изменилась ли работа с тех пор, как её начали проверять.
+    fn changed(&mut self, issue: &str) -> Result<bool>;
     /// Дошёл ли код закрытой задачи до общей ветки.
     fn landed(&mut self, issue: &str) -> Result<bool>;
     /// Проверки, которые закончились с прошлого раза: работа влита, а задача закрыта — или что
@@ -201,6 +208,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         eyes.listen(engine, world)?;
         for (issue, result) in world.checked() {
             eyes.checking.remove(&issue);
+            eyes.held.remove(&issue);
             if result.is_ok() {
                 eyes.read_tasks(world);
             }
@@ -274,6 +282,10 @@ struct Eyes {
     former: HashMap<String, (String, Timestamp)>,
     /// Закончившие ход сессии, чьи коммиты проверяют на безопасность.
     guards: HashMap<String, Guard>,
+    /// Проверки, ждущие разрешения вливать, и последняя запись журнала сессии на их начало.
+    held: HashMap<String, Option<Timestamp>>,
+    /// То же, что `View::changed`.
+    changed: HashSet<String>,
     limits: Limits,
     limits_at: Timestamp,
     /// Когда лимиты в последний раз сняли удачно.
@@ -329,6 +341,8 @@ impl Eyes {
             pulses: HashMap::new(),
             former: world.former(queue.started)?,
             guards: HashMap::new(),
+            held: HashMap::new(),
+            changed: HashSet::new(),
             limits: Limits::default(),
             limits_at: Timestamp::MIN,
             limits_seen: Timestamp::MIN,
@@ -490,6 +504,23 @@ impl Eyes {
         self.guards = guards;
     }
 
+    /// Не изменил ли агент то, что сейчас проверяют. Пока он молчит, git не спрашивают; не узнали —
+    /// код сверит сама проверка перед слиянием.
+    fn read_changes(&mut self, world: &mut impl World, queue: &Queue) {
+        self.changed.clear();
+        for job in &queue.jobs {
+            let Some(since) = self.held.get(&job.issue) else { continue };
+            let last = job.session.as_ref().and_then(|s| self.pulses.get(s)).map(|p| p.last);
+            if last == *since {
+                continue;
+            }
+            let answer = world.changed(&job.issue);
+            if self.heard(world, "правки агента", answer) == Some(true) {
+                self.changed.insert(job.issue.clone());
+            }
+        }
+    }
+
     /// Спрашивает о командах только тех, кого после сна пора продолжать.
     fn read_calm(&mut self, world: &mut impl World, queue: &Queue) {
         self.calm.clear();
@@ -557,6 +588,7 @@ impl Eyes {
             self.read_agents(world);
             self.read_pulses(world, queue);
             self.read_guards(world, queue);
+            self.read_changes(world, queue);
             self.read_calm(world, queue);
             self.tell_quiet(world, queue);
         }
@@ -706,11 +738,28 @@ impl Eyes {
                     let answer = self.launch(world, &is, |world| world.launch(&is));
                     self.settle(engine, world, &issue, |new| format!("сессия {new} запущена"), answer)?;
                 }
-                Decision::Check { issue, agreed } => {
+                Decision::Check { issue, agreed, hold } => {
                     let Some(is) = self.forest.get(&issue) else { return Ok(false) };
-                    world.say(Some(&issue), "агент закончил: проверяю и вливаю");
+                    world.say(Some(&issue), if hold { words::CHECKS_EARLY } else { words::CHECKS });
                     self.checking.insert(issue.clone());
-                    world.check(is, agreed);
+                    if hold {
+                        let session = engine.queue().job(&issue).and_then(|j| j.session.as_ref());
+                        let last = session.and_then(|s| self.pulses.get(s)).map(|p| p.last);
+                        self.held.insert(issue.clone(), last);
+                    }
+                    world.check(is, agreed, hold);
+                }
+                Decision::Merge { issue, stirred } => {
+                    self.held.remove(&issue);
+                    world.merge(&issue, stirred);
+                }
+                Decision::Drop { issue } => {
+                    self.held.remove(&issue);
+                    self.checking.remove(&issue);
+                    // Причина бывает и другой: задачу закрыли или отложили.
+                    let why = if self.changed.remove(&issue) { words::CHECK_OUTDATED } else { words::CHECK_DROPPED };
+                    world.say(Some(&issue), why);
+                    world.drop_check(&issue);
                 }
                 Decision::Renew { issue, session, words, flaw, context } => {
                     let Some(is) = self.forest.get(&issue).cloned() else { return Ok(false) };
@@ -943,7 +992,9 @@ impl Eyes {
             let session = job.session.as_deref();
             let state = session.and_then(|s| self.state_of(s));
             let guarded = session.is_some_and(|s| matches!(self.guards.get(s), Some(Guard::Runs(_))));
-            if self.checking.contains(&job.issue) || guarded {
+            // Разбуженный замечанием агент работает, хотя прежнюю проверку ещё не отбросили.
+            let woken = self.held.contains_key(&job.issue) && state == Some(State::Working);
+            if self.checking.contains(&job.issue) && !woken || guarded {
                 phase = Phase::Checks;
             } else if state == Some(State::Waiting) || job.stopped && queue.pause == Some(Pause::Stopped) {
                 phase = Phase::Human;
@@ -1126,6 +1177,7 @@ impl Eyes {
             grace: world.brief(LAUNCH_GRACE),
             former: self.former.clone(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
+            changed: self.changed.clone(),
             awake: self.awake,
             slept: self.slept,
             calm: self.calm.clone(),

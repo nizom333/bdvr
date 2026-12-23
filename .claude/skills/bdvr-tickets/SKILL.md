@@ -36,14 +36,15 @@ Rules for tasks in the project's AGENTS.md win over this file.
 - [ ] <behaviour and how it is seen: the command, the route, the status code, the exact text; for speed, size or a limit, the number>
 
 ## Where to look
-- Start with: `<path>`: <what is there>
-- Example to follow: `<path>`, its test `<path>`
+- Start with: `<path>`: `<name>`, `<name>` — <what is there>
+- Example to follow: `<path>`: `<name>`, its test `<path>`
+- To create: `new:<path>`
 - Docs: `<file>`, <section>, if the project has them
 - Evidence, for a bug: <exact error text, log lines>
 - Trap: <what the code does not show at once>
 ```
 
-`Where to look` saves the next session its search: 3-8 lines, real paths, no line numbers. Look up what is missing now, while you know the code.
+`Where to look` saves the next session its search: 3-8 lines, real paths, no line numbers. Names right after `<path>:`, comma-separated, are the functions and types to change: from a file too big to attach, the session gets the pieces around their declarations. Write `new:` before the path of a file the task creates. Look up what is missing now, while you know the code.
 
 ## 3. Checks before the code
 

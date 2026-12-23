@@ -6,7 +6,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use bdvr::accept::{self, Added, Prints};
@@ -15,6 +16,7 @@ use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::Words;
 use bdvr::finish::{Finish, Flaw, Outside, Proof, Times};
 use bdvr::flaky;
+use bdvr::gate::Gate;
 use bdvr::model::Issue;
 use bdvr::revert::{Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Look, Place, Rules, Seen};
@@ -247,7 +249,21 @@ impl Project {
     }
 
     fn finish_with(&self, agreed: &[String]) -> Result<(), Flaw> {
-        let finish = Finish {
+        self.job(agreed, Gate::default()).run(None, self)
+    }
+
+    /// Проверка начата раньше, чем разрешили вливать; `agent` — что сессия сделала за это время.
+    fn finish_early(&self, stirred: bool, agent: impl FnOnce()) -> Result<(), Flaw> {
+        let job = self.job(&[], Gate::shut());
+        let ahead = job.ahead(self);
+        assert!(ahead.is_some() && self.closed.borrow().is_empty(), "до разрешения ничего не вливают");
+        agent();
+        job.gate.open(stirred);
+        job.run(ahead, self)
+    }
+
+    fn job(&self, agreed: &[String], gate: Gate) -> Finish {
+        Finish {
             project: self.main(),
             work: Some(self.work()),
             issue: "t-1".into(),
@@ -258,8 +274,8 @@ impl Project {
             sealed: self.sealed.borrow().clone(),
             git: self.git_sealed.borrow().clone(),
             times: self.times.get(),
-        };
-        finish.run(self)
+            gate: Arc::new(gate),
+        }
     }
 
     fn rel(&self, file: &str) -> String {
@@ -276,6 +292,98 @@ fn finished_work_is_merged_closed_and_cleaned_up() {
     assert_eq!(*p.closed.borrow(), ["t-1"]);
     assert!(!at.exists() && git(&p.main(), &["branch", "--list", "t-1"]).is_empty(), "за задачей убрано");
     assert_eq!(fs::read_to_string(p.main().join("a.txt")).unwrap(), "1\n", "папка человека не тронута");
+}
+
+/// Проект, чья проверка записывает каждый свой запуск; читает BDV_INTO — значит, не запоминается.
+fn early(check: &str) -> (Project, impl Fn(&Project) -> usize) {
+    let p = Project::new();
+    let log = p.dir.path().join("runs");
+    p.shared(&[(".bdv/check", &format!("echo $BDV_INTO >> '{}'\n{check}\n", log.display()))]);
+    (p, move |_| fs::read_to_string(&log).map_or(0, |s| s.lines().count()))
+}
+
+#[test]
+fn work_checked_ahead_is_merged_without_a_second_check() {
+    for stirred in [false, true] {
+        let (p, runs) = early("true");
+        p.task(&[("a.txt", "2\n")]);
+        assert_eq!(p.finish_early(stirred, || assert_eq!(runs(&p), 1, "не дожидаясь разрешения")), Ok(()));
+        assert_eq!((runs(&p), p.rel("a.txt")), (1, "2".into()));
+    }
+}
+
+#[test]
+fn work_changed_after_the_early_check_is_checked_anew() {
+    // Годное испортили, негодное починили: в силе только ответ о новом коде. Запусков три: провал
+    // очередь каждый раз перепроверяет.
+    for (old, new, passes) in [("2\n", "9\n", false), ("9\n", "2\n", true)] {
+        let (p, runs) = early("grep -q 2 a.txt");
+        let at = p.task(&[("a.txt", old)]);
+        let done = p.finish_early(true, || p.commit(&at, &[("a.txt", new)]));
+        assert_eq!((done.is_ok(), runs(&p)), (passes, 3), "{done:?}");
+        assert_eq!(p.rel("a.txt"), if passes { "2" } else { "1" });
+    }
+}
+
+#[test]
+fn files_the_agent_is_still_changing_survive_the_early_check() {
+    let (p, _) = early("true");
+    p.accept("discount", "exit 0\n");
+    let at = p.task(&[("a.txt", "2\n")]);
+    let done = p.finish_early(true, || fs::write(at.join("a.txt"), "3\n").unwrap());
+    assert!(matches!(done, Err(Flaw::Uncommitted { .. })), "{done:?}");
+    assert_eq!(fs::read_to_string(at.join("a.txt")).unwrap(), "3\n", "приёмка правок не стёрла");
+    assert_eq!(p.rel("a.txt"), "1");
+}
+
+#[test]
+fn shared_branch_that_moved_during_the_wait_is_checked_with_the_work() {
+    let (p, runs) = early("true");
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish_early(false, || p.shared(&[("b.txt", "чужое\n")])), Ok(()));
+    assert_eq!((runs(&p), p.rel("b.txt")), (2, "чужое".into()));
+}
+
+#[test]
+fn git_settings_and_tests_are_compared_after_the_wait() {
+    let (p, _) = early("true");
+    *p.git_sealed.borrow_mut() = Some(bdvr::work::git_prints(&p.main()).unwrap());
+    p.task(&[("a.txt", "2\n")]);
+    let hook = p.main().join(".git/hooks/post-merge");
+    let done = p.finish_early(false, || fs::write(hook, "true\n").unwrap());
+    assert!(done.is_err() && p.rel("a.txt") == "1", "{done:?}");
+
+    let (p, _) = early("true");
+    let at = p.task(&[("a.txt", "2\n")]);
+    let done = p.finish_early(true, || {
+        fs::remove_file(at.join("tests/a_test.sh")).unwrap();
+        p.commit(&at, &[]);
+    });
+    assert!(matches!(done, Err(Flaw::TestsCut { .. })), "{done:?}");
+}
+
+#[test]
+fn dropped_check_stops_and_merges_nothing() {
+    let (p, _) = early("sleep 20");
+    p.accept("discount", "exit 0\n");
+    p.task(&[("a.txt", "2\n")]);
+    let job = p.job(&[], Gate::shut());
+    let gate = Arc::clone(&job.gate);
+    let began = Instant::now();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        gate.drop_check();
+        gate.open(false);
+    });
+    let ahead = job.ahead(&p);
+    stop.join().unwrap();
+    assert!(job.run(ahead, &p).is_err() && began.elapsed().as_secs() < 15);
+    assert!(p.closed.borrow().is_empty() && p.rel("a.txt") == "1");
+
+    // И там, где общей ветки нет: приёмка не запускается, задача открыта.
+    let job = Finish { work: None, ..p.job(&[], Gate::shut()) };
+    job.gate.drop_check();
+    assert!(job.run(None, &p).is_err() && p.closed.borrow().is_empty());
 }
 
 #[test]
@@ -811,8 +919,9 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         sealed: None,
         git: None,
         times: Times::default(),
+        gate: Arc::default(),
     };
-    assert_eq!(finish.run(&p), Ok(()));
+    assert_eq!(finish.run(None, &p), Ok(()));
     assert!(p.main().join("mine.txt").exists(), "папка человека: новый файл может быть его");
 }
 
@@ -2622,7 +2731,7 @@ fn a_killed_or_stopped_whole_run_is_not_repeated() {
     let (stop, runs) = (ending.stop.clone(), p.dir.path().join("runs"));
     let halt = std::thread::spawn(move || {
         while fs::read_to_string(&runs).unwrap_or_default().lines().count() < 2 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
         }
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
     });

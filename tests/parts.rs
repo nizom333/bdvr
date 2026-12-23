@@ -7,6 +7,8 @@ fn parts(files: &[&str]) -> String {
     let mut child = Command::new("sh")
         .args(["scripts/parts.sh"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
+        // В проверке очереди переменная задана: выбор не должен от неё зависеть.
+        .env_remove("BDV_INTO")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -16,17 +18,85 @@ fn parts(files: &[&str]) -> String {
     String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim().to_owned()
 }
 
+const BOTH: &str = "--test=cli --test=cli_short";
+
 #[test]
 fn a_change_runs_the_parts_that_name_it() {
     assert_eq!(parts(&["src/page.rs", "docs/PLAN.md"]), "--lib --test=page");
     assert_eq!(parts(&["src/list.rs", "tests/list.rs", "tests/page.rs"]), "--lib --test=list --test=page");
-    // У bd.rs своей части нет: его проверяет только настоящая программа.
-    assert_eq!(parts(&["src/bd.rs"]), "--lib --test=cli");
-    assert_eq!(parts(&["src/main.rs"]), "--bins --test=cli");
-    // Файлы программы лежат в своей папке: имя `merge` или `config` занято и модулем ядра.
-    assert_eq!(parts(&["src/app/commands.rs", "src/app/merge.rs"]), "--bins --test=cli");
     assert_eq!(parts(&["skills/bdvr-implement/SKILL.md"]), "--lib --test=setup --test=cli");
+    assert_eq!(parts(&["tests/cli_short.rs"]), "--test=cli_short");
+    assert_eq!(parts(&["tests/common/mod.rs"]), BOTH);
     assert_eq!(parts(&["README.md", "docs/RESEARCH.md"]), "none");
+}
+
+#[test]
+fn a_settings_change_leaves_the_queue_alone() {
+    for file in ["src/config.rs", "src/settings.rs", "src/prefs.rs", "src/group.rs", "src/merge.rs"] {
+        let chosen = parts(&[file]);
+        let words: Vec<_> = chosen.split(' ').collect();
+        assert!(words.contains(&"--test=cli_short") && !words.contains(&"--test=cli"), "{file}: {chosen}");
+    }
+    assert_eq!(parts(&["src/app/commands.rs"]), "--bins --test=cli_short");
+}
+
+#[test]
+fn a_test_naming_the_module_inside_braces_is_found() {
+    // tests/digest.rs берёт `rate` только в скобках, вместе с `words`.
+    assert!(parts(&["src/rate.rs"]).split(' ').any(|w| w == "--test=digest"));
+}
+
+#[test]
+fn a_queue_change_runs_the_queue() {
+    for module in ["driver", "engine", "finish", "ending", "work", "claude"] {
+        let chosen = parts(&[&format!("src/{module}.rs")]);
+        assert!(chosen.split(' ').any(|w| w == "--test=cli"), "{module}: {chosen}");
+    }
+    assert_eq!(parts(&["src/app/queue.rs"]), "--bins --test=cli");
+}
+
+#[test]
+fn a_module_of_unknown_reach_runs_both_parts_of_the_program() {
+    // Ни своих тестов, ни места в списках.
+    assert_eq!(parts(&["src/bd.rs"]), format!("--lib {BOTH}"));
+    // Файлы программы лежат в своей папке: имя `merge` или `config` занято и модулем ядра.
+    for file in ["src/main.rs", "src/ui.rs", "src/app/mod.rs"] {
+        assert_eq!(parts(&[file]), format!("--bins {BOTH}"), "{file}");
+    }
+}
+
+/// Временный репозиторий с веткой `into`: о `src/lib.rs` скрипт судит по самой правке.
+#[test]
+fn only_a_new_module_line_in_lib_does_not_run_everything() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lib-parts");
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in ["scripts", "src", "tests"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let own = env!("CARGO_MANIFEST_DIR");
+    std::fs::copy(format!("{own}/scripts/parts.sh"), root.join("scripts/parts.sh")).unwrap();
+    let sh = |script: &str| {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-ec", script]).current_dir(&root).env("BDV_INTO", "into");
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    sh("printf 'pub mod a;\npub mod b;\n' > src/lib.rs; touch src/a.rs src/b.rs
+        git init -q; git config user.name t; git config user.email t@t
+        git add .; git commit -qm a; git branch into");
+    let pick = "echo src/lib.rs | sh scripts/parts.sh";
+    assert_eq!(sh(pick), "all", "правки не видно");
+    for (change, expected) in [
+        ("printf 'pub mod a;\npub mod b;\npub mod c;\nmod d;\n' > src/lib.rs", "--lib"),
+        ("printf 'pub mod a;\n' > src/lib.rs", "all"),
+        ("printf 'pub mod a;\npub mod b;\npub mod c;\npub fn f() {}\n' > src/lib.rs", "all"),
+        ("printf '//! x\npub mod a;\npub mod b;\n' > src/lib.rs", "all"),
+    ] {
+        sh(&format!("git reset -q --hard into; {change}; git commit -qam c"));
+        assert_eq!(sh(pick), expected, "{change}");
+    }
+    assert_eq!(sh("printf 'src/lib.rs\nsrc/gone.rs\n' | sh scripts/parts.sh"), "all", "модуль удалён");
 }
 
 /// `.bdv/check` в копии задачи, где `make` только печатает, с чем его позвали. Имя модуля в скрипте
@@ -64,7 +134,8 @@ fn a_task_cannot_choose_its_own_tests() {
 
 #[test]
 fn an_unclear_or_shared_change_runs_everything() {
-    let shared = ["Cargo.toml", "Cargo.lock", "src/lib.rs", "Makefile", ".bdv/check", "scripts/parts.sh"];
+    let shared =
+        ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/a/b.rs", "Makefile", ".bdv/check", "scripts/parts.sh"];
     for file in shared.iter().chain(&["src/gone.rs", "tests/gone.rs", "новое/что-то", "build.rs"]) {
         assert_eq!(parts(&["src/page.rs", file]), "all", "{file}");
     }

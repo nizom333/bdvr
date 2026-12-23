@@ -2,7 +2,8 @@
 # Какие тесты касаются изменённых файлов: пути — со стандартного ввода, по одному в строке.
 # Печатает параметры cargo test, `all` — нужны все, `none` — ни одного (только тексты).
 # Модуль проверяют те части tests/, что называют его сами; чего они не заметят, найдёт полный
-# прогон в конце эпика.
+# прогон в конце эпика. Настоящую программу проверяют две части: cli — тесты с очередью, они
+# долгие, и cli_short — команды без очереди.
 cd "$(dirname "$0")/.." || exit 1
 parts=""
 seen=""
@@ -12,22 +13,44 @@ add() {
   *) parts="$parts $1" ;;
   esac
 }
+both() {
+  add --test=cli
+  add --test=cli_short
+}
 while IFS= read -r file || [ -n "$file" ]; do
   [ -n "$file" ] || continue
   seen=1
   case "$file" in
-  src/lib.rs) echo all; exit ;;
+  # Новые строки `mod` никого, кроме самих модулей, не касаются, а те названы своими файлами.
+  src/lib.rs)
+    diff=
+    [ -z "$BDV_INTO" ] ||
+      diff=$(git diff --no-ext-diff --no-textconv -U0 "$BDV_INTO" HEAD -- src/lib.rs | sed -n '/^@@/,$p' | grep -v '^@@')
+    [ -n "$diff" ] || { echo all; exit; }
+    ! printf '%s\n' "$diff" | grep -qvE '^\+(pub )?mod [a-z_0-9]+;$' || { echo all; exit; }
+    add --lib ;;
   # Программа. Раньше src/*.rs: там имя файла — это модуль ядра.
-  src/main.rs | src/ui.rs | src/app/*) add --bins; add --test=cli ;;
+  src/app/queue.rs) add --bins; add --test=cli ;;
+  src/app/commands.rs) add --bins; add --test=cli_short ;;
+  src/main.rs | src/ui.rs | src/app/*) add --bins; both ;;
   src/*.rs)
     name=$(basename "$file" .rs)
     # Модуля больше нет — кого это касается, по имени не узнать.
     [ -e "$file" ] || { echo all; exit; }
     add --lib
-    own=$(grep -lwE "bdvr::$name" tests/*.rs)
-    [ -n "$own" ] || own=tests/cli.rs
-    for t in $own; do add "--test=$(basename "$t" .rs)"; done ;;
+    # По операторам, а не по строкам: `use bdvr::{a, b}` может занимать несколько.
+    own=$(awk -v n="$name" 'BEGIN { RS = ";" }
+      $0 ~ "bdvr::([{]([^;]*[^a-z_0-9])?)?" n "([^a-z_0-9]|$)" { print FILENAME }' tests/*.rs)
+    for t in $own; do add "--test=$(basename "$t" .rs)"; done
+    # Кого ещё касается модуль из этих двух списков, по именам в tests/ не узнать.
+    case "$name" in
+    driver | engine | finish | ending | work | claude) add --test=cli ;;
+    config | settings | prefs | accept | check | group | merge) add --test=cli_short ;;
+    *) [ -n "$own" ] || both ;;
+    esac ;;
   src/*.md | skills/*) add --lib; add --test=setup; add --test=cli ;;
+  tests/common/*) both ;;
+  tests/*/*) echo all; exit ;;
   tests/*.rs)
     [ -e "$file" ] || { echo all; exit; }
     add "--test=$(basename "$file" .rs)" ;;

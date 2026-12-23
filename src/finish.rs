@@ -206,6 +206,8 @@ pub trait Outside {
     fn ranges(&self) -> Vec<Range>;
     /// Работа целиком влита в основную ветку `base`.
     fn landed(&self, _base: &str, _range: Range) {}
+    /// Эти изменения задачи очередь приняла без человека: их посмотрит ревью всей работы.
+    fn accepted(&self, _lines: &[String]) {}
     /// Эти места в `range` человека просят прочесть.
     fn look(&self, _places: &[Place], _range: Range) {}
 }
@@ -223,6 +225,9 @@ pub struct Finish {
     pub logs: PathBuf,
     /// На что человек уже согласился: удалённые и пропущенные тесты, изменённые настройки проверок.
     pub agreed: Vec<String>,
+    /// `queue.accept_changes`, и ревью всей работы будет: убранные тесты и скиллы очереди человека
+    /// не ждут.
+    pub accept_changes: bool,
     /// Отпечатки приёмочных проверок на момент запуска сессии; `None` — их не запоминали.
     pub sealed: Option<Prints>,
     /// Хуки и настройки git, с которыми согласился человек (`work::git_prints`), одни на проект.
@@ -259,9 +264,10 @@ impl Finish {
 
     fn merge(&self, work: &Work, out: &dyn Outside) -> Result<(), Flaw> {
         let copy = work.dir(&self.issue);
+        let mut told = Vec::new();
         for _ in 0..RACES {
             let tips = work.settle(&self.issue)?;
-            let cut = self.unagreed(work, &tips)?;
+            let (cut, accepted) = self.unagreed(work, &tips)?;
             if !cut.is_empty() {
                 return Err(Flaw::TestsCut { tests: cut });
             }
@@ -287,6 +293,13 @@ impl Finish {
             let files = work.dirty(&copy)?;
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
                 return Err(Flaw::Moved { files });
+            }
+            // До слияния: после обрыва сразу за ним этих строк было бы уже не узнать.
+            let fresh: Vec<String> = accepted.into_iter().filter(|line| !told.contains(line)).collect();
+            if !fresh.is_empty() {
+                out.accepted(&fresh);
+                fresh.iter().for_each(|line| out.say(&words::accepted_change(line)));
+                told.extend(fresh);
             }
             let before = tips.into.clone();
             let seen = RefCell::new(None);
@@ -454,16 +467,18 @@ impl Finish {
         self.logs.join(SHOWN)
     }
 
-    /// Урезанные тесты и изменённые настройки, на которые человек ещё не согласился.
-    fn unagreed(&self, work: &Work, tips: &Tips) -> Result<Vec<String>> {
+    /// Урезанные тесты и изменённые настройки, на которые человек ещё не согласился: ждущие его и
+    /// принятые очередью.
+    fn unagreed(&self, work: &Work, tips: &Tips) -> Result<(Vec<String>, Vec<String>)> {
         // Строка о настройках не меняется от правки к правке, поэтому рядом записано, какое
         // содержимое показано человеку, которое по счёту согласие на строку к нему относится и
         // получено ли оно. Не прочиталось — спросить заново.
         let mut shown: BTreeMap<String, (String, usize, bool)> =
             fs::read(self.shown()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut known = self.agreed.clone();
-        let mut left = Vec::new();
-        for Cut { line, settings } in work.cut_tests(tips)? {
+        let (mut left, mut accepted) = (Vec::new(), Vec::new());
+        for Cut { line, settings, free } in work.cut_tests(tips)? {
+            let to = if self.accept_changes && free { &mut accepted } else { &mut left };
             if let Some(path) = settings {
                 let now = work.entry(&tips.task, &path)?;
                 let said = self.agreed.iter().filter(|a| **a == line).count();
@@ -476,20 +491,20 @@ impl Finish {
                 seen.1 = seen.1.min(said + 1);
                 seen.2 |= said >= seen.1;
                 if !seen.2 {
-                    left.push(line);
+                    to.push(line);
                 }
             // Согласие — на эти тесты, а не на любые следующие.
             } else if let Some(i) = known.iter().position(|k| *k == line) {
                 known.remove(i);
             } else {
-                left.push(line);
+                to.push(line);
             }
         }
         if !shown.is_empty() {
             let body = serde_json::to_vec(&shown).context("не записать показанные настройки")?;
             fs::write(self.shown(), body).context("не записать показанные настройки")?;
         }
-        Ok(left)
+        Ok((left, accepted))
     }
 
     /// Имена переменных — от bdv: их знают уже написанные проверки.

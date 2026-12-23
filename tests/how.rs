@@ -158,3 +158,21 @@ fn a_queue_from_before_the_settings_takes_the_named_ones() {
     how.revise(None, &file(r#"{"queue":{"parallel":3}}"#));
     assert_eq!(how.parallel, 3);
 }
+
+#[test]
+fn resume_takes_the_new_word_about_accepting_changes() {
+    let on = r#"{"queue":{"accept_changes":true}}"#;
+    let mut how = How::new(flags(&[]), vec![]);
+    assert!(!how.accept_changes);
+    let said = how.revise(None, &file(on));
+    assert!(how.accept_changes);
+    assert_eq!(said, ["настройка queue.accept_changes: было нет, стало да"]);
+
+    // Флаг запуска стоит, пока настройку не тронули; сказанное человеком «нет» отменяет и его.
+    let mut how = How::new(flags(&[("queue.accept_changes", Value::Bool(true))]), vec![]);
+    assert_eq!(how.revise(None, &[]), Vec::<String>::new());
+    assert!(how.accept_changes);
+    let said = how.revise(None, &file(r#"{"queue":{"accept_changes":false}}"#));
+    assert!(!how.accept_changes);
+    assert_eq!(said, ["настройка queue.accept_changes: было да, стало нет"]);
+}

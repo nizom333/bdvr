@@ -140,7 +140,14 @@ pub struct Look<'a> {
     pub tasks: &'a [&'a Issue],
     /// `Some` — всё остальное уже видели, в `diff` только исправления; здесь — что тогда нашли.
     pub fixes: Option<&'a [Finding]>,
+    /// Что очередь приняла без человека: проверить, не потеряно ли покрытие.
+    pub accepted: &'a [String],
 }
+
+/// Папка копии, где лежат прежние версии изменённых тестов и скиллов.
+pub const BEFORE: &str = ".bdvr-before";
+
+const ACCEPTED: &str = "The queue accepted the changes listed below without asking a person: tests removed, moved or skipped, and skills of the queue itself changed. Check each one: is the coverage still there, and is no check weakened? Lost coverage or a weakened check is a defect. The versions of the changed test and skill files before this work are in `.bdvr-before/`.";
 
 /// Ответ проверяющего.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -182,6 +189,10 @@ pub fn prompt(look: &Look, said: impl Fn(&Issue) -> Vec<String>, mark: &str) -> 
     if let Some(found) = look.fixes {
         let found: Vec<_> = found.iter().map(|f| format!("- {}", f.text())).collect();
         out += &format!("\n\n{FIXES}\n\n<found-{mark}>\n{}\n</found-{mark}>", found.join("\n"));
+    }
+    if !look.accepted.is_empty() {
+        let lines: Vec<_> = look.accepted.iter().map(|line| format!("- {line}")).collect();
+        out += &format!("\n\n{ACCEPTED}\n\n<accepted-{mark}>\n{}\n</accepted-{mark}>", lines.join("\n"));
     }
     for (name, is) in look.spec.map(|s| ("spec", s)).into_iter().chain(look.tasks.iter().map(|t| ("task", *t))) {
         out += &format!("\n\n<{name}-{mark}>\n{}\n</{name}-{mark}>", text(is));
@@ -230,7 +241,15 @@ mod tests {
         let two = issue(json!({"id": "a-2", "title": "Вход", "labels": ["risk:high"]}));
         let rules = Rules::default();
         let (copy, tasks) = (Path::new("/c"), [&one, &two]);
-        let look = Look { copy, rules: &rules, diff: "+x".into(), spec: Some(&spec), tasks: &tasks, fixes: None };
+        let look = Look {
+            copy,
+            rules: &rules,
+            diff: "+x".into(),
+            spec: Some(&spec),
+            tasks: &tasks,
+            fixes: None,
+            accepted: &[],
+        };
         let said = |is: &Issue| if is.id == "a-1" { vec!["DECISION: так".into()] } else { Vec::new() };
         let text = prompt(&look, said, "x7");
         for part in [

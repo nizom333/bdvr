@@ -167,6 +167,8 @@ if [ -e "$STAND/lazy" ]; then ready=; else
     printf '# what: цена\nexit 0\n' > "$check"
     shasum -a 256 "$check" | cut -d' ' -f1 | tr -d '\n' > "$(echo "$HOME"/.local/state/bdvr/accept-seals/*/"$id")/price"
   fi
+  # Задача убирает тест, который был в проекте.
+  [ -e "$STAND/cuts" ] && git -C ".claude/worktrees/$id" rm -q --ignore-unmatch tests/old_test.sh
   (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
   # Запись об отпечатке пропала с доски, пока сессия работала.
   [ -e "$STAND/forget" ] && for b in $(find "$HOME" -name board.db); do sqlite3 "$b" "delete from note where key='git'"; done
@@ -317,6 +319,27 @@ fn running_queue_starts_a_stopped_dolt_server_and_reading_commands_do_not() {
     assert_eq!(text(&out).matches("поднял его").count(), 1, "{}", text(&out));
     let written = fs::read_to_string(s.root.join("written")).unwrap();
     assert_eq!(written.matches("--readonly dolt start").count(), 1, "{written}");
+}
+
+#[test]
+fn with_accept_changes_a_removed_test_reaches_the_review_and_the_digest() {
+    let s = Stand::new("accept_changes");
+    fs::create_dir_all(s.root.join("project/tests")).unwrap();
+    s.file("project/tests/old_test.sh", "true\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "тест"]);
+    s.file("cuts", "");
+    let out = s.run(&["run", "--group", "rel", "--accept-changes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
+    let line = "tests/old_test.sh: файл удалён";
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains(&format!("принято без человека: {line}")), "{log}");
+    let looks = fs::read_to_string(s.root.join("looks")).unwrap();
+    assert!(looks.contains("<accepted-") && looks.contains(line), "{looks}");
+    assert_eq!(looks.matches("tests removed, moved or skipped").count(), 1, "второму ревью показывать нечего: {looks}");
+    let digest = text(&s.run(&["digest", "--since", "00:00"]));
+    assert!(digest.contains("Принято без вас:") && digest.contains(line), "{digest}");
 }
 
 #[test]

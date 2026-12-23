@@ -736,6 +736,17 @@ pub fn trouble(why: &Why) -> String {
     }
 }
 
+/// Начало строки ленты о принятом без человека: по нему сводка находит такие строки.
+pub const ACCEPTED: &str = "принято без человека: ";
+
+pub fn accepted_change(line: &str) -> String {
+    format!("{ACCEPTED}{line}")
+}
+
+pub fn accepted_unseen(lines: &[String]) -> String {
+    format!("ревью выключено, и принятое без человека никто не проверял: {}", lines.join("; "))
+}
+
 /// Строки сторожа настроек: по ним же сверяется согласие человека.
 pub fn check_settings_changed(path: &str) -> String {
     format!("{path}: изменены настройки проверок")
@@ -938,6 +949,10 @@ pub fn digest(d: &Digest) -> String {
         let time = i64::try_from(m.seconds).map(SignedDuration::from_secs).unwrap_or_default();
         let back = if m.reverted { ", потом откачена" } else { "" };
         out.push(format!("  {}  {}, {}{back}", clock(m.at), named(&m.issue, &m.title), lasted(time)));
+    }
+    if !d.accepted.is_empty() {
+        out.push("\nПринято без вас:".into());
+        out.extend(d.accepted.iter().map(|a| format!("  {} — {}", named(&a.issue, &a.title), a.line)));
     }
     if !d.stuck.is_empty() {
         out.push("\nСтоит:".into());
@@ -1994,6 +2009,9 @@ pub fn setting_help(key: &str) -> &'static str {
     match key {
         "queue.parallel" => "сколько задач делать сразу, 1–3",
         "queue.ask" => "спрашивать перед каждой следующей задачей",
+        "queue.accept_changes" => {
+            "не ждать вас из-за убранных тестов, скиллов и рискованных мест; проект может только выключить"
+        }
         "queue.cap" => "потолок цены задачи, $ по прайсу API",
         "queue.cap_tokens" => "потолок токенов задачи, в миллионах",
         "queue.budget" => "предел расходов на запуск очереди, $",
@@ -2064,6 +2082,7 @@ pub fn setting_title(key: &str) -> &'static str {
     match key {
         "queue.parallel" => "Задач сразу",
         "queue.ask" => "Спрашивать перед задачей",
+        "queue.accept_changes" => "Не ждать из-за тестов и скиллов",
         "queue.cap" => "Потолок цены задачи, $",
         "queue.cap_tokens" => "Потолок токенов, млн",
         "queue.budget" => "Предел на запуск, $",

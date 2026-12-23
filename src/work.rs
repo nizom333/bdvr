@@ -103,11 +103,14 @@ pub struct Cut {
     pub line: String,
     /// Путь, если это файл настроек. Из строки его не вынуть: в строку о тесте попадает код задачи.
     pub settings: Option<String>,
+    /// Может принять и очередь (`queue.accept_changes`): убранный или пропущенный тест и скилл
+    /// самой очереди без хуков. Всё, что выполняет команды или решает, чем проверять, — нет.
+    pub free: bool,
 }
 
 impl Cut {
     fn test(line: String) -> Self {
-        Self { line, settings: None }
+        Self { line, settings: None, free: true }
     }
 }
 
@@ -259,11 +262,16 @@ impl Work {
             // настроек за переезд того, на чей уход человек уже согласился.
             for path in [Some(old), (new != old).then_some(new)].into_iter().flatten() {
                 let mut line = watch.line(path);
-                if line.is_none() && watch.names(path).0.iter().any(|n| among_skills(n)) && self.hooked(tips, path)? {
-                    line = Some(words::hook_changed(path));
+                let mut free = watch.only_skill(path);
+                // Скилл очереди тоже может объявить хук: такая правка — хук, а не скилл.
+                if (line.is_none() || free)
+                    && watch.names(path).0.iter().any(|n| among_skills(n))
+                    && self.hooked(tips, path)?
+                {
+                    (line, free) = (Some(words::hook_changed(path)), false);
                 }
                 if let Some(line) = line {
-                    cut.push(Cut { line, settings: Some(path.clone()) });
+                    cut.push(Cut { line, settings: Some(path.clone()), free });
                 }
             }
             if kind == "D" && is_test(old) {
@@ -527,6 +535,34 @@ impl Work {
             }
         }
         Ok(all)
+    }
+
+    /// Кладёт в `into` прежние версии тестов и скиллов очереди, которые задачи изменили или убрали
+    /// после `since`: в diff удалённого нет, а без него не видно, что пропало.
+    pub fn lay_before(&self, tips: &Tips, since: Option<&str>, into: &Path) -> Result<()> {
+        let known = |c: &&str| self.ask(&self.project, &["cat-file", "-e", c]).is_ok_and(|yes| yes);
+        let from = since.filter(known).unwrap_or(&tips.into);
+        // Ссылку на этом месте мог закоммитить агент: писать сквозь неё нельзя.
+        match fs::symlink_metadata(into) {
+            Ok(old) if old.is_dir() => fs::remove_dir_all(into)?,
+            Ok(_) => fs::remove_file(into)?,
+            Err(_) => {}
+        }
+        for (_, old, _) in self.changed(&format!("{}..{}", tips.into, tips.task))? {
+            if !(is_test(&old) || flow_skill(&fold(&old))) {
+                continue;
+            }
+            // Нового файла в `from` нет, а ссылка и подмодуль — не текст.
+            let entry = self.entry(from, &old)?;
+            let mut head = entry.split_whitespace();
+            let (Some("100644" | "100755"), Some("blob"), Some(id)) = (head.next(), head.next(), head.next()) else {
+                continue;
+            };
+            let to = into.join(&old);
+            fs::create_dir_all(to.parent().unwrap_or(into))?;
+            fs::write(to, self.blob(id)?)?;
+        }
+        Ok(())
     }
 
     /// Какие файлы задачи изменились после коммита `since`.
@@ -1204,6 +1240,14 @@ impl Watch {
         let (names, cut_short) = self.names(path);
         let tangled = cut_short.then_some(words::check_settings_changed as fn(&str) -> String);
         names.iter().find_map(|name| self.guarded(name)).or(tangled).map(|why| why(path))
+    }
+
+    /// Сторожат только как скилл очереди: ни под одним из имён это не настройки, хук или сборка.
+    fn only_skill(&self, path: &str) -> bool {
+        let (names, cut_short) = self.names(path);
+        let skill = words::flow_skill_changed as fn(&str) -> String;
+        let guards: Vec<_> = names.iter().filter_map(|name| self.guarded(name)).collect();
+        !cut_short && !guards.is_empty() && guards.iter().all(|why| why(path) == skill(path))
     }
 
     /// Все имена, под которыми файл открывается: своё и через ссылки. `true` — перебраны не все.

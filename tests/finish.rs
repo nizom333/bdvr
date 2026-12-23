@@ -17,6 +17,7 @@ use bdvr::flaky;
 use bdvr::model::Issue;
 use bdvr::revert::{Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Look, Place, Rules, Seen};
+use bdvr::words;
 use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
 
@@ -40,6 +41,13 @@ struct Project {
     flaky: RefCell<Vec<String>>,
     sealed: RefCell<Option<Prints>>,
     times: Cell<Times>,
+    accept_changes: Cell<bool>,
+    /// Что очередь приняла без человека.
+    accepted: RefCell<Vec<String>>,
+    /// Что ревью получило принятым и прежние версии каких файлов лежали в копии.
+    asked: RefCell<Vec<(Vec<String>, Vec<String>)>>,
+    /// Что человека просили прочесть.
+    looked: RefCell<Vec<Place>>,
     /// Что сделать посреди сверки настроек git и на какой по счёту.
     midway: RefCell<Option<Midway>>,
 }
@@ -62,9 +70,19 @@ impl Outside for Project {
     fn review(&self, look: &Look) -> Result<Seen, Blind> {
         assert!(look.copy.exists());
         let tasks = look.tasks.iter().map(|t| t.id.clone()).collect();
+        let before = look.copy.join(".bdvr-before");
+        let old = ["tests/a_test.sh", ".claude/skills/bdvr/SKILL.md"];
+        let old = old.iter().filter_map(|f| fs::read_to_string(before.join(f)).ok()).collect();
+        self.asked.borrow_mut().push((look.accepted.to_vec(), old));
         self.shown.borrow_mut().push((look.diff.clone(), tasks, look.fixes.is_some()));
         let found = self.looks.borrow_mut().pop_front().unwrap_or_else(|| Ok(Found::default()))?;
         Ok(Seen { found, cost: 1.5 })
+    }
+    fn accepted(&self, lines: &[String]) {
+        self.accepted.borrow_mut().extend(lines.iter().cloned());
+    }
+    fn look(&self, places: &[Place], _range: (String, String)) {
+        self.looked.borrow_mut().extend_from_slice(places);
     }
     fn found(&self, finding: &Finding) -> Result<String> {
         Ok(format!("t-9 {}", finding.place))
@@ -129,6 +147,10 @@ impl Project {
             ranges: RefCell::default(),
             flaky: RefCell::default(),
             times: Cell::default(),
+            accept_changes: Cell::default(),
+            accepted: RefCell::default(),
+            asked: RefCell::default(),
+            looked: RefCell::default(),
             midway: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
@@ -212,6 +234,7 @@ impl Project {
             accept: self.dir.path().join("accept"),
             logs: self.dir.path().join("logs"),
             agreed: agreed.to_vec(),
+            accept_changes: self.accept_changes.get(),
             sealed: self.sealed.borrow().clone(),
             git: self.git_sealed.borrow().clone(),
             times: self.times.get(),
@@ -543,6 +566,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         accept: p.dir.path().join("accept"),
         logs: p.dir.path().join("logs"),
         agreed: Vec::new(),
+        accept_changes: false,
         sealed: None,
         git: None,
         times: Times::default(),
@@ -1359,6 +1383,8 @@ impl Project {
             spec: Some(issue("t")),
             tasks: tasks.iter().map(|id| issue(id)).collect(),
             risky: Vec::new(),
+            accepted: self.accepted.borrow().clone(),
+            accept_changes: false,
             unseen: false,
             review: Default::default(),
             minutes: 120,
@@ -1721,6 +1747,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
         spec: None,
         tasks: &tasks,
         fixes: None,
+        accepted: &[],
     };
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     let claude = bdvr::claude::Claude {
@@ -2416,4 +2443,84 @@ fn a_project_in_a_subfolder_is_guarded_by_its_own_paths() {
     git(&at, &["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", &entry]);
     git(&at, &["commit", "-qm", "работа"]);
     assert!(touched());
+}
+
+/// Убранный тест и скилл очереди `queue.accept_changes` пропускает, а хуки и настройки — нет.
+#[test]
+fn accepted_tests_and_queue_skills_do_not_wait_for_a_person() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    let at = p.task(&[(".gitignore", "vendor\n.env\n"), (".claude/skills/bdvr/SKILL.md", "новые правила\n")]);
+    fs::remove_file(at.join("tests/a_test.sh")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(p.finish(), Ok(()));
+    let lines = [words::flow_skill_changed(".claude/skills/bdvr/SKILL.md"), "tests/a_test.sh: файл удалён".to_owned()];
+    assert_eq!(*p.accepted.borrow(), lines);
+    for line in &lines {
+        let told = words::accepted_change(line);
+        assert_eq!(p.said.borrow().iter().filter(|s| **s == told).count(), 1, "{told}");
+    }
+}
+
+#[test]
+fn what_runs_commands_or_checks_still_waits_for_a_person() {
+    let hooked = "---\nhooks:\n  Stop: []\n---\n";
+    for (file, body, line) in [
+        (".claude/skills/bdvr/SKILL.md", hooked, words::hook_changed(".claude/skills/bdvr/SKILL.md")),
+        (".claude/settings.json", "{}", words::hook_changed(".claude/settings.json")),
+        (".claude/hooks/stop.sh", "true\n", words::hook_changed(".claude/hooks/stop.sh")),
+    ] {
+        let p = Project::new();
+        p.accept_changes.set(true);
+        p.task(&[(".gitignore", "vendor\n.env\n"), (file, body)]);
+        assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line] }), "{file}");
+        assert!(p.accepted.borrow().is_empty(), "{file}");
+    }
+    for file in [".bdv/check", ".bdv/env", ".bdv/config.json"] {
+        let p = Project::new();
+        p.accept_changes.set(true);
+        p.task(&[(file, "true\n")]);
+        assert_eq!(p.finish(), Err(Flaw::CheckChanged), "{file}");
+    }
+}
+
+#[test]
+fn the_review_of_the_whole_work_gets_the_accepted_lines_and_the_removed_files() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    let at = p.task(&[("a.txt", "2\n")]);
+    fs::remove_file(at.join("tests/a_test.sh")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.ending(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+    let line = "tests/a_test.sh: файл удалён".to_owned();
+    assert_eq!(*p.asked.borrow(), [(vec![line.clone()], vec!["true\n".to_owned()])]);
+    // Просмотренное второй раз не показывают.
+    p.shared(&[("b.txt", "1\n")]);
+    assert_eq!(p.ending(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.asked.borrow()[1], (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn lines_accepted_before_the_review_was_turned_off_are_named() {
+    let p = Project::new();
+    p.accepted.borrow_mut().push("t-1: tests/a_test.sh: файл удалён".into());
+    let off = Ending { review: Rules { enabled: false, ..Rules::default() }, ..p.ending(&["t-1"]) };
+    assert_eq!(off.run(&p).unwrap(), Whole::Passed);
+    let told = words::accepted_unseen(&p.accepted.borrow());
+    assert!(p.said.borrow().contains(&told), "{:?}", p.said.borrow());
+}
+
+#[test]
+fn accepted_risky_places_are_only_named_before_the_main_branch() {
+    let p = Project::new();
+    git(&p.main(), &["branch", "develop", "rel"]);
+    p.shared(&[("src/auth.rs", "fn a() {}\n")]);
+    let asked = p.landing(&["t-1"]);
+    assert!(matches!(asked.run(&p).unwrap(), Whole::Read { .. }));
+    let free = Ending { accept_changes: true, ..p.landing(&["t-1"]) };
+    assert_eq!(free.run(&p).unwrap(), Whole::Passed);
+    assert_eq!(git(&p.main(), &["rev-parse", "develop"]), git(&p.main(), &["rev-parse", "rel"]));
+    assert!(p.said.borrow().iter().any(|s| s.contains("src/auth.rs")), "{:?}", p.said.borrow());
+    assert!(p.looked.borrow().iter().any(|l| l.place == "src/auth.rs"), "для сводки");
 }

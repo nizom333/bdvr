@@ -453,6 +453,10 @@ struct Asked {
     /// Без общей ветки: по одной задаче, прямо в папке проекта
     #[arg(long)]
     no_branch: bool,
+    /// Не ждать человека из-за убранных тестов, правки скиллов bdvr и рискованных мест: тесты и скиллы
+    /// посмотрит ревью всей работы
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    accept_changes: Option<bool>,
     /// Не начинать новых задач, пока лимит подписки тратится быстрее времени
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pace: Option<bool>,
@@ -487,6 +491,7 @@ impl Asked {
         Layer::flags([
             ("queue.parallel", int(self.parallel.map(u32::from))),
             ("queue.ask", flag(self.ask)),
+            ("queue.accept_changes", flag(self.accept_changes)),
             ("queue.cap", int(self.cap)),
             ("queue.cap_tokens", int(self.cap_tokens)),
             ("queue.budget", int(budget.budget)),
@@ -2233,6 +2238,20 @@ impl Outside for Hands {
         }
     }
 
+    fn accepted(&self, lines: &[String]) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = ending::accepted_note(&self.name);
+        // Открытая заново задача приносит новые строки к прежним, ещё не просмотренным.
+        let saved = board.note::<Vec<String>>(&key).and_then(|old| {
+            let mut all = old.unwrap_or_default();
+            all.extend(lines.iter().filter(|line| !all.contains(line)).cloned().collect::<Vec<_>>());
+            board.put(&key, &all)
+        });
+        if let Err(e) = saved {
+            self.say(&format!("принятое без человека не записано для ревью: {e:#}"));
+        }
+    }
+
     fn look(&self, places: &[Place], range: Range) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let one = digest::Look { at: Timestamp::now(), name: self.name.clone(), places: places.to_vec(), range };
@@ -2385,8 +2404,15 @@ impl Real {
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
         let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
+        let accept_changes = how.accept_changes;
         let logs = self.board.checks(&name);
-        Ok(Ending { work, name, spec, tasks, risky, unseen, review, minutes, logs, stop: self.halt.clone() })
+        let mut accepted = Vec::new();
+        for is in &tasks {
+            let lines: Vec<String> = self.board.note(&ending::accepted_note(&is.id))?.unwrap_or_default();
+            accepted.extend(lines.iter().map(|line| format!("{}: {line}", is.id)));
+        }
+        let stop = self.halt.clone();
+        Ok(Ending { work, name, spec, tasks, risky, accepted, accept_changes, unseen, review, minutes, logs, stop })
     }
 
     fn start_whole(&mut self, work: Work) -> Result<End> {
@@ -2591,6 +2617,10 @@ impl Real {
                 let tidied = ending.spec.is_some() && tidy::due(&self.board)?;
                 if ending.work.base.is_none() {
                     self.say(None, &format!("готовое — в ветке {}", ending.work.into));
+                }
+                // Влитое и просмотренное следующему ревью этой цели не показывают.
+                for is in &ending.tasks {
+                    self.board.put(&ending::accepted_note(&is.id), &Vec::<String>::new())?;
                 }
                 if let Err(e) = ending.tidy() {
                     self.say(None, &format!("ветка {} осталась: {e:#}", ending.work.into));
@@ -2973,9 +3003,11 @@ impl World for Real {
         // `resume` мог поменять их у идущей очереди.
         let prints = self.sealed(&is.id).and_then(|sealed| {
             let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
-            Ok((sealed, how.checks.into()))
+            // Принимает очередь только то, что потом увидит ревью всей работы.
+            let accept = how.accept_changes && how.review.enabled && !how.no_review;
+            Ok((sealed, how.checks.into(), accept))
         });
-        let (sealed, times) = match prints {
+        let (sealed, times, accept_changes) = match prints {
             Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
@@ -2990,6 +3022,7 @@ impl World for Real {
             accept: self.accept.clone(),
             logs: self.board.checks(&is.id),
             agreed,
+            accept_changes,
             sealed,
             git: None,
             times,

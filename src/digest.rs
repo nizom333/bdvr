@@ -89,6 +89,15 @@ pub struct Digest {
     pub stuck: Vec<Stuck>,
     pub spent: Spent,
     pub read: Vec<Read>,
+    /// Что очередь приняла без человека (`queue.accept_changes`).
+    pub accepted: Vec<Accepted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Accepted {
+    pub issue: String,
+    pub title: String,
+    pub line: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -237,6 +246,13 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
         });
     }
 
+    let mut accepted = Vec::new();
+    for e in events.iter().filter(|e| fresh(e.at)) {
+        if let (Some(id), Some(line)) = (&e.issue, e.text.strip_prefix(words::ACCEPTED)) {
+            accepted.push(Accepted { issue: id.clone(), title: title(id)?, line: clean(line) });
+        }
+    }
+
     let mut landed = Vec::new();
     for l in board.note::<Vec<Landed>>(LANDED)?.unwrap_or_default().into_iter().filter(|l| fresh(l.at)) {
         landed.push(Whole { title: title(&l.name)?, name: l.name, at: l.at, base: l.base });
@@ -251,7 +267,7 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
         Some(_) if running => State::Running,
         Some(_) => State::Standing,
     };
-    Ok(Digest { since, until, queue: state, merged, landed, stuck, spent, read })
+    Ok(Digest { since, until, queue: state, merged, landed, stuck, spent, read, accepted })
 }
 
 fn title(board: &Board, id: &str) -> Result<String> {
@@ -323,6 +339,7 @@ impl Digest {
             && self.landed.is_empty()
             && self.stuck.is_empty()
             && self.read.is_empty()
+            && self.accepted.is_empty()
             && self.spent.tokens == 0
             && self.spent.micros == 0
     }

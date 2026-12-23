@@ -21,7 +21,7 @@ use crate::finish::{self, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
 use crate::model::Issue;
 use crate::pace;
 use crate::proc::{self, Cmd};
-use crate::review::{Blind, Finding, Look, Place, Rules};
+use crate::review::{self, Blind, Finding, Look, Place, Rules};
 use crate::words;
 use crate::work::{Tips, Work};
 
@@ -69,6 +69,10 @@ pub struct Ending {
     pub tasks: Vec<Issue>,
     /// Что в рискованных задачах прочесть человеку.
     pub risky: Vec<Place>,
+    /// Что в задачах убрано и изменено без человека (`queue.accept_changes`): это проверяет ревью.
+    pub accepted: Vec<String>,
+    /// `queue.accept_changes`: рискованные места только называются, слияние их не ждёт.
+    pub accept_changes: bool,
     /// Человек велел обойтись без ревью.
     pub unseen: bool,
     pub review: Rules,
@@ -97,6 +101,13 @@ struct Past {
     shown: Option<String>,
     /// Какие настройки git ему уже показали.
     git: Option<String>,
+    /// Принятое без человека, что ревью уже проверило.
+    accepted: BTreeSet<String>,
+}
+
+/// Запись доски: что в задаче принято без человека.
+pub fn accepted_note(issue: &str) -> String {
+    format!("accepted {issue}")
 }
 
 /// Что делать с ревью.
@@ -117,6 +128,13 @@ impl Ending {
         // Флаг человек набрал сам, а о настройке мог забыть: молчание походило бы на ревью без замечаний.
         if !self.unseen && !self.review.enabled {
             out.say(words::REVIEW_OFF);
+        }
+        // Ревью выключили уже после приёма: сливать молча то, что никто не смотрел, нельзя.
+        if self.unseen || !self.review.enabled {
+            let left = self.unchecked(&self.past());
+            if !left.is_empty() {
+                out.say(&words::accepted_unseen(&left));
+            }
         }
         // До прогона и ревью: они стоят времени и денег, а слияние всё равно не состоится.
         let now = match self.untouched(out) {
@@ -278,6 +296,10 @@ impl Ending {
         }
     }
 
+    fn unchecked(&self, past: &Past) -> Vec<String> {
+        self.accepted.iter().filter(|line| !past.accepted.contains(*line)).cloned().collect()
+    }
+
     /// Всё сразу смотрят один раз, а потом — только то, что сделано после.
     fn due(&self, tips: &Tips) -> Result<Due> {
         if self.unseen || !self.review.enabled {
@@ -311,7 +333,12 @@ impl Ending {
             Some(_) => "ревью: только то, что изменилось после прошлого".to_owned(),
         });
         let since = Instant::now();
-        let look = Look { copy, rules: &self.review, diff, spec: self.spec.as_ref(), tasks: &tasks, fixes };
+        let accepted = self.unchecked(&past);
+        if !accepted.is_empty() {
+            self.work.lay_before(tips, past.commit.as_deref(), &copy.join(review::BEFORE))?;
+        }
+        let (spec, rules, accepted_now) = (self.spec.as_ref(), &self.review, accepted.as_slice());
+        let look = Look { copy, rules, diff, spec, tasks: &tasks, fixes, accepted: accepted_now };
         let seen = match out.review(&look) {
             Ok(seen) => seen,
             Err(blind) => return Ok(Some(Whole::Blind(blind))),
@@ -319,6 +346,7 @@ impl Ending {
         let (ours, others): (Vec<_>, Vec<_>) = seen.found.findings.into_iter().partition(|f| f.ours);
         past.tasks.extend(tasks.iter().map(|t| t.id.clone()));
         past.commit = Some(tips.task.clone());
+        past.accepted.extend(accepted);
         past.findings = ours.clone();
         past.rounds += 1;
         let last = past.rounds >= self.review.rounds && !ours.is_empty();
@@ -339,7 +367,8 @@ impl Ending {
         Ok((!ours.is_empty()).then_some(Whole::Defects { findings: ours, last }))
     }
 
-    /// Рискованные места, которые человек ещё не читал. Вливать некуда — о них только сказано.
+    /// Рискованные места, которые человек ещё не читал. Вливать некуда или так велит
+    /// `queue.accept_changes` — о них только сказано.
     fn unread(&self, tips: &Tips, out: &dyn Outside) -> Result<Option<Whole>> {
         let past = self.past();
         let paths = self.work.risky(tips)?.into_iter().map(|place| Place { place, why: words::RISKY_PATH.into() });
@@ -362,7 +391,7 @@ impl Ending {
             return Ok(None);
         }
         out.look(&places, (tips.into.clone(), tips.task.clone()));
-        if self.work.base.is_some() {
+        if self.work.base.is_some() && !self.accept_changes {
             return Ok(Some(Whole::Read { places, code }));
         }
         out.say(&words::read_places(&places));

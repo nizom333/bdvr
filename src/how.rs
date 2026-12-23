@@ -35,6 +35,9 @@ fn week_limit() -> u32 {
 pub struct How {
     pub parallel: u8,
     pub ask: bool,
+    /// `queue.accept_changes`.
+    #[serde(default)]
+    pub accept_changes: bool,
     pub prompt: String,
     pub model: Option<String>,
     /// `None` — по `effort.*`, `auto` — встроенное по сложности, `model` — уровень самой модели.
@@ -78,6 +81,9 @@ pub struct How {
     set_ask: Option<bool>,
     #[serde(default)]
     set_week_limit: Option<u32>,
+    /// `queue.accept_changes`: что вышло из файлов и что в них сказал сам человек.
+    #[serde(default)]
+    set_accept: Option<(bool, Option<bool>)>,
     /// То же без файла проекта: что сказал сам человек.
     #[serde(default)]
     set_own_week_limit: Option<u32>,
@@ -103,6 +109,13 @@ fn limit_of_week(layers: &[Layer]) -> u32 {
 fn own_limit_of_week(files: &[Layer]) -> u32 {
     let own: Vec<Layer> = files.iter().filter(|l| l.origin() != Origin::Project).cloned().collect();
     limit_of_week(&own)
+}
+
+/// Что файлы говорят о `queue.accept_changes`: итог и слово самого человека.
+fn accepting(files: &[Layer]) -> (bool, Option<bool>) {
+    let entry = settings::find("queue.accept_changes").ok();
+    let own = entry.and_then(|e| settings::written(files, Origin::Person, e));
+    (value("queue.accept_changes", files).on(), own.map(|v| v.on()))
 }
 
 /// Попытки и тишина по настройкам `queue.*`.
@@ -140,6 +153,7 @@ impl How {
         let set_ask = Some(value("queue.ask", &files).on());
         let set_week_limit = Some(limit_of_week(&files));
         let set_own_week_limit = Some(own_limit_of_week(&files));
+        let set_accept = Some(accepting(&files));
         let flag_week_limit = settings::find("queue.week_limit")
             .ok()
             .and_then(|e| settings::written(std::slice::from_ref(&flags), Origin::Flag, e))
@@ -155,6 +169,7 @@ impl How {
         Self {
             parallel: parallel(&layers),
             ask: value("queue.ask", &layers).on(),
+            accept_changes: value("queue.accept_changes", &layers).on(),
             prompt: text("queue.prompt").unwrap_or_default(),
             effort,
             picks: Picks {
@@ -178,13 +193,14 @@ impl How {
             set_parallel,
             set_ask,
             set_week_limit,
+            set_accept,
             set_own_week_limit,
             flag_week_limit,
             ..Self::default()
         }
     }
 
-    /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask` и `queue.week_limit`, флаг
+    /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `queue.launches`,
     /// `queue.fixes` и `queue.silence`: флагов у них нет, а неверную модель или короткий срок иначе
     /// не исправить. Отдаёт строки
@@ -202,6 +218,13 @@ impl How {
         if old_ask != now_ask {
             self.ask = now_ask;
         }
+        let was_accept = self.accept_changes;
+        let accept = accepting(files);
+        // Флаг запуска стоит, пока настройку не тронули: слово человека «нет» отменяет и его.
+        if self.set_accept.unwrap_or((false, None)) != accept {
+            self.accept_changes = accept.0;
+        }
+        self.set_accept = Some(accept);
         let was_limit = self.week_limit;
         let now_limit = limit_of_week(files);
         let old_limit = self.set_week_limit.map_or_else(|| seen("queue.week_limit").int(), Some);
@@ -223,6 +246,10 @@ impl How {
         }
         if self.ask != was_ask {
             said.push(words::changed("queue.ask", &Value::Bool(was_ask), &Value::Bool(self.ask)));
+        }
+        if self.accept_changes != was_accept {
+            let (was, now) = (Value::Bool(was_accept), Value::Bool(self.accept_changes));
+            said.push(words::changed("queue.accept_changes", &was, &now));
         }
         if self.week_limit != was_limit {
             said.push(words::changed("queue.week_limit", &Value::Int(was_limit), &Value::Int(self.week_limit)));

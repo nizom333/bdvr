@@ -32,6 +32,17 @@ fn places_are_shared_and_freed_with_their_holder() {
     }
 }
 
+#[test]
+fn a_reader_that_left_early_is_not_a_failure() {
+    let s = Stand::new("closed_output");
+    for args in [&["setup"][..], &["config"]] {
+        let read = s.run(args);
+        assert!(read.stdout.len() > 100, "есть что читать: {}", text(&read));
+        let out = s.command(args).stdout(unread()).output().unwrap();
+        assert_eq!((out.status.code(), text(&out)), (read.status.code(), String::new()), "{args:?}");
+    }
+}
+
 /// Код выхода 2 заставил бы сессию продолжать.
 #[test]
 fn the_stop_hook_never_keeps_the_session_going() {

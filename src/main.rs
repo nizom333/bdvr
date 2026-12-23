@@ -1,9 +1,22 @@
 //! Команды `bdvr` — первый клиент ядра: разбор аргументов и вызовы.
 
+/// `println!` и `eprintln!` всей программы: закрытый вывод — не сбой. `bdvr log | head` закрывает трубу
+/// раньше времени, а очередь и с закрытым терминалом ещё доводит начатое слияние. Вернуть для этого
+/// SIGPIPE нельзя: он убивал бы и за запись во вход дочерней программы.
+macro_rules! println {
+    () => { crate::put(std::io::stdout(), format_args!("")) };
+    ($($text:tt)+) => { crate::put(std::io::stdout(), format_args!($($text)+)) };
+}
+macro_rules! eprintln {
+    ($($text:tt)+) => { crate::put(std::io::stderr(), format_args!($($text)+)) };
+}
+
 mod app;
 mod ui;
 
 use std::ffi::OsString;
+use std::fmt::Arguments;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
@@ -448,6 +461,10 @@ enum GroupOp {
 enum HookOp {
     /// Сессия закончила ход: записать отметку
     Stop { board: PathBuf },
+}
+
+fn put(mut to: impl Write, line: Arguments<'_>) {
+    let _ = writeln!(to, "{line}");
 }
 
 fn main() -> ExitCode {

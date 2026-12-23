@@ -25,6 +25,7 @@ use bdvr::accept::Prints;
 use bdvr::board::{Board, Delay, Demand, Flaky, Sum, Total};
 use bdvr::brief;
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
+use bdvr::clean;
 use bdvr::config;
 use bdvr::digest;
 use bdvr::driver::{self, End, Options, Outcome, World};
@@ -307,7 +308,9 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
         }
         Outcome::Interrupted => {
             world.wind_down();
-            world.say(None, "очередь прервана; продолжить: bdvr resume");
+            let project = &world.claude.project;
+            let why = if clean::vanished(project) { words::vanished(project) } else { words::INTERRUPTED.into() };
+            world.say(None, &why);
             ExitCode::from(INTERRUPTED)
         }
     })
@@ -1741,7 +1744,8 @@ impl World for Real {
     }
 
     fn interrupted(&self) -> bool {
-        self.signal.load(Ordering::SeqCst)
+        // Без папки проекта вести нечего, а сама она не вернётся: очередь жила бы так сутками.
+        self.signal.load(Ordering::SeqCst) || clean::vanished(&self.claude.project)
     }
 
     fn replaced(&self) -> bool {

@@ -256,18 +256,20 @@ pub(crate) fn precious(file: &str) -> bool {
         || pair("storage", &["app"])
 }
 
-/// Доска, все записанные проекты которой исчезли. «Папки нет» — только если есть её родитель:
-/// иначе это может быть неподключённый диск.
+/// Папку проекта удалили или перенесли. Только если есть её родитель: иначе это может быть
+/// неподключённый диск.
+pub fn vanished(project: &Path) -> bool {
+    let parent = project.parent().filter(|p| p.is_dir() && *p != Path::new("/Volumes"));
+    parent.is_some() && fs::symlink_metadata(project).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+/// Доска, все записанные проекты которой исчезли.
 fn gone(dir: &Path) -> Option<Item> {
-    let missing = |project: &PathBuf| {
-        let parent = project.parent().filter(|p| p.is_dir() && *p != Path::new("/Volumes"));
-        parent.is_some() && fs::symlink_metadata(project).is_err_and(|e| e.kind() == ErrorKind::NotFound)
-    };
     if !fs::symlink_metadata(dir).ok()?.is_dir() || !fs::symlink_metadata(dir.join("board.db")).ok()?.is_file() {
         return None;
     }
     let projects = Board::projects_of(dir);
-    if !projects.iter().all(missing) {
+    if !projects.iter().all(|p| vanished(p)) {
         return None;
     }
     let project = projects.into_iter().next()?;

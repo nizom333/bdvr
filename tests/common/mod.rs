@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,6 +44,9 @@ pub fn script(name: &str, body: &str) -> PathBuf {
 /// задачи, чей ID — последнее слово команды, говорит READY и пишет свои аргументы в calls; сессий в списке нет: они
 /// заканчивают сразу.
 pub const BD: &str = r#"#!/bin/sh
+# Прогона тестов уже нет — кончается и очередь, которая зовёт bd: упавший по сроку тест и убитый прогон своих очередей
+# не останавливают.
+[ -z "$STAND_OWNER" ] || kill -0 "$STAND_OWNER" 2>/dev/null || kill "$PPID"
 # Один отказ на команде, которая начинается со слов из файла refuse.
 [ -e "$STAND/refuse" ] && case "$*" in "$(cat "$STAND/refuse")"*) rm "$STAND/refuse"; echo 'database is locked' >&2; exit 1;; esac
 case "$1" in create) echo "$*" >> "$STAND/written"
@@ -239,6 +242,8 @@ if [ -s "$STAND/slow" ] || [ ! -e "$STAND/slow" ]; then :; else
   sleep 60 >/dev/null 2>&1 & echo $! > "$STAND/slow"
   echo "[{\"id\":\"$sid\",\"pid\":$!,\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"done\"}]" > "$STAND/agents.json"
 fi
+# Числится занятой, пока тест не сдаст за неё отчёт: иначе под нагрузкой очередь успевала трижды её разбудить и отложить.
+[ -e "$STAND/wordless" ] && echo "[{\"id\":\"$sid\",\"kind\":\"background\",\"name\":\"$id x\",\"state\":\"working\"}]" > "$STAND/agents.json"
 # Под процессом сессии идёт проверка безопасности её коммита.
 if [ -e "$STAND/security_reminder_hook.py" ]; then
   (sh "$STAND/security_reminder_hook.py"; sleep 1) >/dev/null 2>&1 &
@@ -360,7 +365,8 @@ impl Stand {
             .env_clear()
             .env("PATH", path)
             .env("HOME", self.root.join("home"))
-            .env("STAND", &self.root);
+            .env("STAND", &self.root)
+            .env("STAND_OWNER", std::process::id().to_string());
         c
     }
 
@@ -383,6 +389,13 @@ impl Stand {
         let all = fs::read_to_string(self.root.join("calls")).unwrap_or_default();
         all.split("--\n").filter(|c| !c.is_empty()).map(|c| c.lines().map(str::to_owned).collect()).collect()
     }
+}
+
+/// Вывод, читатель которого уже ушёл: как у `bdvr log | head`.
+pub fn unread() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer.into()
 }
 
 pub fn text(o: &Output) -> String {

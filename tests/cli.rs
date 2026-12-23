@@ -6,7 +6,7 @@ use common::*;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{self, Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1557,6 +1557,7 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     assert!(!text(&s.run(&["log", "shop-1"])).contains("Агент в конце: ## Changed"));
     let saved = report(good);
     assert_eq!(saved.status.code(), Some(0), "{}", text(&saved));
+    s.file("agents.json", "[]");
     s.until(&["status"], "очереди нет");
     let log = text(&s.run(&["log", "shop-1"]));
     assert!(log.contains("влита в rel-integration"), "{log}");
@@ -1565,6 +1566,58 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     s.run(&["stop"]);
     let left = wait_stopped(&s);
     assert!(left.is_empty(), "очередь стенда осталась: {left:?}");
+}
+
+/// Очередь с сессией, которая не кончит никогда.
+fn endless(name: &str, owner: u32) -> (Stand, Child) {
+    let s = Stand::new(name);
+    s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+    let mut run = s.command(&["run", "--group", "rel"]);
+    let run = run.env("STAND_OWNER", owner.to_string()).stdout(Stdio::piped()).spawn().unwrap();
+    s.until(&["log"], "уже работает сессия sshop-1");
+    (s, run)
+}
+
+/// Код выхода и слова очереди, которая должна закончиться сама.
+fn ends(mut run: Child) -> (Option<i32>, String) {
+    let since = Instant::now();
+    while run.try_wait().unwrap().is_none() {
+        if since.elapsed() > Duration::from_secs(60) {
+            run.kill().unwrap();
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let out = run.wait_with_output().unwrap();
+    (out.status.code(), text(&out))
+}
+
+#[test]
+fn a_queue_ends_with_the_test_run_that_started_it() {
+    let mut owner = Command::new("sleep").arg("600").spawn().unwrap();
+    let (_s, run) = endless("orphan", owner.id());
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let (code, said) = ends(run);
+    assert_eq!(code, Some(130), "{said}");
+}
+
+#[test]
+fn a_queue_whose_project_was_removed_ends_and_says_why() {
+    let (s, run) = endless("no_project", process::id());
+    fs::rename(s.root.join("project"), s.root.join("moved")).unwrap();
+    let (code, said) = ends(run);
+    assert_eq!(code, Some(130), "{said}");
+    assert!(said.contains("/no_project/project больше нет, очередь закончена"), "{said}");
+}
+
+#[test]
+fn a_queue_nobody_reads_finishes_its_tasks() {
+    let s = Stand::new("unread");
+    let run = s.command(&["run", "--group", "rel"]).stdout(unread()).stderr(unread()).status().unwrap();
+    assert_eq!(run.code(), Some(0));
+    let log = s.command(&["log"]).stdout(unread()).output().unwrap();
+    assert_eq!((log.status.code(), text(&log)), (Some(0), String::new()), "закрытый вывод — не сбой");
+    assert!(text(&s.run(&["log"])).contains("shop-2: сделана за "));
 }
 
 /// Останавливает очередь стенда, даже если тест упал посреди: `resume --detach` иначе живёт дальше.

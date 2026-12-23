@@ -1001,8 +1001,8 @@ impl Engine {
         }
         // Проверке лимит подписки не нужен.
         let due = match p.why {
-            Why::Limit { until } | Why::Server { until } => until <= v.now && !self.limited(v.now),
-            Why::Ready => !self.limited(v.now),
+            Why::Limit { until } | Why::Server { until } => until <= v.now && !self.holds(p.session.as_ref(), v),
+            Why::Ready => !self.holds(p.session.as_ref(), v),
             Why::Recheck => true,
             _ => false,
         };
@@ -1034,6 +1034,11 @@ impl Engine {
 
     fn limited(&self, now: Timestamp) -> bool {
         self.queue.limit.is_some_and(|until| until > now)
+    }
+
+    /// Держит ли лимит очереди эту сессию: у сессии другого аккаунта лимит свой.
+    fn holds(&self, session: Option<&String>, v: &View) -> bool {
+        self.limited(v.now) && !session.is_some_and(|s| v.away.contains(s))
     }
 
     /// Набор без убранных задач.
@@ -1175,7 +1180,10 @@ impl Engine {
         let Some(slept) = v.slept else { return false };
         let Some(session) = job.session.as_ref().filter(|s| v.calm.contains(*s)) else { return false };
         let quiet = v.pulses.get(session).is_some_and(|p| !p.running && p.last.max(job.since) < slept);
-        quiet && v.now.duration_since(slept) >= AFTER_SLEEP && !self.limited(v.now) && !v.guarded.contains(session)
+        quiet
+            && v.now.duration_since(slept) >= AFTER_SLEEP
+            && !self.holds(job.session.as_ref(), v)
+            && !v.guarded.contains(session)
     }
 
     /// Останавливает зависшую сессию и продолжает её с того же места: то и другое делает `Wake`.
@@ -1291,7 +1299,7 @@ impl Engine {
     /// Продолжает остановленную сессию; её не стало — начинает новую.
     fn wake(&mut self, job: &Job, v: &View) -> Decision {
         let now = v.now;
-        if self.limited(now) {
+        if self.holds(job.session.as_ref(), v) {
             return Decision::Wait;
         }
         if job.session.is_some() {
@@ -1332,7 +1340,8 @@ impl Engine {
         }
         let Some(session) = job.session.clone() else { return self.launch(&job.issue, v) };
         let (issue, words) = (job.issue.clone(), job.words.clone());
-        let Some(context) = outgrown(&session, &words, v) else {
+        // Новая сессия начинается на аккаунте очереди: пока там лимит, продолжают прежнюю.
+        let Some(context) = outgrown(&session, &words, v).filter(|_| !self.limited(now)) else {
             return Decision::Wake { issue, session, words };
         };
         // Очередь могла упасть, уже начав новую: вторая правила бы ту же рабочую копию.

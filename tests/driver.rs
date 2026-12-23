@@ -876,6 +876,21 @@ fn limit_of_a_session_on_another_account_does_not_stop_new_tasks() {
     assert_eq!((out, q.done), (Outcome::Finished, vec!["t-1".to_owned(), "t-0".into()]), "{:?}", w.said);
 }
 
+/// Переход на аккаунт с запасом такой сессии не поможет: будят её на прежнем.
+#[test]
+fn another_account_is_not_advised_for_a_session_of_another_account() {
+    for (away, advised) in [(false, true), (true, false)] {
+        let mut w = Fake::new(&[Plan::Limited, Plan::Closes]);
+        w.spare = vec!["spare".into()];
+        if away {
+            w.away.insert("s0".into());
+        }
+        w.run(1);
+        let said = w.said.iter().any(|s| s.contains("--account spare"));
+        assert_eq!(said, advised, "away: {away}; {:?}", w.said);
+    }
+}
+
 #[test]
 fn what_claude_code_said_about_a_refused_model_reaches_the_feed() {
     let mut w = Fake::new(&[Plan::Refused]);

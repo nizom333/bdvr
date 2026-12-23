@@ -11,7 +11,7 @@ use crate::board::{Delay, Demand, Reason};
 use crate::claude::{Agent, Unlisted};
 use crate::dolt::Down;
 use crate::engine::{
-    AFTER_SLEEP, Cost, Decision, Engine, LAUNCH_GRACE, Patience, Pause, Queue, Session, State, View, Why, Words,
+    AFTER_SLEEP, Cost, Decision, Engine, LAUNCH_GRACE, Parked, Patience, Pause, Queue, Session, State, View, Why, Words,
 };
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
@@ -1178,7 +1178,10 @@ impl Eyes {
             }
         }
         // Сессию остановил сам лимит: задача ждёт сброса, а у другого аккаунта он может быть.
-        for p in queue.parked.iter().filter(|p| matches!(p.why, Why::Limit { .. })) {
+        // Сессию другого аккаунта будят на нём же: переход очереди ей не поможет.
+        let away = world.away();
+        let own = |p: &&Parked| !p.session.as_ref().is_some_and(|s| away.contains(s));
+        for p in queue.parked.iter().filter(|p| matches!(p.why, Why::Limit { .. })).filter(own) {
             let key = format!("{} запас", p.issue);
             let mut text = String::new();
             if !self.waits.contains(&key) {

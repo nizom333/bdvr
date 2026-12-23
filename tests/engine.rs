@@ -395,6 +395,67 @@ fn limit_of_another_account_holds_only_its_session() {
     assert_eq!(why(&e, "a"), Some(&Why::Limit { until }));
 }
 
+/// Лимит своего аккаунта сессию прежнего не держит: будят её на прежнем, где он уже сброшен.
+#[test]
+fn own_limit_does_not_hold_a_session_of_another_account() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress"), ("b", "in_progress")]);
+    fill(&mut e, &view(&wide(&[]), t(0), 2));
+    let (soon, late) = (t(3600), t(100_000));
+    let pulses = HashMap::from([
+        ("qa".to_owned(), pulse(t(100), Some((HaltKind::Limit, Some(soon))), 0)),
+        ("qb".to_owned(), pulse(t(100), Some((HaltKind::Limit, Some(late))), 0)),
+    ]);
+    let away = |v| View { away: HashSet::from(["qa".into()]), ..v };
+    let cut = away(View { pulses, ..view(&f, t(100) + QUIET, 2) });
+    assert_eq!(step(&mut e, &cut), Decision::Wait);
+    let until = soon + SignedDuration::from_mins(1);
+    assert_eq!((why(&e, "a"), e.queue().parked.len()), (Some(&Why::Limit { until }), 2));
+    e.sessions(busy(&[]), until);
+    assert_eq!(step(&mut e, &away(view(&f, until, 2))), wake("a", Words::Halted));
+    e.launched("a", "qa".into(), until);
+    assert_eq!(step(&mut e, &away(view(&f, until + QUIET, 2))), Decision::Wait, "свою держит свой лимит");
+    assert_eq!(jobs(&e), ["a"]);
+}
+
+/// Задача a на чужом аккаунте, задачу b свой лимит отложил на сутки с лишним.
+fn away_and_own_limit(e: &mut Engine, f: &Forest) {
+    fill(e, &view(&wide(&[]), t(0), 2));
+    let cut = pulse(t(100), Some((HaltKind::Limit, Some(t(100_000)))), 0);
+    let v = View { away: HashSet::from(["qa".into()]), ..with(view(f, t(100) + QUIET, 2), "qb", cut) };
+    step(e, &v);
+    assert!(why(e, "b").is_some() && jobs(e) == ["a"]);
+}
+
+#[test]
+fn own_limit_does_not_keep_remarks_from_a_session_of_another_account() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress"), ("b", "in_progress")]);
+    away_and_own_limit(&mut e, &f);
+    let away = |v| View { away: HashSet::from(["qa".into()]), ..v };
+    let v = away(with(view(&f, t(3600), 2), "qa", ready(t(3000))));
+    e.sessions(busy(&[]), t(3600));
+    assert!(matches!(step(&mut e, &v), Decision::Check { .. }));
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    // Новая сессия началась бы на своём аккаунте, а там лимит: поэтому будят прежнюю.
+    let p = Pulse { context: 900_000, ..ready(t(3000)) };
+    let v = away(View { fresh_above: Some(100_000), ..with(view(&f, t(3600), 2), "qa", p) });
+    e.sessions(busy(&[]), t(3600));
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(failed("нет скидки"))));
+}
+
+#[test]
+fn own_limit_does_not_keep_a_hung_session_of_another_account() {
+    let mut e = engine();
+    let f = wide(&[("a", "in_progress"), ("b", "in_progress")]);
+    away_and_own_limit(&mut e, &f);
+    let (woke, now) = (t(3600), t(3600) + AFTER_SLEEP);
+    e.sessions(busy(&["qa"]), now);
+    let v = View { away: HashSet::from(["qa".into()]), ..after_sleep(&f, t(10), woke, now) };
+    assert_eq!(e.step(&v), wake("a", Words::Slept));
+}
+
 #[test]
 fn old_halt_does_not_count_after_the_wake() {
     let mut e = engine();

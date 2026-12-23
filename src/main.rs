@@ -199,6 +199,10 @@ enum Command {
     },
     /// Начать очередь и вести её, пока она не закончится или не позовёт человека
     Run {
+        /// Отдельные задачи по ID, через пробел: очередь запишет их в группу run-<первая> и проведёт
+        /// как группу
+        #[arg(value_name = "ID", group = "TargetArgs")]
+        issues: Vec<String>,
         #[command(flatten)]
         target: TargetArgs,
         #[command(flatten)]
@@ -647,9 +651,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ExitCode::from(2)
             }));
         }
-        Command::Run { target, how, budget, dry_run, detach } => {
-            let forest = Forest::new(bd::list(&project)?);
-            let target = target.resolve(&forest)?;
+        Command::Run { issues, target, how, budget, dry_run, detach } => {
+            let mut forest = Forest::new(bd::list(&project)?);
+            let (mut add, mut said) = (Vec::new(), Vec::new());
+            let target = if issues.is_empty() {
+                target.resolve(&forest)?
+            } else {
+                let run = group::gather(&forest, &issues)?;
+                (add, forest) = (run.add, run.forest);
+                let target = Target::Group(run.name);
+                let rows = forest.set(&target).unwrap_or_default().0;
+                let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+                said.push(words::run_group(target.name(), &ids));
+                said.extend(run.held.iter().map(|(id, why)| words::run_held(id, why)));
+                target
+            };
             let (how, budget, settings) = how.settle(&home, &project, budget);
             if let Target::Epic(top) = &target
                 && let Some(said) = deferred_epic(&forest, top)
@@ -659,6 +675,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut world = Real::new(&project, &home, Board::open(&root, &project)?, &how, &target)?;
             let drift = skill_check(&world)?;
             if dry_run {
+                said.iter().for_each(|line| println!("{}", plain(line)));
                 if let Some(line) = &drift {
                     println!("{line}");
                 }
@@ -672,10 +689,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(code);
             }
             let lock = world.board.lock()?;
+            world.board.remember_program(&std::env::current_exe()?)?;
             ensure!(world.board.queue()?.is_none(), "очередь уже есть: bdvr resume продолжит её, bdvr stop забудет");
             if let Some(line) = &drift {
                 world.say(None, line);
             }
+            // Метки пишутся, только когда очередь точно начнётся: замок взят, другой очереди нет.
+            for id in &add {
+                bd::label(&project, id, &group::label(target.name()))?;
+            }
+            said.iter().for_each(|line| world.say(None, line));
             world.board.put(how::KEY, &how)?;
             let big = oversized(&forest, &target);
             if !big.is_empty() {
@@ -703,6 +726,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             let lock = board.lock()?;
+            board.remember_program(&std::env::current_exe()?)?;
             let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
             let (how, _) = revise(&board, &home, &project, parallel)?
                 .context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
@@ -755,8 +779,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Status { json, sessions: false } => {
             let board = Board::open(&root, &project)?;
             match board.queue()? {
-                Some(q) if json => println!("{}", serde_json::to_string_pretty(&q)?),
+                Some(q) if json => {
+                    let said = Said { queue: &q, outdated: board.outdated() };
+                    println!("{}", serde_json::to_string_pretty(&said)?);
+                }
                 Some(q) => {
+                    if board.outdated() {
+                        println!("{}", words::OUTDATED);
+                    }
                     show_queue(&q, board.running());
                     show_limits(&board)?;
                 }
@@ -1462,7 +1492,12 @@ fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<E
             world.board.clear()?;
             ExitCode::SUCCESS
         }
-        Outcome::Paused => ExitCode::from(WAITS),
+        Outcome::Paused => {
+            if stay && world.board.replaced() {
+                world.say(None, words::LEFT_FOR_NEW);
+            }
+            ExitCode::from(WAITS)
+        }
         Outcome::Interrupted => {
             world.wind_down();
             world.say(None, "очередь прервана; продолжить: bdvr resume");
@@ -1770,6 +1805,14 @@ fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: bool) -> Re
     let all = sessions::overview(&claude, &known, Timestamp::now(), asked);
     println!("{}", if json { serde_json::to_string_pretty(&all)? } else { plain(&words::sessions(&all)) });
     Ok(())
+}
+
+/// `status --json`: очередь с доски и то, чего на доске нет.
+#[derive(serde::Serialize)]
+struct Said<'a> {
+    #[serde(flatten)]
+    queue: &'a Queue,
+    outdated: bool,
 }
 
 fn show_queue(q: &Queue, running: bool) {
@@ -3113,6 +3156,10 @@ impl World for Real {
         self.signal.load(Ordering::SeqCst)
     }
 
+    fn replaced(&self) -> bool {
+        self.board.replaced()
+    }
+
     fn keep_awake(&mut self, on: bool) {
         if on && self.awake.is_none() {
             // -w: закончится вместе с нами, даже если нас убьют. Не запустился — просто уснём.
@@ -3128,6 +3175,11 @@ impl World for Real {
     fn guarded(&mut self, agent: &Agent) -> Result<bool> {
         // Без процесса сессии нет и проверки.
         agent.pid.map_or(Ok(false), |pid| proc::under(pid, light::GUARD))
+    }
+
+    fn running(&mut self, agent: &Agent) -> Result<bool> {
+        let pid = agent.pid.context("у занятой сессии нет процесса")?;
+        proc::under(pid, claude::COMMAND_MARK)
     }
 
     fn overloaded(&mut self) -> bool {

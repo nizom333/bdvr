@@ -21,7 +21,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 
 /// Что делает сессия задачи: через сколько секунд после запуска меняет состояние.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Plan {
     /// Говорит READY: задачу закрывает очередь.
     Ready,
@@ -48,6 +48,8 @@ enum Plan {
 }
 
 struct Fake {
+    /// Файл программы заменили.
+    replaced: bool,
     now: Timestamp,
     issues: Vec<Issue>,
     plans: Vec<Plan>,
@@ -75,6 +77,12 @@ struct Fake {
     slow_launch: bool,
     /// С этой секунды первое чтение задач длится час: закрыли крышку.
     nap: Option<i64>,
+    /// Секунды, после которых компьютер засыпает на час между шагами.
+    naps: Vec<i64>,
+    /// У сессий идёт команда.
+    busy: bool,
+    /// Как часто спрашивать список сессий вместо пяти секунд.
+    poll: Option<i64>,
     /// Что найдут ближайшие проверки; дальше работа проходит.
     flaws: Vec<Flaw>,
     /// Идущие проверки.
@@ -145,6 +153,7 @@ impl Fake {
             .map(|i| json!({"id": format!("t-{i}"), "status": "open", "title": "задача", "acceptance_criteria": "готово"}))
             .collect::<Vec<_>>();
         Self {
+            replaced: false,
             now: "2026-12-19T12:00:00Z".parse().unwrap(),
             issues: serde_json::from_value(json!(issues)).unwrap(),
             plans: plans.to_vec(),
@@ -169,6 +178,9 @@ impl Fake {
             tasks_fail: 0..0,
             slow_launch: false,
             nap: None,
+            naps: Vec::new(),
+            busy: false,
+            poll: None,
             flaws: Vec::new(),
             checking: Vec::new(),
             checks: 0,
@@ -236,6 +248,7 @@ impl Fake {
                             ready: true,
                             ended: true,
                             told: None,
+                            running: false,
                         },
                     );
                 }
@@ -250,6 +263,7 @@ impl Fake {
                         ready: true,
                         ended: true,
                         told: None,
+                        running: false,
                     };
                     self.pulses.entry(agent.id.clone()).or_insert(ended);
                 }
@@ -267,6 +281,7 @@ impl Fake {
                         ready: false,
                         ended: false,
                         told: None,
+                        running: false,
                     };
                     self.pulses.entry(agent.id.clone()).or_insert(cut);
                 }
@@ -283,6 +298,7 @@ impl Fake {
                         ready: false,
                         ended: false,
                         told: None,
+                        running: false,
                     };
                     self.pulses.entry(agent.id.clone()).or_insert(cut);
                 }
@@ -319,8 +335,15 @@ impl World for Fake {
     fn now(&self) -> Timestamp {
         self.now
     }
+    fn brief(&self, d: SignedDuration) -> SignedDuration {
+        self.poll.filter(|_| d == SignedDuration::from_secs(5)).map_or(d, SignedDuration::from_secs)
+    }
     fn sleep(&mut self, d: Duration) {
         self.now += SignedDuration::try_from(d).unwrap();
+        if self.naps.first().is_some_and(|at| self.secs() >= *at) {
+            self.naps.remove(0);
+            self.now += SignedDuration::from_hours(1);
+        }
         self.live();
         assert!(self.secs() < 24 * 3600, "очередь зависла");
     }
@@ -384,6 +407,7 @@ impl World for Fake {
                     ready: false,
                     ended: false,
                     told: None,
+                    running: false,
                 },
             );
         }
@@ -456,6 +480,15 @@ impl World for Fake {
     fn former(&mut self, _: Timestamp) -> Result<HashMap<String, (String, Timestamp)>> {
         Ok(self.former.clone())
     }
+    fn running(&mut self, _: &Agent) -> Result<bool> {
+        if self.ps_fails {
+            bail!("ps не отвечает");
+        }
+        Ok(self.busy)
+    }
+    fn replaced(&self) -> bool {
+        self.replaced
+    }
     fn keep_awake(&mut self, on: bool) {
         self.awake = on;
     }
@@ -478,7 +511,14 @@ impl World for Fake {
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {
         self.wakes += 1;
         self.words.push(words.clone());
-        self.pulses.remove(session);
+        // Зависающая и продолженная пишет в тот же журнал слова очереди и снова молчит.
+        match self.pulses.get_mut(session).filter(|_| self.plans[session[1..].parse::<usize>().unwrap()] == Plan::Hangs)
+        {
+            Some(pulse) => pulse.last = self.now,
+            None => {
+                self.pulses.remove(session);
+            }
+        }
         if !self.agents.iter().any(|(a, _)| a.id == session) {
             let agent = Agent { id: session.into(), name: issue.into(), ..Agent::default() };
             self.agents.push((agent, self.now));
@@ -764,6 +804,61 @@ fn sleep_during_a_read_is_not_silence() {
     let (_, q) = w.run(1);
     assert!(!w.said.iter().any(|s| s.contains("ничего не пишет")), "{:?}", w.said);
     assert!(q.stuck.is_empty());
+}
+
+/// Зависшая сессия и вторая задача; сколько раз продолжали и что сказано в ленте о сне.
+fn slept_with_a_hung_session(prepare: impl FnOnce(&mut Fake)) -> (Vec<Words>, usize, Queue) {
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    prepare(&mut w);
+    w.demands = vec![(15_000, Demand::Stop)];
+    let (_, q) = w.run(1);
+    let said = w.said.iter().filter(|s| s.contains("после сна компьютера")).count();
+    (w.words, said, q)
+}
+
+#[test]
+fn session_dead_after_sleep_is_stopped_and_continued_and_then_parked_as_usual() {
+    for mid_call in [false, true] {
+        let (words, said, q) = slept_with_a_hung_session(|w| {
+            if mid_call {
+                w.nap = Some(600);
+            } else {
+                w.naps = vec![600];
+            }
+        });
+        assert_eq!((words, said), (vec![Words::Slept], 1), "{mid_call}");
+        assert_eq!(q.parked("t-0").map(|p| &p.why), Some(&Why::Silent));
+        assert_eq!(q.done, ["t-1"], "остальные идут дальше");
+    }
+}
+
+#[test]
+fn every_new_sleep_gives_one_more_try() {
+    let (words, said, _) = slept_with_a_hung_session(|w| w.naps = vec![600, 5_400]);
+    assert_eq!((words.len(), said), (2, 2));
+}
+
+#[test]
+fn shortest_silence_does_not_park_before_the_try_after_sleep() {
+    let mut w = Fake::new(&[Plan::Hangs]);
+    // Опрос сессий не попадает ровно в десятую минуту после сна.
+    (w.naps, w.poll) = (vec![300], Some(13));
+    w.demands = vec![(6_000, Demand::Stop)];
+    let patience = Patience { silence: 10, ..OPT.patience };
+    let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+    driver::run(&mut engine, &mut w, Options { patience, ..OPT }).unwrap();
+    assert_eq!(w.words, [Words::Slept]);
+}
+
+#[test]
+fn command_that_runs_or_cannot_be_seen_is_not_cut_after_sleep() {
+    for ps_fails in [false, true] {
+        let (words, said, _) = slept_with_a_hung_session(|w| {
+            w.naps = vec![600];
+            (w.busy, w.ps_fails) = (!ps_fails, ps_fails);
+        });
+        assert_eq!((words, said), (vec![], 0), "{ps_fails}");
+    }
 }
 
 #[test]
@@ -1185,6 +1280,7 @@ fn sessions_the_board_remembers_count_towards_the_limit_of_the_task() {
         ready: false,
         ended: false,
         told: None,
+        running: false,
     };
     w.keep = Some(spent(6_000_000));
     let (out, q) = w.run(1);
@@ -1213,7 +1309,18 @@ fn handed(secs: i64, status: Handed) -> Report {
 fn quiet(last: i64, told: i64, ready: bool) -> Pulse {
     let at = |secs| handed(secs, Handed::Ready).at;
     let told = Some(at(told));
-    Pulse { last: at(last), halt: None, micros: 0, guessed: 0, tokens: 0, context: 0, ready, ended: true, told }
+    Pulse {
+        last: at(last),
+        halt: None,
+        micros: 0,
+        guessed: 0,
+        tokens: 0,
+        context: 0,
+        ready,
+        ended: true,
+        told,
+        running: false,
+    }
 }
 
 #[test]
@@ -1320,4 +1427,22 @@ fn a_queue_that_asks_stops_asking_once_told_so() {
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));
     let out = driver::run(&mut engine, &mut w, Options { ask: true, stay: true, ..OPT }).unwrap();
     assert_eq!((out, engine.queue().done.len()), (Outcome::Finished, 2), "{:?}", w.said);
+}
+
+#[test]
+fn a_paused_background_queue_leaves_only_when_its_program_was_replaced() {
+    let go = |replaced: bool| {
+        let mut w = Fake::new(&[Plan::Closes; 2]);
+        w.replaced = replaced;
+        w.demands = vec![(4, Demand::Pause), (7200, Demand::Stop)];
+        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
+        let out = driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
+        (out, engine.queue().done.len())
+    };
+    assert_eq!(go(false), (Outcome::Stopped, 1), "прежняя программа ждёт на паузе");
+    assert_eq!(go(true), (Outcome::Paused, 1), "начатую доводит и выходит");
+
+    let mut w = Fake::new(&[Plan::Closes; 2]);
+    w.replaced = true;
+    assert_eq!(w.run(1).0, Outcome::Finished, "без паузы замена программы очередь не трогает");
 }

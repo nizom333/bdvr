@@ -69,6 +69,8 @@ pub struct Shot {
     pub skipped: Vec<String>,
     /// Очередь кто-то ведёт.
     pub running: bool,
+    /// Очередь идёт на прежней версии программы.
+    pub outdated: bool,
     /// `None` — задачи ещё не прочитаны.
     pub forest: Option<Forest>,
     pub agents: Vec<Agent>,
@@ -1247,7 +1249,8 @@ fn draw_bottom(f: &mut Frame, news: Rect, keys: Rect, shot: &Shot, ui: &Ui, curr
     // Очереди уже нет: чем она закончилась сегодня.
     let ended = || shot.events.iter().rfind(|e| e.issue.is_none() && e.at >= shot.today);
     let stands = stands.or_else(|| ended().filter(|_| shot.queue.is_none()).map(|e| capital(&e.text)));
-    let news_text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).or(stands);
+    let outdated = shot.outdated.then(|| capital(words::OUTDATED));
+    let news_text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).or(outdated).or(stands);
     let text = cut(&news_text.unwrap_or_default(), usize::from(news.width).saturating_sub(2));
     f.render_widget(Line::from(format!(" {text}")).fg(WARN), news);
 

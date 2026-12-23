@@ -149,6 +149,8 @@ pub struct Pulse {
     pub ended: bool,
     /// Когда сессии в последний раз что-то сказали: с этого начался нынешний ход.
     pub told: Option<Timestamp>,
+    /// По журналу идёт команда: вызов без ответа или пущенное в фон.
+    pub running: bool,
 }
 
 impl Pulse {
@@ -182,6 +184,7 @@ pub enum Call {
 /// Начатый вызов: его место в `calls`, шаг, инструмент и что он делает.
 #[derive(Debug, Clone)]
 struct Open {
+    at: Timestamp,
     call: usize,
     step: usize,
     tool: String,
@@ -430,6 +433,11 @@ impl Journal {
         !self.background.is_empty()
     }
 
+    /// Вызов без ответа. Начатый раньше последних слов человека — о прошлом ходе: ответа не будет.
+    fn has_open(&self) -> bool {
+        self.open.values().any(|call| self.told.is_none_or(|told| call.at >= told))
+    }
+
     /// Когда писали в последний раз она или её субагенты.
     pub fn active(&self) -> Option<Timestamp> {
         self.active
@@ -491,7 +499,7 @@ impl Journal {
         } else {
             study::purpose(tool, part["input"]["command"].as_str().unwrap_or_default())
         };
-        let open = Open { call: self.calls.len() - 1, step, tool: tool.to_owned(), what, purpose };
+        let open = Open { at, call: self.calls.len() - 1, step, tool: tool.to_owned(), what, purpose };
         self.open.insert(part["id"].as_str().unwrap_or_default().to_owned(), open);
     }
 
@@ -596,6 +604,7 @@ impl Journal {
             ready: self.ready,
             ended: self.ended,
             told: self.told,
+            running: self.has_background() || self.has_open(),
         })
     }
 

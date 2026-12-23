@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
-    CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES, Parked,
-    Patience, Pause, QUIET, Queue, SILENCE, Session, State, View, Why, Words,
+    AFTER_SLEEP, CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES,
+    Parked, Patience, Pause, QUIET, Queue, SILENCE, Session, State, View, Why, Words,
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
@@ -67,6 +67,8 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         pulses: HashMap::new(),
         guarded: HashSet::new(),
         awake: t(0),
+        slept: None,
+        calm: HashSet::new(),
         limits_seen: now,
         cap: Cost { micros: 40_000_000, tokens: 20_000_000 },
         past: HashMap::new(),
@@ -113,7 +115,18 @@ fn state(id: &str, state: State) -> Option<Vec<Session>> {
 /// Журнал сессии: последняя запись, отказ и цена.
 fn pulse(last: Timestamp, halt: Option<(HaltKind, Option<Timestamp>)>, micros: u64) -> Pulse {
     let halt = halt.map(|(kind, until)| Halt { kind, at: last, until, said: String::new() });
-    Pulse { last, halt, micros, guessed: 0, tokens: 0, context: 0, ready: false, ended: false, told: None }
+    Pulse {
+        last,
+        halt,
+        micros,
+        guessed: 0,
+        tokens: 0,
+        context: 0,
+        ready: false,
+        ended: false,
+        told: None,
+        running: false,
+    }
 }
 
 /// Задача стоит столько долларов — больше потолка.
@@ -426,6 +439,87 @@ fn silent_session_gives_its_place_but_not_after_sleep() {
     e.step(&with(view(&f, now + QUIET, 1), "qa", woke));
     assert_eq!(jobs(&e), ["b", "a"], "снова пишет: взяли обратно");
     assert!(e.queue().stuck.is_empty(), "вернувшаяся не застряла: следующая застрявшая будет первой");
+}
+
+/// Сессия a писала в `last`, команд за ней нет, компьютер проснулся в `slept`.
+fn after_sleep(f: &Forest, last: Timestamp, slept: Timestamp, now: Timestamp) -> View<'_> {
+    let calm = HashSet::from(["qa".to_owned()]);
+    View { awake: slept, slept: Some(slept), calm, ..with(view(f, now, 1), "qa", pulse(last, None, 0)) }
+}
+
+/// Движок с одной начатой задачей a, чья сессия занята.
+fn one_busy() -> Engine {
+    let mut e = engine();
+    fill(&mut e, &view(&wide(&[]), t(0), 1));
+    e.sessions(busy(&["qa"]), t(100));
+    e
+}
+
+#[test]
+fn session_dead_after_sleep_is_continued_once_for_each_sleep() {
+    let f = wide(&[("a", "in_progress")]);
+    let mut e = one_busy();
+    let woke = t(3600);
+    assert_eq!(e.step(&after_sleep(&f, t(10), woke, woke + AFTER_SLEEP - QUIET)), Decision::Wait);
+    let now = woke + AFTER_SLEEP;
+    assert_eq!(e.step(&after_sleep(&f, t(10), woke, now)), wake("a", Words::Slept));
+    e.launched("a", "qa".into(), now);
+    let later = now + AFTER_SLEEP + QUIET;
+    e.sessions(busy(&["qa"]), later);
+    assert_eq!(e.step(&after_sleep(&f, t(10), woke, later)), Decision::Wait, "за этот сон уже продолжали");
+
+    let again = later + SignedDuration::from_secs(600);
+    e.sessions(busy(&["qa"]), again + AFTER_SLEEP);
+    assert_eq!(e.step(&after_sleep(&f, t(10), again, again + AFTER_SLEEP)), wake("a", Words::Slept), "новый сон");
+}
+
+#[test]
+fn continuing_after_sleep_did_not_help_so_the_task_is_parked_and_others_go_on() {
+    let f = wide(&[("a", "in_progress")]);
+    let mut e = one_busy();
+    let now = t(3600) + AFTER_SLEEP;
+    assert_eq!(e.step(&after_sleep(&f, t(10), t(3600), now)), wake("a", Words::Slept));
+    e.launched("a", "qa".into(), now);
+    let late = now + SILENCE;
+    e.sessions(busy(&["qa"]), late);
+    assert_eq!(fill(&mut e, &after_sleep(&f, t(10), t(3600), late)), ["b"]);
+    assert_eq!(why(&e, "a"), Some(&Why::Silent));
+}
+
+#[test]
+fn session_with_a_command_or_an_unknown_one_is_left_alone_after_sleep() {
+    let f = wide(&[("a", "in_progress")]);
+    let mut e = one_busy();
+    let now = t(600) + AFTER_SLEEP;
+    let asleep = || after_sleep(&f, t(10), t(600), now);
+    let command = with(asleep(), "qa", Pulse { running: true, ..pulse(t(10), None, 0) });
+    assert_eq!(e.step(&command), Decision::Wait, "идёт команда");
+    assert_eq!(e.step(&View { calm: HashSet::new(), ..asleep() }), Decision::Wait, "не узнали");
+    assert_eq!(e.step(&View { slept: None, ..asleep() }), Decision::Wait, "компьютер не спал");
+    assert_eq!(e.step(&with(asleep(), "qa", pulse(t(700), None, 0))), Decision::Wait, "после сна уже писала");
+    assert_eq!(e.step(&asleep()), wake("a", Words::Slept), "а без всего этого — продолжаем");
+}
+
+#[test]
+fn several_short_wakes_count_from_the_last_one() {
+    let f = wide(&[("a", "in_progress")]);
+    let mut e = one_busy();
+    // Крышка закрыта: компьютер просыпается на минуту-другую и снова засыпает.
+    for woke in [600, 900, 1200, 1500] {
+        assert_eq!(e.step(&after_sleep(&f, t(10), t(woke), t(woke) + AFTER_SLEEP - QUIET)), Decision::Wait);
+    }
+    let now = t(1500) + AFTER_SLEEP;
+    assert_eq!(e.step(&after_sleep(&f, t(10), t(1500), now)), wake("a", Words::Slept));
+}
+
+#[test]
+fn network_failure_after_sleep_is_left_to_its_own_retry() {
+    let f = wide(&[("a", "in_progress")]);
+    let mut e = one_busy();
+    let now = t(600) + AFTER_SLEEP;
+    let cut = pulse(t(601), Some((HaltKind::Server, None)), 0);
+    assert_ne!(e.step(&with(after_sleep(&f, t(10), t(600), now), "qa", cut)), wake("a", Words::Slept));
+    assert!(matches!(why(&e, "a"), Some(Why::Server { .. })), "{:?}", why(&e, "a"));
 }
 
 #[test]

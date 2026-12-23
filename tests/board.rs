@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::Duration;
 
 use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
 use bdvr::engine::{Cost, Parked, Queue, Why};
@@ -377,4 +378,30 @@ fn names_why_merged_tasks_were_returned_and_first_tries_by_model() {
 
 fn parked(issue: &str, since: Timestamp) -> Parked {
     serde_json::from_value(serde_json::json!({"issue": issue, "since": since, "why": "ended"})).unwrap()
+}
+
+#[test]
+fn queue_is_outdated_when_its_program_was_replaced_while_it_runs() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let program = dir.path().join("bdvr");
+    fs::write(&program, "v1").unwrap();
+    let lock = board.lock().unwrap();
+    assert!(!board.outdated(), "отпечатка на доске нет");
+    board.remember_program(&program).unwrap();
+    assert!(!board.outdated(), "файл тот же");
+
+    let was = fs::metadata(&program).unwrap().modified().unwrap();
+    let touch = |at| fs::File::options().write(true).open(&program).unwrap().set_modified(at).unwrap();
+    touch(was + Duration::from_secs(1));
+    assert!(board.outdated(), "другое время изменения");
+    fs::write(&program, "v2 longer").unwrap();
+    touch(was);
+    assert!(board.outdated(), "другой размер");
+    fs::remove_file(&program).unwrap();
+    assert!(!board.outdated(), "файл как раз переписывают");
+    fs::write(&program, "v3").unwrap();
+    assert!(board.outdated());
+    drop(lock);
+    assert!(!board.outdated(), "очередь не идёт");
 }

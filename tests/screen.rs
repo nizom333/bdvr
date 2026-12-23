@@ -870,3 +870,11 @@ fn reassigned_keys_act_and_are_shown_and_the_old_ones_do_nothing() {
     press(&mut ui, &shot, 'f');
     assert!(ui.finding);
 }
+
+#[test]
+fn queue_on_the_previous_program_is_named_in_one_line() {
+    let line = "Очередь идёт на прежней версии bdvr. Перейти: bdvr pause, дождаться начатых, bdvr resume";
+    assert!(!seen(&shot(), &mut Ui::default()).contains("прежней версии"));
+    let old = Shot { outdated: true, ..shot() };
+    assert!(seen(&old, &mut Ui::default()).contains(line), "{}", seen(&old, &mut Ui::default()));
+}

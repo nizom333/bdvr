@@ -3,10 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
-use crate::forest::{Forest, GROUP_PREFIX, Target};
+use crate::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use crate::words;
 
 /// Метка группы с этим именем.
@@ -37,6 +37,59 @@ pub fn names(forest: &Forest) -> Vec<String> {
         .filter(|n| !n.is_empty())
         .collect();
     found.into_iter().map(str::to_owned).collect()
+}
+
+/// Названные в `bdvr run <ID>…` задачи, собранные в группу; в bd ещё ничего не записано.
+pub struct Gathered {
+    /// `run-<первая названная>`.
+    pub name: String,
+    /// Кому из названных метку ещё писать.
+    pub add: Vec<String>,
+    /// Задачи проекта, какими они станут после записи.
+    pub forest: Forest,
+    /// Кто из названных не начнётся, пока не вмешаются, и почему.
+    pub held: Vec<(String, Hold)>,
+}
+
+/// Проверяет все названные задачи разом: отказ должен прийти до первой записи в bd.
+pub fn gather(forest: &Forest, issues: &[String]) -> Result<Gathered> {
+    let mut ids: Vec<&str> = Vec::new();
+    for said in issues {
+        let id = forest.resolve(said).with_context(|| words::task_missing(said))?;
+        let task = forest.get(id).with_context(|| words::task_missing(said))?;
+        ensure!(!task.closed(), words::run_closed(id));
+        ensure!(task.issue_type != "epic", words::run_epic(id));
+        ensure!(!ids.contains(&id), words::run_twice(id));
+        ids.push(id);
+    }
+    let name = format!("run-{}", ids.first().context("не названо ни одной задачи")?);
+    let label = label(&name);
+    // Чужая открытая задача с той же меткой пошла бы вместе с названными.
+    let others: Vec<&str> = forest
+        .issues()
+        .filter(|x| !x.closed() && x.labels.contains(&label) && !ids.contains(&x.id.as_str()))
+        .map(|x| x.id.as_str())
+        .collect();
+    ensure!(others.is_empty(), words::run_group_busy(&name, &others));
+    let mut all: Vec<_> = forest.issues().cloned().collect();
+    let mut add = Vec::new();
+    for x in &mut all {
+        if ids.contains(&x.id.as_str()) && !x.labels.contains(&label) {
+            x.labels.push(label.clone());
+            add.push(x.id.clone());
+        }
+    }
+    let held = ids.iter().filter_map(|&id| {
+        let hold = forest.hold(id)?;
+        let goes = match &hold {
+            Hold::Waits(b) | Hold::ParentWaits(_, b) => ids.contains(&b.as_str()),
+            Hold::Working | Hold::Container => true,
+            _ => false,
+        };
+        (!goes).then(|| (id.to_owned(), hold))
+    });
+    let held = held.collect();
+    Ok(Gathered { name, add, forest: Forest::new(all), held })
 }
 
 /// Сводка группы для `bdvr group`: сколько её задач закрыто и какая задача из неё следующая.

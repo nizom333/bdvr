@@ -22,7 +22,7 @@ const BD: &str = r#"#!/bin/sh
 # Один отказ на команде, которая начинается со слов из файла refuse.
 [ -e "$STAND/refuse" ] && case "$*" in "$(cat "$STAND/refuse")"*) rm "$STAND/refuse"; echo 'database is locked' >&2; exit 1;; esac
 case "$1" in create) echo "$*" >> "$STAND/written"
-  case "$*" in *--parent=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple","group:rel"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
+  case "$*" in *--parent=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) g=$(echo "$*" | grep -o 'group:[a-z0-9-]*' | head -1); sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple","'"${g:-group:rel}"'"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
   # Статус и метки из update и defer видны следующему чтению.
   now=; [ "$1" = defer ] && now=deferred
@@ -784,6 +784,46 @@ fn killed_queue_goes_on_without_a_second_session() {
     assert_eq!(s.calls().len(), 2);
     let spend = text(&s.run(&["spend"]));
     assert!(spend.contains("сессий 4") && spend.contains("$2,28\n"), "{spend}");
+}
+
+/// `make install` во время фоновой очереди: она идёт дальше, а после паузы выходит — иначе
+/// `resume` ушёл бы тому же старому процессу.
+#[test]
+fn replaced_program_is_named_and_a_paused_queue_leaves_for_the_new_one() {
+    let s = Stand::new("replaced");
+    s.file("lazy", "");
+    let program = s.root.join("bdvr-old");
+    fs::copy(env!("CARGO_BIN_EXE_bdvr"), &program).unwrap();
+    let mut run = Command::new(&program);
+    let like = s.command(&["run", "--group", "rel", "--detach"]);
+    run.args(like.get_args()).current_dir(like.get_current_dir().unwrap()).env_clear();
+    run.envs(like.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    let out = run.output().unwrap();
+    assert!(text(&out).contains("идёт в фоне"), "{}", text(&out));
+    s.until(&["status"], "сессия sshop-1");
+    s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
+    let status = |s: &Stand| (text(&s.run(&["status"])), text(&s.run(&["status", "--json"])));
+    let (said, json) = status(&s);
+    assert!(!said.contains("прежней версии") && json.contains("\"outdated\": false"), "{said}{json}");
+
+    let file = fs::File::options().write(true).open(&program).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(60)).unwrap();
+    let (said, json) = status(&s);
+    let line = "на прежней версии bdvr. Перейти: bdvr pause, дождаться начатых, bdvr resume";
+    assert!(said.contains(line) && json.contains("\"outdated\": true"), "{said}{json}");
+
+    s.run(&["pause"]);
+    s.until(&["status"], "вы поставили её на паузу");
+    assert!(!status(&s).0.contains("никто не ведёт"), "начатая задача ещё идёт");
+    // Задача сделана мимо очереди: начатых не осталось.
+    s.file("agents.json", "[]");
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file("tasks.json", &tasks.replace(r#""shop-1","status":"open""#, r#""shop-1","status":"closed""#));
+    s.until(&["status"], "очередь стоит");
+    s.until(&["log"], "программу заменили, очередь вышла");
+    let (said, json) = status(&s);
+    assert!(!said.contains("прежней версии") && json.contains("\"outdated\": false"), "{said}{json}");
+    s.run(&["stop"]);
 }
 
 /// Случай bdvr-weq.1: READY прозвучало, когда очередь уже забыли и начали новую.
@@ -1769,6 +1809,7 @@ fn a_check_that_blinks_the_third_time_is_put_off_as_one_task() {
 #[test]
 fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     let s = Stand::new("report");
+    let _stopped = Stopped(&s);
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
     s.file("looked", "");
     s.file("wordless", "");
@@ -1802,6 +1843,39 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     let log = text(&s.run(&["log", "shop-1"]));
     assert!(log.contains("влита в rel-integration"), "{log}");
     assert!(log.contains("## Changed\n- скидка в cart.rs\n\n## Verified\n- make test"), "{log}");
+    // `resume --detach` оставляет процесс очереди: без остановки он живёт после теста.
+    s.run(&["stop"]);
+    let left = wait_stopped(&s);
+    assert!(left.is_empty(), "очередь стенда осталась: {left:?}");
+}
+
+/// Останавливает очередь стенда, даже если тест упал посреди: `resume --detach` иначе живёт дальше.
+struct Stopped<'a>(&'a Stand);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.0.run(&["stop"]);
+        wait_stopped(self.0);
+    }
+}
+
+/// Ждёт, пока не пропадут процессы стенда; отдаёт те, что остались.
+fn wait_stopped(s: &Stand) -> Vec<String> {
+    let since = Instant::now();
+    loop {
+        let left = stand_processes(s);
+        if left.is_empty() || since.elapsed() > Duration::from_secs(20) {
+            return left;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Процессы, чья командная строка называет папку стенда (`…/report/project …`).
+fn stand_processes(s: &Stand) -> Vec<String> {
+    let prefix = format!("{}/", s.root.display());
+    let ps = Command::new("ps").args(["-axww", "-o", "command="]).output().unwrap();
+    text(&ps).lines().filter(|l| l.contains(&prefix)).map(str::to_owned).collect()
 }
 
 #[test]
@@ -2676,4 +2750,77 @@ fn wait_names_why_the_queue_needs_a_person_and_the_way_on() {
         "{}",
         text(&stands)
     );
+}
+
+/// Три задачи без группы (метка «x» есть, чтобы поддельному bd было куда дописать свою): shop-2 ждёт shop-1, эпик shop-5 и закрытая shop-4 — для отказов.
+const LOOSE: &str = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["x"]},
+{"id":"shop-2","status":"open","title":"API","labels":["x"],"dependencies":[{"issue_id":"shop-2","depends_on_id":"shop-1","type":"blocks"}]},
+{"id":"shop-3","status":"open","title":"Экран","labels":["group:run-shop-9"]},
+{"id":"shop-4","status":"closed","title":"Старое","labels":["x"]},
+{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"}]"#;
+
+fn written(s: &Stand) -> String {
+    fs::read_to_string(s.root.join("written")).unwrap_or_default()
+}
+
+#[test]
+fn named_tasks_run_as_their_own_group() {
+    let s = Stand::new("named_tasks");
+    s.file("tasks.json", LOOSE);
+    let out = s.run(&["run", "2", "shop-1"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    // Порядок по связям, а не по тому, как названы; имя группы — по первой названной.
+    assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
+    assert!(written(&s).contains("label add shop-2 group:run-shop-2"), "{}", written(&s));
+    assert!(written(&s).contains("label add shop-1 group:run-shop-2"), "{}", written(&s));
+    assert!(s.git(&["ls-tree", "--name-only", "run-shop-2-integration"]).contains("shop-2.txt"));
+}
+
+#[test]
+fn a_named_task_waiting_for_an_unnamed_one_is_said_and_the_rest_go() {
+    let s = Stand::new("named_waits");
+    s.file("tasks.json", LOOSE);
+    let out = s.run(&["run", "2", "3"]);
+    let said = text(&out);
+    assert!(said.contains("shop-2 не начнётся: ждёт shop-1"), "{said}");
+    assert!(said.contains("сделано: shop-3"), "{said}");
+    assert_eq!(out.status.code(), Some(3), "{said}");
+}
+
+#[test]
+fn named_tasks_are_refused_before_bd_is_written() {
+    let s = Stand::new("named_refused");
+    s.file("tasks.json", LOOSE);
+    for (args, why) in [
+        (&["run", "1", "4"][..], "shop-4 закрыта"),
+        (&["run", "1", "77"][..], "нет задачи 77"),
+        (&["run", "1", "5"][..], "shop-5 — эпик"),
+        (&["run", "1", "shop-1"][..], "shop-1 названа дважды"),
+        (&["run", "1", "--epic", "shop-5"][..], "cannot be used with"),
+        (&["run", "1", "--group", "rel"][..], "cannot be used with"),
+        (&["run", "1", "--all"][..], "cannot be used with"),
+        (&["run"][..], "required"),
+    ] {
+        let out = s.run(args);
+        assert!(!out.status.success() && text(&out).contains(why), "{args:?}: {}", text(&out));
+        assert_eq!(written(&s), "", "{args:?}");
+    }
+    // Чужая открытая задача в группе с тем же именем пошла бы вместе с названными.
+    s.file("tasks.json", &LOOSE.replace("group:run-shop-9", "group:run-shop-1"));
+    let out = s.run(&["run", "1"]);
+    assert!(text(&out).contains("в группе run-shop-1 уже есть другие задачи: shop-3"), "{}", text(&out));
+    assert_eq!(written(&s), "");
+}
+
+#[test]
+fn dry_run_of_named_tasks_writes_nothing() {
+    let s = Stand::new("named_dry");
+    s.file("tasks.json", LOOSE);
+    let out = s.run(&["run", "2", "1", "--dry-run"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("группа run-shop-2: shop-1, shop-2"), "{said}");
+    assert!(said.contains("/bdvr-implement shop-1"), "{said}");
+    assert_eq!(written(&s), "", "{said}");
+    assert!(s.calls().is_empty(), "{said}");
 }

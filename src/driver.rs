@@ -10,7 +10,9 @@ use jiff::{SignedDuration, Timestamp};
 use crate::board::Demand;
 use crate::claude::{Agent, Unlisted};
 use crate::dolt::Down;
-use crate::engine::{Cost, Decision, Engine, LAUNCH_GRACE, Patience, Pause, Queue, Session, State, View, Why, Words};
+use crate::engine::{
+    AFTER_SLEEP, Cost, Decision, Engine, LAUNCH_GRACE, Patience, Pause, Queue, Session, State, View, Why, Words,
+};
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
 use crate::journal::Pulse;
@@ -101,11 +103,17 @@ pub trait World {
     fn forget(&mut self, issue: &str) -> Result<()>;
     /// Идёт ли ещё проверка безопасности того, что закоммитила сессия.
     fn guarded(&mut self, agent: &Agent) -> Result<bool>;
+    /// Идёт ли у сессии команда — по её процессам.
+    fn running(&mut self, agent: &Agent) -> Result<bool>;
     fn overloaded(&mut self) -> bool;
     /// Свободное место в байтах там, где создаётся рабочая копия задачи; `None` — копии не будет
     /// или узнать не вышло.
     fn free_space(&mut self) -> Option<u64>;
     /// Не давать компьютеру уснуть — или больше не мешать.
+    /// Файл программы, которая ведёт очередь, заменили.
+    fn replaced(&self) -> bool {
+        false
+    }
     fn keep_awake(&mut self, on: bool);
     /// Процесс просят закончиться: Ctrl+C, kill, закрытый терминал.
     fn interrupted(&self) -> bool {
@@ -203,15 +211,16 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         if queue.pause.is_some() && !moving {
             moving = engine.awaits(&eyes.view(world, queue, opt, HashSet::new()));
         }
-        if queue.pause.is_some() && !opt.stay && !moving {
+        // Фоновая на паузе ждёт, но с заменённой программой выходит: иначе `resume` ушёл бы
+        // тому же старому процессу, и на новую версию не перейти.
+        let leaves = !opt.stay || (queue.pause == Some(Pause::User) && world.replaced());
+        if queue.pause.is_some() && leaves && !moving {
             return Ok(Outcome::Paused);
         }
         world.keep_awake(moving);
         let before = world.now();
         world.sleep(TICK);
-        if world.now().duration_since(before) >= SLEPT {
-            eyes.awake = world.now();
-        }
+        eyes.woke(world, before);
         if eyes.refresh(world, queue) {
             engine.sessions(eyes.sessions(), eyes.agents_at);
         }
@@ -246,6 +255,9 @@ struct Eyes {
     /// Когда лимиты в последний раз сняли удачно.
     limits_seen: Timestamp,
     awake: Timestamp,
+    /// То же, что `View::slept` и `View::calm`.
+    slept: Option<Timestamp>,
+    calm: HashSet<String>,
     /// Сколько комментариев было у спросившей задачи, когда их читали.
     talks: HashMap<String, u64>,
     /// О чём человеку уже сказано, чтобы не повторять.
@@ -288,6 +300,8 @@ impl Eyes {
             limits_at: Timestamp::MIN,
             limits_seen: Timestamp::MIN,
             awake: now,
+            slept: None,
+            calm: HashSet::new(),
             talks: HashMap::new(),
             told: HashSet::new(),
             waits: HashSet::new(),
@@ -331,6 +345,7 @@ impl Eyes {
     fn woke(&mut self, world: &impl World, since: Timestamp) {
         if world.now().duration_since(since) >= SLEPT {
             self.awake = world.now();
+            self.slept = Some(self.awake);
         }
     }
 
@@ -432,6 +447,27 @@ impl Eyes {
         self.guards = guards;
     }
 
+    /// Спрашивает о командах только тех, кого после сна пора продолжать.
+    fn read_calm(&mut self, world: &mut impl World, queue: &Queue) {
+        self.calm.clear();
+        // На минуту раньше срока движка: с `queue.silence` в десять минут он иначе успел бы отложить
+        // задачу молчащей до первого ответа о командах.
+        let soon = AFTER_SLEEP - SLEPT;
+        let Some(slept) = self.slept.filter(|at| world.now().duration_since(*at) >= soon) else { return };
+        for job in &queue.jobs {
+            let mine = |a: &&Agent| Some(&a.id) == job.session.as_ref();
+            let Some(agent) = self.agents.iter().flatten().find(mine).cloned() else { continue };
+            let quiet = self.pulses.get(&agent.id).is_some_and(|p| !p.running && p.last.max(job.since) < slept);
+            if agent.state() != State::Working || !quiet {
+                continue;
+            }
+            let answer = world.running(&agent);
+            if self.heard(world, "команды сессии", answer) == Some(false) {
+                self.calm.insert(agent.id);
+            }
+        }
+    }
+
     fn read_limits(&mut self, world: &mut impl World) {
         self.limits_at = world.now();
         let answer = world.limits();
@@ -476,6 +512,7 @@ impl Eyes {
             self.read_agents(world);
             self.read_pulses(world, queue);
             self.read_guards(world, queue);
+            self.read_calm(world, queue);
             self.tell_quiet(world, queue);
         }
         stale
@@ -634,7 +671,10 @@ impl Eyes {
                 }
                 Decision::Wake { issue, session, words } => {
                     tell_returned(world, &issue, &words);
+                    let at = world.now();
                     let answer = world.wake(&issue, &session, &words);
+                    // До `launched`: сон посреди вызова не должен продолжить ту же сессию ещё раз.
+                    self.woke(world, at);
                     self.settle(engine, world, &issue, |same| format!("сессия {same} продолжена"), answer)?;
                 }
             }
@@ -685,7 +725,10 @@ impl Eyes {
         start: impl FnOnce(&mut W) -> Result<String>,
     ) -> Result<String> {
         let known: HashSet<String> = self.agents.iter().flatten().map(|a| a.id.clone()).collect();
-        start(world).or_else(|e| {
+        let at = world.now();
+        let answer = start(world);
+        self.woke(world, at);
+        answer.or_else(|e| {
             self.read_agents(world);
             let new = self.agents.iter().flatten().find(|a| a.issue() == is.id && !known.contains(&a.id));
             new.map(|a| a.id.clone()).ok_or(e)
@@ -955,6 +998,8 @@ impl Eyes {
             former: self.former.clone(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             awake: self.awake,
+            slept: self.slept,
+            calm: self.calm.clone(),
             limits_seen: self.limits_seen,
             cap: opt.cap,
             past: self.past.clone(),
@@ -983,8 +1028,10 @@ fn raise(world: &mut impl World) -> Result<Vec<Issue>> {
 }
 
 fn tell_returned(world: &mut impl World, issue: &str, words: &Words) {
-    if let Words::Fix(flaw) = words {
-        world.say(Some(issue), &format!("{}{}", words::RETURNED, words::flaw(flaw)));
+    match words {
+        Words::Fix(flaw) => world.say(Some(issue), &format!("{}{}", words::RETURNED, words::flaw(flaw))),
+        Words::Slept => world.say(Some(issue), words::AFTER_SLEEP),
+        _ => {}
     }
 }
 

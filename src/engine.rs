@@ -64,6 +64,10 @@ pub const QUIET: SignedDuration = SignedDuration::from_mins(1);
 pub const SILENCE_MINUTES: u32 = 60;
 pub const SILENCE: SignedDuration = SignedDuration::from_mins(SILENCE_MINUTES as i64);
 
+/// Сколько после сна ждать от работавшей сессии хоть записи: дальше она, похоже, зависла на
+/// оборванном соединении.
+pub const AFTER_SLEEP: SignedDuration = SignedDuration::from_mins(10);
+
 /// Через сколько минут продолжать после сбоя сети или сервера; дальше — раз в последние.
 const RETRY_AFTER: [i64; 4] = [1, 5, 15, 30];
 
@@ -223,6 +227,8 @@ pub enum Words {
     Answer(String),
     /// Ответ появился в комментариях; кто его написал, неизвестно.
     Hint,
+    /// Компьютер спал, и после сна сессия не ожила.
+    Slept,
     /// Работа не прошла проверку.
     Fix(Flaw),
 }
@@ -472,6 +478,10 @@ pub struct View<'a> {
     pub grace: SignedDuration,
     /// С какого времени компьютер не спал: во сне молчат все.
     pub awake: Timestamp,
+    /// Когда компьютер в последний раз проснулся на глазах у очереди; `None` — не спал.
+    pub slept: Option<Timestamp>,
+    /// Сессии, у которых точно не идёт ни одна команда: проверено по процессам.
+    pub calm: HashSet<String>,
     /// Когда снято последнее показание лимитов, которое очередь приняла.
     pub limits_seen: Timestamp,
     /// Потолок задачи — на все её сессии вместе.
@@ -1020,6 +1030,9 @@ impl Engine {
             .as_ref()
             .is_some_and(|l| l.at.duration_since(job.since) >= v.grace || said.is_some_and(|at| l.at > at));
         let session = self.session_of(job, v).filter(|_| fresh);
+        if session == Some(Some(State::Working)) && !ready && self.hung(job, v) {
+            return self.shake(job);
+        }
         let seen = self.seen.entry(job.issue.clone()).or_default();
         let done = match session {
             Some(Some(State::Done)) => true,
@@ -1070,6 +1083,24 @@ impl Engine {
             j.stopped = true;
         }
         self.wake(job, v)
+    }
+
+    /// Работала до сна, а после него ни записи, ни команды. Продолженная получает новое `since`,
+    /// позже этого сна, поэтому за один сон её продолжают один раз.
+    fn hung(&self, job: &Job, v: &View) -> bool {
+        let Some(slept) = v.slept else { return false };
+        let Some(session) = job.session.as_ref().filter(|s| v.calm.contains(*s)) else { return false };
+        let quiet = v.pulses.get(session).is_some_and(|p| !p.running && p.last.max(job.since) < slept);
+        quiet && v.now.duration_since(slept) >= AFTER_SLEEP && !self.limited(v.now) && !v.guarded.contains(session)
+    }
+
+    /// Останавливает зависшую сессию и продолжает её с того же места: то и другое делает `Wake`.
+    fn shake(&mut self, job: &Job) -> Decision {
+        let Some(session) = job.session.clone() else { return Decision::Wait };
+        if let Some(j) = self.queue.job_mut(&job.issue) {
+            (j.stopped, j.words) = (true, Words::Slept);
+        }
+        Decision::Wake { issue: job.issue.clone(), session, words: Words::Slept }
     }
 
     /// Готовая работа: проверить её, а если не прошла — вернуть агенту или позвать человека.

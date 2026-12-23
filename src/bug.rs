@@ -173,9 +173,9 @@ fn in_url(line: &str) -> bool {
 
 /// Адрес, по которому пишут без пароля: он сам и есть секрет.
 fn webhook(lower: &str) -> bool {
-    ["hooks.slack.com/services/", "discord.com/api/webhooks/", "discordapp.com/api/webhooks/"]
-        .iter()
-        .any(|at| lower.contains(at))
+    // У Discord между `api` и `webhooks` бывает версия: `api/v10/webhooks/`.
+    let discord = ["discord.com/api/", "discordapp.com/api/"].iter().any(|at| lower.contains(at));
+    lower.contains("hooks.slack.com/") || discord && lower.contains("/webhooks/")
 }
 
 /// Нет длинных слов из строчных букв: в путях и именах они есть, в случайной строке почти не бывает.
@@ -188,7 +188,9 @@ fn random(word: &str) -> bool {
     // «=» в конце — добивка base64, а не присваивание: с ней строка бывает короче.
     let padded = word.ends_with('=');
     let whole = |piece: &str| base64(piece.trim_end_matches('.'), padded);
-    word.split('/').any(|part| token(part) || base64(part, false) || urlsafe(part)) || word.split(['=', ':']).any(whole)
+    word.split('/').any(|part| token(part) || base64(part, false))
+        || word.split(['/', '=', ':']).any(|part| urlsafe(part.trim_end_matches('.')))
+        || word.split(['=', ':']).any(whole)
 }
 
 /// Случайная строка base64. Со «/» — от длины секрета AWS; с «/» в начале это путь, если в нём есть слова.

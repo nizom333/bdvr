@@ -187,3 +187,20 @@ fn bot_webhook_and_urlsafe_keys_are_cut() {
         assert_eq!(bug::redact(line), line);
     }
 }
+
+#[test]
+fn keys_after_a_sign_and_every_webhook_form_are_cut() {
+    let key = "Ab3-dEf6h_Ij9kLm2nOp5qRs8-tUv1wXy4z";
+    let secret = [
+        format!("GET /cb?sig={key} 401"),
+        format!("code={key}"),
+        format!("id:{key}"),
+        format!("got {key}== back"),
+        "https://hooks.slack.com/triggers/T000/123/abcdefgh".into(),
+        "https://hooks.slack.com/workflows/T000/A000/abcdefgh".into(),
+        "https://discord.com/api/v10/webhooks/1234567890/abcdefgh".into(),
+    ];
+    for line in secret {
+        assert_eq!(bug::redact(&line), HIDDEN, "{line}");
+    }
+}

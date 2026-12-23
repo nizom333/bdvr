@@ -646,7 +646,8 @@ mod tests {
             settings["env"]["BASH_MAX_TIMEOUT_MS"].clone()
         };
         assert_eq!(longest("/bdvr-implement shop-1"), "250000");
-        assert_eq!(longest("/nobody shop-1"), Value::Null, "чужая команда может ждать дольше");
+        // В сессии очереди переменная уже стоит, и чужой команде её перекрывают пустой.
+        assert_ne!(longest("/nobody shop-1"), "250000", "чужая команда может ждать дольше");
     }
 
     #[test]

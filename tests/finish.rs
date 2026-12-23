@@ -2468,6 +2468,10 @@ fn a_project_in_a_subfolder_is_guarded_by_its_own_paths() {
 fn accepted_tests_and_queue_skills_do_not_wait_for_a_person() {
     let p = Project::new();
     p.accept_changes.set(true);
+    p.shared(&[
+        (".gitignore", "vendor\n.env\n.claude/worktrees\n"),
+        (".claude/skills/bdvr/SKILL.md", "старые правила\n"),
+    ]);
     let at = p.task(&[(".gitignore", "vendor\n.env\n"), (".claude/skills/bdvr/SKILL.md", "новые правила\n")]);
     fs::remove_file(at.join("tests/a_test.sh")).unwrap();
     p.commit(&at, &[]);
@@ -2594,5 +2598,22 @@ fn a_script_beside_a_skill_that_runs_commands_waits_wherever_the_folder_really_i
     link(&p, &[(".claude/skills/bdvr", "../../tools/bdvr")]);
     p.task(&[(".gitignore", "vendor\n.env\n"), ("tools/bdvr/x.sh", "false\n")]);
     let line = words::flow_skill_changed("tools/bdvr/x.sh");
+    assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line] }));
+}
+
+/// Скрипт скилла лежит в другой папке и открывается ссылкой: спрашивают `SKILL.md` самого скилла, а не
+/// тот, что оказался рядом с настоящим файлом.
+#[test]
+fn a_skill_md_beside_the_target_of_a_link_does_not_speak_for_the_skill() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    p.shared(&[
+        (".gitignore", "vendor\n.env\n.claude/worktrees\n"),
+        (".claude/skills/bdvr/SKILL.md", "!`sh .claude/skills/bdvr/x.sh`\n"),
+        ("tools/x.sh", "true\n"),
+    ]);
+    link(&p, &[(".claude/skills/bdvr/x.sh", "../../../tools/x.sh")]);
+    p.task(&[(".gitignore", "vendor\n.env\n"), ("tools/x.sh", "false\n"), ("tools/SKILL.md", "тихо\n")]);
+    let line = words::flow_skill_changed("tools/x.sh");
     assert_eq!(p.finish(), Err(Flaw::TestsCut { tests: vec![line] }));
 }

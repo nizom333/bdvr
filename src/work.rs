@@ -271,7 +271,7 @@ impl Work {
                     (line, free) = (Some(words::hook_changed(path)), false);
                 }
                 // Такой скилл выполняет команду или берёт права без вопроса раньше, чем его увидит ревью.
-                free = free && !self.acts(tips, path)?;
+                free = free && !self.acts(&watch, tips, path)?;
                 if let Some(line) = line {
                     cut.push(Cut { line, settings: Some(path.clone()), free });
                 }
@@ -440,24 +440,25 @@ impl Work {
         Ok(false)
     }
 
-    /// Выполняет ли что-то сам скилл, файл которого изменён: смотрятся этот файл и `SKILL.md` во всех
-    /// папках над ним, в задаче и в общей ветке. Путь настоящий, а не через ссылку, поэтому папка скилла
-    /// находится и в подпроекте, и за ссылкой. `SKILL.md` не найден или сам ссылка — тоже «да».
-    fn acts(&self, tips: &Tips, path: &str) -> Result<bool> {
-        let above = Path::new(path).ancestors().skip(1);
-        let skills: Vec<String> = above.map(|dir| dir.join("SKILL.md").to_string_lossy().into_owned()).collect();
-        let mut owned = false;
+    /// Выполняет ли что-то сам скилл, файл которого изменён: смотрятся этот файл и `SKILL.md` каждого
+    /// скилла, под чьим именем он открывается, где бы тот ни лежал за ссылками. `SKILL.md` не нашёлся
+    /// в общей ветке — тоже «да»: принесённый самой задачей за прежний не считается.
+    fn acts(&self, watch: &Watch, tips: &Tips, path: &str) -> Result<bool> {
+        let wanted: BTreeSet<String> = watch.names(path).0.iter().filter_map(|name| skill_md(name)).collect();
         for tip in [&tips.into, &tips.task] {
-            for file in skills.iter().map(String::as_str).chain([path]) {
-                let entry = self.entry(tip, file)?;
-                let Some((mode, "blob", id)) = entry_parts(&entry) else { continue };
-                if mode == "120000" || runs_by_itself(&self.blob(id)?) {
+            let mut found = BTreeSet::new();
+            for file in self.files(tip)?.iter().filter(|f| f.mode != "120000") {
+                let owns: Vec<String> = watch.names(&file.path).0.into_iter().filter(|n| wanted.contains(n)).collect();
+                if (file.path == path || !owns.is_empty()) && runs_by_itself(&self.blob(&file.id)?) {
                     return Ok(true);
                 }
-                owned |= file.ends_with("SKILL.md");
+                found.extend(owns);
+            }
+            if *tip == tips.into && found != wanted {
+                return Ok(true);
             }
         }
-        Ok(!owned)
+        Ok(wanted.is_empty())
     }
 
     /// Идёт ли проверка проекта через `make` или `just`. Читается общая ветка: выполняется она.
@@ -1352,15 +1353,18 @@ fn flow_skill(path: &str) -> bool {
     parts.windows(3).any(|w| w[..2] == [".claude", "skills"] && SKILLS.iter().any(|(name, _)| *name == w[2]))
 }
 
+/// `SKILL.md` скилла очереди, внутри которого лежит это имя (имя уже приведено `fold`).
+fn skill_md(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let ours = |w: &[&str]| w[..2] == [".claude", "skills"] && SKILLS.iter().any(|(name, _)| *name == w[2]);
+    let at = parts.windows(3).position(ours)?;
+    Some(format!("{}/{}", parts[..at + 3].join("/"), fold("SKILL.md")))
+}
+
 /// Папки, файлы которых Claude Code читает вместе с их frontmatter.
 fn among_skills(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     parts.windows(2).any(|w| w[0] == ".claude" && ["agents", "commands", "skills"].contains(&w[1]))
-}
-
-fn entry_parts(entry: &str) -> Option<(&str, &str, &str)> {
-    let mut parts = entry.split_whitespace();
-    Some((parts.next()?, parts.next()?, parts.next()?))
 }
 
 /// Команды, которые Claude Code выполняет при загрузке скилла (`!` перед кодом), и права из

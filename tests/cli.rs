@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use bdvr::board::Board;
 use bdvr::engine::Queue;
 use bdvr::forest::Target;
-use jiff::Timestamp;
+use bdvr::spans::{Mark, Phase};
+use jiff::{SignedDuration, Timestamp};
 
 /// Папка теста со своим домом, проектом и программами bd и claude в PATH.
 struct Stand {
@@ -319,6 +320,46 @@ fn running_queue_starts_a_stopped_dolt_server_and_reading_commands_do_not() {
     assert_eq!(text(&out).matches("поднял его").count(), 1, "{}", text(&out));
     let written = fs::read_to_string(s.root.join("written")).unwrap();
     assert_eq!(written.matches("--readonly dolt start").count(), 1, "{written}");
+}
+
+/// Пока задача была закрыта, её никто не делал и никого не ждал.
+#[test]
+fn the_time_a_task_stayed_closed_is_not_counted() {
+    let s = Stand::new("closed_time");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let week = Timestamp::now() - SignedDuration::from_hours(168);
+    board.started("old", "shop-1", week).unwrap();
+    board.measured("old", &Default::default(), Some(week)).unwrap();
+    board.put("phases shop-1", &[Mark { at: week, phase: Phase::Closed }]).unwrap();
+    let mut queue = Queue::new(Target::Project, week);
+    queue.jobs.push(serde_json::from_value(serde_json::json!({"issue": "shop-1", "since": Timestamp::now()})).unwrap());
+    board.save(&queue).unwrap();
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("shop-1: в работе") && !status.contains("168 ч") && !status.contains("7 д"), "{status}");
+
+    assert_eq!(s.run(&["stop"]).status.code(), Some(0));
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("сделана за ") && !log.contains("ожидание лимита"), "{log}");
+    let marks: Vec<Mark> = board.note("phases shop-1").unwrap().unwrap();
+    assert_eq!(marks.last().map(|m| m.phase), Some(Phase::Closed), "{marks:?}");
+}
+
+#[test]
+fn resume_after_allowing_changes_takes_up_the_work_held_for_a_removed_test() {
+    let s = Stand::new("accept_on_resume");
+    fs::create_dir_all(s.root.join("project/tests")).unwrap();
+    s.file("project/tests/old_test.sh", "true\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "тест"]);
+    s.file("cuts", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(!text(&out).contains("сделано: shop-1"), "{}", text(&out));
+    assert_eq!(s.run(&["config", "set", "queue.accept_changes", "true"]).status.code(), Some(0));
+    let out = s.run(&["resume"]);
+    assert!(text(&out).contains("сделано: shop-1, shop-2"), "{}", text(&out));
 }
 
 #[test]

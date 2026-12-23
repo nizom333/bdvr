@@ -276,8 +276,10 @@ impl App {
                 let how = how::revise(&self.board, None, &files)?.map(|(how, _)| how);
                 let week_limit = how.as_ref().map(|h| h.week_limit);
                 let patience = how.as_ref().map(|h| h.patience);
+                let accept = how.as_ref().is_some_and(|h| h.accepts());
                 let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
-                let demand = Demand::Resume { parallel, ask, week_limit, patience, budget: None, day_budget: None };
+                let demand =
+                    Demand::Resume { parallel, ask, week_limit, patience, budget: None, day_budget: None, accept };
                 self.pass(&demand, "очередь идёт дальше")
             }
             Action::Resume => {

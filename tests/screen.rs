@@ -418,6 +418,13 @@ fn handed_over_work_is_not_called_starting() {
     shot.journals.insert("sa".into(), journal);
     let text = seen(&shot, &mut on("a"));
     assert!(text.contains("Работа сдана") && !text.contains("Сессия запускается"), "{text}");
+    // И в строке списка: пока очередь проверяет сданное, это не «сессия закончила ход».
+    for state in [Some("done"), None] {
+        shot.agents =
+            state.map(|s| Agent { id: "sa".into(), state: s.into(), ..Agent::default() }).into_iter().collect();
+        let text = seen_at(&shot, &mut on("a"), 220, 40);
+        assert!(text.contains(words::QUEUE_CHECKS), "{state:?}: {text}");
+    }
     assert!(text.contains("работала 10 мин") && !text.contains("тихо"), "{text}");
 }
 
@@ -1184,10 +1191,13 @@ fn a_led_a_closed_and_a_task_hidden_by_merge_are_not_deferred_and_the_reason_is_
     let all = json!([
         json!({"id": "a", "title": "Задача a", "status": "in_progress", "created_at": t(0)}),
         json!({"id": "g", "title": "Задача g", "status": "closed", "created_at": t(0)}),
-        json!({"id": "m", "title": "Задача m", "status": "deferred", "labels": ["merging:a"], "created_at": t(0)}),
+        json!({"id": "m", "title": "Задача m", "status": "deferred", "labels": ["merging:s"], "created_at": t(0)}),
+        // Влитая ею отложена без своей метки: возвращать её тоже нельзя.
+        json!({"id": "s", "title": "Задача s", "status": "deferred", "created_at": t(0)}),
     ]);
     shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
-    for (id, why) in [("a", "ведёт очередь"), ("g", "закрыта"), ("m", "bdvr merge")] {
+    for (id, why) in [("a", "ведёт очередь"), ("g", "закрыта"), ("m", "bdvr merge"), ("s", "bdvr merge")]
+    {
         let mut ui = on(id);
         ui.view.closed = true;
         for _ in 0..2 {
@@ -1204,6 +1214,21 @@ fn a_led_a_closed_and_a_task_hidden_by_merge_are_not_deferred_and_the_reason_is_
     let mut ui = on("");
     assert_eq!(press(&mut ui, &shot, 'b'), None);
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("задачу или эпик")), "{:?}", ui.flash);
+}
+
+/// Такую очередь вернёт сама, а статус `deferred` при этом не смотрит: «отложена» было бы неправдой.
+#[test]
+fn a_parked_task_the_queue_returns_by_itself_is_not_deferred() {
+    let until = "2030-01-01T00:00:00Z".parse().unwrap();
+    for why in [Why::Limit { until }, Why::Server { until }, Why::Ready, Why::Recheck, Why::Dialog, Why::Silent] {
+        let mut shot = project();
+        shot.queue = Some(Queue { parked: vec![parked("p-1.1", why.clone())], ..Queue::new(Target::Project, t(0)) });
+        let mut ui = on("p-1.1");
+        for _ in 0..2 {
+            assert_eq!(press(&mut ui, &shot, 'b'), None, "{why:?}");
+        }
+        assert!(ui.flash.as_deref().is_some_and(|f| f.contains("ведёт очередь")), "{why:?}: {:?}", ui.flash);
+    }
 }
 
 #[test]

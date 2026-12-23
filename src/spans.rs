@@ -13,6 +13,8 @@ pub enum Phase {
     Limit,
     Human,
     Silent,
+    /// Задача сделана: время до новой отметки (её открыли снова) не в счёт.
+    Closed,
 }
 
 /// С `at` и до следующей отметки задача в `phase`.
@@ -43,7 +45,7 @@ pub fn push(marks: &mut Vec<Mark>, at: Timestamp, phase: Phase) -> bool {
     true
 }
 
-/// Пять частей в сумме дают всё время без сна.
+/// Пять частей в сумме дают всё время без сна и без того, пока задача была закрыта.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Split {
     pub works: SignedDuration,
@@ -52,6 +54,8 @@ pub struct Split {
     pub human: SignedDuration,
     pub silent: SignedDuration,
     pub asleep: SignedDuration,
+    /// Без сна.
+    pub closed: SignedDuration,
 }
 
 impl Split {
@@ -99,6 +103,7 @@ pub fn split(marks: &[Mark], sleeps: &[Sleep], from: Timestamp, to: Timestamp) -
             Phase::Limit => &mut out.limit,
             Phase::Human => &mut out.human,
             Phase::Silent => &mut out.silent,
+            Phase::Closed => &mut out.closed,
         } += time;
         (at, phase) = (until, next.phase);
     }

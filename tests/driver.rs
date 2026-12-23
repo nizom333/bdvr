@@ -782,6 +782,7 @@ fn answer_after_the_session_was_stopped_still_knows_its_context() {
                 patience: None,
                 budget: None,
                 day_budget: None,
+                accept: false,
             },
         ),
     ];
@@ -1081,6 +1082,7 @@ fn paused_queue_waits_for_the_word_and_lets_the_computer_sleep() {
                 patience: None,
                 budget: None,
                 day_budget: None,
+                accept: false,
             },
         ),
     ];
@@ -1115,6 +1117,7 @@ fn a_spent_budget_is_told_and_a_new_one_goes_on() {
             patience: None,
             budget: Some(5),
             day_budget: None,
+            accept: false,
         },
     )];
     let out = driver::run(&mut engine, &mut w, OPT).unwrap();
@@ -1299,6 +1302,7 @@ fn resume_moves_the_week_limit_of_a_running_queue() {
         patience: None,
         budget: None,
         day_budget: None,
+        accept: false,
     };
     let week = |w: &Fake| {
         let resets = w.now + SignedDuration::from_hours(1);
@@ -1541,6 +1545,7 @@ fn a_queue_that_asks_stops_asking_once_told_so() {
             patience: None,
             budget: None,
             day_budget: None,
+            accept: false,
         },
     )];
     let mut engine = Engine::new(Queue::new(Target::Project, w.now));

@@ -539,32 +539,75 @@ impl Work {
     }
 
     /// Изменения задачи текстом, а с `since` — только новые после этого коммита. Файл, который не
-    /// поместился, назван: его прочтут сами.
-    pub fn diff(&self, tips: &Tips, since: Option<&str>) -> Result<String> {
-        let known = |c: &&str| self.ask(&self.project, &["cat-file", "-e", c]).is_ok_and(|yes| yes);
-        let from = since.filter(known).unwrap_or(&tips.into);
+    /// поместился, назван: его прочтут сами. `ranges` — диапазоны задач с принятым без человека:
+    /// чего из них по общей разнице не видно, дописано отдельно.
+    pub fn diff(&self, tips: &Tips, since: Option<&str>, ranges: &[Range]) -> Result<String> {
+        let from = self.seen(tips, since);
         let range = format!("{from}..{}", tips.task);
         let mut all = String::new();
         // Файлы — только самой задачи: после прошлого раза в неё могли влить чужой код.
         for (_, old, new) in self.changed(&format!("{}..{}", tips.into, tips.task))? {
-            let args = ["--literal-pathspecs", "diff", "-M", "-D", "--no-color", "--no-ext-diff", "--no-textconv"];
-            let one = self.git(&self.project, &[&args[..], &[&range, "--", &old, &new]].concat())?;
-            // Изменения прячет и .gitattributes: о таком файле нужно сказать.
-            let hidden = !one.contains("\n@@") && one.contains("\nBinary files ");
-            if hidden || one.len() > FILE_MAX || all.len() + one.len() > DIFF_MAX {
-                all.push_str(&format!("{new}: changed, but its changes are not shown here; if it is text, read it\n"));
-            } else {
-                all.push_str(&one);
+            self.append(&mut all, "", &range, &old, &new)?;
+        }
+        for Lost { from, to, old, new } in self.lost(tips, &from, ranges)? {
+            let head = format!("Accepted change {}..{to}, not visible in the diff above:\n", short(&from));
+            self.append(&mut all, &head, &format!("{from}..{to}"), &old, &new)?;
+        }
+        Ok(all)
+    }
+
+    fn append(&self, all: &mut String, head: &str, range: &str, old: &str, new: &str) -> Result<()> {
+        let args = ["--literal-pathspecs", "diff", "-M", "-D", "--no-color", "--no-ext-diff", "--no-textconv"];
+        let one = self.git(&self.project, &[&args[..], &[range, "--", old, new]].concat())?;
+        if one.is_empty() {
+            return Ok(());
+        }
+        all.push_str(head);
+        // Изменения прячет и .gitattributes: о таком файле нужно сказать.
+        let hidden = !one.contains("\n@@") && one.contains("\nBinary files ");
+        if hidden || one.len() > FILE_MAX || all.len() + one.len() > DIFF_MAX {
+            all.push_str(&format!("{new}: changed, but its changes are not shown here; if it is text, read it\n"));
+        } else {
+            all.push_str(&one);
+        }
+        Ok(())
+    }
+
+    /// С чего смотреть: прошлый просмотренный коммит, а если его нет — общая ветка.
+    fn seen(&self, tips: &Tips, since: Option<&str>) -> String {
+        let known = |c: &&str| self.ask(&self.project, &["cat-file", "-e", c]).is_ok_and(|yes| yes);
+        since.filter(known).unwrap_or(&tips.into).to_owned()
+    }
+
+    /// Тесты и скиллы очереди, изменения которых по разнице с `from` не видны: файл добавила одна
+    /// задача, а убрала другая.
+    fn lost(&self, tips: &Tips, from: &str, ranges: &[Range]) -> Result<Vec<Lost>> {
+        let shown: BTreeSet<String> =
+            self.changed(&format!("{}..{}", tips.into, tips.task))?.into_iter().map(|(_, old, _)| old).collect();
+        let mut all = Vec::new();
+        for (start, end) in ranges {
+            for (_, old, new) in self.changed(&format!("{start}..{end}"))? {
+                if !(is_test(&old) || flow_skill(&fold(&old))) {
+                    continue;
+                }
+                let before = self.entry(start, &old)?;
+                // Вернули, как было, или то же видно по общей разнице.
+                if before == self.entry(&tips.task, &old)?
+                    || shown.contains(&old) && before == self.entry(from, &old)?
+                {
+                    continue;
+                }
+                all.push(Lost { from: start.clone(), to: end.clone(), old, new });
             }
         }
         Ok(all)
     }
 
     /// Кладёт в `into` прежние версии тестов и скиллов очереди, которые задачи изменили или убрали
-    /// после `since`: в diff удалённого нет, а без него не видно, что пропало.
-    pub fn lay_before(&self, tips: &Tips, since: Option<&str>, into: &Path) -> Result<()> {
-        let known = |c: &&str| self.ask(&self.project, &["cat-file", "-e", c]).is_ok_and(|yes| yes);
-        let from = since.filter(known).unwrap_or(&tips.into);
+    /// после `since`: в diff удалённого нет, а без него не видно, что пропало. Вторая версия того же
+    /// файла из `ranges` ложится в папку с именем коммита.
+    pub fn lay_before(&self, tips: &Tips, since: Option<&str>, ranges: &[Range], into: &Path) -> Result<()> {
+        let from = self.seen(tips, since);
         // Ссылку на этом месте мог закоммитить агент: писать сквозь неё нельзя.
         match fs::symlink_metadata(into) {
             Ok(old) if old.is_dir() => fs::remove_dir_all(into)?,
@@ -575,17 +618,29 @@ impl Work {
             if !(is_test(&old) || flow_skill(&fold(&old))) {
                 continue;
             }
-            // Нового файла в `from` нет, а ссылка и подмодуль — не текст.
-            let entry = self.entry(from, &old)?;
-            let mut head = entry.split_whitespace();
-            let (Some("100644" | "100755"), Some("blob"), Some(id)) = (head.next(), head.next(), head.next()) else {
-                continue;
-            };
-            let to = into.join(&old);
-            fs::create_dir_all(to.parent().unwrap_or(into))?;
-            fs::write(to, self.blob(id)?)?;
+            if let Some(body) = self.text(&from, &old)? {
+                put(&into.join(&old), &body)?;
+            }
+        }
+        for lost in self.lost(tips, &from, ranges)? {
+            let Some(body) = self.text(&lost.from, &lost.old)? else { continue };
+            let mut to = into.join(&lost.old);
+            if fs::read_to_string(&to).is_ok_and(|there| there != body) {
+                to = into.join(short(&lost.from)).join(&lost.old);
+            }
+            put(&to, &body)?;
         }
         Ok(())
+    }
+
+    /// Текст файла в коммите; `None` — файла там нет, а ссылка и подмодуль — не текст.
+    fn text(&self, tip: &str, path: &str) -> Result<Option<String>> {
+        let entry = self.entry(tip, path)?;
+        let mut head = entry.split_whitespace();
+        let (Some("100644" | "100755"), Some("blob"), Some(id)) = (head.next(), head.next(), head.next()) else {
+            return Ok(None);
+        };
+        self.blob(id).map(Some)
     }
 
     /// Какие файлы задачи изменились после коммита `since`.
@@ -1176,6 +1231,25 @@ fn fold(name: &str) -> String {
 /// Сам путь или то, что лежит в нём.
 fn under(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Изменение принятой задачи, которого не видно по общей разнице.
+struct Lost {
+    from: String,
+    to: String,
+    old: String,
+    new: String,
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..8).unwrap_or(commit)
+}
+
+fn put(to: &Path, body: &str) -> Result<()> {
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    Ok(fs::write(to, body)?)
 }
 
 struct File {

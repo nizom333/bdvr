@@ -147,7 +147,7 @@ pub struct Look<'a> {
 /// Папка копии, где лежат прежние версии изменённых тестов и скиллов.
 pub const BEFORE: &str = ".bdvr-before";
 
-const ACCEPTED: &str = "The queue accepted the changes listed below without asking a person: tests removed, moved or skipped, and skills of the queue itself changed. Check each one: is the coverage still there, and is no check weakened? Lost coverage or a weakened check is a defect. The versions of the changed test and skill files before this work are in `.bdvr-before/`.";
+const ACCEPTED: &str = "The queue accepted the changes listed below without asking a person: tests removed, moved or skipped, and skills of the queue itself changed. Check each one: is the coverage still there, and is no check weakened? Lost coverage or a weakened check is a defect. The versions of the changed test and skill files before this work are in `.bdvr-before/`. A file that several tasks changed may have a second state in `.bdvr-before/<commit>/`, where `<commit>` starts an \"Accepted change\" section of the diff.";
 
 /// Ответ проверяющего.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

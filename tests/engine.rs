@@ -1443,6 +1443,25 @@ fn person_decides_what_the_agent_may_not() {
     assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: vec!["tests/a: файл удалён".into()] });
 }
 
+/// Настройка теперь разрешает принять: ту же работу проверяют ещё раз, но согласия это не даёт —
+/// что принять нельзя, проверка остановит снова.
+#[test]
+fn work_held_for_cut_tests_is_checked_again_once_the_queue_may_accept_them() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    let flaw = Flaw::TestsCut { tests: vec!["tests/a: файл удалён".into()] };
+    e.checked("a", Err(flaw));
+    step(&mut e, &v);
+    e.resume();
+    e.accept_cuts();
+    assert_eq!(why(&e, "a"), Some(&Why::Recheck));
+    step(&mut e, &v);
+    let at = t(100) + LAUNCH_GRACE;
+    e.sessions(state("qa", State::Done), at);
+    let v = with(view(&f, at, 1), "qa", ready(t(99)));
+    assert_eq!(step(&mut e, &v), Decision::Check { issue: "a".into(), agreed: Vec::new() });
+}
+
 #[test]
 fn touched_checks_are_accepted_only_by_retry() {
     let (mut e, f) = (engine(), pair("open", "open"));

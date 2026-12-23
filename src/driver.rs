@@ -569,13 +569,16 @@ impl Eyes {
         for (id, demand) in self.heard(world, "поручения", answer).unwrap_or_default() {
             match demand {
                 Demand::Pause => engine.pause(),
-                Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget } => {
+                Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget, accept } => {
                     opt.parallel = parallel.map_or(opt.parallel, usize::from);
                     opt.ask = ask.unwrap_or(opt.ask);
                     opt.week_limit = week_limit.unwrap_or(opt.week_limit);
                     opt.patience = patience.unwrap_or(opt.patience);
                     engine.set_budget(budget.map(micros), day_budget.map(micros));
                     engine.resume();
+                    if accept {
+                        engine.accept_cuts();
+                    }
                     world.say(None, "очередь идёт дальше");
                 }
                 Demand::Stop => return Ok(true),
@@ -966,6 +969,8 @@ impl Eyes {
             };
             all.push((p.issue.clone(), phase, now));
         }
+        // Ушедшую из очереди открытой заново отмечают снова, даже в той же фазе.
+        self.phases.retain(|issue, _| all.iter().any(|(id, ..)| id == issue));
         for (issue, phase, at) in all {
             if self.phases.insert(issue.clone(), phase) != Some(phase) {
                 world.phase(&issue, at, phase);

@@ -742,6 +742,8 @@ pub fn by_hand(id: &str) -> String {
 pub const NO_SPEC: &str = "Без спеки";
 pub const AGENT_WORKS: &str = "агент работает";
 pub const TURN_OVER: &str = "сессия закончила ход";
+/// Работу сдали: пока очередь проверяет и вливает, это говорит строка списка.
+pub const QUEUE_CHECKS: &str = "очередь проверяет работу";
 pub const SESSION_STARTS: &str = "сессия запускается";
 pub const ASKS_PERMISSION: &str = "откройте сессию: она просит разрешения";
 pub const HALTED_BY_YOU: &str = "вы остановили агента: продолжите или уберите задачу";
@@ -1838,6 +1840,7 @@ pub fn went(time: SignedDuration, split: Option<&Split>) -> String {
             Phase::Limit => "ожидание лимита или очереди",
             Phase::Human => "ожидание вас",
             Phase::Silent => "молчание агента",
+            Phase::Closed => unreachable!("Split::most не называет закрытую"),
         };
         out = format!(" · больше всего ушло на {on}: {}", lasted(most));
     }

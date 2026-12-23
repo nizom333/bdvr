@@ -249,7 +249,9 @@ impl Shot {
         let mut rows = self.forest.as_ref().map(rows).unwrap_or_default();
         for row in &mut rows {
             let list::Row::Task { id, words: said, .. } = row else { continue };
-            if said == words::AGENT_WORKS
+            if (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {
+                *said = words::QUEUE_CHECKS.into();
+            } else if said == words::AGENT_WORKS
                 && let Some(quiet) = self.silent(id)
             {
                 *said = words::silent(quiet);
@@ -266,6 +268,12 @@ impl Shot {
     fn quiet(&self, id: &str) -> Option<SignedDuration> {
         let at = self.journal(id)?.active()?;
         Some(self.now.duration_since(at) - spans::asleep(&self.sleeps, at, self.now))
+    }
+
+    /// Работу задачи сдали: сессия словом READY или человек за неё.
+    fn handed(&self, id: &str) -> bool {
+        let by_person = self.queue.as_ref().is_some_and(|q| q.handed.contains(id));
+        by_person || self.journal(id).is_some_and(Journal::ready)
     }
 
     /// Занятый агент, который молчит, а работу не сдал.
@@ -767,13 +775,17 @@ fn plain_id(id: &str) -> bool {
 fn deferral(shot: &Shot, id: &str) -> Result<bool, String> {
     let forest = shot.forest.as_ref().ok_or(NOT_READ)?;
     let issue = forest.get(id).ok_or_else(|| words::task_missing(id))?;
+    // Метки `merging:` стоят только на главной: влитую узнают по ним же.
+    let merged = || forest.issues().any(|main| !main.closed() && main.merging().any(|other| other == id));
+    // Такую из отложенных по очереди вернёт она сама, не глядя на статус в bd.
+    let held = |q: &Queue| q.job(id).is_some() || q.parked(id).is_some_and(|p| p.why.returns() || p.why.open());
     if issue.closed() {
         Err(words::defer_closed(id))
-    } else if issue.held() {
+    } else if issue.held() || merged() {
         Err(words::defer_merging(id))
     } else if issue.status == Status::Deferred {
         Ok(true)
-    } else if shot.queue.as_ref().is_some_and(|q| q.job(id).is_some()) {
+    } else if shot.queue.as_ref().is_some_and(held) {
         Err(words::defer_led(id))
     } else {
         Ok(false)

@@ -94,6 +94,9 @@ pub enum Demand {
         budget: Option<u32>,
         #[serde(default)]
         day_budget: Option<u32>,
+        /// Очередь принимает убранные тесты и скиллы сама (`How::accepts`).
+        #[serde(default)]
+        accept: bool,
     },
     /// Забыть очередь.
     Stop,

@@ -206,7 +206,8 @@ pub trait Outside {
     fn ranges(&self) -> Vec<Range>;
     /// Работа целиком влита в основную ветку `base`.
     fn landed(&self, _base: &str, _range: Range) {}
-    /// Эти изменения задачи очередь приняла без человека: их посмотрит ревью всей работы.
+    /// Эти изменения задачи очередь приняла без человека: их посмотрит ревью всей работы. `at` —
+    /// диапазон коммитов задачи `от..до`.
     fn accepted(&self, _lines: &[String], _at: &str) -> Result<()> {
         Ok(())
     }
@@ -299,7 +300,7 @@ impl Finish {
             // До слияния: после обрыва сразу за ним этих строк было бы уже не узнать.
             let fresh: Vec<String> = accepted.into_iter().filter(|line| !told.contains(line)).collect();
             if !fresh.is_empty() {
-                out.accepted(&fresh, &tips.task)?;
+                out.accepted(&fresh, &format!("{}..{}", tips.into, tips.task))?;
                 fresh.iter().for_each(|line| out.say(&words::accepted_change(line)));
                 told.extend(fresh);
             }

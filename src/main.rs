@@ -761,6 +761,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let drift = skill_check(&world)?;
             let mut engine = Engine::new(queue);
             engine.resume();
+            if how.accepts() {
+                engine.accept_cuts();
+            }
             // Первое слово в ленте: по нему `--detach` видит, что очередь взята. Продолженная очередь
             // с уже идущей задачей иначе молчала бы, и запуск ждал бы весь DETACH_WAIT.
             world.say(None, "очередь продолжена");
@@ -1046,8 +1049,9 @@ fn pass_resume(board: &Board, home: &Path, project: &Path, parallel: Option<u8>,
     let Budget { budget, day_budget } = limits;
     let week_limit = how.as_ref().map(|h| h.week_limit);
     let patience = how.as_ref().map(|h| h.patience);
+    let accept = how.as_ref().is_some_and(How::accepts);
     let (parallel, ask) = (how.as_ref().map(|h| h.parallel).or(parallel), how.map(|h| h.ask));
-    board.demand(&Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget })
+    board.demand(&Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget, accept })
 }
 
 /// `bdvr config import`: то, чему есть ключ, — из файла bdv в файл человека. Заданное здесь не
@@ -1868,7 +1872,7 @@ fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<String, Str
         let asleep = spans::asleep(&sleeps, from, now);
         let quiet = journal.active().map(|at| now.duration_since(at) - spans::asleep(&sleeps, at, now));
         let said = words::live(&words::Live {
-            time: now.duration_since(from) - asleep,
+            time: now.duration_since(from) - asleep - spans::split(&marks, &sleeps, from, now).closed,
             asleep,
             phase: marks.last().filter(|_| running).map(|m| m.phase),
             quiet,
@@ -2612,11 +2616,11 @@ impl Real {
             let marks: Vec<Mark> = self.board.note(&spans::note(issue))?.unwrap_or_default();
             let sleeps: Vec<Sleep> = self.board.note(spans::SLEEPS)?.unwrap_or_default();
             let split = sum.from.map(|from| spans::split(&marks, &sleeps, from, now));
-            let time = sum.from.zip(split).map(|(from, s)| now.duration_since(from) - s.asleep);
+            let time = sum.from.zip(split).map(|(from, s)| now.duration_since(from) - s.asleep - s.closed);
             let went = words::went(time.unwrap_or_default(), split.as_ref().filter(|_| !marks.is_empty()));
             self.say(Some(issue), &(words::done(time, &sum) + &went));
             // Откроют задачу снова — промежуток до этого не работа агента.
-            self.phase(issue, now, Phase::Limit);
+            self.phase(issue, now, Phase::Closed);
         }
         let last = own.iter().rfind(|r| session.map_or(!r.total.report.is_empty(), |s| r.session == s));
         let said = last.map(|r| r.total.report.clone()).unwrap_or_default();
@@ -3049,9 +3053,7 @@ impl World for Real {
         // `resume` мог поменять их у идущей очереди.
         let prints = self.sealed(&is.id).and_then(|sealed| {
             let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
-            // Принимает очередь только то, что потом увидит ревью всей работы.
-            let accept = how.accept_changes && how.review.enabled && !how.no_review;
-            Ok((sealed, how.checks.into(), accept))
+            Ok((sealed, how.checks.into(), how.accepts()))
         });
         let (sealed, times, accept_changes) = match prints {
             Ok(prints) => prints,

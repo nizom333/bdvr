@@ -651,6 +651,19 @@ impl Engine {
         self.told = true;
     }
 
+    /// Очередь теперь сама принимает убранные тесты и скиллы (`queue.accept_changes`): отложенную из-за
+    /// них работу проверяют ещё раз. Это не согласие: хуки и настройки проверка остановит снова.
+    pub fn accept_cuts(&mut self) {
+        for p in &mut self.queue.parked {
+            if matches!(p.why, Why::Check { flaw: Flaw::TestsCut { .. }, .. }) {
+                p.why = Why::Recheck;
+                self.queue.fixes.remove(&p.issue);
+                self.queue.failed.remove(&p.issue);
+                self.queue.stuck.remove(&p.issue);
+            }
+        }
+    }
+
     /// Человек возвращает отложенную задачу. `false` — она не отложена или ждёт ответа.
     pub fn retry(&mut self, issue: &str) -> bool {
         if !self.takes_retry(issue) {

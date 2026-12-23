@@ -200,6 +200,11 @@ impl How {
         }
     }
 
+    /// Принимает ли очередь убранные тесты и скиллы сама: только то, что потом увидит ревью всей работы.
+    pub fn accepts(&self) -> bool {
+        self.accept_changes && self.review.enabled && !self.no_review
+    }
+
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `queue.launches`,
     /// `queue.fixes` и `queue.silence`: флагов у них нет, а неверную модель или короткий срок иначе

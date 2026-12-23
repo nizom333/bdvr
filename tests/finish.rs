@@ -74,7 +74,7 @@ impl Outside for Project {
         assert!(look.copy.exists());
         let tasks = look.tasks.iter().map(|t| t.id.clone()).collect();
         let before = look.copy.join(".bdvr-before");
-        let old = ["tests/a_test.sh", ".claude/skills/bdvr/SKILL.md"];
+        let old = ["tests/a_test.sh", "tests/new.rs", ".claude/skills/bdvr/SKILL.md"];
         let old = old.iter().filter_map(|f| fs::read_to_string(before.join(f)).ok()).collect();
         self.asked.borrow_mut().push((look.accepted.to_vec(), old));
         self.shown.borrow_mut().push((look.diff.clone(), tasks, look.fixes.is_some()));
@@ -1761,7 +1761,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
     let look = Look {
         copy: &copy,
         rules: &rules,
-        diff: work.diff(&tips, None).unwrap(),
+        diff: work.diff(&tips, None, &[]).unwrap(),
         spec: None,
         tasks: &tasks,
         fixes: None,
@@ -2536,6 +2536,61 @@ fn the_review_of_the_whole_work_gets_the_accepted_lines_and_the_removed_files() 
     p.shared(&[("b.txt", "1\n")]);
     assert_eq!(p.ending(&["t-1"]).run(&p).unwrap(), Whole::Passed);
     assert_eq!(p.asked.borrow()[1], (Vec::new(), Vec::new()));
+}
+
+/// Тест, который одна задача добавила, а другая убрала: в разнице с основной веткой его нет.
+#[test]
+fn a_test_added_by_one_task_and_removed_by_another_is_shown_to_the_review() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    p.task(&[("tests/new.rs", "#[test]\nfn a() {}\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    let at = p.task(&[("b.txt", "1\n")]);
+    fs::remove_file(at.join("tests/new.rs")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.ending(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.asked.borrow()[0].1, ["#[test]\nfn a() {}\n"]);
+    assert!(p.shown.borrow()[0].0.contains("deleted file mode 100644"), "{}", p.shown.borrow()[0].0);
+}
+
+/// Файл есть в основной ветке: в `.bdvr-before` лежит и она, и то, что было перед убравшей задачей.
+#[test]
+fn tests_added_to_an_old_file_and_removed_again_are_shown_to_the_review() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    let more = "#[test]\nfn a() {}\n#[test]\nfn b() {}\n";
+    p.shared(&[("tests/new.rs", "#[test]\nfn a() {}\n")]);
+    git(&p.main(), &["branch", "develop", "rel"]);
+    p.task(&[("tests/new.rs", more)]);
+    assert_eq!(p.finish(), Ok(()));
+    p.task(&[("tests/new.rs", "#[test]\nfn a() {}\n"), ("b.txt", "1\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    let mut ending = p.landing(&["t-1"]);
+    ending.accept_changes = true;
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    let shown = p.shown.borrow()[0].0.clone();
+    assert!(shown.contains("-fn b() {}") || shown.contains("@@ -1,4 +1,2 @@"), "{shown}");
+    let kept = p.asked.borrow()[0].1.clone();
+    assert!(kept.iter().any(|body| body == more), "{kept:?}");
+}
+
+/// После прошедшего ревью новая задача только убрала тест: смотреть всё равно есть что.
+#[test]
+fn a_task_that_only_removed_a_reviewed_test_is_reviewed() {
+    let p = Project::new();
+    p.accept_changes.set(true);
+    p.task(&[("tests/new.rs", "#[test]\nfn a() {}\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.ending(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+    let at = p.task(&[("b.txt", "1\n")]);
+    fs::remove_file(at.join("b.txt")).unwrap();
+    fs::remove_file(at.join("tests/new.rs")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.ending(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.asked.borrow().len(), 2, "ревью не позвали");
+    assert_eq!(p.asked.borrow()[1].1, ["#[test]\nfn a() {}\n"]);
 }
 
 #[test]

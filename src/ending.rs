@@ -23,7 +23,7 @@ use crate::pace;
 use crate::proc::{self, Cmd};
 use crate::review::{self, Blind, Finding, Look, Place, Rules};
 use crate::words;
-use crate::work::{Tips, Work};
+use crate::work::{Range, Tips, Work};
 
 /// Полный прогон проекта: его пишет человек. Нет его — целое проверяет `.bdv/check`.
 pub const SCRIPT: &str = ".bdv/final";
@@ -307,6 +307,14 @@ impl Ending {
         (marks, lines)
     }
 
+    /// Диапазоны задач, принятое в которых ревью ещё не видело. Запись без диапазона — от прежней
+    /// версии программы: по ней брать нечего.
+    fn accepted_ranges(&self, past: &Past) -> Vec<Range> {
+        let new = self.accepted.iter().filter(|(at, line)| !past.accepted.contains(&format!("{at} {line}")));
+        let all: BTreeSet<_> = new.filter_map(|(at, _)| at.split_once("..")).collect();
+        all.into_iter().map(|(from, to)| (from.to_owned(), to.to_owned())).collect()
+    }
+
     /// Всё сразу смотрят один раз, а потом — только то, что сделано после.
     fn due(&self, tips: &Tips) -> Result<Due> {
         if self.unseen || !self.review.enabled {
@@ -314,7 +322,7 @@ impl Ending {
         }
         let past = self.past();
         // Решает код, а не список задач: задачу могли открыть заново и сделать иначе.
-        let diff = self.work.diff(tips, past.commit.as_deref())?;
+        let diff = self.work.diff(tips, past.commit.as_deref(), &self.accepted_ranges(&past))?;
         Ok(if !diff.is_empty() {
             Due::Look(diff)
         } else if past.findings.is_empty() {
@@ -342,7 +350,8 @@ impl Ending {
         let since = Instant::now();
         let (marks, accepted) = self.unchecked(&past);
         if !accepted.is_empty() {
-            self.work.lay_before(tips, past.commit.as_deref(), &copy.join(review::BEFORE))?;
+            let ranges = self.accepted_ranges(&past);
+            self.work.lay_before(tips, past.commit.as_deref(), &ranges, &copy.join(review::BEFORE))?;
         }
         let (spec, rules, accepted_now) = (self.spec.as_ref(), &self.review, accepted.as_slice());
         let look = Look { copy, rules, diff, spec, tasks: &tasks, fixes, accepted: accepted_now };

@@ -11,7 +11,20 @@ help: ## Показать команды
 
 # Какие тесты: all — все, none — ни одного, иначе параметры cargo test от scripts/parts.sh.
 PARTS ?= all
-TESTS = $(if $(filter all,$(PARTS)),cargo test --offline,$(if $(filter none,$(PARTS)),true,cargo test --offline $(PARTS)))
+EVERY = --lib --bins $(patsubst tests/%.rs,--test=%,$(wildcard tests/*.rs))
+PICK = $(if $(filter all,$(PARTS)),$(EVERY),$(filter-out none,$(PARTS)))
+QUEUE = $(filter --test=cli,$(PICK))
+REST = $(filter-out --test=cli,$(PICK))
+RUN = cargo test --offline
+# Тесты с очередью (cli) в основном ждут, остальные считают, поэтому идут рядом: вместе они занимают
+# время одной cli, а не сумму [замер 24.12.2026, docs/RESEARCH.md]. Сборка — одна и заранее: две сразу
+# ждали бы друг друга. Ctrl+C до фоновой части сам не доходит, отсюда trap.
+# Здесь, а не в scripts/: Makefile задача без спроса не меняет.
+BESIDE = $(RUN) --no-run $(PICK) && ( trap 'trap - TERM; kill 0' INT HUP; \
+	$(RUN) $(QUEUE) > target/check-cli.log 2>&1 & \
+	$(RUN) $(REST) $(if $(filter all,$(PARTS)),&& $(RUN) --doc); code=$$?; \
+	wait $$! || code=1; cat target/check-cli.log; exit $$code )
+TESTS = $(if $(and $(QUEUE),$(REST)),$(BESIDE),$(if $(PICK),$(RUN) $(PICK),true))
 
 check: ## Перед коммитом: формат, линтер, все тесты
 	@mkdir -p target

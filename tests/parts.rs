@@ -144,3 +144,54 @@ fn an_unclear_or_shared_change_runs_everything() {
     }
     assert_eq!(parts(&[]), "all", "изменений не видно");
 }
+
+/// `make check` с поддельным `cargo`: каждая из двух частей ждёт, пока не начнётся другая.
+#[test]
+fn queue_tests_run_beside_the_others() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("beside");
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in ["tests", "bin"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::copy(format!("{}/Makefile", env!("CARGO_MANIFEST_DIR")), root.join("Makefile")).unwrap();
+    let cargo = r#"#!/bin/sh
+echo "$*" >> said
+case "$*" in
+fmt* | clippy* | *--no-run* | *--doc* | *--lib) exit ;;
+*--test=cli) me=cli other=rest ;;
+*) me=rest other=cli ;;
+esac
+touch $me
+n=0
+until [ -e $other ] || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done
+[ -e $other ] && [ ! -e fail-$me ] && echo "test $me ... ok"
+"#;
+    let sh = |script: &str| {
+        let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
+        let mut cmd = Command::new("sh");
+        // Свои `PARTS` и ключи даёт тому же `make` прогон, внутри которого идёт этот тест.
+        cmd.args(["-c", script]).current_dir(&root).env("PATH", path).env_remove("PARTS").env_remove("MAKEFLAGS");
+        let out = cmd.output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    std::fs::write(root.join("bin/cargo"), cargo).unwrap();
+    assert!(sh("chmod +x bin/cargo; touch tests/cli.rs tests/page.rs").0);
+    let said = |parts: &str| {
+        let (passed, out) = sh(&format!("rm -f said cli rest; make check {parts}"));
+        let mut said: Vec<String> =
+            std::fs::read_to_string(root.join("said")).unwrap().lines().skip(2).map(str::to_owned).collect();
+        said.sort();
+        (passed, out, said)
+    };
+    let (passed, out, all) = said("");
+    assert!(passed && out.contains("(2 тестов, части: all)"), "{out}");
+    let one = |args: &str| format!("test --offline {args}");
+    let rest = "--lib --bins --test=page";
+    let build = one("--no-run --lib --bins --test=cli --test=page");
+    assert_eq!(all, [one("--doc"), one(rest), build, one("--test=cli")]);
+    for part in ["cli", "rest"] {
+        assert!(!sh(&format!("rm -f cli rest; touch fail-{part}; make check; code=$?; rm fail-{part}; exit $code")).0);
+    }
+    assert_eq!(said("PARTS=none").2, Vec::<String>::new());
+    assert_eq!(said("PARTS=--lib").2, [one("--lib")]);
+}

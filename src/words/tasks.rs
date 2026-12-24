@@ -9,7 +9,7 @@ use crate::bug::{self, Secret};
 use crate::check;
 use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
-use crate::list::{self, By, Counts, Line, Mark, Place};
+use crate::list::{self, By, Counts, Filter, Line, Mark, Place, Shelf};
 use crate::merge;
 use crate::migrate::Moved;
 use crate::model::Issue;
@@ -561,6 +561,68 @@ pub fn listing(lines: &[Line], deferred: bool) -> String {
     blocks.join("\n\n")
 }
 
+/// Имя фильтра в строке над списком.
+pub fn chip(filter: Filter) -> &'static str {
+    match filter {
+        Filter::All => "Все",
+        Filter::Yours => "Нужны вы",
+        Filter::Works => "Идут",
+        Filter::Waits => "Ждут других",
+        Filter::Ready => "Начать",
+        Filter::Own => "Ваши дела",
+        Filter::Backlog => "Бэклог",
+        Filter::Done => "Готово",
+    }
+}
+
+pub const FILTER_HINT: &str = "фильтр";
+pub const FILTER_EMPTY: &str = "Задач тут нет.";
+
+pub fn shelf(shelf: Shelf) -> &'static str {
+    match shelf {
+        Shelf::Epics => "Эпики, отложены",
+        Shelf::Tasks => "Отдельные задачи",
+        Shelf::Bugs => "Баги",
+    }
+}
+
+pub fn shelf_help(shelf: Shelf) -> &'static str {
+    match shelf {
+        Shelf::Epics => "Отложенные эпики: очередь не возьмёт их задачи, пока вы не вернёте эпик.",
+        Shelf::Tasks => "Отложенные или убранные из очереди задачи вне отложенных эпиков.",
+        Shelf::Bugs => "Отложенные или убранные из очереди баги вне отложенных эпиков.",
+    }
+}
+
+/// Сколько задач в отложенном эпике.
+pub fn inside(count: usize) -> String {
+    match (count % 10, count % 100) {
+        _ if count == 0 => "без задач".into(),
+        (1, n) if n != 11 => format!("{count} задача"),
+        (2..=4, n) if !(12..=14).contains(&n) => format!("{count} задачи"),
+        _ => format!("{count} задач"),
+    }
+}
+
+pub const SPLIT_FIRST: &str = "сначала нарезать";
+pub const EPIC_FREE: &str = "нарезан, можно брать";
+
+pub fn split_first(id: &str) -> String {
+    format!("{id}: {SPLIT_FIRST} — задач в эпике нет")
+}
+
+pub fn back_ask(id: &str) -> String {
+    format!("вернуть {id} в работу")
+}
+
+pub fn back_start_ask(id: &str, yes: char) -> String {
+    format!("Вернуть {id} и начать очередь? {yes} — да, другая клавиша — нет")
+}
+
+pub fn back_started(id: &str, said: &str) -> String {
+    format!("{id} в работе; {said}")
+}
+
 /// Раздел списка по состоянию.
 pub fn part(mark: Mark) -> &'static str {
     match mark {
@@ -755,10 +817,6 @@ pub const SERVICE_KEYS: [(&str, &str); 10] = [
 pub fn spec_counts(n: Counts) -> Vec<String> {
     let parts = [("можно начать", n.ready), ("ждут", n.waiting), ("отложено", n.later), ("сделано", n.closed)];
     parts.iter().filter(|(_, n)| *n > 0).map(|(word, n)| format!(" · {word} {n}")).collect()
-}
-
-pub fn done_count(n: usize) -> String {
-    format!("сделано {n}")
 }
 
 pub fn more_count(n: usize) -> String {

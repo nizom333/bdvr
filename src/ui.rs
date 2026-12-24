@@ -271,7 +271,9 @@ impl App {
     fn perform(&self, act: Action, terminal: &mut DefaultTerminal) -> Result<String> {
         let queued = match act {
             Action::Resume => Some("bdvr resume"),
-            Action::Run { .. } | Action::RunGroup { .. } | Action::RunMarked { .. } => Some("bdvr run"),
+            Action::Run { .. } | Action::UndeferRun { .. } | Action::RunGroup { .. } | Action::RunMarked { .. } => {
+                Some("bdvr run")
+            }
             _ => None,
         };
         // Как сами команды: из рабочей копии очередь не начинают и не продолжают.
@@ -312,6 +314,11 @@ impl App {
                 self.tasks()?.undefer(&issue)?;
                 self.reread();
                 Ok(words::deferred(&issue, true))
+            }
+            Action::UndeferRun { issue } => {
+                self.tasks()?.undefer(&issue)?;
+                self.reread();
+                Ok(words::back_started(&issue, &self.start("--epic", &issue)?))
             }
             Action::Close { issue } => {
                 self.tasks()?.close_own(&issue)?;

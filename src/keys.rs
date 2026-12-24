@@ -57,7 +57,11 @@ pub fn pressed(layers: &[Layer], code: KeyCode) -> KeyCode {
     if let Some(e) = actions().find(|e| only(&settings::resolve(e, layers).0) == Some(c)) {
         return only(&e.default).map_or(KeyCode::Null, KeyCode::Char);
     }
-    if actions().any(|e| only(&e.default) == Some(c)) {
+    // Фильтр с Shift листают назад; у переназначенного это Shift его клавиши.
+    if c.is_ascii_uppercase() && c.to_ascii_lowercase() == of(layers, "filter") {
+        return KeyCode::Char('F');
+    }
+    if c == 'F' || actions().any(|e| only(&e.default) == Some(c)) {
         return KeyCode::Null;
     }
     KeyCode::Char(c)

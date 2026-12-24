@@ -740,6 +740,13 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "keys.filter",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("f")),
+        only_stronger: false,
+    },
+    Entry {
         key: "keys.closed",
         section: Section::Keys,
         kind: Kind::Key,

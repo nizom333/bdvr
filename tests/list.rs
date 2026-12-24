@@ -5,7 +5,7 @@ use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::Journal;
-use bdvr::list::{self, By, Counts, Fold, Known, Line, Mark, Row};
+use bdvr::list::{self, By, Counts, Filter, Fold, Known, Line, Mark, Row};
 use bdvr::model::Issue;
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
@@ -61,6 +61,7 @@ fn seen(forest: &Forest, queue: Option<&Queue>, agents: &[Agent], fold: &Fold) -
         .iter()
         .map(|row| match row {
             Row::Past => unreachable!("итог ставит экран, а не list"),
+            Row::Shelf(shelf) => words::shelf(*shelf).to_owned(),
             Row::Part { mark: of, count, open, why } if why.is_empty() => {
                 format!("{} {} {count}", mark(*open), words::part(*of))
             }
@@ -73,7 +74,6 @@ fn seen(forest: &Forest, queue: Option<&Queue>, agents: &[Agent], fold: &Fold) -
             }
             Row::Task { id, words, stage, .. } if words.is_empty() => format!("  {id} [{stage}]"),
             Row::Task { id, words, .. } => format!("  {id} — {words}"),
-            Row::Done { count, open, .. } => format!("  {} сделано {count}", mark(*open)),
             Row::More { count, open, .. } => format!("  {} ещё {count}", mark(*open)),
         })
         .collect()
@@ -123,15 +123,14 @@ fn by_default_the_list_goes_by_state_and_only_the_done_is_folded() {
             "  ╰─ p-1.2",
             "▾ Ваши дела, агент их не сделает 1",
             "  p-1.5 [Спека p-1]",
-            "▾ Отложены 1",
-            "  p-1.1 [Спека p-1]",
-            "▸ Готово 2",
         ]
     );
     let queue = f.set(&Target::Project).unwrap().0.into_iter().map(|r| r.id).filter(|id| f.hold(id).is_none());
     assert_eq!(queue.collect::<Vec<_>>(), ["p-1.6", "p-2", "p-1.3"], "тот же порядок, что у очереди");
-    let done = seen(&f, None, &[], &view(|v| v.closed = true));
-    assert_eq!(done[11..], ["▾ Готово 2", "  p-1.8 [Спека p-1]", "  p-1.7 [Спека p-1]"], "свежее — первым");
+    let put_off = seen(&f, None, &[], &view(|v| v.filter = Filter::Backlog));
+    assert_eq!(put_off, ["Отдельные задачи", "  p-1.1 [Спека p-1]"]);
+    let done = seen(&f, None, &[], &view(|v| v.filter = Filter::Done));
+    assert_eq!(done, ["▾ Готово 2", "  p-1.8 [Спека p-1]", "  p-1.7 [Спека p-1]"], "свежее — первым");
 }
 
 #[test]
@@ -204,8 +203,9 @@ fn a_part_is_folded_by_hand_and_the_chosen_task_stays_in_sight_in_every_view() {
     };
     assert_eq!(folded("p-1.2")[..2], ["▸ Можно начать 1", "  p-1.2 [Спека p-1]"]);
     assert_eq!(folded("p-1.3")[..2], ["▸ Можно начать 1", "  p-1.3 — ждёт 1.2"]);
+    // Отложенную «Все» не держит и выбранной: она в бэклоге.
     for by in [By::State, By::Specs, By::Groups] {
-        for id in ["p-1.1", "p-1.2", "p-2.1", "p-3.1"] {
+        for id in ["p-1.1", "p-1.2", "p-2.1"] {
             let rows = seen(&f, None, &[], &view(|v| (v.by, v.keep) = (by, [id.into()].into())));
             assert!(ids(&rows).contains(&id), "{by:?}, {id}: {rows:#?}");
         }
@@ -244,8 +244,8 @@ fn nothing_to_show_is_an_empty_list() {
     shut["status"] = "closed".into();
     let f = forest(vec![shut, task("p-1.1", "p-1", "closed"), task("p-2", "", "closed"), epic("p-3", "")]);
     // Сделанное целиком не показывается; незакрытый пустой эпик — своей строкой.
-    assert_eq!(seen(&f, None, &[], &specs()), ["▸ Без этапа: 0/1/0/1"]);
-    assert_eq!(seen(&f, None, &[], &Fold::default()), ["▾ Ждут 1: эпик без задач", "  p-3 []", "▸ Готово 2"]);
+    assert_eq!(seen(&f, None, &[], &specs()), ["▸ Без этапа: 0/1/0/0"]);
+    assert_eq!(seen(&f, None, &[], &Fold::default()), ["▾ Ждут 1: эпик без задач", "  p-3 []"]);
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn inside_a_spec_the_order_is_that_of_bdvr_next() {
     let next: Vec<String> = f.set(&Target::Project).unwrap().0.into_iter().map(|r| r.id).collect();
     assert_eq!(next, ["p-1.3", "p-1.2", "p-1.1"]);
     let rows = seen(&f, None, &[], &specs());
-    assert_eq!(ids(&rows), ["p-1.3", "p-1.2", "p-1.1", "p-1.4"], "отложенной в наборе нет: она в конце");
+    assert_eq!(ids(&rows), ["p-1.3", "p-1.2", "p-1.1"], "отложенной нет ни в наборе, ни в списке");
 }
 
 #[test]
@@ -298,11 +298,9 @@ fn every_task_says_in_words_what_is_with_it() {
         rows.iter().find_map(|r| r.strip_prefix(&head)).unwrap_or_else(|| panic!("нет {id}: {rows:#?}"))
     };
     assert_eq!(said("p-1.1"), "агент работает");
-    assert_eq!(said("p-1.2"), "убрана из очереди");
     assert_eq!(said("p-1.3"), "ждёт 1.2");
     assert_eq!(said("p-1.4"), "ждёт 1.2 и ещё 2");
     assert_eq!(said("p-1.5"), "ждёт свободного места");
-    assert_eq!(said("p-1.6"), "отложена");
     assert_eq!(said("p-1.7"), "очередь её не берёт: статус в bd не «open»");
     assert_eq!(said("p-1.8"), "сделайте сами и закройте");
     assert_eq!(said("p-1.9"), "ответьте на вопрос: Синий или зелёный?");
@@ -311,8 +309,9 @@ fn every_task_says_in_words_what_is_with_it() {
 
     // Её сессию остановили вместе с ней, а отметка «в работе» в bd осталась.
     q.dropped.insert("p-1.10".into());
-    let rows = seen(&f, Some(&q), &agents, &Fold::default());
-    assert!(rows.contains(&"▾ Отложены 3".to_owned()), "{rows:#?}");
+    // Убранные из очереди и отложенная — в бэклоге.
+    let put_off = seen(&f, Some(&q), &agents, &view(|v| v.filter = Filter::Backlog));
+    assert_eq!(ids(&put_off), ["p-1.2", "p-1.10", "p-1.6"], "{put_off:#?}");
 }
 
 #[test]
@@ -391,13 +390,13 @@ fn a_folded_spec_still_shows_work_and_what_needs_a_person() {
     ]);
     let fold = Fold { specs: [("p-1".into(), false)].into(), ..specs() };
     let rows = seen(&f, None, &[], &fold);
-    assert_eq!(rows[0], "▸ Спека p-1: 1/1/0/1");
+    assert_eq!(rows[0], "▸ Спека p-1: 1/1/0/0");
     assert_eq!(ids(&rows), ["p-1.2", "p-1.4"]);
-    assert_eq!(rows.len(), 3, "ни «сделано», ни «ещё»: {rows:#?}");
+    assert_eq!(rows.len(), 3, "без «ещё»: {rows:#?}");
 }
 
 #[test]
-fn done_is_one_line_and_so_is_what_goes_after_the_nearest_five() {
+fn what_goes_after_the_nearest_five_is_one_line() {
     let mut all = vec![epic("p-1", ""), task("p-1.1", "p-1", "closed"), task("p-1.2", "p-1", "closed")];
     all.extend((3..=10).map(|n| task(&format!("p-1.{n}"), "p-1", "open")));
     all.push(human(task("p-1.11", "p-1", "open")));
@@ -405,29 +404,23 @@ fn done_is_one_line_and_so_is_what_goes_after_the_nearest_five() {
     let f = forest(all);
     let mut fold = specs();
     let rows = seen(&f, None, &[], &fold);
-    assert_eq!(rows[1], "  ▸ сделано 2");
     assert_eq!(ids(&rows), ["p-1.3", "p-1.4", "p-1.5", "p-1.6", "p-1.7", "p-1.11", "p-1.12"]);
     assert_eq!(rows.last().unwrap(), "  ▸ ещё 3");
 
-    fold.done.insert("p-1".into());
     fold.more.insert("p-1".into());
     let rows = seen(&f, None, &[], &fold);
-    assert_eq!(rows[1], "  ▾ сделано 2");
-    let all: Vec<String> = (1..=12).map(|n| format!("p-1.{n}")).collect();
-    assert_eq!(ids(&rows), all);
-    assert_eq!(rows[2], "  p-1.1 — сделана");
+    let open: Vec<String> = (3..=12).map(|n| format!("p-1.{n}")).collect();
+    assert_eq!(ids(&rows), open);
     assert_eq!(rows.last().unwrap(), "  ▾ ещё 3");
 }
 
 #[test]
-fn five_tasks_need_no_more_line_and_all_done_is_one_line() {
+fn five_tasks_need_no_more_line_and_all_done_is_not_shown() {
     let mut all = vec![epic("p-1", "")];
     all.extend((1..=5).map(|n| task(&format!("p-1.{n}"), "p-1", "open")));
     all.extend([epic("p-2", ""), task("p-2.1", "p-2", "closed")]);
-    let fold = Fold { specs: [("p-2".into(), true)].into(), ..specs() };
-    let rows = seen(&forest(all), None, &[], &fold);
-    assert_eq!(rows.len(), 8, "{rows:#?}");
-    assert_eq!(rows[6..], ["▾ Спека p-2: 0/0/0/1", "  ▸ сделано 1"]);
+    let rows = seen(&forest(all), None, &[], &specs());
+    assert_eq!(rows.len(), 6, "{rows:#?}");
 }
 
 fn view(change: impl FnOnce(&mut Fold)) -> Fold {
@@ -463,10 +456,10 @@ fn filtered() -> Forest {
 fn closed_tasks_and_specs_show_up_when_asked() {
     let f = filtered();
     let usual = seen(&f, None, &[], &specs());
-    assert!(usual.contains(&"  ▸ сделано 1".to_owned()) && !usual.iter().any(|r| r.contains("p-2")), "{usual:?}");
-    let all = seen(&f, None, &[], &view(|v| (v.by, v.closed) = (By::Specs, true)));
-    assert_eq!(all[1..3], ["  ▾ сделано 1", "  p-1.1 — сделана"]);
-    assert!(all.contains(&"▸ Спека p-2: 0/0/0/1".to_owned()), "{all:?}");
+    assert!(!usual.iter().any(|r| r.contains("сделано") || r.contains("p-2")), "{usual:?}");
+    let done = seen(&f, None, &[], &view(|v| (v.by, v.filter) = (By::Specs, Filter::Done)));
+    assert_eq!(done[..2], ["▾ Спека p-1: 0/0/0/1", "  p-1.1 — сделана"]);
+    assert!(done.contains(&"▾ Спека p-2: 0/0/0/1".to_owned()), "{done:?}");
 }
 
 #[test]
@@ -479,13 +472,15 @@ fn a_search_shows_what_it_found_with_its_spec() {
         assert_eq!(ids(&found(by, "спека p-1")), ["p-1.2", "p-1.3"], "по названию этапа — все его задачи: {by:?}");
         assert_eq!(found(by, "нет такой"), [""; 0]);
     }
-    // Отложенное и сделанное свёрнуты, но найденное видно сразу.
-    assert_eq!(found(By::State, "p-3.1"), ["▾ Отложены 1", "  p-3.1 [Спека p-3]"]);
+    // Отложенное «Все» не показывает и по поиску: оно в бэклоге.
+    assert_eq!(found(By::State, "p-3.1"), [""; 0]);
+    let put_off = view(|v| (v.filter, v.find) = (Filter::Backlog, "p-3.1".into()));
+    assert_eq!(seen(&f, None, &[], &put_off), ["Эпики, отложены", "  p-3 — 1 задача"]);
 }
 
 #[test]
 fn only_ready_leaves_what_the_queue_takes_now() {
-    let rows = |by: By| seen(&filtered(), None, &[], &view(|v| (v.by, v.ready) = (by, true)));
+    let rows = |by: By| seen(&filtered(), None, &[], &view(|v| (v.by, v.filter) = (by, Filter::Ready)));
     assert_eq!(rows(By::Specs), ["▾ Спека p-1: 1/0/0/0", "  p-1.2 — можно начать"]);
     assert_eq!(rows(By::State), ["▾ Можно начать 1", "  p-1.2 [Спека p-1]"]);
     assert_eq!(rows(By::Groups), ["▾ Без группы: 1/0/0/0", "  p-1.2 — можно начать"]);
@@ -505,22 +500,91 @@ fn groups_gather_tasks_from_different_specs_and_the_rest_goes_last() {
         labeled(task("p-2.1", "p-2", "open"), &["group:rel", "group:ui"]),
         labeled(task("p-2.2", "p-2", "closed"), &["group:old"]),
     ]);
-    let groups = |closed: bool| {
+    let groups = |filter: Filter| {
         let open = ["group:rel", "group:ui", "group:"].map(|g| (g.to_owned(), true)).into();
-        seen(&f, None, &[], &view(|v| (v.by, v.closed, v.specs) = (By::Groups, closed, open)))
+        seen(&f, None, &[], &view(|v| (v.by, v.filter, v.specs) = (By::Groups, filter, open)))
     };
     let heads = |rows: &[String]| rows.iter().filter(|r| !r.starts_with(' ')).cloned().collect::<Vec<_>>();
-    assert_eq!(heads(&groups(false)), ["▾ rel: 2/0/0/0", "▾ ui: 1/0/0/0", "▾ Без группы: 1/0/0/0"]);
-    assert_eq!(ids(&groups(false)), ["p-1.1", "p-2.1", "p-2.1", "p-1.2"], "с двумя метками — в обеих");
-    assert_eq!(heads(&groups(true))[0], "▸ old: 0/0/0/1", "с закрытыми видна и сделанная группа");
+    let all = groups(Filter::All);
+    assert_eq!(heads(&all), ["▾ rel: 2/0/0/0", "▾ ui: 1/0/0/0", "▾ Без группы: 1/0/0/0"]);
+    assert_eq!(ids(&all), ["p-1.1", "p-2.1", "p-2.1", "p-1.2"], "с двумя метками — в обеих");
+    assert_eq!(heads(&groups(Filter::Done)), ["▾ old: 0/0/0/1"], "в «Готово» видна и сделанная группа");
 }
 
 #[test]
 fn the_chosen_task_is_not_folded_away() {
     let f = filtered();
     let kept = |id: &str| seen(&f, None, &[], &view(|v| (v.by, v.keep) = (By::Specs, [id.into()].into())));
-    assert_eq!(kept("p-1.1")[1..3], ["  ▸ сделано 1", "  p-1.1 — сделана"]);
+    assert_eq!(kept("p-1.1")[1], "  p-1.1 — сделана");
     assert!(kept("p-2.1").contains(&"  p-2.1 — сделана".to_owned()), "и в скрытой целиком спеке");
+}
+
+#[test]
+fn every_unfinished_task_is_in_exactly_one_filter_and_the_numbers_add_up() {
+    let bug = |id: &str| {
+        let mut x = task(id, "", "deferred");
+        x["issue_type"] = "bug".into();
+        x
+    };
+    let f = forest(vec![
+        epic("p-1", ""),
+        task("p-1.1", "p-1", "open"),
+        task("p-1.2", "p-1", "in_progress"),
+        after(task("p-1.3", "p-1", "open"), &["p-1.1"]),
+        human(task("p-1.4", "p-1", "open")),
+        human(after(task("p-1.5", "p-1", "open"), &["p-1.1"])),
+        task("p-1.6", "p-1", "closed"),
+        task("p-2", "", "deferred"),
+        bug("p-3"),
+    ]);
+    let chips = list::chips(&f, None, &[]);
+    // Все, нужны вы, идут, ждут других, начать, ваши дела, бэклог, готово.
+    assert_eq!(chips, [5, 0, 1, 1, 1, 2, 2, 1]);
+    assert_eq!(chips[0], chips[1..6].iter().sum::<usize>());
+    let of = |filter| ids(&seen(&f, None, &[], &view(|v| v.filter = filter))).len();
+    for (filter, count) in Filter::EVERY.into_iter().zip(chips) {
+        assert_eq!(of(filter), count, "{filter:?}");
+    }
+    assert_eq!(Filter::All.turn(true), Filter::Done);
+    assert_eq!(Filter::Done.turn(false), Filter::All);
+}
+
+#[test]
+fn the_backlog_lists_put_off_epics_with_their_size_and_then_loose_tasks_and_bugs() {
+    let put_off = |id: &str| {
+        let mut x = epic(id, "");
+        x["status"] = "deferred".into();
+        x
+    };
+    let mut bug = task("p-6", "", "deferred");
+    bug["issue_type"] = "bug".into();
+    let f = forest(vec![
+        put_off("p-1"),
+        task("p-1.1", "p-1", "open"),
+        task("p-1.2", "p-1", "closed"),
+        task("p-1.3", "p-1", "deferred"),
+        after(put_off("p-2"), &["p-1"]),
+        task("p-2.1", "p-2", "open"),
+        put_off("p-4"),
+        task("p-5", "", "deferred"),
+        bug,
+    ]);
+    let view = view(|v| v.filter = Filter::Backlog);
+    assert_eq!(
+        seen(&f, None, &[], &view),
+        [
+            "Эпики, отложены",
+            "  p-1 — 2 задачи",
+            "  ╰─ p-2 — 1 задача",
+            "  p-4 — без задач",
+            "Отдельные задачи",
+            "  p-5 []",
+            "Баги",
+            "  p-6 []",
+        ]
+    );
+    let found = Fold { find: "p-1.3".into(), ..view };
+    assert_eq!(seen(&f, None, &[], &found), ["Эпики, отложены", "  p-1 — 2 задачи"], "эпик найден по задаче внутри");
 }
 
 #[test]
@@ -579,6 +643,8 @@ fn the_flat_list_has_every_unfinished_task_once_as_the_unfolded_specs_do() {
         })
         .collect();
     let mut flat: Vec<_> = lines.iter().map(|l| (l.id.as_str(), l.mark, l.words.as_str())).collect();
+    // Отложенные и убранные в «Все» не видны.
+    flat.retain(|r| r.1 != Mark::Later);
     same.sort_by_key(|r| r.0);
     flat.sort_by_key(|r| r.0);
     assert_eq!(flat, same);
@@ -652,8 +718,6 @@ fn a_held_task_stands_under_the_one_that_holds_it_and_names_the_others() {
             "  ╰─ p-8",
             "▾ Ваши дела, агент их не сделает 1: пока закроют 9",
             "  p-7 []",
-            "▾ Отложены 1",
-            "  p-6 []",
         ]
     );
 }
@@ -702,8 +766,12 @@ fn an_open_epic_without_tasks_has_its_own_row() {
     let mut over = epic("p-4", "");
     over["status"] = "closed".into();
     let f = forest(vec![epic("p-1", ""), task("p-1.1", "p-1", "open"), epic("p-2", ""), put_off, over]);
-    for fold in [Fold::default(), specs(), view(|v| v.by = By::Groups)] {
-        let fold = Fold { more: HashSet::new(), specs: HashMap::from([(String::new(), true)]), ..fold };
+    // Открытый виден во «Всех», отложенный — в бэклоге, во всех видах.
+    for (fold, id) in [Fold::default(), specs(), view(|v| v.by = By::Groups)]
+        .into_iter()
+        .flat_map(|f| [(f.clone(), "p-2"), (Fold { filter: Filter::Backlog, ..f }, "p-3")])
+    {
+        let fold = Fold { specs: HashMap::from([(String::new(), true)]), ..fold };
         let rows = list::rows(&f, None, &[], &fold, |_, _, _| None);
         let shown: Vec<&str> = rows
             .iter()
@@ -712,9 +780,7 @@ fn an_open_epic_without_tasks_has_its_own_row() {
                 _ => None,
             })
             .collect();
-        for id in ["p-2", "p-3"] {
-            assert_eq!(shown.iter().filter(|s| **s == id).count(), 1, "{:?} {id}: {rows:#?}", fold.by);
-        }
+        assert_eq!(shown.iter().filter(|s| **s == id).count(), 1, "{:?} {id}: {rows:#?}", fold.by);
         assert!(!shown.contains(&"p-4") && !shown.contains(&"p-1"), "{rows:#?}");
     }
     let known = bdvr::list::Known {

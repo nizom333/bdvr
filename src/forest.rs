@@ -195,6 +195,28 @@ impl Forest {
         x.issue_type == "epic" && !x.closed() && !self.children.contains_key(&i)
     }
 
+    /// Отложенные эпики бэклога, по ID: вложенный в другой отложенный эпик — его часть.
+    pub fn shelved_epics(&self) -> Vec<&str> {
+        let deferred = |i: usize| {
+            let x = &self.issues[i];
+            x.issue_type == "epic" && x.status == Status::Deferred && !x.held()
+        };
+        let top = |&i: &usize| self.shown(i) && deferred(i) && !self.ancestors(i).any(deferred);
+        self.sorted((0..self.issues.len()).filter(top).collect())
+    }
+
+    /// Всё, что лежит в задаче, на любой глубине.
+    pub fn inside(&self, id: &str) -> Vec<&str> {
+        let Some(&i) = self.index.get(id) else { return Vec::new() };
+        let mut next: Vec<usize> = self.kids(i).collect();
+        let mut out = Vec::new();
+        while let Some(i) = next.pop() {
+            out.push(self.issues[i].id.as_str());
+            next.extend(self.kids(i));
+        }
+        out
+    }
+
     /// Задачу делают саму: очередь берёт такую.
     pub fn is_task(&self, id: &str) -> bool {
         self.index.get(id).is_some_and(|&i| self.is_work(i))

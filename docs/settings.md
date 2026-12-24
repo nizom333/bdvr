@@ -71,6 +71,7 @@
 | `ui.round` | `auto`, `on`, `off`: закруглять знаками U+E0B6 и U+E0B4 метку, клавиши внизу и выбранную строку; `auto` — только в Ghostty, kitty и WezTerm, не в tmux; в iTerm2 с включённой галкой «Use built-in Powerline glyphs» поставьте `on` | `auto` |
 | `ui.open` | `tab` — сессия по `o` новой вкладкой, `here` — поверх bdvr | `here` |
 | `keys.pause`, `keys.answer`, `keys.open`, `keys.retry`, `keys.check`, `keys.drop` | один знак: клавиша действия над задачей и паузы | `p`, `a`, `o`, `r`, `c`, `x` |
+| `keys.filter` | один знак: следующий фильтр списка задач, с Shift — предыдущий; клавиша, уже назначенная на это действие вами, уступает, и об этом сказано | `f` |
 | `keys.search`, `keys.closed`, `keys.ready`, `keys.groups`, `keys.group`, `keys.start`, `keys.defer`, `keys.copy` | один знак: клавиша действия со списком | `/`, `z`, `g`, `v`, `t`, `s`, `b`, `y` |
 
 Клавиши `keys.*` — только в вашем файле; в файле проекта они пропускаются.

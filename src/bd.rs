@@ -179,7 +179,8 @@ pub fn ask(project: &Path, issue: &str, text: &str) -> Result<()> {
 }
 
 pub fn comment(project: &Path, issue: &str, text: &str) -> Result<()> {
-    bd(project, &["comments", "add", issue, text]).map(drop)
+    // После `--` bd не примет начало текста за ключ, например `--file`.
+    bd(project, &["comments", "add", issue, "--", text]).map(drop)
 }
 
 /// Записано ли в комментарии решение, вопрос или ответ.

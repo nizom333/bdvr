@@ -1962,6 +1962,8 @@ fn task_commands_work_with_beads_too() {
     ok(&["task", "new", "Отчёт", "--priority", "P1", "--description", "зачем"]);
     ok(&["task", "edit", "shop-1", "--append-notes", "записка", "--add-label", "web"]);
     ok(&["task", "note", "shop-1", "QUESTION: какой?"]);
+    // Текст, похожий на ключ bd, остаётся текстом: иначе bd прочитал бы файл мимо проверки на секреты.
+    ok(&["task", "note", "shop-1", "--", "--file=/etc/hosts"]);
     ok(&["task", "link", "shop-1", "shop-2", "--kind", "related"]);
     ok(&["task", "link", "shop-2", "shop-1", "--remove"]);
     ok(&["task", "close", "shop-1"]);
@@ -1972,6 +1974,7 @@ fn task_commands_work_with_beads_too() {
         "create --title=Отчёт --type=task --priority=1 --description=зачем --silent",
         "update shop-1 --append-notes записка --add-label web",
         "comments add shop-1",
+        "comments add shop-1 -- --file=/etc/hosts",
         "dep add shop-1 shop-2 --type related",
         "dep remove shop-2 shop-1",
         "reopen shop-1",

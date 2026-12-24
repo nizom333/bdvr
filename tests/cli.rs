@@ -641,6 +641,22 @@ fn without_the_word_of_the_person_a_group_stays_in_its_branch() {
     assert!(!s.root.join("finals").exists(), "полного прогона у группы нет");
 }
 
+/// Выполняет команды, которые назвал отказ. Открытая в папке проекта ветка и незакоммиченное в ней
+/// остаются как были.
+fn follow_advice(s: &Stand, said: &str) {
+    let project = s.root.join("project");
+    fs::write(project.join("unfinished.txt"), "правлю").unwrap();
+    let commands: Vec<&str> = said.lines().filter(|line| line.contains(" rebase ")).map(str::trim).collect();
+    assert!(!commands.is_empty(), "{said}");
+    for command in commands {
+        let out = Command::new("sh").args(["-c", command]).current_dir(&project).output().unwrap();
+        assert!(out.status.success(), "{command}: {}", text(&out));
+    }
+    assert_eq!(s.git(&["branch", "--show-current"]).trim(), "wip");
+    assert_eq!(fs::read_to_string(project.join("unfinished.txt")).unwrap(), "правлю");
+    s.git(&["checkout", "-q", "--", "unfinished.txt"]);
+}
+
 /// Ветка группы начата прежним запуском от `wip`, открытой тогда в папке проекта.
 #[test]
 fn a_group_branch_started_off_develop_does_not_land() {
@@ -659,12 +675,10 @@ fn a_group_branch_started_off_develop_does_not_land() {
         let said = text(&out);
         assert!(!out.status.success() && said.contains("начата не от develop"), "{said}");
         assert!(said.contains("черновик"), "чужие коммиты названы: {said}");
-        assert!(said.contains(&format!("git rebase --onto develop {fork} rel-integration")), "{said}");
+        assert!(said.contains(&format!("rebase --onto develop {fork}")), "{said}");
     }
     assert_eq!(s.git(&["rev-parse", "develop"]), before);
-    // Названный выход и правда выводит.
-    s.git(&["rebase", "-q", "--onto", "develop", &fork, "rel-integration"]);
-    s.git(&["checkout", "-q", "wip"]);
+    follow_advice(&s, &text(&s.run(&["run", "--group", "rel", "--dry-run"])));
     let out = s.run(&["run", "--group", "rel"]);
     let said = text(&out);
     assert!(!said.contains("начата не от develop"), "{said}");
@@ -693,26 +707,26 @@ fn task_branches_started_off_the_stray_shared_branch_do_not_land_either() {
     let fork = s.git(&["rev-parse", "--short=12", "wip"]).trim().to_owned();
     let tree = fs::canonicalize(&copy).unwrap().display().to_string();
     let in_copy = format!("git -C '{tree}' rebase --autostash --onto rel-integration {fork}");
-    let bare = format!("git rebase --autostash --onto rel-integration {fork} shop-1");
+    let bare =
+        format!("shop-1 && git -C '{}' rebase --onto rel-integration {fork}", copy.with_file_name("shop-1").display());
 
     let said = text(&s.run(&["run", "--group", "rel"]));
-    let shared = said.find(&format!("git rebase --onto develop {fork} rel-integration")).expect(&said);
+    let shared = said.find(&format!("rebase --onto develop {fork}")).expect(&said);
     assert!(said.find(&in_copy).expect(&said) > shared && said.contains(&bare), "{said}");
 
-    s.git(&["checkout", "-q", "--detach"]);
-    s.git(&["rebase", "-q", "--onto", "develop", &fork, "rel-integration"]);
+    let first = said.lines().find(|line| line.contains("--onto develop")).unwrap();
+    follow_advice(&s, first);
     let before = s.git(&["rev-parse", "develop"]);
     for args in [&["run", "--group", "rel", "--dry-run"][..], &["run", "--group", "rel"]] {
         let out = s.run(args);
         let said = text(&out);
         assert!(!out.status.success() && said.contains(&in_copy) && said.contains(&bare), "{said}");
-        assert!(!said.contains("git rebase --onto develop"), "общая уже переставлена: {said}");
+        assert!(!said.contains("--onto develop"), "общая уже переставлена: {said}");
     }
     assert_eq!(s.git(&["rev-parse", "develop"]), before);
 
-    s.git(&["-C", at, "rebase", "-q", "--autostash", "--onto", "rel-integration", &fork]);
-    s.git(&["rebase", "-q", "--autostash", "--onto", "rel-integration", &fork, "shop-1"]);
-    s.git(&["checkout", "-q", "wip"]);
+    follow_advice(&s, &text(&s.run(&["run", "--group", "rel", "--dry-run"])));
+    assert_eq!(fs::read_to_string(copy.join("half.txt")).unwrap(), "начато и не закоммичено\n");
     let said = text(&s.run(&["run", "--group", "rel"]));
     assert!(!said.contains("чужие коммиты"), "{said}");
     assert!(!s.git(&["ls-tree", "--name-only", "develop"]).contains("unfinished.txt"));

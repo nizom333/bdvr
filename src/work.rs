@@ -121,10 +121,18 @@ pub struct Stray {
     /// Коммит, от которого начата общая ветка.
     pub fork: String,
     pub commits: String,
-    /// Несёт ли их сама общая ветка.
-    pub shared: bool,
-    /// Ветки задач, что несут их, и рабочие копии, где эти ветки открыты.
-    pub tasks: Vec<(String, Option<PathBuf>)>,
+    /// Сама общая ветка, если она их несёт.
+    pub shared: Option<Carrier>,
+    /// Ветки задач, что несут их.
+    pub tasks: Vec<Carrier>,
+}
+
+/// Ветка с чужими коммитами.
+pub struct Carrier {
+    pub branch: String,
+    /// Рабочая копия, где она открыта, или место, где её открыть.
+    pub at: PathBuf,
+    pub open: bool,
 }
 
 /// Что принесло в общую ветку одно слияние очереди: коммит до него и после.
@@ -172,16 +180,21 @@ impl Work {
         if known.code != Some(0) || self.holds(fork, &self.commit(base)?)? {
             return Ok(None);
         }
-        let shared = self.holds(fork, &self.tip()?)?;
         let trees = self.trees()?;
+        let carrier = |branch: String| {
+            // Папку копии могли удалить руками, а git ещё считает ветку открытой в ней.
+            let tree = trees.iter().find(|t| t.branch.as_ref() == Some(&branch) && t.path.exists());
+            let at = tree.map_or_else(|| self.dir(&branch), |t| t.path.clone());
+            Carrier { branch, at, open: tree.is_some() }
+        };
+        let shared = self.holds(fork, &self.tip()?)?.then(|| carrier(self.into.clone()));
         let mut stale = Vec::new();
         for branch in tasks()?.iter().map(|id| rules::task_branch(id)) {
             if self.has(&branch)? && self.holds(fork, &self.commit(&branch)?)? {
-                let tree = trees.iter().find(|t| t.branch.as_ref() == Some(&branch));
-                stale.push((branch, tree.map(|t| t.path.clone())));
+                stale.push(carrier(branch));
             }
         }
-        if !shared && stale.is_empty() {
+        if shared.is_none() && stale.is_empty() {
             return Ok(None);
         }
         let range = format!("{}..{fork}", self.commit(base)?);

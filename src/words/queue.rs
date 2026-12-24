@@ -16,7 +16,7 @@ use crate::rate::Plan;
 use crate::rules;
 use crate::sessions::{Doing, Overview};
 use crate::summary::Reason;
-use crate::work::Stray;
+use crate::work::{Carrier, Stray};
 
 use super::*;
 
@@ -104,30 +104,34 @@ pub fn base_busy(base: &str) -> String {
     format!("ветка {base} открыта у вас, и мешают незакоммиченные файлы: закоммитьте или уберите их")
 }
 
+/// Команда, что переставит ветку с `fork` на `onto`. Не открытую нигде — в отдельной копии: `git rebase`
+/// с именем ветки переключил бы на неё папку проекта вместе с незакоммиченным. Копию задачи очередь
+/// возьмёт сама, копия общей ветки (`shared`) ей не нужна.
+fn moved(carrier: &Carrier, onto: &str, fork: &str, shared: bool) -> String {
+    let (branch, at) = (&carrier.branch, rules::quote(&carrier.at));
+    if carrier.open {
+        return format!("git -C {at} rebase --autostash --onto {onto} {fork}");
+    }
+    let gone = if shared { format!(" && git worktree remove {at}") } else { String::new() };
+    format!("git worktree prune && git worktree add {at} {branch} && git -C {at} rebase --onto {onto} {fork}{gone}")
+}
+
 /// Общая ветка начата не от основной: чужие коммиты из неё или из веток задач попали бы в основную
 /// без ведома человека.
 pub fn stray_branch(branch: &str, base: &str, stray: &Stray) -> String {
     let Stray { fork, commits, shared, tasks } = stray;
-    let onto = format!("rebase --autostash --onto {branch} {fork}");
-    let moves: Vec<String> = tasks
-        .iter()
-        .map(|(task, tree)| match tree {
-            Some(at) if at.exists() => format!("git -C {} {onto}", rules::quote(at)),
-            // Папку удалили руками, а git ещё считает ветку открытой в ней.
-            Some(_) => format!("git worktree prune && git {onto} {task}"),
-            None => format!("git {onto} {task}"),
-        })
-        .collect();
+    let moves: Vec<String> = tasks.iter().map(|task| moved(task, branch, fork, false)).collect();
     let moves = moves.join("\n");
-    let how = if !shared {
-        format!("Их несут ветки задач, начатые от прежней {branch}. Переставьте их на неё:\n{moves}")
-    } else if tasks.is_empty() {
-        format!("Уберите их из ветки: git rebase --onto {base} {fork} {branch}")
-    } else {
-        format!(
-            "Уберите их из ветки: git rebase --onto {base} {fork} {branch}\n\
-             Их несут и ветки задач — после этого переставьте и их:\n{moves}"
-        )
+    let how = match shared {
+        None => format!("Их несут ветки задач, начатые от прежней {branch}. Переставьте их на неё:\n{moves}"),
+        Some(own) => {
+            let own = format!("Уберите их из ветки:\n{}", moved(own, base, fork, true));
+            if tasks.is_empty() {
+                own
+            } else {
+                format!("{own}\nИх несут и ветки задач — после этого переставьте и их:\n{moves}")
+            }
+        }
     };
     format!(
         "ветка {branch} начата не от {base}: вместе с задачами в {base} влились бы и чужие коммиты, последние из них:\n\

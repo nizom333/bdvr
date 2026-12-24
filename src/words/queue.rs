@@ -229,6 +229,15 @@ pub fn call(project: &str, issue: Option<&str>, why: &str) -> String {
     format!("{project}{about}: {why}")
 }
 
+pub fn not_told(error: &str) -> String {
+    format!("queue.call_command: {error}")
+}
+
+pub fn call_failed(program: &str, code: Option<i32>) -> String {
+    let how = code.map_or_else(|| "убита сигналом".to_owned(), |code| format!("вышла с кодом {code}"));
+    format!("{program} {how}")
+}
+
 pub fn not_called(error: &str) -> String {
     format!("уведомление не показать: {error}. Очередь идёт дальше, всё важное — в bdvr status")
 }

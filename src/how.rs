@@ -100,6 +100,9 @@ pub struct How {
     pub session: Session,
     #[serde(default)]
     pub quiet: bool,
+    /// `queue.call_command`: что ещё запустить вместе с уведомлением.
+    #[serde(default)]
+    pub call_command: Option<String>,
     /// Папка аккаунта, на котором начата очередь; `None` — запись старше этого поля.
     #[serde(default)]
     pub account: Option<PathBuf>,
@@ -224,6 +227,7 @@ impl How {
             checks: Checks::of(&layers),
             session: Session::of(&layers),
             quiet: value("queue.quiet", &layers).on(),
+            call_command: text("queue.call_command"),
             set_parallel,
             set_ask,
             set_week_limit,
@@ -246,10 +250,12 @@ impl How {
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
-    /// `queue.fixes` и `queue.silence`: флагов у них нет, а неверную модель или короткий срок иначе
+    /// `queue.fixes`, `queue.silence` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
     /// не исправить. Отдаёт строки
     /// о том, что изменилось.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
+        // Флага у команды нет: берётся нынешняя.
+        self.call_command = value("queue.call_command", files).text().map(str::to_owned);
         let (was_parallel, was_ask) = (self.parallel, self.ask);
         let (now_parallel, now_ask) = (parallel(files), value("queue.ask", files).on());
         // Очередь, запущенная до настроек, их не видела: новое для неё всё, что названо не умолчанием.

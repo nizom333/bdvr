@@ -2156,6 +2156,49 @@ fn a_question_calls_the_person_once_and_quiet_calls_nobody() {
 }
 
 #[test]
+fn the_persons_own_command_gets_the_call_and_its_output_is_shown_nowhere() {
+    let one = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#;
+    let ran = |name: &str, state: &str, command: &str, args: &[&str]| {
+        let s = Stand::new(name);
+        s.file("tasks.json", one);
+        s.file("asked", r#"[{"text":"QUESTION: $(touch pwned); какой цвет?"}]"#);
+        fs::create_dir_all(s.root.join("home/bin")).unwrap();
+        std::os::unix::fs::symlink(script("tell", TELL), s.root.join("home/bin/tell")).unwrap();
+        fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+        s.file("home/.config/bdvr/config.json", &format!(r#"{{"queue":{{"call_command":"{command}"}}}}"#));
+        if !state.is_empty() {
+            s.file(state, "");
+        }
+        let queue = s.command(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        s.until(&["status"], "какой цвет?");
+        s.until(&["pause"], "новых задач очередь не возьмёт");
+        let said = text(&queue.wait_with_output().unwrap());
+        let shown = said.clone() + &text(&s.run(&["log"])) + &text(&s.run(&["status"]));
+        assert!(!shown.contains("tok-3f9a"), "{shown}");
+        (s, said)
+    };
+    let run = ["run", "--group", "rel"];
+    let why = "project, shop-1: спрашивает: $(touch pwned); какой цвет?";
+
+    let (s, said) = ran("tell", "", "~/bin/tell", &run);
+    let told = fs::read_to_string(s.root.join("told")).unwrap();
+    assert!(told.starts_with(&format!("2\nbdvr\n{why}\n")), "{told}");
+    assert!(!s.root.join("project/pwned").exists() && !s.root.join("home/pwned").exists());
+    assert!(!said.contains("уведомление не показать"), "{said}");
+
+    let failing = [("tell_broken", "tell-fails", "~/bin/tell"), ("tell_mute", "tell-mute", "~/bin/tell")];
+    for (name, state, command) in failing.into_iter().chain([("tell_gone", "", "~/bin/gone")]) {
+        let (s, said) = ran(name, state, command, &run);
+        assert_eq!(said.matches("уведомление не показать: queue.call_command").count(), 1, "{name}: {said}");
+        let called = fs::read_to_string(s.root.join("called")).unwrap();
+        assert!(called.contains(why), "{name}: {called}");
+    }
+
+    let (s, _) = ran("tell_quiet", "", "~/bin/tell", &["run", "--group", "rel", "--quiet"]);
+    assert!(!s.root.join("told").exists() && !s.root.join("called").exists());
+}
+
+#[test]
 fn files_named_in_the_task_come_with_the_first_message() {
     let s = Stand::new("attached");
     s.file("project/cart.rs", "fn cart() {}\n");

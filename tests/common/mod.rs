@@ -97,7 +97,8 @@ dep|duplicate) [ "$1" = duplicate ] && [ -e "$STAND/broke" ] && { rm "$STAND/bro
   exit 0;;
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
-[ "$2" = comments ] && { [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
+# Непустой `asked` — готовые комментарии вместо обычного вопроса.
+[ "$2" = comments ] && { [ -s "$STAND/asked" ] && cat "$STAND/asked" && exit; [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
 [ "$2" = dolt ] && { echo "$*" >> "$STAND/written"; rm "$STAND/down"; exit; }
 # Сервер базы Dolt останавливается после первого чтения из-за файла dolt-stops.
 [ -e "$STAND/down" ] && { echo 'Warning: slow' >&2; echo 'Error: failed to open database: dolt circuit breaker is open: server appears down' >&2; exit 1; }
@@ -123,6 +124,15 @@ printf '{ 1.00 1.00 1.00 }\n1\n'
 pub const OSASCRIPT: &str = r#"#!/bin/sh
 printf '%s\n' "$@" >> "$STAND/called"
 [ -e "$STAND/stuck" ] && exec sleep 30
+exit 0
+"#;
+
+/// Команда человека из `queue.call_command`: пишет, с чем её позвали, и болтает лишнее.
+pub const TELL: &str = r#"#!/bin/sh
+printf '%s\n' "$#" "$@" >> "$STAND/told"
+echo tok-3f9a; echo tok-3f9a >&2
+[ -e "$STAND/tell-mute" ] && exec sleep 30
+[ -e "$STAND/tell-fails" ] && exit 3
 exit 0
 "#;
 

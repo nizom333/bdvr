@@ -15,7 +15,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet launches fixes silence log_days account";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes silence log_days account";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -429,4 +429,22 @@ fn accounts_are_read_from_the_file_of_the_person_only() {
     assert_eq!(all, ["main /h/.claude", "work /h/.claude-work", "b /b"]);
     let entry = settings::find("queue.account").unwrap();
     assert_eq!(settings::resolve(entry, &[theirs, own]).0, settings::Value::Unset);
+}
+
+#[test]
+fn the_call_command_is_taken_from_the_file_of_the_person_only() {
+    let project = r#"{"queue":{"call_command":"/tmp/theirs"}}"#;
+    let (theirs, skipped) = settings::layer(Origin::Project, project);
+    assert!(skipped.iter().any(|why| why.contains("queue.call_command: задаётся только в вашем файле")), "{skipped:?}");
+    assert_eq!(value("queue.call_command", std::slice::from_ref(&theirs)), (Value::Unset, Origin::Default));
+    let mine = layer(Origin::Person, r#"{"queue":{"call_command":"~/bin/mine"}}"#);
+    assert_eq!(value("queue.call_command", &[theirs, mine]), (Value::Text("~/bin/mine".into()), Origin::Person));
+
+    let entry = settings::find("queue.call_command").unwrap();
+    assert!(settings::refusal(&[], entry, None, true).is_some(), "в файл проекта не пишется");
+    // Относительный путь запустил бы программу из папки проекта.
+    for bad in ["bin/mine", "./mine", "mine", ""] {
+        assert!(entry.parse(bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(entry.parse("/usr/local/bin/mine"), Ok(Value::Text("/usr/local/bin/mine".into())));
 }

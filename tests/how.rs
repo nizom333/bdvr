@@ -221,3 +221,13 @@ fn the_session_settings_go_with_the_queue_and_resume_reads_them_again() {
     assert!(said.contains(&"настройка session.keep_plugins: было figma,lsp, стало —".to_owned()), "{said:?}");
     assert!(said.contains(&"настройка review.security_stop: было нет, стало да".to_owned()), "{said:?}");
 }
+
+#[test]
+fn resume_takes_the_call_command_the_person_has_now() {
+    let mine = r#"{"queue":{"call_command":"/bin/mine"}}"#;
+    let mut how = How::new(Layer::flags([]), Vec::new());
+    how.revise(None, &file(mine));
+    assert_eq!(how.call_command.as_deref(), Some("/bin/mine"));
+    how.revise(None, &[]);
+    assert_eq!(how.call_command, None);
+}

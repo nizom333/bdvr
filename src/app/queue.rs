@@ -784,6 +784,8 @@ pub(crate) struct Real {
     pub(crate) priced: HashMap<String, (u64, u64)>,
     /// `run --quiet`: не звать человека уведомлениями.
     pub(crate) quiet: bool,
+    /// `queue.call_command`.
+    pub(crate) call_command: Option<String>,
     /// `caffeinate`, пока есть работа.
     pub(crate) awake: Option<Child>,
     /// `None` — общей ветки нет.
@@ -877,6 +879,7 @@ impl Real {
             journals: HashMap::new(),
             priced: HashMap::new(),
             quiet: how.quiet,
+            call_command: None,
             awake: None,
             work,
             told_git: None,
@@ -901,6 +904,21 @@ impl Real {
         self.tests_later = how.tests_later(&self.target);
         self.rule = rules::session(&self.claude.project, into, how.cap, self.tests_later);
         self.claude.session = how.session.clone();
+        self.call_command = how.call_command.clone();
+    }
+
+    /// Запускает `queue.call_command`. Из её вывода не берётся ничего: в нём может быть токен.
+    fn tell(&self, args: Vec<String>) -> Result<()> {
+        let Some(program) = &self.call_command else { return Ok(()) };
+        let home = &self.claude.home;
+        let program = match program.strip_prefix("~/") {
+            Some(rest) => home.join(rest).display().to_string(),
+            None => program.clone(),
+        };
+        let cmd = proc::Cmd { program, args, only: None, env: vec![], dir: home.clone(), timeout: CALL_TIME };
+        let done = proc::output(&cmd)?;
+        ensure!(done.code == Some(0), words::call_failed(&cmd.program, done.code));
+        Ok(())
     }
 
     /// Всё, что сделано под этой целью. Прочитано заново: метки и задачи могли смениться.
@@ -2050,9 +2068,14 @@ impl World for Real {
         // Причину мог написать агент: в скрипт она не попадает, а приходит ему аргументом.
         let script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
         let mut args: Vec<String> = script.iter().flat_map(|l| ["-e".to_owned(), (*l).to_owned()]).collect();
-        args.extend(["bdvr".to_owned(), plain(&words::call(&project, issue, why))]);
+        let message = ["bdvr".to_owned(), plain(&words::call(&project, issue, why))];
+        args.extend(message.clone());
         let dir = self.claude.project.clone();
-        proc::run(&proc::Cmd { program: "osascript".into(), args, only: None, env: vec![], dir, timeout: CALL_TIME })?;
+        let mac = proc::Cmd { program: "osascript".into(), args, only: None, env: vec![], dir, timeout: CALL_TIME };
+        let mac = proc::run(&mac).err().map(|e| format!("{e:#}"));
+        let own = self.tell(message.into()).err().map(|e| words::not_told(&format!("{e:#}")));
+        let failed: Vec<String> = mac.into_iter().chain(own).collect();
+        ensure!(failed.is_empty(), "{}", failed.join("; "));
         Ok(())
     }
 

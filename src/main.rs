@@ -499,6 +499,23 @@ enum Command {
         #[arg(long, value_name = "НОМЕР", conflicts_with_all = ["dry_run", "every"])]
         take: Option<usize>,
     },
+    /// Где сессиям было трудно и что поправить в проверках, правилах и инструментах
+    ///
+    /// Программа собирает свидетельства, одна платная сессия только читает (потолок — $3) и даёт до пяти
+    /// предложений. Без эпика и --since — с прошлого разбора. Сама правил и настроек не меняет.
+    Retro {
+        /// Разобрать задачи этого закрытого эпика
+        epic: Option<String>,
+        /// Разобрать случившееся с этого времени: 18:00, 2026-12-21 или "2026-12-21 18:00"
+        #[arg(long, conflicts_with = "epic")]
+        since: Option<String>,
+        /// Только напечатать собранное и потолок цены: без сессии
+        #[arg(long)]
+        dry_run: bool,
+        /// Завести отложенную задачу из предложения с этим номером
+        #[arg(long, value_name = "НОМЕР", conflicts_with_all = ["epic", "since", "dry_run"])]
+        take: Option<usize>,
+    },
     /// Убрать из основной ветки одну влитую задачу: один коммит, остальные задачи остаются
     ///
     /// Перед этим на результате проходит .bdvr/check. Задача открывается снова с меткой ready-for-human.
@@ -858,6 +875,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Arch { take: Some(n), .. } => commands::arch_take(&root, &main, &tasks()?, n)?,
         Command::Arch { dry_run: true, .. } => println!("{}", words::arch_cost()),
         Command::Arch { .. } => commands::arch(&root, &home, main.clone(), &tasks()?)?,
+        Command::Retro { take: Some(n), .. } => commands::retro_take(&root, &main, &tasks()?, n)?,
+        Command::Retro { epic, since, dry_run, .. } => {
+            commands::retro(&root, &home, main.clone(), &tasks()?, epic, since, dry_run)?
+        }
         Command::Clean { yes } => commands::clean(&root, &home, &main, &tasks()?, yes)?,
         Command::Revert { issue, base } => {
             return commands::undo(&root, &home, &main, &tasks()?, &issue, base.as_deref());

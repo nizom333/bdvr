@@ -55,6 +55,7 @@ pub mod rate;
 pub mod release;
 pub mod remote;
 pub mod report;
+pub mod retro;
 pub mod revert;
 pub mod review;
 pub mod rules;

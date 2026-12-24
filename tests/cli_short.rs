@@ -2323,3 +2323,42 @@ fn start_help_follows_the_store_of_the_project() {
     set("own");
     assert_eq!(help(), "своя");
 }
+
+#[test]
+fn retro_lists_troubles_proposes_checks_and_makes_a_task_only_when_asked() {
+    let s = Stand::new("retro");
+    s.file("tasks.json", "[]");
+    s.file("comments.json", "[]");
+    let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+    let empty = text(&s.run(&["retro"]));
+    assert!(empty.contains("разбирать нечего") && !s.root.join("retroed").exists(), "{empty}");
+
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let why = format!("{}конфликт с общей веткой", bdvr::words::RETURNED);
+    board.tell(Timestamp::now(), Some("shop-1"), &why).unwrap();
+
+    let dry = text(&s.run(&["retro", "--dry-run"]));
+    assert!(dry.contains("- shop-1:") && dry.contains("потолок — $3"), "{dry}");
+    assert!(!s.root.join("retroed").exists(), "{dry}");
+
+    let said = text(&s.run(&["retro"]));
+    assert!(said.contains("1. [проверка, сильная] Сеть") && said.contains("свидетели: shop-1"), "{said}");
+    assert!(!said.contains("Пустой"), "без свидетеля предложения нет: {said}");
+    assert!(fs::read_to_string(s.root.join("retro-args")).unwrap().contains("--max-budget-usd\n3\n"));
+    assert_eq!(written(), "", "без выбора человека ничего не заводится");
+
+    let taken = text(&s.run(&["retro", "--take", "1"]));
+    assert!(taken.contains("отложенная задача"), "{taken}");
+    assert!(written().contains("retro: check сеть.sh"), "{}", written());
+    assert!(!s.run(&["retro", "--take", "2"]).status.success());
+
+    // Разобранное не повторяется: ни случившееся до прошлого разбора, ни предложенное.
+    assert!(text(&s.run(&["retro"])).contains("разбирать нечего"));
+    board.tell(Timestamp::now(), Some("shop-1"), &why).unwrap();
+    let again = text(&s.run(&["retro"]));
+    assert!(again.contains("ничего нового"), "{again}");
+
+    let refused = s.run(&["retro", "shop-404"]);
+    assert!(!refused.status.success() && text(&refused).contains("нет задачи shop-404"), "{}", text(&refused));
+}

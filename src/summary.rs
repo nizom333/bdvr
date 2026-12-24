@@ -176,6 +176,8 @@ struct Task {
     purposes: Option<BTreeMap<Purpose, u64>>,
     /// Первый запуск задачи (без сессий-помощников).
     started: Timestamp,
+    /// Последнее слияние.
+    merged: Timestamp,
     /// Токены на возвраты и все токены разобранных сессий; `None` — не все сессии разобраны.
     back: Option<(u64, u64)>,
 }
@@ -268,6 +270,39 @@ pub fn typical(board: &Board) -> Result<Vec<Typical>> {
         Some(Typical { level, secs: (quarter(1), quarter(3)), tokens })
     };
     Ok([Level::Simple, Level::Medium, Level::Hard].into_iter().filter_map(typical).collect())
+}
+
+/// Задача вдвое дороже обычной своей сложности.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dear {
+    pub issue: String,
+    pub level: Level,
+    pub merged: Timestamp,
+    pub tokens: u64,
+    /// Медиана токенов задач этой сложности.
+    pub median: u64,
+}
+
+/// Влитые задачи дороже похожих. Сравнивать есть с чем, только когда задач одной сложности с журналом
+/// не меньше `ENOUGH`.
+pub fn dear(board: &Board) -> Result<Vec<Dear>> {
+    let tasks = merged(board)?;
+    let mut all = Vec::new();
+    for level in [Level::Simple, Level::Medium, Level::Hard] {
+        let own: Vec<&Task> = tasks.iter().filter(|t| t.level == Some(level) && t.tokens > 0).collect();
+        let Some(median) = Spread::of(own.iter().map(|t| t.tokens).collect()).map(|s| s.median) else { continue };
+        if own.len() < ENOUGH {
+            continue;
+        }
+        all.extend(own.iter().filter(|t| t.tokens > 2 * median).map(|t| Dear {
+            issue: t.issue.clone(),
+            level,
+            merged: t.merged,
+            tokens: t.tokens,
+            median,
+        }));
+    }
+    Ok(all)
 }
 
 /// Строки сводки: простые, средние и сложные есть всегда, задачи без оценки — только если нашлись.
@@ -442,6 +477,7 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event], flaky: &BTre
             .collect()
     });
     Ok(Some(Task {
+        merged,
         purposes,
         level: board.note::<Option<Level>>(&rate::level_note(issue))?.flatten(),
         issue: issue.to_owned(),

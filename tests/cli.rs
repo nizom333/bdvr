@@ -3555,3 +3555,21 @@ fn a_started_queue_keeps_its_store() {
     s.run(&["list"]);
     assert!(s.root.join("bd-called").exists(), "без очереди задачи берутся по настройке");
 }
+
+#[test]
+fn a_merged_spec_runs_the_retro_when_turned_on() {
+    let s = Stand::new("retro-due");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#,
+    );
+    s.file("comments.json", r#"[{"issue_id":"shop-6","text":"PROBLEM: нет сети"}]"#);
+    assert!(s.run(&["config", "set", "retro.every", "1"]).status.success());
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    let said = text(&out);
+    assert!(out.status.success() && said.contains("уроки: одна сессия sonnet"), "{said}");
+    assert!(fs::read_to_string(s.root.join("retro-prompt")).unwrap().contains("- shop-6: нет сети"), "{said}");
+}

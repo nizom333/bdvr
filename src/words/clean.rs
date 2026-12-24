@@ -2,6 +2,9 @@ use std::path::Path;
 
 use crate::arch::Item;
 use crate::dolt::Lost;
+use crate::rate::Level;
+use crate::retro::{self, Evidence, Sign, Strength};
+use crate::summary::Dear;
 use crate::tasks::said;
 use crate::tidy::{Defect, Kind, Spot};
 
@@ -140,6 +143,112 @@ pub fn arch_every(n: u32) -> String {
         1 => "очередь будет предлагать проверку архитектуры после каждой влитой спецификации".into(),
         n => format!("очередь будет предлагать проверку архитектуры после каждых {n} влитых спецификаций"),
     }
+}
+
+/// Что будет запущено: называется до запуска.
+pub fn retro_cost() -> String {
+    format!(
+        "уроки: одна сессия {}, только читает; потолок — ${} по прайсу API",
+        crate::retro::MODEL,
+        crate::retro::BUDGET
+    )
+}
+
+pub const RETRO_EMPTY: &str = "разбирать нечего: трудностей за это время не записано";
+pub const RETRO_NONE: &str = "уроки ничего нового не предложили";
+pub const RETRO_HOW: &str =
+    "Взять предложение в задачу: bdvr retro --take <номер>. Правила и настройки сама команда не меняет";
+pub const RETRO_NO_READY: &str = "сессия замолчала без READY, и очередь вернула её к работе";
+
+pub fn retro_reread(what: &str, times: u32) -> String {
+    format!("прочитано повторно ({times} раз сверх первого): {what}")
+}
+
+pub fn retro_long(what: &str, chars: usize) -> String {
+    format!("ответ в {} тыс. знаков: {what}", chars / 1000)
+}
+
+pub fn retro_dear(d: &Dear) -> String {
+    let level = match d.level {
+        Level::Simple => "простых",
+        Level::Medium => "средних",
+        Level::Hard => "сложных",
+    };
+    format!("{} токенов, а медиана {level} задач — {}", d.tokens, d.median)
+}
+
+/// Свидетельства по разделам: это печатает --dry-run и читает модель.
+pub fn retro_list(evidence: &[Evidence]) -> String {
+    let mut out = Vec::new();
+    let mut last = None;
+    for e in evidence {
+        if last != Some(e.sign) {
+            last = Some(e.sign);
+            out.push(format!(
+                "{}:",
+                match e.sign {
+                    Sign::Problem => "Комментарии PROBLEM",
+                    Sign::Returned => "Возвраты",
+                    Sign::Check => "Упавшие проверки",
+                    Sign::Flaky => "Нестабильные проверки",
+                    Sign::Reread => "Повторное чтение",
+                    Sign::Long => "Ответы длиннее 10 тыс. знаков",
+                    Sign::Dear => "Задачи дороже похожих",
+                }
+            ));
+        }
+        out.push(format!("- {}: {}", e.task, e.text));
+    }
+    out.join("\n")
+}
+
+fn retro_kind(kind: retro::Kind) -> &'static str {
+    use retro::Kind;
+    match kind {
+        Kind::Check => "проверка",
+        Kind::Rule => "правило",
+        Kind::Navigation => "навигация",
+        Kind::Tool => "инструмент",
+        Kind::Access => "доступ",
+    }
+}
+
+fn retro_strength(strength: Strength) -> &'static str {
+    match strength {
+        Strength::Strong => "сильная",
+        Strength::Medium => "средняя",
+        Strength::Weak => "слабая",
+    }
+}
+
+/// Предложение, как его читает человек.
+pub fn retro_item(number: usize, item: &retro::Item) -> String {
+    format!(
+        "{number}. [{}, {}] {}\n   что сделать: {}\n   где: {}\n   свидетели: {}",
+        retro_kind(item.kind),
+        retro_strength(item.strength),
+        item.title,
+        item.change,
+        item.place,
+        item.witnesses.join(", ")
+    )
+}
+
+/// Описание задачи из предложения.
+pub fn retro_task(item: &retro::Item) -> String {
+    format!(
+        "Предложение bdvr retro ({}).\n\n## Что сделать\n\n{}\n\n## Где\n\n{}\n\n## Свидетели\n\n{}\n",
+        retro_kind(item.kind),
+        item.change,
+        item.place,
+        item.witnesses.join(", ")
+    )
+}
+
+/// Ответ на `bdvr retro --take`.
+pub fn retro_taken(id: &str) -> String {
+    let undefer = said("bd undefer", "bdvr task undefer");
+    format!("заведена отложенная задача {id}. Отдать очереди: {undefer} {id}")
 }
 
 pub(super) fn space(bytes: u64) -> String {

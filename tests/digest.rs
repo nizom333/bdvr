@@ -8,9 +8,11 @@ use bdvr::digest::{self, Landed, Look, State};
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
+use bdvr::rate::{self, Level};
 use bdvr::revert::{self, Span};
 use bdvr::review::Place;
-use bdvr::{rate, words};
+use bdvr::spans::{self, Mark, Phase};
+use bdvr::{summary, words};
 use jiff::{Timestamp, ZonedDateTime};
 use tempfile::TempDir;
 
@@ -183,4 +185,72 @@ fn the_start_is_local_time() {
     for bad in ["вчера", "2026-12-23", "", "26-12-20", "226-12-20", "26-12-20 12:00"] {
         assert!(since(Some(bad)).is_err(), "{bad}");
     }
+}
+
+fn mark(board: &Board, issue: &str, marks: &[(&str, Phase)]) {
+    let marks: Vec<Mark> = marks.iter().map(|&(at, phase)| Mark { at: t(at), phase }).collect();
+    board.put(&spans::note(issue), &marks).unwrap();
+}
+
+#[test]
+fn a_finished_queue_leaves_its_result_on_the_board() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    assert_eq!(digest::past(&board), None, "очереди ни разу не было");
+
+    let mut q = Queue::new(Target::Epic("shop-pay".into()), t(EVENING));
+    q.done = vec!["shop-1".into(), "shop-2".into()];
+    digest::titled(&board, "shop-pay", "Оплата").unwrap();
+    done(&board, "shop-0", "До очереди", "2026-12-21T10:00:00Z", "2026-12-21T11:00:00Z", 900);
+    done(&board, "shop-1", "Схема", "2026-12-21T20:00:00Z", "2026-12-21T20:30:00Z", 5_000);
+    mark(&board, "shop-1", &[("2026-12-21T20:20:00Z", Phase::Checks), ("2026-12-21T20:30:00Z", Phase::Closed)]);
+    board
+        .tell(
+            t("2026-12-21T21:00:00Z"),
+            Some("shop-2"),
+            &format!("{}не прошла проверка проекта: cargo test", words::RETURNED),
+        )
+        .unwrap();
+    done(&board, "shop-2", "Вход", "2026-12-21T20:40:00Z", "2026-12-21T21:10:00Z", 7_000);
+    mark(&board, "shop-2", &[("2026-12-21T21:00:00Z", Phase::Human), ("2026-12-21T21:10:00Z", Phase::Closed)]);
+    let range = ("a".repeat(40), "c".repeat(40));
+    let at = t("2026-12-21T22:00:00Z");
+    let places = vec![Place { place: "src/pay.rs".into(), why: "деньги".into() }];
+    digest::look(&board, Look { at, name: "shop-pay".into(), places, range: range.clone() }).unwrap();
+    digest::landed(&board, Landed { at, name: "shop-pay".into(), base: "develop".into(), range }).unwrap();
+
+    digest::finished(&board, &q, Some("bdvr-shop-pay".into()), t(MORNING)).unwrap();
+    board.clear().unwrap();
+    let past = digest::past(&board).unwrap();
+    assert_eq!((past.name.as_str(), past.title.as_str()), ("shop-pay", "Оплата"));
+    assert_eq!((past.tasks, past.first_try, past.tokens), (2, 1, 12_000));
+    assert_eq!(past.steps, [(Phase::Works, 2400), (Phase::Checks, 600), (Phase::Human, 600)]);
+    assert_eq!(past.into.as_deref(), Some("develop"));
+    assert_eq!(past.read.len(), 1);
+    assert_eq!(
+        (past.read[0].files.as_slice(), past.read[0].why.as_str()),
+        (["src/pay.rs".to_owned()].as_slice(), "деньги")
+    );
+
+    // Следующая очередь не запустила ничего: прежний итог уже не о ней.
+    digest::finished(&board, &Queue::new(Target::Project, t(MORNING)), None, t(MORNING)).unwrap();
+    assert_eq!(digest::past(&board), None);
+    board.put("past", &"мусор").unwrap();
+    assert_eq!(digest::past(&board), None, "испорченная запись не мешает");
+}
+
+#[test]
+fn like_tasks_are_counted_from_five() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    for n in 1..=5 {
+        assert!(summary::typical(&board).unwrap().is_empty(), "похожих меньше пяти");
+        let id = format!("shop-{n}");
+        let to = format!("2026-12-21T10:{:02}:00Z", n * 10);
+        board.put(&rate::level_note(&id), &Some(Level::Medium)).unwrap();
+        done(&board, &id, "Задача", "2026-12-21T10:00:00Z", &to, n * 1_000);
+    }
+    let like = summary::typical(&board).unwrap();
+    assert_eq!(like.len(), 1);
+    assert_eq!((like[0].level, like[0].secs, like[0].tokens), (Level::Medium, (1200, 2400), Some(3_000)));
 }

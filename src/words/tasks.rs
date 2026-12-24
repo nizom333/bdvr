@@ -1,3 +1,5 @@
+use crate::spans::Phase;
+use crate::summary::Typical;
 use jiff::SignedDuration;
 use std::path::Path;
 
@@ -873,4 +875,43 @@ pub fn oversized(n: usize) -> String {
 pub fn oversized_list(tasks: &[(&str, usize)]) -> String {
     let list: Vec<_> = tasks.iter().map(|(id, n)| format!("{id} ({})", criteria(*n))).collect();
     format!("велики для одной сессии: {}. Поделить: bdvr split <ID> --dry-run", list.join(", "))
+}
+
+pub const PAST_QUEUE: &str = "Итог очереди";
+pub const WHOLE_PROJECT: &str = "Весь проект";
+pub const PAST_STEPS: &str = "Время по шагам";
+pub const PAST_READ: &str = "Прочтите сами";
+
+pub fn past_tasks(tasks: usize, first_try: usize) -> String {
+    format!("Задач сделано: {tasks}, с первого раза: {first_try}")
+}
+
+pub fn past_tokens(tokens: u64) -> String {
+    format!("Токены: {}", super::tokens(tokens))
+}
+
+pub fn past_into(branch: &str) -> String {
+    format!("Влито в {branch}")
+}
+
+pub fn past_step(phase: Phase, secs: u64) -> String {
+    let name = match phase {
+        Phase::Works => "работа агента",
+        Phase::Checks => "проверки и слияние",
+        Phase::Limit => "ожидание лимита или очереди",
+        Phase::Human => "ожидание вас",
+        Phase::Silent => "молчание агента",
+        Phase::Closed => "закрыта",
+    };
+    format!("{name}: {}", seconds(secs))
+}
+
+pub fn typical(like: &Typical) -> String {
+    let (low, high) = like.secs;
+    let tokens = like.tokens.map(|n| format!(", медиана {} токенов", super::tokens(n))).unwrap_or_default();
+    format!("Похожие по сложности шли от {} до {}{tokens}", seconds(low), seconds(high))
+}
+
+fn seconds(secs: u64) -> String {
+    super::lasted(SignedDuration::from_secs(i64::try_from(secs).unwrap_or(i64::MAX)))
 }

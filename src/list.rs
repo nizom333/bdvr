@@ -131,6 +131,8 @@ pub struct Counts {
 /// Строка списка; `under` — ID шапки, под которой она стоит.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
+    /// Итог прошлой очереди: его ставит первым экран.
+    Past,
     /// Раздел вида по состоянию. `why` — причина, одна на все его задачи: в их строках её нет.
     Part {
         mark: Mark,
@@ -175,6 +177,7 @@ impl Row {
     /// Чем строка отличается от других: свой ID и шапка, под которой она стоит.
     pub fn key(&self) -> (&str, &str) {
         match self {
+            Self::Past => ("past:", "past:"),
             Self::Part { mark, .. } => (mark.id(), mark.id()),
             Self::Spec { id, .. } => (id, id),
             Self::Task { under, id, .. } => (id, under),

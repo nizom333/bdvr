@@ -19,6 +19,7 @@ use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, 
 
 use crate::board::{Delay, Event, Reason, Run};
 use crate::claude::Agent;
+use crate::digest::Past;
 use crate::engine::{Parked, Pause, Queue, State, Why};
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::group;
@@ -34,6 +35,7 @@ use crate::rate::{self, Level};
 use crate::report::Report;
 use crate::settings::{self, Layer, Value};
 use crate::spans::{self, Sleep};
+use crate::summary::Typical;
 use crate::theme::{self, BAD, HEAD, INK, OK, PALE, PAPER, WARN, WORK};
 use crate::words;
 
@@ -98,6 +100,10 @@ pub struct Shot {
     pub checks: HashMap<String, usize>,
     /// Последний отчёт каждой задачи очереди.
     pub reports: HashMap<String, Report>,
+    /// Итог последней очереди с доски.
+    pub past: Option<Past>,
+    /// Сколько обычно стоят влитые задачи каждой сложности.
+    pub typical: Vec<Typical>,
     /// Комментарии задачи, выбранной в списке.
     pub comments: Option<(String, Vec<String>)>,
     /// Какую задачу смотрят в списке: её комментарии и читать.
@@ -287,7 +293,12 @@ impl Shot {
     fn list(&self, view: &Fold) -> Vec<list::Row> {
         let Some(forest) = &self.forest else { return Vec::new() };
         let known = self.known();
-        list::rows(forest, known.queue, known.agents, view, |id, mark, said| known.closer(id, mark, said))
+        let mut rows =
+            list::rows(forest, known.queue, known.agents, view, |id, mark, said| known.closer(id, mark, said));
+        if self.queue.is_none() && self.past.is_some() && !view.filtering() {
+            rows.insert(0, list::Row::Past);
+        }
+        rows
     }
 
     fn sign(&self, id: &str) -> Span<'static> {
@@ -415,6 +426,7 @@ impl Ui {
         let at = rows.iter().position(|r| same(r) && r.key().1 == self.under);
         at.or_else(|| rows.iter().position(same))
             .or_else(|| rows.iter().position(|r| matches!(r, list::Row::Task { mark: Mark::Yours, .. })))
+            .or_else(|| rows.iter().position(|r| *r == list::Row::Past))
             .or_else(|| rows.iter().position(|r| matches!(r, list::Row::Task { .. })))
             .or((!rows.is_empty()).then_some(0))
     }
@@ -1245,6 +1257,7 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
             chosen = Some(items.len());
         }
         let line = match row {
+            list::Row::Past => Line::from(words::PAST_QUEUE.bold()),
             list::Row::Part { mark, count, open, why } => part_line(*mark, *count, *open, why, room),
             list::Row::Spec { id, title, open, counts } => {
                 spec_line(title, *open, *counts, ui.marked.contains(id), room)
@@ -1290,6 +1303,9 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
         let filtered = ui.view.ready || !ui.view.find.is_empty();
         return draw_empty(f, area, if filtered { "Ничего не найдено." } else { "Открытых задач нет." });
     };
+    if *row == list::Row::Past {
+        return draw_past(f, area, shot, ui);
+    }
     // У «сделано» и «ещё» своей карточки нет: видна их шапка.
     let id = match row {
         list::Row::Task { id, .. } if shot.led(id) => return draw_task(f, area, shot, id, ui),
@@ -1368,6 +1384,48 @@ fn labels(is: &Issue) -> Vec<String> {
     out
 }
 
+/// Карточка «Итог очереди».
+fn draw_past(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui) {
+    let Some(past) = &shot.past else { return };
+    let block = frame().title(format!(" {} ", words::PAST_QUEUE));
+    let inside = block.inner(area);
+    f.render_widget(block, area);
+    let width = usize::from(inside.width.min(READABLE));
+    let folded = |text: &str, indent: usize| {
+        let lines = wrap(&clean(text), width.saturating_sub(indent));
+        lines.into_iter().map(move |l| Line::from(format!("{}{l}", " ".repeat(indent)))).collect::<Vec<_>>()
+    };
+    // Эпик, чьё название не успели записать, называют по списку задач.
+    let title = if past.title.is_empty() { shot.title(&past.name) } else { &past.title };
+    let name = match (title, past.name.as_str()) {
+        ("", "") => words::WHOLE_PROJECT,
+        ("", name) => name,
+        (title, _) => title,
+    };
+    let mut out: Vec<Line> = folded(name, 0).into_iter().map(Line::bold).collect();
+    out.extend(folded(&words::past_tasks(past.tasks, past.first_try), 0));
+    out.extend(folded(&words::past_tokens(past.tokens), 0));
+    if let Some(into) = &past.into {
+        out.extend(folded(&words::past_into(into), 0));
+    }
+    if !past.steps.is_empty() {
+        out.extend([Line::default(), Line::from(words::PAST_STEPS.bold())]);
+        for &(phase, secs) in &past.steps {
+            out.extend(folded(&words::past_step(phase, secs), 2));
+        }
+    }
+    if !past.read.is_empty() {
+        out.extend([Line::default(), Line::from(words::PAST_READ.bold())]);
+        for read in &past.read {
+            let places = if read.files.is_empty() { read.issue.clone() } else { read.files.join(", ") };
+            out.extend(folded(&places, 2));
+            out.extend(folded(&read.why, 4).into_iter().map(Line::dim));
+        }
+    }
+    ui.back = ui.back.min((out.len() as u16).saturating_sub(inside.height));
+    f.render_widget(Paragraph::new(out).scroll((ui.back, 0)), inside);
+}
+
 /// Название целиком: в списке оно могло не поместиться.
 fn whole_title(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
     let title = shot.issue(id).map_or("", list::own_title);
@@ -1426,6 +1484,10 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
             rate::Asked { model: how.model.as_deref(), effort: how.effort.as_deref(), advisor: how.advisor.as_deref() };
         let plan = words::plan_line(how.picks.plan(asked, Level::of(is)));
         out.extend(folded(plan).into_iter().map(|l| Line::from(l).dim()));
+        let ready = forest.hold(id).is_none() && !shot.queue.as_ref().is_some_and(|q| q.dropped.contains(id));
+        if let Some(like) = shot.typical.iter().find(|t| Some(t.level) == Level::of(is)).filter(|_| ready) {
+            out.extend(folded(words::typical(like)).into_iter().map(|l| Line::from(l).dim()));
+        }
     }
     let mut facts = Vec::new();
     if let Some(&n) = shot.checks.get(id).filter(|n| **n > 0) {

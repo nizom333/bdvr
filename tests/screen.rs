@@ -2,6 +2,7 @@
 
 use bdvr::board::{Delay, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
+use bdvr::digest::{Past, Read};
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
@@ -11,8 +12,11 @@ use bdvr::machine::Strain;
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::prefs::saved;
+use bdvr::rate::Level;
 use bdvr::screen::{Action, Shot, Tab, Ui, draw};
 use bdvr::settings::{Layer, Origin, TABLE, Value, find, layer};
+use bdvr::spans::Phase;
+use bdvr::summary::Typical;
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
@@ -1781,4 +1785,77 @@ fn the_last_thing_an_agent_said_is_a_second_line_under_its_task_on_a_tall_screen
     shot.journals.entry("sa".into()).or_default().read(dir.path(), "sa");
     let tall = list(&shot, 30);
     assert!(tall.contains("Проверяет оплату") && !tall.contains("Пишу") && !tall.contains("secret"), "{tall}");
+}
+
+fn past() -> Past {
+    Past {
+        name: "shop-pay".into(),
+        title: "Оплата по частям".into(),
+        tasks: 5,
+        first_try: 4,
+        steps: vec![(Phase::Works, 2520), (Phase::Checks, 600)],
+        tokens: 4_200_000,
+        into: Some("develop".into()),
+        read: vec![Read {
+            issue: "shop-pay".into(),
+            title: String::new(),
+            why: "здесь считают деньги".into(),
+            files: vec!["src/pay.rs".into()],
+            command: String::new(),
+        }],
+    }
+}
+
+#[test]
+fn the_past_queue_opens_the_list() {
+    let shot = Shot { queue: None, running: false, past: Some(past()), ..shot() };
+    let (list, card) = halves(&seen(&shot, &mut on("past:")));
+    let first = list.lines().nth(1).unwrap();
+    assert!(first.contains("Итог очереди"), "{list}");
+    for said in [
+        "Оплата по частям",
+        "Задач сделано: 5, с первого раза: 4",
+        "Токены: 4,2 млн",
+        "Влито в develop",
+        "Время по шагам",
+        "работа агента: 42 мин",
+        "проверки и слияние: 10 мин",
+        "Прочтите сами",
+        "src/pay.rs",
+        "здесь считают деньги",
+    ] {
+        assert!(card.contains(said), "нет «{said}»: {card}");
+    }
+    // Нечего читать — нет и строки; в узком окне ничего не падает.
+    let quiet = Shot { past: Some(Past { read: Vec::new(), ..past() }), queue: None, ..self::shot() };
+    let text = seen(&quiet, &mut on("past:"));
+    assert!(text.contains("Итог очереди") && !text.contains("Прочтите сами"), "{text}");
+    for (w, h) in [(1, 1), (10, 4), (40, 10), (80, 24)] {
+        seen_at(&shot, &mut on("past:"), w, h);
+    }
+}
+
+#[test]
+fn the_past_queue_gives_way_to_the_next_one() {
+    let with = Shot { past: Some(past()), ..shot() };
+    assert!(!seen(&with, &mut Ui::default()).contains("Итог очереди"), "очередь идёт");
+    let never = Shot { queue: None, running: false, ..shot() };
+    assert!(!seen(&never, &mut Ui::default()).contains("Итог очереди"), "очереди не было");
+    let found = Shot { queue: None, past: Some(past()), ..shot() };
+    let mut ui = Ui::default();
+    ui.view.find = "Задача".into();
+    assert!(!seen(&found, &mut ui).contains("Итог очереди"), "поиск ищет задачи");
+}
+
+#[test]
+fn a_ready_task_says_how_long_the_like_ones_took() {
+    let task = |id: &str, level: &str| json!({"id": id, "title": "Чат", "status": "open", "labels": [format!("complexity:{level}")], "created_at": t(0)});
+    let shot = Shot {
+        forest: of(json!([task("shop-1", "medium"), task("shop-2", "hard")])),
+        typical: vec![Typical { level: Level::Medium, secs: (720, 1800), tokens: Some(1_200_000) }],
+        ..Shot::default()
+    };
+    let said = card(&shot, "shop-1");
+    assert!(said.contains("Похожие по сложности шли от 12 мин до 30 мин, медиана 1,2 млн токенов"), "{said}");
+    assert!(!card(&shot, "shop-2").contains("Похожие"), "о сложных записей мало");
 }

@@ -60,6 +60,7 @@ fn seen(forest: &Forest, queue: Option<&Queue>, agents: &[Agent], fold: &Fold) -
     list::rows(forest, queue, agents, fold, |_, _, _| None)
         .iter()
         .map(|row| match row {
+            Row::Past => unreachable!("итог ставит экран, а не list"),
             Row::Part { mark: of, count, open, why } if why.is_empty() => {
                 format!("{} {} {count}", mark(*open), words::part(*of))
             }

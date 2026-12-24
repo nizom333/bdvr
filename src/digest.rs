@@ -1,6 +1,8 @@
 //! Сводка за ночь: что влито, что застряло, сколько ушло токенов и какой код прочесть человеку.
 //! Всё берётся с доски, и не из очереди, где можно: после «всё сделано» доска её забывает.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, bail};
 use jiff::civil::{Date, DateTime, Time};
 use jiff::{Timestamp, ZonedDateTime};
@@ -9,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::board::{Board, Run};
 use crate::ending;
 use crate::engine::Queue;
+use crate::forest::Target;
 use crate::revert::{self, Span};
 use crate::review::Place;
+use crate::spans::{self, Phase, Sleep};
 use crate::work::Range;
 use crate::{rate, study, summary, words};
 
@@ -19,6 +23,9 @@ const LANDED: &str = "landed";
 
 /// Запись доски: что человека просили прочесть, от старого к новому.
 const LOOKS: &str = "looks";
+
+/// Запись доски: итог последней очереди, для экрана.
+const PAST: &str = "past";
 
 /// Сколько последних записей хранить: сводка смотрит на дни, а не на месяцы.
 const KEPT: usize = 100;
@@ -156,7 +163,7 @@ pub struct Cost {
     pub micros: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Read {
     pub issue: String,
     pub title: String,
@@ -164,6 +171,81 @@ pub struct Read {
     pub files: Vec<String>,
     /// Показывает изменения; запускать в папке проекта.
     pub command: String,
+}
+
+/// Чем кончилась очередь. Считается один раз, пока она ещё на доске.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Past {
+    /// ID эпика или имя группы; пусто — очередь по всему проекту.
+    pub name: String,
+    /// Пусто — название не записано.
+    pub title: String,
+    pub tasks: usize,
+    pub first_try: usize,
+    /// Секунды всех задач по тому, что с ними было; только ненулевые.
+    pub steps: Vec<(Phase, u64)>,
+    pub tokens: u64,
+    pub into: Option<String>,
+    pub read: Vec<Read>,
+}
+
+/// Записывает итог очереди `queue`; `into` — ветка, куда вливались её задачи. Очередь, что не
+/// запустила ни одной сессии, оставляет доску без итога: прежний устарел с её началом.
+pub fn finished(board: &Board, queue: &Queue, into: Option<String>, now: Timestamp) -> Result<()> {
+    let runs = board.runs(queue.started)?;
+    if queue.done.is_empty() && runs.is_empty() {
+        return board.put(PAST, &None::<Past>);
+    }
+    let all = collect(board, queue.started, now, false)?;
+    let name = match &queue.target {
+        Target::Epic(name) | Target::Group(name) => name.clone(),
+        Target::Project => String::new(),
+    };
+    let title = match &queue.target {
+        Target::Epic(id) => title(board, id)?,
+        _ => name.clone(),
+    };
+    // Влитое в основную ветку важнее общей: задачи в ней не остались.
+    let landed = all.landed.iter().find(|l| l.name == name).map(|l| l.base.clone());
+    let past = Past {
+        tasks: queue.done.len(),
+        first_try: summary::first_try(board, &queue.done)?,
+        steps: steps(board, &runs, now)?,
+        tokens: all.spent.tokens,
+        into: landed.or(into).filter(|_| !queue.done.is_empty()),
+        read: all.read,
+        name,
+        title,
+    };
+    board.put(PAST, &Some(past))
+}
+
+/// Итог последней очереди. Нет его или он не читается — экрану просто нечего показать.
+pub fn past(board: &Board) -> Option<Past> {
+    board.note::<Option<Past>>(PAST).ok().flatten().flatten()
+}
+
+fn steps(board: &Board, runs: &[Run], now: Timestamp) -> Result<Vec<(Phase, u64)>> {
+    let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
+    let mut from = BTreeMap::new();
+    for r in runs.iter().filter(|r| !r.side()) {
+        let first = from.entry(&r.issue).or_insert(r.started);
+        *first = r.started.min(*first);
+    }
+    let mut all = [Phase::Works, Phase::Checks, Phase::Limit, Phase::Human, Phase::Silent].map(|p| (p, 0));
+    for (issue, from) in from {
+        let marks: Vec<spans::Mark> = board.note(&spans::note(issue))?.unwrap_or_default();
+        // Без отметок всё время до сих пор сошло бы за работу агента.
+        if marks.is_empty() {
+            continue;
+        }
+        let split = spans::split(&marks, &sleeps, from, now);
+        let times = [split.works, split.checks, split.limit, split.human, split.silent];
+        for (sum, time) in all.iter_mut().zip(times) {
+            sum.1 += u64::try_from(time.as_secs()).unwrap_or_default();
+        }
+    }
+    Ok(all.into_iter().filter(|(_, secs)| *secs > 0).collect())
 }
 
 /// Дата строго ГГГГ-ММ-ДД: `%Y` у jiff берёт и одну–три цифры, и `26-12-24` стал бы 26 годом.

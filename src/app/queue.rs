@@ -333,12 +333,12 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
     Ok(match outcome {
         Outcome::Finished => {
             world.say(None, words::ALL_DONE);
-            world.board.clear()?;
+            forget_queue(&world.board, engine.queue())?;
             ExitCode::SUCCESS
         }
         Outcome::Stopped => {
             world.wind_down();
-            world.board.clear()?;
+            forget_queue(&world.board, engine.queue())?;
             ExitCode::SUCCESS
         }
         Outcome::Paused => {
@@ -840,12 +840,8 @@ pub(crate) struct Real {
 
 impl Real {
     pub(crate) fn new(project: &Path, home: &Path, board: Board, how: &How, target: &Target) -> Result<Self> {
-        let into = match (how.no_branch, &how.branch, target) {
-            (true, ..) => None,
-            (_, Some(b), _) => Some(b.clone()),
-            (_, _, Target::Epic(name) | Target::Group(name)) => Some(rules::integration_branch(name)),
-            (_, _, Target::Project) => bail!("для всех задач проекта назовите ветку: --branch ИМЯ или --no-branch"),
-        };
+        let into = into_branch(how, target);
+        ensure!(into.is_some() || how.no_branch, "для всех задач проекта назовите ветку: --branch ИМЯ или --no-branch");
         // Без `queue.land_groups` ветка группы остаётся человеку.
         let base = match (&how.base, target) {
             (_, Target::Project) => None,
@@ -2353,6 +2349,26 @@ pub(crate) fn retry(root: &Path, project: &Path, issue: &str, checks: bool) -> R
     Ok(())
 }
 
+/// Очереди конец: сначала итог для экрана, потом доска её забывает.
+fn forget_queue(board: &Board, queue: &Queue) -> Result<()> {
+    let into = into_branch(&board.note::<How>(how::KEY)?.unwrap_or_default(), &queue.target);
+    // Без итога экран обойдётся, а незабытая очередь мешала бы следующей.
+    if let Err(e) = digest::finished(board, queue, into, Timestamp::now()) {
+        eprintln!("итог очереди не записан: {e:#}");
+    }
+    board.clear()
+}
+
+/// Общая ветка очереди; `None` — веток нет или она не названа.
+fn into_branch(how: &How, target: &Target) -> Option<String> {
+    match (how.no_branch, &how.branch, target) {
+        (true, ..) => None,
+        (_, Some(branch), _) => Some(branch.clone()),
+        (_, _, Target::Epic(name) | Target::Group(name)) => Some(rules::integration_branch(name)),
+        (_, _, Target::Project) => None,
+    }
+}
+
 pub(crate) fn stop(root: &Path, project: &Path) -> Result<ExitCode> {
     let board = Board::open(root, project)?;
     if board.running() {
@@ -2370,7 +2386,10 @@ pub(crate) fn stop(root: &Path, project: &Path) -> Result<ExitCode> {
         }
     }
     let _lock = board.lock()?;
-    board.clear()?;
+    match board.queue()? {
+        Some(queue) => forget_queue(&board, &queue)?,
+        None => board.clear()?,
+    }
     println!("очередь забыта");
 
     Ok(ExitCode::SUCCESS)

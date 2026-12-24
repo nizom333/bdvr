@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bdvr::board::Board;
+use bdvr::digest;
 use bdvr::engine::Queue;
 use bdvr::forest::Target;
 use bdvr::spans::{Mark, Phase};
@@ -55,6 +56,7 @@ fn the_time_a_task_stayed_closed_is_not_counted() {
     assert!(status.contains("shop-1: в работе") && !status.contains("168 ч") && !status.contains("7 д"), "{status}");
 
     assert_eq!(s.run(&["stop"]).status.code(), Some(0));
+    assert_eq!(digest::past(&board).map(|p| p.tasks), Some(0), "забытая без ведущего тоже оставляет итог");
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let log = text(&s.run(&["log"]));
@@ -2748,6 +2750,11 @@ fn wait_is_silent_until_the_queue_ends_and_tells_the_time_it_ran_out() {
     let done = s.run(&["wait"]);
     assert_eq!((done.status.code(), text(&done).as_str()), (Some(0), "всё сделано\n"));
     assert!(queue.wait().unwrap().success());
+    // Доска очередь забыла, а итог для экрана остался.
+    let project = s.root.join("project").canonicalize().unwrap();
+    let past = digest::past(&Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap()).unwrap();
+    assert_eq!((past.name.as_str(), past.tasks, past.first_try), ("rel", 2, 2), "{past:?}");
+    assert!(past.into.as_deref() == Some("rel-integration") && past.tokens > 0, "{past:?}");
 }
 
 #[test]

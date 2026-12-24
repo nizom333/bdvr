@@ -216,6 +216,44 @@ fn merged(board: &Board) -> Result<Vec<Task>> {
     Ok(tasks)
 }
 
+/// Сколько из этих задач влиты без единого возврата от очереди.
+pub fn first_try(board: &Board, issues: &[String]) -> Result<usize> {
+    Ok(merged(board)?.iter().filter(|t| t.first_try() && issues.contains(&t.issue)).count())
+}
+
+/// Сколько обычно стоят задачи одной сложности: от четверти до трёх четвертей по времени и медиана токенов.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Typical {
+    pub level: Level,
+    pub secs: (u64, u64),
+    /// `None` — ни у одной нет журнала.
+    pub tokens: Option<u64>,
+}
+
+/// Меньше стольких влитых задач одной сложности — разброс ничего не говорит.
+const ENOUGH: usize = 5;
+
+pub fn typical(board: &Board) -> Result<Vec<Typical>> {
+    let tasks = merged(board)?;
+    let typical = |level| {
+        let own: Vec<&Task> = tasks.iter().filter(|t| t.level == Some(level) && t.time > 0).collect();
+        if own.len() < ENOUGH {
+            return None;
+        }
+        let mut times: Vec<u64> = own.iter().map(|t| t.time).collect();
+        times.sort_unstable();
+        // Между соседними значениями — по доле расстояния.
+        let quarter = |n: usize| {
+            let at = (times.len() - 1) * n;
+            let (low, high) = (times[at / 4], times[at.div_ceil(4)]);
+            low + (high - low) * (at % 4) as u64 / 4
+        };
+        let tokens = Spread::of(own.iter().map(|t| t.tokens).filter(|n| *n > 0).collect()).map(|s| s.median);
+        Some(Typical { level, secs: (quarter(1), quarter(3)), tokens })
+    };
+    Ok([Level::Simple, Level::Medium, Level::Hard].into_iter().filter_map(typical).collect())
+}
+
 /// Строки сводки: простые, средние и сложные есть всегда, задачи без оценки — только если нашлись.
 pub fn by_level(board: &Board) -> Result<Vec<Row>> {
     let tasks = merged(board)?;

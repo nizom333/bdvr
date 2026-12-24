@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, ensure};
 use bdvr::board::{Board, Demand};
 use bdvr::claude::Claude;
+use bdvr::digest;
 use bdvr::forest::Forest;
 use bdvr::how;
 use bdvr::journal::Journal;
@@ -18,7 +19,7 @@ use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::settings::{self, Value};
 use bdvr::tab;
-use bdvr::{accept, bd, clip, config, proc, words, work};
+use bdvr::{accept, bd, clip, config, proc, summary, words, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
@@ -139,10 +140,18 @@ fn watch_world(shot: Shared, mut claude: Claude, tasks: Tasks) {
 fn watch_board(shot: Shared, board: Board, claude: Claude) {
     thread::spawn(move || {
         let mut journals = HashMap::new();
+        let mut counted = None::<Instant>;
         loop {
             let claude = queue_claude(&board, &claude.home, &claude.project);
             let read = read_board(&shot, &board, &claude, &mut journals);
             heard(&shot, "доска", read);
+            // Перебирает всю историю доски: чаще, чем задачи, незачем.
+            if counted.is_none_or(|at| at.elapsed() >= TASKS_EVERY) {
+                if let Some(typical) = heard(&shot, "доска", summary::typical(&board)) {
+                    see(&shot).typical = typical;
+                }
+                counted = Some(Instant::now());
+            }
             thread::sleep(BOARD_EVERY);
         }
     });
@@ -166,6 +175,7 @@ fn read_board(
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
     let sleeps = board.note(bdvr::spans::SLEEPS)?.unwrap_or_default();
+    let past = digest::past(board);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
     let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
     let mut reports = HashMap::new();
@@ -180,7 +190,7 @@ fn read_board(
     (s.outdated, s.delays, s.stood) = (outdated, delays, stood);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled) = (reports, settled);
-    s.sleeps = sleeps;
+    (s.sleeps, s.past) = (sleeps, past);
     (s.files, s.skipped) = (files, skipped);
     Ok(())
 }

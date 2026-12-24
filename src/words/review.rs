@@ -15,6 +15,13 @@ pub fn risky_task(issue: &str, title: &str) -> String {
     format!("{RISKY_TASK} {issue} «{title}»")
 }
 
+/// Вид находки: сделанное, о чём задача не просила.
+pub const BEYOND: &str = "сверх задачи";
+
+pub fn broken_rule(rule: &str) -> String {
+    format!("нарушено правило «{rule}»: ")
+}
+
 /// Что человеку прочитать самому, прежде чем работа уйдёт дальше.
 pub fn read_places(places: &[Place]) -> String {
     let lines: Vec<_> = places.iter().map(|p| format!("  {} — {}", p.place, p.why)).collect();
@@ -122,8 +129,9 @@ pub fn defects(findings: &[Finding], earlier: &[Vec<Finding>]) -> (String, Strin
 
 /// Описание отложенной задачи о давнем дефекте, который ревью нашло по дороге.
 pub fn old_defect(f: &Finding) -> String {
+    let rule = if f.rule.is_empty() { String::new() } else { broken_rule(&f.rule) };
     format!(
-        "{}\n\n{}\n\n{}\n\n## Acceptance criteria\n\n- [ ] Дефект исправлен вместе с тестом, который без исправления падает",
+        "{}\n\n{rule}{}\n\n{}\n\n## Acceptance criteria\n\n- [ ] Дефект исправлен вместе с тестом, который без исправления падает",
         f.place, f.what, f.example
     )
 }

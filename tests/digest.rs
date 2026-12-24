@@ -254,3 +254,22 @@ fn like_tasks_are_counted_from_five() {
     assert_eq!(like.len(), 1);
     assert_eq!((like[0].level, like[0].secs, like[0].tokens), (Level::Medium, (1200, 2400), Some(3_000)));
 }
+
+#[test]
+fn what_was_done_beyond_the_task_is_in_the_digest_and_keeps_the_risky_places() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let range = ("a".repeat(40), "c".repeat(40));
+    let one = |place: &str, why: &str| Look {
+        at: t(MORNING),
+        name: "shop-pay".into(),
+        places: vec![Place { place: place.into(), why: why.into() }],
+        range: range.clone(),
+    };
+    // Риск и лишнее в одном файле — разные сведения, и одно другого не стирает.
+    digest::beyond(&board, one("src/pay.rs:3", "сверх задачи: новый ключ")).unwrap();
+    digest::beyond(&board, one("src/pay.rs:9", "сверх задачи: письмо клиенту")).unwrap();
+    digest::look(&board, one("src/pay.rs:1", "деньги")).unwrap();
+    let why: Vec<_> = night(&board, false).read.into_iter().map(|r| r.why).collect();
+    assert_eq!(why, ["деньги", "сверх задачи: новый ключ", "сверх задачи: письмо клиенту"]);
+}

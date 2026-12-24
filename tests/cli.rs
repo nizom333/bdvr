@@ -2072,12 +2072,13 @@ fn a_bug_session_is_told_to_reproduce_first_and_the_dry_run_names_its_limit() {
     s.file("tasks.json", &task("bug"));
     let bug = dry(&[]);
     assert!(bug.contains("20 млн токенов на все её сессии (баг — 3 млн)"), "{bug}");
-    assert!(bug.contains("first write a test that fails") && bug.contains("`question`"), "{bug}");
-    assert!(dry(&["--prompt", "сделай {id}"]).contains("first write a test that fails"), "и чужой команде");
+    assert!(bug.contains("one command that fails on exactly this bug") && bug.contains("`question`"), "{bug}");
+    assert!(bug.contains("why the checks missed it"), "{bug}");
+    assert!(dry(&["--prompt", "сделай {id}"]).contains("fails on exactly this bug"), "и чужой команде");
     assert!(dry(&["--cap-tokens", "1"]).contains("(баг — 1 млн)"), "меньший из двух");
     s.file("tasks.json", &task("task"));
     let other = dry(&[]);
-    assert!(!other.contains("first write a test"), "{other}");
+    assert!(!other.contains("fails on exactly this bug"), "{other}");
 }
 
 #[test]

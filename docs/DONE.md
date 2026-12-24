@@ -232,6 +232,8 @@
   Проверено `tests/engine.rs` (решения, `stop` и `resume`, лимит), `tests/driver.rs`, `tests/journal.rs` и `tests/cli.rs` (`a_stronger_model_*`) настоящей программой; Claude в них поддельный.
 - [x] Замечания ревью о подъёме (bdvr-onz.2): подъём помнят и после `stop` (`src/board.rs`, `src/engine.rs`, `src/app/queue.rs`), а карточка и `run --dry-run` называют модель и усилие поднятой задачи (`src/screen.rs`, `src/rate.rs`). Проверено `tests/board.rs`, `engine`, `screen` и `tests/cli.rs` (`a_new_queue_after_stop_*`).
 - [x] Замечания ревью о подъёме (bdvr-onz.3): метка выше подъёма не понижается до него, а задачу, закрытую без очереди или влитую при остановке, начинают заново (`src/rate.rs`, `src/tasks.rs`, `src/engine.rs`, `src/app/queue.rs`, `src/screen.rs`, `src/ui.rs`). Проверено `rate`, тестами `engine`, `screen` и `tests/cli.rs` (`a_new_queue_after_stop_*`, `a_task_closed_and_reopened_*`).
+- [x] **Баг начинается с команды, которая его ловит** (bdvr-4wx.1, `src/rules-bug.md`, шаг Build в `skills/bdvr-implement`): правила для багов и тестов по одному взяты из mattpocock/skills (MIT, `NOTICE`); правило бага выросло с 218 до 924 знаков, скилл — с 3296 до 3288 (`wc -m`, 25.12.2026).
+  Проверено `tests/cli.rs` (`a_bug_session_is_told_to_reproduce_first_and_the_dry_run_names_its_limit`) и тестом длины в `src/rules.rs`; старт в токенах и работу на настоящем баге не замеряли.
 
 ## 3. Шаги делает supervisor
 
@@ -486,3 +488,4 @@
 - [x] Сессия агента открывается внутри экрана (bdvr-jh7.3, 25.12.2026, `src/screen/attached.rs`, `src/ui.rs`): справа от списка на месте карточки, уже 110 знаков — на весь экран, `ui.open: inside` по умолчанию.
   Проверено `tests/screen.rs` (в том числе снимки 140×40 и 90×34), `tests/pane.rs` и запуском в tmux на стенде с поддельным `claude`; с настоящим Claude Code не запускали.
 - [x] Замечания ревью к окошку сессии (bdvr-jh7.4, `src/screen/attached.rs`, `src/screen.rs`, `docs/screen.md`): `v` и другой вид у той же задачи не закрывают окошко, сравнивается только ID; низкое окно (меньше 10 строк) с вводом агенту рисует окошко на весь экран, а не `draw_tiny`. Проверено `tests/screen.rs`: два новых теста падали до правки, весь файл проходит (140).
+- [x] Ревью смотрит и на лишнее сверх задачи, и на правила проекта (bdvr-4wx.2, `src/review.md`, `src/review.rs`, `src/ending.rs`, `src/digest.rs`): у находки есть вид, `defect` и `rule` чинит очередь, `scope` показан в ленте, итоге и `bdvr digest` и работу не держит. Проверено `tests/finish.rs`, `tests/digest.rs`, `tests/tidy.rs` и тестом в `src/review.rs`; с настоящей моделью не запускали.

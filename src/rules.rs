@@ -107,6 +107,12 @@ mod tests {
     }
 
     #[test]
+    fn the_bug_rule_stays_short() {
+        let said = bug().chars().count();
+        assert!(said <= 1200, "{said}");
+    }
+
+    #[test]
     fn branch_name_is_safe_for_git() {
         assert_eq!(integration_branch("shop/pay v2..x"), "shop-pay-v2-x-integration");
     }

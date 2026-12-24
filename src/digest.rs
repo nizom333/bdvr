@@ -24,6 +24,10 @@ const LANDED: &str = "landed";
 /// Запись доски: что человека просили прочесть, от старого к новому.
 const LOOKS: &str = "looks";
 
+/// Запись доски: где сделано сверх задачи. Отдельно от `LOOKS`: просьба о рискованных местах
+/// той же работы иначе стёрла бы это.
+const BEYOND: &str = "beyond";
+
 /// Запись доски: итог последней очереди, для экрана.
 const PAST: &str = "past";
 
@@ -81,6 +85,10 @@ pub fn landed_since(board: &Board, name: &str, since: Timestamp) -> Result<bool>
 pub fn look(board: &Board, one: Look) -> Result<()> {
     let name = one.name.clone();
     push(board, LOOKS, one, move |old: &Look| old.name != name)
+}
+
+pub fn beyond(board: &Board, one: Look) -> Result<()> {
+    push(board, BEYOND, one.clone(), move |old: &Look| old.name != one.name || old.places != one.places)
 }
 
 fn push<T: Serialize + serde::de::DeserializeOwned>(
@@ -340,21 +348,12 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
     for l in board.note::<Vec<Look>>(LOOKS)?.unwrap_or_default().into_iter().filter(|l| fresh(l.at)) {
         let known = |file: &str| read.iter().any(|r: &Read| r.files.iter().any(|f| f == file));
         let places: Vec<&Place> = l.places.iter().filter(|p| !known(ending::file(&p.place))).collect();
-        if places.is_empty() {
-            continue;
+        if !places.is_empty() {
+            read.push(asked(board, l.name, &places, &l.range)?);
         }
-        let mut files: Vec<String> = places.iter().map(|p| clean(ending::file(&p.place))).collect();
-        files.dedup();
-        let mut why: Vec<String> = places.iter().map(|p| clean(&p.why)).collect();
-        why.dedup();
-        let quoted: Vec<String> = files.iter().map(|f| quote(f)).collect();
-        read.push(Read {
-            title: title(&l.name)?,
-            issue: l.name,
-            why: why.join("; "),
-            command: format!("git diff {}..{} -- {}", short(&l.range.0), short(&l.range.1), quoted.join(" ")),
-            files,
-        });
+    }
+    for l in board.note::<Vec<Look>>(BEYOND)?.unwrap_or_default().into_iter().filter(|l| fresh(l.at)) {
+        read.push(asked(board, l.name, &l.places.iter().collect::<Vec<_>>(), &l.range)?);
     }
 
     let mut accepted = Vec::new();
@@ -379,6 +378,22 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
         Some(_) => State::Standing,
     };
     Ok(Digest { since, until, queue: state, merged, landed, stuck, spent, read, accepted })
+}
+
+/// Просьба прочесть эти места работы `name`.
+fn asked(board: &Board, name: String, places: &[&Place], range: &Range) -> Result<Read> {
+    let mut files: Vec<String> = places.iter().map(|p| clean(ending::file(&p.place))).collect();
+    files.dedup();
+    let mut why: Vec<String> = places.iter().map(|p| clean(&p.why)).collect();
+    why.dedup();
+    let quoted: Vec<String> = files.iter().map(|f| quote(f)).collect();
+    Ok(Read {
+        title: title(board, &name)?,
+        issue: name,
+        why: why.join("; "),
+        command: format!("git diff {}..{} -- {}", short(&range.0), short(&range.1), quoted.join(" ")),
+        files,
+    })
 }
 
 fn title(board: &Board, id: &str) -> Result<String> {

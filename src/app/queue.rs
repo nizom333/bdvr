@@ -847,6 +847,14 @@ impl Outside for Hands {
         }
     }
 
+    fn beyond(&self, places: &[Place], range: Range) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = digest::Look { at: Timestamp::now(), name: self.name.clone(), places: places.to_vec(), range };
+        if let Err(e) = digest::beyond(&board, one) {
+            self.say(&format!("сделанное сверх задачи не записано для сводки: {e:#}"));
+        }
+    }
+
     fn ranges(&self) -> Vec<Range> {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         board.note(&forwarded_note(&self.into)).ok().flatten().unwrap_or_default()

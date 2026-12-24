@@ -70,6 +70,15 @@ fn a_queue_change_runs_the_queue() {
 }
 
 #[test]
+fn a_private_module_runs_the_parts_of_those_who_use_it() {
+    // Его имени в tests/ нет и быть не может: проверяют его через `work`, и сторожа — в tests/finish.rs.
+    let chosen = parts(&["src/scripts.rs"]);
+    for part in parts(&["src/work.rs"]).split(' ') {
+        assert!(chosen.split(' ').any(|w| w == part), "нет {part}: {chosen}");
+    }
+}
+
+#[test]
 fn a_module_of_unknown_reach_runs_both_parts_of_the_program() {
     // Ни своих тестов, ни места в списках.
     assert_eq!(parts(&["src/bd.rs"]), format!("--lib {BOTH}"));

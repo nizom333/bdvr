@@ -463,6 +463,11 @@ impl Forest {
         Some(self.in_order(list.into_iter().filter(|&i| !self.deferred(i)).collect()))
     }
 
+    /// ID всех задач цели: закрытых и отложенных тоже.
+    pub fn all_ids(&self, target: &Target) -> Vec<&str> {
+        self.members(target).unwrap_or_default().into_iter().map(|i| self.issues[i].id.as_str()).collect()
+    }
+
     /// Задачи цели, отложенные тоже.
     fn members(&self, target: &Target) -> Option<Vec<usize>> {
         let list: Vec<usize> = match target {

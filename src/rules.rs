@@ -43,7 +43,7 @@ pub fn task_branch(issue: &str) -> String {
     issue.replace("..", "-").chars().map(allowed).collect()
 }
 
-fn quote(path: &Path) -> String {
+pub(crate) fn quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 

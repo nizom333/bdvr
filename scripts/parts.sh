@@ -41,16 +41,26 @@ while IFS= read -r file || [ -n "$file" ]; do
     # Модуля больше нет — кого это касается, по имени не узнать.
     [ -e "$file" ] || { echo all; exit; }
     add --lib
-    # По операторам, а не по строкам: `use bdvr::{a, b}` может занимать несколько.
-    own=$(awk -v n="$name" 'BEGIN { RS = ";" }
-      $0 ~ "bdvr::([{]([^;]*[^a-z_0-9])?)?" n "([^a-z_0-9]|$)" { print FILENAME }' tests/*.rs)
-    for t in $own; do add "--test=$(basename "$t" .rs)"; done
-    # Кого ещё касается модуль из этих двух списков, по именам в tests/ не узнать.
-    case "$name" in
-    driver | engine | finish | ending | work | claude) add --test=cli ;;
-    config | settings | prefs | accept | check | group | merge | split) add --test=cli_short ;;
-    *) [ -n "$own" ] || both ;;
-    esac ;;
+    names=$name
+    # Закрытый модуль tests/ назвать не может: его проверяют через тех, кто им пользуется.
+    if grep -qx "mod $name;" src/lib.rs; then
+      users=$(awk -v n="$name" 'BEGIN { RS = ";" }
+        $0 ~ "crate::([{]([^;]*[^a-z_0-9])?)?" n "([^a-z_0-9]|$)" { print FILENAME }' src/*.rs src/*/*.rs 2>/dev/null |
+        sed 's|^src/||; s|/.*||; s|\.rs$||' | sort -u)
+      names=${users:-$name}
+    fi
+    for name in $names; do
+      # По операторам, а не по строкам: `use bdvr::{a, b}` может занимать несколько.
+      own=$(awk -v n="$name" 'BEGIN { RS = ";" }
+        $0 ~ "bdvr::([{]([^;]*[^a-z_0-9])?)?" n "([^a-z_0-9]|$)" { print FILENAME }' tests/*.rs)
+      for t in $own; do add "--test=$(basename "$t" .rs)"; done
+      # Кого ещё касается модуль из этих двух списков, по именам в tests/ не узнать.
+      case "$name" in
+      driver | engine | finish | ending | work | claude) add --test=cli ;;
+      config | settings | prefs | accept | check | group | merge | split) add --test=cli_short ;;
+      *) [ -n "$own" ] || both ;;
+      esac
+    done ;;
   src/*.md | skills/*) add --lib; add --test=setup; add --test=cli ;;
   tests/common/*) both ;;
   tests/*/*) echo all; exit ;;

@@ -116,6 +116,17 @@ pub struct Left {
     pub changes: String,
 }
 
+/// Чужие коммиты, что попали бы в основную ветку (`Work::strays`).
+pub struct Stray {
+    /// Коммит, от которого начата общая ветка.
+    pub fork: String,
+    pub commits: String,
+    /// Несёт ли их сама общая ветка.
+    pub shared: bool,
+    /// Ветки задач, что несут их, и рабочие копии, где эти ветки открыты.
+    pub tasks: Vec<(String, Option<PathBuf>)>,
+}
+
 /// Что принесло в общую ветку одно слияние очереди: коммит до него и после.
 pub type Range = (String, String);
 
@@ -145,6 +156,38 @@ impl Work {
     /// Где лежит рабочая копия задачи: сессия узнаёт эту папку из своего правила.
     pub fn dir(&self, issue: &str) -> PathBuf {
         self.project.join(".claude/worktrees").join(rules::task_branch(issue))
+    }
+
+    /// Чужое начало общей ветки: коммиты, от которых она создана и которых нет в основной. Всё это
+    /// влилось бы в неё вместе с задачами: из самой общей ветки или из веток `tasks`, начатых от неё
+    /// раньше, чем её переставили. Ветки, переставленные на основную, чужого не несут; без записи о
+    /// начале (ветку завёл человек) судить не по чему.
+    pub fn strays(&self, tasks: impl FnOnce() -> Result<Vec<String>>) -> Result<Option<Stray>> {
+        let Some(base) = &self.base else { return Ok(None) };
+        if !self.has(&self.into)? {
+            return Ok(None);
+        }
+        let known = self.raw(&self.project, &["config", "--get", &self.fork_key()])?;
+        let fork = known.out.trim();
+        if known.code != Some(0) || self.holds(fork, &self.commit(base)?)? {
+            return Ok(None);
+        }
+        let shared = self.holds(fork, &self.tip()?)?;
+        let trees = self.trees()?;
+        let mut stale = Vec::new();
+        for branch in tasks()?.iter().map(|id| rules::task_branch(id)) {
+            if self.has(&branch)? && self.holds(fork, &self.commit(&branch)?)? {
+                let tree = trees.iter().find(|t| t.branch.as_ref() == Some(&branch));
+                stale.push((branch, tree.map(|t| t.path.clone())));
+            }
+        }
+        if !shared && stale.is_empty() {
+            return Ok(None);
+        }
+        let range = format!("{}..{fork}", self.commit(base)?);
+        let commits = self.git(&self.project, &["log", "--oneline", "--no-decorate", "-n", "5", &range])?;
+        let short = self.git(&self.project, &["rev-parse", "--short=12", fork])?;
+        Ok(Some(Stray { fork: short.trim().to_owned(), commits: commits.trim_end().to_owned(), shared, tasks: stale }))
     }
 
     /// Готовит ветку и рабочую копию задачи; начатые раньше отдаёт как есть. Возвращает строки

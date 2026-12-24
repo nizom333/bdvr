@@ -411,3 +411,5 @@
   Проверено `cargo clippy --all-targets`, тестами `words`, `tests/parts.rs`, `tests/docs.rs`.
 - [x] План сверен с делом (24.12.2026): хук `Stop` срабатывает в фоновых сессиях — отметки `stops/<сессия>.json` есть у 104 из них; `.bdv/final` в ai-getaway лежит в git; снятые решением пользователя опыты и ветка `wip/board` из плана убраны.
   Не проверено: долгий хук `Stop` самого проекта, который идёт дольше минуты после `READY`.
+- [x] Замечания ревью (bdvr-koz.5): `run` и `resume` не берут общую ветку, начатую не от основной (`Work::strays`), а `scripts/parts.sh` проверяет закрытый модуль тестами тех, кто им пользуется; тесты в `tests/cli.rs` и `tests/parts.rs`.
+- [x] Замечания ревью (bdvr-koz.6): `Work::strays` смотрит и ветки задач, начатые от прежней общей, и отказ называет команду для каждой; `tests/cli.rs`, `task_branches_started_off_the_stray_shared_branch_do_not_land_either`.

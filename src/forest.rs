@@ -73,6 +73,26 @@ pub enum Hold {
     SharedFile(String, String),
 }
 
+/// Незакрытая задача, которую очередь сама не сделает, и те задачи запуска, что её ждут.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stuck {
+    pub id: String,
+    pub why: Why,
+    /// Не входит в запуск: мало её двинуть, надо ещё добавить.
+    pub outside: bool,
+    /// Прямо или через другие задачи, в порядке выполнения.
+    pub waiting: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    Held(Hold),
+    /// Ничего не мешает, но её нет в запуске.
+    Outside,
+    /// Блокера нет в bd.
+    Missing,
+}
+
 impl Set {
     pub fn without(&self, drop: impl Fn(&str) -> bool) -> Self {
         Self(self.0.iter().filter(|r| !drop(&r.id)).cloned().collect())
@@ -269,6 +289,59 @@ impl Forest {
             }
         }
         out
+    }
+
+    /// Кто из блокеров задач запуска не сдвинется без человека, по ID. `handed` — у задачи в
+    /// работе есть сданная работа: её очередь вольёт сама.
+    pub fn stuck(&self, target: &Target, handed: &dyn Fn(&str) -> bool) -> Vec<Stuck> {
+        let (Some(set), Some(members)) = (self.set(target), self.members(target)) else { return Vec::new() };
+        let members: HashSet<usize> = members.into_iter().collect();
+        let mut found: HashMap<&str, Stuck> = HashMap::new();
+        for row in set.0.iter().filter(|r| !r.closed) {
+            let mut seen = HashSet::from([row.id.as_str()]);
+            let mut next = self.waits_for(&row.id);
+            while let Some(b) = next.pop() {
+                if !seen.insert(b) {
+                    continue;
+                }
+                let outside = self.index.get(b).is_some_and(|&i| self.is_work(i) && !members.contains(&i));
+                let why = self.why_stuck(b, outside, handed);
+                let container = self.index.get(b).is_some_and(|&i| !self.is_work(i));
+                // Эпик и задачу с подзадачами очередь не берёт: они закроются тем, что внутри.
+                if container && why.is_none() {
+                    next.extend(self.open_in(b).into_iter().filter(|id| self.is_task(id)));
+                } else if why.is_some() || !handed(b) {
+                    next.extend(self.waits_for(b));
+                }
+                if let Some(why) = why {
+                    let new = || Stuck { id: b.to_owned(), why, outside, waiting: Vec::new() };
+                    found.entry(b).or_insert_with(new).waiting.push(row.id.clone());
+                }
+            }
+        }
+        let mut out: Vec<Stuck> = found.into_values().collect();
+        out.sort_by_cached_key(|s| natural(&s.id));
+        out
+    }
+
+    fn why_stuck(&self, id: &str, outside: bool, handed: &dyn Fn(&str) -> bool) -> Option<Why> {
+        let Some(&i) = self.index.get(id) else { return Some(Why::Missing) };
+        let x = &self.issues[i];
+        if x.held() || self.deferred(i) {
+            return self.hold(id).map(Why::Held);
+        }
+        if !self.is_work(i) {
+            let empty = !self.open_in(id).into_iter().any(|id| self.is_task(id));
+            return empty.then_some(Why::Held(Hold::Container));
+        }
+        let hold = if x.labels.iter().any(|l| l == crate::model::HUMAN_LABEL) {
+            Some(Hold::Human)
+        } else if x.status == Status::InProgress {
+            (!handed(id)).then_some(Hold::Working)
+        } else {
+            (x.status != Status::Open).then_some(Hold::Status)
+        };
+        hold.map(Why::Held).or(outside.then_some(Why::Outside))
     }
 
     fn open_blocker(&self, i: usize) -> Option<&str> {

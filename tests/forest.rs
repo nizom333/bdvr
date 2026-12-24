@@ -1,6 +1,6 @@
 //! Порядок задач: кто готов, кто ждёт, что входит в цель.
 
-use bdvr::forest::{Forest, Set, Target};
+use bdvr::forest::{Forest, Hold, Set, Stuck, Target, Why};
 use serde_json::{Value, json};
 
 fn forest(v: Value) -> Forest {
@@ -121,4 +121,94 @@ fn an_urgent_task_is_first_among_ready_and_does_not_jump_its_blockers() {
     let order = ids(&set);
     let at = |id| order.iter().position(|x| *x == id).unwrap();
     assert!(at("stuck") > at("a"), "ждущая не обгоняет блокер: {order:?}");
+}
+
+/// Застрявшие строкой: `ID причина [вне] <- ждущие`.
+fn stuck(f: &Forest, target: &Target, handed: &[&str]) -> Vec<String> {
+    let found = f.stuck(target, &|id| handed.contains(&id));
+    let line = |s: &Stuck| {
+        let outside = if s.outside { " вне" } else { "" };
+        format!("{} {:?}{outside} <- {}", s.id, s.why, s.waiting.join(" "))
+    };
+    found.iter().map(line).collect()
+}
+
+#[test]
+fn every_stuck_blocker_is_named_once_with_all_who_wait() {
+    let rel = json!(["group:rel"]);
+    let task = |id: &str, status: &str, on: &[&str]| {
+        issue(id, status, 1, json!({"labels": rel, "dependencies": blocks(id, on)}))
+    };
+    let f = forest(json!([
+        task("t-1", "deferred", &[]),
+        issue(
+            "t-2",
+            "open",
+            2,
+            json!({"labels": ["group:rel", "ready-for-human"], "dependencies": blocks("t-2", &["t-1"])})
+        ),
+        task("t-3", "open", &["t-2"]),
+        task("t-4", "open", &["t-1"]),
+        task("t-5", "in_progress", &[]),
+        task("t-6", "open", &["t-5", "t-7"]),
+        issue("t-7", "open", 3, json!({})),
+        task("t-8", "open", &["t-9"]),
+        task("t-9", "open", &[]),
+        task("t-10", "blocked", &[]),
+        task("t-11", "open", &["t-10", "t-gone"]),
+    ]));
+    let rel = Target::Group("rel".into());
+    assert_eq!(
+        stuck(&f, &rel, &[]),
+        [
+            "t-1 Held(Deferred(None)) <- t-4 t-2 t-3",
+            "t-2 Held(Human) <- t-3",
+            "t-5 Held(Working) <- t-6",
+            "t-7 Outside вне <- t-6",
+            "t-10 Held(Status) <- t-11",
+            "t-gone Missing <- t-11",
+        ]
+    );
+    // Сданную работу очередь вольёт сама.
+    assert!(stuck(&f, &rel, &["t-5"]).iter().all(|l| !l.starts_with("t-5 ")));
+}
+
+#[test]
+fn stuck_is_found_through_parents_and_containers() {
+    let f = forest(json!([
+        issue("e", "open", 1, json!({"issue_type": "epic", "dependencies": blocks("e", &["other"])})),
+        issue("e.1", "open", 2, json!({"parent": "e", "dependencies": blocks("e.1", &["x"])})),
+        issue("e.2", "open", 3, json!({"parent": "e", "dependencies": blocks("e.2", &["d"])})),
+        issue("x", "open", 4, json!({"issue_type": "epic"})),
+        issue("x.1", "deferred", 5, json!({"parent": "x"})),
+        issue("x.2", "open", 6, json!({"parent": "x"})),
+        issue("d", "closed", 7, json!({})),
+        issue("other", "open", 8, json!({"dependencies": blocks("other", &["root"])})),
+        issue("root", "deferred", 9, json!({})),
+    ]));
+    let e = Target::Epic("e".into());
+    assert_eq!(
+        stuck(&f, &e, &[]),
+        [
+            "other Outside вне <- e.1 e.2",
+            "root Held(Deferred(None)) вне <- e.1 e.2",
+            "x.1 Held(Deferred(None)) вне <- e.1",
+            "x.2 Outside вне <- e.1",
+        ]
+    );
+    // Во всём проекте «вне запуска» не бывает, а отложенная ждущая не называется.
+    assert_eq!(
+        stuck(&f, &Target::Project, &[]),
+        ["root Held(Deferred(None)) <- e.1 e.2 other", "x.1 Held(Deferred(None)) <- e.1"]
+    );
+}
+
+#[test]
+fn a_long_list_of_waiting_tasks_is_cut_and_counted() {
+    let waiting = (1..=8).map(|n| format!("t-{n}")).collect();
+    let s = Stuck { id: "t-0".into(), why: Why::Held(Hold::Human), outside: true, waiting };
+    assert_eq!(
+        bdvr::words::run_stuck(&s, &Target::Group("rel".into()), &[]),
+        "t-0 застряла: её делает человек; ждут: t-1, t-2, t-3, t-4, t-5 и ещё 3. Двинуть: сделайте сами и bd close t-0"
+    );
 }

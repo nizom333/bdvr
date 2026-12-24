@@ -40,7 +40,7 @@ use bdvr::handoff;
 use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::machine::Strain;
-use bdvr::model::{HUMAN_LABEL, Issue};
+use bdvr::model::{HUMAN_LABEL, Issue, Status};
 use bdvr::pace::Limits;
 use bdvr::places;
 use bdvr::proc;
@@ -2098,13 +2098,24 @@ pub(crate) fn start(
     let drift = skill_check(&world)?;
     // Сданную прежней очередью работу новая возьмёт, хоть задача и в работе.
     let former = world.former(Timestamp::now())?;
+    let handed: HashSet<&str> = forest
+        .issues()
+        .filter(|x| x.status == Status::InProgress)
+        .map(|x| x.id.as_str())
+        .filter(|id| former.get(*id).is_some_and(|(s, _)| world.pulse(s).is_some_and(|p| p.ready)))
+        .collect();
+    let stuck = forest.stuck(&target, &|id| handed.contains(id));
     for (id, why) in &held {
-        let handed = matches!(why, Hold::Working)
-            && former.get(id).is_some_and(|(s, _)| world.pulse(s).is_some_and(|p| p.ready));
-        if !handed {
+        // Что назовут строки о застрявших, здесь не повторяется.
+        let told = stuck
+            .iter()
+            .any(|s| s.id == *id || matches!(why, Hold::Waits(_) | Hold::ParentWaits(..)) && s.waiting.contains(id));
+        if !told && !(matches!(why, Hold::Working) && handed.contains(id.as_str())) {
             said.push(words::run_held(id, why));
         }
     }
+    let again: &[String] = if dry_run { &issues } else { &[] };
+    said.extend(stuck.iter().map(|s| words::run_stuck(s, &target, again)));
     if how.session.tests_later && !how.tests_later(&target) {
         said.push(words::TESTS_NOW.to_owned());
     }

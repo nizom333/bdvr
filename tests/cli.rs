@@ -2402,7 +2402,11 @@ fn a_named_task_waiting_for_an_unnamed_one_is_said_and_the_rest_go() {
     s.file("tasks.json", LOOSE);
     let out = s.run(&["run", "2", "3"]);
     let said = text(&out);
-    assert!(said.contains("shop-2 не начнётся: ждёт shop-1"), "{said}");
+    assert!(
+        said.contains("shop-1 застряла: не входит в запуск; ждут: shop-2. Двинуть: bdvr group add run-shop-2 shop-1"),
+        "{said}"
+    );
+    assert!(!said.contains("shop-2 не начнётся"), "{said}");
     assert!(said.contains("сделано: shop-3"), "{said}");
     assert_eq!(out.status.code(), Some(3), "{said}");
 }
@@ -2607,4 +2611,23 @@ fn a_running_queue_starts_the_next_sessions_with_the_settings_of_resume() {
     let (before, after) = (of("shop-6"), of("shop-7"));
     assert!(before.contains("write them, but do not run any") && !before.contains("--mcp-config"), "{before}");
     assert!(!after.contains("write them, but do not run any") && after.contains("--mcp-config"), "{after}");
+}
+
+#[test]
+fn a_stuck_blocker_is_said_before_the_first_session_and_in_dry_run() {
+    let s = Stand::new("stuck_blocker");
+    let tasks = LOOSE.replacen(r#""id":"shop-1","status":"open""#, r#""id":"shop-1","status":"deferred""#, 1);
+    s.file("tasks.json", &tasks);
+    let line = "shop-1 застряла: отложена; ждут: shop-2. Двинуть: bd undefer shop-1";
+    let dry = text(&s.run(&["run", "2", "3", "--dry-run"]));
+    let outside = "shop-1 застряла: отложена, не входит в запуск; ждут: shop-2. \
+                   Двинуть: bd undefer shop-1, затем bdvr run 2 3 shop-1";
+    assert!(dry.contains(outside), "{dry}");
+    let out = s.run(&["run", "1", "2", "3", "--detach"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains(line), "{}", text(&out));
+    assert!(!text(&out).contains("shop-1 не начнётся"), "{}", text(&out));
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains(line), "{log}");
+    assert!(s.run(&["stop"]).status.success());
 }

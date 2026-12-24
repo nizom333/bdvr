@@ -18,7 +18,7 @@ use crate::ending::SCRIPT;
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::{CHECK as PROJECT_CHECK, Flaw};
 use crate::flaky;
-use crate::forest::{Hold, Target};
+use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
 use crate::journal::{Paid, Spend};
 use crate::list::{By, Counts, Line, Mark};
 use crate::machine::Strain;
@@ -662,6 +662,54 @@ pub fn run_group_busy(name: &str, others: &[&str]) -> String {
 
 pub fn run_group(name: &str, ids: &[&str]) -> String {
     format!("группа {name}: {}", ids.join(", "))
+}
+
+/// Предупреждение о застрявшей: причина, кто её ждёт и чем двинуть. `again` — задачи, названные в
+/// `run --dry-run`: группы у них ещё нет, и добавленная в неё помешала бы самому запуску.
+pub fn run_stuck(s: &Stuck, target: &Target, again: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let id = &s.id;
+    let (why, mut moves) = match &s.why {
+        StuckWhy::Outside => ("не входит в запуск".to_owned(), None),
+        StuckWhy::Missing => ("такой задачи в bd нет".to_owned(), Some(format!("bd show {id}"))),
+        StuckWhy::Held(held) => match held {
+            Hold::Deferred(top) => (hold(held), Some(format!("bd undefer {}", top.as_ref().unwrap_or(id)))),
+            Hold::Merging(keep, others) => {
+                ("слияние не закончено".to_owned(), Some(format!("bdvr merge {keep} {}", others.join(" "))))
+            }
+            Hold::Splitting(id) => ("деление не закончено".to_owned(), Some(format!("bdvr split {id}"))),
+            Hold::Working => (
+                "в работе, а сданной работы нет".to_owned(),
+                Some(format!("bd update {id} --status open (если над ней никто не работает)")),
+            ),
+            Hold::Human => (hold(held), Some(format!("сделайте сами и bd close {id}"))),
+            Hold::Container => ("внутри всё закрыто, а сама открыта".to_owned(), Some(format!("bd close {id}"))),
+            _ => (hold(held), Some(format!("bd update {id} --status open"))),
+        },
+    };
+    let mut why = why;
+    // Сделанную человеком добавлять в запуск незачем.
+    if s.outside && s.why != StuckWhy::Held(Hold::Human) {
+        let add = match target {
+            Target::Group(_) if !again.is_empty() => Some(format!("bdvr run {} {id}", again.join(" "))),
+            Target::Group(name) => Some(format!("bdvr group add {name} {id}")),
+            Target::Epic(epic) => Some(format!("bd update {id} --parent {epic}")),
+            Target::Project => None,
+        };
+        if s.why != StuckWhy::Outside {
+            why.push_str(", не входит в запуск");
+        }
+        moves = match (moves, add) {
+            (Some(first), Some(add)) => Some(format!("{first}, затем {add}")),
+            (first, add) => first.or(add),
+        };
+    }
+    let mut waiting = s.waiting.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if s.waiting.len() > SHOWN {
+        waiting.push_str(&format!(" и ещё {}", s.waiting.len() - SHOWN));
+    }
+    let moves = moves.map(|m| format!(". Двинуть: {m}")).unwrap_or_default();
+    format!("{id} застряла: {why}; ждут: {waiting}{moves}")
 }
 
 pub fn run_held(id: &str, why: &Hold) -> String {

@@ -360,6 +360,12 @@ pub fn copied(id: &str) -> String {
     format!("скопировано: {id}")
 }
 
+pub const NO_COMMAND: &str = "копировать нечего: у задачи сейчас нет работающей сессии";
+
+pub fn command_copied(session: &str) -> String {
+    format!("скопирована команда, открывающая сессию {session}")
+}
+
 pub fn marked(count: usize) -> String {
     format!("отмечено: {count}")
 }

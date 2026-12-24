@@ -44,3 +44,26 @@ fn a_project_path_is_never_read_as_a_tmux_format() {
     assert_eq!(cmd.args[3..5], ["sh", "-c"], "{:?}", cmd.args);
     assert_eq!(cmd.args[6], "/p#(id)#{pid}");
 }
+
+#[test]
+fn the_copied_line_runs_as_it_is_with_spaces_and_quotes_in_the_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let project = dir.join("it's a \"shop\" $(x)");
+    std::fs::create_dir(&project).unwrap();
+    let bin = dir.join("claude");
+    std::fs::write(&bin, "#!/bin/sh\npwd\necho \"${CLAUDE_CONFIG_DIR-unset}\"\necho \"$@\"\n").unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let account = dir.join("o'ther account");
+    for (account, seen) in [(Some(account.as_path()), account.display().to_string()), (None, "unset".into())] {
+        let line = tab::line(account, &project, "d85dcc7a");
+        let out = std::process::Command::new("sh")
+            .args(["-c", &line])
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .env("CLAUDE_CONFIG_DIR", "/чужой")
+            .output()
+            .unwrap();
+        let want = format!("{}\n{seen}\nattach d85dcc7a\n", project.display());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{line}");
+    }
+}

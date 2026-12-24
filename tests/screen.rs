@@ -1964,6 +1964,25 @@ fn the_id_of_the_chosen_task_is_copied_and_control_characters_are_refused() {
 }
 
 #[test]
+fn the_command_that_opens_the_session_is_copied_only_while_there_is_one() {
+    let mut shot = shot();
+    let copy = Some(Action::CopyCommand { session: "sa".into() });
+    assert_eq!(press(&mut on("a"), &shot, 'Y'), copy);
+    assert_eq!(press(&mut on("a"), &shot, 'Н'), copy);
+    let page = all_keys(&shot);
+    assert!(page.contains("Скопировать команду входа"), "{page}");
+    for issue in ["b", "c"] {
+        let mut ui = on(issue);
+        assert_eq!(press(&mut ui, &shot, 'Y'), None, "{issue}");
+        let said = ui.flash.unwrap_or_default();
+        assert!(said.contains("нет работающей сессии"), "{issue}: {said:?}");
+    }
+    shot.files = set_up(r#"{"keys":{"copy_command":"u"}}"#);
+    assert_eq!(press(&mut on("a"), &shot, 'u'), copy);
+    assert_eq!(press(&mut on("a"), &shot, 'Y'), None);
+}
+
+#[test]
 fn the_last_thing_an_agent_said_is_a_second_line_under_its_task_on_a_tall_screen() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projects").join("-Users-a-shop");

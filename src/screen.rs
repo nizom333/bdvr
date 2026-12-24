@@ -181,6 +181,10 @@ pub enum Action {
     Copy {
         issue: String,
     },
+    /// Положить в буфер обмена команду, что открывает сессию в другом терминале.
+    CopyCommand {
+        session: String,
+    },
     /// Запомнить вид: `ui.view` в файле человека.
     View {
         by: By,
@@ -756,6 +760,10 @@ impl Ui {
                         Err(e) => Err(e.into()),
                     },
                     'o' => open(shot, id),
+                    'Y' => match shot.agent(id) {
+                        Some(agent) => Ok(Action::CopyCommand { session: agent.id.clone() }),
+                        None => Err(words::NO_COMMAND.into()),
+                    },
                     'r' => retry(shot, id),
                     'c' => check(shot, id),
                     'x' => drop_or_return(shot, id),

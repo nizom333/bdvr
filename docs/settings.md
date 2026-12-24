@@ -77,7 +77,7 @@
 | `ui.open` | `tab` — сессия по `o` новой вкладкой, `here` — поверх bdvr | `here` |
 | `keys.pause`, `keys.answer`, `keys.open`, `keys.retry`, `keys.check`, `keys.drop` | один знак: клавиша действия над задачей и паузы | `p`, `a`, `o`, `r`, `c`, `x` |
 | `keys.filter` | один знак: следующий фильтр списка задач, с Shift — предыдущий; клавиша, уже назначенная на это действие вами, уступает, и об этом сказано | `f` |
-| `keys.search`, `keys.closed`, `keys.ready`, `keys.groups`, `keys.group`, `keys.start`, `keys.defer`, `keys.copy` | один знак: клавиша действия со списком | `/`, `z`, `g`, `v`, `t`, `s`, `b`, `y` |
+| `keys.search`, `keys.closed`, `keys.ready`, `keys.groups`, `keys.group`, `keys.start`, `keys.defer`, `keys.copy`, `keys.copy_command` | один знак: клавиша действия со списком | `/`, `z`, `g`, `v`, `t`, `s`, `b`, `y`, `Y` |
 
 Клавиши `keys.*` — только в вашем файле; в файле проекта они пропускаются.
 На вкладке «Настройки» они стоят разделом «Клавиши»: `Enter` ждёт новую клавишу (`Esc` — отмена), `u` возвращает умолчание.

@@ -339,6 +339,12 @@ impl App {
                 clip::copy(std::process::Command::new("pbcopy"), &issue, &mut stdout())?;
                 Ok(words::copied(&issue))
             }
+            Action::CopyCommand { session } => {
+                let account = self.account_of(&session);
+                let line = tab::line(account.as_deref(), &self.project, &session);
+                clip::copy(std::process::Command::new("pbcopy"), &line, &mut stdout())?;
+                Ok(words::command_copied(&session))
+            }
             Action::Open { session } if see(&self.shot).opens_tab() => self.open_tab(&session),
             Action::Open { session } => self.open(&session, terminal),
             Action::Run { epic } => self.start("--epic", &epic),
@@ -436,10 +442,14 @@ impl App {
         })
     }
 
+    /// Аккаунт, на котором идёт сессия: у прежней очереди он мог быть другим.
+    fn account_of(&self, session: &str) -> Option<PathBuf> {
+        queue_claude(&self.board, &self.claude.home, &self.claude.project).of(session).account
+    }
+
     /// Открывает сессию новой вкладкой: экран остаётся в своей.
     fn open_tab(&self, session: &str) -> Result<String> {
-        let claude = queue_claude(&self.board, &self.claude.home, &self.claude.project).of(session);
-        let cmd = tab::command(env, claude.account.as_deref(), &self.project, session)
+        let cmd = tab::command(env, self.account_of(session).as_deref(), &self.project, session)
             .context("терминал не умеет вкладки")?;
         proc::run(&cmd).context("вкладка не открылась")?;
         Ok(format!("сессия {session} открыта новой вкладкой"))

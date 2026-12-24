@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::proc::Cmd;
+use crate::rules::quote;
 
 /// Рисует ли терминал U+E0B4 и U+E0B6 сам, без шрифта: Ghostty (src/font/sprite/draw/powerline.zig),
 /// kitty (kitty/decorations.c), WezTerm (настройка `custom_block_glyphs`, по умолчанию включена). iTerm2
@@ -16,6 +17,25 @@ pub fn draws_round(var: impl Fn(&str) -> Option<String>) -> bool {
     let is = |name: &str, values: &[&str]| var(name).is_some_and(|v| values.contains(&v.as_str()));
     var("TMUX").is_none_or(|v| v.is_empty())
         && (is("TERM", &["xterm-ghostty", "xterm-kitty"]) || is("TERM_PROGRAM", &["ghostty", "WezTerm"]))
+}
+
+/// Как назвать аккаунт `claude` там, где окружение чужое: переменная или её сброс.
+fn under(account: Option<&Path>) -> Vec<String> {
+    let mut env = vec!["env".to_owned()];
+    match account {
+        Some(dir) => env.push(format!("CLAUDE_CONFIG_DIR={}", dir.display())),
+        None => env.extend(["-u", "CLAUDE_CONFIG_DIR"].map(String::from)),
+    }
+    env
+}
+
+/// Строка для любого другого терминала: в папку проекта и в сессию под аккаунтом очереди.
+pub fn line(account: Option<&Path>, project: &Path, session: &str) -> String {
+    let env = match account {
+        Some(dir) => format!("env CLAUDE_CONFIG_DIR={}", quote(dir)),
+        None => under(None).join(" "),
+    };
+    format!("cd {} && {env} claude attach {session}", quote(project))
 }
 
 /// Команда, открывающая сессию вкладкой; `None` — этот терминал так не умеет. `var` читает
@@ -28,11 +48,7 @@ pub fn command(
 ) -> Option<Cmd> {
     let set = |name: &str| var(name).is_some_and(|v| !v.is_empty());
     // У новой вкладки своё окружение: аккаунт называется явно.
-    let mut attach = vec!["env".to_owned()];
-    match account {
-        Some(dir) => attach.push(format!("CLAUDE_CONFIG_DIR={}", dir.display())),
-        None => attach.extend(["-u", "CLAUDE_CONFIG_DIR"].map(String::from)),
-    }
+    let mut attach = under(account);
     attach.extend(["claude", "attach", session].map(String::from));
     let dir: PathBuf = project.to_owned();
     // Папку получает оболочка аргументом: `-c` у tmux раскрывает в пути `#{…}` и `#(…)`.

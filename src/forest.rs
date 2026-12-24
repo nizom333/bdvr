@@ -150,7 +150,7 @@ impl Forest {
                 .filter(|n| !n.is_empty())
                 .peekable();
             // Эпик без метки — не задача: его задачи уже здесь.
-            if names.peek().is_none() && self.is_work(i) {
+            if names.peek().is_none() && (self.is_work(i) || self.is_empty_epic(i)) {
                 rest.push(i);
             }
             for name in names {
@@ -182,6 +182,17 @@ impl Forest {
         let &i = self.index.get(id)?;
         let epics = std::iter::once(i).chain(self.ancestors(i)).filter(|&p| self.issues[p].issue_type == "epic");
         epics.last().map(|p| self.issues[p].id.as_str())
+    }
+
+    /// Незакрытые эпики без задач: в `listed` их нет, а потерять их из виду нельзя.
+    pub fn empty_epics(&self) -> Vec<&str> {
+        let empty = |&i: &usize| self.shown(i) && self.is_empty_epic(i);
+        self.sorted((0..self.issues.len()).filter(empty).collect())
+    }
+
+    fn is_empty_epic(&self, i: usize) -> bool {
+        let x = &self.issues[i];
+        x.issue_type == "epic" && !x.closed() && !self.children.contains_key(&i)
     }
 
     /// Задачу делают саму: очередь берёт такую.

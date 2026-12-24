@@ -500,8 +500,8 @@ impl Journal {
             }
         }
         let what = match part["input"]["command"].as_str() {
-            // Без описания имя инструмента ничего не говорит: показываем саму команду.
-            Some(command) if self.doing == tool => short(command),
+            // Без описания в сводке видна сама команда: по словам «выполняет команду» её не узнать.
+            Some(command) if self.doing == words::RUNS_COMMAND => short(command),
             _ => self.doing.clone(),
         };
         let purpose = if self.asked.last().is_some_and(|id| self.returned.contains(id)) {
@@ -860,6 +860,11 @@ fn doing(tool: &str, input: &Value) -> String {
     match (word("description"), file) {
         (Some(d), _) => d.to_owned(),
         (_, Some(f)) => format!("{tool} {f}"),
-        _ => word("pattern").map_or_else(|| tool.to_owned(), |p| format!("{tool} {p}")),
+        _ => match word("pattern") {
+            Some(p) => format!("{tool} {p}"),
+            // Имя инструмента ничего не говорит, а в тексте команды может быть ключ.
+            None if word("command").is_some() => words::RUNS_COMMAND.to_owned(),
+            None => tool.to_owned(),
+        },
     }
 }

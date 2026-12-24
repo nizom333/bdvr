@@ -6,7 +6,7 @@ use bdvr::digest::{Past, Read};
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
-use bdvr::journal::{Journal, Spend};
+use bdvr::journal::{Journal, Paid, Spend};
 use bdvr::list::{By, Fold};
 use bdvr::machine::Strain;
 use bdvr::model::{Issue, Status};
@@ -2318,12 +2318,12 @@ fn the_screen_at_200_by_60() {
 │                                                                                                                      ││ Enter  Большую · советует агент                                              │
 │ Идёт · 1 — агент работает                                                                                            ││ 2  Сложить обе                                                               │
 │ ● 16  Возврат денег                                                                                  Оплата по частям││ a  Ответить своими словами                                                   │
-│  ╰─ 18  История платежей покупателя за всё время                                                     Оплата по частям││                                                                              │
+│  ╰─ 18  История платежей покупателя за всё время                                                                     ││                                                                              │
 │                                                                                                                      ││Нет критериев приёмки                                                         │
 │ Можно начать · 2                                                                                                     ││                                                                              │
 │ ▶ 17  Чек на почту                                                                                   Оплата по частям││Скидка по купону                                                              │
-│  ╰─ 19  Письмо о просрочке платежа                                                                   Оплата по частям││                                                                              │
-│ ▶ 20  Напоминание за день до списания денег с карты покупателя                                       Оплата по частям││Что сделать                                                                   │
+│  ╰─ 19  Письмо о просрочке платежа                                                                                   ││                                                                              │
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя                                                       ││Что сделать                                                                   │
 │                                                                                                                      ││В задаче сказано применить скидку, а у части товаров уже есть своя.           │
 │ Ваши дела, агент их не сделает · 1                                                                                   ││                                                                              │
 │ ◇ 7   Подписать договор с банком                                                                     Оплата по частям││P0                                                                            │
@@ -2385,12 +2385,12 @@ fn the_screen_at_140_by_40() {
 │                                                                                  ││ Enter  Большую · советует агент                      │
 │ Идёт · 1 — агент работает                                                        ││ 2  Сложить обе                                       │
 │ ● 16  Возврат денег                                              Оплата по частям││ a  Ответить своими словами                           │
-│  ╰─ 18  История платежей покупателя за всё время                 Оплата по частям││                                                      │
+│  ╰─ 18  История платежей покупателя за всё время                                 ││                                                      │
 │                                                                                  ││Нет критериев приёмки                                 │
 │ Можно начать · 2                                                                 ││                                                      │
 │ ▶ 17  Чек на почту                                               Оплата по частям││Скидка по купону                                      │
-│  ╰─ 19  Письмо о просрочке платежа                               Оплата по частям││                                                      │
-│ ▶ 20  Напоминание за день до списания денег с карты покупателя   Оплата по частям││Что сделать                                           │
+│  ╰─ 19  Письмо о просрочке платежа                                               ││                                                      │
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя                   ││Что сделать                                           │
 │                                                                                  ││В задаче сказано применить скидку, а у части товаров  │
 │ Ваши дела, агент их не сделает · 1                                               ││уже есть своя.                                        │
 │ ◇ 7   Подписать договор с банком                                 Оплата по частям││                                                      │
@@ -2431,10 +2431,10 @@ fn the_screen_at_100_by_30() {
 │▌● 14  Скидка по купону                                                           Оплата по частям│
 │ Идёт · 1 — агент работает                                                                        │
 │ ● 16  Возврат денег                                                              Оплата по частям│
-│  ╰─ 18  История платежей покупателя за всё время                                 Оплата по частям│
+│  ╰─ 18  История платежей покупателя за всё время                                                 │
 │ Можно начать · 2                                                                                 │
 │ ▶ 17  Чек на почту                                                               Оплата по частям│
-│  ╰─ 19  Письмо о просрочке платежа                                               Оплата по частям│
+│  ╰─ 19  Письмо о просрочке платежа                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ shop-14 ─────────────────────────────────────────────────────────────────────────────────────────╮
 │● Какую скидку брать, если подходят две?                                                          │
@@ -2468,7 +2468,7 @@ fn the_screen_at_80_by_24() {
 │▌● 14  Скидка по купону                                       Оплата по частям│
 │ Идёт · 1 — агент работает                                                    │
 │ ● 16  Возврат денег                                          Оплата по частям│
-│  ╰─ 18  История платежей покупателя за всё время             Оплата по частям│
+│  ╰─ 18  История платежей покупателя за всё время                             │
 │ Можно начать · 2                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ shop-14 ─────────────────────────────────────────────────────────────────────╮
@@ -2585,4 +2585,83 @@ fn the_list_of_keys_keeps_whole_words_in_a_narrow_window() {
             assert!(said.contains(&label), "{width}×{height}: {label}\n{pages}");
         }
     }
+}
+
+#[test]
+fn a_call_without_a_description_is_not_named_by_the_tool_or_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    let message = json!({"content": [{"type": "tool_use", "id": "c1", "name": "Bash",
+        "input": {"command": "curl -H key=secret"}}]});
+    let line = json!({"type": "assistant", "timestamp": t(29), "message": message}).to_string() + "\n";
+    std::fs::write(at.join("bare.jsonl"), line).unwrap();
+    let mut journal = Journal::default();
+    journal.read(dir.path(), "bare");
+    let mut shot = shot();
+    shot.journals.insert("sa".into(), journal);
+    let seen = card(&shot, "a");
+    assert!(seen.contains("Работает: выполняет команду"), "{seen}");
+    let list = halves(&seen_at(&shot, &mut on("c"), 140, 40)).0;
+    assert!(list.contains("выполняет команду") && !list.contains("Bash"), "{list}");
+    assert!(!seen.contains("secret") && !list.contains("secret"), "{seen}");
+}
+
+#[test]
+fn the_stage_is_named_once_for_its_tasks_in_a_row() {
+    let task = |id: &str, parent: &str| json!({"id": id, "title": format!("Задача {id}"), "status": "open", "parent": parent, "created_at": t(0)});
+    let epic = |id: &str, title: &str| json!({"id": id, "title": title, "status": "open", "issue_type": "epic", "created_at": t(0)});
+    let all = json!([
+        epic("p-1", "Оплата"),
+        task("p-1.1", "p-1"),
+        task("p-1.2", "p-1"),
+        task("p-1.3", "p-1"),
+        epic("p-2", "Доставка"),
+        task("p-2.1", "p-2")
+    ]);
+    let shot = Shot { forest: of(all), ..Shot::default() };
+    let list = halves(&seen(&shot, &mut Ui::default())).0;
+    assert_eq!(list.matches("Оплата").count(), 1, "{list}");
+    assert_eq!(list.matches("Доставка").count(), 1, "{list}");
+}
+
+#[test]
+fn a_long_word_is_cut_at_its_joints_and_not_dropped_whole() {
+    for title in [
+        "Тест queue_run_merge_conflict_of_two_tasks_at_once",
+        "Тест tests/queue/run/merge/conflict/of/two/tasks/at/once",
+        "Тест crate.queue.run.merge.conflict.of.two.tasks.at.once",
+        "Тест queueRunMergeConflictOfTwoTasksAtOnceAndEvenMore",
+    ] {
+        let all = json!([{"id": "c", "title": title, "status": "open", "created_at": t(0)}]);
+        let shot = Shot { forest: of(all), files: set_up(r#"{"ui":{"card":"right"}}"#), ..Shot::default() };
+        let list = halves(&seen_at(&shot, &mut Ui::default(), 60, 20)).0;
+        let row = list.lines().find(|l| l.contains("Тест")).unwrap().trim_matches(['│', ' ', '▌']);
+        assert!(row.contains("Тест ") && row.ends_with('…'), "{title}: {row}");
+    }
+}
+
+#[test]
+fn the_card_of_a_going_task_counts_tokens_without_dollars() {
+    let mut shot = shot();
+    let spend = Spend {
+        micros: 3_400_000,
+        read: 1_400_000,
+        paid: Paid { read: 3_400_000, ..Paid::default() },
+        ..Spend::default()
+    };
+    let total = Total { calls: 3, spend, ..Total::default() };
+    let run = Run { session: "sa".into(), issue: "a".into(), started: t(1), ended: None, total };
+    shot.runs.push(run);
+    let seen = card(&shot, "a");
+    assert!(seen.contains("из кеша 1") && !seen.contains('$'), "{seen}");
+}
+
+#[test]
+fn a_put_off_epic_without_tasks_is_on_the_screen() {
+    let all = json!([{"id": "p-1", "title": "Английский язык", "status": "deferred", "issue_type": "epic",
+        "created_at": t(0)}]);
+    let shot = Shot { forest: of(all), ..Shot::default() };
+    let seen = seen(&shot, &mut on("p-1"));
+    assert!(halves(&seen).0.contains("Английский язык"), "{seen}");
 }

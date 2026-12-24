@@ -25,7 +25,7 @@ use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::group;
 use crate::how::How;
-use crate::journal::{Call, Journal, Spend};
+use crate::journal::{Call, Journal, Paid, Spend};
 use crate::keys;
 use crate::list::{self, By, Fold, Mark, group_of};
 use crate::model::{HUMAN_LABEL, Issue, Status};
@@ -1354,7 +1354,15 @@ const STAGE: usize = 26;
 const TALL: u16 = 30;
 
 /// Строка задачи: знак, номер, название, справа — чего она ждёт или из какого этапа.
-fn task_line(row: &list::Row, marked: bool, indent: usize, number_room: usize, room: usize) -> Line<'static> {
+/// `named` — этап, названный строкой выше: второй раз его не пишут.
+fn task_line(
+    row: &list::Row,
+    marked: bool,
+    indent: usize,
+    number_room: usize,
+    room: usize,
+    named: &mut String,
+) -> Line<'static> {
     let list::Row::Task { number, title, mark, words, stage, depth, .. } = row else { return Line::default() };
     let wide = |s: &str| Span::raw(s).width();
     let number = format!("{number}{}", " ".repeat(number_room.saturating_sub(wide(number))));
@@ -1364,7 +1372,14 @@ fn task_line(row: &list::Row, marked: bool, indent: usize, number_room: usize, r
     let title = cut_words(title, left.saturating_sub(kept));
     let rest = left.saturating_sub(wide(&title) + 2);
     let (note, least) = if words.is_empty() { (stage, STAGE) } else { (words, SCRAP) };
-    let note = if wide(note) <= rest || rest >= least { cut_words(note, rest) } else { String::new() };
+    let again = words.is_empty() && stage == named;
+    let note = if !again && (wide(note) <= rest || rest >= least) { cut_words(note, rest) } else { String::new() };
+    if words.is_empty() && !note.is_empty() {
+        named.clone_from(stage);
+    } else if stage != named {
+        // Пустое место читалось бы как этап строки выше.
+        named.clear();
+    }
     let gap = " ".repeat(left.saturating_sub(wide(&title) + wide(&note)));
     let note = if words.is_empty() || *mark != Mark::Yours { note.dim() } else { note.fg(WARN) };
     let marked = marked.then(|| MARKED.fg(HEAD));
@@ -1453,12 +1468,16 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
     let by_state = ui.view.by == By::State;
     let mut items = Vec::new();
     let mut chosen = None;
+    let mut named = String::new();
     for (i, row) in rows.iter().enumerate() {
         if apart && i > 0 && matches!(row, list::Row::Part { .. }) {
             items.push(ListItem::new(""));
         }
         if at == Some(i) {
             chosen = Some(items.len());
+        }
+        if !matches!(row, list::Row::Task { .. }) {
+            named.clear();
         }
         let line = match row {
             list::Row::Past => Line::from(words::PAST_QUEUE.bold()),
@@ -1467,7 +1486,8 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
                 spec_line(title, *open, *counts, ui.marked.contains(id), room)
             }
             list::Row::Task { id, .. } => {
-                task_line(row, ui.marked.contains(id), if by_state { 0 } else { 2 }, number_room, room)
+                let indent = if by_state { 0 } else { 2 };
+                task_line(row, ui.marked.contains(id), indent, number_room, room, &mut named)
             }
             list::Row::Done { count, open, .. } => {
                 Line::from(format!("  {} {}", fold(*open), words::done_count(*count))).dim()
@@ -1533,10 +1553,16 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
         (Some(mark), _) => wrap(words::part_help(mark), width).into_iter().map(Line::from).collect(),
         (_, Some(name)) => about_group(shot, forest, name, group_tasks(&groups, name), width),
         _ if id.is_empty() => {
-            let loose: Vec<&str> = forest.listed().into_iter().filter(|id| forest.spec(id).is_none()).collect();
+            let loose = forest.listed().into_iter().filter(|id| forest.spec(id).is_none());
+            let empty = forest.empty_epics().into_iter().filter(|id| forest.spec(id) == Some(id));
+            let loose: Vec<&str> = loose.chain(empty).collect();
             about_group(shot, forest, "", &loose, width)
         }
-        _ => about(shot, forest, id, width, matches!(row, list::Row::Task { .. }), ui.whole),
+        _ => {
+            // Пустой эпик стоит строкой задачи, а клавиши и карточка у него эпика.
+            let task = matches!(row, list::Row::Task { .. }) && !forest.empty_epics().contains(&id);
+            about(shot, forest, id, width, task, ui.whole)
+        }
     };
     let most = (lines.len() as u16).saturating_sub(inside.height);
     ui.most = Some(most);
@@ -1928,6 +1954,9 @@ fn calls(j: &Journal, width: usize) -> Line<'static> {
 /// Время и токены — по журналу идущей сессии, а без него — по итогам на доске.
 fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
     let mut out = Vec::new();
+    // Пока задача идёт, цена только отвлекает: деньги показывает `bdvr spend`.
+    let going = shot.queue.as_ref().is_some_and(|q| q.job(id).is_some());
+    let volume = |s: &Spend| words::volume(&if going { Spend { paid: Paid::default(), ..*s } } else { *s });
     if let Some(j) = shot.journal(id) {
         if let (Some(from), Some(last)) = (j.started(), j.last()) {
             if handed {
@@ -1944,7 +1973,7 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
             }
         }
         let spend = j.spend();
-        out.extend((spend != Spend::default()).then(|| words::volume(&spend)));
+        out.extend((spend != Spend::default()).then(|| volume(&spend)));
         out.push(format!("вызовов {}", j.calls().len()));
         if j.failed() > 0 {
             out.push(format!("с ошибкой {}", j.failed()));
@@ -1958,7 +1987,7 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
     if runs.iter().any(|r| !r.side()) {
         let mut spend = Spend::default();
         runs.iter().for_each(|r| spend += r.total.spend);
-        out.extend((spend.input + spend.output + spend.written + spend.read > 0).then(|| words::volume(&spend)));
+        out.extend((spend.input + spend.output + spend.written + spend.read > 0).then(|| volume(&spend)));
         out.push(format!("вызовов {}", runs.iter().map(|r| r.total.calls).sum::<usize>()));
     }
     out
@@ -2355,10 +2384,13 @@ fn cut_words(text: &str, room: usize) -> String {
         return short;
     }
     let head: String = whole.chars().take(room).collect();
-    match head.rsplit_once(' ') {
-        Some((words, _)) if !words.trim().is_empty() => format!("{}…", words.trim_end()),
-        _ => short,
+    let words = head.rsplit_once(' ').map_or("", |(words, _)| words.trim_end());
+    // Длинное слово, выброшенное целиком, оставило бы от названия обрывок: режем внутри него.
+    if words.chars().count() >= room / 2 {
+        return format!("{words}…");
     }
+    let joint = head.rfind(['_', '/', '.']).map(|at| &head[..at]).filter(|cut| cut.chars().count() >= room / 2);
+    joint.map_or(short, |cut| format!("{cut}…"))
 }
 
 pub(crate) fn cut(text: &str, room: usize) -> String {

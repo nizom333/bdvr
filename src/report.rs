@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::words;
+use crate::{bug, words};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,9 +84,10 @@ fn list(all: &mut Map<String, Value>, name: &str) -> Result<Vec<String>, String>
     items.iter().map(line).filter(|l| l.as_ref().map_or(true, |s| !s.is_empty())).collect()
 }
 
-/// Пишет их агент, а клавиша отправляет как есть: в одну строку и без управляющих символов.
+/// Пишет их агент, а клавиша отправляет как есть: в одну строку, без управляющих и невидимых знаков —
+/// увиденное и отправленное совпадают.
 fn options(got: &Value) -> Result<Vec<String>, String> {
-    let line = |v: &Value| v.as_str().map(words::one_line).filter(|s| !s.is_empty());
+    let line = |v: &Value| v.as_str().map(|s| words::one_line(&bug::clean(s))).filter(|s| !s.is_empty());
     let all = got.as_array().and_then(|a| a.iter().map(line).collect::<Option<Vec<_>>>());
     all.filter(|a| (2..=4).contains(&a.len())).ok_or_else(|| wrong("options", "2 to 4 non-empty strings", Some(got)))
 }
@@ -191,7 +192,7 @@ mod tests {
         let asks = |options: &str| {
             parse(&format!(r#"{{"status":"question",{lists},"question":"какой?","options":{options}}}"#), at)
         };
-        let two = asks(r#"[" синий\u001b ","зелёный\nяркий"]"#).unwrap();
+        let two = asks(r#"[" си\u202eний\u001b ","зелёный\nяркий\u200b"]"#).unwrap();
         assert_eq!(two.options, ["синий", "зелёный яркий"]);
         assert_eq!(two.asked(), "какой?\n\n1. синий\n2. зелёный яркий");
         assert_eq!(two.options_for(&two.asked()), two.options);

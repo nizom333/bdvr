@@ -34,7 +34,10 @@ while IFS= read -r file || [ -n "$file" ]; do
   src/app/commands.rs) add --bins; add --test=cli_short ;;
   src/main.rs | src/ui.rs | src/app/*) add --bins; both ;;
   src/*.rs)
-    name=$(basename "$file" .rs)
+    # Файл из папки модуля — тот же модуль: `src/words/spend.rs` — это `words`.
+    name=${file#src/}
+    name=${name%%/*}
+    name=${name%.rs}
     # Модуля больше нет — кого это касается, по имени не узнать.
     [ -e "$file" ] || { echo all; exit; }
     add --lib

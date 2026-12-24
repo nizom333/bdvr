@@ -1,0 +1,428 @@
+use std::path::Path;
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::settings::{Entry, Kind as Setting, Origin, Section, Value};
+
+use super::*;
+
+/// Строка ленты перед первой сессией: скилл проекта не тот, что вшит в программу. Очередь всё равно
+/// идёт: человек мог править его нарочно.
+pub fn skill_drift(name: &str) -> String {
+    format!("скилл {name} отличается от вшитого в программу. Если это не ваши правки: bdvr setup --skills --force")
+}
+
+/// Строка ленты: сессия возьмёт общую копию скилла, а не проектную.
+pub fn skill_shared(name: &str, account: &Path) -> String {
+    let place = account.join("skills").join(name);
+    format!("скилл {name} берётся из общей папки, а не из проекта: {}. Подробнее: bdvr setup", place.display())
+}
+
+/// Команда, которая уберёт общие копии скиллов. Выполняет её человек: копии нужны и другим проектам.
+pub fn remove_shared(account: &Path, names: &[&str]) -> String {
+    let dirs = names.iter().map(|n| format!(" '{}'", account.join("skills").join(n).display()));
+    format!("rm -r{}", dirs.collect::<String>())
+}
+
+/// Скилла очереди нет ни в общей папке, ни в коммите, с которого начнётся рабочая копия.
+pub fn no_skill(name: &str, branch: Option<&str>) -> String {
+    let place = branch.map_or_else(|| "в проекте".to_owned(), |b| format!("в ветке {b}"));
+    format!("нет скилла {name} {place}: поставьте его командой bdvr setup --skills и закоммитьте .claude/skills")
+}
+
+/// Ответ `bdvr setup --skills`.
+pub fn skills_installed(placed: &[&str], kept: &[&str]) -> String {
+    let mut out = Vec::new();
+    if !placed.is_empty() {
+        out.push(format!("поставлены в .claude/skills проекта: {}", placed.join(", ")));
+        out.push("закоммитьте их: рабочие копии задач видят только коммит".to_owned());
+    }
+    if !kept.is_empty() {
+        out.push(format!("не тронуты, текст другой или на пути ссылка: {}", kept.join(", ")));
+        out.push("заменить текст вшитым в программу: bdvr setup --skills --force".to_owned());
+    }
+    if out.is_empty() {
+        out.push("скиллы потока уже стоят в проекте".to_owned());
+    }
+    out.join("\n")
+}
+
+pub const NOT_SECTIONS: &str = "в файле должен быть объект с разделами";
+
+pub fn not_json(error: &str) -> String {
+    format!("не JSON ({error})")
+}
+
+pub fn not_a_section(name: &str) -> String {
+    format!("«{name}» — не раздел: внутри должны быть ключи с значениями")
+}
+
+pub fn no_setting(key: &str, known: &str) -> String {
+    format!("нет настройки «{key}». Есть: {known}")
+}
+
+pub fn bad_value(key: &str, given: &str, kind: Setting) -> String {
+    format!("{key}: «{given}» не подходит. Допустимо: {}", allowed(kind))
+}
+
+pub fn allowed(kind: Setting) -> String {
+    match kind {
+        Setting::Bool => "да или нет".to_owned(),
+        Setting::Int { min, max: u32::MAX } => format!("целое число, от {min}"),
+        Setting::Int { min, max } => format!("целое от {min} до {max}"),
+        Setting::Dollars => "целое число долларов, от 1".to_owned(),
+        Setting::Percent => "целое от 1 до 100, проценты".to_owned(),
+        Setting::Prompt => "команда с {id} — на это место встанет задача".to_owned(),
+        Setting::Branch => "имя ветки".to_owned(),
+        Setting::Names => "имена через запятую: буквы, цифры, «.», «_», «-», «@»".to_owned(),
+        Setting::Choice(all) => all.join(", "),
+        Setting::Model => "haiku, sonnet, opus, fable, account или полное имя модели без пробелов".to_owned(),
+        Setting::Advisor => "none, haiku, sonnet, opus, fable или полное имя модели без пробелов".to_owned(),
+        Setting::Account => "имя аккаунта из accounts или main".to_owned(),
+        Setting::Key => "один знак: латинская буква, цифра или знак; h j k l, q и пробел служебные".to_owned(),
+    }
+}
+
+/// Отказ в служебной клавише: чья она.
+pub fn service_key(key: char) -> String {
+    match key {
+        'q' => "клавиша «q» служебная: выход".to_owned(),
+        ' ' => "пробел — служебная клавиша".to_owned(),
+        '?' => "клавиша «?» служебная: список всех клавиш".to_owned(),
+        _ => format!("клавиша «{key}» служебная: перемещение по списку"),
+    }
+}
+
+/// Отказ на Enter, Tab, стрелки и прочие клавиши без знака.
+pub const SERVICE_KEY: &str = "эта клавиша служебная: действию отдают букву, цифру или знак";
+
+pub fn key_taken(key: &Value, holder: &str) -> String {
+    format!("клавиша «{}» занята: «{}» ({holder})", shown(key), setting_title(holder))
+}
+
+pub fn key_is_personal(key: &str) -> String {
+    format!("{key}: задаётся только в вашем файле, не в файле проекта")
+}
+
+pub const NOT_ACCOUNTS: &str = "accounts — не список";
+
+pub fn bad_account(item: &str) -> String {
+    format!(
+        "accounts: запись {item} пропущена. Нужны name (не «main» и не повтор; буквы, цифры, ._-@) и dir (полный путь или с ~/)"
+    )
+}
+
+pub fn no_account(name: &str, known: &str) -> String {
+    format!("нет аккаунта «{name}». Есть: {known}. Новый — в accounts вашего файла настроек")
+}
+
+/// Очередь упёрлась в лимит, а у других аккаунтов он есть.
+pub fn spare(names: &[String]) -> String {
+    format!(
+        "запас есть на аккаунте: {}. Сама очередь не переключается; перейти: bdvr stop, затем bdvr run … --account {}",
+        names.join(", "),
+        names[0]
+    )
+}
+
+/// Список сессий другого аккаунта, где работает сессия прежней очереди.
+pub fn account_unlisted(dir: &Path) -> String {
+    format!("сессии прежней очереди на аккаунте {}", dir.display())
+}
+
+pub const ACCOUNTS: &str = "Аккаунты";
+
+pub fn account(name: &str, dir: &Path) -> String {
+    format!("  {name}  {}", dir.display())
+}
+
+/// Окно лимита подписки и возраст показания.
+pub fn account_limit(window: &str, used: f64, resets: Timestamp, age: SignedDuration) -> String {
+    format!("    лимит «{window}»: {used:.0}% потрачено, сброс {} (показание: {})", clock(resets), long_ago(age))
+}
+
+pub const NO_ACCOUNT_DIR: &str = "    папки нет: войдите в аккаунт командой CLAUDE_CONFIG_DIR=<папка> claude";
+
+pub const NO_READING: &str = "    лимиты не прочитались";
+
+pub fn skipped(path: &Path, why: &str) -> String {
+    format!("{}: {why} — пропущено", path.display())
+}
+
+pub fn not_saved(path: &Path, why: &str) -> String {
+    format!("{}: {why}. Файл не тронут: исправьте его или удалите", path.display())
+}
+
+pub fn not_plain(path: &Path) -> String {
+    format!("{}: ссылка или имя в другом регистре, настройки проекта берутся только из обычного файла", path.display())
+}
+
+pub const NO_SUCH_HERE: &str = "такой настройки здесь нет";
+
+pub const ONLY_ID: &str = "подставляется только {id}";
+
+pub const NO_UNLIMITED: &str = "«без потолка» здесь нет, действует queue.cap";
+
+pub fn imported(key: &str, value: &Value, from: &str) -> String {
+    format!("взято: {key} = {} (из {from})", shown(value))
+}
+
+pub fn not_imported(name: &str, why: &str) -> String {
+    format!("пропущено: {name} — {why}")
+}
+
+pub fn already_set(key: &str) -> String {
+    format!("{key} уже задано в bdvr, оставлено как есть")
+}
+
+pub fn no_bdv(path: &Path) -> String {
+    format!("{}: файла нет, переносить нечего", path.display())
+}
+
+pub fn section(section: Section) -> &'static str {
+    match section {
+        Section::Queue => "Очередь",
+        Section::Models => "Модели",
+        Section::Effort => "Усилие",
+        Section::Advisor => "Советник",
+        Section::Rate => "Оценка",
+        Section::Review => "Ревью",
+        Section::Checks => "Проверки",
+        Section::Session => "Сессии",
+        Section::Ui => "Экран",
+        Section::Keys => "Клавиши",
+    }
+}
+
+pub fn setting_help(key: &str) -> &'static str {
+    match key {
+        "queue.parallel" => "сколько задач делать сразу, 1–3",
+        "queue.ask" => "спрашивать перед каждой следующей задачей",
+        "queue.ahead" => "начинать следующую независимую задачу, пока сданную проверяют; с --no-branch не действует",
+        "queue.land_groups" => {
+            "готовую группу вливать в основную ветку, как эпик: ревью, полный прогон, слияние; проект может только выключить"
+        }
+        "queue.accept_changes" => {
+            "не ждать вас из-за убранных тестов, скиллов и рискованных мест; проект может только выключить"
+        }
+        "queue.cap" => "потолок цены задачи, $ по прайсу API",
+        "queue.cap_tokens" => "потолок токенов задачи, в миллионах",
+        "queue.cap_tokens_bug" => {
+            "потолок токенов бага, в миллионах; действует меньший из двух, проект может только ниже"
+        }
+        "queue.budget" => "предел расходов на запуск очереди, $",
+        "queue.day_budget" => "предел расходов на сутки по проекту, $",
+        "queue.pace" => "не брать новых задач, пока лимит подписки тратится быстрее времени",
+        "queue.week_limit" => "на скольких % недельного лимита не брать новых задач; проект может только ниже",
+        "queue.prompt" => "команда сессии; {id} — задача",
+        "queue.effort" => "усилие всех сессий: auto — по effort.*, model — уровень самой модели",
+        "queue.base" => "основная ветка; не задана — develop, если она есть",
+        "queue.min_free" => "не начинать задачу, пока свободно меньше, ГБ",
+        "queue.fresh_above" => "исправления — новой сессии, если контекст прежней больше, тыс. токенов",
+        "queue.quiet" => "не звать уведомлениями",
+        "queue.account" => "аккаунт Claude Code для сессий очереди, имя из accounts",
+        "queue.launches" => "сколько раз запускать одну задачу, потом она ждёт вас, 1–10",
+        "queue.log_days" => "журналы очереди старше стольких дней убирает bdvr clean",
+        "queue.fixes" => "сколько раз агент исправляет не прошедшее проверку, потом задача ждёт вас, 0–10",
+        "queue.silence" => "занятая сессия молчит столько минут — её место отдают другой задаче, от 10",
+        "checks.task_minutes" => "срок проверки задачи .bdv/check, минуты; он же у bdvr revert",
+        "checks.final_minutes" => "срок полного прогона .bdv/final, минуты",
+        "checks.accept_minutes" => "срок одной приёмочной проверки, минуты",
+        "session.compact" => "на скольких токенах сессия сжимает контекст; auto — решает Claude Code",
+        "session.mcp" => "давать сессии MCP-серверы из .mcp.json проекта; их описания идут в каждый запрос",
+        "session.keep_plugins" => "плагины, которые остаются в сессии сверх security-guidance, через запятую",
+        "session.tests" => "part — сессия гоняет тесты своей части; later — пишет, а запускает их прогон в конце эпика",
+        "models.simple" => "модель простой задачи",
+        "models.medium" => "модель средней задачи",
+        "models.hard" => "модель сложной задачи",
+        "effort.simple" => "усилие простой задачи; model — уровень самой модели",
+        "effort.medium" => "усилие средней задачи",
+        "effort.hard" => "усилие сложной задачи",
+        "advisor.simple" => "советник простой задачи",
+        "advisor.medium" => "советник средней задачи",
+        "advisor.hard" => "советник сложной задачи",
+        "rate.enabled" => "оценивать сложность и риск; нет — без метки идёт на models.medium",
+        "rate.model" => "модель оценщика",
+        "review.enabled" => "ревью спецификации или группы перед слиянием; проект может только включить",
+        "review.model" => "модель ревью; проект может только сильнее",
+        "review.effort" => "усилие полного ревью; проект может только выше",
+        "review.fixes_effort" => "усилие ревью исправлений; проект может только выше",
+        "review.rounds" => "кругов «ревью — исправление», 1–3; проект может только больше",
+        "review.small_budget" => "предел ревью до 100 изменённых строк, $, не выше review.budget; проект: только выше",
+        "review.medium_budget" => "предел ревью от 101 до 500 строк, $, не выше review.budget; проект: только выше",
+        "review.budget" => "верхний предел одного ревью, $; проект может только выше",
+        "review.security_stop" => "плагин security-guidance проверяет сессии и в конце хода; коммиты — всегда",
+        "ui.theme" => "цвета экрана; terminal — цвета самого терминала",
+        "ui.card" => "где карточка задачи: right — справа от списка, bottom — под ним",
+        "ui.list_width" => "ширина списка в процентах экрана, когда карточка справа; не задана — по месту",
+        "ui.open" => "где открывать сессию: tab — новой вкладкой (tmux, Herdr), here — поверх bdvr",
+        "keys.pause" => "остановить или продолжить очередь, в списке задач",
+        "keys.answer" => "ответить на вопрос задачи, в списке задач",
+        "keys.open" => "открыть сессию задачи, в списке задач",
+        "keys.retry" => "вернуть отложенную задачу в работу, в списке задач",
+        "keys.check" => "проверить работу как есть, в списке задач",
+        "keys.drop" => "убрать задачу из очереди или вернуть, в списке задач",
+        "keys.search" => "поиск по ID и заголовку, в списке задач",
+        "keys.closed" => "показать или скрыть закрытые, в списке задач",
+        "keys.ready" => "только готовые или все, в списке задач",
+        "keys.groups" => "вид списка: по состоянию, по этапам или по группам",
+        "keys.group" => "записать отмеченные или выбранную задачу в группу, в списке задач",
+        "keys.start" => "начать очередь на отмеченных задачах или на выбранной строке",
+        "keys.defer" => "отложить задачу или эпик, отложенную вернуть, в списке задач",
+        "keys.copy" => "скопировать ID задачи, в списке задач",
+        _ => "",
+    }
+}
+
+pub fn origin(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Flag => "флаг запуска",
+        Origin::Project => "этот проект",
+        Origin::Person => "все проекты",
+        Origin::Default => "умолчание",
+    }
+}
+
+/// Название настройки на вкладке «Настройки».
+pub fn setting_title(key: &str) -> &'static str {
+    match key {
+        "queue.parallel" => "Задач сразу",
+        "queue.ask" => "Спрашивать перед задачей",
+        "queue.ahead" => "Следующая во время проверки",
+        "queue.land_groups" => "Вливать готовые группы",
+        "queue.accept_changes" => "Не ждать из-за тестов и скиллов",
+        "queue.cap" => "Потолок цены задачи, $",
+        "queue.cap_tokens" => "Потолок токенов, млн",
+        "queue.cap_tokens_bug" => "Потолок токенов бага, млн",
+        "queue.budget" => "Предел на запуск, $",
+        "queue.day_budget" => "Предел на сутки, $",
+        "queue.pace" => "Темп по лимиту подписки",
+        "queue.week_limit" => "Предел недели, %",
+        "queue.prompt" => "Команда сессии",
+        "queue.effort" => "Усилие всех сессий",
+        "queue.base" => "Основная ветка",
+        "queue.min_free" => "Свободное место, ГБ",
+        "queue.fresh_above" => "Новая сессия выше, тыс.",
+        "queue.quiet" => "Без уведомлений",
+        "queue.account" => "Аккаунт",
+        "queue.launches" => "Запусков задачи",
+        "queue.fixes" => "Исправлений задачи",
+        "queue.log_days" => "Хранить журналы, дней",
+        "queue.silence" => "Тишина сессии, мин",
+        "checks.task_minutes" => "Срок проверки, мин",
+        "checks.final_minutes" => "Срок прогона, мин",
+        "checks.accept_minutes" => "Срок приёмки, мин",
+        "session.compact" => "Потолок контекста",
+        "session.mcp" => "MCP-серверы проекта",
+        "session.keep_plugins" => "Оставить плагины",
+        "session.tests" => "Тесты в сессиях",
+        "models.simple" | "effort.simple" | "advisor.simple" => "Простая задача",
+        "models.medium" | "effort.medium" | "advisor.medium" => "Средняя задача",
+        "models.hard" | "effort.hard" | "advisor.hard" => "Сложная задача",
+        "rate.enabled" => "Оценивать задачи",
+        "rate.model" => "Модель оценщика",
+        "review.enabled" => "Ревью перед слиянием",
+        "review.model" => "Модель ревью",
+        "review.effort" => "Усилие ревью",
+        "review.fixes_effort" => "Усилие ревью исправлений",
+        "review.rounds" => "Кругов ревью",
+        "review.small_budget" => "Ревью до 100 строк, $",
+        "review.medium_budget" => "Ревью до 500 строк, $",
+        "review.budget" => "Потолок ревью, $",
+        "review.security_stop" => "Безопасность: конец хода",
+        "ui.theme" => "Тема",
+        "ui.card" => "Карточка",
+        "ui.list_width" => "Ширина списка, %",
+        "ui.open" => "Открывать сессию",
+        "keys.pause" => "Пауза очереди",
+        "keys.answer" => "Ответить",
+        "keys.open" => "Открыть сессию задачи",
+        "keys.retry" => "Вернуть в работу",
+        "keys.check" => "Проверить как есть",
+        "keys.drop" => "Убрать задачу",
+        "keys.search" => "Поиск",
+        "keys.closed" => "Закрытые задачи",
+        "keys.ready" => "Только готовые",
+        "keys.groups" => "Вид списка",
+        "keys.group" => "Записать в группу",
+        "keys.start" => "Начать очередь",
+        "keys.defer" => "Отложить или вернуть",
+        "keys.copy" => "Скопировать ID",
+        _ => "",
+    }
+}
+
+pub const OWN_NAME: &str = "своё имя…";
+
+pub const NOT_CHANGED: &str = "не изменено";
+
+pub fn nothing_to_reset(to: Origin) -> String {
+    format!("в «{}» эта настройка не задана — нечего убирать", origin(to))
+}
+
+pub fn weakens(to: Origin) -> String {
+    format!("Это ослабляет проверки. Записать в «{}»? y — да", origin(to))
+}
+
+pub fn saved(to: Origin) -> String {
+    format!("записано: {}", origin(to))
+}
+
+pub fn reset(to: Origin, now: &Value, from: Origin) -> String {
+    format!("убрано из «{}»; действует {} — {}", origin(to), shown(now), origin(from))
+}
+
+pub fn saved_but(to: Origin, now: &Value, from: Origin, only_stronger: bool) -> String {
+    let why = if only_stronger { ": проект может только усилить" } else { "" };
+    format!("записано: {}, но здесь действует {} — {}{why}", origin(to), shown(now), origin(from))
+}
+
+/// Строка `bdvr config`: ключ, значение, откуда оно, пояснение.
+pub fn setting(entry: &Entry, value: &Value, origin: Origin) -> String {
+    let value = shown(value);
+    let origin = self::origin(origin);
+    format!("{:<21} {value:<5} {origin:<13} {}", entry.key, setting_help(entry.key))
+}
+
+pub fn shown(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => "да".to_owned(),
+        Value::Bool(false) => "нет".to_owned(),
+        Value::Int(n) => n.to_string(),
+        Value::Text(t) => t.to_string(),
+        Value::Unset => "—".to_owned(),
+    }
+}
+
+pub const NOT_MEASURED: &str = "не замерено";
+
+/// Строка под ключом `session.*`: сколько токенов в начале сессии.
+pub fn start_cost(default: Option<u64>, current: Option<u64>, key: &str) -> String {
+    let shown = |n: Option<u64>| n.map_or_else(|| NOT_MEASURED.to_owned(), |n| n.to_string());
+    if default.is_none() && current.is_none() {
+        return format!("      старт сессии: {NOT_MEASURED}");
+    }
+    let note = if key == "session.compact" { " (от этого ключа не зависит)" } else { "" };
+    format!("      старт сессии, токены: с умолчанием {}, сейчас {}{note}", shown(default), shown(current))
+}
+
+pub fn measured(what: &str, tokens: u64, dollars: f64) -> String {
+    let price = format!("{dollars:.2}").replace('.', ",");
+    format!("замер: {what} — {tokens} токенов на старте, сессия стоила ${price}")
+}
+
+/// Строка ленты: `resume` применил к идущей очереди другое значение.
+pub fn changed(key: &str, was: &Value, now: &Value) -> String {
+    format!("настройка {key}: было {}, стало {}", shown(was), shown(now))
+}
+
+/// Действующие значения очереди для строки состояния: коротко, дальше в ней расходы и лимиты.
+pub fn running_with(parallel: u8, ask: bool, pace: bool, cap: u32, run: Option<u64>, day: Option<u64>) -> String {
+    let mut said = vec![format!("по {parallel} сразу")];
+    said.extend(ask.then(|| "спрашивает".to_owned()));
+    said.extend(pace.then(|| "темп".to_owned()));
+    said.push(format!("задача до ${cap}"));
+    said.extend(run.map(|micros| format!("запуск до ${}", micros / 1_000_000)));
+    said.extend(day.map(|micros| format!("сутки до ${}", micros / 1_000_000)));
+    said.join(", ")
+}

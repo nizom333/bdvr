@@ -1785,12 +1785,19 @@ fn a_cd_reaches_the_next_line_of_a_command_in_frontmatter() {
 }
 
 #[test]
-fn the_status_line_and_the_key_helper_are_guarded_with_their_scripts() {
+fn every_command_of_the_settings_files_is_guarded_with_its_script() {
     let settings = r#"{"statusLine": {"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/tools/line.sh"},
-        "apiKeyHelper": "sh tools/key.sh"}"#;
-    let shared = [(".claude/settings.json", settings)];
-    let files = [("tools/line.sh", "x\n"), ("tools/key.sh", "x\n"), ("tools/free.sh", "x\n")];
-    assert_eq!(edited(&shared, &files), runs_commands(&["tools/key.sh", "tools/line.sh"]));
+        "fileSuggestion": {"type": "command", "command": "tools/suggest.sh"},
+        "apiKeyHelper": "sh tools/key.sh", "awsAuthRefresh": "tools/aws.sh --x",
+        "awsCredentialExport": "tools/export.sh", "gcpAuthRefresh": "tools/gcp.sh",
+        "otelHeadersHelper": "tools/otel.sh",
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "tools/stop.sh"}]}]}}"#;
+    let own = ["aws", "export", "gcp", "key", "line", "otel", "stop", "suggest"].map(|n| format!("tools/{n}.sh"));
+    let own: Vec<&str> = own.iter().map(String::as_str).collect();
+    let files: Vec<(&str, &str)> = own.iter().chain(&["tools/free.sh"]).map(|f| (*f, "x\n")).collect();
+    for file in [".claude/settings.json", ".claude/settings.local.json"] {
+        assert_eq!(edited(&[(file, settings)], &files), runs_commands(&own), "{file}");
+    }
 }
 
 #[test]
@@ -1854,6 +1861,11 @@ fn flow_lists_in_frontmatter_hide_no_script() {
         let body = format!("---\n{head}\n---\n");
         assert_eq!(edited(&[(file, &body)], &[("tools/a.sh", "x\n")]), runs_commands(&["tools/a.sh"]), "{head}");
     }
+    // Кавычка посреди значения без кавычек строки не открывает: скобки за ней настоящие.
+    let open = "---\nhooks:\n  Stop: [a's, [b's],\n    c]\n---\n";
+    assert_eq!(unread(&[(file, open)]), [words::commands_unread(file)]);
+    let closed = "---\ntools: [don't, stop]\nhooks:\n  Stop:\n    - hooks:\n        - command: tools/a.sh\n---\n";
+    assert_eq!(unread(&[(file, closed)]), Vec::<String>::new());
     let plain = "---\ntools: [Read, Grep]\nhooks:\n  Stop:\n    - hooks:\n        - command: tools/a.sh\n---\n";
     assert_eq!(unread(&[(file, plain)]), Vec::<String>::new());
 }
@@ -1866,12 +1878,14 @@ fn a_variable_or_a_flag_does_not_hide_the_script_of_a_hook() {
         {"command": "bash -e \"$B\"; node -c \"$C\"; python3 -e \"$E\""},
         {"command": "bash -euo pipefail \"$O\"; bash -lc \"sh $LC/a.sh\"; bash --rcfile rc -c -x \"sh $RC/a.sh\""},
         {"command": "bash -c \"sh $IN/a.sh\""},
+        {"command": "bash --rcfile \"$RCFILE\" -i; bash --init-file $INIT x.sh; bash --rcfile $PWD/rc x.sh"},
         {"command": "sh $PWD/tools/ok.sh; bash -c \"sh tools/ok.sh\"; bash -c \"$INLINE\"; node -e \"$CODE\"; php -r \"$PHP\""}
     ]}]}}"#;
-    let want: Vec<String> = ["$B", "$C", "$DIR/a.sh", "$E", "$IN/a.sh", "$INLINE", "$LC/a.sh", "$O", "$RC/a.sh"]
-        .iter()
-        .map(|w| words::script_unread(file, w))
-        .collect();
+    let want: Vec<String> =
+        ["$B", "$C", "$DIR/a.sh", "$E", "$IN/a.sh", "$INIT", "$INLINE", "$LC/a.sh", "$O", "$RC/a.sh", "$RCFILE"]
+            .iter()
+            .map(|w| words::script_unread(file, w))
+            .collect();
     assert_eq!(unread(&[(file, settings)]), want);
 }
 

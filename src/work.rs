@@ -454,26 +454,26 @@ impl Work {
         Ok(targets.keys().map(|path| follow(&root, path, &targets)).collect())
     }
 
-    /// Пути, которые называют команды, запускающиеся сами: хуки, `statusLine` и `apiKeyHelper` из
-    /// `.claude/settings.json` проекта и хуки из frontmatter. Есть ли там файл, не проверяется:
+    /// Пути, которые называют команды, запускающиеся сами: из файлов настроек проекта (хуки и
+    /// `SETTINGS_COMMANDS`) и хуки из frontmatter. Есть ли там файл, не проверяется:
     /// появится — команда его выполнит. Вторым отдаётся то, чего прочесть не вышло, строками для человека.
     fn scripts(&self, prefix: &str, named: &[(Vec<String>, &str)]) -> Result<(Vec<String>, BTreeSet<String>)> {
-        let settings = fold(&format!("{prefix}.claude/settings.json"));
+        let settings = ["settings.json", "settings.local.json"].map(|f| fold(&format!("{prefix}.claude/{f}")));
         let root = format!("{}/", self.root()?.display());
         let mut all = BTreeSet::new();
         let mut unread = BTreeSet::new();
         for (names, id) in named {
             for name in names {
                 // Файл, его команды и папки, от которых в них может считаться путь.
-                let (commands, bases) = if *name == settings {
+                let (commands, bases) = if settings.contains(name) {
                     let Ok(json) = serde_json::from_str::<Value>(&self.blob(id)?) else {
                         unread.insert(words::commands_unread(name));
                         continue;
                     };
                     let mut commands = Vec::new();
                     hook_commands(&json["hooks"], false, &mut commands);
-                    let own = [&json["statusLine"]["command"], &json["apiKeyHelper"]];
-                    commands.extend(own.into_iter().filter_map(Value::as_str).map(str::to_owned));
+                    let own = SETTINGS_COMMANDS.iter().filter_map(|key| json.pointer(key)?.as_str());
+                    commands.extend(own.map(str::to_owned));
                     (commands, vec![prefix.to_owned()])
                 } else if among_skills(name) {
                     let body = self.blob(id)?;
@@ -1868,14 +1868,15 @@ fn scalars(value: &str, more: &[&str], all: &mut Vec<String>) {
     }
 }
 
-/// Значение YAML без строк в кавычках и комментария: скобки в них ничего не открывают.
+/// Значение YAML без строк в кавычках и комментария: скобки в них ничего не открывают. Кавычка
+/// открывает строку только в начале значения: в `don't` это обычный знак.
 fn unquoted(text: &str) -> String {
     let mut quote = None;
     let mut bare = String::new();
     for c in text.chars() {
         match quote {
             Some(open) => quote = (c != open).then_some(open),
-            None if c == '"' || c == '\'' => quote = Some(c),
+            None if (c == '"' || c == '\'') && starts_value(&bare) => quote = Some(c),
             None if c == '#' && bare.ends_with(char::is_whitespace) => break,
             None => bare.push(c),
         }
@@ -1883,9 +1884,15 @@ fn unquoted(text: &str) -> String {
     bare
 }
 
+fn starts_value(before: &str) -> bool {
+    let before = before.trim_end();
+    before.is_empty() || before.ends_with(['[', '{', ',', ':'])
+}
+
 /// Где после оболочки `words[from]` стоит то, что она запустит: номер слова и команда ли это после
-/// `-c`. Флаги бывают слитными (`-euo`), а некоторые берут следующее слово себе.
-fn shell_runs(words: &[&str], from: usize) -> Option<(usize, bool)> {
+/// `-c`. Флаги бывают слитными (`-euo`), а некоторые берут следующее слово себе; в `files` — номера
+/// тех из них, что оболочка тоже выполнит.
+fn shell_runs(words: &[&str], from: usize, files: &mut Vec<usize>) -> Option<(usize, bool)> {
     let mut command = false;
     let mut at = from + 1;
     while let Some(word) = words.get(at) {
@@ -1894,7 +1901,11 @@ fn shell_runs(words: &[&str], from: usize) -> Option<(usize, bool)> {
         }
         let short = !word.starts_with("--");
         command |= short && word.starts_with('-') && word.contains('c');
-        let takes = short && word.ends_with(['o', 'O']) || ["--rcfile", "--init-file"].contains(word);
+        let rc = ["--rcfile", "--init-file"].contains(word);
+        if rc && at + 1 < words.len() {
+            files.push(at + 1);
+        }
+        let takes = short && word.ends_with(['o', 'O']) || rc;
         at += 1 + usize::from(takes);
     }
     None
@@ -1958,8 +1969,9 @@ fn unresolved(command: &str) -> BTreeSet<String> {
             let name = words[from].rsplit('/').next().unwrap_or_default();
             // Флаг, после которого идёт сама программа, а не имя файла: у каждого свой, `bash -e x.sh`
             // запускает файл.
+            let mut files = vec![from];
             let script = if ["sh", "bash", "zsh", "dash"].contains(&name) {
-                match shell_runs(&words, from) {
+                match shell_runs(&words, from, &mut files) {
                     // За `-c` у оболочки — снова команда.
                     Some((next, true)) => {
                         at = program(next);
@@ -1977,7 +1989,8 @@ fn unresolved(command: &str) -> BTreeSet<String> {
                 let next = words[from + 1..].iter().position(|w| !w.starts_with('-') || *w == inline);
                 next.map(|n| from + 1 + n).filter(|&i| RUNS.contains(&name) && words[i] != inline)
             };
-            for word in [Some(from), script].into_iter().flatten().map(|i| words[i]) {
+            files.extend(script);
+            for word in files.into_iter().map(|i| words[i]) {
                 // Только `$PWD` точно ведёт в проект: что лежит в другой переменной, по команде не видно.
                 let inside = word.strip_prefix("$PWD/").or_else(|| word.strip_prefix("${PWD}/"));
                 if variable(inside.unwrap_or(word)) {
@@ -1994,6 +2007,18 @@ fn unresolved(command: &str) -> BTreeSet<String> {
     }
     all
 }
+
+/// Ключи настроек Claude Code, кроме `hooks`, значение которых программа выполняет сама и которые
+/// принимает из настроек проекта: https://code.claude.com/docs/en/settings-reference (Scope «Any file»).
+const SETTINGS_COMMANDS: [&str; 7] = [
+    "/statusLine/command",
+    "/fileSuggestion/command",
+    "/apiKeyHelper",
+    "/awsAuthRefresh",
+    "/awsCredentialExport",
+    "/gcpAuthRefresh",
+    "/otelHeadersHelper",
+];
 
 /// Строки `command` и `args` из раздела `hooks` настроек Claude Code.
 fn hook_commands(value: &Value, command: bool, all: &mut Vec<String>) {

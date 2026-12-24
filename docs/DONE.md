@@ -319,6 +319,7 @@
   Проверено `tests/split.rs` и `split_shows_the_parts_and_a_repeat_finishes_a_broken_one`.
 - [x] Очередь убита между слиянием и закрытием задачи — запуск (`run`, `resume`) закрывает её без новой сессии: у ветки есть свои коммиты (по reflog), вершина уже в общей ветке, в копии нет незакоммиченного.
   Проверено тестом `a_task_merged_but_not_closed_is_closed_without_a_session`.
+- [x] Сторож видит скрипты всех команд из `.claude/settings.json` и `settings.local.json`, переменную после `--rcfile` называет в ленте, а кавычку посреди значения frontmatter не принимает за строку (bdvr-cbk, `src/work.rs`); проверено `tests/finish.rs`.
 
 ## 4. Экран в терминале
 

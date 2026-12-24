@@ -1240,6 +1240,21 @@ pub fn hook_changed(path: &str) -> String {
     format!("{path}: хук или сервер выполняет команды на вашем компьютере")
 }
 
+/// Команда сама запускается, а какой скрипт она зовёт, по ней не видно.
+pub fn script_unread(file: &str, word: &str) -> String {
+    format!(
+        "{file}: не понять, какой скрипт запускает «{word}», — его правку сторож не заметит, впишите его в .bdv/guard"
+    )
+}
+
+pub fn commands_unread(file: &str) -> String {
+    format!("{file}: команды из него прочесть не вышло — правку их скриптов сторож не заметит, впишите их в .bdv/guard")
+}
+
+pub fn script_outside(path: &str) -> String {
+    format!("{path}: ссылка ведёт из проекта или никуда — правку этого скрипта сторож не увидит")
+}
+
 pub fn flow_skill_changed(path: &str) -> String {
     format!("{path}: по этому скиллу работают следующие сессии очереди")
 }
@@ -2944,6 +2959,7 @@ pub fn setting_help(key: &str) -> &'static str {
     match key {
         "queue.parallel" => "сколько задач делать сразу, 1–3",
         "queue.ask" => "спрашивать перед каждой следующей задачей",
+        "queue.ahead" => "начинать следующую независимую задачу, пока сданную проверяют; с --no-branch не действует",
         "queue.accept_changes" => {
             "не ждать вас из-за убранных тестов, скиллов и рискованных мест; проект может только выключить"
         }
@@ -3030,6 +3046,7 @@ pub fn setting_title(key: &str) -> &'static str {
     match key {
         "queue.parallel" => "Задач сразу",
         "queue.ask" => "Спрашивать перед задачей",
+        "queue.ahead" => "Следующая во время проверки",
         "queue.accept_changes" => "Не ждать из-за тестов и скиллов",
         "queue.cap" => "Потолок цены задачи, $",
         "queue.cap_tokens" => "Потолок токенов, млн",

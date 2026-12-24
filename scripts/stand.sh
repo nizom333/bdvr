@@ -9,6 +9,22 @@ set -eu
 unset BEADS_DIR
 # Первая строка README стенда: по ней --stop узнаёт свою папку.
 TITLE='# Стенд bdvr'
+# Что скрипт создал и что убирать при ошибке: папка (или временная, если её не назвали), файлы вывода bd.
+made= dir= out= err=
+# Сервер в $dir — от этого запуска: чужой при отказе не останавливаем.
+ours=
+# Ошибка: сервер базы стенда останавливается, созданная скриптом папка уходит. Папку, названную человеком, оставляем.
+tidy() {
+    [ -z "$out" ] || rm -f -- "$out"
+    [ -z "$err" ] || rm -f -- "$err"
+    [ "$1" -eq 0 ] && return 0
+    if [ -n "$ours" ] && [ -d "$dir/.beads" ] && ! (stop "$dir"); then
+        echo "сервер базы в $dir не остановлен: папку не трогаю, остановите его через --stop" >&2
+        return 0
+    fi
+    [ -z "$made" ] || rm -rf -- "$made"
+}
+trap 'code=$?; tidy "$code"; exit "$code"' EXIT
 
 usage() {
     echo "Использование: sh scripts/stand.sh [папка] | --stop <папка>"
@@ -53,10 +69,14 @@ esac
 
 # Всё, что может отказать, проверяется до первой записи на диск.
 skills=$(cd "$(dirname "$0")/../skills" && pwd)
-if [ $# -eq 1 ]; then dir=$1; else dir=$(mktemp -d)/bdvr-stand; fi
+if [ $# -eq 1 ]; then dir=$1; else made=$(mktemp -d); dir=$made/bdvr-stand; fi
+# После `cd` в стенд уборка должна найти ту же папку.
+case $dir in /* | '') ;; *) here=$(pwd -P); dir=$here/$dir; [ -z "$made" ] || made=$here/$made ;; esac
 if [ -e "$dir" ]; then
     [ -d "$dir" ] || fail "$dir уже есть и это не папка"
     [ -z "$(ls -A "$dir")" ] || fail "в $dir уже есть файлы: стенд нужен в пустой папке"
+else
+    made=${made:-$dir}
 fi
 # Ближайшая существующая папка выше: по ней видно, не лежит ли стенд внутри чужого репозитория.
 probe=$dir
@@ -64,6 +84,7 @@ while [ ! -d "$probe" ]; do probe=$(dirname "$probe"); done
 top=$(git -C "$probe" rev-parse --show-toplevel 2>/dev/null) || top=
 [ -z "$top" ] || fail "$dir лежит внутри репозитория git $top: возьмите другую папку"
 mkdir -p "$dir" || fail "не удалось создать папку $dir"
+out=$(mktemp) err=$(mktemp)
 cd "$dir" || fail "не удалось войти в папку $dir"
 
 git init -q -b main
@@ -73,20 +94,34 @@ mkdir -p .bdv && printf '#!/bin/sh\necho ok\n' > .bdv/check && chmod +x .bdv/che
 # Без закоммиченных скиллов очередь не начинает; эти же файлы вшиты в программу.
 mkdir .claude && cp -R "$skills" .claude/skills
 git add -A && git commit -qm "стенд"
-bd init --prefix live > /dev/null 2>&1
+# Последняя непустая строка ошибки bd: её и печатаем.
+bd_failed() {
+    echo "$(cat "$err" "$out" | awk 'NF' | tail -n 1)" >&2
+    exit 1
+}
+# bd create после bd init может не найти базу, которую сервер ещё заводит: повторяем до 10 с, ответ — в $out.
+create() {
+    deadline=$(($(date +%s) + 10))
+    until bd create "$@" --json >"$out" 2>"$err"; do
+        [ "$(date +%s)" -lt "$deadline" ] || bd_failed
+        sleep 0.2
+    done
+}
+ours=1
+bd init --prefix live >"$out" 2>"$err" || bd_failed
 git add -A && git commit -qm "bd init" > /dev/null 2>&1 || true
-
 id() { python3 -I -c 'import json,sys; o=json.load(sys.stdin); print((o[0] if isinstance(o,list) else o)["id"])'; }
-epic=$(bd create "Числа в файлах" -t epic --json 2>/dev/null | id)
+create "Числа в файлах" -t epic
+epic=$(id < "$out")
 for f in a b c; do
-    bd create "Добавить строку two в $f.txt" -t task -p 2 --parent "$epic" -l complexity:simple --json --description "## What to build
+    create "Добавить строку two в $f.txt" -t task -p 2 --parent "$epic" -l complexity:simple --description "## What to build
 Append the line \`two\` to the end of \`$f.txt\`.
 
 ## Acceptance criteria
 - [ ] \`tail -n 1 $f.txt\` prints \`two\`
 
 ## Where to look
-- Start with: \`$f.txt\` in the project root. Nothing else changes." > /dev/null 2>&1
+- Start with: \`$f.txt\` in the project root. Nothing else changes."
 done
 echo "$dir"
 echo "$epic"

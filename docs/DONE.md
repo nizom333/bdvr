@@ -110,6 +110,8 @@
   Стенд поднимали 38 сессий, убрали за собой 5; на машине нашлось 35 серверов Dolt, чьих папок уже нет.
   Чужой сервер скрипт не тронет: сверяет рабочую папку процесса, потому что `bd dolt stop` верит номеру из файла (проба на двух стендах).
   И сам кладёт в проект скиллы: с bdvr-old.11 очередь без них не начинает, и пробный запуск из скилла `verify` на стенде отказывал.
+- [x] **Стенд, который не создался, называет причину и убирает за собой** (bdvr-60p): `bd create` повторяется до 10 с, при ошибке печатается её последняя строка, сервер останавливается, созданная скриптом папка уходит.
+  Проверено `tests/stand.rs`: `create_waits_until_the_database_is_ready`, `a_failed_init_prints_its_last_error_line_and_leaves_no_stand`, `a_failed_create_stops_the_server_and_removes_the_folder_the_script_made` — до правки падали; настоящий `bd` не запускали.
 - [x] **Проверка задачи не гоняет очередь без нужды** (bdvr-bh7.11).
   Настоящую программу проверяют две части: `tests/cli.rs` — 81 тест с очередью (`run`, `resume`, `wait`), `tests/cli_short.rs` — 22 без неё; стенд общий, `tests/common/mod.rs`.
   `scripts/parts.sh` берёт только `cli_short` для `config`, `settings`, `prefs`, `accept`, `check`, `group`, `merge` и `src/app/commands.rs`, `cli` — для `driver`, `engine`, `finish`, `ending`, `work`, `claude` и `src/app/queue.rs`, обе — для модуля, о котором неизвестно, кого он касается; одна новая строка `mod` в `src/lib.rs` всего прогона не требует.
@@ -307,6 +309,8 @@
   Проверено тестами `a_project_names_its_own_guarded_paths`, `the_list_of_guarded_paths_is_read_from_the_shared_branch`, `changing_what_a_guarded_link_points_to_is_noticed`.
 - [x] Обходы сторожа закрыты (bdvr-y69): `hooks:` во frontmatter агентов, команд и скиллов, скрипты хуков из `.claude/settings.json`, файлы из `include` и `import` сборки, `.envrc` и `.vscode/tasks.json`.
   Проверено тестами `agents_commands_and_skills_that_declare_hooks_need_a_persons_word`, `scripts_of_the_hooks_in_settings_need_a_persons_word`, `files_included_by_the_build_files_need_a_persons_word`, `files_of_editors_and_shells_that_run_commands_need_a_persons_word`.
+- [x] Сторож видит скрипты хуков из frontmatter, `statusLine` и `apiKeyHelper`, модули `mod` у `just` (bdvr-vho, `src/work.rs`); то, чего прочесть не смог, называет в ленте.
+  Проверено `tests/finish.rs`; с настоящим Claude Code не запускали.
 - [x] В ленте у влитой задачи — коммит, с которого она началась, и коммит слияния: строка `влита в <ветка>: <начало>..<итог>`, `git log <начало>..<итог>` даёт коммиты задачи.
   Проверено тестом `merge_line_names_the_range_the_work_brought_in_once`: сверка с `git rev-parse`, повтор после обрыва строку не пишет.
 - [x] Слишком большая задача видна без модели: больше шести строк `- [ ]` в описании — пометка в `next`, `run --dry-run`, в карточке на экране и одна строка в ленте при запуске; после работы строка «сделана» называет контекст выше 100 тыс. или сжатие.
@@ -383,3 +387,8 @@
   Проверено тестами `pace`, `tests/driver.rs`, `tests/cli.rs`; с настоящим Claude Code не запускали.
 - [x] Исправления после ревью (bdvr-9vk.22): лимит своего аккаунта не держит сессию другого — её будят после сброса, с замечаниями и после сна компьютера, а новую вместо неё при лимите не начинают; перейти на другой аккаунт ради такой сессии очередь не советует.
   Проверено `own_limit_*` в `tests/engine.rs` и `another_account_is_not_advised_for_a_session_of_another_account`; на двух настоящих аккаунтах не запускали.
+- [x] `queue.ahead` (bdvr-vgi): следующая независимая задача начинается, пока сданную проверяют; по умолчанию выключено, с `--no-branch` не действует.
+  Продолжение очереди (`resume`) больше не начинает заново проверку, которая уже идёт: с `queue.ask` это случалось бы на каждом «да».
+  Проверено `tests/engine.rs` и `with_ahead_the_next_task_starts_during_the_check_of_the_first`; с настоящим Claude Code не запускали.
+- [x] Замечания ревью (bdvr-y80): подмодуль в общей ветке больше не останавливает слияние (изменённый задачей среди скиллов ждёт человека), `cd` действует на весь многострочный `command` из frontmatter, «да» о задаче переживает занятое снова место, `stand.sh` убирает за собой и по относительному пути и не трогает чужой сервер.
+  Проверено `tests/finish.rs`, `tests/engine.rs`, `tests/stand.rs`; с настоящим Claude Code не запускали.

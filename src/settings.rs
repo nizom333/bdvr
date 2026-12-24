@@ -342,6 +342,13 @@ pub const TABLE: &[Entry] = &[
         only_stronger: true,
     },
     Entry {
+        key: "queue.ahead",
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: false,
+    },
+    Entry {
         key: "queue.prompt",
         section: Section::Queue,
         kind: Kind::Prompt,

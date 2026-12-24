@@ -167,6 +167,8 @@ pub trait World {
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub parallel: usize,
+    /// `queue.ahead`.
+    pub ahead: bool,
     pub ask: bool,
     /// Общей ветки нет: задачи идут по одной, прямо в папке проекта.
     pub alone: bool,
@@ -1250,6 +1252,7 @@ impl Eyes {
             listed: self.tasks_at,
             now: world.now(),
             parallel: opt.parallel,
+            ahead: opt.ahead,
             ask: opt.ask,
             // Без списка сессий неизвестно, нет ли у задачи уже своей.
             hold: self.agents.is_none() || self.strain.is_some(),

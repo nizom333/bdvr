@@ -19,6 +19,7 @@ fn flags(named: &[(&'static str, Value)]) -> Layer {
 fn a_flag_beats_the_file_and_the_file_beats_the_default() {
     let how = How::new(flags(&[]), vec![]);
     assert_eq!((how.parallel, how.ask, how.pace, how.quiet), (1, false, false, false));
+    assert!(!how.ahead);
     assert_eq!((how.cap, how.cap_tokens, how.min_free, how.fresh_above), (40, 20, 5, None));
     assert_eq!(how.cap_tokens_bug, 3);
     assert_eq!((how.prompt.as_str(), how.effort.as_deref(), how.base), ("/bdvr-implement {id}", None, None));
@@ -33,6 +34,8 @@ fn a_flag_beats_the_file_and_the_file_beats_the_default() {
         (how.prompt.as_str(), how.effort.as_deref(), how.base.as_deref()),
         ("/mine {id}", Some("model"), Some("main"))
     );
+
+    assert!(How::new(flags(&[]), file(r#"{"queue":{"ahead":true}}"#)).ahead);
 
     let named = [("queue.parallel", Value::Int(2)), ("queue.ask", Value::Bool(false)), ("queue.cap", Value::Unset)];
     let how = How::new(flags(&named), file(text));

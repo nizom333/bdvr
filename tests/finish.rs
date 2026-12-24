@@ -1433,7 +1433,7 @@ fn a_guarded_folder_cannot_be_reached_by_other_unicode_signs() {
     git(&at, &["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", &entry]);
     git(&at, &["commit", "-qm", "работа"]);
     let work = p.work();
-    let cut = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
+    let (cut, _) = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
     assert_eq!(cut.len(), 1);
 }
 
@@ -1455,7 +1455,7 @@ fn the_list_of_a_project_in_a_subfolder_counts_from_that_folder() {
     p.task(&[("shop/package.json", "{}\n"), ("package.json", "{}\n")]);
     let work = Work { project: p.main().join("shop"), ..p.work() };
     git(&p.main(), &["checkout", "-q", "rel"]);
-    let cut = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
+    let (cut, _) = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
     let lines: Vec<String> = cut.into_iter().map(|c| c.line).collect();
     assert_eq!(lines, settings_changed(&["shop/package.json"]));
 }
@@ -1659,6 +1659,42 @@ fn a_link_among_skills_needs_a_persons_word() {
     assert_eq!(cut_lines(&p), runs_commands(&[".claude/skills/s"]));
 }
 
+/// Подмодуль в коммите: номер коммита, которого в репозитории нет.
+fn submodule(at: &Path, path: &str, commit: char) {
+    let entry = format!("160000,{},{path}", commit.to_string().repeat(40));
+    git(at, &["update-index", "--add", "--cacheinfo", &entry]);
+    fs::create_dir_all(at.join(path)).unwrap();
+}
+
+#[test]
+fn a_submodule_among_skills_stops_only_the_task_that_changes_it() {
+    let paths = [".claude/skills/foo", ".claude/skills/bdvr-implement", ".claude/agents/x", "Makefile.d"];
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "exit 0\nmake test\n")]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    paths.iter().for_each(|path| submodule(&p.main(), path, '1'));
+    git(&p.main(), &["commit", "-qm", "подмодули"]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    // Ссылка на скилл внутри подмодуля.
+    link(&p, &[(".claude/skills/linked", "../../vendored/skill")]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    submodule(&p.main(), "vendored", '1');
+    git(&p.main(), &["commit", "-qm", "подмодуль под ссылкой"]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    // Хуки из подмодуля прочесть нечем: об этом говорится.
+    let said: Vec<String> = p.said.borrow().iter().filter(|line| line.contains("сторож")).cloned().collect();
+    let unread = [".claude/agents/x", ".claude/skills/bdvr-implement", ".claude/skills/foo", ".claude/skills/linked"];
+    assert_eq!(said, unread.map(words::commands_unread));
+
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    submodule(&at, ".claude/skills/foo", '2');
+    git(&at, &["commit", "-qm", "подмодуль"]);
+    assert_eq!(cut_lines(&p), runs_commands(&[".claude/skills/foo"]));
+}
+
 #[test]
 fn scripts_of_the_hooks_in_settings_need_a_persons_word() {
     let settings = r#"{"hooks": {
@@ -1699,6 +1735,155 @@ fn hook_scripts_are_read_from_the_shared_branch_and_through_links() {
     // Задача убирает хук из настроек и тут же меняет его скрипт.
     p.task(&[("conf/settings.json", "{}\n"), ("real/stop.sh", "b\n")]);
     assert_eq!(cut_lines(&p), runs_commands(&["conf/settings.json", "real/stop.sh"]));
+}
+
+#[test]
+fn scripts_of_the_hooks_in_frontmatter_need_a_persons_word() {
+    let agent = "---\nname: a\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          \
+                 command: \"\\\"$CLAUDE_PROJECT_DIR\\\"/tools/agent.sh --x\"\n        - type: command\n          command: node\n          \
+                 args:\n          - tools/list.js\n          - 'tools/quoted.js'\n        - type: command\n          command: |\n            \
+                 sh tools/block.sh\n            sh 'my tools/b.sh'\n  Stop:\n    - hooks:\n        - {type: command, command: tools/flow.sh}\n---\n\
+                 run tools/body.sh\n";
+    let skill = "---\nhooks:\n  Stop:\n    - hooks:\n        - command: ${CLAUDE_SKILL_DIR}/scripts/own.sh\n          \
+                 args: [tools/inline.sh, b]\n---\n";
+    let nested = "---\nhooks:\n  Stop:\n    - hooks:\n        - command: ./hook.sh\n---\n";
+    let shared =
+        [(".claude/agents/a.md", agent), (".claude/skills/s/SKILL.md", skill), ("web/.claude/commands/c.md", nested)];
+    let own = [
+        "tools/agent.sh",
+        "tools/list.js",
+        "tools/quoted.js",
+        "tools/block.sh",
+        "my tools/b.sh",
+        "tools/flow.sh",
+        ".claude/skills/s/scripts/own.sh",
+        "tools/inline.sh",
+        "web/hook.sh",
+    ];
+    let free = ["tools/body.sh", "tools/other.sh", "scripts/other.sh"];
+    let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "x\n")).collect();
+    assert_eq!(edited(&shared, &files), runs_commands(&own));
+}
+
+#[test]
+fn a_cd_reaches_the_next_line_of_a_command_in_frontmatter() {
+    let head = |body: &str| format!("---\nhooks:\n  Stop:\n    - hooks:\n{body}---\n");
+    let agent = head(concat!(
+        "        - command: |\n            cd a\n            ./x.sh\n",
+        "        - command: |-\n\n            cd b\n            - not-an-item\n            ./x.sh\n",
+        "        - command: >\n            cd c &&\n            ./x.sh\n",
+        "        - command: cd d &&\n            ./x.sh\n",
+        "        - command: \"cd e &&\n            ./x.sh\"\n",
+        "        - command:\n            # comment\n            |\n              cd f\n              ./x.sh\n",
+        "        - command: sh\n          args:\n          - -c\n          - |\n            cd g\n            ./x.sh\n",
+        "        - command: sh\n          args: # comment\n          - cd h && ./x.sh\n",
+    ));
+    let shared = [(".claude/agents/a.md", agent.as_str())];
+    let own = ["a/x.sh", "b/x.sh", "c/x.sh", "d/x.sh", "e/x.sh", "f/x.sh", "g/x.sh", "h/x.sh"];
+    let files: Vec<(&str, &str)> = own.iter().map(|f| (*f, "x\n")).collect();
+    assert_eq!(edited(&shared, &files), runs_commands(&own));
+}
+
+#[test]
+fn the_status_line_and_the_key_helper_are_guarded_with_their_scripts() {
+    let settings = r#"{"statusLine": {"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/tools/line.sh"},
+        "apiKeyHelper": "sh tools/key.sh"}"#;
+    let shared = [(".claude/settings.json", settings)];
+    let files = [("tools/line.sh", "x\n"), ("tools/key.sh", "x\n"), ("tools/free.sh", "x\n")];
+    assert_eq!(edited(&shared, &files), runs_commands(&["tools/key.sh", "tools/line.sh"]));
+}
+
+#[test]
+fn modules_of_just_need_a_persons_word() {
+    let shared = [
+        (".bdv/check", "just test\n"),
+        ("justfile", "mod a\nmod? b\nmod c\n[group: 'x']\nmod d\nmod e 'sub/e.just'\nmod? f \"dir\"\nmodule := 'no'\n"),
+        ("a.just", "mod inner\n"),
+        ("b/mod.just", "x:\n"),
+    ];
+    let own =
+        ["a.just", "inner.just", "b/mod.just", "c/justfile", "d/.justfile", "d.just", "sub/e.just", "dir/mod.just"];
+    let free = ["no.just", "module.just", "g.just", "dir/other.just"];
+    let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "y\n")).collect();
+    assert_eq!(edited(&shared, &files), builds_the_check(&own));
+}
+
+/// Что лента говорит о том, чего сторож прочесть не смог.
+fn unread(shared: &[(&str, &str)]) -> Vec<String> {
+    let p = Project::new();
+    p.shared(&[(".gitignore", "vendor\n.env\n.claude/worktrees\n")]);
+    p.shared(shared);
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    p.said.borrow().iter().filter(|line| line.contains("сторож")).cloned().collect()
+}
+
+#[test]
+fn a_script_the_guard_cannot_make_out_is_named_to_the_person() {
+    let file = ".claude/settings.json";
+    let settings = r#"{"hooks": {"Stop": [{"hooks": [
+        {"command": "sh \"$HOOK\""},
+        {"command": "\"$HOOK\" --x"},
+        {"command": "tools/$NAME.sh; sh tools/*.sh"},
+        {"command": "echo \"$1\" $(cat) | sed 's/a$//' && \"$CLAUDE_PROJECT_DIR\"/tools/ok.sh >\"$TMPDIR/l\""}
+    ]}]}}"#;
+    let want: Vec<String> =
+        ["$HOOK", "tools/$NAME.sh", "tools/*.sh"].iter().map(|w| words::script_unread(file, w)).collect();
+    assert_eq!(unread(&[(file, settings)]), want);
+    assert_eq!(unread(&[(file, "{ // no\n}\n")]), [words::commands_unread(file)]);
+    let agent = ".claude/agents/a.md";
+    let alias = "---\nx: &c tools/a.sh\nhooks:\n  Stop:\n    - hooks:\n        - command: *c\n---\n";
+    assert_eq!(unread(&[(agent, alias)]), [words::commands_unread(agent)]);
+    // Читается без остатка — и говорить нечего.
+    assert_eq!(unread(&[(file, "{}")]), Vec::<String>::new());
+}
+
+#[test]
+fn flow_lists_in_frontmatter_hide_no_script() {
+    let file = ".claude/agents/a.md";
+    for head in [
+        "hooks:\n  Stop: [{hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop: &a [{hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop: !!seq [{hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop: [{x: \"]}\"\n    , command: tools/a.sh}]",
+        "hooks:\n  Stop: [{hooks: []}\n    , {hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop: [\n    {hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop:\n    - hooks:\n        - command: sh\n          args: [-x,\n            tools/a.sh]",
+        "hooks:\n  Stop:\n    - hooks:\n        - command: sh\n          args:\n            [-x,\n             tools/a.sh]",
+    ] {
+        let body = format!("---\n{head}\n---\n");
+        assert_eq!(edited(&[(file, &body)], &[("tools/a.sh", "x\n")]), runs_commands(&["tools/a.sh"]), "{head}");
+    }
+    let plain = "---\ntools: [Read, Grep]\nhooks:\n  Stop:\n    - hooks:\n        - command: tools/a.sh\n---\n";
+    assert_eq!(unread(&[(file, plain)]), Vec::<String>::new());
+}
+
+#[test]
+fn a_variable_or_a_flag_does_not_hide_the_script_of_a_hook() {
+    let file = ".claude/settings.json";
+    let settings = r#"{"hooks": {"Stop": [{"hooks": [
+        {"command": "DIR=tools; sh $DIR/a.sh"},
+        {"command": "bash -e \"$B\"; node -c \"$C\"; python3 -e \"$E\""},
+        {"command": "bash -euo pipefail \"$O\"; bash -lc \"sh $LC/a.sh\"; bash --rcfile rc -c -x \"sh $RC/a.sh\""},
+        {"command": "bash -c \"sh $IN/a.sh\""},
+        {"command": "sh $PWD/tools/ok.sh; bash -c \"sh tools/ok.sh\"; bash -c \"$INLINE\"; node -e \"$CODE\"; php -r \"$PHP\""}
+    ]}]}}"#;
+    let want: Vec<String> = ["$B", "$C", "$DIR/a.sh", "$E", "$IN/a.sh", "$INLINE", "$LC/a.sh", "$O", "$RC/a.sh"]
+        .iter()
+        .map(|w| words::script_unread(file, w))
+        .collect();
+    assert_eq!(unread(&[(file, settings)]), want);
+}
+
+#[test]
+fn a_hook_script_that_leads_out_of_the_project_is_named_to_the_person() {
+    let p = Project::new();
+    p.shared(&[(".gitignore", "vendor\n.env\n.claude/worktrees\n")]);
+    p.shared(&[(".claude/settings.json", r#"{"statusLine": {"command": "./line.sh"}}"#)]);
+    link(&p, &[("line.sh", "/nowhere/line.sh")]);
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    assert!(p.said.borrow().contains(&words::script_outside("line.sh")), "{:?}", p.said.borrow());
 }
 
 #[test]

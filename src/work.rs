@@ -322,7 +322,7 @@ impl Work {
     }
 
     /// Какие тесты задача удалила или пропустила и какие настройки проверок изменила; пусто — ничего.
-    pub fn cut_tests(&self, tips: &Tips) -> Result<Vec<Cut>> {
+    pub fn cut_tests(&self, tips: &Tips) -> Result<(Vec<Cut>, BTreeSet<String>)> {
         let range = format!("{}..{}", tips.into, tips.task);
         let mut cut = Vec::new();
         let watch = self.watch(tips)?;
@@ -381,7 +381,7 @@ impl Work {
                 cut.push(Cut::test(format!("{new}: тестов стало меньше на {}", gone - came)));
             }
         }
-        Ok(cut)
+        Ok((cut, watch.unread))
     }
 
     /// Что под сторожем по общей ветке: копия задачи убрала бы из списка свой же файл. Ссылки — из
@@ -402,18 +402,33 @@ impl Work {
         let files = self.files(tip)?;
         let mut links = self.links(&files)?;
         links.extend(self.links(&self.files(&tips.task)?)?);
-        let mut watch = Watch { builds: self.builds(tip)?, own, links, scripts: Vec::new(), included: Vec::new() };
+        let builds = self.builds(tip)?;
+        let mut watch =
+            Watch { builds, own, links, scripts: Vec::new(), included: Vec::new(), unread: BTreeSet::new() };
         // Под всеми именами: настройки и файл сборки читаются и через ссылку.
         let named: Vec<(Vec<String>, &str)> =
-            files.iter().filter(|f| f.mode != "120000").map(|f| (watch.names(&f.path).0, f.id.as_str())).collect();
-        watch.scripts = self.scripts(prefix, &named)?;
+            files.iter().filter(|f| f.is_plain()).map(|f| (watch.names(&f.path).0, f.id.as_str())).collect();
+        (watch.scripts, watch.unread) = self.scripts(prefix, &named)?;
+        // Хуки скилла из подмодуля прочесть нечем, лежит он там сам или за ссылкой.
+        for module in files.iter().filter(|f| f.mode == "160000") {
+            let inside = watch.links.iter().filter(|l| l.to.as_ref().is_some_and(|to| under(to, &fold(&module.path))));
+            let names = watch.names(&module.path).0.into_iter().chain(inside.map(|l| l.path.clone()));
+            let holds = |n: &String| among_skills(n) || n.rsplit('/').next() == Some(".claude");
+            let unread: Vec<String> = names.filter(holds).map(|n| words::commands_unread(&n)).collect();
+            watch.unread.extend(unread);
+        }
+        for link in watch.links.iter().filter(|link| link.to.is_none()) {
+            if watch.scripts.iter().any(|script| under(script, &link.path)) {
+                watch.unread.insert(words::script_outside(&link.path));
+            }
+        }
         if watch.builds {
             watch.included = self.included(&named)?;
         }
         Ok(watch)
     }
 
-    /// Всё, что лежит в коммите.
+    /// Всё, что лежит в коммите. У подмодуля (режим 160000) читать нечего: это номер коммита.
     fn files(&self, tip: &str) -> Result<Vec<File>> {
         let list = self.git(&self.project, &["ls-tree", "-r", "-z", "--full-tree", tip])?;
         let file = |entry: &str| {
@@ -439,27 +454,59 @@ impl Work {
         Ok(targets.keys().map(|path| follow(&root, path, &targets)).collect())
     }
 
-    /// Пути, которые называют команды хуков из `.claude/settings.json` проекта. Есть ли там файл, не
-    /// проверяется: появится — хук его выполнит.
-    fn scripts(&self, prefix: &str, named: &[(Vec<String>, &str)]) -> Result<Vec<String>> {
+    /// Пути, которые называют команды, запускающиеся сами: хуки, `statusLine` и `apiKeyHelper` из
+    /// `.claude/settings.json` проекта и хуки из frontmatter. Есть ли там файл, не проверяется:
+    /// появится — команда его выполнит. Вторым отдаётся то, чего прочесть не вышло, строками для человека.
+    fn scripts(&self, prefix: &str, named: &[(Vec<String>, &str)]) -> Result<(Vec<String>, BTreeSet<String>)> {
         let settings = fold(&format!("{prefix}.claude/settings.json"));
-        let Some((_, id)) = named.iter().find(|(names, _)| names.contains(&settings)) else {
-            return Ok(Vec::new());
-        };
-        let Ok(json) = serde_json::from_str::<Value>(&self.blob(id)?) else { return Ok(Vec::new()) };
-        let mut commands = Vec::new();
-        hook_commands(&json["hooks"], false, &mut commands);
         let root = format!("{}/", self.root()?.display());
         let mut all = BTreeSet::new();
-        for word in commands.iter().flat_map(|c| command_words(c)) {
-            // Путь от корня диска внутри проекта уже называет всё от корня репозитория.
-            let path = match word.strip_prefix(&root) {
-                Some(inner) => tidy_path(inner),
-                None => tidy_path(&format!("{prefix}{}", word.trim_start_matches('/'))),
-            };
-            all.extend(path.map(|p| fold(&p)));
+        let mut unread = BTreeSet::new();
+        for (names, id) in named {
+            for name in names {
+                // Файл, его команды и папки, от которых в них может считаться путь.
+                let (commands, bases) = if *name == settings {
+                    let Ok(json) = serde_json::from_str::<Value>(&self.blob(id)?) else {
+                        unread.insert(words::commands_unread(name));
+                        continue;
+                    };
+                    let mut commands = Vec::new();
+                    hook_commands(&json["hooks"], false, &mut commands);
+                    let own = [&json["statusLine"]["command"], &json["apiKeyHelper"]];
+                    commands.extend(own.into_iter().filter_map(Value::as_str).map(str::to_owned));
+                    (commands, vec![prefix.to_owned()])
+                } else if among_skills(name) {
+                    let body = self.blob(id)?;
+                    if !declares_hooks(&body) {
+                        continue;
+                    }
+                    let (mut commands, whole) = frontmatter_commands(&body);
+                    let skill = folder(name);
+                    let holder = name.split_once(".claude/").map_or("", |(holder, _)| holder);
+                    let bases = vec![prefix.to_owned(), holder.to_owned(), format!("{skill}/")];
+                    if let Some(head) = whole {
+                        unread.insert(words::commands_unread(name));
+                        // Что разобрать можно и так — под сторожем; о непонятных словах уже сказано.
+                        for word in command_words(&head.replace(['{', '}', '[', ']', ','], " ")) {
+                            all.extend(bases.iter().filter_map(|base| script_path(&root, base, &word)));
+                        }
+                    }
+                    for command in &mut commands {
+                        *command = command.replace("${CLAUDE_SKILL_DIR}", ".");
+                    }
+                    (commands, bases)
+                } else {
+                    continue;
+                };
+                for command in &commands {
+                    unread.extend(unresolved(command).iter().map(|word| words::script_unread(name, word)));
+                    for word in command_words(command) {
+                        all.extend(bases.iter().filter_map(|base| script_path(&root, base, &word)));
+                    }
+                }
+            }
         }
-        Ok(all.into_iter().collect())
+        Ok((all.into_iter().collect(), unread))
     }
 
     /// Шаблоны путей, которые `Makefile` и `justfile` подключают, и они сами подключают дальше.
@@ -495,14 +542,14 @@ impl Work {
         Ok(all.into_iter().collect())
     }
 
-    /// Объявляет ли файл из папок Claude Code хуки — в общей ветке или в задаче. Ссылка на его месте
-    /// тоже считается: что за ней окажется, по изменениям не видно.
+    /// Объявляет ли файл из папок Claude Code хуки — в общей ветке или в задаче. Ссылка или подмодуль
+    /// на его месте тоже считаются: что за ними окажется, по изменениям не видно.
     fn hooked(&self, tips: &Tips, path: &str) -> Result<bool> {
         for tip in [&tips.into, &tips.task] {
             let entry = self.entry(tip, path)?;
             let mut head = entry.split_whitespace();
             match (head.next(), head.next(), head.next()) {
-                (Some("120000"), _, _) => return Ok(true),
+                (Some("120000" | "160000"), _, _) => return Ok(true),
                 (_, Some("blob"), Some(id)) if declares_hooks(&self.blob(id)?) => return Ok(true),
                 _ => {}
             }
@@ -517,7 +564,7 @@ impl Work {
         let wanted: BTreeSet<String> = watch.names(path).0.iter().filter_map(|name| skill_md(name)).collect();
         for tip in [&tips.into, &tips.task] {
             let mut found = BTreeSet::new();
-            for file in self.files(tip)?.iter().filter(|f| f.mode != "120000") {
+            for file in self.files(tip)?.iter().filter(|f| f.is_plain()) {
                 let owns: Vec<String> = watch.names(&file.path).0.into_iter().filter(|n| wanted.contains(n)).collect();
                 if (file.path == path || !owns.is_empty()) && runs_by_itself(&self.blob(&file.id)?) {
                     return Ok(true);
@@ -1501,6 +1548,13 @@ struct File {
     path: String,
 }
 
+impl File {
+    /// Обычный файл: не ссылка и не подмодуль.
+    fn is_plain(&self) -> bool {
+        self.mode.starts_with("100")
+    }
+}
+
 struct Link {
     path: String,
     /// Куда она ведёт внутри проекта; пусто — на весь проект, `None` — наружу или никуда.
@@ -1572,6 +1626,8 @@ struct Watch {
     scripts: Vec<String>,
     /// Шаблоны того, что подключают файлы сборки.
     included: Vec<String>,
+    /// Чего сторож прочесть не смог: строки для человека.
+    unread: BTreeSet<String>,
 }
 
 impl Watch {
@@ -1694,11 +1750,8 @@ fn runs_by_itself(body: &str) -> bool {
 /// пропущенной записи. Поэтому считается любое `hooks:`, ключ, спрятанный за `\x`, `\u` или переносом
 /// строки, и слово `hooks` там, где ключ можно записать отдельно от двоеточия: `?`, `{` и якоря `&`.
 fn declares_hooks(body: &str) -> bool {
-    let mut lines = body.trim_start_matches('\u{feff}').lines();
-    if lines.next().is_none_or(|first| first.trim_end() != "---") {
-        return false;
-    }
-    let head: Vec<String> = lines.take_while(|line| line.trim_end() != "---").map(str::to_lowercase).collect();
+    let Some(lines) = frontmatter(body) else { return false };
+    let head: Vec<String> = lines.map(str::to_lowercase).collect();
     let apart = head.iter().any(|line| line.trim_start().starts_with('?') || line.contains(['&', '{']));
     head.iter().any(|line| {
         let key = |(at, word): (usize, &str)| {
@@ -1706,6 +1759,240 @@ fn declares_hooks(body: &str) -> bool {
         };
         line.contains("\\x") || line.contains("\\u") || line.ends_with('\\') || line.match_indices("hooks").any(key)
     })
+}
+
+/// Строки frontmatter между `---`.
+fn frontmatter(body: &str) -> Option<impl Iterator<Item = &str>> {
+    let mut lines = body.trim_start_matches('\u{feff}').lines();
+    lines.next().filter(|first| first.trim_end() == "---")?;
+    Some(lines.take_while(|line| line.trim_end() != "---"))
+}
+
+/// Значения `command` и `args` из frontmatter. Это не разбор YAML: второе — весь frontmatter, если в
+/// нём есть запись, по которой команду так не достать (якорь, `{}`, `?`, `\x`, перенос через `\`).
+fn frontmatter_commands(body: &str) -> (Vec<String>, Option<String>) {
+    let lines: Vec<&str> = frontmatter(body).into_iter().flatten().collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut commands = Vec::new();
+    let mut odd = false;
+    for (at, line) in lines.iter().enumerate() {
+        let mut entry = line.trim_start();
+        while let Some(item) = entry.strip_prefix("- ") {
+            entry = item.trim_start();
+        }
+        odd |= entry.starts_with(['{', '?', '&', '*', '!'])
+            || line.contains("\\x")
+            || line.contains("\\u")
+            || line.ends_with('\\');
+        // Список или словарь в скобках, который не закрыт в той же строке или прячет команду.
+        let hides = |text: &str| {
+            let flow = text.starts_with(['[', '{']);
+            let bare = unquoted(text);
+            let open = bare.matches(['[', '{']).count() != bare.matches([']', '}']).count();
+            flow && (open || text.contains("command"))
+        };
+        odd |= hides(entry);
+        let Some((key, value)) = entry.split_once(':') else { continue };
+        let value = value.trim();
+        // За якорем или тегом может стоять что угодно, под любым ключом.
+        odd |= hides(value) || value.starts_with(['&', '*', '!']);
+        let key = key.trim().trim_matches(['"', '\'']);
+        if !["command", "args", "hooks"].contains(&key) {
+            continue;
+        }
+        odd |= value.starts_with('{') && value != "{}";
+        if key == "hooks" {
+            continue;
+        }
+        // Значение идёт дальше строками глубже ключа; список может стоять и вровень с ним.
+        let column = line.len() - entry.len();
+        let more = lines[at + 1..].iter().take_while(|next| {
+            next.trim().is_empty()
+                || indent(next) > column
+                || ((value.is_empty() || value.starts_with('#'))
+                    && indent(next) == column
+                    && next.trim_start().starts_with("- "))
+        });
+        let more: Vec<&str> = more.copied().collect();
+        for part in [value].into_iter().chain(more.iter().map(|next| next.trim())) {
+            let part = part.strip_prefix("- ").unwrap_or(part).trim();
+            odd |= part.starts_with(['&', '*']) || hides(part);
+        }
+        scalars(value, &more, &mut commands);
+    }
+    (commands, odd.then(|| lines.join("\n")))
+}
+
+/// Значения, что начинаются в `value` и идут дальше строками `more`. Каждый пункт списка — своё, а
+/// блок `|`, `>` и перенесённая строка — одна команда: иначе `cd` из первой строки не дойдёт до второй.
+fn scalars(value: &str, more: &[&str], all: &mut Vec<String>) {
+    let value = value.trim();
+    let item = |line: &str| line.trim() == "-" || line.trim_start().starts_with("- ");
+    if value.is_empty() || value.starts_with('#') {
+        let meant = |line: &&str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+        let Some(first) = more.iter().position(meant) else { return };
+        if !item(more[first]) {
+            return scalars(more[first], &more[first + 1..], all);
+        }
+        let column = |line: &str| line.len() - line.trim_start().len();
+        let mut start = first;
+        for end in first + 1..=more.len() {
+            if more.get(end).is_none_or(|line| column(line) == column(more[first]) && item(line)) {
+                scalars(&more[start].trim_start()[1..], &more[start + 1..end], all);
+                start = end;
+            }
+        }
+        return;
+    }
+    let block = value.starts_with(['|', '>']);
+    let mut text = String::new();
+    for line in (!block).then_some(value).into_iter().chain(more.iter().map(|line| line.trim())) {
+        if !text.is_empty() {
+            text.push(if value.starts_with('|') || line.is_empty() { '\n' } else { ' ' });
+        }
+        text.push_str(line);
+    }
+    let text = text.trim();
+    let quoted = |quote: char| !block && text.len() > 1 && text.starts_with(quote) && text.ends_with(quote);
+    let command = if quoted('"') {
+        text[1..text.len() - 1].replace("\\\"", "\"")
+    } else if quoted('\'') {
+        text[1..text.len() - 1].replace("''", "'")
+    } else if !block && text.starts_with('[') {
+        text.replace(['[', ']', ','], " ")
+    } else {
+        text.to_owned()
+    };
+    if !command.is_empty() {
+        all.push(command);
+    }
+}
+
+/// Значение YAML без строк в кавычках и комментария: скобки в них ничего не открывают.
+fn unquoted(text: &str) -> String {
+    let mut quote = None;
+    let mut bare = String::new();
+    for c in text.chars() {
+        match quote {
+            Some(open) => quote = (c != open).then_some(open),
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && bare.ends_with(char::is_whitespace) => break,
+            None => bare.push(c),
+        }
+    }
+    bare
+}
+
+/// Где после оболочки `words[from]` стоит то, что она запустит: номер слова и команда ли это после
+/// `-c`. Флаги бывают слитными (`-euo`), а некоторые берут следующее слово себе.
+fn shell_runs(words: &[&str], from: usize) -> Option<(usize, bool)> {
+    let mut command = false;
+    let mut at = from + 1;
+    while let Some(word) = words.get(at) {
+        if !word.starts_with(['-', '+']) {
+            return Some((at, command));
+        }
+        let short = !word.starts_with("--");
+        command |= short && word.starts_with('-') && word.contains('c');
+        let takes = short && word.ends_with(['o', 'O']) || ["--rcfile", "--init-file"].contains(word);
+        at += 1 + usize::from(takes);
+    }
+    None
+}
+
+/// Слово команды как путь от корня репозитория.
+fn script_path(root: &str, base: &str, word: &str) -> Option<String> {
+    // Путь от корня диска внутри проекта уже называет всё от корня репозитория.
+    let path = match word.strip_prefix(root) {
+        Some(inner) => tidy_path(inner),
+        None => tidy_path(&format!("{base}{}", word.trim_start_matches('/'))),
+    };
+    path.map(|p| fold(&p))
+}
+
+/// `$CLAUDE_PROJECT_DIR` в команде — это `.`.
+fn from_project(command: &str) -> String {
+    ["${CLAUDE_PROJECT_DIR:-.}", "${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"]
+        .iter()
+        .fold(command.to_owned(), |text, var| text.replace(var, "."))
+}
+
+/// Незнакомая переменная в начале пути (`$PWD/…`) считается папкой проекта.
+fn rooted(word: &str) -> String {
+    match word.split_once('/') {
+        Some((var, rest)) if var.starts_with('$') => rest.to_owned(),
+        _ => word.to_owned(),
+    }
+}
+
+/// Слова команды, по которым не узнать, какой скрипт она запустит: переменная или `*` внутри пути и
+/// переменная на месте самой программы или скрипта после `sh`, `python` и подобных.
+fn unresolved(command: &str) -> BTreeSet<String> {
+    const RUNS: [&str; 12] =
+        ["sh", "bash", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "php", "source", "."];
+    const BEFORE: [&str; 10] = ["if", "then", "else", "elif", "do", "while", "until", "!", "exec", "time"];
+    let bare = from_project(command).replace(['"', '\''], "");
+    let variable = |word: &str| {
+        let named = |c: char| c.is_alphanumeric() || "_{@".contains(c);
+        word.match_indices('$').any(|(at, _)| word[at + 1..].starts_with(named))
+    };
+    let mut all = BTreeSet::new();
+    for segment in bare.split(|c: char| ";&|()`\n".contains(c)) {
+        let mut words = Vec::new();
+        let mut target = false;
+        for word in segment.split_whitespace() {
+            // Куда пишет перенаправление, то не запускается.
+            let redirect = word.contains(['<', '>']);
+            if !redirect && !target {
+                words.push(word);
+            }
+            target = redirect && word.ends_with(['<', '>']);
+        }
+        let program = |from: usize| {
+            let at = words[from..].iter().position(|w| !BEFORE.contains(w) && !w.contains('='));
+            at.map(|at| from + at)
+        };
+        let Some(start) = program(0) else { continue };
+        let mut at = Some(start);
+        while let Some(from) = at.take() {
+            let name = words[from].rsplit('/').next().unwrap_or_default();
+            // Флаг, после которого идёт сама программа, а не имя файла: у каждого свой, `bash -e x.sh`
+            // запускает файл.
+            let script = if ["sh", "bash", "zsh", "dash"].contains(&name) {
+                match shell_runs(&words, from) {
+                    // За `-c` у оболочки — снова команда.
+                    Some((next, true)) => {
+                        at = program(next);
+                        None
+                    }
+                    found => found.map(|(next, _)| next),
+                }
+            } else {
+                // У остальных за таким флагом — код на их языке.
+                let inline = match name {
+                    "node" | "ruby" | "perl" => "-e",
+                    "php" => "-r",
+                    _ => "-c",
+                };
+                let next = words[from + 1..].iter().position(|w| !w.starts_with('-') || *w == inline);
+                next.map(|n| from + 1 + n).filter(|&i| RUNS.contains(&name) && words[i] != inline)
+            };
+            for word in [Some(from), script].into_iter().flatten().map(|i| words[i]) {
+                // Только `$PWD` точно ведёт в проект: что лежит в другой переменной, по команде не видно.
+                let inside = word.strip_prefix("$PWD/").or_else(|| word.strip_prefix("${PWD}/"));
+                if variable(inside.unwrap_or(word)) {
+                    all.insert(word.to_owned());
+                }
+            }
+        }
+        for word in &words[start..] {
+            let rest = rooted(word);
+            if !word.starts_with('-') && rest.contains('/') && (rest.contains('*') || variable(&rest)) {
+                all.insert((*word).to_owned());
+            }
+        }
+    }
+    all
 }
 
 /// Строки `command` и `args` из раздела `hooks` настроек Claude Code.
@@ -1724,15 +2011,9 @@ fn hook_commands(value: &Value, command: bool, all: &mut Vec<String>) {
 /// нём бывают пробелы. Незнакомая переменная в начале (`$PWD/…`) считается папкой проекта, а после
 /// `cd` слово ищется и в той папке. Лишние слова не мешают: сверяется весь путь.
 fn command_words(command: &str) -> Vec<String> {
-    let command = ["${CLAUDE_PROJECT_DIR:-.}", "${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"]
-        .iter()
-        .fold(command.to_owned(), |text, var| text.replace(var, "."));
+    let command = from_project(command);
     let bare = command.replace(['"', '\''], "");
     let split = |c: char| c.is_whitespace() || ";&|()<>=`".contains(c);
-    let rooted = |word: &str| match word.split_once('/') {
-        Some((var, rest)) if var.starts_with('$') => rest.to_owned(),
-        _ => word.to_owned(),
-    };
     let words = bare.split(split).chain(command.split(['"', '\''])).filter(|w| !w.is_empty());
     let words: Vec<String> = words.map(rooted).collect();
     let parts: Vec<&str> = bare.split(split).filter(|w| !w.is_empty()).collect();
@@ -1826,15 +2107,46 @@ fn unfold(text: &str) -> String {
     out + rest
 }
 
-/// Что подключают строки `import` файла для `just`.
+/// Что подключают строки `import` и `mod` файла для `just`.
 fn just_imports(body: &str) -> Vec<String> {
-    let path = |line: &str| {
-        let rest = line.strip_prefix("import")?;
-        let rest = rest.strip_prefix('?').unwrap_or(rest).trim_start();
-        let quote = rest.chars().next().filter(|c| ['\'', '"'].contains(c))?;
-        rest[1..].split(quote).next().map(str::to_owned)
+    let quoted = |text: &str| {
+        let text = text.trim_start();
+        let quote = text.chars().next().filter(|c| ['\'', '"'].contains(c))?;
+        text[1..].split(quote).next().map(str::to_owned)
     };
-    body.lines().filter_map(path).collect()
+    let mut all = Vec::new();
+    for mut line in body.lines() {
+        // Атрибут может стоять и в той же строке: `[private] mod x`.
+        if line.starts_with('[') {
+            line = line.rsplit_once(']').map_or("", |(_, rest)| rest.trim_start());
+        }
+        let after = |word: &str| {
+            let rest = line.strip_prefix(word)?;
+            Some(rest.strip_prefix('?').unwrap_or(rest))
+        };
+        if let Some(path) = after("import").and_then(quoted) {
+            all.push(path);
+        }
+        let Some(rest) = after("mod").filter(|rest| rest.starts_with(char::is_whitespace)) else { continue };
+        let rest = rest.trim_start();
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || "_-".contains(c))).unwrap_or(rest.len());
+        let (name, rest) = rest.split_at(end);
+        if name.is_empty() {
+            continue;
+        }
+        // Где `just` ищет модуль: https://just.systems/man/en/modules1190.html
+        match quoted(rest) {
+            Some(path) => {
+                all.extend(["/mod.just", "/justfile", "/.justfile"].map(|file| format!("{path}{file}")));
+                all.push(path);
+            }
+            None => {
+                let files = [".just", "/mod.just", "/justfile", "/.justfile"];
+                all.extend(files.map(|file| format!("{name}{file}")));
+            }
+        }
+    }
+    all
 }
 
 /// Шаблон пути от корня репозитория. С переменной в начале путь неизвестно от чего, и папка

@@ -833,6 +833,12 @@ impl Real {
         if let Some(w) = &mut work {
             w.agreed = board.note::<Prints>(GIT)?.map(Arc::new);
         }
+        if let Some(w) = &work
+            && let Some(base) = &w.base
+            && let Some((fork, commits)) = w.strays()?
+        {
+            bail!(words::stray_branch(&w.into, base, &fork, &commits));
+        }
         ensure!(how.prompt.contains("{id}"), "в --prompt нет {{id}}: сессия не узнает свою задачу");
         let account = claude::account_of(how.account.clone(), home);
         let away = board.away(&account.clone().unwrap_or_else(|| home.join(".claude")))?;

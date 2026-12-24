@@ -641,6 +641,35 @@ fn without_the_word_of_the_person_a_group_stays_in_its_branch() {
     assert!(!s.root.join("finals").exists(), "полного прогона у группы нет");
 }
 
+/// Ветка группы начата прежним запуском от `wip`, открытой тогда в папке проекта.
+#[test]
+fn a_group_branch_started_off_develop_does_not_land() {
+    let s = landing_group("land_group_stray", "true", true);
+    s.git(&["checkout", "-qb", "wip"]);
+    fs::write(s.root.join("project/unfinished.txt"), "черновик").unwrap();
+    s.git(&["add", "unfinished.txt"]);
+    s.git(&["commit", "-qm", "черновик"]);
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success(), "{}", text(&out));
+    land_groups(&s);
+    let before = s.git(&["rev-parse", "develop"]);
+    let fork = s.git(&["rev-parse", "--short=12", "wip"]).trim().to_owned();
+    for args in [&["run", "--group", "rel", "--dry-run"][..], &["run", "--group", "rel"]] {
+        let out = s.run(args);
+        let said = text(&out);
+        assert!(!out.status.success() && said.contains("начата не от develop"), "{said}");
+        assert!(said.contains("черновик"), "чужие коммиты названы: {said}");
+        assert!(said.contains(&format!("git rebase --onto develop {fork} rel-integration")), "{said}");
+    }
+    assert_eq!(s.git(&["rev-parse", "develop"]), before);
+    // Названный выход и правда выводит.
+    s.git(&["rebase", "-q", "--onto", "develop", &fork, "rel-integration"]);
+    s.git(&["checkout", "-q", "wip"]);
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert!(!said.contains("начата не от develop"), "{said}");
+}
+
 #[test]
 fn without_a_branch_a_group_does_not_land() {
     let s = landing_group("land_group_no_branch", "true", true);

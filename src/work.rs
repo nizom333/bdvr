@@ -147,6 +147,25 @@ impl Work {
         self.project.join(".claude/worktrees").join(rules::task_branch(issue))
     }
 
+    /// Чужое начало общей ветки: коммит, от которого она создана, и список того, чего из этого нет в
+    /// основной. Всё это влилось бы в неё вместе с задачами. Ветку, переставленную на основную, запись
+    /// о начале не держит; без записи (ветку завёл человек) судить не по чему.
+    pub fn strays(&self) -> Result<Option<(String, String)>> {
+        let Some(base) = &self.base else { return Ok(None) };
+        if !self.has(&self.into)? {
+            return Ok(None);
+        }
+        let known = self.raw(&self.project, &["config", "--get", &self.fork_key()])?;
+        let fork = known.out.trim();
+        if known.code != Some(0) || !self.holds(fork, &self.tip()?)? || self.holds(fork, &self.commit(base)?)? {
+            return Ok(None);
+        }
+        let range = format!("{}..{fork}", self.commit(base)?);
+        let commits = self.git(&self.project, &["log", "--oneline", "--no-decorate", "-n", "5", &range])?;
+        let short = self.git(&self.project, &["rev-parse", "--short=12", fork])?;
+        Ok(Some((short.trim().to_owned(), commits.trim_end().to_owned())))
+    }
+
     /// Готовит ветку и рабочую копию задачи; начатые раньше отдаёт как есть. Возвращает строки
     /// для ленты.
     pub fn start(&self, issue: &str) -> Result<Vec<String>> {

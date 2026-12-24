@@ -102,6 +102,16 @@ pub fn base_busy(base: &str) -> String {
     format!("ветка {base} открыта у вас, и мешают незакоммиченные файлы: закоммитьте или уберите их")
 }
 
+/// Общая ветка начата не от основной: `commits` попали бы в неё без ведома человека.
+pub fn stray_branch(branch: &str, base: &str, fork: &str, commits: &str) -> String {
+    format!(
+        "ветка {branch} начата не от {base}: вместе с задачами в {base} влились бы и чужие коммиты, последние из них:\n\
+         {commits}\n\
+         Уберите их из ветки: git rebase --onto {base} {fork} {branch}\n\
+         Нужны и они — сначала влейте их в {base} сами: git merge {fork}"
+    )
+}
+
 /// Название и текст задачи о слиянии с основной веткой.
 pub fn conflict(base: &str, files: &str) -> (String, String) {
     let text = format!(

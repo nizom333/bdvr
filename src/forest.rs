@@ -93,6 +93,9 @@ pub enum Why {
     Outside,
     /// Блокера нет в bd.
     Missing,
+    /// Открытая задача с подзадачами: этот запуск её не берёт, берёт запуск названного эпика.
+    /// `None` — эпика над ней нет.
+    Subtasks(Option<String>),
 }
 
 impl Set {
@@ -379,14 +382,22 @@ impl Forest {
         } else {
             (x.status != Status::Open).then_some(Hold::Status)
         };
-        // Пустой контейнер с меткой назван своей причиной: её снимает человек. Статус («в работе»,
-        // не «open») не назван: очередь не берёт контейнер ни в каком статусе, и совет открыть
-        // его ничего не сдвинет.
         if container {
             if !self.open_queued_in(id, members).is_empty() {
                 return None;
             }
-            return Some(Why::Held(if hold == Some(Hold::Human) { Hold::Human } else { Hold::Container }));
+            // У эпика своей работы нет: внутри всё закрыто, значит закрывать. У задачи с подзадачами
+            // она есть. `--epic` берёт только вложенное, поэтому запускать надо эпик над ней.
+            let own = x.issue_type != "epic" && !x.is_template;
+            return Some(match hold {
+                Some(Hold::Human) => Why::Held(Hold::Human),
+                Some(hold) if own => Why::Held(hold),
+                None if own => {
+                    let parent = self.parent.get(&i).map(|&p| &self.issues[p]);
+                    Why::Subtasks(parent.filter(|p| p.issue_type == "epic").map(|p| p.id.clone()))
+                }
+                _ => Why::Held(Hold::Container),
+            });
         }
         hold.map(Why::Held).or(outside.then_some(Why::Outside))
     }

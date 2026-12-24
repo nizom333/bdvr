@@ -136,21 +136,21 @@ fn the_top_line_names_the_project_the_queue_and_how_many_tasks_are_in_each_part(
     let top = |shot: &Shot, width| line(&seen_at(shot, &mut Ui::default(), width, 30), 0).to_owned();
     assert_eq!(
         top(&shot, 140),
-        " магазин   ▶ очередь идёт   закрыто 1 из 7   ● нужно от вас 2   ● в работе 1   ▶ можно начать 1   ○ ждут 1   \
-         ‖ отложены 1   ✓ сделано 1"
+        " магазин   ▶ очередь идёт   закрыто 1 из 7   ● нужно от вас 1   ● идёт 1   ▶ можно начать 1   ○ ждут 1   \
+         ◇ ваши дела 1   ‖ отложены 1"
     );
     // Число, которому не хватило места, пропадает целиком, а не обрезается. Разделы нужнее, чем сколько
     // закрыла очередь, а сколько закрыла очередь — нужнее, чем сколько отложено и сделано.
-    assert_eq!(top(&shot, 80), " магазин   ▶ очередь идёт   ● нужно от вас 2   ● в работе 1   ▶ можно начать 1");
+    assert_eq!(top(&shot, 80), " магазин   ▶ очередь идёт   ● нужно от вас 1   ● идёт 1   ▶ можно начать 1");
     assert_eq!(
         top(&shot, 112),
-        " магазин   ▶ очередь идёт   закрыто 1 из 7   ● нужно от вас 2   ● в работе 1   ▶ можно начать 1   ○ ждут 1"
+        " магазин   ▶ очередь идёт   закрыто 1 из 7   ● нужно от вас 1   ● идёт 1   ▶ можно начать 1   ○ ждут 1"
     );
 
     shot.queue.as_mut().unwrap().pause = Some(Pause::User);
     assert!(top(&shot, 140).contains("‖ доводит начатое"), "{}", top(&shot, 140));
     shot.queue = None;
-    assert!(top(&shot, 140).starts_with(" магазин   очереди нет   ● нужно от вас 1   ● в работе 2 "));
+    assert!(top(&shot, 140).starts_with(" магазин   очереди нет   ● идёт 2   ▶ можно начать "));
     for command in ["bd close", "bdvr", "→"] {
         assert!(!top(&shot, 140).contains(command), "наверху — не команды");
     }
@@ -160,7 +160,7 @@ fn the_top_line_names_the_project_the_queue_and_how_many_tasks_are_in_each_part(
 fn a_task_that_needs_a_person_says_in_its_card_how_to_decide_it() {
     let mut shot = shot();
     assert!(card(&shot, "b").contains("● Ждёт ответа → a ответить"), "{}", card(&shot, "b"));
-    assert!(card(&shot, "e").contains("● Сделайте сами и закройте → bd close e"), "{}", card(&shot, "e"));
+    assert!(card(&shot, "e").contains("◇ Сделайте сами и закройте → bd close e"), "{}", card(&shot, "e"));
     shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Ended)];
     assert!(card(&shot, "b").contains("→ r вернуть в работу"), "{}", card(&shot, "b"));
     // Готовая работа ждёт согласия, а не слов агенту.
@@ -202,14 +202,15 @@ fn the_card_of_a_task_waiting_for_permission_shows_the_call() {
 fn long_names() -> Shot {
     let long = "Переписать расчёт доставки для заказов из нескольких складов сразу";
     let task = |id: &str, title: &str, deps: serde_json::Value| json!({"id": id, "title": title, "parent": "shop-1", "status": "open", "dependencies": deps, "created_at": t(0)});
-    let waits = |id: &str| json!([{"issue_id": id, "depends_on_id": "shop-1.1", "type": "blocks"}]);
+    // Держащих в списке нет: причина остаётся в строке, а сами задачи не встают уголком.
+    let waits = |id: &str, on: &str| json!([{"issue_id": id, "depends_on_id": on, "type": "blocks"}]);
     let forest = of(json!([
         {"id": "shop-1", "title": "Доставка по всем городам", "issue_type": "epic", "status": "open"},
         task("shop-1.1", long, json!([])),
         task("shop-1.2", "Чат", json!([])),
-        task("shop-1.10", long, waits("shop-1.10")),
+        task("shop-1.10", long, waits("shop-1.10", "shop-7")),
         {"id": "shop-2", "title": "Вход", "status": "open", "created_at": t(1),
-         "dependencies": [{"issue_id": "shop-2", "depends_on_id": "shop-1.2", "type": "blocks"}]},
+         "dependencies": waits("shop-2", "shop-8")},
     ]));
     Shot { now: t(30), today: t(0), forest, ..Shot::default() }
 }
@@ -234,13 +235,13 @@ fn a_task_is_one_line_with_its_number_name_and_reason() {
     let middle = list(120);
     assert_eq!(middle.lines().next().unwrap().chars().count(), 72);
     let waits = row(&middle, "○ 1.10");
-    assert!(waits.starts_with("○ 1.10  Переписать расчёт доставки для заказов из… "), "{middle}");
-    assert!(waits.ends_with(" ждёт 1.1"), "{middle}");
-    assert!(row(&middle, "○ 2 ").ends_with("ждёт 1.2"), "{middle}");
+    assert!(waits.starts_with("○ 1.10  Переписать расчёт доставки для заказов из нескольких… "), "{middle}");
+    assert!(waits.ends_with(" ждёт 7"), "{middle}");
+    assert!(row(&middle, "○ 2 ").ends_with("ждёт 8"), "{middle}");
     // 190: название целиком.
     let wide = list(190);
     assert_eq!(wide.lines().next().unwrap().chars().count(), 114);
-    for all in ["заказов из нескольких складов сразу", "ждёт 1.1", "Доставка по всем городам"]
+    for all in ["заказов из нескольких складов сразу", "ждёт 7", "Доставка по всем городам"]
     {
         assert!(wide.contains(all), "{all}: {wide}");
     }
@@ -297,7 +298,7 @@ fn a_task_outside_the_queue_is_not_removed_from_it() {
 fn done_tasks_are_counted_and_open_on_demand() {
     let (shot, mut ui) = (shot(), Ui::default());
     let list = |ui: &mut Ui| halves(&seen(&shot, ui)).0;
-    assert!(list(&mut ui).contains("▸ Сделано · 1") && !list(&mut ui).contains("Задача g"), "{}", list(&mut ui));
+    assert!(list(&mut ui).contains("▸ Готово · 1") && !list(&mut ui).contains("Задача g"), "{}", list(&mut ui));
     for _ in 0..20 {
         press(&mut ui, &shot, 'j');
     }
@@ -396,7 +397,7 @@ fn a_card_promises_only_what_will_happen() {
 #[test]
 fn unstarted_task_shows_its_text_and_what_it_waits_for() {
     let (list, card) = halves(&seen(&shot(), &mut on("d")));
-    assert!(list.contains("Ждут · 1 — пока закроют c") && list.contains("○ d  Задача d"), "{list}");
+    assert!(list.contains("▶ c  Задача c") && list.contains("╰─ d  Задача d"), "{list}");
     assert!(card.contains("○ Ждёт c: начнётся сама, когда ту закроют"), "{card}");
     assert!(card.contains("c Задача c") && card.contains("Описание d"), "{card}");
 }
@@ -417,7 +418,7 @@ fn a_task_for_a_person_says_what_to_do() {
     let (shot, mut ui) = (shot(), on("e"));
     let text = seen(&shot, &mut ui);
     assert!(
-        text.contains("сделайте сами и закройте") && text.contains("Сделайте сами и закройте → bd close e"),
+        text.contains("Ваши дела, агент их не сделает · 1") && text.contains("Сделайте сами и закройте → bd close e"),
         "{text}"
     );
     assert_eq!(press(&mut ui, &shot, 'r'), None);
@@ -501,7 +502,7 @@ fn stuck_task_is_returned_and_a_limited_one_is_not_bothered() {
         seen(&shot, &mut on("b")).contains("лимит подписки потрачен"),
         "вернётся сама: от человека ничего не нужно"
     );
-    assert!(seen(&shot, &mut on("b")).contains("● нужно от вас 2 "), "b и e, но не c");
+    assert!(seen(&shot, &mut on("b")).contains("● нужно от вас 1 "), "только b: e — дело человека, не очереди");
     assert!(seen(&shot, &mut on("b")).contains("Стоит уже $41.00, больше потолка"));
 }
 
@@ -690,8 +691,7 @@ fn tasks_are_seen_with_reasons_and_the_numbers_only_in_the_card() {
     let mut ui = Ui::default();
     let screen = seen(&shot, &mut ui);
     let (list, card) = halves(&screen);
-    assert!(list.contains("▶ 1.1  Схема") && list.contains("○ 1.2  Экран"), "{screen}");
-    assert!(list.contains("Ждут · 1 — пока закроют 1.1"), "{screen}");
+    assert!(list.contains("▶ 1.1  Схема") && list.contains("╰─ 1.2  Экран"), "{screen}");
     for hidden in ["P1", "hard", "$1.25", "opus"] {
         assert!(!list.contains(hidden), "{hidden} — только в карточке: {screen}");
     }
@@ -711,10 +711,10 @@ fn the_view_goes_by_state_by_stages_and_by_groups_around_the_chosen_task() {
     let shot = project();
     let mut ui = on("p-1.2");
     for (title, head) in [
-        ("Задачи проекта", "Ждут · 1"),
+        ("Задачи проекта", "╰─ 1.2"),
         ("Задачи по этапам", "▾ Оплата"),
         ("Задачи по группам", "▾ Без группы"),
-        ("Задачи проекта", "Ждут · 1"),
+        ("Задачи проекта", "╰─ 1.2"),
     ] {
         let (list, card) = halves(&seen(&shot, &mut ui));
         assert!(list.contains(title) && list.contains(head), "{title}: {list}");
@@ -725,8 +725,8 @@ fn the_view_goes_by_state_by_stages_and_by_groups_around_the_chosen_task() {
     // У этапа своя карточка, у раздела — пояснение.
     let (list, card) = halves(&seen(&shot, &mut by_specs("p-1")));
     assert!(list.contains("▸ Потом · ") && card.contains("Очередь берёт задачи внутри"), "{list}\n{card}");
-    let (_, card) = halves(&seen(&shot, &mut on("state:waits")));
-    assert!(card.contains("Ждут") && card.contains("Начать эти задачи пока нельзя"), "{card}");
+    let (_, card) = halves(&seen(&shot, &mut on("state:ready")));
+    assert!(card.contains("Можно начать") && card.contains("Этим задачам ничто не мешает"), "{card}");
 }
 
 #[test]
@@ -1097,6 +1097,8 @@ fn every_theme_repaints_every_tab_and_the_terminal_one_keeps_its_colors() {
 fn the_chosen_row_is_calm_and_is_seen_without_color_too() {
     for name in ["terminal", "nord", "gruvbox", "solarized", "dracula"] {
         let mut shot = shot();
+        // Второй такой же знак, с которым сравнить.
+        shot.queue.as_mut().unwrap().parked.push(parked("e", Why::Ended));
         shot.files = set_up(&format!(r#"{{"ui":{{"theme":"{name}"}}}}"#));
         let buffer = frame(&shot, &mut on("b"), 140);
         let row = |text: &str| {
@@ -1449,19 +1451,19 @@ fn space_marks_tasks_and_escape_clears_the_marks() {
     shot.queue = None;
     let mut ui = on("c");
     press(&mut ui, &shot, ' ');
-    assert_eq!((marked(&ui), ui.selected.as_deref()), (vec!["c"], Some("f")), "отмечена и курсор дальше");
+    assert_eq!((marked(&ui), ui.selected.as_deref()), (vec!["c"], Some("d")), "отмечена и курсор дальше");
     press(&mut ui, &shot, ' ');
-    assert_eq!(marked(&ui), ["c", "f"]);
+    assert_eq!(marked(&ui), ["c", "d"]);
     for by in [By::State, By::Specs, By::Groups] {
         ui.view.by = by;
         let screen = seen(&shot, &mut ui);
-        assert!(screen.contains("▣ c  Задача c") && screen.contains("▣ f  Задача f"), "{by:?}: {screen}");
+        assert!(screen.contains("▣ c  Задача c") && screen.contains("▣ d  Задача d"), "{by:?}: {screen}");
         assert!(screen.contains(" отмечено: 2   s начать очередь на них "), "{by:?}: {screen}");
     }
     ui.view.by = By::State;
     ui.selected = Some("c".into());
     press(&mut ui, &shot, ' ');
-    assert_eq!(marked(&ui), ["f"], "второй раз снимает");
+    assert_eq!(marked(&ui), ["d"], "второй раз снимает");
     assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None, "Esc снимает отметки, а не закрывает экран");
     assert!(marked(&ui).is_empty() && !seen(&shot, &mut ui).contains("отмечено"));
     assert_eq!(key(&mut ui, &shot, KeyCode::Esc), Some(Action::Quit));
@@ -1647,4 +1649,31 @@ fn the_id_of_the_chosen_task_is_copied_and_control_characters_are_refused() {
     assert_eq!(press(&mut ui, &shot, 'y'), None);
     let said = ui.flash.unwrap_or_default();
     assert!(said.contains("не копируется") && !said.chars().any(char::is_control), "{said:?}");
+}
+
+#[test]
+fn the_last_thing_an_agent_said_is_a_second_line_under_its_task_on_a_tall_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projects").join("-Users-a-shop");
+    std::fs::create_dir_all(&project).unwrap();
+    let said = json!({"type": "assistant", "timestamp": t(20).to_string(), "cwd": "/w", "message": {"id": "m1",
+        "model": "claude-opus-5-5", "content": [{"type": "text", "text": "\nПишу\u{1b}[31m тест\tна возврат\nи всё"}]}});
+    std::fs::write(project.join("sa.jsonl"), format!("{said}\n")).unwrap();
+    let mut shot = shot();
+    shot.journals.entry("sa".into()).or_default().read(dir.path(), "sa");
+    let list = |shot: &Shot, height| halves(&seen_at(shot, &mut Ui::default(), 140, height)).0;
+    let tall = list(&shot, 30);
+    let at = tall.lines().position(|l| l.contains("Задача a")).unwrap();
+    let next = tall.lines().nth(at + 1).unwrap();
+    assert!(next.trim_matches(['│', ' ']) == "Пишу[31m тест    на возврат", "{tall}");
+    assert!(!list(&shot, 29).contains("Пишу"), "{}", list(&shot, 29));
+
+    // Начатое действие новее слов; саму команду показывает только карточка.
+    let call = json!({"type": "assistant", "timestamp": t(21).to_string(), "cwd": "/w", "message": {"id": "m2",
+        "model": "claude-opus-5-5", "content": [{"type": "tool_use", "id": "c1", "name": "Bash",
+        "input": {"command": "curl -H key=secret", "description": "Проверяет оплату"}}]}});
+    std::fs::write(project.join("sa.jsonl"), format!("{said}\n{call}\n")).unwrap();
+    shot.journals.entry("sa".into()).or_default().read(dir.path(), "sa");
+    let tall = list(&shot, 30);
+    assert!(tall.contains("Проверяет оплату") && !tall.contains("Пишу") && !tall.contains("secret"), "{tall}");
 }

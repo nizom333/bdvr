@@ -4,7 +4,7 @@ use crate::bug;
 use crate::check;
 use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
-use crate::list::{By, Counts, Line, Mark};
+use crate::list::{self, By, Counts, Line, Mark, Place};
 use crate::merge;
 use crate::model::Issue;
 use crate::rate::{self};
@@ -435,27 +435,38 @@ pub fn listing(lines: &[Line], deferred: bool) -> String {
     let hidden = |l: &&Line| !deferred && l.mark == Mark::Later;
     let shown: Vec<&Line> = lines.iter().filter(|l| !hidden(l)).collect();
     let wide = shown.iter().map(|l| l.id.chars().count()).max().unwrap_or_default();
-    let row = |l: &Line| {
-        let said = match l.mark {
-            Mark::Waits if !l.waits_for.is_empty() => format!("ждёт {}", l.waits_for.join(", ")),
+    let keys: Vec<_> =
+        shown.iter().map(|l| (l.id.as_str(), l.home, l.waits_for.iter().map(String::as_str).collect())).collect();
+    let places = list::arrange(&keys);
+    let row = |p: &Place| {
+        let l = shown[p.at];
+        let said = match (p.under, l.mark) {
+            (Some(parent), _) => {
+                let others = l.waits_for.iter().filter(|id| **id != shown[parent].id);
+                also_waits(&others.map(String::as_str).collect::<Vec<_>>())
+            }
+            (None, Mark::Waits) if !l.waits_for.is_empty() => format!("ждёт {}", l.waits_for.join(", ")),
             // Раздел уже сказал это.
-            Mark::Ready | Mark::Later if l.words == state(l.mark) => String::new(),
-            Mark::Works if l.words == at_work(WORKS_ELSEWHERE) => WORKS_ELSEWHERE.to_owned(),
+            (None, Mark::Ready | Mark::Later) if l.words == state(l.mark) => String::new(),
+            (None, Mark::Own) if l.words == DO_IT => String::new(),
+            (None, Mark::Works) if l.words == at_work(WORKS_ELSEWHERE) => WORKS_ELSEWHERE.to_owned(),
             _ => l.words.clone(),
         };
         let said = if said.is_empty() { said } else { format!(" — {said}") };
-        format!("\n  {:wide$}  P{}  {}{said}", l.id, l.priority, l.title)
+        let step = p.depth.checked_sub(1).map(|d| format!("{}╰─ ", "   ".repeat(d))).unwrap_or_default();
+        format!("\n  {step}{:wide$}  P{}  {}{said}", l.id, l.priority, l.title)
     };
     let mut blocks = Vec::new();
     for mark in Mark::ALL {
-        let inside: Vec<_> = shown.iter().filter(|l| l.mark == mark).collect();
+        let inside: Vec<&Place> = places.iter().filter(|p| p.part == mark).collect();
         if inside.is_empty() {
             continue;
         }
-        let elsewhere = inside.iter().any(|l| l.words == at_work(WORKS_ELSEWHERE));
+        let elsewhere = inside.iter().any(|p| shown[p.at].words == at_work(WORKS_ELSEWHERE));
         let hint = if elsewhere { ". Есть ли у них сессия: bdvr status --sessions" } else { "" };
-        let rows: String = inside.iter().map(|l| row(l)).collect();
-        blocks.push(format!("{} ({}){hint}{rows}", part(mark), inside.len()));
+        let rows: String = inside.iter().map(|p| row(p)).collect();
+        let count = inside.iter().filter(|p| p.depth == 0).count();
+        blocks.push(format!("{} ({count}){hint}{rows}", part(mark)));
     }
     let put_off = lines.iter().filter(hidden).count();
     if put_off > 0 {
@@ -468,12 +479,26 @@ pub fn listing(lines: &[Line], deferred: bool) -> String {
 pub fn part(mark: Mark) -> &'static str {
     match mark {
         Mark::Yours => "Нужно от вас",
-        Mark::Works => "В работе",
+        Mark::Works => "Идёт",
         Mark::Ready => "Можно начать",
         Mark::Waits => "Ждут",
+        Mark::Own => "Ваши дела, агент их не сделает",
         Mark::Later => "Отложены",
-        Mark::Done => "Сделано",
+        Mark::Done => "Готово",
     }
+}
+
+/// Раздел в верхней строке экрана: там место дороже.
+pub fn tally(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Own => "Ваши дела",
+        _ => part(mark),
+    }
+}
+
+/// Справа у задачи, что стоит под одной из тех, что её держат: остальные.
+pub fn also_waits(others: &[&str]) -> String {
+    if others.is_empty() { String::new() } else { format!("ещё ждёт {}", others.join(", ")) }
 }
 
 /// То же об одной задаче, когда раздела рядом нет.
@@ -483,6 +508,7 @@ pub fn state(mark: Mark) -> &'static str {
         Mark::Works => "в работе",
         Mark::Ready => "можно начать",
         Mark::Waits => "ждёт",
+        Mark::Own => "ваше дело",
         Mark::Later => "отложена",
         Mark::Done => DONE,
     }
@@ -496,13 +522,14 @@ pub fn at_work(said: &str) -> String {
 pub fn part_help(mark: Mark) -> &'static str {
     match mark {
         Mark::Yours => {
-            "Без вас эти задачи дальше не пойдут: нужен ответ, решение или ваша работа. Что сделать, сказано в начале карточки каждой."
+            "Без вас эти задачи дальше не пойдут: нужен ответ или решение. Что сделать, сказано в начале карточки каждой."
         }
         Mark::Works => "Эти задачи сейчас делают агенты очереди или кто-то помимо неё.",
         Mark::Ready => "Этим задачам ничто не мешает. Очередь берёт их сверху вниз.",
         Mark::Waits => {
             "Начать эти задачи пока нельзя: чаще всего они ждут другую. Чего именно, сказано справа или в заголовке раздела."
         }
+        Mark::Own => "Эти задачи делаете вы сами: агент их не возьмёт. Сделали — закройте.",
         Mark::Later => "Эти задачи вы отложили или убрали из очереди: она не возьмёт их, пока вы их не вернёте.",
         Mark::Done => "Сделанные задачи, недавние сверху.",
     }

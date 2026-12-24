@@ -87,7 +87,10 @@ pub enum Mark {
     Yours,
     Works,
     Ready,
+    /// Держит другая задача или что-то ещё: разделом стоит только то, что не под кем поставить.
     Waits,
+    /// Дело самого человека: агент его не сделает.
+    Own,
     /// Отложена или убрана из очереди: без человека не начнётся.
     Later,
     Done,
@@ -95,7 +98,7 @@ pub enum Mark {
 
 impl Mark {
     /// Разделы вида по состоянию, сверху вниз.
-    pub const ALL: [Self; 6] = [Self::Yours, Self::Works, Self::Ready, Self::Waits, Self::Later, Self::Done];
+    pub const ALL: [Self; 7] = [Self::Yours, Self::Works, Self::Ready, Self::Waits, Self::Own, Self::Later, Self::Done];
 
     /// ID строки раздела.
     pub fn id(self) -> &'static str {
@@ -104,6 +107,7 @@ impl Mark {
             Self::Works => "state:works",
             Self::Ready => "state:ready",
             Self::Waits => "state:waits",
+            Self::Own => "state:own",
             Self::Later => "state:later",
             Self::Done => "state:done",
         }
@@ -111,7 +115,7 @@ impl Mark {
 
     /// Такую задачу не прячет ни одна свёртка этапа.
     fn pinned(self) -> bool {
-        matches!(self, Self::Yours | Self::Works)
+        matches!(self, Self::Yours | Self::Works | Self::Own)
     }
 }
 
@@ -152,6 +156,8 @@ pub enum Row {
         words: String,
         /// Название этапа, когда его не видно по шапке.
         stage: String,
+        /// На сколько ступеней она под той, что её держит; 0 — стоит сама.
+        depth: usize,
     },
     Done {
         under: String,
@@ -207,6 +213,10 @@ struct Task<'a> {
     stage: &'a str,
     mark: Mark,
     said: Said,
+    /// Раздел, где она стоит, когда поставить не под кем.
+    home: Mark,
+    /// Открытые блокеры, когда из-за них задача и ждёт.
+    holds: Vec<&'a str>,
 }
 
 impl Task<'_> {
@@ -219,7 +229,25 @@ impl Task<'_> {
             mark: self.mark,
             words,
             stage: stage.to_owned(),
+            depth: 0,
         }
+    }
+
+    /// Слова в разделе: «сделайте сами» уже сказано его названием.
+    fn in_part(&self) -> Said {
+        if self.said.row == words::DO_IT { Said::default() } else { self.said.clone() }
+    }
+
+    /// Строка под задачей `parent`: справа только те, кто держит её ещё.
+    fn under_task(&self, mark: Mark, parent: &str, depth: usize) -> Row {
+        let same = &self.is.id[..self.is.id.len() - self.number.len()];
+        let others = self.holds.iter().filter(|id| **id != parent);
+        let others: Vec<_> = others.map(|id| id.strip_prefix(same).unwrap_or(id)).collect();
+        let mut row = self.row(mark.id(), words::also_waits(&others), self.stage);
+        if let Row::Task { depth: at, .. } = &mut row {
+            *at = depth;
+        }
+        row
     }
 
     /// Слова там, где раздела рядом нет: состояние называет сама строка.
@@ -319,6 +347,8 @@ pub struct Line {
     pub priority: i64,
     /// Отложенную и убранную из очереди отличает [`Mark::Later`].
     pub mark: Mark,
+    /// Раздел, где она стоит, когда поставить не под кем.
+    pub home: Mark,
     pub words: String,
     /// Открытые блокеры, свои и того, в чём она лежит; только когда из-за них задача и ждёт.
     pub waits_for: Vec<String>,
@@ -327,18 +357,14 @@ pub struct Line {
 /// Все незакрытые задачи списка, каждая по разу, в порядке `bdvr next`.
 pub fn flat(forest: &Forest, known: &Known) -> Vec<Line> {
     let all = tasks(forest, known.queue, known.agents, |id, mark, said| known.closer(id, mark, said));
-    // У спрятанной на время merge или split свои слова с командой: блокеры их не заменяют.
-    let blockers = |id: &str| match forest.hold(id) {
-        Some(Hold::Waits(_) | Hold::ParentWaits(..)) => forest.waits_for(id).into_iter().map(str::to_owned).collect(),
-        _ => Vec::new(),
-    };
     let line = |t: Task| Line {
         id: t.is.id.clone(),
         title: t.is.title.clone(),
         priority: t.is.priority,
         mark: t.mark,
         words: t.alone(),
-        waits_for: blockers(&t.is.id),
+        home: t.home,
+        waits_for: t.holds.iter().map(|&id| id.to_owned()).collect(),
     };
     all.into_iter().filter(|t| t.mark != Mark::Done).map(line).collect()
 }
@@ -370,27 +396,95 @@ pub fn rows(
     }
 }
 
-/// Разделы по состоянию; пустых нет. Отложенное и сделанное свёрнуты, пока их не попросят.
+/// Место задачи в виде по состоянию.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    /// Номер задачи в переданном списке.
+    pub at: usize,
+    /// Раздел: её собственный или той, под которой она стоит.
+    pub part: Mark,
+    pub depth: usize,
+    /// Номер той, под которой она стоит.
+    pub under: Option<usize>,
+}
+
+/// Расставляет задачи по разделам: удержанная другой встаёт под ней, держат несколько — под той, что
+/// раньше на экране. На входе ID, раздел и блокеры, в порядке `bdvr next`; так же ставит и `bdvr list`.
+pub fn arrange(tasks: &[(&str, Mark, Vec<&str>)]) -> Vec<Place> {
+    let place: HashMap<&str, usize> = tasks.iter().enumerate().map(|(i, t)| (t.0, i)).collect();
+    let mut held: Vec<Vec<usize>> = vec![Vec::new(); tasks.len()];
+    let mut root = vec![true; tasks.len()];
+    for (i, (_, _, blockers)) in tasks.iter().enumerate() {
+        for &b in blockers.iter().filter_map(|b| place.get(b)) {
+            held[b].push(i);
+            root[i] = false;
+        }
+    }
+    // Задачи, что держат друг друга по кругу, ни под кем не окажутся: первая из них встаёт сама.
+    let mut seen = vec![false; tasks.len()];
+    let mut queue: Vec<usize> = (0..tasks.len()).filter(|&i| root[i]).collect();
+    loop {
+        while let Some(i) = queue.pop() {
+            if !std::mem::replace(&mut seen[i], true) {
+                queue.extend(&held[i]);
+            }
+        }
+        let Some(lost) = seen.iter().position(|seen| !seen) else { break };
+        root[lost] = true;
+        queue.push(lost);
+    }
+
+    fn put(out: &mut Vec<Place>, taken: &mut [bool], held: &[Vec<usize>], place: Place) {
+        out.push(place);
+        let mine: Vec<usize> =
+            held[place.at].iter().copied().filter(|&i| !std::mem::replace(&mut taken[i], true)).collect();
+        for at in mine {
+            put(out, taken, held, Place { at, depth: place.depth + 1, under: Some(place.at), ..place });
+        }
+    }
+    let mut out = Vec::new();
+    let mut taken = root.clone();
+    for part in Mark::ALL {
+        for at in (0..tasks.len()).filter(|&i| root[i] && tasks[i].1 == part) {
+            put(&mut out, &mut taken, &held, Place { at, part, depth: 0, under: None });
+        }
+    }
+    out
+}
+
+/// Разделы по состоянию; пустых нет. Свёрнуто только сделанное, пока его не попросят.
 fn by_state(tasks: &[Task], view: &Fold) -> Vec<Row> {
+    let keys: Vec<_> = tasks.iter().map(|t| (t.is.id.as_str(), t.home, t.holds.clone())).collect();
+    let places = arrange(&keys);
     let mut out = Vec::new();
     for mark in Mark::ALL {
-        let mut inside: Vec<&Task> = tasks.iter().filter(|t| t.mark == mark).collect();
-        let Some(first) = inside.first().copied() else { continue };
-        let why = if inside.iter().all(|t| t.said == first.said) { first.said.head.clone() } else { String::new() };
+        let mut inside: Vec<Place> = places.iter().filter(|p| p.part == mark).copied().collect();
+        // Число и общие слова — о тех, кто сам в этом разделе, а не стоит под ними.
+        let own: Vec<Said> = inside.iter().filter(|p| p.depth == 0).map(|p| tasks[p.at].in_part()).collect();
+        let Some(first) = own.first() else { continue };
+        let why = if own.iter().all(|said| said == first) { first.head.clone() } else { String::new() };
         let shared = !why.is_empty();
-        let usual = match mark {
-            Mark::Later => false,
-            Mark::Done => view.closed,
-            _ => true,
-        };
+        let usual = mark != Mark::Done || view.closed;
         let open = view.filtering() || view.specs.get(mark.id()).copied().unwrap_or(usual);
-        out.push(Row::Part { mark, count: inside.len(), open, why });
+        out.push(Row::Part { mark, count: own.len(), open, why });
         if mark == Mark::Done {
             // Среди сделанного ищут недавнее, а не место в очереди.
-            inside.sort_by_key(|t| Reverse(t.is.closed_at));
+            inside.sort_by_key(|p| Reverse(tasks[p.at].is.closed_at));
         }
-        let words = |t: &Task| if shared { String::new() } else { t.said.row.clone() };
-        out.extend(inside.iter().filter(|t| open || view.keeps(t)).map(|t| t.row(mark.id(), words(t), t.stage)));
+        for p in inside {
+            let t = &tasks[p.at];
+            if !open && !view.keeps(t) {
+                continue;
+            }
+            // В свёрнутом разделе той, что держит, не видно: строка говорит за себя.
+            out.push(match p.under.filter(|_| open) {
+                Some(parent) => t.under_task(mark, &tasks[parent].is.id, p.depth),
+                None => {
+                    let words = if shared && p.depth == 0 { String::new() } else { t.in_part().row };
+                    t.row(mark.id(), words, t.stage)
+                }
+            });
+        }
     }
     out
 }
@@ -469,7 +563,14 @@ fn tasks<'a>(
         let said = closer(id, mark, &said.row).map_or(said, Said::from);
         let spec = forest.spec(id).unwrap_or_default();
         let stage = forest.get(spec).filter(|top| top.id != is.id).map_or("", own_title);
-        out.push(Task { is, number: short(id), spec, stage, mark, said });
+        // У спрятанной на время merge или split свои слова с командой: блокеры их не заменяют.
+        let holds = match forest.hold(id) {
+            Some(Hold::Waits(_) | Hold::ParentWaits(..)) if mark == Mark::Waits => forest.waits_for(id),
+            _ => Vec::new(),
+        };
+        let human = is.labels.iter().any(|l| l == HUMAN_LABEL);
+        let home = if mark == Mark::Waits && human { Mark::Own } else { mark };
+        out.push(Task { is, number: short(id), spec, stage, mark, said, home, holds });
     }
     out
 }
@@ -580,11 +681,11 @@ fn state<'a>(
     }
     let human = is.labels.iter().any(|l| l == HUMAN_LABEL);
     if is.status == Status::InProgress {
-        return if human { say(Mark::Yours, words::YOU_DO_IT) } else { say(Mark::Works, words::WORKS_ELSEWHERE) };
+        return if human { say(Mark::Own, words::YOU_DO_IT) } else { say(Mark::Works, words::WORKS_ELSEWHERE) };
     }
     match forest.hold(&is.id) {
         None => (Mark::Ready, Said::default()),
-        Some(Hold::Human) => say(Mark::Yours, words::DO_IT),
+        Some(Hold::Human) => say(Mark::Own, words::DO_IT),
         Some(Hold::Waits(_) | Hold::ParentWaits(..)) => {
             let all = forest.waits_for(&is.id);
             let first = short(all.first().copied().unwrap_or_default());

@@ -584,6 +584,14 @@ impl Journal {
         if self.open.is_empty() { "" } else { &self.doing }
     }
 
+    /// Последнее, что агент сделал или сказал, одной строкой; команду целиком здесь не показывают:
+    /// в ней может быть ключ.
+    pub fn latest(&self) -> &str {
+        let said = self.steps.last().filter(|s| self.open.is_empty() && s.calls == 0);
+        let line = said.and_then(|s| s.text.lines().map(str::trim).find(|l| !l.is_empty() && !says_ready(l)));
+        line.unwrap_or(&self.doing)
+    }
+
     pub fn started(&self) -> Option<Timestamp> {
         self.started
     }

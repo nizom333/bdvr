@@ -945,7 +945,7 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
         draw_card(f, main, shot, ui, row);
     } else {
         let [side, body] = split(main, shot);
-        draw_list(f, side, ui, &rows, at);
+        draw_list(f, side, shot, ui, &rows, at);
         draw_card(f, body, shot, ui, row);
     }
     if let Some(news) = news {
@@ -965,12 +965,13 @@ fn top_line(shot: &Shot, width: usize) -> Line<'static> {
     };
     let counts = shot.forest.as_ref().map(|f| list::counts(f, shot.queue.as_ref(), &shot.agents));
     let part = |(i, (mark, n)): (usize, (Mark, usize))| {
-        let said = format!(" {} {n}", lower(words::part(mark)));
+        let said = format!(" {} {n}", lower(words::tally(mark)));
         let said = if mark == Mark::Yours { said.fg(WARN).bold() } else { said.into() };
         (3 + i, mark, Line::from(vec![sign(mark), said]))
     };
     let counts = counts.into_iter().flatten().enumerate().map(part);
-    let (rest, now): (Vec<_>, Vec<_>) = counts.partition(|(_, mark, _)| matches!(mark, Mark::Later | Mark::Done));
+    let (rest, now): (Vec<_>, Vec<_>) =
+        counts.partition(|(_, mark, _)| matches!(mark, Mark::Own | Mark::Later | Mark::Done));
     let closed = shot.set().filter(|_| shot.queue.is_some());
     let closed = closed.map(|set| Line::from(format!("закрыто {} из {}", set.closed(), set.0.len())));
     // Число — место слева направо, а порядок здесь — кому места хватит раньше: разделы нужнее хода очереди,
@@ -1034,6 +1035,7 @@ fn sign(mark: Mark) -> Span<'static> {
         Mark::Works => "●".fg(WORK),
         Mark::Ready => "▶".fg(OK),
         Mark::Waits => "○".dim(),
+        Mark::Own => "◇".into(),
         Mark::Later => "‖".dim(),
         Mark::Done => "✓".fg(OK),
     }
@@ -1048,12 +1050,16 @@ const REASON: usize = 26;
 /// Короче обрывок причины уже ничего не говорит; обрывок этапа — короче `REASON`.
 const SCRAP: usize = 12;
 
+/// Ниже этого вторая строка под задачей в работе отняла бы место у самого списка.
+const TALL: u16 = 30;
+
 /// Строка задачи: знак, номер, название, справа — чего она ждёт или из какого этапа.
 fn task_line(row: &list::Row, marked: bool, indent: usize, number_room: usize, room: usize) -> Line<'static> {
-    let list::Row::Task { number, title, mark, words, stage, .. } = row else { return Line::default() };
+    let list::Row::Task { number, title, mark, words, stage, depth, .. } = row else { return Line::default() };
     let wide = |s: &str| Span::raw(s).width();
     let number = format!("{number}{}", " ".repeat(number_room.saturating_sub(wide(number))));
-    let left = room.saturating_sub(indent + 2 + wide(&number) + 2);
+    let lead = lead(indent, *depth);
+    let left = room.saturating_sub(lead + wide(&number) + 2);
     let kept = if words.is_empty() || left < ROOMY { 0 } else { (wide(words) + 2).min(REASON) };
     let title = cut_words(title, left.saturating_sub(kept));
     let rest = left.saturating_sub(wide(&title) + 2);
@@ -1061,8 +1067,25 @@ fn task_line(row: &list::Row, marked: bool, indent: usize, number_room: usize, r
     let note = if wide(note) <= rest || rest >= least { cut_words(note, rest) } else { String::new() };
     let gap = " ".repeat(left.saturating_sub(wide(&title) + wide(&note)));
     let note = if words.is_empty() || *mark != Mark::Yours { note.dim() } else { note.fg(WARN) };
-    let sign = if marked { MARKED.fg(HEAD) } else { sign(*mark) };
-    Line::from(vec![" ".repeat(indent).into(), sign, format!(" {number}  {title}{gap}").into(), note])
+    let marked = marked.then(|| MARKED.fg(HEAD));
+    // Под держащей знак «ждёт» повторил бы уголок.
+    let mut spans = if *depth == 0 {
+        vec![" ".repeat(indent).into(), marked.unwrap_or_else(|| sign(*mark)), " ".into()]
+    } else {
+        let step = " ".repeat(lead.saturating_sub(3));
+        let corner = match marked {
+            Some(marked) => vec!["╰".dim(), marked],
+            None => vec!["╰─".dim()],
+        };
+        [vec![step.into()], corner, vec![" ".into()]].concat()
+    };
+    spans.extend([format!("{number}  {title}{gap}").into(), note]);
+    Line::from(spans)
+}
+
+/// Сколько занято до номера: отступ и знак, а под держащей — уголок на ступень глубже.
+fn lead(indent: usize, depth: usize) -> usize {
+    indent + if depth == 0 { 2 } else { 1 + 3 * depth }
 }
 
 /// Шапка этапа или группы: название важнее чисел, а число, которому не хватило места, пропадает целиком.
@@ -1104,7 +1127,7 @@ fn part_line(mark: Mark, count: usize, open: bool, why: &str, room: usize) -> Li
     line
 }
 
-fn draw_list(f: &mut Frame, area: Rect, ui: &Ui, rows: &[list::Row], at: Option<usize>) {
+fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row], at: Option<usize>) {
     // Рамка с двух сторон и столбец курсора.
     let room = usize::from(area.width).saturating_sub(3);
     let numbers = rows.iter().filter_map(|r| match r {
@@ -1113,8 +1136,20 @@ fn draw_list(f: &mut Frame, area: Rect, ui: &Ui, rows: &[list::Row], at: Option<
     });
     let number_room = numbers.filter(|n| *n <= NUMBER).max().unwrap_or(0);
     let parts = rows.iter().filter(|r| matches!(r, list::Row::Part { .. })).count();
+    // Что сейчас делает агент задачи в работе.
+    let tall = f.area().height >= TALL;
+    let latest: Vec<Option<&str>> = rows
+        .iter()
+        .map(|row| match row {
+            list::Row::Task { id, mark: Mark::Works, .. } if tall => {
+                shot.journal(id).map(Journal::latest).filter(|said| !said.is_empty())
+            }
+            _ => None,
+        })
+        .collect();
     // Пустая строка между разделами — только пока из-за неё не приходится листать.
-    let apart = rows.len() + parts.saturating_sub(1) <= usize::from(area.height).saturating_sub(2);
+    let lines = rows.len() + latest.iter().flatten().count();
+    let apart = lines + parts.saturating_sub(1) <= usize::from(area.height).saturating_sub(2);
     let by_state = ui.view.by == By::State;
     let mut items = Vec::new();
     let mut chosen = None;
@@ -1125,7 +1160,7 @@ fn draw_list(f: &mut Frame, area: Rect, ui: &Ui, rows: &[list::Row], at: Option<
         if at == Some(i) {
             chosen = Some(items.len());
         }
-        items.push(ListItem::new(match row {
+        let line = match row {
             list::Row::Part { mark, count, open, why } => part_line(*mark, *count, *open, why, room),
             list::Row::Spec { id, title, open, counts } => {
                 spec_line(title, *open, *counts, ui.marked.contains(id), room)
@@ -1139,7 +1174,16 @@ fn draw_list(f: &mut Frame, area: Rect, ui: &Ui, rows: &[list::Row], at: Option<
             list::Row::More { count, open, .. } => {
                 Line::from(format!("  {} {}", fold(*open), words::more_count(*count))).dim()
             }
-        }));
+        };
+        let mut item = vec![line];
+        if let (Some(said), list::Row::Task { number, depth, .. }) = (latest[i], row) {
+            // Вровень с названием.
+            let number = Span::raw(number.as_str()).width().max(number_room);
+            let lead = lead(if by_state { 0 } else { 2 }, *depth) + number + 2;
+            let said = cut_words(said, room.saturating_sub(lead));
+            item.push(Line::from(format!("{}{said}", " ".repeat(lead))).dim());
+        }
+        items.push(ListItem::new(item));
     }
     let view = &ui.view;
     let mut title = format!(" {} ", words::view(view.by));

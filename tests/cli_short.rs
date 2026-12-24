@@ -717,19 +717,19 @@ fn list_prints_the_unfinished_tasks_by_state() {
     assert!(why.ends_with("bdvr merge shop-8 shop-9"), "{said}");
     assert_eq!(
         format!("{start}{merging}…\n{end}"),
-        "Нужно от вас (2)
-  shop-1  P0  Ключи — сделайте сами и закройте
-  shop-2  P0  Домен — делаете вы
-
-В работе (1). Есть ли у них сессия: bdvr status --sessions
+        "Идёт (1). Есть ли у них сессия: bdvr status --sessions
   shop-3  P1  Страница[2J оплаты — не из этой очереди
 
 Можно начать (1)
   shop-4  P0  Отчёт
+  ╰─ shop-5  P0  Выгрузка — ещё ждёт shop-1
 
-Ждут (2)
+Ждут (1)
   shop-8  P0  Слить — …
-  shop-5  P0  Выгрузка — ждёт shop-4, shop-1
+
+Ваши дела, агент их не сделает (2)
+  shop-1  P0  Ключи
+  shop-2  P0  Домен — делаете вы
 
 Отложено: 1. Показать: bdvr list --deferred
 "
@@ -777,7 +777,7 @@ fn list_tells_what_the_queue_knows() {
 Нужно от вас (1)
   shop-2  P0  API — ответьте на вопрос: Синий или зелёный?
 
-В работе (1)
+Идёт (1)
   shop-1  P0  Схема — агент работает
 "
         )

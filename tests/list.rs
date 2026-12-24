@@ -67,6 +67,9 @@ fn seen(forest: &Forest, queue: Option<&Queue>, agents: &[Agent], fold: &Fold) -
             Row::Spec { title, open, counts: Counts { ready, waiting, later, closed }, .. } => {
                 format!("{} {title}: {ready}/{waiting}/{later}/{closed}", mark(*open))
             }
+            Row::Task { id, words, depth, .. } if *depth > 0 => {
+                format!("  {}╰─ {id}{}{words}", "   ".repeat(depth - 1), if words.is_empty() { "" } else { " — " })
+            }
             Row::Task { id, words, stage, .. } if words.is_empty() => format!("  {id} [{stage}]"),
             Row::Task { id, words, .. } => format!("  {id} — {words}"),
             Row::Done { count, open, .. } => format!("  {} сделано {count}", mark(*open)),
@@ -76,7 +79,8 @@ fn seen(forest: &Forest, queue: Option<&Queue>, agents: &[Agent], fold: &Fold) -
 }
 
 fn ids(rows: &[String]) -> Vec<&str> {
-    rows.iter().filter(|r| r.starts_with("  p")).filter_map(|r| r.split_whitespace().next()).collect()
+    let words = rows.iter().filter(|r| r.starts_with("  ")).map(|r| r.trim_start_matches([' ', '╰', '─']));
+    words.filter(|r| r.starts_with('p')).filter_map(|r| r.split_whitespace().next()).collect()
 }
 
 /// Вид по этапам.
@@ -85,7 +89,7 @@ fn specs() -> Fold {
 }
 
 #[test]
-fn by_default_the_list_goes_by_state_and_the_put_off_and_the_done_are_folded() {
+fn by_default_the_list_goes_by_state_and_only_the_done_is_folded() {
     let mut done = task("p-1.7", "p-1", "closed");
     done["closed_at"] = json!("2026-12-20T09:00:00Z");
     let mut last = task("p-1.8", "p-1", "closed");
@@ -108,25 +112,25 @@ fn by_default_the_list_goes_by_state_and_the_put_off_and_the_done_are_folded() {
     assert_eq!(
         rows,
         [
-            "▾ Нужно от вас 1: сделайте сами и закройте",
-            "  p-1.5 [Спека p-1]",
-            "▾ В работе 1: не из этой очереди",
+            "▾ Идёт 1: не из этой очереди",
             "  p-1.4 [Спека p-1]",
             "▾ Можно начать 3",
-            // Порядок очереди: сначала срочная, дальше кто раньше заведён.
+            // Порядок очереди: сначала срочная, дальше кто раньше заведён; ждущая — под той, что её держит.
             "  p-1.6 [Спека p-1]",
             "  p-2 []",
             "  p-1.3 [Спека p-1]",
-            "▾ Ждут 1: пока закроют 1.3",
-            "  p-1.2 [Спека p-1]",
-            "▸ Отложены 1",
-            "▸ Сделано 2",
+            "  ╰─ p-1.2",
+            "▾ Ваши дела, агент их не сделает 1",
+            "  p-1.5 [Спека p-1]",
+            "▾ Отложены 1",
+            "  p-1.1 [Спека p-1]",
+            "▸ Готово 2",
         ]
     );
     let queue = f.set(&Target::Project).unwrap().0.into_iter().map(|r| r.id).filter(|id| f.hold(id).is_none());
     assert_eq!(queue.collect::<Vec<_>>(), ["p-1.6", "p-2", "p-1.3"], "тот же порядок, что у очереди");
     let done = seen(&f, None, &[], &view(|v| v.closed = true));
-    assert_eq!(done[11..], ["▾ Сделано 2", "  p-1.8 [Спека p-1]", "  p-1.7 [Спека p-1]"], "свежее — первым");
+    assert_eq!(done[11..], ["▾ Готово 2", "  p-1.8 [Спека p-1]", "  p-1.7 [Спека p-1]"], "свежее — первым");
 }
 
 #[test]
@@ -141,9 +145,9 @@ fn a_reason_shared_by_a_whole_part_is_said_once_in_its_head() {
         task("p-7", "", "in_progress"),
     ]);
     let rows = seen(&f, None, &[], &Fold::default());
-    assert_eq!(rows[..3], ["▾ Нужно от вас 2", "  p-2 — сделайте сами и закройте", "  p-3 — делаете вы"]);
-    assert_eq!(rows[3..6], ["▾ В работе 2: не из этой очереди", "  p-6 []", "  p-7 []"]);
-    assert_eq!(rows[8..], ["▾ Ждут 2: пока закроют 1 и ещё 1", "  p-4 []", "  p-5 []"]);
+    assert_eq!(rows[..3], ["▾ Идёт 2: не из этой очереди", "  p-6 []", "  p-7 []"]);
+    assert_eq!(rows[3..7], ["▾ Можно начать 1", "  p-1 []", "  ╰─ p-4 — ещё ждёт 2", "  ╰─ p-5 — ещё ждёт 2"]);
+    assert_eq!(rows[7..], ["▾ Ваши дела, агент их не сделает 2", "  p-2 []", "  p-3 — делаете вы"]);
 }
 
 #[test]
@@ -198,7 +202,7 @@ fn a_part_is_folded_by_hand_and_the_chosen_task_stays_in_sight_in_every_view() {
         )
     };
     assert_eq!(folded("p-1.2")[..2], ["▸ Можно начать 1", "  p-1.2 [Спека p-1]"]);
-    assert_eq!(folded("p-1.3")[..2], ["▸ Можно начать 1", "▾ Ждут 1: пока закроют 1.2"]);
+    assert_eq!(folded("p-1.3")[..2], ["▸ Можно начать 1", "  p-1.3 — ждёт 1.2"]);
     for by in [By::State, By::Specs, By::Groups] {
         for id in ["p-1.1", "p-1.2", "p-2.1", "p-3.1"] {
             let rows = seen(&f, None, &[], &view(|v| (v.by, v.keep) = (by, [id.into()].into())));
@@ -239,7 +243,7 @@ fn nothing_to_show_is_an_empty_list() {
     shut["status"] = "closed".into();
     let f = forest(vec![shut, task("p-1.1", "p-1", "closed"), task("p-2", "", "closed"), epic("p-3", "")]);
     assert_eq!(seen(&f, None, &[], &specs()), [""; 0], "сделанное целиком и пустое не показываются");
-    assert_eq!(seen(&f, None, &[], &Fold::default()), ["▸ Сделано 2"]);
+    assert_eq!(seen(&f, None, &[], &Fold::default()), ["▸ Готово 2"]);
 }
 
 #[test]
@@ -306,7 +310,7 @@ fn every_task_says_in_words_what_is_with_it() {
     // Её сессию остановили вместе с ней, а отметка «в работе» в bd осталась.
     q.dropped.insert("p-1.10".into());
     let rows = seen(&f, Some(&q), &agents, &Fold::default());
-    assert!(rows.contains(&"▸ Отложены 3".to_owned()), "{rows:#?}");
+    assert!(rows.contains(&"▾ Отложены 3".to_owned()), "{rows:#?}");
 }
 
 #[test]
@@ -610,4 +614,81 @@ fn a_journal_and_the_board_make_the_words_closer() {
 
 fn disk() -> Reason {
     Reason::Disk { free: 1, need: 5 }
+}
+
+#[test]
+fn a_held_task_stands_under_the_one_that_holds_it_and_names_the_others() {
+    let f = forest(vec![
+        epic("p-9", ""),
+        task("p-1", "", "open"),
+        task("p-2", "", "in_progress"),
+        // Держат двое: встаёт под тем, что выше на экране, а не под названным первым.
+        after(task("p-3", "", "open"), &["p-1", "p-2"]),
+        after(task("p-4", "", "open"), &["p-3"]),
+        after(task("p-5", "", "open"), &["p-9"]),
+        task("p-9.1", "p-9", "open"),
+        after(task("p-6", "", "deferred"), &["p-1"]),
+        human(after(task("p-7", "", "open"), &["p-9"])),
+        after(task("p-8", "", "open"), &["p-10"]),
+        after(task("p-10", "", "open"), &["p-8"]),
+    ]);
+    let rows = seen(&f, None, &[], &Fold::default());
+    assert_eq!(
+        rows,
+        [
+            "▾ Идёт 1: не из этой очереди",
+            "  p-2 []",
+            "  ╰─ p-3 — ещё ждёт 1",
+            "     ╰─ p-4",
+            "▾ Можно начать 2",
+            "  p-1 []",
+            "  p-9.1 [Спека p-9]",
+            // Эпик в списке задач не стоит, а круг не прячет ни одну из двух.
+            "▾ Ждут 2",
+            "  p-5 — ждёт 9",
+            "  p-10 — ждёт 8",
+            "  ╰─ p-8",
+            "▾ Ваши дела, агент их не сделает 1: пока закроют 9",
+            "  p-7 []",
+            "▾ Отложены 1",
+            "  p-6 []",
+        ]
+    );
+}
+
+#[test]
+fn what_a_person_does_is_a_part_of_its_own_below_the_work() {
+    let f =
+        forest(vec![human(task("p-1", "", "open")), human(task("p-2", "", "in_progress")), task("p-3", "", "open")]);
+    assert_eq!(
+        seen(&f, None, &[], &Fold::default()),
+        ["▾ Можно начать 1", "  p-3 []", "▾ Ваши дела, агент их не сделает 2", "  p-1 []", "  p-2 — делаете вы",]
+    );
+    assert_eq!(list::counts(&f, None, &[]), [(Mark::Ready, 1), (Mark::Own, 2)], "«нужно от вас» их не считает");
+    let none = HashMap::new();
+    let text = words::listing(&list::flat(&f, &known(None, &[], &none)), false);
+    assert_eq!(
+        text,
+        "Можно начать (1)\n  p-3  P2  Задача p-3\n\n\
+         Ваши дела, агент их не сделает (2)\n  p-1  P2  Задача p-1\n  p-2  P2  Задача p-2 — делаете вы"
+    );
+}
+
+#[test]
+fn the_printed_list_nests_as_the_screen_does_and_hides_the_put_off_without_their_tasks() {
+    let f = forest(vec![
+        task("p-1", "", "open"),
+        task("p-2", "", "deferred"),
+        after(task("p-3", "", "open"), &["p-1", "p-2"]),
+        after(task("p-4", "", "open"), &["p-2"]),
+    ]);
+    let none = HashMap::new();
+    let lines = list::flat(&f, &known(None, &[], &none));
+    assert_eq!(
+        words::listing(&lines, false),
+        "Можно начать (1)\n  p-1  P2  Задача p-1\n  ╰─ p-3  P2  Задача p-3 — ещё ждёт p-2\n\n\
+         Ждут (1)\n  p-4  P2  Задача p-4 — ждёт p-2\n\nОтложено: 1. Показать: bdvr list --deferred"
+    );
+    let all = words::listing(&lines, true);
+    assert!(all.ends_with("Отложены (1)\n  p-2  P2  Задача p-2\n  ╰─ p-4  P2  Задача p-4"), "{all}");
 }

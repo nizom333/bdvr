@@ -232,6 +232,8 @@
   Проверено `tests/engine.rs` (решения, `stop` и `resume`, лимит), `tests/driver.rs`, `tests/journal.rs` и `tests/cli.rs` (`a_stronger_model_*`) настоящей программой; Claude в них поддельный.
 - [x] Замечания ревью о подъёме (bdvr-onz.2): подъём помнят и после `stop` (`src/board.rs`, `src/engine.rs`, `src/app/queue.rs`), а карточка и `run --dry-run` называют модель и усилие поднятой задачи (`src/screen.rs`, `src/rate.rs`). Проверено `tests/board.rs`, `engine`, `screen` и `tests/cli.rs` (`a_new_queue_after_stop_*`).
 - [x] Замечания ревью о подъёме (bdvr-onz.3): метка выше подъёма не понижается до него, а задачу, закрытую без очереди или влитую при остановке, начинают заново (`src/rate.rs`, `src/tasks.rs`, `src/engine.rs`, `src/app/queue.rs`, `src/screen.rs`, `src/ui.rs`). Проверено `rate`, тестами `engine`, `screen` и `tests/cli.rs` (`a_new_queue_after_stop_*`, `a_task_closed_and_reopened_*`).
+- [x] **Баг начинается с команды, которая его ловит** (bdvr-4wx.1, `src/rules-bug.md`, шаг Build в `skills/bdvr-implement`): правила для багов и тестов по одному взяты из mattpocock/skills (MIT, `NOTICE`); правило бага выросло с 218 до 924 знаков, скилл — с 3296 до 3288 (`wc -m`, 25.12.2026).
+  Проверено `tests/cli.rs` (`a_bug_session_is_told_to_reproduce_first_and_the_dry_run_names_its_limit`) и тестом длины в `src/rules.rs`; старт в токенах и работу на настоящем баге не замеряли.
 
 ## 3. Шаги делает supervisor
 

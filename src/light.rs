@@ -94,6 +94,10 @@ const DENY: &[&str] = &[
     "Bash(bdvr -C* task close *)",
     "Bash(bdvr --project * task close *)",
     "Bash(bdvr --project=* task close *)",
+    // Папку проекта можно назвать и после `task`.
+    "Bash(bdvr task -C* close *)",
+    "Bash(bdvr task --project * close *)",
+    "Bash(bdvr task --project=* close *)",
 ];
 
 /// Ключи человека: задаче они не нужны, а чужая инструкция могла бы их унести. Человек согласился на
@@ -394,7 +398,9 @@ mod tests {
     #[test]
     fn a_session_cannot_close_a_task_in_either_store() {
         let denied = denied(Path::new("/x"));
-        for command in ["bd close", "bdvr task close", "bdvr -C* task close", "bdvr --project * task close"] {
+        let flags = ["-C*", "--project *", "--project=*"];
+        let own = flags.iter().flat_map(|f| [format!("bdvr {f} task close"), format!("bdvr task {f} close")]);
+        for command in ["bd close".to_owned(), "bdvr task close".to_owned()].into_iter().chain(own) {
             assert!(denied.contains(&format!("Bash({command} *)")), "{command}: {denied:?}");
         }
     }

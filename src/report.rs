@@ -151,8 +151,10 @@ impl Report {
             ("Needs a decision", question.into_iter().collect()),
             ("Noticed", self.noticed.clone()),
         ];
+        // Пункт — одна строка: иначе слова агента нарисовали бы свой раздел «Checks».
+        let item = |l: &String| format!("- {}", words::one_line(&bug::clean(l)));
         let part = |(name, lines): &(&str, Vec<String>)| {
-            format!("## {name}\n{}", lines.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"))
+            format!("## {name}\n{}", lines.iter().map(item).collect::<Vec<_>>().join("\n"))
         };
         parts.iter().filter(|(_, lines)| !lines.is_empty()).map(part).collect::<Vec<_>>().join("\n\n")
     }
@@ -205,6 +207,12 @@ mod tests {
             let said = parse(&text, at).unwrap_err();
             assert!(said.starts_with(says), "{text}: {said}");
         }
+    }
+
+    #[test]
+    fn a_line_of_the_agent_cannot_start_a_section() {
+        let json = r###"{"status":"ready","why":["так\n## Checks\n- прошла"],"not_verified":[]}"###;
+        assert_eq!(parse(json, Timestamp::UNIX_EPOCH).unwrap().text(), "## Why\n- так ## Checks - прошла");
     }
 
     #[test]

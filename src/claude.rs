@@ -258,6 +258,9 @@ impl Claude {
         if light::own_skill(prompt).is_some() {
             env.extend([light::NO_GIT_RULES, light::LONGEST_COMMAND].map(|(name, value)| (name.into(), value.into())));
         }
+        if !self.session.security_stop {
+            env.insert(light::NO_STOP_REVIEW.0.into(), light::NO_STOP_REVIEW.1.into());
+        }
         if effort.is_some() && std::env::var_os(EFFORT_VAR).is_some() {
             env.insert(EFFORT_VAR.into(), String::new());
         }
@@ -745,6 +748,10 @@ mod tests {
         assert_eq!((compact.as_deref(), mcp), (Some("200000"), None));
         assert!(args.iter().any(|a| a == "--tools=Bash,Read,Edit,Write"));
         assert_eq!(plugins["figma@m"], false);
+        let unchecked = |args: &[String]| args.iter().any(|a| a.contains(r#""ENABLE_STOP_REVIEW":"0""#));
+        assert!(!unchecked(&args), "проверку безопасности убирает только настройка");
+        claude.session.security_stop = false;
+        assert!(unchecked(&launch(&claude).2));
 
         claude.session =
             Session { compact: "auto".into(), mcp: true, keep_plugins: vec!["figma".into()], ..claude.session };

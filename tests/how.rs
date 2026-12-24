@@ -200,10 +200,11 @@ fn a_second_resume_does_not_forget_the_unagreed_file_of_the_first() {
 
 #[test]
 fn the_session_settings_go_with_the_queue_and_resume_reads_them_again() {
-    let set = r#"{"session":{"compact":"300000","mcp":true,"keep_plugins":"figma,lsp","tests":"later"}}"#;
+    let set = r#"{"session":{"compact":"300000","mcp":true,"keep_plugins":"figma,lsp","tests":"later"},"review":{"security_stop":false}}"#;
     let mut how = How::new(flags(&[]), file(set));
     assert_eq!((how.session.compact.as_str(), how.session.mcp), ("300000", true));
     assert_eq!(how.session.keep_plugins, ["figma", "lsp"]);
+    assert!(!how.session.security_stop);
     // Только там, где эпик потом проверят целиком.
     let epic = Target::Epic("shop-5".into());
     assert!(how.tests_later(&epic) && !how.tests_later(&Target::Group("rel".into())));
@@ -213,4 +214,5 @@ fn the_session_settings_go_with_the_queue_and_resume_reads_them_again() {
     assert!(said.contains(&"настройка session.tests: было later, стало part".to_owned()), "{said:?}");
     assert_eq!(how.session, settings::Session::default());
     assert!(said.contains(&"настройка session.keep_plugins: было figma,lsp, стало —".to_owned()), "{said:?}");
+    assert!(said.contains(&"настройка review.security_stop: было нет, стало да".to_owned()), "{said:?}");
 }

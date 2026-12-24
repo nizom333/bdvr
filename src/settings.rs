@@ -206,7 +206,7 @@ pub const COMPACT: &str = "200000";
 /// Тесты в сессии: `part` — гонять тесты своей части, `later` — писать, но не запускать.
 pub const TESTS: &[&str] = &["part", "later"];
 
-/// Что получает сессия задачи на старте: раздел `session.*`.
+/// Что получает сессия задачи на старте: раздел `session.*` и `review.security_stop`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
@@ -217,11 +217,13 @@ pub struct Session {
     pub keep_plugins: Vec<String>,
     /// `session.tests: later`; действует, только когда у цели есть прогон в конце (`How::tests_later`).
     pub tests_later: bool,
+    /// `review.security_stop`: плагин `security-guidance` проверяет и конец хода, а не только коммиты.
+    pub security_stop: bool,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Self { compact: COMPACT.into(), mcp: false, keep_plugins: Vec::new(), tests_later: false }
+        Self { compact: COMPACT.into(), mcp: false, keep_plugins: Vec::new(), tests_later: false, security_stop: true }
     }
 }
 
@@ -234,6 +236,7 @@ impl Session {
             mcp: value("session.mcp").on(),
             keep_plugins: keep.text().map(|t| t.split(',').map(str::to_owned).collect()).unwrap_or_default(),
             tests_later: value("session.tests").text() == Some("later"),
+            security_stop: value("review.security_stop").on(),
         }
     }
 }
@@ -546,6 +549,13 @@ pub const TABLE: &[Entry] = &[
         section: Section::Review,
         kind: Kind::Dollars,
         default: Value::Int(review::BUDGET),
+        only_stronger: true,
+    },
+    Entry {
+        key: "review.security_stop",
+        section: Section::Review,
+        kind: Kind::Bool,
+        default: Value::Bool(true),
         only_stronger: true,
     },
     Entry {

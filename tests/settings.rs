@@ -19,8 +19,18 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
-    let review = ["enabled", "model", "effort", "fixes_effort", "rounds", "small_budget", "medium_budget", "budget"]
-        .map(|name| format!("review.{name}"));
+    let review = [
+        "enabled",
+        "model",
+        "effort",
+        "fixes_effort",
+        "rounds",
+        "small_budget",
+        "medium_budget",
+        "budget",
+        "security_stop",
+    ]
+    .map(|name| format!("review.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
     let session = ["compact", "mcp", "keep_plugins", "tests"].map(|name| format!("session.{name}"));
@@ -99,6 +109,17 @@ fn a_project_file_can_only_make_the_review_stronger() {
     // Остальных ключей это не касается.
     let layers = [layer(Origin::Project, r#"{"queue":{"cap":1}}"#)];
     assert_eq!(value("queue.cap", &layers), (Value::Int(1), Origin::Project));
+}
+
+#[test]
+fn only_the_person_can_drop_the_security_check_at_the_end_of_a_turn() {
+    let checked = |layers: &[Layer]| settings::Session::of(layers).security_stop;
+    let said = |origin, on: bool| layer(origin, &format!(r#"{{"review":{{"security_stop":{on}}}}}"#));
+    assert!(checked(&[]) && checked(&[said(Origin::Project, false)]));
+    assert!(!checked(&[said(Origin::Person, false)]));
+    assert!(checked(&[said(Origin::Project, true), said(Origin::Person, false)]), "проект вправе вернуть");
+    let entry = settings::find("review.security_stop").unwrap();
+    assert!(settings::weakens(&[], Origin::Person, entry, Some(Value::Bool(false))), "нужно подтверждение");
 }
 
 #[test]

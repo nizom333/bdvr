@@ -1984,6 +1984,16 @@ fn the_third_round_calls_a_person() {
     assert_eq!(unseen.run(&p).unwrap(), Whole::Passed, "человек велел влить как есть");
 }
 
+/// Замечание показывает один случай: без просьбы искать остальные их находил следующий круг.
+#[test]
+fn a_task_about_defects_asks_for_every_place_with_the_same_rule() {
+    let (_, text) = words::defects(&[finding("минус", true)]);
+    let (asked, listed) = text.split_once("## Дефекты").unwrap();
+    assert!(asked.contains("все места") && asked.contains("саму правку"), "{asked}");
+    assert!(asked.split("## Acceptance criteria").nth(1).unwrap().contains("другие места"), "{asked}");
+    assert!(listed.contains("минус"), "{listed}");
+}
+
 #[test]
 fn review_settings_turn_it_off_and_set_the_rounds() {
     let p = Project::new();

@@ -1208,12 +1208,14 @@ impl Work {
     }
 
     fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
-        self.exec(at, &[&INERT, args].concat(), self.muted(at, args[0])?)
+        self.exec(at, &[&INERT, args].concat(), self.muted(at, args)?)
     }
 
     /// Окружение, которое выключает хуки из настроек и команды, на которые человек не соглашался.
-    fn muted(&self, at: &Path, command: &str) -> Result<BTreeMap<String, String>> {
-        if PLAIN.contains(&command) {
+    fn muted(&self, at: &Path, args: &[&str]) -> Result<BTreeMap<String, String>> {
+        let command = args[0];
+        // Список копий тоже только читает, а для остального `worktree` ниже обходят настройки всех копий.
+        if PLAIN.contains(&command) || args.starts_with(&["worktree", "list"]) {
             return Ok(BTreeMap::new());
         }
         // Настройки зависят от папки и открытой в ней ветки: `includeIf`, `config.worktree`.

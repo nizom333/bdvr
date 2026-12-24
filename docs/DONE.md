@@ -397,3 +397,4 @@
   Проверено `tests/finish.rs`, `tests/engine.rs`, `tests/stand.rs`; с настоящим Claude Code не запускали.
 - [x] Нагрузка на процессор держит новую задачу, только пока работает сессия другой (bdvr-rj9): одна идёт и на занятом компьютере, а без памяти — ни одной.
   Проверено `a_busy_processor_holds_a_task_only_beside_a_working_session` и `a_busy_processor_leaves_one_session_at_work`; с настоящим Claude Code не запускали.
+- [x] Список рабочих копий читается без обхода настроек git (bdvr-ugl, `src/work.rs`): на каждый — на семь вызовов git меньше; проверено `tests/finish.rs`.

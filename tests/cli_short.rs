@@ -278,6 +278,36 @@ fn check_warns_about_pairs_to_merge_except_those_the_queue_has_taken() {
 }
 
 #[test]
+fn check_counts_the_files_of_a_renamed_name_in_git() {
+    let s = Stand::new("check-rename");
+    let project = s.root.join("project");
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git").args(args).current_dir(&project).status().unwrap().success())
+    };
+    git(&["init", "-q"]);
+    for i in 0..20 {
+        fs::write(project.join(format!("f{i}.rs")), "use OldName;\n").unwrap();
+    }
+    // Часть слова — другое имя.
+    fs::write(project.join("part.rs"), "use OldNames;\n").unwrap();
+    git(&["add", "."]);
+    let tasks = r#"[{"id":"shop-1","status":"open","title":"Переименовать `OldName` в `NewName`"}]"#;
+    fs::write(s.root.join("tasks.json"), tasks).unwrap();
+    let said = text(&s.run(&["check", "--all"]));
+    assert!(!said.contains("больше чем в 20 файлах"), "{said}");
+
+    fs::write(project.join("f20.rs"), "OldName::new()\n").unwrap();
+    git(&["add", "."]);
+    let said = text(&s.run(&["check", "--all"]));
+    let warned = "предупреждение: задача меняет одно имя больше чем в 20 файлах: shop-1: `OldName`, файлов: 21\n    \
+                  разложите на три задачи: добавить новое рядом, перевести места частями, убрать старое\n";
+    assert!(said.contains(warned), "{said}");
+    let json: serde_json::Value = serde_json::from_slice(&s.run(&["check", "--all", "--json"]).stdout).unwrap();
+    let huge = json["problems"].as_array().unwrap().iter().find(|p| p["kind"] == "huge-rename").unwrap();
+    assert_eq!((&huge["level"], &huge["name"], &huge["files"]), (&"warning".into(), &"OldName".into(), &21.into()));
+}
+
+#[test]
 fn screen_needs_a_terminal() {
     let s = Stand::new("no_terminal");
     let out = s.run(&[]);

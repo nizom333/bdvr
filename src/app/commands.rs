@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::app::write;
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
-    reviews, show_queue, spent, tidy_up,
+    retro_evidence, retro_up, reviews, show_queue, spent, tidy_up,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -43,6 +43,7 @@ use bdvr::pace::{Limits, STALE};
 use bdvr::places;
 use bdvr::remote::{self, Sent};
 use bdvr::report::{self};
+use bdvr::retro;
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::security::Reviews;
 use bdvr::sessions;
@@ -712,7 +713,8 @@ pub(crate) fn check_cmd(
     // Доска одна на проект, из какой бы рабочей копии ни звали.
     let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
     let tracked = places::tracked(project);
-    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked, Timestamp::now())
+    let spread = |name: &str| places::mentioning(project, name);
+    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked, &spread, Timestamp::now())
         .context("нет такой цели")?;
     let ok = !problems.iter().any(|p| p.kind.error());
     if json {
@@ -724,6 +726,10 @@ pub(crate) fn check_cmd(
                 let mut listed = serde_json::json!({"kind": p.kind, "level": level, "ids": p.ids, "message": message});
                 if let Some(path) = &p.path {
                     listed["path"] = path.as_str().into();
+                }
+                if let Some((name, files)) = &p.rename {
+                    listed["name"] = name.as_str().into();
+                    listed["files"] = (*files).into();
                 }
                 if let (Some(reason), [keep, other]) = (&p.reason, &p.ids[..]) {
                     listed["reason"] = words::pair_reason(keep, other, reason).into();
@@ -1800,6 +1806,53 @@ pub(crate) fn arch_take(root: &Path, project: &Path, tasks: &Door, number: usize
     let id = tasks.spec(&item.title, None, &[format!("--description={}", item.description())])?;
     tasks.defer(&id).with_context(|| format!("эпик {id} заведён, но не отложен"))?;
     println!("{}", words::arch_taken(&id));
+
+    Ok(())
+}
+
+pub(crate) fn retro(
+    root: &Path,
+    home: &Path,
+    project: PathBuf,
+    tasks: &Door,
+    epic: Option<String>,
+    since: Option<String>,
+    dry_run: bool,
+) -> Result<()> {
+    let board = Board::open(root, &project)?;
+    let scope = match epic {
+        Some(id) => {
+            let issues = tasks.list()?;
+            let found = issues.iter().find(|i| i.id == id).with_context(|| format!("нет задачи {id}"))?;
+            ensure!(found.closed(), "эпик {id} ещё не закрыт");
+            retro::Scope::Epics(vec![id])
+        }
+        None => retro::Scope::Since(match since {
+            Some(text) => digest::since(Some(&text), &ZonedDateTime::now())?,
+            None => retro::last(&board)?,
+        }),
+    };
+    if dry_run {
+        let evidence = retro_evidence(&board, tasks, &scope)?;
+        let listed = if evidence.is_empty() { words::RETRO_EMPTY.to_owned() } else { words::retro_list(&evidence) };
+        println!("{}", plain(&listed));
+        println!("{}", words::retro_cost());
+        return Ok(());
+    }
+    let claude = asker(home, project);
+    retro_up(&board, tasks, &claude, &scope, &|text| println!("{}", plain(text)))
+}
+
+pub(crate) fn retro_take(root: &Path, project: &Path, tasks: &Door, number: usize) -> Result<()> {
+    let items = retro::kept(&Board::open(root, project)?)?;
+    let Some(item) = number.checked_sub(1).and_then(|i| items.get(i)) else {
+        bail!("предложения {number} нет: предложений {}. Новый разбор: bdvr retro", items.len());
+    };
+    if let Some(id) = item.taken(&tasks.list()?) {
+        bail!("предложение {number} уже стало задачей {id}");
+    }
+    let id = tasks.found(None, &item.title, &item.description())?;
+    println!("{}", words::retro_taken(&id));
 
     Ok(())
 }

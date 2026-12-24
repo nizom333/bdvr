@@ -44,6 +44,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let own = own.split(' ').map(|name| format!("keys.{name}"));
     let keys: Vec<_> = keys
         .into_iter()
+        .chain(["retro.every".into()])
         .chain(git)
         .chain(tasks)
         .chain(by_level)
@@ -58,6 +59,9 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     assert_eq!(value("tasks.store", &[]), (Value::Text("beads".into()), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
     assert_eq!(value("queue.cap", &[]), (Value::Int(40), Origin::Default));
+    assert_eq!(value("retro.every", &[]), (Value::Int(0), Origin::Default));
+    let (file, skipped) = settings::layer(Origin::Project, r#"{"retro":{"every":1}}"#);
+    assert_eq!(value("retro.every", &[file]).0, Value::Int(0), "платную сессию включает только человек: {skipped:?}");
     let text = |t: &'static str| Value::Text(t.into());
     assert_eq!(value("review.enabled", &[]), (Value::Bool(true), Origin::Default));
     assert_eq!(value("review.model", &[]), (text("opus"), Origin::Default));

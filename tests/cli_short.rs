@@ -278,6 +278,36 @@ fn check_warns_about_pairs_to_merge_except_those_the_queue_has_taken() {
 }
 
 #[test]
+fn check_counts_the_files_of_a_renamed_name_in_git() {
+    let s = Stand::new("check-rename");
+    let project = s.root.join("project");
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git").args(args).current_dir(&project).status().unwrap().success())
+    };
+    git(&["init", "-q"]);
+    for i in 0..20 {
+        fs::write(project.join(format!("f{i}.rs")), "use OldName;\n").unwrap();
+    }
+    // Часть слова — другое имя.
+    fs::write(project.join("part.rs"), "use OldNames;\n").unwrap();
+    git(&["add", "."]);
+    let tasks = r#"[{"id":"shop-1","status":"open","title":"Переименовать `OldName` в `NewName`"}]"#;
+    fs::write(s.root.join("tasks.json"), tasks).unwrap();
+    let said = text(&s.run(&["check", "--all"]));
+    assert!(!said.contains("больше чем в 20 файлах"), "{said}");
+
+    fs::write(project.join("f20.rs"), "OldName::new()\n").unwrap();
+    git(&["add", "."]);
+    let said = text(&s.run(&["check", "--all"]));
+    let warned = "предупреждение: задача меняет одно имя больше чем в 20 файлах: shop-1: `OldName`, файлов: 21\n    \
+                  разложите на три задачи: добавить новое рядом, перевести места частями, убрать старое\n";
+    assert!(said.contains(warned), "{said}");
+    let json: serde_json::Value = serde_json::from_slice(&s.run(&["check", "--all", "--json"]).stdout).unwrap();
+    let huge = json["problems"].as_array().unwrap().iter().find(|p| p["kind"] == "huge-rename").unwrap();
+    assert_eq!((&huge["level"], &huge["name"], &huge["files"]), (&"warning".into(), &"OldName".into(), &21.into()));
+}
+
+#[test]
 fn screen_needs_a_terminal() {
     let s = Stand::new("no_terminal");
     let out = s.run(&[]);
@@ -2322,4 +2352,43 @@ fn start_help_follows_the_store_of_the_project() {
     s.file("project/.beads/PRIME.md", "своя");
     set("own");
     assert_eq!(help(), "своя");
+}
+
+#[test]
+fn retro_lists_troubles_proposes_checks_and_makes_a_task_only_when_asked() {
+    let s = Stand::new("retro");
+    s.file("tasks.json", "[]");
+    s.file("comments.json", "[]");
+    let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+    let empty = text(&s.run(&["retro"]));
+    assert!(empty.contains("разбирать нечего") && !s.root.join("retroed").exists(), "{empty}");
+
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let why = format!("{}конфликт с общей веткой", bdvr::words::RETURNED);
+    board.tell(Timestamp::now(), Some("shop-1"), &why).unwrap();
+
+    let dry = text(&s.run(&["retro", "--dry-run"]));
+    assert!(dry.contains("- shop-1:") && dry.contains("потолок — $3"), "{dry}");
+    assert!(!s.root.join("retroed").exists(), "{dry}");
+
+    let said = text(&s.run(&["retro"]));
+    assert!(said.contains("1. [проверка, сильная] Сеть") && said.contains("свидетели: shop-1"), "{said}");
+    assert!(!said.contains("Пустой"), "без свидетеля предложения нет: {said}");
+    assert!(fs::read_to_string(s.root.join("retro-args")).unwrap().contains("--max-budget-usd\n3\n"));
+    assert_eq!(written(), "", "без выбора человека ничего не заводится");
+
+    let taken = text(&s.run(&["retro", "--take", "1"]));
+    assert!(taken.contains("отложенная задача"), "{taken}");
+    assert!(written().contains("retro: check сеть.sh"), "{}", written());
+    assert!(!s.run(&["retro", "--take", "2"]).status.success());
+
+    // Разобранное не повторяется: ни случившееся до прошлого разбора, ни предложенное.
+    assert!(text(&s.run(&["retro"])).contains("разбирать нечего"));
+    board.tell(Timestamp::now(), Some("shop-1"), &why).unwrap();
+    let again = text(&s.run(&["retro"]));
+    assert!(again.contains("ничего нового"), "{again}");
+
+    let refused = s.run(&["retro", "shop-404"]);
+    assert!(!refused.status.success() && text(&refused).contains("нет задачи shop-404"), "{}", text(&refused));
 }

@@ -139,6 +139,11 @@ pub fn tracked(dir: &Path) -> Vec<String> {
     git(dir, &["-c", "core.quotePath=false", "ls-files"])
 }
 
+/// В скольких файлах `dir` из git есть `name` целым словом.
+pub fn mentioning(dir: &Path, name: &str) -> usize {
+    git(dir, &["grep", "-l", "-w", "-F", "-e", name]).len()
+}
+
 /// Куски вокруг объявлений `names` не больше `left` байт и все ли имена в них попали.
 fn cut(at: &Path, path: &str, names: &[String], left: u64) -> (Option<Part>, bool) {
     let small = at.metadata().is_ok_and(|m| m.len() <= LARGEST);

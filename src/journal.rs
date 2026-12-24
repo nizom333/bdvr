@@ -242,6 +242,9 @@ pub struct Journal {
     requested: Option<Timestamp>,
     tools: BTreeMap<String, Tool>,
     biggest: Vec<Output>,
+    /// Прочитанное после последнего сжатия контекста и сколько раз что прочитано повторно.
+    seen: HashSet<String>,
+    rereads: BTreeMap<String, u32>,
     /// Назначение запроса по его вызовам, свои и субагентов.
     purposes: HashMap<String, Purpose>,
     /// Знаки вывода по назначениям вызовов.
@@ -471,6 +474,8 @@ impl Journal {
         }
         let from = self.asked.len();
         if r["isCompactSummary"] == true {
+            // Прочитанного в контексте больше нет: читать заново — не промах.
+            self.seen.clear();
             match self.turns.last_mut() {
                 Some(turn) if turn.from == from => turn.compacted = true,
                 _ => self.turns.push(Began { cause: Cause::Compaction, from, pause: None, compacted: false }),
@@ -482,6 +487,7 @@ impl Journal {
     }
 
     fn begin(&mut self, at: Timestamp, part: &Value, cwd: &str) {
+        self.reads(part, cwd);
         (self.ready, self.noted) = (false, false);
         if self.steps.is_empty() {
             self.steps.push(Step { at, until: at, text: String::new(), calls: 0, failed: 0 });
@@ -513,6 +519,35 @@ impl Journal {
         let exact = exact.unwrap_or_default().to_owned();
         let open = Open { at, call: self.calls.len() - 1, step, tool: tool.to_owned(), what, exact, purpose };
         self.open.insert(part["id"].as_str().unwrap_or_default().to_owned(), open);
+    }
+
+    /// Тот же файл или тот же кусок, прочитанный снова: за него платят второй раз.
+    fn reads(&mut self, part: &Value, cwd: &str) {
+        let (tool, input) = (part["name"].as_str().unwrap_or_default(), &part["input"]);
+        let command = input["command"].as_str().unwrap_or_default();
+        if study::purpose(tool, command) != Purpose::Read {
+            return;
+        }
+        let relative = |path: &str| {
+            let path = path.strip_prefix(cwd).filter(|p| !cwd.is_empty() && p.starts_with('/')).unwrap_or(path);
+            path.trim_start_matches('/').to_owned()
+        };
+        // Узнаём по всей команде, а на доску идут только пути: в команде может быть ключ.
+        let (key, what) = if tool == "Read" {
+            let range: String = ["offset", "limit", "pages"]
+                .iter()
+                .filter(|k| !input[**k].is_null())
+                .map(|k| format!(" {k}={}", input[*k]))
+                .collect();
+            let what = relative(input["file_path"].as_str().unwrap_or_default()) + &range;
+            (what.clone(), what)
+        } else {
+            let files: Vec<String> = study::paths(command, cwd).into_iter().map(relative).collect();
+            (command.to_owned(), if files.is_empty() { short(command) } else { files.join(" ") })
+        };
+        if !self.seen.insert(key) {
+            *self.rereads.entry(what).or_default() += 1;
+        }
     }
 
     fn end(&mut self, at: Timestamp, part: &Value) {
@@ -685,6 +720,7 @@ impl Journal {
             tools: self.tools.clone(),
             purposes: self.purposes(),
             biggest: self.biggest.clone(),
+            rereads: self.rereads.clone(),
             turns,
         }
     }

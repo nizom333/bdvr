@@ -17,6 +17,7 @@ use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use bdvr::how::{self, How};
 use bdvr::journal::Journal;
 use bdvr::report::{self, Report};
+use bdvr::retro;
 use bdvr::security::{self, Reviews};
 use bdvr::settings::Checks;
 use bdvr::tasks::Door;
@@ -249,6 +250,46 @@ fn pause_line(q: &Queue, running: bool) -> Option<String> {
         Some(why) if q.moving() => Some(format!("новых задач не берёт, начатые доводит: {}", words::pause(why))),
         Some(why) => Some(format!("очередь стоит: {}", words::pause(why))),
     }
+}
+
+/// Свидетельства трудностей за `scope`.
+pub(crate) fn retro_evidence(board: &Board, tasks: &Door, scope: &retro::Scope) -> Result<Vec<retro::Evidence>> {
+    retro::collect(board, &tasks.list()?, &tasks.all_comments()?, scope)
+}
+
+/// Уроки: программа собирает свидетельства, модель предлагает, задачей делает человек.
+pub(crate) fn retro_up(
+    board: &Board,
+    tasks: &Door,
+    claude: &Claude,
+    scope: &retro::Scope,
+    say: &dyn Fn(&str),
+) -> Result<()> {
+    let evidence = retro_evidence(board, tasks, scope)?;
+    let now = Timestamp::now();
+    if evidence.is_empty() {
+        say(words::RETRO_EMPTY);
+        return Ok(());
+    }
+    say(&words::retro_cost());
+    let shown = retro::shown(board)?;
+    let mark = format!("{:x}", now.as_nanosecond());
+    let Reply { answer, spend, .. } = claude.ask(&Question {
+        prompt: retro::prompt(&evidence, &shown, &mark),
+        schema: retro::SCHEMA,
+        model: retro::MODEL,
+        effort: retro::EFFORT,
+        stranger: Some((&claude.project, retro::BUDGET)),
+    })?;
+    board.reviewed("уроки", spend, Timestamp::now())?;
+    say(&format!("уроки: {}", words::amount(&spend)));
+    let items = retro::choose(answer.map_err(|e| anyhow!("{e}"))?, &evidence, &shown)?;
+    retro::keep(board, &items, now)?;
+    for (i, item) in items.iter().enumerate() {
+        say(&words::retro_item(i + 1, item));
+    }
+    say(if items.is_empty() { words::RETRO_NONE } else { words::RETRO_HOW });
+    Ok(())
 }
 
 /// Уборка: скрипт находит места, модель выбирает, задачи ждут человека.

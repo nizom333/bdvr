@@ -276,6 +276,8 @@ pub struct Study {
     /// Все запросы сессии и субагентов по назначениям: токены в сумме дают расход сессии.
     pub purposes: BTreeMap<Purpose, Spent>,
     pub biggest: Vec<Output>,
+    /// Что сама сессия читала не раз подряд с тех пор, как сжали контекст: сколько раз сверх первого.
+    pub rereads: BTreeMap<String, u32>,
     /// Ходы самой сессии по порядку; вместе они дают `all`.
     pub turns: Vec<Turn>,
 }
@@ -363,7 +365,7 @@ pub fn edited(tool: &str, input: &Value, cwd: &str) -> Edited {
 
 /// Пути файлов в тексте команды. То, что `cat` или `tee` получают через heredoc, — содержимое файла:
 /// названные в нём пути никто не меняет. Скрипт для `python3` читается весь.
-fn paths<'a>(command: &'a str, cwd: &str) -> Vec<&'a str> {
+pub(crate) fn paths<'a>(command: &'a str, cwd: &str) -> Vec<&'a str> {
     let mut found = Vec::new();
     let mut body: Option<&str> = None;
     for line in command.lines() {

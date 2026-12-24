@@ -23,6 +23,8 @@ pub enum Kind {
     NoWhere,
     /// «Where to look» называет файл, которого в проекте нет.
     NoFile,
+    /// Задача меняет одно имя в стольких файлах, что в одну сессию это не уложить.
+    HugeRename,
     NoEpic,
     /// Пару `bdvr merge` дешевле сделать одной задачей.
     TooFine,
@@ -47,22 +49,28 @@ pub struct Problem {
     pub reason: Option<Reason>,
     /// Файл, которого нет в проекте ([`Kind::NoFile`]) или в котором повторяются баги ([`Kind::Repeated`]).
     pub path: Option<String>,
+    /// Имя и в скольких файлах оно есть; только у [`Kind::HugeRename`].
+    pub rename: Option<(String, usize)>,
 }
+
+/// Больше файлов с переделываемым именем — задачу стоит разложить на три шага (bdvr-4wx.3).
+const SPREAD: usize = 20;
 
 /// Чего не хватает незакрытым задачам цели, отложенным тоже; `None` — такой цели нет.
 /// `taken` — задачи, взятые очередью: объединять их поздно. `tracked` — файлы проекта из git; пусто —
-/// сверить пути не с чем. `now` — от него считаются 30 дней закрытых багов.
+/// сверить пути не с чем. `spread` — в скольких из этих файлов есть имя целым словом. `now` — от него считаются 30 дней закрытых багов.
 pub fn check(
     forest: &Forest,
     target: &Target,
     taken: &HashSet<String>,
     tracked: &[String],
+    spread: &dyn Fn(&str) -> usize,
     now: Timestamp,
 ) -> Option<Vec<Problem>> {
     let tasks = forest.unfinished(target)?;
     let lacking = |kind: Kind, lacks: &dyn Fn(&Issue) -> bool| {
         let ids: Vec<String> = tasks.iter().filter(|x| lacks(x)).map(|x| x.id.clone()).collect();
-        (!ids.is_empty()).then_some(Problem { kind, ids, reason: None, path: None })
+        (!ids.is_empty()).then_some(Problem { kind, ids, reason: None, path: None, rename: None })
     };
     let human = |x: &Issue| x.labels.iter().any(|l| l == HUMAN_LABEL);
 
@@ -74,6 +82,7 @@ pub fn check(
         ids,
         reason: None,
         path: None,
+        rename: None,
     }));
     out.extend(lacking(Kind::NoComplexity, &|x| !human(x) && Level::of(x).is_none()));
     out.extend(lacking(Kind::TooManyCriteria, &|x| rate::oversized(x).is_some()));
@@ -85,6 +94,18 @@ pub fn check(
             ids: vec![task.id.clone()],
             reason: None,
             path: Some(path),
+            rename: None,
+        }));
+    }
+    for task in &tasks {
+        let wide = renamed(task).into_iter().map(|name| (spread(&name), name)).filter(|(files, _)| *files > SPREAD);
+        // Имён в задаче бывает два, старое и новое: называется самое распространённое.
+        out.extend(wide.max().map(|(files, name)| Problem {
+            kind: Kind::HugeRename,
+            ids: vec![task.id.clone()],
+            reason: None,
+            path: None,
+            rename: Some((name, files)),
         }));
     }
     out.extend(lacking(Kind::NoEpic, &|x| !forest.in_epic(&x.id)));
@@ -99,6 +120,7 @@ pub fn check(
         ids: vec![p.keep, p.other],
         reason: Some(p.reason),
         path: None,
+        rename: None,
     }));
     // Весь проект слышит и о файле, где все баги уже закрыты; эпик и группа — только о своих открытых.
     let ours = |ids: &Vec<String>| *target == Target::Project || ids.iter().any(|id| inside(id));
@@ -108,9 +130,32 @@ pub fn check(
             ids,
             reason: None,
             path: Some(path),
+            rename: None,
         }),
     );
     Some(out)
+}
+
+/// Имена в обратных кавычках из строк названия и описания, где сказано о переименовании или замене.
+fn renamed(task: &Issue) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for line in std::iter::once(task.title.as_str()).chain(task.description.lines()) {
+        // Чётные части — текст между кавычками: `replace_all` о переделке не говорит.
+        let said: String = line.split('`').step_by(2).collect::<Vec<_>>().join(" ").to_lowercase();
+        let about = ["переимен", "замен", "renam", "replac"].iter().any(|w| said.contains(w))
+            || (said.contains("смен") && said.contains("тип"));
+        if !about {
+            continue;
+        }
+        let quoted = line.split('`').skip(1).step_by(2).map(|q| q.trim_end_matches("()"));
+        let name = |q: &&str| {
+            q.len() >= 3
+                && q.chars().any(char::is_alphabetic)
+                && q.chars().all(|c| c.is_alphanumeric() || "_-:".contains(c))
+        };
+        out.extend(quoted.filter(name).map(str::to_owned));
+    }
+    out
 }
 
 /// Пути из «Where to look», которых нет среди файлов проекта.

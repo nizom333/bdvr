@@ -804,3 +804,39 @@ fn asks_about_the_last_call_without_an_answer_of_this_turn() {
     j.read(dir.path(), ID);
     assert_eq!(j.asking(), None, "вызов прошлого хода ответа не дождётся");
 }
+
+#[test]
+fn counts_what_the_session_read_again() {
+    let read = |n: u32, input: Value| {
+        let part = json!({"type": "tool_use", "id": format!("t{n}"), "name": "Read", "input": input});
+        says(n, &format!("m{n}"), &part, 0)
+    };
+    let file = json!({"file_path": "/p/a.rs"});
+    let total = journal(&[
+        read(1, file.clone()),
+        read(2, file.clone()),
+        read(3, json!({"file_path": "/p/a.rs", "offset": 10})),
+        read(4, file.clone()),
+        json!({"type": "user", "isCompactSummary": true, "timestamp": "2026-12-20T00:00:05Z",
+            "message": {"content": "сжато"}})
+        .to_string()
+            + "\n",
+        read(6, file),
+    ]);
+    // Другой кусок — другое чтение, а после сжатия прежнего в контексте нет.
+    assert_eq!(total.study.rereads.into_iter().collect::<Vec<_>>(), [("p/a.rs".to_owned(), 2)]);
+}
+
+#[test]
+fn different_commands_are_not_one_reading_and_only_paths_are_kept() {
+    let bash = |n: u32, command: &str| {
+        let part = json!({"type": "tool_use", "id": format!("t{n}"), "name": "Bash", "input": {"command": command}});
+        says(n, &format!("m{n}"), &part, 0)
+    };
+    let total = journal(&[
+        bash(1, "cd /p && sed -n '1,9p' src/a.rs"),
+        bash(2, "cd /p && sed -n '10,19p' src/a.rs"),
+        bash(3, "cd /p && sed -n '1,9p' src/a.rs"),
+    ]);
+    assert_eq!(total.study.rereads.into_iter().collect::<Vec<_>>(), [("src/a.rs".to_owned(), 1)]);
+}

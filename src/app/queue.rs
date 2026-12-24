@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, needs, plain, put_off, repair_note,
-    sealed_note, secured, show_queue, tidy_up, untested_note,
+    retro_up, sealed_note, secured, show_queue, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -49,6 +49,7 @@ use bdvr::proc;
 use bdvr::rate::{self, Level, Picks, Rated};
 use bdvr::remote;
 use bdvr::report::{self, Report};
+use bdvr::retro;
 use bdvr::revert::{self, Span};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
 use bdvr::sessions;
@@ -1392,6 +1393,12 @@ impl Real {
         Ok(())
     }
 
+    /// Настройка `retro.every`, какая она сейчас.
+    fn retro_every(&self) -> u32 {
+        let (files, _) = config::layers(&self.claude.home, &self.claude.project);
+        settings::find("retro.every").ok().and_then(|e| settings::resolve(e, &files).0.int()).unwrap_or_default()
+    }
+
     /// Закрывает готовое, а о том, что исправит агент, заводит задачу: её возьмёт эта же очередь.
     pub(crate) fn finish_whole(&mut self, whole: Whole) -> Result<End> {
         let work = self.work.clone().context("общей ветки нет")?;
@@ -1410,6 +1417,10 @@ impl Real {
                 }
                 let tidied = ending.spec.is_some() && tidy::due(&self.board)?;
                 let arch = ending.spec.is_some() && arch::due(&self.board)?;
+                let retro = match &ending.spec {
+                    Some(spec) => retro::due(&self.board, &spec.id, self.retro_every())?,
+                    None => None,
+                };
                 if ending.work.base.is_none() {
                     self.say(None, &format!("готовое — в ветке {}", ending.work.into));
                 }
@@ -1434,6 +1445,17 @@ impl Real {
                     said.into_inner().iter().for_each(|text| self.say(None, text));
                     if let Err(e) = run {
                         self.say(None, &format!("уборка не вышла: {e:#}"));
+                    }
+                }
+                if let Some(epics) = retro {
+                    let said = RefCell::new(Vec::new());
+                    let scope = retro::Scope::Epics(epics);
+                    let run = retro_up(&self.board, &self.tasks, &self.claude, &scope, &|text| {
+                        said.borrow_mut().push(text.to_owned())
+                    });
+                    said.into_inner().iter().for_each(|text| self.say(None, text));
+                    if let Err(e) = run {
+                        self.say(None, &format!("уроки не вышли: {e:#}"));
                     }
                 }
                 // Только строка: проверка платная, запускает её человек.

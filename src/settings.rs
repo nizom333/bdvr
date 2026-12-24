@@ -464,6 +464,13 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "retro.every",
+        section: Section::Queue,
+        kind: Kind::Int { min: 0, max: u32::MAX },
+        default: Value::Int(0),
+        only_stronger: false,
+    },
+    Entry {
         key: "git.land",
         section: Section::Git,
         kind: Kind::Choice(flow::LANDS),
@@ -1095,7 +1102,9 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
         for (name, json) in body {
             match find(&format!("{section}.{name}")) {
                 Ok(entry)
-                    if matches!(entry.kind, Kind::Key | Kind::Account | Kind::Program) && origin == Origin::Project =>
+                    if (matches!(entry.kind, Kind::Key | Kind::Account | Kind::Program)
+                        || entry.key == "retro.every")
+                        && origin == Origin::Project =>
                 {
                     skipped.push(words::key_is_personal(entry.key));
                 }

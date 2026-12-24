@@ -15,7 +15,7 @@
 | `settings.md` | ключи настроек, модели и усилие, аккаунты |
 | `spend.md` | `spend`, потолки, `bench` |
 | `screen.md` | экран, `status`, `list`, `digest` |
-| `clean.md` | `clean`, `tidy`, `arch` |
+| `clean.md` | `clean`, `tidy`, `arch`, `retro` |
 | `code.md` | какой файл что знает |
 | `from-bdv.md` | чем заменить команды `bdv` |
 | `PLAN.md`, `DONE.md` | цель, решения и открытое; сделанное и чем проверено |

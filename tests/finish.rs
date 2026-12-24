@@ -1786,7 +1786,7 @@ fn flow_lists_in_frontmatter_hide_no_script() {
         "hooks:\n  Stop: [{hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: &a [{hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: !!seq [{hooks: [{command: tools/a.sh}]}]",
-        "hooks:\n  Stop: [{x: \"]}\"\n    , hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop: [{x: \"]}\"\n    , command: tools/a.sh}]",
         "hooks:\n  Stop: [{hooks: []}\n    , {hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: [\n    {hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop:\n    - hooks:\n        - command: sh\n          args: [-x,\n            tools/a.sh]",

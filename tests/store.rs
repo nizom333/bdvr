@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use bdvr::migrate;
 use bdvr::model::{Issue, Status};
 use bdvr::store::{Change, Edit, Id, Keep, New, Store};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -493,6 +495,51 @@ fn old_copies_are_dropped_down_to_the_settings() {
     assert_eq!(left[1], "day-2000-01-02");
     assert!(left[2].starts_with("day-2") && left[2] != "day-2000-01-01");
     assert!(left[3].starts_with("month-") && left[3] != "month-2000-01");
+}
+
+#[test]
+fn copies_kept_aside_go_after_90_days_but_the_last_of_a_kind_stays() {
+    let place = Place::new();
+    let store = place.create();
+    fs::create_dir(backups_dir(&place)).unwrap();
+    let ago = |days: i64| {
+        let at = Timestamp::now() - SignedDuration::from_hours(24 * days);
+        TimeZone::system().to_datetime(at).strftime("%Y-%m-%d-%H%M%S-%3f").to_string()
+    };
+    let name = |kind: &str, days| match kind {
+        "upgrade" => format!("{kind}-{}-v1", ago(days)),
+        _ => format!("{kind}-{}", ago(days)),
+    };
+    let broken = name("broken", 200);
+    let mut kept = Vec::new();
+    for kind in ["before", "upgrade", "broken"] {
+        let older = if kind == "broken" { broken.clone() } else { name(kind, 200) };
+        let (old, fresh) = (name(kind, 91), name(kind, 89));
+        for n in [&older, &old, &fresh] {
+            fs::write(backups_dir(&place).join(format!("{n}.db")), "x").unwrap();
+        }
+        kept.push(fresh);
+    }
+    // Журнал повреждённой базы уходит вместе с ней.
+    let wal = backups_dir(&place).join(format!("{broken}.db-wal"));
+    fs::write(&wal, "x").unwrap();
+    store.add(&task("Первая")).unwrap();
+    let left: Vec<String> =
+        copies(&place).into_iter().filter(|n| !n.starts_with("day-") && !n.starts_with("month-")).collect();
+    kept.sort();
+    assert_eq!(left, kept);
+    assert!(!wal.exists());
+
+    // Все старше срока: остаётся самая новая.
+    let place = Place::new();
+    let store = place.create();
+    fs::create_dir(backups_dir(&place)).unwrap();
+    let (older, last) = (name("before", 300), name("before", 200));
+    for n in [&older, &last] {
+        fs::write(backups_dir(&place).join(format!("{n}.db")), "x").unwrap();
+    }
+    store.add(&task("Первая")).unwrap();
+    assert_eq!(only(&place, "before-"), last);
 }
 
 #[test]

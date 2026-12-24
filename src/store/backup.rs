@@ -21,6 +21,8 @@ pub const KEEP_DAYS: &str = "tasks.backup_days";
 pub const KEEP_MONTHS: &str = "tasks.backup_months";
 pub const DAYS: u32 = 14;
 pub const MONTHS: u32 = 6;
+/// Сколько дней лежат копии `before-`, `upgrade-` и `broken-`.
+const ASIDE_DAYS: i64 = 90;
 
 const FOLDER: &str = "backups";
 /// Причина последней неудавшейся копии; удачная его убирает.
@@ -140,7 +142,8 @@ impl Store {
             _ => {}
         }
         prune(&dir, "day-", self.keep.days)?;
-        prune(&dir, "month-", self.keep.months)
+        prune(&dir, "month-", self.keep.months)?;
+        expire(&dir)
     }
 
     /// Копия того, что сейчас в базе, перед заменой. Зовётся внутри пишущей транзакции: второе соединение
@@ -302,9 +305,30 @@ fn names(dir: &Path) -> Result<Vec<String>> {
 fn prune(dir: &Path, start: &str, keep: u32) -> Result<()> {
     let mut all: Vec<String> = names(dir)?.into_iter().filter(|n| n.starts_with(start)).collect();
     all.sort_by(|a, b| b.cmp(a));
-    for name in all.into_iter().skip(keep as usize) {
+    all.into_iter().skip(keep as usize).try_for_each(|name| remove(dir, &name))
+}
+
+/// Убирает отложенные копии старше `ASIDE_DAYS` по дате в имени; самая новая каждого вида остаётся.
+fn expire(dir: &Path) -> Result<()> {
+    let oldest = now().date().saturating_sub(jiff::Span::new().days(ASIDE_DAYS));
+    let mut all = names(dir)?;
+    all.sort_by(|a, b| b.cmp(a));
+    for start in ["before-", "upgrade-", "broken-"] {
+        for name in all.iter().filter(|n| n.starts_with(start)).skip(1) {
+            let day = name.get(start.len()..start.len() + 10).and_then(|d| d.parse::<jiff::civil::Date>().ok());
+            if day.is_some_and(|day| day < oldest) {
+                remove(dir, name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Копию вместе с журналом WAL, если он есть.
+fn remove(dir: &Path, name: &str) -> Result<()> {
+    for tail in ["", "-wal", "-shm"] {
         // Ту же копию может убирать другой процесс.
-        match fs::remove_file(dir.join(format!("{name}.db"))) {
+        match fs::remove_file(dir.join(format!("{name}.db{tail}"))) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 return Err(e).with_context(|| format!("не убрать копию {name}"));
             }

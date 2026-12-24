@@ -729,12 +729,12 @@ impl Eyes {
             let mut view = self.view(world, &before, opt, later);
             view.hold |= spent.is_none();
             [view.spent, view.spent_today] = spent.unwrap_or_default();
-            let startable = engine.startable(&view);
+            let strained = engine.strained(&view);
             let decision = engine.step(&view);
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
             self.record(world, &before, engine.queue())?;
             self.tell_clashes(world, engine.queue(), engine.clashes(&view), &mut delays);
-            self.tell_strain(world, &startable, &mut delays);
+            self.tell_strain(world, &strained, &mut delays);
             self.write_delays(world, delays);
             match decision {
                 Decision::Wait | Decision::Paused => return Ok(false),
@@ -1081,14 +1081,14 @@ impl Eyes {
     }
 
     /// Кого держит только перегрузка: каждому задержка, а в ленте одна строка на всю перегрузку.
-    fn tell_strain(&mut self, world: &mut impl World, startable: &[String], delays: &mut Vec<Delay>) {
+    fn tell_strain(&mut self, world: &mut impl World, strained: &[String], delays: &mut Vec<Delay>) {
         let (Some(strain), now) = (self.strain, world.now()) else { return };
         // Время идёт и тогда, когда ждать некому: перегрузка от этого не кончилась.
         if self.strained.replace(now).is_none_or(|at| now.duration_since(at) >= CALM) {
             self.strain_told = false;
         }
-        startable.iter().for_each(|id| delay(delays, Reason::Machine { strain }, id));
-        if !startable.is_empty() && !std::mem::replace(&mut self.strain_told, true) {
+        strained.iter().for_each(|id| delay(delays, Reason::Machine { strain }, id));
+        if !strained.is_empty() && !std::mem::replace(&mut self.strain_told, true) {
             world.say(None, &words::strained(strain));
         }
     }
@@ -1255,7 +1255,8 @@ impl Eyes {
             ahead: opt.ahead,
             ask: opt.ask,
             // Без списка сессий неизвестно, нет ли у задачи уже своей.
-            hold: self.agents.is_none() || self.strain.is_some(),
+            hold: self.agents.is_none(),
+            strain: self.strain,
             later,
             blind: self.agents.is_none(),
             busy: busy.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),

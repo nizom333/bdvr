@@ -394,3 +394,5 @@
   Проверено `tests/engine.rs` и `with_ahead_the_next_task_starts_during_the_check_of_the_first`; с настоящим Claude Code не запускали.
 - [x] Замечания ревью (bdvr-y80): подмодуль в общей ветке больше не останавливает слияние (изменённый задачей среди скиллов ждёт человека), `cd` действует на весь многострочный `command` из frontmatter, «да» о задаче переживает занятое снова место, `stand.sh` убирает за собой и по относительному пути и не трогает чужой сервер.
   Проверено `tests/finish.rs`, `tests/engine.rs`, `tests/stand.rs`; с настоящим Claude Code не запускали.
+- [x] Нагрузка на процессор держит новую задачу, только пока работает сессия другой (bdvr-rj9): одна идёт и на занятом компьютере, а без памяти — ни одной.
+  Проверено `a_busy_processor_holds_a_task_only_beside_a_working_session` и `a_busy_processor_leaves_one_session_at_work`; с настоящим Claude Code не запускали.

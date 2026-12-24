@@ -11,6 +11,7 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
+use crate::machine::Strain;
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::pace;
 use crate::rate;
@@ -462,8 +463,10 @@ pub struct View<'a> {
     pub ahead: bool,
     /// Спрашивать перед следующей задачей.
     pub ask: bool,
-    /// Компьютер перегружен: новых сессий пока не запускать.
+    /// Новых сессий пока не запускать: не прочитались список сессий или расход.
     pub hold: bool,
+    /// Чего не хватает компьютеру.
+    pub strain: Option<Strain>,
     /// Задачи, за которые пока не браться: над ними работает чужой агент или потрачен лимит
     /// их модели.
     pub later: HashSet<String>,
@@ -1458,6 +1461,11 @@ impl Engine {
         free.0.into_iter().filter(|r| r.ready && !parks(&r.id)).map(|r| r.id).collect()
     }
 
+    /// Из них те, которых он и держит.
+    pub fn strained(&self, v: &View) -> Vec<String> {
+        if self.crowded(v) { self.startable(v) } else { Vec::new() }
+    }
+
     /// Свободно ли место задачи. Возвращённая после проверки берёт его, даже занятое: ждать — значит
     /// заново оплатить её остывший контекст.
     fn vacant(&self, v: &View) -> bool {
@@ -1478,6 +1486,18 @@ impl Engine {
         let q = &self.queue;
         let opened = q.parked.iter().filter(|p| p.why.open()).count();
         self.vacant(v) && q.jobs.len() + opened < places(v) + SPARE && !self.begun(v)
+    }
+
+    /// Не потянет ли компьютер ещё одну сессию. Без памяти не начать никакой, а процессор она отняла бы у той, что
+    /// работает. Не работает ни одна — ждать некого: нагрузка — от проверки или чужих программ, а самой сессии до
+    /// первой сборки 90 с [медиана 122 сессий, 24.12.2026].
+    fn crowded(&self, v: &View) -> bool {
+        let works = |j: &Job| !j.stopped && !self.handed_over(j);
+        match v.strain {
+            Some(Strain::Load) => self.queue.jobs.iter().any(works),
+            Some(Strain::Memory) => true,
+            None => false,
+        }
     }
 
     /// Без общей ветки все сессии правят одну папку: начатое в ней сначала заканчивают.
@@ -1545,7 +1565,7 @@ impl Engine {
             self.told = false;
             return self.park(&next, None, why, v.now);
         }
-        if v.hold || self.limited(v.now) {
+        if v.hold || self.crowded(v) || self.limited(v.now) {
             return Decision::Wait;
         }
         if v.now.duration_since(v.limits_seen) >= pace::STALE && self.limits_asked.as_deref() != Some(next.as_str()) {

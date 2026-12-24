@@ -59,8 +59,9 @@ const SHARED: [&str; 5] = ["CLAUDE.md", "AGENTS.md", ".bdv/final", ".bdv/env", "
 const PRIME: &str = ".beads/PRIME.md";
 
 /// Короткая справка beads. Полная добавляла к старту сессии 1160 токенов [замер 22.12.2026, Haiku 5.5:
-/// 24 576 → 23 416] и спорила с правилом очереди о том, кто закрывает задачу.
-const PRIME_TEXT: &str = "Tasks live in beads: `bd show <id>`, `bd ready`, `bd search <words>`, \
+/// 24 576 → 23 416] и спорила с правилом очереди о том, кто закрывает задачу. `bd ready` здесь не советуем:
+/// он предлагает и то, что уже ведёт очередь.
+const PRIME_TEXT: &str = "Tasks live in beads: `bd show <id>`, `bdvr list`, `bd search <words>`, \
     `bd create --title=… --description=…`, `bd comments add <id> -f <file>`, `bd close <id>`. \
     Do not use `bd edit`: it opens an editor. In a session started by the bdvr queue its rule decides how to finish: \
     the queue closes the task, not the session.\n";
@@ -570,11 +571,14 @@ pub fn runnable(project: &Path) {
     }
 }
 
-/// Кладёт в проект короткую справку beads; свою, если она уже есть, не трогает.
+/// Кладёт в проект короткую справку beads и обновляет прежнюю нашу; справку человека не трогает.
 pub fn prime(project: &Path) -> io::Result<()> {
     let project = project.canonicalize()?;
     let file = project.join(PRIME);
-    if !project.join(".beads").is_dir() || !plain(&file) || file.symlink_metadata().is_ok() {
+    // До bdvr-mq0 справка советовала `bd ready`.
+    let was = PRIME_TEXT.replace("bdvr list", "bd ready");
+    let ours = || fs::read_to_string(&file).is_ok_and(|text| text == was);
+    if !project.join(".beads").is_dir() || !plain(&file) || file.symlink_metadata().is_ok() && !ours() {
         return Ok(());
     }
     fs::write(file, PRIME_TEXT)

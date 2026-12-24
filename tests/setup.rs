@@ -332,7 +332,16 @@ fn short_tracker_help_is_written_once() {
     assert!(!kinds(&setup::check(p)).contains(&Kind::LongPrime));
     write(p, ".beads/PRIME.md", "своя");
     setup::prime(p).unwrap();
-    assert_eq!(fs::read_to_string(p.join(".beads/PRIME.md")).unwrap(), "своя");
+    let help = || fs::read_to_string(p.join(".beads/PRIME.md")).unwrap();
+    assert_eq!(help(), "своя");
+    // Прежняя наша отправляла за задачами в beads, а там не видно, что уже ведёт очередь.
+    fs::remove_file(p.join(".beads/PRIME.md")).unwrap();
+    setup::prime(p).unwrap();
+    let now = help();
+    assert!(now.contains("`bdvr list`") && !now.contains("bd ready"), "{now}");
+    write(p, ".beads/PRIME.md", &now.replace("bdvr list", "bd ready"));
+    setup::prime(p).unwrap();
+    assert_eq!(help(), now);
 }
 
 #[test]

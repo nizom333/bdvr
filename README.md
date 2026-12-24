@@ -185,7 +185,7 @@ bdvr setup --skills                    # поставить в .claude/skills п
 | было | теперь |
 | --- | --- |
 | `bdv status --json` (агенты и очередь) | `bdvr status --json`; сессии проекта — `bdvr status --sessions --json` |
-| `bdv list` с фильтрами | `bd list --flat --json -n 0` с `--label`, `--label-any`, `--parent`, `--status`, `--no-parent`: у `bdvr list` фильтров нет. Готовые к началу — `bd ready --json -n 0` или `bdvr next`: `bd list --ready` не смотрит, ждёт ли задача другую |
+| `bdv list` с фильтрами | `bd list --flat --json -n 0` с `--label`, `--label-any`, `--parent`, `--status`, `--no-parent`: у `bdvr list` фильтров нет. Готовые к началу — `bdvr next`: `bd ready` предлагает и то, что уже ведёт очередь, а `bd list --ready` не смотрит, ждёт ли задача другую |
 | `bdv list --group rel` | `bd list --flat --json -n 0 --label group:rel` |
 | `bdv rules show` и `bdv rules set` | нет: правил раскладки bdvr не переносит; `bdvr check` проверяет готовность задач |
 | `bdv spec` | `bdvr spec "<название>" --name <слово>` |

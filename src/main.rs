@@ -558,7 +558,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return commands::bug(&root, &project, &ask);
         }
         Command::List { deferred } => commands::list(&root, &home, &project, deferred)?,
-        Command::Next(target) => commands::next(&project, target)?,
+        Command::Next(target) => commands::next(&root, &project, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, &target, json));
         }

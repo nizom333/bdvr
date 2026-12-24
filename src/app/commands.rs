@@ -581,11 +581,16 @@ pub(crate) fn drop_task(board: &Board, id: &str) -> Result<&'static str> {
     })
 }
 
-pub(crate) fn show_next(forest: &Forest, target: &Target) -> Result<()> {
+/// `led` — задачи, которые уже у очереди: beads о них не знает, и там они свободны.
+pub(crate) fn show_next(forest: &Forest, target: &Target, led: &HashSet<String>) -> Result<()> {
     let set = forest.set(target).context("нет такой цели")?;
     let clashes = forest.clashes(&set);
     for row in set.0.iter().filter(|r| !r.closed) {
         let title = plain(forest.get(&row.id).map(|x| x.title.as_str()).unwrap_or_default());
+        if led.contains(&row.id) {
+            println!("⊘ {}  {title}  — {}", row.id, words::LED);
+            continue;
+        }
         let why = forest.hold(&row.id).map(|h| format!("  — {}", words::hold(&h))).unwrap_or_default();
         let size = forest.get(&row.id).and_then(words::sizing);
         let size = size.map(|said| format!("  — {said}")).unwrap_or_default();
@@ -1199,9 +1204,11 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> 
     Ok(())
 }
 
-pub(crate) fn next(project: &Path, target: TargetArgs) -> Result<()> {
+pub(crate) fn next(root: &Path, project: &Path, target: TargetArgs) -> Result<()> {
     let forest = Forest::new(bd::list(project)?);
-    show_next(&forest, &target.resolve(&forest)?)?;
+    // Доска одна на проект, из какой бы рабочей копии ни звали.
+    let led = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
+    show_next(&forest, &target.resolve(&forest)?, &led)?;
 
     Ok(())
 }

@@ -1393,6 +1393,14 @@ fn next_and_dry_run_name_the_shared_file() {
     assert!(dry.contains(&format!("⊘ shop-2  — {why}")), "{dry}");
     let one = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
     assert!(!one.contains("общий файл"), "{one}");
+
+    // Взятая очередью задача в beads открыта, но начинать её второй раз нельзя.
+    s.file("lazy", "");
+    assert!(s.run(&["run", "--group", "rel", "--parallel", "2", "--detach"]).status.success());
+    s.until(&["status"], "ждёт shop-2: общий файл с shop-1 — src/x.rs");
+    let next = text(&s.run(&["next", "--group", "rel"]));
+    assert!(next.contains("⊘ shop-1  т  — уже у очереди") && next.contains("▶ shop-2"), "{next}");
+    assert!(s.run(&["stop"]).status.success());
 }
 
 #[test]

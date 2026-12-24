@@ -10,11 +10,11 @@ bdvr runs the queue; bd creates, edits and closes tasks. Never run old `bdv`. Fl
 ## Which command answers
 
 - State: `bdvr status --json`, all sessions add `--sessions`. Lead with what needs the user.
-- Next: `bdvr next --epic <ID>`, `--group <name>` or `--all`. `▶` is ready, `⊘` waits: never start it before its blockers.
+- Next: `bdvr next --epic <ID>`, `--group <name>` or `--all`. `▶` is ready. `⊘` is not, its line says why: blockers, or the queue already has it.
 - One task: `bdvr log <ID>`, cost `bdvr spend <ID>`. Night: `bdvr digest`.
 - Junk: `bdvr clean`; `--yes` deletes, when asked, never «Решите сами»/«Устарело».
 - Ready for the queue? `bdvr check --epic <ID>`; fix until no errors.
-- Lists: `bd --readonly list --flat --json -n 0` plus `--label group:<name>`, `--parent <ID>` or `--status <status>`. No `--flat`: `--json` ignored; no `-n 0`: silent cut. Ready: `bd --readonly ready --json -n 0`, never `bd list --ready`: it ignores blockers.
+- Lists: `bd --readonly list --flat --json -n 0` plus `--label group:<name>`, `--parent <ID>` or `--status <status>`. No `--flat`: `--json` ignored; no `-n 0`: silent cut. Ready: `bdvr next`, never `bd ready` (offers what the queue already has) or `bd list --ready` (ignores blockers).
 
 ## Leading the queue
 

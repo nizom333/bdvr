@@ -8,8 +8,8 @@ use bdvr::board::{Delay, Demand, Reason};
 use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
 use bdvr::dolt::Down;
-use bdvr::driver::{self, End, Options, Outcome, World};
-use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, Why, Words};
+use bdvr::driver::{self, End, Memory, Options, Outcome, World};
+use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
@@ -78,6 +78,8 @@ struct Fake {
     /// Модель, которую задачам выбрала очередь, и подъёмы, с которыми меняли сессии.
     chosen: Option<&'static str>,
     raised: Vec<Raise>,
+    /// Задачи, начатые с подъёмом прежней очереди.
+    lifted: Vec<String>,
     limits: Limits,
     /// Показание, оставшееся от прежнего запуска.
     last_limits: Option<Limits>,
@@ -224,6 +226,7 @@ impl Fake {
             renewed: Vec::new(),
             chosen: None,
             raised: Vec::new(),
+            lifted: Vec::new(),
             limits: Limits::default(),
             last_limits: None,
             usage_takes: 0,
@@ -395,6 +398,16 @@ impl Fake {
     }
 }
 
+impl Memory for Fake {
+    fn start_over(&mut self, issue: &str) -> Result<()> {
+        self.started_over.push(issue.to_owned());
+        self.costs.remove(issue);
+        // Как настоящая память: законченная сессия задачи останавливается, работающая остаётся.
+        self.agents.retain(|(a, _)| a.issue() != issue || a.state() != State::Done);
+        Ok(())
+    }
+}
+
 impl World for Fake {
     fn report(&mut self, issue: &str) -> Option<Report> {
         self.reports.get(issue).cloned()
@@ -472,7 +485,8 @@ impl World for Fake {
         }
         Ok(self.agents.iter().map(|(a, _)| a.clone()).collect())
     }
-    fn launch(&mut self, is: &Issue, _: Option<Level>) -> Result<String> {
+    fn launch(&mut self, is: &Issue, raised: Option<Level>) -> Result<String> {
+        self.lifted.extend(raised.map(|_| is.id.clone()));
         self.first_launch.get_or_insert(self.secs());
         self.launches += 1;
         let id = is.id.replace("t-", "s");
@@ -643,20 +657,12 @@ impl World for Fake {
         self.demands.retain(|(id, _)| *id != demand);
         Ok(())
     }
-    fn forget(&mut self, _issue: &str) -> Result<()> {
-        Ok(())
-    }
     fn finished(&mut self, issue: &str, session: Option<&str>) -> Result<()> {
         if let Some(session) = session {
             assert!(self.agents.iter().any(|(a, _)| a.id == session), "итог снимается до закрытия сессии");
         }
         self.finished.push(issue.to_owned());
         // Как доска: сделанная начинает счёт с нуля.
-        self.costs.remove(issue);
-        Ok(())
-    }
-    fn start_over(&mut self, issue: &str) -> Result<()> {
-        self.started_over.push(issue.to_owned());
         self.costs.remove(issue);
         Ok(())
     }
@@ -1851,8 +1857,56 @@ fn a_task_closed_before_the_queue_took_it_starts_over() {
     spent_before(&mut w, 1);
     w.hand = vec![(60, 1, Status::Closed), (120, 1, Status::Open)];
     let (out, q) = w.run(1);
-    assert_eq!(w.started_over, ["t-1"], "{:?}", w.said);
+    assert_eq!(w.started_over[..2], ["t-1", "t-1"], "и закрытую, и открытую снова: {:?}", w.said);
     assert_eq!((out, q.parked.len(), w.launches), (Outcome::Finished, 0, 2), "{:?}", w.said);
+}
+
+#[test]
+fn a_reopened_task_is_started_past_its_ended_session_and_waits_for_a_working_one() {
+    for (state, launches) in [("done", 2), ("working", 1)] {
+        let mut w = Fake::new(&[Plan::Asks, Plan::Hangs]);
+        // Сессию закрытой задачи очередь застала уже без расхода и подъёма.
+        w.issues[1].status = Status::Closed;
+        let old = Agent { id: "s1".into(), name: "t-1 задача".into(), state: state.into(), ..Agent::default() };
+        w.agents.push((old, w.now));
+        w.hand = vec![(60, 1, Status::Open)];
+        w.demands = vec![(900, Demand::Pause), (900, Demand::Stop)];
+        let (_, q) = w.run(1);
+        assert_eq!((w.launches, q.parked("t-1").is_some()), (launches, false), "{state}: {:?}", w.said);
+        assert_eq!(w.agents.iter().filter(|(a, _)| a.id == "s1").count(), 1, "{state}: работающую не обрывают");
+    }
+}
+
+/// Подъём, доставшийся задаче `t-1` от прежней очереди.
+fn raised_before(w: &Fake) -> Engine {
+    let mut queue = Queue::new(Target::Project, w.now);
+    queue.raised.insert("t-1".into(), Raise { level: Level::Hard, from: "old".into(), tried: vec![] });
+    Engine::new(queue)
+}
+
+#[test]
+fn a_task_closed_before_the_queue_took_it_loses_the_raise_of_the_former_queue() {
+    for spent in [true, false] {
+        let mut w = Fake::new(&[Plan::Asks, Plan::Closes]);
+        if spent {
+            spent_before(&mut w, 1);
+        }
+        w.hand = vec![(60, 1, Status::Closed), (120, 1, Status::Open)];
+        let mut engine = raised_before(&w);
+        driver::run(&mut engine, &mut w, OPT).unwrap();
+        assert_eq!((w.launches, &w.lifted), (2, &vec![]), "{:?}", w.said);
+    }
+}
+
+#[test]
+fn a_dropped_task_comes_back_without_its_raise_and_what_it_spent() {
+    let mut w = Fake::new(&[Plan::Asks, Plan::Closes]);
+    spent_before(&mut w, 1);
+    let drop = || Demand::Drop { issue: "t-1".into() };
+    w.demands = vec![(4, drop()), (60, drop())];
+    let mut engine = raised_before(&w);
+    driver::run(&mut engine, &mut w, OPT).unwrap();
+    assert_eq!((w.launches, &w.lifted), (2, &vec![]), "{:?}", w.said);
 }
 
 #[test]

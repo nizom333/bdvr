@@ -492,6 +492,69 @@ fn a_queue_forgets_what_a_closed_task_it_never_took_had_spent() {
     assert!(said.contains("сессия sshop-1 запущена"), "{said}");
 }
 
+/// У законченной сессии ещё жив процесс: закрытой и открытой снова задаче она не мешает.
+#[test]
+fn an_ended_session_with_a_live_process_does_not_hold_a_reopened_task() {
+    let s = Stand::new("live_process");
+    let tasks = |first: &str| {
+        let task = |id: &str, status: &str| {
+            format!(r#"{{"id":"{id}","status":"{status}","title":"Схема","labels":["group:rel"]}}"#)
+        };
+        s.file("tasks.json", &format!("[{},{}]", task("shop-1", first), task("shop-2", "open")));
+    };
+    s.file("lazy", "");
+    let run = ["run", "--group", "rel", "--cap-tokens", "1"];
+    tasks("open");
+    let first = text(&s.run(&run));
+    assert!(first.contains("больше потолка"), "{first}");
+    s.run(&["stop"]);
+    // Такого процесса в системе нет: `claude stop` не ждёт его конца.
+    s.file("agents.json", &ended(&["sshop-1"]).replace("}", r#","pid":99999999}"#));
+    fs::remove_file(s.root.join("stops")).ok();
+    // О закрытии знает только сама идущая очередь.
+    tasks("closed");
+    s.run(&run);
+    s.run(&["stop"]);
+    tasks("open");
+    let said = text(&s.run(&run));
+    assert!(said.contains("сессия sshop-1 запущена") && !said.contains("не из очереди"), "{said}");
+    assert!(fs::read_to_string(s.root.join("stops")).unwrap().starts_with("sshop-1\n"));
+}
+
+/// Убранная из стоящей очереди и возвращённая задача начинается заново.
+#[test]
+fn a_task_dropped_from_a_standing_queue_and_returned_starts_over() {
+    let s = Stand::new("dropped_over");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("lazy", "");
+    let first = text(&s.run(&["run", "--group", "rel", "--cap-tokens", "1"]));
+    assert!(first.contains("больше потолка"), "{first}");
+    s.file("agents.json", &ended(&["sshop-1"]).replace("}", r#","pid":99999999}"#));
+    fs::remove_file(s.root.join("stops")).ok();
+    assert!(text(&s.run(&["drop", "shop-1"])).contains("убрана из очереди"));
+    assert!(fs::read_to_string(s.root.join("stops")).unwrap().starts_with("sshop-1\n"));
+    assert!(text(&s.run(&["drop", "shop-1"])).contains("снова в очереди"));
+    let said = text(&s.run(&["resume"]));
+    assert!(said.contains("сессия sshop-1 запущена"), "{said}");
+}
+
+/// Работающую сессию закрытой и открытой снова задачи `resume` не обрывает.
+#[test]
+fn a_working_session_of_a_reopened_task_is_not_cut_off() {
+    let s = Stand::new("over_working");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("lazy", "");
+    s.run(&["run", "--group", "rel", "--cap-tokens", "1"]);
+    s.file("agents.json", &ended(&["sshop-1"]).replace("done", "working"));
+    s.file("events.json", r#"[{"id":"1"}]"#);
+    fs::remove_file(s.root.join("stops")).ok();
+    assert!(s.run(&["resume", "--detach"]).status.success());
+    let status = text(&s.run(&["status"]));
+    s.run(&["stop"]);
+    assert!(!s.root.join("stops").exists(), "{status}");
+    assert!(!status.contains("больше потолка"), "прежний расход не в счёт: {status}");
+}
+
 /// Закрытую и открытую снова при стоящей очереди начинают заново и без подъёма: прежнюю сессию не
 /// продолжают и не берут, счёт идёт с нуля.
 #[test]

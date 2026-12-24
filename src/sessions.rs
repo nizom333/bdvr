@@ -7,6 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use crate::claude::{Agent, Claude};
+use crate::driver;
 use crate::engine::{Queue, State};
 use crate::journal::Journal;
 use crate::model::{Issue, Status};
@@ -31,6 +32,15 @@ pub fn unneeded<'a>(
     let mut all: Vec<_> = ended.map(|(session, _)| (session.as_str(), background(session))).collect();
     all.sort_unstable();
     all
+}
+
+/// Сессии из `own`, что закончили ход: их останавливают, даже если процесс ещё жив. Работающую и ту, что
+/// человек продолжил в своём терминале, не трогают. `handed` — сдала ли работу сессия, показанная занятой.
+pub fn ended<'a>(listed: &'a [Agent], own: &HashSet<&str>, mut handed: impl FnMut(&str) -> bool) -> Vec<&'a str> {
+    let resumed =
+        |id: &str| listed.iter().any(|a| a.kind != "background" && a.pid.is_some() && shelf::names(id, &a.session_id));
+    let ours = listed.iter().filter(|a| a.kind == "background" && own.contains(a.id.as_str()) && !resumed(&a.id));
+    ours.filter(|a| driver::over(Some(a.state()), || handed(&a.id))).map(|a| a.id.as_str()).collect()
 }
 
 /// Порядок вариантов — порядок в списке: ждущие человека первыми.

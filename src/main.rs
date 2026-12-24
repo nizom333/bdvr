@@ -888,7 +888,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Revert { issue, base } => {
             return commands::undo(&root, &home, &main, &tasks()?, &issue, base.as_deref());
         }
-        Command::Drop { issue } => commands::drop_one(&root, &main, &tasks()?, &issue)?,
+        Command::Drop { issue } => commands::drop_one(&root, &home, &main, &tasks()?, &issue)?,
         Command::Group { json, op } => commands::group_cmd(&tasks()?, json, op)?,
         Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &tasks()?, &issue, dry_run)?,
         Command::Merge { issues, dry_run } => commands::merge(&root, &home, &project, &tasks()?, &issues, dry_run)?,

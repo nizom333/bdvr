@@ -433,7 +433,10 @@ impl App {
                 let refused = start_in_background(&self.project, &self.board)?;
                 Ok(refused.map_or_else(|| "очередь идёт в фоне".into(), |(_, said)| said))
             }
-            Action::Drop { issue } => Ok(format!("{issue}: {}", drop_task(&self.board, &issue)?)),
+            Action::Drop { issue } => {
+                let claude = queue_claude(&self.board, &self.claude.home, &self.claude.project);
+                Ok(format!("{issue}: {}", drop_task(&self.board, &claude, &issue)?))
+            }
             Action::Defer { issue } => {
                 self.tasks()?.defer(&issue)?;
                 self.reread();

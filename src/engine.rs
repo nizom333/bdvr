@@ -461,9 +461,8 @@ impl Queue {
         raised.chain(parked).chain(jobs).map(|(id, s)| (id.clone(), s.cloned())).collect()
     }
 
-    /// Задачу закрыли: всё о прежней работе над ней уходит. Откроют снова — начнут заново, и счёт, и
-    /// разрешённое сверх потолка тоже.
-    pub fn forget(&mut self, issue: &str) {
+    /// Всё о прежней работе над задачей уходит: и счёт, и разрешённое сверх потолка, и подъём.
+    fn forget(&mut self, issue: &str) {
         self.jobs.retain(|j| j.issue != issue);
         self.parked.retain(|p| p.issue != issue);
         self.handed.remove(issue);
@@ -895,10 +894,7 @@ impl Engine {
         let new = |id: &String| self.queue.merged.contains(id) && !self.queue.done.contains(id);
         let landed: Vec<_> = held.filter(|(id, _)| new(id)).map(|(id, s)| (id.clone(), s.clone())).collect();
         for (issue, _) in &landed {
-            self.forget(issue);
-            self.queue.parked.retain(|p| p.issue != *issue);
-            // Закрыта: откроют снова — начнут заново, а `stop` сохранил бы подъём.
-            self.queue.raised.remove(issue);
+            self.start_over(issue);
             self.queue.done.push(issue.clone());
         }
         landed
@@ -912,10 +908,7 @@ impl Engine {
         if self.queue.job(issue).is_some_and(|j| !j.stopped) {
             return false;
         }
-        self.forget(issue);
-        self.queue.parked.retain(|p| p.issue != issue);
-        self.queue.flaws.remove(issue);
-        self.queue.tried.remove(issue);
+        self.start_over(issue);
         self.queue.dropped.insert(issue.to_owned());
         true
     }
@@ -1173,8 +1166,7 @@ impl Engine {
                 _ => {}
             }
         }
-        self.forget(issue);
-        self.queue.forget(issue);
+        self.start_over(issue);
         if !self.queue.done.iter().any(|d| d == issue) {
             self.queue.done.push(issue.to_owned());
         }
@@ -1742,6 +1734,13 @@ impl Engine {
         Some(listed.map(|s| if s == State::Working && pulse.is_some_and(over) { State::Done } else { s }))
     }
 
+    /// Часть очереди в [`crate::driver::start_over`]: следующая работа над задачей начнётся с нуля.
+    pub fn start_over(&mut self, issue: &str) {
+        self.forget(issue);
+        self.queue.forget(issue);
+    }
+
+    /// Задача уходит со своего места, но счёт её работы остаётся.
     fn forget(&mut self, issue: &str) {
         self.queue.jobs.retain(|j| j.issue != issue);
         self.queue.handed.remove(issue);

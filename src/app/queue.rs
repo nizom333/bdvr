@@ -29,7 +29,7 @@ use bdvr::claude::{self, Agent, Claude, Question, Reply};
 use bdvr::clean;
 use bdvr::config::{self, Personal, Stamp};
 use bdvr::digest;
-use bdvr::driver::{self, End, Options, Outcome, World};
+use bdvr::driver::{self, End, Memory, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Cost, Engine, Queue, Raise, Why, Words};
 use bdvr::environ;
@@ -416,7 +416,7 @@ fn land(engine: &mut Engine, world: &mut Real) {
     for (issue, session) in &landed {
         let Some(session) = session else { continue };
         let state = agents.iter().find(|a| a.id == *session).map(Agent::state);
-        if driver::over(world, session, state)
+        if driver::over(state, || driver::handed(world.pulse(session)))
             && let Err(e) = world.retire(session)
         {
             world.say(Some(issue), &format!("{e:#}"));
@@ -426,7 +426,8 @@ fn land(engine: &mut Engine, world: &mut Real) {
         world.say(None, &format!("{e:#}"));
     }
     for (issue, session) in landed {
-        if let Err(e) = world.finished(&issue, session.as_deref()).and(world.forget(&issue)) {
+        let finished = world.finished(&issue, session.as_deref());
+        if let Err(e) = finished.and(driver::start_over(engine, world, &issue)) {
             world.say(Some(&issue), &format!("{e:#}"));
         }
     }
@@ -1866,6 +1867,13 @@ impl Real {
     }
 }
 
+impl Memory for Real {
+    fn start_over(&mut self, issue: &str) -> Result<()> {
+        Past { board: &self.board, claude: &self.claude }.start_over(issue)?;
+        self.sweep(Some(issue)).map(drop)
+    }
+}
+
 impl World for Real {
     fn now(&self) -> Timestamp {
         Timestamp::now()
@@ -2312,26 +2320,10 @@ impl World for Real {
         self.done(issue, session)
     }
 
-    fn start_over(&mut self, issue: &str) -> Result<()> {
-        let now = Timestamp::now();
-        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
-        // Прежнее READY открытую снова не закрывает.
-        for r in runs.iter().filter(|r| r.issue == issue && !r.side() && r.ended.is_none()) {
-            measure(&self.board, &self.claude, &r.session, Some(now))?;
-        }
-        self.board.start_over(issue, now)?;
-        // Убирает лишь те сессии, что никто не держит: дописывающую ответ не обрывает.
-        self.sweep(Some(issue)).map(drop)
-    }
-
     fn retire(&mut self, session: &str) -> Result<()> {
         measure(&self.board, &self.claude, session, None)?;
         self.journals.remove(session);
         self.claude.stop(session)
-    }
-
-    fn forget(&mut self, issue: &str) -> Result<()> {
-        self.sweep(Some(issue)).map(drop)
     }
 
     fn interrupted(&self) -> bool {
@@ -2457,32 +2449,40 @@ fn reclosed<'a>(tasks: &Door, board: &Board, more: impl IntoIterator<Item = &'a 
     tasks.reclosed(board, &all)
 }
 
-/// Прежняя жизнь задач кончилась: их сессии останавливаются, READY и расход не в счёт новой.
-fn start_over(tasks: &Door, claude: &Claude, board: &Board, gone: &BTreeSet<String>) -> Result<()> {
-    if gone.is_empty() {
-        return Ok(());
+/// То, что [`driver::start_over`] стирает вне очереди.
+pub(crate) struct Past<'a> {
+    pub(crate) board: &'a Board,
+    pub(crate) claude: &'a Claude,
+}
+
+impl Past<'_> {
+    fn handed(&self, session: &str) -> bool {
+        let Some(full) = self.claude.full_id(session) else { return false };
+        let mut journal = Journal::default();
+        journal.read(&self.claude.of(session).account_dir(), &full);
+        driver::handed(journal.pulse_after(stop::read(self.board.dir(), &full).as_ref()))
     }
-    let now = Timestamp::now();
-    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
-    let own: Vec<_> = runs.into_iter().filter(|r| !r.side() && gone.contains(&r.issue)).collect();
-    if !own.is_empty() {
-        // Законченная, но не остановленная стала бы «чужой», и задачу отложили бы вместо новой сессии.
-        let listed = claude.agents()?;
-        for r in own {
-            if listed.iter().any(|a| a.id == r.session) {
-                claude.stop(&r.session)?;
-            }
-            if r.ended.is_none() {
-                measure(board, claude, &r.session, Some(now))?;
+}
+
+impl Memory for Past<'_> {
+    fn start_over(&mut self, issue: &str) -> Result<()> {
+        let now = Timestamp::now();
+        let mut runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
+        runs.retain(|r| r.issue == issue && !r.side());
+        if !runs.is_empty() {
+            // Законченная, но не остановленная стала бы «чужой», и задачу отложили бы вместо новой сессии.
+            let listed = self.claude.all_agents()?;
+            let own = runs.iter().map(|r| r.session.as_str()).collect();
+            for session in sessions::ended(&listed, &own, |s| self.handed(s)) {
+                self.claude.stop(session)?;
             }
         }
+        // Прежнее READY открытую снова не закрывает.
+        for r in runs.iter().filter(|r| r.ended.is_none()) {
+            measure(self.board, self.claude, &r.session, Some(now))?;
+        }
+        self.board.start_over(issue, now)
     }
-    for issue in gone {
-        board.start_over(issue, now)?;
-        // Последней: пока метка прежняя, оборванное повторится.
-        tasks.mark_over(board, issue)?;
-    }
-    Ok(())
 }
 
 fn adopt(project: &Path, how: &How, target: &Target) -> Result<Vec<String>> {
@@ -2624,8 +2624,6 @@ pub(crate) fn start(
     let mut queue = Queue::new(target, Timestamp::now());
     let mut raised = world.board.raised()?;
     let gone = reclosed(&world.tasks, &world.board, raised.keys())?;
-    start_over(&world.tasks, &world.claude, &world.board, &gone)?;
-    raised.retain(|id, _| !gone.contains(id));
     // Модель, названная теперь при запуске или в настройке уровня сильнее подъёма, отменяет его:
     // слова о нём называли бы не ту, на которой идёт задача.
     raised.retain(|id, r| {
@@ -2635,12 +2633,18 @@ pub(crate) fn start(
     queue.inherit(raised, &forest);
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
+    let mut engine = Engine::new(queue);
+    for id in &gone {
+        driver::start_over(&mut engine, &mut Past { board: &world.board, claude: &world.claude }, id)?;
+        // Последней: пока метка прежняя, оборванное повторится.
+        world.tasks.mark_over(&world.board, id)?;
+    }
     if detach {
-        world.board.save(&queue)?;
+        world.board.save(engine.queue())?;
         drop(lock);
         return in_background(project, &world.board);
     }
-    drive(Engine::new(queue), world, &how, false)
+    drive(engine, world, &how, false)
 }
 
 #[expect(clippy::too_many_arguments, reason = "поля команды, как их разобрал clap")]
@@ -2672,7 +2676,7 @@ pub(crate) fn resume(
     old.retain(|(_, demand)| matches!(demand, Demand::Pause | Demand::Stop));
     let lock = board.lock()?;
     board.remember_program(&std::env::current_exe()?)?;
-    let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
+    let queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
     // Раньше первого слова в ленту: без записи о ведущем простой меряют по последнему событию.
     summary::left(&board, &queue)?;
     let (how, _) =
@@ -2685,14 +2689,19 @@ pub(crate) fn resume(
         // Всё ещё закрытую из очереди разберёт она сама: там же она проверит, дошёл ли код.
         let forest = Forest::new(tasks.list()?);
         gone.retain(|id| !remembered.contains_key(id) || forest.get(id).is_some_and(|is| !is.closed()));
-        gone.iter().for_each(|id| queue.forget(id));
+    }
+    let mut engine = Engine::new(queue);
+    let claude = queue_claude(&board, home, project);
+    for id in &gone {
+        driver::start_over(&mut engine, &mut Past { board: &board, claude: &claude }, id)?;
     }
     // Сразу на доску: фоновый запуск прочтёт пределы оттуда.
-    queue.budget = budget.budget.map(driver::micros).or(queue.budget);
-    queue.day_budget = budget.day_budget.map(driver::micros).or(queue.day_budget);
-    board.save(&queue)?;
+    engine.set_budget(budget.budget.map(driver::micros), budget.day_budget.map(driver::micros));
+    board.save(engine.queue())?;
     // После записи очереди: упади мы раньше, метки останутся и следующий `resume` всё повторит.
-    start_over(&tasks, &queue_claude(&board, home, project), &board, &gone)?;
+    for id in &gone {
+        tasks.mark_over(&board, id)?;
+    }
     if detach {
         drop(lock);
         return in_background(project, &board);
@@ -2700,10 +2709,9 @@ pub(crate) fn resume(
     for (id, _) in old {
         board.settle(id)?;
     }
-    let adopted = adopt(project, &how, &queue.target)?;
-    let mut world = Real::new(project, home, board, &how, &queue.target)?;
+    let adopted = adopt(project, &how, &engine.queue().target)?;
+    let mut world = Real::new(project, home, board, &how, &engine.queue().target)?;
     let drift = skill_check(&world)?;
-    let mut engine = Engine::new(queue);
     engine.resume();
     if how.accepts() {
         engine.accept_cuts();

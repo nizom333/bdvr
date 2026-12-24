@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use std::sync::Arc;
 
+use crate::app::queue::Past;
 use crate::app::write;
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
@@ -28,6 +29,7 @@ use bdvr::clean::Clean;
 use bdvr::config;
 use bdvr::digest;
 use bdvr::dolt;
+use bdvr::driver;
 use bdvr::engine::{Engine, Parked, Queue, Why};
 use bdvr::environ;
 use bdvr::finish;
@@ -671,7 +673,7 @@ pub(crate) fn undo(
 }
 
 /// Убирает задачу из очереди или возвращает убранную; отвечает, что вышло.
-pub(crate) fn drop_task(board: &Board, id: &str) -> Result<&'static str> {
+pub(crate) fn drop_task(board: &Board, claude: &Claude, id: &str) -> Result<&'static str> {
     if board.running() {
         board.demand(&Demand::Drop { issue: id.to_owned() })?;
         return Ok("передано очереди");
@@ -679,6 +681,9 @@ pub(crate) fn drop_task(board: &Board, id: &str) -> Result<&'static str> {
     let _lock = board.lock()?;
     let mut engine = Engine::new(board.queue()?.context("очереди нет")?);
     ensure!(engine.toggle_drop(id), "{id} сейчас делает агент");
+    if engine.queue().dropped.contains(id) {
+        driver::start_over(&mut engine, &mut Past { board, claude }, id)?;
+    }
     board.save(engine.queue())?;
     Ok(if engine.queue().dropped.contains(id) {
         "убрана из очереди"
@@ -1953,10 +1958,10 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes:
     Ok(())
 }
 
-pub(crate) fn drop_one(root: &Path, project: &Path, tasks: &Door, issue: &str) -> Result<()> {
+pub(crate) fn drop_one(root: &Path, home: &Path, project: &Path, tasks: &Door, issue: &str) -> Result<()> {
     let board = Board::open(root, project)?;
     let id = find(tasks, issue)?;
-    println!("{id}: {}", drop_task(&board, &id)?);
+    println!("{id}: {}", drop_task(&board, &queue_claude(&board, home, project), &id)?);
 
     Ok(())
 }

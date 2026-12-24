@@ -51,8 +51,22 @@ const GUARD_TIME: SignedDuration = SignedDuration::from_mins(5);
 /// Сколько решений подряд возможно на одном шаге: больше — ошибка в движке, а не работа.
 const MAX_DECISIONS: usize = 100;
 
+/// Память о задаче вне очереди: доска и сессии Claude.
+pub trait Memory {
+    /// Прежние расход, READY и подъём больше не в счёт, а законченные сессии остановлены, даже если их
+    /// процесс ещё жив. Работающую не обрывает.
+    fn start_over(&mut self, issue: &str) -> Result<()>;
+}
+
+/// Стирает память о задаче — всю и только здесь: хранилище, забытое в одном из случаев, вернуло бы
+/// прежнюю работу. Зовётся, когда задачу закрыли, открыли снова или убрали из очереди.
+pub fn start_over(engine: &mut Engine, memory: &mut impl Memory, issue: &str) -> Result<()> {
+    engine.start_over(issue);
+    memory.start_over(issue)
+}
+
 /// Всё, что вне очереди.
-pub trait World {
+pub trait World: Memory {
     fn now(&self) -> Timestamp;
     /// Сколько компьютер не спал: во сне эти часы стоят. Расхождение с `now` и есть сон.
     fn uptime(&self) -> Duration;
@@ -142,12 +156,8 @@ pub trait World {
     fn away(&self) -> HashSet<String>;
     /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
     fn finished(&mut self, issue: &str, session: Option<&str>) -> Result<()>;
-    /// Задачу закрыли мимо очереди, и она за неё не бралась: прежний расход и READY не в счёт.
-    fn start_over(&mut self, issue: &str) -> Result<()>;
     /// Закрыть сессию, которая пока не нужна: она держит память.
     fn retire(&mut self, session: &str) -> Result<()>;
-    /// Убирает из списка Claude законченные сессии сделанной задачи.
-    fn forget(&mut self, issue: &str) -> Result<()>;
     /// Идёт ли ещё проверка безопасности того, что закоммитила сессия.
     fn guarded(&mut self, agent: &Agent) -> Result<bool>;
     /// Идёт ли у сессии команда — по её процессам.
@@ -232,12 +242,17 @@ pub enum Outcome {
 /// Пора ли закрыть сессию сделанной задачи. Занятую не трогаем: в ней человек. Но занятой показана и
 /// та, чей ход с READY закончен, а её команда ещё идёт в фоне: сервер разработки не кончился бы сам.
 /// Слова человека READY снимают, поэтому журнал читается сейчас, а не берётся с начала слияния.
-pub fn over(world: &mut impl World, session: &str, state: Option<State>) -> bool {
+pub fn over(state: Option<State>, handed: impl FnOnce() -> bool) -> bool {
     match state {
         Some(State::Done) => true,
-        Some(State::Working) => world.pulse(session).is_some_and(|p| p.ready && p.ended),
+        Some(State::Working) => handed(),
         _ => false,
     }
+}
+
+/// Сдала ли сессия работу и молчит с тех пор — по её журналу.
+pub fn handed(pulse: Option<Pulse>) -> bool {
+    pulse.is_some_and(|p| p.ready && p.ended)
 }
 
 /// Ведёт очередь, пока она не закончится. Сбой чтения её не останавливает: она работает по
@@ -273,7 +288,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
                 End::Stuck(error) => {
                     let before = engine.queue().clone();
                     engine.not_whole(error);
-                    eyes.record(world, &before, engine.queue())?;
+                    eyes.record(engine, world, &before)?;
                 }
             }
         }
@@ -372,6 +387,9 @@ struct Eyes {
     /// Чего стоили прежние сессии задач и для каких нынешних это посчитано.
     past: HashMap<String, Cost>,
     past_for: Option<Vec<(String, Option<String>)>>,
+    /// Задачи, которые видели закрытыми и ещё не видели открытыми снова, и по какому чтению.
+    closed: HashSet<String>,
+    closed_at: Option<Timestamp>,
 }
 
 impl Eyes {
@@ -419,6 +437,9 @@ impl Eyes {
             failed: HashMap::new(),
             past: HashMap::new(),
             past_for: None,
+            // Сделанную могли открыть снова, пока очередь никто не вёл.
+            closed: queue.done.iter().cloned().collect(),
+            closed_at: None,
         };
         match world.agents() {
             // Не сломанный claude, а пустой ответ: ждём следующего опроса, ничего не запуская.
@@ -692,10 +713,11 @@ impl Eyes {
                         (true, false) => "снова в очереди",
                     };
                     world.say(Some(&issue), text);
-                    if let Some(session) = kept.filter(|_| engine.queue().dropped.contains(&issue))
-                        && let Err(e) = world.retire(&session)
-                    {
-                        world.say(Some(&issue), &format!("{e:#}"));
+                    if engine.queue().dropped.contains(&issue) {
+                        if let Some(Err(e)) = kept.map(|session| world.retire(&session)) {
+                            world.say(Some(&issue), &format!("{e:#}"));
+                        }
+                        self.start_over(engine, world, &issue);
                     }
                 }
             }
@@ -734,19 +756,19 @@ impl Eyes {
     /// Выполняет решения движка, пока ему есть что решать; `true` — всё сделано.
     fn advance(&mut self, engine: &mut Engine, world: &mut impl World, opt: Options) -> Result<bool> {
         for _ in 0..MAX_DECISIONS {
+            self.read_past(world, engine.queue());
+            self.start_over_closed(engine, world)?;
             let before = engine.queue().clone();
             let (later, mut delays) = self.later(world, &before, opt);
             self.strain = world.overloaded();
             let spent = self.spent(world, &before);
-            self.read_past(world, &before);
-            self.start_over_closed(world, &before);
             let mut view = self.view(world, &before, opt, later);
             view.hold |= spent.is_none();
             [view.spent, view.spent_today] = spent.unwrap_or_default();
             let strained = engine.strained(&view);
             let decision = engine.step(&view);
             // До запуска, а не после: упавший посреди него процесс оставит об этом запись.
-            self.record(world, &before, engine.queue())?;
+            self.record(engine, world, &before)?;
             self.tell_clashes(world, engine.queue(), engine.clashes(&view), &mut delays);
             self.tell_strain(world, &strained, &mut delays);
             self.write_delays(world, delays);
@@ -856,17 +878,53 @@ impl Eyes {
         self.past_for = Some(now);
     }
 
-    /// Задачу, за которую очередь не бралась, закрыли: откроют снова — прежний расход не о ней.
-    fn start_over_closed(&mut self, world: &mut impl World, queue: &Queue) {
-        let free = |id: &&String| queue.job(id).is_none() && queue.parked(id).is_none();
-        let closed = |id: &&String| self.forest.get(id).is_some_and(Issue::closed);
-        let gone: Vec<String> = self.past.keys().filter(free).filter(closed).cloned().collect();
-        for issue in gone {
-            let answer = world.start_over(&issue);
-            if self.heard(world, "расход закрытой задачи", answer).is_some() {
-                self.past.remove(&issue);
+    /// Задачи, которые очередь не ведёт, закрыли или открыли снова: прежняя работа — не о них. Смотрит по
+    /// разу на каждое чтение задач: иначе отказ `claude stop` держал бы каждый шаг.
+    fn start_over_closed(&mut self, engine: &mut Engine, world: &mut impl World) -> Result<()> {
+        if self.closed_at.replace(self.tasks_at) == Some(self.tasks_at) {
+            return Ok(());
+        }
+        let queue = engine.queue();
+        let mut gone = Vec::new();
+        for is in self.forest.issues() {
+            let known = [self.past.contains_key(&is.id), self.former.contains_key(&is.id)];
+            let remembered = known.contains(&true) || queue.raised.contains_key(&is.id);
+            let free = queue.job(&is.id).is_none() && queue.parked(&is.id).is_none();
+            // И открытую снова: сессия, занятая при закрытии, могла закончить ход позже.
+            if free && if is.closed() { remembered } else { self.closed.contains(&is.id) } {
+                gone.push((is.id.clone(), is.closed()));
+            } else if !free && !is.closed() {
+                self.closed.remove(&is.id);
             }
         }
+        self.closed.extend(self.forest.issues().filter(|is| is.closed()).map(|is| is.id.clone()));
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let before = queue.clone();
+        for (issue, closed) in gone {
+            if self.start_over(engine, world, &issue) && !closed {
+                self.closed.remove(&issue);
+            }
+        }
+        self.read_past(world, engine.queue());
+        if before != *engine.queue() {
+            world.save(engine.queue())?;
+        }
+        Ok(())
+    }
+
+    /// Стирает память о задаче и то, что из неё уже прочитано; `false` — не вышло.
+    fn start_over(&mut self, engine: &mut Engine, world: &mut impl World, issue: &str) -> bool {
+        let answer = start_over(engine, world, issue);
+        let done = self.heard(world, "память о прежней работе", answer).is_some();
+        self.former.remove(issue);
+        self.past_for = None;
+        // В прежнем списке остановленная сессия ещё числится и отложила бы задачу.
+        self.read_agents(world);
+        self.read_guards(world, engine.queue());
+        engine.sessions(self.sessions(), self.agents_at);
+        done
     }
 
     /// Расходы с начала очереди и за сегодня — только те, на которые есть предел. `None` — не
@@ -916,7 +974,7 @@ impl Eyes {
             Ok(session) => {
                 engine.launched(issue, session.clone(), world.now());
                 // Сначала очередь: сессию, о которой она не знает, запустили бы второй раз.
-                self.record(world, &before, engine.queue())?;
+                self.record(engine, world, &before)?;
                 world.say(Some(issue), &done(&session));
                 if let Err(e) = world.started(issue, &session) {
                     world.say(Some(issue), &format!("расход сессии не записывается: {e:#}"));
@@ -925,7 +983,7 @@ impl Eyes {
             }
             Err(e) => engine.launch_failed(issue, format!("{e:#}"), world.now()),
         }
-        self.record(world, &before, engine.queue())
+        self.record(engine, world, &before)
     }
 
     /// Записывает изменившуюся очередь, говорит, что изменилось, и закрывает ненужные сессии.
@@ -959,7 +1017,8 @@ impl Eyes {
         Ok(())
     }
 
-    fn record(&self, world: &mut impl World, before: &Queue, after: &Queue) -> Result<()> {
+    fn record(&self, engine: &mut Engine, world: &mut impl World, before: &Queue) -> Result<()> {
+        let after = &engine.queue().clone();
         if before == after {
             return Ok(());
         }
@@ -970,12 +1029,12 @@ impl Eyes {
                 continue;
             }
             // Без сессии тоже сделана: иначе расход прежней жизни остался бы открытой снова.
-            let ending = session.as_deref().filter(|s| over(world, s, self.state_of(s)));
+            let ending = session.as_deref().filter(|s| over(self.state_of(s), || handed(world.pulse(s))));
             let mut closed = world.finished(issue, session.as_deref());
             if let Some(session) = ending {
                 closed = closed.and(world.retire(session));
             }
-            closed = closed.and(world.forget(issue));
+            closed = closed.and(start_over(engine, world, issue));
             if let Err(e) = closed {
                 world.say(Some(issue), &format!("{e:#}"));
             }

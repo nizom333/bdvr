@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bdvr::claude::Agent;
-use bdvr::sessions::unneeded;
+use bdvr::sessions::{ended, unneeded};
 
 fn agent(id: &str, state: &str, pid: Option<u32>) -> Agent {
     let (kind, name) = ("background".into(), "shop-1 Схема".into());
@@ -40,4 +40,22 @@ fn only_ended_sessions_of_closed_tasks_from_the_board_go() {
     let gone = [("asked", true), ("done", true), ("removed", false), ("stopped", true)];
     assert_eq!(unneeded(&listed, &board, &closed), gone);
     assert!(unneeded(&listed, &board, &HashSet::new()).is_empty());
+}
+
+/// Память о задаче стирают вместе с законченными сессиями, и живой процесс им не защита.
+#[test]
+fn a_live_process_does_not_keep_an_ended_session_but_work_does() {
+    let listed = [
+        agent("done", "done", Some(1)),
+        agent("asked", "blocked", Some(2)),
+        agent("busy", "working", Some(3)),
+        // Ход с READY закончен, а список час показывает её занятой.
+        agent("handed", "working", Some(4)),
+        Agent { waiting_for: "permission prompt".into(), ..agent("dialog", "blocked", Some(5)) },
+        agent("foreign", "done", Some(6)),
+        agent("resumed", "done", None),
+        Agent { kind: "interactive".into(), session_id: "resumed-1234".into(), pid: Some(7), ..Agent::default() },
+    ];
+    let own = HashSet::from(["done", "asked", "busy", "handed", "dialog", "resumed", "removed"]);
+    assert_eq!(ended(&listed, &own, |s| s == "handed"), ["done", "asked", "handed"]);
 }

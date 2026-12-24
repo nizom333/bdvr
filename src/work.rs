@@ -1770,18 +1770,20 @@ fn frontmatter_commands(body: &str) -> (Vec<String>, Option<String>) {
             || line.ends_with('\\');
         // Список или словарь в скобках, который не закрыт в той же строке или прячет команду.
         let hides = |text: &str| {
-            let closed = |(open, close): (char, char)| !text.starts_with(open) || text.ends_with(close);
-            !(closed(('[', ']')) && closed(('{', '}'))) || text.starts_with(['[', '{']) && text.contains("command")
+            let flow = text.starts_with(['[', '{']);
+            let open = text.matches(['[', '{']).count() != text.matches([']', '}']).count();
+            flow && (open || text.contains("command"))
         };
         odd |= hides(entry);
         let Some((key, value)) = entry.split_once(':') else { continue };
         let value = value.trim();
-        odd |= hides(value);
+        // За якорем или тегом может стоять что угодно, под любым ключом.
+        odd |= hides(value) || value.starts_with(['&', '*', '!']);
         let key = key.trim().trim_matches(['"', '\'']);
         if !["command", "args", "hooks"].contains(&key) {
             continue;
         }
-        odd |= value.starts_with(['{', '&', '*', '!']) && value != "{}";
+        odd |= value.starts_with('{') && value != "{}";
         if key == "hooks" {
             continue;
         }
@@ -1858,24 +1860,34 @@ fn unresolved(command: &str) -> BTreeSet<String> {
             }
             target = redirect && word.ends_with(['<', '>']);
         }
-        let start = words.iter().position(|w| !BEFORE.contains(w) && !w.contains('='));
-        let Some(start) = start else { continue };
-        let runs = RUNS.contains(&words[start].rsplit('/').next().unwrap_or_default());
-        let after = &words[start + 1..];
-        // Флаг, после которого идёт сама программа, а не имя файла: у каждого свой, `bash -e x.sh`
-        // запускает файл.
-        let inline = match words[start].rsplit('/').next().unwrap_or_default() {
-            "node" | "ruby" | "perl" => "-e",
-            "php" => "-r",
-            _ => "-c",
+        let program = |from: usize| {
+            let at = words[from..].iter().position(|w| !BEFORE.contains(w) && !w.contains('='));
+            at.map(|at| from + at)
         };
-        let script = after.iter().find(|w| !w.starts_with('-') || **w == inline);
-        let script = script.filter(|w| runs && **w != inline);
-        for &word in [Some(&words[start]), script].into_iter().flatten() {
-            // Только `$PWD` точно ведёт в проект: что лежит в другой переменной, по команде не видно.
-            let inside = word.strip_prefix("$PWD/").or_else(|| word.strip_prefix("${PWD}/"));
-            if variable(inside.unwrap_or(word)) {
-                all.insert(word.to_owned());
+        let Some(start) = program(0) else { continue };
+        let mut at = Some(start);
+        while let Some(from) = at.take() {
+            let name = words[from].rsplit('/').next().unwrap_or_default();
+            // Флаг, после которого идёт сама программа, а не имя файла: у каждого свой, `bash -e x.sh`
+            // запускает файл.
+            let inline = match name {
+                "node" | "ruby" | "perl" => "-e",
+                "php" => "-r",
+                _ => "-c",
+            };
+            let next = words[from + 1..].iter().position(|w| !w.starts_with('-') || *w == inline);
+            let mut script = next.map(|n| from + 1 + n).filter(|_| RUNS.contains(&name));
+            if let Some(flag) = script.filter(|&i| words[i] == inline) {
+                // У оболочки за `-c` — снова команда, у остальных — код на их языке.
+                at = ["sh", "bash", "zsh", "dash"].contains(&name).then(|| program(flag + 1)).flatten();
+                script = None;
+            }
+            for word in [Some(from), script].into_iter().flatten().map(|i| words[i]) {
+                // Только `$PWD` точно ведёт в проект: что лежит в другой переменной, по команде не видно.
+                let inside = word.strip_prefix("$PWD/").or_else(|| word.strip_prefix("${PWD}/"));
+                if variable(inside.unwrap_or(word)) {
+                    all.insert(word.to_owned());
+                }
             }
         }
         for word in &words[start..] {

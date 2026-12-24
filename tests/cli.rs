@@ -3680,3 +3680,21 @@ fn a_reopened_task_stops_its_old_session_and_forgets_what_it_spent() {
         assert!(stops.starts_with("sshop-1\n"), "{stops}");
     }
 }
+
+#[test]
+fn the_brief_names_files_that_similar_closed_tasks_changed() {
+    let s = Stand::new("past_files");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"closed","title":"Купоны скидки","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"Купон скидки","labels":["group:rel"]}]"#,
+    );
+    s.file("project/cart.rs", "fn cart() {}\n");
+    s.git(&["add", "cart.rs"]);
+    s.git(&["commit", "-qm", "shop-1: купоны"]);
+    let out = s.run(&["run", "--group", "rel", "--no-review"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let brief = fs::read_to_string(s.root.join("handed-briefs-sshop-2")).unwrap();
+    assert!(brief.contains("# Files that closed tasks like this one changed"), "{brief}");
+    assert!(brief.contains("- cart.rs: shop-1 (alike title)"), "{brief}");
+}

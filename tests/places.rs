@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use bdvr::model::Issue;
+use bdvr::forest::Forest;
+use bdvr::model::{Issue, Status};
 use bdvr::places;
 
 fn project() -> tempfile::TempDir {
@@ -230,4 +231,71 @@ fn no_pieces_of_what_is_foreign_binary_or_closed() {
     assert_eq!((got.parts.len(), got.files.len()), (0, 0), "{got:?}");
     assert_eq!(got.rest, ["bin.rs"], "закрытое, чужое и не из git даже не называется");
     assert_eq!(got.excerpts(), None);
+}
+
+/// Коммит задачи, что меняет `files`.
+fn commit(dir: &Path, subject: &str, files: &[&str]) {
+    for file in files {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, subject).unwrap();
+    }
+    git(dir, &["add", "."]);
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+    git(dir, &[&who[..], &["commit", "-q", "--allow-empty", "-m", subject]].concat());
+}
+
+fn issue(id: &str, parent: &str, closed: bool, title: &str, description: &str) -> Issue {
+    let status = if closed { Status::Closed } else { Status::Open };
+    let [id, parent, title, description] = [id, parent, title, description].map(str::to_owned);
+    Issue { id, parent, title, description, status, ..Issue::default() }
+}
+
+#[test]
+fn files_that_similar_closed_tasks_changed_are_named_with_their_tasks() {
+    let dir = project();
+    let at = dir.path();
+    commit(at, "start", &[]);
+    commit(at, "shop-e.1: скидка", &["src/cart.rs", "src/price.rs", "src/gone.rs"]);
+    commit(at, "shop-e.2: ещё (shop-e.2)", &["src/price.rs", "a.rs", "b.rs", "c.rs", "d.rs", "e.rs"]);
+    commit(at, "shop-e.10: чужая", &["other.rs"]);
+    commit(at, "shop-e.3: открытая", &["open.rs"]);
+    fs::remove_file(at.join("src/gone.rs")).unwrap();
+    commit(at, "cleanup", &[]);
+    let new = issue("shop-e.4", "shop-e", false, "Купон в корзине", "## Where to look\n\n- `src/cart.rs`");
+    let forest = Forest::new(vec![
+        issue("shop-e.1", "shop-e", true, "Скидка", ""),
+        issue("shop-e.2", "shop-e", true, "Ещё", ""),
+        issue("shop-e.10", "shop-x", true, "Склад", ""),
+        issue("shop-e.3", "shop-e", false, "Открытая", ""),
+        new.clone(),
+    ]);
+    let said = places::past(at, &forest, &new).unwrap();
+    assert!(said.contains("git log"), "{said}");
+    let listed: Vec<&str> = said.lines().filter(|l| l.starts_with("- ")).collect();
+    // Названный в задаче, удалённый, чужой и открытой задачи не называются; не больше пяти.
+    assert_eq!(listed.len(), 5, "{said}");
+    assert_eq!(listed[0], "- src/price.rs: shop-e.1 (same epic), shop-e.2 (same epic)");
+    assert_eq!(listed[1], "- a.rs: shop-e.2 (same epic)");
+    for absent in ["src/cart.rs", "src/gone.rs", "other.rs", "open.rs", "e.rs: "] {
+        assert!(!listed.iter().any(|l| l.starts_with(&format!("- {absent}"))), "{absent}:\n{said}");
+    }
+}
+
+#[test]
+fn a_task_is_alike_by_its_title_or_a_shared_file_and_without_likeness_nothing_is_said() {
+    let dir = project();
+    let at = dir.path();
+    commit(at, "start", &[]);
+    commit(at, "shop-1: раз", &["one.rs"]);
+    commit(at, "shop-2: два", &["two.rs"]);
+    let new = issue("shop-3", "", false, "Купон скидки корзины", "## Where to look\n\n- `src/cart.rs`");
+    let by_title = issue("shop-1", "", true, "Купоны скидки", "");
+    let by_file = issue("shop-2", "", true, "Склад", "## Where to look\n\n- `src/cart.rs`");
+    let forest = Forest::new(vec![by_title, by_file, new.clone()]);
+    let said = places::past(at, &forest, &new).unwrap();
+    assert!(said.contains("- one.rs: shop-1 (alike title)"), "{said}");
+    assert!(said.contains("- two.rs: shop-2 (shared file)"), "{said}");
+    let lone = issue("shop-4", "", false, "Совсем другое", "");
+    assert_eq!(places::past(at, &forest, &lone), None);
 }

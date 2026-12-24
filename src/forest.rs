@@ -347,10 +347,15 @@ impl Forest {
         seen
     }
 
-    /// Открытое внутри `top`, что очередь берёт сама: задача без подзадач или входящая в набор
-    /// (задача с подзадачами там тоже).
+    /// Открытое внутри `top`, что очередь берёт сама или что само держит внутри себя такое:
+    /// задача без подзадач, входящая в набор, и эпик или задача с подзадачами, которые не в наборе.
+    /// Такой контейнер назовёт `stuck` сам, глубже; `top` тогда не «внутри всё закрыто».
     fn open_queued_in(&self, top: &str, members: &HashSet<usize>) -> Vec<&str> {
-        let queued = |id: &&str| self.is_task(id) || self.index.get(*id).is_some_and(|i| members.contains(i));
+        let queued = |id: &&str| {
+            let Some(&i) = self.index.get(*id) else { return false };
+            let container = !self.is_work(i) && !self.issues[i].is_template;
+            self.is_task(id) || members.contains(&i) || container
+        };
         self.open_in(top).into_iter().filter(queued).collect()
     }
 
@@ -367,10 +372,6 @@ impl Forest {
         if x.held() || self.deferred(i) {
             return self.hold(id).map(Why::Held);
         }
-        if container {
-            let empty = self.open_queued_in(id, members).is_empty();
-            return empty.then_some(Why::Held(Hold::Container));
-        }
         let hold = if x.labels.iter().any(|l| l == crate::model::HUMAN_LABEL) {
             Some(Hold::Human)
         } else if x.status == Status::InProgress {
@@ -378,6 +379,14 @@ impl Forest {
         } else {
             (x.status != Status::Open).then_some(Hold::Status)
         };
+        // Пустой контейнер с меткой или в работе назван своей причиной: сделать надо её, а не
+        // «закрыть внутри».
+        if container {
+            if !self.open_queued_in(id, members).is_empty() {
+                return None;
+            }
+            return Some(Why::Held(hold.unwrap_or(Hold::Container)));
+        }
         hold.map(Why::Held).or(outside.then_some(Why::Outside))
     }
 

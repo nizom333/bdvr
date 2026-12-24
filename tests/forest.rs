@@ -309,3 +309,20 @@ fn a_task_with_subtasks_inside_a_nested_epic_is_found_as_work() {
     assert_eq!(stuck(&nested("open", json!([])), &e, &[]), [""; 0]);
     assert_eq!(stuck(&nested("open", json!(["ready-for-human"])), &e, &[]), ["s.1 Held(Human) <- e.2"]);
 }
+
+#[test]
+fn a_stuck_task_inside_an_open_nested_epic_is_named_under_the_project() {
+    // Целиком проект: s.1 не входит в набор (у неё есть закрытая подзадача), но открыта и держит s.
+    let nested = |status: &str, labels: Value| {
+        forest(json!([
+            issue("s", "open", 1, json!({"issue_type": "epic"})),
+            issue("s.1", status, 2, json!({"parent": "s", "labels": labels})),
+            issue("s.1.1", "closed", 3, json!({"parent": "s.1"})),
+            issue("t", "open", 4, json!({"dependencies": blocks("t", &["s"])})),
+        ]))
+    };
+    // Внутри s.1 всё закрыто: назвать надо её, а не s.
+    assert_eq!(stuck(&nested("open", json!([])), &Target::Project, &[]), ["s.1 Held(Container) <- t"]);
+    assert_eq!(stuck(&nested("open", json!(["ready-for-human"])), &Target::Project, &[]), ["s.1 Held(Human) <- t"]);
+    assert_eq!(stuck(&nested("in_progress", json!([])), &Target::Project, &[]), ["s.1 Held(Working) <- t"]);
+}

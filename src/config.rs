@@ -14,7 +14,7 @@ use serde_json::Value as Json;
 
 use crate::pace::Limits;
 use crate::settings::{self, Entry, Layer, Origin, Value};
-use crate::{accept, words, work};
+use crate::{accept, dotdir, words, work};
 
 /// `$XDG_CONFIG_HOME`, без переменной — `~/.config`.
 fn base(home: &Path) -> PathBuf {
@@ -126,14 +126,19 @@ pub fn bdv(home: &Path) -> PathBuf {
     base(home).join("bdv/config.json")
 }
 
-/// Файл проекта. Из рабочей копии задачи — тот, что в основной папке: свой сессия не подсунет.
+/// Действующий файл проекта, а нет его — путь, где его завести. Из рабочей копии задачи — тот, что в основной папке: свой сессия не подсунет.
 /// Ссылка и имя в другом регистре не годятся: сторож слияния сверяет только сам этот путь.
 pub fn project(folder: &Path) -> Result<PathBuf> {
     let copy = folder.join(".git").is_file();
     let root = if copy { work::main_tree(folder) } else { folder.to_owned() };
-    let path = root.join(settings::PROJECT);
+    let [new, old] = dotdir::names(settings::PROJECT);
+    // Что не прочитать, то не «нет»: иначе старый файл подменил бы новый молча.
+    let absent = |e: std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+    let there = |name: &str| !root.join(name).symlink_metadata().is_err_and(absent);
+    let name = if !there(&new) && there(&old) { old } else { new };
+    let path = root.join(&name);
     if let Ok(real) = fs::canonicalize(&path) {
-        let plain = fs::canonicalize(&root).is_ok_and(|root| real == root.join(settings::PROJECT));
+        let plain = fs::canonicalize(&root).is_ok_and(|root| real == root.join(&name));
         ensure!(plain, words::not_plain(&path));
     }
     Ok(path)

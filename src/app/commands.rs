@@ -1705,7 +1705,7 @@ pub(crate) fn setup(
         return apply_setup(&project, &account, other.is_none(), &report, &model, budget);
     } else {
         show_setup(&report);
-        println!("{}", words::withheld(&environ::withheld(&environ::added(&project))));
+        println!("{}", words::withheld(&environ::withheld(&environ::added(&project)), &environ::file(&project)));
     }
     if !report.ready() {
         return Ok(ExitCode::FAILURE);

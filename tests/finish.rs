@@ -3769,3 +3769,119 @@ fn a_dotted_name_does_not_hide_a_changed_key() {
     let (what, _) = refused(p.finish());
     assert!(what.contains("  \"review.enabled\": не задано → true\n  review.enabled: true → false"), "{what}");
 }
+
+const PROJECT_FILES: [&str; 5] = ["check", "final", "env", "guard", "config.json"];
+
+/// Каждый файл проекта задача добавляет, меняет, удаляет и переносит — в проекте, где они лежат в
+/// папке `own`, а правит она папку `other`.
+fn changes_to_project_files_stop(own: &str, other: &str) {
+    let p = Project::new();
+    let body = |name: &str| if name == "config.json" { "{}\n" } else { "true\n" };
+    let files = PROJECT_FILES.map(|name| (format!("{own}/{name}"), body(name)));
+    p.shared(&files.each_ref().map(|(path, body)| (path.as_str(), *body)));
+    let at = p.task(&[("a.txt", "2\n")]);
+    let refused = |what: &str, name: &str| {
+        let got = p.finish();
+        // Список сторожа, как и раньше, ждёт согласия человека.
+        let stopped = match name {
+            "guard" => matches!(&got, Err(Flaw::TestsCut { free: false, .. })),
+            _ => got == Err(Flaw::CheckChanged),
+        };
+        assert!(stopped, "{own}, {what} {other}/{name}: {got:?}");
+        git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
+    };
+    for name in PROJECT_FILES {
+        let path = format!("{other}/{name}");
+        p.commit(&at, &[(&path, if name == "config.json" { "{\"a\":1}\n" } else { "exit 0\n" })]);
+        refused("записан", name);
+        if own == other {
+            git(&at, &["rm", "-q", &path]);
+            git(&at, &["commit", "-qm", "работа"]);
+            refused("удалён", name);
+            git(&at, &["mv", &path, "moved"]);
+            git(&at, &["commit", "-qm", "работа"]);
+            refused("унесён", name);
+        } else {
+            fs::create_dir_all(at.join(other)).unwrap();
+            git(&at, &["mv", &format!("{own}/{name}"), &path]);
+            git(&at, &["commit", "-qm", "работа"]);
+            refused("перенесён", name);
+        }
+    }
+    assert_eq!(p.finish(), Ok(()), "без этих правок работа вливается");
+}
+
+#[test]
+fn a_task_cannot_change_project_files_in_the_new_folder() {
+    changes_to_project_files_stop(".bdvr", ".bdvr");
+}
+
+#[test]
+fn a_task_cannot_change_project_files_in_the_old_folder() {
+    changes_to_project_files_stop(".bdv", ".bdv");
+}
+
+#[test]
+fn a_task_cannot_put_a_new_project_file_over_the_old_one() {
+    changes_to_project_files_stop(".bdv", ".bdvr");
+}
+
+#[test]
+fn a_task_cannot_put_an_old_project_file_beside_the_new_one() {
+    changes_to_project_files_stop(".bdvr", ".bdv");
+}
+
+/// Настройки читаются с диска: ссылка вместо папки заслонила бы `.bdv/config.json`.
+#[test]
+fn a_task_cannot_put_a_link_in_place_of_the_project_folder() {
+    let p = Project::new();
+    p.shared(&[(".bdv/config.json", "{}\n"), ("other/config.json", "{}\n")]);
+    let at = p.task(&[("a.txt", "2\n")]);
+    std::os::unix::fs::symlink("other", at.join(".bdvr")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(p.finish(), Err(Flaw::CheckChanged));
+}
+
+#[test]
+fn each_project_file_comes_from_the_new_folder_and_then_from_the_old_one() {
+    let p = Project::new();
+    p.shared(&[
+        (".bdvr/check", "grep -q 2 a.txt || { echo новая; exit 4; }\n"),
+        (".bdv/check", "echo старая; exit 5\n"),
+        (".bdv/final", "echo старый прогон; exit 6\n"),
+        (".bdv/guard", "package.json\n"),
+    ]);
+    let at = p.task(&[("a.txt", "1 и ещё\n")]);
+    let Err(Flaw::Check { code, tail, .. }) = p.finish() else { panic!() };
+    assert_eq!((code, tail.as_str()), (Some(4), "новая"));
+    p.commit(&at, &[("package.json", "{}\n")]);
+    let Err(Flaw::TestsCut { tests, .. }) = p.finish() else { panic!() };
+    assert_eq!(tests, settings_changed(&["package.json"]));
+    git(&at, &["reset", "-q", "--hard", "HEAD~1"]);
+    p.commit(&at, &[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+
+    assert_eq!(p.whole(), Whole::Failed { code: 6 });
+    assert_eq!(p.ending(&["t-1"]).whole_path().unwrap(), ".bdv/final");
+    p.shared(&[(".bdvr/final", "exit 7\n")]);
+    assert_eq!(p.whole(), Whole::Failed { code: 7 });
+    assert_eq!(p.ending(&["t-1"]).whole_path().unwrap(), ".bdvr/final");
+}
+
+#[test]
+fn a_revert_is_checked_by_the_script_of_the_new_folder() {
+    let p = Project::new();
+    p.shared(&[(".bdvr/check", "[ -e sale.txt ] || { echo нужна скидка; exit 3; }\n"), (".bdv/check", "true\n")]);
+    let mut spans = [p.land(&[("sale.txt", "скидка")])];
+    let failed = p.revert(&mut spans).unwrap();
+    assert_eq!(failed, Undo::Failed { code: Some(3), tail: "нужна скидка".into() });
+}
+
+#[test]
+fn a_script_the_guard_cannot_make_out_is_sent_to_the_list_in_use() {
+    let hook = (".claude/settings.json", "{ // no\n}\n");
+    let said = |shared: &[(&str, &str)]| unread(&[&[hook], shared].concat()).concat();
+    assert!(said(&[]).contains("впишите их в .bdvr/guard"));
+    assert!(said(&[(".bdvr/guard", "x\n"), (".bdv/guard", "x\n")]).contains("впишите их в .bdvr/guard"));
+    assert!(said(&[(".bdv/guard", "x\n")]).contains("впишите их в .bdv/guard"));
+}

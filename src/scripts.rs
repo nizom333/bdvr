@@ -8,6 +8,7 @@ use std::path::Path;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::dotdir;
 use crate::setup::SKILLS;
 use crate::words;
 
@@ -74,7 +75,7 @@ pub(crate) fn follow(root: &Path, path: &str, targets: &BTreeMap<String, String>
 }
 
 /// Файл проекта со своими путями под сторожем, по одному в строке.
-pub(crate) const GUARD: &str = ".bdv/guard";
+pub(crate) const GUARD: &str = ".bdvr/guard";
 
 /// Сколько ссылок подряд прослеживается: глубже настройки не прячут, а круг из ссылок не бесконечен.
 const HOPS: usize = 8;
@@ -734,8 +735,7 @@ fn is_settings(path: &str) -> bool {
     ];
     let starts = [".eslintrc", "eslint.config.", "vitest.config.", "jest.config.", "playwright.config."];
     under(path, ".github")
-        || path == GUARD
-        || path.ends_with(&format!("/{GUARD}"))
+        || dotdir::names(GUARD).iter().any(|own| path == own || path.ends_with(&format!("/{own}")))
         || names.contains(&name)
         || starts.iter().any(|s| name.starts_with(s))
 }

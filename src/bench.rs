@@ -205,7 +205,7 @@ impl<'a> Bench<'a> {
         let copy = place.copy();
         clone(&self.claude.project, &task.from, &copy)?;
         flow_skill(&copy)?;
-        // До сессии: дописав имя в `.bdv/env`, она открыла бы своему коду в проверке чужой ключ.
+        // До сессии: дописав имя в `.bdvr/env`, она открыла бы своему коду в проверке чужой ключ.
         let added = environ::added(&copy);
         // Файлом, а не в сообщении: иначе текст задачи прошёл бы через подстановки скилла.
         let told = place.0.join("task.md");

@@ -1235,3 +1235,36 @@ fn status_shows_the_command_a_dialog_asks_about() {
         assert!(!held(file.unwrap().path()), "команда на доску не пишется");
     }
 }
+
+#[test]
+fn project_settings_come_from_the_new_folder_and_then_from_the_old_one() {
+    let s = Stand::new("config-folder");
+    let project = s.root.join("project");
+    let cap = || text(&s.run(&["config", "queue.cap"])).split_whitespace().collect::<Vec<_>>().join(" ");
+    fs::write(project.join(".bdv/config.json"), r#"{"queue":{"cap":21}}"#).unwrap();
+    assert!(cap().starts_with("queue.cap 21 этот проект "), "{}", cap());
+    // Файл вместо папки или пустая папка старого файла не заслоняют.
+    fs::write(project.join(".bdvr"), "").unwrap();
+    assert!(cap().starts_with("queue.cap 21 "), "{}", cap());
+    fs::remove_file(project.join(".bdvr")).unwrap();
+    fs::create_dir(project.join(".bdvr")).unwrap();
+    assert!(cap().starts_with("queue.cap 21 "), "{}", cap());
+    fs::write(project.join(".bdvr/config.json"), "{ сломан").unwrap();
+    let broken = cap();
+    assert!(broken.contains(".bdvr/config.json") && !broken.contains("cap 21"), "{broken}");
+    fs::write(project.join(".bdvr/config.json"), r#"{"queue":{"cap":22}}"#).unwrap();
+    assert!(cap().starts_with("queue.cap 22 этот проект "), "{}", cap());
+}
+
+#[test]
+fn setup_names_the_list_of_variables_in_use() {
+    let s = Stand::new("env-folder");
+    let line = || {
+        let out = text(&s.command(&["setup"]).env("GITHUB_TOKEN", "x").output().unwrap());
+        out.lines().skip_while(|l| !l.contains("не получат переменных")).nth(1).unwrap_or_default().to_owned()
+    };
+    assert!(line().contains("впишите в .bdv/env,"), "{}", line());
+    s.git(&["mv", ".bdv", ".bdvr"]);
+    s.git(&["commit", "-qm", "новая папка"]);
+    assert!(line().contains("впишите в .bdvr/env,"), "{}", line());
+}

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::accept::{self, Answer, Check, Prints};
 use crate::board::Flaky;
 use crate::config::{Personal, Stamp};
+use crate::dotdir;
 use crate::ending::SCRIPT;
 use crate::environ;
 use crate::gate::Gate;
@@ -26,12 +27,12 @@ use crate::words;
 use crate::work::{self, Cut, Range, Tips, Work};
 
 /// Проверка проекта перед слиянием: её пишет человек.
-pub const CHECK: &str = ".bdv/check";
+pub const CHECK: &str = ".bdvr/check";
 
 /// Сроки проверок одной задачи; умолчание — настройки `checks.*`, которых не меняли.
 #[derive(Debug, Clone, Copy)]
 pub struct Times {
-    /// `.bdv/check`.
+    /// `CHECK`.
     pub check: Duration,
     /// Одна приёмочная проверка.
     pub accept: Duration,
@@ -330,7 +331,7 @@ impl Finish {
         out.close(&self.issue)?;
         if self.tests_later {
             let tip = work.tip()?;
-            let has = |file| work.find(&tip, file).map(|found| found.is_some());
+            let has = |file| work.project_file(&tip, file).map(|found| found.is_some());
             out.say(&words::tests_later(has(SCRIPT)? || has(CHECK)?));
         }
         if self.accept_later {
@@ -358,7 +359,7 @@ impl Finish {
 
     /// Есть ли что проверять, не дожидаясь разрешения: приёмочные проверки ждут его всегда.
     pub fn starts_early(&self) -> bool {
-        let script = |w: &Work| w.find(&w.tip()?, CHECK);
+        let script = |w: &Work| w.project_file(&w.tip()?, CHECK);
         self.work.as_ref().is_some_and(|w| script(w).is_ok_and(|s| s.is_some()))
     }
 
@@ -420,9 +421,13 @@ impl Finish {
                 return Err(Flaw::CheckChanged);
             }
         }
-        // Настройки читаются с диска, а не из git: `.BDV/config.json` ляжет в ту же папку.
-        if work.touches(&tips, settings::PROJECT)? {
-            return Err(Flaw::CheckChanged);
+        // Настройки читаются с диска, а не из git: `.BDV/config.json` ляжет в ту же папку, а ссылка
+        // на месте самой папки заслонила бы настройки из другой.
+        let folders = [dotdir::DIR, dotdir::OLD].map(str::to_owned);
+        for path in dotdir::names(settings::PROJECT).iter().chain(&folders) {
+            if work.touches(&tips, path)? {
+                return Err(Flaw::CheckChanged);
+            }
         }
         if let Some(script) = check {
             self.check(work, &script, &tips, &work.dir(&self.issue), out).map_err(|f| f.over(&overlap))?;

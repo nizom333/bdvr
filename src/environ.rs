@@ -8,10 +8,11 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::claude::SWAPS;
+use crate::dotdir;
 use crate::work::INERT;
 
 /// Имена проекта сверх списка, по одному в строке; `#` — комментарий.
-pub const FILE: &str = ".bdv/env";
+pub const FILE: &str = ".bdvr/env";
 
 /// Что нужно `claude`, `git`, `bd`, Docker и оболочке. `SSH_AUTH_SOCK` здесь нет намеренно: с ним
 /// сессия ходила бы на серверы человека его ключами.
@@ -52,13 +53,24 @@ const NAMES: &[&str] = &[
 const PREFIXES: &[&str] =
     &["LC_", "CLAUDE_", "ANTHROPIC_", "DOCKER_", "BD_", "BEADS_", "GIT_AUTHOR_", "GIT_COMMITTER_"];
 
-/// Имена, которые проект добавил в `.bdv/env`. Только из коммита: правку в папке сессия сделала бы
+/// Имена, которые проект добавил в `FILE`. Только из коммита: правку в папке сессия сделала бы
 /// сама и выдала бы следующим любой токен. Не прочиталось — ничего сверх списка.
 pub fn added(project: &Path) -> Vec<String> {
-    let out = Command::new("git").args(INERT).arg("-C").arg(project).args(["show", &format!("HEAD:./{FILE}")]).output();
-    let text = out.ok().filter(|o| o.status.success()).map(|o| o.stdout).unwrap_or_default();
-    let text = String::from_utf8_lossy(&text);
+    let text = committed(project).map(|(_, text)| text).unwrap_or_default();
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect()
+}
+
+/// Путь действующего списка, а нет его — тот, где его завести.
+pub fn file(project: &Path) -> String {
+    committed(project).map_or_else(|| FILE.to_owned(), |(path, _)| path)
+}
+
+fn committed(project: &Path) -> Option<(String, String)> {
+    dotdir::names(FILE).into_iter().find_map(|path| {
+        let show = ["show", &format!("HEAD:./{path}")];
+        let out = Command::new("git").args(INERT).arg("-C").arg(project).args(show).output().ok()?;
+        out.status.success().then(|| (path, String::from_utf8_lossy(&out.stdout).into_owned()))
+    })
 }
 
 fn passes(name: &str, added: &[String]) -> bool {
@@ -114,8 +126,9 @@ mod tests {
     fn project_names_come_from_the_commit_one_per_line() {
         let dir = tempfile::tempdir().unwrap();
         assert!(added(dir.path()).is_empty(), "файла нет");
+        assert_eq!(file(dir.path()), ".bdvr/env");
         fs::create_dir(dir.path().join(".bdv")).unwrap();
-        fs::write(dir.path().join(FILE), "# для сборки\n CARGO_HOME \n\nGOPATH\n").unwrap();
+        fs::write(dir.path().join(".bdv/env"), "# для сборки\n CARGO_HOME \n\nGOPATH\n").unwrap();
         let git = |args: &[&str]| {
             let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
             assert!(Command::new("git").arg("-C").arg(dir.path()).args(who).args(args).status().unwrap().success());
@@ -124,7 +137,15 @@ mod tests {
         assert!(added(dir.path()).is_empty(), "незакоммиченный не в счёт");
         git(&["add", "."]);
         git(&["commit", "-qm", "список"]);
-        fs::write(dir.path().join(FILE), "GITHUB_TOKEN\n").unwrap();
+        fs::write(dir.path().join(".bdv/env"), "GITHUB_TOKEN\n").unwrap();
         assert_eq!(added(dir.path()), ["CARGO_HOME", "GOPATH"]);
+        assert_eq!(file(dir.path()), ".bdv/env");
+
+        fs::create_dir(dir.path().join(".bdvr")).unwrap();
+        fs::write(dir.path().join(".bdvr/env"), "NVM_DIR\n").unwrap();
+        assert_eq!(file(dir.path()), ".bdv/env", "незакоммиченный новый старого не заменяет");
+        git(&["add", ".bdvr"]);
+        git(&["commit", "-qm", "новая папка"]);
+        assert_eq!((added(dir.path()), file(dir.path())), (vec!["NVM_DIR".to_owned()], ".bdvr/env".to_owned()));
     }
 }

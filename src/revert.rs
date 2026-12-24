@@ -130,7 +130,7 @@ impl Revert<'_> {
         say: &dyn Fn(&str),
         undock: &dyn Fn(&Path) -> Result<()>,
     ) -> Result<Option<Undo>> {
-        let Some(script) = self.work.find(tip, CHECK)? else {
+        let Some((_, script)) = self.work.project_file(tip, CHECK)? else {
             say(&format!("проверять нечем: в {} нет {CHECK}", self.branch));
             return Ok(None);
         };

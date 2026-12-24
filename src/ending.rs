@@ -27,8 +27,8 @@ use crate::rules;
 use crate::words;
 use crate::work::{Range, Tips, Work};
 
-/// Полный прогон проекта: его пишет человек. Нет его — целое проверяет `.bdv/check`.
-pub const SCRIPT: &str = ".bdv/final";
+/// Полный прогон проекта: его пишет человек. Нет его — целое проверяет `CHECK`.
+pub const SCRIPT: &str = ".bdvr/final";
 
 /// Сколько раз начинать заново, если ветку сдвинули, пока шли прогон и ревью.
 const RACES: usize = 3;
@@ -322,15 +322,24 @@ impl Ending {
         }
     }
 
+    fn whole_file(&self, commit: &str) -> Result<Option<(String, String)>> {
+        let script = self.work.project_file(commit, SCRIPT)?;
+        script.map_or_else(|| self.work.project_file(commit, CHECK), |found| Ok(Some(found)))
+    }
+
+    /// Путь скрипта, которым проверяется целое.
+    pub fn whole_path(&self) -> Result<String> {
+        let found = self.whole_file(&self.work.tip()?)?;
+        Ok(found.map_or_else(|| SCRIPT.to_owned(), |(path, _)| path))
+    }
+
     /// Чем проверять целое; `None` — нечем или не нужно (`full`).
     fn proof(&self, commit: &str, out: &dyn Outside) -> Result<Option<Proof>> {
         if !self.full {
             return Ok(None);
         }
-        for file in [SCRIPT, CHECK] {
-            if let Some(script) = self.work.find(commit, file)? {
-                return Ok(Some(Proof { tree: self.work.tree(commit)?, script }));
-            }
+        if let Some((_, script)) = self.whole_file(commit)? {
+            return Ok(Some(Proof { tree: self.work.tree(commit)?, script }));
         }
         out.say(&format!("целиком не проверено: в общей ветке нет ни {SCRIPT}, ни {CHECK}"));
         Ok(None)

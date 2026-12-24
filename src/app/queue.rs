@@ -1318,7 +1318,9 @@ impl Real {
                 let whats: Vec<&str> = failed.iter().map(|(_, what)| what.as_str()).collect();
                 (format!("приёмка {}", ids.join(", ")), whats.join("\n"))
             }
-            Whole::Failed { code } => ("Полный прогон не проходит".into(), words::whole(code, &log)),
+            Whole::Failed { code } => {
+                ("Полный прогон не проходит".into(), words::whole(&ending.whole_path()?, code, &log))
+            }
         };
         let tries = self.board.note::<u32>(&note)?.unwrap_or(0);
         if tries >= WHOLE_TRIES {

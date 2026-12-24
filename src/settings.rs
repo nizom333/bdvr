@@ -11,7 +11,7 @@ use serde_json::{Map, Value as Json};
 use crate::{engine, keys, rate, review, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
-pub const PROJECT: &str = ".bdv/config.json";
+pub const PROJECT: &str = ".bdvr/config.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -168,7 +168,7 @@ pub const MIN_FREE: u32 = 5;
 /// Сколько процентов недельного лимита тратить: решение владельца 22.12.2026 (bdvr-limits.1).
 pub const WEEK_LIMIT: u32 = 85;
 
-/// Сроки `.bdv/check`, `.bdv/final` и одной приёмочной проверки в минутах, пока человек не назвал свои.
+/// Сроки `.bdvr/check`, `.bdvr/final` и одной приёмочной проверки в минутах, пока человек не назвал свои.
 pub const TASK_MINUTES: u32 = 20;
 /// Полный набор ai-getaway без браузера шёл 33 минуты [213.1.8, 20.12.2026].
 pub const FINAL_MINUTES: u32 = 120;

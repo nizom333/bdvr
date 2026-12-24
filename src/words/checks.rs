@@ -4,6 +4,7 @@ use std::time::Duration;
 use crate::config::{Personal, Stamp};
 use crate::ending::SCRIPT;
 use crate::finish::{CHECK as PROJECT_CHECK, Flaw};
+use crate::scripts::GUARD;
 
 use super::*;
 
@@ -197,13 +198,11 @@ pub fn hook_changed(path: &str) -> String {
 
 /// Команда сама запускается, а какой скрипт она зовёт, по ней не видно.
 pub fn script_unread(file: &str, word: &str) -> String {
-    format!(
-        "{file}: не понять, какой скрипт запускает «{word}», — его правку сторож не заметит, впишите его в .bdv/guard"
-    )
+    format!("{file}: не понять, какой скрипт запускает «{word}», — его правку сторож не заметит, впишите его в {GUARD}")
 }
 
 pub fn commands_unread(file: &str) -> String {
-    format!("{file}: команды из него прочесть не вышло — правку их скриптов сторож не заметит, впишите их в .bdv/guard")
+    format!("{file}: команды из него прочесть не вышло — правку их скриптов сторож не заметит, впишите их в {GUARD}")
 }
 
 pub fn script_outside(path: &str) -> String {
@@ -245,7 +244,7 @@ pub fn flaw(flaw: &Flaw) -> String {
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),
         Flaw::Accept { what, .. } => format!("не прошла приёмка\n{what}"),
         Flaw::CheckChanged => {
-            "задача меняет проверку проекта (.bdv/check, .bdv/final, .bdv/env или .bdv/config.json): внесите эту правку в общую ветку сами".into()
+            "задача меняет проверку или настройки проекта (check, final, env или config.json в папке .bdvr или прежней .bdv): внесите эту правку в общую ветку сами".into()
         }
         Flaw::UserFiles => "общая ветка открыта у вас, и мешают ваши незакоммиченные файлы".into(),
         Flaw::AcceptBroken { what } => format!("сломана приёмочная проверка\n{what}"),

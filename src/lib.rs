@@ -20,6 +20,7 @@ pub mod config;
 pub mod digest;
 pub mod dock;
 pub mod dolt;
+mod dotdir;
 pub mod driver;
 pub mod ending;
 pub mod engine;

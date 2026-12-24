@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::accept::{self, Prints};
 use crate::dolt;
+use crate::dotdir;
 use crate::finish::{self, Flaw};
 use crate::guard::{self, Pair};
 use crate::proc::{self, Cmd, Done};
@@ -449,7 +450,7 @@ impl Work {
         let tip = tips.into.as_str();
         let prefix = self.git(&self.project, &["rev-parse", "--show-prefix"])?;
         let prefix = prefix.trim_end_matches('\n');
-        let list = self.find(tip, GUARD)?.unwrap_or_default();
+        let (guard, list) = self.project_file(tip, GUARD)?.unwrap_or_else(|| (GUARD.to_owned(), String::new()));
         let own = list
             .lines()
             .map(str::trim)
@@ -484,6 +485,8 @@ impl Work {
         if watch.builds {
             watch.included = self.included(&named)?;
         }
+        // Строки советуют, куда вписать путь: в старой папке — в тот список, что действует.
+        watch.unread = watch.unread.iter().map(|line| line.replace(GUARD, &guard)).collect();
         Ok(watch)
     }
 
@@ -649,7 +652,7 @@ impl Work {
     /// Идёт ли проверка проекта через `make` или `just`. Читается общая ветка: выполняется она.
     fn builds(&self, tip: &str) -> Result<bool> {
         for script in [finish::CHECK, ending::SCRIPT] {
-            if self.find(tip, script)?.is_some_and(|body| calls_build(&body)) {
+            if self.project_file(tip, script)?.is_some_and(|(_, body)| calls_build(&body)) {
                 return Ok(true);
             }
         }
@@ -927,17 +930,19 @@ impl Work {
         Ok(false)
     }
 
-    /// Текст файла `path` в общей ветке; `None` — его там нет. Ошибка — задача его меняет.
-    pub fn shared_file(&self, tips: &Tips, path: &str) -> Result<Result<Option<String>, ()>> {
-        let blob = |commit: &str| -> Result<Option<String>> {
-            let out = self.git(&self.project, &["ls-tree", commit, "--", path])?;
-            Ok(out.split_whitespace().nth(2).map(str::to_owned))
-        };
-        let shared = blob(&tips.into)?;
-        if blob(&tips.task)? != shared {
-            return Ok(Err(()));
+    /// Текст действующего файла из папки проекта в общей ветке; `None` — его там нет. Ошибка —
+    /// задача его меняет, под любым из имён папки: новый файл заслонил бы старый, а лишний не нужен.
+    pub fn shared_file(&self, tips: &Tips, file: &str) -> Result<Result<Option<String>, ()>> {
+        for path in dotdir::names(file) {
+            let blob = |commit: &str| -> Result<Option<String>> {
+                let out = self.git(&self.project, &["ls-tree", commit, "--", &path])?;
+                Ok(out.split_whitespace().nth(2).map(str::to_owned))
+            };
+            if blob(&tips.task)? != blob(&tips.into)? {
+                return Ok(Err(()));
+            }
         }
-        Ok(Ok(shared.map(|id| self.git(&self.project, &["cat-file", "blob", &id])).transpose()?))
+        Ok(Ok(self.project_file(&tips.into, file)?.map(|(_, text)| text)))
     }
 
     /// Двигает общую ветку на работу задачи. `false` — её сдвинул кто-то другой: проверить заново.
@@ -1160,6 +1165,16 @@ impl Work {
         let listed = self.git(&self.project, &["ls-tree", commit, "--", file])?;
         let blob = listed.split_whitespace().nth(2);
         blob.map(|id| self.git(&self.project, &["cat-file", "blob", id])).transpose()
+    }
+
+    /// Действующий файл из папки проекта, каким он был в коммите: путь и текст. `file` — путь в `.bdvr/`.
+    pub fn project_file(&self, commit: &str, file: &str) -> Result<Option<(String, String)>> {
+        for path in dotdir::names(file) {
+            if let Some(text) = self.find(commit, &path)? {
+                return Ok(Some((path, text)));
+            }
+        }
+        Ok(None)
     }
 
     /// Раскладывает коммит в отдельную папку без ветки. Папку, которая осталась от прерванного

@@ -184,7 +184,7 @@ const OPT: Options = Options {
     cap_bug_tokens: 3_000_000,
     min_free: 5_000_000_000,
     fresh_above: None,
-    patience: Patience { launches: 3, fixes: 3, silence: 60 },
+    patience: Patience { launches: 3, fixes: 3, silence: 60, stronger: true },
     stay: false,
 };
 
@@ -914,7 +914,7 @@ fn a_stronger_model_takes_over_after_the_same_error_twice() {
     assert_eq!(w.renewed, [("s0".to_owned(), Words::Fix(flaw.clone()), None)]);
     assert_eq!(w.raised, [Raise { level: Level::Hard, from: "s0".into(), tried: vec![flaw] }]);
     assert_eq!(w.retired, ["s0", "r0"], "прежняя закрыта до новой");
-    assert_eq!(told(&w, "исправления не помогли: новая сессия r0 на opus вместо s0"), 1, "{:?}", w.said);
+    assert_eq!(told(&w, "sonnet не справился, дальше opus: новая сессия r0 вместо s0"), 1, "{:?}", w.said);
     assert!(q.raised.is_empty(), "сделанной подъём не нужен");
 }
 

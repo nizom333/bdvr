@@ -784,6 +784,9 @@ pub(crate) fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<
             println!("  {}", plain(&line));
         }
     }
+    for (model, sum) in by_own_model(runs.iter()) {
+        println!("на {}: {}", plain(&model), words::amount(&sum.spend));
+    }
     let looks: Vec<_> = runs.iter().filter(|r| r.review()).collect();
     if !looks.is_empty() {
         let all: Sum = looks.iter().copied().collect();
@@ -798,6 +801,22 @@ pub(crate) fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<
         }
     }
     Ok(())
+}
+
+/// Расход задачи по моделям, когда её делали разными: после подъёма у каждой своя цена.
+fn by_own_model<'a>(runs: impl Iterator<Item = &'a Run> + Clone) -> Vec<(String, Sum)> {
+    let working: HashSet<&str> =
+        runs.clone().filter(|r| !r.side() && !r.total.model.is_empty()).map(|r| r.total.model.as_str()).collect();
+    if working.len() < 2 {
+        return Vec::new();
+    }
+    let mut models: Vec<&str> = Vec::new();
+    for r in runs.clone() {
+        if !r.total.model.is_empty() && !models.contains(&r.total.model.as_str()) {
+            models.push(&r.total.model);
+        }
+    }
+    models.into_iter().map(|m| (m.to_owned(), runs.clone().filter(|r| r.total.model == m).collect())).collect()
 }
 
 /// Задачу ещё делают. Сессию забытой очереди никто не закрыл, но и ждать её нечего.
@@ -849,6 +868,9 @@ pub(crate) fn show_spend(
             all => all,
         };
         rows.push(words::row(name, took, going, &sum, &model));
+        for (model, part) in by_own_model(own()) {
+            rows.push(words::row("  из них", crate::app::commands::took(&part, false), false, &part, &plain(&model)));
+        }
     }
     let all: Sum = runs.iter().collect();
     println!("{}", words::table_head());

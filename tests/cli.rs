@@ -377,10 +377,16 @@ fn a_stronger_model_goes_on_where_the_former_one_failed() {
     s.file("project/.bdv/check", check);
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
+    s.file("named", "");
     let out = s.run(&["run", "--group", "rel"]);
     let said = text(&out);
     assert_eq!(out.status.code(), Some(0), "{said}");
-    assert!(said.contains("исправления не помогли: новая сессия rshop-1 на sonnet вместо sshop-1"), "{said}");
+    assert!(said.contains("haiku не справился, дальше sonnet: новая сессия rshop-1 вместо sshop-1"), "{said}");
+    let spend = text(&s.run(&["spend", "shop-1"]));
+    assert!(spend.contains("сессия sshop-1") && spend.contains("сессия rshop-1"), "{spend}");
+    assert!(spend.contains("на claude-haiku") && spend.contains("на claude-sonnet"), "{spend}");
+    let table = text(&s.run(&["spend"]));
+    assert_eq!(table.matches("из них").count(), 2, "{table}");
     let calls = s.calls();
     let flag = |n: usize, name: &str| calls[n].iter().skip_while(|a| *a != name).nth(1).cloned().unwrap();
     let with = |n| (flag(n, "--model"), flag(n, "--effort"));
@@ -391,6 +397,21 @@ fn a_stronger_model_goes_on_where_the_former_one_failed() {
         assert!(raised.contains(part), "{part}: {raised}");
     }
     assert!(fs::read_to_string(s.root.join("stops")).unwrap().lines().any(|l| l == "sshop-1"));
+}
+
+#[test]
+fn status_says_that_the_stronger_model_took_over() {
+    let s = Stand::new("raised_status");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:simple"]}]"#,
+    );
+    s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    s.run(&["run", "--group", "rel"]);
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("haiku не справился, дальше sonnet"), "{status}");
 }
 
 #[test]

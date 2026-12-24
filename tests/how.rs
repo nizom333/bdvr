@@ -47,16 +47,17 @@ fn a_flag_beats_the_file_and_the_file_beats_the_default() {
 
 #[test]
 fn tries_and_time_limits_come_from_the_files_and_resume_reads_them_again() {
-    let set = r#"{"queue":{"launches":5,"fixes":0,"silence":90},
+    let set = r#"{"queue":{"launches":5,"fixes":0,"silence":90,"stronger":false},
         "checks":{"task_minutes":45,"final_minutes":200,"accept_minutes":9}}"#;
     let mut how = How::new(flags(&[]), file(set));
-    let asked = Patience { launches: 5, fixes: 0, silence: 90 };
+    let asked = Patience { launches: 5, fixes: 0, silence: 90, stronger: false };
     let limits = Checks { task_minutes: 45, final_minutes: 200, accept_minutes: 9 };
     assert_eq!((how.patience, how.checks), (asked, limits));
     assert_eq!(how.revise(None, &file(set)), Vec::<String>::new());
     let said = how.revise(None, &[]);
     assert_eq!((how.patience, how.checks), (Patience::default(), Checks::default()));
-    assert_eq!(said.len(), 6, "{said:?}");
+    assert_eq!(said.len(), 7, "{said:?}");
+    assert!(said.contains(&"настройка queue.stronger: было нет, стало да".to_owned()), "{said:?}");
     assert!(said.contains(&"настройка checks.task_minutes: было 45, стало 20".to_owned()), "{said:?}");
 
     // Доска, записанная до этих настроек.

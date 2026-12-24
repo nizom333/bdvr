@@ -817,7 +817,7 @@ fn session_that_cannot_be_woken_is_replaced() {
 
 #[test]
 fn the_person_sets_how_many_times_to_try() {
-    let few = Patience { launches: 1, fixes: 0, silence: 10 };
+    let few = Patience { launches: 1, fixes: 0, silence: 10, stronger: true };
     let mut q = Queue::new(Target::Group("rel".into()), t(0));
     q.launches.insert("a".into(), 1);
     let mut e = Engine::new(q);
@@ -1707,6 +1707,8 @@ fn the_person_is_called_at_once_when_no_stronger_model_may_help() {
     assert_eq!(run("sonnet", std::slice::from_ref(&killed), |v| v), stopped(killed, false), "ошибка не для агента");
     let none: fn(View) -> View = |v| View { patience: Patience { fixes: 0, ..Patience::default() }, ..v };
     assert_eq!(run("sonnet", &same[..1], none), stopped(same[0].clone(), false), "исправлений не просили");
+    let off: fn(View) -> View = |v| View { patience: Patience { stronger: false, ..Patience::default() }, ..v };
+    assert_eq!(run("sonnet", &same, off), repeated, "подъём выключен");
 }
 
 #[test]

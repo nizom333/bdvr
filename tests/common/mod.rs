@@ -307,8 +307,13 @@ if [ "$first" != "$last" ]; then
   said=$(printf '%s' "$last" | sed 's/\\/\\\\/g;s/"/\\"/g' | awk '{printf "%s\\n", $0}')
   printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"$now\",\"message\":{\"content\":\"$said\"}}" > "$p/$sid-full.jsonl"
 fi
+# Журнал называет модель запуска — только там, где тесту важно, кто работал.
+model=haiku; want=; for a; do
+  if [ "$want" ]; then [ -e "$STAND/named" ] && model=$a; break; fi
+  [ "$a" = --model ] && want=1
+done
 cat >> "$p/$sid-full.jsonl" <<END
-{"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30$advised}}}
+{"type":"assistant","timestamp":"$now","message":{"id":"m","model":"claude-$model-5-5","content":[{"type":"tool_use","id":"c","name":"Bash","input":{}}],"usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":30$advised}}}
 {"type":"assistant","timestamp":"$now","message":{"id":"m","content":[{"type":"text","text":"Сделал\\u001b[2J $id$ready"}]}}
 END
 if [ -s "$STAND/slow" ] || [ ! -e "$STAND/slow" ]; then :; else

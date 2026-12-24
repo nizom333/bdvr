@@ -2334,6 +2334,9 @@ fn explained(shot: &Shot, forest: &Forest, is: &Issue, width: usize) -> Vec<Line
         rest.extend(said(&facts(shot, id, handed).join(" · ")).into_iter().map(Line::dim));
         rest.extend(shot.journal(id).filter(|j| !j.calls().is_empty()).map(|j| calls(j, width)));
     }
+    if let Some(level) = shot.queue.as_ref().and_then(|q| q.raised(id)) {
+        rest.extend(said(&words::gave_up(level)).into_iter().map(|l| l.fg(WARN)));
+    }
     if let Some(big) = words::sizing(is) {
         rest.extend(said(&capital(&big)).into_iter().map(|l| l.fg(WARN)));
     }

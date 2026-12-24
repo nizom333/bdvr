@@ -436,6 +436,13 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "queue.stronger",
+        section: Section::Queue,
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        only_stronger: true,
+    },
+    Entry {
         key: "queue.silence",
         section: Section::Queue,
         kind: Kind::Int { min: 10, max: u32::MAX },
@@ -917,9 +924,10 @@ impl Entry {
     /// Чем больше, тем строже; `None` — не сравнить.
     fn strength(&self, value: &Value) -> Option<usize> {
         match (self.kind, value) {
-            // У этих двух строже «нет»: проект может только вернуть ожидание человека.
+            // У этих строже «нет»: проект может только вернуть ожидание человека.
             (_, Value::Bool(b)) => {
-                Some((*b != matches!(self.key, "queue.accept_changes" | "queue.land_groups")).into())
+                let off = matches!(self.key, "queue.accept_changes" | "queue.land_groups" | "queue.stronger");
+                Some((*b != off).into())
             }
             (Kind::Percent, Value::Int(n)) => usize::try_from(*n).ok().map(|n| usize::MAX - n),
             (_, Value::Int(n)) if self.key == "queue.cap_tokens_bug" => {

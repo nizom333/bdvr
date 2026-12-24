@@ -212,6 +212,9 @@ pub(crate) fn reviews<'a>(board: &Board, runs: impl IntoIterator<Item = &'a Run>
 pub(crate) fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String>, asks: &HashMap<String, String>) {
     for p in &q.parked {
         println!("{}: {}", p.issue, plain(&words::parked(p)));
+        if let Some(level) = q.raised(&p.issue) {
+            println!("  {}", words::gave_up(level));
+        }
         if let Some(asked) = asks.get(&p.issue) {
             println!("  {asked}");
         }
@@ -219,7 +222,8 @@ pub(crate) fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String
     for j in &q.jobs {
         let state = if j.stopped { "остановлена" } else { "в работе" };
         let more = live.get(&j.issue).map(|l| format!(" · {l}")).unwrap_or_default();
-        println!("{}: {state}, сессия {}{more}", j.issue, j.session.as_deref().unwrap_or("—"));
+        let raised = q.raised(&j.issue).map(|l| format!(" · {}", words::gave_up(l))).unwrap_or_default();
+        println!("{}: {state}, сессия {}{raised}{more}", j.issue, j.session.as_deref().unwrap_or("—"));
     }
     if !q.done.is_empty() {
         println!("сделано: {}", q.done.join(", "));

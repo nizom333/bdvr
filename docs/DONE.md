@@ -228,6 +228,7 @@
   По документации каждая параллельная сессия тратит лимит как отдельная (<https://code.claude.com/docs/en/agent-view>).
 - [x] **Своя команда уведомлений** (bdvr-4kp.4, 24.12.2026): `queue.call_command` из личного файла запускает программу с заголовком и текстом уведомления (`src/app/queue.rs`, пример для Telegram — `docs/waits.md`). Проверено `tests/cli.rs`, `the_persons_own_command_gets_the_call_and_its_output_is_shown_nowhere`, и `tests/settings.rs`, `tests/how.rs`; настоящая отправка в Telegram не проверена.
 - [x] Не справилась модель — один раз берёт модель сильнее (bdvr-am6, `src/engine.rs`, `src/rate.rs`, `src/driver.rs`, `src/app/queue.rs`): после последнего исправления или одинаковой ошибки подряд новая сессия на следующей модели, потом человек.
+- [x] Подъём на модель сильнее: ключ `queue.stronger`, слова в ленте, `status` и карточке, расход по моделям в `spend` (bdvr-onz.1, `src/settings.rs`, `src/engine.rs`, `src/app/`, `src/screen.rs`; тесты `engine`, `how`, `settings`, `screen`, `cli`).
   Проверено `tests/engine.rs` (решения, `stop` и `resume`, лимит), `tests/driver.rs`, `tests/journal.rs` и `tests/cli.rs` (`a_stronger_model_*`) настоящей программой; Claude в них поддельный.
 
 ## 3. Шаги делает supervisor

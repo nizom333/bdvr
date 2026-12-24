@@ -171,6 +171,7 @@ fn patience(layers: &[Layer]) -> Patience {
         launches: number("queue.launches", usual.launches),
         fixes: number("queue.fixes", usual.fixes),
         silence: number("queue.silence", usual.silence),
+        stronger: value("queue.stronger", layers).on(),
     }
 }
 
@@ -265,7 +266,7 @@ impl How {
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
     /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
-    /// `queue.fixes`, `queue.silence` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
+    /// `queue.fixes`, `queue.silence`, `queue.stronger` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
     /// не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         // Флага у команды нет: берётся нынешняя.
@@ -333,6 +334,9 @@ impl How {
             if was != now {
                 said.push(words::changed(key, &Value::Int(was), &Value::Int(now)));
             }
+        }
+        if was.stronger != now.stronger {
+            said.push(words::changed("queue.stronger", &Value::Bool(was.stronger), &Value::Bool(now.stronger)));
         }
         let now = Session::of(files);
         let was = std::mem::replace(&mut self.session, now.clone());

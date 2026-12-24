@@ -17,7 +17,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes silence log_days account";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes stronger silence log_days account";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -87,6 +87,16 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     assert!(parse("review.effort", "model").is_err() && parse("review.budget", "0").is_err());
     assert!(parse("review.fixes_effort", "model").is_err() && parse("review.fixes_effort", "xhigh").is_ok());
     assert!(parse("review.small_budget", "0").is_err() && parse("review.medium_budget", "0").is_err());
+}
+
+#[test]
+fn a_project_file_can_only_turn_the_stronger_model_off() {
+    let set = |origin, on: bool| layer(origin, &format!(r#"{{"queue":{{"stronger":{on}}}}}"#));
+    assert_eq!(value("queue.stronger", &[]), (Value::Bool(true), Origin::Default));
+    let off = [set(Origin::Project, false)];
+    assert_eq!(value("queue.stronger", &off), (Value::Bool(false), Origin::Project));
+    let on = [set(Origin::Person, false), set(Origin::Project, true)];
+    assert_eq!(value("queue.stronger", &on), (Value::Bool(false), Origin::Person));
 }
 
 #[test]

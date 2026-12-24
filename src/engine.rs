@@ -22,7 +22,7 @@ pub const LAUNCH_GRACE: SignedDuration = SignedDuration::from_secs(20);
 pub const CLOSED_HOLD: SignedDuration = SignedDuration::from_mins(10);
 
 /// Сколько раз пробовать задачу и сколько ждать молчащую сессию: настройки `queue.launches`,
-/// `queue.fixes` и `queue.silence`, умолчания — константы ниже.
+/// `queue.fixes`, `queue.silence` и `queue.stronger`, умолчания — константы ниже.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Patience {
@@ -30,11 +30,13 @@ pub struct Patience {
     pub fixes: u32,
     /// В минутах.
     pub silence: u32,
+    /// Брать ли после неудачных исправлений модель сильнее.
+    pub stronger: bool,
 }
 
 impl Default for Patience {
     fn default() -> Self {
-        Self { launches: MAX_LAUNCHES, fixes: MAX_FIXES, silence: SILENCE_MINUTES }
+        Self { launches: MAX_LAUNCHES, fixes: MAX_FIXES, silence: SILENCE_MINUTES, stronger: true }
     }
 }
 
@@ -1327,6 +1329,7 @@ impl Engine {
     fn stronger(&self, job: &Job, flaw: &Flaw, v: &View) -> Option<(rate::Level, String)> {
         // Без единого исправления (`queue.fixes = 0`) человек просил звать его сразу.
         let may = flaw.for_agent()
+            && v.patience.stronger
             && v.patience.fixes > 0
             && !self.queue.raised.contains_key(&job.issue)
             && self.beyond(&job.issue, job.session.as_deref(), v).is_none();

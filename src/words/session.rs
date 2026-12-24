@@ -1,5 +1,6 @@
 use crate::engine::Words;
 use crate::finish::Flaw;
+use crate::rate::{self, Level};
 use crate::study::Cause;
 
 use super::*;
@@ -105,9 +106,14 @@ pub fn renewed(new: &str, old: &str, context: u64) -> String {
     format!("новая сессия {new} вместо продолжения {old}: контекст {} тыс.", context / 1000)
 }
 
+/// Что сказать о подъёме на `level`: лента, `status` и экран говорят одними словами.
+pub fn gave_up(level: Level) -> String {
+    format!("{} не справился, дальше {}", rate::weaker(level), level.model())
+}
+
 /// Лента: прежняя модель не справилась, работу продолжит модель сильнее.
-pub fn raised(new: &str, old: &str, model: &str) -> String {
-    format!("исправления не помогли: новая сессия {new} на {model} вместо {old}")
+pub fn raised(new: &str, old: &str, level: Level) -> String {
+    format!("{}: новая сессия {new} вместо {old}", gave_up(level))
 }
 
 /// Сколько знаков прежней ошибки видит модель сильнее: последнюю она получает целиком.

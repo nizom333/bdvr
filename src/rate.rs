@@ -117,6 +117,11 @@ pub fn stronger(model: &str) -> Option<Level> {
     Level::ALL.get(at + 1).copied()
 }
 
+/// Модель, с которой подняли на `level`: [`stronger`] поднимает ровно на ступень.
+pub fn weaker(level: Level) -> &'static str {
+    Level::ALL[(level as usize).saturating_sub(1)].model()
+}
+
 /// Запись доски: задачу запускали рискованной; метку агент мог потом снять.
 pub fn risk_note(issue: &str) -> String {
     format!("risk {issue}")

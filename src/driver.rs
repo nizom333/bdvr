@@ -815,7 +815,7 @@ impl Eyes {
                         |world: &mut _| World::renew(world, &is, &session, &words, flaw.as_ref(), raised.as_ref());
                     let answer = self.launch(world, &is, start);
                     let said = |new: &str| match raised.as_ref().filter(|r| r.from == session) {
-                        Some(r) => words::raised(new, &session, r.level.model()),
+                        Some(r) => words::raised(new, &session, r.level),
                         None => words::renewed(new, &session, context),
                     };
                     self.settle(engine, world, &issue, said, answer)?;

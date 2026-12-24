@@ -241,6 +241,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.fixes" => {
             "сколько раз агент исправляет не прошедшее проверку; потом один раз модель сильнее, за ней — вы, 0–10"
         }
+        "queue.stronger" => "после неудачных исправлений взять модель сильнее; проект: только выключить",
         "queue.silence" => "занятая сессия молчит столько минут — её место отдают другой задаче, от 10",
         "checks.task_minutes" => "срок проверки задачи .bdvr/check, минуты; он же у bdvr revert",
         "checks.final_minutes" => "срок полного прогона .bdvr/final, минуты",
@@ -340,6 +341,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "git.release" => "Ветка выпусков",
         "queue.launches" => "Запусков задачи",
         "queue.fixes" => "Исправлений задачи",
+        "queue.stronger" => "Модель сильнее",
         "queue.log_days" => "Хранить журналы, дней",
         "queue.silence" => "Тишина сессии, мин",
         "checks.task_minutes" => "Срок проверки, мин",

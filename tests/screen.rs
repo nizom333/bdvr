@@ -3,7 +3,7 @@
 use bdvr::board::{Delay, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::digest::{Past, Read};
-use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
+use bdvr::engine::{Job, Parked, Pause, Queue, Raise, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
 use bdvr::journal::{Journal, Paid, Spend};
@@ -166,6 +166,15 @@ fn queue_of(all: usize, done: usize) -> Shot {
         queue: Some(q),
         ..Shot::default()
     }
+}
+
+#[test]
+fn the_card_says_that_the_stronger_model_took_over() {
+    let mut shot = shot();
+    let raise = Raise { level: Level::Hard, from: "sa".into(), tried: vec![] };
+    shot.queue.as_mut().unwrap().raised.insert("a".into(), raise);
+    let card = card(&shot, "a");
+    assert!(card.contains("sonnet не справился, дальше opus"), "{card}");
 }
 
 #[test]

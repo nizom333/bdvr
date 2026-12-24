@@ -407,8 +407,16 @@ impl Work {
             Watch { builds, own, links, scripts: Vec::new(), included: Vec::new(), unread: BTreeSet::new() };
         // Под всеми именами: настройки и файл сборки читаются и через ссылку.
         let named: Vec<(Vec<String>, &str)> =
-            files.iter().filter(|f| f.mode != "120000").map(|f| (watch.names(&f.path).0, f.id.as_str())).collect();
+            files.iter().filter(|f| f.is_plain()).map(|f| (watch.names(&f.path).0, f.id.as_str())).collect();
         (watch.scripts, watch.unread) = self.scripts(prefix, &named)?;
+        // Хуки скилла из подмодуля прочесть нечем, лежит он там сам или за ссылкой.
+        for module in files.iter().filter(|f| f.mode == "160000") {
+            let inside = watch.links.iter().filter(|l| l.to.as_ref().is_some_and(|to| under(to, &fold(&module.path))));
+            let names = watch.names(&module.path).0.into_iter().chain(inside.map(|l| l.path.clone()));
+            let holds = |n: &String| among_skills(n) || n.rsplit('/').next() == Some(".claude");
+            let unread: Vec<String> = names.filter(holds).map(|n| words::commands_unread(&n)).collect();
+            watch.unread.extend(unread);
+        }
         for link in watch.links.iter().filter(|link| link.to.is_none()) {
             if watch.scripts.iter().any(|script| under(script, &link.path)) {
                 watch.unread.insert(words::script_outside(&link.path));
@@ -420,13 +428,13 @@ impl Work {
         Ok(watch)
     }
 
-    /// Файлы и ссылки коммита. Подмодуля здесь нет: это номер коммита, читать у него нечего.
+    /// Всё, что лежит в коммите. У подмодуля (режим 160000) читать нечего: это номер коммита.
     fn files(&self, tip: &str) -> Result<Vec<File>> {
         let list = self.git(&self.project, &["ls-tree", "-r", "-z", "--full-tree", tip])?;
         let file = |entry: &str| {
             let (head, path) = entry.split_once('\t')?;
             let mut head = head.split(' ');
-            let (mode, "blob", id) = (head.next()?, head.next()?, head.next()?) else { return None };
+            let (mode, id) = (head.next()?, head.nth(1)?);
             Some(File { mode: mode.to_owned(), id: id.to_owned(), path: path.to_owned() })
         };
         Ok(list.split('\0').filter_map(file).collect())
@@ -556,7 +564,7 @@ impl Work {
         let wanted: BTreeSet<String> = watch.names(path).0.iter().filter_map(|name| skill_md(name)).collect();
         for tip in [&tips.into, &tips.task] {
             let mut found = BTreeSet::new();
-            for file in self.files(tip)?.iter().filter(|f| f.mode != "120000") {
+            for file in self.files(tip)?.iter().filter(|f| f.is_plain()) {
                 let owns: Vec<String> = watch.names(&file.path).0.into_iter().filter(|n| wanted.contains(n)).collect();
                 if (file.path == path || !owns.is_empty()) && runs_by_itself(&self.blob(&file.id)?) {
                     return Ok(true);
@@ -1537,6 +1545,13 @@ struct File {
     mode: String,
     id: String,
     path: String,
+}
+
+impl File {
+    /// Обычный файл: не ссылка и не подмодуль.
+    fn is_plain(&self) -> bool {
+        self.mode.starts_with("100")
+    }
 }
 
 struct Link {

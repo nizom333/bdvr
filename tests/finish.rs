@@ -1671,8 +1671,18 @@ fn a_submodule_among_skills_stops_only_the_task_that_changes_it() {
     paths.iter().for_each(|path| submodule(&p.main(), path, '1'));
     git(&p.main(), &["commit", "-qm", "подмодули"]);
     git(&p.main(), &["checkout", "-q", "main"]);
+    // Ссылка на скилл внутри подмодуля.
+    link(&p, &[(".claude/skills/linked", "../../vendored/skill")]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    submodule(&p.main(), "vendored", '1');
+    git(&p.main(), &["commit", "-qm", "подмодуль под ссылкой"]);
+    git(&p.main(), &["checkout", "-q", "main"]);
     p.task(&[("a.txt", "2\n")]);
     assert_eq!(p.finish(), Ok(()));
+    // Хуки из подмодуля прочесть нечем: об этом говорится.
+    let said: Vec<String> = p.said.borrow().iter().filter(|line| line.contains("сторож")).cloned().collect();
+    let unread = [".claude/agents/x", ".claude/skills/bdvr-implement", ".claude/skills/foo", ".claude/skills/linked"];
+    assert_eq!(said, unread.map(words::commands_unread));
 
     let p = Project::new();
     let at = p.task(&[("a.txt", "2\n")]);

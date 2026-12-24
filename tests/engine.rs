@@ -2152,6 +2152,9 @@ fn handed_over_tasks_do_not_pile_up() {
         assert_eq!(step(&mut e, &v), Decision::Check { issue: id.into(), agreed: vec![], hold: false });
     }
     assert_eq!(step(&mut e, &v), Decision::Wait, "три открытые сессии — предел памяти");
+    v.former.insert("d".into(), ("qd".into(), t(0)));
+    v.pulses.insert("qd".into(), ready(t(1)));
+    assert_eq!(step(&mut e, &v), Decision::Wait, "и для работы, сданной прежней очереди");
 }
 
 #[test]

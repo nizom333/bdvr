@@ -13,6 +13,10 @@ use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Срок ловит зависание, а не медленную машину: без нагрузки ждут секунды, а при нагрузке 273 на 8 ядрах
+/// не хватило двух минут [bdvr-koz.6, 24.12.2026].
+pub const HANG: Duration = Duration::from_secs(600);
+
 /// Папка теста со своим домом, проектом и программами bd и claude в PATH.
 pub struct Stand {
     pub root: PathBuf,
@@ -424,8 +428,7 @@ impl Stand {
             if said.contains(what) {
                 return;
             }
-            // Срок ловит зависание, а не медленную машину: без нагрузки ждут секунды.
-            assert!(since.elapsed() < Duration::from_secs(120), "не дождались {what:?}: {said}");
+            assert!(since.elapsed() < HANG, "не дождались {what:?}: {said}");
             thread::sleep(Duration::from_millis(200));
         }
     }

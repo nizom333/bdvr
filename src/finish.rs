@@ -406,7 +406,8 @@ impl Finish {
         self.gate.saw(&work.tips(&self.issue)?.task);
         let (tips, both) = settled?;
         let overlap = self.overlap(work, &tips, &both, out)?;
-        let (cut, accepted) = self.unagreed(work, &tips)?;
+        let (cut, accepted, unread) = self.unagreed(work, &tips)?;
+        unread.iter().for_each(|line| out.say(line));
         if !cut.is_empty() {
             let (tests, free): (Vec<_>, Vec<_>) = cut.into_iter().unzip();
             return Err(Flaw::TestsCut { tests, free: free.iter().all(|f| *f) });
@@ -641,7 +642,8 @@ impl Finish {
 
     /// Урезанные тесты и изменённые настройки, на которые человек ещё не согласился: ждущие его и
     /// принятые очередью.
-    fn unagreed(&self, work: &Work, tips: &Tips) -> Result<(Vec<Held>, Vec<String>)> {
+    #[allow(clippy::type_complexity)]
+    fn unagreed(&self, work: &Work, tips: &Tips) -> Result<(Vec<Held>, Vec<String>, BTreeSet<String>)> {
         // Строка о настройках не меняется от правки к правке, поэтому рядом записано, какое
         // содержимое показано человеку, которое по счёту согласие на строку к нему относится и
         // получено ли оно. Не прочиталось — спросить заново.
@@ -649,7 +651,8 @@ impl Finish {
             fs::read(self.shown()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut known = self.agreed.clone();
         let (mut left, mut accepted) = (Vec::new(), Vec::new());
-        for Cut { line, settings, free } in work.cut_tests(tips)? {
+        let (cut, unread) = work.cut_tests(tips)?;
+        for Cut { line, settings, free } in cut {
             let take = self.accept_changes && free;
             if let Some(path) = settings {
                 let now = work.entry(&tips.task, &path)?;
@@ -680,7 +683,7 @@ impl Finish {
             let body = serde_json::to_vec(&shown).context("не записать показанные настройки")?;
             fs::write(self.shown(), body).context("не записать показанные настройки")?;
         }
-        Ok((left, accepted))
+        Ok((left, accepted, unread))
     }
 
     /// Имена переменных — от bdv: их знают уже написанные проверки.

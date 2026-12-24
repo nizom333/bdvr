@@ -304,6 +304,8 @@
   Проверено тестами `a_project_names_its_own_guarded_paths`, `the_list_of_guarded_paths_is_read_from_the_shared_branch`, `changing_what_a_guarded_link_points_to_is_noticed`.
 - [x] Обходы сторожа закрыты (bdvr-y69): `hooks:` во frontmatter агентов, команд и скиллов, скрипты хуков из `.claude/settings.json`, файлы из `include` и `import` сборки, `.envrc` и `.vscode/tasks.json`.
   Проверено тестами `agents_commands_and_skills_that_declare_hooks_need_a_persons_word`, `scripts_of_the_hooks_in_settings_need_a_persons_word`, `files_included_by_the_build_files_need_a_persons_word`, `files_of_editors_and_shells_that_run_commands_need_a_persons_word`.
+- [x] Сторож видит скрипты хуков из frontmatter, `statusLine` и `apiKeyHelper`, модули `mod` у `just` (bdvr-vho, `src/work.rs`); то, чего прочесть не смог, называет в ленте.
+  Проверено `tests/finish.rs`; с настоящим Claude Code не запускали.
 - [x] В ленте у влитой задачи — коммит, с которого она началась, и коммит слияния: строка `влита в <ветка>: <начало>..<итог>`, `git log <начало>..<итог>` даёт коммиты задачи.
   Проверено тестом `merge_line_names_the_range_the_work_brought_in_once`: сверка с `git rev-parse`, повтор после обрыва строку не пишет.
 - [x] Слишком большая задача видна без модели: больше шести строк `- [ ]` в описании — пометка в `next`, `run --dry-run`, в карточке на экране и одна строка в ленте при запуске; после работы строка «сделана» называет контекст выше 100 тыс. или сжатие.

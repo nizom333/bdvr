@@ -1217,6 +1217,21 @@ pub fn hook_changed(path: &str) -> String {
     format!("{path}: хук или сервер выполняет команды на вашем компьютере")
 }
 
+/// Команда сама запускается, а какой скрипт она зовёт, по ней не видно.
+pub fn script_unread(file: &str, word: &str) -> String {
+    format!(
+        "{file}: не понять, какой скрипт запускает «{word}», — его правку сторож не заметит, впишите его в .bdv/guard"
+    )
+}
+
+pub fn commands_unread(file: &str) -> String {
+    format!("{file}: команды из него прочесть не вышло — правку их скриптов сторож не заметит, впишите их в .bdv/guard")
+}
+
+pub fn script_outside(path: &str) -> String {
+    format!("{path}: ссылка ведёт из проекта или никуда — правку этого скрипта сторож не увидит")
+}
+
 pub fn flow_skill_changed(path: &str) -> String {
     format!("{path}: по этому скиллу работают следующие сессии очереди")
 }

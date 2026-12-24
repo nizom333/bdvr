@@ -68,6 +68,8 @@ pub struct Shares {
     pub tasks: usize,
     /// Медиана доли назначения по задачам, в тысячных; без задач пусто.
     pub permille: BTreeMap<Purpose, u64>,
+    /// Медиана доли запросов с одним вызовом по задачам, в тысячных; `None` — таких задач нет.
+    pub alone: Option<u64>,
 }
 
 /// Почему очередь вернула работу; порядок — порядок строк сводки.
@@ -174,6 +176,8 @@ struct Task {
     tokens: u64,
     /// Доли назначений в тысячных; `None` — не все сессии разобраны.
     purposes: Option<BTreeMap<Purpose, u64>>,
+    /// Доля запросов с одним вызовом среди запросов с вызовами, в тысячных; `None` — не все сессии разобраны.
+    alone: Option<u64>,
     /// Первый запуск задачи (без сессий-помощников).
     started: Timestamp,
     /// Последнее слияние.
@@ -352,7 +356,14 @@ pub fn by_purpose(board: &Board) -> Result<Vec<Shares>> {
             let of = own.iter().map(|t| t.get(purpose).copied().unwrap_or_default()).collect();
             permille.insert(*purpose, Spread::of(of).map_or(0, |s| s.median));
         }
-        all.push(Shares { group, tasks: own.len(), permille });
+        let alone: Vec<u64> = tasks
+            .iter()
+            .filter(|t| level.is_none_or(|l| t.level == l))
+            .filter(|t| t.purposes.is_some())
+            .filter_map(|t| t.alone)
+            .collect();
+        let alone = Spread::of(alone).map(|s| s.median);
+        all.push(Shares { group, tasks: own.len(), permille, alone });
     }
     Ok(all)
 }
@@ -450,6 +461,7 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event], flaky: &BTre
     let mut reasons: BTreeSet<Reason> = own().filter_map(|e| reason(&e.text, flaky)).collect();
     let mut purposes: BTreeMap<Purpose, u64> = BTreeMap::new();
     let mut studied = true;
+    let (mut with_calls, mut alone) = (0u64, 0u64);
     for r in &spent {
         let study = &r.total.study;
         all += r.total.spend;
@@ -462,6 +474,9 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event], flaky: &BTre
             *purposes.entry(*purpose).or_default() += p.tokens;
         }
         studied &= r.side() || r.total.spend.tokens() == 0 || !study.purposes.is_empty();
+        if !r.side() {
+            (with_calls, alone) = (with_calls + u64::from(study.with_calls), alone + u64::from(study.alone));
+        }
         // Напоминание про READY — тоже возврат, но лентой о нём не говорят.
         if study.turns.iter().any(|t| t.cause == Cause::NoReady) {
             reasons.insert(Reason::NoReady);
@@ -476,9 +491,11 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event], flaky: &BTre
             .map(|p| (*p, (purposes.get(p).copied().unwrap_or_default() * 1000 + sum / 2) / sum))
             .collect()
     });
+    let alone = (studied && with_calls > 0).then(|| (alone * 1000 + with_calls / 2) / with_calls);
     Ok(Some(Task {
         merged,
         purposes,
+        alone,
         level: board.note::<Option<Level>>(&rate::level_note(issue))?.flatten(),
         issue: issue.to_owned(),
         model: spent

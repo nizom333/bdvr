@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Read as _, Seek as _};
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -60,7 +60,7 @@ use bdvr::words;
 use bdvr::words::{Project, Standing};
 use bdvr::work::{self, Work};
 use bdvr::{accept, check, dock};
-use bdvr::{group, stop, summary};
+use bdvr::{group, seen, stop, summary};
 use jiff::civil::Time;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
@@ -81,6 +81,15 @@ pub(crate) fn shorten(limit: usize) -> ExitCode {
     let input = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
     if let Some(reply) = output::hook(&input, limit) {
         println!("{reply}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Ничего не напечатано — Claude Code отдаёт сессии сам ответ инструмента.
+pub(crate) fn note_reread(board: &Path) -> ExitCode {
+    let said = std::io::read_to_string(std::io::stdin()).ok().and_then(|input| seen::hook(board, &input));
+    if let Some(said) = said {
+        let _ = writeln!(std::io::stdout(), "{said}");
     }
     ExitCode::SUCCESS
 }

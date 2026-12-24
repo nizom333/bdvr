@@ -2521,3 +2521,20 @@ fn a_task_opened_again_after_the_end_is_launched_with_a_new_count() {
     assert_eq!(step(&mut e, &view(&open, t(102), 1)), launch("a"), "{:?}", e.queue());
     assert!(e.queue().fixes.is_empty());
 }
+
+#[test]
+fn only_files_to_change_keep_tasks_apart() {
+    // Общий файл «прочитать» не мешает, общий «менять» — мешает; список может идти вложенными строками.
+    let f = looking(
+        "Change: `src/a.rs`\n- Read: `src/x.rs`",
+        "Change:\n  - `src/b.rs`\n- Read: `src/x.rs`, `src/a.rs`",
+        "Менять: `new:src/b.rs`\n- Example: `src/a.rs`",
+    );
+    let mut e = engine();
+    assert_eq!(fill(&mut e, &view(&f, t(1), 3)), ["a", "b"]);
+    let held = e.clashes(&view(&f, t(2), 3));
+    assert_eq!(held, [("c".to_owned(), Hold::SharedFile("b".into(), "src/b.rs".into()))]);
+    // Старый раздел без списков сверяется целиком.
+    let f = looking("Change: `src/a.rs`\n- Read: `src/x.rs`", "`src/a.rs`", "`src/x.rs`");
+    assert_eq!(fill(&mut engine(), &view(&f, t(1), 3)), ["a", "c"]);
+}

@@ -37,8 +37,8 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let tasks = ["store", "backup_days", "backup_months"].map(|name| format!("tasks.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
-    let session =
-        ["compact", "mcp", "keep_plugins", "tests", "build", "long_output"].map(|name| format!("session.{name}"));
+    let session = ["compact", "mcp", "keep_plugins", "reread_note", "tests", "build", "long_output"]
+        .map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open", "view"].map(|name| format!("ui.{name}"));
     let own =
         "pause answer open retry check drop search filter closed ready groups group start defer copy copy_command";

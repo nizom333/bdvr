@@ -302,12 +302,12 @@ impl Forest {
         (x.status != Status::Open).then_some(Hold::Status)
     }
 
-    /// Первая из `going`, у которой в «Where to look» назван тот же файл, что и у `id`.
+    /// Первая из `going`, которая меняет тот же файл, что и `id` (см. `changing`).
     /// Это подсказка из описания, а не гарантия: остальное разберёт слияние.
     pub fn clash(&self, id: &str, going: &[&str]) -> Option<Hold> {
-        let mine = files(&self.get(id)?.description);
+        let mine = changing(&self.get(id)?.description);
         going.iter().filter(|other| **other != id).find_map(|other| {
-            let theirs = files(&self.get(other)?.description);
+            let theirs = changing(&self.get(other)?.description);
             let file = mine.intersection(&theirs).next()?;
             Some(Hold::SharedFile((*other).to_owned(), file.clone()))
         })
@@ -655,13 +655,13 @@ impl Forest {
     }
 }
 
-/// Файлы из раздела «Where to look»: текст в обратных кавычках с расширением. Папки и имена
-/// (`Queue::take`) расширения не имеют.
-fn files(description: &str) -> BTreeSet<String> {
-    named(description).into_iter().collect()
+/// Список «менять» из раздела «Where to look»; в разделе без списков — все его файлы.
+fn changing(description: &str) -> BTreeSet<String> {
+    places(description).into_iter().filter(|p| !p.read).map(|p| p.path).collect()
 }
 
-/// Они же в порядке упоминания; повторы остаются.
+/// Файлы раздела «Where to look»: текст в обратных кавычках с расширением, папки и имена
+/// (`Queue::take`) расширения не имеют. Здесь в порядке упоминания; повторы остаются.
 pub fn named(description: &str) -> Vec<String> {
     places(description).into_iter().map(|p| p.path).collect()
 }
@@ -674,20 +674,50 @@ pub struct Place {
     pub names: Vec<String>,
     /// Файл задача создаёт сама: `new:путь`.
     pub new: bool,
+    /// Только читать. Если в разделе есть список «менять», читать — всё вне его; иначе только список «прочитать».
+    pub read: bool,
+}
+
+/// Начало строки списка «менять» или «прочитать»; `true` — «прочитать».
+fn listed(line: &str) -> Option<bool> {
+    let text = line.trim_start().trim_start_matches(['-', '*', '•']).trim_start();
+    let starts = |labels: [&str; 2]| labels.iter().any(|l| text.starts_with(l));
+    if starts(["Change:", "Менять:"]) {
+        Some(false)
+    } else {
+        starts(["Read:", "Прочитать:"]).then_some(true)
+    }
 }
 
 pub fn places(description: &str) -> Vec<Place> {
-    // Разделов несколько у объединённой задачи (`bdvr merge`).
+    // Разделов несколько у объединённой задачи (`bdvr merge`): списки у каждого свои.
+    let mut sections: Vec<Vec<&str>> = Vec::new();
     let mut inside = false;
-    let section = description.lines().filter(move |l| {
-        if l.starts_with('#') {
-            inside = where_heading(l);
-            return false;
+    for line in description.lines() {
+        if line.starts_with('#') {
+            inside = where_heading(line);
+            if inside {
+                sections.push(Vec::new());
+            }
+        } else if let Some(section) = sections.last_mut().filter(|_| inside) {
+            section.push(line);
         }
-        inside
-    });
+    }
+    sections.iter().flat_map(|lines| section_places(lines)).collect()
+}
+
+fn section_places(lines: &[&str]) -> Vec<Place> {
+    let split = lines.iter().any(|l| listed(l) == Some(false));
+    // Метка и отступ её строки: вложенные строки — того же списка.
+    let mut label: Option<(bool, usize)> = None;
     let mut out = Vec::new();
-    for line in section {
+    for line in lines {
+        let indent = line.len() - line.trim_start().len();
+        match listed(line) {
+            Some(read) => label = Some((read, indent)),
+            None => label = label.filter(|&(_, at)| indent > at),
+        }
+        let said = label.map(|(read, _)| read);
         // Нечётные части — текст в обратных кавычках, чётные — между ними.
         let parts: Vec<&str> = line.split('`').collect();
         let mut i = 1;
@@ -710,7 +740,8 @@ pub fn places(description: &str) -> Vec<Place> {
                 before = ",";
                 i += 2;
             }
-            out.push(Place { path, names, new });
+            let read = if split { !new && said != Some(false) } else { said == Some(true) };
+            out.push(Place { path, names, new, read });
             i += 2;
         }
     }

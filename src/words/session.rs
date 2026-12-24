@@ -210,3 +210,13 @@ fn fix(flaw: &Flaw) -> String {
     };
     what.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
 }
+
+/// Отметка вместо повторно прочитанных строк (`seen`).
+pub fn reread(path: &std::path::Path, from: usize, to: usize) -> String {
+    let path = path.display().to_string();
+    let quoted = path.replace('\'', r"'\''");
+    format!(
+        "[bdvr] {path}: строки {from}–{to} не изменились с прошлого чтения в этой сессии, поэтому не повторяются. \
+         Нужен сам текст — выполни `sed -n '{from},{to}p' '{quoted}'`, он придёт целиком."
+    )
+}

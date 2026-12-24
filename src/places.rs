@@ -1,12 +1,13 @@
 //! Файлы, с которых начать задачу, если в ней не сказано, где смотреть. Без модели: имена из текста
 //! задачи ищет git, иначе каждая сессия тратит на тот же поиск свои токены.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::forest;
+use crate::forest::{self, Forest};
+use crate::merge;
 use crate::model::Issue;
 use crate::work::INERT;
 
@@ -18,6 +19,8 @@ const COMMON: usize = 5;
 const NAMES: usize = 12;
 /// Короче — обычно слово языка, а не имя из кода.
 const SHORT: usize = 4;
+/// Сколько задач назвать у файла из истории.
+const TASKS: usize = 3;
 
 /// Файлы проекта `dir`, где встречаются имена из задачи; пусто — задача называет файлы сама или искать нечего.
 pub fn find(dir: &Path, is: &Issue) -> Vec<String> {
@@ -44,6 +47,78 @@ pub fn find(dir: &Path, is: &Issue) -> Vec<String> {
 pub fn hint(files: &[String]) -> Option<String> {
     (!files.is_empty())
         .then(|| format!("Files with names from the task, found by a script, maybe not all: {}", files.join(", ")))
+}
+
+/// Сколько последних коммитов смотреть: весь журнал большого проекта читать незачем.
+const HISTORY: &str = "--max-count=2000";
+
+/// Файлы, что меняли задачи `ids`: коммиты, в заголовке которых названа задача (так их подписывает
+/// правило сессии). Удалённых с тех пор нет.
+fn changed<'a>(dir: &Path, ids: &BTreeSet<&'a str>) -> HashMap<&'a str, BTreeSet<String>> {
+    let present: BTreeSet<String> = tracked(dir).into_iter().collect();
+    // Знак \x01 отличает заголовок коммита от имени файла.
+    let log = ["-c", "core.quotePath=false", "log", HISTORY, "--relative", "--name-only", "--format=%x01%s"];
+    let mut out: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    let mut named: Vec<&str> = Vec::new();
+    for line in git(dir, &log) {
+        if let Some(subject) = line.strip_prefix('\u{1}') {
+            let words = subject.split(|c: char| !c.is_alphanumeric() && !"-_.".contains(c));
+            named = words.filter_map(|w| ids.get(w.trim_end_matches('.')).copied()).collect();
+        } else if present.contains(&line) {
+            for id in &named {
+                out.entry(id).or_default().insert(line.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Чем закрытая задача `old` похожа на `is`, и насколько: общий эпик — слабее всего.
+fn likeness(is: &Issue, old: &Issue) -> Option<(usize, &'static str)> {
+    let files = |x: &Issue| forest::named(&x.description).into_iter().collect::<BTreeSet<_>>();
+    let title = merge::alike(&is.title, &old.title).map(|_| (2, "alike title"));
+    let shared = || (!files(is).is_disjoint(&files(old))).then_some((2, "shared file"));
+    let epic = || (!is.parent.is_empty() && is.parent == old.parent).then_some((1, "same epic"));
+    title.or_else(shared).or_else(epic)
+}
+
+/// Раздел справки: до пяти файлов, которые меняли похожие закрытые задачи, кроме названных в самой
+/// задаче. Без модели; `None` — сказать нечего.
+pub fn past(dir: &Path, forest: &Forest, is: &Issue) -> Option<String> {
+    let closed = forest.issues().filter(|x| x.closed() && x.id != is.id);
+    let alike: BTreeMap<&str, (usize, &str)> = closed.filter_map(|x| Some((x.id.as_str(), likeness(is, x)?))).collect();
+    if alike.is_empty() {
+        return None;
+    }
+    // История всех закрытых: файл, что меняют все подряд, при равном весе идёт после редкого.
+    let ids = forest.issues().filter(|x| x.closed()).map(|x| x.id.as_str()).collect();
+    let history = changed(dir, &ids);
+    let known: BTreeSet<String> = forest::named(&is.description).into_iter().collect();
+    let mut files: BTreeMap<&String, (usize, Vec<String>)> = BTreeMap::new();
+    for (id, (weight, why)) in &alike {
+        for file in history.get(id).into_iter().flatten().filter(|f| !known.contains(*f)) {
+            let seen = files.entry(file).or_default();
+            seen.0 += weight;
+            seen.1.push(format!("{id} ({why})"));
+        }
+    }
+    let mut files: Vec<_> = files.into_iter().collect();
+    files.sort_by_cached_key(|(file, (weight, _))| {
+        (std::cmp::Reverse(*weight), history.values().filter(|f| f.contains(*file)).count())
+    });
+    let line = |(file, (_, tasks)): &(&String, (usize, Vec<String>))| {
+        let more = tasks.len().saturating_sub(TASKS);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        format!("- {file}: {}{more}", tasks[..tasks.len().min(TASKS)].join(", "))
+    };
+    let lines: Vec<String> = files.iter().take(FILES).map(line).collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "# Files that closed tasks like this one changed\n\nFound by a script in git log (commits with the task \
+             id in the subject): a hint where to look, not a list to change.\n\n{}",
+            lines.join("\n")
+        )
+    })
 }
 
 /// Сколько байт файлов прикладывать к первому сообщению: 30 КиБ, решение в bdvr-9st. Они остаются в

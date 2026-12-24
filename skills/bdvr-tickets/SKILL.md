@@ -42,8 +42,9 @@ Rules for tasks in the project's AGENTS.md win over this file. Use the words of 
 - [ ] Unchanged: <only what this change could break: a response format, a price, a screen>
 
 ## Where to look
-- Start with: `<path>`: `<name>`, `<name>` — <what is there>
-- Example to follow: `<path>`: `<name>`, its test `<path>`
+- Change: `<path>`: `<name>`, `<name>` — <what is there>
+- Read: `<path>`: `<name>` — <needed to understand, not edited>
+- Read: example to follow `<path>`: `<name>`, its test `<path>`
 - To create: `new:<path>`
 - Docs: `<file>`, <section>, if the project has them
 - Image: `<path>` — <what to take from it; attach a mockup or screenshot instead of describing it>
@@ -51,7 +52,7 @@ Rules for tasks in the project's AGENTS.md win over this file. Use the words of 
 - Trap: <what the code does not show at once>
 ```
 
-`Where to look`: 3-8 lines, real paths, no line numbers. Names right after `<path>:`, comma-separated, are the functions and types to change: from a file too big to attach, the session gets the pieces around their declarations. Write `new:` before the path of a file the task creates. Look up what is missing now.
+`Where to look`: 3-8 lines, real paths, no line numbers. `Change:` lists the files the task edits, `Read:` the ones it only reads: the queue keeps tasks apart by the `Change:` files. Names right after `<path>:`, comma-separated, are the functions and types to change: from a file too big to attach, the session gets the pieces around their declarations. Write `new:` before the path of a file the task creates. Look up what is missing now.
 
 ## 3. Checks before the code
 

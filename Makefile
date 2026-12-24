@@ -16,15 +16,18 @@ PICK = $(if $(filter all,$(PARTS)),$(EVERY),$(filter-out none,$(PARTS)))
 QUEUE = $(filter --test=cli,$(PICK))
 REST = $(filter-out --test=cli,$(PICK))
 RUN = cargo test --offline
+# Тестов с очередью разом вдвое больше, чем ядер: они в основном ждут. Столько же мест — в tests/common/mod.rs.
+THREADS = -- --test-threads=$(shell echo $$((2 * $$(getconf _NPROCESSORS_ONLN))))
+CLI = $(RUN) $(QUEUE) $(THREADS)
 # Тесты с очередью (cli) в основном ждут, остальные считают, поэтому идут рядом: вместе они занимают
 # время одной cli, а не сумму [замер 24.12.2026, docs/RESEARCH.md]. Сборка — одна и заранее: две сразу
 # ждали бы друг друга. Ctrl+C до фоновой части сам не доходит, отсюда trap.
 # Здесь, а не в scripts/: Makefile задача без спроса не меняет.
 BESIDE = $(RUN) --no-run $(PICK) && ( trap 'trap - TERM; kill 0' INT HUP; \
-	$(RUN) $(QUEUE) > target/check-cli.log 2>&1 & \
+	$(CLI) > target/check-cli.log 2>&1 & \
 	$(RUN) $(REST) $(if $(filter all,$(PARTS)),&& $(RUN) --doc); code=$$?; \
 	wait $$! || code=1; cat target/check-cli.log; exit $$code )
-TESTS = $(if $(and $(QUEUE),$(REST)),$(BESIDE),$(if $(PICK),$(RUN) $(PICK),true))
+TESTS = $(if $(QUEUE),$(if $(REST),$(BESIDE),$(CLI)),$(if $(REST),$(RUN) $(REST),true))
 
 check: ## Перед коммитом: формат, линтер, все тесты
 	@mkdir -p target
@@ -35,7 +38,7 @@ check: ## Перед коммитом: формат, линтер, все тес
 test: ## Одна часть: make test T=engine (имя из tests/; программа: cli — с очередью, cli_short — без)
 	@test -n "$(T)" || { echo "назовите часть: make test T=engine"; exit 2; }
 	@mkdir -p target
-	@cargo test --offline --test $(T) > $(LOG) 2>&1 \
+	@$(RUN) --test $(T) $(if $(filter cli,$(T)),$(THREADS)) > $(LOG) 2>&1 \
 		&& grep -E '^test result' $(LOG) \
 		|| { echo "провал, лог: $(LOG)"; grep -n -E 'FAILED|panicked|^error' -A6 $(LOG) | head -40; exit 1; }
 

@@ -159,7 +159,7 @@ fn queue_tests_run_beside_the_others() {
 echo "$*" >> said
 case "$*" in
 fmt* | clippy* | *--no-run* | *--doc* | *--lib) exit ;;
-*--test=cli) me=cli other=rest ;;
+*--test=cli*) me=cli other=rest ;;
 *) me=rest other=cli ;;
 esac
 touch $me
@@ -189,10 +189,16 @@ until [ -e $other ] || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done
     let one = |args: &str| format!("test --offline {args}");
     let rest = "--lib --bins --test=page";
     let build = one("--no-run --lib --bins --test=cli --test=page");
-    assert_eq!(all, [one("--doc"), one(rest), build, one("--test=cli")]);
+    // Потоков столько же, сколько мест у тестов с очередью: `take_place` в tests/common/mod.rs.
+    let cores = std::thread::available_parallelism().unwrap().get();
+    let queue = one(&format!("--test=cli -- --test-threads={}", 2 * cores));
+    assert_eq!(all, [one("--doc"), one(rest), build, queue.clone()]);
     for part in ["cli", "rest"] {
         assert!(!sh(&format!("rm -f cli rest; touch fail-{part}; make check; code=$?; rm fail-{part}; exit $code")).0);
     }
     assert_eq!(said("PARTS=none").2, Vec::<String>::new());
     assert_eq!(said("PARTS=--lib").2, [one("--lib")]);
+    std::fs::write(root.join("rest"), "").unwrap();
+    let alone = sh("rm -f said cli; make check PARTS=--test=cli; tail -1 said").1;
+    assert!(alone.ends_with(&format!("{queue}\n")), "{alone}");
 }

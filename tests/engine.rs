@@ -10,6 +10,7 @@ use bdvr::engine::{
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
+use bdvr::machine::Strain;
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
@@ -56,6 +57,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         ahead: false,
         ask: false,
         hold: false,
+        strain: None,
         later: HashSet::new(),
         idle: HashSet::new(),
         former: HashMap::new(),
@@ -2216,12 +2218,33 @@ fn startable_are_only_those_the_queue_would_begin_right_now() {
     // Задачу без критериев очередь отложит, а возвращённую человеком начнёт и на перегруженном компьютере:
     // ни ту ни другую он не держит.
     let (mut e, f) = (engine(), unclear(&["a", "b"]));
-    let strained = View { hold: true, ..view(&f, t(0), 1) };
-    assert_eq!(e.startable(&strained), ["c"]);
+    let strained = View { strain: Some(Strain::Memory), ..view(&f, t(0), 1) };
+    assert_eq!(e.strained(&strained), ["c"]);
     (0..2).for_each(|_| assert_eq!(step(&mut e, &strained), Decision::Wait));
     assert!(e.retry("a", &HashSet::new()));
-    assert_eq!(e.startable(&strained), ["c"]);
+    assert_eq!(e.strained(&strained), ["c"]);
     assert_eq!(step(&mut e, &strained), launch("a"));
+}
+
+#[test]
+fn a_busy_processor_holds_a_task_only_beside_a_working_session() {
+    let f = wide(&[]);
+    let mut e = engine();
+    let loaded = |v| View { strain: Some(Strain::Load), ..v };
+    let v = loaded(view(&f, t(0), 2));
+    assert!(e.strained(&v).is_empty(), "не работает ни одна: ждать некого");
+    assert_eq!(fill(&mut e, &v), ["a"], "вторая отняла бы процессор у первой");
+    assert_eq!(e.strained(&v), ["b", "c", "d"], "e ждёт a");
+
+    // Работу a сдали: её сессия стоит, а идёт проверка.
+    let mut e = engine();
+    let v = View { parallel: 2, ..loaded(checking(&mut e, &f)) };
+    assert!(e.strained(&v).is_empty());
+    assert_eq!(fill(&mut e, &v), ["b"]);
+
+    let short = View { strain: Some(Strain::Memory), ..view(&f, t(0), 2) };
+    assert_eq!(engine().strained(&short), ["a", "b", "c", "d"], "без памяти не начать и первую");
+    assert_eq!(engine().step(&short), Decision::Wait);
 }
 
 /// a, b, c независимы; критериев нет у тех, кто в `bare`.

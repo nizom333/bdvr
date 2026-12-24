@@ -127,6 +127,8 @@ struct Fake {
     cramped: std::ops::Range<i64>,
     /// Секунды, в которые компьютер перегружен.
     strained: Vec<std::ops::Range<i64>>,
+    /// Чего тогда не хватает: без памяти ждут все, а процессора — только рядом с работающей сессией.
+    strain: Strain,
     /// Секунды, в которые сервер базы Dolt остановлен; удачный запуск их обрывает.
     dolt_down: std::ops::Range<i64>,
     /// `bd dolt start` отказывает.
@@ -230,6 +232,7 @@ impl Fake {
             no_tasks: 0..0,
             cramped: 0..0,
             strained: Vec::new(),
+            strain: Strain::Memory,
             dolt_down: 0..0,
             dolt_stuck: false,
             dolt_deaf: false,
@@ -653,7 +656,7 @@ impl World for Fake {
         Ok(false)
     }
     fn overloaded(&mut self) -> Option<Strain> {
-        self.strained.iter().any(|r| r.contains(&self.secs())).then_some(Strain::Load)
+        self.strained.iter().any(|r| r.contains(&self.secs())).then_some(self.strain)
     }
     fn free_space(&mut self) -> Option<u64> {
         Some(if self.cramped.contains(&self.secs()) { 1_200_000_000 } else { 100_000_000_000 })
@@ -1360,12 +1363,30 @@ fn an_overloaded_computer_delays_tasks_and_is_named_once() {
     assert_eq!(out, Outcome::Finished, "{:?}", w.said);
     let waits = |tasks: &[&str]| {
         let tasks = tasks.iter().map(ToString::to_string).collect();
-        vec![Delay { why: Reason::Machine { strain: Strain::Load }, tasks }]
+        vec![Delay { why: Reason::Machine { strain: Strain::Memory }, tasks }]
     };
     // Пока идёт t-0, задача t-1 ждёт места, а не компьютера.
     assert_eq!(w.delays, [vec![], waits(&["t-0", "t-1"]), vec![], waits(&["t-1"]), vec![]]);
-    assert_eq!(told(&w, &words::strained(Strain::Load)), 1, "{:?}", w.said);
+    assert_eq!(told(&w, &words::strained(Strain::Memory)), 1, "{:?}", w.said);
     assert!(w.first_launch.is_some_and(|at| (300..320).contains(&at)), "{:?}", w.first_launch);
+}
+
+#[test]
+fn a_busy_processor_leaves_one_session_at_work() {
+    let mut w = Fake::new(&[Plan::Closes; 3]);
+    w.strained.push(0..9000);
+    w.strain = Strain::Load;
+    let (out, _) = w.run(3);
+    assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+    assert!(w.first_launch.is_some_and(|at| at < 10), "первой ждать некого: {:?}", w.first_launch);
+    assert!(w.secs() < 9000, "следующая не ждёт конца перегрузки");
+    let waits = |tasks: &[&str]| {
+        let tasks = tasks.iter().map(ToString::to_string).collect();
+        vec![Delay { why: Reason::Machine { strain: Strain::Load }, tasks }]
+    };
+    let named: Vec<_> = w.delays.iter().filter(|d| !d.is_empty()).cloned().collect();
+    assert_eq!(named, [waits(&["t-1", "t-2"]), waits(&["t-2"])], "{:?}", w.said);
+    assert_eq!(told(&w, &words::strained(Strain::Load)), 1, "{:?}", w.said);
 }
 
 #[test]
@@ -1374,7 +1395,7 @@ fn a_new_overload_after_a_long_calm_is_named_again() {
     w.strained = vec![0..60, 1000..1100];
     let (out, _) = w.run(1);
     assert_eq!(out, Outcome::Finished, "{:?}", w.said);
-    assert_eq!(told(&w, &words::strained(Strain::Load)), 2, "{:?}", w.said);
+    assert_eq!(told(&w, &words::strained(Strain::Memory)), 2, "{:?}", w.said);
 }
 
 #[test]
@@ -1386,12 +1407,12 @@ fn one_overload_is_named_once_though_nobody_waited_for_it_for_a_while() {
     let (_, q) = w.run(1);
     assert_eq!(q.done, ["t-1"], "после перегрузки начата сама: {:?}", w.said);
     let strained = |tasks: &[&str]| Delay {
-        why: Reason::Machine { strain: Strain::Load },
+        why: Reason::Machine { strain: Strain::Memory },
         tasks: tasks.iter().map(ToString::to_string).collect(),
     };
     assert!(w.delays.contains(&vec![strained(&["t-0", "t-1"])]), "{:?}", w.delays);
     assert!(w.delays.contains(&vec![strained(&["t-1"])]), "дождалась места и ждёт компьютера: {:?}", w.delays);
-    assert_eq!(told(&w, &words::strained(Strain::Load)), 1, "{:?}", w.said);
+    assert_eq!(told(&w, &words::strained(Strain::Memory)), 1, "{:?}", w.said);
 }
 
 #[test]
@@ -1406,7 +1427,7 @@ fn an_overload_with_nothing_to_start_is_not_mentioned() {
         w.strained.push(5..20);
         let (out, _) = w.run(parallel);
         assert_eq!(out, Outcome::Finished, "{:?}", w.said);
-        assert_eq!(told(&w, &words::strained(Strain::Load)), 0, "{:?}", w.said);
+        assert_eq!(told(&w, &words::strained(Strain::Memory)), 0, "{:?}", w.said);
         let blamed = w.delays.iter().flatten().any(|d| matches!(d.why, Reason::Machine { .. }));
         assert!(!blamed, "{parallel}: {:?}", w.delays);
     }
@@ -1462,7 +1483,7 @@ fn a_task_held_by_a_limit_does_not_also_blame_the_computer() {
     assert_eq!(out, Outcome::Finished, "{:?}", w.said);
     let named: Vec<_> = w.delays.iter().flatten().map(|d| &d.why).collect();
     assert!(matches!(named[..], [Reason::WeekLimit { .. }]), "лимит держит дольше: {named:?}");
-    assert_eq!(told(&w, &words::strained(Strain::Load)), 0, "{:?}", w.said);
+    assert_eq!(told(&w, &words::strained(Strain::Memory)), 0, "{:?}", w.said);
 }
 
 #[test]

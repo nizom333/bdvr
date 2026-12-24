@@ -741,6 +741,8 @@ enum GroupOp {
 enum HookOp {
     /// Сессия закончила ход: записать отметку
     Stop { board: PathBuf },
+    /// Команда Bash ответила: длинный ответ — в файл
+    Output { limit: usize },
     /// Сессия читала: повтор неизменённых строк заменить отметкой
     Seen { board: PathBuf },
 }
@@ -799,6 +801,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     // Раньше всего: хуку не нужны ни проект, ни git.
     if let Some(Command::Hook(HookOp::Stop { board })) = &cli.command {
         return Ok(commands::mark_stop(board));
+    }
+    if let Some(Command::Hook(HookOp::Output { limit })) = &cli.command {
+        return Ok(commands::shorten(*limit));
     }
     if let Some(Command::Hook(HookOp::Seen { board })) = &cli.command {
         return Ok(commands::note_reread(board));

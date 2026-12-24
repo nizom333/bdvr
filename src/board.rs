@@ -545,8 +545,13 @@ impl Board {
 
     /// Какие файлы изменила влитая задача.
     pub fn touched(&self, issue: &str) -> Vec<String> {
-        let files = fs::read_to_string(self.checks(issue).join("touched")).unwrap_or_default();
-        files.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
+        self.landed_lines(issue, "touched")
+    }
+
+    /// Строки, что очередь записала о влитой задаче в папку её проверок.
+    pub fn landed_lines(&self, issue: &str, name: &str) -> Vec<String> {
+        let text = fs::read_to_string(self.checks(issue).join(name)).unwrap_or_default();
+        text.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()
     }
 
     pub fn queue(&self) -> Result<Option<Queue>> {

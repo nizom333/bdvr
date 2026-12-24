@@ -419,6 +419,12 @@ impl Work {
         Ok(Left { commits: commits.trim_end().to_owned(), changes: self.dirty(&self.dir(issue))? })
     }
 
+    /// Коммиты самой задачи, что уходят в общую ветку, новые первыми.
+    pub fn commits(&self, tips: &Tips) -> Result<String> {
+        let own = format!("{}..{}", tips.into, tips.task);
+        Ok(self.git(&self.project, &["log", "--oneline", "--no-decorate", "--no-merges", &own])?.trim_end().to_owned())
+    }
+
     /// Изменил ли агент работу после коммита `seen`: новый коммит или незакоммиченное в копии.
     pub fn moved(&self, issue: &str, seen: &str) -> Result<bool> {
         Ok(self.tips(issue)?.task != seen || !self.dirty(&self.dir(issue))?.is_empty())

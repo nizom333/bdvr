@@ -480,7 +480,11 @@ pub fn retried(why: &Why) -> &'static str {
 pub fn heading(title: &str) -> String {
     match title.to_ascii_lowercase().as_str() {
         "changed" => "Изменено".into(),
-        "verified" => "Проверено".into(),
+        "why" => "Почему так".into(),
+        "commits" => "Коммиты".into(),
+        "files" => "Файлы".into(),
+        "checks" => "Проверки очереди".into(),
+        "verified" => "Проверял агент".into(),
         "not verified" => "Не проверено".into(),
         "needs a decision" => "Нужно решение".into(),
         _ => title.to_owned(),

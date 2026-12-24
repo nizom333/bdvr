@@ -2644,10 +2644,14 @@ fn mock() -> Shot {
         options: vec!["Большую".into(), "Сложить обе".into()],
         at: t(5),
         status: bdvr::report::Status::Question,
+        why: Vec::new(),
         changed: Vec::new(),
         verified: Vec::new(),
         not_verified: Vec::new(),
         noticed: Vec::new(),
+        commits: Vec::new(),
+        files: Vec::new(),
+        checks: Vec::new(),
     };
     q.parked.push(parked("shop-14", Why::Question { text: report.asked() }));
     Shot {

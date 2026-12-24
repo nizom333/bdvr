@@ -15,7 +15,7 @@ The session rule in the system prompt says where to work and how to finish, and 
    Reuse first: the project's code, then the standard library and dependencies in use, then new code. Add no settings, generality or fallbacks the task does not ask for. Input checks, security, data protection and tests are not cut.
    Comment only why, where the code does not show it (a workaround, order of steps, a measurement), in one or two lines. The project's comment rules win.
 3. **Check.** Show every acceptance criterion by a command's output, awkward cases included (empty, repeated, someone else's access). Changed something that runs (a command, a page, an endpoint)? Run it and look: passing tests are not enough. A test you never saw fail proves nothing: break the code for a moment and watch it fail. Never get to green by weakening a test, a check or a criterion: report what does not hold and why. The same failure three times: stop and ask, as the session rule says. The task's acceptance checks were written before your code: do not read or edit them.
-4. **Hand over.** If the next task needs to know something the code does not show: `bdvr task edit <next id> --append-notes "Where to look: <1-3 lines>"`. End with the report your session rule asks for, 1-3 short lines per field: what changed, what you ran and saw pass, what you did not verify. No rule: the same as text.
+4. **Hand over.** If the next task needs to know something the code does not show: `bdvr task edit <next id> --append-notes "Where to look: <1-3 lines>"`. End with the report your session rule asks for, 1-3 short lines per field. No rule: say as text what changed, what you saw pass and what you did not verify.
 
 ## Running commands
 

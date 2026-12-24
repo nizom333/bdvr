@@ -159,7 +159,9 @@ fn runs_the_group_to_the_end() {
     let written = fs::read_to_string(s.root.join("written")).unwrap();
     assert!(written.starts_with("label add shop-1 complexity:simple\nlabel add shop-2 complexity:hard\n"), "{written}");
     assert!(
-        written.contains("update shop-2 --append-notes Done in shop-1 (Схема). Files: shop-1.txt\n"),
+        written.contains(
+            "update shop-2 --append-notes Done in shop-1 (Схема). Files: shop-1.txt. Details: `bdvr log shop-1`\n"
+        ),
         "следующей задаче — где лежит сделанное: {written}"
     );
     // Её запускают тем же шагом, что закрыл первую: справка берёт задачу уже с запиской.
@@ -2305,6 +2307,10 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
     s.file("looked", "");
     s.file("wordless", "");
+    fs::create_dir_all(s.root.join("project/.bdv")).unwrap();
+    s.file("project/.bdv/check", "true\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "проверка"]);
     // Команду зовёт сессия из рабочей копии задачи.
     let report = |json: &str| {
         s.file("report.json", json);
@@ -2315,7 +2321,7 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
         }
         c.stdin(fs::File::open(s.root.join("report.json")).unwrap()).output().unwrap()
     };
-    let good = r#"{"status":"ready","changed":["скидка в cart.rs"],"verified":["make test"],"not_verified":[]}"#;
+    let good = r#"{"status":"ready","why":["скидка в cart.rs"],"not_verified":[]}"#;
     let early = report(good);
     assert!(
         early.status.code() == Some(1) && text(&early).contains("no queue is working on shop-1"),
@@ -2328,7 +2334,7 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     let bad = report(r#"{"status":"ready","changed":"скидка"}"#);
     assert_eq!(bad.status.code(), Some(1));
     assert!(text(&bad).contains("changed: expected a list of strings"), "{}", text(&bad));
-    assert!(!text(&s.run(&["log", "shop-1"])).contains("Агент в конце: ## Changed"));
+    assert!(!text(&s.run(&["log", "shop-1"])).contains("Агент в конце: ## "));
     // Подделка пишет слова сессии временем на секунду вперёд, а отчёт старше последних слов не в счёт.
     thread::sleep(Duration::from_secs(1));
     let saved = report(good);
@@ -2337,7 +2343,9 @@ fn the_report_of_a_session_is_checked_and_starts_the_merge() {
     s.until(&["status"], "очереди нет");
     let log = text(&s.run(&["log", "shop-1"]));
     assert!(log.contains("влита в rel-integration"), "{log}");
-    assert!(log.contains("## Changed\n- скидка в cart.rs\n\n## Verified\n- make test"), "{log}");
+    // Файлы, коммит и итог проверок дописала очередь: сессия их не присылала.
+    assert!(log.contains("## Why\n- скидка в cart.rs\n\n## Commits\n- "), "{log}");
+    assert!(log.contains(" shop-1\n\n## Files\n- shop-1.txt\n\n## Checks\n- проверка проекта: "), "{log}");
     // `resume --detach` оставляет процесс очереди: без остановки он живёт после теста.
     s.run(&["stop"]);
     let left = wait_stopped(&s);

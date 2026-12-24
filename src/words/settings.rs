@@ -255,6 +255,9 @@ pub fn setting_help(key: &str) -> &'static str {
         "session.build" => {
             "папки сборки, которые копия задачи получает готовыми, через запятую; Rust — target/debug/build"
         }
+        "session.long_output" => {
+            "ответ команды длиннее стольких знаков — в файл, сессии начало, конец и строки с ошибками"
+        }
         "models.simple" => "модель простой задачи",
         "models.medium" => "модель средней задачи",
         "models.hard" => "модель сложной задачи",
@@ -356,6 +359,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "session.reread_note" => "Отметка вместо повтора",
         "session.tests" => "Тесты в сессиях",
         "session.build" => "Готовая сборка",
+        "session.long_output" => "Длинные ответы в файл",
         "models.simple" | "effort.simple" | "advisor.simple" => "Простая задача",
         "models.medium" | "effort.medium" | "advisor.medium" => "Средняя задача",
         "models.hard" | "effort.hard" | "advisor.hard" => "Сложная задача",

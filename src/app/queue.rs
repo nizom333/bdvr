@@ -33,7 +33,7 @@ use bdvr::driver::{self, End, Memory, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::{Cost, Engine, Queue, Raise, Why, Words};
 use bdvr::environ;
-use bdvr::finish::{Finish, Flaw, Outside, Proof};
+use bdvr::finish::{self, Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
 use bdvr::flow::{Flow, Land, Push};
 use bdvr::forest::{Forest, Hold, Target};
@@ -1363,7 +1363,14 @@ impl Real {
         }
         let last = own.iter().rfind(|r| session.map_or(!r.total.report.is_empty(), |s| r.session == s));
         let said = last.map(|r| r.total.report.clone()).unwrap_or_default();
-        let report = handed_in(&self.board, issue)?.map_or(said, |r| r.text());
+        let mut handed = handed_in(&self.board, issue)?;
+        if let Some(r) = &mut handed {
+            r.files = self.board.touched(issue);
+            r.commits = self.board.landed_lines(issue, finish::COMMITS);
+            r.checks = self.board.landed_lines(issue, finish::CHECKS);
+            self.board.put(&report::note(issue), r)?;
+        }
+        let report = handed.map_or(said, |r| r.text());
         // Очередь убили между закрытием задачи и уборкой: влитое убирается сейчас.
         if let Some(w) = self.work.clone().filter(|w| w.dir(issue).exists() && w.landed(issue).unwrap_or(false)) {
             let copy = w.dir(issue);

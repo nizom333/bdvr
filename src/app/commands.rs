@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode, Stdio};
+use std::sync::atomic::AtomicBool;
 
 use std::sync::Arc;
 
@@ -254,7 +255,7 @@ fn show_accounts(home: &Path, project: &Path, layers: &[settings::Layer]) {
                 session: Default::default(),
                 away: Vec::new(),
             };
-            if let Ok(limits) = claude.limits(now) {
+            if let Ok(limits) = claude.limits(now, &AtomicBool::new(false)) {
                 if let Err(e) = config::remember_reading(home, &account.dir, now, &limits) {
                     eprintln!("bdvr: {e:#}");
                 }

@@ -786,7 +786,9 @@ pub fn stale(age: SignedDuration) -> String {
 }
 
 /// Перед новой задачей показание не удалось снять заново: она пойдёт по старому.
-pub const LIMITS_KEPT: &str = "лимиты не обновились: новую задачу начинаю по прежнему показанию";
+pub fn limits_unread(e: &anyhow::Error) -> String {
+    format!("лимиты: {e:#}")
+}
 
 /// Давность одним словом: точнее пары часов её не читают.
 pub fn long_ago(age: SignedDuration) -> String {

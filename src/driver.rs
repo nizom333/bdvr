@@ -74,11 +74,16 @@ pub trait World {
     fn pulse(&mut self, session: &str) -> Option<Pulse>;
     /// Записывает, какие готовые задачи и почему очередь пока не начинает.
     fn delays(&mut self, delays: &[Delay]) -> Result<()>;
-    fn limits(&mut self) -> Result<Limits>;
-    /// Другие аккаунты человека, где для такой задачи есть запас: имена.
-    fn spare(&mut self, _model: Option<&str>, _week_limit: u32) -> Vec<String> {
-        Vec::new()
+    /// Последнее удачное показание лимитов этого аккаунта с прежних запусков.
+    fn last_limits(&mut self) -> Option<Limits> {
+        None
     }
+    /// Начинает читать лимиты, не дожидаясь ответа: `/usage` отвечает минутами.
+    fn ask_limits(&mut self);
+    /// Ответ на `ask_limits`; `None` — ещё не пришёл.
+    fn limits(&mut self) -> Option<Result<Limits>>;
+    /// Называет в ленте другие аккаунты человека, где для такой задачи есть запас, когда узнает о них.
+    fn spare(&mut self, _issue: Option<&str>, _model: Option<&str>, _week_limit: u32) {}
     /// Сколько стоили сессии проекта, начатые с `since`, в миллионных долях доллара.
     fn spent(&mut self, since: Timestamp) -> Result<u64>;
     /// Сессии каждой задачи, пока она не сделана, и чего стоила каждая; без ревью и оценки.
@@ -307,9 +312,9 @@ struct Eyes {
     /// То же, что `View::changed`.
     changed: HashSet<String>,
     limits: Limits,
+    /// Когда начат последний запрос лимитов и ждём ли ещё ответа на него.
     limits_at: Timestamp,
-    /// Когда лимиты в последний раз сняли удачно.
-    limits_seen: Timestamp,
+    limits_asked: bool,
     awake: Timestamp,
     /// То же, что `View::slept` и `View::calm`.
     slept: Option<Timestamp>,
@@ -368,9 +373,9 @@ impl Eyes {
             guards: HashMap::new(),
             held: HashMap::new(),
             changed: HashSet::new(),
-            limits: Limits::default(),
+            limits: world.last_limits().unwrap_or_default(),
             limits_at: Timestamp::MIN,
-            limits_seen: Timestamp::MIN,
+            limits_asked: false,
             awake: now,
             slept: None,
             calm: HashSet::new(),
@@ -398,7 +403,7 @@ impl Eyes {
         }
         eyes.read_pulses(world, queue);
         eyes.read_guards(world, queue);
-        eyes.read_limits(world);
+        eyes.read_limits(world, true);
         Ok(eyes)
     }
 
@@ -570,35 +575,21 @@ impl Eyes {
         }
     }
 
-    fn read_limits(&mut self, world: &mut impl World) {
-        let before = mark(world);
-        self.limits_at = before.0;
-        let answer = world.limits();
-        self.woke(world, before);
-        // Не узнали — запускать можно: настоящий отказ виден в журнале сессии.
-        match self.heard(world, "лимиты", answer) {
-            Some(limits) => {
-                self.limits = limits;
-                self.limits_seen = self.limits_at;
-            }
-            None => self.limits = Limits::default(),
+    /// Берёт пришедший ответ о лимитах и, если пора, спрашивает снова; ответа не ждёт.
+    fn read_limits(&mut self, world: &mut impl World, ask: bool) {
+        let now = world.now();
+        // Во сне срок ответа не идёт, а часы идут: прежний запрос мог ещё не кончиться.
+        if ask && !self.limits_asked && now.duration_since(self.limits_at) >= LIMITS_EVERY {
+            (self.limits_at, self.limits_asked) = (now, true);
+            world.ask_limits();
         }
-    }
-
-    /// Устаревшее показание перед новой задачей. Не снялось — задача идёт по старому, и об этом
-    /// одна строка.
-    fn refresh_limits(&mut self, world: &mut impl World) {
-        let before = mark(world);
-        let at = before.0;
-        self.limits_at = at;
-        let answer = world.limits();
-        self.woke(world, before);
-        match answer {
-            Ok(limits) => {
-                self.limits = limits;
-                self.limits_seen = at;
-            }
-            Err(_) => world.say(None, words::LIMITS_KEPT),
+        let Some(answer) = world.limits() else { return };
+        self.limits_asked = false;
+        // Не ответила — прежнее показание остаётся; не было его — запускать можно: настоящий отказ
+        // виден в журнале сессии.
+        let answer = answer.map_err(|e| anyhow!(words::limits_unread(&e)));
+        if let Some(limits) = self.heard(world, "лимиты", answer) {
+            self.limits = limits;
         }
     }
 
@@ -608,9 +599,7 @@ impl Eyes {
         if now.duration_since(self.tasks_at) >= world.every(TASKS_EVERY) {
             self.read_tasks(world);
         }
-        if queue.pause.is_none() && now.duration_since(self.limits_at) >= LIMITS_EVERY {
-            self.read_limits(world);
-        }
+        self.read_limits(world, queue.pause.is_none());
         let stale = now.duration_since(self.agents_at) >= world.every(SESSIONS_EVERY);
         if stale {
             self.read_agents(world);
@@ -739,7 +728,6 @@ impl Eyes {
             match decision {
                 Decision::Wait | Decision::Paused => return Ok(false),
                 Decision::Finished => return Ok(true),
-                Decision::ReadLimits => self.refresh_limits(world),
                 Decision::ReloadTasks => {
                     if !self.read_tasks(world) {
                         return Ok(false);
@@ -1186,13 +1174,9 @@ impl Eyes {
                     Reason::Pace { window, until },
                 ),
             };
-            let mut text = text;
-            // Спрашиваем, только когда строка будет сказана: это запрос на каждый аккаунт.
+            // Спрашиваем, только когда строка сказана впервые: это запрос на каждый аккаунт.
             if !matches!(block.cause, Cause::Pace) && !self.waits.contains(&key) && !why.contains_key(&key) {
-                let names = world.spare(world.model(is).as_deref(), opt.week_limit);
-                if !names.is_empty() {
-                    text = format!("{text}. {}", words::spare(&names));
-                }
+                world.spare(None, world.model(is).as_deref(), opt.week_limit);
             }
             why.entry(key).or_insert((None, text));
             later.insert(row.id.clone());
@@ -1208,16 +1192,12 @@ impl Eyes {
         let own = |p: &&Parked| !p.session.as_ref().is_some_and(|s| away.contains(s));
         for p in queue.parked.iter().filter(|p| matches!(p.why, Why::Limit { .. })).filter(own) {
             let key = format!("{} запас", p.issue);
-            let mut text = String::new();
             if !self.waits.contains(&key) {
                 let model = self.forest.get(&p.issue).and_then(|is| world.model(is));
-                let names = world.spare(model.as_deref(), opt.week_limit);
-                if !names.is_empty() {
-                    text = words::spare(&names);
-                }
+                world.spare(Some(&p.issue), model.as_deref(), opt.week_limit);
             }
-            // Ключ запоминается и без запаса: не спрашивать на каждом шаге.
-            why.insert(key, (Some(p.issue.clone()), text));
+            // Строки нет, есть только ключ: не спрашивать на каждом шаге.
+            why.insert(key, (Some(p.issue.clone()), String::new()));
         }
         let fresh = why.iter().filter(|(key, (_, text))| !self.waits.contains(*key) && !text.is_empty());
         for (_, (issue, text)) in fresh {
@@ -1281,7 +1261,6 @@ impl Eyes {
             awake: self.awake,
             slept: self.slept,
             calm: self.calm.clone(),
-            limits_seen: self.limits_seen,
             cap: opt.cap,
             cap_bug_tokens: opt.cap_bug_tokens,
             past: self.past.clone(),

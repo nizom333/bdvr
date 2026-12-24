@@ -144,6 +144,7 @@ if [ "$1" = rm ]; then
 fi
 if [ "$2" = /usage ]; then
   echo "$*" >> "$STAND/usage-args"
+  [ -e "$STAND/usage-hangs" ] && { echo $$ >> "$STAND/usage-pid"; exec sleep 600; }
   cat "$STAND/usage-$account" 2>/dev/null || cat "$STAND/usage" 2>/dev/null || echo '{"result":"Current week (all models): 20% used · resets 11am (Asia/Tashkent)"}'
   exit
 fi

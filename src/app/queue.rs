@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::app::{
@@ -748,6 +748,32 @@ pub(crate) struct Opening {
 }
 
 /// Настоящий мир: bd, claude и диск.
+/// Ответ `/usage` и время, когда о нём спросили.
+type Reading = (Timestamp, Result<Limits>);
+
+/// Запросы лимитов в своих потоках. Очередь кончилась — они прерываются вместе с `claude`.
+#[derive(Default)]
+struct Usage {
+    stop: Arc<AtomicBool>,
+    /// Одновременно идёт один `/usage`.
+    turn: Arc<Mutex<()>>,
+    reading: Option<JoinHandle<Reading>>,
+    others: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Usage {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Без ожидания процесс вышел бы раньше, чем поток снимет свой `claude`.
+        if let Some(reading) = self.reading.take() {
+            let _ = reading.join();
+        }
+        for other in self.others.drain(..) {
+            let _ = other.join();
+        }
+    }
+}
+
 pub(crate) struct Real {
     pub(crate) claude: Claude,
     pub(crate) board: Board,
@@ -777,6 +803,8 @@ pub(crate) struct Real {
     pub(crate) priced: HashMap<String, (u64, u64)>,
     /// `run --quiet`: не звать человека уведомлениями.
     pub(crate) quiet: bool,
+    /// Запросы лимитов, идущие рядом с очередью.
+    usage: Usage,
     /// `caffeinate`, пока есть работа.
     pub(crate) awake: Option<Child>,
     /// `None` — общей ветки нет.
@@ -870,6 +898,7 @@ impl Real {
             journals: HashMap::new(),
             priced: HashMap::new(),
             quiet: how.quiet,
+            usage: Usage::default(),
             awake: None,
             work,
             told_git: None,
@@ -1905,34 +1934,61 @@ impl World for Real {
         self.board.save_delays(delays)
     }
 
-    fn limits(&mut self) -> Result<Limits> {
-        let now = Timestamp::now();
-        let limits = self.claude.limits(now)?;
-        self.board.put(LIMITS, &(now, &limits))?;
-        // Только для `bdvr config`: не записалось — очереди это не мешает.
-        let _ = config::remember_reading(&self.claude.home, &self.claude.account_dir(), now, &limits);
-        Ok(limits)
+    fn last_limits(&mut self) -> Option<Limits> {
+        let (at, limits) = config::reading(&self.claude.home, &self.claude.account_dir())?;
+        // `status` показывает то, по чему очередь решает; не записалось — ей это не мешает.
+        let _ = self.board.put(LIMITS, &(at, &limits));
+        Some(limits)
     }
 
-    fn spare(&mut self, model: Option<&str>, week_limit: u32) -> Vec<String> {
-        let (layers, _) = config::layers(&self.claude.home, &self.claude.project);
-        let own = self.claude.account_dir();
-        let others =
-            settings::accounts(&layers, &self.claude.home).into_iter().filter(|a| a.dir != own && a.dir.is_dir());
-        others
-            .filter(|a| {
-                let other = Claude {
-                    account: claude::account_of(Some(a.dir.clone()), &self.claude.home),
-                    ..self.claude.clone()
-                };
-                let now = Timestamp::now();
-                other.limits(now).is_ok_and(|limits| {
-                    let _ = config::remember_reading(&self.claude.home, &a.dir, now, &limits);
-                    limits.verdict(model, week_limit, false, now).block.is_none()
+    fn ask_limits(&mut self) {
+        let (claude, stop, turn) = (self.claude.clone(), self.usage.stop.clone(), self.usage.turn.clone());
+        self.usage.reading = Some(thread::spawn(move || {
+            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Timestamp::now();
+            (now, claude.limits(now, &stop))
+        }));
+    }
+
+    fn limits(&mut self) -> Option<Result<Limits>> {
+        let reading = self.usage.reading.take_if(|r| r.is_finished())?;
+        let Ok((at, answer)) = reading.join() else { return Some(Err(anyhow!("чтение упало само"))) };
+        Some(answer.and_then(|limits| {
+            self.board.put(LIMITS, &(at, &limits))?;
+            // Только для `bdvr config`: не записалось — очереди это не мешает.
+            let _ = config::remember_reading(&self.claude.home, &self.claude.account_dir(), at, &limits);
+            Ok(limits)
+        }))
+    }
+
+    fn spare(&mut self, issue: Option<&str>, model: Option<&str>, week_limit: u32) {
+        let claude = self.claude.clone();
+        let (stop, turn) = (self.usage.stop.clone(), self.usage.turn.clone());
+        let (issue, model) = (issue.map(str::to_owned), model.map(str::to_owned));
+        let news = self.news.0.clone();
+        self.usage.others.retain(|t| !t.is_finished());
+        self.usage.others.push(thread::spawn(move || {
+            let (layers, _) = config::layers(&claude.home, &claude.project);
+            let own = claude.account_dir();
+            let others =
+                settings::accounts(&layers, &claude.home).into_iter().filter(|a| a.dir != own && a.dir.is_dir());
+            let names: Vec<String> = others
+                .filter(|a| {
+                    let other =
+                        Claude { account: claude::account_of(Some(a.dir.clone()), &claude.home), ..claude.clone() };
+                    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                    let now = Timestamp::now();
+                    other.limits(now, &stop).is_ok_and(|limits| {
+                        let _ = config::remember_reading(&claude.home, &a.dir, now, &limits);
+                        limits.verdict(model.as_deref(), week_limit, false, now).block.is_none()
+                    })
                 })
-            })
-            .map(|a| a.name)
-            .collect()
+                .map(|a| a.name)
+                .collect();
+            if !names.is_empty() {
+                let _ = news.send(News::Said { issue, text: words::spare(&names) });
+            }
+        }));
     }
 
     fn question(&mut self, issue: &str) -> Result<Option<String>> {

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use bdvr::board::{Delay, Demand, Reason};
 use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
@@ -75,6 +75,14 @@ struct Fake {
     /// Сменённые сессии: какая, что сказано новой и что нашла прежняя проверка.
     renewed: Vec<(String, Words, Option<Flaw>)>,
     limits: Limits,
+    /// Показание, оставшееся от прежнего запуска.
+    last_limits: Option<Limits>,
+    /// Сколько секунд отвечает `/usage`, с какого по счёту запроса он не отвечает вовсе, когда о
+    /// лимитах спрашивали и на сколько запросов уже ответили.
+    usage_takes: i64,
+    usage_fails_from: Option<usize>,
+    asked: Vec<i64>,
+    answered: usize,
     /// Каждая запись задержек на доску по порядку.
     delays: Vec<Vec<Delay>>,
     retired: Vec<String>,
@@ -205,6 +213,11 @@ impl Fake {
             words: Vec::new(),
             renewed: Vec::new(),
             limits: Limits::default(),
+            last_limits: None,
+            usage_takes: 0,
+            usage_fails_from: None,
+            asked: Vec::new(),
+            answered: 0,
             delays: Vec::new(),
             retired: Vec::new(),
             joined: false,
@@ -538,11 +551,27 @@ impl World for Fake {
         self.delays.push(delays.to_vec());
         Ok(())
     }
-    fn limits(&mut self) -> Result<Limits> {
-        Ok(self.limits.clone())
+    fn last_limits(&mut self) -> Option<Limits> {
+        self.last_limits.clone()
     }
-    fn spare(&mut self, _model: Option<&str>, _week_limit: u32) -> Vec<String> {
-        self.spare.clone()
+    fn ask_limits(&mut self) {
+        assert_eq!(self.asked.len(), self.answered, "два запроса лимитов сразу");
+        self.asked.push(self.secs());
+    }
+    fn limits(&mut self) -> Option<Result<Limits>> {
+        let at = *self.asked.get(self.answered)?;
+        if self.secs() - at < self.usage_takes {
+            return None;
+        }
+        self.answered += 1;
+        let failed = self.usage_fails_from.is_some_and(|from| self.answered >= from);
+        Some(if failed { Err(anyhow!("claude не ответила за 300 с")) } else { Ok(self.limits.clone()) })
+    }
+    fn spare(&mut self, issue: Option<&str>, _model: Option<&str>, _week_limit: u32) {
+        if !self.spare.is_empty() {
+            let text = bdvr::words::spare(&self.spare);
+            self.say(issue, &text);
+        }
     }
     fn question(&mut self, issue: &str) -> Result<Option<String>> {
         Ok(self.questions.get(issue).cloned())
@@ -1061,6 +1090,58 @@ fn spent_limit_delays_new_tasks_and_pace_only_when_asked() {
         assert!(w.secs() >= starts_at && (starts_at > 0 || w.secs() < 300), "{used} {pace}: {}", w.secs());
         assert_eq!(w.said.iter().filter(|s| s.contains("лимит")).count(), usize::from(starts_at > 0), "{:?}", w.said);
     }
+}
+
+/// bdvr-4kp.1: пока `/usage` отвечает, задача начинается, вливается и начинается следующая; пришедший
+/// ответ держит те, что ещё не начаты.
+#[test]
+fn a_slow_usage_holds_nothing_and_its_answer_holds_the_next_task() {
+    for (takes, held) in [(120, false), (10, true)] {
+        let mut w = Fake::new(&[Plan::Closes; 2]);
+        w.usage_takes = takes;
+        let resets = w.now + SignedDuration::from_hours(1);
+        w.limits = Limits(vec![Window { span: Span::Session, model: None, used: 100.0, resets }]);
+        let (out, _) = w.run(1);
+        assert_eq!((out, w.launches), (Outcome::Finished, 2), "{:?}", w.said);
+        assert_eq!(w.first_launch, Some(0), "показания ещё нет — запускать можно");
+        assert_eq!((w.secs() >= 3600, w.secs() < takes), (held, !held), "{takes}: {}", w.secs());
+    }
+}
+
+#[test]
+fn a_reading_left_by_the_former_run_holds_tasks_until_the_new_one_comes() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.usage_takes = 120;
+    let resets = w.now + SignedDuration::from_hours(1);
+    w.last_limits = Some(Limits(vec![Window { span: Span::Session, model: None, used: 100.0, resets }]));
+    let (out, _) = w.run(1);
+    assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+    assert!(w.first_launch.is_some_and(|at| (120..150).contains(&at)), "{:?}", w.first_launch);
+}
+
+#[test]
+fn limits_are_asked_one_at_a_time_and_ten_minutes_apart() {
+    for (takes, apart) in [(60, 600), (900, 900)] {
+        let mut w = Fake::new(&[Plan::Hangs]);
+        w.usage_takes = takes;
+        w.demands = vec![(3600, Demand::Stop)];
+        w.run(1);
+        let gaps: Vec<_> = w.asked.windows(2).map(|p| p[1] - p[0]).collect();
+        assert!(gaps.len() >= 2 && gaps.iter().all(|g| (apart..apart + 30).contains(g)), "{takes}: {gaps:?}");
+    }
+}
+
+#[test]
+fn an_unanswered_usage_keeps_the_last_reading_and_is_told_once() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.usage_fails_from = Some(2);
+    let resets = w.now + SignedDuration::from_hours(1);
+    w.limits = Limits(vec![Window { span: Span::Session, model: None, used: 100.0, resets }]);
+    let (out, _) = w.run(1);
+    assert_eq!(out, Outcome::Finished, "{:?}", w.said);
+    assert!(w.first_launch.is_some_and(|at| at >= 3600), "{:?}", w.first_launch);
+    assert!(w.asked.len() > 2, "{:?}", w.asked);
+    assert_eq!(told(&w, "лимиты: claude не ответила за 300 с"), 1, "{:?}", w.said);
 }
 
 /// Упёрлась в лимит — называет аккаунт с запасом один раз: и когда ждут новые задачи, и когда лимит

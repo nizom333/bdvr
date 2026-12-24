@@ -209,6 +209,20 @@ pub fn output(c: &Cmd) -> Result<Done> {
 
 /// То же, но с вводом: длинный текст аргументом не передать.
 pub fn fed(c: &Cmd, input: Option<String>) -> Result<Done> {
+    held(c, input, &AtomicBool::new(false))
+}
+
+/// То же, что `run`, но команду можно прервать флагом `stop`: тогда ошибка.
+pub fn run_unless(c: &Cmd, stop: &AtomicBool) -> Result<String> {
+    let done = held(c, None, stop)?;
+    if done.code != Some(0) {
+        return Err(failed(c, &done));
+    }
+    Ok(done.out)
+}
+
+fn held(c: &Cmd, input: Option<String>, stop: &AtomicBool) -> Result<Done> {
+    ensure!(!stop.load(Ordering::SeqCst), "{} остановлен", c.program);
     let mut cmd = c.command();
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     // Своя группа: по сроку вместе с программой снимается всё, что она запустила.
@@ -224,6 +238,10 @@ pub fn fed(c: &Cmd, input: Option<String>) -> Result<Done> {
     let status: ExitStatus = loop {
         if let Some(status) = child.try_wait()? {
             break status;
+        }
+        if stop.load(Ordering::SeqCst) {
+            end_group(&mut child, SHORT_GRACE)?;
+            bail!("{} остановлен", c.program);
         }
         if Instant::now() >= deadline {
             end_group(&mut child, SHORT_GRACE)?;

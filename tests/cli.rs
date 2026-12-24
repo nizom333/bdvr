@@ -1010,6 +1010,7 @@ fn a_copy_left_by_a_killed_queue_after_closing_is_tidied() {
 fn failed_launch_stops_the_queue_and_resume_goes_on() {
     let s = Stand::new("failed_launch");
     s.file("broken", "");
+    s.run(&["config"]); // эта очередь кончается раньше, чем ответит `/usage`
     let out = s.run(&["run", "--group", "rel"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     assert!(text(&out).contains("Workspace not trusted"), "{}", text(&out));
@@ -2409,6 +2410,7 @@ fn config_of_the_project_wins_and_a_bdv_file_is_imported_once() {
 fn the_week_limit_is_told_by_status_and_lifted_by_resume() {
     let s = Stand::new("week");
     s.file("looked", ""); // ревью дефектов не найдёт
+    s.run(&["config"]); // показание прежнего запуска: без него первую задачу начинают, не дожидаясь `/usage`
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run", "--week-limit", "10"]));
     let line = dry.lines().find(|l| l.starts_with("queue.week_limit")).unwrap_or_else(|| panic!("{dry}"));
     assert!(line.contains("10    флаг запуска"), "{line}");
@@ -2428,9 +2430,43 @@ fn the_week_limit_is_told_by_status_and_lifted_by_resume() {
     s.until(&["status"], "очереди нет");
 }
 
+/// bdvr-4kp.1: `/usage` отвечает минутами, а очередь вливает, начинает следующую и выходит, не
+/// оставляя за собой `claude`.
+#[test]
+fn an_unanswered_usage_neither_holds_the_queue_nor_outlives_it() {
+    let s = Stand::new("usage-hangs");
+    s.file("looked", "");
+    s.file("usage-hangs", "");
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let log = text(&s.run(&["log"]));
+    assert!(log.contains("shop-2"), "{log}");
+    // Очередь кончилась раньше, чем запрос ответил или вышел его срок: о лимитах в ленте ни слова.
+    assert!(!log.contains("не ответила") && !log.contains("/usage"), "{log}");
+    let asked = fs::read_to_string(s.root.join("usage-pid")).unwrap();
+    assert_eq!(asked.lines().count(), 1, "одновременно один запрос: {asked}");
+    let alive = Command::new("kill").args(["-0", asked.trim()]).output().unwrap().status.success();
+    assert!(!alive, "claude пережил очередь");
+
+    let s = Stand::new("usage-stopped");
+    s.file("usage-hangs", "");
+    assert!(s.run(&["run", "--group", "rel", "--ask", "--detach"]).status.success());
+    s.until(&["status"], "следующая — shop-2");
+    let asked = fs::read_to_string(s.root.join("usage-pid")).unwrap();
+    let alive = || Command::new("kill").args(["-0", asked.trim()]).output().unwrap().status.success();
+    assert!(alive(), "запрос ещё идёт");
+    assert!(s.run(&["stop"]).status.success());
+    let since = std::time::Instant::now();
+    while alive() && since.elapsed() < std::time::Duration::from_secs(15) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!alive(), "claude пережил остановленную очередь");
+}
+
 #[test]
 fn delays_are_told_on_pause_and_only_while_the_queue_is_led() {
     let s = Stand::new("delays");
+    s.run(&["config"]); // показание прежнего запуска: без него первую задачу начинают, не дожидаясь `/usage`
     let mut queue = s.command(&["run", "--group", "rel", "--week-limit", "10"]).spawn().unwrap();
     s.until(&["status"], "ждёт shop-1: лимит «неделя»");
     queue.kill().unwrap(); // kill -9: запись о задержке остаётся на доске
@@ -2724,6 +2760,7 @@ fn the_chosen_account_runs_the_queue_whatever_the_variable_says_later() {
     s.file("usage-main", r#"{"result":"Current week (all models): 5% used · resets 11am (Asia/Tashkent)"}"#);
     let unknown = s.run(&["run", "--group", "rel", "--account", "nope"]);
     assert!(text(&unknown).contains("нет аккаунта «nope». Есть: main, work"), "{}", text(&unknown));
+    s.run(&["config"]); // показания прежних запусков: без них первую задачу начинают, не дожидаясь `/usage`
 
     let mut queue = s.command(&["run", "--group", "rel", "--account", "work", "--week-limit", "10"]).spawn().unwrap();
     s.until(&["log"], "запас есть на аккаунте: main. Сама очередь не переключается");

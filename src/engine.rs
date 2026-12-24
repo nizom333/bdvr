@@ -13,7 +13,6 @@ use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::machine::Strain;
 use crate::model::{HUMAN_LABEL, Issue};
-use crate::pace;
 use crate::rate;
 
 /// Сколько после запуска отсутствие сессии в списке не значит, что она закончила.
@@ -502,8 +501,6 @@ pub struct View<'a> {
     pub slept: Option<Timestamp>,
     /// Сессии, у которых точно не идёт ни одна команда: проверено по процессам.
     pub calm: HashSet<String>,
-    /// Когда снято последнее показание лимитов, которое очередь приняла.
-    pub limits_seen: Timestamp,
     /// Потолок задачи — на все её сессии вместе.
     pub cap: Cost,
     /// Потолок токенов бага: действует меньший из двух.
@@ -571,8 +568,6 @@ pub enum Decision {
     ListSessions,
     /// Перечитать задачи.
     ReloadTasks,
-    /// Снять показание лимитов заново перед новой задачей; ответа движку не нужно — он спросит снова.
-    ReadLimits,
     Paused,
     Finished,
 }
@@ -622,8 +617,6 @@ pub struct Engine {
     told: bool,
     /// «Дальше» сказано о ней: другую задачу на её месте оно не разрешает.
     yes_for: Option<String>,
-    /// Задача, перед которой уже пытались снять устаревшие лимиты: неудача не повторяется.
-    limits_asked: Option<String>,
     /// Задачи, чью сессию сейчас меняют на новую.
     renewing: HashSet<String>,
     held: BTreeMap<String, Held>,
@@ -643,7 +636,6 @@ impl Engine {
             seen: HashMap::new(),
             told: true,
             yes_for: None,
-            limits_asked: None,
             renewing: HashSet::new(),
             held: BTreeMap::new(),
         }
@@ -1567,10 +1559,6 @@ impl Engine {
         }
         if v.hold || self.crowded(v) || self.limited(v.now) {
             return Decision::Wait;
-        }
-        if v.now.duration_since(v.limits_seen) >= pace::STALE && self.limits_asked.as_deref() != Some(next.as_str()) {
-            self.limits_asked = Some(next);
-            return Decision::ReadLimits;
         }
         // «Да» о названной задаче ждёт её саму: место, занятое после вопроса, его не отменяет.
         if v.ask && !self.yes_for.as_ref().map_or(self.told, |y| *y == next) {

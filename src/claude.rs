@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,9 @@ use crate::stop;
 use crate::words;
 use crate::{accept, light, rate};
 
+/// Срок ответа `/usage`: он перечитывает переписки за неделю, и на свободной машине это заняло
+/// 60–92 с [замер 24.12.2026].
+const LIMITS_TIME: Duration = Duration::from_secs(5 * 60);
 const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 const EFFORT_VAR: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 const BEADS_DIR: &str = "BEADS_DIR";
@@ -448,9 +452,10 @@ impl Claude {
     }
 
     /// Лимиты подписки. Это команда самой программы: до модели она не доходит.
-    pub fn limits(&self, now: Timestamp) -> Result<Limits> {
+    pub fn limits(&self, now: Timestamp, stop: &AtomicBool) -> Result<Limits> {
         // Настройки проекта не берём: они могут запускать программы, а лимиты — дело аккаунта.
-        pace::parse(&proc::run(&self.quick(&["/usage", "--setting-sources", "user"]))?, now)
+        let asked = Cmd { timeout: LIMITS_TIME, ..self.quick(&["/usage", "--setting-sources", "user"]) };
+        pace::parse(&proc::run_unless(&asked, stop)?, now)
     }
 
     /// Делает задачу одной сессией и ждёт её конца. Флаги те же, что у сессии очереди, но без службы:

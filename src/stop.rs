@@ -28,10 +28,14 @@ struct Input {
     last_assistant_message: Option<String>,
 }
 
+/// Путь одним словом для командной строки хука.
+pub(crate) fn quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+}
+
 /// Команда хука для настроек запуска. `|| true`: код выхода 2 заставил бы сессию продолжать, а с
 /// ним выходит и программа без этой подкоманды, если её заменили прежней сборкой.
 pub fn command(program: &Path, board: &Path) -> String {
-    let quoted = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', r"'\''"));
     format!("{} hook stop {} || true", quoted(program), quoted(board))
 }
 

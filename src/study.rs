@@ -200,6 +200,19 @@ fn statements(command: &str) -> Vec<String> {
     all
 }
 
+/// Программы, которые печатают файл, кроме тех, что числятся чтением в [`BASH`].
+const PRINTERS: [&str; 4] = ["awk", "less", "more", "bat"];
+
+/// Читает ли команда файл хотя бы одной из своих частей. `xargs` и `-exec` прячут программу,
+/// поэтому с ними — да.
+pub(crate) fn reads(command: &str) -> bool {
+    command.contains("xargs")
+        || command.contains("-exec")
+        || statements(command)
+            .iter()
+            .any(|s| program(s) == Purpose::Read || s.split_whitespace().any(|w| PRINTERS.contains(&w)))
+}
+
 /// Назначение одной команды по таблице [`BASH`].
 fn program(statement: &str) -> Purpose {
     let mut all = statement.split_whitespace().peekable();

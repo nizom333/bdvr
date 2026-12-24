@@ -20,10 +20,12 @@ use crate::engine::{Queue, State};
 use crate::environ;
 use crate::journal::{Journal, Spend};
 use crate::model::Issue;
+use crate::output;
 use crate::pace::{self, Limits};
 use crate::price;
 use crate::proc::{self, Cmd};
 use crate::rules;
+use crate::seen;
 use crate::settings::Session;
 use crate::stop;
 use crate::words;
@@ -268,11 +270,14 @@ impl Claude {
         if effort.is_some() && std::env::var_os(EFFORT_VAR).is_some() {
             env.insert(EFFORT_VAR.into(), String::new());
         }
-        let stop = match &self.marks {
-            Some(board) => Some(stop::command(&std::env::current_exe().context("не найти саму программу")?, board)),
-            None => None,
-        };
-        let settings = light::settings(self, prompt, &accept::root(&self.home), &env, stop.as_deref())?;
+        let program = std::env::current_exe().context("не найти саму программу")?;
+        let stop = self.marks.as_deref().map(|board| stop::command(&program, board));
+        let seen =
+            self.marks.as_deref().filter(|_| self.session.reread_note).map(|board| seen::command(&program, board));
+        let shorten = self.session.long_output.map(|limit| output::command(&program, limit));
+        let checks = accept::root(&self.home);
+        let hooks = light::Hooks { stop: stop.as_deref(), seen: seen.as_deref(), shorten: shorten.as_deref() };
+        let settings = light::settings(self, prompt, &checks, &env, hooks)?;
         args.extend(["--settings".into(), settings]);
         args.extend(["--autocompact".into(), self.session.compact.clone()]);
         if let Some(model) = model {
@@ -768,6 +773,23 @@ mod tests {
         claude.session.security_stop = false;
         assert!(unchecked(&launch(&claude).2));
 
+        let hooks = |claude: &Claude| {
+            let args = launch(claude).2;
+            let at = args.iter().position(|a| a == "--settings").unwrap() + 1;
+            serde_json::from_str::<Value>(&args[at]).unwrap()["hooks"].clone()
+        };
+        claude.marks = Some(project.join("board"));
+        assert_eq!(hooks(&claude)["PostToolUse"], Value::Null, "без настройки чтение не трогают");
+        claude.session.reread_note = true;
+        let on = hooks(&claude);
+        assert_eq!(on["PostToolUse"][0]["matcher"], "Read|Bash");
+        for event in ["PostToolUse", "PreCompact"] {
+            let command = on[event][0]["hooks"][0]["command"].as_str().unwrap();
+            assert!(command.contains(" hook seen ") && command.ends_with("/board' || true"), "{command}");
+        }
+        assert!(on["Stop"][0]["hooks"][0]["command"].as_str().unwrap().contains(" hook stop "));
+        claude.marks = None;
+
         claude.session =
             Session { compact: "auto".into(), mcp: true, keep_plugins: vec!["figma".into()], ..claude.session };
         assert_eq!(launch(&claude).1, None, "без .mcp.json подключать нечего");
@@ -778,6 +800,16 @@ mod tests {
         assert!(args.iter().any(|a| a == "--strict-mcp-config"), "чужие серверы человека не берутся");
         assert!(args.iter().any(|a| a == "--tools=Bash,Read,Edit,Write,Skill"), "скиллы плагина надо чем вызвать");
         assert!(plugins.get("figma@m").is_none() && plugins["other@m"] == false, "{plugins}");
+
+        let hook = |args: &[String]| args.iter().any(|a| a.contains("PostToolUse") && a.contains("hook output 10000"));
+        assert!(!hook(&args), "сама собой длинные ответы никто не трогает");
+        claude.session.long_output = Some(10_000);
+        assert!(hook(&launch(&claude).2));
+        // Вместе с отметкой о повторном чтении оба хука на месте.
+        claude.marks = Some(dir.path().join("board"));
+        claude.session.reread_note = true;
+        let args = launch(&claude).2;
+        assert!(hook(&args) && args.iter().any(|a| a.contains("hook seen")));
     }
 
     #[test]

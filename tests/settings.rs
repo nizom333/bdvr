@@ -37,7 +37,8 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let tasks = ["store", "backup_days", "backup_months"].map(|name| format!("tasks.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
-    let session = ["compact", "mcp", "keep_plugins", "tests", "build"].map(|name| format!("session.{name}"));
+    let session = ["compact", "mcp", "keep_plugins", "reread_note", "tests", "build", "long_output"]
+        .map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open", "view"].map(|name| format!("ui.{name}"));
     let own =
         "pause answer open retry check drop search filter closed ready groups group start defer copy copy_command";
@@ -450,6 +451,15 @@ fn session_keys_take_only_offered_values() {
     let plain = settings::Session::of(&[]);
     assert_eq!((plain.compact.as_str(), plain.mcp, plain.keep_plugins.len()), ("200000", false, 0));
     assert!(plain.build.is_empty(), "сама собой сборка в копию не идёт");
+}
+
+#[test]
+fn long_answers_are_left_alone_until_asked() {
+    let key = settings::find("session.long_output").unwrap();
+    assert!(key.parse("4999").is_err() && key.parse("30001").is_err());
+    assert_eq!(settings::Session::of(&[]).long_output, None);
+    let (file, _) = settings::layer(Origin::Project, r#"{"session":{"long_output":10000}}"#);
+    assert_eq!(settings::Session::of(&[file]).long_output, Some(10_000));
 }
 
 #[test]

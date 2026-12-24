@@ -16,6 +16,9 @@ use crate::work::INERT;
 
 /// Сколько секунд ждать отметку о конце хода: это запись одного маленького файла.
 const STOP_SECONDS: u32 = 10;
+/// Хук чтения: читает один файл. Зависший не должен держать сессию дольше этого.
+const SEEN_SECONDS: u32 = 10;
+const SHORTEN_SECONDS: u32 = 10;
 
 /// Инструменты сессии с нашим скиллом. 104 сессии ai-getaway за неделю до 20.12.2026 сделали
 /// 10,6 тысячи вызовов: Bash, Read, Write, Edit, 22 раза скилл проекта, один раз Agent. Со списком,
@@ -260,6 +263,14 @@ struct Worktree {
     isolation: &'static str,
 }
 
+/// Команды своих хуков сессии; чего нет, то выключено.
+#[derive(Default)]
+pub struct Hooks<'a> {
+    pub stop: Option<&'a str>,
+    pub seen: Option<&'a str>,
+    pub shorten: Option<&'a str>,
+}
+
 /// Значение `--settings` для сессии `claude` с командой `prompt`. `in_place` — сессия правит саму папку
 /// проекта: без разрешения Claude Code фоновой этого не даёт.
 ///
@@ -273,12 +284,28 @@ pub fn settings(
     prompt: &str,
     checks: &Path,
     env: &BTreeMap<String, String>,
-    stop: Option<&str>,
+    hooks: Hooks,
 ) -> serde_json::Result<String> {
     // Хуки из `--settings` добавляются к хукам человека и проекта, а не заменяют их.
-    let hooks = stop.map(|command| {
-        serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": STOP_SECONDS}]}]})
-    });
+    let hook =
+        |command: &str, seconds: u32| serde_json::json!({"type": "command", "command": command, "timeout": seconds});
+    let mut events = serde_json::Map::new();
+    let mut after = Vec::new();
+    if let Some(command) = hooks.stop {
+        events.insert("Stop".into(), serde_json::json!([{"hooks": [hook(command, STOP_SECONDS)]}]));
+    }
+    if let Some(command) = hooks.seen {
+        after.push(serde_json::json!({"matcher": "Read|Bash", "hooks": [hook(command, SEEN_SECONDS)]}));
+        events.insert("PreCompact".into(), serde_json::json!([{"hooks": [hook(command, SEEN_SECONDS)]}]));
+    }
+    // Оба хука ответ заменяют, но не один и тот же: чтения файлов сокращение пропускает.
+    if let Some(command) = hooks.shorten {
+        after.push(serde_json::json!({"matcher": "Bash", "hooks": [hook(command, SHORTEN_SECONDS)]}));
+    }
+    if !after.is_empty() {
+        events.insert("PostToolUse".into(), after.into());
+    }
+    let hooks = (!events.is_empty()).then_some(serde_json::Value::Object(events));
     let worktree = claude.in_place.then_some(Worktree { isolation: "none" });
     let (plugins, skills) = idle(&claude.account_dir(), &claude.project, prompt, &claude.session.keep_plugins);
     let no_bundled = own_skill(prompt).is_some();

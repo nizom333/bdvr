@@ -2395,6 +2395,9 @@ fn retro_lists_troubles_proposes_checks_and_makes_a_task_only_when_asked() {
     assert!(!said.contains("Пустой"), "без свидетеля предложения нет: {said}");
     assert!(fs::read_to_string(s.root.join("retro-args")).unwrap().contains("--max-budget-usd\n3\n"));
     assert_eq!(written(), "", "без выбора человека ничего не заводится");
+    // Невзятое не пропадает и называется снова под тем же номером.
+    let pending = text(&s.run(&["retro"]));
+    assert!(pending.contains("разбирать нечего") && pending.contains("1. [проверка, сильная] Сеть"), "{pending}");
 
     let taken = text(&s.run(&["retro", "--take", "1"]));
     assert!(taken.contains("отложенная задача"), "{taken}");

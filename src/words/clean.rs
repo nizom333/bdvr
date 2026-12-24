@@ -273,11 +273,15 @@ pub fn retro_item(number: usize, item: &retro::Item) -> String {
 /// Описание задачи из предложения.
 pub fn retro_task(item: &retro::Item) -> String {
     format!(
-        "Предложение bdvr retro ({}).\n\n## Что сделать\n\n{}\n\n## Где\n\n{}\n\n## Свидетели\n\n{}\n",
+        "Предложение bdvr retro ({}).\n\n## Что сделать\n\n{}\n\n## Где\n\n{}\n\n## Свидетели\n\n{}\n\n\
+         ## Acceptance criteria\n\n\
+         - [ ] {}\n\
+         - [ ] Поведение прежнее: проверка проекта проходит, а тесты не удалены, не пропущены и не ослаблены\n",
         retro_kind(item.kind),
         item.change,
         item.place,
-        item.witnesses.join(", ")
+        item.witnesses.join(", "),
+        item.change
     )
 }
 

@@ -123,6 +123,17 @@ fn keeps_only_new_proposals_with_a_witness() {
     assert_eq!(second[1].witnesses, ["shop.1"]);
     assert_eq!(retro::last(&board).unwrap(), t("22T00:00"));
     assert!(retro::prompt(&evidence, &shown, "m").contains("- Пункт 0: tool 0.sh"));
+    let criteria = first[0].description().lines().filter(|l| l.starts_with("- [ ] ")).count();
+    assert!(criteria > 0, "без критериев очередь задачу отложит");
+
+    // Новый разбор, даже пустой, не отнимает невзятого и не меняет номеров.
+    retro::keep(&board, &second, t("23T00:00")).unwrap();
+    retro::keep(&board, &[], t("24T00:00")).unwrap();
+    assert_eq!(retro::kept(&board).unwrap(), [first.clone(), second.clone()].concat());
+
+    // Прежняя версия оставляла только последний разбор: затёртое берётся из показанного.
+    board.put("retro items", &second).unwrap();
+    assert_eq!(retro::kept(&board).unwrap(), [second, first].concat());
 }
 
 #[test]

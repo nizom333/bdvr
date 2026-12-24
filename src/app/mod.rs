@@ -269,7 +269,7 @@ pub(crate) fn retro_up(
     let now = Timestamp::now();
     if evidence.is_empty() {
         say(words::RETRO_EMPTY);
-        return Ok(());
+        return retro_pending(board, tasks, say);
     }
     say(&words::retro_cost());
     let shown = retro::shown(board)?;
@@ -285,10 +285,26 @@ pub(crate) fn retro_up(
     say(&format!("уроки: {}", words::amount(&spend)));
     let items = retro::choose(answer.map_err(|e| anyhow!("{e}"))?, &evidence, &shown)?;
     retro::keep(board, &items, now)?;
-    for (i, item) in items.iter().enumerate() {
+    if items.is_empty() {
+        say(words::RETRO_NONE);
+    }
+    retro_pending(board, tasks, say)
+}
+
+/// Все ещё не взятые предложения, и этого разбора, и прежних.
+fn retro_pending(board: &Board, tasks: &Door, say: &dyn Fn(&str)) -> Result<()> {
+    let kept = retro::kept(board)?;
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let issues = tasks.list()?;
+    let free: Vec<_> = kept.iter().enumerate().filter(|(_, i)| i.taken(&issues).is_none()).collect();
+    for (i, item) in &free {
         say(&words::retro_item(i + 1, item));
     }
-    say(if items.is_empty() { words::RETRO_NONE } else { words::RETRO_HOW });
+    if !free.is_empty() {
+        say(words::RETRO_HOW);
+    }
     Ok(())
 }
 

@@ -263,16 +263,22 @@ pub fn shown(board: &Board) -> Result<Vec<Item>> {
 
 /// Запоминает разбор: его предложения и время, с которого начнётся следующий.
 pub fn keep(board: &Board, items: &[Item], at: Timestamp) -> Result<()> {
+    let mut found = kept(board)?;
+    found.extend_from_slice(items);
     let mut all = shown(board)?;
     all.extend_from_slice(items);
     board.put(SHOWN, &all)?;
-    board.put(FOUND, &items)?;
+    board.put(FOUND, &found)?;
     board.put(LAST, &at)
 }
 
-/// Предложения последнего разбора; номер для человека — с единицы.
+/// Все предложения по порядку; номер для человека — с единицы и не меняется: список только растёт.
 pub fn kept(board: &Board) -> Result<Vec<Item>> {
-    Ok(board.note(FOUND)?.unwrap_or_default())
+    let mut found: Vec<Item> = board.note(FOUND)?.unwrap_or_default();
+    // Прежние версии оставляли здесь только последний разбор: остальное берётся из показанного.
+    let mut seen: BTreeSet<String> = found.iter().map(Item::key).collect();
+    found.extend(shown(board)?.into_iter().filter(|i| seen.insert(i.key())));
+    Ok(found)
 }
 
 /// Когда был прошлый разбор; без него — с начала.

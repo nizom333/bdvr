@@ -44,6 +44,7 @@ pub mod machine;
 pub mod merge;
 pub mod migrate;
 pub mod model;
+pub mod output;
 pub mod pace;
 pub mod page;
 pub mod pane;

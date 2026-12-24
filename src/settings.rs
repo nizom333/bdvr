@@ -226,6 +226,8 @@ pub struct Session {
     pub tests_later: bool,
     /// Папки сборки, которые копия задачи получает готовыми.
     pub build: Vec<String>,
+    /// `session.long_output`: ответ команды длиннее стольких знаков идёт в файл.
+    pub long_output: Option<u32>,
     /// `review.security_stop`: плагин `security-guidance` проверяет и конец хода, а не только коммиты.
     pub security_stop: bool,
 }
@@ -238,6 +240,7 @@ impl Default for Session {
             keep_plugins: Vec::new(),
             tests_later: false,
             build: Vec::new(),
+            long_output: None,
             security_stop: true,
         }
     }
@@ -253,6 +256,7 @@ impl Session {
             keep_plugins: list("session.keep_plugins"),
             tests_later: value("session.tests").text() == Some("later"),
             build: list("session.build"),
+            long_output: value("session.long_output").int(),
             security_stop: value("review.security_stop").on(),
         }
     }
@@ -717,6 +721,14 @@ pub const TABLE: &[Entry] = &[
         key: "session.build",
         section: Section::Session,
         kind: Kind::Folders,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: "session.long_output",
+        section: Section::Session,
+        // Верх — сколько Claude Code показывает сам: дальше он сокращает ответ и без нас.
+        kind: Kind::Int { min: 5000, max: 30_000 },
         default: Value::Unset,
         only_stronger: false,
     },

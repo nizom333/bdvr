@@ -345,12 +345,14 @@ impl How {
             [] => Value::Unset,
             _ => Value::Text(names.join(",").into()),
         };
+        let number = |n: Option<u32>| n.map_or(Value::Unset, Value::Int);
         for (key, was, now) in [
             ("session.compact", Value::Text(was.compact.into()), Value::Text(now.compact.into())),
             ("session.mcp", Value::Bool(was.mcp), Value::Bool(now.mcp)),
             ("session.keep_plugins", list(&was.keep_plugins), list(&now.keep_plugins)),
             ("session.tests", tests(was.tests_later), tests(now.tests_later)),
             ("session.build", list(&was.build), list(&now.build)),
+            ("session.long_output", number(was.long_output), number(now.long_output)),
             ("review.security_stop", Value::Bool(was.security_stop), Value::Bool(now.security_stop)),
         ] {
             if was != now {

@@ -20,6 +20,7 @@ use crate::engine::{Queue, State};
 use crate::environ;
 use crate::journal::{Journal, Spend};
 use crate::model::Issue;
+use crate::output;
 use crate::pace::{self, Limits};
 use crate::price;
 use crate::proc::{self, Cmd};
@@ -268,11 +269,11 @@ impl Claude {
         if effort.is_some() && std::env::var_os(EFFORT_VAR).is_some() {
             env.insert(EFFORT_VAR.into(), String::new());
         }
-        let stop = match &self.marks {
-            Some(board) => Some(stop::command(&std::env::current_exe().context("не найти саму программу")?, board)),
-            None => None,
-        };
-        let settings = light::settings(self, prompt, &accept::root(&self.home), &env, stop.as_deref())?;
+        let program = std::env::current_exe().context("не найти саму программу")?;
+        let stop = self.marks.as_deref().map(|board| stop::command(&program, board));
+        let shorten = self.session.long_output.map(|limit| output::command(&program, limit));
+        let checks = accept::root(&self.home);
+        let settings = light::settings(self, prompt, &checks, &env, stop.as_deref(), shorten.as_deref())?;
         args.extend(["--settings".into(), settings]);
         args.extend(["--autocompact".into(), self.session.compact.clone()]);
         if let Some(model) = model {
@@ -778,6 +779,11 @@ mod tests {
         assert!(args.iter().any(|a| a == "--strict-mcp-config"), "чужие серверы человека не берутся");
         assert!(args.iter().any(|a| a == "--tools=Bash,Read,Edit,Write,Skill"), "скиллы плагина надо чем вызвать");
         assert!(plugins.get("figma@m").is_none() && plugins["other@m"] == false, "{plugins}");
+
+        let hook = |args: &[String]| args.iter().any(|a| a.contains("PostToolUse") && a.contains("hook output 10000"));
+        assert!(!hook(&args), "сама собой длинные ответы никто не трогает");
+        claude.session.long_output = Some(10_000);
+        assert!(hook(&launch(&claude).2));
     }
 
     #[test]

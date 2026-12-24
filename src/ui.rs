@@ -62,7 +62,8 @@ pub fn run(project: &Path, home: &Path, root: &Path, from_copy: bool) -> Result<
         Checked { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
     watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
-    let mut app = App { project: project.to_owned(), from_copy, board, claude, shot, ui: Ui::default() };
+    let ui = Ui::opened(&see(&shot));
+    let mut app = App { project: project.to_owned(), from_copy, board, claude, shot, ui };
     ratatui::run(|terminal| app.run(terminal))
 }
 
@@ -256,12 +257,20 @@ impl App {
                 Some(act) => {
                     // Сделанное с отмеченными снимает отметки; после отказа они на месте.
                     let on_marked = matches!(act, Action::RunMarked { .. } | Action::Group { .. });
+                    // Запомненный вид говорит только об отказе: прежнее сообщение остаётся.
+                    let quiet = matches!(act, Action::View { .. });
+                    let viewed = matches!(act, Action::Set { key: "ui.view", .. });
                     let done = self.perform(act, terminal);
+                    if viewed && done.is_ok() {
+                        self.ui.view.by = Ui::opened(&see(&self.shot)).view.by;
+                    }
                     if on_marked && done.is_ok() {
                         self.ui.marked.clear();
                     }
                     let said = done.unwrap_or_else(|e| format!("{e:#}"));
-                    self.ui.flash = Some(said).filter(|s| !s.is_empty());
+                    if !(quiet && said.is_empty()) {
+                        self.ui.flash = Some(said).filter(|s| !s.is_empty());
+                    }
                 }
             }
         }
@@ -347,6 +356,10 @@ impl App {
                 self.bdvr(&args).map(|_| words::grouped(&name, count))
             }
             Action::Set { key, value, shared } => self.set(key, value, shared),
+            Action::View { by } => {
+                self.set("ui.view", Some(Value::Text(by.name().into())), false)?;
+                Ok(String::new())
+            }
         }
     }
 

@@ -9,7 +9,7 @@ use crate::bug::{self, Secret};
 use crate::check;
 use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
-use crate::list::{self, By, Counts, Filter, Line, Mark, Place, Shelf};
+use crate::list::{self, By, Column, Counts, Filter, Line, Mark, Place, Shelf};
 use crate::merge;
 use crate::migrate::Moved;
 use crate::model::Issue;
@@ -689,6 +689,7 @@ pub fn view(by: By) -> &'static str {
         By::State => "Задачи проекта",
         By::Specs => "Задачи по этапам",
         By::Groups => "Задачи по группам",
+        By::Board => "Канбан",
     }
 }
 
@@ -803,8 +804,8 @@ pub const HELP_SCROLLS: &str = " · ↑↓ листать";
 pub const SERVICE_KEYS: [(&str, &str); 10] = [
     ("↑ ↓", "Выбор"),
     ("Enter", "Главное действие, раздел"),
-    ("→", "Раскрыть, открыть карточку"),
-    ("←", "Свернуть, назад к списку"),
+    ("→", "Раскрыть, колонка правее"),
+    ("←", "Свернуть, колонка левее"),
     ("Пробел", "Отметить задачу"),
     ("PgUp PgDn", "Листать карточку"),
     ("Tab", "Настройки"),
@@ -824,6 +825,10 @@ pub fn more_count(n: usize) -> String {
 }
 
 /// Чего ждёт задача: номер первой, остальные — числом. Названия — в карточке.
+pub fn after(first: &str, others: usize) -> String {
+    format!("после {first}{}", and_more(others))
+}
+
 pub fn waits_for(first: &str, others: usize) -> String {
     format!("ждёт {first}{}", and_more(others))
 }
@@ -1267,4 +1272,45 @@ pub fn tasks_moved(moved: &Moved) -> String {
         out.push_str(&format!("\nхранилище: {}", path.display()));
     }
     out
+}
+
+/// Заголовок колонки канбана.
+pub fn column(column: Column) -> &'static str {
+    match column {
+        Column::Yours => "Нужны вы",
+        Column::Next => "Дальше",
+        Column::Works => "Пишет код",
+        Column::Checks => "Проверка",
+        Column::Done => "Готово",
+    }
+}
+
+pub const BOARD_OWN: &str = "Ваши дела";
+pub const BOARD_OUTSIDE: &str = "Не в очереди";
+pub const BOARD_NARROW: &str = "Окно узкое для канбана: нужно 70 знаков";
+pub const BOARD_EARLIER: &str = "Сделанное раньше этой очереди: Enter раскрывает и сворачивает.";
+
+pub fn board_earlier(count: usize) -> String {
+    format!("раньше {count}")
+}
+
+pub fn below(count: usize) -> String {
+    format!("↓ ещё {count}")
+}
+
+pub fn above(count: usize) -> String {
+    format!("↑ выше {count}")
+}
+
+/// Шаг идущей задачи без отметки и без слов агента.
+pub fn step(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Checks => "проверки",
+        Phase::Merge => "слияние",
+        _ => "пишет код",
+    }
+}
+
+pub fn done_at(age: SignedDuration) -> String {
+    format!("готово {}", long_ago(age))
 }

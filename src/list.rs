@@ -26,15 +26,32 @@ pub enum By {
     State,
     Specs,
     Groups,
+    /// Колонки вместо списка: строки для них даёт [`board`].
+    Board,
 }
 
 impl By {
+    /// Все по кругу, в порядке слов настройки `ui.view`.
+    const EVERY: [(Self, &str); 4] =
+        [(Self::State, "state"), (Self::Specs, "specs"), (Self::Groups, "groups"), (Self::Board, "board")];
+
+    /// Вид по слову `ui.view`; незнакомое — по состоянию.
+    pub fn named(name: &str) -> Self {
+        Self::EVERY.into_iter().find(|(_, n)| *n == name).map(|(by, _)| by).unwrap_or_default()
+    }
+
+    /// Слово `ui.view`.
+    pub fn name(self) -> &'static str {
+        Self::EVERY.into_iter().find(|(by, _)| *by == self).map_or("", |(_, name)| name)
+    }
+
     /// Следующий вид по кругу.
     pub fn next(self) -> Self {
         match self {
             Self::State => Self::Specs,
             Self::Specs => Self::Groups,
-            Self::Groups => Self::State,
+            Self::Groups => Self::Board,
+            Self::Board => Self::State,
         }
     }
 }
@@ -432,26 +449,136 @@ pub fn rows(
     view: &Fold,
     closer: impl Fn(&str, Mark, &str) -> Option<String>,
 ) -> Vec<Row> {
-    let mut tasks = tasks(forest, queue, agents, closer);
+    let tasks = sifted(tasks(forest, queue, agents, closer), view);
+    if view.filter == Filter::Backlog {
+        let find = view.find.to_lowercase();
+        return backlog(forest, tasks, |text: &str| text.to_lowercase().contains(&find));
+    }
+    match view.by {
+        By::State | By::Board => by_state(&tasks, view),
+        By::Specs => by_bunch(by_spec(forest, tasks), view),
+        By::Groups => by_bunch(by_group(forest, &tasks), view),
+    }
+}
+
+/// То, что прошло фильтр и поиск. В бэклоге эпики ищут отдельно, поэтому поиск там свой.
+fn sifted<'a>(mut tasks: Vec<Task<'a>>, view: &Fold) -> Vec<Task<'a>> {
     // Выбранная, пока на неё смотрят, доделалась: из-под курсора не уходит.
     // Под другим фильтром сделанной не место.
     let finished = |t: &Task| t.home == Mark::Done && view.filter == Filter::All && view.keeps(t);
-    tasks.retain(|t| view.filter.takes(t.home) || finished(t));
+    // У колонок есть своя «Готово».
+    let column = |t: &Task| t.home == Mark::Done && view.filter == Filter::All && view.by == By::Board;
+    tasks.retain(|t| view.filter.takes(t.home) || finished(t) || column(t));
     let find = view.find.to_lowercase();
     let has = |text: &str| text.to_lowercase().contains(&find);
-    if view.filter == Filter::Backlog {
-        return backlog(forest, tasks, has);
-    }
-    if !find.is_empty() {
+    if !find.is_empty() && view.filter != Filter::Backlog {
         // Найденный по названию этап показывает все свои задачи.
         let whole = |t: &Task| !t.spec.is_empty() && (has(t.spec) || has(t.stage));
         tasks.retain(|t| has(&t.is.id) || has(&t.is.title) || whole(t));
     }
-    match view.by {
-        By::State => by_state(&tasks, view),
-        By::Specs => by_bunch(by_spec(forest, tasks), view),
-        By::Groups => by_bunch(by_group(forest, &tasks), view),
+    tasks
+}
+
+/// Колонка канбана, слева направо.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Yours,
+    Next,
+    Works,
+    Checks,
+    Done,
+}
+
+impl Column {
+    pub const ALL: [Self; 5] = [Self::Yours, Self::Next, Self::Works, Self::Checks, Self::Done];
+
+    /// Колонка строки по её `under`: сама колонка или часть внутри неё.
+    pub fn of(under: &str) -> Option<Self> {
+        match under {
+            YOURS | OWN => Some(Self::Yours),
+            NEXT | OUTSIDE => Some(Self::Next),
+            WORKS => Some(Self::Works),
+            CHECKS => Some(Self::Checks),
+            DONE | EARLIER => Some(Self::Done),
+            _ => None,
+        }
     }
+}
+
+const YOURS: &str = "column:yours";
+/// Нижняя часть «Нужны вы»: дела самого человека.
+pub const OWN: &str = "column:own";
+const NEXT: &str = "column:next";
+/// Нижняя часть «Дальше»: задачи не этой очереди.
+pub const OUTSIDE: &str = "column:outside";
+const WORKS: &str = "column:works";
+const CHECKS: &str = "column:checks";
+const DONE: &str = "column:done";
+/// Сделанное раньше этой очереди: свёрнуто под «раньше N».
+const EARLIER: &str = "column:earlier";
+
+/// Что о задачах знает только экран.
+pub struct Stages<'a> {
+    /// Задача этой очереди; без очереди — любая.
+    pub queued: &'a dyn Fn(&str) -> bool,
+    /// Сделана этой очередью.
+    pub finished: &'a dyn Fn(&Issue) -> bool,
+    /// Работу проверяют или вливают.
+    pub checking: &'a dyn Fn(&str) -> bool,
+}
+
+/// Строки канбана по колонкам сверху вниз: те же задачи, что в списке, и сделанные. Шапок в них нет:
+/// колонку и часть в ней называет `under`.
+pub fn board(
+    forest: &Forest,
+    queue: Option<&Queue>,
+    agents: &[Agent],
+    view: &Fold,
+    closer: impl Fn(&str, Mark, &str) -> Option<String>,
+    stages: Stages,
+) -> Vec<Row> {
+    let tasks = sifted(tasks(forest, queue, agents, closer), view);
+    let place = |t: &Task| match t.home {
+        Mark::Yours => YOURS,
+        Mark::Own => OWN,
+        Mark::Ready | Mark::Waits if (stages.queued)(&t.is.id) => NEXT,
+        Mark::Ready | Mark::Waits => OUTSIDE,
+        Mark::Works if (stages.checking)(&t.is.id) => CHECKS,
+        Mark::Works => WORKS,
+        Mark::Done if (stages.finished)(t.is) => DONE,
+        Mark::Done => EARLIER,
+        // Отложенные живут в бэклоге.
+        Mark::Later => "",
+    };
+    // Справа в карточке: вопрос, шаг или то, чего задача ждёт, — без названия раздела рядом.
+    let row = |t: &Task, under: &str| {
+        let words = match t.home {
+            Mark::Waits | Mark::Own if !t.holds.is_empty() => {
+                let same = &t.is.id[..t.is.id.len() - t.number.len()];
+                let first = t.holds[0].strip_prefix(same).unwrap_or(t.holds[0]);
+                words::after(first, t.holds.len() - 1)
+            }
+            _ => t.alone(),
+        };
+        t.row(under, words, "")
+    };
+    let mut out = Vec::new();
+    for part in [YOURS, OWN, NEXT, OUTSIDE, WORKS, CHECKS, DONE, EARLIER] {
+        let mut inside: Vec<&Task> = tasks.iter().filter(|t| place(t) == part).collect();
+        if matches!(part, DONE | EARLIER) {
+            inside.sort_by_key(|t| Reverse(t.is.closed_at));
+        }
+        if part != EARLIER {
+            out.extend(inside.into_iter().map(|t| row(t, part)));
+        } else if !inside.is_empty() {
+            let open = view.filtering() || view.more.contains(DONE);
+            if !view.filtering() {
+                out.push(Row::More { under: DONE.to_owned(), count: inside.len(), open });
+            }
+            out.extend(inside.into_iter().filter(|t| open || view.keeps(t)).map(|t| row(t, part)));
+        }
+    }
+    out
 }
 
 /// Бэклог: отложенные эпики с числом задач внутри, затем отложенные задачи и баги вне их. `has` — поиск.

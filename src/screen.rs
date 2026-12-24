@@ -5,6 +5,8 @@
 //! проверяются без терминала. Очередью экран не управляет: он просит о действии, а выполняет
 //! его `ui` — поручением на доске.
 
+mod kanban;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -27,7 +29,7 @@ use crate::group;
 use crate::how::How;
 use crate::journal::{Call, Journal, Paid, Spend};
 use crate::keys;
-use crate::list::{self, By, Filter, Fold, Mark, Shelf, group_of};
+use crate::list::{self, By, Column, Filter, Fold, Mark, Shelf, group_of};
 use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::pace::{Limits, SLACK, Span as Window_};
 use crate::page;
@@ -173,6 +175,10 @@ pub enum Action {
     /// Положить ID в буфер обмена.
     Copy {
         issue: String,
+    },
+    /// Запомнить вид: `ui.view` в файле человека.
+    View {
+        by: By,
     },
     /// Начать очередь на задаче или эпике, с вопросом перед каждой задачей.
     Run {
@@ -320,6 +326,27 @@ impl Shot {
         rows
     }
 
+    /// Строки канбана: см. [`list::board`].
+    fn board(&self, view: &Fold) -> Vec<list::Row> {
+        let Some(forest) = &self.forest else { return Vec::new() };
+        let known = self.known();
+        let set = self.set().filter(|_| self.queue.is_some());
+        let set: Option<HashSet<String>> = set.map(|s| s.0.into_iter().map(|r| r.id).collect());
+        let queued = |id: &str| set.as_ref().is_none_or(|set| set.contains(id));
+        let finished = |is: &Issue| {
+            self.queue.as_ref().is_some_and(|q| {
+                q.done.contains(&is.id) || (queued(&is.id) && is.closed_at.is_some_and(|at| at >= q.started))
+            })
+        };
+        let checking = |id: &str| {
+            let phase = self.marks(id).last().map(|m| m.phase);
+            matches!(phase, Some(spans::Phase::Checks | spans::Phase::Merge)) || known.handed(id)
+        };
+        let stages = list::Stages { queued: &queued, finished: &finished, checking: &checking };
+        let closer = |id: &str, mark, said: &str| known.closer(id, mark, said);
+        list::board(forest, known.queue, known.agents, view, closer, stages)
+    }
+
     fn sign(&self, id: &str) -> Span<'static> {
         let mark = |f: &Forest| Some(list::mark(f, self.queue.as_ref(), &self.agents, f.get(id)?));
         self.forest.as_ref().and_then(mark).map(sign).unwrap_or_default()
@@ -439,14 +466,32 @@ pub struct Ui {
     /// Карточка на весь экран: рядом со списком на узком терминале её не прочесть.
     pub whole: bool,
     pub prefs: Prefs,
+    /// Ширина окна при последней отрисовке; 0 — ещё не рисовали.
+    pub width: u16,
 }
 
 impl Ui {
+    /// Экран, открытый с тем видом, что выбирали в прошлый раз: `ui.view`.
+    pub fn opened(shot: &Shot) -> Self {
+        let by = By::named(shot.setting("ui.view").text().unwrap_or_default());
+        Self { view: Fold { by, ..Fold::default() }, ..Self::default() }
+    }
+
+    /// Окно слишком узкое для канбана.
+    fn narrow(&self) -> bool {
+        self.width != 0 && self.width < STACKED
+    }
+
+    /// Видны колонки, а не список: у бэклога их нет, а в узком окне остаётся список.
+    fn board(&self) -> bool {
+        self.view.by == By::Board && self.view.filter != Filter::Backlog && !self.narrow()
+    }
+
     /// Строки списка: выбранную и отмеченные задачи свёртка не прячет.
     fn rows(&self, shot: &Shot) -> Vec<list::Row> {
         let mut view = self.view.clone();
         view.keep = self.selected.iter().chain(&self.marked).cloned().collect();
-        shot.list(&view)
+        if self.board() { shot.board(&view) } else { shot.list(&view) }
     }
 
     /// Где в них выбранная; пропавшую заменяет первая задача, которой нужен человек, или просто первая.
@@ -483,9 +528,27 @@ impl Ui {
 
     /// Соседняя строка; у карточки на весь экран — соседняя задача, мимо шапок.
     fn step(&self, rows: &[list::Row], at: usize, down: bool) -> usize {
-        let stop = |i: &usize| !self.whole || matches!(rows[*i], list::Row::Task { .. });
+        let column = |i: usize| Column::of(rows[i].key().1);
+        let stop = |i: &usize| {
+            (!self.whole || matches!(rows[*i], list::Row::Task { .. })) && (!self.board() || column(*i) == column(at))
+        };
         let next = if down { (at + 1..rows.len()).find(stop) } else { (0..at).rev().find(stop) };
         next.unwrap_or(at)
+    }
+
+    /// Соседняя непустая колонка канбана: карточка на той же высоте, а нет такой — последняя.
+    fn across(&mut self, rows: &[list::Row], at: usize, right: bool) {
+        let inside = |column: Column| (0..rows.len()).filter(move |&i| Column::of(rows[i].key().1) == Some(column));
+        let Some(column) = rows.get(at).and_then(|r| Column::of(r.key().1)) else { return };
+        let height = inside(column).position(|i| i == at).unwrap_or_default();
+        let here = Column::ALL.iter().position(|c| *c == column).unwrap_or_default();
+        let mut next: Vec<Column> =
+            if right { Column::ALL[here + 1..].into() } else { Column::ALL[..here].iter().rev().copied().collect() };
+        next.retain(|&c| inside(c).next().is_some());
+        let to = next.first().and_then(|&c| inside(c).take(height + 1).last());
+        if let Some(to) = to {
+            self.go(rows, to);
+        }
     }
 
     fn go(&mut self, rows: &[list::Row], to: usize) {
@@ -602,9 +665,19 @@ impl Ui {
                 let wanted = if c == 'g' { Filter::Ready } else { Filter::Done };
                 self.sift(shot, if self.view.filter == wanted { Filter::All } else { wanted });
             }
-            KeyCode::Char('v') => (self.view.by, self.back) = (self.view.by.next(), 0),
+            KeyCode::Char('v') => {
+                let mut by = self.view.by.next();
+                if by == By::Board && self.narrow() {
+                    self.flash = Some(words::BOARD_NARROW.into());
+                    by = by.next();
+                }
+                (self.view.by, self.back) = (by, 0);
+                return Some(Action::View { by });
+            }
             KeyCode::Char('p') => return self.asked(pause(shot)),
             KeyCode::Enter if task.is_some() => return self.main(shot, task?, confirm),
+            KeyCode::Right | KeyCode::Char('l') if self.board() => self.across(&rows, at, true),
+            KeyCode::Left | KeyCode::Char('h') if self.board() => self.across(&rows, at, false),
             KeyCode::Right | KeyCode::Enter | KeyCode::Left | KeyCode::Char('l' | 'h') => {
                 self.fold(code, &rows, at);
             }
@@ -1111,6 +1184,7 @@ fn split(area: Rect, shot: &Shot, card: Card) -> [Rect; 2] {
 
 fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     ui.prune(shot);
+    ui.width = f.area().width;
     let width = usize::from(f.area().width);
     if f.area().width < LEAST.0 || f.area().height < LEAST.1 {
         return draw_tiny(f, shot);
@@ -1154,6 +1228,10 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     // Отвечают, видя вопрос: где список вместо карточки, на время ответа наоборот.
     } else if ui.whole || (placed(f.area().width, shot) == Card::Over && ui.input.is_some()) {
         draw_card(f, main, shot, ui, row);
+    } else if ui.board() {
+        let [columns, body] = Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).areas(main);
+        kanban::draw(f, columns, shot, ui, &rows, at);
+        draw_card(f, body, shot, ui, row);
     } else if placed(f.area().width, shot) == Card::Over {
         draw_list(f, main, shot, ui, &rows, at);
     } else {
@@ -1581,7 +1659,9 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
     let lines = rows.len() + latest.iter().flatten().count();
     let apart = lines + parts.saturating_sub(1) <= usize::from(area.height).saturating_sub(2);
     // Бэклог стоит одинаково во всех видах.
-    let flat = shelved || ui.view.by == By::State;
+    // Канбан, не уместившийся в окно, виден списком по состоянию.
+    let by = if ui.view.by == By::Board { By::State } else { ui.view.by };
+    let flat = shelved || by == By::State;
     let mut items = Vec::new();
     let mut chosen = None;
     let mut named = String::new();
@@ -1621,7 +1701,7 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
         items.push(ListItem::new(item));
     }
     let view = &ui.view;
-    let name = if shelved { words::chip(Filter::Backlog) } else { words::view(view.by) };
+    let name = if shelved { words::chip(Filter::Backlog) } else { words::view(by) };
     let mut title = format!(" {name} ");
     if !view.find.is_empty() {
         title.push_str(&format!("· «{}» ", cut(&view.find, 20)));
@@ -1668,6 +1748,13 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
         list::Row::Task { id, .. } => id.as_str(),
         _ => row.key().1,
     };
+    // Строка «раньше N» канбана: своей задачи у неё нет.
+    if let Some(column) = Column::of(id) {
+        let block = frame().title(format!(" {} ", words::column(column)));
+        let width = usize::from(block.inner(area).width.min(READABLE));
+        let lines: Vec<Line> = wrap(words::BOARD_EARLIER, width).into_iter().map(Line::from).collect();
+        return f.render_widget(Paragraph::new(lines).block(block), area);
+    }
     let part = Mark::ALL.into_iter().find(|mark| mark.id() == id);
     let group = group_of(id);
     let shelf = Shelf::ALL.into_iter().find(|shelf| shelf.id() == id);
@@ -2426,14 +2513,15 @@ fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Vec<(u8
         out.extend([own(2, "group", "в группу"), hint(4, "Пробел", "отметить"), hint(3, "Esc", "снять")]);
         return out;
     }
-    let mut out = vec![hint(2, "↑↓", "выбор")];
+    let board = ui.board();
+    let mut out = vec![hint(2, if board { "←↑↓→" } else { "↑↓" }, "выбор")];
     // Карточки рядом нет: без подсказки про неё не узнать.
     let hidden = !ui.whole && u16::try_from(width).is_ok_and(|w| placed(w, shot) == Card::Over);
     match row {
         Some(list::Row::Task { id, .. }) => {
             match main_deed(shot, id) {
                 Ok(main) => out.push(hint(1, "Enter", main.short)),
-                Err(_) if !ui.whole && !hidden => out.push(hint(1, "→", "карточка")),
+                Err(_) if !ui.whole && !hidden && !board => out.push(hint(1, "→", "карточка")),
                 Err(_) => {}
             }
             if hidden {

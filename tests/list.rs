@@ -210,7 +210,9 @@ fn a_part_is_folded_by_hand_and_the_chosen_task_stays_in_sight_in_every_view() {
             assert!(ids(&rows).contains(&id), "{by:?}, {id}: {rows:#?}");
         }
     }
-    assert_eq!([By::State, By::Specs, By::Groups].map(By::next), [By::Specs, By::Groups, By::State]);
+    let every = [By::State, By::Specs, By::Groups, By::Board];
+    assert_eq!(every.map(By::next), [By::Specs, By::Groups, By::Board, By::State]);
+    assert_eq!(every.map(|by| By::named(by.name())), every, "слово ui.view читается назад");
 }
 
 #[test]

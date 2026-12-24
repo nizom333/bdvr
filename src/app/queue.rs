@@ -369,6 +369,20 @@ fn land(engine: &mut Engine, world: &mut Real) {
     if landed.is_empty() {
         return;
     }
+    let agents = world.agents().unwrap_or_else(|e| {
+        world.say(None, &format!("сессии влитых задач не остановлены: {e:#}"));
+        Vec::new()
+    });
+    // До записи очереди: оборванная здесь оставит задачу в `jobs`, и `resume` доведёт её сам.
+    for (issue, session) in &landed {
+        let Some(session) = session else { continue };
+        let state = agents.iter().find(|a| a.id == *session).map(Agent::state);
+        if driver::over(world, session, state)
+            && let Err(e) = world.retire(session)
+        {
+            world.say(Some(issue), &format!("{e:#}"));
+        }
+    }
     if let Err(e) = world.save(engine.queue()) {
         world.say(None, &format!("{e:#}"));
     }

@@ -216,6 +216,17 @@ pub enum Outcome {
     Interrupted,
 }
 
+/// Пора ли закрыть сессию сделанной задачи. Занятую не трогаем: в ней человек. Но занятой показана и
+/// та, чей ход с READY закончен, а её команда ещё идёт в фоне: сервер разработки не кончился бы сам.
+/// Слова человека READY снимают, поэтому журнал читается сейчас, а не берётся с начала слияния.
+pub fn over(world: &mut impl World, session: &str, state: Option<State>) -> bool {
+    match state {
+        Some(State::Done) => true,
+        Some(State::Working) => world.pulse(session).is_some_and(|p| p.ready && p.ended),
+        _ => false,
+    }
+}
+
 /// Ведёт очередь, пока она не закончится. Сбой чтения её не останавливает: она работает по
 /// прежним данным и спрашивает снова.
 pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Result<Outcome> {
@@ -926,14 +937,7 @@ impl Eyes {
             if times(after) <= times(before) {
                 continue;
             }
-            // Занятую не трогаем: в ней человек. Но занятой показана и та, чей ход с READY закончен, а её
-            // команда ещё идёт в фоне: сервер разработки не кончился бы сам. Слова человека READY снимают,
-            // поэтому журнал читается сейчас, а не берётся с начала слияния.
-            let over = match self.state_of(session) {
-                Some(State::Done) => true,
-                Some(State::Working) => world.pulse(session).is_some_and(|p| p.ready && p.ended),
-                _ => false,
-            };
+            let over = over(world, session, self.state_of(session));
             let mut closed = world.finished(issue, session);
             if over {
                 closed = closed.and(world.retire(session));

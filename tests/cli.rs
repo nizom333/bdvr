@@ -1336,6 +1336,8 @@ fn a_branch_without_own_commits_or_with_unmerged_ones_goes_the_usual_way() {
 #[test]
 fn stop_waits_for_the_check_that_merges() {
     let s = Stand::new("stop_mid_check");
+    // Сданная сессия ещё с процессом: уборка её сама не тронет.
+    s.file("slow", "");
     let dir = s.root.join("project/.bdv");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("check"), "sleep 3\n").unwrap();
@@ -1360,6 +1362,8 @@ fn counted(s: &Stand) {
     let past = digest::past(&board).expect("итог очереди");
     assert_eq!((past.tasks, past.first_try), (1, 1), "{past:?}");
     assert!(past.into.is_some(), "{past:?}");
+    let stops = fs::read_to_string(s.root.join("stops")).unwrap_or_default();
+    assert!(stops.lines().any(|l| l == "sshop-1"), "сессия влитой задачи осталась жить: {stops}");
 }
 
 /// Стенд с проверкой проекта, рядом с которой идёт проверка безопасности. После проверки проекта она
@@ -1430,6 +1434,7 @@ fn a_queue_whose_terminal_was_closed_finishes_its_check() {
 
 fn ends_after_its_check(name: &str, signals: &[&str]) {
     let s = Stand::new(name);
+    s.file("slow", "");
     let dir = s.root.join("project/.bdv");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("check"), "sleep 3\n").unwrap();

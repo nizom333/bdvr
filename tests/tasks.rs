@@ -41,6 +41,8 @@ fn a_task_closed_since_the_raise_is_found_even_when_open_again() {
     let root = tempfile::tempdir().unwrap();
     let (home, project) = (root.path().join("home"), root.path().join("project"));
     std::fs::create_dir(&project).unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["commit", "-q", "--allow-empty", "-m", "x"]);
     let store = Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна").unwrap();
     let id = store.add(&New { title: "Схема", ..New::default() }).unwrap();
     let door = Door::named(Kind::Own, &home, &project);

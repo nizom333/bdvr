@@ -243,6 +243,8 @@ pub trait Outside {
     }
     /// Проверка прошла и начато слияние (`false` — общую ветку передвинули, проверяем снова).
     fn merging(&self, _on: bool) {}
+    /// Идут приёмочные проверки задачи.
+    fn accepting(&self) {}
     /// То же о хуках и настройках git: этот отпечаток — один на проект.
     fn reseal_git(&self, prints: &Prints);
     /// То же о личном файле настроек, тоже один на проект.
@@ -454,7 +456,7 @@ impl Finish {
     fn merge(&self, work: &Work, mut early: Option<Judged>, out: &dyn Outside) -> Result<(), Flaw> {
         let copy = work.dir(&self.issue);
         let mut told = Vec::new();
-        for _ in 0..RACES {
+        for race in 1..=RACES {
             let judged = early.take().map_or_else(|| self.judge(work, out), Ok)?;
             let Judged { tips, overlap, accepted } = judged;
             // Только с разрешения: приёмка убирает за собой правки в копии, а с ними убрала бы и
@@ -501,7 +503,10 @@ impl Finish {
                 }
                 return Ok(());
             }
-            out.merging(false);
+            // Назад к проверке — только перед новой попыткой: после последней задача встала на слиянии.
+            if race < RACES {
+                out.merging(false);
+            }
         }
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
     }
@@ -651,6 +656,9 @@ impl Finish {
             limit: self.times.accept,
             untouched: &|| self.untouched(out).map(drop),
         };
+        // Обратной отметки нет: путь задачи берёт последнюю, и вставшая на приёмке или после неё
+        // стояла бы на «проверке».
+        out.accepting();
         let Accepted { missing, broken } = place.run(&checks)?;
         out.say(&words::acceptance("приёмка", checks.len(), missing.len() + broken.len(), since.elapsed()));
         if !broken.is_empty() {
@@ -801,7 +809,7 @@ pub(crate) fn same_git(
 pub(crate) fn same_person(person: &Personal, agreed: &dyn Fn(&str) -> bool, out: &dyn Outside) -> Result<Stamp, Flaw> {
     let now = Stamp::of(&person.path)?;
     for loaded in &person.loaded {
-        if !person.sealed.same(loaded) && !agreed(&loaded.mark()) {
+        if !person.sealed.same(loaded) && !loaded.agreed(agreed) {
             let mut what = words::person_changed(person, loaded);
             if !loaded.same(&now) {
                 what = format!("{what}\n{}", words::PERSON_LOADED);
@@ -810,7 +818,7 @@ pub(crate) fn same_person(person: &Personal, agreed: &dyn Fn(&str) -> bool, out:
         }
         out.heeded_person(loaded);
     }
-    if !person.sealed.same(&now) && !agreed(&now.mark()) {
+    if !person.sealed.same(&now) && !now.agreed(agreed) {
         return Err(Flaw::PersonChanged { what: words::person_changed(person, &now), mark: now.mark() });
     }
     if now != person.sealed {

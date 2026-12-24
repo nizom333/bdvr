@@ -805,7 +805,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Release { version, fix, agree } => {
             return branches::release(&root, &home, &main, version.as_deref(), fix, agree);
         }
-        Command::Ui => ui::run(&main, &home, &root)?,
+        Command::Ui => ui::run(&main, &home, &root, main != project)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => {
             let main = work::main_tree(&project);

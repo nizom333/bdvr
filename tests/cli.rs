@@ -211,7 +211,10 @@ fn runs_the_group_to_the_end() {
     assert!(row("оценка задач").ends_with("$0,03"), "{spend}");
     assert!(row("всего").contains("сессий 6") && row("всего").ends_with("$4,03"), "{spend}");
     let log = text(&s.run(&["log"]));
-    assert!(log.contains("ревью: дефектов 1, $1.25") && log.contains("заведена shop-7: Исправить замечания"), "{log}");
+    assert!(
+        log.contains("ревью, круг 1: 1 замечание, $1.25") && log.contains("заведена shop-7: Исправить замечания"),
+        "{log}"
+    );
     assert!(log.contains("отложен в shop-9: b:1: давнее"), "{log}");
     let looks = fs::read_to_string(s.root.join("looks")).unwrap();
     assert!(looks.contains("shop-2: API\n") && looks.contains("</task-") && looks.contains("+shop-2"), "{looks}");

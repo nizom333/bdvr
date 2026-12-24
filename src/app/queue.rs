@@ -622,6 +622,14 @@ impl Hands {
     }
 }
 
+impl Hands {
+    fn entered(&self, phase: Phase) {
+        if let Some(issue) = self.issue.clone() {
+            let _ = self.news.send(News::Phase { issue, at: Timestamp::now(), phase });
+        }
+    }
+}
+
 impl Outside for Hands {
     fn say(&self, text: &str) {
         // Очередь уже закрылась — сказать некому.
@@ -629,10 +637,11 @@ impl Outside for Hands {
     }
 
     fn merging(&self, on: bool) {
-        let phase = if on { Phase::Merge } else { Phase::Checks };
-        if let Some(issue) = self.issue.clone() {
-            let _ = self.news.send(News::Phase { issue, at: Timestamp::now(), phase });
-        }
+        self.entered(if on { Phase::Merge } else { Phase::Checks });
+    }
+
+    fn accepting(&self) {
+        self.entered(Phase::Accept);
     }
 
     fn close(&self, issue: &str) -> Result<()> {

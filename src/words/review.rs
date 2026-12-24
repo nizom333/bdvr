@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::ending::{self};
 use crate::review::{Finding, Place, Rules};
+use crate::words::many;
 
 /// Почему файл нужно прочитать человеку.
 pub const RISKY_PATH: &str = "вход, доступ или схема базы";
@@ -57,6 +58,15 @@ pub fn review_lost(error: &str) -> String {
 pub fn review_tight(limit: u32, next: Option<u32>) -> String {
     let next = next.map(|full| format!(", у следующего будет ${full}")).unwrap_or_default();
     format!("истрачен предел ${limit} для работы такого размера{next}")
+}
+
+/// Итог круга в ленте событий.
+pub fn reviewed(round: u32, found: usize, cost: f64, secs: u64) -> String {
+    let found = match found {
+        0 => "замечаний нет".to_owned(),
+        n => format!("{n} {}", many(n as u64, ["замечание", "замечания", "замечаний"])),
+    };
+    format!("ревью, круг {round}: {found}, ${cost:.2}, {secs} с")
 }
 
 /// Круги ревью кончились, а замечания остались.

@@ -9,7 +9,7 @@ use crate::bug::{self, Secret};
 use crate::check;
 use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
-use crate::list::{self, By, Counts, Line, Mark, Place};
+use crate::list::{self, By, Column, Counts, Filter, Line, Mark, Place, Shelf};
 use crate::merge;
 use crate::migrate::Moved;
 use crate::model::Issue;
@@ -337,6 +337,18 @@ pub const WHY_ASKS: &str = "Почему спрашивает";
 pub const DETAILS: &str = "Подробности";
 
 /// Шаги карточки с их временем; молчание агента — тоже код.
+/// Шкала времени очереди: подписи строк и пустот.
+pub fn lane(n: usize) -> String {
+    format!("Место {n}")
+}
+pub const YOU: &str = "Вы";
+pub const LIMIT_GAP: &str = "лимит";
+pub const PAUSE_GAP: &str = "пауза";
+pub const STOOD_GAP: &str = "стоит";
+pub const SLEEP_GAP: &str = "сон";
+pub const LATEST_EVENTS: &str = "Последние события, новое сверху";
+pub const DOWN_TO_TASKS: &str = "к задачам";
+
 pub const STEP_NAMES: [&str; 4] = ["код", "проверка", "слияние", "ждала вас"];
 pub const COURSE: &str = "Ход, новое сверху";
 
@@ -480,6 +492,8 @@ pub fn group_delete(name: &str, tasks: usize) -> String {
 pub const NO_SPEC: &str = "Без этапа";
 
 pub const AGENT_WORKS: &str = "агент работает";
+pub const RUNS_COMMAND: &str = "выполняет команду";
+pub const EMPTY_EPIC: &str = "эпик без задач";
 
 pub const TURN_OVER: &str = "сессия закончила ход";
 
@@ -559,6 +573,68 @@ pub fn listing(lines: &[Line], deferred: bool) -> String {
     blocks.join("\n\n")
 }
 
+/// Имя фильтра в строке над списком.
+pub fn chip(filter: Filter) -> &'static str {
+    match filter {
+        Filter::All => "Все",
+        Filter::Yours => "Нужны вы",
+        Filter::Works => "Идут",
+        Filter::Waits => "Ждут других",
+        Filter::Ready => "Начать",
+        Filter::Own => "Ваши дела",
+        Filter::Backlog => "Бэклог",
+        Filter::Done => "Готово",
+    }
+}
+
+pub const FILTER_HINT: &str = "фильтр";
+pub const FILTER_EMPTY: &str = "Задач тут нет.";
+
+pub fn shelf(shelf: Shelf) -> &'static str {
+    match shelf {
+        Shelf::Epics => "Эпики, отложены",
+        Shelf::Tasks => "Отдельные задачи",
+        Shelf::Bugs => "Баги",
+    }
+}
+
+pub fn shelf_help(shelf: Shelf) -> &'static str {
+    match shelf {
+        Shelf::Epics => "Отложенные эпики: очередь не возьмёт их задачи, пока вы не вернёте эпик.",
+        Shelf::Tasks => "Отложенные или убранные из очереди задачи вне отложенных эпиков.",
+        Shelf::Bugs => "Отложенные или убранные из очереди баги вне отложенных эпиков.",
+    }
+}
+
+/// Сколько задач в отложенном эпике.
+pub fn inside(count: usize) -> String {
+    match (count % 10, count % 100) {
+        _ if count == 0 => "без задач".into(),
+        (1, n) if n != 11 => format!("{count} задача"),
+        (2..=4, n) if !(12..=14).contains(&n) => format!("{count} задачи"),
+        _ => format!("{count} задач"),
+    }
+}
+
+pub const SPLIT_FIRST: &str = "сначала нарезать";
+pub const EPIC_FREE: &str = "нарезан, можно брать";
+
+pub fn split_first(id: &str) -> String {
+    format!("{id}: {SPLIT_FIRST} — задач в эпике нет")
+}
+
+pub fn back_ask(id: &str) -> String {
+    format!("вернуть {id} в работу")
+}
+
+pub fn back_start_ask(id: &str, yes: char) -> String {
+    format!("Вернуть {id} и начать очередь? {yes} — да, другая клавиша — нет")
+}
+
+pub fn back_started(id: &str, said: &str) -> String {
+    format!("{id} в работе; {said}")
+}
+
 /// Раздел списка по состоянию.
 pub fn part(mark: Mark) -> &'static str {
     match mark {
@@ -625,6 +701,7 @@ pub fn view(by: By) -> &'static str {
         By::State => "Задачи проекта",
         By::Specs => "Задачи по этапам",
         By::Groups => "Задачи по группам",
+        By::Board => "Канбан",
     }
 }
 
@@ -651,7 +728,7 @@ pub const BADGE_DRAINS: &str = "Доводит начатое";
 pub const BADGE_NO_QUEUE: &str = "Очередь не запущена";
 
 /// «1 задача», «3 задачи», «5 задач».
-fn many(n: u64, [one, few, rest]: [&str; 3]) -> &str {
+pub(crate) fn many(n: u64, [one, few, rest]: [&str; 3]) -> &str {
     match (n % 10, n % 100) {
         (_, 11..=14) => rest,
         (1, _) => one,
@@ -670,6 +747,14 @@ pub fn badge_done(done: usize, all: usize) -> String {
 
 pub fn done_of(done: usize, all: usize) -> String {
     format!("{done} из {all} готово")
+}
+
+/// Перед названием очереди в верху экрана.
+pub const QUEUE: &str = "Очередь";
+
+/// Время и токены справа от названия: они о всей очереди, а не о выбранной задаче.
+pub fn whole_queue(spent: &str) -> String {
+    format!("вся очередь: {spent}")
 }
 
 /// `None` — с какого времени стоит, неизвестно.
@@ -731,8 +816,8 @@ pub const HELP_SCROLLS: &str = " · ↑↓ листать";
 pub const SERVICE_KEYS: [(&str, &str); 10] = [
     ("↑ ↓", "Выбор"),
     ("Enter", "Главное действие, раздел"),
-    ("→", "Раскрыть, открыть карточку"),
-    ("←", "Свернуть, назад к списку"),
+    ("→", "Раскрыть, колонка правее"),
+    ("←", "Свернуть, колонка левее"),
     ("Пробел", "Отметить задачу"),
     ("PgUp PgDn", "Листать карточку"),
     ("Tab", "Настройки"),
@@ -747,15 +832,15 @@ pub fn spec_counts(n: Counts) -> Vec<String> {
     parts.iter().filter(|(_, n)| *n > 0).map(|(word, n)| format!(" · {word} {n}")).collect()
 }
 
-pub fn done_count(n: usize) -> String {
-    format!("сделано {n}")
-}
-
 pub fn more_count(n: usize) -> String {
     format!("ещё {n}")
 }
 
 /// Чего ждёт задача: номер первой, остальные — числом. Названия — в карточке.
+pub fn after(first: &str, others: usize) -> String {
+    format!("после {first}{}", and_more(others))
+}
+
 pub fn waits_for(first: &str, others: usize) -> String {
     format!("ждёт {first}{}", and_more(others))
 }
@@ -984,7 +1069,7 @@ pub fn past_into(branch: &str) -> String {
 pub fn past_step(phase: Phase, secs: u64) -> String {
     let name = match phase {
         Phase::Works => "работа агента",
-        Phase::Checks => "проверки",
+        Phase::Checks | Phase::Accept => "проверки",
         Phase::Merge => "слияние",
         Phase::Limit => "ожидание лимита или очереди",
         Phase::Human => "ожидание вас",
@@ -1199,4 +1284,46 @@ pub fn tasks_moved(moved: &Moved) -> String {
         out.push_str(&format!("\nхранилище: {}", path.display()));
     }
     out
+}
+
+/// Заголовок колонки канбана.
+pub fn column(column: Column) -> &'static str {
+    match column {
+        Column::Yours => "Нужны вы",
+        Column::Next => "Дальше",
+        Column::Works => "Пишет код",
+        Column::Checks => "Проверка",
+        Column::Done => "Готово",
+    }
+}
+
+pub const BOARD_OWN: &str = "Ваши дела";
+pub const BOARD_OUTSIDE: &str = "Не в очереди";
+pub const BOARD_NARROW: &str = "Окно узкое для канбана: нужно 70 знаков";
+pub const BOARD_EARLIER: &str = "Сделанное раньше этой очереди: Enter раскрывает и сворачивает.";
+
+pub fn board_earlier(count: usize) -> String {
+    format!("раньше {count}")
+}
+
+pub fn below(count: usize) -> String {
+    format!("↓ ещё {count}")
+}
+
+pub fn above(count: usize) -> String {
+    format!("↑ выше {count}")
+}
+
+/// Шаг идущей задачи без отметки и без слов агента.
+pub fn step(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Checks => "проверки",
+        Phase::Accept => "приёмка",
+        Phase::Merge => "слияние",
+        _ => "пишет код",
+    }
+}
+
+pub fn done_at(age: SignedDuration) -> String {
+    format!("готово {}", long_ago(age))
 }

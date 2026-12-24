@@ -1119,6 +1119,7 @@ impl Ending {
             past.all.push(ours.clone());
         }
         past.rounds += 1;
+        let round = past.rounds;
         let last = past.rounds >= self.review.rounds && !ours.is_empty();
         if last {
             // Человек вернёт очередь, когда разберётся: счёт начинается заново.
@@ -1127,7 +1128,7 @@ impl Ending {
         past.read.extend(seen.found.read);
         self.remember(&past)?;
         let secs = since.elapsed().as_secs();
-        out.say(&format!("ревью: дефектов {}, ${:.2}, {secs} с", ours.len(), seen.cost));
+        out.say(&words::reviewed(round, ours.len(), seen.cost, secs));
         for f in &others {
             match out.found(f) {
                 Ok(id) => out.say(&format!("был и до этой работы, отложен в {id}: {}", f.text())),

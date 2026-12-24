@@ -150,7 +150,7 @@ impl Forest {
                 .filter(|n| !n.is_empty())
                 .peekable();
             // Эпик без метки — не задача: его задачи уже здесь.
-            if names.peek().is_none() && self.is_work(i) {
+            if names.peek().is_none() && (self.is_work(i) || self.is_empty_epic(i)) {
                 rest.push(i);
             }
             for name in names {
@@ -182,6 +182,39 @@ impl Forest {
         let &i = self.index.get(id)?;
         let epics = std::iter::once(i).chain(self.ancestors(i)).filter(|&p| self.issues[p].issue_type == "epic");
         epics.last().map(|p| self.issues[p].id.as_str())
+    }
+
+    /// Незакрытые эпики без задач: в `listed` их нет, а потерять их из виду нельзя.
+    pub fn empty_epics(&self) -> Vec<&str> {
+        let empty = |&i: &usize| self.shown(i) && self.is_empty_epic(i);
+        self.sorted((0..self.issues.len()).filter(empty).collect())
+    }
+
+    fn is_empty_epic(&self, i: usize) -> bool {
+        let x = &self.issues[i];
+        x.issue_type == "epic" && !x.closed() && !self.children.contains_key(&i)
+    }
+
+    /// Отложенные эпики бэклога, по ID: вложенный в другой отложенный эпик — его часть.
+    pub fn shelved_epics(&self) -> Vec<&str> {
+        let deferred = |i: usize| {
+            let x = &self.issues[i];
+            x.issue_type == "epic" && x.status == Status::Deferred && !x.held()
+        };
+        let top = |&i: &usize| self.shown(i) && deferred(i) && !self.ancestors(i).any(deferred);
+        self.sorted((0..self.issues.len()).filter(top).collect())
+    }
+
+    /// Всё, что лежит в задаче, на любой глубине.
+    pub fn inside(&self, id: &str) -> Vec<&str> {
+        let Some(&i) = self.index.get(id) else { return Vec::new() };
+        let mut next: Vec<usize> = self.kids(i).collect();
+        let mut out = Vec::new();
+        while let Some(i) = next.pop() {
+            out.push(self.issues[i].id.as_str());
+            next.extend(self.kids(i));
+        }
+        out
     }
 
     /// Задачу делают саму: очередь берёт такую.

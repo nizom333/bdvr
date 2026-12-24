@@ -6,8 +6,8 @@ use bdvr::digest::{Past, Read};
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
-use bdvr::journal::{Journal, Spend};
-use bdvr::list::{By, Fold};
+use bdvr::journal::{Journal, Paid, Spend};
+use bdvr::list::{By, Filter, Fold};
 use bdvr::machine::Strain;
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
@@ -212,30 +212,63 @@ fn the_badge_says_whether_a_person_is_needed() {
         {"id": "e.1", "title": "Скидка", "status": "open", "parent": "e"}
     ]));
     epic.queue = Some(Queue::new(Target::Epic("e".into()), t(0)));
-    assert!(top(&epic).ends_with("магазин · Оплата по частям"), "{}", top(&epic));
+    assert!(top(&epic).ends_with(" магазин"), "{}", top(&epic));
+    let under = |width| line(&seen_at(&epic, &mut Ui::default(), width, 24), 1).to_owned();
+    assert!(under(100).starts_with(" Очередь Оплата по частям · 0 из 1 готово "), "{}", under(100));
+    assert!(under(100).ends_with("вся очередь: 0 с · 0 токенов"), "{}", under(100));
+    // Тесно — сокращается название, а счёт и расход остаются.
+    let tight = under(70);
+    assert!(tight.contains("… · 0 из 1 готово ") && tight.ends_with("вся очередь: 0 с · 0 токенов"), "{tight}");
+}
+
+/// Полоска очереди — третья строка: сколько знаков у готового, не прошедшего, ждущего вас, идущего и остального.
+fn shares(shot: &Shot, width: u16, height: u16) -> [usize; 5] {
+    let screen = seen_at(shot, &mut Ui::default(), width, height);
+    let bar = line(&screen, 2).strip_prefix(' ').unwrap();
+    let parts = ['█', '✗', '◆', '▓', '░'];
+    let out = parts.map(|part| bar.chars().filter(|c| *c == part).count());
+    let ordered: String = parts.iter().zip(out).map(|(part, n)| part.to_string().repeat(n)).collect();
+    assert_eq!(bar, ordered, "{screen}");
+    assert_eq!(out.iter().sum::<usize>(), usize::from(width) - 2, "{screen}");
+    out
 }
 
 #[test]
-fn a_dot_per_task_shows_how_far_the_queue_went() {
-    let dots = |all, width| line(&seen_at(&queue_of(all, 5), &mut Ui::default(), width, 24), 1).to_owned();
-    assert_eq!(dots(10, 80), " ●━━━●━━━●━━━●━━━●───◉───◎───◎───○───○");
-    // Не помещаются — линия короче, потом без неё, а потом без кружков.
-    assert_eq!(dots(30, 80).chars().take(10).collect::<String>(), " ●━●━●━●━●");
-    assert!(dots(70, 80).starts_with(" ●●●●●◉◎◎○○"), "{}", dots(70, 80));
-    assert!(dots(140, 80).starts_with(" 5 из 140 готово"), "{}", dots(140, 80));
-    let screen = seen_at(&queue_of(140, 57), &mut Ui::default(), 80, 24);
-    assert!(line(&screen, 1).starts_with(" 57 из 140 готово"), "{screen}");
+fn a_bar_shows_how_much_of_the_queue_is_done() {
+    assert_eq!(shares(&queue_of(10, 5), 82, 24), [40, 0, 8, 16, 16]);
+    // Не прошедшая проверку — своя доля, а не вопрос.
+    let mut shot = queue_of(10, 5);
+    shot.queue.as_mut().unwrap().parked.push(parked("t008", Why::Ended));
+    assert_eq!(shares(&shot, 82, 24), [40, 8, 8, 16, 8]);
+    // Одна задача из тысячи не пропадает, при любой ширине.
+    let mut many = queue_of(1000, 995);
+    many.queue.as_mut().unwrap().parked.push(parked("t999", Why::Ended));
+    for width in [40, 80, 200] {
+        assert!(shares(&many, width, 24).iter().all(|n| *n > 0), "{:?}", shares(&many, width, 24));
+    }
+    let done = shares(&queue_of(140, 140 - 3), 80, 24);
+    assert!(done[0] > 70 && done[2] > 0 && done[3] > 0 && done[4] == 0, "{done:?}");
 }
 
 #[test]
-fn the_line_under_the_dots_counts_done_tasks_time_and_tokens() {
+fn the_line_above_the_bar_names_the_queue_its_time_and_tokens() {
     let shot = shot();
-    let under = line(&seen_at(&shot, &mut Ui::default(), 80, 24), 2).to_owned();
-    assert!(under.starts_with(" 1 из 5 готово ") && under.ends_with(" 7 мин · 1,4 млн токенов"), "{under}");
-    // Личное дело и убранная задача кружков не имеют.
-    assert_eq!(line(&seen_at(&shot, &mut Ui::default(), 80, 24), 1), " ●───◉───◎───○───○");
+    let at = |shot: &Shot, width, height, n| line(&seen_at(shot, &mut Ui::default(), width, height), n).to_owned();
+    let above = at(&shot, 80, 24, 1);
+    assert!(above.starts_with(" Очередь · 1 из 5 готово "), "{above}");
+    assert!(above.ends_with(" вся очередь: 7 мин · 1,4 млн токенов"), "{above}");
+    // Личное дело и убранная задача долей не имеют: пять задач по равной пятой.
+    assert_eq!(shares(&shot, 82, 24), [16, 0, 16, 16, 32]);
+    // Узко — слова «вся очередь» уступают числам.
+    let narrow = at(&shot, 52, 24, 1);
+    assert!(narrow.ends_with("  7 мин · 1,4 млн токенов") && !narrow.contains("вся"), "{narrow}");
+    // Низкое окно теряет сначала полоску, потом строку над ней.
+    assert!(at(&shot, 80, 15, 3).starts_with('╭') && at(&shot, 80, 15, 1).contains("1 из 5 готово"));
+    assert!(at(&shot, 80, 12, 2).starts_with('╭'));
+    assert!(at(&shot, 80, 29, 4).starts_with('╭'), "верх не выше трёх строк и строки фильтров");
     let free = Shot { queue: None, running: false, ..shot };
-    assert_eq!(line(&seen_at(&free, &mut Ui::default(), 80, 24), 1), " 2 задачи готовы к запуску");
+    assert_eq!(at(&free, 80, 24, 1), " 2 задачи готовы к запуску");
+    assert!(at(&free, 80, 24, 3).starts_with('╭'));
 }
 
 #[test]
@@ -372,7 +405,7 @@ fn every_action_of_the_queue_and_of_the_tasks_works_from_one_list() {
     for c in ['z', 'g', 'v'] {
         press(&mut ui, &shot, c);
     }
-    assert!(ui.view.closed && ui.view.ready && ui.view.by == By::Specs);
+    assert!(ui.view.filter == Filter::Ready && ui.view.by == By::Specs, "{:?}", ui.view);
     press(&mut ui, &shot, '/');
     assert!(ui.finding);
 }
@@ -390,16 +423,12 @@ fn a_task_outside_the_queue_is_not_removed_from_it() {
 fn done_tasks_are_counted_and_open_on_demand() {
     let (shot, mut ui) = (shot(), Ui::default());
     let list = |ui: &mut Ui| halves(&seen(&shot, ui)).0;
-    assert!(list(&mut ui).contains("▸ Готово · 1") && !list(&mut ui).contains("Задача g"), "{}", list(&mut ui));
-    for _ in 0..20 {
-        press(&mut ui, &shot, 'j');
-    }
-    key(&mut ui, &shot, KeyCode::Enter);
-    assert!(list(&mut ui).contains("✓ g  Задача g"), "{}", list(&mut ui));
-    key(&mut ui, &shot, KeyCode::Left);
     assert!(!list(&mut ui).contains("Задача g"), "{}", list(&mut ui));
+    assert!(seen(&shot, &mut ui).contains("Готово 1"));
     press(&mut ui, &shot, 'z');
-    assert!(list(&mut ui).contains("✓ g  Задача g"), "то же одной клавишей: {}", list(&mut ui));
+    assert!(list(&mut ui).contains("✓ g  Задача g"), "{}", list(&mut ui));
+    press(&mut ui, &shot, 'z');
+    assert!(!list(&mut ui).contains("Задача g"), "и обратно: {}", list(&mut ui));
 }
 
 #[test]
@@ -409,7 +438,7 @@ fn a_folded_stage_counts_its_tasks_and_keeps_the_busy_ones_in_sight() {
     key(&mut ui, &shot, KeyCode::Left);
     key(&mut ui, &shot, KeyCode::Left);
     let (list, _) = halves(&seen(&shot, &mut ui));
-    assert!(list.contains("▸ Без этапа · можно начать 1 · ждут 1 · отложено 1 · сделано 1"), "{list}");
+    assert!(list.contains("▸ Без этапа · можно начать 1 · ждут 1"), "{list}");
     assert!(list.contains("Задача b") && list.contains("Задача a") && !list.contains("Задача d"), "{list}");
 }
 
@@ -528,7 +557,7 @@ fn enter_does_the_main_thing_and_asks_before_what_cannot_be_undone() {
         let flash = ui.flash.clone().unwrap_or_default();
         assert!(flash.starts_with("Enter ещё раз — ") && flash.contains(said), "{id}: {flash}");
         // `Esc` отменяет вопрос и не закрывает экран, другая клавиша — тоже отмена.
-        for other in [KeyCode::Esc, KeyCode::Char('z'), KeyCode::Char('z')] {
+        for other in [KeyCode::Esc, KeyCode::PageDown, KeyCode::PageUp] {
             assert_eq!(key(&mut ui, shot, other), None);
         }
         assert_eq!(enter(&mut ui, shot), None, "{id}: спрашивает заново");
@@ -620,9 +649,8 @@ fn a_card_promises_only_what_will_happen() {
     assert_eq!(first(&shot, "q-2"), "○ Ждёт p-1.1 и ещё 1: начнётся сама, когда их закроют");
     assert_eq!(first(&shot, "q-1"), "○ Ждёт p-1.1", "задачу человека очередь не начнёт");
 
-    // `b` вернула бы только саму задачу, а отложен эпик.
-    assert_eq!(first(&shot, "p-2.1"), "‖ Лежит в отложенном p-2 → верните p-2");
-    let (_, epic) = halves(&seen(&shot, &mut by_specs("p-2")));
+    let mut put_off = Ui { view: Fold { filter: Filter::Backlog, ..Fold::default() }, ..on("p-2") };
+    let (_, epic) = halves(&seen(&shot, &mut put_off));
     assert!(epic.contains("Отложена") && epic.contains(" b  Вернуть из отложенных"), "{epic}");
     let (_, epic) = halves(&seen(&shot, &mut by_specs("p-1")));
     assert!(epic.contains("В работе") && !epic.contains("не из этой очереди"), "очередь идёт по нему: {epic}");
@@ -751,7 +779,9 @@ fn the_terminals_that_draw_round_signs_themselves_are_known() {
 fn keys_do_only_what_makes_sense() {
     let shot = shot();
     assert_eq!(press(&mut on("a"), &shot, 'o'), Some(Action::Open { session: "sa".into() }));
-    assert_eq!(press(&mut on("f"), &shot, 'x'), Some(Action::Drop { issue: "f".into() }));
+    // Убранная из очереди лежит в бэклоге.
+    let mut dropped = Ui { view: Fold { filter: Filter::Backlog, ..Fold::default() }, ..on("f") };
+    assert_eq!(press(&mut dropped, &shot, 'x'), Some(Action::Drop { issue: "f".into() }));
     assert_eq!(press(&mut on("a"), &shot, 'p'), Some(Action::Pause));
     assert_eq!(press(&mut on("b"), &shot, 'с'), Some(Action::Check { issue: "b".into() }), "вопрос закрывает проверка");
     assert_eq!(press(&mut on("a"), &shot, 'й'), Some(Action::Quit));
@@ -931,7 +961,7 @@ fn handed_over_work_is_not_called_starting() {
 fn spend_of_the_queue_does_not_vanish_at_midnight() {
     let mut shot = shot();
     shot.today = t(20);
-    let under = |shot: &Shot| line(&seen(shot, &mut on("a")), 2).to_owned();
+    let under = |shot: &Shot| line(&seen(shot, &mut on("a")), 1).to_owned();
     assert!(under(&shot).ends_with("7 мин · 1,4 млн токенов"), "{}", under(&shot));
     // Сессия прошлой очереди — не её расход.
     shot.queue.as_mut().unwrap().started = t(5);
@@ -1005,21 +1035,22 @@ fn tasks_are_seen_with_reasons_and_the_numbers_only_in_the_card() {
 fn the_view_goes_by_state_by_stages_and_by_groups_around_the_chosen_task() {
     let shot = project();
     let mut ui = on("p-1.2");
-    for (title, head) in [
-        ("Задачи проекта", "╰─ 1.2"),
-        ("Задачи по этапам", "▾ Оплата"),
-        ("Задачи по группам", "▾ Без группы"),
-        ("Задачи проекта", "╰─ 1.2"),
-    ] {
+    for (title, head) in
+        [("Задачи проекта", "╰─ 1.2"), ("Задачи по этапам", "▾ Оплата"), ("Задачи по группам", "▾ Без группы")]
+    {
         let (list, card) = halves(&seen(&shot, &mut ui));
         assert!(list.contains(title) && list.contains(head), "{title}: {list}");
         assert!(list.lines().any(|l| l.contains("▌") && l.contains("Экран")), "{title}, под курсором — та же: {list}");
         assert!(card.contains(" p-1.2 "), "{title}: {card}");
         press(&mut ui, &shot, 'v');
     }
+    assert_eq!(ui.view.by, By::Board, "следующий в круге — канбан");
+    press(&mut ui, &shot, 'v');
+    let (list, _) = halves(&seen(&shot, &mut ui));
+    assert!(list.contains("Задачи проекта") && ui.selected.as_deref() == Some("p-1.2"), "{list}");
     // У этапа своя карточка, у раздела — пояснение.
     let (list, card) = halves(&seen(&shot, &mut by_specs("p-1")));
-    assert!(list.contains("▸ Потом · ") && card.contains("Очередь берёт задачи внутри"), "{list}\n{card}");
+    assert!(list.contains("▾ Оплата") && card.contains("Очередь берёт задачи внутри"), "{list}\n{card}");
     let (_, card) = halves(&seen(&shot, &mut on("state:ready")));
     assert!(card.contains("Можно начать") && card.contains("Этим задачам ничто не мешает"), "{card}");
 }
@@ -1039,7 +1070,7 @@ fn the_card_opens_on_the_whole_screen_and_leads_from_task_to_task() {
     assert!(framed(&seen_at(&shot, &mut ui, 80, 24), 0).starts_with("╭ p-1.2 ─"));
     for back in [KeyCode::Esc, KeyCode::Left, KeyCode::Char('v')] {
         (ui.whole, ui.view.by) = (true, By::State);
-        assert_eq!(key(&mut ui, &shot, back), None, "{back:?} не закрывает экран");
+        assert_ne!(key(&mut ui, &shot, back), Some(Action::Quit), "{back:?} не закрывает экран");
         assert!(seen(&shot, &mut ui).contains("Задачи "), "{back:?} возвращает список");
     }
     assert_eq!(ui.selected.as_deref(), Some("p-1.2"));
@@ -1051,7 +1082,7 @@ fn the_card_opens_on_the_whole_screen_and_leads_from_task_to_task() {
 #[test]
 fn a_key_pressed_over_a_card_never_acts_on_another_task() {
     let mut shot = Shot { queue: Some(Queue::new(Target::Project, t(0))), running: true, ..project() };
-    let reading = || Ui { view: Fold { ready: true, ..Fold::default() }, whole: true, ..on("p-1.1") };
+    let reading = || Ui { view: Fold { filter: Filter::Ready, ..Fold::default() }, whole: true, ..on("p-1.1") };
     let (mut ui, mut late) = (reading(), reading());
     assert!(framed(&seen(&shot, &mut ui), 0).starts_with("╭ p-1.1 ─"));
     // Пока карточку читали, задачу закрыли: из готовых она ушла, а готовой стала p-1.2.
@@ -1113,9 +1144,6 @@ fn the_list_is_searched_and_a_queue_starts_only_when_confirmed() {
     assert_eq!(press(&mut ui, &shot, 's'), None);
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("с вопросом")), "{:?}", ui.flash);
     assert_eq!(press(&mut ui, &shot, 's'), Some(Action::Run { epic: "p-1".into() }));
-    let mut ui = by_specs("p-2");
-    assert_eq!(press(&mut ui, &shot, 's'), None, "отложенный эпик не запускается");
-    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("отложена")), "{:?}", ui.flash);
     let mut ui = on("state:ready");
     assert_eq!(press(&mut ui, &shot, 's'), None, "раздел — не задача");
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("выберите такую строку")), "{:?}", ui.flash);
@@ -1162,6 +1190,7 @@ fn groups_are_seen_and_started_from_their_row() {
     assert_eq!(press(&mut ui, &shot, 's'), None);
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("не группа")), "{:?}", ui.flash);
 
+    press(&mut ui, &shot, 'v');
     press(&mut ui, &shot, 'v');
     assert_eq!(ui.view.by, By::State, "по кругу");
 }
@@ -1440,9 +1469,9 @@ fn the_card_goes_right_or_under_the_list_and_the_list_width_is_set() {
         let buffer = frame(shot, &mut on("b"), 200);
         found(&buffer, "╭ b ─")
     };
-    assert_eq!(auto(&shot), (120, 3), "списку — больше половины");
+    assert_eq!(auto(&shot), (120, 4), "списку — больше половины");
     shot.files = set_up(r#"{"ui":{"list_width":20}}"#);
-    assert_eq!(auto(&shot), (40, 3));
+    assert_eq!(auto(&shot), (40, 4));
     shot.files = set_up(r#"{"ui":{"card":"bottom","list_width":20}}"#);
     let (x, y) = auto(&shot);
     assert!(x == 0 && y > 7, "{x} {y}");
@@ -1477,7 +1506,9 @@ fn the_bottom_names_four_keys_whole() {
     shot.queue = self::shot().queue;
     let said = |issue| keys(&shot, &mut on(issue), 80);
     assert!(said("a").starts_with("  ↑↓  выбор   Enter  открыть сессию   /  поиск   ?  ещё "), "{}", said("a"));
-    assert!(said("state:done").contains("Enter  раскрыть"), "{}", said("state:done"));
+    let folded = Fold { specs: [("state:ready".into(), false)].into(), ..Fold::default() };
+    let shut = keys(&shot, &mut Ui { view: folded, ..on("state:ready") }, 80);
+    assert!(shut.contains("Enter  раскрыть"), "{shut}");
     // Под отбором найденное видно всегда: сворачивать нечего, и потом раздел не окажется свёрнут.
     let mut ui = Ui { view: Fold { find: "задача c".into(), ..Fold::default() }, ..on("state:ready") };
     assert!(!keys(&shot, &mut ui, 80).contains("свернуть"), "{}", keys(&shot, &mut ui, 80));
@@ -1516,7 +1547,7 @@ fn all_the_keys_are_listed_by_a_question_mark_until_escape() {
     for c in ['p', 'z', 'j'] {
         assert_eq!(press(&mut ui, &shot, c), None, "пока список открыт, клавиши только читают");
     }
-    assert!(ui.help && !ui.view.closed && ui.selected.as_deref() == Some("a"));
+    assert!(ui.help && ui.view.filter == Filter::All && ui.selected.as_deref() == Some("a"));
     assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None, "Esc закрывает список, а не экран");
     assert!(!ui.help && seen(&shot, &mut ui).contains("Задачи проекта"));
     press(&mut ui, &shot, '?');
@@ -1564,11 +1595,11 @@ fn a_new_key_is_awaited_on_enter_and_reset_by_u() {
 fn reassigned_keys_act_and_are_shown_and_the_old_ones_do_nothing() {
     let mut shot = shot();
     shot.files = set_up(
-        r#"{"keys":{"drop":"d","pause":"x","answer":"e","search":"f","start":"n","closed":"s","ready":"m","groups":"w"}}"#,
+        r#"{"keys":{"drop":"d","pause":"x","answer":"e","search":"i","start":"n","closed":"s","ready":"m","groups":"w"}}"#,
     );
     let mut ui = on("b");
     let screen = seen(&shot, &mut ui);
-    assert!(screen.contains(" f  поиск"), "{screen}");
+    assert!(screen.contains(" i  поиск"), "{screen}");
     assert_eq!(press(&mut ui, &shot, 'a'), None);
     assert_eq!(ui.input, None);
     assert_eq!(press(&mut ui, &shot, 'p'), None);
@@ -1583,23 +1614,23 @@ fn reassigned_keys_act_and_are_shown_and_the_old_ones_do_nothing() {
 
     shot.queue = None;
     let screen = seen(&shot, &mut ui);
-    assert!(screen.contains("f  поиск"), "{screen}");
+    assert!(screen.contains("i  поиск"), "{screen}");
     let all = all_keys(&shot);
-    for (key, what) in [("s", "Закрытые задачи"), ("m", "Только готовые"), ("w", "Вид списка")]
+    for (key, what) in [("s", "Фильтр «Готово»"), ("m", "Фильтр «Начать»"), ("w", "Вид: список, канбан")]
     {
         assert!(all.lines().any(|l| l.contains(&format!(" {key} ")) && l.contains(what)), "{key} {what}: {all}");
     }
     for old in ['/', '.', 'z', 'g', 'v'] {
         press(&mut ui, &shot, old);
-        assert!(!ui.finding && !ui.view.closed && !ui.view.ready && ui.view.by == By::State, "{old}");
+        assert!(!ui.finding && ui.view.filter == Filter::All && ui.view.by == By::State, "{old}");
     }
     press(&mut ui, &shot, 's');
-    assert!(ui.view.closed && ui.confirm.is_none(), "s теперь показывает закрытые");
-    (ui.selected, ui.under) = (Some("c".into()), String::new());
+    assert!(ui.view.filter == Filter::Done && ui.confirm.is_none(), "s теперь показывает закрытые");
+    (ui.view.filter, ui.selected, ui.under) = (Filter::All, Some("c".into()), String::new());
     press(&mut ui, &shot, 'n');
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("n — да")), "{:?}", ui.flash);
     assert_eq!(press(&mut ui, &shot, 'т'), Some(Action::Run { epic: "c".into() }));
-    press(&mut ui, &shot, 'f');
+    press(&mut ui, &shot, 'i');
     assert!(ui.finding);
 }
 
@@ -1682,7 +1713,7 @@ fn a_delayed_ready_task_says_why_and_till_when_instead_of_can_start() {
 fn a_delay_is_named_where_the_queue_explains_itself_with_the_count() {
     let mut shot = delayed(week());
     shot.delays[0].tasks.push("c2".into());
-    let text = seen_at(&shot, &mut Ui::default(), 80, 24);
+    let text = seen_at(&shot, &mut Ui::default(), 80, 25);
     let news = text.lines().find(|l| l.contains("Ждут 2")).unwrap_or_else(|| panic!("{text}"));
     assert!(news.contains("предел недели 85%"), "{news}");
     assert!(news.contains("bdvr config set queue.week_limit <N>, bdvr resume"), "{news}");
@@ -1757,8 +1788,7 @@ fn epics_and_closed_tasks_are_not_marked() {
     let mut shot = self::shot();
     shot.queue = None;
     let mut ui = Ui { selected: Some("g".into()), ..Ui::default() };
-    ui.view.closed = true;
-    ui.view.ready = false;
+    ui.view.filter = Filter::Done;
     seen(&shot, &mut ui);
     press(&mut ui, &shot, ' ');
     assert!(marked(&ui).is_empty() && said(&ui).contains("g закрыта"), "{}", said(&ui));
@@ -1859,11 +1889,12 @@ fn a_task_or_an_epic_is_deferred_after_a_question_and_a_deferred_one_is_returned
     let mut ui = by_specs("p-1");
     press(&mut ui, &shot, 'b');
     assert_eq!(press(&mut ui, &shot, 'b'), Some(Action::Defer { issue: "p-1".into() }));
-    let mut ui = by_specs("p-2");
+    let put_off = || Ui { view: Fold { filter: Filter::Backlog, ..Fold::default() }, ..on("p-2") };
+    let mut ui = put_off();
     press(&mut ui, &shot, 'b');
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("Вернуть p-2 из отложенных?")), "{:?}", ui.flash);
     assert_eq!(press(&mut ui, &shot, 'b'), Some(Action::Undefer { issue: "p-2".into() }));
-    assert!(seen(&shot, &mut by_specs("p-2")).contains(" b  Вернуть из отложенных"));
+    assert!(seen(&shot, &mut put_off()).contains(" b  Вернуть из отложенных"));
     assert!(all_keys(&shot).contains("Отложить или вернуть"));
 }
 
@@ -1881,7 +1912,12 @@ fn a_led_a_closed_and_a_task_hidden_by_merge_are_not_deferred_and_the_reason_is_
     for (id, why) in [("a", "ведёт очередь"), ("g", "закрыта"), ("m", "bdvr merge"), ("s", "bdvr merge")]
     {
         let mut ui = on(id);
-        ui.view.closed = true;
+        // Спрятанные на время merge отложены: они в бэклоге.
+        ui.view.filter = match id {
+            "a" => Filter::All,
+            "g" => Filter::Done,
+            _ => Filter::Backlog,
+        };
         for _ in 0..2 {
             assert_eq!(press(&mut ui, &shot, 'b'), None, "{id}");
             assert!(ui.flash.as_deref().is_some_and(|f| f.contains(why)), "{id}: {:?}", ui.flash);
@@ -2151,15 +2187,15 @@ fn a_narrow_window_opens_the_card_and_the_answer_on_the_whole_screen() {
 }
 
 #[test]
-fn a_low_window_loses_the_live_line_then_the_dots_then_the_line_under_them() {
+fn a_low_window_loses_the_live_line_then_the_bar_then_the_line_under_them() {
     let shot = queue_of(10, 5);
-    for (height, dots, under) in
+    for (height, bar, under) in
         [(16, true, true), (15, false, true), (13, false, true), (12, false, false), (10, false, false)]
     {
         for width in [40, 80, 140] {
             let screen = seen_at(&shot, &mut on("t005"), width, height);
             assert!(line(&screen, 0).contains("Нужен ваш ответ"), "{width}×{height}: {screen}");
-            assert_eq!(screen.contains("●━"), dots, "{width}×{height}: {screen}");
+            assert_eq!(screen.contains('█'), bar, "{width}×{height}: {screen}");
             assert_eq!(screen.contains("5 из 10 готово"), under, "{width}×{height}: {screen}");
             assert!(screen.contains("▌● t005"), "{width}×{height}: выбранная задача: {screen}");
             assert!(screen.lines().last().unwrap().contains("Enter  ответить"), "{width}×{height}: {screen}");
@@ -2309,26 +2345,26 @@ fn snapshot(width: u16, height: u16) -> String {
 #[test]
 fn the_screen_at_200_by_60() {
     let expected = "\
-\x20 Нужен ваш ответ                                                                                                                                                            магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                                                                                                                                                                          0 с · 0 токенов
+\x20 Нужен ваш ответ                                                                                                                                                                               магазин
+ Очередь Оплата по частям · 1 из 7 готово                                                                                                                                  вся очередь: 0 с · 0 токенов
+ ████████████████████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 1  Ждут других 2  Начать 2  Ваши дела 1  Бэклог 0  Готово 1                                                                                                        f фильтр
 ╭ Задачи проекта ──────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ shop-14 ─────────────────────────────────────────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?                                        ││● Какую скидку брать, если подходят две?                                      │
-│▌● 14  Скидка по купону                                                                               Оплата по частям││                                                                              │
+│▌● 14  Скидка по купону  ◆──○──○──○   Оплата по частям                                                                ││                                                                              │
 │                                                                                                                      ││ Enter  Большую · советует агент                                              │
 │ Идёт · 1 — агент работает                                                                                            ││ 2  Сложить обе                                                               │
-│ ● 16  Возврат денег                                                                                  Оплата по частям││ a  Ответить своими словами                                                   │
-│  ╰─ 18  История платежей покупателя за всё время                                                     Оплата по частям││                                                                              │
+│ ● 16  Возврат денег     ◉──○──○──○   Оплата по частям                                                                ││ a  Ответить своими словами                                                   │
+│  ╰─ 18  История платежей покупателя за всё время                                                                     ││                                                                              │
 │                                                                                                                      ││Нет критериев приёмки                                                         │
 │ Можно начать · 2                                                                                                     ││                                                                              │
 │ ▶ 17  Чек на почту                                                                                   Оплата по частям││Скидка по купону                                                              │
-│  ╰─ 19  Письмо о просрочке платежа                                                                   Оплата по частям││                                                                              │
-│ ▶ 20  Напоминание за день до списания денег с карты покупателя                                       Оплата по частям││Что сделать                                                                   │
+│  ╰─ 19  Письмо о просрочке платежа                                                                                   ││                                                                              │
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя                                                       ││Что сделать                                                                   │
 │                                                                                                                      ││В задаче сказано применить скидку, а у части товаров уже есть своя.           │
 │ Ваши дела, агент их не сделает · 1                                                                                   ││                                                                              │
 │ ◇ 7   Подписать договор с банком                                                                     Оплата по частям││P0                                                                            │
 │                                                                                                                      ││                                                                              │
-│ ▸ Готово · 1                                                                                                         ││                                                                              │
 │                                                                                                                      ││                                                                              │
 │                                                                                                                      ││                                                                              │
 │                                                                                                                      ││                                                                              │
@@ -2376,26 +2412,26 @@ fn the_screen_at_200_by_60() {
 #[test]
 fn the_screen_at_140_by_40() {
     let expected = "\
-\x20 Нужен ваш ответ                                                                                                магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                                                                                                              0 с · 0 токенов
+\x20 Нужен ваш ответ                                                                                                                   магазин
+ Очередь Оплата по частям · 1 из 7 готово                                                                      вся очередь: 0 с · 0 токенов
+ ███████████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 1  Ждут других 2  Начать 2  Ваши дела 1  Бэклог 0  Готово 1                                            f фильтр
 ╭ Задачи проекта ──────────────────────────────────────────────────────────────────╮╭ shop-14 ─────────────────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?    ││● Какую скидку брать, если подходят две?              │
-│▌● 14  Скидка по купону                                           Оплата по частям││                                                      │
+│▌● 14  Скидка по купону  ◆──○──○──○   Оплата по частям                            ││                                                      │
 │                                                                                  ││ Enter  Большую · советует агент                      │
 │ Идёт · 1 — агент работает                                                        ││ 2  Сложить обе                                       │
-│ ● 16  Возврат денег                                              Оплата по частям││ a  Ответить своими словами                           │
-│  ╰─ 18  История платежей покупателя за всё время                 Оплата по частям││                                                      │
+│ ● 16  Возврат денег     ◉──○──○──○   Оплата по частям                            ││ a  Ответить своими словами                           │
+│  ╰─ 18  История платежей покупателя за всё время                                 ││                                                      │
 │                                                                                  ││Нет критериев приёмки                                 │
 │ Можно начать · 2                                                                 ││                                                      │
 │ ▶ 17  Чек на почту                                               Оплата по частям││Скидка по купону                                      │
-│  ╰─ 19  Письмо о просрочке платежа                               Оплата по частям││                                                      │
-│ ▶ 20  Напоминание за день до списания денег с карты покупателя   Оплата по частям││Что сделать                                           │
+│  ╰─ 19  Письмо о просрочке платежа                                               ││                                                      │
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя                   ││Что сделать                                           │
 │                                                                                  ││В задаче сказано применить скидку, а у части товаров  │
 │ Ваши дела, агент их не сделает · 1                                               ││уже есть своя.                                        │
 │ ◇ 7   Подписать договор с банком                                 Оплата по частям││                                                      │
 │                                                                                  ││P0                                                    │
-│ ▸ Готово · 1                                                                     ││                                                      │
 │                                                                                  ││                                                      │
 │                                                                                  ││                                                      │
 │                                                                                  ││                                                      │
@@ -2423,18 +2459,19 @@ fn the_screen_at_140_by_40() {
 #[test]
 fn the_screen_at_100_by_30() {
     let expected = "\
-\x20 Нужен ваш ответ                                                        магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                                                                      0 с · 0 токенов
+\x20 Нужен ваш ответ                                                                           магазин
+ Очередь Оплата по частям · 1 из 7 готово                              вся очередь: 0 с · 0 токенов
+ ██████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 1  Ждут других 2  Начать 2  Ваши дела 1  Бэклог 0  Готово 1    f фильтр
 ╭ Задачи проекта ──────────────────────────────────────────────────────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?                    │
-│▌● 14  Скидка по купону                                                           Оплата по частям│
+│▌● 14  Скидка по купону  ◆──○──○──○   Оплата по частям                                            │
 │ Идёт · 1 — агент работает                                                                        │
-│ ● 16  Возврат денег                                                              Оплата по частям│
-│  ╰─ 18  История платежей покупателя за всё время                                 Оплата по частям│
+│ ● 16  Возврат денег     ◉──○──○──○   Оплата по частям                                            │
+│  ╰─ 18  История платежей покупателя за всё время                                                 │
 │ Можно начать · 2                                                                                 │
 │ ▶ 17  Чек на почту                                                               Оплата по частям│
-│  ╰─ 19  Письмо о просрочке платежа                                               Оплата по частям│
+│  ╰─ 19  Письмо о просрочке платежа                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ shop-14 ─────────────────────────────────────────────────────────────────────────────────────────╮
 │● Какую скидку брать, если подходят две?                                                          │
@@ -2450,7 +2487,6 @@ fn the_screen_at_100_by_30() {
 │Что сделать                                                                                       │
 │В задаче сказано применить скидку, а у части товаров уже есть своя.                               │
 │                                                                                                  │
-│P0                                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
   ↑↓  выбор   Enter  ответить   /  поиск   ?  ещё                      неделя 15%, сброс 26 декабря
 ";
@@ -2460,15 +2496,16 @@ fn the_screen_at_100_by_30() {
 #[test]
 fn the_screen_at_80_by_24() {
     let expected = "\
-\x20 Нужен ваш ответ                                    магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                                                  0 с · 0 токенов
+\x20 Нужен ваш ответ                                                       магазин
+ Очередь Оплата по частям · 1 из 7 готово          вся очередь: 0 с · 0 токенов
+ ███████████◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ Все 7 · f
 ╭ Задачи проекта ──────────────────────────────────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?│
-│▌● 14  Скидка по купону                                       Оплата по частям│
+│▌● 14  Скидка по купону  ◆──○──○──○   Оплата по частям                        │
 │ Идёт · 1 — агент работает                                                    │
-│ ● 16  Возврат денег                                          Оплата по частям│
-│  ╰─ 18  История платежей покупателя за всё время             Оплата по частям│
+│ ● 16  Возврат денег     ◉──○──○──○   Оплата по частям                        │
+│  ╰─ 18  История платежей покупателя за всё время                             │
 │ Можно начать · 2                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ shop-14 ─────────────────────────────────────────────────────────────────────╮
@@ -2481,7 +2518,6 @@ fn the_screen_at_80_by_24() {
 │Нет критериев приёмки                                                         │
 │                                                                              │
 │Скидка по купону                                                              │
-│                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   ↑↓  выбор   Enter  ответить   /  поиск   ?  ещё  неделя 15%, сброс 26 декабря
 ";
@@ -2491,15 +2527,16 @@ fn the_screen_at_80_by_24() {
 #[test]
 fn the_screen_at_50_by_40() {
     let expected = "\
-\x20 Нужен ваш ответ      магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                    0 с · 0 токенов
+\x20 Нужен ваш ответ                         магазин
+ Очередь Оплата по частям · 1 из 7 готово
+ ██████◆◆◆◆◆◆▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ Все 7 · f
 ╭ Задачи проекта ────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую…  │
-│▌● 14  Скидка по купону         Оплата по частям│
+│▌● 14  Скидка по купону  ◆──○──○──○             │
 │                                                │
 │ Идёт · 1 — агент работает                      │
-│ ● 16  Возврат денег            Оплата по частям│
+│ ● 16  Возврат денег     ◉──○──○──○             │
 │  ╰─ 18  История платежей покупателя за всё…    │
 │                                                │
 │ Можно начать · 2                               │
@@ -2510,7 +2547,6 @@ fn the_screen_at_50_by_40() {
 │ Ваши дела, агент их не сделает · 1             │
 │ ◇ 7   Подписать договор с банком               │
 │                                                │
-│ ▸ Готово · 1                                   │
 │                                                │
 │                                                │
 │                                                │
@@ -2538,14 +2574,15 @@ fn the_screen_at_50_by_40() {
 #[test]
 fn the_screen_at_40_by_20() {
     let expected = "\
-\x20 Нужен ваш ответ     магазин · Оплата…
- ●───◉───◎───○───○───○───○
- 1 из 7 готово          0 с · 0 токенов
+\x20 Нужен ваш ответ               магазин
+ Очередь Оплата по… · 1 из 7 готово
+ █████◆◆◆◆◆▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░
+ Все 7 · f
 ╭ Задачи проекта ──────────────────────╮
 │ Нужно от вас · 1 — ответьте на…      │
-│▌● 14  Скидка по купону               │
+│▌● 14  Скидка по купону  ◆──○──○──○   │
 │ Идёт · 1 — агент работает            │
-│ ● 16  Возврат денег  Оплата по частям│
+│ ● 16  Возврат денег     ◉──○──○──○   │
 │  ╰─ 18  История платежей покупателя… │
 │ Можно начать · 2                     │
 │ ▶ 17  Чек на почту   Оплата по частям│
@@ -2553,7 +2590,6 @@ fn the_screen_at_40_by_20() {
 │ ▶ 20  Напоминание за день до…        │
 │ Ваши дела, агент их не сделает · 1   │
 │ ◇ 7   Подписать договор с банком     │
-│ ▸ Готово · 1                         │
 │                                      │
 │                                      │
 ╰──────────────────────────────────────╯
@@ -2585,4 +2621,923 @@ fn the_list_of_keys_keeps_whole_words_in_a_narrow_window() {
             assert!(said.contains(&label), "{width}×{height}: {label}\n{pages}");
         }
     }
+}
+
+#[test]
+fn a_call_without_a_description_is_not_named_by_the_tool_or_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    let message = json!({"content": [{"type": "tool_use", "id": "c1", "name": "Bash",
+        "input": {"command": "curl -H key=secret"}}]});
+    let line = json!({"type": "assistant", "timestamp": t(29), "message": message}).to_string() + "\n";
+    std::fs::write(at.join("bare.jsonl"), line).unwrap();
+    let mut journal = Journal::default();
+    journal.read(dir.path(), "bare");
+    let mut shot = shot();
+    shot.journals.insert("sa".into(), journal);
+    let seen = card(&shot, "a");
+    assert!(seen.contains("Работает: выполняет команду"), "{seen}");
+    let list = halves(&seen_at(&shot, &mut on("c"), 140, 40)).0;
+    assert!(list.contains("выполняет команду") && !list.contains("Bash"), "{list}");
+    assert!(!seen.contains("secret") && !list.contains("secret"), "{seen}");
+}
+
+#[test]
+fn the_stage_is_named_once_for_its_tasks_in_a_row() {
+    let task = |id: &str, parent: &str| json!({"id": id, "title": format!("Задача {id}"), "status": "open", "parent": parent, "created_at": t(0)});
+    let epic = |id: &str, title: &str| json!({"id": id, "title": title, "status": "open", "issue_type": "epic", "created_at": t(0)});
+    let all = json!([
+        epic("p-1", "Оплата"),
+        task("p-1.1", "p-1"),
+        task("p-1.2", "p-1"),
+        task("p-1.3", "p-1"),
+        epic("p-2", "Доставка"),
+        task("p-2.1", "p-2")
+    ]);
+    let shot = Shot { forest: of(all), ..Shot::default() };
+    let list = halves(&seen(&shot, &mut Ui::default())).0;
+    assert_eq!(list.matches("Оплата").count(), 1, "{list}");
+    assert_eq!(list.matches("Доставка").count(), 1, "{list}");
+}
+
+#[test]
+fn a_long_word_is_cut_at_its_joints_and_not_dropped_whole() {
+    for title in [
+        "Тест queue_run_merge_conflict_of_two_tasks_at_once",
+        "Тест tests/queue/run/merge/conflict/of/two/tasks/at/once",
+        "Тест crate.queue.run.merge.conflict.of.two.tasks.at.once",
+        "Тест queueRunMergeConflictOfTwoTasksAtOnceAndEvenMore",
+    ] {
+        let all = json!([{"id": "c", "title": title, "status": "open", "created_at": t(0)}]);
+        let shot = Shot { forest: of(all), files: set_up(r#"{"ui":{"card":"right"}}"#), ..Shot::default() };
+        let list = halves(&seen_at(&shot, &mut Ui::default(), 60, 20)).0;
+        let row = list.lines().find(|l| l.contains("Тест")).unwrap().trim_matches(['│', ' ', '▌']);
+        assert!(row.contains("Тест ") && row.ends_with('…'), "{title}: {row}");
+    }
+}
+
+#[test]
+fn the_card_of_a_going_task_counts_tokens_without_dollars() {
+    let mut shot = shot();
+    let spend = Spend {
+        micros: 3_400_000,
+        read: 1_400_000,
+        paid: Paid { read: 3_400_000, ..Paid::default() },
+        ..Spend::default()
+    };
+    let total = Total { calls: 3, spend, ..Total::default() };
+    let run = Run { session: "sa".into(), issue: "a".into(), started: t(1), ended: None, total };
+    shot.runs.push(run);
+    let seen = card(&shot, "a");
+    assert!(seen.contains("из кеша 1") && !seen.contains('$'), "{seen}");
+}
+
+#[test]
+fn a_put_off_epic_without_tasks_is_on_the_screen() {
+    let all = json!([{"id": "p-1", "title": "Английский язык", "status": "deferred", "issue_type": "epic",
+        "created_at": t(0)}]);
+    let shot = Shot { forest: of(all), ..Shot::default() };
+    let mut ui = Ui { view: Fold { filter: Filter::Backlog, ..Fold::default() }, ..on("p-1") };
+    let seen = seen(&shot, &mut ui);
+    assert!(halves(&seen).0.contains("Английский язык") && seen.contains("без задач"), "{seen}");
+}
+
+/// Открытая задача, отложенный эпик с двумя задачами, пустой отложенный эпик и отложенные задача и баг.
+fn shelved() -> Shot {
+    let is = |id: &str, title: &str, status: &str, kind: &str| {
+        json!({"id": id, "title": title, "status": status, "issue_type": kind, "created_at": t(0),
+               "parent": id.split_once('.').map_or("", |x| x.0)})
+    };
+    let all = json!([
+        is("p-1", "Открытая", "open", "task"),
+        is("p-2", "Личный кабинет", "deferred", "epic"),
+        is("p-2.1", "Вход по телефону", "open", "task"),
+        is("p-2.2", "Выход", "open", "task"),
+        is("p-3", "Английский язык", "deferred", "epic"),
+        is("p-4", "Тёмная тема", "deferred", "task"),
+        is("p-5", "Кнопка мимо", "deferred", "bug"),
+    ]);
+    Shot { forest: of(all), ..Shot::default() }
+}
+
+fn backlog(id: &str) -> Ui {
+    Ui { view: Fold { filter: Filter::Backlog, ..Fold::default() }, ..on(id) }
+}
+
+/// Строка фильтров: та, что прямо над рамками.
+fn chips(screen: &str) -> &str {
+    let lines: Vec<&str> = screen.lines().collect();
+    lines[lines.iter().position(|l| l.starts_with('╭')).unwrap() - 1].trim_end()
+}
+
+#[test]
+fn f_goes_round_the_filters_and_shift_f_goes_back() {
+    let shot = shelved();
+    let mut ui = Ui::default();
+    assert!(chips(&seen(&shot, &mut ui)).starts_with(" ( Все 1 ) Нужны вы 0 "));
+    let mut round = Vec::new();
+    for _ in 0..8 {
+        press(&mut ui, &shot, 'f');
+        let said = chips(&seen(&shot, &mut ui)).to_owned();
+        let chosen = said.split_once("( ").and_then(|x| x.1.split_once(" )")).map(|x| x.0.to_owned());
+        round.push(chosen.unwrap_or_else(|| panic!("{said}")));
+    }
+    let all = ["Нужны вы 0", "Идут 0", "Ждут других 0", "Начать 1", "Ваши дела 0", "Бэклог 5", "Готово 0", "Все 1"];
+    assert_eq!(round, all);
+    press(&mut ui, &shot, 'F');
+    assert_eq!(ui.view.filter, Filter::Done);
+    press(&mut ui, &shot, 'а');
+    assert_eq!(ui.view.filter, Filter::All, "f в русской раскладке");
+    // `g` и `z` — туда и обратно.
+    for (key, filter) in [('g', Filter::Ready), ('z', Filter::Done)] {
+        press(&mut ui, &shot, key);
+        assert_eq!(ui.view.filter, filter);
+        press(&mut ui, &shot, key);
+        assert_eq!(ui.view.filter, Filter::All);
+    }
+    let screen = seen(&shot, &mut Ui { view: Fold { filter: Filter::Works, ..Fold::default() }, ..Ui::default() });
+    assert!(halves(&screen).0.contains("Задач тут нет."), "{screen}");
+}
+
+#[test]
+fn a_reassigned_filter_key_goes_back_with_shift() {
+    let mut shot = shelved();
+    shot.files = set_up(r#"{"keys":{"filter":"m"}}"#);
+    let mut ui = Ui::default();
+    press(&mut ui, &shot, 'f');
+    press(&mut ui, &shot, 'F');
+    assert_eq!(ui.view.filter, Filter::All, "прежняя клавиша ничего не делает");
+    press(&mut ui, &shot, 'm');
+    assert_eq!(ui.view.filter, Filter::Yours);
+    press(&mut ui, &shot, 'M');
+    assert_eq!(ui.view.filter, Filter::All);
+    assert!(chips(&seen(&shot, &mut ui)).ends_with("m фильтр"), "{}", seen(&shot, &mut ui));
+}
+
+#[test]
+fn the_filter_line_is_short_below_ninety_columns_and_the_filter_outlives_view_and_resize() {
+    let shot = shelved();
+    let mut ui = backlog("p-2");
+    assert!(chips(&seen_at(&shot, &mut ui, 100, 30)).contains("( Бэклог 5 )"));
+    assert_eq!(chips(&seen_at(&shot, &mut ui, 89, 30)), " Бэклог 5 · f");
+    assert_eq!(chips(&seen_at(&shot, &mut ui, 60, 30)), " Бэклог 5 · f");
+    press(&mut ui, &shot, 'v');
+    assert!(chips(&seen(&shot, &mut ui)).contains("( Бэклог 5 )") && ui.view.filter == Filter::Backlog);
+}
+
+#[test]
+fn the_search_looks_inside_the_chosen_filter() {
+    let shot = shelved();
+    let found = |mut ui: Ui, text: &str| {
+        ui.view.find = text.into();
+        halves(&seen(&shot, &mut ui)).0
+    };
+    assert!(found(backlog("p-2"), "телефон").contains("Личный кабинет"), "эпик — по задаче внутри");
+    assert!(found(backlog("p-2"), "Открытая").contains("Ничего не найдено."));
+    // Заголовок рамки повторяет запрос, поэтому смотрим на слова пустого списка.
+    assert!(found(Ui::default(), "Тёмная").contains("Ничего не найдено."));
+}
+
+#[test]
+fn the_backlog_returns_a_task_or_an_epic_on_the_second_press() {
+    let shot = shelved();
+    for id in ["p-2", "p-4", "p-5"] {
+        let mut ui = backlog(id);
+        assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None, "{id}");
+        let asked = ui.flash.clone().unwrap_or_default();
+        assert!(asked.contains(&format!("вернуть {id} в работу")), "{id}: {asked}");
+        assert_eq!(key(&mut ui, &shot, KeyCode::Enter), Some(Action::Undefer { issue: id.into() }));
+
+        let mut ui = backlog(id);
+        assert_eq!(press(&mut ui, &shot, 's'), None, "{id}");
+        assert!(ui.flash.as_deref().is_some_and(|f| f.contains("начать")), "{id}: {:?}", ui.flash);
+        assert_eq!(press(&mut ui, &shot, 's'), Some(Action::UndeferRun { issue: id.into() }));
+    }
+    // Пустой эпик сначала нарезают: ни вернуть Enter, ни начать.
+    for enter in [true, false] {
+        let mut ui = backlog("p-3");
+        for _ in 0..2 {
+            let act = if enter { key(&mut ui, &shot, KeyCode::Enter) } else { press(&mut ui, &shot, 's') };
+            assert_eq!(act, None);
+            assert!(ui.flash.as_deref().is_some_and(|f| f.contains("нарезать")), "{:?}", ui.flash);
+        }
+    }
+    // Очередь уже есть: вторую поверх неё не начинают.
+    let busy = Shot { queue: Some(Queue::new(Target::Project, t(0))), running: true, ..shelved() };
+    let mut ui = backlog("p-4");
+    assert_eq!((press(&mut ui, &busy, 's'), press(&mut ui, &busy, 's')), (None, None));
+}
+
+#[test]
+fn the_backlog_at_140_by_40() {
+    let screen = seen_at(&shelved(), &mut backlog("p-2"), 140, 40);
+    assert_eq!(
+        chips(&screen),
+        "  Все 1  Нужны вы 0  Идут 0  Ждут других 0  Начать 1  Ваши дела 0 ( Бэклог 5 ) Готово 0                                            f фильтр"
+    );
+    let list: Vec<String> =
+        halves(&screen).0.lines().take(12).map(|l| l.trim_end_matches([' ', '│']).to_owned()).collect();
+    assert_eq!(
+        list.join("\n"),
+        "╭ Бэклог ──────────────────────────────────────────────────────────────────────────╮\n\
+│ Эпики, отложены\n\
+│▌‖ 2  Личный кабинет                                                      2 задачи\n\
+│      нарезан, можно брать\n\
+│ ‖ 3  Английский язык                                                    без задач\n\
+│      сначала нарезать\n\
+\n\
+│ Отдельные задачи\n\
+│ ‖ 4  Тёмная тема\n\
+\n\
+│ Баги\n\
+│ ‖ 5  Кнопка мимо"
+    );
+}
+
+#[test]
+fn the_backlog_at_60_by_30() {
+    let screen = seen_at(&shelved(), &mut backlog("p-2"), 60, 30);
+    assert_eq!(chips(&screen), " Бэклог 5 · f");
+    let list: Vec<&str> =
+        screen.lines().skip_while(|l| !l.starts_with('╭')).take(12).map(|l| l.trim_end_matches([' ', '│'])).collect();
+    assert_eq!(
+        list.join("\n"),
+        "╭ Бэклог ──────────────────────────────────────────────────╮\n\
+│ Эпики, отложены\n\
+│▌‖ 2  Личный кабинет                              2 задачи\n\
+│      нарезан, можно брать\n\
+│ ‖ 3  Английский язык                            без задач\n\
+│      сначала нарезать\n\
+\n\
+│ Отдельные задачи\n\
+│ ‖ 4  Тёмная тема\n\
+\n\
+│ Баги\n\
+│ ‖ 5  Кнопка мимо"
+    );
+}
+
+/// Канбан на задачах `shot()`: колонки по порядку экрана.
+fn on_board(issue: &str) -> Ui {
+    Ui { view: Fold { by: By::Board, ..Fold::default() }, ..on(issue) }
+}
+
+/// Номера карточек каждой колонки сверху вниз, как их видно на широком экране: колонки одной ширины.
+fn columns(screen: &str, ids: &[&str]) -> Vec<Vec<String>> {
+    let width = screen.lines().next().unwrap().chars().count() / 5;
+    let top = screen.lines().position(|l| l.trim_start().starts_with("Нужны вы ")).unwrap();
+    let mut out = vec![Vec::new(); 5];
+    for line in screen
+        .lines()
+        .skip(top + 1)
+        .take_while(|l| !l.starts_with('╭') || l.matches('╭').count() > 1 || l.chars().nth(width - 1) == Some('╮'))
+    {
+        let cells: Vec<char> = line.chars().collect();
+        for (i, part) in cells.chunks(width).take(5).enumerate() {
+            let text: String = part.iter().collect();
+            let inside = text.trim_start_matches(['│', '┃', ' ']);
+            let first = inside.split_whitespace().next().unwrap_or_default();
+            if text.starts_with(['│', '┃']) && ids.contains(&first) {
+                out[i].push(first.to_owned());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_open_task_stands_in_one_column_and_the_headings_count_them() {
+    let shot = shot();
+    let screen = seen_at(&shot, &mut on_board("a"), 200, 60);
+    let heads = screen.lines().find(|l| l.trim_start().starts_with("Нужны вы ")).unwrap();
+    for head in ["Нужны вы 2", "Дальше 2", "Пишет код 1", "Проверка 0", "Готово 1"] {
+        assert!(heads.contains(head), "{head}: {screen}");
+    }
+    let want: [&[&str]; 5] = [&["b", "e"], &["c", "d"], &["a"], &[], &["g"]];
+    assert_eq!(columns(&screen, &["a", "b", "c", "d", "e", "f", "g"]), want, "{screen}");
+    // Нижние части подписаны; отложенная и убранная f — в бэклоге.
+    assert!(screen.contains("Ваши дела") && !screen.contains("Задача f"), "{screen}");
+    assert!(screen.contains("после c") && screen.contains("Синий или зелёный?"), "{screen}");
+    assert!(screen.contains("пишет код · 29 мин") && screen.contains("готово "), "{screen}");
+}
+
+#[test]
+fn a_task_being_checked_stands_with_the_checks_and_one_outside_the_queue_below() {
+    let mut shot = shot();
+    shot.marks.insert("a".into(), vec![Mark { at: t(26), phase: Phase::Checks }]);
+    let screen = seen_at(&shot, &mut on_board("a"), 200, 60);
+    assert!(screen.contains("Пишет код 0") && screen.contains("Проверка 1"), "{screen}");
+    assert!(screen.contains("проверки · 4 мин"), "{screen}");
+
+    // Очередь идёт по одной задаче: остальные — не в ней, а сделанное без неё — под «раньше».
+    let q = shot.queue.as_mut().unwrap();
+    q.target = Target::Epic("c".into());
+    q.done.clear();
+    let mut ui = on_board("c");
+    let screen = seen_at(&shot, &mut ui, 200, 60);
+    assert!(
+        screen.contains("Не в очереди") && screen.contains("▸ раньше 1") && screen.contains("Готово 1"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Задача g"), "{screen}");
+    key(&mut ui, &shot, KeyCode::Right);
+    key(&mut ui, &shot, KeyCode::Right);
+    assert_eq!(ui.selected.as_deref(), Some("more:"), "{screen}");
+    key(&mut ui, &shot, KeyCode::Enter);
+    let screen = seen_at(&shot, &mut ui, 200, 60);
+    assert!(screen.contains("▾ раньше 1") && screen.contains("Задача g"), "{screen}");
+}
+
+#[test]
+fn arrows_walk_cards_and_columns_and_the_other_keys_act_as_in_the_list() {
+    let shot = shot();
+    let mut ui = on_board("b");
+    seen(&shot, &mut ui);
+    let at = |ui: &Ui| ui.selected.clone().unwrap();
+    key(&mut ui, &shot, KeyCode::Down);
+    assert_eq!(at(&ui), "e", "вниз по колонке");
+    key(&mut ui, &shot, KeyCode::Down);
+    assert_eq!(at(&ui), "e", "в соседнюю колонку вниз не переходят");
+    for (code, id) in [
+        (KeyCode::Right, "d"),
+        (KeyCode::Right, "a"),
+        // Пустую «Проверку» проходят.
+        (KeyCode::Right, "g"),
+        (KeyCode::Right, "g"),
+        (KeyCode::Left, "a"),
+        (KeyCode::Char('h'), "c"),
+        (KeyCode::Char('h'), "b"),
+        (KeyCode::Left, "b"),
+    ] {
+        key(&mut ui, &shot, code);
+        assert_eq!(at(&ui), id, "{code:?}");
+    }
+    let card = seen(&shot, &mut ui);
+    assert!(card.contains("╭ b ─") && card.contains("Синий или зелёный?"), "карточка снизу: {card}");
+    press(&mut ui, &shot, 'a');
+    assert!(ui.input.is_some(), "ответ пишут, как из списка");
+    key(&mut ui, &shot, KeyCode::Esc);
+    let listed = |code| key(&mut on("a"), &shot, code);
+    for code in [KeyCode::Enter, KeyCode::Char('y'), KeyCode::Char('x'), KeyCode::Char('o')] {
+        let mut ui = on_board("a");
+        assert_eq!(key(&mut ui, &shot, code), listed(code), "{code:?}");
+    }
+}
+
+#[test]
+fn the_chosen_task_and_the_search_stay_when_the_view_changes() {
+    let shot = shot();
+    let mut ui = Ui { view: Fold { by: By::Groups, find: "задача c".into(), ..Fold::default() }, ..on("c") };
+    seen(&shot, &mut ui);
+    assert_eq!(press(&mut ui, &shot, 'v'), Some(Action::View { by: By::Board }));
+    let screen = seen(&shot, &mut ui);
+    assert!(
+        screen.contains("поиск «задача c»") && screen.contains("Дальше 1") && !screen.contains("Задача a"),
+        "{screen}"
+    );
+    assert_eq!(press(&mut ui, &shot, 'v'), Some(Action::View { by: By::State }));
+    assert_eq!((ui.selected.as_deref(), ui.view.find.as_str()), (Some("c"), "задача c"));
+}
+
+#[test]
+fn a_column_longer_than_the_screen_scrolls_and_says_how_many_are_below() {
+    let all: Vec<_> = (10..30).map(|i| json!({"id": format!("p-{i}"), "title": "Дело", "status": "open"})).collect();
+    let shot = Shot { forest: of(json!(all)), now: t(30), today: t(0), ..Shot::default() };
+    let mut ui = on_board("p-10");
+    let screen = seen_at(&shot, &mut ui, 140, 30);
+    assert!(screen.contains("Дальше 20") && screen.contains("↓ ещё 17") && !screen.contains("↑ выше"), "{screen}");
+    for _ in 0..19 {
+        key(&mut ui, &shot, KeyCode::Down);
+    }
+    let screen = seen_at(&shot, &mut ui, 140, 30);
+    assert!(screen.contains("┃29") && screen.contains("↑ выше 17") && !screen.contains("↓ ещё"), "{screen}");
+}
+
+#[test]
+fn a_narrow_window_squeezes_empty_columns_then_shows_one_and_then_keeps_the_list() {
+    let shot = shot();
+    let head = |s: &str| s.lines().find(|l| l.contains("Нужны вы 2") && !l.contains("Все ")).unwrap().to_owned();
+    let screen = seen_at(&shot, &mut on_board("a"), 109, 30);
+    // Пустая «Проверка» занимает только свой заголовок.
+    assert!(head(&screen).contains("Проверка 0  Готово 1") && !head(&screen).contains('‹'), "{screen}");
+    let mut ui = on_board("a");
+    let screen = seen_at(&shot, &mut ui, 80, 30);
+    assert!(head(&screen).contains("[Пишет код 1]"), "{screen}");
+    assert!(screen.contains("Задача a") && !screen.contains("Задача c"), "{screen}");
+    key(&mut ui, &shot, KeyCode::Left);
+    let screen = seen_at(&shot, &mut ui, 80, 30);
+    assert!(head(&screen).contains("[Дальше 2]") && screen.contains("Задача c"), "{screen}");
+
+    // Уже 70 — список, а клавиша вида говорит почему и идёт по кругу дальше.
+    let screen = seen_at(&shot, &mut ui, 69, 30);
+    assert!(screen.contains("Задачи проекта"), "{screen}");
+    let mut ui = Ui { view: Fold { by: By::Groups, ..Fold::default() }, ..on("a") };
+    seen_at(&shot, &mut ui, 69, 30);
+    assert_eq!(press(&mut ui, &shot, 'v'), Some(Action::View { by: By::State }));
+    assert!(seen_at(&shot, &mut ui, 69, 30).contains("Окно узкое для канбана"), "{:?}", ui.flash);
+}
+
+#[test]
+fn the_screen_opens_with_the_view_chosen_last_time() {
+    let mut shot = shot();
+    assert_eq!(Ui::opened(&shot).view.by, By::State);
+    for by in [By::State, By::Specs, By::Groups, By::Board] {
+        shot.files = set_up(&format!(r#"{{"ui": {{"view": "{}"}}}}"#, by.name()));
+        assert_eq!(Ui::opened(&shot).view.by, by);
+    }
+}
+
+/// Настройки лежат в файлах, а доска при старте ещё не читана: вид берут из них сразу.
+#[test]
+fn the_screen_reads_the_settings_before_it_takes_the_view() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = bdvr::config::person(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, r#"{"ui": {"view": "board"}}"#).unwrap();
+    let mut shot = Shot::default();
+    assert_eq!(Ui::at_launch(&mut shot, dir.path(), dir.path()).view.by, By::Board);
+    assert_eq!(shot.setting("ui.view").text(), Some("board"));
+}
+
+/// Вид `board` в узком окне — обычный список: раздела «Готово» под «Все» в нём нет.
+#[test]
+fn a_narrow_board_shows_no_done_tasks_in_the_list() {
+    let shot = shot();
+    for by in [By::State, By::Board] {
+        let mut ui = Ui { view: Fold { by, ..Fold::default() }, ..on("a") };
+        let screen = seen_at(&shot, &mut ui, 69, 30);
+        assert!(!screen.contains("▸ Готово"), "{by:?}: {screen}");
+    }
+}
+
+/// Карточка, открытая в узком окне, после расширения остаётся своей: `←` возвращает к списку.
+#[test]
+fn a_whole_card_on_the_board_does_not_walk_the_columns() {
+    let shot = mock();
+    for code in [KeyCode::Left, KeyCode::Char('h'), KeyCode::Right, KeyCode::Char('l')] {
+        let mut ui = on_board("shop-16");
+        seen_at(&shot, &mut ui, 60, 30);
+        key(&mut ui, &shot, KeyCode::Right);
+        assert!(ui.whole);
+        let screen = seen_at(&shot, &mut ui, 120, 40);
+        assert!(!screen.contains("←↑↓→"), "{screen}");
+        key(&mut ui, &shot, code);
+        assert_eq!(ui.selected.as_deref(), Some("shop-16"), "{code:?}");
+        assert_eq!(ui.whole, matches!(code, KeyCode::Right | KeyCode::Char('l')), "{code:?}");
+    }
+}
+
+/// Возвращать ради запуска нечего: отказ звучит до возврата, как у `s` на неотложенной.
+#[test]
+fn the_backlog_does_not_return_what_the_queue_would_not_take() {
+    let is = |id: &str, status: &str, kind: &str, labels: &[&str]| {
+        json!({"id": id, "title": id, "status": status, "issue_type": kind, "labels": labels, "created_at": t(0),
+               "parent": id.split_once('.').map_or("", |x| x.0)})
+    };
+    let all = json!([
+        is("p-1", "deferred", "task", &["ready-for-human"]),
+        is("p-2", "deferred", "epic", &[]),
+        is("p-2.1", "open", "task", &["ready-for-human"]),
+        is("p-2.2", "deferred", "task", &[]),
+        is("p-3", "deferred", "epic", &[]),
+        is("p-3.1", "deferred", "task", &[]),
+    ]);
+    let shot = Shot { forest: of(all), ..Shot::default() };
+    for id in ["p-1", "p-2", "p-3", "p-3.1"] {
+        let mut ui = backlog(id);
+        for _ in 0..2 {
+            assert_eq!(press(&mut ui, &shot, 's'), None, "{id}");
+        }
+        assert!(ui.flash.is_some(), "{id}");
+    }
+    // Тот же эпик, уже возвращённый в работу, отвечает так же.
+    let mut open: Vec<Issue> = shot.forest.as_ref().unwrap().issues().cloned().collect();
+    open.iter_mut().filter(|x| x.id == "p-2").for_each(|x| x.status = Status::Open);
+    let shot = Shot { forest: Some(Forest::new(open)), ..Shot::default() };
+    let mut ui = on("p-2");
+    ui.view.by = By::Specs;
+    assert_eq!((press(&mut ui, &shot, 's'), press(&mut ui, &shot, 's')), (None, None));
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("нет готовых задач")), "{:?}", ui.flash);
+}
+
+fn board_snapshot(width: u16, height: u16) -> String {
+    let screen = seen_at(&mock(), &mut on_board("shop-14"), width, height);
+    screen.lines().map(|l| format!("{}\n", l.trim_end())).collect()
+}
+
+#[test]
+fn the_board_at_200_by_60() {
+    let expected = r#"  Нужен ваш ответ                                                                                                                                                                               магазин
+ Очередь Оплата по частям · 1 из 7 готово                                                                                                                                  вся очередь: 0 с · 0 токенов
+ ████████████████████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 1  Ждут других 2  Начать 2  Ваши дела 1  Бэклог 0  Готово 1                                                                                                        f фильтр
+ Нужны вы 2                              Дальше 4                                Пишет код 1                             Проверка 0                              Готово 1
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭──────────────────────────────────────╮╭──────────────────────────────────────╮                                        ╭──────────────────────────────────────╮
+┃14 Скидка по купону                   ┃│18 История платежей покупателя за всё ││16 Возврат денег                      │                                        │3 Корзина                             │
+┃Какую скидку брать, если подходят две?┃│время                                 ││пишет код · 12 мин                    │                                        │сделана                               │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛│после 16                              │╰──────────────────────────────────────╯                                        ╰──────────────────────────────────────╯
+ Ваши дела                              ╰──────────────────────────────────────╯
+╭──────────────────────────────────────╮╭──────────────────────────────────────╮
+│7 Подписать договор с банком          ││17 Чек на почту                       │
+│сделайте сами и закройте              ││можно начать                          │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+                                        ╭──────────────────────────────────────╮
+                                        │19 Письмо о просрочке платежа         │
+                                        │после 17                              │
+                                        ╰──────────────────────────────────────╯
+                                        ╭──────────────────────────────────────╮
+                                        │20 Напоминание за день до списания    │
+                                        │денег с карты покупателя              │
+                                        │можно начать                          │
+                                        ╰──────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╭ shop-14 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│● Какую скидку брать, если подходят две?                                                                                                                                                              │
+│                                                                                                                                                                                                      │
+│ Enter  Большую · советует агент                                                                                                                                                                      │
+│ 2  Сложить обе                                                                                                                                                                                       │
+│ a  Ответить своими словами                                                                                                                                                                           │
+│                                                                                                                                                                                                      │
+│Нет критериев приёмки                                                                                                                                                                                 │
+│                                                                                                                                                                                                      │
+│Скидка по купону                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│Что сделать                                                                                                                                                                                           │
+│В задаче сказано применить скидку, а у части товаров уже есть своя.                                                                                                                                   │
+│                                                                                                                                                                                                      │
+│P0                                                                                                                                                                                                    │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ←↑↓→  выбор   Enter  ответить   /  поиск   ?  ещё                                                                                                                        неделя 15%, сброс 26 декабря
+"#;
+    assert_eq!(board_snapshot(200, 60), expected);
+}
+
+#[test]
+fn the_board_at_140_by_40() {
+    let expected = r#"  Нужен ваш ответ                                                                                                                   магазин
+ Очередь Оплата по частям · 1 из 7 готово                                                                      вся очередь: 0 с · 0 токенов
+ ███████████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 1  Ждут других 2  Начать 2  Ваши дела 1  Бэклог 0  Готово 1                                            f фильтр
+ Нужны вы 2                  Дальше 4                    Пишет код 1                 Проверка 0                  Готово 1
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭──────────────────────────╮╭──────────────────────────╮                            ╭──────────────────────────╮
+┃14 Скидка по купону       ┃│18 История платежей       ││16 Возврат денег          │                            │3 Корзина                 │
+┃Какую скидку брать, если …┃│покупателя за всё время   ││пишет код · 12 мин        │                            │сделана                   │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛│после 16                  │╰──────────────────────────╯                            ╰──────────────────────────╯
+ Ваши дела                  ╰──────────────────────────╯
+╭──────────────────────────╮╭──────────────────────────╮
+│7 Подписать договор с     ││17 Чек на почту           │
+│банком                    ││можно начать              │
+│сделайте сами и закройте  │╰──────────────────────────╯
+╰──────────────────────────╯╭──────────────────────────╮
+                            │19 Письмо о просрочке     │
+                            │платежа                   │
+                            │после 17                  │
+                            ╰──────────────────────────╯
+                            ╭──────────────────────────╮
+                            │20 Напоминание за день до │
+                            │списания денег с карты…   │
+                            │можно начать              │
+                            ╰──────────────────────────╯
+
+╭ shop-14 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│● Какую скидку брать, если подходят две?                                                                                                  │
+│                                                                                                                                          │
+│ Enter  Большую · советует агент                                                                                                          │
+│ 2  Сложить обе                                                                                                                           │
+│ a  Ответить своими словами                                                                                                               │
+│                                                                                                                                          │
+│Нет критериев приёмки                                                                                                                     │
+│                                                                                                                                          │
+│Скидка по купону                                                                                                                          │
+│                                                                                                                                          │
+│Что сделать                                                                                                                               │
+│В задаче сказано применить скидку, а у части товаров уже есть своя.                                                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ←↑↓→  выбор   Enter  ответить   /  поиск   ?  ещё                                                            неделя 15%, сброс 26 декабря
+"#;
+    assert_eq!(board_snapshot(140, 40), expected);
+}
+
+#[test]
+fn the_board_at_100_by_30() {
+    let expected = r#"  Нужен ваш ответ                                                                           магазин
+ Очередь Оплата по частям · 1 из 7 готово                              вся очередь: 0 с · 0 токенов
+ ██████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 1  Ждут других 2  Начать 2  Ваши дела 1  Бэклог 0  Готово 1    f фильтр
+ Нужны вы 2            Дальше 4              Пишет код 1           Проверка 0  Готово 1
+┏━━━━━━━━━━━━━━━━━━━━┓╭────────────────────╮╭────────────────────╮            ╭────────────────────╮
+┃14 Скидка по купону ┃│18 История платежей ││16 Возврат денег    │            │3 Корзина           │
+┃Какую скидку брать,…┃│покупателя за всё…  ││пишет код · 12 мин  │            │сделана             │
+┗━━━━━━━━━━━━━━━━━━━━┛│после 16            │╰────────────────────╯            ╰────────────────────╯
+ Ваши дела            ╰────────────────────╯
+╭────────────────────╮╭────────────────────╮
+│7 Подписать договор ││17 Чек на почту     │
+│с банком            ││можно начать        │
+│сделайте сами и зак…│╰────────────────────╯
+╰────────────────────╯
+
+
+
+                       ↓ ещё 2
+╭ shop-14 ─────────────────────────────────────────────────────────────────────────────────────────╮
+│● Какую скидку брать, если подходят две?                                                          │
+│                                                                                                  │
+│ Enter  Большую · советует агент                                                                  │
+│ 2  Сложить обе                                                                                   │
+│ a  Ответить своими словами                                                                       │
+│                                                                                                  │
+│Нет критериев приёмки                                                                             │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ←↑↓→  выбор   Enter  ответить   /  поиск   ?  ещё                    неделя 15%, сброс 26 декабря
+"#;
+    assert_eq!(board_snapshot(100, 30), expected);
+}
+
+/// Очередь на два места, 81 минута: 3 сделана, 14 после проверки спрашивает, 16 проверяется,
+/// 17 упёрлась в лимит, с 40-й по 50-ю минуту была пауза.
+fn timed() -> Shot {
+    let mut shot = mock();
+    shot.now = t(81);
+    let q = shot.queue.as_mut().unwrap();
+    q.jobs[0].since = t(20);
+    q.jobs.push(Job { issue: "shop-17".into(), session: None, since: t(52), stopped: true, words: Words::GoOn });
+    let marks = |all: &[(i64, Phase)]| all.iter().map(|&(at, phase)| Mark { at: t(at), phase }).collect();
+    shot.marks = [
+        (
+            "shop-3".to_owned(),
+            marks(&[
+                (0, Phase::Works),
+                (20, Phase::Checks),
+                (26, Phase::Accept),
+                (28, Phase::Merge),
+                (30, Phase::Closed),
+            ]),
+        ),
+        ("shop-14".to_owned(), marks(&[(0, Phase::Works), (25, Phase::Checks), (32, Phase::Human)])),
+        ("shop-16".to_owned(), marks(&[(52, Phase::Works), (75, Phase::Accept)])),
+        ("shop-17".to_owned(), marks(&[(52, Phase::Works), (62, Phase::Limit)])),
+    ]
+    .into();
+    shot.settled.parallel = 2;
+    shot.pauses = vec![(t(40), t(50))];
+    shot.events = vec![
+        Event { at: t(30), issue: Some("shop-3".into()), text: "сделана за 30 мин".into() },
+        Event { at: t(50), issue: None, text: "ревью, круг 1: 2 замечания, $0.40, 30 с".into() },
+    ];
+    shot
+}
+
+/// Строка задачи в списке по началу названия.
+fn row_of<'a>(screen: &'a str, title: &str) -> &'a str {
+    screen.lines().find(|l| l.contains(title)).unwrap_or_else(|| panic!("{title}: {screen}"))
+}
+
+#[test]
+fn a_task_of_the_queue_shows_its_path_in_its_row() {
+    let shot = timed();
+    let mut ui = Ui { view: Fold { filter: Filter::All, ..Fold::default() }, ..on("shop-14") };
+    let screen = seen(&shot, &mut ui);
+    assert!(row_of(&screen, "Скидка по купону").contains("●──◆──○──○"), "{screen}");
+    assert!(row_of(&screen, "Возврат денег").contains("●──●──◉──○"), "{screen}");
+    assert!(row_of(&screen, "Чек на почту").contains("◉──○──○──○"), "{screen}");
+    // Задача, которую очередь ещё не брала, пути не имеет.
+    let (list, _) = halves(&screen);
+    assert!(!row_of(&list, "Напоминание за день").contains("──"), "{list}");
+    let done = seen(&shot, &mut Ui { view: Fold { filter: Filter::Done, ..Fold::default() }, ..Ui::default() });
+    assert!(row_of(&halves(&done).0, "Корзина").contains("●──●──●──●"), "{done}");
+
+    // Шаг, где ждут человека, жёлтый.
+    let buffer = frame(&shot, &mut on("shop-14"), 140);
+    let color = |sign: &str| {
+        let (x, y) = found(&buffer, sign);
+        buffer.content()[y * 140 + x].fg
+    };
+    assert_ne!(color("◆──○"), color("◉──○"));
+}
+
+#[test]
+fn the_path_goes_before_the_title_is_cut() {
+    let mut shot = timed();
+    let long = "Возврат денег покупателю на ту же карту, с которой платили";
+    let task = json!({"id": "x-1", "title": long, "status": "in_progress", "created_at": t(0)});
+    shot.forest = of(json!([task]));
+    let q = shot.queue.as_mut().unwrap();
+    q.target = Target::Project;
+    q.jobs = vec![Job { issue: "x-1".into(), session: None, since: t(1), stopped: false, words: Words::GoOn }];
+    q.parked.clear();
+    let mut without = 0;
+    for width in 40..=109 {
+        let screen = seen_at(&shot, &mut on("x-1"), width, 24);
+        let row = screen.lines().find(|l| l.contains("Возврат")).unwrap();
+        if row.contains("──") {
+            assert!(row.contains(long), "{width}: {row}");
+        } else if row.contains(long) {
+            without += 1;
+        }
+    }
+    assert!(without > 0);
+}
+
+#[test]
+fn up_from_the_first_task_chooses_the_queue_and_down_returns() {
+    let shot = timed();
+    let mut ui = on("shop-14");
+    seen(&shot, &mut ui);
+    key(&mut ui, &shot, KeyCode::Up);
+    let screen = seen(&shot, &mut ui);
+    assert!(screen.lines().nth(1).unwrap().starts_with("▸Очередь Оплата по частям"), "{screen}");
+    for part in ["Место 1", "Место 2", "Вы", "Последние события", "круг 1: 2 замечания"]
+    {
+        assert!(screen.contains(part), "{part}: {screen}");
+    }
+    // Клавиши задач по строке очереди ничего не делают, и выбор остаётся.
+    for c in ['s', 'b', 'x', 'a', ' ', 'y'] {
+        assert_eq!(press(&mut ui, &shot, c), None, "{c}");
+        assert!(seen(&shot, &mut ui).contains("▸Очередь"), "{c}");
+    }
+    key(&mut ui, &shot, KeyCode::Up);
+    assert!(seen(&shot, &mut ui).contains("▸Очередь"));
+    key(&mut ui, &shot, KeyCode::Down);
+    key(&mut ui, &shot, KeyCode::Down);
+    assert!(!seen(&shot, &mut ui).contains("▸Очередь"));
+    assert_eq!(ui.selected.as_deref(), Some("shop-14"));
+
+    // Где карточки рядом нет, шкала открывается по →.
+    let mut narrow = on("shop-14");
+    seen_at(&shot, &mut narrow, 60, 30);
+    key(&mut narrow, &shot, KeyCode::Up);
+    assert!(!seen_at(&shot, &mut narrow, 60, 30).contains("Место 1"));
+    key(&mut narrow, &shot, KeyCode::Right);
+    assert!(seen_at(&shot, &mut narrow, 60, 30).contains("Место 1"));
+    key(&mut narrow, &shot, KeyCode::Left);
+    assert!(!seen_at(&shot, &mut narrow, 60, 30).contains("Место 1"));
+
+    // Без очереди выбирать нечего.
+    let without = Shot { queue: None, ..timed() };
+    let mut ui = on("shop-14");
+    key(&mut ui, &without, KeyCode::Up);
+    assert!(!seen(&without, &mut ui).contains("Место 1"));
+}
+
+/// Карточка очереди на весь экран: строки шкалы по подписям.
+fn scale_of(shot: &Shot) -> Vec<String> {
+    let mut ui = Ui { selected: Some("queue:".into()), queued: true, whole: true, ..Ui::default() };
+    let screen = seen(shot, &mut ui);
+    let rows = screen.lines().skip_while(|l| !l.contains("Место 1")).take_while(|l| !l.contains('│') || l.len() > 2);
+    rows.map(str::to_owned).collect()
+}
+
+#[test]
+fn nothing_on_the_scale_goes_past_now_and_waiting_leaves_the_places_empty() {
+    let mut shot = timed();
+    let screen = scale_of(&shot);
+    let axis = screen.iter().find(|l| l.matches('│').count() == 3).unwrap();
+    let now = axis.chars().collect::<Vec<_>>().iter().enumerate().filter(|(_, c)| **c == '│').nth(1).unwrap().0;
+    for row in screen.iter().take_while(|l| *l != axis) {
+        let last = row.chars().enumerate().filter(|(_, c)| ['▇', '░'].contains(c)).map(|(i, _)| i).last();
+        assert!(last.is_none_or(|i| i < now), "{row}\n{axis}");
+    }
+    let lanes: Vec<&String> = screen.iter().filter(|l| l.contains("Место")).collect();
+    assert_eq!(lanes.len(), 2, "{screen:?}");
+    // Коды и проверки различимы без цвета.
+    assert!(lanes[0].contains('▇') && lanes[0].contains('░'), "{screen:?}");
+    // На пустых местах — пауза и лимит словами.
+    assert!(lanes.iter().any(|l| l.contains("пауза")), "{screen:?}");
+    // Первое место в это время занято другой задачей: подпись — только на пустом.
+    assert!(lanes[1].contains("лимит") && !lanes[0].contains("лимит"), "{screen:?}");
+
+    // Пауза идёт сейчас: от её начала до «сейчас» подпись, а не работа.
+    shot.queue.as_mut().unwrap().pause = Some(Pause::User);
+    shot.queue.as_mut().unwrap().jobs.clear();
+    shot.stood = Some(t(62));
+    shot.marks.insert(
+        "shop-16".into(),
+        vec![Mark { at: t(52), phase: Phase::Works }, Mark { at: t(62), phase: Phase::Closed }],
+    );
+    let screen = scale_of(&shot);
+    assert!(screen.iter().filter(|l| l.contains("Место")).all(|l| l.matches("пауза").count() >= 1), "{screen:?}");
+}
+
+/// Снимок с выбранной очередью; часы зависят от пояса машины и заменены.
+fn queue_snapshot(width: u16, height: u16) -> String {
+    let shot = timed();
+    let mut ui = on("shop-14");
+    seen_at(&shot, &mut ui, width, height);
+    key(&mut ui, &shot, KeyCode::Up);
+    let screen = seen_at(&shot, &mut ui, width, height);
+    let mut chars: Vec<char> =
+        screen.lines().map(|l| format!("{}\n", l.trim_end())).collect::<String>().chars().collect();
+    for i in 2..chars.len().saturating_sub(2) {
+        if chars[i] == ':' && [i - 2, i - 1, i + 1, i + 2].iter().all(|&j| chars[j].is_ascii_digit()) {
+            [chars[i - 2], chars[i - 1], chars[i + 1], chars[i + 2]] = ['0'; 4];
+        }
+    }
+    chars.into_iter().collect()
+}
+
+#[test]
+fn the_queue_with_its_scale_at_140_by_40() {
+    let expected = r#"  Нужен ваш ответ                                                                                                                   магазин
+▸Очередь Оплата по частям · 1 из 7 готово                                                                      вся очередь: 0 с · 0 токенов
+ ███████████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 2  Ждут других 2  Начать 1  Ваши дела 1  Бэклог 0  Готово 1                                            f фильтр
+╭ Задачи проекта ──────────────────────────────────────────────────────────────────╮╭ Очередь Оплата по частям ────────────────────────────╮
+│ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?    ││ Место 1 ▇▇▇▇14▇▇▇▇▇░░░░   пауза ▇▇▇▇16▇▇▇▇▇░░░       │
+│ ● 14  Скидка по купону  ●──◆──○──○   Оплата по частям                            ││ Место 2 ▇▇▇▇3▇▇▇▇░░░░░    пауза ▇17▇▇  лимит         │
+│                                                                                  ││ Вы                     ▇▇▇▇▇▇▇▇▇▇14▇▇▇▇▇▇▇▇▇▇▇       │
+│ Идёт · 2                                                                         ││         00:00         00:00         00:00     │ 00:00│
+│ ● 16  Возврат денег     ●──●──◉──○   агент работает                              ││                                                      │
+│  ╰─ 18  История платежей покупателя за всё время                 Оплата по частям││Последние события, новое сверху                       │
+│ ● 17  Чек на почту      ◉──○──○──○   сессия запускается                          ││00:00        ревью, круг 1: 2 замечания, $0.40, 30 с  │
+│  ╰─ 19  Письмо о просрочке платежа                                               ││00:00  3     сделана за 30 мин                        │
+│                                                                                  ││                                                      │
+│ Можно начать · 1                                                                 ││                                                      │
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя   Оплата по частям││                                                      │
+│                                                                                  ││                                                      │
+│ Ваши дела, агент их не сделает · 1                                               ││                                                      │
+│ ◇ 7   Подписать договор с банком                                 Оплата по частям││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────╯
+  ↓  к задачам   /  поиск   ?  ещё                                                                             неделя 15%, сброс 26 декабря
+"#;
+    assert_eq!(queue_snapshot(140, 40), expected);
+}
+
+#[test]
+fn the_queue_with_its_scale_at_90_by_34() {
+    let expected = r#"  Нужен ваш ответ                                                                 магазин
+▸Очередь Оплата по частям · 1 из 7 готово                    вся очередь: 0 с · 0 токенов
+ ████████████◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 2  Ждут других 2  Начать 1  Ваши дела 1  Бэклог 0  Готово 1
+╭ Задачи проекта ────────────────────────────────────────────────────────────────────────╮
+│ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?          │
+│ ● 14  Скидка по купону  ●──◆──○──○   Оплата по частям                                  │
+│ Идёт · 2                                                                               │
+│ ● 16  Возврат денег     ●──●──◉──○   агент работает                                    │
+│  ╰─ 18  История платежей покупателя за всё время                       Оплата по частям│
+│ ● 17  Чек на почту      ◉──○──○──○   сессия запускается                                │
+│  ╰─ 19  Письмо о просрочке платежа                                                     │
+│ Можно начать · 1                                                                       │
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя         Оплата по частям│
+│ Ваши дела, агент их не сделает · 1                                                     │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Очередь Оплата по частям ──────────────────────────────────────────────────────────────╮
+│ Место 1 ▇▇▇▇▇▇▇▇▇▇14▇▇▇▇▇▇▇▇▇▇░░░░░░         пауза    ▇▇▇▇▇▇▇▇▇16▇▇▇▇▇▇▇▇▇░░░░░░       │
+│ Место 2 ▇▇▇▇▇▇▇▇3▇▇▇▇▇▇▇▇░░░░░░░░░           пауза    ▇▇▇17▇▇▇▇      лимит             │
+│ Вы                                  ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇14▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇       │
+│         00:00        00:00        00:00         00:00        00:00        00:00 │ 00:00│
+│                                                                                        │
+│Последние события, новое сверху                                                         │
+│00:00        ревью, круг 1: 2 замечания, $0.40, 30 с                                    │
+│00:00  3     сделана за 30 мин                                                          │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+  ↓  к задачам   /  поиск   ?  ещё                           неделя 15%, сброс 26 декабря
+"#;
+    assert_eq!(queue_snapshot(90, 34), expected);
 }

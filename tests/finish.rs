@@ -84,6 +84,9 @@ impl Outside for Project {
     fn merging(&self, on: bool) {
         self.said.borrow_mut().push(format!("merging {on}"));
     }
+    fn accepting(&self) {
+        self.said.borrow_mut().push("accepting".into());
+    }
     fn say(&self, text: &str) {
         self.said.borrow_mut().push(text.to_owned());
         self.reached(text);
@@ -400,6 +403,23 @@ fn early(check: &str) -> (Project, impl Fn(&Project) -> usize) {
     let log = p.dir.path().join("runs");
     p.shared(&[(".bdv/check", &format!("echo $BDV_INTO >> '{}'\n{check}\n", log.display()))]);
     (p, move |_| fs::read_to_string(&log).map_or(0, |s| s.lines().count()))
+}
+
+/// Приёмка — отдельный шаг пути задачи. Назад к проверке путь после неё не идёт: вставшая на
+/// приёмке задача стоит на ней.
+#[test]
+fn acceptance_is_told_apart_from_the_checks_around_it() {
+    for (body, passes) in [("exit 0\n", true), ("exit 1\n", false)] {
+        let p = Project::new();
+        p.accept("discount", body);
+        p.task(&[("a.txt", "2\n")]);
+        assert_eq!(p.finish().is_ok(), passes);
+        let said = p.said.borrow();
+        let steps: Vec<&str> =
+            said.iter().map(String::as_str).filter(|s| *s == "accepting" || s.starts_with("merging")).collect();
+        let want: &[&str] = if passes { &["accepting", "merging true"] } else { &["accepting"] };
+        assert_eq!(steps, want, "{said:?}");
+    }
 }
 
 #[test]
@@ -2421,7 +2441,7 @@ fn the_full_run_waits_for_a_review_without_defects() {
     assert_eq!(p.runs(), 1);
     let said = p.said.borrow();
     let at = |what: &str| said.iter().position(|s| s.starts_with(what)).unwrap_or_else(|| panic!("{what}: {said:?}"));
-    assert!(at("ревью: дефектов 0") < at("все задачи влиты: запускаю полный прогон"), "{said:?}");
+    assert!(at("ревью, круг 2: замечаний нет") < at("все задачи влиты: запускаю полный прогон"), "{said:?}");
     assert!(at("полный прогон прошёл") < at("влито в develop"), "{said:?}");
 }
 
@@ -2451,7 +2471,7 @@ fn footprints() -> (Project, impl Fn(&Project) -> Vec<String>) {
 /// Иначе вместе с чужой правкой влилось бы то, чего никто не запускал.
 #[test]
 fn develop_that_moved_gets_only_a_tree_that_passed_the_full_run() {
-    for moment in ["ревью: дефектов 0", "все задачи влиты: запускаю", "полный прогон прошёл"]
+    for moment in ["ревью, круг 1: замечаний нет", "все задачи влиты: запускаю", "полный прогон прошёл"]
     {
         let (p, trees) = footprints();
         let ending = p.landing(&["t-1"]);
@@ -3780,6 +3800,57 @@ fn refused(done: Result<(), Flaw>) -> (String, String) {
     assert!(!flaw.for_agent());
     let Flaw::PersonChanged { what, mark } = flaw else { unreachable!() };
     (what, mark)
+}
+
+/// Ветку двигают под каждым слиянием: задача встаёт на нём, и путь не уходит назад к проверке.
+#[test]
+fn a_task_that_lost_every_race_stands_at_the_merge() {
+    let p = Project::new();
+    let moves = format!(
+        "git -C '{0}' update-ref refs/heads/rel $(git -C '{0}' commit-tree rel^{{tree}} -p rel -m мимо)",
+        p.main().display()
+    );
+    p.shared(&[(".bdv/check", &format!("echo $BDV_INTO\n{moves}\n"))]);
+    p.task(&[("a.txt", "2\n")]);
+    assert!(matches!(p.finish(), Err(Flaw::Failed { .. })));
+    let said = p.said.borrow();
+    let steps: Vec<&str> = said.iter().map(String::as_str).filter(|s| s.starts_with("merging")).collect();
+    assert_eq!(steps, ["merging true", "merging false", "merging true", "merging false", "merging true"], "{said:?}");
+}
+
+/// `ui.view` экран пишет сам на каждую клавишу `v`: слияниям это не правка настроек.
+#[test]
+fn the_view_of_the_screen_is_not_a_change_of_the_personal_file() {
+    let view = r#"{"ui":{"view":"specs"}}"#;
+    for (sealed, now) in [
+        (None, view),
+        (Some("{}"), view),
+        (Some(view), r#"{"ui":{"view":"board"}}"#),
+        (Some(r#"{"ui":{"theme":"light"}}"#), r#"{"ui":{"theme":"light","view":"board"}}"#),
+    ] {
+        let p = Project::new();
+        let path = personal(&p, sealed);
+        p.task(&[("a.txt", "2\n")]);
+        fs::write(&path, now).unwrap();
+        assert_eq!(p.finish(), Ok(()), "{sealed:?} → {now}");
+    }
+    // Правка рядом по-прежнему ждёт согласия, и новое нажатие `v` его не отменяет.
+    let p = Project::new();
+    let path = personal(&p, None);
+    p.task(&[("a.txt", "2\n")]);
+    fs::write(&path, r#"{"ui":{"view":"specs"},"queue":{"ask":true}}"#).unwrap();
+    let (what, mark) = refused(p.finish());
+    assert!(what.contains("queue.ask") && !what.contains("ui.view"), "{what}");
+    fs::write(&path, r#"{"ui":{"view":"board"},"queue":{"ask":true}}"#).unwrap();
+    assert_eq!(p.finish_with(&[mark]), Ok(()));
+    // Согласие на удалённый файл не пропадает от того, что `v` завёл его заново.
+    let p = Project::new();
+    let path = personal(&p, Some(r#"{"queue":{"ask":true}}"#));
+    p.task(&[("a.txt", "2\n")]);
+    fs::remove_file(&path).unwrap();
+    let (_, mark) = refused(p.finish());
+    fs::write(&path, view).unwrap();
+    assert_eq!(p.finish_with(&[mark]), Ok(()));
 }
 
 #[test]

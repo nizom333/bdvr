@@ -13,7 +13,7 @@ use bdvr::finish::{Flaw, Proof};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
 use bdvr::rate::{self, Level};
-use bdvr::spans::{Mark, Phase};
+use bdvr::spans::{self, Mark, Phase};
 use bdvr::study::{Cause, Part, Purpose, Spent, Study, Turn};
 use bdvr::summary::{self, Reason};
 use bdvr::words;
@@ -145,6 +145,26 @@ fn history_survives_the_queue() {
     assert_eq!(runs.len(), 1);
     assert_eq!((runs[0].started, &runs[0].total), (t("2026-12-20T00:00:00Z"), &total), "продолжение не стирает итог");
     assert!(b.runs(t("2026-12-21T00:00:00Z")).unwrap().is_empty());
+}
+
+/// Шкала времени на экране показывает и кончившиеся паузы.
+#[test]
+fn a_pause_that_ended_is_remembered_until_the_queue_is_forgotten() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let mut queue = Queue::new(Target::Project, t("2026-01-01T00:00:00Z"));
+    let past = || board.note::<Vec<(Timestamp, Timestamp)>>(spans::PAUSES).unwrap().unwrap_or_default();
+    queue.pause = Some(Pause::User);
+    board.save(&queue).unwrap();
+    let from = board.stood().unwrap().unwrap();
+    board.save(&queue).unwrap();
+    assert!(past().is_empty());
+    queue.pause = None;
+    board.save(&queue).unwrap();
+    board.save(&queue).unwrap();
+    assert!(past().len() == 1 && past()[0].0 == from && past()[0].1 >= from, "{:?}", past());
+    board.clear().unwrap();
+    assert!(past().is_empty());
 }
 
 #[test]

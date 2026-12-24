@@ -26,15 +26,95 @@ pub enum By {
     State,
     Specs,
     Groups,
+    /// Колонки вместо списка: строки для них даёт [`board`].
+    Board,
 }
 
 impl By {
+    /// Все по кругу, в порядке слов настройки `ui.view`.
+    const EVERY: [(Self, &str); 4] =
+        [(Self::State, "state"), (Self::Specs, "specs"), (Self::Groups, "groups"), (Self::Board, "board")];
+
+    /// Вид по слову `ui.view`; незнакомое — по состоянию.
+    pub fn named(name: &str) -> Self {
+        Self::EVERY.into_iter().find(|(_, n)| *n == name).map(|(by, _)| by).unwrap_or_default()
+    }
+
+    /// Слово `ui.view`.
+    pub fn name(self) -> &'static str {
+        Self::EVERY.into_iter().find(|(by, _)| *by == self).map_or("", |(_, name)| name)
+    }
+
     /// Следующий вид по кругу.
     pub fn next(self) -> Self {
         match self {
             Self::State => Self::Specs,
             Self::Specs => Self::Groups,
-            Self::Groups => Self::State,
+            Self::Groups => Self::Board,
+            Self::Board => Self::State,
+        }
+    }
+}
+
+/// Что отобрано строкой фильтров над списком.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    /// Всё незакрытое и неотложенное: пять следующих фильтров вместе.
+    #[default]
+    All,
+    Yours,
+    Works,
+    Waits,
+    Ready,
+    Own,
+    /// Отложенное и убранное из очереди.
+    Backlog,
+    Done,
+}
+
+impl Filter {
+    /// Слева направо, как в строке.
+    pub const EVERY: [Self; 8] =
+        [Self::All, Self::Yours, Self::Works, Self::Waits, Self::Ready, Self::Own, Self::Backlog, Self::Done];
+
+    /// Следующий по кругу, `back` — предыдущий.
+    pub fn turn(self, back: bool) -> Self {
+        let step = if back { Self::EVERY.len() - 1 } else { 1 };
+        let at = Self::EVERY.iter().position(|f| *f == self).unwrap_or_default();
+        Self::EVERY[(at + step) % Self::EVERY.len()]
+    }
+
+    fn takes(self, home: Mark) -> bool {
+        match self {
+            Self::All => !matches!(home, Mark::Later | Mark::Done),
+            Self::Yours => home == Mark::Yours,
+            Self::Works => home == Mark::Works,
+            Self::Waits => home == Mark::Waits,
+            Self::Ready => home == Mark::Ready,
+            Self::Own => home == Mark::Own,
+            Self::Backlog => home == Mark::Later,
+            Self::Done => home == Mark::Done,
+        }
+    }
+}
+
+/// Раздел бэклога.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shelf {
+    Epics,
+    Tasks,
+    Bugs,
+}
+
+impl Shelf {
+    pub const ALL: [Self; 3] = [Self::Epics, Self::Tasks, Self::Bugs];
+
+    /// ID строки раздела.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Epics => "shelf:epics",
+            Self::Tasks => "shelf:tasks",
+            Self::Bugs => "shelf:bugs",
         }
     }
 }
@@ -46,15 +126,9 @@ pub struct Fold {
     /// Раскрытые и свёрнутые шапки по их ID: у раздела — `Mark::id`, у этапа — ID эпика, пустой —
     /// «Без этапа», у группы — `group:<имя>`. Где шапка не названа, решает сам список.
     pub specs: HashMap<String, bool>,
-    /// Раскрытые «сделано».
-    pub done: HashSet<String>,
     /// Раскрытые «ещё».
     pub more: HashSet<String>,
-    /// Показывать закрытые: «сделано» раскрыто, а целиком закрытые этапы видны. «Сделано» из `done`
-    /// тогда, наоборот, свёрнуто.
-    pub closed: bool,
-    /// Только те, что очередь возьмёт сейчас.
-    pub ready: bool,
+    pub filter: Filter,
     /// Часть ID или заголовка задачи или этапа, без учёта регистра.
     pub find: String,
     /// Выбранная и отмеченные: свёртка их не прячет, и сделанная не уходит из-под курсора.
@@ -64,7 +138,7 @@ pub struct Fold {
 impl Fold {
     /// С отбором видно всё найденное: сворачивать и раскрывать руками нечего.
     pub fn filtering(&self) -> bool {
-        self.ready || !self.find.is_empty()
+        self.filter != Filter::All || !self.find.is_empty()
     }
 
     fn keeps(&self, t: &Task) -> bool {
@@ -133,6 +207,8 @@ pub struct Counts {
 pub enum Row {
     /// Итог прошлой очереди: его ставит первым экран.
     Past,
+    /// Раздел бэклога.
+    Shelf(Shelf),
     /// Раздел вида по состоянию. `why` — причина, одна на все его задачи: в их строках её нет.
     Part {
         mark: Mark,
@@ -161,11 +237,6 @@ pub enum Row {
         /// На сколько ступеней она под той, что её держит; 0 — стоит сама.
         depth: usize,
     },
-    Done {
-        under: String,
-        count: usize,
-        open: bool,
-    },
     More {
         under: String,
         count: usize,
@@ -178,17 +249,17 @@ impl Row {
     pub fn key(&self) -> (&str, &str) {
         match self {
             Self::Past => ("past:", "past:"),
+            Self::Shelf(shelf) => (shelf.id(), shelf.id()),
             Self::Part { mark, .. } => (mark.id(), mark.id()),
             Self::Spec { id, .. } => (id, id),
             Self::Task { under, id, .. } => (id, under),
-            Self::Done { under, .. } => ("done:", under),
             Self::More { under, .. } => ("more:", under),
         }
     }
 
     /// Шапка: раздел, этап или группа.
     pub fn head(&self) -> bool {
-        matches!(self, Self::Part { .. } | Self::Spec { .. })
+        matches!(self, Self::Part { .. } | Self::Spec { .. } | Self::Shelf(_))
     }
 }
 
@@ -267,8 +338,6 @@ impl Task<'_> {
 struct Bunch<'a> {
     id: String,
     title: String,
-    /// Его самого видно и без незаконченных задач: открытый этап и закрытый, когда просят закрытые.
-    standing: bool,
     tasks: Vec<Task<'a>>,
 }
 
@@ -380,23 +449,181 @@ pub fn rows(
     view: &Fold,
     closer: impl Fn(&str, Mark, &str) -> Option<String>,
 ) -> Vec<Row> {
-    let mut tasks = tasks(forest, queue, agents, closer);
-    if view.filtering() {
+    let tasks = sifted(tasks(forest, queue, agents, closer), view, false);
+    if view.filter == Filter::Backlog {
         let find = view.find.to_lowercase();
-        let has = |text: &str| text.to_lowercase().contains(&find);
-        // Найденный по названию этап показывает все свои задачи.
-        let whole = |t: &Task| !t.spec.is_empty() && (has(t.spec) || has(t.stage));
-        tasks.retain(|t| {
-            (find.is_empty() || has(&t.is.id) || has(&t.is.title) || whole(t))
-                && (view.closed || !t.is.closed())
-                && (!view.ready || forest.hold(&t.is.id).is_none())
-        });
+        return backlog(forest, tasks, |text: &str| text.to_lowercase().contains(&find));
     }
     match view.by {
-        By::State => by_state(&tasks, view),
-        By::Specs => by_bunch(by_spec(forest, tasks, view), view),
+        By::State | By::Board => by_state(&tasks, view),
+        By::Specs => by_bunch(by_spec(forest, tasks), view),
         By::Groups => by_bunch(by_group(forest, &tasks), view),
     }
+}
+
+/// То, что прошло фильтр и поиск. В бэклоге эпики ищут отдельно, поэтому поиск там свой.
+fn sifted<'a>(mut tasks: Vec<Task<'a>>, view: &Fold, columns: bool) -> Vec<Task<'a>> {
+    // Выбранная, пока на неё смотрят, доделалась: из-под курсора не уходит.
+    // Под другим фильтром сделанной не место.
+    let finished = |t: &Task| t.home == Mark::Done && view.filter == Filter::All && view.keeps(t);
+    // У колонок есть своя «Готово». Вид `board` в узком окне рисуется списком, и там её нет.
+    let column = |t: &Task| columns && t.home == Mark::Done && view.filter == Filter::All;
+    tasks.retain(|t| view.filter.takes(t.home) || finished(t) || column(t));
+    let find = view.find.to_lowercase();
+    let has = |text: &str| text.to_lowercase().contains(&find);
+    if !find.is_empty() && view.filter != Filter::Backlog {
+        // Найденный по названию этап показывает все свои задачи.
+        let whole = |t: &Task| !t.spec.is_empty() && (has(t.spec) || has(t.stage));
+        tasks.retain(|t| has(&t.is.id) || has(&t.is.title) || whole(t));
+    }
+    tasks
+}
+
+/// Колонка канбана, слева направо.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Yours,
+    Next,
+    Works,
+    Checks,
+    Done,
+}
+
+impl Column {
+    pub const ALL: [Self; 5] = [Self::Yours, Self::Next, Self::Works, Self::Checks, Self::Done];
+
+    /// Колонка строки по её `under`: сама колонка или часть внутри неё.
+    pub fn of(under: &str) -> Option<Self> {
+        match under {
+            YOURS | OWN => Some(Self::Yours),
+            NEXT | OUTSIDE => Some(Self::Next),
+            WORKS => Some(Self::Works),
+            CHECKS => Some(Self::Checks),
+            DONE | EARLIER => Some(Self::Done),
+            _ => None,
+        }
+    }
+}
+
+const YOURS: &str = "column:yours";
+/// Нижняя часть «Нужны вы»: дела самого человека.
+pub const OWN: &str = "column:own";
+const NEXT: &str = "column:next";
+/// Нижняя часть «Дальше»: задачи не этой очереди.
+pub const OUTSIDE: &str = "column:outside";
+const WORKS: &str = "column:works";
+const CHECKS: &str = "column:checks";
+const DONE: &str = "column:done";
+/// Сделанное раньше этой очереди: свёрнуто под «раньше N».
+const EARLIER: &str = "column:earlier";
+
+/// Что о задачах знает только экран.
+pub struct Stages<'a> {
+    /// Задача этой очереди; без очереди — любая.
+    pub queued: &'a dyn Fn(&str) -> bool,
+    /// Сделана этой очередью.
+    pub finished: &'a dyn Fn(&Issue) -> bool,
+    /// Работу проверяют или вливают.
+    pub checking: &'a dyn Fn(&str) -> bool,
+}
+
+/// Строки канбана по колонкам сверху вниз: те же задачи, что в списке, и сделанные. Шапок в них нет:
+/// колонку и часть в ней называет `under`.
+pub fn board(
+    forest: &Forest,
+    queue: Option<&Queue>,
+    agents: &[Agent],
+    view: &Fold,
+    closer: impl Fn(&str, Mark, &str) -> Option<String>,
+    stages: Stages,
+) -> Vec<Row> {
+    let tasks = sifted(tasks(forest, queue, agents, closer), view, true);
+    let place = |t: &Task| match t.home {
+        Mark::Yours => YOURS,
+        Mark::Own => OWN,
+        Mark::Ready | Mark::Waits if (stages.queued)(&t.is.id) => NEXT,
+        Mark::Ready | Mark::Waits => OUTSIDE,
+        Mark::Works if (stages.checking)(&t.is.id) => CHECKS,
+        Mark::Works => WORKS,
+        Mark::Done if (stages.finished)(t.is) => DONE,
+        Mark::Done => EARLIER,
+        // Отложенные живут в бэклоге.
+        Mark::Later => "",
+    };
+    // Справа в карточке: вопрос, шаг или то, чего задача ждёт, — без названия раздела рядом.
+    let row = |t: &Task, under: &str| {
+        let words = match t.home {
+            Mark::Waits | Mark::Own if !t.holds.is_empty() => {
+                let same = &t.is.id[..t.is.id.len() - t.number.len()];
+                let first = t.holds[0].strip_prefix(same).unwrap_or(t.holds[0]);
+                words::after(first, t.holds.len() - 1)
+            }
+            _ => t.alone(),
+        };
+        t.row(under, words, "")
+    };
+    let mut out = Vec::new();
+    for part in [YOURS, OWN, NEXT, OUTSIDE, WORKS, CHECKS, DONE, EARLIER] {
+        let mut inside: Vec<&Task> = tasks.iter().filter(|t| place(t) == part).collect();
+        if matches!(part, DONE | EARLIER) {
+            inside.sort_by_key(|t| Reverse(t.is.closed_at));
+        }
+        if part != EARLIER {
+            out.extend(inside.into_iter().map(|t| row(t, part)));
+        } else if !inside.is_empty() {
+            let open = view.filtering() || view.more.contains(DONE);
+            if !view.filtering() {
+                out.push(Row::More { under: DONE.to_owned(), count: inside.len(), open });
+            }
+            out.extend(inside.into_iter().filter(|t| open || view.keeps(t)).map(|t| row(t, part)));
+        }
+    }
+    out
+}
+
+/// Бэклог: отложенные эпики с числом задач внутри, затем отложенные задачи и баги вне их. `has` — поиск.
+fn backlog(forest: &Forest, tasks: Vec<Task>, has: impl Fn(&str) -> bool) -> Vec<Row> {
+    let listed = forest.listed();
+    let same = prefix(&listed);
+    let epics = forest.shelved_epics();
+    let inside: Vec<Vec<&str>> = epics.iter().map(|&id| forest.inside(id)).collect();
+    let found = |id: &str| has(id) || forest.get(id).is_some_and(|x| has(&x.title));
+    let shown: Vec<usize> =
+        (0..epics.len()).filter(|&i| found(epics[i]) || inside[i].iter().any(|id| found(id))).collect();
+    let keys: Vec<_> = shown.iter().map(|&i| (epics[i], Mark::Later, forest.waits_for(epics[i]))).collect();
+    let mut out = Vec::new();
+    for place in arrange(&keys) {
+        let i = shown[place.at];
+        let Some(is) = forest.get(epics[i]) else { continue };
+        let count =
+            inside[i].iter().filter(|id| forest.is_task(id)).filter(|id| forest.get(id).is_some_and(|x| !x.closed()));
+        out.push(Row::Task {
+            under: Shelf::Epics.id().to_owned(),
+            id: is.id.clone(),
+            number: is.id.strip_prefix(same).unwrap_or(&is.id).to_owned(),
+            title: own_title(is).to_owned(),
+            mark: Mark::Later,
+            words: words::inside(count.count()),
+            stage: String::new(),
+            depth: place.depth,
+        });
+    }
+    if !out.is_empty() {
+        out.insert(0, Row::Shelf(Shelf::Epics));
+    }
+
+    let held: HashSet<&str> = epics.iter().copied().chain(inside.iter().flatten().copied()).collect();
+    let loose = tasks.iter().filter(|t| !held.contains(t.is.id.as_str()));
+    let loose = loose.filter(|t| has(&t.is.id) || has(&t.is.title) || has(t.stage));
+    let (bugs, rest): (Vec<_>, Vec<_>) = loose.partition(|t| t.is.issue_type == "bug");
+    for (shelf, tasks) in [(Shelf::Tasks, rest), (Shelf::Bugs, bugs)] {
+        if !tasks.is_empty() {
+            out.push(Row::Shelf(shelf));
+        }
+        // «отложена» уже сказано тем, что это бэклог; убранную из очереди называют.
+        out.extend(tasks.into_iter().map(|t| t.row(shelf.id(), t.said.row.clone(), t.stage)));
+    }
+    out
 }
 
 /// Место задачи в виде по состоянию.
@@ -467,7 +694,7 @@ fn by_state(tasks: &[Task], view: &Fold) -> Vec<Row> {
         let Some(first) = own.first() else { continue };
         let why = if own.iter().all(|said| said == first) { first.head.clone() } else { String::new() };
         let shared = !why.is_empty();
-        let usual = mark != Mark::Done || view.closed;
+        let usual = mark != Mark::Done;
         let open = view.filtering() || view.specs.get(mark.id()).copied().unwrap_or(usual);
         out.push(Row::Part { mark, count: own.len(), open, why });
         if mark == Mark::Done {
@@ -493,11 +720,7 @@ fn by_state(tasks: &[Task], view: &Fold) -> Vec<Row> {
 }
 
 fn by_bunch(mut bunches: Vec<Bunch>, view: &Fold) -> Vec<Row> {
-    bunches.retain(|b| {
-        let unfinished = b.tasks.iter().any(|t| t.mark != Mark::Done || view.keeps(t));
-        let any = !b.tasks.is_empty();
-        unfinished || any && (b.standing || view.closed || view.filtering())
-    });
+    bunches.retain(|b| !b.tasks.is_empty());
     let busy = |tasks: &[Task]| tasks.iter().any(|t| t.mark.pinned());
     let first = if bunches.iter().any(|b| busy(&b.tasks)) {
         None
@@ -511,6 +734,12 @@ fn by_bunch(mut bunches: Vec<Bunch>, view: &Fold) -> Vec<Row> {
         put(&mut out, view, open, b);
     }
     out
+}
+
+/// Числа строки фильтров по порядку [`Filter::EVERY`]; свёртка и поиск на них не влияют.
+pub fn chips(forest: &Forest, queue: Option<&Queue>, agents: &[Agent]) -> [usize; 8] {
+    let tasks = tasks(forest, queue, agents, |_, _, _| None);
+    Filter::EVERY.map(|filter| tasks.iter().filter(|t| filter.takes(t.home)).count())
 }
 
 /// Сколько задач в каждом непустом разделе: свёртка и отбор на это не влияют.
@@ -551,6 +780,8 @@ fn tasks<'a>(
     let place: HashMap<&str, usize> = order.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
     let mut all = forest.listed();
     let same = prefix(&all);
+    let empty = forest.empty_epics();
+    all.extend(&empty);
     all.sort_by_key(|id| place.get(id).copied().unwrap_or(usize::MAX));
 
     let mut out = Vec::new();
@@ -558,13 +789,19 @@ fn tasks<'a>(
         let Some(is) = forest.get(id) else { continue };
         let led = queue.is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some());
         // Задачу с подзадачами очередь сама не берёт, но начатую прятать нельзя.
-        if !forest.is_task(id) && (is.closed() || !(led || is.status == Status::InProgress)) {
+        if !forest.is_task(id) && !empty.contains(&id) && (is.closed() || !(led || is.status == Status::InProgress)) {
             continue;
         }
         let short = |id: &'a str| id.strip_prefix(same).unwrap_or(id);
         let (mark, said) = state(forest, queue, agents, is, short);
+        let said = if empty.contains(&id) && matches!(forest.hold(id), Some(Hold::Container | Hold::Deferred(_))) {
+            Said::from(words::EMPTY_EPIC)
+        } else {
+            said
+        };
         let said = closer(id, mark, &said.row).map_or(said, Said::from);
-        let spec = forest.spec(id).unwrap_or_default();
+        // Пустой эпик верхнего уровня — не этап самому себе: шапка повторила бы его строку.
+        let spec = forest.spec(id).filter(|top| *top != id || !empty.contains(&id)).unwrap_or_default();
         let stage = forest.get(spec).filter(|top| top.id != is.id).map_or("", own_title);
         // У спрятанной на время merge или split свои слова с командой: блокеры их не заменяют.
         let holds = match forest.hold(id) {
@@ -579,7 +816,7 @@ fn tasks<'a>(
 }
 
 /// Этапы по порядку ID, «Без этапа» — последними.
-fn by_spec<'a>(forest: &'a Forest, tasks: Vec<Task<'a>>, view: &Fold) -> Vec<Bunch<'a>> {
+fn by_spec<'a>(forest: &'a Forest, tasks: Vec<Task<'a>>) -> Vec<Bunch<'a>> {
     let mut inside: HashMap<&str, Vec<Task>> = HashMap::new();
     for t in tasks {
         inside.entry(t.spec).or_default().push(t);
@@ -592,9 +829,7 @@ fn by_spec<'a>(forest: &'a Forest, tasks: Vec<Task<'a>>, view: &Fold) -> Vec<Bun
             let tasks = inside.remove(id)?;
             let spec = forest.get(id);
             let title = spec.map_or(words::NO_SPEC, own_title).to_owned();
-            // Сделанный, но не закрытый этап ещё на виду.
-            let standing = spec.is_some_and(|x| !x.closed() || view.closed);
-            Some(Bunch { id: id.to_owned(), title, standing, tasks })
+            Some(Bunch { id: id.to_owned(), title, tasks })
         })
         .collect()
 }
@@ -605,13 +840,13 @@ fn by_group<'a>(forest: &Forest, tasks: &[Task<'a>]) -> Vec<Bunch<'a>> {
         let inside: HashSet<&str> = ids.into_iter().collect();
         let title = if name.is_empty() { words::NO_GROUP } else { name };
         let tasks = tasks.iter().filter(|t| inside.contains(t.is.id.as_str())).cloned().collect();
-        Bunch { id: format!("{GROUP_ROW}{name}"), title: title.to_owned(), standing: false, tasks }
+        Bunch { id: format!("{GROUP_ROW}{name}"), title: title.to_owned(), tasks }
     };
     forest.groups().into_iter().map(bunch).collect()
 }
 
 fn put(out: &mut Vec<Row>, view: &Fold, open: bool, bunch: Bunch) {
-    let Bunch { id: under, title, tasks, .. } = bunch;
+    let Bunch { id: under, title, tasks } = bunch;
     let count = |mark| tasks.iter().filter(|t| t.mark == mark).count();
     let counts = Counts {
         ready: count(Mark::Ready),
@@ -623,24 +858,18 @@ fn put(out: &mut Vec<Row>, view: &Fold, open: bool, bunch: Bunch) {
 
     let row = |t: Task| t.row(&under, t.alone(), "");
     let pinned = |t: &Task| t.mark.pinned() || view.keeps(t);
-    // Найденное идёт подряд, без «сделано» и «ещё».
+    // Найденное и отобранное идёт подряд, без «ещё».
     if view.filtering() {
         out.extend(tasks.into_iter().map(row));
         return;
     }
-    let (done, left): (Vec<_>, Vec<_>) = tasks.into_iter().partition(|t| t.mark == Mark::Done);
     if !open {
-        out.extend(done.into_iter().chain(left).filter(pinned).map(row));
+        out.extend(tasks.into_iter().filter(pinned).map(row));
         return;
-    }
-    if counts.closed > 0 {
-        let open = view.done.contains(&under) != view.closed;
-        out.push(Row::Done { under: under.clone(), count: counts.closed, open });
-        out.extend(done.into_iter().filter(|t| open || view.keeps(t)).map(row));
     }
     let all = view.more.contains(&under);
     let mut hidden = 0;
-    for (i, t) in left.into_iter().enumerate() {
+    for (i, t) in tasks.into_iter().enumerate() {
         let far = i >= NEAREST && !pinned(&t);
         hidden += usize::from(far);
         if all || !far {

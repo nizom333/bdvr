@@ -46,7 +46,8 @@ const BACKUPS: &str = "копии задач";
 
 type Shared = Arc<Mutex<Shot>>;
 
-pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
+/// `project` — основная папка; `from_copy` — экран открыли из рабочей копии.
+pub fn run(project: &Path, home: &Path, root: &Path, from_copy: bool) -> Result<()> {
     ensure!(stdin().is_terminal() && stdout().is_terminal(), "экрану нужен терминал; без него — bdvr status");
     let claude = queue_claude(&Board::open(root, project)?, home, project);
     let shot = Shared::default();
@@ -61,7 +62,8 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
         Checked { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
     watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
-    let mut app = App { project: project.to_owned(), board, claude, shot, ui: Ui::default() };
+    let ui = Ui::at_launch(&mut see(&shot), home, project);
+    let mut app = App { project: project.to_owned(), from_copy, board, claude, shot, ui };
     ratatui::run(|terminal| app.run(terminal))
 }
 
@@ -189,6 +191,7 @@ fn read_board(
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
     let sleeps = board.note(bdvr::spans::SLEEPS)?.unwrap_or_default();
+    let pauses = board.note(bdvr::spans::PAUSES)?.unwrap_or_default();
     let past = digest::past(board);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
     let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
@@ -207,13 +210,14 @@ fn read_board(
     (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled, s.marks) = (reports, settled, marks);
-    (s.sleeps, s.past) = (sleeps, past);
+    (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);
     (s.files, s.skipped) = (files, skipped);
     Ok(())
 }
 
 struct App {
     project: PathBuf,
+    from_copy: bool,
     board: Board,
     claude: Claude,
     shot: Shared,
@@ -254,12 +258,20 @@ impl App {
                 Some(act) => {
                     // Сделанное с отмеченными снимает отметки; после отказа они на месте.
                     let on_marked = matches!(act, Action::RunMarked { .. } | Action::Group { .. });
+                    // Запомненный вид говорит только об отказе: прежнее сообщение остаётся.
+                    let quiet = matches!(act, Action::View { .. });
+                    let viewed = matches!(act, Action::Set { key: "ui.view", .. });
                     let done = self.perform(act, terminal);
+                    if viewed && done.is_ok() {
+                        self.ui.view.by = Ui::opened(&see(&self.shot)).view.by;
+                    }
                     if on_marked && done.is_ok() {
                         self.ui.marked.clear();
                     }
                     let said = done.unwrap_or_else(|e| format!("{e:#}"));
-                    self.ui.flash = Some(said).filter(|s| !s.is_empty());
+                    if !(quiet && said.is_empty()) {
+                        self.ui.flash = Some(said).filter(|s| !s.is_empty());
+                    }
                 }
             }
         }
@@ -267,6 +279,17 @@ impl App {
 
     /// Выполняет просьбу и отвечает, что вышло.
     fn perform(&self, act: Action, terminal: &mut DefaultTerminal) -> Result<String> {
+        let queued = match act {
+            Action::Resume => Some("bdvr resume"),
+            Action::Run { .. } | Action::UndeferRun { .. } | Action::RunGroup { .. } | Action::RunMarked { .. } => {
+                Some("bdvr run")
+            }
+            _ => None,
+        };
+        // Как сами команды: из рабочей копии очередь не начинают и не продолжают.
+        if let Some(command) = queued.filter(|_| self.from_copy) {
+            bail!(words::run_from_copy(&words::at_project(command, &self.project)));
+        }
         match act {
             Action::Quit => Ok(String::new()),
             Action::Answer { issue, text } => self.pass(&Demand::Answer { issue, text }, "ответ передан очереди"),
@@ -302,6 +325,11 @@ impl App {
                 self.reread();
                 Ok(words::deferred(&issue, true))
             }
+            Action::UndeferRun { issue } => {
+                self.tasks()?.undefer(&issue)?;
+                self.reread();
+                Ok(words::back_started(&issue, &self.start("--epic", &issue)?))
+            }
             Action::Close { issue } => {
                 self.tasks()?.close_own(&issue)?;
                 self.reread();
@@ -329,6 +357,10 @@ impl App {
                 self.bdvr(&args).map(|_| words::grouped(&name, count))
             }
             Action::Set { key, value, shared } => self.set(key, value, shared),
+            Action::View { by } => {
+                self.set("ui.view", Some(Value::Text(by.name().into())), false)?;
+                Ok(String::new())
+            }
         }
     }
 

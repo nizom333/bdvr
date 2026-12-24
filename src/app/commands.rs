@@ -224,8 +224,9 @@ pub(crate) fn config_cmd(
     let (layers, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     // Без доски замера не было, а заводить её ради показа незачем.
-    let measured: Measured = match Board::place(root, project).exists() {
-        true => Board::open(root, &work::main_folder(project))?.note(MEASURED)?.unwrap_or_default(),
+    let main = work::main_folder(project);
+    let measured: Measured = match Board::place(root, &main).exists() {
+        true => Board::open(root, &main)?.note(MEASURED)?.unwrap_or_default(),
         false => Measured::default(),
     };
     let line = |entry: &settings::Entry| {

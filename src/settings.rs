@@ -732,6 +732,13 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "ui.view",
+        section: Section::Ui,
+        kind: Kind::Choice(&["state", "specs", "groups", "board"]),
+        default: Value::Text(Cow::Borrowed("state")),
+        only_stronger: false,
+    },
+    Entry {
         key: "keys.pause",
         section: Section::Keys,
         kind: Kind::Key,
@@ -778,6 +785,13 @@ pub const TABLE: &[Entry] = &[
         section: Section::Keys,
         kind: Kind::Key,
         default: Value::Text(Cow::Borrowed("/")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.filter",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("f")),
         only_stronger: false,
     },
     Entry {

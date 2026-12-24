@@ -384,7 +384,7 @@ pub fn went(time: SignedDuration, split: Option<&Split>) -> String {
     if let Some((phase, most)) = split.most().filter(|_| time > LONG_TASK) {
         let on = match phase {
             Phase::Works => "работу агента",
-            Phase::Checks => "проверки",
+            Phase::Checks | Phase::Accept => "проверки",
             Phase::Merge => "слияние",
             Phase::Limit => "ожидание лимита или очереди",
             Phase::Human => "ожидание вас",

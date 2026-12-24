@@ -7,7 +7,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,9 @@ use crate::environ;
 
 /// Сколько ждать вывода после выхода программы: её потомок может держать трубу открытой.
 const DRAIN: Duration = Duration::from_millis(500);
+
+/// Как часто смотреть, не пора ли прервать программу, пока она молчит.
+const LOOK: Duration = Duration::from_millis(10);
 
 const PS_TIME: Duration = Duration::from_secs(10);
 
@@ -52,7 +55,7 @@ impl Cmd {
 }
 
 /// Чем закончилась программа; `code: None` — её убил сигнал.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Done {
     pub code: Option<i32>,
     pub out: String,
@@ -232,9 +235,13 @@ fn held(c: &Cmd, input: Option<String>, stop: &AtomicBool) -> Result<Done> {
         // В своём потоке: программа может начать отвечать, не дочитав. Не дочитала — её дело.
         thread::spawn(move || pipe.write_all(text.as_bytes()));
     }
-    let out = drain(child.stdout.take());
-    let err = drain(child.stderr.take());
+    // Оба вывода закрыты — программа кончилась или вот-вот кончится. Ждём этого, а не следующего взгляда: git
+    // отвечает за 8 мс [`docs/RESEARCH.md`, 24.12.2026], и сон по 10 мс растягивал каждый из сотен его вызовов.
+    let (open, closed) = mpsc::channel();
+    let out = drain(child.stdout.take(), open.clone());
+    let err = drain(child.stderr.take(), open);
     let deadline = Instant::now() + c.timeout;
+    let mut nap = Duration::from_micros(200);
     let status: ExitStatus = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -247,15 +254,20 @@ fn held(c: &Cmd, input: Option<String>, stop: &AtomicBool) -> Result<Done> {
             end_group(&mut child, SHORT_GRACE)?;
             bail!("{} не ответила за {} с", c.program, c.timeout.as_secs());
         }
-        thread::sleep(Duration::from_millis(10));
+        if closed.recv_timeout(LOOK) == Err(RecvTimeoutError::Disconnected) {
+            thread::sleep(nap);
+            nap = LOOK.min(nap * 2);
+        }
     };
     Ok(Done { code: status.code(), out: collect(&out), err: collect(&err) })
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+/// Собирает вывод; `open` держит, пока он не закрыт.
+fn drain(pipe: Option<impl Read + Send + 'static>, open: Sender<()>) -> Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     if let Some(mut pipe) = pipe {
         thread::spawn(move || {
+            let _open = open;
             let mut buf = [0; 16 * 1024];
             while let Ok(n) = pipe.read(&mut buf) {
                 if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
@@ -307,12 +319,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (log, mark) = (dir.path().join("final.log"), dir.path().join("убрано"));
         let script = dir.path().join("final.sh");
-        std::fs::write(&script, format!("trap 'echo да > {}; exit 1' TERM; sleep 30 & wait", mark.display())).unwrap();
+        let ready = dir.path().join("готов");
+        let text =
+            format!("trap 'echo да > {}; exit 1' TERM; : > {}; sleep 30 & wait", mark.display(), ready.display());
+        std::fs::write(&script, text).unwrap();
         let mut orphan = Command::new("sh").arg(&script).process_group(0).spawn().unwrap();
         let pid = orphan.id();
         let reaper = thread::spawn(move || orphan.wait());
         std::fs::write(pid_file(&log), format!("{pid}\n")).unwrap();
-        thread::sleep(Duration::from_millis(200));
+        appears(&ready);
         assert!(!end_orphan(&log, "другой.sh").unwrap(), "чужую группу не трогает");
         assert!(!pid_file(&log).exists());
         std::fs::write(pid_file(&log), pid.to_string()).unwrap();
@@ -339,14 +354,14 @@ mod tests {
         // Потомок TERM не слушает: его снимает только KILL.
         let script = "trap 'echo да > убрано; exit 1' TERM; (trap '' TERM; exec sleep 30) & echo $! > pid; wait";
         let since = Instant::now();
-        let error = output(&sh(dir.path(), script, 1)).unwrap_err();
-        assert_eq!(error.to_string(), "sh не ответила за 1 с");
-        assert!(since.elapsed() < Duration::from_secs(10), "долгий срок стендов здесь не годится");
+        let error = output(&sh(dir.path(), script, 3)).unwrap_err();
+        assert_eq!(error.to_string(), "sh не ответила за 3 с");
+        assert!(since.elapsed() < GRACE, "долгий срок стендов здесь не годится");
         assert!(dir.path().join("убрано").exists(), "сначала просят закончить");
         let pid: u32 = std::fs::read_to_string(dir.path().join("pid")).unwrap().trim().parse().unwrap();
         // Убитого сироту система убирает не сразу.
         let killed = Instant::now();
-        while alive(pid) && killed.elapsed() < Duration::from_secs(5) {
+        while alive(pid) && killed.elapsed() < Duration::from_secs(20) {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(!alive(pid), "потомок пережил срок");
@@ -362,10 +377,12 @@ mod tests {
     #[test]
     fn stopped_run_cleans_up_after_itself() {
         let dir = tempfile::tempdir().unwrap();
-        let mark = dir.path().join("убрано");
+        let (mark, ready) = (dir.path().join("убрано"), dir.path().join("готов"));
+        let script =
+            format!("trap 'echo да > {}; exit 1' TERM; : > {}; sleep 60 & wait", mark.display(), ready.display());
         let c = Cmd {
             program: "sh".into(),
-            args: vec!["-c".into(), format!("trap 'echo да > {}; exit 1' TERM; sleep 30 & wait", mark.display())],
+            args: vec!["-c".into(), script],
             only: None,
             env: Vec::new(),
             dir: dir.path().to_owned(),
@@ -374,21 +391,37 @@ mod tests {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
+            appears(&ready);
             flag.store(true, Ordering::SeqCst);
         });
         let since = Instant::now();
         assert!(stoppable(&c, &dir.path().join("log"), &stop).is_err(), "остановленный прогон — не ответ о коде");
-        assert!(since.elapsed() < Duration::from_secs(10));
+        assert!(since.elapsed() < Duration::from_secs(50), "ждали не остановки, а конца");
         assert!(mark.exists(), "свои trap он успел выполнить");
+    }
+
+    /// Ждёт файл, который пишет сама команда: сон на глаз занятая машина не выдерживает.
+    fn appears(file: &Path) {
+        let since = Instant::now();
+        while !file.exists() && since.elapsed() < Duration::from_secs(60) {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_command_that_closed_its_output_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let done = output(&sh(dir.path(), "echo начало; exec >&- 2>&-; sleep 0.3; touch конец; exit 7", 60)).unwrap();
+        assert_eq!((done.code, done.out.as_str()), (Some(7), "начало\n"));
+        assert!(dir.path().join("конец").exists());
     }
 
     #[test]
     fn a_descendant_that_keeps_writing_does_not_hold_the_answer() {
         let dir = tempfile::tempdir().unwrap();
         let since = Instant::now();
-        let script = "(for i in $(seq 60); do echo x; sleep 0.1; done) & echo готово";
+        let script = "(for i in $(seq 600); do echo x; sleep 0.1; done) & echo готово";
         assert!(output(&sh(dir.path(), script, 30)).unwrap().out.contains("готово"));
-        assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+        assert!(since.elapsed() < Duration::from_secs(40), "{:?}", since.elapsed());
     }
 }

@@ -415,13 +415,10 @@ impl Finish {
             let (tests, free): (Vec<_>, Vec<_>) = cut.into_iter().unzip();
             return Err(Flaw::TestsCut { tests, free: free.iter().all(|f| *f) });
         }
-        let Ok(check) = work.shared_file(&tips, CHECK)? else { return Err(Flaw::CheckChanged) };
         // Список переменных и настройки проекта — тоже часть проверок: своей строкой задача
         // выдала бы себе токен или выключила бы их.
-        for file in [SCRIPT, environ::FILE, settings::PROJECT] {
-            if work.shared_file(&tips, file)?.is_err() {
-                return Err(Flaw::CheckChanged);
-            }
+        if work.rewrites(&tips, &[CHECK, SCRIPT, environ::FILE, settings::PROJECT])? {
+            return Err(Flaw::CheckChanged);
         }
         // Настройки читаются с диска, а не из git: `.BDV/config.json` ляжет в ту же папку, а ссылка
         // на месте самой папки заслонила бы настройки из другой.
@@ -431,7 +428,7 @@ impl Finish {
                 return Err(Flaw::CheckChanged);
             }
         }
-        if let Some(script) = check {
+        if let Some((_, script)) = work.project_file(&tips.into, CHECK)? {
             self.check(work, &script, &tips, &work.dir(&self.issue), out).map_err(|f| f.over(&overlap))?;
         }
         Ok(Judged { tips, overlap, accepted })
@@ -495,7 +492,8 @@ impl Finish {
         let kept = fs::read_to_string(&file).unwrap_or_default();
         let mut all: BTreeSet<&str> = kept.lines().collect();
         if !both.is_empty() {
-            let checked = !matches!(work.shared_file(tips, CHECK)?, Ok(None))
+            let checked = work.rewrites(tips, &[CHECK])?
+                || work.project_file(&tips.into, CHECK)?.is_some()
                 || !self.accept_later && !accept::list(&self.accept, &self.project, &self.issue)?.is_empty();
             if !checked {
                 return Err(Flaw::NewCode { files: both.join(", ") });

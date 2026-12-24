@@ -969,8 +969,10 @@ fn resume_gives_the_running_queue_the_new_call_command() {
     fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
     s.file("home/.config/bdvr/config.json", r#"{"queue":{"call_command":"~/bin/tell"}}"#);
     assert!(text(&s.run(&["resume"])).contains("передано очереди"));
-    // Повод позвать без новой задачи: прежняя сессия встаёт, и задача уходит в отложенные.
-    s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"blocked"}]"#);
+    // Повод позвать без новой задачи: сессия кончила вопросом. О диалоге очередь зовёт через минуту,
+    // и тест простоял бы её зря.
+    s.file("asked", "");
+    s.file("agents.json", "[]");
     let since = Instant::now();
     while !s.root.join("told").exists() {
         assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));

@@ -883,6 +883,10 @@ pub fn deps_left(folders: &[String], why: &str) -> String {
     format!("зависимости не принесены в копию ({}): клон невозможен — {why}", folders.join(", "))
 }
 
+pub fn build_left(folder: &str, why: &str) -> String {
+    format!("готовая сборка {folder} не принесена в копию, сессия соберёт сама: {why}")
+}
+
 pub fn not_brought(paths: &std::collections::BTreeSet<String>) -> String {
     // Журналов бывают сотни, а строка ленты одна.
     let shown: Vec<&str> = paths.iter().take(10).map(String::as_str).collect();

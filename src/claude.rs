@@ -288,7 +288,7 @@ impl Claude {
             args.extend(["--advisor".into(), advisor.to_owned()]);
         }
         args.push(prompt.to_owned());
-        let mut cmd = self.cmd(args);
+        let mut cmd = Cmd { only: Some(added), ..self.cmd(args) };
         // Переменная окружения сильнее флага: без этого уровень человека перебил бы выбранный.
         if effort.is_some() {
             cmd.env.push((EFFORT_VAR.into(), None));
@@ -316,10 +316,9 @@ impl Claude {
     /// службы Claude Code этих переменных может не быть. Настройки тогда идут файлом: аргументы
     /// видны в `ps`. Файл назван по содержимому и остаётся: `--resume` читает его снова.
     fn hand_over_added(&self, cmd: &mut Cmd) -> Result<()> {
-        let values: Vec<(String, String)> = environ::added(&self.project)
-            .into_iter()
-            .filter_map(|name| std::env::var(&name).ok().map(|value| (name, value)))
-            .collect();
+        let names = cmd.only.iter().flatten();
+        let values: Vec<(String, String)> =
+            names.filter_map(|name| std::env::var(name).ok().map(|value| (name.clone(), value))).collect();
         let at = cmd.args.iter().position(|a| a == "--settings");
         let Some(arg) = at.and_then(|at| cmd.args.get_mut(at + 1)).filter(|_| !values.is_empty()) else {
             return Ok(());
@@ -614,7 +613,7 @@ impl Claude {
         Cmd {
             program: "claude".into(),
             args,
-            only: Some(environ::added(&self.project)),
+            only: Some(environ::known(&self.project)),
             // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
             env: [(ACCOUNT_VAR.into(), self.account.as_ref().map(Into::into))]
                 .into_iter()

@@ -3,9 +3,13 @@
 //!
 //! Это не изоляция: домашняя папка и ключи в файлах по-прежнему доступны.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
-use std::process::Command;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::claude::SWAPS;
 use crate::dotdir;
@@ -50,6 +54,9 @@ const NAMES: &[&str] = &[
     "SSL_CERT_FILE",
 ];
 
+/// Сколько действует список, прочитанный для опроса.
+const FRESH: Duration = Duration::from_secs(60);
+
 const PREFIXES: &[&str] =
     &["LC_", "CLAUDE_", "ANTHROPIC_", "DOCKER_", "BD_", "BEADS_", "GIT_AUTHOR_", "GIT_COMMITTER_"];
 
@@ -65,12 +72,46 @@ pub fn file(project: &Path) -> String {
     committed(project).map_or_else(|| FILE.to_owned(), |(path, _)| path)
 }
 
+/// Тот же список, но не свежее минуты: для команд, которые очередь зовёт каждые несколько секунд, — о сессиях
+/// и лимитах. Новой сессии и проверке нужен сегодняшний, `added`.
+pub fn known(project: &Path) -> Vec<String> {
+    static KNOWN: Mutex<BTreeMap<PathBuf, (Instant, Vec<String>)>> = Mutex::new(BTreeMap::new());
+    let mut all = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, names)) = all.get(project).filter(|(at, _)| at.elapsed() < FRESH) {
+        return names.clone();
+    }
+    let names = added(project);
+    all.insert(project.to_owned(), (Instant::now(), names.clone()));
+    names
+}
+
+/// Первый из двух путей списка, который есть в коммите, и его текст. Оба спрашивают одним вызовом: список
+/// читают перед каждой сессией и проверкой, а нет его чаще всего ни под одним именем.
 fn committed(project: &Path) -> Option<(String, String)> {
-    dotdir::names(FILE).into_iter().find_map(|path| {
-        let show = ["show", &format!("HEAD:./{path}")];
-        let out = Command::new("git").args(INERT).arg("-C").arg(project).args(show).output().ok()?;
-        out.status.success().then(|| (path, String::from_utf8_lossy(&out.stdout).into_owned()))
-    })
+    let paths = dotdir::names(FILE);
+    let mut git = Command::new("git");
+    git.args(INERT).arg("-C").arg(project).args(["cat-file", "--batch"]);
+    let mut child = git.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let asked: String = paths.iter().map(|path| format!("HEAD:./{path}\n")).collect();
+    // Не git-папка — программа вышла, не дочитав: ответа тогда нет, и это видно ниже.
+    let _ = child.stdin.take()?.write_all(asked.as_bytes());
+    let out = child.wait_with_output().ok()?.stdout;
+    let mut rest = out.as_slice();
+    for path in paths {
+        let end = rest.iter().position(|b| *b == b'\n')?;
+        let head = String::from_utf8_lossy(&rest[..end]).into_owned();
+        rest = &rest[end + 1..];
+        // «отпечаток blob длина», за ним текст и перевод строки; нет файла — одна строка со словом missing.
+        if let [_, kind, size] = head.split(' ').collect::<Vec<_>>()[..]
+            && let Ok(size) = size.parse::<usize>()
+        {
+            if kind == "blob" {
+                return Some((path, String::from_utf8_lossy(rest.get(..size)?).into_owned()));
+            }
+            rest = rest.get(size + 1..)?;
+        }
+    }
+    None
 }
 
 fn passes(name: &str, added: &[String]) -> bool {
@@ -147,5 +188,22 @@ mod tests {
         git(&["add", ".bdvr"]);
         git(&["commit", "-qm", "новая папка"]);
         assert_eq!((added(dir.path()), file(dir.path())), (vec!["NVM_DIR".to_owned()], ".bdvr/env".to_owned()));
+    }
+
+    #[test]
+    fn a_poll_takes_the_list_it_read_before_and_a_session_the_present_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            assert!(Command::new("git").arg("-C").arg(dir.path()).args(who).args(args).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        fs::create_dir(dir.path().join(".bdvr")).unwrap();
+        for (name, polled) in [("ONE", "ONE"), ("TWO", "ONE")] {
+            fs::write(dir.path().join(".bdvr/env"), name).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", name]);
+            assert_eq!((added(dir.path()), known(dir.path())), (vec![name.to_owned()], vec![polled.to_owned()]));
+        }
     }
 }

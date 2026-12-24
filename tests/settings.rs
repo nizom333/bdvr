@@ -33,7 +33,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     .map(|name| format!("review.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
-    let session = ["compact", "mcp", "keep_plugins", "tests"].map(|name| format!("session.{name}"));
+    let session = ["compact", "mcp", "keep_plugins", "tests", "build"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open"].map(|name| format!("ui.{name}"));
     let own = "pause answer open retry check drop search closed ready groups group start defer copy";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
@@ -410,6 +410,33 @@ fn session_keys_take_only_offered_values() {
     assert_eq!(session.keep_plugins, ["figma", "lsp@market"]);
     let plain = settings::Session::of(&[]);
     assert_eq!((plain.compact.as_str(), plain.mcp, plain.keep_plugins.len()), ("200000", false, 0));
+    assert!(plain.build.is_empty(), "сама собой сборка в копию не идёт");
+}
+
+#[test]
+fn build_folders_stay_inside_the_project() {
+    let build = settings::find("session.build").unwrap();
+    let odd = [
+        "",
+        ",",
+        "/tmp",
+        "~/target",
+        "../x",
+        "a/../../b",
+        "./target",
+        ".git",
+        "a/.GIT/x",
+        ".claude/worktrees",
+        "-x",
+        "a//b",
+    ];
+    for bad in odd {
+        assert!(build.parse(bad).is_err(), "{bad:?}");
+    }
+    let given = r#"{"session":{"build":" target/debug/build/ , api/target/debug/build,target/debug/build"}}"#;
+    let (file, skipped) = settings::layer(Origin::Project, given);
+    assert_eq!(skipped, Vec::<String>::new());
+    assert_eq!(settings::Session::of(&[file]).build, ["target/debug/build", "api/target/debug/build"]);
 }
 
 #[test]

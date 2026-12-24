@@ -983,7 +983,9 @@ fn config_measure_tells_what_the_session_keys_cost() {
     let same = "старт сессии, токены: с умолчанием 1002, сейчас 1002 (от этого ключа не зависит)";
     assert_eq!(cost("session.compact"), same);
     assert_eq!(cost("session.keep_plugins"), "старт сессии, токены: с умолчанием 1002, сейчас 1002");
-    assert!(!ok(&["config", "queue.cap"]).contains("старт сессии"));
+    for other in ["queue.cap", "session.build"] {
+        assert!(!ok(&["config", other]).contains("старт сессии"), "{other} на старт не влияет");
+    }
 }
 
 #[test]

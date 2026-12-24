@@ -1,8 +1,9 @@
 //! Не задыхается ли компьютер: новую сессию на перегруженном не запускают.
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,10 @@ const LOAD_PER_CPU: f64 = 4.0;
 
 /// `kern.memorystatus_vm_pressure_level`: 1 — норма, 2 — тесно, 4 — память кончилась.
 const MEMORY_CRITICAL: f64 = 4.0;
+
+/// Сколько действует ответ о нагрузке: сама система обновляет её раз в столько же [замер `vm.loadavg`, macOS 27,
+/// 24.12.2026].
+const LOAD_LASTS: Duration = Duration::from_secs(5);
 
 /// Чего не хватает компьютеру.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,8 +48,20 @@ fn available(out: &str) -> Option<u64> {
     words.get(used.checked_sub(1)?)?.parse::<u64>().ok().map(|kb| kb * 1024)
 }
 
-/// Не узнать нагрузку — не повод стоять: `None`.
+/// Не узнать нагрузку — не повод стоять: `None`. Очередь спрашивает о ней по нескольку раз за оборот, а меряем
+/// раз в `LOAD_LASTS`.
 pub fn overloaded() -> Option<Strain> {
+    static LAST: Mutex<Option<(Instant, Option<Strain>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, strain)) = last.filter(|(at, _)| at.elapsed() < LOAD_LASTS) {
+        return strain;
+    }
+    let strain = measured();
+    *last = Some((Instant::now(), strain));
+    strain
+}
+
+fn measured() -> Option<Strain> {
     let cmd = Cmd {
         program: "sysctl".into(),
         args: ["-n", "vm.loadavg", "kern.memorystatus_vm_pressure_level"].map(String::from).to_vec(),

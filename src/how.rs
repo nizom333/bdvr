@@ -332,6 +332,7 @@ impl How {
             ("session.mcp", Value::Bool(was.mcp), Value::Bool(now.mcp)),
             ("session.keep_plugins", list(&was.keep_plugins), list(&now.keep_plugins)),
             ("session.tests", tests(was.tests_later), tests(now.tests_later)),
+            ("session.build", list(&was.build), list(&now.build)),
             ("review.security_stop", Value::Bool(was.security_stop), Value::Bool(now.security_stop)),
         ] {
             if was != now {

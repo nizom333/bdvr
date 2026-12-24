@@ -899,7 +899,8 @@ impl Real {
             (Some(named), _) => Some(named.clone()),
             (None, _) => Some(setup::BASE.to_owned()),
         };
-        let mut work = into.clone().map(|into| Work { project: project.to_owned(), into, base, agreed: None });
+        let build = how.session.build.clone();
+        let mut work = into.clone().map(|into| Work { project: project.to_owned(), into, base, agreed: None, build });
         if let Some(w) = &mut work
             && let Some(base) = &w.base
             && !w.has(base)?
@@ -976,6 +977,9 @@ impl Real {
         self.tests_later = how.tests_later(&self.target);
         self.rule = rules::session(&self.claude.project, into, how.cap, self.tests_later);
         self.claude.session = how.session.clone();
+        if let Some(work) = &mut self.work {
+            work.build = how.session.build.clone();
+        }
     }
 
     /// Запускает `queue.call_command`. Из её вывода не берётся ничего: в нём может быть токен.

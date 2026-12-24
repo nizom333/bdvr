@@ -120,7 +120,7 @@ fn removing_a_copy_stops_its_server() {
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "x"]);
     fs::write(project.join(".git/info/exclude"), "dolt/\nready\nsql-server\ndolt-server.pid\n.claude/\n").unwrap();
-    let work = Work { project: project.clone(), into: "main".into(), base: None, agreed: None };
+    let work = Work { project: project.clone(), into: "main".into(), base: None, agreed: None, build: vec![] };
     for lifted in [false, true] {
         let copy = if lifted { work.lay("t", "main", &|_| {}).unwrap() } else { work.dir("t-1") };
         if !lifted {
@@ -200,7 +200,7 @@ fn clean_stops_what_is_lost_and_names_what_stays() {
     for gone in [&copy, &other] {
         fs::remove_dir_all(gone).unwrap();
     }
-    let work = Work { project: project.clone(), into: String::new(), base: None, agreed: None };
+    let work = Work { project: project.clone(), into: String::new(), base: None, agreed: None, build: vec![] };
     let root = dir.path().join("доски");
     let clean = Clean { work, root, log_days: 30, now: Timestamp::now(), servers: lost(&dir) };
     let found = clean.scan(&[]).unwrap();

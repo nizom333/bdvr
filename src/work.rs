@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -37,7 +37,8 @@ const BLOCKS: [&str; 12] =
 /// Папки зависимостей: в git их нет, и каждая сессия ставила бы их заново.
 pub(crate) const DEPS: [&str; 2] = ["vendor", "node_modules"];
 
-/// Папки сборки и кеша: в копию не идут, даже если их назвал `.worktreeinclude`.
+/// Папки сборки и кеша: в копию не идут, даже если их назвал `.worktreeinclude`. Готовую сборку приносит
+/// `session.build`.
 pub(crate) const BUILT: [&str; 5] = ["target", "dist", "build", ".cache", "coverage"];
 
 /// Знаки того, что тест пропущен, а не починен.
@@ -99,6 +100,8 @@ pub struct Work {
     /// Настройки git, с которыми согласился человек (`git_prints`): фильтры и драйверы слияния не
     /// из них команды очереди не выполняют. `None` — отпечатка ещё не снимали.
     pub agreed: Option<Arc<Prints>>,
+    /// Папки готовой сборки, с которыми копия начинается: `session.build`.
+    pub build: Vec<String>,
 }
 
 /// Коммиты задачи и общей ветки: сливается ровно то, что проверено, даже если ветки сдвинут.
@@ -153,6 +156,29 @@ pub struct Cut {
 impl Cut {
     fn test(line: String) -> Self {
         Self { line, settings: None, free: true }
+    }
+}
+
+/// Готовая сборка, которую копия заберёт, как только появится.
+struct Aside {
+    near: PathBuf,
+    folders: Vec<String>,
+    /// Что не вышло, строкой для ленты.
+    left: Option<String>,
+}
+
+impl Aside {
+    /// Переставляет сборку в копию. Не вышло — сессия соберёт сама.
+    fn put_in(self, at: &Path) -> Option<String> {
+        for folder in &self.folders {
+            let to = at.join(folder);
+            if !to.exists() {
+                let _ = to.parent().map(fs::create_dir_all);
+                let _ = fs::rename(self.near.join(folder), to);
+            }
+        }
+        let _ = fs::remove_dir_all(&self.near);
+        self.left
     }
 }
 
@@ -224,12 +250,40 @@ impl Work {
             self.git(&self.project, &["worktree", "prune"])?;
         }
         let path = at.display().to_string();
+        let ready = self.set_aside(&at);
         if self.has(&branch)? {
             self.git(&self.project, &["worktree", "add", "-q", &path, &branch])?;
         } else {
             self.git(&self.project, &["worktree", "add", "-q", "--no-track", "-b", &branch, &path, &self.into])?;
         }
-        Ok(self.bring(&at))
+        Ok(ready.put_in(&at).into_iter().chain(self.bring(&at)).collect())
+    }
+
+    /// Клонирует готовую сборку рядом с будущей копией — раньше, чем git разложит в ней код. Cargo и make судят о
+    /// свежести по времени файлов: сборка, законченная в папке проекта позже, сошла бы за сборку этого кода.
+    fn set_aside(&self, at: &Path) -> Aside {
+        let near = at.with_file_name(format!(".build-{}", at.file_name().unwrap_or_default().to_string_lossy()));
+        // Осталась от очереди, которую убили на этом месте.
+        let _ = fs::remove_dir_all(&near);
+        let (mut folders, mut left) = (Vec::new(), None);
+        for folder in &self.build {
+            let (from, to) = (self.project.join(folder), near.join(folder));
+            if !from.is_dir() {
+                continue;
+            }
+            let ignored = self.ask(&self.project, &["check-ignore", "-q", folder]).unwrap_or(false);
+            let done = match to.parent().map(fs::create_dir_all) {
+                // Иначе сборка встала бы в копии рядом с работой задачи как новые файлы.
+                _ if !ignored => Err(anyhow::anyhow!("её нет в .gitignore")),
+                Some(Err(e)) => Err(e.into()),
+                _ => clone(&from, &to),
+            };
+            match done {
+                Ok(()) => folders.push(folder.clone()),
+                Err(e) => left = Some(words::build_left(folder, &format!("{e:#}"))),
+            }
+        }
+        Aside { near, folders, left }
     }
 
     /// Приносит в новую копию то, чего нет в git: зависимости и файлы из `.worktreeinclude`.
@@ -341,7 +395,15 @@ impl Work {
     }
 
     pub fn tips(&self, issue: &str) -> Result<Tips> {
-        Ok(Tips { task: self.commit(&rules::task_branch(issue))?, into: self.tip()? })
+        let task = rules::task_branch(issue);
+        let [one, two] = [&task, &self.into].map(|branch| format!("refs/heads/{branch}^{{commit}}"));
+        if let Ok(both) = self.git(&self.project, &["rev-parse", &one, &two])
+            && let [task, into] = both.lines().collect::<Vec<_>>()[..]
+        {
+            return Ok(Tips { task: task.to_owned(), into: into.to_owned() });
+        }
+        // Какой-то из веток нет: ошибка должна назвать её.
+        Ok(Tips { task: self.commit(&task)?, into: self.tip()? })
     }
 
     /// Что в ветке задачи уже сделано. Слияния общей ветки не в счёт: их делает очередь.
@@ -460,15 +522,16 @@ impl Work {
             .map(|line| fold(&format!("{prefix}{line}")))
             .collect();
         let files = self.files(tip)?;
-        let mut links = self.links(&files)?;
-        links.extend(self.links(&self.files(&tips.task)?)?);
+        let root = self.root()?;
+        let mut links = self.links(&root, &files)?;
+        links.extend(self.links(&root, &self.files(&tips.task)?)?);
         let builds = self.builds(tip)?;
         let mut watch =
             Watch { builds, own, links, scripts: Vec::new(), included: Vec::new(), unread: BTreeSet::new() };
         // Под всеми именами: настройки и файл сборки читаются и через ссылку.
         let named: Vec<(Vec<String>, &str)> =
             files.iter().filter(|f| f.is_plain()).map(|f| (watch.names(&f.path).0, f.id.as_str())).collect();
-        (watch.scripts, watch.unread) = self.scripts(prefix, &named)?;
+        (watch.scripts, watch.unread) = self.scripts(&root, prefix, &named)?;
         // Хуки скилла из подмодуля прочесть нечем, лежит он там сам или за ссылкой.
         for module in files.iter().filter(|f| f.mode == "160000") {
             let inside = watch.links.iter().filter(|l| l.to.as_ref().is_some_and(|to| under(to, &fold(&module.path))));
@@ -507,21 +570,25 @@ impl Work {
     }
 
     /// Ссылки коммита и то, куда они ведут.
-    fn links(&self, files: &[File]) -> Result<Vec<Link>> {
-        let root = self.root()?;
+    fn links(&self, root: &Path, files: &[File]) -> Result<Vec<Link>> {
         let mut targets = BTreeMap::new();
         for file in files.iter().filter(|f| f.mode == "120000") {
             targets.insert(fold(&file.path), self.blob(&file.id)?);
         }
-        Ok(targets.keys().map(|path| follow(&root, path, &targets)).collect())
+        Ok(targets.keys().map(|path| follow(root, path, &targets)).collect())
     }
 
     /// Пути, которые называют команды, запускающиеся сами: из файлов настроек проекта (хуки и
     /// `SETTINGS_COMMANDS`) и хуки из frontmatter. Есть ли там файл, не проверяется:
     /// появится — команда его выполнит. Вторым отдаётся то, чего прочесть не вышло, строками для человека.
-    fn scripts(&self, prefix: &str, named: &[(Vec<String>, &str)]) -> Result<(Vec<String>, BTreeSet<String>)> {
+    fn scripts(
+        &self,
+        root: &Path,
+        prefix: &str,
+        named: &[(Vec<String>, &str)],
+    ) -> Result<(Vec<String>, BTreeSet<String>)> {
         let settings = ["settings.json", "settings.local.json"].map(|f| fold(&format!("{prefix}.claude/{f}")));
-        let root = format!("{}/", self.root()?.display());
+        let root = format!("{}/", root.display());
         let mut all = BTreeSet::new();
         let mut unread = BTreeSet::new();
         // Файл, его команды и папки, от которых в них может считаться путь.
@@ -930,19 +997,23 @@ impl Work {
         Ok(false)
     }
 
-    /// Текст действующего файла из папки проекта в общей ветке; `None` — его там нет. Ошибка —
-    /// задача его меняет, под любым из имён папки: новый файл заслонил бы старый, а лишний не нужен.
-    pub fn shared_file(&self, tips: &Tips, file: &str) -> Result<Result<Option<String>, ()>> {
-        for path in dotdir::names(file) {
-            let blob = |commit: &str| -> Result<Option<String>> {
-                let out = self.git(&self.project, &["ls-tree", commit, "--", &path])?;
-                Ok(out.split_whitespace().nth(2).map(str::to_owned))
-            };
-            if blob(&tips.task)? != blob(&tips.into)? {
-                return Ok(Err(()));
-            }
-        }
-        Ok(Ok(self.project_file(&tips.into, file)?.map(|(_, text)| text)))
+    /// Меняет ли задача хоть один из этих файлов папки проекта, под любым из имён папки: новый файл
+    /// заслонил бы старый, а лишний не нужен. Пути — в `.bdvr/`.
+    pub fn rewrites(&self, tips: &Tips, files: &[&str]) -> Result<bool> {
+        let paths: Vec<String> = files.iter().flat_map(|file| dotdir::names(file)).collect();
+        Ok(self.blobs(&tips.task, &paths)? != self.blobs(&tips.into, &paths)?)
+    }
+
+    /// Отпечатки этих файлов в коммите; чего там нет, того нет и в ответе.
+    fn blobs(&self, commit: &str, paths: &[String]) -> Result<BTreeMap<String, String>> {
+        let mut args = vec!["ls-tree", "-z", commit, "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let listed = self.git(&self.project, &args)?;
+        let one = |entry: &str| {
+            let (head, path) = entry.split_once('\t')?;
+            Some((path.to_owned(), head.split(' ').nth(2)?.to_owned()))
+        };
+        Ok(listed.split('\0').filter_map(one).collect())
     }
 
     /// Двигает общую ветку на работу задачи. `false` — её сдвинул кто-то другой: проверить заново.
@@ -1169,12 +1240,10 @@ impl Work {
 
     /// Действующий файл из папки проекта, каким он был в коммите: путь и текст. `file` — путь в `.bdvr/`.
     pub fn project_file(&self, commit: &str, file: &str) -> Result<Option<(String, String)>> {
-        for path in dotdir::names(file) {
-            if let Some(text) = self.find(commit, &path)? {
-                return Ok(Some((path, text)));
-            }
-        }
-        Ok(None)
+        let paths = dotdir::names(file);
+        let mut blobs = self.blobs(commit, &paths)?;
+        let first = paths.into_iter().find_map(|path| blobs.remove(&path).map(|id| (path, id)));
+        first.map(|(path, id)| Ok((path, self.blob(&id)?))).transpose()
     }
 
     /// Раскладывает коммит в отдельную папку без ветки. Папку, которая осталась от прерванного
@@ -1185,8 +1254,9 @@ impl Work {
             self.lift(&at, say)?;
         }
         ensure!(!at.exists(), "папка {} занята", at.display());
+        let ready = self.set_aside(&at);
         self.git(&self.project, &["worktree", "add", "-q", "--detach", &at.display().to_string(), commit])?;
-        self.bring(&at).iter().for_each(|line| say(line));
+        ready.put_in(&at).into_iter().chain(self.bring(&at)).for_each(|line| say(&line));
         Ok(at)
     }
 
@@ -1291,7 +1361,15 @@ impl Work {
     }
 
     fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
-        self.exec(at, &[&INERT, args].concat(), self.muted(at, args)?)
+        let question = settled(args).then(|| (at.to_owned(), args.join("\0")));
+        if let Some(done) = question.as_ref().and_then(|q| ANSWERS.lock().ok()?.get(q)) {
+            return Ok(done);
+        }
+        let done = self.exec(at, &[&INERT, args].concat(), self.muted(at, args)?)?;
+        if let (Some(question), Some(0 | 1), Ok(mut answers)) = (question, done.code, ANSWERS.lock()) {
+            answers.put(question, &done);
+        }
+        Ok(done)
     }
 
     /// Окружение, которое выключает хуки из настроек и команды, на которые человек не соглашался.
@@ -1318,7 +1396,10 @@ impl Work {
     /// условии `includeIf`: в другой папке или ветке оно выполнится.
     /// `copies` — вместе с собственными настройками рабочих копий.
     fn configs(&self, copies: bool) -> Result<Vec<Config>> {
-        let common = self.common()?;
+        self.configs_at(self.places()?, copies)
+    }
+
+    fn configs_at(&self, (common, root): (PathBuf, Option<PathBuf>), copies: bool) -> Result<Vec<Config>> {
         let own: Vec<PathBuf> = match fs::read_dir(common.join("worktrees")) {
             Ok(dir) if copies => dir.flatten().map(|d| d.path().join("config.worktree")).collect(),
             _ => Vec::new(),
@@ -1332,7 +1413,7 @@ impl Work {
             .chain(own.into_iter().map(|file| (file, None)))
             .collect();
         queue.reverse();
-        let names = Names { root: self.root().ok(), common: common.canonicalize().ok(), home: std::env::home_dir() };
+        let names = Names { root, common: common.canonicalize().ok(), home: std::env::home_dir() };
         let (mut seen, mut all) = (BTreeSet::new(), Vec::new());
         while let Some((path, name)) = queue.pop() {
             let Ok(real) = path.canonicalize() else { continue };
@@ -1341,7 +1422,7 @@ impl Work {
             }
             let name = name.unwrap_or_else(|| names.of(&path, &real));
             let file = path.display().to_string();
-            let done = self.raw(&self.project, &["config", "--file", &file, "--list", "-z"])?;
+            let done = self.listed(&real, &["config", "--file", &file, "--list", "-z"])?;
             // Файл, который не разобрать, сверяется целиком.
             let pairs = (done.code == Some(0)).then(|| guard::pairs(&done.out));
             if pairs.as_ref().is_some_and(|p| guard::includes(p)) {
@@ -1349,7 +1430,9 @@ impl Work {
                 let args =
                     ["config", "--file", &file, "--type=path", "-z", "--get-regexp", r"^include(if\..*)?\.path$"];
                 let near = path.parent().unwrap_or(Path::new("/"));
-                for (_, to) in guard::pairs(&self.git(&self.project, &args)?).into_iter().rev() {
+                let found = self.listed(&real, &args)?;
+                ensure!(found.code == Some(0), "git config: {}", reason(&found));
+                for (_, to) in guard::pairs(&found.out).into_iter().rev() {
                     queue.extend(to.map(|to| (near.join(to), None)));
                 }
             }
@@ -1358,9 +1441,35 @@ impl Work {
         Ok(all)
     }
 
-    /// Папка `.git`, общая для всех копий.
-    fn common(&self) -> Result<PathBuf> {
-        Ok(self.project.join(self.git(&self.project, &["rev-parse", "--git-common-dir"])?.trim_end()))
+    /// Что git прочёл в одном файле настроек. Ответ зависит только от текста файла, а файлы эти почти не
+    /// меняются: пока текст тот же, второй раз git не зовут.
+    fn listed(&self, file: &Path, args: &[&str]) -> Result<Done> {
+        let text = || fs::read(file).ok().map(|body| accept::fingerprint(&body));
+        let before = text();
+        let question = before.as_ref().map(|body| (file.to_owned(), format!("{body} {}", args.join("\0"))));
+        if let Some(done) = question.as_ref().and_then(|q| ANSWERS.lock().ok()?.get(q)) {
+            return Ok(done);
+        }
+        let done = self.raw(&self.project, args)?;
+        // Файл мог смениться, пока git его читал: такой ответ — не об этом тексте. Отказ не запоминаем: он бывает
+        // и от нехватки памяти.
+        if let (Some(question), Some(0), Ok(mut answers)) = (question, done.code, ANSWERS.lock())
+            && text() == before
+        {
+            answers.put(question, &done);
+        }
+        Ok(done)
+    }
+
+    /// Папка `.git`, общая для всех копий, и корень копии, в которой лежит проект; корня может не быть.
+    fn places(&self) -> Result<(PathBuf, Option<PathBuf>)> {
+        let both = self.raw(&self.project, &["rev-parse", "--git-common-dir", "--show-toplevel"])?;
+        let mut lines = both.out.lines();
+        if let (Some(0), Some(common), Some(root), None) = (both.code, lines.next(), lines.next(), lines.next()) {
+            return Ok((self.project.join(common), Some(root.into())));
+        }
+        let common = self.git(&self.project, &["rev-parse", "--git-common-dir"])?;
+        Ok((self.project.join(common.trim_end()), self.root().ok()))
     }
 
     /// git как есть: с хуками и настройками человека.
@@ -1378,6 +1487,53 @@ impl Work {
             dir: at.to_owned(),
             timeout: Duration::from_secs(300),
         })
+    }
+}
+
+/// Ответы git, которые больше не изменятся. Перед одним слиянием о той же паре коммитов спрашивают до пяти раз,
+/// а каждый вызов на занятой машине — десятки миллисекунд.
+static ANSWERS: Mutex<Answers> = Mutex::new(Answers { kept: BTreeMap::new(), size: 0 });
+
+/// Папка, из которой спросили, и сам вопрос.
+type Question = (PathBuf, String);
+
+struct Answers {
+    kept: BTreeMap<Question, Done>,
+    size: usize,
+}
+
+impl Answers {
+    /// Больше этого в памяти не держим: список файлов большого проекта — мегабайты.
+    const MAX: usize = 8 << 20;
+
+    fn get(&self, question: &Question) -> Option<Done> {
+        self.kept.get(question).cloned()
+    }
+
+    fn put(&mut self, question: Question, done: &Done) {
+        let size = done.out.len() + question.1.len();
+        if size > Self::MAX {
+            return;
+        }
+        if self.size + size > Self::MAX {
+            (self.kept, self.size) = (BTreeMap::new(), 0);
+        }
+        self.size += size;
+        self.kept.insert(question, done.clone());
+    }
+}
+
+/// Вопрос, на который git всегда ответит одинаково: и коммиты, и файлы в нём названы отпечатками, а не именами
+/// веток. Тексты изменений сюда не входят: их вид зависит от настроек.
+fn settled(args: &[&str]) -> bool {
+    let exact = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let pair = |range: &str| range.split_once("..").is_some_and(|(a, b)| exact(a) && exact(b));
+    match args {
+        ["cat-file", "blob", id] => exact(id),
+        ["merge-base", "--is-ancestor", a, b] => exact(a) && exact(b),
+        ["diff", "-z", "-M", "--name-status" | "--numstat", range] => pair(range),
+        ["ls-tree", rest @ ..] => rest.iter().find(|a| !a.starts_with('-')).is_some_and(|commit| exact(commit)),
+        _ => false,
     }
 }
 
@@ -1431,10 +1587,10 @@ impl Names {
 /// `.git/hooks`, папки из `core.hooksPath`, `.git/info/attributes` и всех настроек git — самого
 /// репозитория, личных, системных и подключённых ими.
 pub fn git_prints(project: &Path) -> Result<Prints> {
-    let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None };
-    let common = work.common()?;
+    let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None, build: vec![] };
+    let (common, root) = work.places()?;
     let mut prints = Prints::new();
-    for config in work.configs(false)? {
+    for config in work.configs_at((common.clone(), root), false)? {
         match config.pairs {
             Some(pairs) => drop(prints.insert(config.name, guard::print(&pairs))),
             None => stamp(&config.path, &config.name, true, &mut prints)?,
@@ -1770,5 +1926,40 @@ pub fn main_folder(project: &Path) -> PathBuf {
             inside.map_or_else(|| main_tree(project), |p| main_tree(project).join(p.trim_end_matches('/')))
         }
         _ => project.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_answers_about_named_commits_are_kept() {
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let range = format!("{a}..{b}");
+        assert!(settled(&["cat-file", "blob", &a]));
+        assert!(settled(&["ls-tree", "-r", "-z", "--full-tree", &a]));
+        assert!(settled(&["merge-base", "--is-ancestor", &a, &b]));
+        assert!(settled(&["diff", "-z", "-M", "--name-status", &range]));
+        // Ветка сдвинется, а вид изменений поменяют настройки.
+        assert!(!settled(&["ls-tree", "rel", "--", ".bdvr/check"]));
+        assert!(!settled(&["merge-base", "--is-ancestor", &a, "refs/heads/rel"]));
+        assert!(!settled(&["diff", "-z", "-M", "--name-status", "rel..t-1"]));
+        assert!(!settled(&["diff", "-M", "-U0", "--text", &range]));
+        assert!(!settled(&["status", "--porcelain"]));
+    }
+
+    #[test]
+    fn kept_answers_do_not_grow_without_end() {
+        let mut all = Answers { kept: BTreeMap::new(), size: 0 };
+        let done = |size: usize| Done { code: Some(0), out: "x".repeat(size), err: String::new() };
+        let ask = |n: usize| (PathBuf::from("/p"), format!("ls-tree {n}"));
+        all.put(ask(0), &done(Answers::MAX));
+        assert!(all.get(&ask(0)).is_none(), "один ответ больше всего места");
+        for n in 0..5 {
+            all.put(ask(n), &done(Answers::MAX / 3));
+        }
+        assert!(all.size <= Answers::MAX && all.kept.len() < 5, "{}", all.kept.len());
+        assert_eq!(all.get(&ask(4)).map(|d| d.out.len()), Some(Answers::MAX / 3), "последний на месте");
     }
 }

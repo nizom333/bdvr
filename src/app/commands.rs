@@ -214,7 +214,10 @@ pub(crate) fn config_cmd(
         let (value, origin) = settings::resolve(entry, &layers);
         let line = words::setting(entry, &value, origin);
         match entry.section {
-            Section::Session => format!("{line}\n{}", start_cost(&measured, entry, &value)),
+            // Готовая сборка — файлы на диске: в разговор она не попадает.
+            Section::Session if entry.key != "session.build" => {
+                format!("{line}\n{}", start_cost(&measured, entry, &value))
+            }
             _ => line,
         }
     };
@@ -538,7 +541,9 @@ pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: 
         Some(prints) => prints,
         None => work::git_prints(project)?,
     };
-    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed: Some(Arc::new(agreed)) };
+    let build = settings::Session::of(&config::layers(home, project).0).build;
+    let agreed = Some(Arc::new(agreed));
+    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed, build };
     let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
     let minutes = checks_of(home, project).task_minutes;
     let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id), minutes };
@@ -1595,8 +1600,8 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, yes: bool) -> Resu
         Some(prints) => prints,
         None => work::git_prints(project)?,
     };
-    let mut work =
-        Work { project: project.to_owned(), into: String::new(), base: None, agreed: Some(Arc::new(agreed)) };
+    let agreed = Some(Arc::new(agreed));
+    let mut work = Work { project: project.to_owned(), into: String::new(), base: None, agreed, build: vec![] };
     let candidates: &[&str] = &[setup::BASE, "main", "master"];
     let candidates = named.as_deref().map_or_else(|| candidates.to_vec(), |n| vec![n]);
     for name in candidates {

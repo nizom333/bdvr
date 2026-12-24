@@ -48,6 +48,8 @@ pub enum Kind {
     Program,
     /// Имена через запятую, одной строкой.
     Names,
+    /// Папки внутри проекта через запятую, одной строкой.
+    Folders,
     /// Одно из перечисленных слов.
     Choice(&'static [&'static str]),
     /// Семейство, `account` или полное имя модели.
@@ -220,25 +222,35 @@ pub struct Session {
     pub keep_plugins: Vec<String>,
     /// `session.tests: later`; действует, только когда у цели есть прогон в конце (`How::tests_later`).
     pub tests_later: bool,
+    /// Папки сборки, которые копия задачи получает готовыми.
+    pub build: Vec<String>,
     /// `review.security_stop`: плагин `security-guidance` проверяет и конец хода, а не только коммиты.
     pub security_stop: bool,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Self { compact: COMPACT.into(), mcp: false, keep_plugins: Vec::new(), tests_later: false, security_stop: true }
+        Self {
+            compact: COMPACT.into(),
+            mcp: false,
+            keep_plugins: Vec::new(),
+            tests_later: false,
+            build: Vec::new(),
+            security_stop: true,
+        }
     }
 }
 
 impl Session {
     pub fn of(layers: &[Layer]) -> Self {
         let value = |key| find(key).ok().map_or(Value::Unset, |e| resolve(e, layers).0);
-        let keep = value("session.keep_plugins");
+        let list = |key| value(key).text().map(|t| t.split(',').map(str::to_owned).collect()).unwrap_or_default();
         Self {
             compact: value("session.compact").text().unwrap_or(COMPACT).to_owned(),
             mcp: value("session.mcp").on(),
-            keep_plugins: keep.text().map(|t| t.split(',').map(str::to_owned).collect()).unwrap_or_default(),
+            keep_plugins: list("session.keep_plugins"),
             tests_later: value("session.tests").text() == Some("later"),
+            build: list("session.build"),
             security_stop: value("review.security_stop").on(),
         }
     }
@@ -632,6 +644,13 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "session.build",
+        section: Section::Session,
+        kind: Kind::Folders,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
         key: "ui.theme",
         section: Section::Ui,
         kind: Kind::Choice(theme::NAMES),
@@ -803,6 +822,7 @@ impl Entry {
                 Some(Value::Text(Cow::Owned(text.to_owned())))
             }
             Kind::Names => names(text),
+            Kind::Folders => folders(text),
             Kind::Account => plain_name(text).then(|| Value::Text(Cow::Owned(text.to_owned()))),
             Kind::Key => return keys::parse(self.key, text),
         };
@@ -820,6 +840,7 @@ impl Entry {
                 json.as_str().map(|t| Value::Text(Cow::Owned(t.to_owned())))
             }
             Kind::Names => json.as_str().and_then(names),
+            Kind::Folders => json.as_str().and_then(folders),
             Kind::Account => json.as_str().filter(|t| plain_name(t)).map(|t| Value::Text(Cow::Owned(t.to_owned()))),
             Kind::Key => json.as_str().and_then(|t| keys::parse(self.key, t).ok()),
         };
@@ -853,8 +874,8 @@ impl Entry {
             (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
             (Kind::Program, Value::Text(t)) => t.starts_with('/') || t.starts_with("~/"),
-            // Негодные имена сюда не доходят: их отсеял `names`.
-            (Kind::Names | Kind::Account, Value::Text(_)) => true,
+            // Негодные имена сюда не доходят: их отсеяли `names` и `folders`.
+            (Kind::Names | Kind::Folders | Kind::Account, Value::Text(_)) => true,
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
             (Kind::Model, Value::Text(t)) => names_model(t) && t != rate::NONE,
             (Kind::Advisor, Value::Text(t)) => names_model(t) && t != rate::ACCOUNT,
@@ -873,6 +894,22 @@ fn names(text: &str) -> Option<Value> {
         }
         if !all.contains(&name) {
             all.push(name);
+        }
+    }
+    (!all.is_empty()).then(|| Value::Text(Cow::Owned(all.join(","))))
+}
+
+/// Папки проекта без повторов; `None` — пусто или путь ведёт мимо сборки: наружу, в `.git` или к копиям задач.
+fn folders(text: &str) -> Option<Value> {
+    let mut all: Vec<&str> = Vec::new();
+    for path in text.split(',').map(|p| p.trim().trim_end_matches('/')).filter(|p| !p.is_empty()) {
+        let inside = path.split('/').all(|part| !matches!(part.to_lowercase().as_str(), "" | "." | ".." | ".git"));
+        let own = path.split('/').next().is_some_and(|first| first.eq_ignore_ascii_case(".claude"));
+        if !inside || own || path.starts_with(['-', '~']) || path.chars().any(char::is_control) {
+            return None;
+        }
+        if !all.contains(&path) {
+            all.push(path);
         }
     }
     (!all.is_empty()).then(|| Value::Text(Cow::Owned(all.join(","))))

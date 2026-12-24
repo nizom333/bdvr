@@ -239,7 +239,7 @@ impl Project {
     }
 
     fn work(&self) -> Work {
-        Work { project: self.main(), into: "rel".into(), base: None, agreed: None }
+        Work { project: self.main(), into: "rel".into(), base: None, agreed: None, build: vec![] }
     }
 
     fn commit(&self, at: &Path, files: &[(&str, &str)]) {
@@ -518,6 +518,45 @@ fn build_folders_and_logs_are_not_brought_even_when_named() {
         assert!(line.contains(named), "{named}: {line}");
     }
     assert_eq!(p.work().start("t-1").unwrap(), [""; 0], "готовая копия — без строк");
+}
+
+/// Папка сборки приходит только по `session.build`, и всё в ней старше кода: иначе cargo принял бы чужую сборку за
+/// сборку этого кода.
+#[test]
+fn a_copy_starts_with_the_named_build_and_its_code_is_newer() {
+    let p = Project::new();
+    p.commit(&p.main(), &[(".gitignore", "target\n.claude\n"), ("src/lib.rs", "код\n")]);
+    git(&p.main(), &["branch", "-f", "rel"]);
+    lying(&p, &[("target/debug/build/dep/out", "собрано"), ("target/debug/incremental/x", "1"), ("out/a", "1")]);
+    let build = ["target/debug/build", "target/release/build", "out"].map(String::from).to_vec();
+    let work = Work { build, ..p.work() };
+    // Осталась от очереди, которую убили между клоном и копией.
+    lying(&p, &[(".claude/worktrees/.build-t-1/target/debug/build/dep/out", "старое")]);
+
+    let said = work.start("t-1").unwrap();
+    let at = work.dir("t-1");
+    let ready = at.join("target/debug/build/dep/out");
+    assert_eq!(fs::read_to_string(&ready).unwrap(), "собрано");
+    assert!(!at.join("target/debug/incremental").exists(), "принесена не названная папка");
+    let time = |file: PathBuf| fs::metadata(file).unwrap().modified().unwrap();
+    assert!(time(ready.clone()) <= time(at.join("src/lib.rs")), "сборка новее кода");
+    let [line] = &said[..] else { panic!("одна строка: {said:?}") };
+    assert!(line.contains("out") && line.contains(".gitignore"), "не названо, почему папки нет: {line}");
+    assert!(!at.join("out").exists() && git(&at, &["status", "--porcelain"]).is_empty());
+    assert!(!p.main().join(".claude/worktrees/.build-t-1").exists(), "за собой убрано");
+
+    fs::write(&ready, "своё").unwrap();
+    assert_eq!(
+        fs::read_to_string(p.main().join("target/debug/build/dep/out")).unwrap(),
+        "собрано",
+        "копия, а не ссылка"
+    );
+    assert_eq!(work.start("t-1").unwrap(), [""; 0]);
+    assert_eq!(fs::read_to_string(&ready).unwrap(), "своё", "начатая копия остаётся как есть");
+    let copy = work.lay("t", "main", &|_| {}).unwrap();
+    assert!(copy.join("target/debug/build/dep/out").exists(), "полному прогону сборка нужна так же");
+    assert!(!p.work().start("t-2").unwrap().iter().any(|line| line.contains("сборка")));
+    assert!(!p.work().dir("t-2").join("target").exists(), "без настройки её нет");
 }
 
 #[test]

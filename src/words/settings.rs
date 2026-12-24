@@ -76,6 +76,7 @@ pub fn allowed(kind: Setting) -> String {
         Setting::Branch => "имя ветки".to_owned(),
         Setting::Program => "путь к программе: полный или с ~/".to_owned(),
         Setting::Names => "имена через запятую: буквы, цифры, «.», «_», «-», «@»".to_owned(),
+        Setting::Folders => "папки внутри проекта через запятую, например target/debug/build".to_owned(),
         Setting::Choice(all) => all.join(", "),
         Setting::Model => "haiku, sonnet, opus, fable, account или полное имя модели без пробелов".to_owned(),
         Setting::Advisor => "none, haiku, sonnet, opus, fable или полное имя модели без пробелов".to_owned(),
@@ -234,6 +235,9 @@ pub fn setting_help(key: &str) -> &'static str {
         "session.mcp" => "давать сессии MCP-серверы из .mcp.json проекта; их описания идут в каждый запрос",
         "session.keep_plugins" => "плагины, которые остаются в сессии сверх security-guidance, через запятую",
         "session.tests" => "part — сессия гоняет тесты своей части; later — пишет, а запускает их прогон в конце эпика",
+        "session.build" => {
+            "папки сборки, которые копия задачи получает готовыми, через запятую; Rust — target/debug/build"
+        }
         "models.simple" => "модель простой задачи",
         "models.medium" => "модель средней задачи",
         "models.hard" => "модель сложной задачи",
@@ -320,6 +324,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "session.mcp" => "MCP-серверы проекта",
         "session.keep_plugins" => "Оставить плагины",
         "session.tests" => "Тесты в сессиях",
+        "session.build" => "Готовая сборка",
         "models.simple" | "effort.simple" | "advisor.simple" => "Простая задача",
         "models.medium" | "effort.medium" | "advisor.medium" => "Средняя задача",
         "models.hard" | "effort.hard" | "advisor.hard" => "Сложная задача",

@@ -1828,6 +1828,8 @@ fn every_command_takes_tasks_from_the_own_store() {
     let add =
         |title, description, acceptance| store.add(&New { title, description, acceptance, ..New::default() }).unwrap();
     let (one, two) = (add("Список заказов", "a", "- раз"), add("Поиск заказов", "b", "- два"));
+    let hints = text(&s.run(&["check", "--all"]));
+    assert!(hints.contains("bdvr task edit <задача>") && !names_bd(&hints), "{hints}");
     ok(&["merge", &one, &two]);
     assert!(get(&two).closed() && !get(&one).closed());
     let count = store.list().unwrap().len();
@@ -1897,4 +1899,103 @@ fn a_failed_copy_is_told_by_status_and_work_goes_on() {
     s.run(&["config", "set", "tasks.backup_days", "1"]);
     let days = s.run(&["config", "tasks.backup_days"]);
     assert!(text(&days).contains('1'), "{}", text(&days));
+}
+
+/// Называет ли текст команду или имя `bd`.
+fn names_bd(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric()).any(|word| word == "bd")
+}
+
+#[test]
+fn setup_gives_a_new_project_its_own_store_without_bd() {
+    let s = Stand::new("setup-own");
+    let bd = s.root.join("bin/bd");
+    fs::remove_file(&bd).unwrap();
+    s.file("bin/bd", "#!/bin/sh\necho \"$*\" >> \"$STAND/bd-called\"\nexit 1\n");
+    fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+    let chosen = s.root.join("project/.bdvr/config.json");
+
+    // Только посмотреть — ничего не заводит.
+    let out = s.run(&["setup", "--json"]);
+    assert!(!chosen.exists(), "{}", text(&out));
+    assert!(!text(&out).contains("bd init"), "{}", text(&out));
+
+    let first = text(&s.run(&["setup"]));
+    assert!(first.contains("ID начинаются с «project-»") && !names_bd(&first), "{first}");
+    assert!(fs::read_to_string(&chosen).unwrap().contains("own"));
+    let new = s.run(&["task", "new", "Первая"]);
+    assert!(new.status.success() && text(&new).contains("project-"), "{}", text(&new));
+    let again = text(&s.run(&["setup"]));
+    assert!(!again.contains("ID начинаются"), "{again}");
+    assert!(!s.root.join("project/.beads").exists() && !s.root.join("bd-called").exists(), "{first}{again}");
+
+    // Подсказки программы — тоже без bd.
+    let next = text(&s.run(&["next"]));
+    assert!(!names_bd(&next), "{next}");
+}
+
+#[test]
+fn setup_offers_to_move_beads_and_moves_nothing() {
+    let s = Stand::new("setup-beads");
+    fs::create_dir_all(s.root.join("project/.beads")).unwrap();
+    let out = text(&s.run(&["setup", "--apply"]));
+    assert!(out.contains("bdvr task import"), "{out}");
+    assert!(!s.root.join("project/.bdvr/config.json").exists(), "{out}");
+    assert!(
+        !s.root.join("home/.config/bdvr").join("Users").exists() && !s.root.join("project/.git/bdvr-project").exists()
+    );
+}
+
+#[test]
+fn task_commands_work_with_beads_too() {
+    let s = Stand::new("task-beads");
+    fs::create_dir_all(s.root.join("project/.beads")).unwrap();
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+    s.file("comments.json", "[]");
+    assert!(ok(&["task", "list"]).contains("Схема"));
+    assert!(ok(&["task", "show", "shop-1"]).contains("Схема"));
+    assert!(ok(&["task", "find", "схема"]).contains("shop-1"));
+    ok(&["task", "new", "Отчёт", "--priority", "P1", "--description", "зачем"]);
+    ok(&["task", "edit", "shop-1", "--append-notes", "записка", "--add-label", "web"]);
+    ok(&["task", "note", "shop-1", "QUESTION: какой?"]);
+    ok(&["task", "link", "shop-1", "shop-2", "--kind", "related"]);
+    ok(&["task", "link", "shop-2", "shop-1", "--remove"]);
+    ok(&["task", "close", "shop-1"]);
+    ok(&["task", "reopen", "shop-1"]);
+    ok(&["task", "defer", "shop-1"]);
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    for call in [
+        "create --title=Отчёт --type=task --priority=1 --description=зачем --silent",
+        "update shop-1 --append-notes записка --add-label web",
+        "comments add shop-1",
+        "dep add shop-1 shop-2 --type related",
+        "dep remove shop-2 shop-1",
+        "reopen shop-1",
+        "defer shop-1",
+    ] {
+        assert!(written.contains(call), "{call}: {written}");
+    }
+    let log = s.run(&["task", "show", "shop-1", "--log"]);
+    assert!(!log.status.success() && text(&log).contains("bd history"), "{}", text(&log));
+}
+
+#[test]
+fn start_help_follows_the_store_of_the_project() {
+    let s = Stand::new("prime-own");
+    let p = s.root.join("project/.beads");
+    fs::create_dir_all(&p).unwrap();
+    let help = || fs::read_to_string(p.join("PRIME.md")).unwrap();
+    let set = |value: &str| assert!(s.run(&["config", "set", "tasks.store", value]).status.success());
+    set("own");
+    assert!(help().contains("`bdvr task show <id>`") && !names_bd(&help()), "{}", help());
+    set("beads");
+    assert!(help().contains("`bd show <id>`"), "{}", help());
+    // Свою справку человека смена хранилища не трогает.
+    s.file("project/.beads/PRIME.md", "своя");
+    set("own");
+    assert_eq!(help(), "своя");
 }

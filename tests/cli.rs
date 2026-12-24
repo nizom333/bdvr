@@ -1158,6 +1158,8 @@ fn session_and_check_get_only_the_listed_variables() {
     assert!(settings.contains(r#""CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1""#), "{settings}");
     assert!(!settings.contains(r#""DOCKER_HOST""#) && !settings.contains(r#""CARGO_HOME""#), "{settings}");
 
+    // Проект на beads: иначе setup завёл бы своё хранилище.
+    fs::create_dir_all(s.root.join("project/.beads")).unwrap();
     let setup = text(&with(&["setup"]));
     let line = setup.lines().find(|l| l.contains("не получат переменных: ")).expect("что не дойдёт");
     for name in kept {
@@ -3107,6 +3109,16 @@ fn own_store_takes_an_epic_from_the_start_to_the_merge_without_bd() {
         assert!(!seen.is_empty() && seen.iter().all(|n| *n == number), "{who}: {numbers}{log}");
     }
     assert!(!s.root.join("bd-called").exists(), "{}", fs::read_to_string(s.root.join("bd-called")).unwrap());
+
+    // Ни правило сессии, ни постановка не называют bd; в настройках запуска (JSON) остаются запреты.
+    let calls = fs::read_to_string(s.root.join("calls")).unwrap();
+    assert!(calls.contains("bdvr task note <id> --file <file>"), "{calls}");
+    let bd = |l: &&str| !l.starts_with('{') && l.split(|c: char| !c.is_alphanumeric()).any(|w| w == "bd");
+    assert_eq!(calls.lines().filter(bd).collect::<Vec<_>>(), [""; 0]);
+    let handed =
+        fs::read_dir(&s.root).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("handed-"));
+    let briefs: Vec<String> = handed.map(|f| fs::read_to_string(f.path()).unwrap()).collect();
+    assert!(!briefs.is_empty() && briefs.iter().all(|b| b.lines().filter(bd).count() == 0), "{briefs:?}");
 }
 
 #[test]

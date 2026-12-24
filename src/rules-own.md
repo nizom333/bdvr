@@ -1,0 +1,1 @@
+Tasks: a defect in the code you wrote belongs to this task. Before creating one for something else you found, look for an open one (`bdvr task find <words>`) and add to it: `bdvr task edit <its id> --append-notes "…"`. One this epic can do without goes to the backlog: `bdvr task defer` right after `bdvr task new`. If open tasks need it first: `bdvr task link <their id> <its id>`.

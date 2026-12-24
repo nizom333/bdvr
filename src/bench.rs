@@ -21,6 +21,7 @@ use crate::proc::{self, Cmd};
 use crate::rules;
 use crate::settings::Checks;
 use crate::setup;
+use crate::tasks;
 
 /// Меньше запусков каждой задачи ничего не доказывают: разброс между ними больше разницы настроек.
 pub const RUNS: u32 = 3;
@@ -222,7 +223,7 @@ impl<'a> Bench<'a> {
             is: &is,
             prompt: &prompt,
             // Папки `.beads` там нет: настоящая база задач недостижима, даже если запрет обойдут.
-            rule: &rules::session(&place.0, None, cap, false),
+            rule: &rules::session(&place.0, None, cap, false, tasks::speaking()),
             model,
             effort,
             cap,

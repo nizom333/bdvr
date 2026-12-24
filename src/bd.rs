@@ -1,17 +1,20 @@
 //! Задачи через `bd`. Код и комментарии пишут сами сессии; очередь — ответы человека, метки
 //! сложности и закрытие задачи, чья работа влита.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::dolt::{self, Down};
 use crate::forest::{GROUP_PREFIX, Target};
-use crate::model::{Issue, URGENT_LABEL};
+use crate::model::{Issue, Status, URGENT_LABEL};
 use crate::proc::{self, Cmd};
 use crate::split;
+use crate::store::{Comment, Edit, Id, New};
 
 /// Метки комментариев: решение сессии, её вопрос и ответ на него.
 const DECISION: &str = "DECISION:";
@@ -50,13 +53,91 @@ pub fn question(project: &Path, issue: &str) -> Result<Option<String>> {
 
 /// Комментарии задачи от старых к новым.
 pub fn comments(project: &Path, issue: &str) -> Result<Vec<String>> {
+    Ok(thread(project, issue)?.into_iter().map(|c| c.text).collect())
+}
+
+/// Они же с автором и временем.
+pub fn thread(project: &Path, issue: &str) -> Result<Vec<Comment>> {
     #[derive(Deserialize)]
-    struct Comment {
+    struct Said {
         text: String,
+        #[serde(default)]
+        author: String,
+        #[serde(default)]
+        created_at: Timestamp,
     }
     let out = bd(project, &["--readonly", "comments", issue, "--json"])?;
-    let all: Option<Vec<Comment>> = serde_json::from_str(&out).context("bd comments: непонятный ответ")?;
-    Ok(all.into_iter().flatten().map(|c| c.text).collect())
+    let all: Option<Vec<Said>> = serde_json::from_str(&out).context("bd comments: непонятный ответ")?;
+    Ok(all.into_iter().flatten().map(|c| Comment { at: c.created_at, who: c.author, text: c.text }).collect())
+}
+
+/// Комментарии всех задач разом — для поиска по ним: имя и время поиску не нужны.
+pub fn all_comments(project: &Path) -> Result<HashMap<String, Vec<Comment>>> {
+    let mut all: HashMap<String, Vec<Comment>> = HashMap::new();
+    for row in select(project, "select issue_id, text from comments order by created_at, id")? {
+        let field = |name: &str| row.get(name).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let comment = Comment { at: Timestamp::UNIX_EPOCH, who: String::new(), text: field("text") };
+        all.entry(field("issue_id")).or_default().push(comment);
+    }
+    Ok(all)
+}
+
+/// Заводит задачу командой `bdvr task new` и возвращает её ID.
+pub fn new_task(project: &Path, new: &New) -> Result<String> {
+    let mut args = vec!["create".to_owned(), format!("--title={}", new.title)];
+    args.push(format!("--type={}", new.issue_type));
+    args.push(format!("--priority={}", new.priority));
+    match new.id {
+        Id::In(parent) => args.push(format!("--parent={parent}")),
+        Id::Any => {}
+        // Не `bd create --id`: занятый ID он молча перезаписывает.
+        Id::Named(_) => bail!("с beads слово для ID даёт только bdvr spec"),
+    }
+    let texts = [
+        ("description", new.description),
+        ("design", new.design),
+        ("acceptance", new.acceptance),
+        ("notes", new.notes),
+    ];
+    args.extend(texts.iter().filter(|(_, text)| !text.is_empty()).map(|(name, text)| format!("--{name}={text}")));
+    if !new.labels.is_empty() {
+        args.push(format!("--labels={}", new.labels.join(",")));
+    }
+    if !new.links.is_empty() {
+        // Сразу при заведении: идущая очередь не должна застать ждущую задачу свободной.
+        let on: Vec<&str> = new.links.iter().map(|(_, on)| *on).collect();
+        args.push(format!("--deps={}", on.join(",")));
+    }
+    args.push("--silent".to_owned());
+    let out = bd(project, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    Ok(proc::first_line(&out).context("bd create не назвал задачу")?.to_owned())
+}
+
+/// Меняет поля одной командой.
+pub fn edit(project: &Path, issue: &str, edit: &Edit) -> Result<()> {
+    let priority = edit.priority.map(|p| p.to_string());
+    let fields = [
+        ("--title", edit.title),
+        ("--type", edit.issue_type),
+        ("--description", edit.description),
+        ("--design", edit.design),
+        ("--acceptance", edit.acceptance),
+        ("--notes", edit.notes),
+        ("--append-notes", edit.append_notes),
+        ("--status", edit.status.map(Status::name)),
+        ("--priority", priority.as_deref()),
+        ("--parent", edit.parent),
+    ];
+    let mut args = vec!["update", issue];
+    args.extend(fields.iter().filter_map(|(flag, value)| value.map(|v| [*flag, v])).flatten());
+    args.extend(edit.add_labels.iter().flat_map(|l| ["--add-label", l]));
+    args.extend(edit.remove_labels.iter().flat_map(|l| ["--remove-label", l]));
+    bd(project, &args).map(drop)
+}
+
+/// Связь вида `kind`: `issue` — от `on`.
+pub fn link(project: &Path, issue: &str, kind: &str, on: &str) -> Result<()> {
+    bd(project, &["dep", "add", issue, on, "--type", kind]).map(drop)
 }
 
 pub(crate) fn unanswered<'a>(texts: impl Iterator<Item = &'a str>) -> Option<String> {

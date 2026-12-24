@@ -978,7 +978,7 @@ impl Real {
     fn heed(&mut self, how: &How) {
         let into = self.work.as_ref().map(|w| w.into.as_str());
         self.tests_later = how.tests_later(&self.target);
-        self.rule = rules::session(&self.claude.project, into, how.cap, self.tests_later);
+        self.rule = rules::session(&self.claude.project, into, how.cap, self.tests_later, how.store);
         self.claude.session = how.session.clone();
     }
 
@@ -1562,7 +1562,7 @@ impl Real {
     /// Что о задаче уже известно. Сама задача — тоже из `forest`: очередь, запуская её вслед за
     /// предыдущей, держит прочитанное до записки «Done in …».
     fn brief(&self, issue: &str, forest: &Forest) -> Result<String> {
-        let is = forest.get(issue).context("задачи нет в списке bd")?;
+        let is = forest.get(issue).context(bdvr::tasks::said("задачи нет в списке bd", "задачи нет в списке"))?;
         let comments = self.tasks.comments(issue)?;
         let copy = self.work.as_ref().filter(|w| w.dir(&is.id).exists());
         let left = copy.map(|w| w.left(&is.id)).transpose()?;

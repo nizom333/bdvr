@@ -55,7 +55,15 @@ fn counts_everything_a_session_gets_at_start() {
     assert!(r.ready(), "{:?}", r.findings);
     assert_eq!(
         kinds(&r),
-        [Kind::TrackerManual, Kind::NoVerify, Kind::RuleForAll, Kind::LongPrime, Kind::OldFolder, Kind::TooLong]
+        [
+            Kind::TrackerManual,
+            Kind::NoVerify,
+            Kind::RuleForAll,
+            Kind::Movable,
+            Kind::LongPrime,
+            Kind::OldFolder,
+            Kind::TooLong
+        ]
     );
     assert_eq!(r.findings[3].level, Level::Note, "до предела — к сведению");
 }

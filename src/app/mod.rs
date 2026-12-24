@@ -140,7 +140,8 @@ pub(crate) fn deferred_epic(forest: &Forest, top: &str) -> Option<String> {
         _ => return None,
     };
     let back = whose.as_deref().unwrap_or(top);
-    Some(format!("{top}: {} — очередь не возьмёт из него ничего. Вернуть: bd undefer {back}", words::hold(&h)))
+    let undefer = bdvr::tasks::said("bd undefer", "bdvr task undefer");
+    Some(format!("{top}: {} — очередь не возьмёт из него ничего. Вернуть: {undefer} {back}", words::hold(&h)))
 }
 
 /// Чужой текст для терминала: управляющие знаки могли бы стереть экран или подделать вывод.

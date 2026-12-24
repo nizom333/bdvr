@@ -373,7 +373,7 @@ impl Eyes {
             answer => answer?,
         };
         let begun = !(queue.jobs.is_empty() && queue.parked.is_empty() && queue.done.is_empty());
-        ensure!(!issues.is_empty() || !(begun || queue.target != Target::Project), words::NO_TASKS);
+        ensure!(!issues.is_empty() || !(begun || queue.target != Target::Project), words::no_tasks());
         let mut eyes = Self {
             forest: Forest::new(issues),
             tasks_at: now,
@@ -459,7 +459,7 @@ impl Eyes {
         // С `--all` в списке и закрытые: непустой проект пустым не становится.
         let known = self.forest.issues().next().is_some();
         let answer = answer.and_then(|all| {
-            ensure!(!all.is_empty() || !known, words::NO_TASKS);
+            ensure!(!all.is_empty() || !known, words::no_tasks());
             Ok(all)
         });
         // Об остановленном сервере уже сказал `revive`, и повторять нечего.

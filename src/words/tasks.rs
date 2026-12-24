@@ -1,5 +1,6 @@
 use crate::spans::Phase;
 use crate::summary::Typical;
+use crate::tasks::said;
 use jiff::SignedDuration;
 use jiff::tz::TimeZone;
 use std::path::Path;
@@ -31,7 +32,7 @@ pub fn hold(hold: &Hold) -> String {
         Hold::ParentWaits(p, b) => format!("{p} ждёт {b}"),
         Hold::Human => "её делает человек".into(),
         Hold::Container => "очередь берёт задачи внутри".into(),
-        Hold::Status => "статус в bd не «open»".into(),
+        Hold::Status => said("статус в bd не «open»", "статус не «open»").into(),
         Hold::SharedFile(other, path) => format!("ждёт {other}: общий файл {path}"),
     }
 }
@@ -41,15 +42,29 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
     use check::Kind::*;
     match kind {
         NoCriteria => (NO_CRITERIA, "допишите строки «- [ ]» в описание: что видно, когда задача готова"),
-        Cycle => ("зависимости по кругу", "уберите одну из них: bd dep remove <задача> <блокер>"),
-        NoComplexity => ("нет метки complexity:*", "bd label add <задача> complexity:simple, medium или hard"),
+        Cycle => (
+            "зависимости по кругу",
+            said(
+                "уберите одну из них: bd dep remove <задача> <блокер>",
+                "уберите одну из них: bdvr task link <задача> <блокер> --remove",
+            ),
+        ),
+        NoComplexity => (
+            "нет метки complexity:*",
+            said(
+                "bd label add <задача> complexity:simple, medium или hard",
+                "bdvr task edit <задача> --add-label complexity:simple, medium или hard",
+            ),
+        ),
         TooManyCriteria => (
             "больше шести критериев приёмки, у complexity:hard — больше трёх",
             "разделите задачу: она велика для одной сессии. Показать деление: bdvr split <задача> --dry-run",
         ),
         NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
         NoFile => ("файла из «Where to look» нет в проекте", "поправьте путь; новый файл пишите `new:путь`"),
-        NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
+        NoEpic => {
+            ("задачи вне эпика", said("bd update <задача> --parent <эпик>", "bdvr task edit <задача> --parent <эпик>"))
+        }
         TooFine => ("спека разрезана слишком мелко", "склейте задачи или объясните, почему они раздельны"),
         Repeated => ("в одном файле три бага и больше", REPEATED),
     }
@@ -89,7 +104,8 @@ pub const MERGE_LOOP: &str = "задачи ждут друг друга чере
 /// Сбой до записи текста: главная не тронута, но часть влитых уже может быть отложена.
 pub fn merge_not_begun(others: &[String]) -> String {
     let others = others.join(" ");
-    format!("объединение не начато. Повторите команду или верните задачи в очередь: bd undefer {others}")
+    let undefer = said("bd undefer", "bdvr task undefer");
+    format!("объединение не начато. Повторите команду или верните задачи в очередь: {undefer} {others}")
 }
 
 pub const MERGE_HALF: &str = "объединение не доделано: задачи отложены, чтобы очередь их не взяла, — повторите команду";
@@ -173,9 +189,10 @@ pub fn split_half(id: &str) -> String {
 }
 
 pub fn split_changed(id: &str, mark: &str) -> String {
+    let edit = said("bd update", "bdvr task edit");
     format!(
         "{id}: описание, критерии или сложность изменены после начала деления. Верните прежние и повторите \
-         команду или уберите лишние части и метку: bd update {id} --remove-label {mark} --status open"
+         команду или уберите лишние части и метку: {edit} {id} --remove-label {mark} --status open"
     )
 }
 
@@ -373,29 +390,33 @@ pub fn run_group(name: &str, ids: &[&str]) -> String {
 pub fn run_stuck(s: &Stuck, target: &Target, again: &[String]) -> String {
     const SHOWN: usize = 5;
     let id = &s.id;
+    let (show, close) = (said("bd show", "bdvr task show"), said("bd close", "bdvr task close"));
+    let (undefer, edit) = (said("bd undefer", "bdvr task undefer"), said("bd update", "bdvr task edit"));
     let (why, mut moves) = match &s.why {
         StuckWhy::Outside => ("не входит в запуск".to_owned(), None),
-        StuckWhy::Missing => ("такой задачи в bd нет".to_owned(), Some(format!("bd show {id}"))),
+        StuckWhy::Missing => {
+            (said("такой задачи в bd нет", "такой задачи нет").to_owned(), Some(format!("{show} {id}")))
+        }
         StuckWhy::Subtasks(epic) => (
             "задача с подзадачами, этот запуск её не берёт".to_owned(),
             Some(match epic {
-                Some(epic) => format!("bdvr run --epic {epic} (bd close {id} — только если её работа сделана)"),
-                None => format!("bd close {id}, только если её работа сделана"),
+                Some(epic) => format!("bdvr run --epic {epic} ({close} {id} — только если её работа сделана)"),
+                None => format!("{close} {id}, только если её работа сделана"),
             }),
         ),
         StuckWhy::Held(held) => match held {
-            Hold::Deferred(top) => (hold(held), Some(format!("bd undefer {}", top.as_ref().unwrap_or(id)))),
+            Hold::Deferred(top) => (hold(held), Some(format!("{undefer} {}", top.as_ref().unwrap_or(id)))),
             Hold::Merging(keep, others) => {
                 ("слияние не закончено".to_owned(), Some(format!("bdvr merge {keep} {}", others.join(" "))))
             }
             Hold::Splitting(id) => ("деление не закончено".to_owned(), Some(format!("bdvr split {id}"))),
             Hold::Working => (
                 "в работе, а сданной работы нет".to_owned(),
-                Some(format!("bd update {id} --status open (если над ней никто не работает)")),
+                Some(format!("{edit} {id} --status open (если над ней никто не работает)")),
             ),
-            Hold::Human => (hold(held), Some(format!("сделайте сами и bd close {id}"))),
-            Hold::Container => ("внутри всё закрыто, а сама открыта".to_owned(), Some(format!("bd close {id}"))),
-            _ => (hold(held), Some(format!("bd update {id} --status open"))),
+            Hold::Human => (hold(held), Some(format!("сделайте сами и {close} {id}"))),
+            Hold::Container => ("внутри всё закрыто, а сама открыта".to_owned(), Some(format!("{close} {id}"))),
+            _ => (hold(held), Some(format!("{edit} {id} --status open"))),
         },
     };
     let mut why = why;
@@ -408,7 +429,7 @@ pub fn run_stuck(s: &Stuck, target: &Target, again: &[String]) -> String {
             Target::Epic(epic) if s.awaited => {
                 Some(format!("сделайте отдельно, не перенося в {epic} ({epic} ждёт эту задачу): bdvr run {id}"))
             }
-            Target::Epic(epic) => Some(format!("bd update {id} --parent {epic}")),
+            Target::Epic(epic) => Some(format!("{edit} {id} --parent {epic}")),
             Target::Project => None,
         };
         if s.why != StuckWhy::Outside {
@@ -486,7 +507,9 @@ pub const DO_IT: &str = "сделайте сами и закройте";
 
 pub const DROPPED: &str = "убрана из очереди";
 
-pub const NOT_OPEN: &str = "очередь её не берёт: статус в bd не «open»";
+pub fn not_open() -> &'static str {
+    said("очередь её не берёт: статус в bd не «open»", "очередь её не берёт: статус не «open»")
+}
 
 /// Вывод `bdvr list`: те же разделы и слова, что на экране; отложенные — только по просьбе.
 pub fn listing(lines: &[Line], deferred: bool) -> String {
@@ -880,9 +903,10 @@ pub fn bug_held(id: &str, why: &Hold) -> String {
 /// Задача в работе вне очереди. Когда очередь её возьмёт, не обещаем: работу прежней очереди она
 /// подхватит сама, а работу человека — нет.
 pub fn bug_working(id: &str) -> String {
+    let edit = said("bd update", "bdvr task edit");
     format!(
         "{id} в работе вне очереди: пока это так, она его не возьмёт; \
-         если над ним никто не работает, вернуть: bd update {id} --status open"
+         если над ним никто не работает, вернуть: {edit} {id} --status open"
     )
 }
 
@@ -890,7 +914,7 @@ pub fn bug_working(id: &str) -> String {
 /// для вошедшего — что мешает его взять.
 pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, Option<Option<String>>, bool)>) -> String {
     if deferred {
-        return format!("{id} отложен: вернуть — bd undefer {id}");
+        return format!("{id} отложен: вернуть — {} {id}", said("bd undefer", "bdvr task undefer"));
     }
     match queue {
         None => format!("очереди нет; запустить: bdvr run {id}"),
@@ -901,7 +925,7 @@ pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, Option<Optio
         Some((target, None, _)) => {
             let how = match target {
                 Target::Group(name) => format!("bdvr group add {name} {id}"),
-                Target::Epic(epic) => format!("bd update {id} --parent {epic}"),
+                Target::Epic(epic) => format!("{} {id} --parent {epic}", said("bd update", "bdvr task edit")),
                 Target::Project => format!("bdvr retry {id}"),
             };
             format!("{id} не входит в цель очереди; добавить его: {how}")
@@ -1099,6 +1123,19 @@ pub const TASK_NONE: &str = "задач нет";
 pub const TASK_NOT_FOUND: &str = "ничего не найдено";
 pub const TASK_NO_WORDS: &str = "нечего искать: в запросе нет ни букв, ни цифр";
 
+/// Начало ID нового хранилища — имя папки проекта, насколько оно годится.
+pub fn id_prefix(project: &Path) -> String {
+    let name = project.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let kept: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect();
+    let kept = kept.trim_start_matches(['-', '_', '.']);
+    if kept.is_empty() { "task".to_owned() } else { kept.to_owned() }
+}
+
+pub fn store_made(prefix: &str) -> String {
+    format!("задачи — в своём хранилище bdvr, ID начинаются с «{prefix}-»; выбор записан в настройки проекта")
+}
+
+pub const TASK_NO_LOG: &str = "журнал изменений есть только у своего хранилища: в beads это bd history <ID>";
 pub const TASK_OK: &str = "ok";
 pub const TASK_EMPTY_TEXT: &str = "пустой текст. Ничего не записано";
 pub const STORE_LOCKED: &str = "tasks.store не сменить: очередь уже начата с нынешним хранилищем. Сначала доведите её до конца или забудьте: bdvr stop";

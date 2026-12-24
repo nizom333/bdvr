@@ -1,8 +1,10 @@
 //! Задачи проекта: одна дверь к двум хранилищам. Что за ней, решает `tasks.store`: `bd` или своё (`store`).
 //! Идущая очередь помнит, с чем начата, и все команды идут туда же, куда она.
 
+use std::collections::HashMap;
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -12,8 +14,25 @@ use crate::forest::{GROUP_PREFIX, Target};
 use crate::how::{self, How};
 use crate::model::{Issue, Status, URGENT_LABEL};
 use crate::settings::{self, Layer};
-use crate::store::{Edit, Id, Keep, New, Store};
+use crate::store::{Comment, Edit, Id, Keep, New, Store};
 use crate::{bd, config, places, split, words, work};
+
+/// Задачи своего ли хранилища ведёт этот процесс: от этого зависят команды в подсказках и текстах
+/// сессиям. Ставит только программа, когда узнала проект; в тестах библиотеки он всегда beads.
+static OWN: AtomicBool = AtomicBool::new(false);
+
+pub fn speak(kind: Kind) {
+    OWN.store(kind == Kind::Own, Ordering::Relaxed);
+}
+
+pub fn speaking() -> Kind {
+    if OWN.load(Ordering::Relaxed) { Kind::Own } else { Kind::Beads }
+}
+
+/// Команда или оборот о том хранилище, что сейчас: `beads` или `own`.
+pub fn said(beads: &'static str, own: &'static str) -> &'static str {
+    if speaking() == Kind::Own { own } else { beads }
+}
 
 /// Настройка, которая решает, где задачи.
 pub const KEY: &str = "tasks.store";
@@ -121,6 +140,51 @@ impl Door {
         match self.own()? {
             Some(store) => store.question(issue),
             None => bd::question(&self.project, issue),
+        }
+    }
+
+    /// Комментарии с автором и временем.
+    pub fn thread(&self, issue: &str) -> Result<Vec<Comment>> {
+        match self.own()? {
+            Some(store) => store.comments(issue),
+            None => bd::thread(&self.project, issue),
+        }
+    }
+
+    pub fn all_comments(&self) -> Result<HashMap<String, Vec<Comment>>> {
+        match self.own()? {
+            Some(store) => store.all_comments(),
+            None => bd::all_comments(&self.project),
+        }
+    }
+
+    /// Заводит задачу с полями `bdvr task new`.
+    pub fn create(&self, new: &New) -> Result<String> {
+        match self.own()? {
+            Some(store) => store.add(new),
+            None => bd::new_task(&self.project, new),
+        }
+    }
+
+    pub fn edit(&self, issue: &str, edit: &Edit) -> Result<()> {
+        match self.own()? {
+            Some(store) => store.edit(issue, edit),
+            None => bd::edit(&self.project, issue, edit),
+        }
+    }
+
+    pub fn link(&self, issue: &str, kind: &str, on: &str) -> Result<()> {
+        match self.own()? {
+            Some(store) => store.link(issue, kind, on),
+            None => bd::link(&self.project, issue, kind, on),
+        }
+    }
+
+    pub fn unlink(&self, issue: &str, kind: &str, on: &str) -> Result<()> {
+        match self.own()? {
+            Some(store) => store.unlink(issue, kind, on),
+            // bd снимает связь, какого бы вида она ни была: вид между двумя задачами один.
+            None => bd::unblock(&self.project, issue, on),
         }
     }
 

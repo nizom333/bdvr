@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::arch::Item;
 use crate::dolt::Lost;
+use crate::tasks::said;
 use crate::tidy::{Defect, Kind, Spot};
 
 use super::*;
@@ -66,7 +67,8 @@ pub const TIDY_NONE: &str = "модель посмотрела найденно�
 /// Чем кончилась уборка.
 pub fn tidied(ids: &[String]) -> String {
     format!(
-        "задачи отложены. Вернуть нужные: bd undefer {}. Затем bdvr run --group {}",
+        "задачи отложены. Вернуть нужные: {} {}. Затем bdvr run --group {}",
+        said("bd undefer", "bdvr task undefer"),
         ids.join(" "),
         crate::tidy::GROUP
     )
@@ -92,7 +94,12 @@ pub fn arch_cost() -> String {
 
 pub const ARCH_NONE: &str = "проверка архитектуры ничего не предложила";
 
-pub const ARCH_HOW: &str = "Взять пункт в спецификацию: bdvr arch --take <номер>. Пока не взят, в beads он не записан";
+pub fn arch_how() -> &'static str {
+    said(
+        "Взять пункт в спецификацию: bdvr arch --take <номер>. Пока не взят, в beads он не записан",
+        "Взять пункт в спецификацию: bdvr arch --take <номер>. Пока не взят, в задачи он не записан",
+    )
+}
 
 pub const ARCH_DUE: &str =
     "пора проверить архитектуру: bdvr arch (платная сессия; цена без запуска: bdvr arch --dry-run)";
@@ -122,7 +129,8 @@ pub fn arch_epic(item: &Item) -> String {
 
 /// Ответ на `bdvr arch --take`.
 pub fn arch_taken(id: &str) -> String {
-    format!("заведён отложенный эпик {id}. Дальше: bd undefer {id}, затем /bdvr-tickets {id} разложит его на задачи")
+    let undefer = said("bd undefer", "bdvr task undefer");
+    format!("заведён отложенный эпик {id}. Дальше: {undefer} {id}, затем /bdvr-tickets {id} разложит его на задачи")
 }
 
 /// Ответ на `bdvr arch --every`.

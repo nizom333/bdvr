@@ -5,17 +5,28 @@
 
 use std::path::Path;
 
+use crate::tasks::Kind;
+
 /// Правило сессий очереди проекта `project`. `into` — общая ветка; `None` — ветки нет.
 /// `cap` — потолок цены задачи в долларах: один на очередь, поэтому начало запроса у её сессий общее.
+/// `store` — где задачи: от этого зависят названные команды.
 /// `tests_later` — тесты пишутся, но не запускаются; без общей ветки прогона в конце нет, и там оно не действует.
-pub fn session(project: &Path, into: Option<&str>, cap: u32, tests_later: bool) -> String {
+pub fn session(project: &Path, into: Option<&str>, cap: u32, tests_later: bool, store: Kind) -> String {
     let tests = if tests_later { include_str!("rules-tests-later.md") } else { include_str!("rules-tests.md") };
     let branch = match into {
         Some(into) => include_str!("rules-branch.md").replace("{tests}", tests.trim()).replace("{into}", into),
         None => include_str!("rules-alone.md").to_owned(),
     };
+    let own = store == Kind::Own;
+    let pick = |beads: &'static str, ours: &'static str| if own { ours } else { beads };
+    let backlog = pick(include_str!("rules-beads.md"), include_str!("rules-own.md"));
     include_str!("rules.md")
         .replace("{branch}", branch.trim())
+        .replace("{tasks}", backlog.trim())
+        .replace("{a_task}", pick("a beads task", "a task"))
+        .replace("{tool}", pick("bd, ", ""))
+        .replace("{note}", pick("bd comments add <id> -f <file>", "bdvr task note <id> --file <file>"))
+        .replace("{read}", pick("bd comments", "bdvr task show --comments"))
         .replace("{cap}", &cap.to_string())
         .replace("{project}", &quote(project))
         .trim()
@@ -55,7 +66,7 @@ mod tests {
     fn rule_has_no_gaps_and_no_task() {
         for (into, later) in [(Some("shop-pay-integration"), false), (Some("shop-pay-integration"), true), (None, true)]
         {
-            let rule = session(Path::new("/p/it's"), into, 40, later);
+            let rule = session(Path::new("/p/it's"), into, 40, later, Kind::Beads);
             assert!(!rule.contains('{') && !rule.contains('}'), "не всё подставлено: {rule}");
             assert!(!rule.contains("BEADS_DIR"), "переменную задают настройки запуска: {rule}");
             assert!(rule.contains("up to $40 "), "{rule}");
@@ -64,7 +75,7 @@ mod tests {
 
     #[test]
     fn tests_wait_for_the_end_only_where_there_is_an_end() {
-        let rule = |into, later| session(Path::new("/p"), into, 40, later);
+        let rule = |into, later| session(Path::new("/p"), into, 40, later, Kind::Beads);
         let (now, later) = (rule(Some("e-integration"), false), rule(Some("e-integration"), true));
         assert!(now.contains("run the test files that cover the code you changed"), "{now}");
         assert!(!later.contains("run the test files that cover"), "{later}");
@@ -78,6 +89,21 @@ mod tests {
         }
         assert!(later.contains("git diff e-integration...HEAD"), "{later}");
         assert_eq!(rule(None, true), rule(None, false), "без общей ветки прогона в конце нет");
+    }
+
+    #[test]
+    fn a_rule_names_the_commands_of_its_store() {
+        for into in [Some("e-integration"), None] {
+            let rule = |store| session(Path::new("/p"), into, 40, false, store);
+            let (beads, own) = (rule(Kind::Beads), rule(Kind::Own));
+            assert!(beads.contains("`bd comments add <id> -f <file>`") && beads.contains("bd defer"), "{beads}");
+            assert!(!own.split(|c: char| !c.is_alphanumeric()).any(|w| w == "bd"), "{own}");
+            for command in ["bdvr task note <id> --file", "bdvr task find", "bdvr task defer", "bdvr task link"] {
+                assert!(own.contains(command), "{command}: {own}");
+            }
+            assert!(!own.to_lowercase().contains("beads"), "{own}");
+            assert!(own.len() <= beads.len(), "{} > {}", own.len(), beads.len());
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::light::has_command;
 use crate::work::INERT;
-use crate::{dotdir, settings, words};
+use crate::{dotdir, settings, tasks, words};
 
 /// Больше строк в начале контекста — инструкции выполняются хуже и стоят дороже: так в
 /// документации Claude Code.
@@ -72,6 +72,25 @@ const PRIME_TEXT: &str = "Tasks live in beads: `bd show <id>`, `bdvr list`, `bd 
     Do not use `bd edit`: it opens an editor. In a session started by the bdvr queue its rule decides how to finish: \
     the queue closes the task, not the session.\n";
 
+/// Та же справка для своего хранилища.
+const PRIME_OWN: &str = "Tasks live in bdvr: `bdvr task show <id>`, `bdvr task list`, `bdvr task find <words>`, \
+    `bdvr task new \"<title>\" --description <text>`, `bdvr task note <id> --file <file>`, `bdvr task close <id>`. \
+    In a session started by the bdvr queue its rule decides how to finish: the queue closes the task, \
+    not the session.\n";
+
+/// Справка о хранилище, что сейчас.
+fn prime_text() -> &'static str {
+    tasks::said(PRIME_TEXT, PRIME_OWN)
+}
+
+/// Наша ли это справка и о другом ли хранилище или прежняя: такую пора заменить.
+fn outdated_prime(file: &Path) -> bool {
+    // До bdvr-mq0 справка советовала `bd ready`.
+    let was = PRIME_TEXT.replace("bdvr list", "bd ready");
+    let ours = |text: String| text != prime_text() && [PRIME_TEXT, PRIME_OWN, &was].contains(&text.as_str());
+    fs::read_to_string(file).is_ok_and(ours)
+}
+
 /// Слова, которыми инструкцию «усиливают».
 const SHOUTS: [&str; 5] = ["IMPORTANT", "MUST", "NEVER", "ALWAYS", "CRITICAL"];
 
@@ -122,6 +141,8 @@ pub enum Kind {
     NoBase,
     /// Справка `bd prime` не сокращена.
     LongPrime,
+    /// Задачи в beads, и их можно перенести к себе.
+    Movable,
     /// Папки, которые создают инструменты проекта, не закрыты `.gitignore`.
     Litter,
     Drafts,
@@ -178,7 +199,7 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
         // Anthropic от 16.12.2026. Без скилла verify сессии нечем проверить работу запуском.
         Kind::TrackerManual | Kind::LongLine | Kind::Shout | Kind::NoVerify => Level::Fix,
         // Без основной ветки очередь работает, а готовую спецификацию вливает человек.
-        Kind::NoBase | Kind::LongPrime => Level::Note,
+        Kind::NoBase | Kind::LongPrime | Kind::Movable => Level::Note,
         // Прежнее имя работает, а из двух копий действует одна: это не ошибка.
         Kind::OldFolder | Kind::BothFolders => Level::Note,
         // Скилл самой очереди проверяется при её запуске, и своей команде он не нужен.
@@ -219,15 +240,32 @@ pub fn check(project: &Path) -> Report {
     r.lines = r.loaded.iter().map(|l| l.lines).sum();
     r.chars = r.loaded.iter().map(|l| l.chars).sum();
 
-    if !project.join(".beads").is_dir() {
+    let own = tasks::speaking() == tasks::Kind::Own;
+    let beads = project.join(".beads").is_dir();
+    if !beads && !own {
         r.findings.push(found(Kind::NoTasks, 1.0, "нет задач: в проекте нет .beads".into(), "bd init"));
     }
-    if project.join(".beads").is_dir() && !project.join(PRIME).is_file() {
+    if beads && !own {
+        r.findings.push(found(
+            Kind::Movable,
+            1.0,
+            "задачи в beads; их можно перенести в своё хранилище bdvr".into(),
+            "по желанию: bdvr task import, затем bdvr config set tasks.store own",
+        ));
+    }
+    if beads && !project.join(PRIME).is_file() {
         r.findings.push(found(
             Kind::LongPrime,
             1.0,
             "справка beads в начале сессии — около 6 тысяч знаков, и она велит закрывать задачу самой".into(),
             "bdvr setup --apply положит короткую в .beads/PRIME.md: bd отдаёт её вместо своей",
+        ));
+    } else if beads && outdated_prime(&project.join(PRIME)) {
+        r.findings.push(found(
+            Kind::LongPrime,
+            1.0,
+            "справка в .beads/PRIME.md называет не те команды".into(),
+            "bdvr setup --apply заменит её",
         ));
     }
     let gated = present(project, CHECK).iter().any(|f| committed(project, f));
@@ -425,7 +463,8 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
 /// Чего не хватает на компьютере, чтобы очередь работала.
 pub fn environment() -> Vec<Finding> {
     let mut out = Vec::new();
-    for program in ["bd", "claude"] {
+    let bd = (tasks::speaking() == tasks::Kind::Beads).then_some("bd");
+    for program in bd.into_iter().chain(["claude"]) {
         if !on_path(program) {
             out.push(found(
                 Kind::NoProgram,
@@ -662,13 +701,10 @@ pub fn runnable(project: &Path) {
 pub fn prime(project: &Path) -> io::Result<()> {
     let project = project.canonicalize()?;
     let file = project.join(PRIME);
-    // До bdvr-mq0 справка советовала `bd ready`.
-    let was = PRIME_TEXT.replace("bdvr list", "bd ready");
-    let ours = || fs::read_to_string(&file).is_ok_and(|text| text == was);
-    if !project.join(".beads").is_dir() || !plain(&file) || file.symlink_metadata().is_ok() && !ours() {
+    if !project.join(".beads").is_dir() || !plain(&file) || file.symlink_metadata().is_ok() && !outdated_prime(&file) {
         return Ok(());
     }
-    fs::write(file, PRIME_TEXT)
+    fs::write(file, prime_text())
 }
 
 /// Черновики из обеих папок: папка и файл, новые первыми.

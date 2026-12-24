@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::clean::vanished;
 use crate::proc::alive;
-use crate::words;
+use crate::{tasks, words};
 
 /// Чем поднять остановленный сервер. Данных команда не меняет.
 pub const RAISE: &str = "bd dolt start";
@@ -49,6 +49,10 @@ const GRACE: Duration = Duration::from_secs(5);
 /// Номер процесса берётся из файла копии, а доверия ему нет: трогаем только `dolt sql-server`
 /// с рабочей папкой внутри копии. Сервер основной базы и чужие под это не подходят.
 pub fn stop(copy: &Path, project: &Path, say: &dyn Fn(&str)) {
+    // Со своим хранилищем серверов у проекта нет, и искать их незачем.
+    if tasks::speaking() == tasks::Kind::Own {
+        return;
+    }
     let Ok(text) = fs::read_to_string(copy.join(".beads/dolt-server.pid")) else { return };
     let Ok(pid) = text.trim().parse::<u32>() else { return };
     let (Ok(root), Ok(project)) = (copy.canonicalize(), project.canonicalize()) else { return };

@@ -767,6 +767,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let root = home.join(".config/bdvr");
     // Только командам, которым нужны задачи: за дверью — вызов git и чтение доски.
     let tasks = || Door::of(&home, &project);
+    // Подсказки и тексты сессиям называют команды того хранилища, что выбрано в проекте.
+    bdvr::tasks::speak(tasks().map(|door| door.kind()).unwrap_or_default());
     // Сессия зовёт команды и из рабочей копии задачи, а beads читают из основной папки.
     let main_tasks = || Ok::<_, anyhow::Error>(tasks()?.at(&work::main_folder(&project)));
     match cli.command.unwrap_or(Command::Ui) {

@@ -343,6 +343,10 @@ impl App {
         }
         let path = if shared { config::project(&self.project)? } else { config::person(home) };
         config::save(&path, entry, value.clone(), !shared)?;
+        if key == tasks::KEY {
+            tasks::speak(tasks::Door::of(home, &self.project)?.kind());
+            bdvr::setup::prime(&self.project)?;
+        }
         let (files, skipped) = config::layers(home, &self.project);
         let said = prefs::saved(entry, value.as_ref(), shared, &files);
         let mut s = see(&self.shot);

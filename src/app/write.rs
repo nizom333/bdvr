@@ -1,4 +1,4 @@
-//! Запись задач своего хранилища: `bdvr task new`, `edit`, `note`, `link`, `close`, `reopen`, `defer`,
+//! Запись задач: `bdvr task new`, `edit`, `note`, `link`, `close`, `reopen`, `defer`,
 //! `undefer`. Всё, что можно отклонить, отклоняется до первой записи, а повтор команды ничего не добавляет.
 
 use std::io::{self, IsTerminal as _};
@@ -7,13 +7,14 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail, ensure};
 use bdvr::forest::Forest;
 use bdvr::model::{Issue, Status};
-use bdvr::store::{Edit, Id, New, Store};
+use bdvr::store::{Edit, Id, New};
+use bdvr::tasks::Door;
 use bdvr::{bug, task, words};
 
 use crate::{TaskOp, Texts};
 
 /// Выполняет команду записи и возвращает строку ответа.
-pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Result<String> {
+pub(crate) fn write(door: &Door, who: &str, forest: &Forest, op: TaskOp) -> Result<String> {
     let id = |id: &str| task::resolve(forest, id).map(str::to_owned);
     let ids = |all: &[String]| all.iter().map(|x| id(x)).collect::<Result<Vec<_>>>();
     let get = |issue: &str| forest.get(issue).context("задача пропала");
@@ -48,7 +49,7 @@ pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Re
             };
             match forest.issues().find(|x| repeats(x, &new)) {
                 Some(same) => Ok(same.id.clone()),
-                None => store.add(&new),
+                None => door.create(&new),
             }
         }
         TaskOp::Edit {
@@ -111,7 +112,7 @@ pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Re
                 remove_labels: &remove_labels,
                 parent: parent.as_deref(),
             };
-            store.edit(&issue, &edit)?;
+            door.edit(&issue, &edit)?;
             Ok(words::TASK_OK.to_owned())
         }
         TaskOp::Note { issue, text: said, file } => {
@@ -122,18 +123,18 @@ pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Re
                 None => bail!(words::TASK_EMPTY_TEXT),
             };
             clear(&[("комментарий", &said)])?;
-            let last = store.comments(&issue)?.pop();
+            let last = door.thread(&issue)?.pop();
             if !last.is_some_and(|c| c.who == who && c.text == said) {
-                store.comment(&issue, &said)?;
+                door.comment(&issue, &said)?;
             }
             Ok(words::TASK_OK.to_owned())
         }
         TaskOp::Link { issue, on, kind, remove } => {
             let (issue, on) = (id(&issue)?, id(&on)?);
             if remove {
-                store.unlink(&issue, &kind, &on)?
+                door.unlink(&issue, &kind, &on)?
             } else {
-                store.link(&issue, &kind, &on)?
+                door.link(&issue, &kind, &on)?
             }
             Ok(words::TASK_OK.to_owned())
         }
@@ -141,17 +142,17 @@ pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Re
             let issues = ids(&issues)?;
             if let Some(of) = duplicate_of {
                 ensure!(issues.len() == 1, words::TASK_ONE_DUPLICATE);
-                store.duplicate(&issues[0], &id(&of)?)?;
+                door.duplicate(&issues[0], &id(&of)?)?;
             } else {
                 for issue in issues {
-                    store.close(&issue)?;
+                    door.close(&issue)?;
                 }
             }
             Ok(words::TASK_OK.to_owned())
         }
         TaskOp::Reopen { issues } => {
             for issue in ids(&issues)? {
-                store.reopen(&issue)?;
+                door.reopen(&issue)?;
             }
             Ok(words::TASK_OK.to_owned())
         }
@@ -161,14 +162,14 @@ pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Re
                 ensure!(!get(issue)?.closed(), words::task_closed_defer(issue));
             }
             for issue in issues {
-                store.edit(&issue, &Edit { status: Some(Status::Deferred), ..Edit::default() })?;
+                door.defer(&issue)?;
             }
             Ok(words::TASK_OK.to_owned())
         }
         TaskOp::Undefer { issues } => {
             for issue in ids(&issues)? {
                 if get(&issue)?.status == Status::Deferred {
-                    store.edit(&issue, &Edit { status: Some(Status::Open), ..Edit::default() })?;
+                    door.undefer(&issue)?;
                 }
             }
             Ok(words::TASK_OK.to_owned())

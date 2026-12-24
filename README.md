@@ -11,14 +11,14 @@ bdvr next --epic shop-pay              # порядок задач: что го�
 bdvr run --epic shop-pay --dry-run     # команда первой сессии, без запуска
 bdvr run --epic shop-pay --parallel 2  # вести очередь; с --detach — в фоне
 bdvr run 12 13                         # только эти задачи: группа run-<первая>, дальше как --group
-bdvr task show 12                      # задача своего хранилища: суть, критерии, связи, комментарии; --comments, --log, --json
-bdvr task list --ready                 # строка на задачу своего хранилища; --epic, --label, --status
+bdvr task show 12                      # задача: суть, критерии, связи, комментарии; --comments, --log, --json
+bdvr task list --ready                 # строка на задачу выбранного хранилища (beads или своего); --epic, --label, --status
 bdvr task find оплата                  # поиск по названию, тексту и комментариям
 bdvr task import --dry-run               # перенести задачи из beads в своё хранилище со сверкой; --force
 bdvr task backup                         # копии своего хранилища: дата, размер, число задач
 bdvr task restore day-2026-12-24         # вернуть базу из проверенной копии; прежняя остаётся
 bdvr task export tasks.jsonl             # по строке JSON на задачу; назад — bdvr task import --from
-bdvr task new "Оплата" --parent 4      # записать в своё хранилище; ещё edit, note, link, close, reopen, defer, undefer
+bdvr task new "Оплата" --parent 4      # записать задачу; ещё edit, note, link, close, reopen, defer, undefer
 bdvr status                            # что идёт, что ждёт вас, сколько лимита потрачено
 bdvr status --all                      # все проекты с очередью: кто идёт, стоит или ждёт вас
 bdvr list                              # незакрытые задачи по разделам экрана; --deferred — и отложенные
@@ -50,7 +50,7 @@ bdvr bug "Оплата падает" --log app.log  # баг одной кома
 bdvr spec "Оплата" --name pay          # спека-эпик с ID <префикс>-pay; занятый ID не перезапишет
 bdvr accept add 12 --what "…" < a.sh   # приёмочная проверка: сохраняется, только если до кода падает с кодом 1
 bdvr accept list 12                    # проверки задачи; bdvr accept run 12 — запустить, rm — убрать
-bdvr setup                             # готов ли проект: что сессия получает на старте, есть ли проверка слияния,
+bdvr setup                             # готов ли проект (без .beads заводит хранилище задач): что сессия получает на старте, есть ли проверка слияния,
                                        # закрыты ли .gitignore папки инструментов (__pycache__, node_modules, target)
 bdvr setup --apply                     # одна сессия изучает проект и правит его инструкции; не коммитит
 bdvr setup --accept                    # перенести в .claude правила и скиллы, которые она оставила в .bdvr/setup
@@ -66,7 +66,8 @@ bdvr setup --skills                    # поставить в .claude/skills п
 
 Код выхода `run` и `resume`: 0 — всё сделано, 3 — очередь ждёт вас, 1 — ошибка.
 
-Нужны `bd`, `claude`, `git` и папка проекта, которой Claude Code доверяет.
+Нужны `claude`, `git` и папка проекта, которой Claude Code доверяет; `bd` — только если задачи в beads.
+Проекту без `.beads` `bdvr setup` заводит своё хранилище задач.
 
 ## Где что описано
 

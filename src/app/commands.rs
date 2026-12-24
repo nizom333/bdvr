@@ -198,11 +198,17 @@ pub(crate) fn config_cmd(
         Some(ConfigOp::Set { key, value, in_project }) => {
             let entry = found(&key)?;
             save(entry, Some(entry.parse(&value).map_err(|why| anyhow!(why))?), in_project)?;
+            if key == tasks::KEY {
+                reword(home, project)?;
+            }
             Some(entry)
         }
         Some(ConfigOp::Unset { key, in_project }) => {
             let entry = found(&key)?;
             save(entry, None, in_project)?;
+            if key == tasks::KEY {
+                reword(home, project)?;
+            }
             Some(entry)
         }
         Some(ConfigOp::Import) => return import_bdv(home),
@@ -240,6 +246,44 @@ pub(crate) fn config_cmd(
             }
             show_accounts(home, project, &layers);
         }
+    }
+    Ok(())
+}
+
+/// Хранилище сменили: подсказки и наша справка в начале сессии называют его команды.
+fn reword(home: &Path, project: &Path) -> Result<()> {
+    tasks::speak(Door::of(home, project)?.kind());
+    setup::prime(project).context("короткая справка не записана")
+}
+
+/// Проект без `.beads`, где хранилище не выбрано или выбрано своё: заводит его и записывает выбор в
+/// настройки проекта. `write` — нет: только говорит о своих командах, ничего не трогая.
+fn adopt(home: &Path, project: &Path, write: bool) -> Result<()> {
+    let main = work::main_folder(project);
+    let entry = settings::find(tasks::KEY).map_err(|why| anyhow!(why))?;
+    let (layers, _) = config::layers(home, &main);
+    let (_, origin) = settings::resolve(entry, &layers);
+    let chosen = origin != Origin::Default;
+    let beads = chosen && tasks::Kind::of(&layers) == tasks::Kind::Beads;
+    // Без git своё хранилище не узнало бы проект.
+    if beads || main.join(".beads").is_dir() || places::git(&main, &["rev-parse", "--git-common-dir"]).is_empty() {
+        return Ok(());
+    }
+    tasks::speak(tasks::Kind::Own);
+    if !write {
+        return Ok(());
+    }
+    let root = home.join(".config/bdvr");
+    // Копии без базы — база пропала: пустая на её месте спрятала бы это.
+    let lost = || Store::backups(&root, &main).is_ok_and(|kept| !kept.is_empty());
+    if Store::open(&root, &main, &tasks::author(&main)).is_err() && !lost() {
+        let prefix = words::id_prefix(&main);
+        Store::create(&root, &main, &prefix, &tasks::author(&main))?;
+        println!("{}", words::store_made(&prefix));
+    }
+    if !chosen {
+        let value = entry.parse("own").map_err(|why| anyhow!(why))?;
+        config::save(&config::project(&main)?, entry, Some(value), false)?;
     }
     Ok(())
 }
@@ -1006,7 +1050,7 @@ pub(crate) fn apply_setup(
         .context("не запустился claude")?;
     ensure!(status.success(), "сессия настройки закончилась ошибкой");
     setup::runnable(project);
-    setup::prime(project).context("короткая справка beads не записана")?;
+    setup::prime(project).context("короткая справка не записана")?;
     println!();
     let after = setup_report(project, account);
     show_setup(&after);
@@ -1281,20 +1325,28 @@ pub(crate) fn task_cmd(home: &Path, root: &Path, project: &Path, op: TaskOp) -> 
         _ => {}
     }
     let who = tasks::author(project);
-    let store = Store::open(root, project, &who)?.keeping(Keep::of(&config::layers(home, project).0));
+    let own = || -> Result<Store> {
+        Ok(Store::open(root, project, &who)?.keeping(Keep::of(&config::layers(home, project).0)))
+    };
     if let TaskOp::Export { file } = &op {
-        println!("{}", words::exported(store.export(file)?, file));
+        println!("{}", words::exported(own()?.export(file)?, file));
         return Ok(());
     }
-    let forest = Forest::new(store.list()?);
+    // Без `.beads` вести задачи в bd негде: команды работают со своим хранилищем и до его выбора.
+    let main = work::main_folder(project);
+    let beads = Door::of(home, project)?.kind() == tasks::Kind::Beads && main.join(".beads").is_dir();
+    let store = if beads { None } else { Some(own()?) };
+    let door = Door::named(if beads { tasks::Kind::Beads } else { tasks::Kind::Own }, home, project);
+    let forest = Forest::new(door.list()?);
     let (found, limit, json, none) = match &op {
         TaskOp::Show { issues, comments, log, json } => {
             // Сначала все ID: при неверном не печатается ничего.
             let issues = issues.iter().map(|id| task::resolve(&forest, id)).collect::<Result<Vec<_>>>()?;
             let (mut texts, mut values) = (Vec::new(), Vec::new());
             for is in issues.into_iter().filter_map(|id| forest.get(id)) {
-                let said = store.comments(&is.id)?;
-                let log = log.then(|| store.log(&is.id)).transpose()?;
+                let said = door.thread(&is.id)?;
+                ensure!(!*log || store.is_some(), words::TASK_NO_LOG);
+                let log = store.as_ref().filter(|_| *log).map(|s| s.log(&is.id)).transpose()?;
                 if *json {
                     values.push(task::show_json(&forest, is, &said, log.as_deref()));
                 } else {
@@ -1311,11 +1363,11 @@ pub(crate) fn task_cmd(home: &Path, root: &Path, project: &Path, op: TaskOp) -> 
             (task::list(&forest, &filter)?, task::LISTED, *json, words::TASK_NONE)
         }
         TaskOp::Find { words: query, json } => {
-            let found = task::find(&forest, &store.all_comments()?, &query.join(" "))?;
+            let found = task::find(&forest, &door.all_comments()?, &query.join(" "))?;
             (found, task::FOUND, *json, words::TASK_NOT_FOUND)
         }
         _ => {
-            println!("{}", write::write(&store, &who, &forest, op)?);
+            println!("{}", write::write(&door, &who, &forest, op)?);
             return Ok(());
         }
     };
@@ -1686,7 +1738,7 @@ pub(crate) fn arch(root: &Path, home: &Path, project: PathBuf, tasks: &Door) -> 
     for (i, item) in items.iter().enumerate() {
         println!("{}", plain(&words::arch_item(i + 1, item)).trim_end());
     }
-    println!("{}", if items.is_empty() { words::ARCH_NONE } else { words::ARCH_HOW });
+    println!("{}", if items.is_empty() { words::ARCH_NONE } else { words::arch_how() });
 
     Ok(())
 }
@@ -1741,7 +1793,11 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes:
             break;
         }
     }
-    let servers = dolt::lost();
+    let mut servers = dolt::lost();
+    // Со своим хранилищем свои серверы проект не ищет; чужие брошенные убирает по-прежнему.
+    if tasks.kind() == tasks::Kind::Own {
+        servers.retain(|s| !s.project.starts_with(project));
+    }
     let clean = Clean { work, root: root.to_owned(), log_days, now: Timestamp::now(), servers };
     let found = clean.scan(&tasks.list()?)?;
     if clean.work.base.is_none() {
@@ -1843,6 +1899,7 @@ pub(crate) fn setup(
         shared.for_each(|f| println!("{}\n  {}", f.what, f.how));
         return Ok(ExitCode::SUCCESS);
     }
+    adopt(home, &project, !json && !prompt)?;
     let report = setup_report(&project, &account);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);

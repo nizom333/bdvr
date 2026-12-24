@@ -3818,3 +3818,30 @@ fn the_queue_with_its_scale_at_90_by_34() {
 "#;
     assert_eq!(queue_snapshot(90, 34), expected);
 }
+
+#[test]
+fn the_same_task_in_another_view_keeps_the_window() {
+    let shot = shot();
+    let mut ui = on("a");
+    seen(&shot, &mut ui);
+    press(&mut ui, &shot, 'o');
+    chord(&mut ui, &shot, ']');
+    // Та же задача в другом виде: шапка раздела у неё другая, а выбор — тот же.
+    press(&mut ui, &shot, 'v');
+    assert!(ui.attached.is_some(), "окошко закрылось при той же задаче: {:?}", ui.view);
+    assert_eq!(ui.selected.as_deref(), Some("a"));
+}
+
+#[test]
+fn a_short_window_with_typing_still_shows_the_window() {
+    let shot = shot();
+    let mut ui = on("a");
+    seen(&shot, &mut ui);
+    press(&mut ui, &shot, 'o');
+    let screen = seen_at(&shot, &mut ui, 120, 9);
+    assert!(screen.contains("Ctrl+]"), "ввод агенту, а окошка не видно: {screen}");
+    assert_eq!(
+        press(&mut ui, &shot, 'q'),
+        Some(Action::Type { key: KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE) })
+    );
+}

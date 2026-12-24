@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
 use ratatui::widgets::{Block, BorderType};
 
-use super::{Action, BESIDE, Shot, Tab, Ui, cut_words, frame};
+use super::{Action, BESIDE, LEAST, Shot, Tab, Ui, cut_words, frame};
 use crate::keys;
 use crate::theme::WARN;
 use crate::words;
@@ -49,11 +49,13 @@ impl Ui {
         self.flash = Some(why);
     }
 
-    /// Занимает ли окошко весь экран.
-    pub(super) fn covered(&self) -> bool {
+    /// Занимает ли окошко весь экран. Ввод агенту не отдают, пока окошка не видно: в узком или низком окне
+    /// его рисуют на весь экран, а не прячут (низкое окно уходит в `draw_tiny`, где рамки нет).
+    pub(super) fn covered(&self, height: u16) -> bool {
         let narrow = self.width < BESIDE;
+        let short = height < LEAST.1;
         let shown = self.tab == Tab::Tasks && !self.help;
-        shown && self.attached.as_ref().is_some_and(|a| a.full || a.typing && narrow)
+        shown && self.attached.as_ref().is_some_and(|a| a.full || a.typing && (narrow || short))
     }
 
     /// Разбирает клавишу. Буквы работают и в русской раскладке; свои клавиши переводит `keys`.
@@ -71,7 +73,8 @@ impl Ui {
         }
         let before = self.current(shot);
         let act = self.on_list(key, shot);
-        // Агент от этого не останавливается: закрывается только окошко.
+        // Агент от этого не останавливается: закрывается только окошко. Шапка раздела («v» меняет её у той же
+        // задачи) выбор не меняет, поэтому сравниваем только ID.
         if self.attached.is_some() && self.current(shot) != before {
             self.attached = None;
         }
@@ -100,14 +103,14 @@ impl Ui {
         None
     }
 
-    /// Выбранная строка так, как её видно.
-    fn current(&self, shot: &Shot) -> Option<(String, String)> {
+    /// ID выбранной задачи, как её видно.
+    fn current(&self, shot: &Shot) -> Option<String> {
         if self.on_queue() {
             return None;
         }
         let rows = self.rows(shot);
-        let (under, id) = rows.get(self.at(&rows)?)?.key();
-        Some((under.to_owned(), id.to_owned()))
+        let (id, _) = rows.get(self.at(&rows)?)?.key();
+        Some(id.to_owned())
     }
 
     /// Открыть сессию выбранной задачи; уже открытой только отдаётся ввод.

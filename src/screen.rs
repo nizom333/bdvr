@@ -1288,7 +1288,7 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     if let Some(a) = ui.attached.as_mut() {
         a.area = Rect::default();
     }
-    if ui.covered() {
+    if ui.covered(f.area().height) {
         return attached::draw(f, f.area(), shot, ui);
     }
     let width = usize::from(f.area().width);

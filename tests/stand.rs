@@ -183,7 +183,8 @@ fn create_waits_until_the_database_is_ready() {
 fn a_failed_init_prints_its_last_error_line_and_leaves_no_stand() {
     let bench = Bench::new();
     let stand = bench.at("stand");
-    let out = bench.run(&[stand.to_str().unwrap()], &[("CODE", "0"), ("INIT_FAILS", "Error: что-то\nError: база не готова")]);
+    let out =
+        bench.run(&[stand.to_str().unwrap()], &[("CODE", "0"), ("INIT_FAILS", "Error: что-то\nError: база не готова")]);
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     assert!(said(&out).contains("Error: база не готова"), "{}", said(&out));
     assert!(!said(&out).contains("Error: что-то"), "печатаем только последнюю строку: {}", said(&out));
@@ -199,7 +200,11 @@ fn a_failed_create_stops_the_server_and_removes_the_folder_the_script_made() {
     let pid = Pid(fs::read_to_string(bench.at("pids")).unwrap().trim().to_owned());
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     assert!(said(&out).contains("not found on Dolt server"), "{}", said(&out));
-    assert!(bench.calls().iter().any(|c| c == &format!("{dir}|dolt stop|")), "сервер не остановлен: {:?}", bench.calls());
+    assert!(
+        bench.calls().iter().any(|c| c == &format!("{dir}|dolt stop|")),
+        "сервер не остановлен: {:?}",
+        bench.calls()
+    );
     assert!(!stand.exists(), "папка осталась");
     drop(pid);
 }

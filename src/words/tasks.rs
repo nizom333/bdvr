@@ -674,6 +674,14 @@ pub fn done_of(done: usize, all: usize) -> String {
     format!("{done} из {all} готово")
 }
 
+/// Перед названием очереди в верху экрана.
+pub const QUEUE: &str = "Очередь";
+
+/// Время и токены справа от названия: они о всей очереди, а не о выбранной задаче.
+pub fn whole_queue(spent: &str) -> String {
+    format!("вся очередь: {spent}")
+}
+
 /// `None` — с какого времени стоит, неизвестно.
 pub fn badge_stands(for_: Option<SignedDuration>) -> String {
     let Some(mins) = for_.map(|d| d.as_secs().max(0) as u64 / 60) else { return "Очередь стоит".into() };

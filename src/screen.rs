@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Style, Stylize};
+use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, Wrap};
 
@@ -264,31 +264,28 @@ impl Shot {
         }
     }
 
-    /// Задачи очереди со знаком каждой, в порядке выполнения: сделанные, ждущие человека, идущие, остальные.
-    /// Убранных из очереди и личных дел, что ещё открыты, среди них нет.
-    fn progress(&self) -> Vec<Mark> {
-        let (Some(q), Some(forest), Some(set)) = (&self.queue, &self.forest, self.set()) else { return Vec::new() };
-        let mut out: Vec<(usize, usize, Mark)> = Vec::new();
+    /// Сколько задач очереди в каждой доле полоски, в порядке `PARTS`: готово, не прошло, ждёт вас,
+    /// идёт, впереди. Убранных из очереди и личных дел, что ещё открыты, среди них нет.
+    fn progress(&self) -> [usize; 5] {
+        let mut out = [0; 5];
+        let (Some(q), Some(forest), Some(set)) = (&self.queue, &self.forest, self.set()) else { return out };
         for row in set.0.iter().filter(|r| !q.dropped.contains(&r.id)) {
             let Some(is) = forest.get(&row.id) else { continue };
-            let done = q.done.iter().position(|id| *id == row.id);
-            if row.closed || done.is_some() {
-                out.push((0, done.map_or(0, |n| n + 1), Mark::Done));
+            let part = if row.closed || q.done.contains(&row.id) {
+                0
+            } else if is.labels.iter().any(|l| l == HUMAN_LABEL) {
                 continue;
-            }
-            if is.labels.iter().any(|l| l == HUMAN_LABEL) {
-                continue;
-            }
-            let mark = list::mark(forest, Some(q), &self.agents, is);
-            let stage = match mark {
-                Mark::Yours => 1,
-                Mark::Works => 2,
-                _ => 3,
+            } else {
+                match list::mark(forest, Some(q), &self.agents, is) {
+                    Mark::Yours if q.parked(&row.id).is_some_and(|p| failed(&p.why)) => 1,
+                    Mark::Yours => 2,
+                    Mark::Works => 3,
+                    _ => 4,
+                }
             };
-            out.push((stage, 0, mark));
+            out[part] += 1;
         }
-        out.sort_by_key(|(stage, order, _)| (*stage, *order));
-        out.into_iter().map(|(_, _, mark)| mark).collect()
+        out
     }
 
     /// Клавиша действия `keys.<name>`: своя или по умолчанию.
@@ -392,6 +389,11 @@ impl Shot {
         }
         (all, time)
     }
+}
+
+/// Задача не вопрос задала, а не прошла: сама и после ответа не вернётся.
+fn failed(why: &Why) -> bool {
+    !why.waits() && !matches!(why, Why::HasSession | Why::NoAccess)
 }
 
 /// Задача вернётся сама: от человека ничего не нужно.
@@ -1015,8 +1017,8 @@ const BESIDE: u16 = 110;
 const STACKED: u16 = 70;
 /// Меньше этого — одна строка о состоянии.
 const LEAST: (u16, u16) = (40, 10);
-/// Ниже этих высот пропадают кружки очереди и строка под ними.
-const DOTS_FROM: u16 = 16;
+/// Ниже этих высот пропадают полоска очереди и строка над ней.
+const BAR_FROM: u16 = 16;
 const COUNTED_FROM: u16 = 13;
 
 /// Где карточка задачи.
@@ -1108,15 +1110,14 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     f.render_widget(keys_line(shot, ui, row, width), keys);
 }
 
-/// Верх экрана: метка «нужен ли человек» с названием очереди, кружок на задачу и сколько сделано.
 /// Окно, в котором не уместить даже список: нужен ли человек и где, а иначе что с очередью.
 fn draw_tiny(f: &mut Frame, shot: &Shot) {
-    let marks = shot.progress();
-    let done = marks.iter().filter(|m| **m == Mark::Done).count();
+    let parts = shot.progress();
+    let (done, all) = (parts[0], parts.iter().sum());
     let said = if shot.forest.is_none() {
         "Читаю задачи…".to_owned()
     } else {
-        let [_, badge, _] = badge(shot, done, marks.len());
+        let [_, badge, _] = badge(shot, done, all);
         let mut said = badge.content.into_owned();
         let rows = shot.list(&Fold::default());
         let mut yours = rows.iter().filter_map(|r| match r {
@@ -1132,47 +1133,82 @@ fn draw_tiny(f: &mut Frame, shot: &Shot) {
     f.render_widget(Line::from(cut_words(&said, usize::from(f.area().width))), f.area());
 }
 
+/// Верх экрана: метка «нужен ли человек» с проектом, название очереди со счётом и расходом всей
+/// очереди, под ними полоска готового.
 fn header(shot: &Shot, width: usize, height: u16) -> Vec<Line<'static>> {
-    let marks = shot.progress();
-    let (done, all) = (marks.iter().filter(|m| **m == Mark::Done).count(), marks.len());
+    let parts = shot.progress();
+    let (done, all) = (parts[0], parts.iter().sum());
     let mut first = Line::from(" ");
     first.extend(badge(shot, done, all));
-    let title = shot.queue.as_ref().and_then(|q| match &q.target {
-        Target::Epic(id) => Some(shot.title(id).to_owned()),
-        Target::Group(name) => Some(name.clone()),
-        Target::Project => None,
-    });
-    let project = cut(&shot.project, 30);
     let room = width.saturating_sub(first.width() + GAP.len() + 1);
-    let named = match title.filter(|t| !t.is_empty()) {
-        Some(title) => cut_words(&format!("{project} · {title}"), room),
-        None => cut(&project, room),
-    };
-    push_right(&mut first, Line::from(named.bold()), width);
+    push_right(&mut first, Line::from(cut_words(&cut(&shot.project, 30), room).bold()), width);
     let mut out = vec![first];
-    out.extend(dots(&marks, width).filter(|_| height >= DOTS_FROM));
     if height < COUNTED_FROM {
         return out;
     }
-    let mut counted = Line::default();
-    let ready = || {
-        let counts = shot.forest.as_ref().map(|f| list::counts(f, shot.queue.as_ref(), &shot.agents));
-        counts.into_iter().flatten().find(|(mark, _)| *mark == Mark::Ready).map_or(0, |(_, n)| n)
+    let Some(q) = &shot.queue else {
+        let counts = shot.forest.as_ref().map(|f| list::counts(f, None, &shot.agents));
+        let ready = counts.into_iter().flatten().find(|(mark, _)| *mark == Mark::Ready).map_or(0, |(_, n)| n);
+        let said = shot.forest.as_ref().map(|_| format!(" {}", words::ready_to_start(ready)));
+        out.push(said.map_or_else(Line::default, Line::from));
+        return out;
     };
-    if shot.queue.is_none() {
-        if shot.forest.is_some() {
-            counted.push_span(format!(" {}", words::ready_to_start(ready())));
-        }
-    } else {
-        if all > 0 {
-            counted.push_span(format!(" {}", words::done_of(done, all)));
-        }
-        let (spend, time) = shot.spent();
-        let spent = format!("{} · {} токенов", words::lasted(time), words::tokens(spend.tokens()));
-        push_right(&mut counted, Line::from(spent).dim(), width);
+    out.push(queue_line(shot, q, (done, all), width));
+    if height >= BAR_FROM && all > 0 {
+        out.push(bar(parts, width));
     }
-    out.push(counted);
     out
+}
+
+/// «Очередь X · 5 из 10 готово», справа расход всей очереди. Тесно — сокращается название, потом
+/// пропадают слова «вся очередь», потом и сам расход.
+fn queue_line(shot: &Shot, q: &Queue, (done, all): (usize, usize), width: usize) -> Line<'static> {
+    let title = match &q.target {
+        Target::Epic(id) => shot.title(id),
+        Target::Group(name) => name,
+        Target::Project => "",
+    };
+    let count = if all > 0 { format!(" · {}", words::done_of(done, all)) } else { String::new() };
+    let (spend, time) = shot.spent();
+    let spent = format!("{} · {} токенов", words::lasted(time), words::tokens(spend.tokens()));
+    let whole = words::whole_queue(&spent);
+    let fixed = Line::from(format!(" {} {count}", words::QUEUE)).width();
+    let title_width = Line::from(title).width();
+    let beside = width.saturating_sub(fixed + Line::from(whole.as_str()).width() + 3);
+    let room = if beside >= title_width.min(SCRAP) { beside } else { width.saturating_sub(fixed + 1) };
+    let mut said = format!(" {}", words::QUEUE);
+    if !title.is_empty() {
+        said = format!("{said} {}", cut_words(title, room));
+    }
+    let mut line = Line::from(said + &count);
+    let before = line.width();
+    push_right(&mut line, Line::from(whole).dim(), width);
+    if line.width() == before {
+        push_right(&mut line, Line::from(spent).dim(), width);
+    }
+    line
+}
+
+/// Доли полоски: знак и цвет. Знаки разные, чтобы доли читались и без цвета.
+const PARTS: [(&str, Style); 5] = [
+    ("█", Style::new().fg(OK)),
+    ("✗", Style::new().fg(BAD)),
+    ("◆", Style::new().fg(WARN)),
+    ("▓", Style::new().fg(WORK)),
+    ("░", Style::new().add_modifier(Modifier::DIM)),
+];
+
+/// Полоска во всю ширину, доли по числу задач. Непустая доля — хотя бы один знак; что прибавило или
+/// отняло округление, берёт на себя самая длинная.
+fn bar(parts: [usize; 5], width: usize) -> Line<'static> {
+    let room = width.saturating_sub(2);
+    let all: usize = parts.iter().sum();
+    let mut cells = parts.map(|n| if n > 0 { (n * room / all).max(1) } else { 0 });
+    let longest = (0..cells.len()).max_by_key(|i| cells[*i]).unwrap_or_default();
+    cells[longest] = room.saturating_sub(cells.iter().sum::<usize>() - cells[longest]);
+    let mut line = Line::from(" ");
+    line.extend(PARTS.iter().zip(cells).map(|((sign, style), n)| Span::styled(sign.repeat(n), *style)));
+    line
 }
 
 /// Дописывает `right` к правому краю; не помещается — не дописывает.
@@ -1203,28 +1239,6 @@ fn badge(shot: &Shot, done: usize, all: usize) -> [Span<'static>; 3] {
         Some(_) => (words::BADGE_ALL_GOES.into(), OK, INK),
     };
     theme::pill(said, fill, ink, shot.round())
-}
-
-/// Кружок на задачу; сделанные подряд соединены цветной линией. Не помещаются — линия короче, потом без
-/// неё, а потом без кружков: сколько готово, сказано строкой ниже.
-fn dots(marks: &[Mark], width: usize) -> Option<Line<'static>> {
-    let gaps = marks.len().checked_sub(1)?;
-    let room = width.saturating_sub(2);
-    let link = (0..=3).rev().find(|link| marks.len() + gaps * link <= room)?;
-    let mut line = Line::from(" ");
-    for (i, mark) in marks.iter().enumerate() {
-        if i > 0 && link > 0 {
-            let done = *mark == Mark::Done && marks[i - 1] == Mark::Done;
-            line.push_span(if done { "━".repeat(link).fg(OK) } else { "─".repeat(link).dim() });
-        }
-        line.push_span(match mark {
-            Mark::Done => "●".fg(OK),
-            Mark::Yours => "◉".fg(WARN),
-            Mark::Works => "◎".fg(WORK),
-            _ => "○".dim(),
-        });
-    }
-    Some(line)
 }
 
 /// Главное действие задачи.
@@ -1329,7 +1343,7 @@ pub(crate) fn frame() -> Block<'static> {
 /// Знак отмеченной задачи в списке: стоит на месте её знака состояния.
 const MARKED: &str = "▣";
 
-/// Знак состояния: один и тот же в верхней строке, в списке и в карточке.
+/// Знак состояния: один и тот же в списке и в карточке.
 fn sign(mark: Mark) -> Span<'static> {
     match mark {
         Mark::Yours => "●".fg(WARN),

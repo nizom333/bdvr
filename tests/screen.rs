@@ -212,30 +212,63 @@ fn the_badge_says_whether_a_person_is_needed() {
         {"id": "e.1", "title": "Скидка", "status": "open", "parent": "e"}
     ]));
     epic.queue = Some(Queue::new(Target::Epic("e".into()), t(0)));
-    assert!(top(&epic).ends_with("магазин · Оплата по частям"), "{}", top(&epic));
+    assert!(top(&epic).ends_with(" магазин"), "{}", top(&epic));
+    let under = |width| line(&seen_at(&epic, &mut Ui::default(), width, 24), 1).to_owned();
+    assert!(under(100).starts_with(" Очередь Оплата по частям · 0 из 1 готово "), "{}", under(100));
+    assert!(under(100).ends_with("вся очередь: 0 с · 0 токенов"), "{}", under(100));
+    // Тесно — сокращается название, а счёт и расход остаются.
+    let tight = under(70);
+    assert!(tight.contains("… · 0 из 1 готово ") && tight.ends_with("вся очередь: 0 с · 0 токенов"), "{tight}");
+}
+
+/// Полоска очереди — третья строка: сколько знаков у готового, не прошедшего, ждущего вас, идущего и остального.
+fn shares(shot: &Shot, width: u16, height: u16) -> [usize; 5] {
+    let screen = seen_at(shot, &mut Ui::default(), width, height);
+    let bar = line(&screen, 2).strip_prefix(' ').unwrap();
+    let parts = ['█', '✗', '◆', '▓', '░'];
+    let out = parts.map(|part| bar.chars().filter(|c| *c == part).count());
+    let ordered: String = parts.iter().zip(out).map(|(part, n)| part.to_string().repeat(n)).collect();
+    assert_eq!(bar, ordered, "{screen}");
+    assert_eq!(out.iter().sum::<usize>(), usize::from(width) - 2, "{screen}");
+    out
 }
 
 #[test]
-fn a_dot_per_task_shows_how_far_the_queue_went() {
-    let dots = |all, width| line(&seen_at(&queue_of(all, 5), &mut Ui::default(), width, 24), 1).to_owned();
-    assert_eq!(dots(10, 80), " ●━━━●━━━●━━━●━━━●───◉───◎───◎───○───○");
-    // Не помещаются — линия короче, потом без неё, а потом без кружков.
-    assert_eq!(dots(30, 80).chars().take(10).collect::<String>(), " ●━●━●━●━●");
-    assert!(dots(70, 80).starts_with(" ●●●●●◉◎◎○○"), "{}", dots(70, 80));
-    assert!(dots(140, 80).starts_with(" 5 из 140 готово"), "{}", dots(140, 80));
-    let screen = seen_at(&queue_of(140, 57), &mut Ui::default(), 80, 24);
-    assert!(line(&screen, 1).starts_with(" 57 из 140 готово"), "{screen}");
+fn a_bar_shows_how_much_of_the_queue_is_done() {
+    assert_eq!(shares(&queue_of(10, 5), 82, 24), [40, 0, 8, 16, 16]);
+    // Не прошедшая проверку — своя доля, а не вопрос.
+    let mut shot = queue_of(10, 5);
+    shot.queue.as_mut().unwrap().parked.push(parked("t008", Why::Ended));
+    assert_eq!(shares(&shot, 82, 24), [40, 8, 8, 16, 8]);
+    // Одна задача из тысячи не пропадает, при любой ширине.
+    let mut many = queue_of(1000, 995);
+    many.queue.as_mut().unwrap().parked.push(parked("t999", Why::Ended));
+    for width in [40, 80, 200] {
+        assert!(shares(&many, width, 24).iter().all(|n| *n > 0), "{:?}", shares(&many, width, 24));
+    }
+    let done = shares(&queue_of(140, 140 - 3), 80, 24);
+    assert!(done[0] > 70 && done[2] > 0 && done[3] > 0 && done[4] == 0, "{done:?}");
 }
 
 #[test]
-fn the_line_under_the_dots_counts_done_tasks_time_and_tokens() {
+fn the_line_above_the_bar_names_the_queue_its_time_and_tokens() {
     let shot = shot();
-    let under = line(&seen_at(&shot, &mut Ui::default(), 80, 24), 2).to_owned();
-    assert!(under.starts_with(" 1 из 5 готово ") && under.ends_with(" 7 мин · 1,4 млн токенов"), "{under}");
-    // Личное дело и убранная задача кружков не имеют.
-    assert_eq!(line(&seen_at(&shot, &mut Ui::default(), 80, 24), 1), " ●───◉───◎───○───○");
+    let at = |shot: &Shot, width, height, n| line(&seen_at(shot, &mut Ui::default(), width, height), n).to_owned();
+    let above = at(&shot, 80, 24, 1);
+    assert!(above.starts_with(" Очередь · 1 из 5 готово "), "{above}");
+    assert!(above.ends_with(" вся очередь: 7 мин · 1,4 млн токенов"), "{above}");
+    // Личное дело и убранная задача долей не имеют: пять задач по равной пятой.
+    assert_eq!(shares(&shot, 82, 24), [16, 0, 16, 16, 32]);
+    // Узко — слова «вся очередь» уступают числам.
+    let narrow = at(&shot, 52, 24, 1);
+    assert!(narrow.ends_with("  7 мин · 1,4 млн токенов") && !narrow.contains("вся"), "{narrow}");
+    // Низкое окно теряет сначала полоску, потом строку над ней.
+    assert!(at(&shot, 80, 15, 2).starts_with('╭') && at(&shot, 80, 15, 1).contains("1 из 5 готово"));
+    assert!(at(&shot, 80, 12, 1).starts_with('╭'));
+    assert!(at(&shot, 80, 29, 3).starts_with('╭'), "верх не выше трёх строк");
     let free = Shot { queue: None, running: false, ..shot };
-    assert_eq!(line(&seen_at(&free, &mut Ui::default(), 80, 24), 1), " 2 задачи готовы к запуску");
+    assert_eq!(at(&free, 80, 24, 1), " 2 задачи готовы к запуску");
+    assert!(at(&free, 80, 24, 2).starts_with('╭'));
 }
 
 #[test]
@@ -931,7 +964,7 @@ fn handed_over_work_is_not_called_starting() {
 fn spend_of_the_queue_does_not_vanish_at_midnight() {
     let mut shot = shot();
     shot.today = t(20);
-    let under = |shot: &Shot| line(&seen(shot, &mut on("a")), 2).to_owned();
+    let under = |shot: &Shot| line(&seen(shot, &mut on("a")), 1).to_owned();
     assert!(under(&shot).ends_with("7 мин · 1,4 млн токенов"), "{}", under(&shot));
     // Сессия прошлой очереди — не её расход.
     shot.queue.as_mut().unwrap().started = t(5);
@@ -2151,15 +2184,15 @@ fn a_narrow_window_opens_the_card_and_the_answer_on_the_whole_screen() {
 }
 
 #[test]
-fn a_low_window_loses_the_live_line_then_the_dots_then_the_line_under_them() {
+fn a_low_window_loses_the_live_line_then_the_bar_then_the_line_under_them() {
     let shot = queue_of(10, 5);
-    for (height, dots, under) in
+    for (height, bar, under) in
         [(16, true, true), (15, false, true), (13, false, true), (12, false, false), (10, false, false)]
     {
         for width in [40, 80, 140] {
             let screen = seen_at(&shot, &mut on("t005"), width, height);
             assert!(line(&screen, 0).contains("Нужен ваш ответ"), "{width}×{height}: {screen}");
-            assert_eq!(screen.contains("●━"), dots, "{width}×{height}: {screen}");
+            assert_eq!(screen.contains('█'), bar, "{width}×{height}: {screen}");
             assert_eq!(screen.contains("5 из 10 готово"), under, "{width}×{height}: {screen}");
             assert!(screen.contains("▌● t005"), "{width}×{height}: выбранная задача: {screen}");
             assert!(screen.lines().last().unwrap().contains("Enter  ответить"), "{width}×{height}: {screen}");
@@ -2309,9 +2342,9 @@ fn snapshot(width: u16, height: u16) -> String {
 #[test]
 fn the_screen_at_200_by_60() {
     let expected = "\
-\x20 Нужен ваш ответ                                                                                                                                                            магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                                                                                                                                                                          0 с · 0 токенов
+\x20 Нужен ваш ответ                                                                                                                                                                               магазин
+ Очередь Оплата по частям · 1 из 7 готово                                                                                                                                  вся очередь: 0 с · 0 токенов
+ ████████████████████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 ╭ Задачи проекта ──────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ shop-14 ─────────────────────────────────────────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?                                        ││● Какую скидку брать, если подходят две?                                      │
 │▌● 14  Скидка по купону                                                                               Оплата по частям││                                                                              │
@@ -2376,9 +2409,9 @@ fn the_screen_at_200_by_60() {
 #[test]
 fn the_screen_at_140_by_40() {
     let expected = "\
-\x20 Нужен ваш ответ                                                                                                магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                                                                                                              0 с · 0 токенов
+\x20 Нужен ваш ответ                                                                                                                   магазин
+ Очередь Оплата по частям · 1 из 7 готово                                                                      вся очередь: 0 с · 0 токенов
+ ███████████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 ╭ Задачи проекта ──────────────────────────────────────────────────────────────────╮╭ shop-14 ─────────────────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?    ││● Какую скидку брать, если подходят две?              │
 │▌● 14  Скидка по купону                                           Оплата по частям││                                                      │
@@ -2423,9 +2456,9 @@ fn the_screen_at_140_by_40() {
 #[test]
 fn the_screen_at_100_by_30() {
     let expected = "\
-\x20 Нужен ваш ответ                                                        магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                                                                      0 с · 0 токенов
+\x20 Нужен ваш ответ                                                                           магазин
+ Очередь Оплата по частям · 1 из 7 готово                              вся очередь: 0 с · 0 токенов
+ ██████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 ╭ Задачи проекта ──────────────────────────────────────────────────────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?                    │
 │▌● 14  Скидка по купону                                                           Оплата по частям│
@@ -2460,9 +2493,9 @@ fn the_screen_at_100_by_30() {
 #[test]
 fn the_screen_at_80_by_24() {
     let expected = "\
-\x20 Нужен ваш ответ                                    магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                                                  0 с · 0 токенов
+\x20 Нужен ваш ответ                                                       магазин
+ Очередь Оплата по частям · 1 из 7 готово          вся очередь: 0 с · 0 токенов
+ ███████████◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 ╭ Задачи проекта ──────────────────────────────────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?│
 │▌● 14  Скидка по купону                                       Оплата по частям│
@@ -2491,9 +2524,9 @@ fn the_screen_at_80_by_24() {
 #[test]
 fn the_screen_at_50_by_40() {
     let expected = "\
-\x20 Нужен ваш ответ      магазин · Оплата по частям
- ●───◉───◎───○───○───○───○
- 1 из 7 готово                    0 с · 0 токенов
+\x20 Нужен ваш ответ                         магазин
+ Очередь Оплата по частям · 1 из 7 готово
+ ██████◆◆◆◆◆◆▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 ╭ Задачи проекта ────────────────────────────────╮
 │ Нужно от вас · 1 — ответьте на вопрос: Какую…  │
 │▌● 14  Скидка по купону         Оплата по частям│
@@ -2538,9 +2571,9 @@ fn the_screen_at_50_by_40() {
 #[test]
 fn the_screen_at_40_by_20() {
     let expected = "\
-\x20 Нужен ваш ответ     магазин · Оплата…
- ●───◉───◎───○───○───○───○
- 1 из 7 готово          0 с · 0 токенов
+\x20 Нужен ваш ответ               магазин
+ Очередь Оплата по… · 1 из 7 готово
+ █████◆◆◆◆◆▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░
 ╭ Задачи проекта ──────────────────────╮
 │ Нужно от вас · 1 — ответьте на…      │
 │▌● 14  Скидка по купону               │

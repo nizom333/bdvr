@@ -8,11 +8,21 @@ use std::process::{Child, Command, Output};
 use bdvr::setup;
 
 /// Поддельный `bd` пишет, где и с чем его позвали, а на `dolt stop` отвечает как велено.
+/// `INIT_FAILS` — текст ошибки `bd init`; `CREATE_FAILS` — сколько первых `bd create` не готовы;
+/// `SERVER` — `bd init` запускает сервер (процесс в `.beads` с номером в `$PIDS`).
 const BD: &str = r#"#!/bin/sh
 echo "$PWD|$*|${BEADS_DIR-}" >> "$CALLS"
 case "$1" in
-init) mkdir -p .beads ;;
-create) echo '{"id":"live-1"}' ;;
+init)
+    mkdir -p .beads
+    [ -z "${SERVER-}" ] || { (cd .beads && exec sleep 60) & echo $! | tee .beads/dolt-server.pid > "$PIDS"; }
+    [ -z "${INIT_FAILS-}" ] || { printf '%s\n' "$INIT_FAILS" >&2; exit 1; }
+    ;;
+create)
+    n=$(grep -c '|create ' "$CALLS")
+    [ "$n" -gt "${CREATE_FAILS:-0}" ] || { echo 'Error: database "live" not found on Dolt server' >&2; exit 1; }
+    echo '{"id":"live-1"}'
+    ;;
 dolt) echo "$SAID" >&2; exit "$CODE" ;;
 esac
 "#;
@@ -38,14 +48,20 @@ impl Bench {
 
     /// Запускает скрипт в сессии задачи: `BEADS_DIR` указывает на настоящую базу.
     fn stand(&self, args: &[&str], answer: (i32, &str)) -> Output {
+        let code = answer.0.to_string();
+        self.run(args, &[("CODE", code.as_str()), ("SAID", answer.1)])
+    }
+
+    fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
         let path = format!("{}:{}", self.at("bin").display(), std::env::var("PATH").unwrap());
         Command::new("sh")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/stand.sh"))
             .args(args)
             .current_dir(self.dir.path())
-            .envs([("PATH", path.as_str()), ("BEADS_DIR", "/настоящая/база"), ("SAID", answer.1)])
-            .env("CODE", answer.0.to_string())
+            .envs([("PATH", path.as_str()), ("BEADS_DIR", "/настоящая/база")])
             .env("CALLS", self.at("calls"))
+            .env("PIDS", self.at("pids"))
+            .envs(extra.iter().copied())
             .output()
             .unwrap()
     }
@@ -142,4 +158,58 @@ fn stop_does_not_touch_a_folder_that_is_not_a_stand() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
     }
     assert!(bench.calls().is_empty(), "{:?}", bench.calls());
+}
+
+/// Сервер, запущенный поддельным `bd init`: убивается, когда тест кончился.
+struct Pid(String);
+
+impl Drop for Pid {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").arg(&self.0).status();
+    }
+}
+
+#[test]
+fn create_waits_until_the_database_is_ready() {
+    let bench = Bench::new();
+    let stand = bench.at("stand");
+    let out = bench.run(&[stand.to_str().unwrap()], &[("CODE", "0"), ("CREATE_FAILS", "3")]);
+    assert!(out.status.success(), "{}", said(&out));
+    let creates = bench.calls().iter().filter(|c| c.contains("|create ")).count();
+    assert_eq!(creates, 4 + 3, "epic повторён три раза, потом три задачи: {:?}", bench.calls());
+}
+
+#[test]
+fn a_failed_init_prints_its_last_error_line_and_leaves_no_stand() {
+    let bench = Bench::new();
+    let stand = bench.at("stand");
+    let out = bench.run(&[stand.to_str().unwrap()], &[("CODE", "0"), ("INIT_FAILS", "Error: что-то\nError: база не готова")]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("Error: база не готова"), "{}", said(&out));
+    assert!(!said(&out).contains("Error: что-то"), "печатаем только последнюю строку: {}", said(&out));
+    assert!(!stand.exists(), "папка, которую создал скрипт, осталась");
+}
+
+#[test]
+fn a_failed_create_stops_the_server_and_removes_the_folder_the_script_made() {
+    let bench = Bench::new();
+    let stand = bench.at("stand");
+    let dir = stand.to_str().unwrap();
+    let out = bench.run(&[dir], &[("CODE", "0"), ("SERVER", "1"), ("CREATE_FAILS", "1000")]);
+    let pid = Pid(fs::read_to_string(bench.at("pids")).unwrap().trim().to_owned());
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("not found on Dolt server"), "{}", said(&out));
+    assert!(bench.calls().iter().any(|c| c == &format!("{dir}|dolt stop|")), "сервер не остановлен: {:?}", bench.calls());
+    assert!(!stand.exists(), "папка осталась");
+    drop(pid);
+}
+
+#[test]
+fn a_failed_stand_keeps_a_folder_the_person_named() {
+    let bench = Bench::new();
+    let stand = bench.at("stand");
+    fs::create_dir(&stand).unwrap();
+    let out = bench.run(&[stand.to_str().unwrap()], &[("CODE", "0"), ("INIT_FAILS", "Error: нет прав")]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(stand.is_dir(), "папку, названную человеком, удалили");
 }

@@ -551,6 +551,8 @@ fn tasks<'a>(
     let place: HashMap<&str, usize> = order.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
     let mut all = forest.listed();
     let same = prefix(&all);
+    let empty = forest.empty_epics();
+    all.extend(&empty);
     all.sort_by_key(|id| place.get(id).copied().unwrap_or(usize::MAX));
 
     let mut out = Vec::new();
@@ -558,13 +560,19 @@ fn tasks<'a>(
         let Some(is) = forest.get(id) else { continue };
         let led = queue.is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some());
         // Задачу с подзадачами очередь сама не берёт, но начатую прятать нельзя.
-        if !forest.is_task(id) && (is.closed() || !(led || is.status == Status::InProgress)) {
+        if !forest.is_task(id) && !empty.contains(&id) && (is.closed() || !(led || is.status == Status::InProgress)) {
             continue;
         }
         let short = |id: &'a str| id.strip_prefix(same).unwrap_or(id);
         let (mark, said) = state(forest, queue, agents, is, short);
+        let said = if empty.contains(&id) && matches!(forest.hold(id), Some(Hold::Container | Hold::Deferred(_))) {
+            Said::from(words::EMPTY_EPIC)
+        } else {
+            said
+        };
         let said = closer(id, mark, &said.row).map_or(said, Said::from);
-        let spec = forest.spec(id).unwrap_or_default();
+        // Пустой эпик верхнего уровня — не этап самому себе: шапка повторила бы его строку.
+        let spec = forest.spec(id).filter(|top| *top != id || !empty.contains(&id)).unwrap_or_default();
         let stage = forest.get(spec).filter(|top| top.id != is.id).map_or("", own_title);
         // У спрятанной на время merge или split свои слова с командой: блокеры их не заменяют.
         let holds = match forest.hold(id) {

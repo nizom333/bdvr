@@ -243,8 +243,9 @@ fn nothing_to_show_is_an_empty_list() {
     let mut shut = epic("p-1", "");
     shut["status"] = "closed".into();
     let f = forest(vec![shut, task("p-1.1", "p-1", "closed"), task("p-2", "", "closed"), epic("p-3", "")]);
-    assert_eq!(seen(&f, None, &[], &specs()), [""; 0], "сделанное целиком и пустое не показываются");
-    assert_eq!(seen(&f, None, &[], &Fold::default()), ["▸ Готово 2"]);
+    // Сделанное целиком не показывается; незакрытый пустой эпик — своей строкой.
+    assert_eq!(seen(&f, None, &[], &specs()), ["▸ Без этапа: 0/1/0/1"]);
+    assert_eq!(seen(&f, None, &[], &Fold::default()), ["▾ Ждут 1: эпик без задач", "  p-3 []", "▸ Готово 2"]);
 }
 
 #[test]
@@ -692,4 +693,40 @@ fn the_printed_list_nests_as_the_screen_does_and_hides_the_put_off_without_their
     );
     let all = words::listing(&lines, true);
     assert!(all.ends_with("Отложены (1)\n  p-2  P2  Задача p-2\n  ╰─ p-4  P2  Задача p-4"), "{all}");
+}
+
+#[test]
+fn an_open_epic_without_tasks_has_its_own_row() {
+    let mut put_off = epic("p-3", "");
+    put_off["status"] = "deferred".into();
+    let mut over = epic("p-4", "");
+    over["status"] = "closed".into();
+    let f = forest(vec![epic("p-1", ""), task("p-1.1", "p-1", "open"), epic("p-2", ""), put_off, over]);
+    for fold in [Fold::default(), specs(), view(|v| v.by = By::Groups)] {
+        let fold = Fold { more: HashSet::new(), specs: HashMap::from([(String::new(), true)]), ..fold };
+        let rows = list::rows(&f, None, &[], &fold, |_, _, _| None);
+        let shown: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Task { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        for id in ["p-2", "p-3"] {
+            assert_eq!(shown.iter().filter(|s| **s == id).count(), 1, "{:?} {id}: {rows:#?}", fold.by);
+        }
+        assert!(!shown.contains(&"p-4") && !shown.contains(&"p-1"), "{rows:#?}");
+    }
+    let known = bdvr::list::Known {
+        queue: None,
+        agents: &[],
+        journals: &HashMap::new(),
+        delays: &[],
+        sleeps: &[],
+        now: Timestamp::UNIX_EPOCH,
+    };
+    let lines = list::flat(&f, &known);
+    let said = |id: &str| lines.iter().find(|l| l.id == id).map(|l| (l.mark, l.words.as_str()));
+    assert_eq!(said("p-2"), Some((Mark::Waits, "эпик без задач")), "{lines:#?}");
+    assert_eq!(said("p-3"), Some((Mark::Later, "эпик без задач")), "{lines:#?}");
 }

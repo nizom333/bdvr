@@ -951,9 +951,7 @@ impl Eyes {
         let sessions = before.jobs.iter().map(|j| (&j.issue, &j.session));
         for (issue, session) in sessions.chain(before.parked.iter().map(|p| (&p.issue, &p.session))) {
             let Some(session) = session else { continue };
-            // Открытую заново и сделанную снова список сделанных называет второй раз.
-            let times = |q: &Queue| q.done.iter().filter(|d| *d == issue).count();
-            if times(after) <= times(before) {
+            if before.done.contains(issue) || !after.done.contains(issue) {
                 continue;
             }
             let over = over(world, session, self.state_of(session));

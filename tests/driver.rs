@@ -125,6 +125,8 @@ struct Fake {
     lost: bool,
     /// Чем отвечает проверка целого; дальше всё готово.
     ends: Vec<End>,
+    /// `End::More` не заводит новую задачу, а открывает снова первую.
+    reopens: bool,
     /// Сколько секунд после конца хода идёт проверка безопасности, а потом нашла ли она что-то.
     guard: Option<(i64, bool)>,
     /// Список процессов не читается.
@@ -245,6 +247,7 @@ impl Fake {
             merges_at: Vec::new(),
             checks: 0,
             lost: false,
+            reopens: false,
             ends: Vec::new(),
             guard: None,
             ps_fails: false,
@@ -539,7 +542,9 @@ impl World for Fake {
     fn end(&mut self) -> End {
         assert!(self.issues.iter().all(Issue::closed), "целое проверяют, когда всё сделано");
         let end = if self.ends.is_empty() { End::Done } else { self.ends.remove(0) };
-        if end == End::More {
+        if end == End::More && self.reopens {
+            self.issues[0].status = Status::Open;
+        } else if end == End::More {
             let id = format!("t-{}", self.issues.len());
             self.issues.push(
                 serde_json::from_value(
@@ -751,6 +756,20 @@ fn finished_set_is_checked_as_a_whole() {
     engine.resume();
     assert_eq!(driver::run(&mut engine, &mut w, OPT).unwrap(), Outcome::Finished);
     assert_eq!(w.launches, 1);
+}
+
+/// Приёмка в конце эпика открыла сделанную задачу снова: вторая её сессия тоже не нужна после сдачи.
+#[test]
+fn a_task_done_again_has_its_second_session_closed() {
+    let mut w = Fake::new(&[Plan::Ready]);
+    // Полный прогон идёт минуты, и список сессий к его концу уже перечитан.
+    let mut ends = vec![End::Running; 20];
+    ends.push(End::More);
+    (w.ends, w.reopens) = (ends, true);
+    let (out, q) = w.run(1);
+    assert_eq!((out, w.launches, q.done), (Outcome::Finished, 2, vec!["t-0".to_owned()]), "{:?} {:?}", q.pause, w.said);
+    assert_eq!((&w.retired[..], w.agents.len()), (&["s0".to_owned(), "s0".into()][..], 0), "{:?}", w.said);
+    assert_eq!(w.finished.len(), 2);
 }
 
 /// Закрытая сессия уносит с собой идущую проверку безопасности и всё, что та нашла бы.

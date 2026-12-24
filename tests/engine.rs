@@ -1473,6 +1473,12 @@ fn stopped_queue_counts_what_the_check_has_merged() {
     assert_eq!(e.settle(), [("a".to_owned(), Some("qa".to_owned()))]);
     assert_eq!((jobs(&e), e.queue().done.as_slice()), (vec![], &["a".to_owned()][..]));
     assert_eq!(e.settle(), [], "второй раз не называет");
+
+    // Открыта снова и влита ещё раз: вторую сессию тоже надо остановить.
+    checking(&mut e, &f);
+    e.checked("a", Ok(()));
+    assert_eq!(e.settle(), [("a".to_owned(), Some("qa".to_owned()))]);
+    assert_eq!(e.queue().done, ["a"]);
 }
 
 #[test]

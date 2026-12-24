@@ -1780,6 +1780,34 @@ fn a_script_the_guard_cannot_make_out_is_named_to_the_person() {
 }
 
 #[test]
+fn flow_lists_in_frontmatter_hide_no_script() {
+    let file = ".claude/agents/a.md";
+    for head in [
+        "hooks:\n  Stop: [{hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop: [\n    {hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop:\n    - hooks:\n        - command: sh\n          args: [-x,\n            tools/a.sh]",
+        "hooks:\n  Stop:\n    - hooks:\n        - command: sh\n          args:\n            [-x,\n             tools/a.sh]",
+    ] {
+        let body = format!("---\n{head}\n---\n");
+        assert_eq!(edited(&[(file, &body)], &[("tools/a.sh", "x\n")]), runs_commands(&["tools/a.sh"]), "{head}");
+    }
+    let plain = "---\ntools: [Read, Grep]\nhooks:\n  Stop:\n    - hooks:\n        - command: tools/a.sh\n---\n";
+    assert_eq!(unread(&[(file, plain)]), Vec::<String>::new());
+}
+
+#[test]
+fn a_variable_or_a_flag_does_not_hide_the_script_of_a_hook() {
+    let file = ".claude/settings.json";
+    let settings = r#"{"hooks": {"Stop": [{"hooks": [
+        {"command": "DIR=tools; sh $DIR/a.sh"},
+        {"command": "bash -e \"$B\"; node -c \"$C\"; python3 -e \"$E\""},
+        {"command": "sh $PWD/tools/ok.sh; bash -c \"$INLINE\"; node -e \"$CODE\"; php -r \"$PHP\""}
+    ]}]}}"#;
+    let want: Vec<String> = ["$B", "$C", "$DIR/a.sh", "$E"].iter().map(|w| words::script_unread(file, w)).collect();
+    assert_eq!(unread(&[(file, settings)]), want);
+}
+
+#[test]
 fn a_hook_script_that_leads_out_of_the_project_is_named_to_the_person() {
     let p = Project::new();
     p.shared(&[(".gitignore", "vendor\n.env\n.claude/worktrees\n")]);

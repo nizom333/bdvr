@@ -1768,8 +1768,15 @@ fn frontmatter_commands(body: &str) -> (Vec<String>, Option<String>) {
             || line.contains("\\x")
             || line.contains("\\u")
             || line.ends_with('\\');
+        // Список или словарь в скобках, который не закрыт в той же строке или прячет команду.
+        let hides = |text: &str| {
+            let closed = |(open, close): (char, char)| !text.starts_with(open) || text.ends_with(close);
+            !(closed(('[', ']')) && closed(('{', '}'))) || text.starts_with(['[', '{']) && text.contains("command")
+        };
+        odd |= hides(entry);
         let Some((key, value)) = entry.split_once(':') else { continue };
         let value = value.trim();
+        odd |= hides(value);
         let key = key.trim().trim_matches(['"', '\'']);
         if !["command", "args", "hooks"].contains(&key) {
             continue;
@@ -1787,7 +1794,7 @@ fn frontmatter_commands(body: &str) -> (Vec<String>, Option<String>) {
         });
         for part in [value].into_iter().chain(more.map(|next| next.trim())) {
             let part = part.strip_prefix("- ").unwrap_or(part).trim();
-            odd |= part.starts_with(['&', '*']);
+            odd |= part.starts_with(['&', '*']) || hides(part);
             let part = match (part.chars().next(), part.len()) {
                 (Some('"'), 2..) if part.ends_with('"') => part[1..part.len() - 1].replace("\\\"", "\""),
                 (Some('\''), 2..) if part.ends_with('\'') => part[1..part.len() - 1].replace("''", "'"),
@@ -1855,11 +1862,19 @@ fn unresolved(command: &str) -> BTreeSet<String> {
         let Some(start) = start else { continue };
         let runs = RUNS.contains(&words[start].rsplit('/').next().unwrap_or_default());
         let after = &words[start + 1..];
-        // После `-c` и `-e` идёт сама программа, а не имя файла.
-        let script = after.iter().take_while(|w| !["-c", "-e"].contains(w)).find(|w| !w.starts_with('-'));
-        let script = script.filter(|_| runs && !after.iter().any(|w| ["-c", "-e"].contains(w)));
+        // Флаг, после которого идёт сама программа, а не имя файла: у каждого свой, `bash -e x.sh`
+        // запускает файл.
+        let inline = match words[start].rsplit('/').next().unwrap_or_default() {
+            "node" | "ruby" | "perl" => "-e",
+            "php" => "-r",
+            _ => "-c",
+        };
+        let script = after.iter().find(|w| !w.starts_with('-') || **w == inline);
+        let script = script.filter(|w| runs && **w != inline);
         for &word in [Some(&words[start]), script].into_iter().flatten() {
-            if variable(&rooted(word)) {
+            // Только `$PWD` точно ведёт в проект: что лежит в другой переменной, по команде не видно.
+            let inside = word.strip_prefix("$PWD/").or_else(|| word.strip_prefix("${PWD}/"));
+            if variable(inside.unwrap_or(word)) {
                 all.insert(word.to_owned());
             }
         }

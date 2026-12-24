@@ -144,6 +144,9 @@ pub fn acceptance(whose: &str, count: usize, failed: usize, took: Duration) -> S
     format!("{whose}: прошло {} из {count}, {} с", count - failed, took.as_secs())
 }
 
+/// Строка отчёта у проекта без проверок.
+pub const NO_CHECKS: &str = "у задачи проверок нет";
+
 /// Отложенные приёмочные проверки не те, что были у задач; имена — «задача: проверка».
 pub fn later_changed(names: &[String]) -> String {
     let lines: Vec<_> = names.iter().map(|n| format!("{n}: проверка изменена, пока ждала конца эпика")).collect();

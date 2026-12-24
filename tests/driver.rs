@@ -1882,12 +1882,16 @@ fn handed(secs: i64, status: Handed) -> Report {
     Report {
         at,
         status,
+        why: vec![],
         changed: vec![],
         verified: vec![],
         not_verified: vec![],
         noticed: vec![],
         question: String::new(),
         options: vec![],
+        commits: vec![],
+        files: vec![],
+        checks: vec![],
     }
 }
 

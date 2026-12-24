@@ -1,15 +1,20 @@
 use bdvr::forest::Forest;
-use bdvr::handoff::{changed, heirs, note};
+use bdvr::handoff::{heirs, note, summary};
 use bdvr::model::Issue;
 
 #[test]
-fn the_note_says_what_was_done_and_where() {
-    let report = "Готово.\n\n## Changed\n- Бот исполнителей: токен и включение\n- **Тесты**: `BotTest`\n\n- третье\n- четвёртое\n## Verified\n- всё";
-    assert_eq!(changed(report), ["Бот исполнителей: токен и включение", "**Тесты**: `BotTest`", "третье"]);
+fn the_note_is_one_line_and_points_to_the_details() {
+    let report = "Готово.\n\n## Why\n- токен берём из настроек, а не из кода.\n- второе\n## Changed\n- бот\n";
     let files: Vec<String> = (1..=14).map(|i| format!("f{i}.php")).collect();
-    let n = note("p-1", "Бот\n исполнителей", report, &files).unwrap();
-    assert!(n.starts_with("Done in p-1 (Бот исполнителей): Бот исполнителей: токен и включение; "), "{n}");
-    assert!(n.ends_with("f11.php, f12.php and 2 more"), "{n}");
+    assert_eq!(
+        note("p-1", "Бот\n исполнителей", report, &files).unwrap(),
+        "Done in p-1 (Бот исполнителей): токен берём из настроек, а не из кода. \
+         Files: f1.php, f2.php, f3.php and 11 more. Details: `bdvr log p-1`"
+    );
+    assert_eq!(summary("## Changed\n\n- бот: токен\n- тесты").as_deref(), Some("бот: токен"), "старый отчёт");
+    assert_eq!(summary("## Why\n## Verified\n- всё"), None);
+    let long = summary(&format!("## Why\n- {}", "я".repeat(500))).unwrap();
+    assert_eq!(long.chars().count(), 201);
     assert_eq!(note("p-1", "x", "READY", &[]), None, "сказать нечего — не пишем");
 }
 

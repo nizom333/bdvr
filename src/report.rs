@@ -19,6 +19,10 @@ pub struct Report {
     /// Когда сдан: относится к одному ходу, следующие слова сессии его отменяют.
     pub at: Timestamp,
     pub status: Status,
+    /// Почему сделано так: чего не видно из git и проверок. У прежних отчётов поля нет.
+    #[serde(default)]
+    pub why: Vec<String>,
+    /// `changed` и `verified` больше не просят: отчёты с ними принимаются.
     pub changed: Vec<String>,
     pub verified: Vec<String>,
     pub not_verified: Vec<String>,
@@ -30,6 +34,13 @@ pub struct Report {
     /// Готовые ответы на вопрос, первый — тот, что советует агент.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// Эти три пишет очередь после слияния, из git и своих проверок: сессии их не прислать.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
 }
 
 /// Запись доски: последний отчёт задачи.
@@ -43,8 +54,6 @@ fn empty(question: &str) -> bool {
     ["", "-", "none", "нет"].contains(&question.trim().to_lowercase().as_str())
 }
 
-const LISTS: [&str; 3] = ["changed", "verified", "not_verified"];
-
 /// Отчёт из JSON или что в нём не так: поле и что ожидалось. Читает это агент, поэтому по-английски.
 pub fn parse(text: &str, at: Timestamp) -> Result<Report, String> {
     let value: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
@@ -54,9 +63,10 @@ pub fn parse(text: &str, at: Timestamp) -> Result<Report, String> {
         Some(Value::String(s)) if s == "question" => Status::Question,
         got => return Err(wrong("status", "\"ready\" or \"question\"", got.as_ref())),
     };
-    let [changed, verified, not_verified] = LISTS.map(|name| list(&mut all, name));
-    let (changed, verified, not_verified) = (changed?, verified?, not_verified?);
-    let noticed = if all.contains_key("noticed") { list(&mut all, "noticed")? } else { Vec::new() };
+    let mut optional = |name| if all.contains_key(name) { list(&mut all, name) } else { Ok(Vec::new()) };
+    let (why, changed, verified) = (optional("why")?, optional("changed")?, optional("verified")?);
+    let noticed = optional("noticed")?;
+    let not_verified = list(&mut all, "not_verified")?;
     let question = match (status, all.remove("question")) {
         (Status::Ready, None | Some(Value::Null)) => String::new(),
         (Status::Ready, Some(Value::String(s))) if empty(&s) => String::new(),
@@ -70,10 +80,12 @@ pub fn parse(text: &str, at: Timestamp) -> Result<Report, String> {
         (Status::Question, Some(got)) => options(&got)?,
     };
     if let Some(name) = all.keys().next() {
-        let lists = LISTS.join(", ");
-        return Err(format!("{name}: unknown field; expected only status, {lists}, noticed, question, options"));
+        return Err(format!(
+            "{name}: unknown field; expected only status, why, not_verified, noticed, question, options"
+        ));
     }
-    Ok(Report { at, status, changed, verified, not_verified, noticed, question, options })
+    let (commits, files, checks) = Default::default();
+    Ok(Report { at, status, why, changed, verified, not_verified, noticed, question, options, commits, files, checks })
 }
 
 fn list(all: &mut Map<String, Value>, name: &str) -> Result<Vec<String>, String> {
@@ -129,7 +141,11 @@ impl Report {
     pub fn text(&self) -> String {
         let question = Some(self.question.clone()).filter(|q| !q.is_empty());
         let parts = [
+            ("Why", self.why.clone()),
             ("Changed", self.changed.clone()),
+            ("Commits", self.commits.clone()),
+            ("Files", self.files.clone()),
+            ("Checks", self.checks.clone()),
             ("Verified", self.verified.clone()),
             ("Not verified", self.not_verified.clone()),
             ("Needs a decision", question.into_iter().collect()),
@@ -163,8 +179,13 @@ mod tests {
             let said = parse(&format!(r#"{{"status":"question",{lists},"question":"{word}"}}"#), at);
             assert!(said.unwrap_err().starts_with("question: expected the text"), "{word}");
         }
+        let mut new = parse(r#"{"status":"ready","why":["так проще"],"not_verified":[]}"#, at).unwrap();
+        assert_eq!(new.text(), "## Why\n- так проще");
+        new.files = vec!["a.rs".into()];
+        new.checks = vec!["приёмка: прошло 1 из 1, 0 с".into()];
+        assert_eq!(new.text(), "## Why\n- так проще\n\n## Files\n- a.rs\n\n## Checks\n- приёмка: прошло 1 из 1, 0 с");
         let mut old = serde_json::to_value(&ready).unwrap();
-        old.as_object_mut().unwrap().remove("noticed");
+        ["why", "noticed"].iter().for_each(|k| drop(old.as_object_mut().unwrap().remove(*k)));
         assert_eq!(serde_json::from_value::<Report>(old).unwrap(), ready, "отчёт прежней сборки читается");
         for (text, says) in [
             ("готово".to_owned(), "not JSON"),
@@ -173,7 +194,8 @@ mod tests {
             (format!(r#"{{"status":"done",{lists}}}"#), "status: expected \"ready\" or \"question\", got \"done\""),
             (r#"{"status":"ready","changed":"a"}"#.to_owned(), "changed: expected a list of strings"),
             (r#"{"status":"ready","changed":[1]}"#.to_owned(), "changed: expected a list of strings"),
-            (r#"{"status":"ready","changed":[]}"#.to_owned(), "verified: expected a list of strings"),
+            (r#"{"status":"ready","changed":[]}"#.to_owned(), "not_verified: expected a list of strings"),
+            (format!(r#"{{"status":"ready",{lists},"files":["a"]}}"#), "files: unknown field"),
             (format!(r#"{{"status":"question",{lists},"question":" "}}"#), "question: expected the text"),
             (format!(r#"{{"status":"question",{lists}}}"#), "question: expected the text of the question, got nothing"),
             (format!(r#"{{"status":"ready",{lists},"question":"а?"}}"#), "question: expected no question"),

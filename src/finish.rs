@@ -196,6 +196,10 @@ const SHOWN: &str = "settings.json";
 /// нужны и агенту после провала, и ревью.
 const OVERLAP: &str = "overlap";
 
+/// Коммиты влитой задачи и итог её проверок — в папке проверок, для отчёта.
+pub const COMMITS: &str = "commits";
+pub const CHECKS: &str = "checks";
+
 /// Задача закрыта. Откроют снова — это будет другая работа: согласия на настройки
 /// спрашиваются заново. `logs` — папка проверок задачи.
 pub fn forget(logs: &Path) {
@@ -292,6 +296,8 @@ struct Judged {
     overlap: String,
     /// Что принято без человека.
     accepted: Vec<String>,
+    /// Итог проверки проекта для отчёта; `None` — проверки у проекта нет.
+    checked: Option<String>,
 }
 
 /// Строка, ждущая человека, и может ли её принять очередь (`Cut::free`).
@@ -340,7 +346,8 @@ impl Finish {
         // До первой команды git: настройки репозитория решают, что ещё она выполнит.
         let now = self.untouched(out)?;
         let Some(work) = &self.work else {
-            self.accept(&self.project, None, out)?;
+            let accepted = self.accept(&self.project, None, out)?;
+            self.sum_up(None, accepted);
             return Ok(out.close(&self.issue)?);
         };
         let work = &Work { agreed: now.map(Arc::new), ..work.clone() };
@@ -456,10 +463,12 @@ impl Finish {
                 return Err(Flaw::CheckChanged);
             }
         }
+        let mut checked = None;
         if let Some((_, script)) = work.project_file(&tips.into, CHECK)? {
-            self.check(work, &script, &tips, &work.dir(&self.issue), out).map_err(|f| f.over(&overlap))?;
+            let at = work.dir(&self.issue);
+            checked = Some(self.check(work, &script, &tips, &at, out).map_err(|f| f.over(&overlap))?);
         }
-        Ok(Judged { tips, overlap, accepted })
+        Ok(Judged { tips, overlap, accepted, checked })
     }
 
     fn merge(&self, work: &Work, mut early: Option<Judged>, out: &dyn Outside) -> Result<(), Flaw> {
@@ -467,10 +476,10 @@ impl Finish {
         let mut told = Vec::new();
         for race in 1..=RACES {
             let judged = early.take().map_or_else(|| self.judge(work, out), Ok)?;
-            let Judged { tips, overlap, accepted } = judged;
+            let Judged { tips, overlap, accepted, checked } = judged;
             // Только с разрешения: приёмка убирает за собой правки в копии, а с ними убрала бы и
             // начатое проснувшимся агентом.
-            self.accept(&copy, Some(work), out).map_err(|f| f.over(&overlap))?;
+            let acceptance = self.accept(&copy, Some(work), out).map_err(|f| f.over(&overlap))?;
             // Проверки выполняют код задачи: он мог дотянуться до хуков уже после сверки.
             self.untouched(out)?;
             // Проверки шли минуты: вливается только то, что они видели.
@@ -509,10 +518,17 @@ impl Finish {
                 if let Some(seen) = seen.take() {
                     absorb(work, seen, &out.ranges(), out);
                 }
-                // Для записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
-                if let Ok(files) = work.by_size(&tips) {
-                    let _ = fs::write(self.touched(), files.join("\n"));
+                // Для отчёта и записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
+                // Повтор после обрыва разницы уже не видит: записанное в тот раз остаётся.
+                if moves {
+                    if let Ok(files) = work.by_size(&tips) {
+                        let _ = fs::write(self.touched(), files.join("\n"));
+                    }
+                    if let Ok(commits) = work.commits(&tips) {
+                        let _ = fs::write(self.logs.join(COMMITS), commits);
+                    }
                 }
+                self.sum_up(checked, acceptance);
                 return Ok(());
             }
             // Назад к проверке — только перед новой попыткой: после последней задача встала на слиянии.
@@ -562,21 +578,30 @@ impl Finish {
     }
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
-    fn check(&self, work: &Work, script: &str, tips: &Tips, at: &Path, out: &dyn Outside) -> Result<(), Flaw> {
+    /// Итог проверок прошедшей задачи — в отчёт. Не записался — отчёт обойдётся без него.
+    fn sum_up(&self, checked: Option<String>, acceptance: Option<String>) {
+        let lines: Vec<String> = checked.into_iter().chain(acceptance).collect();
+        let text = if lines.is_empty() { words::NO_CHECKS.to_owned() } else { lines.join("\n") };
+        let _ = fs::write(self.logs.join(CHECKS), text);
+    }
+
+    /// Отдаёт строку о прошедшей проверке.
+    fn check(&self, work: &Work, script: &str, tips: &Tips, at: &Path, out: &dyn Outside) -> Result<String, Flaw> {
         let tree = work.clean_tree(at)?;
         // Скрипт, читающий BDV_TASK или BDV_INTO, при том же тексте проверяет разное: полный
         // прогон этих переменных не получает. Такую проверку не записываем и не вспоминаем.
         let proof = tree.clone().filter(|_| !script.contains("BDV_"));
         let proof = proof.map(|tree| Proof { tree, script: script.to_owned() });
         if let Some(done) = proof.as_ref().and_then(|p| out.proven(p)) {
-            out.say(&again("проверка проекта", &done));
-            return Ok(());
+            let line = again("проверка проекта", &done);
+            out.say(&line);
+            return Ok(line);
         }
         // Вне рабочей копии: там файл подменили бы, пока он выполняется.
         let file = self.logs.join("check.sh");
         fs::write(&file, script).context("не записать проверку проекта")?;
         let log = self.logs.join("check.log");
-        let mut code = self.check_once(work, &file, &log, at, out)?;
+        let (mut code, mut line) = self.check_once(work, &file, &log, at, out)?;
         // Дерево стало другим, пока шла проверка, — неизвестно, что именно она видела.
         let same = || work.clean_tree(at).map(|now| now.is_some() && now == tree);
         if code.is_some_and(|c| (1..=128).contains(&c)) && same()? {
@@ -585,9 +610,10 @@ impl Finish {
             if !work.by_size(tips)?.iter().any(|f| names(&failed, f)) {
                 let end = tail(&log, CHECK_TAIL);
                 out.say("запускаю проверку проекта ещё раз на том же коде");
-                code = self.check_once(work, &file, &log, at, out)?;
+                (code, line) = self.check_once(work, &file, &log, at, out)?;
                 if code == Some(0) && same()? {
                     out.say("проверка нестабильна: упала и прошла на том же коде");
+                    line.push_str(" (со второго запуска)");
                     out.flaky(&end);
                 }
             }
@@ -599,7 +625,7 @@ impl Finish {
         }
         let minutes = whole_minutes(self.times.check);
         if code == Some(0) {
-            Ok(())
+            Ok(line)
         } else {
             Err(Flaw::Check { code, tail: tail(&log, CHECK_TAIL), minutes, both: String::new() })
         }
@@ -612,7 +638,7 @@ impl Finish {
         log: &Path,
         at: &Path,
         out: &dyn Outside,
-    ) -> Result<Option<i32>, Flaw> {
+    ) -> Result<(Option<i32>, String), Flaw> {
         let cmd = Cmd {
             program: "sh".into(),
             args: vec![file.display().to_string()],
@@ -627,12 +653,13 @@ impl Finish {
             || words::late(whole_minutes(self.times.check), "checks.task_minutes"),
             |code| verdict(Some(code)),
         );
-        out.say(&format!("проверка проекта: {how}, {} с", since.elapsed().as_secs()));
-        Ok(code)
+        let line = format!("проверка проекта: {how}, {} с", since.elapsed().as_secs());
+        out.say(&line);
+        Ok((code, line))
     }
 
     /// `work` — `at` это копия задачи, а не папка человека: оставленное в ней проверкой убирается.
-    fn accept(&self, at: &Path, work: Option<&Work>, out: &dyn Outside) -> Result<(), Flaw> {
+    fn accept(&self, at: &Path, work: Option<&Work>, out: &dyn Outside) -> Result<Option<String>, Flaw> {
         let checks = accept::list(&self.accept, &self.project, &self.issue)?;
         // До пустоты списка: удалённые все до одной — тоже правка.
         if let Some(sealed) = &self.sealed {
@@ -653,10 +680,11 @@ impl Finish {
                 return Err(Flaw::AcceptBroken { what: forged.join("\n") });
             }
             // До слияния: влитую и закрытую после обрыва задачу иначе не проверил бы никто.
-            return Ok(out.postponed(&self.issue, &accept::prints(&checks))?);
+            out.postponed(&self.issue, &accept::prints(&checks))?;
+            return Ok((!checks.is_empty()).then(|| words::accept_later(checks.len())));
         }
         if checks.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let since = Instant::now();
         let place = Accepting {
@@ -672,11 +700,16 @@ impl Finish {
         // стояла бы на «проверке».
         out.accepting();
         let Accepted { missing, broken } = place.run(&checks)?;
-        out.say(&words::acceptance("приёмка", checks.len(), missing.len() + broken.len(), since.elapsed()));
+        let line = words::acceptance("приёмка", checks.len(), missing.len() + broken.len(), since.elapsed());
+        out.say(&line);
         if !broken.is_empty() {
             return Err(Flaw::AcceptBroken { what: broken.join("\n") });
         }
-        if missing.is_empty() { Ok(()) } else { Err(Flaw::Accept { what: missing.join("\n"), both: String::new() }) }
+        if missing.is_empty() {
+            Ok(Some(line))
+        } else {
+            Err(Flaw::Accept { what: missing.join("\n"), both: String::new() })
+        }
     }
 
     /// Файлы влитой работы, самые изменённые первыми.

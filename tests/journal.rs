@@ -679,6 +679,25 @@ fn step(n: u32, tool: &str, input: Value, chars: usize) -> String {
 }
 
 #[test]
+fn counts_requests_with_one_call_among_those_with_calls() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    add(&path, &step(1, "Read", json!({"file_path": "/p/a.rs"}), 1));
+    let two = json!({"type": "tool_use", "id": "y", "name": "Grep", "input": {"pattern": "y"}});
+    add(&path, &says(2, "m2", &two, 2));
+    add(&path, &step(2, "Read", json!({"file_path": "/p/b.rs"}), 1));
+    add(&path, &says(3, "m3", &json!({"type": "text", "text": "Думаю"}), 3));
+    // Тот же вызов пришёл второй записью: запрос всё равно с одним вызовом.
+    add(&path, &step(4, "Read", json!({"file_path": "/p/c.rs"}), 1));
+    add(&path, &step(4, "Read", json!({"file_path": "/p/c.rs"}), 1));
+
+    let mut j = Journal::default();
+    j.read(dir.path(), ID);
+    let s = j.study();
+    assert_eq!((s.with_calls, s.alone), (3, 2));
+}
+
+#[test]
 fn tokens_are_divided_by_what_the_request_did() {
     let dir = TempDir::new().unwrap();
     let path = file(&dir, "p");

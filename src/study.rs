@@ -275,6 +275,9 @@ pub struct Study {
     pub tools: BTreeMap<String, Tool>,
     /// Все запросы сессии и субагентов по назначениям: токены в сумме дают расход сессии.
     pub purposes: BTreeMap<Purpose, Spent>,
+    /// Запросы самой сессии с вызовами инструментов и из них те, где вызов один.
+    pub with_calls: u32,
+    pub alone: u32,
     pub biggest: Vec<Output>,
     /// Что сама сессия читала не раз подряд с тех пор, как сжали контекст: сколько раз сверх первого.
     pub rereads: BTreeMap<String, u32>,

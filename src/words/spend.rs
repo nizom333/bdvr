@@ -38,7 +38,7 @@ pub fn purposes(all: &[Shares]) -> Vec<String> {
         Group::Unrated => "без оценки",
     };
     let mut out = vec![
-        "на что ушли токены влитых задач: медиана доли, поэтому в сумме не ровно 100%".to_owned(),
+        "на что ушли токены влитых задач: медиана доли, поэтому в сумме не ровно 100%; одна команда — доля запросов с одним вызовом из запросов с вызовами".to_owned(),
         line("назначение", all.iter().map(|s| title(s.group).to_owned()).collect()),
         line("задач", all.iter().map(|s| s.tasks.to_string()).collect()),
     ];
@@ -46,6 +46,10 @@ pub fn purposes(all: &[Shares]) -> Vec<String> {
         let cell = |s: &Shares| s.permille.get(purpose).map_or_else(|| "—".to_owned(), |n| share(*n, 1000));
         line(name, all.iter().map(cell).collect())
     }));
+    out.push(line(
+        "одна команда",
+        all.iter().map(|s| s.alone.map_or_else(|| "—".to_owned(), |n| share(n, 1000))).collect(),
+    ));
     out
 }
 

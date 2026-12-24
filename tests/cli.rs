@@ -202,7 +202,8 @@ fn runs_the_group_to_the_end() {
     assert_eq!(levels(&text(&s.run(&["spend"]))), levels(&spend), "и сводка тоже");
     let json = text(&s.run(&["spend", "--json"]));
     assert!(json.contains("\"reading\": null") && json.contains("\"group\": \"all\""), "{json}");
-    for line in ["на что ушли токены влитых задач", "тесты и сборка"] {
+    for line in ["на что ушли токены влитых задач", "тесты и сборка", "одна команда"]
+    {
         assert!(spend.contains(line), "нет {line}: {spend}");
     }
     assert!(study.contains("на что ушли токены:") && json.contains("\"purposes\""), "{study}");

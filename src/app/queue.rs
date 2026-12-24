@@ -1685,7 +1685,13 @@ impl Real {
         let comments = self.tasks.comments(issue)?;
         let copy = self.work.as_ref().filter(|w| w.dir(&is.id).exists());
         let left = copy.map(|w| w.left(&is.id)).transpose()?;
-        Ok(brief::text(forest, is, &comments, left.as_ref()))
+        let mut text = brief::text(forest, is, &comments, left.as_ref());
+        // Как и файлы в сообщении: из копии задачи, а до запуска копии ещё нет.
+        let dir = copy.map(|w| w.dir(&is.id));
+        if let Some(past) = places::past(dir.as_deref().unwrap_or(&self.claude.project), forest, is) {
+            text = text + "\n" + &past + "\n";
+        }
+        Ok(text)
     }
 
     /// Узнаёт сложность и риск задачи `issue` и заодно остальных неоценённых задач очереди: одна

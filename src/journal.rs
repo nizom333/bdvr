@@ -247,6 +247,8 @@ pub struct Journal {
     rereads: BTreeMap<String, u32>,
     /// Назначение запроса по его вызовам, свои и субагентов.
     purposes: HashMap<String, Purpose>,
+    /// Вызовы по запросам; запись одного вызова может прийти дважды, поэтому считаются id вызовов.
+    tool_ids: HashMap<String, HashSet<String>>,
     /// Знаки вывода по назначениям вызовов.
     chars: BTreeMap<Purpose, u64>,
     model: String,
@@ -347,6 +349,7 @@ impl Journal {
             let purpose = study::purpose(tool, part["input"]["command"].as_str().unwrap_or_default());
             let known = self.purposes.entry(id.to_owned()).or_insert(purpose);
             *known = (*known).min(purpose);
+            self.tool_ids.entry(id.to_owned()).or_default().insert(part["id"].as_str().unwrap_or_default().to_owned());
         }
         self.active = self.active.max(r["timestamp"].as_str().and_then(|t| t.parse().ok()));
         if helper || r["isSidechain"] == true {
@@ -705,7 +708,10 @@ impl Journal {
         let turns = self.turns(&all, &misses);
         let missed = misses.iter().map(|(_, m)| m.written).sum();
         let misses = misses.len() as u32;
+        let counts: Vec<usize> = self.asked.iter().filter_map(|id| self.tool_ids.get(id)).map(HashSet::len).collect();
         Study {
+            with_calls: counts.len() as u32,
+            alone: counts.iter().filter(|n| **n == 1).count() as u32,
             all: part(&mut self.asked.iter()),
             reading: self.reading.map(|n| part(&mut self.asked.iter().take(n))),
             first_edit: self.first_edit,

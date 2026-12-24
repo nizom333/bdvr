@@ -122,7 +122,7 @@ fn only_a_new_module_line_in_lib_does_not_run_everything() {
     assert_eq!(sh("printf 'src/lib.rs\nsrc/gone.rs\n' | sh scripts/parts.sh"), "all", "модуль удалён");
 }
 
-/// `.bdv/check` в копии задачи, где `make` только печатает, с чем его позвали. Имя модуля в скрипте
+/// `.bdvr/check` в копии задачи, где `make` только печатает, с чем его позвали. Имя модуля в скрипте
 /// разорвано кавычками: целое `parts.sh` принял бы за проверку этого модуля.
 #[test]
 fn a_task_cannot_choose_its_own_tests() {
@@ -145,7 +145,7 @@ fn a_task_cannot_choose_its_own_tests() {
         echo 'use bdvr''::page;' > tests/page.rs
         git init -q; git config user.name t; git config user.email t@t
         git add .; git commit -qm a; git branch into");
-    let check = format!("sh '{own}/.bdv/check'");
+    let check = format!("sh '{own}/.bdvr/check'");
     sh("echo '//' > src/page.rs; git commit -qam b");
     assert_eq!(sh(&check), "check PARTS=--lib --test=page");
     sh("echo 'echo none' > scripts/parts.sh; git commit -qam c");
@@ -158,7 +158,7 @@ fn a_task_cannot_choose_its_own_tests() {
 #[test]
 fn an_unclear_or_shared_change_runs_everything() {
     let shared =
-        ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/a/b.rs", "Makefile", ".bdv/check", "scripts/parts.sh"];
+        ["Cargo.toml", "Cargo.lock", "src/lib.rs", "tests/a/b.rs", "Makefile", ".bdvr/check", "scripts/parts.sh"];
     for file in shared.iter().chain(&["src/gone.rs", "tests/gone.rs", "новое/что-то", "build.rs"]) {
         assert_eq!(parts(&["src/page.rs", file]), "all", "{file}");
     }

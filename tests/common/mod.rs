@@ -256,7 +256,9 @@ if [ -e "$STAND/lazy" ]; then ready=; else
     git worktree add -q "$STAND/other" "$into" && sed -i.bak '7s/.*/theirs/' "$STAND/other/m.txt" && rm "$STAND/other/m.txt.bak"
     git -C "$STAND/other" commit -qam other && git worktree remove "$STAND/other"
   fi
-  (cd ".claude/worktrees/$id" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
+  # С --no-branch копии нет: сессия работает в папке проекта и закрывает задачу сама.
+  at=".claude/worktrees/$id"; [ -e "$STAND/alone" ] && { at=.; bd close "$id" > /dev/null; }
+  (cd "$at" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
   # Запись об отпечатке пропала с доски, пока сессия работала.
   [ -e "$STAND/forget" ] && for b in $(find "$HOME" -name board.db); do sqlite3 "$b" "delete from note where key='git'"; done
   # Сессия оставляет хук в общей папке репозитория: в diff он не попадает.

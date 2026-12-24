@@ -36,6 +36,8 @@ fn a_flag_beats_the_file_and_the_file_beats_the_default() {
     );
 
     assert!(How::new(flags(&[]), file(r#"{"queue":{"ahead":true}}"#)).ahead);
+    assert!(!how.land_groups);
+    assert!(How::new(flags(&[]), file(r#"{"queue":{"land_groups":true}}"#)).land_groups);
 
     let named = [("queue.parallel", Value::Int(2)), ("queue.ask", Value::Bool(false)), ("queue.cap", Value::Unset)];
     let how = How::new(flags(&named), file(text));

@@ -58,6 +58,9 @@ pub struct How {
     /// `queue.accept_changes`.
     #[serde(default)]
     pub accept_changes: bool,
+    /// `queue.land_groups`. Со значением запуска: `resume` ветку посреди работы не перенаправляет.
+    #[serde(default)]
+    pub land_groups: bool,
     pub prompt: String,
     pub model: Option<String>,
     /// `None` — по `effort.*`, `auto` — встроенное по сложности, `model` — уровень самой модели.
@@ -198,6 +201,7 @@ impl How {
             ahead: value("queue.ahead", &layers).on(),
             ask: value("queue.ask", &layers).on(),
             accept_changes: value("queue.accept_changes", &layers).on(),
+            land_groups: value("queue.land_groups", &layers).on(),
             prompt: text("queue.prompt").unwrap_or_default(),
             effort,
             picks: Picks {

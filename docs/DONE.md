@@ -401,3 +401,5 @@
 - [x] Список рабочих копий читается без обхода настроек git (bdvr-ugl, `src/work.rs`): на каждый — на семь вызовов git меньше; проверено `tests/finish.rs`.
 - [x] Сессия влитой задачи закрывается и тогда, когда «занятой» её держит своя же команда в фоне (bdvr-duz, `src/driver.rs`): хватает `READY` и конца хода по журналу; в которую написал человек, не трогаем.
   Проверено `a_session_kept_busy_by_its_own_command_is_closed_after_the_merge`; с настоящим Claude Code не запускали.
+- [x] Группа вливается в основную ветку сама (bdvr-koz.1, 24.12.2026): с `queue.land_groups` = да готовая группа проходит конец эпика — ревью, `.bdv/final`, слияние (`src/ending.rs`, `src/app/queue.rs`); по умолчанию «нет», файл проекта включить не может.
+  Проверено `tests/settings.rs`, `tests/how.rs`, `a_group_lands_like_an_epic_when_the_person_says_so` и соседними тестами `tests/cli.rs`; с настоящим Claude Code не запускали.

@@ -560,6 +560,99 @@ fn epic_is_closed_after_the_full_run() {
     assert!(!s.git(&["branch"]).contains("integration"), "ветка спецификации убрана");
 }
 
+/// Группа с полным прогоном `script` и веткой `develop`; ревью без замечаний, если `looked`.
+fn landing_group(name: &str, script: &str, looked: bool) -> Stand {
+    let s = Stand::new(name);
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("final"), format!("echo x >> \"{}\"\n{script}\n", s.root.join("finals").display())).unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    s.git(&["branch", "develop"]);
+    if looked {
+        s.file("looked", "");
+    }
+    s
+}
+
+fn land_groups(s: &Stand) {
+    assert!(s.run(&["config", "set", "queue.land_groups", "да"]).status.success());
+}
+
+#[test]
+fn a_group_lands_like_an_epic_when_the_person_says_so() {
+    let s = landing_group("land_group", "[ -e shop-7.txt ] || exit 7", true);
+    land_groups(&s);
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    let mut from = 0;
+    for line in [
+        "полный прогон не прошёл, код 7",
+        "заведена shop-7: Полный прогон не проходит",
+        "полный прогон прошёл",
+        "влито в develop: ",
+    ] {
+        from += said[from..].find(line).unwrap_or_else(|| panic!("нет «{line}» дальше по ленте: {said}")) + line.len();
+    }
+    assert_eq!(said.matches("влито в develop: ").count(), 1, "до исправления develop не тронута: {said}");
+    let landed = s.git(&["ls-tree", "--name-only", "develop"]);
+    assert!(["shop-1.txt", "shop-2.txt", "shop-7.txt"].iter().all(|f| landed.contains(f)), "{landed}");
+    assert!(!s.git(&["branch"]).contains("integration"), "влитая ветка группы убрана");
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.contains("--labels=group:rel") && !written.contains("эпик"), "{written}");
+    let digest = text(&s.run(&["digest"]));
+    assert!(digest.contains("rel → develop"), "{digest}");
+}
+
+#[test]
+fn a_group_that_fails_its_full_run_leaves_develop_alone() {
+    let s = landing_group("land_group_fails", "exit 7", true);
+    land_groups(&s);
+    let before = s.git(&["rev-parse", "develop"]);
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert!(!out.status.success() && said.contains("и после исправлений не выходит"), "{said}");
+    assert_eq!(s.git(&["rev-parse", "develop"]), before);
+    assert!(s.git(&["branch"]).contains("rel-integration"));
+}
+
+#[test]
+fn review_defects_of_a_landing_group_are_repaired_before_develop() {
+    let s = landing_group("land_group_defects", "true", false);
+    land_groups(&s);
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    let (found, landed) = (said.find("заведена shop-7: Исправить замечания"), said.find("влито в develop: "));
+    assert!(found.is_some() && found < landed, "{said}");
+    assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-7.txt"));
+}
+
+#[test]
+fn without_the_word_of_the_person_a_group_stays_in_its_branch() {
+    let s = landing_group("land_group_off", "true", true);
+    // Файл проекта включить слияние не вправе.
+    fs::write(s.root.join("project/.bdv/config.json"), r#"{"queue":{"land_groups":true}}"#).unwrap();
+    let before = s.git(&["rev-parse", "develop"]);
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    assert!(said.contains("готовое — в ветке rel-integration"), "{said}");
+    assert_eq!(s.git(&["rev-parse", "develop"]), before);
+    assert!(!s.root.join("finals").exists(), "полного прогона у группы нет");
+}
+
+#[test]
+fn without_a_branch_a_group_does_not_land() {
+    let s = landing_group("land_group_no_branch", "true", true);
+    s.file("alone", "");
+    land_groups(&s);
+    let before = s.git(&["rev-parse", "develop"]);
+    let out = s.run(&["run", "--group", "rel", "--no-branch"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(s.git(&["rev-parse", "develop"]), before);
+    assert!(!s.root.join("finals").exists());
+}
+
 /// `session.tests: later`: правило сессий меняется, а задаче об упавшем прогоне тесты разрешены.
 #[test]
 fn tests_for_later_change_the_rule_and_the_repair_of_the_full_run_still_runs_them() {

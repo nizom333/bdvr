@@ -811,9 +811,10 @@ impl Real {
             (_, _, Target::Epic(name) | Target::Group(name)) => Some(rules::integration_branch(name)),
             (_, _, Target::Project) => bail!("для всех задач проекта назовите ветку: --branch ИМЯ или --no-branch"),
         };
-        // Группа — не целое: её ветка остаётся человеку.
+        // Без `queue.land_groups` ветка группы остаётся человеку.
         let base = match (&how.base, target) {
-            (_, Target::Group(_) | Target::Project) => None,
+            (_, Target::Project) => None,
+            (_, Target::Group(_)) if !how.land_groups => None,
             (Some(named), _) => Some(named.clone()),
             (None, _) => Some(setup::BASE.to_owned()),
         };
@@ -909,6 +910,7 @@ impl Real {
         let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
         let accept_changes = how.accept_changes;
+        let full = spec.is_some() || matches!(self.target, Target::Group(_)) && how.land_groups;
         let accept_limit = bdvr::finish::minutes(how.checks.accept_minutes);
         let logs = self.board.checks(&name);
         let (mut accepted, mut overlapped) = (Vec::new(), Vec::new());
@@ -935,6 +937,7 @@ impl Real {
             work,
             name,
             spec,
+            full,
             tasks,
             risky,
             accepted,

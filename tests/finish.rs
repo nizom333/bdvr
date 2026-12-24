@@ -2012,6 +2012,7 @@ impl Project {
             work: self.work(),
             name: "t".into(),
             spec: Some(issue("t")),
+            full: true,
             tasks: tasks.iter().map(|id| issue(id)).collect(),
             risky: Vec::new(),
             accepted: {
@@ -2493,7 +2494,7 @@ fn a_moved_away_risky_file_is_still_risky() {
 fn a_group_is_reviewed_but_neither_run_whole_nor_landed() {
     let p = Project::counted("true", "true");
     p.shared(&[("src/auth.rs", "1\n")]);
-    let ending = Ending { spec: None, ..p.ending(&["t-1"]) };
+    let ending = Ending { spec: None, full: false, ..p.ending(&["t-1"]) };
     assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
     assert_eq!((p.runs(), p.shown.borrow().len()), (0, 1));
     assert!(p.told("прочтите сами:\n  src/auth.rs — вход, доступ или схема базы"), "{:?}", p.said);

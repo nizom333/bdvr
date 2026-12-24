@@ -15,7 +15,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead prompt effort base min_free fresh_above quiet launches fixes silence log_days account";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet launches fixes silence log_days account";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
@@ -366,10 +366,16 @@ fn keys_written_by_hand_that_collide_or_sit_in_the_project_file_are_skipped() {
 
 /// Здесь строже «нет»: включает только человек, проект может лишь выключить.
 #[test]
-fn a_project_file_can_only_turn_accepting_changes_off() {
-    let on = r#"{"queue": {"accept_changes": true}}"#;
-    let off = r#"{"queue": {"accept_changes": false}}"#;
-    let key = "queue.accept_changes";
+fn a_project_file_can_only_turn_off_what_goes_without_a_person() {
+    for name in ["accept_changes", "land_groups"] {
+        only_the_person_turns_on(name);
+    }
+}
+
+fn only_the_person_turns_on(name: &str) {
+    let said = |on: bool| format!(r#"{{"queue": {{"{name}": {on}}}}}"#);
+    let (on, off) = (&said(true), &said(false));
+    let key = settings::find(&format!("queue.{name}")).unwrap().key;
     assert_eq!(value(key, &[]), (Value::Bool(false), Origin::Default));
     let layers = [layer(Origin::Project, on)];
     assert_eq!(value(key, &layers), (Value::Bool(false), Origin::Default));

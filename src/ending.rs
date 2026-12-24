@@ -73,8 +73,10 @@ pub struct Ending {
     pub work: Work,
     /// ID эпика или имя группы.
     pub name: String,
-    /// Сам эпик; у группы его нет, и целым она не считается: ни прогона, ни слияния.
+    /// Сам эпик; у группы его нет.
     pub spec: Option<Issue>,
+    /// Нужен ли полный прогон: эпику всегда, группе — с `queue.land_groups`.
+    pub full: bool,
     /// Сделанные задачи.
     pub tasks: Vec<Issue>,
     /// Что в рискованных задачах прочесть человеку.
@@ -320,9 +322,9 @@ impl Ending {
         }
     }
 
-    /// Чем проверять целое; `None` — нечем или это группа.
+    /// Чем проверять целое; `None` — нечем или не нужно (`full`).
     fn proof(&self, commit: &str, out: &dyn Outside) -> Result<Option<Proof>> {
-        if self.spec.is_none() {
+        if !self.full {
             return Ok(None);
         }
         for file in [SCRIPT, CHECK] {

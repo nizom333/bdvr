@@ -7,7 +7,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
+use bdvr::board::{self, Board, Delay, Demand, Flaky, Run, Sum, Total};
 use bdvr::engine::{Cost, Parked, Pause, Queue, Why};
 use bdvr::finish::{Flaw, Proof};
 use bdvr::forest::Target;
@@ -157,6 +157,18 @@ fn one_queue_per_project() {
     drop(lock);
     assert!(!b.running());
     b.lock().unwrap();
+}
+
+#[test]
+fn a_new_leader_does_not_inherit_the_delays_of_a_dead_one() {
+    let dir = TempDir::new().unwrap();
+    let (queue, screen) = (open(&dir), open(&dir));
+    let why = board::Reason::Disk { free: 1, need: 5 };
+    // Процесс убит, и запись некому было стереть.
+    queue.save_delays(&[Delay { why, tasks: vec!["shop-1".into()] }]).unwrap();
+    let _lock = queue.lock().unwrap();
+    assert!(screen.running());
+    assert_eq!(screen.delays().unwrap(), [], "так решила не та очередь, что идёт сейчас");
 }
 
 #[test]

@@ -25,6 +25,10 @@ use bdvr::words;
 use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
 
+/// Проверка в таких тестах идёт десять минут: кончилось раньше — её остановили. Срок в секундах занятая машина
+/// не выдерживала: 24.12.2026 на нём дважды упала проверка чужих задач.
+const STOPPED: Duration = Duration::from_secs(300);
+
 type Midway = (usize, Box<dyn Fn()>);
 type When = (&'static str, Box<dyn Fn()>);
 
@@ -420,7 +424,7 @@ fn git_settings_and_tests_are_compared_after_the_wait() {
 
 #[test]
 fn dropped_check_stops_and_merges_nothing() {
-    let (p, _) = early("sleep 20");
+    let (p, _) = early("sleep 600");
     p.accept("discount", "exit 0\n");
     p.task(&[("a.txt", "2\n")]);
     let job = p.job(&[], Gate::shut());
@@ -433,7 +437,7 @@ fn dropped_check_stops_and_merges_nothing() {
     });
     let ahead = job.ahead(&p);
     stop.join().unwrap();
-    assert!(job.run(ahead, &p).is_err() && began.elapsed().as_secs() < 15);
+    assert!(job.run(ahead, &p).is_err() && began.elapsed() < STOPPED);
     assert!(p.closed.borrow().is_empty() && p.rel("a.txt") == "1");
 
     // И там, где общей ветки нет: приёмка не запускается, задача открыта.
@@ -3211,7 +3215,7 @@ fn a_killed_or_stopped_whole_run_is_not_repeated() {
     assert_eq!(p.runs(), 1);
 
     // Остановили, пока шёл повтор.
-    let p = Project::counted("true", "[ -e \"$0.n\" ] && sleep 60; echo x > \"$0.n\"; exit 1");
+    let p = Project::counted("true", "[ -e \"$0.n\" ] && sleep 600; echo x > \"$0.n\"; exit 1");
     let ending = p.ending(&["t-1"]);
     let (stop, runs) = (ending.stop.clone(), p.dir.path().join("runs"));
     let halt = std::thread::spawn(move || {
@@ -3222,7 +3226,7 @@ fn a_killed_or_stopped_whole_run_is_not_repeated() {
     });
     let since = std::time::Instant::now();
     assert!(ending.run(&p).is_err());
-    assert!(since.elapsed().as_secs() < 50, "повтор слушает остановку");
+    assert!(since.elapsed() < STOPPED, "повтор слушает остановку");
     halt.join().unwrap();
     assert!(p.flaky.borrow().is_empty());
 }

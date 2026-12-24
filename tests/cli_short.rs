@@ -31,7 +31,7 @@ fn places_are_shared_and_freed_with_their_holder() {
     // Соседний поток теста между fork и exec на миг держит копию замка.
     let since = Instant::now();
     while free_place(&dir, 2).is_none() {
-        assert!(since.elapsed() < Duration::from_secs(5), "брошенное место снова свободно");
+        assert!(since.elapsed() < HANG, "брошенное место снова свободно");
         thread::sleep(Duration::from_millis(10));
     }
 }

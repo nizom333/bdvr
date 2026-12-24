@@ -1338,14 +1338,13 @@ fn stop_waits_for_the_check_that_merges() {
     let s = Stand::new("stop_mid_check");
     // Сданная сессия ещё с процессом: уборка её сама не тронет.
     s.file("slow", "");
-    let dir = s.root.join("project/.bdv");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("check"), "sleep 3\n").unwrap();
-    s.git(&["add", "-A"]);
-    s.git(&["commit", "-qm", "проверка"]);
+    held_check(&s);
     let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
     s.until(&["log"], "проверяю и вливаю");
-    let stop = s.run(&["stop"]);
+    let stop = s.command(&["stop"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    s.until(&["log"], "жду конца проверки shop-1");
+    s.file("go", "");
+    let stop = stop.wait_with_output().unwrap();
     assert!(stop.status.success(), "{}", text(&stop));
     assert!(queue.wait().unwrap().success());
     let log = text(&s.run(&["log"]));
@@ -1385,8 +1384,19 @@ fn guarded(name: &str, then: &str) -> Stand {
 }
 
 /// Команда shell, которая ждёт файл `gate`, но не дольше `secs` секунд.
-fn waits(gate: &Path, secs: u32) -> String {
-    format!("n=0; until [ -e '{}' ] || [ $n = {secs} ]; do sleep 1; n=$((n + 1)); done", gate.display())
+fn waits(gate: &Path, secs: u64) -> String {
+    let steps = secs * 5;
+    format!("n=0; until [ -e '{}' ] || [ $n = {steps} ]; do sleep 0.2; n=$((n + 1)); done", gate.display())
+}
+
+/// Проверка проекта, которая идёт, пока тест не создаст файл `go`. Со «sleep 3» она на занятой машине кончалась
+/// раньше, чем очередь слышала остановку.
+fn held_check(s: &Stand) {
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("check"), format!("{}\n", waits(&s.root.join("go"), HANG.as_secs()))).unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "проверка"]);
 }
 
 #[test]
@@ -1435,16 +1445,14 @@ fn a_queue_whose_terminal_was_closed_finishes_its_check() {
 fn ends_after_its_check(name: &str, signals: &[&str]) {
     let s = Stand::new(name);
     s.file("slow", "");
-    let dir = s.root.join("project/.bdv");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("check"), "sleep 3\n").unwrap();
-    s.git(&["add", "-A"]);
-    s.git(&["commit", "-qm", "проверка"]);
+    held_check(&s);
     let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
     s.until(&["log"], "проверяю и вливаю");
     for signal in signals {
         Command::new("kill").arg(signal).arg(queue.id().to_string()).status().unwrap();
     }
+    s.until(&["log"], "жду конца проверки shop-1");
+    s.file("go", "");
     assert_eq!(queue.wait().unwrap().code(), Some(130));
     let log = text(&s.run(&["log"]));
     assert!(log.contains("жду конца проверки shop-1") && log.contains("shop-1: влита"), "{log}");
@@ -2601,7 +2609,7 @@ fn an_unanswered_usage_neither_holds_the_queue_nor_outlives_it() {
     assert!(alive(), "запрос ещё идёт");
     assert!(s.run(&["stop"]).status.success());
     let since = std::time::Instant::now();
-    while alive() && since.elapsed() < std::time::Duration::from_secs(15) {
+    while alive() && since.elapsed() < HANG {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(!alive(), "claude пережил остановленную очередь");
@@ -2754,16 +2762,13 @@ fn wait_is_silent_until_the_queue_ends_and_tells_the_time_it_ran_out() {
     let none = s.run(&["wait"]);
     assert_eq!((none.status.code(), text(&none).contains("очереди нет")), (Some(1), true), "{}", text(&none));
     s.file("looked", "");
-    let dir = s.root.join("project/.bdv");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("check"), "sleep 4\n").unwrap();
-    s.git(&["add", "-A"]);
-    s.git(&["commit", "-qm", "проверка"]);
+    held_check(&s);
     let mut queue = s.command(&["run", "--group", "rel"]).stdout(Stdio::null()).spawn().unwrap();
     s.until(&["log"], "проверяю и вливаю");
     let late = s.run(&["wait", "--timeout", "0"]);
     assert_eq!(late.status.code(), Some(4), "{}", text(&late));
     assert_eq!(text(&late), "срок вышел, очередь идёт: в работе shop-1; сделано задач: 0\n");
+    s.file("go", "");
     let done = s.run(&["wait"]);
     assert_eq!((done.status.code(), text(&done).as_str()), (Some(0), "всё сделано\n"));
     assert!(queue.wait().unwrap().success());

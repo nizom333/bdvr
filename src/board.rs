@@ -466,9 +466,12 @@ impl Board {
     }
 
     /// Замок очереди держится, пока жив возвращённый файл; упавший процесс отпускает его сам.
+    /// Задержки прежнего ведущего с замком стираются: `status` верит им, раз очередь ведут, и выдавал бы
+    /// решения убитого процесса за новые, пока сменивший его читает задачи.
     pub fn lock(&self) -> Result<File> {
         for _ in 0..LOCK_TRIES {
             if let Some(file) = self.try_lock()? {
+                self.save_delays(&[])?;
                 return Ok(file);
             }
             thread::sleep(Duration::from_millis(100));

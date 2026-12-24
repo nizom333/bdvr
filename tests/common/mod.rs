@@ -87,7 +87,7 @@ case "$1" in create) echo "$*" >> "$STAND/written"
   [ -n "$now" ] && sed -i.bak "s/\"id\":\"$2\",\"status\":\"[a-z]*\"/\"id\":\"$2\",\"status\":\"$now\"/" "$STAND/tasks.json"
   [ "$1" = label ] && case "$2" in remove) for e in ",\"$4\"" "\"$4\"," "\"$4\""; do sed -i.bak "/\"id\":\"$3\"/s/$e//" "$STAND/tasks.json"; done;; *) sed -i.bak "/\"id\":\"$3\"/s/\"labels\":\[/&\"$4\",/" "$STAND/tasks.json";; esac; exit 0;;
 close) [ -e "$STAND/busy" ] && { rm "$STAND/busy"; echo 'database is locked' >&2; exit 1; }
-  [ -e "$STAND/hang" ] && { rm "$STAND/hang"; touch "$STAND/closing"; sleep 3; exit 1; }
+  [ -e "$STAND/hang" ] && { rm "$STAND/hang"; touch "$STAND/closing"; while kill -0 $PPID 2>/dev/null; do sleep 0.2; done; exit 1; }
   sed -i.bak "s/\"$2\",\"status\":\"open\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
   # С последней задачей bd закрывает и её эпик.
   case "$2" in shop-6|shop-7) sed -i.bak 's/"shop-5","status":"open"/"shop-5","status":"closed"/' "$STAND/tasks.json";; esac; exit;;

@@ -40,7 +40,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
     let session = ["compact", "mcp", "keep_plugins", "tests"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open"].map(|name| format!("ui.{name}"));
-    let own = "pause answer open retry check drop search closed ready groups group start defer copy";
+    let own = "pause answer open retry check drop search filter closed ready groups group start defer copy";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
     let keys: Vec<_> =
         keys.into_iter().chain(by_level).chain(other).chain(checks).chain(session).chain(ui).chain(own).collect();

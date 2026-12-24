@@ -184,8 +184,8 @@ case "$*" in *witnesses*)
   echo "{\"structured_output\":{\"items\":[$(item Сеть '"shop-1"'),$(item Пустой '')]},\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":1000}}"; exit;;
 *hurts*)
   echo arch >> "$STAND/arched"; cat > "$STAND/arch-prompt"; printf '%s\n' "$@" > "$STAND/arch-args"
-  item() { echo "{\"title\":\"$1\",\"hurts\":\"$1 мешает\",\"places\":[$2],\"gain\":\"$1 лучше\"}"; }
-  echo "{\"structured_output\":{\"items\":[$(item Корзина '"cart.rs:1","pay.rs"'),$(item Склад '"store.rs"'),$(item Пустой '')]},\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":1000}}"; exit;;
+  item() { echo "{\"title\":\"$1\",\"hurts\":\"$1 мешает\",\"places\":[$2],\"gain\":\"$1 лучше\",\"strength\":\"$3\",\"why\":\"$1 меняют чаще\",\"sketch\":\"$1 -> один\",\"removal\":\"$1 расползётся\"}"; }
+  echo "{\"structured_output\":{\"items\":[$(item Склад '"store.rs"' guess),$(item Корзина '"cart.rs:1","pay.rs"' strong),$(item Пустой '' strong)]},\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":1000}}"; exit;;
 *spots*)
   echo tidy >> "$STAND/tidied"; cat > "$STAND/tidy-prompt"
   [ -e "$STAND/cut" ] && { rm "$STAND/cut"; kill -9 $PPID; exit 1; }

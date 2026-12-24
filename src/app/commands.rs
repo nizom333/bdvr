@@ -1777,7 +1777,7 @@ pub(crate) fn arch(root: &Path, home: &Path, project: PathBuf, tasks: &Door) -> 
     println!("{}", words::arch_cost());
     let mark = format!("{:x}", Timestamp::now().as_nanosecond());
     let Reply { answer, spend, .. } = claude.ask(&Question {
-        prompt: arch::prompt(&issues, &mark),
+        prompt: arch::prompt(&issues, &arch::hot(&claude.project, &issues), &mark),
         schema: arch::SCHEMA,
         model: arch::MODEL,
         effort: arch::EFFORT,

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::arch::Item;
+use crate::arch::{Hot, Item, Strength as ArchStrength};
 use crate::dolt::Lost;
 use crate::rate::Level;
 use crate::retro::{self, Evidence, Sign, Strength};
@@ -107,27 +107,63 @@ pub fn arch_how() -> &'static str {
 pub const ARCH_DUE: &str =
     "пора проверить архитектуру: bdvr arch (платная сессия; цена без запуска: bdvr arch --dry-run)";
 
+/// Горячий файл, как его читает модель.
+pub fn arch_hot(hot: &Hot) -> String {
+    let with: Vec<String> = hot.with.iter().map(|(path, n)| format!("{path} ({n})")).collect();
+    let together = if with.is_empty() { String::new() } else { format!("; вместе с: {}", with.join(", ")) };
+    format!("- {}: изменений {}, из них исправлений багов {}{together}", hot.path, hot.commits, hot.fixes)
+}
+
+fn arch_strength(strength: ArchStrength) -> &'static str {
+    match strength {
+        ArchStrength::Strong => "сильная",
+        ArchStrength::Worth => "стоит подумать",
+        ArchStrength::Guess => "догадка",
+    }
+}
+
+/// С отступом: строка рисунка не примется за отметку `arch:`, а в Markdown это блок кода.
+fn drawn(sketch: &str, indent: &str) -> String {
+    sketch.lines().map(|l| format!("{indent}{l}")).collect::<Vec<_>>().join("\n")
+}
+
 /// Пункт проверки, как его читает человек.
 pub fn arch_item(number: usize, item: &Item) -> String {
-    format!(
-        "{number}. {}\n   мешает: {}\n   где: {}\n   станет лучше: {}",
-        item.title,
-        item.hurts,
-        item.places.join(", "),
-        item.gain
-    )
+    let strength = item.strength.map(|s| format!("[{}] ", arch_strength(s))).unwrap_or_default();
+    let mut out = format!("{number}. {strength}{}", item.title);
+    if number == 1 && !item.why.is_empty() {
+        out += &format!("\n   начать с него: {}", item.why);
+    }
+    out += &format!("\n   мешает: {}\n   где: {}\n   станет лучше: {}", item.hurts, item.places.join(", "), item.gain);
+    if !item.removal.is_empty() {
+        out += &format!("\n   если убрать: {}", item.removal);
+    }
+    if !item.sketch.is_empty() {
+        out += &format!("\n   было — стало:\n{}", drawn(&item.sketch, "      "));
+    }
+    out
 }
 
 /// Описание эпика из пункта проверки.
 pub fn arch_epic(item: &Item) -> String {
     let places: Vec<String> = item.places.iter().map(|p| format!("- `{p}`")).collect();
-    format!(
+    let mut out = format!(
         "Пункт проверки архитектуры. Браться ли за него, решает человек: пока эпик отложен.\n\n\
          ## Что мешает\n\n{}\n\n## Где в коде\n\n{}\n\n## Что станет лучше\n\n{}\n",
         item.hurts,
         places.join("\n"),
         item.gain
-    )
+    );
+    if let Some(strength) = item.strength {
+        out += &format!("\n## Сила рекомендации\n\n{}\n", arch_strength(strength));
+    }
+    if !item.removal.is_empty() {
+        out += &format!("\n## Если убрать модуль\n\n{}\n", item.removal);
+    }
+    if !item.sketch.is_empty() {
+        out += &format!("\n## Было — стало\n\n{}\n", drawn(&item.sketch, "    "));
+    }
+    out
 }
 
 /// Ответ на `bdvr arch --take`.

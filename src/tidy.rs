@@ -42,7 +42,7 @@ const REPEAT: usize = 12;
 
 /// Столько коммитов за три месяца — файл меняют чаще раза в неделю.
 const HOT: usize = 13;
-const LATELY: &str = "--since=90.days";
+pub(crate) const LATELY: &str = "--since=90.days";
 
 /// Сколько мест каждого вида показать модели.
 const PER_KIND: usize = 4;
@@ -203,7 +203,7 @@ pub fn scan(dir: &Path) -> Vec<Spot> {
 }
 
 /// Код самого проекта.
-fn ours(path: &str) -> bool {
+pub(crate) fn ours(path: &str) -> bool {
     let known = path.rsplit_once('.').is_some_and(|(_, ext)| CODE.contains(&ext));
     known && !path.contains(".min.") && !path.split('/').any(|part| FOREIGN.contains(&part))
 }

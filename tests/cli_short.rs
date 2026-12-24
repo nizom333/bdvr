@@ -1202,6 +1202,12 @@ fn arch_names_its_price_keeps_items_and_makes_an_epic_only_when_asked() {
     let s = Stand::new("arch");
     s.file("tasks.json", "[]");
     let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+    for (line, subject) in [("a", "корзина"), ("b", "fix: сумма")] {
+        s.file("project/cart.rs", line);
+        s.file("project/pay.rs", line);
+        s.git(&["add", "cart.rs", "pay.rs"]);
+        s.git(&["commit", "-qm", subject]);
+    }
 
     let dry = text(&s.run(&["arch", "--dry-run"]));
     assert!(dry.contains("потолок — $3") && !s.root.join("arched").exists(), "{dry}");
@@ -1211,12 +1217,24 @@ fn arch_names_its_price_keeps_items_and_makes_an_epic_only_when_asked() {
     let out = s.run(&["arch"]);
     let said = text(&out);
     assert!(out.status.success(), "{said}");
-    assert!(said.find("потолок — $3") < said.find("1. Корзина"), "{said}");
-    for line in ["мешает: Корзина мешает", "где: cart.rs:1, pay.rs", "станет лучше: Корзина лучше", "2. Склад"]
-    {
+    assert!(said.find("потолок — $3") < said.find("1. [сильная] Корзина"), "{said}");
+    for line in [
+        "1. [сильная] Корзина",
+        "начать с него: Корзина меняют чаще",
+        "мешает: Корзина мешает",
+        "где: cart.rs:1, pay.rs",
+        "станет лучше: Корзина лучше",
+        "если убрать: Корзина расползётся",
+        "Корзина -> один",
+        "2. [догадка] Склад",
+    ] {
         assert!(said.contains(line), "нет {line}: {said}");
     }
     assert!(!said.contains("Пустой"), "без места в коде пункта нет: {said}");
+    assert!(!said.contains("начать с него: Склад"), "{said}");
+    let asked = fs::read_to_string(s.root.join("arch-prompt")).unwrap();
+    let hot = "- cart.rs: изменений 2, из них исправлений багов 1; вместе с: pay.rs (2)";
+    assert!(asked.contains(hot), "{asked}");
     assert!(fs::read_to_string(s.root.join("arch-args")).unwrap().contains("--max-budget-usd\n3\n"));
     assert_eq!(written(), "", "без выбора человека в beads ничего не пишется");
     for wrong in ["0", "3"] {
@@ -1240,7 +1258,7 @@ fn arch_names_its_price_keeps_items_and_makes_an_epic_only_when_asked() {
     assert!(!twice.status.success() && text(&twice).contains("уже стал эпиком shop-9"), "{}", text(&twice));
     assert_eq!(written(), made);
     let again = text(&s.run(&["arch"]));
-    assert!(again.contains("1. Склад") && !again.contains("Корзина"), "{again}");
+    assert!(again.contains("1. [догадка] Склад") && !again.contains("Корзина"), "{again}");
     assert!(fs::read_to_string(s.root.join("arch-prompt")).unwrap().contains("- Корзина: cart.rs + pay.rs"));
 }
 

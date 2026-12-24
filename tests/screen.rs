@@ -296,7 +296,8 @@ fn long_names() -> Shot {
 
 #[test]
 fn a_task_is_one_line_with_its_number_name_and_reason() {
-    let shot = long_names();
+    // Карточка рядом при любой ширине: проверяется строка узкого списка.
+    let shot = Shot { files: set_up(r#"{"ui":{"card":"right"}}"#), ..long_names() };
     let list = |width| halves(&seen_at(&shot, &mut Ui::default(), width, 24)).0;
     let row = |list: &str, start: &str| {
         let found = list.lines().find(|l| l.contains(start)).unwrap_or_else(|| panic!("нет «{start}»: {list}"));
@@ -1063,7 +1064,7 @@ fn a_key_pressed_over_a_card_never_acts_on_another_task() {
 fn the_card_begins_with_the_whole_name_and_keeps_its_lines_readable() {
     let title = "Переписать расчёт доставки для заказов из нескольких складов сразу, с учётом выходных и праздников";
     let task = json!([{"id": "c", "title": title, "status": "open", "description": "слово ".repeat(200)}]);
-    let shot = Shot { forest: of(task), ..Shot::default() };
+    let shot = Shot { forest: of(task), files: set_up(r#"{"ui":{"card":"right"}}"#), ..Shot::default() };
     for width in [80, 120, 300] {
         let (_, card) = halves(&seen_at(&shot, &mut Ui::default(), width, 60));
         let lines: Vec<&str> = card.lines().map(|l| l.trim_matches(['│', '╭', '╮', '╰', '╯', '─', ' '])).collect();
@@ -2064,4 +2065,483 @@ fn a_stop_by_a_check_names_it_and_shows_three_lines_of_its_end() {
     let b = stop(&mut shot, Flaw::Accept { what, both: String::new() });
     in_order(&b, &["не прошла приёмка", "скидка считается", "а-2", "а-3", "а-4"]);
     assert!(!b.contains("а-1") && !b.contains("б-1"), "{b}");
+}
+
+/// Где рамки: «рядом», «друг под другом» или «одна».
+fn layout(screen: &str) -> &'static str {
+    let tops: Vec<usize> = screen.lines().filter(|l| l.starts_with('╭')).map(|l| l.matches('╭').count()).collect();
+    match tops[..] {
+        [2] => "рядом",
+        [1, 1] => "друг под другом",
+        [1] => "одна",
+        _ => panic!("{screen}"),
+    }
+}
+
+#[test]
+fn the_layout_follows_the_width_of_the_window() {
+    let shot = shot();
+    let at = |width| layout(&seen_at(&shot, &mut on("b"), width, 30));
+    for (width, said) in [
+        (200, "рядом"),
+        (160, "рядом"),
+        (159, "рядом"),
+        (110, "рядом"),
+        (109, "друг под другом"),
+        (70, "друг под другом"),
+    ] {
+        assert_eq!(at(width), said, "{width}");
+    }
+    for width in [69, 40] {
+        assert_eq!(at(width), "одна", "{width}");
+        assert!(framed(&seen_at(&shot, &mut on("b"), width, 30), 0).contains("Задачи "), "{width}: только список");
+    }
+}
+
+#[test]
+fn what_the_person_set_beats_the_width() {
+    let mut shot = shot();
+    let at = |shot: &Shot, width| layout(&seen_at(shot, &mut on("b"), width, 30));
+    shot.files = set_up(r#"{"ui":{"card":"right"}}"#);
+    assert_eq!((at(&shot, 80), at(&shot, 50)), ("рядом", "рядом"));
+    shot.files = set_up(r#"{"ui":{"card":"bottom"}}"#);
+    assert_eq!((at(&shot, 200), at(&shot, 50)), ("друг под другом", "друг под другом"));
+    shot.files = set_up(r#"{"ui":{"list_width":50}}"#);
+    assert_eq!(at(&shot, 80), "рядом");
+}
+
+#[test]
+fn a_narrow_window_opens_the_card_and_the_answer_on_the_whole_screen() {
+    let shot = shot();
+    let mut ui = on("b");
+    let list = seen_at(&shot, &mut ui, 50, 30);
+    assert!(list.contains(" →  карточка"), "{list}");
+    key(&mut ui, &shot, KeyCode::Right);
+    let card = seen_at(&shot, &mut ui, 50, 30);
+    assert!(framed(&card, 0).starts_with("╭ b ─") && card.contains(" ←  к списку"), "{card}");
+    key(&mut ui, &shot, KeyCode::Left);
+    assert!(framed(&seen_at(&shot, &mut ui, 50, 30), 0).contains("Задачи "));
+    // Ответ пишут, видя вопрос.
+    press(&mut ui, &shot, 'a');
+    let answering = seen_at(&shot, &mut ui, 50, 30);
+    assert!(framed(&answering, 0).starts_with("╭ b ─") && answering.contains("Синий или зелёный?"), "{answering}");
+
+    let past = Shot { queue: None, running: false, past: Some(past()), ..self::shot() };
+    let mut ui = on("past:");
+    seen_at(&past, &mut ui, 50, 30);
+    key(&mut ui, &past, KeyCode::Right);
+    let card = seen_at(&past, &mut ui, 50, 30);
+    assert!(card.contains("Задач сделано: 5") && layout(&card) == "одна", "{card}");
+}
+
+#[test]
+fn a_low_window_loses_the_live_line_then_the_dots_then_the_line_under_them() {
+    let shot = queue_of(10, 5);
+    for (height, dots, under) in
+        [(16, true, true), (15, false, true), (13, false, true), (12, false, false), (10, false, false)]
+    {
+        for width in [40, 80, 140] {
+            let screen = seen_at(&shot, &mut on("t005"), width, height);
+            assert!(line(&screen, 0).contains("Нужен ваш ответ"), "{width}×{height}: {screen}");
+            assert_eq!(screen.contains("●━"), dots, "{width}×{height}: {screen}");
+            assert_eq!(screen.contains("5 из 10 готово"), under, "{width}×{height}: {screen}");
+            assert!(screen.contains("▌● t005"), "{width}×{height}: выбранная задача: {screen}");
+            assert!(screen.lines().last().unwrap().contains("Enter  ответить"), "{width}×{height}: {screen}");
+        }
+    }
+}
+
+#[test]
+fn a_narrow_row_shortens_the_reason_before_the_name() {
+    let title = "Переписать расчёт доставки для заказов из складов";
+    let task = json!([
+        {"id": "s-1", "title": title, "status": "open", "created_at": t(0),
+         "dependencies": [{"issue_id": "s-1", "depends_on_id": "s-7", "type": "blocks"}]},
+        {"id": "s-2", "title": title, "status": "open", "created_at": t(1), "parent": "s-3"},
+        {"id": "s-3", "title": "Доставка по всем городам и сёлам", "issue_type": "epic", "status": "open"},
+    ]);
+    let shot = Shot { forest: of(task), ..Shot::default() };
+    let row = |width, start: &str| {
+        let screen = seen_at(&shot, &mut Ui::default(), width, 24);
+        let found = screen.lines().find(|l| l.contains(start)).unwrap_or_else(|| panic!("нет «{start}»: {screen}"));
+        found.trim_matches(['│', ' ', '▌']).to_owned()
+    };
+    // Этап сокращён, название целое.
+    let long = row(90, "▶ 2");
+    assert!(long.starts_with(&format!("▶ 2  {title} ")) && long.ends_with(" Доставка по всем городам и…"), "{long}");
+    // Места нет и на обрывок: пропадает пояснение, название ещё целое.
+    assert_eq!(row(60, "▶ 2"), format!("▶ 2  {title}"));
+    // Дальше режется название, по словам; знак и номер на месте.
+    assert_eq!(row(40, "▶ 2"), "▶ 2  Переписать расчёт доставки для…");
+}
+
+#[test]
+fn a_resized_window_keeps_the_choice_the_scroll_the_search_and_the_answer() {
+    let mut shot = shot();
+    shot.reports.clear();
+    let question = format!("Синий?\n\n{}", (0..80).map(|i| format!("довод {i}")).collect::<Vec<_>>().join("\n"));
+    shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Question { text: question })];
+    let mut ui = on("b");
+    ui.view.find = "b".into();
+    press(&mut ui, &shot, 'a');
+    ui.paste("зелёный, но");
+    seen_at(&shot, &mut ui, 80, 24);
+    for _ in 0..3 {
+        ui.press(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &shot);
+        seen_at(&shot, &mut ui, 80, 24);
+    }
+    let before = seen_at(&shot, &mut ui, 80, 24);
+    for (w, h) in [(200, 200), (50, 40), (30, 8), (100, 30)] {
+        seen_at(&shot, &mut ui, w, h);
+        seen_at(&shot, &mut ui, w, h);
+    }
+    assert_eq!(seen_at(&shot, &mut ui, 80, 24), before);
+    assert_eq!(ui.selected.as_deref(), Some("b"));
+    assert_eq!(ui.view.find, "b");
+    assert_eq!(ui.input, Some(("b".into(), "зелёный, но".into())));
+}
+
+#[test]
+fn a_tiny_window_says_one_line() {
+    let said = |shot: &Shot, width, height| {
+        let screen = seen_at(shot, &mut Ui::default(), width, height);
+        let lines: Vec<String> = screen.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.len(), 1, "{width}×{height}: {screen}");
+        lines[0].clone()
+    };
+    let mut shot = shot();
+    for (w, h) in [(39, 24), (80, 9), (30, 5)] {
+        assert_eq!(said(&shot, w, h), "нужен ваш ответ: b", "{w}×{h}");
+    }
+    shot.queue.as_mut().unwrap().parked.push(parked("c", Why::Ended));
+    assert_eq!(said(&shot, 39, 9), "нужны вы: 2");
+    shot.queue.as_mut().unwrap().parked.clear();
+    assert_eq!(said(&shot, 39, 9), "всё идёт само");
+    shot.queue = None;
+    assert_eq!(said(&shot, 39, 9), "очередь не запущена");
+    for (w, h) in [(1, 1), (5, 2), (39, 1)] {
+        seen_at(&shot, &mut Ui::default(), w, h);
+    }
+    assert_eq!(said(&Shot::default(), 39, 9), "Читаю задачи…");
+}
+
+/// Очередь как на рисунке эпика: вопрос с вариантами, две задачи в работе, держащие друг друга и дела человека.
+fn mock() -> Shot {
+    let task = |id: &str, title: &str, status: &str, labels: &[&str], on: &str| {
+        let deps = match on {
+            "" => json!([]),
+            on => json!([{"issue_id": id, "depends_on_id": on, "type": "blocks"}]),
+        };
+        json!({"id": id, "title": title, "status": status, "labels": labels, "dependencies": deps, "parent": "shop",
+               "created_at": t(id[5..].parse().unwrap()),
+               "description": "## Что сделать\nВ задаче сказано применить скидку, а у части товаров уже есть своя."})
+    };
+    let tasks = json!([
+        {"id": "shop", "title": "Оплата по частям", "issue_type": "epic", "status": "open"},
+        task("shop-14", "Скидка по купону", "in_progress", &[], ""),
+        task("shop-16", "Возврат денег", "in_progress", &[], ""),
+        task("shop-17", "Чек на почту", "open", &[], ""),
+        task("shop-18", "История платежей покупателя за всё время", "open", &[], "shop-16"),
+        task("shop-19", "Письмо о просрочке платежа", "open", &[], "shop-17"),
+        task("shop-20", "Напоминание за день до списания денег с карты покупателя", "open", &[], ""),
+        task("shop-7", "Подписать договор с банком", "open", &["ready-for-human"], ""),
+        task("shop-3", "Корзина", "closed", &[], ""),
+    ]);
+    let mut q = Queue::new(Target::Epic("shop".into()), t(0));
+    q.done.push("shop-3".into());
+    q.jobs.push(Job {
+        issue: "shop-16".into(),
+        session: Some("sa".into()),
+        since: t(18),
+        stopped: false,
+        words: Words::GoOn,
+    });
+    let report = bdvr::report::Report {
+        question: "Какую скидку брать, если подходят две?".into(),
+        options: vec!["Большую".into(), "Сложить обе".into()],
+        at: t(5),
+        status: bdvr::report::Status::Question,
+        changed: Vec::new(),
+        verified: Vec::new(),
+        not_verified: Vec::new(),
+        noticed: Vec::new(),
+    };
+    q.parked.push(parked("shop-14", Why::Question { text: report.asked() }));
+    Shot {
+        project: "магазин".into(),
+        now: t(30),
+        today: t(0),
+        running: true,
+        forest: of(tasks),
+        agents: vec![Agent { id: "sa".into(), state: "working".into(), ..Agent::default() }],
+        reports: [("shop-14".to_owned(), report)].into(),
+        limits: Some((
+            t(29),
+            Limits(vec![Window { span: Span::Week, model: None, used: 15.0, resets: t(60 * 24 * 6) }]),
+        )),
+        queue: Some(q),
+        ..Shot::default()
+    }
+}
+
+/// Экран без хвостовых пробелов: так снимок читается в тесте.
+fn snapshot(width: u16, height: u16) -> String {
+    let screen = seen_at(&mock(), &mut on("shop-14"), width, height);
+    screen.lines().map(|l| format!("{}\n", l.trim_end())).collect()
+}
+
+#[test]
+fn the_screen_at_200_by_60() {
+    let expected = "\
+\x20 Нужен ваш ответ                                                                                                                                                            магазин · Оплата по частям
+ ●───◉───◎───○───○───○───○
+ 1 из 7 готово                                                                                                                                                                          0 с · 0 токенов
+╭ Задачи проекта ──────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ shop-14 ─────────────────────────────────────────────────────────────────────╮
+│ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?                                        ││● Какую скидку брать, если подходят две?                                      │
+│▌● 14  Скидка по купону                                                                               Оплата по частям││                                                                              │
+│                                                                                                                      ││ Enter  Большую · советует агент                                              │
+│ Идёт · 1 — агент работает                                                                                            ││ 2  Сложить обе                                                               │
+│ ● 16  Возврат денег                                                                                  Оплата по частям││ a  Ответить своими словами                                                   │
+│  ╰─ 18  История платежей покупателя за всё время                                                     Оплата по частям││                                                                              │
+│                                                                                                                      ││Нет критериев приёмки                                                         │
+│ Можно начать · 2                                                                                                     ││                                                                              │
+│ ▶ 17  Чек на почту                                                                                   Оплата по частям││Скидка по купону                                                              │
+│  ╰─ 19  Письмо о просрочке платежа                                                                   Оплата по частям││                                                                              │
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя                                       Оплата по частям││Что сделать                                                                   │
+│                                                                                                                      ││В задаче сказано применить скидку, а у части товаров уже есть своя.           │
+│ Ваши дела, агент их не сделает · 1                                                                                   ││                                                                              │
+│ ◇ 7   Подписать договор с банком                                                                     Оплата по частям││P0                                                                            │
+│                                                                                                                      ││                                                                              │
+│ ▸ Готово · 1                                                                                                         ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+│                                                                                                                      ││                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  выбор   Enter  ответить   /  поиск   ?  ещё                                                                                                                          неделя 15%, сброс 26 декабря
+";
+    assert_eq!(snapshot(200, 60), expected);
+}
+
+#[test]
+fn the_screen_at_140_by_40() {
+    let expected = "\
+\x20 Нужен ваш ответ                                                                                                магазин · Оплата по частям
+ ●───◉───◎───○───○───○───○
+ 1 из 7 готово                                                                                                              0 с · 0 токенов
+╭ Задачи проекта ──────────────────────────────────────────────────────────────────╮╭ shop-14 ─────────────────────────────────────────────╮
+│ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?    ││● Какую скидку брать, если подходят две?              │
+│▌● 14  Скидка по купону                                           Оплата по частям││                                                      │
+│                                                                                  ││ Enter  Большую · советует агент                      │
+│ Идёт · 1 — агент работает                                                        ││ 2  Сложить обе                                       │
+│ ● 16  Возврат денег                                              Оплата по частям││ a  Ответить своими словами                           │
+│  ╰─ 18  История платежей покупателя за всё время                 Оплата по частям││                                                      │
+│                                                                                  ││Нет критериев приёмки                                 │
+│ Можно начать · 2                                                                 ││                                                      │
+│ ▶ 17  Чек на почту                                               Оплата по частям││Скидка по купону                                      │
+│  ╰─ 19  Письмо о просрочке платежа                               Оплата по частям││                                                      │
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя   Оплата по частям││Что сделать                                           │
+│                                                                                  ││В задаче сказано применить скидку, а у части товаров  │
+│ Ваши дела, агент их не сделает · 1                                               ││уже есть своя.                                        │
+│ ◇ 7   Подписать договор с банком                                 Оплата по частям││                                                      │
+│                                                                                  ││P0                                                    │
+│ ▸ Готово · 1                                                                     ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+│                                                                                  ││                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────╯
+  ↑↓  выбор   Enter  ответить   /  поиск   ?  ещё                                                              неделя 15%, сброс 26 декабря
+";
+    assert_eq!(snapshot(140, 40), expected);
+}
+
+#[test]
+fn the_screen_at_100_by_30() {
+    let expected = "\
+\x20 Нужен ваш ответ                                                        магазин · Оплата по частям
+ ●───◉───◎───○───○───○───○
+ 1 из 7 готово                                                                      0 с · 0 токенов
+╭ Задачи проекта ──────────────────────────────────────────────────────────────────────────────────╮
+│ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?                    │
+│▌● 14  Скидка по купону                                                           Оплата по частям│
+│ Идёт · 1 — агент работает                                                                        │
+│ ● 16  Возврат денег                                                              Оплата по частям│
+│  ╰─ 18  История платежей покупателя за всё время                                 Оплата по частям│
+│ Можно начать · 2                                                                                 │
+│ ▶ 17  Чек на почту                                                               Оплата по частям│
+│  ╰─ 19  Письмо о просрочке платежа                                               Оплата по частям│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ shop-14 ─────────────────────────────────────────────────────────────────────────────────────────╮
+│● Какую скидку брать, если подходят две?                                                          │
+│                                                                                                  │
+│ Enter  Большую · советует агент                                                                  │
+│ 2  Сложить обе                                                                                   │
+│ a  Ответить своими словами                                                                       │
+│                                                                                                  │
+│Нет критериев приёмки                                                                             │
+│                                                                                                  │
+│Скидка по купону                                                                                  │
+│                                                                                                  │
+│Что сделать                                                                                       │
+│В задаче сказано применить скидку, а у части товаров уже есть своя.                               │
+│                                                                                                  │
+│P0                                                                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  выбор   Enter  ответить   /  поиск   ?  ещё                      неделя 15%, сброс 26 декабря
+";
+    assert_eq!(snapshot(100, 30), expected);
+}
+
+#[test]
+fn the_screen_at_80_by_24() {
+    let expected = "\
+\x20 Нужен ваш ответ                                    магазин · Оплата по частям
+ ●───◉───◎───○───○───○───○
+ 1 из 7 готово                                                  0 с · 0 токенов
+╭ Задачи проекта ──────────────────────────────────────────────────────────────╮
+│ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?│
+│▌● 14  Скидка по купону                                       Оплата по частям│
+│ Идёт · 1 — агент работает                                                    │
+│ ● 16  Возврат денег                                          Оплата по частям│
+│  ╰─ 18  История платежей покупателя за всё время             Оплата по частям│
+│ Можно начать · 2                                                             │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ shop-14 ─────────────────────────────────────────────────────────────────────╮
+│● Какую скидку брать, если подходят две?                                      │
+│                                                                              │
+│ Enter  Большую · советует агент                                              │
+│ 2  Сложить обе                                                               │
+│ a  Ответить своими словами                                                   │
+│                                                                              │
+│Нет критериев приёмки                                                         │
+│                                                                              │
+│Скидка по купону                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  выбор   Enter  ответить   /  поиск   ?  ещё  неделя 15%, сброс 26 декабря
+";
+    assert_eq!(snapshot(80, 24), expected);
+}
+
+#[test]
+fn the_screen_at_50_by_40() {
+    let expected = "\
+\x20 Нужен ваш ответ      магазин · Оплата по частям
+ ●───◉───◎───○───○───○───○
+ 1 из 7 готово                    0 с · 0 токенов
+╭ Задачи проекта ────────────────────────────────╮
+│ Нужно от вас · 1 — ответьте на вопрос: Какую…  │
+│▌● 14  Скидка по купону         Оплата по частям│
+│                                                │
+│ Идёт · 1 — агент работает                      │
+│ ● 16  Возврат денег            Оплата по частям│
+│  ╰─ 18  История платежей покупателя за всё…    │
+│                                                │
+│ Можно начать · 2                               │
+│ ▶ 17  Чек на почту             Оплата по частям│
+│  ╰─ 19  Письмо о просрочке платежа             │
+│ ▶ 20  Напоминание за день до списания денег с… │
+│                                                │
+│ Ваши дела, агент их не сделает · 1             │
+│ ◇ 7   Подписать договор с банком               │
+│                                                │
+│ ▸ Готово · 1                                   │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+╰────────────────────────────────────────────────╯
+  Enter  ответить   →  карточка   ?  ещё
+";
+    assert_eq!(snapshot(50, 40), expected);
+}
+
+#[test]
+fn the_screen_at_40_by_20() {
+    let expected = "\
+\x20 Нужен ваш ответ     магазин · Оплата…
+ ●───◉───◎───○───○───○───○
+ 1 из 7 готово          0 с · 0 токенов
+╭ Задачи проекта ──────────────────────╮
+│ Нужно от вас · 1 — ответьте на…      │
+│▌● 14  Скидка по купону               │
+│ Идёт · 1 — агент работает            │
+│ ● 16  Возврат денег  Оплата по частям│
+│  ╰─ 18  История платежей покупателя… │
+│ Можно начать · 2                     │
+│ ▶ 17  Чек на почту   Оплата по частям│
+│  ╰─ 19  Письмо о просрочке платежа   │
+│ ▶ 20  Напоминание за день до…        │
+│ Ваши дела, агент их не сделает · 1   │
+│ ◇ 7   Подписать договор с банком     │
+│ ▸ Готово · 1                         │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
+  Enter  ответить   →  карточка   ?  ещё
+";
+    assert_eq!(snapshot(40, 20), expected);
 }

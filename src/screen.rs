@@ -34,7 +34,7 @@ use crate::page;
 use crate::prefs::{self, Prefs};
 use crate::rate::{self, Level};
 use crate::report::Report;
-use crate::settings::{self, Layer, Value};
+use crate::settings::{self, Layer, Origin, Value};
 use crate::spans::{self, Sleep};
 use crate::summary::Typical;
 use crate::theme::{self, BAD, HEAD, INK, OK, PALE, PAPER, WARN, WORK};
@@ -398,6 +398,9 @@ pub struct Ui {
     pub input: Option<(String, String)>,
     /// На сколько строк карточка отмотана от своего начала.
     pub back: u16,
+    /// Дальше чего мотать некуда при нынешнем размере окна. `back` этим не срезается: окно вернут, и
+    /// карточка встанет туда же.
+    pub most: Option<u16>,
     /// Итог последнего действия.
     pub flash: Option<String>,
     pub tab: Tab,
@@ -455,7 +458,7 @@ impl Ui {
 
     /// Строка — та самая задача, чью карточку читают. Её могли удалить или спрятать отбором.
     fn reads(&self, row: Option<&list::Row>) -> bool {
-        matches!(row, Some(list::Row::Task { id, .. }) if self.selected.as_ref() == Some(id))
+        matches!(row, Some(row @ (list::Row::Task { .. } | list::Row::Past)) if self.selected.as_deref() == Some(row.key().0))
     }
 
     /// Соседняя строка; у карточки на весь экран — соседняя задача, мимо шапок.
@@ -532,8 +535,11 @@ impl Ui {
         };
         // Пока пишут ответ, вопрос можно листать.
         match key.code {
-            KeyCode::PageUp => self.back = self.back.saturating_sub(PAGE),
-            KeyCode::PageDown => self.back = self.back.saturating_add(PAGE),
+            KeyCode::PageUp => self.back = self.back.min(self.most.unwrap_or(u16::MAX)).saturating_sub(PAGE),
+            KeyCode::PageDown => {
+                let end = self.most.unwrap_or(u16::MAX).max(self.back);
+                self.back = self.back.saturating_add(PAGE).min(end);
+            }
             _ if self.input.is_some() => return self.typed(key),
             _ if self.naming.is_some() => return self.named(key),
             _ => {}
@@ -645,7 +651,7 @@ impl Ui {
         };
         let turns = |open: bool| code == KeyCode::Enter || open == out;
         match row {
-            list::Row::Task { .. } if self.whole || !out => self.whole = !out,
+            list::Row::Task { .. } | list::Row::Past if self.whole || !out => self.whole = !out,
             list::Row::Part { open, .. } | list::Row::Spec { open, .. } if turns(*open) => {
                 self.view.specs.insert(row.key().0.to_owned(), !open);
             }
@@ -977,10 +983,43 @@ pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     theme::paint(f.buffer_mut(), shot.setting("ui.theme").text().unwrap_or_default(), shot.round());
 }
 
-/// Список и карточка задачи: рядом или друг под другом, как велят `ui.card` и `ui.list_width`. Пока
-/// ширину не задали, списку — три пятых, а карточке не больше, чем нужно читаемой строке.
-fn split(area: Rect, shot: &Shot) -> [Rect; 2] {
+/// С такой ширины список и карточка стоят рядом.
+const BESIDE: u16 = 110;
+/// С такой карточка ещё стоит под списком, а уже — открывается вместо него.
+const STACKED: u16 = 70;
+/// Меньше этого — одна строка о состоянии.
+const LEAST: (u16, u16) = (40, 10);
+/// Ниже этих высот пропадают кружки очереди и строка под ними.
+const DOTS_FROM: u16 = 16;
+const COUNTED_FROM: u16 = 13;
+
+/// Где карточка задачи.
+#[derive(Clone, Copy, PartialEq)]
+enum Card {
+    Right,
+    Under,
+    /// Вместо списка: по `→`.
+    Over,
+}
+
+/// Заданные человеком `ui.card` и `ui.list_width` важнее ширины окна.
+fn placed(width: u16, shot: &Shot) -> Card {
+    let named = settings::find("ui.card").is_ok_and(|e| settings::resolve(e, &shot.files).1 != Origin::Default);
     if shot.setting("ui.card").text() == Some("bottom") {
+        Card::Under
+    } else if named || shot.setting("ui.list_width").int().is_some() || width >= BESIDE {
+        Card::Right
+    } else if width >= STACKED {
+        Card::Under
+    } else {
+        Card::Over
+    }
+}
+
+/// Список и карточка задачи: рядом или друг под другом. Пока ширину не задали, списку рядом — три пятых,
+/// а карточке не больше, чем нужно читаемой строке.
+fn split(area: Rect, shot: &Shot, card: Card) -> [Rect; 2] {
+    if card == Card::Under {
         return Layout::vertical([Constraint::Percentage(40), Constraint::Fill(1)]).areas(area);
     }
     let percent = shot.setting("ui.list_width").int().and_then(|n| u16::try_from(n).ok());
@@ -992,10 +1031,13 @@ fn split(area: Rect, shot: &Shot) -> [Rect; 2] {
 fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     ui.prune(shot);
     let width = usize::from(f.area().width);
+    if f.area().width < LEAST.0 || f.area().height < LEAST.1 {
+        return draw_tiny(f, shot);
+    }
     let news = news(shot, ui, width);
     // Пустая строка сообщений отдана списку; настройкам она нужна всегда.
     let said = ui.tab == Tab::Settings || news.is_some();
-    let top_lines = header(shot, width);
+    let top_lines = header(shot, width, f.area().height);
     let [top, main, news_at, keys] = Layout::vertical([
         Constraint::Length(u16::try_from(top_lines.len()).unwrap_or(1)),
         Constraint::Fill(1),
@@ -1020,10 +1062,13 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     ui.whole &= ui.reads(row);
     if shot.forest.is_none() {
         draw_empty(f, main, "Читаю задачи…");
-    } else if ui.whole {
+    // Отвечают, видя вопрос: где список вместо карточки, на время ответа наоборот.
+    } else if ui.whole || (placed(f.area().width, shot) == Card::Over && ui.input.is_some()) {
         draw_card(f, main, shot, ui, row);
+    } else if placed(f.area().width, shot) == Card::Over {
+        draw_list(f, main, shot, ui, &rows, at);
     } else {
-        let [side, body] = split(main, shot);
+        let [side, body] = split(main, shot, placed(f.area().width, shot));
         draw_list(f, side, shot, ui, &rows, at);
         draw_card(f, body, shot, ui, row);
     }
@@ -1034,7 +1079,30 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
 }
 
 /// Верх экрана: метка «нужен ли человек» с названием очереди, кружок на задачу и сколько сделано.
-fn header(shot: &Shot, width: usize) -> Vec<Line<'static>> {
+/// Окно, в котором не уместить даже список: нужен ли человек и где, а иначе что с очередью.
+fn draw_tiny(f: &mut Frame, shot: &Shot) {
+    let marks = shot.progress();
+    let done = marks.iter().filter(|m| **m == Mark::Done).count();
+    let said = if shot.forest.is_none() {
+        "Читаю задачи…".to_owned()
+    } else {
+        let [_, badge, _] = badge(shot, done, marks.len());
+        let mut said = badge.content.into_owned();
+        let rows = shot.list(&Fold::default());
+        let mut yours = rows.iter().filter_map(|r| match r {
+            list::Row::Task { number, mark: Mark::Yours, .. } => Some(number),
+            _ => None,
+        });
+        if let (true, Some(number), None) = (said == words::badge_needs(1), yours.next(), yours.next()) {
+            said = format!("{said}: {number}");
+        }
+        let mut rest = said.chars();
+        rest.next().into_iter().flat_map(char::to_lowercase).chain(rest).collect()
+    };
+    f.render_widget(Line::from(cut_words(&said, usize::from(f.area().width))), f.area());
+}
+
+fn header(shot: &Shot, width: usize, height: u16) -> Vec<Line<'static>> {
     let marks = shot.progress();
     let (done, all) = (marks.iter().filter(|m| **m == Mark::Done).count(), marks.len());
     let mut first = Line::from(" ");
@@ -1052,7 +1120,10 @@ fn header(shot: &Shot, width: usize) -> Vec<Line<'static>> {
     };
     push_right(&mut first, Line::from(named.bold()), width);
     let mut out = vec![first];
-    out.extend(dots(&marks, width));
+    out.extend(dots(&marks, width).filter(|_| height >= DOTS_FROM));
+    if height < COUNTED_FROM {
+        return out;
+    }
     let mut counted = Line::default();
     let ready = || {
         let counts = shot.forest.as_ref().map(|f| list::counts(f, shot.queue.as_ref(), &shot.agents));
@@ -1242,12 +1313,11 @@ fn sign(mark: Mark) -> Span<'static> {
 
 /// Самый длинный номер, под который отводится столбец: длиннее сдвигает только своё название.
 const NUMBER: usize = 10;
-/// С такого места под название и причину причине место есть всегда, а уже — название важнее.
+/// С такого места под название и причину обрывок причины есть всегда, а уже — название важнее.
 const ROOMY: usize = 50;
-/// Сколько тогда достаётся причине.
-const REASON: usize = 26;
-/// Короче обрывок причины уже ничего не говорит; обрывок этапа — короче `REASON`.
+/// Короче обрывок причины уже ничего не говорит; обрывок этапа — короче `STAGE`.
 const SCRAP: usize = 12;
+const STAGE: usize = 26;
 
 /// Ниже этого вторая строка под задачей в работе отняла бы место у самого списка.
 const TALL: u16 = 30;
@@ -1259,10 +1329,10 @@ fn task_line(row: &list::Row, marked: bool, indent: usize, number_room: usize, r
     let number = format!("{number}{}", " ".repeat(number_room.saturating_sub(wide(number))));
     let lead = lead(indent, *depth);
     let left = room.saturating_sub(lead + wide(&number) + 2);
-    let kept = if words.is_empty() || left < ROOMY { 0 } else { (wide(words) + 2).min(REASON) };
+    let kept = if words.is_empty() || left < ROOMY { 0 } else { (wide(words) + 1).min(SCRAP) + 1 };
     let title = cut_words(title, left.saturating_sub(kept));
     let rest = left.saturating_sub(wide(&title) + 2);
-    let (note, least) = if words.is_empty() { (stage, REASON) } else { (words, SCRAP) };
+    let (note, least) = if words.is_empty() { (stage, STAGE) } else { (words, SCRAP) };
     let note = if wide(note) <= rest || rest >= least { cut_words(note, rest) } else { String::new() };
     let gap = " ".repeat(left.saturating_sub(wide(&title) + wide(&note)));
     let note = if words.is_empty() || *mark != Mark::Yours { note.dim() } else { note.fg(WARN) };
@@ -1396,7 +1466,8 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
     if !view.find.is_empty() {
         title.push_str(&format!("· «{}» ", cut(&view.find, 20)));
     }
-    let list = theme::chosen(List::new(items).block(frame().title(title)));
+    let title = cut_words(title.trim(), usize::from(area.width).saturating_sub(4));
+    let list = theme::chosen(List::new(items).block(frame().title(format!(" {title} "))));
     f.render_stateful_widget(list, area, &mut ListState::default().with_selected(chosen));
 }
 
@@ -1422,7 +1493,7 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
         _ if id.is_empty() => words::NO_SPEC,
         _ => id,
     };
-    let block = frame().title(format!(" {} ", cut(title, usize::from(area.width).saturating_sub(4))));
+    let block = frame().title(format!(" {} ", cut_words(title, usize::from(area.width).saturating_sub(4))));
     let inside = block.inner(area);
     f.render_widget(block, area);
     let width = usize::from(inside.width.min(READABLE));
@@ -1436,8 +1507,9 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
         }
         _ => about(shot, forest, id, width, matches!(row, list::Row::Task { .. }), ui.whole),
     };
-    ui.back = ui.back.min((lines.len() as u16).saturating_sub(inside.height));
-    f.render_widget(Paragraph::new(lines).scroll((ui.back, 0)), inside);
+    let most = (lines.len() as u16).saturating_sub(inside.height);
+    ui.most = Some(most);
+    f.render_widget(Paragraph::new(lines).scroll((ui.back.min(most), 0)), inside);
 }
 
 fn group_title(name: &str) -> &str {
@@ -1467,7 +1539,7 @@ fn about_group(shot: &Shot, forest: &Forest, name: &str, tasks: &[&str], width: 
         out.push(Line::from(vec![
             shot.sign(id),
             format!(" {id}").into(),
-            format!(" {}", cut(title, width.saturating_sub(id.chars().count() + 4))).dim(),
+            format!(" {}", cut_words(title, width.saturating_sub(id.chars().count() + 4))).dim(),
         ]));
     }
     out
@@ -1524,8 +1596,9 @@ fn draw_past(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui) {
             out.extend(folded(&read.why, 4).into_iter().map(Line::dim));
         }
     }
-    ui.back = ui.back.min((out.len() as u16).saturating_sub(inside.height));
-    f.render_widget(Paragraph::new(out).scroll((ui.back, 0)), inside);
+    let most = (out.len() as u16).saturating_sub(inside.height);
+    ui.most = Some(most);
+    f.render_widget(Paragraph::new(out).scroll((ui.back.min(most), 0)), inside);
 }
 
 /// Название целиком: в списке оно могло не поместиться.
@@ -1707,7 +1780,7 @@ fn written(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'st
             format!("{word} ").dim(),
             mark,
             other.to_owned().into(),
-            format!(" {}", cut(shot.title(other), width.saturating_sub(other.len() + 16))).dim(),
+            format!(" {}", cut_words(shot.title(other), width.saturating_sub(other.len() + 16))).dim(),
         ])
     };
     out.extend(is.blockers().map(|b| link("ждёт     ", b)));
@@ -1962,7 +2035,7 @@ fn timeline(shot: &Shot, id: &str, width: usize, whole: bool) -> Vec<Line<'stati
 fn event(e: &Event, width: usize) -> Line<'static> {
     let first = e.text.lines().next().unwrap_or_default();
     let first = if first.strip_prefix(words::ASKS).is_some_and(|r| r.starts_with(':')) { words::ASKS } else { first };
-    Line::from(vec![format!("{:TIME$}", clock(e.at)).into(), cut(first, width.saturating_sub(TIME)).into()]).dim()
+    Line::from(vec![format!("{:TIME$}", clock(e.at)).into(), cut_words(first, width.saturating_sub(TIME)).into()]).dim()
 }
 
 /// Слова агента со временем слева, в разметке; длинные обрезаются.
@@ -2024,7 +2097,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 /// Строка под списком: что набирают, ответ на клавишу, сбой чтения, почему очередь стоит и чего ждут
 /// задачи. Сказать нечего — `None`.
 fn news(shot: &Shot, ui: &Ui, width: usize) -> Option<Line<'static>> {
-    let hint = |text: String| Some(Line::from(format!(" {text}")).dim());
+    let hint = |text: String| Some(Line::from(format!(" {}", cut_words(&text, width.saturating_sub(2)))).dim());
     if ui.finding {
         return hint("Поиск по ID и заголовку · Enter — оставить, Esc — сбросить".into());
     }
@@ -2092,7 +2165,7 @@ fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Lin
         out
     };
     let last = part(words::HELP_KEY.0, words::HELP_KEY.1);
-    let mut all: Vec<_> = hints(shot, ui, row).into_iter().enumerate().collect();
+    let mut all: Vec<_> = hints(shot, ui, row, width).into_iter().enumerate().collect();
     // Берём по важности, а показываем в прежнем порядке.
     all.sort_by_key(|(_, (weight, ..))| *weight);
     let mut room = width.saturating_sub(1 + last.width());
@@ -2143,7 +2216,7 @@ fn week(shot: &Shot, room: usize) -> Option<Line<'static>> {
 }
 
 /// Что можно нажать сейчас, слева направо: важность (меньше — нужнее), клавиша и подпись.
-fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>) -> Vec<(u8, String, String)> {
+fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Vec<(u8, String, String)> {
     let hint = |weight, key: &str, what: &str| (weight, key.to_owned(), what.to_owned());
     let own = |weight, name: &str, what: &str| hint(weight, &shot.key(name).to_string(), what);
     if !ui.marked.is_empty() {
@@ -2154,17 +2227,24 @@ fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>) -> Vec<(u8, String, Stri
         return out;
     }
     let mut out = vec![hint(2, "↑↓", "выбор")];
+    // Карточки рядом нет: без подсказки про неё не узнать.
+    let hidden = !ui.whole && u16::try_from(width).is_ok_and(|w| placed(w, shot) == Card::Over);
     match row {
         Some(list::Row::Task { id, .. }) => {
             match main_deed(shot, id) {
                 Ok(main) => out.push(hint(1, "Enter", main.short)),
-                Err(_) if !ui.whole => out.push(hint(1, "→", "карточка")),
+                Err(_) if !ui.whole && !hidden => out.push(hint(1, "→", "карточка")),
                 Err(_) => {}
+            }
+            if hidden {
+                out.push(hint(1, "→", "карточка"));
             }
             if ui.whole {
                 out.push(hint(1, "←", "к списку"));
             }
         }
+        Some(list::Row::Past) if ui.whole => out.push(hint(1, "←", "к списку")),
+        Some(list::Row::Past) if hidden => out.push(hint(1, "→", "карточка")),
         Some(
             list::Row::Part { open, .. }
             | list::Row::Spec { open, .. }

@@ -516,6 +516,21 @@ fn the_call_command_is_taken_from_the_file_of_the_person_only() {
 }
 
 #[test]
+fn a_key_skipped_in_the_project_file_is_not_written_there() {
+    let project = r#"{"retro":{"every":3},"queue":{"call_command":"/tmp/x","account":"work"},"keys":{"pause":"z"}}"#;
+    let (read, _) = settings::layer(Origin::Project, project);
+    for key in ["retro.every", "queue.call_command", "queue.account", "keys.pause"] {
+        let entry = settings::find(key).unwrap();
+        assert_eq!(value(key, std::slice::from_ref(&read)).1, Origin::Default, "{key}");
+        let why = settings::refusal(&[], entry, Some(&entry.default), true);
+        assert!(why.is_some_and(|why| why.contains("только в вашем файле")), "{key}");
+    }
+    let every = settings::find("retro.every").unwrap();
+    assert_eq!(settings::refusal(&[], every, Some(&Value::Int(3)), false), None);
+    assert_eq!(settings::refusal(&[], every, None, true), None, "записанное прежней версией убрать можно");
+}
+
+#[test]
 fn a_project_file_can_only_keep_more_copies_of_tasks() {
     let layers = |project: u32, person: u32| {
         let text = |n| format!(r#"{{"tasks":{{"backup_days":{n},"backup_months":{n}}}}}"#);

@@ -60,9 +60,10 @@ impl Prefs {
         &TABLE[self.at.min(TABLE.len() - 1)]
     }
 
-    /// Клавиши и своя команда пишутся только в файл человека, что бы ни выбрали клавишей `P`.
+    /// Личное пишется только в файл человека, что бы ни выбрали клавишей `P`. Об аккаунте экран говорит
+    /// отказом: молча сменить его во всех проектах — не то, о чём просили.
     fn shared(&self) -> bool {
-        self.shared && !matches!(self.entry().kind, Kind::Key | Kind::Program)
+        self.shared && (!self.entry().personal() || self.entry().kind == Kind::Account)
     }
 
     fn origin(&self) -> Origin {

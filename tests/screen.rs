@@ -1303,6 +1303,17 @@ fn enter_switches_what_the_chosen_file_says_not_what_wins() {
 }
 
 #[test]
+fn a_personal_number_goes_to_the_own_file_after_p() {
+    let (shot, mut ui) = prefs(&[]);
+    go_to(&mut ui, &shot, "retro.every");
+    press(&mut ui, &shot, 'P');
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+    ui.paste("3");
+    let three = key(&mut ui, &shot, KeyCode::Enter);
+    assert!(matches!(&three, Some(Action::Set { key: "retro.every", shared: false, .. })), "{three:?}");
+}
+
+#[test]
 fn a_setting_is_switched_picked_typed_and_reset() {
     let (shot, mut ui) = prefs(&[(Origin::Person, r#"{"queue":{"ask":true}}"#)]);
     go_to(&mut ui, &shot, "queue.ask");

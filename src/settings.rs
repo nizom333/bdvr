@@ -273,6 +273,16 @@ pub enum Origin {
     Default,
 }
 
+const RETRO_EVERY: &str = "retro.every";
+
+impl Entry {
+    /// Задаётся только в файле человека: файл проекта не должен запускать за него программы и платные
+    /// сессии, уводить на другой аккаунт и менять клавиши.
+    pub fn personal(&self) -> bool {
+        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program) || self.key == RETRO_EVERY
+    }
+}
+
 #[derive(Debug)]
 pub struct Entry {
     /// `раздел.имя`: в файле это объект раздела и ключ в нём.
@@ -464,7 +474,7 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
-        key: "retro.every",
+        key: RETRO_EVERY,
         section: Section::Queue,
         kind: Kind::Int { min: 0, max: u32::MAX },
         default: Value::Int(0),
@@ -1101,11 +1111,7 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
         };
         for (name, json) in body {
             match find(&format!("{section}.{name}")) {
-                Ok(entry)
-                    if (matches!(entry.kind, Kind::Key | Kind::Account | Kind::Program)
-                        || entry.key == "retro.every")
-                        && origin == Origin::Project =>
-                {
+                Ok(entry) if entry.personal() && origin == Origin::Project => {
                     skipped.push(words::key_is_personal(entry.key));
                 }
                 Ok(entry) => match entry.read(json) {
@@ -1125,21 +1131,16 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
 /// Почему эту правку нельзя записать вовсе: клавиша занята другим действием или пишется не туда.
 /// Без `value` — сброс.
 pub fn refusal(layers: &[Layer], entry: &Entry, value: Option<&Value>, shared: bool) -> Option<String> {
+    // Убрать из проекта `retro.every` можно: прежние версии его туда записывали.
+    if shared && entry.personal() && !(value.is_none() && entry.key == RETRO_EVERY) {
+        return Some(words::key_is_personal(entry.key));
+    }
     if entry.kind == Kind::Account {
-        if shared {
-            return Some(words::key_is_personal(entry.key));
-        }
         // Папка здесь не нужна: сверяется только имя.
         return value.and_then(Value::text).and_then(|name| account(layers, Path::new(""), name).err());
     }
-    if entry.kind == Kind::Program && shared {
-        return Some(words::key_is_personal(entry.key));
-    }
     if entry.kind != Kind::Key {
         return None;
-    }
-    if shared {
-        return Some(words::key_is_personal(entry.key));
     }
     let wanted = value.unwrap_or(&entry.default);
     let holder = keys::actions().find(|e| e.key != entry.key && resolve(e, layers).0 == *wanted)?;

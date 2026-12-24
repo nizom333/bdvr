@@ -674,6 +674,13 @@ pub fn run_stuck(s: &Stuck, target: &Target, again: &[String]) -> String {
     let (why, mut moves) = match &s.why {
         StuckWhy::Outside => ("не входит в запуск".to_owned(), None),
         StuckWhy::Missing => ("такой задачи в bd нет".to_owned(), Some(format!("bd show {id}"))),
+        StuckWhy::Subtasks(epic) => (
+            "задача с подзадачами, этот запуск её не берёт".to_owned(),
+            Some(match epic {
+                Some(epic) => format!("bdvr run --epic {epic} (bd close {id} — только если её работа сделана)"),
+                None => format!("bd close {id}, только если её работа сделана"),
+            }),
+        ),
         StuckWhy::Held(held) => match held {
             Hold::Deferred(top) => (hold(held), Some(format!("bd undefer {}", top.as_ref().unwrap_or(id)))),
             Hold::Merging(keep, others) => {

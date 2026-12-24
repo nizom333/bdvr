@@ -321,18 +321,66 @@ fn a_stuck_task_inside_an_open_nested_epic_is_named_under_the_project() {
             issue("t", "open", 4, json!({"dependencies": blocks("t", &["s"])})),
         ]))
     };
-    // Внутри s.1 всё закрыто: назвать надо её, а не s.
-    assert_eq!(stuck(&nested("open", json!([])), &Target::Project, &[]), ["s.1 Held(Container) <- t"]);
-    assert_eq!(stuck(&nested("open", json!(["ready-for-human"])), &Target::Project, &[]), ["s.1 Held(Human) <- t"]);
-    // Начатую задачу закрывать нельзя: у неё своя работа, и по эпику s очередь берёт её сама.
-    let started = nested("in_progress", json!([])).stuck(&Target::Project, &|_| false);
-    let said: Vec<String> = started.iter().map(|s| bdvr::words::run_stuck(s, &Target::Project, &[])).collect();
-    assert_eq!(
-        said,
-        ["s.1 застряла: в работе, а сданной работы нет; ждут: t. \
-          Двинуть: bd update s.1 --status open (если над ней никто не работает)"]
-    );
-    assert_eq!(stuck(&nested("blocked", json!([])), &Target::Project, &[]), ["s.1 Held(Status) <- t"]);
+    // Внутри s.1 всё закрыто: назвать надо её, а не s. Причины и команды — в таблице ниже.
+    assert_eq!(stuck(&nested("open", json!([])), &Target::Project, &[]), ["s.1 Subtasks(Some(\"s\")) <- t"]);
+}
+
+#[test]
+fn what_is_said_about_a_container_with_nothing_open_inside() {
+    // Контейнер `c` ждёт задача t; `parent` — тип того, в чём он лежит.
+    let case = |kind: &str, status: &str, labels: Value, parent: Option<&str>, child: &str| {
+        let mut list = vec![
+            issue("c", status, 2, json!({"issue_type": kind, "labels": labels})),
+            issue("c.1", child, 3, json!({"parent": "c"})),
+            issue("t", "open", 4, json!({"dependencies": blocks("t", &["c"])})),
+        ];
+        if let Some(parent) = parent {
+            list.push(issue("p", "open", 1, json!({"issue_type": parent})));
+            list[0]["parent"] = json!("p");
+        }
+        forest(Value::Array(list))
+    };
+    let said = |f: &Forest| {
+        let found = f.stuck(&Target::Project, &|_| false);
+        let c = found.iter().find(|s| s.id == "c");
+        c.map(|s| bdvr::words::run_stuck(s, &Target::Project, &[]))
+    };
+    let closed = "внутри всё закрыто, а сама открыта; ждут: t. Двинуть: bd close c";
+    let run = "задача с подзадачами, этот запуск её не берёт; ждут: t. \
+               Двинуть: bdvr run --epic p (bd close c — только если её работа сделана)";
+    let close = "задача с подзадачами, этот запуск её не берёт; ждут: t. \
+                 Двинуть: bd close c, только если её работа сделана";
+    let working = "в работе, а сданной работы нет; ждут: t. \
+                   Двинуть: bd update c --status open (если над ней никто не работает)";
+    let human = "её делает человек; ждут: t. Двинуть: сделайте сами и bd close c";
+    let off = "отложена; ждут: t. Двинуть: bd undefer c";
+    let (no, mark) = (json!([]), json!(["ready-for-human"]));
+    let epic = Some("epic");
+    let table = [
+        ("epic", "open", &no, epic, "closed", Some(closed)),
+        ("epic", "in_progress", &no, None, "closed", Some(closed)),
+        ("epic", "blocked", &no, None, "closed", Some(closed)),
+        ("task", "open", &no, epic, "closed", Some(run)),
+        ("task", "open", &no, None, "closed", Some(close)),
+        ("task", "open", &no, Some("task"), "closed", Some(close)),
+        ("task", "in_progress", &no, epic, "closed", Some(working)),
+        ("epic", "open", &mark, None, "closed", Some(human)),
+        ("task", "open", &mark, epic, "closed", Some(human)),
+        ("epic", "deferred", &no, None, "closed", Some(off)),
+        ("task", "deferred", &no, epic, "closed", Some(off)),
+        ("epic", "open", &no, None, "open", None),
+        ("task", "open", &no, epic, "open", None),
+    ];
+    for (kind, status, labels, parent, child, expected) in table {
+        let f = case(kind, status, labels.clone(), parent, child);
+        let row = format!("{kind} {status} {labels} в {parent:?}, внутри {child}");
+        assert_eq!(said(&f), expected.map(|e| format!("c застряла: {e}")), "{row}");
+        if expected == Some(run) {
+            // Названная команда обязана брать задачу, а `--epic c` взяла бы только вложенное.
+            let takes = |top: &str| f.set(&Target::Epic(top.into())).unwrap().0.iter().any(|r| r.id == "c" && r.ready);
+            assert!(takes("p") && !takes("c"), "{row}");
+        }
+    }
 }
 
 #[test]

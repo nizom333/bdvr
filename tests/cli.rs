@@ -366,6 +366,34 @@ fn big_session_is_replaced_by_a_new_one_for_the_fixes() {
 }
 
 #[test]
+fn a_stronger_model_goes_on_where_the_former_one_failed() {
+    let s = Stand::new("raise");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:simple"]}]"#,
+    );
+    // Проверка дважды падает одинаково, потом проходит.
+    let check = "[ ! -e shop-1.txt ] || [ -e \"$STAND/f2\" ] || { if [ -e \"$STAND/f1\" ]; then touch \"$STAND/f2\"; else touch \"$STAND/f1\"; fi; echo 'shop-1.txt: --минус'; exit 1; }\n";
+    s.file("project/.bdv/check", check);
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("исправления не помогли: новая сессия rshop-1 на sonnet вместо sshop-1"), "{said}");
+    let calls = s.calls();
+    let flag = |n: usize, name: &str| calls[n].iter().skip_while(|a| *a != name).nth(1).cloned().unwrap();
+    let with = |n| (flag(n, "--model"), flag(n, "--effort"));
+    assert_eq!((with(0), with(2)), (("haiku".into(), "low".into()), ("sonnet".into(), "medium".into())));
+    let raised = calls[2].join("\n");
+    assert!(!raised.contains("--resume"), "{raised}");
+    for part in ["A smaller model worked", "- The project's check failed: shop-1.txt: --минус", "git diff "] {
+        assert!(raised.contains(part), "{part}: {raised}");
+    }
+    assert!(fs::read_to_string(s.root.join("stops")).unwrap().lines().any(|l| l == "sshop-1"));
+}
+
+#[test]
 fn answer_after_ready_is_a_return_for_the_new_session_too() {
     let s = Stand::new("fresh_answer");
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);

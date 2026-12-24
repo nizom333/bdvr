@@ -31,7 +31,7 @@ use bdvr::config::{self, Personal, Stamp};
 use bdvr::digest;
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
-use bdvr::engine::{Cost, Engine, Queue, Why, Words};
+use bdvr::engine::{Cost, Engine, Queue, Raise, Why, Words};
 use bdvr::environ;
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
@@ -1719,12 +1719,21 @@ impl Real {
     }
 
     /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
-    pub(crate) fn start(&mut self, is: &Issue, level: Option<Level>, why: Option<&str>) -> Result<String> {
+    pub(crate) fn start(
+        &mut self,
+        is: &Issue,
+        level: Option<Level>,
+        why: Option<&str>,
+        raised: Option<Level>,
+    ) -> Result<String> {
         // С доски: `resume` мог поменять настройки у идущей очереди.
         if let Some(how) = self.board.note::<How>(how::KEY)? {
             self.heed(&how);
         }
-        let model = self.picks.model(self.model.as_deref(), level).map(str::to_owned);
+        // Поднятой — модель и усилие её нового уровня, но названное человеком при запуске важнее.
+        let level = raised.or(level);
+        let named = self.model.as_deref().or(raised.map(Level::model));
+        let model = self.picks.model(named, level).map(str::to_owned);
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
         self.seal_person(&is.id)?;
@@ -1878,7 +1887,7 @@ impl World for Real {
         }
     }
 
-    fn launch(&mut self, is: &Issue) -> Result<String> {
+    fn launch(&mut self, is: &Issue, raised: Option<Level>) -> Result<String> {
         let (mut level, mut risky) = (Level::of(is), rate::risky(is));
         self.size(is);
         if let Some(rated) = self.rated.remove(&is.id) {
@@ -1894,10 +1903,17 @@ impl World for Real {
         if risky {
             self.board.put(&rate::risk_note(&is.id), &"high")?;
         }
-        self.start(is, level, None)
+        self.start(is, level, None, raised)
     }
 
-    fn renew(&mut self, is: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String> {
+    fn renew(
+        &mut self,
+        is: &Issue,
+        old: &str,
+        words: &Words,
+        flaw: Option<&Flaw>,
+        raised: Option<&Raise>,
+    ) -> Result<String> {
         let tips = self.work.as_ref().map(|w| w.tips(&is.id)).transpose()?;
         let range = tips.as_ref().map(|t| (t.into.as_str(), t.task.as_str()));
         // Журнал мог ещё не читаться; после `retire` его уже не будет.
@@ -1905,14 +1921,17 @@ impl World for Real {
         let ready = |r: Report| r.status == report::Status::Ready;
         let handed = self.journals.get(old).is_some_and(|(_, journal)| journal.handed())
             || handed_in(&self.board, &is.id)?.is_some_and(ready);
-        let why = words::renew(&is.id, range, words, flaw, handed);
+        let mut why = words::renew(&is.id, range, words, flaw, handed);
+        if let Some(raise) = raised.filter(|r| r.from == old) {
+            why = format!("{why}\n\n{}", words::tried(&raise.tried));
+        }
         // Метку мог снять агент: новая сессия не слабее прежней.
         let level = Level::of(is).max(self.begun(&is.id));
         // Две сессии правили бы одну рабочую копию: новая — только после конца прежней.
         self.retire(old)?;
         // Для неё задача кончилась: дальше считается новая.
         measure(&self.board, &self.claude, old, Some(Timestamp::now()))?;
-        self.start(is, level, Some(&why))
+        self.start(is, level, Some(&why), raised.map(|r| r.level))
     }
 
     fn landed(&mut self, issue: &str) -> Result<bool> {
@@ -2096,9 +2115,16 @@ impl World for Real {
         next.unwrap_or_else(|e| End::Stuck(format!("{e:#}")))
     }
 
-    fn model(&self, is: &Issue) -> Option<String> {
+    fn chosen(&self, is: &Issue, session: &str) -> Option<String> {
+        let level = Level::of(is).max(self.begun(&is.id));
+        let real = self.journals.get(session).map_or("", |(_, journal)| journal.model());
+        self.picks.chosen(self.model.as_deref(), level, real).map(str::to_owned)
+    }
+
+    fn model(&self, is: &Issue, raised: Option<Level>) -> Option<String> {
         let rated = || self.rated.get(&is.id).map(|r| r.level).or(self.unrated.then_some(Level::Medium));
-        self.picks.model(self.model.as_deref(), self.picks.level(is).or_else(rated)).map(str::to_owned)
+        let named = self.model.as_deref().or(raised.map(Level::model));
+        self.picks.model(named, self.picks.level(is).or_else(rated)).map(str::to_owned)
     }
 
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {

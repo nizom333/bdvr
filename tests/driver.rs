@@ -9,13 +9,14 @@ use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
 use bdvr::dolt::Down;
 use bdvr::driver::{self, End, Options, Outcome, World};
-use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Why, Words};
+use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::machine::Strain;
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
+use bdvr::rate::Level;
 use bdvr::report::{Report, Status as Handed};
 use bdvr::spans::Phase;
 use bdvr::words;
@@ -74,6 +75,9 @@ struct Fake {
     words: Vec<Words>,
     /// Сменённые сессии: какая, что сказано новой и что нашла прежняя проверка.
     renewed: Vec<(String, Words, Option<Flaw>)>,
+    /// Модель, которую задачам выбрала очередь, и подъёмы, с которыми меняли сессии.
+    chosen: Option<&'static str>,
+    raised: Vec<Raise>,
     limits: Limits,
     /// Показание, оставшееся от прежнего запуска.
     last_limits: Option<Limits>,
@@ -212,6 +216,8 @@ impl Fake {
             answers: Vec::new(),
             words: Vec::new(),
             renewed: Vec::new(),
+            chosen: None,
+            raised: Vec::new(),
             limits: Limits::default(),
             last_limits: None,
             usage_takes: 0,
@@ -453,7 +459,7 @@ impl World for Fake {
         }
         Ok(self.agents.iter().map(|(a, _)| a.clone()).collect())
     }
-    fn launch(&mut self, is: &Issue) -> Result<String> {
+    fn launch(&mut self, is: &Issue, _: Option<Level>) -> Result<String> {
         self.first_launch.get_or_insert(self.secs());
         self.launches += 1;
         let id = is.id.replace("t-", "s");
@@ -584,7 +590,10 @@ impl World for Fake {
     fn size(&mut self, is: &Issue) {
         self.sized.push(is.id.clone());
     }
-    fn model(&self, is: &Issue) -> Option<String> {
+    fn chosen(&self, _: &Issue, _: &str) -> Option<String> {
+        self.chosen.map(str::to_owned)
+    }
+    fn model(&self, is: &Issue, _: Option<Level>) -> Option<String> {
         match self.hidden {
             None => Some("opus".into()),
             Some(model) => self.sized.contains(&is.id).then(|| model.into()),
@@ -649,7 +658,15 @@ impl World for Fake {
         Ok(session.to_owned())
     }
     /// Новая сессия задачи t-0 — «r0»: от прежней отличается только буквой.
-    fn renew(&mut self, issue: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String> {
+    fn renew(
+        &mut self,
+        issue: &Issue,
+        old: &str,
+        words: &Words,
+        flaw: Option<&Flaw>,
+        raised: Option<&Raise>,
+    ) -> Result<String> {
+        self.raised.extend(raised.cloned());
         self.renewed.push((old.to_owned(), words.clone(), flaw.cloned()));
         self.retire(old)?;
         let id = issue.id.replace("t-", "r");
@@ -885,6 +902,20 @@ fn big_session_gives_its_fixes_to_a_new_one() {
         assert_eq!(w.retired, ["s0", "r0"], "прежняя закрыта до новой");
         assert_eq!(told(&w, "новая сессия r0 вместо продолжения s0: контекст 157 тыс."), 1, "{:?}", w.said);
     }
+}
+
+#[test]
+fn a_stronger_model_takes_over_after_the_same_error_twice() {
+    let flaw = Flaw::Check { code: Some(1), tail: "нет скидки".into(), minutes: 20, both: String::new() };
+    let mut w = Fake::new(&[Plan::Ready]);
+    (w.flaws, w.chosen) = (vec![flaw.clone(); 2], Some("sonnet"));
+    let (out, q) = w.run(1);
+    assert_eq!((out, w.launches, w.wakes), (Outcome::Finished, 1, 1), "{:?}", w.said);
+    assert_eq!(w.renewed, [("s0".to_owned(), Words::Fix(flaw.clone()), None)]);
+    assert_eq!(w.raised, [Raise { level: Level::Hard, from: "s0".into(), tried: vec![flaw] }]);
+    assert_eq!(w.retired, ["s0", "r0"], "прежняя закрыта до новой");
+    assert_eq!(told(&w, "исправления не помогли: новая сессия r0 на opus вместо s0"), 1, "{:?}", w.said);
+    assert!(q.raised.is_empty(), "сделанной подъём не нужен");
 }
 
 #[test]

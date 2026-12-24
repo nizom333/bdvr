@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
     AFTER_SLEEP, CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES,
-    Parked, Patience, Pause, QUIET, Queue, SETTLED, SILENCE, Session, State, View, Why, Words,
+    Parked, Patience, Pause, QUIET, Queue, Raise, SETTLED, SILENCE, Session, State, View, Why, Words,
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::journal::{Halt, HaltKind, Pulse};
 use bdvr::machine::Strain;
+use bdvr::rate::Level;
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
@@ -66,6 +67,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         busy: HashSet::new(),
         fresh_above: None,
         patience: Patience::default(),
+        models: HashMap::new(),
         alone: false,
         unmerged: HashSet::new(),
         pulses: HashMap::new(),
@@ -1623,6 +1625,147 @@ fn parked_after(flaws: &[Flaw]) -> Option<Why> {
     e.checked("a", Err(last.clone()));
     assert_ne!(step(&mut e, &v), Decision::ListSessions, "{last:?} — человеку");
     why(&e, "a").cloned()
+}
+
+/// Проваливает проверки по порядку, пока движок не откажется вернуть работу той же сессии; модель
+/// задачи — `model`.
+fn failing<'a>(e: &mut Engine, f: &'a Forest, model: &str, flaws: &[Flaw]) -> View<'a> {
+    let on = |v: View<'a>| View { models: HashMap::from([("a".to_owned(), model.to_owned())]), ..v };
+    let mut v = on(checking(e, f));
+    let (last, returned) = flaws.split_last().unwrap();
+    for flaw in returned {
+        e.checked("a", Err(flaw.clone()));
+        assert_eq!(step(e, &v), Decision::ListSessions, "{flaw:?} — агенту");
+        v = on(fixed(e, f, &v, flaw.clone()));
+    }
+    e.checked("a", Err(last.clone()));
+    v
+}
+
+fn restarted(e: &Engine) -> Engine {
+    Engine::new(serde_json::from_str(&serde_json::to_string(e.queue()).unwrap()).unwrap())
+}
+
+#[test]
+fn a_stronger_model_takes_the_task_once_after_the_last_fix() {
+    let flaws: Vec<_> = ["нет скидки", "нет налога", "нет доставки", "нет итога"].map(failed).into();
+    let same = vec![failed("нет скидки"), failed("нет скидки")];
+    for (model, level, flaws) in
+        [("haiku", Level::Medium, &flaws), ("sonnet", Level::Hard, &flaws), ("sonnet", Level::Hard, &same)]
+    {
+        let (mut e, f) = (engine(), pair("open", "open"));
+        let v = failing(&mut e, &f, model, flaws);
+        assert_eq!(step(&mut e, &v), Decision::ListSessions, "{model}");
+        let (last, tried) = flaws.split_last().unwrap();
+        let raise = Raise { level, from: "qa".into(), tried: tried.to_vec() };
+        assert_eq!(e.queue().raised["a"], raise);
+        assert!(!e.queue().fixes.contains_key("a") && e.queue().failed.is_empty(), "счёт — заново");
+        // Контекст мал, порог не задан, а сессия всё равно новая.
+        assert_eq!(step(&mut e, &v), renew(Words::Fix(last.clone()), None, 0), "{model}");
+        e.launched("a", "qb".into(), v.now);
+
+        // Новая ошибается так же: у неё свой счёт, а второй раз не поднимают, хоть модель и не opus.
+        for _ in 0..2 {
+            assert_eq!(why(&e, "a"), None);
+            let at = e.queue().job("a").unwrap().since + LAUNCH_GRACE;
+            e.sessions(state("qb", State::Done), at);
+            let v = View { models: v.models.clone(), ..with(view(&f, at, 1), "qb", ready(at)) };
+            assert!(matches!(step(&mut e, &v), Decision::Check { .. }));
+            e.checked("a", Err(last.clone()));
+            if step(&mut e, &v) == Decision::ListSessions {
+                let words = Words::Fix(last.clone());
+                assert_eq!(step(&mut e, &v), Decision::Wake { issue: "a".into(), session: "qb".into(), words });
+                e.launched("a", "qb".into(), at);
+            }
+        }
+        assert_eq!(why(&e, "a").cloned(), stopped(last.clone(), true), "{model}");
+    }
+}
+
+#[test]
+fn the_person_is_called_at_once_when_no_stronger_model_may_help() {
+    let same = [failed("нет скидки"), failed("нет скидки")];
+    let killed = Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20, both: String::new() };
+    let run = |model: &str, flaws: &[Flaw], change: fn(View) -> View| {
+        let (mut e, f) = (engine(), pair("open", "open"));
+        let v = change(failing(&mut e, &f, model, flaws));
+        assert_ne!(step(&mut e, &v), Decision::ListSessions, "{model}");
+        assert!(e.queue().raised.is_empty());
+        why(&e, "a").cloned()
+    };
+    let repeated = stopped(same[1].clone(), true);
+    for model in ["opus", "fable", "claude-sonnet-5-6"] {
+        assert_eq!(run(model, &same, |v| v), repeated, "{model}");
+    }
+    assert_eq!(run("sonnet", &same, |v| View { models: HashMap::new(), ..v }), repeated, "модель выбрал человек");
+    let dear: fn(View) -> View =
+        |v| View { past: HashMap::from([("a".to_owned(), Cost { micros: 41_000_000, tokens: 0 })]), ..v };
+    assert_eq!(run("sonnet", &same, dear), repeated, "потолок цены");
+    let long: fn(View) -> View =
+        |v| View { past: HashMap::from([("a".to_owned(), Cost { micros: 0, tokens: 21_000_000 })]), ..v };
+    assert_eq!(run("sonnet", &same, long), repeated, "потолок токенов");
+    assert_eq!(run("sonnet", std::slice::from_ref(&killed), |v| v), stopped(killed, false), "ошибка не для агента");
+    let none: fn(View) -> View = |v| View { patience: Patience { fixes: 0, ..Patience::default() }, ..v };
+    assert_eq!(run("sonnet", &same[..1], none), stopped(same[0].clone(), false), "исправлений не просили");
+}
+
+#[test]
+fn the_change_of_models_survives_stop_and_resume_and_happens_once() {
+    let same = [failed("нет скидки"), failed("нет скидки")];
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = failing(&mut e, &f, "haiku", &same);
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    // Остановили раньше, чем началась новая сессия.
+    let mut e = restarted(&e);
+    e.resume();
+    e.sessions(busy(&[]), v.now);
+    let next = renew(Words::Fix(same[1].clone()), None, 0);
+    assert_eq!(step(&mut e, &v), next);
+    // Не запустилась — прежнюю, слабую, всё равно не будят.
+    e.launch_failed("a", "claude не ответил".into(), v.now);
+    let mut e = restarted(&e);
+    e.resume();
+    e.sessions(busy(&[]), v.now);
+    assert_eq!(step(&mut e, &v), next);
+    e.launched("a", "qb".into(), v.now);
+
+    let mut e = restarted(&e);
+    e.resume();
+    assert_eq!(e.queue().raised("a"), Some(Level::Medium));
+    let mut now = v.now;
+    for returned in [true, false] {
+        now += LAUNCH_GRACE;
+        e.sessions(state("qb", State::Done), now);
+        let v = View { models: v.models.clone(), ..with(view(&f, now, 1), "qb", ready(now)) };
+        assert!(matches!(step(&mut e, &v), Decision::Check { .. }));
+        e.checked("a", Err(same[0].clone()));
+        assert_eq!(step(&mut e, &v) == Decision::ListSessions, returned);
+        if returned {
+            assert!(matches!(step(&mut e, &v), Decision::Wake { .. }));
+            e.launched("a", "qb".into(), now);
+        }
+    }
+    assert_eq!(why(&e, "a").cloned(), stopped(same[0].clone(), true));
+    // И возврат человеком права на второй подъём не даёт.
+    assert!(e.retry("a", &HashSet::new()));
+    assert!(e.queue().raised.contains_key("a"));
+}
+
+#[test]
+fn a_limit_is_waited_out_instead_of_waking_the_weaker_session() {
+    let same = [failed("нет скидки"), failed("нет скидки")];
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = failing(&mut e, &f, "sonnet", &same);
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    let mut q = e.queue().clone();
+    q.limit = Some(v.now + SignedDuration::from_mins(30));
+    let mut e = Engine::new(q);
+    e.sessions(state("qa", State::Done), v.now);
+    // Прежняя — на другом аккаунте: её лимит не держит, а новой начинаться на своём.
+    let v = View { away: ["qa".to_owned()].into(), ..v };
+    assert_eq!(step(&mut e, &v), Decision::Wait);
+    let v = View { now: v.now + SignedDuration::from_mins(31), ..v };
+    assert_eq!(step(&mut e, &v), renew(Words::Fix(same[1].clone()), None, 0));
 }
 
 fn stopped(flaw: Flaw, repeated: bool) -> Option<Why> {

@@ -11,7 +11,8 @@ use crate::board::{Delay, Demand, Reason};
 use crate::claude::{Agent, Unlisted};
 use crate::dolt::Down;
 use crate::engine::{
-    AFTER_SLEEP, Cost, Decision, Engine, LAUNCH_GRACE, Parked, Patience, Pause, Queue, Session, State, View, Why, Words,
+    AFTER_SLEEP, Cost, Decision, Engine, Job, LAUNCH_GRACE, Parked, Patience, Pause, Queue, Raise, Session, State,
+    View, Why, Words,
 };
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
@@ -19,7 +20,7 @@ use crate::journal::Pulse;
 use crate::machine::Strain;
 use crate::model::Issue;
 use crate::pace::{Cause, Limits};
-use crate::rate;
+use crate::rate::{self, Level};
 use crate::report::Report;
 use crate::sessions::SILENT;
 use crate::spans::Phase;
@@ -100,13 +101,23 @@ pub trait World {
     /// Оценить сложность задачи, чтобы `model` назвала её модель. Оценка стоит денег: зовётся, только
     /// когда от модели зависит, начинать ли задачу.
     fn size(&mut self, issue: &Issue);
-    /// Модель, на которой пойдёт задача; `None` — ещё неизвестна.
-    fn model(&self, issue: &Issue) -> Option<String>;
-    fn launch(&mut self, issue: &Issue) -> Result<String>;
+    /// Модель, на которой пойдёт задача; `None` — ещё неизвестна. `raised` здесь и ниже — уровень, на
+    /// который задачу подняли.
+    fn model(&self, issue: &Issue, raised: Option<Level>) -> Option<String>;
+    /// Модель сессии задачи, если её выбрала сама очередь; `None` — человек.
+    fn chosen(&self, issue: &Issue, session: &str) -> Option<String>;
+    fn launch(&mut self, issue: &Issue, raised: Option<Level>) -> Result<String>;
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String>;
     /// Закрыть сессию `old` и начать вместо неё новую в той же рабочей копии. `flaw` — что нашла
     /// последняя проверка, если `words` не о ней.
-    fn renew(&mut self, issue: &Issue, old: &str, words: &Words, flaw: Option<&Flaw>) -> Result<String>;
+    fn renew(
+        &mut self,
+        issue: &Issue,
+        old: &str,
+        words: &Words,
+        flaw: Option<&Flaw>,
+        raised: Option<&Raise>,
+    ) -> Result<String>;
     /// Начать проверку и слияние готовой работы, не дожидаясь их конца. Уже начатую не повторяет.
     /// С `hold` проверяет проект сразу, а вливает только после `merge`.
     fn check(&mut self, issue: &Issue, agreed: Vec<String>, hold: bool);
@@ -767,7 +778,8 @@ impl Eyes {
                 }
                 Decision::Launch { issue } => {
                     let Some(is) = self.forest.get(&issue).cloned() else { return Ok(false) };
-                    let answer = self.launch(world, &is, |world| world.launch(&is));
+                    let raised = engine.queue().raised(&issue);
+                    let answer = self.launch(world, &is, |world| world.launch(&is, raised));
                     self.settle(engine, world, &issue, |new| format!("сессия {new} запущена"), answer)?;
                 }
                 Decision::Check { issue, agreed, hold } => {
@@ -798,8 +810,15 @@ impl Eyes {
                 Decision::Renew { issue, session, words, flaw, context } => {
                     let Some(is) = self.forest.get(&issue).cloned() else { return Ok(false) };
                     tell_returned(world, &issue, &words);
-                    let answer = self.launch(world, &is, |world| world.renew(&is, &session, &words, flaw.as_ref()));
-                    self.settle(engine, world, &issue, |new| words::renewed(new, &session, context), answer)?;
+                    let raised = engine.queue().raised.get(&issue).cloned();
+                    let start =
+                        |world: &mut _| World::renew(world, &is, &session, &words, flaw.as_ref(), raised.as_ref());
+                    let answer = self.launch(world, &is, start);
+                    let said = |new: &str| match raised.as_ref().filter(|r| r.from == session) {
+                        Some(r) => words::raised(new, &session, r.level.model()),
+                        None => words::renewed(new, &session, context),
+                    };
+                    self.settle(engine, world, &issue, said, answer)?;
                 }
                 Decision::Wake { issue, session, words } => {
                     tell_returned(world, &issue, &words);
@@ -1141,6 +1160,7 @@ impl Eyes {
         let by_model = self.limits.verdict(None, opt.week_limit, opt.pace, now).by_model;
         for row in &ready {
             let Some(is) = self.forest.get(&row.id) else { continue };
+            let raised = queue.raised(&row.id);
             // Задаче с сессией, без критериев или уже отложенной новой сессии сейчас не будет.
             // Задачу человека очередь не берёт, поэтому оценивать её незачем: оценщик на ней ошибётся.
             let starts = || !queue.jobs.iter().any(|j| j.issue == row.id) && !later.contains(&row.id);
@@ -1149,11 +1169,11 @@ impl Eyes {
                 && starts()
                 && !for_person(is)
                 && !rate::unspecified(is)
-                && world.model(is).is_none()
+                && world.model(is, raised).is_none()
             {
                 world.size(is);
             }
-            let verdict = self.limits.verdict(world.model(is).as_deref(), opt.week_limit, opt.pace, now);
+            let verdict = self.limits.verdict(world.model(is, raised).as_deref(), opt.week_limit, opt.pace, now);
             let Some(block) = verdict.block else { continue };
             let (window, until) = (block.window, block.until);
             let name = window.name();
@@ -1180,7 +1200,7 @@ impl Eyes {
             };
             // Спрашиваем, только когда строка сказана впервые: это запрос на каждый аккаунт.
             if !matches!(block.cause, Cause::Pace) && !self.waits.contains(&key) && !why.contains_key(&key) {
-                world.spare(None, world.model(is).as_deref(), opt.week_limit);
+                world.spare(None, world.model(is, raised).as_deref(), opt.week_limit);
             }
             why.entry(key).or_insert((None, text));
             later.insert(row.id.clone());
@@ -1197,7 +1217,7 @@ impl Eyes {
         for p in queue.parked.iter().filter(|p| matches!(p.why, Why::Limit { .. })).filter(own) {
             let key = format!("{} запас", p.issue);
             if !self.waits.contains(&key) {
-                let model = self.forest.get(&p.issue).and_then(|is| world.model(is));
+                let model = self.forest.get(&p.issue).and_then(|is| world.model(is, queue.raised(&p.issue)));
                 world.spare(Some(&p.issue), model.as_deref(), opt.week_limit);
             }
             // Строки нет, есть только ключ: не спрашивать на каждом шаге.
@@ -1238,6 +1258,8 @@ impl Eyes {
             }
         }
         let waits = self.guards.iter().filter(|(_, g)| **g != Guard::Late);
+        let chosen = |j: &Job| world.chosen(self.forest.get(&j.issue)?, j.session.as_ref()?);
+        let models = queue.jobs.iter().filter_map(|j| Some((j.issue.clone(), chosen(j)?))).collect();
         View {
             forest: &self.forest,
             listed: self.tasks_at,
@@ -1253,6 +1275,7 @@ impl Eyes {
             busy: busy.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             fresh_above: opt.fresh_above,
             patience: opt.patience,
+            models,
             idle: idle.flat_map(|a| self.issues_of(a)).map(str::to_owned).collect(),
             alone: opt.alone,
             unmerged,

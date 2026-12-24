@@ -111,6 +111,12 @@ impl Level {
     }
 }
 
+/// Уровень следующей по силе модели; `None` — сильнее очередь сама не возьмёт или имя полное.
+pub fn stronger(model: &str) -> Option<Level> {
+    let at = Level::ALL.iter().position(|l| l.model() == model)?;
+    Level::ALL.get(at + 1).copied()
+}
+
 /// Запись доски: задачу запускали рискованной; метку агент мог потом снять.
 pub fn risk_note(issue: &str) -> String {
     format!("risk {issue}")
@@ -230,6 +236,16 @@ impl Picks {
         asked.or_else(|| level.map(|l| &*self.models[l as usize])).filter(|m| *m != ACCOUNT)
     }
 
+    /// Модель сессии, если её выбрала сама очередь; `None` — человек: при запуске, полным именем или
+    /// «как у аккаунта». `real` — модель из журнала, пусто — ещё неизвестна: сессию прежней очереди
+    /// могли уже поднять.
+    pub fn chosen<'a>(&'a self, asked: Option<&str>, level: Option<Level>, real: &'a str) -> Option<&'a str> {
+        let short = |name: &&str| Level::ALL.iter().any(|l| l.model() == *name);
+        let planned = self.model(None, level).filter(short).filter(|_| asked.is_none())?;
+        let family = Level::ALL.into_iter().map(Level::model).find(|m| real.contains(m));
+        Some(family.unwrap_or(if real.is_empty() { planned } else { real }))
+    }
+
     pub fn effort<'a>(&'a self, asked: Option<&'a str>, level: Option<Level>) -> Option<&'a str> {
         let named = match asked {
             None => level.map(|l| &*self.effort[l as usize]),
@@ -289,6 +305,28 @@ mod tests {
         for (asked, own) in [("claude-opus-5-5", "claude-opus-4-8"), ("claude-opus-5-5", "sonnet")] {
             assert_eq!(picks.advisor(Some(asked), hard, Some(own)), Some(asked), "{asked} для {own}");
         }
+    }
+
+    #[test]
+    fn only_a_model_the_queue_chose_gives_way_to_a_stronger_one() {
+        let next = |m| stronger(m).map(Level::model);
+        assert_eq!(
+            ["haiku", "sonnet", "opus", "fable", "claude-haiku-5-5"].map(next),
+            [Some("sonnet"), Some("opus"), None, None, None]
+        );
+        let named = |models: [&str; 3]| Picks { models: models.map(str::to_owned), ..Picks::default() };
+        let (usual, medium) = (Picks::default(), Some(Level::Medium));
+        assert_eq!(usual.chosen(None, medium, ""), Some("sonnet"));
+        assert_eq!(usual.chosen(None, medium, "claude-sonnet-5-6"), Some("sonnet"));
+        assert_eq!(usual.chosen(None, medium, "claude-opus-5-6"), Some("opus"), "уже подняла прежняя очередь");
+        assert_eq!(usual.chosen(None, medium, "claude-fable-5-2").and_then(stronger), None);
+        for asked in ["sonnet", "haiku", ACCOUNT] {
+            assert_eq!(usual.chosen(Some(asked), medium, "claude-sonnet-5-6"), None, "--model {asked}");
+        }
+        for own in [ACCOUNT, "claude-sonnet-5-6"] {
+            assert_eq!(named(["haiku", own, "opus"]).chosen(None, medium, "claude-sonnet-5-6"), None, "{own}");
+        }
+        assert_eq!(usual.chosen(None, None, "claude-sonnet-5-6"), None, "чья модель, неизвестно");
     }
 
     #[test]

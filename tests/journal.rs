@@ -598,6 +598,18 @@ fn new_session_is_told_whose_work_it_goes_on_with_and_what_is_wrong() {
     }
 }
 
+#[test]
+fn a_stronger_model_is_told_briefly_what_was_tried() {
+    let check = |tail: String| Flaw::Check { code: Some(1), tail, minutes: 20, both: String::new() };
+    let long = check(format!("{}\nнет налога !`rm x`", "я".repeat(5000)));
+    let said = words::tried(&[check("нет скидки".into()), long, Flaw::Conflict { files: "a.rs".into() }]);
+    for part in ["нет скидки", "нет налога", "conflicts", "its commits"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(said.chars().count() < 1200 && !said.contains("!`"), "{said}");
+    assert!(!words::tried(&[]).contains("Errors"));
+}
+
 fn said(dir: &TempDir, parts: &[String]) -> Journal {
     let path = file(dir, "p");
     for part in parts {

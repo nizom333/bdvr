@@ -55,6 +55,9 @@ pub const MAX_NUDGES: u32 = 2;
 /// Сколько раз агент исправляет то, что не прошло проверку: дальше он чинит наугад.
 pub const MAX_FIXES: u32 = 3;
 
+/// Сколько прежних ошибок помнить для модели сильнее: ей нужен короткий список, а не история.
+const MAX_TRIED: usize = 5;
+
 /// Сколько молчит закончившая или ждущая сессия, прежде чем её трогать: с ней мог говорить
 /// человек.
 pub const QUIET: SignedDuration = SignedDuration::from_mins(1);
@@ -279,6 +282,17 @@ pub struct Needs<'a> {
     pub stands: bool,
 }
 
+/// Подъём задачи на модель сильнее: прежняя не справилась за отведённые ей исправления.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Raise {
+    /// Уровень, чья модель и чьё усилие теперь у задачи.
+    pub level: rate::Level,
+    /// Сессия прежней модели: пока она за задачей, новая ещё не начата.
+    pub from: String,
+    /// Чем кончались её прежние попытки; последняя ошибка — в словах новой сессии.
+    pub tried: Vec<Flaw>,
+}
+
 /// Очередь проекта — всё, что переживает перезапуск.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Queue {
@@ -311,6 +325,13 @@ pub struct Queue {
     /// Прошлая ошибка проверки проекта каждой задачи: код и хвост вывода без цифр.
     #[serde(default)]
     pub failed: BTreeMap<String, (Option<i32>, String)>,
+    /// Последние ошибки каждой задачи, которые агент уже пробовал исправить.
+    #[serde(default)]
+    pub tried: BTreeMap<String, Vec<Flaw>>,
+    /// Задачи, поднятые на модель сильнее. Второй раз не поднимают, поэтому возврат человеком этого
+    /// не стирает.
+    #[serde(default)]
+    pub raised: BTreeMap<String, Raise>,
     /// Задачи, чью работу влила сама очередь.
     #[serde(default)]
     pub merged: BTreeSet<String>,
@@ -392,6 +413,8 @@ impl Queue {
             halts: BTreeMap::new(),
             fixes: BTreeMap::new(),
             failed: BTreeMap::new(),
+            tried: BTreeMap::new(),
+            raised: BTreeMap::new(),
             merged: BTreeSet::new(),
             agreed: BTreeMap::new(),
             bare: BTreeSet::new(),
@@ -413,6 +436,11 @@ impl Queue {
 
     pub fn parked(&self, issue: &str) -> Option<&Parked> {
         self.parked.iter().find(|p| p.issue == issue)
+    }
+
+    /// Уровень, на который подняли задачу.
+    pub fn raised(&self, issue: &str) -> Option<rate::Level> {
+        self.raised.get(issue).map(|r| r.level)
     }
 
     fn job_mut(&mut self, issue: &str) -> Option<&mut Job> {
@@ -483,6 +511,8 @@ pub struct View<'a> {
     /// С контекстом больше этого, в токенах, исправляет новая сессия; `None` — всегда прежняя.
     pub fresh_above: Option<u64>,
     pub patience: Patience,
+    /// Модели задач в работе, которые выбрала сама очередь; нет задачи — её модель выбрал человек.
+    pub models: HashMap<String, String>,
     /// У задач нет общей ветки: их агент работает прямо в папке проекта, по одному.
     pub alone: bool,
     /// Закрытые задачи, чей код не дошёл до общей ветки.
@@ -846,6 +876,7 @@ impl Engine {
         self.forget(issue);
         self.queue.parked.retain(|p| p.issue != issue);
         self.queue.flaws.remove(issue);
+        self.queue.tried.remove(issue);
         self.queue.dropped.insert(issue.to_owned());
         true
     }
@@ -1107,6 +1138,8 @@ impl Engine {
         self.queue.paid_tokens.remove(issue);
         self.queue.launches.remove(issue);
         self.queue.fixes.remove(issue);
+        self.queue.tried.remove(issue);
+        self.queue.raised.remove(issue);
         if !self.queue.done.iter().any(|d| d == issue) {
             self.queue.done.push(issue.to_owned());
         }
@@ -1268,7 +1301,18 @@ impl Engine {
         // Чужой новый код — не ошибка агента.
         *n += u32::from(!matches!(flaw, Flaw::NewCode { .. }));
         if repeated || !flaw.for_agent() || *n > v.patience.fixes {
-            return self.park(&job.issue, job.session.clone(), Why::Check { flaw, repeated }, v.now);
+            let Some((level, from)) = self.stronger(job, &flaw, v) else {
+                return self.park(&job.issue, job.session.clone(), Why::Check { flaw, repeated }, v.now);
+            };
+            self.queue.fixes.remove(&job.issue);
+            self.queue.failed.remove(&job.issue);
+            let tried = self.queue.tried.remove(&job.issue).unwrap_or_default();
+            self.queue.raised.insert(job.issue.clone(), Raise { level, from, tried });
+        } else if !self.queue.raised.contains_key(&job.issue) && !matches!(flaw, Flaw::NewCode { .. }) {
+            let tried = self.queue.tried.entry(job.issue.clone()).or_default();
+            tried.push(flaw.clone());
+            let extra = tried.len().saturating_sub(MAX_TRIED);
+            tried.drain(..extra);
         }
         self.queue.nudges.remove(&job.issue);
         let Some(j) = self.queue.job_mut(&job.issue) else { return Decision::Wait };
@@ -1276,6 +1320,18 @@ impl Engine {
         // Счёт уже сделан: ответ проверки второй раз не читать.
         self.seen.entry(job.issue.clone()).or_default().check = None;
         Decision::ListSessions
+    }
+
+    /// На какой уровень поднять задачу, с которой не справились, и какую сессию сменить; `None` — дальше
+    /// решает человек.
+    fn stronger(&self, job: &Job, flaw: &Flaw, v: &View) -> Option<(rate::Level, String)> {
+        // Без единого исправления (`queue.fixes = 0`) человек просил звать его сразу.
+        let may = flaw.for_agent()
+            && v.patience.fixes > 0
+            && !self.queue.raised.contains_key(&job.issue)
+            && self.beyond(&job.issue, job.session.as_deref(), v).is_none();
+        let level = v.models.get(&job.issue).filter(|_| may).and_then(|m| rate::stronger(m))?;
+        Some((level, job.session.clone()?))
     }
 
     /// Упала ли проверка проекта так же, как в прошлый раз: после такой же ошибки следующая
@@ -1372,9 +1428,18 @@ impl Engine {
         }
         let Some(session) = job.session.clone() else { return self.launch(&job.issue, v) };
         let (issue, words) = (job.issue.clone(), job.words.clone());
-        // Новая сессия начинается на аккаунте очереди: пока там лимит, продолжают прежнюю.
-        let Some(context) = outgrown(&session, &words, v).filter(|_| !self.limited(now)) else {
-            return Decision::Wake { issue, session, words };
+        let context = if self.queue.raised.get(&issue).is_some_and(|r| r.from == session) {
+            // Прежняя уже не справилась: лимит пережидают, а не будят её.
+            if self.limited(now) {
+                return Decision::Wait;
+            }
+            v.pulses.get(&session).map_or(0, |p| p.context)
+        } else {
+            // Новая сессия начинается на аккаунте очереди: пока там лимит, продолжают прежнюю.
+            let Some(context) = outgrown(&session, &words, v).filter(|_| !self.limited(now)) else {
+                return Decision::Wake { issue, session, words };
+            };
+            context
         };
         // Очередь могла упасть, уже начав новую: вторая правила бы ту же рабочую копию.
         if v.busy.contains(&issue) {

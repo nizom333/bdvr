@@ -105,6 +105,34 @@ pub fn renewed(new: &str, old: &str, context: u64) -> String {
     format!("новая сессия {new} вместо продолжения {old}: контекст {} тыс.", context / 1000)
 }
 
+/// Лента: прежняя модель не справилась, работу продолжит модель сильнее.
+pub fn raised(new: &str, old: &str, model: &str) -> String {
+    format!("исправления не помогли: новая сессия {new} на {model} вместо {old}")
+}
+
+/// Сколько знаков прежней ошибки видит модель сильнее: последнюю она получает целиком.
+const TRIED: usize = 200;
+
+/// Что уже пробовала прежняя модель — вслед за [`renew`]: `flaws` — прежние ошибки по порядку.
+pub fn tried(flaws: &[Flaw]) -> String {
+    let short = |flaw: &Flaw| {
+        let line = one_line(&fix(flaw));
+        let (head, tail) = match flaw {
+            // Ошибка — в конце вывода.
+            Flaw::Check { code: Some(_), tail, .. } => (format!("{CHECK}failed: "), one_line(tail)),
+            _ => return format!("- {}", line.chars().take(TRIED).collect::<String>()),
+        };
+        let skip = tail.chars().count().saturating_sub(TRIED);
+        format!("- {head}{}", tail.chars().skip(skip).collect::<String>())
+    };
+    let list: String = flaws.iter().map(|f| format!("\n{}", short(f))).collect();
+    let earlier = if list.is_empty() { list } else { format!(" Errors it tried to fix before, oldest first:{list}") };
+    let text = format!(
+        "A smaller model worked in the earlier session and its fixes did not pass; its commits show what it tried. Find the cause before you change code, and do not repeat those fixes.{earlier}"
+    );
+    text.replace("!`", "(!)`").replace("`!", "`(!)")
+}
+
 /// Что сказать новой сессии, сменившей прежнюю, вслед за командой задачи. `range` — коммиты
 /// общей ветки и задачи; `None` — ветки у задачи нет. `flaw` — что нашла последняя проверка,
 /// если `words` не о ней. `handed` — прежняя уже сдавала работу словом READY.

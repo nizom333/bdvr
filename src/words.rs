@@ -3327,7 +3327,7 @@ mod tests {
     #[test]
     fn failure_from_before_the_epic_is_not_fixed_inside_it() {
         let text = whole(1, "/tmp/final.log");
-        assert!(text.contains("на ветке, от которой начат эпик"), "{text}");
+        assert!(text.contains("на ветке, от которой начата общая"), "{text}");
         assert!(text.contains("`QUESTION:`"), "{text}");
     }
 

@@ -5,8 +5,6 @@ use std::path::Path;
 use std::process::Command;
 
 use bdvr::board::Board;
-use bdvr::engine::Raise;
-use bdvr::rate::Level;
 use bdvr::store::{New, Store};
 use bdvr::tasks::{Door, Kind};
 
@@ -37,7 +35,7 @@ fn a_worktree_reaches_the_real_store_and_a_clone_does_not() {
 }
 
 #[test]
-fn a_task_closed_since_the_raise_is_found_even_when_open_again() {
+fn a_task_closed_since_its_session_is_found_even_when_open_again() {
     let root = tempfile::tempdir().unwrap();
     let (home, project) = (root.path().join("home"), root.path().join("project"));
     std::fs::create_dir(&project).unwrap();
@@ -47,24 +45,24 @@ fn a_task_closed_since_the_raise_is_found_even_when_open_again() {
     let id = store.add(&New { title: "Схема", ..New::default() }).unwrap();
     let door = Door::named(Kind::Own, &home, &project);
     let board = Board::open(&home.join(".config/bdvr"), &project).unwrap();
-    let raise = |from: &str| {
-        BTreeMap::from([(id.clone(), Raise { level: Level::Medium, from: from.into(), tried: Vec::new() })])
+    let mark = |session: Option<&str>| {
+        door.mark_closures(&board, &BTreeMap::from([(id.clone(), session.map(str::to_owned))])).unwrap();
     };
-    let gone = |raised| !door.reclosed(&board, &raised).unwrap().is_empty();
+    let gone = || !door.reclosed(&board, [&id]).unwrap().is_empty();
 
-    // Закрывали ещё до подъёма: это не в счёт.
+    // Закрывали ещё до сессии: это не в счёт.
     store.close(&id).unwrap();
     store.reopen(&id).unwrap();
-    assert!(!gone(raise("a")), "подъём без отметки помнят");
-    door.mark_raises(&board, &raise("a")).unwrap();
-    assert!(!gone(raise("a")));
+    assert!(!gone(), "задачу без отметки помнят");
+    mark(Some("a"));
+    assert!(!gone());
     store.close(&id).unwrap();
     store.reopen(&id).unwrap();
-    // Очередь пишет доску и после этого: отметку того же подъёма она не переписывает.
-    door.mark_raises(&board, &raise("a")).unwrap();
-    assert!(gone(raise("a")));
-    // Новый подъём считают заново.
-    assert!(!gone(raise("b")));
-    door.mark_raises(&board, &raise("b")).unwrap();
-    assert!(!gone(raise("b")));
+    // Очередь пишет доску и после этого: отметку той же сессии и задачи без сессии не переписывают.
+    mark(Some("a"));
+    mark(None);
+    assert!(gone());
+    // Новую сессию считают заново.
+    mark(Some("b"));
+    assert!(!gone());
 }

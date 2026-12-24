@@ -452,6 +452,34 @@ impl Queue {
         self.raised.retain(|id, _| forest.get(id).is_some_and(|is| !is.closed()));
     }
 
+    /// Задачи, о прежней работе которых очередь что-то помнит, и их сессии.
+    pub fn remembered(&self) -> BTreeMap<String, Option<String>> {
+        let raised = self.raised.iter().map(|(id, r)| (id, Some(&r.from)));
+        let parked = self.parked.iter().map(|p| (&p.issue, p.session.as_ref()));
+        let jobs = self.jobs.iter().map(|j| (&j.issue, j.session.as_ref()));
+        // Позднее перекрывает раннее: сессия идущей задачи новее той, с которой её подняли.
+        raised.chain(parked).chain(jobs).map(|(id, s)| (id.clone(), s.cloned())).collect()
+    }
+
+    /// Задачу закрыли: всё о прежней работе над ней уходит. Откроют снова — начнут заново, и счёт, и
+    /// разрешённое сверх потолка тоже.
+    pub fn forget(&mut self, issue: &str) {
+        self.jobs.retain(|j| j.issue != issue);
+        self.parked.retain(|p| p.issue != issue);
+        self.handed.remove(issue);
+        self.stuck.remove(issue);
+        self.flaws.remove(issue);
+        self.paid.remove(issue);
+        self.paid_tokens.remove(issue);
+        self.launches.remove(issue);
+        self.nudges.remove(issue);
+        self.halts.remove(issue);
+        self.fixes.remove(issue);
+        self.failed.remove(issue);
+        self.tried.remove(issue);
+        self.raised.remove(issue);
+    }
+
     fn job_mut(&mut self, issue: &str) -> Option<&mut Job> {
         self.jobs.iter_mut().find(|j| j.issue == issue)
     }
@@ -1143,14 +1171,7 @@ impl Engine {
             }
         }
         self.forget(issue);
-        self.queue.flaws.remove(issue);
-        // Откроют снова — счёт прежних сессий начнётся заново, и разрешённое сверх потолка тоже.
-        self.queue.paid.remove(issue);
-        self.queue.paid_tokens.remove(issue);
-        self.queue.launches.remove(issue);
-        self.queue.fixes.remove(issue);
-        self.queue.tried.remove(issue);
-        self.queue.raised.remove(issue);
+        self.queue.forget(issue);
         if !self.queue.done.iter().any(|d| d == issue) {
             self.queue.done.push(issue.to_owned());
         }

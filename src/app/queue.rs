@@ -1833,7 +1833,7 @@ impl Real {
             return Ok(ExitCode::from(WAITS));
         };
         let mut raised = self.board.raised()?;
-        let gone = self.tasks.reclosed(&self.board, &raised)?;
+        let gone = self.tasks.reclosed(&self.board, raised.keys())?;
         raised.retain(|id, _| !gone.contains(id));
         let raised = |id: &str| raised.get(id).map(|r| r.level);
         let plan = self.picks.planned(self.asked(), Level::of(is), raised(&is.id));
@@ -2180,7 +2180,13 @@ impl World for Real {
         // Рабочую копию убирают после слияния: без неё сдавать нечего.
         let left = |issue: &str| self.work.as_ref().is_none_or(|w| w.dir(issue).exists());
         let open = last.into_values().filter(|r| r.ended.is_none() && r.started < since && left(&r.issue));
-        Ok(open.map(|r| (r.issue, (r.session, r.started))).collect())
+        let mut open: HashMap<_, _> = open.map(|r| (r.issue, (r.session, r.started))).collect();
+        // Закрытую с тех пор сессия сдавала в прежней жизни: открытую снова начинают заново.
+        let ids: Vec<String> = open.keys().cloned().collect();
+        for id in self.tasks.reclosed(&self.board, &ids)? {
+            open.remove(&id);
+        }
+        Ok(open)
     }
 
     fn away(&self) -> HashSet<String> {
@@ -2352,7 +2358,7 @@ impl World for Real {
 
     fn save(&mut self, queue: &Queue) -> Result<()> {
         summary::track(&self.board, queue, Timestamp::now())?;
-        self.tasks.mark_raises(&self.board, &queue.raised)?;
+        self.tasks.mark_closures(&self.board, &queue.remembered())?;
         self.board.save(queue)
     }
 
@@ -2563,8 +2569,14 @@ pub(crate) fn start(
     }
     let mut queue = Queue::new(target, Timestamp::now());
     let mut raised = world.board.raised()?;
-    let gone = world.tasks.reclosed(&world.board, &raised)?;
+    let gone = world.tasks.reclosed(&world.board, raised.keys())?;
     raised.retain(|id, _| !gone.contains(id));
+    // Модель, названная теперь при запуске или в настройке уровня сильнее подъёма, отменяет его:
+    // слова о нём называли бы не ту, на которой идёт задача.
+    raised.retain(|id, r| {
+        let own = forest.get(id).and_then(Level::of);
+        world.picks.lifted(world.model.as_deref(), own, Some(r.level)).0 == Some(r.level.model())
+    });
     queue.inherit(raised, &forest);
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
@@ -2611,8 +2623,13 @@ pub(crate) fn resume(
     let (how, _) =
         revise(&board, home, project, parallel)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
     // Задачу могли закрыть и открыть снова, пока очередь никто не вёл.
-    let gone = Door::named(how.store, home, project).reclosed(&board, &queue.raised)?;
-    queue.raised.retain(|id, _| !gone.contains(id));
+    let tasks = Door::named(how.store, home, project);
+    let gone = tasks.reclosed(&board, queue.remembered().keys())?;
+    if !gone.is_empty() {
+        // Всё ещё закрытую разберёт очередь: там же она проверит, дошёл ли код.
+        let forest = Forest::new(tasks.list()?);
+        gone.iter().filter(|id| forest.get(id).is_some_and(|is| !is.closed())).for_each(|id| queue.forget(id));
+    }
     // Сразу на доску: фоновый запуск прочтёт пределы оттуда.
     queue.budget = budget.budget.map(driver::micros).or(queue.budget);
     queue.day_budget = budget.day_budget.map(driver::micros).or(queue.day_budget);

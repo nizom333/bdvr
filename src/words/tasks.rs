@@ -1008,3 +1008,45 @@ pub fn store_open_inside(issue: &str, inside: &[String]) -> String {
 pub fn store_circle(circle: &[String]) -> String {
     format!("связь замкнула бы круг, и ни одну из этих задач нельзя было бы закончить: {}", circle.join(" → "))
 }
+
+pub fn task_unknown(id: &str, similar: &[String]) -> String {
+    if similar.is_empty() {
+        return format!("нет задачи {id}");
+    }
+    format!("нет задачи {id}; похожие: {}", similar.join(", "))
+}
+
+/// Как назвать связь у задачи; `own` — связь записана у неё самой, а не у другой.
+pub fn task_link(kind: &str, own: bool) -> String {
+    let name = match (kind, own) {
+        ("parent-child", true) => "лежит в",
+        ("parent-child", false) => "внутри",
+        ("blocks", true) => "ждёт",
+        ("blocks", false) => "её ждут",
+        ("duplicates", true) => "дубль задачи",
+        ("duplicates", false) => "её дубли",
+        (_, true) => return kind.to_owned(),
+        (_, false) => return format!("{kind} (от других)"),
+    };
+    name.to_owned()
+}
+
+pub const TASK_DESIGN: &str = "Решение";
+pub const TASK_ACCEPTANCE: &str = "Критерии приёмки";
+pub const TASK_NOTES: &str = "Заметки";
+pub const TASK_LOG: &str = "Журнал";
+
+pub fn task_comments(hidden: usize, id: &str) -> String {
+    if hidden == 0 {
+        return "Комментарии".to_owned();
+    }
+    format!("Последние комментарии; раньше ещё {hidden}: bdvr task show {id} --comments")
+}
+
+pub fn task_more(n: usize) -> String {
+    format!("ещё {n}")
+}
+
+pub const TASK_NONE: &str = "задач нет";
+pub const TASK_NOT_FOUND: &str = "ничего не найдено";
+pub const TASK_NO_WORDS: &str = "нечего искать: в запросе нет ни букв, ни цифр";

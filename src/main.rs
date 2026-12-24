@@ -70,6 +70,50 @@ enum AcceptOp {
 }
 
 #[derive(Subcommand)]
+enum TaskOp {
+    /// Суть, критерии, связи и последние комментарии задач
+    Show {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+        /// Вся переписка, а не последние комментарии
+        #[arg(long)]
+        comments: bool,
+        /// Ещё и журнал изменений
+        #[arg(long)]
+        log: bool,
+        /// Для программ: всё целиком, комментарии все
+        #[arg(long)]
+        json: bool,
+    },
+    /// Строка на задачу: незакрытые, не больше 50
+    List {
+        /// Только задачи эпика, и вложенные глубже
+        #[arg(long, value_name = "ID")]
+        epic: Option<String>,
+        /// Только с этой меткой
+        #[arg(long, value_name = "МЕТКА")]
+        label: Option<String>,
+        /// Только с этим статусом, в том числе closed
+        #[arg(long, value_parser = ["open", "in_progress", "blocked", "deferred", "closed"])]
+        status: Option<String>,
+        /// Только готовые к работе: открыты и ничего не ждут
+        #[arg(long)]
+        ready: bool,
+        /// Для программ: все отобранные
+        #[arg(long)]
+        json: bool,
+    },
+    /// Найти по словам в названии, тексте и комментариях, и закрытые: до 8 строк
+    Find {
+        #[arg(required = true, value_name = "СЛОВО")]
+        words: Vec<String>,
+        /// Для программ: все найденные
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum ConfigOp {
     /// Записать значение в файл настроек
     Set {
@@ -111,6 +155,9 @@ enum Command {
         #[arg(long)]
         deferred: bool,
     },
+    /// Задачи своего хранилища bdvr: прочитать, перечислить, найти. Очередь пока берёт задачи из beads
+    #[command(subcommand)]
+    Task(TaskOp),
     /// Показать задачи по порядку выполнения
     Next(TargetArgs),
     /// Проверить, готовы ли задачи к очереди; ничего не меняет. Код 0 — ошибок нет, 1 — есть, 2 — неверные аргументы
@@ -578,6 +625,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return commands::bug(&root, &project, &ask);
         }
         Command::List { deferred } => commands::list(&root, &home, &project, deferred)?,
+        Command::Task(op) => commands::task_cmd(&root, &project, op)?,
         Command::Next(target) => commands::next(&root, &project, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, &target, json));

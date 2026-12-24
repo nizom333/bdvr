@@ -282,6 +282,22 @@ impl Store {
         })
     }
 
+    /// Комментарии всех задач по их ID, у каждой от старых к новым.
+    pub fn all_comments(&self) -> Result<HashMap<String, Vec<Comment>>> {
+        self.read(|tx| {
+            let mut rows = tx.prepare("SELECT issue, at, who, text FROM comment ORDER BY n")?;
+            let rows = rows.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, Comment { at: at(r, 1)?, who: r.get(2)?, text: r.get(3)? }))
+            })?;
+            let mut all: HashMap<String, Vec<Comment>> = HashMap::new();
+            for row in rows {
+                let (issue, comment) = row?;
+                all.entry(issue).or_default().push(comment);
+            }
+            Ok(all)
+        })
+    }
+
     /// Журнал задачи от старых записей к новым.
     pub fn log(&self, issue: &str) -> Result<Vec<Change>> {
         self.read(|tx| {

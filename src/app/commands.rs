@@ -13,7 +13,7 @@ use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
     reviews, show_queue, spent, tidy_up,
 };
-use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
+use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::collections::BTreeMap;
 
@@ -46,6 +46,8 @@ use bdvr::settings::{self, Origin, Section, Session, Value};
 use bdvr::setup;
 use bdvr::spans::{self, Mark, Sleep};
 use bdvr::split;
+use bdvr::store::Store;
+use bdvr::task;
 use bdvr::tidy;
 use bdvr::words;
 use bdvr::words::{Project, Standing};
@@ -1230,6 +1232,47 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> 
         })
         .collect();
     println!("{}", words::listing(&lines, deferred));
+    Ok(())
+}
+
+pub(crate) fn task_cmd(root: &Path, project: &Path, op: TaskOp) -> Result<()> {
+    let store = Store::open(root, project, "bdvr")?;
+    let forest = Forest::new(store.list()?);
+    let (found, limit, json, none) = match &op {
+        TaskOp::Show { issues, comments, log, json } => {
+            // Сначала все ID: при неверном не печатается ничего.
+            let issues = issues.iter().map(|id| task::resolve(&forest, id)).collect::<Result<Vec<_>>>()?;
+            let (mut texts, mut values) = (Vec::new(), Vec::new());
+            for is in issues.into_iter().filter_map(|id| forest.get(id)) {
+                let said = store.comments(&is.id)?;
+                let log = log.then(|| store.log(&is.id)).transpose()?;
+                if *json {
+                    values.push(task::show_json(&forest, is, &said, log.as_deref()));
+                } else {
+                    texts.push(task::show(&forest, is, &said, *comments, log.as_deref()));
+                }
+            }
+            let out = if *json { task::printed(&values.into()) } else { texts.join("\n\n---\n\n") };
+            println!("{out}");
+            return Ok(());
+        }
+        TaskOp::List { epic, label, status, ready, json } => {
+            let status = status.clone().map(Status::from);
+            let filter = task::Filter { epic: epic.as_deref(), label: label.as_deref(), status, ready: *ready };
+            (task::list(&forest, &filter)?, task::LISTED, *json, words::TASK_NONE)
+        }
+        TaskOp::Find { words: query, json } => {
+            let found = task::find(&forest, &store.all_comments()?, &query.join(" "))?;
+            (found, task::FOUND, *json, words::TASK_NOT_FOUND)
+        }
+    };
+    if json {
+        println!("{}", task::printed(&found.into_iter().map(task::row_json).collect()));
+    } else if found.is_empty() {
+        println!("{none}");
+    } else {
+        println!("{}", task::lines(&found, limit));
+    }
     Ok(())
 }
 

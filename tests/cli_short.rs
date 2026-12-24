@@ -15,7 +15,9 @@ use bdvr::board::{Board, Demand};
 use bdvr::digest;
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
+use bdvr::model::Status;
 use bdvr::spans::{Mark, Phase};
+use bdvr::store::{Id, New, Store};
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
@@ -1352,4 +1354,151 @@ fn a_stopped_queue_does_not_count_the_time_nobody_led_it() {
     assert_eq!(s.run(&["stop"]).status.code(), Some(0));
     let past = digest::past(&board).expect("итог очереди");
     assert_eq!(past.steps, [(Phase::Works, 600)]);
+}
+
+/// Пустое своё хранилище проекта стенда.
+fn own_tasks(s: &Stand) -> Store {
+    Store::create(&s.root.join("home/.config/bdvr"), &s.root.join("project"), "shop", "Анна").unwrap()
+}
+
+#[test]
+fn own_tasks_are_shown_with_links_comments_and_log() {
+    let s = Stand::new("task_show");
+    let before = s.run(&["task", "list"]);
+    assert_eq!(before.status.code(), Some(1), "{}", text(&before));
+    assert!(text(&before).contains("ещё не заведено"), "{}", text(&before));
+    let store = own_tasks(&s);
+    let add = |new: New| store.add(&new).unwrap();
+    let epic = add(New { id: Id::Named("pay"), title: "Оплата", issue_type: "epic", ..New::default() });
+    let base = add(New { id: Id::In(&epic), title: "Схема базы", ..New::default() });
+    let api = add(New {
+        id: Id::In(&epic),
+        title: "API\u{1b}[31m оплаты\nподделка",
+        description: "Суть задачи\u{1b}]0;x\u{7}",
+        acceptance: "- [ ] отвечает 200",
+        labels: &["web".to_owned()],
+        links: &[("blocks", base.as_str())],
+        ..New::default()
+    });
+    for n in 1..=5 {
+        store.comment(&api, &format!("реплика {n}\u{9b}2J")).unwrap();
+    }
+
+    let out = s.run(&["task", "show", "pay.2", &base]);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    for part in ["shop-pay.2: API оплаты подделка", "Суть задачи", "- [ ] отвечает 200", "web"]
+    {
+        assert!(said.contains(part), "нет {part}: {said}");
+    }
+    assert!(said.contains("shop-pay «Оплата»") && said.contains("shop-pay.1 «Схема базы» (open)"), "{said}");
+    assert!(said.contains("shop-pay.2 «API оплаты подделка» (open)"), "у первой видно, кто ждёт: {said}");
+    assert!(said.contains("реплика 3") && said.contains("реплика 5") && !said.contains("реплика 2"), "{said}");
+    assert!(said.contains("--comments") && !said.contains("## Журнал"), "{said}");
+    assert!(!said.contains(|c: char| c.is_control() && c != '\n' && c != '\t'), "{said:?}");
+
+    let all = text(&s.run(&["task", "show", &api, "--comments", "--log"]));
+    assert!(all.contains("реплика 1") && all.contains("## Журнал") && all.contains("Анна"), "{all}");
+    assert!(!all.contains(|c: char| c.is_control() && c != '\n' && c != '\t'), "{all:?}");
+
+    let json = s.run(&["task", "show", &api, "--json", "--log"]);
+    let raw = text(&json);
+    assert!(!raw.contains(|c: char| c.is_control() && c != '\n'), "{raw:?}");
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v[0]["id"], api.as_str());
+    assert_eq!(v[0]["comments"][0]["text"], "реплика 1\u{9b}2J", "программе текст как есть");
+    assert_eq!(v[0]["links"][1]["id"], base.as_str(), "{v}");
+    assert!(v[0]["log"].as_array().is_some_and(|l| !l.is_empty()), "{v}");
+
+    let missing = s.run(&["task", "show", &api, "shop-pay.9"]);
+    assert_eq!(missing.status.code(), Some(1), "{}", text(&missing));
+    let said = text(&missing);
+    assert!(said.contains("нет задачи shop-pay.9") && said.contains("shop-pay.1, shop-pay.2"), "{said}");
+    assert!(!said.contains("Суть задачи"), "{said}");
+    let far = text(&s.run(&["task", "show", "совсем-другое"]));
+    assert!(far.contains("нет задачи совсем-другое") && !far.contains("shop-"), "{far}");
+}
+
+#[test]
+fn own_tasks_are_listed_and_filtered() {
+    let s = Stand::new("task_list");
+    let store = own_tasks(&s);
+    let empty = s.run(&["task", "list"]);
+    assert!(empty.status.success() && text(&empty).contains("задач нет"), "{}", text(&empty));
+    let add = |new: New| store.add(&new).unwrap();
+    let epic = add(New { id: Id::Named("pay"), title: "Оплата", issue_type: "epic", ..New::default() });
+    let base = add(New { id: Id::In(&epic), title: "Схема", ..New::default() });
+    add(New { id: Id::In(&epic), title: "API", links: &[("blocks", base.as_str())], ..New::default() });
+    add(New { id: Id::Named("old"), title: "Старое", status: Status::Closed, ..New::default() });
+    add(New { id: Id::Named("web"), title: "Сайт", labels: &["web".to_owned()], priority: 0, ..New::default() });
+
+    let ids = |args: &[&str]| {
+        let out = s.run(&[&["task", "list", "--json"], args].concat());
+        assert!(out.status.success(), "{}", text(&out));
+        let v: Vec<serde_json::Value> = serde_json::from_str(&text(&out)).unwrap();
+        v.iter().map(|x| x["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&[]), ["shop-web", "shop-pay", "shop-pay.1", "shop-pay.2"]);
+    assert_eq!(ids(&["--epic", "pay"]), ["shop-pay.1", "shop-pay.2"]);
+    assert_eq!(ids(&["--label", "web"]), ["shop-web"]);
+    assert_eq!(ids(&["--status", "closed"]), ["shop-old"]);
+    assert_eq!(ids(&["--ready"]), ["shop-web", "shop-pay.1"]);
+    assert_eq!(ids(&["--ready", "--epic", "shop-pay"]), ["shop-pay.1"]);
+    let line = text(&s.run(&["task", "list", "--label", "web"]));
+    assert_eq!(line, "shop-web  P0  open  Сайт  [web]\n");
+    let bad = s.run(&["task", "list", "--epic", "нет"]);
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad));
+
+    for n in 0..50 {
+        add(New { title: &format!("Ещё одна {n}"), ..New::default() });
+    }
+    let said = text(&s.run(&["task", "list"]));
+    assert_eq!(said.lines().count(), 51, "{said}");
+    assert_eq!(said.lines().last(), Some("ещё 4"), "{said}");
+    assert_eq!(ids(&[]).len(), 54, "программе всё");
+}
+
+#[test]
+fn own_tasks_are_found_by_russian_words_in_any_form() {
+    let s = Stand::new("task_find");
+    let store = own_tasks(&s);
+    let add = |new: New| store.add(&new).unwrap();
+    add(New { id: Id::Named("a"), title: "Очередь задач", ..New::default() });
+    add(New {
+        id: Id::Named("b"), title: "Сбой", description: "Ошибка при ОПЛАТЕ заказа", ..New::default()
+    });
+    add(New { id: Id::Named("c"), title: "Отчёт", status: Status::Closed, ..New::default() });
+    store.comment("shop-c", "Проверки прошли, человека не звали").unwrap();
+
+    let found = |words: &[&str]| {
+        let out = s.run(&[&["task", "find"], words].concat());
+        assert!(out.status.success(), "{}", text(&out));
+        let said = text(&out);
+        said.lines().filter_map(|l| l.split_once("  ")).map(|(id, _)| id.to_owned()).collect::<Vec<_>>()
+    };
+    for (words, id) in [
+        (&["задача"][..], "shop-a"),
+        (&["ОЧЕРЕДЬЮ"], "shop-a"),
+        (&["ошибок"], "shop-b"),
+        (&["оплата", "заказы"], "shop-b"),
+        (&["отчетом"], "shop-c"),
+        (&["проверка"], "shop-c"),
+        (&["проверок"], "shop-c"),
+        (&["человек"], "shop-c"),
+        (&["пров"], "shop-c"),
+    ] {
+        assert_eq!(found(words), [id], "{words:?}");
+    }
+    assert!(found(&["оплата", "очередь"]).is_empty(), "нужны все слова");
+    assert!(text(&s.run(&["task", "find", "самолёт"])).contains("ничего не найдено"));
+    assert_eq!(s.run(&["task", "find", "!"]).status.code(), Some(1));
+
+    for n in 0..10 {
+        add(New { title: &format!("Билет {n}"), ..New::default() });
+    }
+    let said = text(&s.run(&["task", "find", "билеты"]));
+    assert_eq!(said.lines().count(), 9, "{said}");
+    assert_eq!(said.lines().last(), Some("ещё 2"), "{said}");
+    let v: Vec<serde_json::Value> = serde_json::from_str(&text(&s.run(&["task", "find", "билет", "--json"]))).unwrap();
+    assert_eq!(v.len(), 10);
 }

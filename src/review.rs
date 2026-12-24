@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::Issue;
-use crate::rate;
+use crate::{rate, words};
 
 pub const MODEL: &str = "opus";
 
@@ -104,7 +104,7 @@ pub fn tight(name: &str) -> String {
 }
 
 /// Форма ответа.
-pub const SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"what":{"type":"string"},"example":{"type":"string"},"ours":{"type":"boolean"}},"required":["place","what","example","ours"]}},"read":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"why":{"type":"string"}},"required":["place","why"]}}},"required":["findings","read"]}"#;
+pub const SCHEMA: &str = r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"what":{"type":"string"},"example":{"type":"string"},"ours":{"type":"boolean"},"kind":{"type":"string","enum":["defect","scope","rule"]},"rule":{"type":"string"}},"required":["place","what","example","ours","kind"]}},"read":{"type":"array","items":{"type":"object","properties":{"place":{"type":"string"},"why":{"type":"string"}},"required":["place","why"]}}},"required":["findings","read"]}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
@@ -114,11 +114,33 @@ pub struct Finding {
     pub example: String,
     /// Дефект этой работы; иначе он был и до неё.
     pub ours: bool,
+    /// Ответы и память прежней версии вида не называли: тогда искали только дефекты.
+    #[serde(default)]
+    pub kind: Kind,
+    /// У `Kind::Rule` — файл и нарушенное правило.
+    #[serde(default)]
+    pub rule: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Defect,
+    /// Сделано сверх задачи: решает человек, очередь это не исправляет.
+    Scope,
+    /// Нарушено записанное правило проекта.
+    Rule,
 }
 
 impl Finding {
     pub fn text(&self) -> String {
-        format!("{}: {}\n  {}", self.place, self.what, self.example)
+        let kind = match self.kind {
+            Kind::Defect => String::new(),
+            Kind::Scope => format!("{}: ", words::BEYOND),
+            Kind::Rule => words::broken_rule(&self.rule),
+        };
+        format!("{}: {kind}{}\n  {}", self.place, self.what, self.example)
     }
 }
 
@@ -228,6 +250,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_finding_without_a_kind_is_a_defect() {
+        let one = |more: &str| {
+            let old = format!(
+                r#"{{"findings": [{{"place": "a:1", "what": "w", "example": "e", "ours": true{more}}}], "read": []}}"#
+            );
+            parse(serde_json::from_str(&old).unwrap()).unwrap().findings.remove(0)
+        };
+        assert_eq!((one("").kind, one("").text().as_str()), (Kind::Defect, "a:1: w\n  e"));
+        let rule = one(r#", "kind": "rule", "rule": "CLAUDE.md: без часов""#);
+        assert_eq!(rule.text(), "a:1: нарушено правило «CLAUDE.md: без часов»: w\n  e");
+        assert_eq!(one(r#", "kind": "scope""#).text(), "a:1: сверх задачи: w\n  e");
+    }
 
     #[test]
     fn a_small_work_gets_a_smaller_budget() {

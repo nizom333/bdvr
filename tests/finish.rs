@@ -23,7 +23,7 @@ use bdvr::model::Issue;
 use bdvr::release::{self, Released};
 use bdvr::remote;
 use bdvr::revert::{Revert, Span, Undo};
-use bdvr::review::{Blind, Finding, Found, Look, Place, Rules, Seen};
+use bdvr::review::{Blind, Finding, Found, Kind, Look, Place, Rules, Seen};
 use bdvr::words;
 use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
@@ -74,6 +74,7 @@ struct Project {
     asked: RefCell<Vec<(Vec<String>, Vec<String>)>>,
     /// Что человека просили прочесть.
     looked: RefCell<Vec<Place>>,
+    beyond: RefCell<Vec<Place>>,
     /// Что сделать посреди сверки настроек git и на какой по счёту.
     midway: RefCell<Option<Midway>>,
     /// Что сделать, как только очередь скажет строку с таким началом или возьмётся за «запись о слиянии»; один раз.
@@ -133,6 +134,9 @@ impl Outside for Project {
     }
     fn look(&self, places: &[Place], _range: (String, String)) {
         self.looked.borrow_mut().extend_from_slice(places);
+    }
+    fn beyond(&self, places: &[Place], _range: (String, String)) {
+        self.beyond.borrow_mut().extend_from_slice(places);
     }
     fn found(&self, finding: &Finding) -> Result<String> {
         Ok(format!("t-9 {}", finding.place))
@@ -248,6 +252,7 @@ impl Project {
             board_full: Cell::default(),
             asked: RefCell::default(),
             looked: RefCell::default(),
+            beyond: RefCell::default(),
             midway: RefCell::default(),
             when: RefCell::default(),
             landed: RefCell::default(),
@@ -1697,7 +1702,8 @@ fn merged_but_not_closed_is_finished_by_a_repeat() {
 }
 
 fn finding(what: &str, ours: bool) -> Finding {
-    Finding { place: "a.txt:1".into(), what: what.into(), example: "0 → 1".into(), ours }
+    let (kind, rule) = (Kind::Defect, String::new());
+    Finding { place: "a.txt:1".into(), what: what.into(), example: "0 → 1".into(), ours, kind, rule }
 }
 
 #[test]
@@ -2310,6 +2316,34 @@ fn a_spec_is_reviewed_whole_and_then_only_its_fixes() {
     ending.tidy().unwrap();
     assert!(!p.work().has("rel").unwrap(), "влитая ветка убрана");
     assert!(!p.dir.path().join("logs/review.json").exists());
+}
+
+#[test]
+fn rules_are_fixed_and_what_nobody_asked_for_is_only_told() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    let rule =
+        Finding {
+            kind: Kind::Rule, rule: "CLAUDE.md: часы читает только World".into(), ..finding("часы", true)
+        };
+    let scope = |what: &str, ours| Finding { kind: Kind::Scope, ..finding(what, ours) };
+    let defect = finding("минус", true);
+    p.answers(vec![defect.clone(), scope("новый ключ", true), rule.clone(), scope("давний ключ", false)]);
+    let found = Whole::Defects { findings: vec![defect, rule], last: false };
+    assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), found);
+    let told = |p: &Project| p.beyond.borrow().iter().map(|b| (b.place.clone(), b.why.clone())).collect::<Vec<_>>();
+    let one = [("a.txt:1".to_owned(), "сверх задачи: новый ключ".to_owned())];
+    assert_eq!(told(&p), one);
+    let said = p.said.borrow().join("\n");
+    assert!(said.contains("2 замечания") && said.contains("сверх задачи: новый ключ"), "{said}");
+    assert!(!said.contains("давний ключ"), "прежнее поведение — не лишнее этой работы: {said}");
+
+    // Одно лишнее сверх задачи очередь не держит: работа проходит до конца.
+    p.shared(&[("a.txt", "3\n")]);
+    p.answers(vec![scope("ещё ключ", true)]);
+    assert_eq!(p.landing(&["t-1", "t-2"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "3");
+    assert_eq!(told(&p).len(), 2);
 }
 
 #[test]

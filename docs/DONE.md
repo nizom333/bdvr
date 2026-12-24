@@ -238,6 +238,7 @@
   Проверено `tests/cli.rs` (`a_bug_session_is_told_to_reproduce_first_and_the_dry_run_names_its_limit`) и тестом длины в `src/rules.rs`; старт в токенах и работу на настоящем баге не замеряли.
 - [x] **Уроки после очереди** (bdvr-prz.1, 25.12.2026, `src/retro.rs`, `src/journal.rs`, `src/summary.rs`): `bdvr retro` собирает трудности без модели, одна читающая сессия даёт до пяти предложений со свидетелями, `--take` заводит задачу, `retro.every` запускает разбор из очереди.
   Проверено `tests/retro.rs`, `tests/journal.rs`, `tests/settings.rs`, `tests/cli_short.rs` (`retro_lists_troubles_*`), `tests/cli.rs` (`a_merged_spec_runs_the_retro_when_turned_on`) и `--dry-run` на доске самого bdvr; с настоящей моделью не запускали.
+- [x] Замечания ревью (bdvr-6m0, `src/app/queue.rs`, `src/board.rs`, `src/retro.rs`, `src/settings.rs`): открытая снова задача начинается без прежних сессий и их расхода, предложения `retro` не пропадают и заводятся с критериями, `retro.every` не пишется в файл проекта. Проверено `tests/cli.rs` (`a_reopened_task_stops_its_old_session_*`), `tests/retro.rs`, `tests/settings.rs`, `tests/screen.rs` и `tests/cli_short.rs` (`retro_lists_*`).
 
 ## 3. Шаги делает supervisor
 

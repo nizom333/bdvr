@@ -26,6 +26,7 @@ use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
 
 type Midway = (usize, Box<dyn Fn()>);
+type When = (&'static str, Box<dyn Fn()>);
 
 /// Проект с общей веткой `rel`; задача — `t-1`. Вместо bd — запись о том, что закрыто.
 struct Project {
@@ -62,11 +63,17 @@ struct Project {
     looked: RefCell<Vec<Place>>,
     /// Что сделать посреди сверки настроек git и на какой по счёту.
     midway: RefCell<Option<Midway>>,
+    /// Что сделать, как только очередь скажет строку с таким началом; один раз.
+    when: RefCell<Option<When>>,
 }
 
 impl Outside for Project {
     fn say(&self, text: &str) {
         self.said.borrow_mut().push(text.to_owned());
+        let due = self.when.borrow_mut().take_if(|(start, _)| text.starts_with(*start));
+        if let Some((_, act)) = due {
+            act();
+        }
     }
     fn close(&self, issue: &str) -> Result<()> {
         if self.bd_fails {
@@ -200,6 +207,7 @@ impl Project {
             asked: RefCell::default(),
             looked: RefCell::default(),
             midway: RefCell::default(),
+            when: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -2019,6 +2027,56 @@ fn a_clean_review_does_not_replace_the_full_run() {
     assert_eq!(p.landing(&["t-1", "t-2"]).run(&p).unwrap(), Whole::Passed);
     let shown = p.shown.borrow();
     assert!(shown.len() == 2 && shown[1].2, "после прогона, который не прошёл, смотрят только исправление: {shown:?}");
+}
+
+/// Проект, где полный прогон записывает дерево, на котором шёл; отдаёт эти деревья по порядку.
+fn footprints() -> (Project, impl Fn(&Project) -> Vec<String>) {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n"), (".bdv/final", "git rev-parse 'HEAD^{tree}' >> \"$0.trees\"\n")]);
+    let trees = |p: &Project| {
+        let text = fs::read_to_string(p.dir.path().join("logs/final.sh.trees")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    };
+    (p, trees)
+}
+
+/// Иначе вместе с чужой правкой влилось бы то, чего никто не запускал.
+#[test]
+fn develop_that_moved_gets_only_a_tree_that_passed_the_full_run() {
+    for moment in ["ревью: дефектов 0", "все задачи влиты: запускаю", "полный прогон прошёл"]
+    {
+        let (p, trees) = footprints();
+        let ending = p.landing(&["t-1"]);
+        git(&p.main(), &["checkout", "-q", "-b", "others", "develop"]);
+        p.commit(&p.main(), &[("d.txt", "чужое\n")]);
+        git(&p.main(), &["checkout", "-q", "main"]);
+        let main = p.main();
+        let others = move || drop(git(&main, &["branch", "-qf", "develop", "others"]));
+        *p.when.borrow_mut() = Some((moment, Box::new(others)));
+        assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{moment}: {:?}", p.said);
+        let show = |what: &str| git(&p.main(), &["show", &format!("develop:{what}")]);
+        assert_eq!((show("a.txt"), show("d.txt")), ("2".into(), "чужое".into()), "{moment}");
+        let ran = trees(&p);
+        assert_eq!(ran.last(), Some(&git(&p.main(), &["rev-parse", "develop^{tree}"])), "{moment}: {ran:?}");
+        assert!(ran.len() == 2 && ran[0] != ran[1], "{moment}: прежнее дерево и итоговое, {ran:?}");
+        assert_eq!(p.shown.borrow().len(), 1, "{moment}: чужое ревью не смотрит");
+    }
+}
+
+/// Прогон успел пройти, пока ревью не отвечало, а потом оно нашло дефект.
+#[test]
+fn a_fix_made_after_the_full_run_passed_is_run_again() {
+    let (p, trees) = footprints();
+    p.looks.borrow_mut().push_back(Err(Blind::Later("нет сети".into())));
+    p.answers(vec![finding("минус", true)]);
+    assert!(matches!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Blind(_)));
+    assert!(matches!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Defects { .. }));
+    assert_eq!((trees(&p).len(), git(&p.main(), &["show", "develop:a.txt"])), (1, "1".into()));
+    p.shared(&[("a.txt", "3\n")]);
+    assert_eq!(p.landing(&["t-1", "t-2"]).run(&p).unwrap(), Whole::Passed);
+    let ran = trees(&p);
+    assert_eq!((ran.len(), ran.last()), (2, Some(&git(&p.main(), &["rev-parse", "develop^{tree}"]))), "{ran:?}");
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "3");
 }
 
 /// Прежние версии тестов лежат в той же папке: прогон принял бы их за часть проекта.

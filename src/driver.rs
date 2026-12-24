@@ -141,7 +141,9 @@ pub trait World {
     /// Сессии, запущенные на других аккаунтах, чем у очереди.
     fn away(&self) -> HashSet<String>;
     /// Задача сделана: записать, чего стоила её сессия и что сказал агент.
-    fn finished(&mut self, issue: &str, session: &str) -> Result<()>;
+    fn finished(&mut self, issue: &str, session: Option<&str>) -> Result<()>;
+    /// Задачу закрыли мимо очереди, и она за неё не бралась: прежний расход и READY не в счёт.
+    fn start_over(&mut self, issue: &str) -> Result<()>;
     /// Закрыть сессию, которая пока не нужна: она держит память.
     fn retire(&mut self, session: &str) -> Result<()>;
     /// Убирает из списка Claude законченные сессии сделанной задачи.
@@ -737,6 +739,7 @@ impl Eyes {
             self.strain = world.overloaded();
             let spent = self.spent(world, &before);
             self.read_past(world, &before);
+            self.start_over_closed(world, &before);
             let mut view = self.view(world, &before, opt, later);
             view.hold |= spent.is_none();
             [view.spent, view.spent_today] = spent.unwrap_or_default();
@@ -853,6 +856,19 @@ impl Eyes {
         self.past_for = Some(now);
     }
 
+    /// Задачу, за которую очередь не бралась, закрыли: откроют снова — прежний расход не о ней.
+    fn start_over_closed(&mut self, world: &mut impl World, queue: &Queue) {
+        let free = |id: &&String| queue.job(id).is_none() && queue.parked(id).is_none();
+        let closed = |id: &&String| self.forest.get(id).is_some_and(Issue::closed);
+        let gone: Vec<String> = self.past.keys().filter(free).filter(closed).cloned().collect();
+        for issue in gone {
+            let answer = world.start_over(&issue);
+            if self.heard(world, "расход закрытой задачи", answer).is_some() {
+                self.past.remove(&issue);
+            }
+        }
+    }
+
     /// Расходы с начала очереди и за сегодня — только те, на которые есть предел. `None` — не
     /// прочитались: тогда новых сессий не начинать, иначе предел молча перестал бы держать.
     fn spent(&mut self, world: &mut impl World, queue: &Queue) -> Option<[u64; 2]> {
@@ -950,13 +966,13 @@ impl Eyes {
         world.save(after)?;
         let sessions = before.jobs.iter().map(|j| (&j.issue, &j.session));
         for (issue, session) in sessions.chain(before.parked.iter().map(|p| (&p.issue, &p.session))) {
-            let Some(session) = session else { continue };
             if before.done.contains(issue) || !after.done.contains(issue) {
                 continue;
             }
-            let over = over(world, session, self.state_of(session));
-            let mut closed = world.finished(issue, session);
-            if over {
+            // Без сессии тоже сделана: иначе расход прежней жизни остался бы открытой снова.
+            let ending = session.as_deref().filter(|s| over(world, s, self.state_of(s)));
+            let mut closed = world.finished(issue, session.as_deref());
+            if let Some(session) = ending {
                 closed = closed.and(world.retire(session));
             }
             closed = closed.and(world.forget(issue));

@@ -426,8 +426,7 @@ fn land(engine: &mut Engine, world: &mut Real) {
         world.say(None, &format!("{e:#}"));
     }
     for (issue, session) in landed {
-        let Some(session) = session else { continue };
-        if let Err(e) = world.finished(&issue, &session).and(world.forget(&issue)) {
+        if let Err(e) = world.finished(&issue, session.as_deref()).and(world.forget(&issue)) {
             world.say(Some(&issue), &format!("{e:#}"));
         }
     }
@@ -1317,10 +1316,8 @@ impl Real {
                 continue;
             }
             bdvr::finish::forget(&self.board.checks(id));
-            // Задачу, чью сессию очередь помнит, доведёт движок, как любую закрытую.
-            let jobs = queue.jobs.iter().map(|j| (&j.issue, &j.session));
-            let held = jobs.chain(queue.parked.iter().map(|p| (&p.issue, &p.session)));
-            if !held.into_iter().any(|(issue, session)| issue == id && session.is_some()) {
+            // Задачу, которую очередь помнит, доведёт движок, как любую закрытую.
+            if queue.job(id).is_none() && queue.parked(id).is_none() {
                 self.done(id, None)?;
             }
         }
@@ -2302,9 +2299,23 @@ impl World for Real {
         self.board.settle(demand)
     }
 
-    fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
-        measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
-        self.done(issue, Some(session))
+    fn finished(&mut self, issue: &str, session: Option<&str>) -> Result<()> {
+        if let Some(session) = session {
+            measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;
+        }
+        self.done(issue, session)
+    }
+
+    fn start_over(&mut self, issue: &str) -> Result<()> {
+        let now = Timestamp::now();
+        let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
+        // Прежнее READY открытую снова не закрывает.
+        for r in runs.iter().filter(|r| r.issue == issue && !r.side() && r.ended.is_none()) {
+            measure(&self.board, &self.claude, &r.session, Some(now))?;
+        }
+        self.board.start_over(issue, now)?;
+        // Убирает лишь те сессии, что никто не держит: дописывающую ответ не обрывает.
+        self.sweep(Some(issue)).map(drop)
     }
 
     fn retire(&mut self, session: &str) -> Result<()> {

@@ -464,6 +464,33 @@ fn a_raised_task_runs_on_the_model_the_feed_and_status_name() {
     assert!(!status.contains("дальше sonnet"), "{said}\n{status}");
 }
 
+/// Закрытую задачу, за которую идущая очередь не бралась, она начинает считать с нуля.
+#[test]
+fn a_queue_forgets_what_a_closed_task_it_never_took_had_spent() {
+    let s = Stand::new("never_taken");
+    let tasks = |first: &str| {
+        let task = |id: &str, status: &str| {
+            format!(r#"{{"id":"{id}","status":"{status}","title":"Схема","labels":["group:rel"]}}"#)
+        };
+        s.file("tasks.json", &format!("[{},{}]", task("shop-1", first), task("shop-2", "open")));
+    };
+    s.file("lazy", "");
+    let run = ["run", "--group", "rel", "--cap-tokens", "1"];
+    tasks("open");
+    let first = text(&s.run(&run));
+    assert!(first.contains("больше потолка"), "{first}");
+    s.run(&["stop"]);
+    // Истории закрытий у `bd` нет: о закрытии знает только сама идущая очередь.
+    s.file("agents.json", &ended(&["sshop-1"]));
+    tasks("closed");
+    s.run(&run);
+    s.run(&["stop"]);
+    s.file("agents.json", "[]");
+    tasks("open");
+    let said = text(&s.run(&run));
+    assert!(said.contains("сессия sshop-1 запущена"), "{said}");
+}
+
 /// Закрытую и открытую снова при стоящей очереди начинают заново и без подъёма: прежнюю сессию не
 /// продолжают и не берут, счёт идёт с нуля.
 #[test]

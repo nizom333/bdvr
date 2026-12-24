@@ -985,7 +985,9 @@ impl Engine {
                     return d;
                 }
                 for parked in self.queue.parked.clone() {
-                    if !paused || parked.session.is_some() {
+                    // Закрытую отмечаем и на паузе: новой сессии ей не нужно.
+                    let closed = || v.forest.get(&parked.issue).is_some_and(Issue::closed);
+                    if !paused || parked.session.is_some() || closed() {
                         self.recover(&parked, v);
                     }
                 }
@@ -1069,7 +1071,8 @@ impl Engine {
             self.queue.parked.retain(|x| x.issue != p.issue); // задачу удалили
             return;
         };
-        if p.why == Why::NoCriteria {
+        // Закрытую без критериев доводят, как любую: иначе она не стала бы сделанной.
+        if p.why == Why::NoCriteria && !is.closed() {
             // Критерии дописали: дальше она — обычная новая задача.
             if !rate::unspecified(is) {
                 self.queue.parked.retain(|x| x.issue != p.issue);

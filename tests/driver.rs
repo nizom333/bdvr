@@ -161,6 +161,10 @@ struct Fake {
     away: HashSet<String>,
     /// Что доска помнит о сессиях задач.
     costs: HashMap<String, Vec<(String, Cost)>>,
+    /// Что человек сам делает с задачей: на какой секунде, с какой по счёту, какой она стала.
+    hand: Vec<(i64, usize, Status)>,
+    /// Задачи, чей расход очередь обнулила, не сделав их.
+    started_over: Vec<String>,
     /// Отчёты, сданные командой.
     reports: HashMap<String, Report>,
     /// О чём позвали уведомлением.
@@ -267,6 +271,8 @@ impl Fake {
             away: HashSet::new(),
             costs: HashMap::new(),
             keep: None,
+            hand: Vec::new(),
+            started_over: Vec::new(),
             hidden: None,
             sized: Vec::new(),
         }
@@ -414,6 +420,10 @@ impl World for Fake {
     }
     fn sleep(&mut self, d: Duration) {
         self.now += SignedDuration::try_from(d).unwrap();
+        let secs = self.secs();
+        for (_, n, status) in self.hand.extract_if(.., |(at, ..)| *at <= secs) {
+            self.issues[n].status = status;
+        }
         if self.naps.first().is_some_and(|at| self.secs() >= *at) {
             self.naps.remove(0);
             self.sleep_an_hour();
@@ -636,9 +646,18 @@ impl World for Fake {
     fn forget(&mut self, _issue: &str) -> Result<()> {
         Ok(())
     }
-    fn finished(&mut self, issue: &str, session: &str) -> Result<()> {
-        assert!(self.agents.iter().any(|(a, _)| a.id == session), "итог снимается до закрытия сессии");
+    fn finished(&mut self, issue: &str, session: Option<&str>) -> Result<()> {
+        if let Some(session) = session {
+            assert!(self.agents.iter().any(|(a, _)| a.id == session), "итог снимается до закрытия сессии");
+        }
         self.finished.push(issue.to_owned());
+        // Как доска: сделанная начинает счёт с нуля.
+        self.costs.remove(issue);
+        Ok(())
+    }
+    fn start_over(&mut self, issue: &str) -> Result<()> {
+        self.started_over.push(issue.to_owned());
+        self.costs.remove(issue);
         Ok(())
     }
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {
@@ -1809,6 +1828,52 @@ fn sessions_the_board_remembers_count_towards_the_limit_of_the_task() {
     assert_eq!(q.parked("t-0").map(|p| &p.why), Some(&why));
     assert!(w.said.iter().any(|s| s.contains("потрачено 21,0 млн токенов, больше потолка")), "{:?}", w.said);
     assert_eq!(w.retired, ["s0"], "сессия остановлена");
+}
+
+/// Задачи `n` из прежней очереди: потрачено больше потолка.
+fn spent_before(w: &mut Fake, n: usize) {
+    w.costs.insert(format!("t-{n}"), vec![("old".into(), Cost { micros: 0, tokens: 21_000_000 })]);
+}
+
+#[test]
+fn a_task_parked_without_a_session_closed_and_reopened_starts_over() {
+    let mut w = Fake::new(&[Plan::Closes, Plan::Asks]);
+    spent_before(&mut w, 0);
+    w.hand = vec![(60, 0, Status::Closed), (120, 0, Status::Open)];
+    let (out, q) = w.run(1);
+    assert_eq!(w.finished.iter().filter(|id| *id == "t-0").count(), 2, "{:?}", w.said);
+    assert_eq!((out, q.parked.len(), w.launches), (Outcome::Finished, 0, 2), "{:?}", w.said);
+}
+
+#[test]
+fn a_task_closed_before_the_queue_took_it_starts_over() {
+    let mut w = Fake::new(&[Plan::Asks, Plan::Closes]);
+    spent_before(&mut w, 1);
+    w.hand = vec![(60, 1, Status::Closed), (120, 1, Status::Open)];
+    let (out, q) = w.run(1);
+    assert_eq!(w.started_over, ["t-1"], "{:?}", w.said);
+    assert_eq!((out, q.parked.len(), w.launches), (Outcome::Finished, 0, 2), "{:?}", w.said);
+}
+
+#[test]
+fn a_task_without_criteria_closed_by_hand_is_done() {
+    let mut w = Fake::new(&[Plan::Closes, Plan::Asks]);
+    w.issues[0].acceptance_criteria = String::new();
+    w.hand = vec![(60, 0, Status::Closed)];
+    let (_, q) = w.run(1);
+    assert!(q.done.iter().any(|id| id == "t-0"), "{:?}", w.said);
+    assert!(q.parked("t-0").is_none());
+}
+
+#[test]
+fn a_paused_queue_notices_a_parked_task_closed_without_a_session() {
+    let mut w = Fake::new(&[Plan::Closes, Plan::Asks]);
+    spent_before(&mut w, 0);
+    w.demands = vec![(30, Demand::Pause)];
+    w.hand = vec![(60, 0, Status::Closed)];
+    let (_, q) = w.run(1);
+    assert!(w.finished.iter().any(|id| id == "t-0"), "{:?}", w.said);
+    assert!(q.parked("t-0").is_none());
 }
 
 /// Отчёт, сданный через `secs` секунд после начала.

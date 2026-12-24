@@ -1268,3 +1268,17 @@ fn setup_names_the_list_of_variables_in_use() {
     s.git(&["commit", "-qm", "новая папка"]);
     assert!(line().contains("впишите в .bdvr/env,"), "{}", line());
 }
+
+#[test]
+fn config_set_writes_the_project_file_in_use() {
+    let s = Stand::new("config-write");
+    let project = s.root.join("project");
+    let set = |cap: &str| assert!(s.run(&["config", "set", "queue.cap", cap, "--project"]).status.success());
+    set("21");
+    assert!(fs::read_to_string(project.join(".bdvr/config.json")).unwrap().contains("21"));
+    assert!(!project.join(".bdv/config.json").exists());
+    fs::rename(project.join(".bdvr/config.json"), project.join(".bdv/config.json")).unwrap();
+    set("22");
+    assert!(fs::read_to_string(project.join(".bdv/config.json")).unwrap().contains("22"));
+    assert!(!project.join(".bdvr/config.json").exists());
+}

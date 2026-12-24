@@ -90,7 +90,7 @@ cd "$dir" || fail "не удалось войти в папку $dir"
 git init -q -b main
 printf '%s\n\nТри файла, в каждом одна строка.\n' "$TITLE" > README.md
 for f in a b c; do echo one > "$f.txt"; done
-mkdir -p .bdv && printf '#!/bin/sh\necho ok\n' > .bdv/check && chmod +x .bdv/check
+mkdir -p .bdvr && printf '#!/bin/sh\necho ok\n' > .bdvr/check && chmod +x .bdvr/check
 # Без закоммиченных скиллов очередь не начинает; эти же файлы вшиты в программу.
 mkdir .claude && cp -R "$skills" .claude/skills
 git add -A && git commit -qm "стенд"

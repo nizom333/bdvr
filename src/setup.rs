@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 
 use crate::light::has_command;
-use crate::words;
 use crate::work::INERT;
+use crate::{dotdir, settings, words};
 
 /// Больше строк в начале контекста — инструкции выполняются хуже и стоят дороже: так в
 /// документации Claude Code.
@@ -46,14 +46,20 @@ pub const SKILLS: [(&str, &str); 5] = [
 
 /// Сюда сессия настройки кладёт новые правила и скиллы: писать в `.claude` без согласия человека
 /// Claude Code ей не даёт [замер 20.12.2026: «sensitive file», и правило `--allowedTools` не помогает].
-pub const DRAFTS: &str = ".bdv/setup";
+pub const DRAFTS: &str = ".bdvr/setup";
 
 /// Основная ветка, в которую вливается готовая спецификация.
 pub const BASE: &str = "develop";
 
 /// Настройки, которые сессия и очередь берут из коммита. Проверка слияния — отдельно: без неё очередь
 /// не начинают.
-const SHARED: [&str; 5] = ["CLAUDE.md", "AGENTS.md", ".bdv/final", ".bdv/env", ".claude/skills/verify/SKILL.md"];
+const SHARED: [&str; 5] = ["CLAUDE.md", "AGENTS.md", FINAL, ".bdvr/env", ".claude/skills/verify/SKILL.md"];
+
+const CHECK: &str = ".bdvr/check";
+const FINAL: &str = ".bdvr/final";
+
+/// Всё, что ищется сначала в `.bdvr/`, потом в `.bdv/`.
+const FOLDER: [&str; 5] = [CHECK, FINAL, ".bdvr/env", ".bdvr/guard", settings::PROJECT];
 
 /// Файл, который `bd prime` печатает вместо своей справки.
 const PRIME: &str = ".beads/PRIME.md";
@@ -90,8 +96,12 @@ pub enum Level {
 pub enum Kind {
     NoTasks,
     NoGate,
-    /// Нет проверки всего эпика `.bdv/final`.
+    /// Нет проверки всего эпика `.bdvr/final`.
     NoFinal,
+    /// Файлы проекта остались в папке с прежним именем.
+    OldFolder,
+    /// Один и тот же файл лежит в обеих папках.
+    BothFolders,
     NoMap,
     TooLong,
     LongLine,
@@ -169,6 +179,8 @@ pub fn verdict(kind: Kind, over: f64) -> Level {
         Kind::TrackerManual | Kind::LongLine | Kind::Shout | Kind::NoVerify => Level::Fix,
         // Без основной ветки очередь работает, а готовую спецификацию вливает человек.
         Kind::NoBase | Kind::LongPrime => Level::Note,
+        // Прежнее имя работает, а из двух копий действует одна: это не ошибка.
+        Kind::OldFolder | Kind::BothFolders => Level::Note,
         // Скилл самой очереди проверяется при её запуске, и своей команде он не нужен.
         Kind::TooLong | Kind::Skills | Kind::RuleForAll | Kind::OldSkills | Kind::SharedSkills => Level::Note,
     }
@@ -218,30 +230,37 @@ pub fn check(project: &Path) -> Report {
             "bdvr setup --apply положит короткую в .beads/PRIME.md: bd отдаёт её вместо своей",
         ));
     }
-    if !project.join(".bdv/check").is_file() {
-        r.findings.push(found(
+    let gated = present(project, CHECK).iter().any(|f| committed(project, f));
+    match acting(project, CHECK) {
+        None => r.findings.push(found(
             Kind::NoGate,
             1.0,
-            "нет проверки слияния .bdv/check".into(),
+            format!("нет проверки слияния {CHECK}"),
             "скрипт, который запускает линтер и тесты и печатает одну строку итога; лог — в файл",
-        ));
-    } else if !committed(project, ".bdv/check") {
-        r.findings.push(found(
+        )),
+        Some(file) if !gated => r.findings.push(found(
             Kind::GateLoose,
             1.0,
-            "проверка слияния .bdv/check не закоммичена: в рабочих копиях задач её не будет".into(),
-            "git add .bdv/check и коммит в общую ветку",
-        ));
+            format!("проверка слияния {file} не закоммичена: в рабочих копиях задач её не будет"),
+            &format!("git add {file} и коммит в общую ветку"),
+        )),
+        Some(_) => {}
     }
-    if !project.join(".bdv/final").is_file() {
+    if acting(project, FINAL).is_none() {
         r.findings.push(found(
             Kind::NoFinal,
             1.0,
-            "нет проверки эпика .bdv/final: эпик закроется без прогона всего проекта".into(),
+            format!("нет проверки эпика {FINAL}: эпик закроется без прогона всего проекта"),
             "скрипт с полным набором тестов; очередь запускает его один раз, когда влиты все задачи",
         ));
     }
-    let loose: Vec<&str> = SHARED.into_iter().filter(|f| project.join(f).is_file() && !committed(project, f)).collect();
+    r.findings.extend(folders(project));
+    // Незакоммиченную проверку без закоммиченной замены уже назвал GateLoose.
+    let shared = SHARED.into_iter().chain(gated.then_some(CHECK));
+    let loose: Vec<String> = shared
+        .flat_map(|f| if f.starts_with(dotdir::DIR) { present(project, f) } else { vec![f.to_owned()] })
+        .filter(|f| project.join(f).is_file() && !committed(project, f))
+        .collect();
     if !loose.is_empty() {
         r.findings.push(found(
             Kind::Loose,
@@ -269,12 +288,20 @@ pub fn check(project: &Path) -> Report {
             "впишите их в .gitignore, по одной в строке, и закоммитьте: иначе очередь вернёт задачу как «не всё закоммичено»",
         ));
     }
-    let drafts = drafts(project).len();
-    if drafts > 0 {
+    let drafts = drafts(project);
+    if !drafts.is_empty() {
         r.findings.push(found(
             Kind::Drafts,
             1.0,
-            format!("черновики правил и скиллов ждут в {DRAFTS}: {drafts}"),
+            format!(
+                "черновики правил и скиллов ждут в {}: {}",
+                dotdir::names(DRAFTS)
+                    .into_iter()
+                    .filter(|from| drafts.iter().any(|(root, _)| root == from))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                drafts.len()
+            ),
             "прочитайте их и перенесите в .claude: bdvr setup --accept",
         ));
     }
@@ -473,6 +500,61 @@ fn committed(project: &Path, file: &str) -> bool {
         || git(project, &["cat-file", "-e", &format!("HEAD:./{file}")])
 }
 
+/// Какие из двух копий файла из папки проекта есть на диске, новая первой.
+fn present(project: &Path, file: &str) -> Vec<String> {
+    dotdir::names(file).into_iter().filter(|name| project.join(name).is_file()).collect()
+}
+
+/// Действующая копия: проверки и списки очередь берёт из коммита, поэтому незакоммиченная новая
+/// старую не заменяет. Файл настроек читается с диска (`config::project`).
+fn acting(project: &Path, file: &str) -> Option<String> {
+    let all = present(project, file);
+    let taken = all.iter().find(|f| file == settings::PROJECT || committed(project, f));
+    taken.or(all.first()).cloned()
+}
+
+/// Что сказать о прежней папке `.bdv/`.
+fn folders(project: &Path) -> Vec<Finding> {
+    let mut old = Vec::new();
+    let mut twice = Vec::new();
+    for file in FOLDER {
+        let [new, was] = dotdir::names(file);
+        match (present(project, file).as_slice(), acting(project, file)) {
+            ([only], _) if *only == was => old.push((was, new)),
+            ([_, _], Some(used)) => {
+                let other = if used == new { was } else { new };
+                twice.push(format!("действует {used}, а не {other}"));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if !old.is_empty() {
+        // В уже существующую `.bdvr/` команда `git mv` положила бы старую папку целиком.
+        let how = if project.join(dotdir::DIR).exists() {
+            old.iter().map(|(was, new)| format!("git mv {was} {new}")).collect::<Vec<_>>().join(" && ")
+        } else {
+            format!("git mv {} {}", dotdir::OLD, dotdir::DIR)
+        };
+        let names: Vec<&str> = old.iter().map(|(was, _)| was.as_str()).collect();
+        out.push(found(
+            Kind::OldFolder,
+            1.0,
+            format!("папка проекта под прежним именем, это работает: {}", names.join(", ")),
+            &format!("переименуйте и закоммитьте: {how}"),
+        ));
+    }
+    if !twice.is_empty() {
+        out.push(found(
+            Kind::BothFolders,
+            1.0,
+            format!("один и тот же файл лежит в обеих папках: {}", twice.join("; ")),
+            "оставьте одну копию; незакоммиченная проверка или список из .bdvr ещё не действует",
+        ));
+    }
+    out
+}
+
 /// Согласился ли git: код 0.
 /// Папки, которые появятся от тестов и сборки и останутся незакоммиченными. Спрашиваем git о файле
 /// внутри: `*.pyc` в `.gitignore` закрывает `__pycache__` не хуже имени папки.
@@ -558,7 +640,7 @@ fn plain(file: &Path) -> bool {
 pub fn runnable(project: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(project) = project.canonicalize() else { return };
-    for name in [".bdv/check", ".bdv/final"] {
+    for name in [CHECK, FINAL].into_iter().flat_map(dotdir::names) {
         let file = project.join(name);
         let Ok(meta) = fs::symlink_metadata(&file) else { continue };
         if !meta.is_file() || !plain(&file) {
@@ -584,9 +666,16 @@ pub fn prime(project: &Path) -> io::Result<()> {
     fs::write(file, PRIME_TEXT)
 }
 
-fn drafts(project: &Path) -> Vec<PathBuf> {
-    let from = project.join(DRAFTS);
-    ["rules", "skills"].iter().flat_map(|part| files(&from.join(part), "md")).collect()
+/// Черновики из обеих папок: папка и файл, новые первыми.
+fn drafts(project: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for root in dotdir::names(DRAFTS) {
+        for part in ["rules", "skills"] {
+            let found = files(&project.join(&root).join(part), "md");
+            out.extend(found.into_iter().map(|file| (root.clone(), file)));
+        }
+    }
+    out
 }
 
 /// Что стало с черновиками: имена перенесённых и тех, на месте которых файл уже есть.
@@ -596,17 +685,17 @@ pub struct Accepted {
     pub kept: Vec<String>,
 }
 
-/// Переносит черновики правил и скиллов из `.bdv/setup` в `.claude`. Запускает это человек,
+/// Переносит черновики правил и скиллов из `.bdvr/setup` и прежней `.bdv/setup` в `.claude`. Запускает это человек,
 /// прочитав черновики: так согласие на правку `.claude` остаётся за ним. Готовый файл не трогает.
 pub fn accept(project: &Path) -> io::Result<Accepted> {
     let project = &project.canonicalize()?;
-    let from = project.join(DRAFTS);
     let mut out = Accepted::default();
-    for file in drafts(project) {
+    for (root, file) in drafts(project) {
+        let from = project.join(root);
         let Ok(rest) = file.strip_prefix(&from) else { continue };
         let to = project.join(".claude").join(rest);
         let name = relative(project, &to);
-        // В чужом проекте `.bdv` или `.claude` могут быть ссылками наружу: тогда перенос взял бы
+        // В чужом проекте папка черновиков или `.claude` могут быть ссылками наружу: тогда перенос взял бы
         // чужой файл или положил бы свой вне проекта.
         let safe = fs::symlink_metadata(&file)?.is_file() && plain(&file) && plain(&to);
         if !safe || to.symlink_metadata().is_ok() {

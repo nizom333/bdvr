@@ -1683,7 +1683,7 @@ pub(crate) fn setup(
     if accept {
         let done = setup::accept(&project)?;
         done.moved.iter().for_each(|name| println!("перенесён: {name}"));
-        done.kept.iter().for_each(|name| println!("оставлен в .bdv/setup, такой файл уже есть: {name}"));
+        done.kept.iter().for_each(|name| println!("черновик не тронут, такой файл уже есть: {name}"));
         if done.moved.is_empty() && done.kept.is_empty() {
             println!("черновиков нет");
         }

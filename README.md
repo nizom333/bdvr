@@ -45,10 +45,10 @@ bdvr accept list 12                    # проверки задачи; bdvr acc
 bdvr setup                             # готов ли проект: что сессия получает на старте, есть ли проверка слияния,
                                        # закрыты ли .gitignore папки инструментов (__pycache__, node_modules, target)
 bdvr setup --apply                     # одна сессия изучает проект и правит его инструкции; не коммитит
-bdvr setup --accept                    # перенести в .claude правила и скиллы, которые она оставила в .bdv/setup
+bdvr setup --accept                    # перенести в .claude правила и скиллы, которые она оставила в .bdvr/setup
 bdvr config                            # настройки: значение и откуда оно; bdvr config <ключ> — одна
 bdvr config set queue.parallel 3       # записать в файл настроек; unset — убрать
-bdvr config set queue.cap 25 --project # то же в файле проекта .bdv/config.json
+bdvr config set queue.cap 25 --project # то же в файле проекта .bdvr/config.json
 bdvr run --epic <id> --account work    # на другом аккаунте из accounts вашего файла
 bdvr config measure                    # замерить старт сессии с настройками session.* (платные сессии)
 bdvr config import                     # разово перенести настройки прежней программы bdv

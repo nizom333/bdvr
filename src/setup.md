@@ -29,15 +29,15 @@ If `AGENTS.md` already is such a file, keep it and write no `CLAUDE.md`: Claude 
 - A procedure (release, migration): a skill, with `disable-model-invocation: true` when only a person starts it.
 - What a script can do, a script does: the instruction is one line naming it.
 
-You cannot write inside `.claude/`. Put new rules in `.bdv/setup/rules/<name>.md` and new skills in `.bdv/setup/skills/<name>/SKILL.md`: the person moves them with `bdvr setup --accept`. A change to a file already in `.claude/` you describe in your answer.
+You cannot write inside `.claude/`. Put new rules in `.bdvr/setup/rules/<name>.md` and new skills in `.bdvr/setup/skills/<name>/SKILL.md`: the person moves them with `bdvr setup --accept`. A change to a file already in `.claude/` you describe in your answer.
 
 ## 3. How work is checked
 
 Write what is missing; do not change what exists, say in your answer what it lacks.
 
-- `.bdv/check` runs before every merge of a task: a `sh` script with the linter, the type check and the fast tests. Exit code 0 means passed, any other failed. It prints a short list of what failed with the path of the log; the full output goes to a file that git ignores.
-- `.bdv/final` runs once, when all tasks of a spec are merged: the same rules, but the whole test suite and, where the project can be started by a script, a pass through the running program from start to end.
-- The skill `verify` (`.bdv/setup/skills/verify/SKILL.md`): how to check a change by running the project the way someone uses it. The exact commands to start it and get test data in, then go through the changed part and try something that should fail. Mark every command you could not confirm.
+- `.bdvr/check` runs before every merge of a task: a `sh` script with the linter, the type check and the fast tests. Exit code 0 means passed, any other failed. It prints a short list of what failed with the path of the log; the full output goes to a file that git ignores.
+- `.bdvr/final` runs once, when all tasks of a spec are merged: the same rules, but the whole test suite and, where the project can be started by a script, a pass through the running program from start to end.
+- The skill `verify` (`.bdvr/setup/skills/verify/SKILL.md`): how to check a change by running the project the way someone uses it. The exact commands to start it and get test data in, then go through the changed part and try something that should fail. Mark every command you could not confirm.
 
 If the linter allows its own rules, their messages say how to fix the problem, not only what is wrong: the message is the first thing a session reads.
 

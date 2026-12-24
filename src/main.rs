@@ -76,14 +76,14 @@ enum ConfigOp {
         key: String,
         #[arg(allow_hyphen_values = true)]
         value: String,
-        /// В файл проекта .bdv/config.json, а не в свой; можно писать --project
+        /// В файл проекта .bdvr/config.json, а не в свой; можно писать --project
         #[arg(long)]
         in_project: bool,
     },
     /// Убрать настройку из файла: снова действует следующая по порядку
     Unset {
         key: String,
-        /// Из файла проекта .bdv/config.json; можно писать --project
+        /// Из файла проекта .bdvr/config.json; можно писать --project
         #[arg(long)]
         in_project: bool,
     },
@@ -95,7 +95,7 @@ enum ConfigOp {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Настройки: .bdv/config.json проекта и ~/.config/bdvr/config.json. Из них берёт умолчания bdvr run
+    /// Настройки: .bdvr/config.json проекта и ~/.config/bdvr/config.json. Из них берёт умолчания bdvr run
     #[command(args_conflicts_with_subcommands = true)]
     Config {
         /// Только эта настройка
@@ -280,7 +280,7 @@ enum Command {
     },
     /// Убрать из develop одну влитую задачу: один коммит, остальные задачи остаются
     ///
-    /// Перед этим на результате проходит .bdv/check. Задача открывается снова с меткой ready-for-human.
+    /// Перед этим на результате проходит .bdvr/check. Задача открывается снова с меткой ready-for-human.
     Revert {
         issue: String,
         /// Из какой ветки убрать
@@ -364,7 +364,7 @@ enum Command {
     Setup {
         #[arg(long, conflicts_with_all = ["prompt", "apply", "skills"])]
         json: bool,
-        /// Перенести в .claude правила и скиллы, которые сессия настройки оставила в .bdv/setup
+        /// Перенести в .claude правила и скиллы, которые сессия настройки оставила в .bdvr/setup
         #[arg(long, conflicts_with_all = ["prompt", "apply", "skills", "json"])]
         accept: bool,
         /// Поставить в проект скиллы bdvr и потока (bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement)

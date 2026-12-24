@@ -426,3 +426,5 @@
 - [x] Замечания ревью (bdvr-koz.6): `Work::strays` смотрит и ветки задач, начатые от прежней общей, и отказ называет команду для каждой; `tests/cli.rs`, `task_branches_started_off_the_stray_shared_branch_do_not_land_either`.
 - [x] Проверки и настройки проекта берутся из `.bdvr/` (bdvr-974.1, `src/dotdir.rs`): `check`, `final`, `env`, `guard` и `config.json` ищутся там, а нет файла — в прежней `.bdv/`; задача, которая трогает их в любой из двух папок, останавливается.
   Проверено новыми тестами `tests/finish.rs` и `tests/cli_short.rs`, старые с `.bdv/` прошли без правок; с настоящим Claude Code не запускали.
+- [x] `bdvr setup` заводит и ищет новое в `.bdvr/` (bdvr-974.2, `src/setup.rs`): подсказывает `git mv` для старой папки, называет действующую из двух копий, переносит черновики из обеих; `config set --project` пишет в действующий файл, документы называют `.bdvr`.
+  Проверено новыми тестами `tests/setup.rs` и `tests/cli_short.rs` и запуском `bdvr setup` на стенде; сессию `setup --apply` с настоящим Claude Code не запускали.

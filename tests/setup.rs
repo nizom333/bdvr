@@ -53,7 +53,10 @@ fn counts_everything_a_session_gets_at_start() {
     assert_eq!(loaded, ["CLAUDE.md", "AGENTS.md", "docs/more.md", ".claude/rules/all.md"]);
     assert_eq!(r.lines, 7 + 5 + 1 + 1);
     assert!(r.ready(), "{:?}", r.findings);
-    assert_eq!(kinds(&r), [Kind::TrackerManual, Kind::NoVerify, Kind::RuleForAll, Kind::LongPrime, Kind::TooLong]);
+    assert_eq!(
+        kinds(&r),
+        [Kind::TrackerManual, Kind::NoVerify, Kind::RuleForAll, Kind::LongPrime, Kind::OldFolder, Kind::TooLong]
+    );
     assert_eq!(r.findings[3].level, Level::Note, "до предела — к сведению");
 }
 
@@ -427,4 +430,94 @@ fn every_bd_list_example_asks_for_all_tasks() {
             assert!(example.contains("-n 0"), "{file}: добавьте `-n 0` в пример `{example}`");
         }
     }
+}
+
+#[test]
+fn the_old_folder_alone_is_a_hint_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    write(p, ".beads/PRIME.md", "");
+    write(p, ".bdv/check", "echo ok\n");
+    let hint = || setup::check(p).findings.into_iter().find(|f| f.kind == Kind::OldFolder);
+    let found = hint().unwrap();
+    assert_eq!(found.level, Level::Note);
+    assert!(found.how.contains("git mv .bdv .bdvr"), "{}", found.how);
+    assert!(setup::check(p).ready());
+
+    // Папка .bdvr уже есть: `git mv .bdv .bdvr` положил бы старую внутрь новой.
+    write(p, ".bdvr/setup/rules/api.md", "черновик\n");
+    let how = hint().unwrap().how;
+    assert!(how.contains("git mv .bdv/check .bdvr/check") && !how.contains("git mv .bdv .bdvr"), "{how}");
+
+    fs::create_dir_all(p.join(".bdvr")).unwrap();
+    fs::rename(p.join(".bdv/check"), p.join(".bdvr/check")).unwrap();
+    assert!(hint().is_none(), "пустая старая папка не мешает");
+    assert!(setup::check(p).ready());
+}
+
+#[test]
+fn a_file_in_both_folders_names_the_one_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        let out = std::process::Command::new("git").arg("-C").arg(p).args(identity).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let both = || setup::check(p).findings.into_iter().find(|f| f.kind == Kind::BothFolders);
+    git(&["init", "-q"]);
+    write(p, ".bdv/check", "echo ok\n");
+    write(p, ".bdv/config.json", "{}\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "старая папка"]);
+    assert!(both().is_none());
+
+    write(p, ".bdvr/check", "echo ok\n");
+    write(p, ".bdvr/config.json", "{}\n");
+    let found = both().unwrap();
+    assert_eq!(found.level, Level::Note);
+    // Проверку очередь берёт из коммита, файл настроек — с диска.
+    assert!(found.what.contains("действует .bdv/check, а не .bdvr/check"), "{}", found.what);
+    assert!(found.what.contains("действует .bdvr/config.json, а не .bdv/config.json"), "{}", found.what);
+    let r = setup::check(p);
+    assert!(!kinds(&r).contains(&Kind::GateLoose) && r.findings.iter().any(|f| f.what.ends_with(": .bdvr/check")));
+
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "новая папка"]);
+    let what = both().unwrap().what;
+    assert!(what.contains("действует .bdvr/check, а не .bdv/check"), "{what}");
+}
+
+#[test]
+fn drafts_move_from_both_folders_and_the_new_one_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    write(p, ".bdvr/setup/rules/api.md", "новый\n");
+    write(p, ".bdv/setup/rules/api.md", "старый\n");
+    write(p, ".bdv/setup/rules/db.md", "только старый\n");
+    let found = setup::check(p).findings.into_iter().find(|f| f.kind == Kind::Drafts).unwrap();
+    assert!(found.what.ends_with("ждут в .bdvr/setup, .bdv/setup: 3"), "{}", found.what);
+    let done = setup::accept(p).unwrap();
+    assert_eq!(done.moved, [".claude/rules/api.md", ".claude/rules/db.md"]);
+    assert_eq!(done.kept, [".claude/rules/api.md"]);
+    assert_eq!(fs::read_to_string(p.join(".claude/rules/api.md")).unwrap(), "новый\n");
+    assert!(!p.join(".bdvr/setup/rules").exists() && p.join(".bdv/setup/rules/api.md").is_file());
+}
+
+#[test]
+fn checks_in_the_new_folder_are_made_runnable() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    write(p, ".bdvr/check", "echo ok\n");
+    write(p, ".bdvr/final", "echo ok\n");
+    setup::runnable(p);
+    for file in [".bdvr/check", ".bdvr/final"] {
+        assert_eq!(fs::metadata(p.join(file)).unwrap().permissions().mode() & 0o111, 0o111, "{file}");
+    }
+    let r = setup::check(p);
+    assert!(!kinds(&r).contains(&Kind::NoGate) && !kinds(&r).contains(&Kind::NoFinal));
+    let empty = setup::check(tempfile::tempdir().unwrap().path());
+    assert!(empty.findings.iter().any(|f| f.what == "нет проверки слияния .bdvr/check"));
+    assert!(setup::prompt(&empty, 1.0).contains("`.bdvr/setup/rules/<name>.md`"));
 }

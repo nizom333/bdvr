@@ -90,3 +90,23 @@ fn the_overview_stays_short() {
     let size = read("README.md").len();
     assert!(size <= 15 * 1024, "README.md — обзор до 15 КБ, сейчас {size} байт: подробности перенесите в главу docs/");
 }
+
+/// Без `--project` выбор уходит в личный файл и переводит сразу все проекты человека.
+#[test]
+fn a_store_switch_is_told_for_one_project_only() {
+    let mut seen = 0;
+    for file in tracked(&["README.md", "CLAUDE.md", "docs", "src", "skills", "scripts"]) {
+        for (n, line) in read(&file).lines().enumerate() {
+            for told in line.split("config set tasks.store").skip(1) {
+                let command = told.split('`').next().unwrap_or(told);
+                assert!(
+                    command.contains("--project"),
+                    "{file}:{}: допишите --project после значения tasks.store, иначе команда переключит все проекты",
+                    n + 1
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0, "команду пишут иначе: проверять нечего");
+}

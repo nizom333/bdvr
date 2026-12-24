@@ -218,7 +218,7 @@ fn a_duplicate_is_closed_and_notes_grow() {
 fn a_refused_action_leaves_neither_the_change_nor_the_log() {
     let place = Place::new();
     let store = place.create();
-    let epic = store.add(&New { id: Id::Named("epic"), ..task("Эпик") }).unwrap();
+    let epic = store.add(&New { id: Id::Named("epic"), issue_type: "epic", ..task("Эпик") }).unwrap();
     let inside = store.add(&New { id: Id::In(&epic), ..task("Внутри") }).unwrap();
     let state =
         || format!("{:?}{:?}{:?}", store.list().unwrap(), store.log(&epic).unwrap(), store.log(&inside).unwrap());
@@ -618,4 +618,53 @@ fn an_export_is_read_back_without_losses() {
 
     fs::write(&file, "\n").unwrap();
     assert!(said(migrate::load(&place.root(), &place.project(), &file, true, false)).contains("нет задач"));
+}
+
+#[test]
+fn an_epic_closes_with_its_last_task_and_so_does_the_one_around_it() {
+    let place = Place::new();
+    let store = place.create();
+    let epic = |id: Id| store.add(&New { id, issue_type: "epic", ..task("Эпик") }).unwrap();
+    let inside = |parent: &str| store.add(&New { id: Id::In(parent), ..task("Задача") }).unwrap();
+    let outer = epic(Id::Named("outer"));
+    let inner = epic(Id::In(&outer));
+    let (first, last) = (inside(&inner), inside(&inner));
+    let waits = store.add(&New { links: &[("blocks", &outer)], ..task("Ждёт эпик") }).unwrap();
+
+    store.close(&first).unwrap();
+    assert!(!get(&store, &inner).closed() && !get(&store, &outer).closed());
+    store.close(&last).unwrap();
+    for id in [&inner, &outer] {
+        let x = get(&store, id);
+        assert!(x.closed() && x.closed_at.is_some(), "{id}");
+        assert_eq!(store.log(id).unwrap().last().unwrap().now.as_deref(), Some("closed"));
+    }
+    assert!(!get(&store, &waits).closed());
+
+    // Дубль — тоже закрытие; эпик с задачей под закрытой задачей ещё не сделан.
+    let other = epic(Id::Named("other"));
+    let parent = inside(&other);
+    let sub = inside(&parent);
+    store.close(&parent).unwrap();
+    assert!(!get(&store, &other).closed(), "внутри ещё открыта {sub}");
+    assert!(said(store.close(&other)).contains(&sub));
+    store.duplicate(&sub, &first).unwrap();
+    assert!(get(&store, &other).closed());
+
+    // Обычная задача вместе с последней подзадачей не закрывается: у неё своя работа.
+    let own = inside(&epic(Id::Named("third")));
+    let under = inside(&own);
+    store.close(&under).unwrap();
+    assert!(!get(&store, &own).closed());
+}
+
+#[test]
+fn a_task_with_open_subtasks_closes_and_an_epic_does_not() {
+    let place = Place::new();
+    let store = place.create();
+    let epic = store.add(&New { id: Id::Named("epic"), issue_type: "epic", ..task("Эпик") }).unwrap();
+    let parent = store.add(&New { id: Id::In(&epic), ..task("Задача") }).unwrap();
+    let sub = store.add(&New { id: Id::In(&parent), ..task("Подзадача") }).unwrap();
+    store.close(&parent).unwrap();
+    assert!(get(&store, &parent).closed() && !get(&store, &sub).closed() && !get(&store, &epic).closed());
 }

@@ -108,7 +108,8 @@ impl Door {
             let keep = Keep::of(&config::layers(home, project).0);
             (root(home), author(project), keep)
         });
-        Self { project: project.to_owned(), own }
+        // beads читают из основной папки: в рабочей копии `bd` без `BEADS_DIR` поднял бы свою пустую базу.
+        Self { project: work::main_folder(project), own }
     }
 
     /// Та же дверь из другой папки проекта.

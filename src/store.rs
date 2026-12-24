@@ -54,6 +54,7 @@ const TABLES: &str = "
     CREATE INDEX log_issue ON log (issue, n);";
 
 /// Виды связей, у которых здесь есть смысл; остальные просто хранятся.
+const EPIC: &str = "epic";
 const BLOCKS: &str = "blocks";
 const PARENT: &str = "parent-child";
 const DUPLICATES: &str = "duplicates";
@@ -603,22 +604,56 @@ impl Write<'_> {
         Ok(())
     }
 
+    /// Эпик не закрыть, пока внутри есть незакрытое, а с последним закрытым он закрывается сам, как в
+    /// bd: очередь на это рассчитывает. У обычной задачи своя работа, и подзадачи её не держат.
     fn status(&self, issue: &str, now: Status) -> Result<()> {
         if self.get(issue, "status")? == now.name() {
             return Ok(());
         }
         let closed = now == Status::Closed;
-        if closed {
-            let mut inside = self.tx.prepare(
-                "SELECT id FROM link JOIN issue ON id = link.issue
-                 WHERE target = ?1 AND kind = ?2 AND status <> 'closed' ORDER BY issue.n",
-            )?;
-            let inside = inside.query_map([issue, PARENT], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        if closed && self.get(issue, "type")? == EPIC {
+            let inside = self.open_inside(issue)?;
             ensure!(inside.is_empty(), words::store_open_inside(issue, &inside));
         }
+        self.mark(issue, now)?;
+        if closed { self.close_done_epics(issue) } else { Ok(()) }
+    }
+
+    fn mark(&self, issue: &str, now: Status) -> Result<()> {
         self.set(issue, "status", now.name())?;
-        let at = closed.then(|| self.at.as_millisecond());
+        let at = (now == Status::Closed).then(|| self.at.as_millisecond());
         self.tx.execute("UPDATE issue SET closed = ?2 WHERE id = ?1", params![issue, at])?;
+        Ok(())
+    }
+
+    /// Незакрытое внутри на любой глубине, кроме служебных записей: то же, что `Forest::open_in`.
+    fn open_inside(&self, issue: &str) -> Result<Vec<String>> {
+        let mut inside = self.tx.prepare(
+            "WITH RECURSIVE inside(id) AS (
+                 SELECT issue FROM link WHERE target = ?1 AND kind = ?2
+                 UNION SELECT link.issue FROM link JOIN inside ON target = inside.id WHERE kind = ?2)
+             SELECT issue.id FROM inside JOIN issue USING (id)
+             WHERE status <> 'closed' AND type <> 'event' AND issue.id <> ?1 ORDER BY issue.n",
+        )?;
+        let inside = inside.query_map([issue, PARENT], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(inside)
+    }
+
+    /// Эпики над закрытой задачей, в которых не осталось незакрытого: ближний первым, иначе он
+    /// держал бы внешний.
+    fn close_done_epics(&self, issue: &str) -> Result<()> {
+        // Родитель перенесённой задачи мог быть удалён ещё в beads.
+        let sql = "SELECT target FROM link JOIN issue ON id = target WHERE link.issue = ?1 AND kind = ?2";
+        let (mut at, mut seen) = (issue.to_owned(), HashSet::new());
+        while let Some(parent) = self.tx.query_row(sql, [&at, PARENT], |r| r.get::<_, String>(0)).optional()? {
+            if !seen.insert(parent.clone()) {
+                break;
+            }
+            if self.get(&parent, "type")? == EPIC && self.open_inside(&parent)?.is_empty() {
+                self.mark(&parent, Status::Closed)?;
+            }
+            at = parent;
+        }
         Ok(())
     }
 

@@ -199,7 +199,7 @@ pub fn section(section: Section) -> &'static str {
 pub fn setting_help(key: &str) -> &'static str {
     match key {
         "tasks.store" => {
-            "где задачи: beads — в beads, own — в своём хранилище bdvr; пока очередь не закончена, не меняется"
+            "где задачи: beads — в beads, own — в своём хранилище bdvr; один проект переключают с --project; пока очередь не закончена, не меняется"
         }
         "tasks.backup_days" => "сколько дневных копий своего хранилища задач хранить",
         "tasks.backup_months" => "сколько месячных копий своего хранилища задач хранить",

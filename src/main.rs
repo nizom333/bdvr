@@ -769,8 +769,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let tasks = || Door::of(&home, &project);
     // Подсказки и тексты сессиям называют команды того хранилища, что выбрано в проекте.
     bdvr::tasks::speak(tasks().map(|door| door.kind()).unwrap_or_default());
-    // Сессия зовёт команды и из рабочей копии задачи, а beads читают из основной папки.
-    let main_tasks = || Ok::<_, anyhow::Error>(tasks()?.at(&work::main_folder(&project)));
     match cli.command.unwrap_or(Command::Ui) {
         Command::Config { key, op } => commands::config_cmd(&home, &root, &project, key.as_deref(), op)?,
         Command::Ui => ui::run(&project, &home, &root)?,
@@ -786,7 +784,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let ask = commands::BugAsk { text, log, shot, dry_run, new, to, urgent };
             return commands::bug(&root, &project, &tasks()?.at(&work::main_tree(&project)), &ask);
         }
-        Command::List { deferred } => commands::list(&root, &home, &project, &main_tasks()?, deferred)?,
+        Command::List { deferred } => commands::list(&root, &home, &project, &tasks()?, deferred)?,
         Command::Task(op) => commands::task_cmd(&home, &root, &project, *op)?,
         Command::Next(target) => commands::next(&root, &project, &tasks()?, target)?,
         Command::Check { target, json } => {
@@ -803,9 +801,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Retry { issue, checks } => queue::retry(&root, &project, &tasks()?, &issue, checks)?,
         Command::Wait { timeout } => return queue::wait(&Board::open(&root, &project)?, timeout),
         Command::Status { json, all: true, .. } => commands::status_all(&root, json)?,
-        Command::Status { json, sessions: true, .. } => {
-            commands::sessions(&root, &home, &project, &main_tasks()?, json)?
-        }
+        Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &project, &tasks()?, json)?,
         Command::Status { json, .. } => commands::status(&root, &home, project, json)?,
         Command::Log { issue } => commands::log(&root, &project, &tasks()?, issue)?,
         Command::Flaky { clear } => commands::flaky(&root, &project, clear)?,
@@ -815,7 +811,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Digest { since, json } => commands::digest(&root, &project, since, json)?,
         Command::Report { issue } => {
             // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
-            return commands::hand_in(&root, &work::main_folder(&project), &main_tasks()?, &issue);
+            return commands::hand_in(&root, &work::main_folder(&project), &tasks()?, &issue);
         }
         Command::Bench { set, add, model, effort, runs, cap, agree } => {
             return commands::bench(&root, &home, &project, &tasks()?, set, add, model, effort, runs, cap, agree);
@@ -827,14 +823,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Arch { take: Some(n), .. } => commands::arch_take(&root, &project, &tasks()?, n)?,
         Command::Arch { dry_run: true, .. } => println!("{}", words::arch_cost()),
         Command::Arch { .. } => commands::arch(&root, &home, project.clone(), &tasks()?)?,
-        Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), &main_tasks()?, yes)?,
+        Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), &tasks()?, yes)?,
         Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &tasks()?, &issue, &base),
         Command::Drop { issue } => commands::drop_one(&root, &project, &tasks()?, &issue)?,
         Command::Group { json, op } => commands::group_cmd(&tasks()?, json, op)?,
-        Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &main_tasks()?, &issue, dry_run)?,
-        Command::Merge { issues, dry_run } => {
-            commands::merge(&root, &home, &project, &main_tasks()?, &issues, dry_run)?
-        }
+        Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &tasks()?, &issue, dry_run)?,
+        Command::Merge { issues, dry_run } => commands::merge(&root, &home, &project, &tasks()?, &issues, dry_run)?,
         Command::Stop => return queue::stop(&root, &project),
         Command::Setup { json, accept, skills, force, prompt, apply, model, budget } => {
             return commands::setup(&home, project, json, accept, skills, force, prompt, apply, model, budget);

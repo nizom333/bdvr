@@ -250,7 +250,7 @@ pub fn check(project: &Path) -> Report {
             Kind::Movable,
             1.0,
             "задачи в beads; их можно перенести в своё хранилище bdvr".into(),
-            "по желанию: bdvr task import, затем bdvr config set tasks.store own",
+            "по желанию: bdvr task import, затем bdvr config set tasks.store own --project",
         ));
     }
     if beads && !project.join(PRIME).is_file() {

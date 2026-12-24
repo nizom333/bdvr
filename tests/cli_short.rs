@@ -1463,6 +1463,55 @@ fn tasks_move_from_beads_with_everything_they_have() {
     assert_eq!(files, ["backups", "tasks.db"]);
 }
 
+/// Перенос сохраняет связи с удалёнными задачами, и снять такую больше нечем.
+#[test]
+fn a_link_to_a_task_that_is_gone_is_removed() {
+    let s = Stand::new("task_unlink_gone");
+    beads_to_move(&s);
+    let out = s.run(&["task", "import"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    s.file("home/.config/bdvr/config.json", r#"{"tasks":{"store":"own"}}"#);
+    let store = Store::open(&s.root.join("home/.config/bdvr"), &s.root.join("project"), "Анна").unwrap();
+    let links = || {
+        let all = store.list().unwrap();
+        let x = all.into_iter().find(|x| x.id == "shop-c").unwrap();
+        x.dependencies.into_iter().map(|d| d.depends_on_id).collect::<Vec<_>>()
+    };
+    // Опечатка — по-прежнему отказ, а не «ok».
+    let (code, said) = writes(&s, &["link", "shop-c", "shop-gnoe", "--remove"], "");
+    assert_eq!(code, Some(1), "{said}");
+    // Новую связь с пропавшей задачей не завести.
+    assert_eq!(writes(&s, &["link", "shop-b", "shop-gone"], "").0, Some(1));
+    // Короткий ID — как у живых задач.
+    assert_eq!(done(&s, &["link", "c", "gone", "--kind", "discovered-from", "--remove"], ""), "ok");
+    assert_eq!(links(), ["shop-b.1", "shop-b"]);
+}
+
+/// В рабочей копии лежит свой `.beads`, и `bd` из неё поднял бы пустую базу.
+#[test]
+fn beads_are_read_from_the_main_folder_in_a_worktree() {
+    let s = Stand::new("task_worktree");
+    fs::create_dir(s.root.join("project/.beads")).unwrap();
+    s.file("project/.beads/metadata.json", "{}");
+    s.git(&["add", ".beads"]);
+    s.git(&["commit", "-qm", "beads"]);
+    s.git(&["worktree", "add", "-q", ".claude/worktrees/x"]);
+    // Поддельный bd, который сначала записывает, откуда его позвали.
+    let bd = s.root.join("bin/bd");
+    fs::remove_file(&bd).unwrap();
+    let real = script("bd", BD);
+    fs::write(&bd, format!("#!/bin/sh\npwd -P >> \"$STAND/where\"\nexec '{}' \"$@\"\n", real.display())).unwrap();
+    fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+    let main = s.root.join("project").canonicalize().unwrap();
+    let copy = main.join(".claude/worktrees/x");
+    for args in [&["task", "list"][..], &["task", "new", "Новая"], &["next", "--all"], &["check", "--all"]] {
+        let _ = fs::remove_file(s.root.join("where"));
+        let out = s.command(args).current_dir(&copy).output().unwrap();
+        let from = fs::read_to_string(s.root.join("where")).unwrap_or_else(|e| panic!("{args:?}: {e}: {}", text(&out)));
+        assert!(from.lines().all(|dir| Path::new(dir) == main), "{args:?}: bd позван из {from}");
+    }
+}
+
 #[test]
 fn a_move_that_does_not_add_up_leaves_no_store() {
     let s = Stand::new("task_import_differs");

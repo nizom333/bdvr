@@ -130,7 +130,12 @@ pub(crate) fn write(door: &Door, who: &str, forest: &Forest, op: TaskOp) -> Resu
             Ok(words::TASK_OK.to_owned())
         }
         TaskOp::Link { issue, on, kind, remove } => {
-            let (issue, on) = (id(&issue)?, id(&on)?);
+            let issue = id(&issue)?;
+            let on = match id(&on) {
+                // Перенос из beads сохраняет связи с удалёнными задачами: такую снять можно только здесь.
+                Err(unknown) if remove => gone(get(&issue)?, &on).ok_or(unknown)?,
+                found => found?,
+            };
             if remove {
                 door.unlink(&issue, &kind, &on)?
             } else {
@@ -182,6 +187,18 @@ pub(crate) fn write(door: &Door, who: &str, forest: &Forest, op: TaskOp) -> Resu
         | TaskOp::List { .. }
         | TaskOp::Find { .. } => bail!("это не запись"),
     }
+}
+
+/// ID, на который ссылается связь задачи, хотя самой задачи нет; короткий — как у живых.
+fn gone(x: &Issue, on: &str) -> Option<String> {
+    let tail = format!("-{on}");
+    let all: Vec<&str> = x.dependencies.iter().map(|d| d.depends_on_id.as_str()).collect();
+    let mut short = all.iter().filter(|id| id.ends_with(&tail));
+    let only = match (short.next(), short.next()) {
+        (Some(id), None) => Some(id),
+        _ => None,
+    };
+    all.iter().find(|id| **id == on).or(only).map(|id| (*id).to_owned())
 }
 
 /// Незакрытая задача, заведённая такой же командой: повторить команду можно без второй задачи.

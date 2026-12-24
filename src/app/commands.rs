@@ -26,7 +26,7 @@ use bdvr::clean::Clean;
 use bdvr::config;
 use bdvr::digest;
 use bdvr::dolt;
-use bdvr::engine::{Engine, Queue};
+use bdvr::engine::{Engine, Parked, Queue, Why};
 use bdvr::environ;
 use bdvr::finish;
 use bdvr::forest::{self, Forest, Hold, Target};
@@ -812,6 +812,17 @@ pub(crate) struct Said<'a> {
     pub(crate) delayed: Vec<Delay>,
 }
 
+/// Команда, разрешения на которую ждёт каждая отложенная из-за диалога задача.
+fn asks(claude: &Claude, q: &Queue) -> HashMap<String, String> {
+    let asked = |p: &Parked| {
+        let session = p.session.as_deref().filter(|_| p.why == Why::Dialog)?;
+        let mut journal = Journal::default();
+        journal.read(&claude.of(session).account_dir(), &claude.full_id(session)?);
+        Some((p.issue.clone(), words::asking(journal.asking()?)))
+    };
+    q.parked.iter().filter_map(asked).collect()
+}
+
 /// Строка о каждой задаче в работе: сколько идёт, что делается и когда агент писал в журнал.
 pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<String, String>> {
     let now = Timestamp::now();
@@ -1245,7 +1256,7 @@ pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> 
                 println!("{}", words::OUTDATED);
             }
             let claude = queue_claude(&board, home, &project);
-            show_queue(&q, board.running(), &live(&board, &claude, &q)?);
+            show_queue(&q, board.running(), &live(&board, &claude, &q)?, &asks(&claude, &q));
             delayed.iter().for_each(|d| println!("{}", words::delay(d)));
             show_limits(&board)?;
         }

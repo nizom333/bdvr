@@ -1017,6 +1017,12 @@ pub const TURN_OVER: &str = "сессия закончила ход";
 pub const QUEUE_CHECKS: &str = "очередь проверяет работу";
 pub const SESSION_STARTS: &str = "сессия запускается";
 pub const ASKS_PERMISSION: &str = "откройте сессию: она просит разрешения";
+
+/// Чего сессия ждёт разрешения, одной строкой и без управляющих символов терминала.
+pub fn asking((tool, what): (&str, &str)) -> String {
+    let call = if what.is_empty() { tool.to_owned() } else { format!("{tool}: {what}") };
+    format!("хочет выполнить — {}", line(&call).chars().filter(|c| !c.is_control()).collect::<String>())
+}
 pub const HALTED_BY_YOU: &str = "вы остановили агента: продолжите или уберите задачу";
 /// Эти три подходят и одной задаче, и заголовку раздела, где таких несколько.
 pub const WORKS_ELSEWHERE: &str = "не из этой очереди";

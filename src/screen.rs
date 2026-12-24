@@ -1448,6 +1448,15 @@ fn card(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
         }
         out.extend(wrap(&facts, width.saturating_sub(2)).into_iter().map(|l| Line::from(format!("  {l}")).dim()));
     }
+    // Команда читается из журнала при показе: на доске ей не место, в ней может быть ключ.
+    let dialog = match parked {
+        Some(why) => *why == Why::Dialog,
+        None => group == Group::Waits && agent.is_some_and(|a| a.state() == State::Waiting),
+    };
+    if let Some(call) = shot.journal(id).filter(|_| dialog).and_then(Journal::asking) {
+        let said = wrap(&words::asking(call), width.saturating_sub(2));
+        out.extend(said.into_iter().map(|l| Line::from(format!("  {l}")).fg(WARN)));
+    }
     if let Some(is) = shot.issue(id) {
         let mut more = labels(is);
         more.extend(shot.checks.get(id).filter(|n| **n > 0).map(|n| format!("приёмочных проверок: {n}")));

@@ -204,9 +204,13 @@ pub(crate) fn reviews<'a>(board: &Board, runs: impl IntoIterator<Item = &'a Run>
     Ok(all)
 }
 
-pub(crate) fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String>) {
+/// `asks` — чего ждут разрешения отложенные: только для `status`, вывод `run` остаётся в журнале.
+pub(crate) fn show_queue(q: &Queue, running: bool, live: &HashMap<String, String>, asks: &HashMap<String, String>) {
     for p in &q.parked {
         println!("{}: {}", p.issue, plain(&words::parked(p)));
+        if let Some(asked) = asks.get(&p.issue) {
+            println!("  {asked}");
+        }
     }
     for j in &q.jobs {
         let state = if j.stopped { "остановлена" } else { "в работе" };

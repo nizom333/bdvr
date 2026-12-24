@@ -189,6 +189,8 @@ struct Open {
     step: usize,
     tool: String,
     what: String,
+    /// Команда или путь как есть: в ней может быть ключ, поэтому только для показа человеку.
+    exact: String,
     purpose: Purpose,
 }
 
@@ -438,6 +440,14 @@ impl Journal {
         self.open.values().any(|call| self.told.is_none_or(|told| call.at >= told))
     }
 
+    /// Инструмент и команда или путь последнего вызова без ответа в этом ходу: о нём и спрашивают
+    /// разрешения.
+    pub fn asking(&self) -> Option<(&str, &str)> {
+        let now = |call: &&Open| self.told.is_none_or(|told| call.at >= told);
+        let last = self.open.values().filter(now).max_by_key(|call| call.call)?;
+        Some((&last.tool, &last.exact))
+    }
+
     /// Когда писали в последний раз она или её субагенты.
     pub fn active(&self) -> Option<Timestamp> {
         self.active
@@ -499,7 +509,9 @@ impl Journal {
         } else {
             study::purpose(tool, part["input"]["command"].as_str().unwrap_or_default())
         };
-        let open = Open { at, call: self.calls.len() - 1, step, tool: tool.to_owned(), what, purpose };
+        let exact = ["command", "file_path", "notebook_path", "path"].iter().find_map(|k| part["input"][k].as_str());
+        let exact = exact.unwrap_or_default().to_owned();
+        let open = Open { at, call: self.calls.len() - 1, step, tool: tool.to_owned(), what, exact, purpose };
         self.open.insert(part["id"].as_str().unwrap_or_default().to_owned(), open);
     }
 

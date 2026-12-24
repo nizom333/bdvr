@@ -1178,3 +1178,43 @@ fn arch_names_its_price_keeps_items_and_makes_an_epic_only_when_asked() {
     assert!(again.contains("1. Склад") && !again.contains("Корзина"), "{again}");
     assert!(fs::read_to_string(s.root.join("arch-prompt")).unwrap().contains("- Корзина: cart.rs + pay.rs"));
 }
+
+#[test]
+fn status_shows_the_command_a_dialog_asks_about() {
+    let s = Stand::new("asks");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::now());
+    let parked = |issue: &str, session: &str| Parked {
+        issue: issue.into(),
+        session: Some(session.into()),
+        since: Timestamp::now(),
+        why: Why::Dialog,
+        words: Words::GoOn,
+    };
+    queue.parked = vec![parked("shop-1", "aaaa1111"), parked("shop-2", "bbbb2222")];
+    board.save(&queue).unwrap();
+    let journals = s.root.join("home/.claude/projects/p");
+    fs::create_dir_all(&journals).unwrap();
+    let call = serde_json::json!({"type": "assistant", "timestamp": Timestamp::now(), "message": {"content": [
+        {"type": "tool_use", "id": "c1", "name": "Bash",
+         "input": {"command": "cargo publish \\\n  --token s3cret\u{1b}[31m", "description": "Выпуск"}}]}});
+    fs::write(journals.join("aaaa1111-full.jsonl"), format!("{call}\n")).unwrap();
+
+    let out = s.run(&["status"]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    // У второй задачи журнала нет: текст прежний.
+    assert!(
+        said.starts_with(
+            "shop-1: просит разрешения. Ответить: claude attach aaaa1111\n  \
+             хочет выполнить — Bash: cargo publish \\ --token s3cret[31m\n\
+             shop-2: просит разрешения. Ответить: claude attach bbbb2222\n"
+        ),
+        "{said}"
+    );
+    let held = |path: PathBuf| String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).contains("s3cret");
+    for file in fs::read_dir(board.dir()).unwrap() {
+        assert!(!held(file.unwrap().path()), "команда на доску не пишется");
+    }
+}

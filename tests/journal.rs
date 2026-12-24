@@ -771,3 +771,24 @@ fn a_command_without_an_answer_or_in_the_background_is_running() {
     let started = json!({"type": "user", "timestamp": "2026-12-20T00:00:05Z", "toolUseResult": {"backgroundTaskId": "b1"}, "message": {"content": []}});
     assert!(read(started.to_string()));
 }
+
+#[test]
+fn asks_about_the_last_call_without_an_answer_of_this_turn() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "p");
+    let mut j = Journal::default();
+    let call = |sec, id: &str, name: &str, input: Value| {
+        says(sec, id, &json!({"type": "tool_use", "id": id, "name": name, "input": input}), 1)
+    };
+    add(&path, &call(1, "c1", "Edit", json!({"file_path": "/repo/src/a.rs"})));
+    add(&path, &call(2, "c2", "WebSearch", json!({"query": "rust"})));
+    j.read(dir.path(), ID);
+    assert_eq!(j.asking(), Some(("WebSearch", "")));
+    add(&path, &result(3, "c2", false));
+    j.read(dir.path(), ID);
+    assert_eq!(j.asking(), Some(("Edit", "/repo/src/a.rs")));
+    let told = json!({"type": "user", "timestamp": "2026-12-20T00:00:04Z", "message": {"content": "дальше"}});
+    add(&path, &format!("{told}\n"));
+    j.read(dir.path(), ID);
+    assert_eq!(j.asking(), None, "вызов прошлого хода ответа не дождётся");
+}

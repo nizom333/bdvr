@@ -322,7 +322,7 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
             return Err(e);
         }
     };
-    show_queue(engine.queue(), true, &HashMap::new());
+    show_queue(engine.queue(), true, &HashMap::new(), &HashMap::new());
     Ok(match outcome {
         Outcome::Finished => {
             world.say(None, words::ALL_DONE);

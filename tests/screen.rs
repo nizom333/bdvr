@@ -171,6 +171,33 @@ fn a_task_that_needs_a_person_says_in_its_card_how_to_decide_it() {
     assert!(card(&shot, "a").contains("Просит разрешения → o открыть сессию"), "{}", card(&shot, "a"));
 }
 
+#[test]
+fn the_card_of_a_task_waiting_for_permission_shows_the_call() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    let calls = |id: &str, name: &str, input: serde_json::Value| {
+        let message = json!({"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]});
+        json!({"type": "assistant", "timestamp": t(1), "message": message}).to_string() + "\n"
+    };
+    let long = format!("git push\n\torigin {}", "x".repeat(300));
+    let lines = calls("c1", "Read", json!({"file_path": "/a"})) + &calls("c2", "Bash", json!({"command": long}));
+    std::fs::write(at.join("full.jsonl"), lines).unwrap();
+    let mut journal = Journal::default();
+    journal.read(dir.path(), "full");
+    let mut shot = shot();
+    shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Dialog)];
+    shot.journals.insert("sb".into(), journal.clone());
+    let seen = card(&shot, "b");
+    assert!(seen.contains("хочет выполнить — Bash: git push origin") && seen.contains("xxx…"), "{seen}");
+    // Пока очередь не отложила задачу, карточка уже говорит, что сессия просит разрешения.
+    (shot.agents[0].state, shot.agents[0].waiting_for) = ("blocked".into(), "permission".into());
+    shot.journals.insert("sa".into(), journal);
+    assert!(card(&shot, "a").contains("хочет выполнить — Bash: git push"), "{}", card(&shot, "a"));
+    shot.journals.clear();
+    assert!(!card(&shot, "b").contains("хочет выполнить"), "{}", card(&shot, "b"));
+}
+
 /// Длинные названия, этапы и причины: то, из-за чего строке не хватает места.
 fn long_names() -> Shot {
     let long = "Переписать расчёт доставки для заказов из нескольких складов сразу";

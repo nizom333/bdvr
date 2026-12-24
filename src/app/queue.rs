@@ -1223,7 +1223,7 @@ impl Real {
             }
             // У ревью свой счёт кругов.
             Whole::Defects { findings, last: false } => {
-                let (title, text) = words::defects(&findings);
+                let (title, text) = words::defects(&findings, &ending.earlier(&findings));
                 return self.open_task(&title, &text);
             }
             Whole::Conflict { base, files } => words::conflict(&base, &files),

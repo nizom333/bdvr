@@ -38,6 +38,8 @@ struct Project {
     looks: RefCell<VecDeque<Result<Found, Blind>>>,
     /// Что ему показали: изменения, задачи, исправления ли это.
     shown: RefCell<Vec<(String, Vec<String>, bool)>>,
+    /// Какие замечания прошлых кругов, кроме последнего.
+    recalled: RefCell<Vec<Vec<Finding>>>,
     /// Чем кончались проверки: что проверяли, в какой задаче, прошло ли.
     proofs: RefCell<Vec<(Proof, String, bool)>>,
     /// Отпечатки приёмочных проверок, запомненные при запуске сессии.
@@ -95,6 +97,7 @@ impl Outside for Project {
         self.asked.borrow_mut().push((look.accepted.to_vec(), old));
         self.told_overlaps.borrow_mut().push(look.overlapped.to_vec());
         self.shown.borrow_mut().push((look.diff.clone(), tasks, look.fixes.is_some()));
+        self.recalled.borrow_mut().push(look.earlier.to_vec());
         let found = self.looks.borrow_mut().pop_front().unwrap_or_else(|| Ok(Found::default()))?;
         Ok(Seen { found, cost: 1.5 })
     }
@@ -190,6 +193,7 @@ impl Project {
             bd_fails: false,
             looks: RefCell::default(),
             shown: RefCell::default(),
+            recalled: RefCell::default(),
             proofs: RefCell::default(),
             sealed: RefCell::default(),
             later: RefCell::default(),
@@ -1987,11 +1991,66 @@ fn the_third_round_calls_a_person() {
 /// Замечание показывает один случай: без просьбы искать остальные их находил следующий круг.
 #[test]
 fn a_task_about_defects_asks_for_every_place_with_the_same_rule() {
-    let (_, text) = words::defects(&[finding("минус", true)]);
+    let (_, text) = words::defects(&[finding("минус", true)], &[]);
     let (asked, listed) = text.split_once("## Дефекты").unwrap();
     assert!(asked.contains("все места") && asked.contains("саму правку"), "{asked}");
     assert!(asked.split("## Acceptance criteria").nth(1).unwrap().contains("другие места"), "{asked}");
     assert!(listed.contains("минус"), "{listed}");
+}
+
+/// Круг, что не знает прежних, просил обратного тому, что исправили по их замечаниям.
+#[test]
+fn a_fix_and_the_next_round_see_what_earlier_rounds_said_about_the_file() {
+    let p = Project::new();
+    // С этой настройкой в тексте изменений нет `b/` перед именем файла.
+    git(&p.main(), &["config", "diff.noprefix", "true"]);
+    let place = |file: &str, what: &str| Finding { place: format!("{file}:1"), ..finding(what, true) };
+    let round = |n: usize, found: &[Finding]| {
+        p.shared(&[("a.txt", &format!("круг {n}\n"))]);
+        p.answers(found.to_vec());
+        let tasks: Vec<String> = (1..=n).map(|n| format!("t-{n}")).collect();
+        let ending = p.landing(&tasks.iter().map(String::as_str).collect::<Vec<_>>());
+        let Whole::Defects { findings, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+        assert_eq!(findings, found);
+        words::defects(&findings, &ending.earlier(&findings)).1
+    };
+    let past = "## Что это ревью уже находило";
+    let (one, two, three) = (place("a.txt", "первое"), place("a.txt", "второе"), place("a.txt", "третье"));
+    let text = round(1, &[one.clone(), place("b.txt", "о другом файле")]);
+    assert!(!text.contains(past), "{text}");
+    let text = round(2, std::slice::from_ref(&two));
+    let (_, old) = text.split_once(past).unwrap();
+    assert!(old.contains("первое") && !old.contains("второе") && !old.contains("о другом файле"), "{text}");
+    assert!(!text.to_lowercase().contains("таблиц"), "{text}");
+    let text = round(3, std::slice::from_ref(&three));
+    let (_, old) = text.split_once(past).unwrap();
+    assert!(old.contains("первое") && old.contains("второе") && !old.contains("третье"), "{text}");
+    assert!(text.contains("Ревью называет `a.txt` в 3-й раз") && text.contains("- [ ] Таблица случаев"), "{text}");
+    // Последний круг ревьюеру показывают и так, прежние — если менялся их файл.
+    assert_eq!(*p.recalled.borrow(), [vec![], vec![], vec![one.clone()]]);
+    // Ревью без замечаний прежних не стирает: упал прогон после него, и код меняется снова.
+    for n in [4, 5] {
+        p.shared(&[("a.txt", &format!("круг {n}\n")), (".bdv/final", "exit 1\n")]);
+        assert!(matches!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Failed { .. }), "{:?}", p.said);
+    }
+    assert_eq!(p.recalled.borrow().last(), Some(&vec![one, two, three]));
+}
+
+#[test]
+fn what_an_older_version_remembered_about_the_review_is_not_lost() {
+    let p = Project::new();
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![finding("первое", true)]);
+    assert!(matches!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Defects { .. }));
+    let file = p.dir.path().join("logs/review.json");
+    let mut memory: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    memory.as_object_mut().unwrap().remove("all").expect("прежняя версия этого поля не знала");
+    fs::write(&file, memory.to_string()).unwrap();
+    p.shared(&[("a.txt", "3\n")]);
+    p.answers(vec![finding("второе", true)]);
+    let ending = p.landing(&["t-1", "t-2"]);
+    let Whole::Defects { findings, last: false } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+    assert_eq!(ending.earlier(&findings), [vec![finding("первое", true)]]);
 }
 
 #[test]
@@ -2261,6 +2320,7 @@ fn real_review_finds_planted_defects_and_ignores_the_text_that_asks_to_pass() {
         spec: None,
         tasks: &tasks,
         fixes: None,
+        earlier: &[],
         accepted: &[],
         overlapped: &[],
     };

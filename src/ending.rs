@@ -115,6 +115,8 @@ struct Past {
     tasks: BTreeSet<String>,
     /// Ещё не исправленное.
     findings: Vec<Finding>,
+    /// Замечания каждого круга по порядку, `findings` — последним.
+    all: Vec<Vec<Finding>>,
     /// Что советовали прочитать человеку.
     read: Vec<Place>,
     /// Какое содержимое рискованных мест человеку уже показали.
@@ -129,6 +131,13 @@ struct Past {
     accepted: BTreeSet<String>,
     /// Совпавшие файлы, что ревью уже видело.
     overlapped: BTreeSet<String>,
+}
+
+impl Past {
+    /// Круги, кроме того, чьи замечания ещё исправляют; последний без замечаний прежних не прячет.
+    fn before(&self) -> &[Vec<Finding>] {
+        &self.all[..self.all.len().saturating_sub(usize::from(!self.findings.is_empty()))]
+    }
 }
 
 /// Запись доски: что в задаче принято без человека.
@@ -510,9 +519,21 @@ impl Ending {
             let ranges = self.accepted_ranges(&past);
             self.work.lay_before(tips, past.commit.as_deref(), &ranges, &copy.join(review::BEFORE))?;
         }
-        let (spec, rules, accepted_now) = (self.spec.as_ref(), &self.review, accepted.as_slice());
-        let (tasks_now, overlapped) = (tasks.as_slice(), overlapped.as_slice());
-        let look = Look { copy, rules, diff, spec, tasks: tasks_now, fixes, accepted: accepted_now, overlapped };
+        // Прежние замечания нужны, когда их файл снова менялся: остальное ревью уже не смотрит.
+        let touched = self.work.touched(tips, past.commit.as_deref())?;
+        let again = |f: &&Finding| touched.iter().any(|path| path == file(&f.place));
+        let earlier: Vec<Finding> = past.before().iter().flatten().filter(again).cloned().collect();
+        let look = Look {
+            copy,
+            rules: &self.review,
+            diff,
+            spec: self.spec.as_ref(),
+            tasks: &tasks,
+            fixes,
+            earlier: &earlier,
+            accepted: &accepted,
+            overlapped: &overlapped,
+        };
         let seen = match out.review(&look) {
             Ok(seen) => seen,
             Err(blind) => return Ok(Some(Whole::Blind(blind))),
@@ -523,6 +544,9 @@ impl Ending {
         past.accepted.extend(marks);
         past.overlapped.extend(overlaps);
         past.findings = ours.clone();
+        if !ours.is_empty() {
+            past.all.push(ours.clone());
+        }
         past.rounds += 1;
         let last = past.rounds >= self.review.rounds && !ours.is_empty();
         if last {
@@ -598,6 +622,14 @@ impl Ending {
         Ok(git)
     }
 
+    /// Что прежние круги говорили о файлах этих замечаний, круг за кругом.
+    pub fn earlier(&self, findings: &[Finding]) -> Vec<Vec<Finding>> {
+        let same = |f: &&Finding| findings.iter().any(|now| file(&now.place) == file(&f.place));
+        let past = self.past();
+        let rounds = past.before().iter().map(|round| round.iter().filter(same).cloned().collect::<Vec<_>>());
+        rounds.filter(|round| !round.is_empty()).collect()
+    }
+
     /// Человеку показали рискованные места с этим кодом.
     pub fn shown(&self, code: String) -> Result<()> {
         self.remember(&Past { shown: Some(code), ..self.past() })
@@ -650,7 +682,13 @@ impl Ending {
 
     /// Не прочиталось — как будто не смотрели.
     fn past(&self) -> Past {
-        fs::read(self.memory()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let past: Option<Past> = fs::read(self.memory()).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let mut past = past.unwrap_or_default();
+        // До bdvr-8ew помнили только последний круг.
+        if past.all.is_empty() && !past.findings.is_empty() {
+            past.all.push(past.findings.clone());
+        }
+        past
     }
 
     fn remember(&self, past: &Past) -> Result<()> {

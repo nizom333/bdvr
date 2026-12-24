@@ -140,6 +140,8 @@ pub struct Look<'a> {
     pub tasks: &'a [&'a Issue],
     /// `Some` — всё остальное уже видели, в `diff` только исправления; здесь — что тогда нашли.
     pub fixes: Option<&'a [Finding]>,
+    /// Что о тех же файлах нашли круги до того.
+    pub earlier: &'a [Finding],
     /// Что очередь приняла без человека: проверить, не потеряно ли покрытие.
     pub accepted: &'a [String],
     /// Какие файлы меняли две задачи, а слитое проверяли только тесты.
@@ -169,6 +171,11 @@ pub struct Seen {
 
 const FIXES: &str = "The rest of this work was reviewed before. The diff shows only what was changed since then, and the tasks are the ones that changed it. Report the earlier defects that are still there, unless a `DECISION:` in a task gives a sound reason, and the defects these changes brought in. Do not search the rest again.";
 
+/// Замер 22–24.12.2026: 13 кругов с дефектами из 16 после первого — о файле, который это ревью уже
+/// называло, а два круга подряд потребовали обратного друг другу. Доводов `DECISION:` прежних задач
+/// в этом круге нет, поэтому неисправленное здесь — не повод назвать его снова.
+const EARLIER: &str = "Rounds before that found the defects below in the same files. Each was fixed or turned down with a reason, so report one again only if these changes brought it back. If your own finding asks to undo one of them, say so in `what` and name the behaviour that satisfies both. When it is one more case of the rule these findings are about, go through the other cases of that rule and list every wrong one in the same finding: each case you leave out costs another round.";
+
 /// Почему ревью не состоялось.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Blind {
@@ -193,6 +200,10 @@ pub fn prompt(look: &Look, said: impl Fn(&Issue) -> Vec<String>, mark: &str) -> 
     if let Some(found) = look.fixes {
         let found: Vec<_> = found.iter().map(|f| format!("- {}", f.text())).collect();
         out += &format!("\n\n{FIXES}\n\n<found-{mark}>\n{}\n</found-{mark}>", found.join("\n"));
+    }
+    if !look.earlier.is_empty() {
+        let found: Vec<_> = look.earlier.iter().map(|f| format!("- {}", f.text())).collect();
+        out += &format!("\n\n{EARLIER}\n\n<earlier-{mark}>\n{}\n</earlier-{mark}>", found.join("\n"));
     }
     if !look.accepted.is_empty() {
         let lines: Vec<_> = look.accepted.iter().map(|line| format!("- {line}")).collect();
@@ -256,6 +267,7 @@ mod tests {
             spec: Some(&spec),
             tasks: &tasks,
             fixes: None,
+            earlier: &[],
             accepted: &[],
             overlapped: &[],
         };
@@ -269,15 +281,17 @@ mod tests {
         ] {
             assert!(text.contains(part), "нет {part}: {text}");
         }
-        assert!(!text.contains("reviewed before") && !text.contains("<overlapped-"));
+        assert!(!text.contains("reviewed before") && !text.contains("<overlapped-") && !text.contains("<earlier-"));
         let lines = ["a-1: src/a.rs".to_owned()];
         let text = prompt(&Look { overlapped: &lines, ..look.clone() }, said, "x7");
         assert!(text.contains("<overlapped-x7>\n- a-1: src/a.rs\n</overlapped-x7>"), "{text}");
         let found =
             json!({"findings": [{"place": "a:1", "what": "минус", "example": "−1 → 0", "ours": true}], "read": []});
         let found = parse(found).unwrap().findings;
-        let text = prompt(&Look { fixes: Some(&found), ..look }, said, "x7");
-        assert!(text.contains("<found-x7>\n- a:1: минус\n  −1 → 0\n</found-x7>"), "{text}");
+        let text = prompt(&Look { fixes: Some(&found), earlier: &found, ..look }, said, "x7");
+        for block in ["found", "earlier"] {
+            assert!(text.contains(&format!("<{block}-x7>\n- a:1: минус\n  −1 → 0\n</{block}-x7>")), "{text}");
+        }
         assert!(parse(json!({"findings": [{"what": "x"}], "read": []})).is_err());
     }
 }

@@ -1772,6 +1772,7 @@ fn handed(secs: i64, status: Handed) -> Report {
         not_verified: vec![],
         noticed: vec![],
         question: String::new(),
+        options: vec![],
     }
 }
 

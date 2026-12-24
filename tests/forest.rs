@@ -292,3 +292,20 @@ fn a_task_with_subtasks_the_queue_takes_itself_is_judged_as_a_task() {
         assert_eq!(found("in_progress", "open", ""), ["e.1 Held(Working) <- e.2"], "{target:?}");
     }
 }
+
+#[test]
+fn a_task_with_subtasks_inside_a_nested_epic_is_found_as_work() {
+    let nested = |status: &str, labels: Value| {
+        forest(json!([
+            issue("e", "open", 1, json!({"issue_type": "epic"})),
+            issue("s", "open", 2, json!({"issue_type": "epic", "parent": "e"})),
+            issue("s.1", status, 3, json!({"parent": "s", "labels": labels})),
+            issue("s.1.1", "closed", 4, json!({"parent": "s.1"})),
+            issue("e.2", "open", 5, json!({"parent": "e", "dependencies": blocks("e.2", &["s"])})),
+        ]))
+    };
+    let e = Target::Epic("e".into());
+    // Очередь берёт s.1 сама, поэтому ждущая s не «застряла, всё закрыто»: сделать надо s.1.
+    assert_eq!(stuck(&nested("open", json!([])), &e, &[]), [""; 0]);
+    assert_eq!(stuck(&nested("open", json!(["ready-for-human"])), &e, &[]), ["s.1 Held(Human) <- e.2"]);
+}

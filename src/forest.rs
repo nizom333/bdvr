@@ -316,9 +316,9 @@ impl Forest {
                 // Эпик и задачу с подзадачами вне запуска очередь не берёт: они закроются тем, что
                 // внутри. Входящие в запуск она берёт сама.
                 let container = !member && i.is_some_and(|&i| !self.is_work(i));
-                let why = self.why_stuck(b, outside, container, handed);
+                let why = self.why_stuck(b, outside, container, &members, handed);
                 if container && why.is_none() {
-                    next.extend(self.open_in(b).into_iter().filter(|id| self.is_task(id)));
+                    next.extend(self.open_queued_in(b, &members));
                 } else if why.is_some() || !handed(b) {
                     next.extend(self.waits_for(b));
                 }
@@ -347,14 +347,28 @@ impl Forest {
         seen
     }
 
-    fn why_stuck(&self, id: &str, outside: bool, container: bool, handed: &dyn Fn(&str) -> bool) -> Option<Why> {
+    /// Открытое внутри `top`, что очередь берёт сама: задача без подзадач или входящая в набор
+    /// (задача с подзадачами там тоже).
+    fn open_queued_in(&self, top: &str, members: &HashSet<usize>) -> Vec<&str> {
+        let queued = |id: &&str| self.is_task(id) || self.index.get(*id).is_some_and(|i| members.contains(i));
+        self.open_in(top).into_iter().filter(queued).collect()
+    }
+
+    fn why_stuck(
+        &self,
+        id: &str,
+        outside: bool,
+        container: bool,
+        members: &HashSet<usize>,
+        handed: &dyn Fn(&str) -> bool,
+    ) -> Option<Why> {
         let Some(&i) = self.index.get(id) else { return Some(Why::Missing) };
         let x = &self.issues[i];
         if x.held() || self.deferred(i) {
             return self.hold(id).map(Why::Held);
         }
         if container {
-            let empty = !self.open_in(id).into_iter().any(|id| self.is_task(id));
+            let empty = self.open_queued_in(id, members).is_empty();
             return empty.then_some(Why::Held(Hold::Container));
         }
         let hold = if x.labels.iter().any(|l| l == crate::model::HUMAN_LABEL) {

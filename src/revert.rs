@@ -29,6 +29,11 @@ pub fn note(issue: &str) -> String {
     format!("spans {issue}")
 }
 
+/// Запись доски: слияние, которое очередь начала последним, — на случай, если её убьют раньше, чем она запишет само слияние.
+pub fn going(issue: &str) -> String {
+    format!("going {issue}")
+}
+
 /// Чем кончился откат. Ветка сдвинута, только если `Done`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Undo {

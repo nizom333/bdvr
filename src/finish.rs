@@ -253,6 +253,13 @@ pub trait Outside {
     fn heeded_person(&self, loaded: &Stamp);
     /// Очередь влила это в общую ветку.
     fn forwarded(&self, range: Range);
+    /// Проверки прошли, и сейчас общая ветка сдвинется на эту работу. Очередь могут убить раньше, чем она запишет слияние, и
+    /// повтор узнает своё только отсюда: журнал самой ветки может переписать и агент.
+    fn forwarding(&self, _range: &Range) {}
+    /// Слияние с этим концом, которое очередь начала, а записать не успела.
+    fn unrecorded(&self, _to: &str) -> Option<Range> {
+        None
+    }
     /// Всё, что она влила раньше, от старого к новому.
     fn ranges(&self) -> Vec<Range>;
     /// Работа целиком влита в основную ветку `base`. Прошла ли она там полный прогон, говорит `fit`: влить мог и сервер.
@@ -479,20 +486,23 @@ impl Finish {
             if !overlap.is_empty() {
                 out.overlapped(&overlap, &format!("{}..{}", tips.into, tips.task))?;
             }
-            let before = tips.into.clone();
+            let range = (tips.into.clone(), tips.task.clone());
             let seen = RefCell::new(None);
             // Ещё раз — перед самой командой: настройки мог сменить и кто-то со стороны.
             let sure = || self.untouched(out).map(|now| *seen.borrow_mut() = now);
             out.merging(true);
+            let moves = range.0 != range.1;
+            if moves {
+                out.forwarding(&range);
+            }
             if work.forward(&tips, &sure)? {
-                if before != tips.task {
-                    out.forwarded((before.clone(), tips.task.clone()));
-                    out.say(&format!("влита в {}: {}..{}", work.into, &before[..8], &tips.task[..8]));
-                } else if !out.ranges().iter().any(|(_, to)| *to == tips.task)
-                    && let Ok(Some(range)) = work.moved_to(&tips.task)
-                {
-                    // Повтор после обрыва: общая ветка уже на работе, а записать это прошлый раз не успел.
-                    out.forwarded(range);
+                // Общая ветка уже стояла на этой работе — это может быть повтор после обрыва.
+                let landed = if moves { Some(range.clone()) } else { out.unrecorded(&tips.task) };
+                if let Some(landed) = landed {
+                    out.forwarded(landed);
+                }
+                if moves {
+                    out.say(&format!("влита в {}: {}..{}", work.into, &range.0[..8], &range.1[..8]));
                 }
                 if let Some(seen) = seen.take() {
                     absorb(work, seen, &out.ranges(), out);

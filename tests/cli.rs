@@ -2184,12 +2184,16 @@ fn resume_leads_the_queue_itself_when_the_running_one_was_just_ending() {
     // Очередь, которая прочла поручения в последний раз, но замок ещё держит.
     let project = s.root.join("project").canonicalize().unwrap();
     let lock = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap().lock().unwrap();
+    // Замок уже у новой, а настройки она читает дольше обычного: пауза, которую просят в этот миг, — к ней.
+    let slow =
+        "#!/bin/sh\ncase \"$*\" in *symbolic-ref*) sleep 1;; esac\nPATH=${PATH#*:}; export PATH\nexec git \"$@\"\n";
+    symlink(script("git", slow), s.root.join("bin/git")).unwrap();
     let late = s.command(&["resume"]).stdout(Stdio::piped()).spawn().unwrap();
     s.until(&["log"], "сессия sshop-1 запущена");
     thread::sleep(Duration::from_millis(500));
     drop(lock);
     s.until(&["pause"], "новых задач очередь не возьмёт");
-    let said = text(&late.wait_with_output().unwrap());
+    let (_, said) = ends(late);
     assert!(!said.contains("передано очереди"), "передавать было некому: {said}");
 }
 

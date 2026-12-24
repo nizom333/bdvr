@@ -88,25 +88,34 @@ pub(crate) fn forwarded_note(into: &str) -> String {
 /// записать не вышло.
 fn record_landing(board: &Board, into: &str, issue: Option<&str>, range: Range) -> Vec<String> {
     let mut left = Vec::new();
+    let key = forwarded_note(into);
+    let mut ranges: Vec<Range> = board.note(&key).ok().flatten().unwrap_or_default();
+    ranges.push(range.clone());
+    // Не записалось — очередь лишний раз спросит о хуках из этого слияния.
+    if let Err(e) = board.put(&key, &ranges) {
+        left.push(format!("влитое не записано: {e:#}"));
+    }
+    // Последней: по ней `unrecorded` видит, что записано всё.
     if let Some(issue) = issue {
         let key = revert::note(issue);
         let spans = board.note::<Vec<Span>>(&key).map(Option::unwrap_or_default);
         let saved = spans.and_then(|mut spans| {
-            spans.push(Span { from: range.0.clone(), to: range.1.clone(), undone: None });
+            spans.push(Span { from: range.0, to: range.1, undone: None });
             board.put(&key, &spans)
         });
         if let Err(e) = saved {
             left.push(format!("границы её работы не записаны, bdvr revert её не откатит: {e:#}"));
         }
     }
-    let key = forwarded_note(into);
-    let mut ranges: Vec<Range> = board.note(&key).ok().flatten().unwrap_or_default();
-    ranges.push(range);
-    // Не записалось — очередь лишний раз спросит о хуках из этого слияния.
-    if let Err(e) = board.put(&key, &ranges) {
-        left.push(format!("влитое не записано: {e:#}"));
-    }
     left
+}
+
+/// Слияние с концом `to`, которое очередь начала и не успела записать. Чужой сдвиг общей ветки своим не считается: по
+/// записанному очередь решает, о каких хуках не спрашивать.
+fn unrecorded(board: &Board, issue: &str, to: &str) -> Result<Option<Range>> {
+    let spans: Vec<Span> = board.note(&revert::note(issue))?.unwrap_or_default();
+    let going: Option<Range> = board.note(&revert::going(issue))?;
+    Ok(going.filter(|(_, end)| end == to && !spans.iter().any(|span| span.to == to)))
 }
 
 /// Запись доски: сколько раз подряд целое не прошло прогон или не слилось.
@@ -780,6 +789,20 @@ impl Outside for Hands {
         record_landing(&board, &self.into, self.issue.as_deref(), range).iter().for_each(|text| self.say(text));
     }
 
+    fn forwarding(&self, range: &Range) {
+        let Some(issue) = &self.issue else { return };
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        // Без записи потерялись бы только границы слияния, оборванного прямо сейчас: задачу это не держит.
+        if let Err(e) = board.put(&revert::going(issue), range) {
+            self.say(&format!("начатое слияние не записано: {e:#}"));
+        }
+    }
+
+    fn unrecorded(&self, to: &str) -> Option<Range> {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        unrecorded(&board, self.issue.as_deref()?, to).ok().flatten()
+    }
+
     fn landed(&self, base: &str, range: Range) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let one = digest::Landed { at: Timestamp::now(), name: self.name.clone(), base: base.to_owned(), range };
@@ -1298,10 +1321,7 @@ impl Real {
     /// Дописывает слияние задачи, если очередь убили раньше, чем она его записала.
     fn recorded(&mut self, work: &Work, issue: &str) -> Result<()> {
         let tip = work.commit(&rules::task_branch(issue))?;
-        let spans: Vec<Span> = self.board.note(&revert::note(issue))?.unwrap_or_default();
-        if !spans.iter().any(|span| span.to == tip)
-            && let Some(range) = work.moved_to(&tip)?
-        {
+        if let Some(range) = unrecorded(&self.board, issue, &tip)? {
             let left = record_landing(&self.board, &work.into, Some(issue), range);
             left.iter().for_each(|text| self.say(Some(issue), text));
         }
@@ -2514,6 +2534,10 @@ pub(crate) fn resume(
             return Ok(ExitCode::SUCCESS);
         }
     }
+    // Пауза, которую просили до остановки, уже не нужна. Прочесть её нужно до замка: взявшая его очередь видна как идущая,
+    // и просьбы с этой минуты — к ней.
+    let mut old = board.demands()?;
+    old.retain(|(_, demand)| matches!(demand, Demand::Pause | Demand::Stop));
     let lock = board.lock()?;
     board.remember_program(&std::env::current_exe()?)?;
     let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
@@ -2529,9 +2553,8 @@ pub(crate) fn resume(
         drop(lock);
         return in_background(project, &board);
     }
-    // Пауза, которую просили до остановки, уже не нужна.
-    for (id, _) in board.demands()?.iter().filter(|(_, d)| matches!(d, Demand::Pause | Demand::Stop)) {
-        board.settle(*id)?;
+    for (id, _) in old {
+        board.settle(id)?;
     }
     let adopted = adopt(project, &how, &queue.target)?;
     let mut world = Real::new(project, home, board, &how, &queue.target)?;

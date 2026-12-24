@@ -53,6 +53,10 @@ struct Project {
     git_sealed: RefCell<Option<accept::Prints>>,
     person: RefCell<Option<Personal>>,
     ranges: RefCell<Vec<(String, String)>>,
+    /// Слияние, которое очередь начала последним.
+    going: RefCell<Option<(String, String)>>,
+    /// Очередь убили между слиянием и записью о нём.
+    killed: Cell<bool>,
     flaky: RefCell<Vec<String>>,
     sealed: RefCell<Option<Prints>>,
     /// Отпечатки проверок, отложенных до конца эпика.
@@ -166,7 +170,18 @@ impl Outside for Project {
         self.fit.borrow_mut().push(commit.to_owned());
     }
     fn forwarded(&self, range: (String, String)) {
-        self.ranges.borrow_mut().push(range);
+        if !self.killed.take() {
+            self.ranges.borrow_mut().push(range);
+        }
+    }
+
+    fn forwarding(&self, range: &(String, String)) {
+        *self.going.borrow_mut() = Some(range.clone());
+    }
+
+    fn unrecorded(&self, to: &str) -> Option<(String, String)> {
+        let ranges = self.ranges.borrow();
+        self.going.borrow().clone().filter(|(_, end)| end == to && !ranges.iter().any(|(_, known)| known == to))
     }
 
     /// Зовётся в каждой сверке уже после того, как отпечаток снят: здесь и вклинивается `midway`.
@@ -221,6 +236,8 @@ impl Project {
             git_sealed: RefCell::default(),
             person: RefCell::default(),
             ranges: RefCell::default(),
+            going: RefCell::default(),
+            killed: Cell::default(),
             flaky: RefCell::default(),
             times: Cell::default(),
             accept_changes: Cell::default(),
@@ -373,9 +390,10 @@ fn a_landing_cut_before_its_record_is_recorded_by_the_repeat() {
     let mut p = Project::new();
     p.task(&[("a.txt", "2\n")]);
     let range = (p.here("rel"), p.here("t-1"));
-    // Сделать это успела очередь, которую тут же убили.
-    git(&p.main(), &["update-ref", "-m", "bdvr", "refs/heads/rel", "t-1"]);
+    p.killed.set(true);
     p.bd_fails = true;
+    assert!(p.finish().is_err());
+    assert_eq!((p.here("rel"), p.ranges.borrow().len()), (range.1.clone(), 0), "влито, но не записано");
     for _ in 0..2 {
         assert!(p.finish().is_err());
         assert_eq!(p.ranges.borrow().as_slice(), std::slice::from_ref(&range), "записано, и только один раз");
@@ -383,6 +401,17 @@ fn a_landing_cut_before_its_record_is_recorded_by_the_repeat() {
     p.bd_fails = false;
     assert_eq!(p.finish(), Ok(()));
     assert_eq!(p.ranges.borrow().len(), 1);
+}
+
+/// По записанным слияниям очередь решает, о каких хуках не спрашивать. Общую ветку может сдвинуть и агент, а с ней — журнал
+/// git: своим слиянием это не становится.
+#[test]
+fn a_shared_branch_moved_by_the_agent_is_not_taken_for_a_landing_of_the_queue() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    git(&p.main(), &["update-ref", "-m", "bdvr", "--create-reflog", "refs/heads/rel", "t-1"]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.ranges.borrow().as_slice(), []);
 }
 
 #[test]

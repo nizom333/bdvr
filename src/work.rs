@@ -1267,21 +1267,6 @@ impl Work {
         Ok(self.git(&self.project, &args)?.lines().map(str::to_owned).collect())
     }
 
-    /// Откуда общую ветку сдвинули на этот коммит, по журналу самой ветки: он есть и тогда, когда очередь убили сразу
-    /// после слияния. `None` — там такого нет.
-    pub fn moved_to(&self, commit: &str) -> Result<Option<Range>> {
-        let name = format!("refs/heads/{}", self.into);
-        let log = self.git(&self.project, &["reflog", "show", "--format=%H", &name, "--"])?;
-        let all: Vec<&str> = log.lines().collect();
-        for (to, from) in all.iter().zip(all.iter().skip(1)) {
-            // На тот же коммит ветку могли и вернуть: слияние только растит её.
-            if *to == commit && from != to && self.holds(from, to)? {
-                return Ok(Some((from.to_string(), commit.to_owned())));
-            }
-        }
-        Ok(None)
-    }
-
     /// Есть ли в основной ветке всё, что в этом коммите, пусть и другими коммитами.
     pub fn spent(&self, commit: &str) -> Result<bool> {
         self.spent_in(commit, &self.commit(self.base.as_deref().context("нет основной ветки")?)?)

@@ -401,7 +401,6 @@ fn answer_after_ready_is_a_return_for_the_new_session_too() {
     s.file("asked", "");
     let run = s.command(&["run", "--group", "rel", "--fresh-above", "100"]).stdout(Stdio::piped()).spawn().unwrap();
     s.until(&["status"], "какой цвет?");
-    fs::remove_file(s.root.join("asked")).unwrap();
     let answer = s.run(&["answer", "1", "синий"]);
     assert!(answer.status.success(), "{}", text(&answer));
     let out = run.wait_with_output().unwrap();

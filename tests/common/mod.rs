@@ -76,6 +76,8 @@ case "$1" in create) echo "$*" >> "$STAND/written"
     sed -i.bak '$ s/]$/,{"id":"'$id'","status":"open","title":"x","labels":["'$label'"],"dependencies":[{"issue_id":"'$id'","depends_on_id":"'$on'","type":"blocks"}]}]/' "$STAND/tasks.json"; echo $id; exit;; esac
   case "$*" in *--parent=*) sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple"],"parent":"shop-5"}]/' "$STAND/tasks.json"; echo shop-7; exit;; *--labels=*) g=$(echo "$*" | grep -o 'group:[a-z0-9-]*' | head -1); sed -i.bak 's/]$/,{"acceptance_criteria":"x","id":"shop-7","status":"open","title":"x","labels":["complexity:simple","'"${g:-group:rel}"'"]}]/' "$STAND/tasks.json"; echo shop-7; exit;; esac
   echo shop-9; exit;; label|comments|defer|update) echo "$*" >> "$STAND/written"
+  # Отвеченного вопроса больше нет: убери его сам тест, очередь успела бы счесть это ответом раньше `answer`.
+  case "$*" in "comments add "*" ANSWER: "*) rm -f "$STAND/asked";; esac
   # Статус и метки из update и defer видны следующему чтению.
   now=; [ "$1" = defer ] && now=deferred
   [ "$1" = update ] && { id=$2; was=; for a; do case "$was" in

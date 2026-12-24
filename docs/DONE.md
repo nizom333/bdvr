@@ -19,6 +19,9 @@
 - [x] `bdvr spend --since ГГГГ-ММ-ДД` сравнивает влитые задачи, начатые до даты и с неё (bdvr-4kp.5, 24.12.2026): `summary::around` в `src/summary.rs`, текст в `src/words/spend.rs`, ключ в `src/main.rs`; неверная дата — код 2, без модели.
   Проверено `tests/board.rs`, `since_splits_merged_tasks_by_their_first_run_and_counts_returns` (граница дня входит в «с», медианы, доли), и `tests/cli_short.rs`, `spend_since_names_a_date_and_refuses_a_bad_one_with_code_2`; на доске проекта (только чтение) до 2026-12-24 — 91 задача, с — 39; с настоящим Claude Code не запускали, сессий не было.
 
+- [x] Переписка законченной задачи уходит из `~/.claude/projects` в `journals/` папки доски, вернуть — `mv` обратно, до этого `claude --resume` её не видит (bdvr-4kp.2, 24.12.2026): `src/shelf.rs`, `sweep` в `src/app/queue.rs`, `unneeded` в `src/sessions.rs`.
+  Проверено `tests/cli.rs`, `transcripts_of_closed_tasks_move_to_the_board`, `tests/shelf.rs` и `tests/sweep.rs` с поддельным `claude`; с настоящим Claude Code и переносом между дисками не запускали.
+
 ## 2. Ночь без человека — готово, кроме двух опытов
 
 - [x] **Лимит и сбои.**
@@ -223,6 +226,7 @@
 - [x] **Показание `/usage` устарело** (не читается дольше получаса) — задачи идут по последнему удачному (с bdvr-4kp.1 отдельного чтения перед задачей нет).
   В `status` старое показание помечено «устарело, 3 ч назад», на экране стоит «3 ч назад».
   По документации каждая параллельная сессия тратит лимит как отдельная (<https://code.claude.com/docs/en/agent-view>).
+- [x] **Своя команда уведомлений** (bdvr-4kp.4, 24.12.2026): `queue.call_command` из личного файла запускает программу с заголовком и текстом уведомления (`src/app/queue.rs`, пример для Telegram — `docs/waits.md`). Проверено `tests/cli.rs`, `the_persons_own_command_gets_the_call_and_its_output_is_shown_nowhere`, и `tests/settings.rs`, `tests/how.rs`; настоящая отправка в Telegram не проверена.
 
 ## 3. Шаги делает supervisor
 

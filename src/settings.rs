@@ -43,6 +43,9 @@ pub enum Kind {
     Percent,
     /// Имя ветки.
     Branch,
+    /// Путь к программе, полный или с `~/`: относительный запустил бы файл из папки проекта. Только в
+    /// файле человека.
+    Program,
     /// Имена через запятую, одной строкой.
     Names,
     /// Одно из перечисленных слов.
@@ -395,6 +398,13 @@ pub const TABLE: &[Entry] = &[
         section: Section::Queue,
         kind: Kind::Bool,
         default: Value::Bool(false),
+        only_stronger: false,
+    },
+    Entry {
+        key: "queue.call_command",
+        section: Section::Queue,
+        kind: Kind::Program,
+        default: Value::Unset,
         only_stronger: false,
     },
     Entry {
@@ -782,7 +792,7 @@ impl Entry {
                 _ => None,
             },
             Kind::Int { .. } | Kind::Dollars | Kind::Percent => text.parse().ok().map(Value::Int),
-            Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
+            Kind::Prompt | Kind::Branch | Kind::Program | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 Some(Value::Text(Cow::Owned(text.to_owned())))
             }
             Kind::Names => names(text),
@@ -799,7 +809,7 @@ impl Entry {
             Kind::Int { .. } | Kind::Dollars | Kind::Percent => {
                 json.as_u64().and_then(|n| n.try_into().ok()).map(Value::Int)
             }
-            Kind::Prompt | Kind::Branch | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
+            Kind::Prompt | Kind::Branch | Kind::Program | Kind::Choice(_) | Kind::Model | Kind::Advisor => {
                 json.as_str().map(|t| Value::Text(Cow::Owned(t.to_owned())))
             }
             Kind::Names => json.as_str().and_then(names),
@@ -835,6 +845,7 @@ impl Entry {
             (Kind::Percent, Value::Int(n)) => (1..=100).contains(n),
             (Kind::Prompt, Value::Text(t)) => t.contains("{id}"),
             (Kind::Branch, Value::Text(t)) => !t.trim().is_empty(),
+            (Kind::Program, Value::Text(t)) => t.starts_with('/') || t.starts_with("~/"),
             // Негодные имена сюда не доходят: их отсеял `names`.
             (Kind::Names | Kind::Account, Value::Text(_)) => true,
             (Kind::Choice(all), Value::Text(t)) => all.contains(&&**t),
@@ -964,7 +975,9 @@ pub fn layer(origin: Origin, text: &str) -> (Layer, Vec<String>) {
         };
         for (name, json) in body {
             match find(&format!("{section}.{name}")) {
-                Ok(entry) if matches!(entry.kind, Kind::Key | Kind::Account) && origin == Origin::Project => {
+                Ok(entry)
+                    if matches!(entry.kind, Kind::Key | Kind::Account | Kind::Program) && origin == Origin::Project =>
+                {
                     skipped.push(words::key_is_personal(entry.key));
                 }
                 Ok(entry) => match entry.read(json) {
@@ -990,6 +1003,9 @@ pub fn refusal(layers: &[Layer], entry: &Entry, value: Option<&Value>, shared: b
         }
         // Папка здесь не нужна: сверяется только имя.
         return value.and_then(Value::text).and_then(|name| account(layers, Path::new(""), name).err());
+    }
+    if entry.kind == Kind::Program && shared {
+        return Some(words::key_is_personal(entry.key));
     }
     if entry.kind != Kind::Key {
         return None;

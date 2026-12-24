@@ -229,6 +229,15 @@ pub fn call(project: &str, issue: Option<&str>, why: &str) -> String {
     format!("{project}{about}: {why}")
 }
 
+pub fn not_told(error: &str) -> String {
+    format!("queue.call_command: {error}")
+}
+
+pub fn call_failed(program: &str, code: Option<i32>) -> String {
+    let how = code.map_or_else(|| "убита сигналом".to_owned(), |code| format!("вышла с кодом {code}"));
+    format!("{program} {how}")
+}
+
 pub fn not_called(error: &str) -> String {
     format!("уведомление не показать: {error}. Очередь идёт дальше, всё важное — в bdvr status")
 }
@@ -812,6 +821,14 @@ pub fn no_advisor(why: &str) -> String {
 
 pub fn removed(count: usize) -> String {
     format!("из списка Claude убрано законченных сессий: {count}")
+}
+
+pub fn shelved(count: usize, to: &Path) -> String {
+    format!("переписка законченных сессий перенесена из папки Claude Code в {}: {count}", to.display())
+}
+
+pub fn not_shelved(count: usize, first: &str) -> String {
+    format!("переписка осталась в папке Claude Code (сессий: {count}): {first}")
 }
 
 pub fn not_removed(count: usize, first: &str) -> String {

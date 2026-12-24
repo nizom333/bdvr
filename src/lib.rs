@@ -58,6 +58,7 @@ pub mod security;
 pub mod sessions;
 pub mod settings;
 pub mod setup;
+pub mod shelf;
 pub mod spans;
 pub mod split;
 pub mod stop;

@@ -60,9 +60,9 @@ impl Prefs {
         &TABLE[self.at.min(TABLE.len() - 1)]
     }
 
-    /// Клавиши пишутся только в файл человека, что бы ни выбрали клавишей `P`.
+    /// Клавиши и своя команда пишутся только в файл человека, что бы ни выбрали клавишей `P`.
     fn shared(&self) -> bool {
-        self.shared && self.entry().kind != Kind::Key
+        self.shared && !matches!(self.entry().kind, Kind::Key | Kind::Program)
     }
 
     fn origin(&self) -> Origin {

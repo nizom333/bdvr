@@ -13,6 +13,10 @@ use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Срок ловит зависание, а не медленную машину: без нагрузки ждут секунды, а при нагрузке 273 на 8 ядрах
+/// не хватило двух минут [bdvr-koz.6, 24.12.2026].
+pub const HANG: Duration = Duration::from_secs(600);
+
 /// Папка теста со своим домом, проектом и программами bd и claude в PATH.
 pub struct Stand {
     pub root: PathBuf,
@@ -93,7 +97,8 @@ dep|duplicate) [ "$1" = duplicate ] && [ -e "$STAND/broke" ] && { rm "$STAND/bro
   exit 0;;
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
 config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
-[ "$2" = comments ] && { [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
+# Непустой `asked` — готовые комментарии вместо обычного вопроса.
+[ "$2" = comments ] && { [ -s "$STAND/asked" ] && cat "$STAND/asked" && exit; [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
 [ "$2" = dolt ] && { echo "$*" >> "$STAND/written"; rm "$STAND/down"; exit; }
 # Сервер базы Dolt останавливается после первого чтения из-за файла dolt-stops.
 [ -e "$STAND/down" ] && { echo 'Warning: slow' >&2; echo 'Error: failed to open database: dolt circuit breaker is open: server appears down' >&2; exit 1; }
@@ -119,6 +124,15 @@ printf '{ 1.00 1.00 1.00 }\n1\n'
 pub const OSASCRIPT: &str = r#"#!/bin/sh
 printf '%s\n' "$@" >> "$STAND/called"
 [ -e "$STAND/stuck" ] && exec sleep 30
+exit 0
+"#;
+
+/// Команда человека из `queue.call_command`: пишет, с чем её позвали, и болтает лишнее.
+pub const TELL: &str = r#"#!/bin/sh
+printf '%s\n' "$#" "$@" >> "$STAND/told"
+echo tok-3f9a; echo tok-3f9a >&2
+[ -e "$STAND/tell-mute" ] && exec sleep 30
+[ -e "$STAND/tell-fails" ] && exit 3
 exit 0
 "#;
 
@@ -425,8 +439,7 @@ impl Stand {
             if said.contains(what) {
                 return;
             }
-            // Срок ловит зависание, а не медленную машину: без нагрузки ждут секунды.
-            assert!(since.elapsed() < Duration::from_secs(120), "не дождались {what:?}: {said}");
+            assert!(since.elapsed() < HANG, "не дождались {what:?}: {said}");
             thread::sleep(Duration::from_millis(200));
         }
     }

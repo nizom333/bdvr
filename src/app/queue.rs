@@ -52,6 +52,7 @@ use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
 use bdvr::sessions;
 use bdvr::settings::{self, Layer, Value};
 use bdvr::setup;
+use bdvr::shelf;
 use bdvr::spans::{self, Mark, Phase, Sleep};
 use bdvr::study;
 use bdvr::tidy;
@@ -286,8 +287,14 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
         world.say(None, &format!("влитые, но не закрытые задачи не проверены: {e:#}"));
     }
     match world.sweep(None) {
-        Ok(0) => {}
-        Ok(gone) => world.say(None, &words::removed(gone)),
+        Ok((gone, moved)) => {
+            if gone > 0 {
+                world.say(None, &words::removed(gone));
+            }
+            if moved > 0 {
+                world.say(None, &words::shelved(moved, &world.board.journals()));
+            }
+        }
         Err(e) => world.say(None, &format!("законченные сессии не убраны из списка Claude: {e:#}")),
     }
     // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу. У закрытого терминала
@@ -805,6 +812,8 @@ pub(crate) struct Real {
     pub(crate) quiet: bool,
     /// Запросы лимитов, идущие рядом с очередью.
     usage: Usage,
+    /// `queue.call_command`.
+    pub(crate) call_command: Option<String>,
     /// `caffeinate`, пока есть работа.
     pub(crate) awake: Option<Child>,
     /// `None` — общей ветки нет.
@@ -899,6 +908,7 @@ impl Real {
             priced: HashMap::new(),
             quiet: how.quiet,
             usage: Usage::default(),
+            call_command: None,
             awake: None,
             work,
             told_git: None,
@@ -923,6 +933,21 @@ impl Real {
         self.tests_later = how.tests_later(&self.target);
         self.rule = rules::session(&self.claude.project, into, how.cap, self.tests_later);
         self.claude.session = how.session.clone();
+        self.call_command = how.call_command.clone();
+    }
+
+    /// Запускает `queue.call_command`. Из её вывода не берётся ничего: в нём может быть токен.
+    fn tell(&self, args: Vec<String>) -> Result<()> {
+        let Some(program) = &self.call_command else { return Ok(()) };
+        let home = &self.claude.home;
+        let program = match program.strip_prefix("~/") {
+            Some(rest) => home.join(rest).display().to_string(),
+            None => program.clone(),
+        };
+        let cmd = proc::Cmd { program, args, only: None, env: vec![], dir: home.clone(), timeout: CALL_TIME };
+        let done = proc::output(&cmd)?;
+        ensure!(done.code == Some(0), words::call_failed(&cmd.program, done.code));
+        Ok(())
     }
 
     /// Всё, что сделано под этой целью. Прочитано заново: метки и задачи могли смениться.
@@ -1073,33 +1098,53 @@ impl Real {
     }
 
     /// Убирает из списка Claude законченные сессии сделанной задачи `issue`, а без неё — всех
-    /// закрытых; возвращает, сколько убрано.
-    pub(crate) fn sweep(&mut self, issue: Option<&str>) -> Result<usize> {
+    /// закрытых, и переносит их переписку на доску; возвращает, сколько убрано и сколько перенесено.
+    pub(crate) fn sweep(&mut self, issue: Option<&str>) -> Result<(usize, usize)> {
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         let own = runs.into_iter().filter(|r| !r.side() && issue.is_none_or(|i| r.issue == i));
         let board: HashMap<String, String> = own.map(|r| (r.session, r.issue)).collect();
         if board.is_empty() {
-            return Ok(0);
+            return Ok((0, 0));
         }
         let closed = match issue {
             Some(issue) => HashSet::from([issue.to_owned()]),
             None => bd::list(&self.claude.project)?.into_iter().filter(Issue::closed).map(|is| is.id).collect(),
         };
         let listed = self.claude.listed()?;
-        let (mut gone, mut refused) = (0, Vec::new());
-        for session in sessions::unneeded(&listed, &board, &closed) {
+        let shelved = self.board.journals();
+        let mut projects: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        let (mut gone, mut moved, mut refused, mut stayed) = (0, 0, Vec::new(), Vec::new());
+        for (session, in_list) in sessions::unneeded(&listed, &board, &closed) {
+            let account = self.claude.of(session).account_dir();
+            let entries = projects.entry(account).or_insert_with_key(|dir| shelf::entries(dir));
+            let files = shelf::of(entries, session);
+            if !in_list && files.is_empty() {
+                continue;
+            }
             // Сначала расход и разбор — на доску: после уборки за ними никто не придёт.
             measure(&self.board, &self.claude, session, None)?;
             self.journals.remove(session);
-            match self.claude.rm(session) {
-                Ok(()) => gone += 1,
-                Err(e) => refused.push(format!("{session}: {e:#}")),
+            if in_list {
+                if let Err(e) = self.claude.rm(session) {
+                    refused.push(format!("{session}: {e:#}"));
+                    continue;
+                }
+                gone += 1;
+            }
+            if !files.is_empty() {
+                match shelf::shelve(&files, &shelved) {
+                    Ok(()) => moved += 1,
+                    Err(e) => stayed.push(format!("{session}: {e:#}")),
+                }
             }
         }
         if let Some(first) = refused.first() {
             self.say(issue, &words::not_removed(refused.len(), first));
         }
-        Ok(gone)
+        if let Some(first) = stayed.first() {
+            self.say(issue, &words::not_shelved(stayed.len(), first));
+        }
+        Ok((gone, moved))
     }
 
     /// Очередь убили между слиянием и закрытием: влитая задача закрывается без новой сессии.
@@ -2079,9 +2124,14 @@ impl World for Real {
         // Причину мог написать агент: в скрипт она не попадает, а приходит ему аргументом.
         let script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
         let mut args: Vec<String> = script.iter().flat_map(|l| ["-e".to_owned(), (*l).to_owned()]).collect();
-        args.extend(["bdvr".to_owned(), plain(&words::call(&project, issue, why))]);
+        let message = ["bdvr".to_owned(), plain(&words::call(&project, issue, why))];
+        args.extend(message.clone());
         let dir = self.claude.project.clone();
-        proc::run(&proc::Cmd { program: "osascript".into(), args, only: None, env: vec![], dir, timeout: CALL_TIME })?;
+        let mac = proc::Cmd { program: "osascript".into(), args, only: None, env: vec![], dir, timeout: CALL_TIME };
+        let mac = proc::run(&mac).err().map(|e| format!("{e:#}"));
+        let own = self.tell(message.into()).err().map(|e| words::not_told(&format!("{e:#}")));
+        let failed: Vec<String> = mac.into_iter().chain(own).collect();
+        ensure!(failed.is_empty(), "{}", failed.join("; "));
         Ok(())
     }
 

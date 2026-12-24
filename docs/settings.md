@@ -37,6 +37,7 @@
 | `queue.account` | имя из `accounts`, только в вашем файле | нет: `CLAUDE_CONFIG_DIR`, без него `~/.claude` |
 | `queue.log_days` | дни, от 1: журналы очереди старше убирает `bdvr clean` | 30 |
 | `queue.quiet` | да, нет | нет |
+| `queue.call_command` | путь к программе, полный или с `~/`, только в вашем файле: [своя команда уведомлений](waits.md#своя-команда-telegram-и-другое) | нет |
 | `models.simple`, `models.medium`, `models.hard` | `haiku`, `sonnet`, `opus`, `fable`, `account` (модель аккаунта, без `--model`) или полное имя | `haiku`, `sonnet`, `opus` |
 | `effort.simple`, `effort.medium`, `effort.hard` | `model` (уровень самой модели), `low`, `medium`, `high`, `xhigh`, `max` | `low`, `medium`, `medium` |
 | `advisor.simple`, `advisor.medium`, `advisor.hard` | `none` или модель | `none` |
@@ -125,6 +126,10 @@
 «Да» в файле проекта не действует, иначе готовое попало бы в основную ветку без вашего слова; «нет» в нём сильнее вашего «да».
 Ключ действует и на `bdvr run <ID> <ID>`: названные задачи — тоже группа.
 Очередь помнит значение, с которым её начали: `resume` его не меняет.
+
+`queue.call_command` запускает программу вместе с уведомлением на Mac, например отправку в Telegram: `bdvr config set queue.call_command ~/bin/bdvr-telegram`.
+Значение в файле проекта не действует, и `bdvr config` это говорит: иначе чужой репозиторий запускал бы на вашем компьютере что угодно.
+Что получает программа и готовый пример с токеном из связки ключей — в [waits.md](waits.md#своя-команда-telegram-и-другое).
 
 `queue.accept_changes` = да (или `run --accept-changes`) — очередь не ждёт вас из-за трёх вещей:
 

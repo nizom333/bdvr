@@ -349,6 +349,7 @@ impl How {
             ("session.compact", Value::Text(was.compact.into()), Value::Text(now.compact.into())),
             ("session.mcp", Value::Bool(was.mcp), Value::Bool(now.mcp)),
             ("session.keep_plugins", list(&was.keep_plugins), list(&now.keep_plugins)),
+            ("session.reread_note", Value::Bool(was.reread_note), Value::Bool(now.reread_note)),
             ("session.tests", tests(was.tests_later), tests(now.tests_later)),
             ("session.build", list(&was.build), list(&now.build)),
             ("review.security_stop", Value::Bool(was.security_stop), Value::Bool(now.security_stop)),

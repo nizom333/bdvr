@@ -62,6 +62,7 @@ pub mod rules;
 pub mod screen;
 mod scripts;
 pub mod security;
+pub mod seen;
 pub mod sessions;
 pub mod settings;
 pub mod setup;

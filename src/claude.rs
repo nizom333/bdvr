@@ -24,6 +24,7 @@ use crate::pace::{self, Limits};
 use crate::price;
 use crate::proc::{self, Cmd};
 use crate::rules;
+use crate::seen;
 use crate::settings::Session;
 use crate::stop;
 use crate::words;
@@ -268,11 +269,16 @@ impl Claude {
         if effort.is_some() && std::env::var_os(EFFORT_VAR).is_some() {
             env.insert(EFFORT_VAR.into(), String::new());
         }
-        let stop = match &self.marks {
-            Some(board) => Some(stop::command(&std::env::current_exe().context("не найти саму программу")?, board)),
-            None => None,
+        let (stop, seen) = match &self.marks {
+            Some(board) => {
+                let program = std::env::current_exe().context("не найти саму программу")?;
+                let seen = self.session.reread_note.then(|| seen::command(&program, board));
+                (Some(stop::command(&program, board)), seen)
+            }
+            None => (None, None),
         };
-        let settings = light::settings(self, prompt, &accept::root(&self.home), &env, stop.as_deref())?;
+        let checks = accept::root(&self.home);
+        let settings = light::settings(self, prompt, &checks, &env, stop.as_deref(), seen.as_deref())?;
         args.extend(["--settings".into(), settings]);
         args.extend(["--autocompact".into(), self.session.compact.clone()]);
         if let Some(model) = model {
@@ -767,6 +773,23 @@ mod tests {
         assert!(!unchecked(&args), "проверку безопасности убирает только настройка");
         claude.session.security_stop = false;
         assert!(unchecked(&launch(&claude).2));
+
+        let hooks = |claude: &Claude| {
+            let args = launch(claude).2;
+            let at = args.iter().position(|a| a == "--settings").unwrap() + 1;
+            serde_json::from_str::<Value>(&args[at]).unwrap()["hooks"].clone()
+        };
+        claude.marks = Some(project.join("board"));
+        assert_eq!(hooks(&claude)["PostToolUse"], Value::Null, "без настройки чтение не трогают");
+        claude.session.reread_note = true;
+        let on = hooks(&claude);
+        assert_eq!(on["PostToolUse"][0]["matcher"], "Read|Bash");
+        for event in ["PostToolUse", "PreCompact"] {
+            let command = on[event][0]["hooks"][0]["command"].as_str().unwrap();
+            assert!(command.contains(" hook seen ") && command.ends_with("/board' || true"), "{command}");
+        }
+        assert!(on["Stop"][0]["hooks"][0]["command"].as_str().unwrap().contains(" hook stop "));
+        claude.marks = None;
 
         claude.session =
             Session { compact: "auto".into(), mcp: true, keep_plugins: vec!["figma".into()], ..claude.session };

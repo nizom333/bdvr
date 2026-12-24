@@ -741,6 +741,8 @@ enum GroupOp {
 enum HookOp {
     /// Сессия закончила ход: записать отметку
     Stop { board: PathBuf },
+    /// Сессия читала: повтор неизменённых строк заменить отметкой
+    Seen { board: PathBuf },
 }
 
 fn put(mut to: impl Write, line: Arguments<'_>) {
@@ -797,6 +799,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     // Раньше всего: хуку не нужны ни проект, ни git.
     if let Some(Command::Hook(HookOp::Stop { board })) = &cli.command {
         return Ok(commands::mark_stop(board));
+    }
+    if let Some(Command::Hook(HookOp::Seen { board })) = &cli.command {
+        return Ok(commands::note_reread(board));
     }
     let here = match cli.project {
         Some(p) => p.canonicalize().with_context(|| format!("нет папки {}", p.display()))?,

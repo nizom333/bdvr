@@ -16,6 +16,8 @@ use crate::work::INERT;
 
 /// Сколько секунд ждать отметку о конце хода: это запись одного маленького файла.
 const STOP_SECONDS: u32 = 10;
+/// Хук чтения: читает один файл. Зависший не должен держать сессию дольше этого.
+const SEEN_SECONDS: u32 = 10;
 
 /// Инструменты сессии с нашим скиллом. 104 сессии ai-getaway за неделю до 20.12.2026 сделали
 /// 10,6 тысячи вызовов: Bash, Read, Write, Edit, 22 раза скилл проекта, один раз Agent. Со списком,
@@ -274,11 +276,21 @@ pub fn settings(
     checks: &Path,
     env: &BTreeMap<String, String>,
     stop: Option<&str>,
+    seen: Option<&str>,
 ) -> serde_json::Result<String> {
     // Хуки из `--settings` добавляются к хукам человека и проекта, а не заменяют их.
-    let hooks = stop.map(|command| {
-        serde_json::json!({"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": STOP_SECONDS}]}]})
-    });
+    let hook =
+        |command: &str, seconds: u32| serde_json::json!({"type": "command", "command": command, "timeout": seconds});
+    let mut hooks = serde_json::Map::new();
+    if let Some(command) = stop {
+        hooks.insert("Stop".into(), serde_json::json!([{"hooks": [hook(command, STOP_SECONDS)]}]));
+    }
+    if let Some(command) = seen {
+        let after = serde_json::json!([{"matcher": "Read|Bash", "hooks": [hook(command, SEEN_SECONDS)]}]);
+        hooks.insert("PostToolUse".into(), after);
+        hooks.insert("PreCompact".into(), serde_json::json!([{"hooks": [hook(command, SEEN_SECONDS)]}]));
+    }
+    let hooks = (!hooks.is_empty()).then_some(serde_json::Value::Object(hooks));
     let worktree = claude.in_place.then_some(Worktree { isolation: "none" });
     let (plugins, skills) = idle(&claude.account_dir(), &claude.project, prompt, &claude.session.keep_plugins);
     let no_bundled = own_skill(prompt).is_some();

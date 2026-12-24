@@ -228,6 +228,8 @@ pub struct Session {
     pub build: Vec<String>,
     /// `review.security_stop`: плагин `security-guidance` проверяет и конец хода, а не только коммиты.
     pub security_stop: bool,
+    /// `session.reread_note`: повтор неизменённых строк заменяется отметкой (`seen`).
+    pub reread_note: bool,
 }
 
 impl Default for Session {
@@ -239,6 +241,7 @@ impl Default for Session {
             tests_later: false,
             build: Vec::new(),
             security_stop: true,
+            reread_note: false,
         }
     }
 }
@@ -254,6 +257,7 @@ impl Session {
             tests_later: value("session.tests").text() == Some("later"),
             build: list("session.build"),
             security_stop: value("review.security_stop").on(),
+            reread_note: value("session.reread_note").on(),
         }
     }
 }
@@ -704,6 +708,13 @@ pub const TABLE: &[Entry] = &[
         section: Section::Session,
         kind: Kind::Names,
         default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: "session.reread_note",
+        section: Section::Session,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
         only_stronger: false,
     },
     Entry {

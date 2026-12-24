@@ -1803,6 +1803,35 @@ fn every_command_of_the_settings_files_is_guarded_with_its_script() {
 }
 
 #[test]
+fn personal_settings_outside_git_are_read_too() {
+    let with = |folder: &str, text: &str| {
+        let p = Project::new();
+        let at = p.main().join(folder).join(".claude/settings.local.json");
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, text).unwrap();
+        p
+    };
+    let hook = r#"{"hooks": {"Stop": [{"hooks": [{"command": "\"$CLAUDE_PROJECT_DIR\"/tools/stop.sh"}]}]}}"#;
+    let files = [("tools/stop.sh", "x\n"), ("shop/tools/stop.sh", "x\n"), ("tools/free.sh", "x\n")];
+    let p = with("", hook);
+    p.task(&files);
+    assert_eq!(cut_lines(&p), runs_commands(&["tools/stop.sh"]));
+    // Проект — подпапка репозитория: и файл, и пути в нём — её.
+    let p = with("shop", hook);
+    p.task(&files);
+    let work = Work { project: p.main().join("shop"), ..p.work() };
+    let (cut, _) = work.cut_tests(&work.tips("t-1").unwrap()).unwrap();
+    let lines: Vec<String> = cut.into_iter().map(|c| c.line).collect();
+    assert_eq!(lines, runs_commands(&["shop/tools/stop.sh"]));
+    // Не разобрать — сказано в ленте, а работа вливается.
+    let p = with("", "{ // no\n}\n");
+    p.task(&files);
+    assert_eq!(p.finish(), Ok(()));
+    let said: Vec<String> = p.said.borrow().iter().filter(|line| line.contains("сторож")).cloned().collect();
+    assert_eq!(said, [words::commands_unread(".claude/settings.local.json")]);
+}
+
+#[test]
 fn modules_of_just_need_a_persons_word() {
     let shared = [
         (".bdv/check", "just test\n"),

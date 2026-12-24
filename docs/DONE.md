@@ -322,6 +322,7 @@
 - [x] Очередь убита между слиянием и закрытием задачи — запуск (`run`, `resume`) закрывает её без новой сессии: у ветки есть свои коммиты (по reflog), вершина уже в общей ветке, в копии нет незакоммиченного.
   Проверено тестом `a_task_merged_but_not_closed_is_closed_without_a_session`.
 - [x] Сторож видит скрипты всех команд из `.claude/settings.json` и `settings.local.json`, переменную после `--rcfile` называет в ленте, а кавычку посреди значения frontmatter не принимает за строку (bdvr-cbk, `src/work.rs`); проверено `tests/finish.rs`.
+- [x] Личный `.claude/settings.local.json` сторож читает из папки проекта, даже если его нет в git (bdvr-wh2): правка скрипта, который он запускает, ждёт человека; проверено `personal_settings_outside_git_are_read_too`.
 
 ## 4. Экран в терминале
 

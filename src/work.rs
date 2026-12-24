@@ -462,18 +462,24 @@ impl Work {
         let root = format!("{}/", self.root()?.display());
         let mut all = BTreeSet::new();
         let mut unread = BTreeSet::new();
+        // Файл, его команды и папки, от которых в них может считаться путь.
+        let mut found = Vec::new();
+        // Личный файл обычно не в git, а скрипты, которые он запускает, — в нём.
+        let personal = self.project.join(".claude/settings.local.json");
+        if personal.exists() {
+            let text = if personal.is_file() { fs::read_to_string(&personal).ok() } else { None };
+            match text.and_then(|text| settings_commands(&text)) {
+                Some(commands) => found.push((&settings[1], commands, vec![prefix.to_owned()])),
+                None => drop(unread.insert(words::commands_unread(&settings[1]))),
+            }
+        }
         for (names, id) in named {
             for name in names {
-                // Файл, его команды и папки, от которых в них может считаться путь.
                 let (commands, bases) = if settings.contains(name) {
-                    let Ok(json) = serde_json::from_str::<Value>(&self.blob(id)?) else {
+                    let Some(commands) = settings_commands(&self.blob(id)?) else {
                         unread.insert(words::commands_unread(name));
                         continue;
                     };
-                    let mut commands = Vec::new();
-                    hook_commands(&json["hooks"], false, &mut commands);
-                    let own = SETTINGS_COMMANDS.iter().filter_map(|key| json.pointer(key)?.as_str());
-                    commands.extend(own.map(str::to_owned));
                     (commands, vec![prefix.to_owned()])
                 } else if among_skills(name) {
                     let body = self.blob(id)?;
@@ -498,11 +504,14 @@ impl Work {
                 } else {
                     continue;
                 };
-                for command in &commands {
-                    unread.extend(unresolved(command).iter().map(|word| words::script_unread(name, word)));
-                    for word in command_words(command) {
-                        all.extend(bases.iter().filter_map(|base| script_path(&root, base, &word)));
-                    }
+                found.push((name, commands, bases));
+            }
+        }
+        for (name, commands, bases) in found {
+            for command in &commands {
+                unread.extend(unresolved(command).iter().map(|word| words::script_unread(name, word)));
+                for word in command_words(command) {
+                    all.extend(bases.iter().filter_map(|base| script_path(&root, base, &word)));
                 }
             }
         }
@@ -2035,6 +2044,16 @@ const SETTINGS_COMMANDS: [&str; 8] = [
     "/gcpAuthRefresh",
     "/otelHeadersHelper",
 ];
+
+/// Команды из файла настроек Claude Code; `None` — его не разобрать.
+fn settings_commands(text: &str) -> Option<Vec<String>> {
+    let json: Value = serde_json::from_str(text).ok()?;
+    let mut commands = Vec::new();
+    hook_commands(&json["hooks"], false, &mut commands);
+    let own = SETTINGS_COMMANDS.iter().filter_map(|key| json.pointer(key)?.as_str());
+    commands.extend(own.map(str::to_owned));
+    Some(commands)
+}
 
 /// Строки `command` и `args` из раздела `hooks` настроек Claude Code.
 fn hook_commands(value: &Value, command: bool, all: &mut Vec<String>) {

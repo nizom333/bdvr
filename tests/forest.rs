@@ -324,7 +324,15 @@ fn a_stuck_task_inside_an_open_nested_epic_is_named_under_the_project() {
     // Внутри s.1 всё закрыто: назвать надо её, а не s.
     assert_eq!(stuck(&nested("open", json!([])), &Target::Project, &[]), ["s.1 Held(Container) <- t"]);
     assert_eq!(stuck(&nested("open", json!(["ready-for-human"])), &Target::Project, &[]), ["s.1 Held(Human) <- t"]);
-    assert_eq!(stuck(&nested("in_progress", json!([])), &Target::Project, &[]), ["s.1 Held(Container) <- t"]);
+    // Начатую задачу закрывать нельзя: у неё своя работа, и по эпику s очередь берёт её сама.
+    let started = nested("in_progress", json!([])).stuck(&Target::Project, &|_| false);
+    let said: Vec<String> = started.iter().map(|s| bdvr::words::run_stuck(s, &Target::Project, &[])).collect();
+    assert_eq!(
+        said,
+        ["s.1 застряла: в работе, а сданной работы нет; ждут: t. \
+          Двинуть: bd update s.1 --status open (если над ней никто не работает)"]
+    );
+    assert_eq!(stuck(&nested("blocked", json!([])), &Target::Project, &[]), ["s.1 Held(Status) <- t"]);
 }
 
 #[test]

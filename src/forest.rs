@@ -379,14 +379,15 @@ impl Forest {
         } else {
             (x.status != Status::Open).then_some(Hold::Status)
         };
-        // Пустой контейнер с меткой назван своей причиной: её снимает человек. Статус («в работе»,
-        // не «open») не назван: очередь не берёт контейнер ни в каком статусе, и совет открыть
-        // его ничего не сдвинет.
+        // Пустой эпик очередь не берёт ни в каком статусе: названа только метка, её снимает человек, а
+        // совет открыть его ничего не сдвинет. У задачи с подзадачами своя работа, и по эпику или
+        // группе очередь берёт её сама: статус назван, чтобы начатую не советовали закрыть.
         if container {
             if !self.open_queued_in(id, members).is_empty() {
                 return None;
             }
-            return Some(Why::Held(if hold == Some(Hold::Human) { Hold::Human } else { Hold::Container }));
+            let named = hold.filter(|h| x.issue_type != "epic" || *h == Hold::Human);
+            return Some(Why::Held(named.unwrap_or(Hold::Container)));
         }
         hold.map(Why::Held).or(outside.then_some(Why::Outside))
     }

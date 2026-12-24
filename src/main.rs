@@ -111,6 +111,131 @@ enum TaskOp {
         #[arg(long)]
         json: bool,
     },
+    /// Завести задачу; печатает её ID
+    New {
+        #[arg(value_name = "НАЗВАНИЕ")]
+        title: String,
+        /// В этой задаче: ID получит номер в ней, метки перейдут от неё
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
+        /// Слово для ID вместо случайных знаков
+        #[arg(long, value_name = "СЛОВО", conflicts_with = "parent")]
+        name: Option<String>,
+        #[arg(long = "type", value_name = "ТИП", default_value = "task")]
+        issue_type: String,
+        /// От 0 (срочно) до 4; можно P1
+        #[arg(long, default_value = "2", value_parser = priority)]
+        priority: i64,
+        /// Метки через запятую или несколькими --label
+        #[arg(long = "label", value_name = "МЕТКА", value_delimiter = ',')]
+        labels: Vec<String>,
+        /// Что должно быть сделано раньше
+        #[arg(long, value_name = "ID")]
+        blocked_by: Vec<String>,
+        #[command(flatten)]
+        texts: Texts,
+    },
+    /// Поменять поля, статус, метки и родителя
+    Edit {
+        #[arg(value_name = "ID")]
+        issue: String,
+        #[arg(long, value_name = "НАЗВАНИЕ")]
+        title: Option<String>,
+        #[arg(long = "type", value_name = "ТИП")]
+        issue_type: Option<String>,
+        #[arg(long, value_parser = priority)]
+        priority: Option<i64>,
+        /// Закрывает только close
+        #[arg(long, value_parser = ["open", "in_progress", "blocked", "deferred"])]
+        status: Option<String>,
+        #[arg(long = "add-label", value_name = "МЕТКА", value_delimiter = ',')]
+        add_labels: Vec<String>,
+        #[arg(long = "remove-label", value_name = "МЕТКА", value_delimiter = ',')]
+        remove_labels: Vec<String>,
+        /// Переложить в эту задачу; пустая строка — вынуть
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
+        /// Дописать к заметкам с новой строки
+        #[arg(long, value_name = "ТЕКСТ", conflicts_with_all = ["notes", "notes_file"])]
+        append_notes: Option<String>,
+        #[arg(long, value_name = "ФАЙЛ", conflicts_with_all = ["append_notes", "notes", "notes_file"])]
+        append_notes_file: Option<PathBuf>,
+        #[command(flatten)]
+        texts: Texts,
+    },
+    /// Добавить комментарий; без текста и --file читает стандартный ввод
+    Note {
+        #[arg(value_name = "ID")]
+        issue: String,
+        #[arg(value_name = "ТЕКСТ", conflicts_with = "file")]
+        text: Option<String>,
+        /// Текст из файла; «-» — стандартный ввод
+        #[arg(long, short, value_name = "ФАЙЛ")]
+        file: Option<PathBuf>,
+    },
+    /// Связать задачи: первая ждёт вторую
+    Link {
+        #[arg(value_name = "ID")]
+        issue: String,
+        #[arg(value_name = "БЛОКЕР")]
+        on: String,
+        /// Вид связи
+        #[arg(long, default_value = "blocks",
+              value_parser = ["blocks", "parent-child", "related", "discovered-from", "duplicates"])]
+        kind: String,
+        /// Убрать связь
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Закрыть задачи
+    Close {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+        /// Закрыть одну задачу как дубль другой
+        #[arg(long, value_name = "ID")]
+        duplicate_of: Option<String>,
+    },
+    /// Открыть закрытые задачи
+    Reopen {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+    },
+    /// Отложить задачи
+    Defer {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+    },
+    /// Вернуть отложенные
+    Undefer {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+    },
+}
+
+/// Длинные тексты задачи: строкой или из файла, «-» вместо файла — стандартный ввод.
+#[derive(Args)]
+struct Texts {
+    #[arg(long, value_name = "ТЕКСТ", conflicts_with = "description_file")]
+    description: Option<String>,
+    #[arg(long, value_name = "ФАЙЛ")]
+    description_file: Option<PathBuf>,
+    #[arg(long, value_name = "ТЕКСТ", conflicts_with = "design_file")]
+    design: Option<String>,
+    #[arg(long, value_name = "ФАЙЛ")]
+    design_file: Option<PathBuf>,
+    /// Критерии приёмки
+    #[arg(long, value_name = "ТЕКСТ", conflicts_with = "acceptance_file")]
+    acceptance: Option<String>,
+    #[arg(long, value_name = "ФАЙЛ")]
+    acceptance_file: Option<PathBuf>,
+    #[arg(long, value_name = "ТЕКСТ", conflicts_with = "notes_file")]
+    notes: Option<String>,
+    #[arg(long, value_name = "ФАЙЛ")]
+    notes_file: Option<PathBuf>,
+}
+
+fn priority(text: &str) -> Result<i64, std::num::ParseIntError> {
+    text.strip_prefix(['P', 'p']).unwrap_or(text).parse()
 }
 
 #[derive(Subcommand)]
@@ -155,9 +280,9 @@ enum Command {
         #[arg(long)]
         deferred: bool,
     },
-    /// Задачи своего хранилища bdvr: прочитать, перечислить, найти. Очередь пока берёт задачи из beads
+    /// Задачи своего хранилища bdvr: читать и менять. Очередь пока берёт задачи из beads
     #[command(subcommand)]
-    Task(TaskOp),
+    Task(Box<TaskOp>),
     /// Показать задачи по порядку выполнения
     Next(TargetArgs),
     /// Проверить, готовы ли задачи к очереди; ничего не меняет. Код 0 — ошибок нет, 1 — есть, 2 — неверные аргументы
@@ -625,7 +750,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return commands::bug(&root, &project, &ask);
         }
         Command::List { deferred } => commands::list(&root, &home, &project, deferred)?,
-        Command::Task(op) => commands::task_cmd(&root, &project, op)?,
+        Command::Task(op) => commands::task_cmd(&root, &project, *op)?,
         Command::Next(target) => commands::next(&root, &project, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, &target, json));

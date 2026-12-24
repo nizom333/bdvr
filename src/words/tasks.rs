@@ -3,7 +3,7 @@ use crate::summary::Typical;
 use jiff::SignedDuration;
 use std::path::Path;
 
-use crate::bug;
+use crate::bug::{self, Secret};
 use crate::check;
 use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
@@ -1050,3 +1050,26 @@ pub fn task_more(n: usize) -> String {
 pub const TASK_NONE: &str = "задач нет";
 pub const TASK_NOT_FOUND: &str = "ничего не найдено";
 pub const TASK_NO_WORDS: &str = "нечего искать: в запросе нет ни букв, ни цифр";
+
+pub const TASK_OK: &str = "ok";
+pub const TASK_EMPTY_TEXT: &str = "пустой текст. Ничего не записано";
+pub const TASK_NOTHING: &str = "нечего менять: не названо ни одно поле";
+pub const TASK_ONE_STDIN: &str = "стандартный ввод читается один раз, а нужен двум полям";
+pub const TASK_ONE_DUPLICATE: &str = "дублем закрывают одну задачу за раз";
+
+pub fn task_closed_defer(id: &str) -> String {
+    format!("{id} закрыта, откладывать нечего. Сначала bdvr task reopen {id}")
+}
+
+/// Отказ записать строку, похожую на секрет: называет вид, саму строку не повторяет.
+pub fn task_secret(field: &str, line: usize, kind: Secret) -> String {
+    let kind = match kind {
+        Secret::PrivateKey => "закрытый ключ",
+        Secret::Webhook => "адрес вебхука",
+        Secret::Url => "пароль или токен в адресе",
+        Secret::Token => "ключ известного вида",
+        Secret::Assigned => "пароль, ключ или токен",
+        Secret::Random => "случайную строку, похожую на ключ",
+    };
+    format!("{field}, строка {line}: похоже на {kind}. Ничего не записано: уберите значение из текста")
+}

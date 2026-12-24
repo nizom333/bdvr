@@ -121,6 +121,8 @@ pub struct Edit<'a> {
     pub priority: Option<i64>,
     pub add_labels: &'a [String],
     pub remove_labels: &'a [String],
+    /// Переложить в другую задачу; пустая строка — вынуть.
+    pub parent: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,7 +554,24 @@ impl Write<'_> {
         for name in edit.add_labels {
             self.label(issue, name)?;
         }
+        if let Some(parent) = edit.parent {
+            self.move_into(issue, parent)?;
+        }
         edit.status.map_or(Ok(()), |status| self.status(issue, status))
+    }
+
+    /// Прежний родитель снимается той же транзакцией: отказ по новому оставит задачу на месте.
+    fn move_into(&self, issue: &str, parent: &str) -> Result<()> {
+        let sql = "SELECT target FROM link WHERE issue = ?1 AND kind = ?2";
+        let was = self.tx.query_row(sql, [issue, PARENT], |r| r.get::<_, String>(0)).optional()?;
+        if was.as_deref().unwrap_or_default() == parent {
+            return Ok(());
+        }
+        if let Some(was) = was {
+            self.tx.execute("DELETE FROM link WHERE issue = ?1 AND kind = ?2", [issue, PARENT])?;
+            self.log(issue, PARENT, Some(&was), None)?;
+        }
+        if parent.is_empty() { Ok(()) } else { self.link(issue, PARENT, parent) }
     }
 
     fn label(&self, issue: &str, name: &str) -> Result<()> {

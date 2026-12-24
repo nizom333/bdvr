@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use std::sync::Arc;
 
+use crate::app::write;
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
     reviews, show_queue, spent, tidy_up,
@@ -1236,7 +1237,8 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> 
 }
 
 pub(crate) fn task_cmd(root: &Path, project: &Path, op: TaskOp) -> Result<()> {
-    let store = Store::open(root, project, "bdvr")?;
+    let who = write::author(project);
+    let store = Store::open(root, project, &who)?;
     let forest = Forest::new(store.list()?);
     let (found, limit, json, none) = match &op {
         TaskOp::Show { issues, comments, log, json } => {
@@ -1264,6 +1266,10 @@ pub(crate) fn task_cmd(root: &Path, project: &Path, op: TaskOp) -> Result<()> {
         TaskOp::Find { words: query, json } => {
             let found = task::find(&forest, &store.all_comments()?, &query.join(" "))?;
             (found, task::FOUND, *json, words::TASK_NOT_FOUND)
+        }
+        _ => {
+            println!("{}", write::write(&store, &who, &forest, op)?);
+            return Ok(());
         }
     };
     if json {

@@ -5,6 +5,7 @@ mod common;
 use common::*;
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1501,4 +1502,148 @@ fn own_tasks_are_found_by_russian_words_in_any_form() {
     assert_eq!(said.lines().last(), Some("ещё 2"), "{said}");
     let v: Vec<serde_json::Value> = serde_json::from_str(&text(&s.run(&["task", "find", "билет", "--json"]))).unwrap();
     assert_eq!(v.len(), 10);
+}
+
+/// `bdvr task` на стенде от имени «Борис».
+fn writes(s: &Stand, args: &[&str], stdin: &str) -> (Option<i32>, String) {
+    let mut run = s.command(&[&["task"], args].concat());
+    run.env("BEADS_ACTOR", "Борис").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = run.spawn().unwrap();
+    // Команда, что ввод не читает, могла уже выйти.
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    let out = child.wait_with_output().unwrap();
+    (out.status.code(), text(&out))
+}
+
+fn done(s: &Stand, args: &[&str], stdin: &str) -> String {
+    let (code, said) = writes(s, args, stdin);
+    assert_eq!(code, Some(0), "{args:?}: {said}");
+    said.trim_end().to_owned()
+}
+
+#[test]
+fn own_tasks_are_written_by_commands() {
+    let s = Stand::new("task_write");
+    let store = own_tasks(&s);
+    let file = s.root.join("text.md");
+    fs::write(&file, "## Что\nиз файла\n").unwrap();
+    let file = file.to_str().unwrap();
+    let task = |id: &str| store.list().unwrap().into_iter().find(|x| x.id == id).unwrap();
+
+    let new = ["new", "Оплата", "--type", "epic", "--name", "pay", "--label", "web,group:a"];
+    assert_eq!(done(&s, &new, ""), "shop-pay");
+    let base = ["new", "Схема", "--parent", "pay", "--description-file", file, "--priority", "P1"];
+    assert_eq!(done(&s, &base, ""), "shop-pay.1");
+    let api = ["new", "API", "--parent", "pay", "--acceptance-file", "-", "--blocked-by", "pay.1"];
+    assert_eq!(done(&s, &api, "- [ ] отвечает 200\n"), "shop-pay.2");
+    assert_eq!(task("shop-pay.1").description, "## Что\nиз файла");
+    assert_eq!(task("shop-pay.1").priority, 1);
+    assert_eq!(task("shop-pay.2").acceptance_criteria, "- [ ] отвечает 200");
+    assert_eq!(task("shop-pay.2").labels, ["group:a", "web"]);
+
+    let edit = ["edit", "pay.2", "--title", "API оплаты", "--append-notes", "Where to look: src", "--add-label", "x"];
+    assert_eq!(done(&s, &edit, ""), "ok");
+    assert_eq!(done(&s, &["edit", "pay.2", "--remove-label", "web", "--status", "in_progress"], ""), "ok");
+    assert_eq!(done(&s, &["note", "pay.2", "первый"], ""), "ok");
+    assert_eq!(done(&s, &["note", "pay.2", "--file", file], ""), "ok");
+    assert_eq!(done(&s, &["note", "pay.2"], "со ввода\n"), "ok");
+    let said: Vec<(String, String)> =
+        store.comments("shop-pay.2").unwrap().into_iter().map(|c| (c.who, c.text)).collect();
+    assert_eq!(said.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["первый", "## Что\nиз файла", "со ввода"]);
+    assert!(said.iter().all(|c| c.0 == "Борис"), "{said:?}");
+    let now = task("shop-pay.2");
+    assert_eq!((now.title.as_str(), now.notes.as_str()), ("API оплаты", "Where to look: src"));
+    assert_eq!((now.labels.join(","), now.status), ("group:a,x".to_owned(), Status::InProgress));
+
+    assert_eq!(done(&s, &["defer", "pay.2"], ""), "ok");
+    assert_eq!(task("shop-pay.2").status, Status::Deferred);
+    assert_eq!(done(&s, &["undefer", "pay.2"], ""), "ok");
+    assert_eq!(task("shop-pay.2").status, Status::Open);
+    assert_eq!(done(&s, &["link", "pay.2", "pay.1", "--remove"], ""), "ok");
+    assert!(task("shop-pay.2").dependencies.iter().all(|d| d.kind != "blocks"));
+    assert_eq!(done(&s, &["link", "pay.2", "pay.1"], ""), "ok");
+
+    done(&s, &["new", "Другое", "--name", "other"], "");
+    assert_eq!(done(&s, &["edit", "pay.2", "--parent", "other"], ""), "ok");
+    assert_eq!(task("shop-pay.2").parent, "shop-other");
+    assert_eq!(done(&s, &["edit", "pay.2", "--parent", ""], ""), "ok");
+    assert_eq!(task("shop-pay.2").parent, "");
+    assert_eq!(done(&s, &["close", "other", "--duplicate-of", "pay"], ""), "ok");
+    assert_eq!(task("shop-other").status, Status::Closed);
+
+    // Повтор той же команды ничего не меняет.
+    for args in [
+        &new[..],
+        &base,
+        &edit,
+        &["link", "pay.2", "pay.1"],
+        &["link", "pay.2", "pay.1", "--kind", "related", "--remove"],
+        &["note", "pay.2", "со ввода"],
+        &["close", "pay.1"],
+        &["reopen", "pay.1"],
+        &["defer", "pay.1"],
+        &["undefer", "pay.1"],
+    ] {
+        let first = done(&s, args, "");
+        let before = (format!("{:?}", store.list().unwrap()), store.all_comments().unwrap().len());
+        let log = store.log("shop-pay.1").unwrap().len() + store.log("shop-pay.2").unwrap().len();
+        assert_eq!(done(&s, args, ""), first, "{args:?}");
+        assert_eq!((format!("{:?}", store.list().unwrap()), store.all_comments().unwrap().len()), before, "{args:?}");
+        let after = store.log("shop-pay.1").unwrap().len() + store.log("shop-pay.2").unwrap().len();
+        assert_eq!(after, log, "{args:?}");
+    }
+    assert_eq!(store.list().unwrap().len(), 4);
+}
+
+#[test]
+fn a_refused_write_of_own_tasks_changes_nothing() {
+    let s = Stand::new("task_refuse");
+    let store = own_tasks(&s);
+    done(&s, &["new", "Оплата", "--type", "epic", "--name", "pay"], "");
+    done(&s, &["new", "Схема", "--parent", "pay"], "");
+    done(&s, &["new", "API", "--parent", "pay", "--blocked-by", "pay.1"], "");
+    let state = || {
+        let all = store.list().unwrap();
+        let logs: usize = all.iter().map(|x| store.log(&x.id).unwrap().len()).sum();
+        (format!("{all:?}"), logs)
+    };
+    let before = state();
+    let refused = |args: &[&str], stdin: &str, why: &str| {
+        let (code, said) = writes(&s, args, stdin);
+        assert!(code.is_some_and(|c| c != 0), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+        assert_eq!(state(), before, "{args:?}: {said}");
+        said
+    };
+
+    refused(&["note", "pay.1"], "  \n", "пустой текст");
+    refused(&["note", "pay.1", ""], "", "пустой текст");
+    refused(&["edit", "pay.1", "--title", "x", "--description-file", "-"], "", "пустой текст");
+    refused(&["new", "Новая", "--description", " "], "", "пустой текст");
+    refused(&["new", " "], "", "нет названия");
+    refused(&["edit", "pay.1"], "", "нечего менять");
+    refused(&["edit", "pay.1", "--colour", "red"], "", "--colour");
+    refused(&["new", "Новая", "--assignee", "я"], "", "--assignee");
+    refused(&["edit", "pay.1", "--status", "closed"], "", "closed");
+    refused(&["link", "pay.1", "pay.2"], "", "круг");
+    refused(&["edit", "pay.1", "--title", "x", "--parent", "pay.1"], "", "самой собой");
+    refused(&["edit", "pay", "--parent", "pay.1"], "", "круг");
+    refused(&["close", "pay"], "", "внутри есть незакрытые: shop-pay.1, shop-pay.2");
+    refused(&["new", "Новая", "--blocked-by", "shop-нет"], "", "нет задачи shop-нет");
+
+    let key = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+    let pem = "текст\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----";
+    for (args, stdin, kind) in [
+        (&["note", "pay.1", key][..], "", "ключ известного вида"),
+        (&["note", "pay.1"], "password = hunter2222", "пароль, ключ или токен"),
+        (&["new", "Новая", "--description-file", "-"], pem, "закрытый ключ"),
+        (&["edit", "pay.1", "--append-notes", "postgres://app:s3cr3tpw@db.local/x"], "", "в адресе"),
+        (&["edit", "pay.1", "--add-label", key], "", "ключ известного вида"),
+        (&["new", key], "", "ключ известного вида"),
+    ] {
+        let said = refused(args, stdin, kind);
+        for secret in [key, "hunter2222", "MIIEow", "s3cr3tpw"] {
+            assert!(!said.contains(secret), "секрет напечатан: {said}");
+        }
+    }
 }

@@ -42,6 +42,8 @@ pub enum Junk {
         dir: PathBuf,
         project: PathBuf,
     },
+    /// Доски, на которых нет ни одной записи.
+    Blank(Vec<PathBuf>),
     Log(PathBuf),
     Server(Lost),
 }
@@ -58,6 +60,7 @@ impl Item {
         match &self.junk {
             Junk::Branch { name, copy } => words::clean_branch(name, copy.as_deref(), self.size),
             Junk::Board { dir, project } => words::clean_board(dir, project, self.size),
+            Junk::Blank(dirs) => words::clean_blank(dirs.len(), self.size),
             Junk::Log(file) => words::clean_log(file, self.size),
             Junk::Server(server) => words::clean_server(server),
         }
@@ -107,6 +110,11 @@ impl Clean {
         boards.sort();
         let idle = boards.iter().filter(|dir| **dir != own).filter_map(|dir| gone(dir).map(|item| (dir, item)));
         found.items.extend(idle.filter(|(dir, _)| Board::hold(dir).is_some()).map(|(_, item)| item));
+        boards.retain(|dir| *dir != own && blank(dir) && Board::hold(dir).is_some());
+        if !boards.is_empty() {
+            let size = boards.iter().map(|dir| size(dir)).sum();
+            found.items.push(Item { junk: Junk::Blank(boards), size });
+        }
         found.items.extend(self.servers.iter().map(|s| Item { junk: Junk::Server(s.clone()), size: 0 }));
         Ok(found)
     }
@@ -144,6 +152,24 @@ impl Clean {
                         Some((now, removed))
                     })
                 }
+                Junk::Blank(dirs) => {
+                    let (mut gone, mut size, mut result) = (Vec::new(), 0, Ok(()));
+                    for dir in dirs {
+                        let held = Board::hold(dir);
+                        if held.is_none() || !blank(dir) {
+                            continue;
+                        }
+                        let space = self::size(dir);
+                        match fs::remove_dir_all(dir).with_context(|| dir.display().to_string()) {
+                            Ok(()) => {
+                                gone.push(dir.clone());
+                                size += space;
+                            }
+                            why => result = why,
+                        }
+                    }
+                    (!gone.is_empty() || result.is_err()).then_some((Item { junk: Junk::Blank(gone), size }, result))
+                }
                 Junk::Log(file) => self.old(file).filter(|_| logs(&own).contains(file)).map(|now| {
                     let removed = fs::remove_file(file).with_context(|| file.display().to_string());
                     (now, removed)
@@ -154,7 +180,7 @@ impl Clean {
             };
             match removed {
                 Some((now, Ok(()))) => {
-                    done.count += 1;
+                    done.count += if let Junk::Blank(dirs) = &now.junk { dirs.len() } else { 1 };
                     done.freed += now.size;
                     say(&words::clean_removed(&now.line()));
                 }
@@ -284,6 +310,13 @@ fn gone(dir: &Path) -> Option<Item> {
     }
     let project = projects.into_iter().next()?;
     Some(Item { junk: Junk::Board { dir: dir.into(), project }, size: size(dir) })
+}
+
+/// Доска, на которой никто ничего не записал, даже проекта: прежние версии оставляли такую после любой
+/// короткой команды. Терять в ней нечего, а понадобится — появится снова.
+fn blank(dir: &Path) -> bool {
+    let own = |f: &PathBuf| f.file_name().is_some_and(|n| n == "lock" || n.to_string_lossy().starts_with("board.db"));
+    fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) && entries(dir).iter().all(own) && Board::blank(dir)
 }
 
 /// Журналы доски: `run.log` и `*.log` проверок задач. Остальное там нужно, пока задача не закрыта.

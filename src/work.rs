@@ -913,6 +913,13 @@ impl Work {
         Ok(out.split_terminator('\0').map(str::to_owned).collect())
     }
 
+    /// Что было под git и удалено или переименовано за всю историю открытой ветки.
+    pub(crate) fn dropped(&self) -> Result<Vec<String>> {
+        let args = ["log", "--no-renames", "--diff-filter=D", "--name-only", "--format=", "-z"];
+        let out = self.git(&self.project, &args)?;
+        Ok(out.split(['\0', '\n']).filter(|p| !p.is_empty()).map(str::to_owned).collect())
+    }
+
     /// Чего нет в git и что не названо в `.gitignore`.
     pub(crate) fn unignored(&self) -> Result<Vec<String>> {
         let out = self.git(&self.project, &["ls-files", "-o", "-z", "--exclude-standard"])?;

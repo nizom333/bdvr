@@ -28,7 +28,7 @@ pub struct Doubt {
     pub size: Option<u64>,
 }
 
-/// Путь, названный в документе, которого в проекте нет.
+/// Путь, названный в документе, который в проекте был, а теперь его нет.
 #[derive(Debug)]
 pub struct Stale {
     pub file: String,
@@ -50,7 +50,9 @@ impl Clean {
         let mut doubt = strays(project, &tracked, &untracked, &self.work.unignored()?);
         doubt.extend(self.unreferenced(&tracked)?);
         doubt.extend(self.foreign(tasks)?);
-        Ok(Report { doubt, stale: stale(project, &tracked, &untracked) })
+        // Истории может не быть вовсе: без неё терять было нечего.
+        let gone = || self.work.dropped().unwrap_or_default();
+        Ok(Report { doubt, stale: stale(project, &tracked, &untracked, gone) })
     }
 
     /// Скрипты и документы в git, имени которых нет ни в одном другом файле.
@@ -195,21 +197,19 @@ fn loose(file: &str) -> Option<&'static str> {
     if script { Some(words::DOUBT_SCRIPT) } else { document.then_some(words::DOUBT_DOCUMENT) }
 }
 
-fn stale(project: &Path, tracked: &[String], untracked: &[String]) -> Vec<Stale> {
-    let all: Vec<&str> = tracked.iter().chain(untracked).map(String::as_str).collect();
-    // `engine.rs` и `app/queue.rs` называют и без начала пути.
-    let exists = |path: &str| {
-        let tail = format!("/{path}");
-        project.join(path).exists()
-            || all.iter().any(|f| {
-                if path.ends_with('/') {
-                    f.starts_with(path) || f.contains(&tail)
-                } else {
-                    *f == path || f.ends_with(&tail)
-                }
-            })
-    };
-    let mut out = Vec::new();
+/// Есть ли `path` среди `files`: `engine.rs` и `app/queue.rs` называют и без начала пути.
+fn named<'a>(path: &str, mut files: impl Iterator<Item = &'a String>) -> bool {
+    let tail = format!("/{path}");
+    files.any(|f| match path.ends_with('/') {
+        true => f.starts_with(path) || f.contains(&tail),
+        false => f == path || f.ends_with(&tail),
+    })
+}
+
+/// `gone` — что когда-то было под git. Спрашивают, только когда есть о чём: история бывает длинной.
+fn stale(project: &Path, tracked: &[String], untracked: &[String], gone: impl FnOnce() -> Vec<String>) -> Vec<Stale> {
+    let exists = |path: &str| project.join(path).exists() || named(path, tracked.iter().chain(untracked));
+    let mut out: Vec<Stale> = Vec::new();
     for file in DOCUMENTS {
         let Ok(text) = fs::read_to_string(project.join(file)) else { continue };
         let mut fenced = false;
@@ -225,6 +225,12 @@ fn stale(project: &Path, tracked: &[String], untracked: &[String]) -> Vec<Stale>
                 out.push(Stale { file: file.into(), line: i + 1, path });
             }
         }
+    }
+    // Имя, которого в git не было никогда, — пример или файл чужого проекта, а не потеря: из 25 строк
+    // отчёта на самом bdvr такими были 23 [24.12.2026].
+    if !out.is_empty() {
+        let gone = gone();
+        out.retain(|s| named(&s.path, gone.iter()));
     }
     out
 }

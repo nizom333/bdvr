@@ -166,6 +166,7 @@ fn missing_paths_are_named_with_file_and_line() {
     let text = "# x\n\
         Код в `src/a.rs:3`, `a.rs`, `./docs/` и [план](docs/plan.md#этапы).\n\
         Нет `src/gone.rs`, `old/`, `lost.toml` и [этого](docs/no.md).\n\
+        Чужое, в git его не было: `package.json`, `.husky/`, `ci/none.yml` и [это](docs/other.md).\n\
         Не пути: `Queue.step`, `a/b`, `*.sqlite`, `~/.config/x.json`, `<dir>/x.md`, `bd list --json`.\n\
         Не проверяется: `.env.local`, `certs/x.pem`, `target/check.log`, `run.log`, `node_modules/x/y.js`,\n\
         `new:src/later.rs`, `.claude/settings.local.json`, [сайт](https://example.com/a.md).\n\
@@ -177,7 +178,14 @@ fn missing_paths_are_named_with_file_and_line() {
         ("docs/plan.md", "README.md\n"),
         ("README.md", text),
         ("CLAUDE.md", "`no.md`\n"),
+        ("src/gone.rs", "x\n"),
+        ("old/x.md", "x\n"),
+        ("lost.toml", "x = 1\n"),
+        ("docs/no.md", "x\n"),
     ]);
+    git(&p.main, &["rm", "-q", "src/gone.rs", "old/x.md", "docs/no.md"]);
+    git(&p.main, &["mv", "lost.toml", "named.toml"]);
+    git(&p.main, &["commit", "-qm", "x"]);
     let stale: Vec<String> = p.report(&[]).stale.iter().map(|s| format!("{}:{} {}", s.file, s.line, s.path)).collect();
     assert_eq!(
         stale,

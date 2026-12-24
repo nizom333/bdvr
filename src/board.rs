@@ -343,13 +343,32 @@ impl Board {
     /// Пути проектов, записанные на доске в папке `dir`; пусто — их нет или доску не прочитать.
     /// Ничего не создаёт.
     pub fn projects_of(dir: &Path) -> Vec<PathBuf> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let read = || -> Option<Vec<PathBuf>> {
-            let db = Connection::open_with_flags(dir.join("board.db"), flags).ok()?;
-            db.busy_timeout(Duration::from_secs(1)).ok()?;
-            Self { db, dir: dir.to_owned() }.note(PROJECTS).ok()?
+        Self::peek(dir).and_then(|board| board.note(PROJECTS).ok()?).unwrap_or_default()
+    }
+
+    /// Нет ли на доске в папке `dir` ни одной записи. Не прочиталась — считается, что есть.
+    /// Таблицы берутся из самой базы: о заведённой позже здесь забыли бы, а по этому ответу доску удаляют.
+    pub fn blank(dir: &Path) -> bool {
+        let empty = |board: Self| -> Result<bool> {
+            let tables = "select name from sqlite_master where type = 'table' and name not like 'sqlite_%'";
+            let mut tables = board.db.prepare(tables)?;
+            for name in tables.query_map([], |row| row.get::<_, String>(0))? {
+                let any = format!("select exists (select 1 from \"{}\")", name?);
+                if board.db.query_row(&any, [], |row| row.get(0))? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         };
-        read().unwrap_or_default()
+        Self::peek(dir).is_some_and(|board| empty(board).unwrap_or(false))
+    }
+
+    /// Готовая доска в папке `dir`: в отличие от `open`, ничего не создаёт.
+    fn peek(dir: &Path) -> Option<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(dir.join("board.db"), flags).ok()?;
+        db.busy_timeout(Duration::from_secs(1)).ok()?;
+        Some(Self { db, dir: dir.to_owned() })
     }
 
     /// Замок очереди доски в папке `dir`; `None` — его держит идущая очередь или взять не вышло.
@@ -359,7 +378,7 @@ impl Board {
         Some(file)
     }
 
-    /// Запоминает, чья это доска: без пути `bdvr clean` её не удалит. Доски заводят и команды, которые
+    /// Запоминает, чья это доска: без пути `bdvr clean` удалит её только пустой. Доски заводят и команды, которые
     /// только читают: 24.12.2026 от удалённых учебных проектов осталась 51.
     fn remember(&self, project: &Path) -> Result<()> {
         let mut all: Vec<PathBuf> = self.note(PROJECTS)?.unwrap_or_default();

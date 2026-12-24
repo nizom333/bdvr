@@ -95,6 +95,7 @@ fn names(found: &Found) -> Vec<String> {
     let name = |junk: &Junk| match junk {
         Junk::Branch { name, .. } => name.clone(),
         Junk::Board { dir, .. } => format!("доска {}", dir.file_name().unwrap().to_string_lossy()),
+        Junk::Blank(dirs) => format!("пустых досок {}", dirs.len()),
         Junk::Log(file) => file.file_name().unwrap().to_string_lossy().into_owned(),
         Junk::Server(server) => format!("сервер {}", server.pid),
     };
@@ -268,6 +269,42 @@ fn only_old_logs_of_the_queue_go() {
         assert!(checks.join(name).exists(), "{name}");
     }
     assert!(outside.join("app.log").exists());
+}
+
+#[test]
+fn boards_without_a_single_record_go_together() {
+    let p = Project::new();
+    let base = p.main.parent().unwrap();
+    let sql = |board: &Board, text: &str| {
+        rusqlite::Connection::open(board.dir().join("board.db")).unwrap().execute_batch(text).unwrap();
+    };
+    // Такими их оставляли прежние версии: доска есть, а чья она, не записано.
+    let board = |name: &str| {
+        let board = Board::open(&p.boards, &base.join(name)).unwrap();
+        sql(&board, "delete from note");
+        board
+    };
+    let empty = [board("a"), board("b")].map(|b| b.dir().to_owned());
+    let (told, with_file, newer) = (board("c"), board("d"), board("e"));
+    told.tell(Timestamp::now(), None, "очередь шла").unwrap();
+    put(&with_file.dir().join("checks/shop-1/check.log"), "x");
+    // Таблица, которой эта версия не знает.
+    sql(&newer, "create table later (x); insert into later values (1)");
+    let (busy, woke) = (board("f"), board("g"));
+
+    let clean = p.clean();
+    let found = clean.scan(&[]).unwrap();
+    assert_eq!(names(&found), ["пустых досок 4"]);
+    // Пока человек читал список, на одной доске началась очередь, на другой появилась запись.
+    let lock = busy.lock().unwrap();
+    woke.tell(Timestamp::now(), None, "очередь началась").unwrap();
+    let removed = clean.remove(&found.items, &[], &|_| {}).unwrap();
+    assert_eq!(removed.count, 2);
+    assert!(removed.freed > 0 && empty.iter().all(|dir| !dir.exists()));
+    let kept = [&told, &with_file, &newer, &busy, &woke];
+    assert!(kept.iter().all(|board| board.dir().join("board.db").exists()));
+    assert_eq!(names(&clean.scan(&[]).unwrap()), [""; 0], "занятую не предлагаем");
+    drop(lock);
 }
 
 #[test]

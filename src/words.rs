@@ -3021,6 +3021,10 @@ pub fn clean_board(dir: &Path, project: &Path, size: u64) -> String {
     format!("доска {} (проекта {} нет) — {}", dir.display(), project.display(), space(size))
 }
 
+pub fn clean_blank(count: usize, size: u64) -> String {
+    format!("доски без единой записи: {count} — {}", space(size))
+}
+
 pub fn clean_log(file: &Path, size: u64) -> String {
     format!("журнал {} — {}", file.display(), space(size))
 }

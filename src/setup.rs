@@ -530,11 +530,16 @@ fn folders(project: &Path) -> Vec<Finding> {
     }
     let mut out = Vec::new();
     if !old.is_empty() {
-        // В уже существующую `.bdvr/` команда `git mv` положила бы старую папку целиком.
+        // `git mv` того, чего git не знает, падает и обрывает цепочку на середине переноса.
+        let mv = |was: &str, new: &str| {
+            let tracked = git(project, &["ls-files", "--error-unmatch", "--", was]);
+            format!("{} {was} {new}", if tracked { "git mv" } else { "mv" })
+        };
+        // В уже существующую `.bdvr/` перенос папки положил бы старую в неё целиком.
         let how = if project.join(dotdir::DIR).exists() {
-            old.iter().map(|(was, new)| format!("git mv {was} {new}")).collect::<Vec<_>>().join(" && ")
+            old.iter().map(|(was, new)| mv(was, new)).collect::<Vec<_>>().join(" && ")
         } else {
-            format!("git mv {} {}", dotdir::OLD, dotdir::DIR)
+            mv(dotdir::OLD, dotdir::DIR)
         };
         let names: Vec<&str> = old.iter().map(|(was, _)| was.as_str()).collect();
         out.push(found(

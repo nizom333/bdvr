@@ -438,6 +438,11 @@ fn the_old_folder_alone_is_a_hint_not_an_error() {
     let p = dir.path();
     write(p, ".beads/PRIME.md", "");
     write(p, ".bdv/check", "echo ok\n");
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git").arg("-C").arg(p).args(args).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    git(&["add", ".bdv"]);
     let hint = || setup::check(p).findings.into_iter().find(|f| f.kind == Kind::OldFolder);
     let found = hint().unwrap();
     assert_eq!(found.level, Level::Note);
@@ -453,6 +458,48 @@ fn the_old_folder_alone_is_a_hint_not_an_error() {
     fs::rename(p.join(".bdv/check"), p.join(".bdvr/check")).unwrap();
     assert!(hint().is_none(), "пустая старая папка не мешает");
     assert!(setup::check(p).ready());
+}
+
+/// `git mv` неотслеживаемого файла падает и обрывает цепочку `&&` на середине переноса.
+#[test]
+fn the_hint_moves_what_git_does_not_know_with_plain_mv() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let run =
+        |program: &str, args: &[&str]| std::process::Command::new(program).current_dir(p).args(args).output().unwrap();
+    let how = || setup::check(p).findings.into_iter().find(|f| f.kind == Kind::OldFolder).unwrap().how;
+    let command = || how().split_once(": ").unwrap().1.to_owned();
+
+    // Вне git.
+    write(p, ".bdv/config.json", "{}\n");
+    assert_eq!(command(), "mv .bdv .bdvr");
+
+    // В git, но в старой папке нет ни одного отслеживаемого файла.
+    assert!(run("git", &["init", "-q"]).status.success());
+    assert_eq!(command(), "mv .bdv .bdvr");
+
+    write(p, ".bdv/check", "echo ok\n");
+    assert!(run("git", &["add", ".bdv/check"]).status.success());
+    assert_eq!(command(), "git mv .bdv .bdvr");
+
+    write(p, ".bdvr/setup/rules/api.md", "черновик\n");
+    assert_eq!(command(), "git mv .bdv/check .bdvr/check && mv .bdv/config.json .bdvr/config.json");
+    let out = run("sh", &["-c", &command()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(p.join(".bdvr/check").is_file() && p.join(".bdvr/config.json").is_file());
+}
+
+/// У сессии настройки нет оболочки: вторая копия в `.bdvr/` после коммита заслонила бы проверку человека.
+#[test]
+fn the_setup_session_leaves_the_old_folder_to_the_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    write(p, ".bdv/check", "echo ok\n");
+    let text = setup::prompt(&setup::check(p), 1.0);
+    assert!(
+        text.contains("A file in `.bdv/`, the former name of the folder, is that same file and counts as existing")
+    );
+    assert!(text.contains("the person moves it, not you"));
 }
 
 #[test]

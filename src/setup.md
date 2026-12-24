@@ -35,6 +35,8 @@ You cannot write inside `.claude/`. Put new rules in `.bdvr/setup/rules/<name>.m
 
 Write what is missing; do not change what exists, say in your answer what it lacks.
 
+A file in `.bdv/`, the former name of the folder, is that same file and counts as existing: do not write its copy in `.bdvr/`, which would replace it once committed. This holds for checks, settings and the drafts in `.bdv/setup/`.
+
 - `.bdvr/check` runs before every merge of a task: a `sh` script with the linter, the type check and the fast tests. Exit code 0 means passed, any other failed. It prints a short list of what failed with the path of the log; the full output goes to a file that git ignores.
 - `.bdvr/final` runs once, when all tasks of a spec are merged: the same rules, but the whole test suite and, where the project can be started by a script, a pass through the running program from start to end.
 - The skill `verify` (`.bdvr/setup/skills/verify/SKILL.md`): how to check a change by running the project the way someone uses it. The exact commands to start it and get test data in, then go through the changed part and try something that should fail. Mark every command you could not confirm.
@@ -43,6 +45,6 @@ If the linter allows its own rules, their messages say how to fix the problem, n
 
 ## 4. Finish
 
-Done when the findings below are fixed, or you can say why a remaining one is right here. Do not commit: the person reads the diff first.
+Done when the findings below are fixed, or you can say why a remaining one is right here. A finding about the old folder `.bdv/` or a file in both folders is not yours to fix: the person moves it, not you, so only repeat it in your answer. Do not commit: the person reads the diff first.
 
 Answer in a few lines: what you wrote, what you moved and where, what you could not confirm.

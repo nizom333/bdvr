@@ -304,6 +304,11 @@ fn gone(dir: &Path) -> Option<Item> {
     if !fs::symlink_metadata(dir).ok()?.is_dir() || !fs::symlink_metadata(dir.join("board.db")).ok()?.is_file() {
         return None;
     }
+    // Переписка законченных задач больше нигде не лежит. Не прочиталась папка — считаем, что она там есть.
+    let empty = |mut all: fs::ReadDir| all.next().is_none();
+    if !fs::read_dir(Board::journals_in(dir)).map_or_else(|e| e.kind() == ErrorKind::NotFound, empty) {
+        return None;
+    }
     let projects = Board::projects_of(dir);
     if !projects.iter().all(|p| vanished(p)) {
         return None;

@@ -342,6 +342,22 @@ fn only_boards_of_vanished_projects_go() {
 }
 
 #[test]
+fn a_board_that_keeps_transcripts_stays_when_its_project_vanished() {
+    let p = Project::new();
+    let base = p.main.parent().unwrap();
+    let open = |name: &str| Board::open(&p.boards, &base.join(name)).unwrap();
+    let kept = open("moved");
+    put(&kept.journals().join("abc.jsonl"), "{}");
+    let bare = open("empty");
+    fs::create_dir(bare.journals()).unwrap();
+
+    let (found, removed) = p.run(&[]);
+    assert_eq!(names(&found), [format!("доска {}", bare.dir().file_name().unwrap().to_string_lossy())]);
+    assert_eq!(removed.count, 1);
+    assert!(kept.journals().join("abc.jsonl").exists() && !bare.dir().exists());
+}
+
+#[test]
 fn a_folder_is_vanished_only_if_the_one_above_is_there() {
     let dir = TempDir::new().unwrap();
     let project = dir.path().join("диск/проект");

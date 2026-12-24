@@ -812,8 +812,6 @@ pub(crate) struct Real {
     pub(crate) quiet: bool,
     /// Запросы лимитов, идущие рядом с очередью.
     usage: Usage,
-    /// `queue.call_command`.
-    pub(crate) call_command: Option<String>,
     /// `caffeinate`, пока есть работа.
     pub(crate) awake: Option<Child>,
     /// `None` — общей ветки нет.
@@ -908,7 +906,6 @@ impl Real {
             priced: HashMap::new(),
             quiet: how.quiet,
             usage: Usage::default(),
-            call_command: None,
             awake: None,
             work,
             told_git: None,
@@ -933,12 +930,13 @@ impl Real {
         self.tests_later = how.tests_later(&self.target);
         self.rule = rules::session(&self.claude.project, into, how.cap, self.tests_later);
         self.claude.session = how.session.clone();
-        self.call_command = how.call_command.clone();
     }
 
     /// Запускает `queue.call_command`. Из её вывода не берётся ничего: в нём может быть токен.
     fn tell(&self, args: Vec<String>) -> Result<()> {
-        let Some(program) = &self.call_command else { return Ok(()) };
+        // С доски: `resume` мог поменять ключ у идущей очереди, а новой сессии до вызова может и не быть.
+        let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
+        let Some(program) = &how.call_command else { return Ok(()) };
         let home = &self.claude.home;
         let program = match program.strip_prefix("~/") {
             Some(rest) => home.join(rest).display().to_string(),

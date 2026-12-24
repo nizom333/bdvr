@@ -508,7 +508,11 @@ impl Board {
 
     /// Переписка законченных сессий, убранная из Claude Code. Не мусор: `clean` доску с ней не трогает.
     pub fn journals(&self) -> PathBuf {
-        self.dir.join("journals")
+        Self::journals_in(&self.dir)
+    }
+
+    pub(crate) fn journals_in(dir: &Path) -> PathBuf {
+        dir.join("journals")
     }
 
     /// Куда пишет очередь, запущенная без терминала.

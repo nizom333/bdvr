@@ -282,7 +282,7 @@ fn screen_needs_a_terminal() {
 #[test]
 fn spend_since_names_a_date_and_refuses_a_bad_one_with_code_2() {
     let s = Stand::new("spend_since");
-    for bad in ["вчера", "2026-02-30"] {
+    for bad in ["вчера", "2026-02-30", "26-12-24", "226-12-24", "2026-1-5"] {
         let out = s.run(&["spend", "--since", bad]);
         assert_eq!(out.status.code(), Some(2), "{}", text(&out));
         assert!(text(&out).contains("например 2026-12-24"), "{}", text(&out));

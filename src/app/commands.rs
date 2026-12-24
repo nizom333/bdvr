@@ -52,7 +52,7 @@ use bdvr::words::{Project, Standing};
 use bdvr::work::{self, Work};
 use bdvr::{accept, check, dock};
 use bdvr::{bd, group, stop, summary};
-use jiff::civil::{Date, Time};
+use jiff::civil::Time;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
@@ -1371,9 +1371,9 @@ pub(crate) fn spend(
 ) -> Result<ExitCode> {
     let day = match since.as_deref() {
         None => None,
-        Some(text) => match Date::strptime("%Y-%m-%d", text) {
-            Ok(day) => Some((text, day)),
-            Err(_) => {
+        Some(text) => match digest::date(text) {
+            Some(day) => Some((text, day)),
+            None => {
                 eprintln!("bdvr: {}", words::since_bad(text));
                 return Ok(ExitCode::from(2));
             }

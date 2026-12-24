@@ -332,6 +332,8 @@
 - [x] Личный `.claude/settings.local.json` сторож читает из папки проекта, даже если его нет в git (bdvr-wh2): правка скрипта, который он запускает, ждёт человека; проверено `personal_settings_outside_git_are_read_too`.
 - [x] Запрос лимитов не останавливает очередь (bdvr-4kp.1): `/usage` читается в своём потоке со сроком 5 минут (`Usage` в `src/app/queue.rs`, `read_limits` в `src/driver.rs`), решения — по последнему удачному показанию, при выходе `claude` снимается.
   Проверено `tests/driver.rs` и `tests/cli.rs`, `an_unanswered_usage_neither_holds_the_queue_nor_outlives_it`.
+- [x] Замечания ревью (bdvr-4kp.6): `clean` не трогает доску исчезнувшего проекта с перепиской в `journals/`, идущая очередь берёт новый `queue.call_command` после `resume`, `--since` у `spend` и `digest` принимает только ГГГГ-ММ-ДД.
+  Проверено `tests/clean.rs`, `tests/digest.rs`, `tests/cli_short.rs` и `tests/cli.rs`, `resume_gives_the_running_queue_the_new_call_command`.
 
 ## 4. Экран в терминале
 

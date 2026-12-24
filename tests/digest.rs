@@ -180,7 +180,7 @@ fn the_start_is_local_time() {
     assert_eq!(since(Some("22:00")).unwrap(), "2026-12-21T17:00:00Z", "сегодня 22:00 ещё не было");
     assert_eq!(since(Some("2026-12-20")).unwrap(), "2026-12-19T19:00:00Z");
     assert_eq!(since(Some("2026-12-20 12:00")).unwrap(), "2026-12-20T07:00:00Z");
-    for bad in ["вчера", "2026-12-23", ""] {
+    for bad in ["вчера", "2026-12-23", "", "26-12-20", "226-12-20", "26-12-20 12:00"] {
         assert!(since(Some(bad)).is_err(), "{bad}");
     }
 }

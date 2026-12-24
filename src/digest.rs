@@ -166,6 +166,11 @@ pub struct Read {
     pub command: String,
 }
 
+/// Дата строго ГГГГ-ММ-ДД: `%Y` у jiff берёт и одну–три цифры, и `26-12-24` стал бы 26 годом.
+pub fn date(text: &str) -> Option<Date> {
+    Date::strptime("%Y-%m-%d", text).ok().filter(|day| day.strftime("%Y-%m-%d").to_string() == text)
+}
+
 /// Начало сводки: `ЧЧ:ММ` — последнее такое время, дата, дата со временем; без него — вчера в 18:00.
 pub fn since(text: Option<&str>, now: &ZonedDateTime) -> Result<Timestamp> {
     let zone = now.time_zone().clone();
@@ -176,9 +181,11 @@ pub fn since(text: Option<&str>, now: &ZonedDateTime) -> Result<Timestamp> {
     let start = if let Ok(time) = Time::strptime("%H:%M", text) {
         let today = at(now.date().to_datetime(time))?;
         if today <= now.timestamp() { today } else { at(now.date().yesterday()?.to_datetime(time))? }
-    } else if let Ok(day) = DateTime::strptime("%Y-%m-%d %H:%M", text) {
+    } else if let Ok(day) = DateTime::strptime("%Y-%m-%d %H:%M", text)
+        && text.split_once(' ').is_some_and(|(day, _)| date(day).is_some())
+    {
         at(day)?
-    } else if let Ok(day) = Date::strptime("%Y-%m-%d", text) {
+    } else if let Some(day) = date(text) {
         at(day.to_datetime(Time::midnight()))?
     } else {
         bail!("не понять --since «{text}»: нужно 18:00, 2026-12-21 или \"2026-12-21 18:00\"")

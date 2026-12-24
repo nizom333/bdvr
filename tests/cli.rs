@@ -956,6 +956,27 @@ fn killed_queue_goes_on_without_a_second_session() {
     assert!(spend.contains("сессий 4") && spend.contains("$2,28\n"), "{spend}");
 }
 
+#[test]
+fn resume_gives_the_running_queue_the_new_call_command() {
+    let s = Stand::new("tell_resume");
+    s.file("lazy", "");
+    fs::create_dir_all(s.root.join("home/bin")).unwrap();
+    std::os::unix::fs::symlink(script("tell", TELL), s.root.join("home/bin/tell")).unwrap();
+    assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
+    s.until(&["status"], "сессия sshop-1");
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file("home/.config/bdvr/config.json", r#"{"queue":{"call_command":"~/bin/tell"}}"#);
+    assert!(text(&s.run(&["resume"])).contains("передано очереди"));
+    // Повод позвать без новой задачи: прежняя сессия встаёт, и задача уходит в отложенные.
+    s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"blocked"}]"#);
+    let since = Instant::now();
+    while !s.root.join("told").exists() {
+        assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_millis(200));
+    }
+    s.run(&["stop"]);
+}
+
 /// `make install` во время фоновой очереди: она идёт дальше, а после паузы выходит — иначе
 /// `resume` ушёл бы тому же старому процессу.
 #[test]

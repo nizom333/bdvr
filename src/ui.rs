@@ -47,6 +47,7 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
     {
         let mut s = see(&shot);
         s.tabs = tab::command(env, None, project, "").is_some();
+        s.draws_round = tab::draws_round(env);
         s.project = project.file_name().unwrap_or_default().to_string_lossy().into_owned();
     }
     watch_board(Arc::clone(&shot), Board::open(root, project)?, claude.clone());
@@ -88,15 +89,6 @@ struct Tasks {
     at: PathBuf,
 }
 
-/// Цена каждой задачи за всё время: сессии и ревью, без оценки сложности.
-fn spent_by(board: &Board) -> Result<HashMap<String, u64>> {
-    let mut all = HashMap::new();
-    for r in board.runs(Timestamp::UNIX_EPOCH)?.iter().filter(|r| !r.rating()) {
-        *all.entry(r.issue.clone()).or_default() += r.total.spend.micros;
-    }
-    Ok(all)
-}
-
 /// Задачи и сессии: каждый ответ ждут до нескольких секунд, поэтому отдельно от доски.
 fn watch_world(shot: Shared, mut claude: Claude, tasks: Tasks) {
     thread::spawn(move || {
@@ -131,10 +123,8 @@ fn watch_world(shot: Shared, mut claude: Claude, tasks: Tasks) {
                 if let Some(all) = heard(&shot, "bd", bd::list(&claude.project)) {
                     see(&shot).forest = Some(Forest::new(all));
                 }
-                let spent = heard(&shot, "цена задач", spent_by(&tasks.board));
                 let checks = accept::counts(&tasks.checks, &tasks.at);
                 let mut s = see(&shot);
-                s.spent_by = spent.unwrap_or_default();
                 s.checks = checks;
                 // Комментарии могли прибавиться: перечитать их со следующим кругом.
                 s.comments = None;
@@ -170,6 +160,7 @@ fn read_board(
     let (queue, running, outdated) = (board.queue()?, board.running(), board.outdated());
     let how = board.note(how::KEY)?;
     let delays = if running { board.delays()? } else { Vec::new() };
+    let stood = board.stood()?;
     let (files, skipped) = config::layers(&claude.home, &claude.project);
     let settled = bdvr::how::How::new(bdvr::settings::Layer::flags([]), files.clone());
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
@@ -186,7 +177,7 @@ fn read_board(
     let seen = claude.journals(queue.as_ref(), journals);
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
-    (s.outdated, s.delays) = (outdated, delays);
+    (s.outdated, s.delays, s.stood) = (outdated, delays, stood);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled) = (reports, settled);
     s.sleeps = sleeps;

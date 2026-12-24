@@ -65,6 +65,7 @@
 | `ui.theme` | `terminal` (цвета вашего терминала), `nord`, `gruvbox`, `solarized`, `dracula` | `terminal` |
 | `ui.card` | `right` — карточка задачи справа от списка, `bottom` — под ним | `right` |
 | `ui.list_width` | 20–80: ширина списка в процентах экрана, когда карточка справа | по месту: три пятых экрана, а карточке не больше 100 знаков |
+| `ui.round` | `auto`, `on`, `off`: закруглять знаками U+E0B6 и U+E0B4 метку, клавиши внизу и выбранную строку; `auto` — только в Ghostty, kitty и WezTerm, не в tmux; в iTerm2 с включённой галкой «Use built-in Powerline glyphs» поставьте `on` | `auto` |
 | `ui.open` | `tab` — сессия по `o` новой вкладкой, `here` — поверх bdvr | `here` |
 | `keys.pause`, `keys.answer`, `keys.open`, `keys.retry`, `keys.check`, `keys.drop` | один знак: клавиша действия над задачей и паузы | `p`, `a`, `o`, `r`, `c`, `x` |
 | `keys.search`, `keys.closed`, `keys.ready`, `keys.groups`, `keys.group`, `keys.start`, `keys.defer`, `keys.copy` | один знак: клавиша действия со списком | `/`, `z`, `g`, `v`, `t`, `s`, `b`, `y` |

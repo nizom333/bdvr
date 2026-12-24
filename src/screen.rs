@@ -1,5 +1,5 @@
-//! Экран в терминале: сверху проект, очередь и число задач в каждом разделе, слева список, справа выбранная
-//! задача, внизу клавиши, лимиты и расход. Две вкладки: задачи и настройки.
+//! Экран в терминале: сверху метка, нужен ли человек, и ход очереди, слева список, справа выбранная
+//! задача, внизу клавиши и лимит недели. Две вкладки: задачи и настройки.
 //!
 //! `Shot` — снимок всего, что видно. Рисование и клавиши зависят только от него, поэтому
 //! проверяются без терминала. Очередью экран не управляет: он просит о действии, а выполняет
@@ -27,15 +27,15 @@ use crate::journal::{Call, Journal, Spend};
 use crate::keys;
 use crate::list::{self, By, Fold, Mark, group_of};
 use crate::model::{HUMAN_LABEL, Issue, Status};
-use crate::pace::{Limits, SLACK, STALE, Window};
+use crate::pace::{Limits, SLACK, Span as Window_};
 use crate::page;
 use crate::prefs::{self, Prefs};
 use crate::rate::{self, Level};
 use crate::report::Report;
 use crate::settings::{self, Layer, Value};
 use crate::spans::{self, Sleep};
-use crate::theme::{self, BAD, HEAD, OK, WARN, WORK};
-use crate::words::{self, dollars};
+use crate::theme::{self, BAD, HEAD, INK, OK, PALE, PAPER, WARN, WORK};
+use crate::words;
 
 /// Сколько строк слов агента показывать в ленте. Последние слова видны почти целиком.
 const TEXT_LINES: usize = 6;
@@ -59,6 +59,10 @@ pub struct Shot {
     pub project: String,
     /// Умеет ли терминал экрана открыть вкладку.
     pub tabs: bool,
+    /// Рисует ли терминал экрана закругления сам.
+    pub draws_round: bool,
+    /// С какого времени очередь на паузе или стоит.
+    pub stood: Option<Timestamp>,
     pub now: Timestamp,
     /// Начало сегодняшнего дня.
     pub today: Timestamp,
@@ -90,8 +94,6 @@ pub struct Shot {
     pub sleeps: Vec<Sleep>,
     /// Что не прочиталось: откуда и почему.
     pub troubles: BTreeMap<&'static str, String>,
-    /// Чего стоила каждая задача за всё время, по прайсу API.
-    pub spent_by: HashMap<String, u64>,
     /// Сколько приёмочных проверок у задачи.
     pub checks: HashMap<String, usize>,
     /// Последний отчёт каждой задачи очереди.
@@ -227,6 +229,42 @@ impl Shot {
     /// Откроется ли сессия новой вкладкой.
     pub fn opens_tab(&self) -> bool {
         self.tabs && self.setting("ui.open").text() == Some("tab")
+    }
+
+    /// Рисовать ли закругления: `ui.round`.
+    pub fn round(&self) -> bool {
+        match self.setting("ui.round").text() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => self.draws_round,
+        }
+    }
+
+    /// Задачи очереди со знаком каждой, в порядке выполнения: сделанные, ждущие человека, идущие, остальные.
+    /// Убранных из очереди и личных дел, что ещё открыты, среди них нет.
+    fn progress(&self) -> Vec<Mark> {
+        let (Some(q), Some(forest), Some(set)) = (&self.queue, &self.forest, self.set()) else { return Vec::new() };
+        let mut out: Vec<(usize, usize, Mark)> = Vec::new();
+        for row in set.0.iter().filter(|r| !q.dropped.contains(&r.id)) {
+            let Some(is) = forest.get(&row.id) else { continue };
+            let done = q.done.iter().position(|id| *id == row.id);
+            if row.closed || done.is_some() {
+                out.push((0, done.map_or(0, |n| n + 1), Mark::Done));
+                continue;
+            }
+            if is.labels.iter().any(|l| l == HUMAN_LABEL) {
+                continue;
+            }
+            let mark = list::mark(forest, Some(q), &self.agents, is);
+            let stage = match mark {
+                Mark::Yours => 1,
+                Mark::Works => 2,
+                _ => 3,
+            };
+            out.push((stage, 0, mark));
+        }
+        out.sort_by_key(|(stage, order, _)| (*stage, *order));
+        out.into_iter().map(|(_, _, mark)| mark).collect()
     }
 
     /// Клавиша действия `keys.<name>`: своя или по умолчанию.
@@ -894,7 +932,7 @@ fn reads_up(shot: &Shot, id: &str) -> bool {
 
 pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     paint(f, shot, ui);
-    theme::paint(f.buffer_mut(), shot.setting("ui.theme").text().unwrap_or_default());
+    theme::paint(f.buffer_mut(), shot.setting("ui.theme").text().unwrap_or_default(), shot.round());
 }
 
 /// Список и карточка задачи: рядом или друг под другом, как велят `ui.card` и `ui.list_width`. Пока
@@ -915,16 +953,15 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     let news = news(shot, ui, width);
     // Пустая строка сообщений отдана списку; настройкам она нужна всегда.
     let said = ui.tab == Tab::Settings || news.is_some();
-    let [top, main, news_at, keys, status] = Layout::vertical([
-        Constraint::Length(1),
+    let top_lines = header(shot, width);
+    let [top, main, news_at, keys] = Layout::vertical([
+        Constraint::Length(u16::try_from(top_lines.len()).unwrap_or(1)),
         Constraint::Fill(1),
         Constraint::Length(u16::from(said)),
         Constraint::Length(1),
-        Constraint::Length(1),
     ])
     .areas(f.area());
-    f.render_widget(top_line(shot, width), top);
-    f.render_widget(status_line(shot, width), status);
+    f.render_widget(Text::from(top_lines), top);
     if ui.tab == Tab::Settings {
         prefs::draw(f, [main, news_at, keys], shot, &ui.prefs, ui.flash.as_deref());
         return;
@@ -954,49 +991,96 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     f.render_widget(keys_line(shot, ui, row, width), keys);
 }
 
-/// Верхняя строка: проект, идёт ли очередь, сколько задач в каждом разделе. Число, которому не хватило
-/// места, пропадает целиком: обрезанное обманывает.
-fn top_line(shot: &Shot, width: usize) -> Line<'static> {
-    let queue = match (&shot.queue, shot.running) {
-        (None, _) => "очереди нет".dim(),
-        (Some(q), true) if q.pause.is_none() => "▶ очередь идёт".fg(OK),
-        (Some(q), true) if q.moving() => "‖ доводит начатое".fg(WARN),
-        (Some(_), _) => "‖ очередь стоит".fg(WARN),
+/// Верх экрана: метка «нужен ли человек» с названием очереди, кружок на задачу и сколько сделано.
+fn header(shot: &Shot, width: usize) -> Vec<Line<'static>> {
+    let marks = shot.progress();
+    let (done, all) = (marks.iter().filter(|m| **m == Mark::Done).count(), marks.len());
+    let mut first = Line::from(" ");
+    first.extend(badge(shot, done, all));
+    let title = shot.queue.as_ref().and_then(|q| match &q.target {
+        Target::Epic(id) => Some(shot.title(id).to_owned()),
+        Target::Group(name) => Some(name.clone()),
+        Target::Project => None,
+    });
+    let project = cut(&shot.project, 30);
+    let room = width.saturating_sub(first.width() + GAP.len() + 1);
+    let named = match title.filter(|t| !t.is_empty()) {
+        Some(title) => cut_words(&format!("{project} · {title}"), room),
+        None => cut(&project, room),
     };
-    let counts = shot.forest.as_ref().map(|f| list::counts(f, shot.queue.as_ref(), &shot.agents));
-    let part = |(i, (mark, n)): (usize, (Mark, usize))| {
-        let said = format!(" {} {n}", lower(words::tally(mark)));
-        let said = if mark == Mark::Yours { said.fg(WARN).bold() } else { said.into() };
-        (3 + i, mark, Line::from(vec![sign(mark), said]))
+    push_right(&mut first, Line::from(named.bold()), width);
+    let mut out = vec![first];
+    out.extend(dots(&marks, width));
+    let mut counted = Line::default();
+    let ready = || {
+        let counts = shot.forest.as_ref().map(|f| list::counts(f, shot.queue.as_ref(), &shot.agents));
+        counts.into_iter().flatten().find(|(mark, _)| *mark == Mark::Ready).map_or(0, |(_, n)| n)
     };
-    let counts = counts.into_iter().flatten().enumerate().map(part);
-    let (rest, now): (Vec<_>, Vec<_>) =
-        counts.partition(|(_, mark, _)| matches!(mark, Mark::Own | Mark::Later | Mark::Done));
-    let closed = shot.set().filter(|_| shot.queue.is_some());
-    let closed = closed.map(|set| Line::from(format!("закрыто {} из {}", set.closed(), set.0.len())));
-    // Число — место слева направо, а порядок здесь — кому места хватит раньше: разделы нужнее хода очереди,
-    // а он — отложенных и сделанных.
-    let mut parts = vec![(0, Line::from(cut(&shot.project, 30).bold())), (1, Line::from(queue))];
-    parts.extend(now.into_iter().map(|(place, _, part)| (place, part)));
-    parts.extend(closed.map(|part| (2, part)));
-    parts.extend(rest.into_iter().map(|(place, _, part)| (place, part)));
-    let mut room = width.saturating_sub(1);
-    let mut taken: Vec<(usize, Line)> = Vec::new();
-    for (place, part) in parts.into_iter().filter(|(_, p)| p.width() > 0) {
-        let takes = part.width() + if taken.is_empty() { 0 } else { GAP.len() };
-        if takes > room {
-            break;
+    if shot.queue.is_none() {
+        if shot.forest.is_some() {
+            counted.push_span(format!(" {}", words::ready_to_start(ready())));
         }
-        room -= takes;
-        taken.push((place, part));
+    } else {
+        if all > 0 {
+            counted.push_span(format!(" {}", words::done_of(done, all)));
+        }
+        let (spend, time) = shot.spent();
+        let spent = format!("{} · {} токенов", words::lasted(time), words::tokens(spend.tokens()));
+        push_right(&mut counted, Line::from(spent).dim(), width);
     }
-    taken.sort_by_key(|(place, _)| *place);
+    out.push(counted);
+    out
+}
+
+/// Дописывает `right` к правому краю; не помещается — не дописывает.
+fn push_right(line: &mut Line<'static>, right: Line<'static>, width: usize) {
+    if let Some(gap) = width.checked_sub(line.width() + right.width() + 1).filter(|gap| *gap >= 2) {
+        line.push_span(" ".repeat(gap));
+        line.extend(right.spans);
+    }
+}
+
+/// Нужен человек важнее, чем «идёт» и «стоит».
+fn badge(shot: &Shot, done: usize, all: usize) -> [Span<'static>; 3] {
+    let counts = shot.forest.as_ref().map(|f| list::counts(f, shot.queue.as_ref(), &shot.agents));
+    let yours = counts.into_iter().flatten().find(|(mark, _)| *mark == Mark::Yours).map_or(0, |(_, n)| n);
+    let pause = shot.queue.as_ref().and_then(|q| q.pause.as_ref());
+    // Эти две паузы — вопрос человеку, а задачи, что его задаёт, в разделе «Нужно от вас» нет.
+    let asks = yours + usize::from(matches!(pause, Some(Pause::Ask { .. } | Pause::Closed)));
+    let (said, fill, ink) = match &shot.queue {
+        _ if asks > 0 => (words::badge_needs(asks), WARN, INK),
+        None => (words::BADGE_NO_QUEUE.into(), PALE, PAPER),
+        Some(_) if all > 0 && done == all => (words::badge_done(done, all), OK, INK),
+        Some(q) if !shot.running || (q.pause.is_some() && !q.moving()) => {
+            let since = shot.stood.filter(|_| q.pause.is_some()).map(|at| shot.now.duration_since(at));
+            (words::badge_stands(since), BAD, INK)
+        }
+        Some(q) if q.pause.is_some() => (words::BADGE_DRAINS.into(), PALE, PAPER),
+        Some(_) => (words::BADGE_ALL_GOES.into(), OK, INK),
+    };
+    theme::pill(said, fill, ink, shot.round())
+}
+
+/// Кружок на задачу; сделанные подряд соединены цветной линией. Не помещаются — линия короче, потом без
+/// неё, а потом без кружков: сколько готово, сказано строкой ниже.
+fn dots(marks: &[Mark], width: usize) -> Option<Line<'static>> {
+    let gaps = marks.len().checked_sub(1)?;
+    let room = width.saturating_sub(2);
+    let link = (0..=3).rev().find(|link| marks.len() + gaps * link <= room)?;
     let mut line = Line::from(" ");
-    for (i, (_, part)) in taken.into_iter().enumerate() {
-        line.push_span(if i > 0 { GAP } else { "" });
-        line.extend(part.spans);
+    for (i, mark) in marks.iter().enumerate() {
+        if i > 0 && link > 0 {
+            let done = *mark == Mark::Done && marks[i - 1] == Mark::Done;
+            line.push_span(if done { "━".repeat(link).fg(OK) } else { "─".repeat(link).dim() });
+        }
+        line.push_span(match mark {
+            Mark::Done => "●".fg(OK),
+            Mark::Yours => "◉".fg(WARN),
+            Mark::Works => "◎".fg(WORK),
+            _ => "○".dim(),
+        });
     }
-    line
+    Some(line)
 }
 
 /// Чем человек решает дело этой задачи.
@@ -1128,8 +1212,8 @@ fn part_line(mark: Mark, count: usize, open: bool, why: &str, room: usize) -> Li
 }
 
 fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row], at: Option<usize>) {
-    // Рамка с двух сторон и столбец курсора.
-    let room = usize::from(area.width).saturating_sub(3);
+    // Рамка с двух сторон, столбец курсора и правый край закруглённой строки.
+    let room = usize::from(area.width).saturating_sub(3 + usize::from(shot.round()));
     let numbers = rows.iter().filter_map(|r| match r {
         list::Row::Task { number, .. } => Some(Span::raw(number.as_str()).width()),
         _ => None,
@@ -1344,9 +1428,6 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'stat
         out.extend(folded(plan).into_iter().map(|l| Line::from(l).dim()));
     }
     let mut facts = Vec::new();
-    if let Some(&m) = shot.spent_by.get(id).filter(|m| **m > 0) {
-        facts.push(format!("${:.2} по прайсу API", dollars(m)));
-    }
     if let Some(&n) = shot.checks.get(id).filter(|n| **n > 0) {
         facts.push(format!("приёмочных проверок: {n}"));
     }
@@ -1541,7 +1622,6 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
             }
         }
         let spend = j.spend();
-        out.extend((!words::unpriced(&spend)).then(|| format!("${:.2}", dollars(spend.micros))));
         out.extend((spend != Spend::default()).then(|| words::volume(&spend)));
         out.push(format!("вызовов {}", j.calls().len()));
         if j.failed() > 0 {
@@ -1557,7 +1637,6 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
     if let Some(last) = runs.iter().rfind(|r| !r.side()) {
         let mut spend = Spend::default();
         runs.iter().for_each(|r| spend += r.total.spend);
-        out.extend((!words::unpriced(&spend)).then(|| format!("${:.2}", dollars(spend.micros))));
         out.extend((spend.input + spend.output + spend.written + spend.read > 0).then(|| words::volume(&spend)));
         out.push(format!("вызовов {}", runs.iter().map(|r| r.total.calls).sum::<usize>()));
         out.push(short(&last.total.model));
@@ -1743,12 +1822,15 @@ fn news(shot: &Shot, ui: &Ui, width: usize) -> Option<Line<'static>> {
     Some(Line::from(format!(" {}", cut_words(&text, width.saturating_sub(2)))).fg(WARN))
 }
 
-/// Больше клавиш внизу не помещается в один взгляд; остальные — по `?`.
+/// Клавиш при отметках; остальные — по `?`.
 const KEYS: usize = 6;
-/// Между числами верхней строки и между клавишами нижней.
+/// Между частями верхней строки и между набираемым и краем.
 const GAP: &str = "   ";
 
-/// Нижняя строка: набираемый текст или клавиши, которые сработают для выбранной строки.
+/// Показание лимита старше этого названо старым.
+const OLD: SignedDuration = SignedDuration::from_hours(1);
+
+/// Нижняя строка: набираемый текст или клавиши, которые сработают для выбранной строки, и лимит недели.
 fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Line<'static> {
     let typed = |sign: &'static str, text: &str| {
         // Видно конец набранного: там курсор.
@@ -1762,67 +1844,93 @@ fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Lin
     if let Some(text) = answer.or(ui.naming.as_ref().map(|(_, name)| name)) {
         return typed(" › ", text);
     }
-    let last = words::HELP_KEY;
-    let wide = |s: &str| s.chars().count() + GAP.len();
+    let part = |key: &str, what: &str| {
+        let mut out = Line::default();
+        if !key.is_empty() {
+            out.extend(theme::pill(key.to_owned(), PALE, PAPER, shot.round()));
+            out.push_span(" ");
+        }
+        out.push_span(what.to_owned().dim());
+        out
+    };
+    let last = part(words::HELP_KEY.0, words::HELP_KEY.1);
     let mut all: Vec<_> = hints(shot, ui, row).into_iter().enumerate().collect();
     // Берём по важности, а показываем в прежнем порядке.
-    all.sort_by_key(|(_, (weight, _))| *weight);
-    let mut room = width.saturating_sub(1 + last.chars().count());
+    all.sort_by_key(|(_, (weight, ..))| *weight);
+    let mut room = width.saturating_sub(1 + last.width());
     let mut taken = Vec::new();
-    for (place, (_, text)) in all {
-        if taken.len() + 1 < KEYS && wide(&text) <= room {
-            room -= wide(&text);
-            taken.push((place, text));
+    for (place, (_, key, what)) in all {
+        let one = part(&key, &what);
+        if taken.len() + 1 < KEYS && one.width() + 2 <= room {
+            room -= one.width() + 2;
+            taken.push((place, one));
         }
     }
-    taken.sort_unstable();
-    let taken = taken.into_iter().map(|(_, text)| text + GAP).collect::<String>();
-    Line::from(format!(" {taken}{last}")).dim()
+    taken.sort_by_key(|(place, _)| *place);
+    let mut line = Line::from(" ");
+    for (_, one) in taken {
+        line.extend(one.spans);
+        line.push_span("  ");
+    }
+    line.extend(last.spans);
+    if let Some(week) = week(shot, width.saturating_sub(line.width() + 3)) {
+        push_right(&mut line, week, width);
+    }
+    line
 }
 
-/// Что можно нажать сейчас, слева направо: важность (меньше — нужнее) и подсказка.
-fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>) -> Vec<(u8, String)> {
-    let key = |name: &str, what: &str| format!("{} {what}", shot.key(name));
+/// Недельный лимит и день сброса; тесно — без дня.
+fn week(shot: &Shot, room: usize) -> Option<Line<'static>> {
+    let (at, limits) = shot.limits.as_ref()?;
+    let week = limits.0.iter().filter(|w| w.span == Window_::Week && w.resets > shot.now);
+    let week = week.min_by_key(|w| w.model.is_some())?;
+    let used = format!("{:.0}%", week.used);
+    let over = week.used > week.line(shot.now) + SLACK;
+    let age = shot.now.duration_since(*at);
+    let old = (age > OLD).then(|| words::week_old(&words::long_ago(age)));
+    let day = week.resets.to_zoned_datetime(TimeZone::system());
+    let said = |reset: bool, old: Option<String>| {
+        let name = week.model.as_ref().map_or_else(|| words::WEEK.to_owned(), |_| format!("{} ", week.name()));
+        let mut line = Line::from(name.dim());
+        line.push_span(if over { used.clone().fg(BAD) } else { used.clone().dim() });
+        if reset {
+            line.push_span(words::week_reset(day.day(), day.month()).dim());
+        }
+        line.extend(old.map(|old| old.fg(WARN)));
+        line
+    };
+    // Что показание старое, не пропадает никогда: сначала уходит день сброса, потом возраст.
+    let brief = old.as_ref().map(|_| words::WEEK_OLD.to_owned());
+    [said(true, old.clone()), said(false, old), said(false, brief)].into_iter().find(|line| line.width() <= room)
+}
+
+/// Что можно нажать сейчас, слева направо: важность (меньше — нужнее), клавиша и подпись.
+fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>) -> Vec<(u8, String, String)> {
+    let hint = |weight, key: &str, what: &str| (weight, key.to_owned(), what.to_owned());
+    let own = |weight, name: &str, what: &str| hint(weight, &shot.key(name).to_string(), what);
     if !ui.marked.is_empty() {
-        let start = shot.queue.is_none().then(|| (1, key("start", "начать очередь на них")));
-        let mut out = vec![(0, words::marked(ui.marked.len()))];
+        let start = shot.queue.is_none().then(|| own(1, "start", "начать очередь на них"));
+        let mut out = vec![hint(0, "", &words::marked(ui.marked.len()))];
         out.extend(start);
-        out.extend([(2, key("group", "в группу")), (4, "Пробел отметить".into()), (3, "Esc снять".into())]);
+        out.extend([own(2, "group", "в группу"), hint(4, "Пробел", "отметить"), hint(3, "Esc", "снять")]);
         return out;
     }
-    let mut out = vec![(6, "↑↓ выбор".to_owned())];
+    let mut out = vec![hint(2, "↑↓", "выбор")];
     match row {
-        Some(list::Row::Task { id, .. }) => {
-            out.extend(ask(shot, id).map(|()| (0, key("answer", "ответить"))));
-            out.push((7, if ui.whole { "Enter к списку" } else { "Enter карточка" }.to_owned()));
-            let opens =
-                if shot.opens_tab() { "сессия вкладкой" } else { "сессия (назад — Ctrl+Z)" };
-            out.extend(open(shot, id).map(|_| (1, key("open", opens))));
-            out.extend(retry(shot, id).map(|_| (1, key("retry", "вернуть в работу"))));
-            out.extend(check(shot, id).map(|_| (3, key("check", "проверить как есть"))));
-            let gone = shot.group(id) == Group::Dropped;
-            let what = if gone { "вернуть в очередь" } else { "убрать" };
-            out.extend(drop_or_return(shot, id).map(|_| (if gone { 1 } else { 5 }, key("drop", what))));
+        Some(list::Row::Task { .. }) => {
+            out.push(hint(1, "Enter", if ui.whole { "к списку" } else { "карточка" }));
         }
         Some(
             list::Row::Part { open, .. }
             | list::Row::Spec { open, .. }
             | list::Row::Done { open, .. }
             | list::Row::More { open, .. },
-        ) if !ui.view.filtering() => out.push((2, if *open { "← свернуть" } else { "Enter раскрыть" }.to_owned())),
+        ) if !ui.view.filtering() => {
+            out.push(if *open { hint(1, "←", "свернуть") } else { hint(1, "Enter", "раскрыть") });
+        }
         _ => {}
     }
-    let paused = |a| if a == Action::Pause { "пауза" } else { "продолжить очередь" };
-    out.extend(pause(shot).map(|a| (4, key("pause", paused(a)))));
-    if let Some(id) = row.and_then(named_task) {
-        out.extend(run(shot, id).map(|()| (2, key("start", "начать"))));
-        // Отложить — редкое дело, а отложенной больше предложить нечего.
-        out.extend(deferral(shot, id).ok().filter(|back| *back).map(|_| (1, key("defer", "вернуть"))));
-    }
-    if shot.queue.is_none() && row.is_some_and(|r| markable(shot, r).is_ok()) {
-        out.push((8, "Пробел отметить".into()));
-    }
-    out.push((9, key("search", "поиск")));
+    out.push(own(3, "search", "поиск"));
     out
 }
 
@@ -1838,69 +1946,15 @@ fn draw_keys(f: &mut Frame, area: Rect, shot: &Shot) {
     };
     let service: Vec<Line> = words::SERVICE_KEYS.iter().map(|(key, what)| line(key, what)).collect();
     let own = keys::actions().filter_map(|e| Some((shot.key(e.key.strip_prefix("keys.")?), e.key)));
-    let own: Vec<Line> = own.map(|(key, name)| line(&key.to_string(), words::setting_title(name))).collect();
+    let title = |name: &str| match name {
+        "keys.open" if shot.opens_tab() => words::OPENS_TAB,
+        "keys.open" => words::OPENS_HERE,
+        _ => words::setting_title(name),
+    };
+    let own: Vec<Line> = own.map(|(key, name)| line(&key.to_string(), title(name))).collect();
     let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Fill(1)]).areas(inside);
     f.render_widget(Text::from(service), left);
     f.render_widget(Text::from(own), right);
-}
-
-/// Нижняя строка: слева лимиты против нормы, справа расход. Не помещается — уходит самое ненужное:
-/// доллары (это справка), с чем запущена очередь, время сессий, нормы там, где они не превышены.
-fn status_line(shot: &Shot, width: usize) -> Line<'static> {
-    let mut line = Line::default();
-    for less in 0..=4 {
-        let (left, right) = (limits(shot, less), spending(shot, less));
-        let gap = width.saturating_sub(left.width() + right.width() + 1);
-        let fits = left.width() + right.width() + 4 <= width;
-        line = left;
-        line.push_span(" ".repeat(gap.max(3)));
-        line.extend(right.spans);
-        if fits {
-            break;
-        }
-    }
-    line
-}
-
-fn limits(shot: &Shot, less: u8) -> Line<'static> {
-    let mut line = Line::from(" ");
-    let windows: Vec<&Window> = shot.limits.iter().flat_map(|(_, l)| &l.0).filter(|w| w.resets > shot.now).collect();
-    for w in &windows {
-        let norm = w.line(shot.now);
-        let over = w.used > norm + SLACK;
-        if line.width() > 1 {
-            line.push_span(" · ".dim());
-        }
-        line.push_span(format!("{} ", w.name()));
-        let used = format!("{:.0}%", w.used);
-        line.push_span(if over { used.fg(BAD) } else { used.into() });
-        if over || less < 4 {
-            line.push_span(format!(" (норма {norm:.0}%)").dim());
-        }
-    }
-    let age = shot.limits.as_ref().map(|(at, _)| shot.now.duration_since(*at)).filter(|age| *age >= STALE);
-    if let Some(age) = age.filter(|_| !windows.is_empty()) {
-        line.push_span(format!(" · {}", words::long_ago(age)).fg(WARN));
-    }
-    if let (Some(q), Some(h)) = (&shot.queue, shot.how.as_ref().filter(|_| less < 2)) {
-        let said = words::running_with(h.parallel, h.ask, h.pace, h.cap, q.budget, q.day_budget);
-        let gap = if line.width() > 1 { " │ " } else { "" };
-        line.push_span(format!("{gap}{said}").dim());
-    }
-    line
-}
-
-fn spending(shot: &Shot, less: u8) -> Line<'static> {
-    let whose = if shot.queue.is_some() { "за очередь" } else { "сегодня" };
-    let (spend, time) = shot.spent();
-    let mut line = Line::from(format!("{whose} {} токенов", words::tokens(spend.tokens())));
-    if less < 3 {
-        line.push_span(format!(", {} работы сессий", words::lasted(time)));
-    }
-    if less < 1 {
-        line.push_span(format!(" │ {} по прайсу API", words::money(spend.micros)).dim());
-    }
-    line
 }
 
 /// Без управляющих символов: слова агента не должны двигать курсор терминала.
@@ -1928,11 +1982,6 @@ pub(crate) fn cut(text: &str, room: usize) -> String {
         return text;
     }
     text.chars().take(room.saturating_sub(1)).chain(['…']).collect()
-}
-
-fn lower(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
 }
 
 fn capital(text: &str) -> String {

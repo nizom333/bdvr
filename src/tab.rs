@@ -8,6 +8,16 @@ use serde_json::json;
 
 use crate::proc::Cmd;
 
+/// Рисует ли терминал U+E0B4 и U+E0B6 сам, без шрифта: Ghostty (src/font/sprite/draw/powerline.zig),
+/// kitty (kitty/decorations.c), WezTerm (настройка `custom_block_glyphs`, по умолчанию включена). iTerm2
+/// умеет то же только с «Use built-in Powerline glyphs», а она выключена и из программы не видна.
+pub fn draws_round(var: impl Fn(&str) -> Option<String>) -> bool {
+    // tmux передаёт знаки тому терминалу, что подключён сейчас, а переменные остались от запуска сервера.
+    let is = |name: &str, values: &[&str]| var(name).is_some_and(|v| values.contains(&v.as_str()));
+    var("TMUX").is_none_or(|v| v.is_empty())
+        && (is("TERM", &["xterm-ghostty", "xterm-kitty"]) || is("TERM_PROGRAM", &["ghostty", "WezTerm"]))
+}
+
 /// Команда, открывающая сессию вкладкой; `None` — этот терминал так не умеет. `var` читает
 /// окружение экрана.
 pub fn command(

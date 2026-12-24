@@ -653,6 +653,13 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "ui.round",
+        section: Section::Ui,
+        kind: Kind::Choice(&["auto", "on", "off"]),
+        default: Value::Text(Cow::Borrowed("auto")),
+        only_stronger: false,
+    },
+    Entry {
         key: "ui.open",
         section: Section::Ui,
         kind: Kind::Choice(&["tab", "here"]),

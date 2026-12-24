@@ -1,3 +1,4 @@
+use jiff::SignedDuration;
 use std::path::Path;
 
 use crate::bug;
@@ -554,7 +555,85 @@ pub const QUEUE_PASSES: &str = "готова, но в эту очередь не
 pub const START_NOT_A_TASK: &str = "очередь начинают на задаче, этапе или группе: выберите такую строку";
 
 /// Полный список клавиш экрана.
-pub const HELP_KEY: &str = "? все клавиши";
+/// Действие «открыть сессию» в списке всех клавиш: куда она откроется и как вернуться.
+pub const OPENS_TAB: &str = "Сессия вкладкой";
+pub const OPENS_HERE: &str = "Сессия (назад — Ctrl+Z)";
+
+/// Клавиша «все клавиши» и подпись к ней в нижней строке.
+pub const HELP_KEY: (&str, &str) = ("?", "ещё");
+
+pub const BADGE_ASKS: &str = "Нужен ваш ответ";
+pub const BADGE_ALL_GOES: &str = "Всё идёт само";
+pub const BADGE_DRAINS: &str = "Доводит начатое";
+pub const BADGE_NO_QUEUE: &str = "Очередь не запущена";
+
+/// «1 задача», «3 задачи», «5 задач».
+fn many(n: u64, [one, few, rest]: [&str; 3]) -> &str {
+    match (n % 10, n % 100) {
+        (_, 11..=14) => rest,
+        (1, _) => one,
+        (2..=4, _) => few,
+        _ => rest,
+    }
+}
+
+pub fn badge_needs(count: usize) -> String {
+    if count == 1 { BADGE_ASKS.into() } else { format!("Нужны вы: {count}") }
+}
+
+pub fn badge_done(done: usize, all: usize) -> String {
+    format!("Готово: {done} из {all}")
+}
+
+pub fn done_of(done: usize, all: usize) -> String {
+    format!("{done} из {all} готово")
+}
+
+/// `None` — с какого времени стоит, неизвестно.
+pub fn badge_stands(for_: Option<SignedDuration>) -> String {
+    let Some(mins) = for_.map(|d| d.as_secs().max(0) as u64 / 60) else { return "Очередь стоит".into() };
+    let (n, forms) = match mins {
+        0..60 => (mins, ["минуту", "минуты", "минут"]),
+        60..1440 => (mins / 60, ["час", "часа", "часов"]),
+        _ => (mins / 1440, ["день", "дня", "дней"]),
+    };
+    format!("Очередь стоит {n} {}", many(n, forms))
+}
+
+pub fn ready_to_start(count: usize) -> String {
+    if count == 0 {
+        return "нет задач, готовых к запуску".into();
+    }
+    let forms = ["задача готова", "задачи готовы", "задач готовы"];
+    format!("{count} {} к запуску", many(count as u64, forms))
+}
+
+/// Недельный лимит: потрачено — отдельно, чтобы перерасход выделить цветом.
+pub const WEEK: &str = "неделя ";
+
+pub fn week_reset(day: i8, month: i8) -> String {
+    const MONTHS: [&str; 12] = [
+        "января",
+        "февраля",
+        "марта",
+        "апреля",
+        "мая",
+        "июня",
+        "июля",
+        "августа",
+        "сентября",
+        "октября",
+        "ноября",
+        "декабря",
+    ];
+    format!(", сброс {day} {}", MONTHS[usize::from(month.unsigned_abs().clamp(1, 12)) - 1])
+}
+
+pub const WEEK_OLD: &str = " · старое";
+
+pub fn week_old(age: &str) -> String {
+    format!("{WEEK_OLD}, {age}")
+}
 
 pub const HELP_TITLE: &str = " Все клавиши ";
 

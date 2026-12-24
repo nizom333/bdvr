@@ -257,6 +257,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "ui.theme" => "цвета экрана; terminal — цвета самого терминала",
         "ui.card" => "где карточка задачи: right — справа от списка, bottom — под ним",
         "ui.list_width" => "ширина списка в процентах экрана, когда карточка справа; не задана — по месту",
+        "ui.round" => "закруглённые метки: auto — в терминалах, что рисуют их сами, on — всегда, off — никогда",
         "ui.open" => "где открывать сессию: tab — новой вкладкой (tmux, Herdr), here — поверх bdvr",
         "keys.pause" => "остановить или продолжить очередь, в списке задач",
         "keys.answer" => "ответить на вопрос задачи, в списке задач",
@@ -336,6 +337,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "ui.theme" => "Тема",
         "ui.card" => "Карточка",
         "ui.list_width" => "Ширина списка, %",
+        "ui.round" => "Закругления",
         "ui.open" => "Открывать сессию",
         "keys.pause" => "Пауза очереди",
         "keys.answer" => "Ответить",
@@ -417,15 +419,4 @@ pub fn measured(what: &str, tokens: u64, dollars: f64) -> String {
 /// Строка ленты: `resume` применил к идущей очереди другое значение.
 pub fn changed(key: &str, was: &Value, now: &Value) -> String {
     format!("настройка {key}: было {}, стало {}", shown(was), shown(now))
-}
-
-/// Действующие значения очереди для строки состояния: коротко, дальше в ней расходы и лимиты.
-pub fn running_with(parallel: u8, ask: bool, pace: bool, cap: u32, run: Option<u64>, day: Option<u64>) -> String {
-    let mut said = vec![format!("по {parallel} сразу")];
-    said.extend(ask.then(|| "спрашивает".to_owned()));
-    said.extend(pace.then(|| "темп".to_owned()));
-    said.push(format!("задача до ${cap}"));
-    said.extend(run.map(|micros| format!("запуск до ${}", micros / 1_000_000)));
-    said.extend(day.map(|micros| format!("сутки до ${}", micros / 1_000_000)));
-    said.join(", ")
 }

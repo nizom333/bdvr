@@ -1,7 +1,7 @@
 //! Цвета экрана. Код рисует только цветами темы `terminal`; выбранная тема заменяет их уже на
 //! готовом кадре, поэтому новому месту на экране знать о темах не нужно.
 
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 use ratatui::widgets::{HighlightSpacing, List};
@@ -14,6 +14,23 @@ pub const OK: Color = Color::Green;
 pub const BAD: Color = Color::Red;
 /// Заголовки разделов.
 pub const HEAD: Color = Color::LightBlue;
+
+/// Фон бледной метки и текст на ней.
+pub const PALE: Color = Color::DarkGray;
+pub const PAPER: Color = Color::White;
+/// Текст на цветной метке.
+pub const INK: Color = Color::Black;
+/// Половинки круга по краям метки (Powerline Extra).
+const CAPS: [&str; 2] = ["\u{E0B6}", "\u{E0B4}"];
+
+/// Метка: слово на цветном фоне. Без `round` на месте половинок пустые клетки того же фона.
+pub fn pill(said: String, fill: Color, ink: Color, round: bool) -> [Span<'static>; 3] {
+    let cap = |symbol: &'static str| match round {
+        true => Span::styled(symbol, fill),
+        false => Span::styled(" ", Style::new().bg(fill)),
+    };
+    [cap(CAPS[0]), Span::styled(said, Style::new().fg(ink).bg(fill).bold()), cap(CAPS[1])]
+}
 
 /// Имена для `ui.theme`, первая — по умолчанию.
 pub const NAMES: &[&str] = &["terminal", "nord", "gruvbox", "solarized", "dracula"];
@@ -83,9 +100,18 @@ pub fn samples(name: &str) -> Vec<Span<'static>> {
 }
 
 /// Перекрашивает нарисованный кадр в тему `name`.
-pub fn paint(buffer: &mut Buffer, name: &str) {
+pub fn paint(buffer: &mut Buffer, name: &str, round: bool) {
     let theme = find(name);
-    let swap = theme.map(|t| [(WARN, t.warn), (WORK, t.work), (OK, t.ok), (BAD, t.bad), (HEAD, t.head)]);
+    let swap = theme.map(|t| {
+        let (back, text) = t.selected;
+        let signs = [(WARN, t.warn), (WORK, t.work), (OK, t.ok), (BAD, t.bad), (HEAD, t.head)];
+        // Последнее — край выбранной строки: его цвет обязан совпасть с её фоном.
+        let badges = [(PALE, t.line), (PAPER, text), (INK, back), (SELECTED.0, back)];
+        signs.into_iter().chain(badges).collect::<Vec<_>>()
+    });
+    if round {
+        cap_chosen(buffer);
+    }
     let themed = |color: Color| swap.iter().flatten().find(|s| s.0 == color).map_or(color, |s| s.1);
     let (back, text) = theme.map_or(SELECTED, |t| t.selected);
     for cell in &mut buffer.content {
@@ -106,6 +132,24 @@ pub fn paint(buffer: &mut Buffer, name: &str) {
             cell.bg = back;
             if cell.fg == Color::Reset {
                 cell.fg = text;
+            }
+        }
+    }
+}
+
+/// Края строки под курсором — половинками круга цвета её фона. Занятую клетку не трогает.
+fn cap_chosen(buffer: &mut Buffer) {
+    let width = usize::from(buffer.area.width).max(1);
+    for row in buffer.content.chunks_mut(width) {
+        let chosen = |c: &Cell| c.modifier.contains(Modifier::REVERSED);
+        let Some(from) = row.iter().position(chosen) else { continue };
+        let to = from + row[from..].iter().take_while(|c| chosen(c)).count() - 1;
+        for (at, cap) in [(from, CAPS[0]), (to, CAPS[1])] {
+            let cell = &mut row[at];
+            if matches!(cell.symbol(), " " | "▌") {
+                cell.set_symbol(cap);
+                cell.modifier = Modifier::empty();
+                (cell.fg, cell.bg) = (SELECTED.0, Color::Reset);
             }
         }
     }

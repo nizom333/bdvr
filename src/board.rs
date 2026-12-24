@@ -38,6 +38,7 @@ const TABLES: &str = "
 
 const QUEUE: &str = "queue";
 const DELAYS: &str = "delays";
+const STOOD: &str = "stood";
 /// Отпечаток файла программы, которая ведёт очередь.
 const PROGRAM: &str = "program";
 /// Папки проектов, чьи очереди писали на эту доску. Старое имя папки у `/w/app.rs` и `/w/app-rs`
@@ -536,7 +537,19 @@ impl Board {
     }
 
     pub fn save(&self, queue: &Queue) -> Result<()> {
-        self.put(QUEUE, queue)
+        self.put(QUEUE, queue)?;
+        // Очередь пишут часто, а нужно время первой записи с этой остановкой.
+        if queue.pause.is_none() {
+            self.db.execute("DELETE FROM note WHERE key = ?1", [STOOD])?;
+        } else if self.stood()?.is_none() {
+            self.put(STOOD, &Timestamp::now())?;
+        }
+        Ok(())
+    }
+
+    /// С какого времени очередь на паузе или стоит.
+    pub fn stood(&self) -> Result<Option<Timestamp>> {
+        self.note(STOOD)
     }
 
     /// В какой задаче эпика уже прошла эта команда на этом дереве.
@@ -585,7 +598,7 @@ impl Board {
 
     /// Забывает очередь и невыполненные поручения; история и нестабильные проверки остаются.
     pub fn clear(&self) -> Result<()> {
-        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2)", [QUEUE, DELAYS])?;
+        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3)", [QUEUE, DELAYS, STOOD])?;
         self.db.execute("DELETE FROM demand", [])?;
         self.forget_proofs()
     }

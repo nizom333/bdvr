@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use bdvr::board::{Board, Demand, Flaky, Run, Sum, Total};
-use bdvr::engine::{Cost, Parked, Queue, Why};
+use bdvr::engine::{Cost, Parked, Pause, Queue, Why};
 use bdvr::finish::{Flaw, Proof};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
@@ -481,4 +481,27 @@ fn since_splits_merged_tasks_by_their_first_run_and_counts_returns() {
     let (none, all) = summary::around(&b, t("2026-12-01T00:00:00Z")).unwrap();
     assert_eq!((none.tasks, none.tokens, none.secs), (0, None, None), "пустая сторона — без медианы");
     assert_eq!(all.tasks, 4);
+}
+
+#[test]
+fn the_time_the_queue_stood_still_is_kept_until_it_goes_on() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = Board::open(dir.path(), Path::new("/p/shop")).unwrap();
+    let mut queue = Queue::new(Target::Project, "2026-12-20T09:00:00Z".parse().unwrap());
+    board.save(&queue).unwrap();
+    assert_eq!(board.stood().unwrap(), None);
+    queue.pause = Some(Pause::User);
+    board.save(&queue).unwrap();
+    let since = board.stood().unwrap().expect("с этого времени стоит");
+    // Очередь пишут снова и снова: отсчёт идёт от первой остановки.
+    thread::sleep(Duration::from_millis(5));
+    board.save(&queue).unwrap();
+    assert_eq!(board.stood().unwrap(), Some(since));
+    queue.pause = None;
+    board.save(&queue).unwrap();
+    assert_eq!(board.stood().unwrap(), None);
+    queue.pause = Some(Pause::User);
+    board.save(&queue).unwrap();
+    board.clear().unwrap();
+    assert_eq!(board.stood().unwrap(), None);
 }

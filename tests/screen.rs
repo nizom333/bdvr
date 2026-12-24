@@ -422,6 +422,30 @@ fn question_is_seen_whole_and_answered_in_place() {
 }
 
 #[test]
+fn an_offered_option_is_sent_by_its_number() {
+    let (mut shot, mut ui) = (shot(), on("b"));
+    assert_eq!(press(&mut ui, &shot, '1'), None, "вариантов нет");
+    let lists = r#""changed":[],"verified":[],"not_verified":[]"#;
+    let json = format!(r#"{{"status":"question",{lists},"question":"Синий?","options":["Синий","Зелёный"]}}"#);
+    let report = bdvr::report::parse(&json, t(5)).unwrap();
+    let q = shot.queue.as_mut().unwrap();
+    q.parked[0].why = Why::Question { text: report.asked() };
+    shot.reports.insert("b".into(), report);
+    let text = seen(&shot, &mut ui);
+    assert!(text.contains("1. Синий") && text.contains("2. Зелёный") && text.contains("1–2 вариант"), "{text}");
+    let sent = press(&mut ui, &shot, '2');
+    assert_eq!(sent, Some(Action::Answer { issue: "b".into(), text: "Зелёный".into() }));
+    for c in ['0', '3'] {
+        assert_eq!(press(&mut ui, &shot, c), None, "{c}");
+    }
+    assert_eq!(press(&mut on("a"), &shot, '1'), None, "у задачи нет вопроса");
+    // Спросили заново без отчёта: прежние варианты к новому вопросу не относятся.
+    shot.queue.as_mut().unwrap().parked[0].why = Why::Question { text: "Другой?".into() };
+    assert_eq!(press(&mut ui, &shot, '1'), None);
+    assert!(!seen(&shot, &mut ui).contains("вариант"));
+}
+
+#[test]
 fn answer_goes_to_the_task_it_was_written_for() {
     let (mut shot, mut ui) = (shot(), Ui::default());
     press(&mut ui, &shot, 'a');

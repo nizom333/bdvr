@@ -516,8 +516,9 @@ pub(crate) fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCo
         return Ok(ExitCode::FAILURE);
     }
     // Вопрос живёт в комментариях задачи: там его видят человек, экран и ответ на него.
-    if report.status == report::Status::Question && bd::question(project, &id)?.as_ref() != Some(&report.question) {
-        bd::ask(project, &id, &report.question)?;
+    let asked = report.asked();
+    if report.status == report::Status::Question && bd::question(project, &id)?.as_ref() != Some(&asked) {
+        bd::ask(project, &id, &asked)?;
     }
     board.put(&report::note(&id), &report)?;
     println!("the report on {id} is saved: end your turn");

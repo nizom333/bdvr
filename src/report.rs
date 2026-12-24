@@ -5,6 +5,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::words;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -25,6 +27,9 @@ pub struct Report {
     pub noticed: Vec<String>,
     /// Пусто у готовой работы.
     pub question: String,
+    /// Готовые ответы на вопрос, первый — тот, что советует агент.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 /// Запись доски: последний отчёт задачи.
@@ -59,10 +64,16 @@ pub fn parse(text: &str, at: Timestamp) -> Result<Report, String> {
         (Status::Question, Some(Value::String(s))) if !empty(&s) => s.trim().to_owned(),
         (Status::Question, got) => return Err(wrong("question", "the text of the question", got.as_ref())),
     };
+    let options = match (status, all.remove("options")) {
+        (_, None | Some(Value::Null)) => Vec::new(),
+        (Status::Ready, got) => return Err(wrong("options", "no options when status is \"ready\"", got.as_ref())),
+        (Status::Question, Some(got)) => options(&got)?,
+    };
     if let Some(name) = all.keys().next() {
-        return Err(format!("{name}: unknown field; expected only status, {}, noticed, question", LISTS.join(", ")));
+        let lists = LISTS.join(", ");
+        return Err(format!("{name}: unknown field; expected only status, {lists}, noticed, question, options"));
     }
-    Ok(Report { at, status, changed, verified, not_verified, noticed, question })
+    Ok(Report { at, status, changed, verified, not_verified, noticed, question, options })
 }
 
 fn list(all: &mut Map<String, Value>, name: &str) -> Result<Vec<String>, String> {
@@ -71,6 +82,13 @@ fn list(all: &mut Map<String, Value>, name: &str) -> Result<Vec<String>, String>
     let Some(Value::Array(items)) = &got else { return Err(wrong(name, WANT, got.as_ref())) };
     let line = |v: &Value| v.as_str().map(|s| s.trim().to_owned()).ok_or_else(|| wrong(name, WANT, Some(v)));
     items.iter().map(line).filter(|l| l.as_ref().map_or(true, |s| !s.is_empty())).collect()
+}
+
+/// Пишет их агент, а клавиша отправляет как есть: в одну строку и без управляющих символов.
+fn options(got: &Value) -> Result<Vec<String>, String> {
+    let line = |v: &Value| v.as_str().map(words::one_line).filter(|s| !s.is_empty());
+    let all = got.as_array().and_then(|a| a.iter().map(line).collect::<Option<Vec<_>>>());
+    all.filter(|a| (2..=4).contains(&a.len())).ok_or_else(|| wrong("options", "2 to 4 non-empty strings", Some(got)))
 }
 
 fn wrong(name: &str, want: &str, got: Option<&Value>) -> String {
@@ -94,6 +112,17 @@ fn kind(v: &Value) -> &'static str {
 }
 
 impl Report {
+    /// Вопрос, каким он ложится в комментарий задачи: варианты под ним с номерами.
+    pub fn asked(&self) -> String {
+        let numbered: String = self.options.iter().enumerate().map(|(i, o)| format!("\n{}. {o}", i + 1)).collect();
+        if numbered.is_empty() { self.question.clone() } else { format!("{}\n{numbered}", self.question) }
+    }
+
+    /// Варианты к вопросу, на котором задача стоит сейчас. Спросили уже о другом — их нет.
+    pub fn options_for(&self, asked: &str) -> &[String] {
+        if self.asked() == asked { &self.options } else { &[] }
+    }
+
     /// Теми же разделами, какими сессия писала отчёт раньше: их понимают экран и записка
     /// следующей задаче.
     pub fn text(&self) -> String {
@@ -153,5 +182,28 @@ mod tests {
             let said = parse(&text, at).unwrap_err();
             assert!(said.starts_with(says), "{text}: {said}");
         }
+    }
+
+    #[test]
+    fn a_question_may_carry_two_to_four_options() {
+        let at = Timestamp::UNIX_EPOCH;
+        let lists = r#""changed":[],"verified":[],"not_verified":[]"#;
+        let asks = |options: &str| {
+            parse(&format!(r#"{{"status":"question",{lists},"question":"какой?","options":{options}}}"#), at)
+        };
+        let two = asks(r#"[" синий\u001b ","зелёный\nяркий"]"#).unwrap();
+        assert_eq!(two.options, ["синий", "зелёный яркий"]);
+        assert_eq!(two.asked(), "какой?\n\n1. синий\n2. зелёный яркий");
+        assert_eq!(two.options_for(&two.asked()), two.options);
+        assert!(two.options_for("другой вопрос").is_empty());
+        assert_eq!(asks(r#"["а","б","в","г"]"#).unwrap().options.len(), 4);
+        for bad in [r#"[]"#, r#"["а"]"#, r#"["а","б","в","г","д"]"#, r#"["а"," "]"#, r#"["а",1]"#, r#""а""#] {
+            let said = asks(bad).unwrap_err();
+            assert!(said.starts_with("options: expected 2 to 4 non-empty strings"), "{bad}: {said}");
+        }
+        let ready = parse(&format!(r#"{{"status":"ready",{lists},"options":["а","б"]}}"#), at).unwrap_err();
+        assert!(ready.starts_with("options: expected no options"), "{ready}");
+        let plain = parse(&format!(r#"{{"status":"question",{lists},"question":"какой?"}}"#), at).unwrap();
+        assert_eq!((plain.asked().as_str(), plain.options.len()), ("какой?", 0));
     }
 }

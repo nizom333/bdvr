@@ -31,7 +31,7 @@ use bdvr::config::{self, Personal, Stamp};
 use bdvr::digest;
 use bdvr::driver::{self, End, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
-use bdvr::engine::{Cost, Engine, Queue, Words};
+use bdvr::engine::{Cost, Engine, Queue, Why, Words};
 use bdvr::environ;
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
@@ -2336,9 +2336,30 @@ pub(crate) fn pause(root: &Path, project: &Path) -> Result<()> {
 pub(crate) fn answer(root: &Path, project: &Path, issue: &str, text: String) -> Result<()> {
     let board = Board::open(root, project)?;
     let issue = find(project, issue)?;
+    let text = chosen(&board, &issue, text)?;
     pass(&board, &Demand::Answer { issue, text })?;
 
     Ok(())
+}
+
+/// Номер вместо ответа на вопрос с вариантами — это вариант; остальное уходит как есть.
+fn chosen(board: &Board, issue: &str, text: String) -> Result<String> {
+    let number = text.trim();
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(text);
+    }
+    let queue = board.queue()?;
+    let Some(Why::Question { text: asked }) = queue.as_ref().and_then(|q| q.parked(issue)).map(|p| &p.why) else {
+        return Ok(text);
+    };
+    let report: Option<Report> = board.note(&report::note(issue))?;
+    let options = report.as_ref().map_or(&[][..], |r| r.options_for(asked));
+    if options.is_empty() {
+        return Ok(text);
+    }
+    let found = number.parse::<usize>().ok().and_then(|n| options.get(n.checked_sub(1)?));
+    let said = || format!("нет варианта {number}: есть от 1 до {}, ответ не передан", options.len());
+    found.cloned().with_context(said)
 }
 
 pub(crate) fn retry(root: &Path, project: &Path, issue: &str, checks: bool) -> Result<()> {

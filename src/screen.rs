@@ -587,6 +587,10 @@ impl Ui {
                     'r' => retry(shot, id),
                     'c' => check(shot, id),
                     'x' => drop_or_return(shot, id),
+                    '1'..='4' => {
+                        let option = options(shot, id).get(c as usize - '1' as usize)?;
+                        Ok(Action::Answer { issue: id.to_owned(), text: option.clone() })
+                    }
                     _ => return None,
                 };
                 return self.asked(act);
@@ -1105,7 +1109,10 @@ fn decide(shot: &Shot, id: &str) -> String {
     if parked.is_some_and(Why::consent) && retry(shot, id).is_ok() {
         key("retry", "согласиться")
     } else if ask(shot, id).is_ok() {
-        key("answer", "ответить")
+        match options(shot, id).len() {
+            0 => key("answer", "ответить"),
+            n => format!("1–{n} вариант, {}", key("answer", "свой ответ")),
+        }
     } else if halted {
         key("pause", "продолжить")
     } else if matches!(parked, None | Some(Why::Dialog)) && open(shot, id).is_ok() {
@@ -1570,6 +1577,12 @@ fn draw_task(f: &mut Frame, area: Rect, shot: &Shot, id: &str, ui: &mut Ui) {
     ui.back = ui.back.min(end);
     let from = if up { end - ui.back } else { ui.back };
     f.render_widget(Paragraph::new(lines).scroll((from, 0)), body);
+}
+
+/// Готовые ответы на вопрос, на котором задача стоит.
+fn options<'a>(shot: &'a Shot, id: &str) -> &'a [String] {
+    let Some(Why::Question { text }) = shot.parked(id).map(|p| &p.why) else { return &[] };
+    shot.reports.get(id).map_or(&[], |r| r.options_for(text))
 }
 
 /// Что задача ждёт от человека: вопрос агента или почему её работа не влита.

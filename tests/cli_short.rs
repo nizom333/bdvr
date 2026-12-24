@@ -11,7 +11,7 @@ use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use bdvr::board::Board;
+use bdvr::board::{Board, Demand};
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
 use bdvr::words;
@@ -1281,4 +1281,51 @@ fn config_set_writes_the_project_file_in_use() {
     set("22");
     assert!(fs::read_to_string(project.join(".bdv/config.json")).unwrap().contains("22"));
     assert!(!project.join(".bdvr/config.json").exists());
+}
+
+#[test]
+fn options_of_a_question_are_answered_by_number() {
+    let s = Stand::new("options");
+    s.file("tasks.json", r#"[{"id":"shop-2","status":"open","title":"API"}]"#);
+    s.file("asked", "[]");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::now());
+    let mut parked = Parked {
+        issue: "shop-2".into(),
+        session: None,
+        since: Timestamp::now(),
+        why: Why::Question { text: "Какой?".into() },
+        words: Words::GoOn,
+    };
+    queue.parked.push(parked.clone());
+    board.save(&queue).unwrap();
+    let report = r#"{"status":"question","changed":[],"verified":[],"not_verified":[],
+        "question":"Какой?","options":["синий","зелёный"]}"#;
+    s.file("report.json", report);
+    let mut hand_in = s.command(&["report", "shop-2"]);
+    let out = hand_in.stdin(fs::File::open(s.root.join("report.json")).unwrap()).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.contains("QUESTION: Какой?\n\n1. синий\n2. зелёный"), "{written}");
+
+    // Дальше очередь читает вопрос из комментария вместе с номерами.
+    parked.why = Why::Question { text: "Какой?\n\n1. синий\n2. зелёный".into() };
+    queue.parked = vec![parked];
+    board.save(&queue).unwrap();
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("1. синий") && status.contains("2. зелёный"), "{status}");
+
+    for missing in ["0", "3", "99999999999999999999"] {
+        let out = s.run(&["answer", "shop-2", missing]);
+        assert!(!out.status.success() && text(&out).contains("нет варианта"), "{missing}: {}", text(&out));
+    }
+    assert!(board.demands().unwrap().is_empty(), "ничего не отправлено");
+    for (said, sent) in [("2", "зелёный"), ("2 раза", "2 раза")] {
+        assert!(s.run(&["answer", "shop-2", said]).status.success(), "{said}");
+        let demands = board.demands().unwrap();
+        let (id, last) = demands.last().unwrap();
+        assert_eq!(*last, Demand::Answer { issue: "shop-2".into(), text: sent.into() });
+        board.settle(*id).unwrap();
+    }
 }

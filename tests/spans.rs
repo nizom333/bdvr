@@ -1,6 +1,6 @@
 //! Раскладка времени задачи: без запуска Claude.
 
-use bdvr::spans::{Mark, Phase, Split, split};
+use bdvr::spans::{Mark, Phase, Split, left, split};
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 
@@ -83,4 +83,14 @@ fn status_says_how_long_what_now_and_when_the_agent_wrote() {
     assert_eq!(live(2, "cargo test"), "идёт 42 мин · агент работает: cargo test · писал в журнал 2 мин назад");
     assert_eq!(live(4, ""), "идёт 42 мин · агент думает · писал в журнал 4 мин назад");
     assert_eq!(live(7, "cargo test"), "идёт 42 мин · молчит 7 мин · писал в журнал 7 мин назад");
+}
+
+#[test]
+fn time_without_anyone_leading_the_queue_is_not_work() {
+    let mut marks = vec![mark(10, Phase::Checks)];
+    assert!(left(&mut marks, t(15)));
+    let s = split(&marks, &[], t(0), t(4000));
+    assert_eq!((s.works, s.checks, s.closed), (m(10), m(5), m(3985)));
+    // Человека ждут и без ведущего; у задачи без отметок их и не появляется.
+    assert!(!left(&mut vec![mark(10, Phase::Human)], t(15)) && !left(&mut Vec::new(), t(15)));
 }

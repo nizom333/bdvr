@@ -12,6 +12,7 @@ use crate::engine::Queue;
 use crate::flaky;
 use crate::journal::Spend;
 use crate::rate::{self, Level};
+use crate::spans;
 use crate::study::{Cause, Purpose};
 use crate::words;
 
@@ -123,6 +124,21 @@ pub fn track(board: &Board, queue: &Queue, now: Timestamp) -> Result<()> {
     }
     for j in &queue.jobs {
         resumed(board, &j.issue, now)?;
+    }
+    Ok(())
+}
+
+/// Очередь, что никто не вёл, берут снова или забывают: простой с последнего раза в отметках задач —
+/// не их время.
+pub fn left(board: &Board, queue: &Queue) -> Result<()> {
+    let Some(seen) = board.seen()? else { return Ok(()) };
+    let jobs = queue.jobs.iter().map(|j| &j.issue);
+    for issue in jobs.chain(queue.parked.iter().map(|p| &p.issue)) {
+        let key = spans::note(issue);
+        let mut marks: Vec<spans::Mark> = board.note(&key)?.unwrap_or_default();
+        if spans::left(&mut marks, seen) {
+            board.put(&key, &marks)?;
+        }
     }
     Ok(())
 }
@@ -355,7 +371,7 @@ fn reason(text: &str, flaky: &BTreeSet<String>) -> Option<Reason> {
     Some(if known { Reason::Flaky } else { reason })
 }
 
-/// Сколько секунд заняла задача от запуска до слияния, без ожидания человека.
+/// Сколько секунд заняла задача от запуска до слияния, без ожидания человека и простоя без очереди.
 pub fn time(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<u64> {
     Ok(worked(board, issue, runs, events)?.map_or(0, |(time, _)| seconds(time)))
 }
@@ -368,16 +384,18 @@ fn seconds(time: SignedDuration) -> u64 {
 fn worked(board: &Board, issue: &str, runs: &[Run], events: &[Event]) -> Result<Option<(SignedDuration, Timestamp)>> {
     let own = events.iter().filter(|e| e.issue.as_deref() == Some(issue));
     let waits = waits(board, issue)?;
+    let marks: Vec<spans::Mark> = board.note(&spans::note(issue))?.unwrap_or_default();
     // Открытая заново задача влита не раз: дни между слиянием и новым запуском — не её время.
     let (mut time, mut merged) = (SignedDuration::ZERO, None);
     for done in own.filter(|e| e.text.starts_with(words::DONE)).map(|e| e.at) {
         let cycle = |r: &&Run| r.issue == issue && !r.side() && merged.is_none_or(|m| r.started > m);
         if let Some(from) = runs.iter().filter(cycle).map(|r| r.started).filter(|s| *s <= done).min() {
-            time += done.duration_since(from);
-            for (since, to) in &waits {
-                let waited = to.unwrap_or(done).min(done).duration_since((*since).max(from));
-                time -= waited.max(SignedDuration::ZERO);
-            }
+            // Ожидание и простой могут накрывать друг друга: вычитается их объединение.
+            let waited = waits.iter().map(|(since, to)| (*since, to.unwrap_or(done)));
+            let next = marks.iter().skip(1).map(|m| m.at).chain([done]);
+            let idle = marks.iter().zip(next).filter(|(m, _)| m.phase == spans::Phase::Closed);
+            let out: Vec<_> = waited.chain(idle.map(|(m, to)| (m.at, to))).collect();
+            time += done.duration_since(from) - spans::asleep(&out, from, done);
         }
         merged = Some(done);
     }

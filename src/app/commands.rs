@@ -852,7 +852,10 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
         });
         let own = runs.iter().filter(|r| r.issue == job.issue && !r.side());
         let from = own.map(|r| r.started).min().unwrap_or(job.since);
-        let marks: Vec<Mark> = board.note(&spans::note(&job.issue))?.unwrap_or_default();
+        let mut marks: Vec<Mark> = board.note(&spans::note(&job.issue))?.unwrap_or_default();
+        if let Some(seen) = board.seen()?.filter(|_| !running) {
+            spans::left(&mut marks, seen);
+        }
         let asleep = spans::asleep(&sleeps, from, now);
         let quiet = journal.active().map(|at| now.duration_since(at) - spans::asleep(&sleeps, at, now));
         let said = words::live(&words::Live {

@@ -83,6 +83,8 @@ pub struct Shot {
     pub skipped: Vec<String>,
     /// Очередь кто-то ведёт.
     pub running: bool,
+    /// Когда её вели в последний раз.
+    pub seen: Option<Timestamp>,
     /// Очередь идёт на прежней версии программы.
     pub outdated: bool,
     /// Какие готовые задачи очередь начнёт позже и почему: с доски, не свой расчёт.
@@ -207,6 +209,15 @@ impl Shot {
     /// Запись о задержках переживает процесс очереди: верить ей можно, пока очередь ведут.
     fn delays(&self) -> &[Delay] {
         if self.running && self.queue.is_some() { &self.delays } else { &[] }
+    }
+
+    /// Отметки задачи; у очереди, что никто не ведёт, время после последнего раза не в счёт.
+    fn marks(&self, id: &str) -> Vec<spans::Mark> {
+        let mut marks = self.marks.get(id).cloned().unwrap_or_default();
+        if let Some(seen) = self.seen.filter(|_| !self.running) {
+            spans::left(&mut marks, seen);
+        }
+        marks
     }
 
     fn title(&self, id: &str) -> &str {
@@ -416,6 +427,8 @@ pub struct Ui {
     pub naming: Option<(Vec<String>, String)>,
     /// Открыт полный список клавиш.
     pub help: bool,
+    /// С какой строки виден список клавиш, не уместившийся в окне.
+    pub help_from: u16,
     /// Карточка на весь экран: рядом со списком на узком терминале её не прочесть.
     pub whole: bool,
     pub prefs: Prefs,
@@ -493,6 +506,13 @@ impl Ui {
         if self.help {
             self.help =
                 !matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Tab | KeyCode::Char('?' | 'q' | 'й'));
+            self.help_from = match key.code {
+                KeyCode::Up => self.help_from.saturating_sub(1),
+                KeyCode::Down => self.help_from.saturating_add(1),
+                KeyCode::PageUp => self.help_from.saturating_sub(HELP_PAGE),
+                KeyCode::PageDown => self.help_from.saturating_add(HELP_PAGE),
+                _ => self.help_from,
+            };
             // Со списка клавиш идут и менять их.
             if key.code != KeyCode::Tab {
                 return None;
@@ -568,7 +588,7 @@ impl Ui {
             KeyCode::Down | KeyCode::Char('j') => self.go(&rows, self.step(&rows, at, true)),
             KeyCode::Up | KeyCode::Char('k') => self.go(&rows, self.step(&rows, at, false)),
             KeyCode::Char('/') => self.finding = true,
-            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('?') => (self.help, self.help_from) = (true, 0),
             KeyCode::Char('z') => {
                 self.view.closed = !self.view.closed;
                 self.view.specs.remove(Mark::Done.id());
@@ -1051,8 +1071,12 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
         return;
     }
     if ui.help {
-        draw_keys(f, main, shot);
-        f.render_widget(Line::from(words::HELP_CLOSES).dim(), keys);
+        let scrolls = draw_keys(f, main, shot, &mut ui.help_from);
+        let mut closes = words::HELP_CLOSES.to_owned();
+        if scrolls || closes.chars().count() > width {
+            closes = words::HELP_CLOSES_SHORT.to_owned() + if scrolls { words::HELP_SCROLLS } else { "" };
+        }
+        f.render_widget(Line::from(closes).dim(), keys);
         return;
     }
     let rows = ui.rows(shot);
@@ -1163,11 +1187,12 @@ fn badge(shot: &Shot, done: usize, all: usize) -> [Span<'static>; 3] {
     let (said, fill, ink) = match &shot.queue {
         _ if asks > 0 => (words::badge_needs(asks), WARN, INK),
         None => (words::BADGE_NO_QUEUE.into(), PALE, PAPER),
-        Some(_) if all > 0 && done == all => (words::badge_done(done, all), OK, INK),
+        // Раньше «Готово»: после последней задачи очередь ещё проверяет целое и может встать.
         Some(q) if !shot.running || (q.pause.is_some() && !q.moving()) => {
             let since = shot.stood.filter(|_| q.pause.is_some()).map(|at| shot.now.duration_since(at));
             (words::badge_stands(since), BAD, INK)
         }
+        Some(_) if all > 0 && done == all => (words::badge_done(done, all), OK, INK),
         Some(q) if q.pause.is_some() => (words::BADGE_DRAINS.into(), PALE, PAPER),
         Some(_) => (words::BADGE_ALL_GOES.into(), OK, INK),
     };
@@ -1906,7 +1931,8 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
                 let own = shot.runs.iter().filter(|r| r.issue == id && !r.side());
                 let from = own.map(|r| r.started).fold(from, Timestamp::min);
                 let asleep = spans::asleep(&shot.sleeps, from, shot.now);
-                out.push(format!("идёт {}", words::lasted(shot.now.duration_since(from) - asleep)));
+                let closed = spans::split(&shot.marks(id), &shot.sleeps, from, shot.now).closed;
+                out.push(format!("идёт {}", words::lasted(shot.now.duration_since(from) - asleep - closed)));
                 out.extend(shot.quiet(id).map(words::wrote));
                 out.extend((asleep >= SignedDuration::from_mins(1)).then(|| words::slept(asleep)));
             }
@@ -1967,11 +1993,14 @@ fn check_end(why: &Why, width: usize) -> Option<Vec<String>> {
 
 /// Сколько заняли шаги: линия — доля от их суммы. Без отметок на доске строк нет.
 fn steps(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
-    let Some(marks) = shot.marks.get(id).filter(|m| shot.led(id) && !m.is_empty()) else { return Vec::new() };
+    let marks = shot.marks(id);
+    if !shot.led(id) || marks.is_empty() {
+        return Vec::new();
+    }
     let own = shot.runs.iter().filter(|r| r.issue == id && !r.side()).map(|r| r.started).min();
     let job = shot.queue.as_ref().and_then(|q| q.job(id)).map(|j| j.since);
     let from = own.or(job).unwrap_or(marks[0].at);
-    let split = spans::split(marks, &shot.sleeps, from, shot.now);
+    let split = spans::split(&marks, &shot.sleeps, from, shot.now);
     let times = [split.works + split.silent, split.checks, split.merge, split.human];
     let all: i64 = times.iter().map(|d| d.as_secs()).sum();
     // Название шага и время по краям, линии — что осталось.
@@ -2259,27 +2288,52 @@ fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Vec<(u8
     out
 }
 
-/// Полный список клавиш: служебные слева, действия — со своими клавишами человека — справа.
-fn draw_keys(f: &mut Frame, area: Rect, shot: &Shot) {
+/// Строк за одно нажатие PgUp и PgDn в списке клавиш.
+const HELP_PAGE: u16 = 10;
+/// Ширина клавиши с отступами.
+const KEY_WIDTH: usize = 13;
+
+/// Полный список клавиш: служебные и действия — со своими клавишами человека. Двумя колонками, пока обе
+/// вмещают подписи, иначе одной с переносом. `true` — не уместился по высоте и листается.
+fn draw_keys(f: &mut Frame, area: Rect, shot: &Shot, from: &mut u16) -> bool {
     let block = frame().title(words::HELP_TITLE);
     let inside = block.inner(area);
     f.render_widget(block, area);
-    let line = |key: &str, what: &str| {
-        Line::from(vec![format!(" {key}{} ", " ".repeat(11usize.saturating_sub(key.chars().count()))).bold(), {
-            what.to_owned().into()
-        }])
-    };
-    let service: Vec<Line> = words::SERVICE_KEYS.iter().map(|(key, what)| line(key, what)).collect();
     let own = keys::actions().filter_map(|e| Some((shot.key(e.key.strip_prefix("keys.")?), e.key)));
     let title = |name: &str| match name {
         "keys.open" if shot.opens_tab() => words::OPENS_TAB,
         "keys.open" => words::OPENS_HERE,
         _ => words::setting_title(name),
     };
-    let own: Vec<Line> = own.map(|(key, name)| line(&key.to_string(), title(name))).collect();
-    let [left, right] = Layout::horizontal([Constraint::Percentage(50), Constraint::Fill(1)]).areas(inside);
-    f.render_widget(Text::from(service), left);
-    f.render_widget(Text::from(own), right);
+    let own: Vec<(String, &str)> = own.map(|(key, name)| (key.to_string(), title(name))).collect();
+    let service: Vec<(String, &str)> = words::SERVICE_KEYS.map(|(key, what)| (key.to_owned(), what)).into();
+    let longest = service.iter().chain(&own).map(|(_, what)| what.chars().count()).max().unwrap_or_default();
+    let column = usize::from(inside.width / 2);
+    let two = column >= KEY_WIDTH + longest;
+    let width = if two { column } else { usize::from(inside.width) };
+    let lines = |keys: &[(String, &str)]| -> Vec<Line> {
+        let room = width.saturating_sub(KEY_WIDTH).max(1);
+        let lines = keys.iter().flat_map(|(key, what)| {
+            let pad = " ".repeat((KEY_WIDTH - 2).saturating_sub(key.chars().count()));
+            let parts = wrap(what, room).into_iter().enumerate();
+            parts.map(move |(i, part)| {
+                let key = if i == 0 { format!(" {key}{pad} ").bold() } else { " ".repeat(KEY_WIDTH).into() };
+                Line::from(vec![key, part.into()])
+            })
+        });
+        lines.collect()
+    };
+    let (mut left, mut right) = (lines(&service), lines(&own));
+    if !two {
+        left.append(&mut right);
+    }
+    let most = u16::try_from(left.len().max(right.len())).unwrap_or(u16::MAX).saturating_sub(inside.height);
+    *from = (*from).min(most);
+    let [first, second] =
+        Layout::horizontal([Constraint::Percentage(if two { 50 } else { 100 }), Constraint::Fill(1)]).areas(inside);
+    f.render_widget(Paragraph::new(left).scroll((*from, 0)), first);
+    f.render_widget(Paragraph::new(right).scroll((*from, 0)), second);
+    most > 0
 }
 
 /// Без управляющих символов: слова агента не должны двигать курсор терминала.

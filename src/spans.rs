@@ -15,7 +15,7 @@ pub enum Phase {
     Limit,
     Human,
     Silent,
-    /// Задача сделана: время до новой отметки (её открыли снова) не в счёт.
+    /// Задача сделана или очередь никто не ведёт: время до новой отметки не в счёт.
     Closed,
 }
 
@@ -45,6 +45,12 @@ pub fn push(marks: &mut Vec<Mark>, at: Timestamp, phase: Phase) -> bool {
     let at = last.map_or(at, |m| at.max(m.at));
     marks.push(Mark { at, phase });
     true
+}
+
+/// Очередь с `seen` никто не ведёт: дальше время не идёт ни в работу, ни в проверки. Человека ждут и
+/// без ведущего. Задача без отметок остаётся без них.
+pub fn left(marks: &mut Vec<Mark>, seen: Timestamp) -> bool {
+    marks.last().is_some_and(|m| m.phase != Phase::Human) && push(marks, seen, Phase::Closed)
 }
 
 /// Шесть частей в сумме дают всё время без сна и без того, пока задача была закрыта.

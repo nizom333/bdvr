@@ -169,7 +169,7 @@ fn read_board(
     let (queue, running, outdated) = (board.queue()?, board.running(), board.outdated());
     let how = board.note(how::KEY)?;
     let delays = if running { board.delays()? } else { Vec::new() };
-    let stood = board.stood()?;
+    let (stood, beat) = (board.stood()?, board.seen()?);
     let (files, skipped) = config::layers(&claude.home, &claude.project);
     let settled = bdvr::how::How::new(bdvr::settings::Layer::flags([]), files.clone());
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
@@ -190,7 +190,7 @@ fn read_board(
     let seen = claude.journals(queue.as_ref(), journals);
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
-    (s.outdated, s.delays, s.stood) = (outdated, delays, stood);
+    (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled, s.marks) = (reports, settled, marks);
     (s.sleeps, s.past) = (sleeps, past);

@@ -1350,6 +1350,16 @@ fn stop_waits_for_the_check_that_merges() {
     assert!(log.contains("жду конца проверки shop-1") && log.contains("shop-1: влита"), "{log}");
     let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
     assert!(tasks.contains(r#""shop-1","status":"closed""#), "влитая работа не осталась в открытой задаче: {tasks}");
+    counted(&s);
+}
+
+/// Задача, влитая уже после `stop` или сигнала, входит в итог забытой очереди.
+fn counted(s: &Stand) {
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let past = digest::past(&board).expect("итог очереди");
+    assert_eq!((past.tasks, past.first_try), (1, 1), "{past:?}");
+    assert!(past.into.is_some(), "{past:?}");
 }
 
 /// Стенд с проверкой проекта, рядом с которой идёт проверка безопасности. После проверки проекта она
@@ -1434,6 +1444,8 @@ fn ends_after_its_check(name: &str, signals: &[&str]) {
     let log = text(&s.run(&["log"]));
     assert!(log.contains("жду конца проверки shop-1") && log.contains("shop-1: влита"), "{log}");
     assert!(!text(&s.run(&["status"])).contains("очереди нет"), "очередь не забыта: её продолжат resume");
+    assert!(s.run(&["stop"]).status.success());
+    counted(&s);
 }
 
 #[test]

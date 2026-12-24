@@ -1463,6 +1463,17 @@ fn failed(tail: &str) -> Flaw {
 }
 
 #[test]
+fn stopped_queue_counts_what_the_check_has_merged() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    checking(&mut e, &f);
+    assert_eq!(e.settle(), [], "пока не влита, она не сделана");
+    e.checked("a", Ok(()));
+    assert_eq!(e.settle(), [("a".to_owned(), Some("qa".to_owned()))]);
+    assert_eq!((jobs(&e), e.queue().done.as_slice()), (vec![], &["a".to_owned()][..]));
+    assert_eq!(e.settle(), [], "второй раз не называет");
+}
+
+#[test]
 fn ready_work_is_checked_at_once_and_the_task_closes() {
     let (mut e, f) = (engine(), pair("open", "open"));
     let v = checking(&mut e, &f);

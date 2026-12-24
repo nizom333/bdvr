@@ -325,7 +325,7 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
             // Из фона об этом узнают только с доски.
             world.say(None, &format!("очередь упала: {e:#}"));
             // Проверка, оборванная между слиянием и закрытием, стоила бы ещё одной сессии.
-            world.wind_down();
+            land(&mut engine, &mut world);
             return Err(e);
         }
     };
@@ -337,24 +337,47 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
             ExitCode::SUCCESS
         }
         Outcome::Stopped => {
-            world.wind_down();
+            land(&mut engine, &mut world);
             forget_queue(&world.board, engine.queue())?;
             ExitCode::SUCCESS
         }
         Outcome::Paused => {
+            land(&mut engine, &mut world);
             if stay && world.board.replaced() {
                 world.say(None, words::LEFT_FOR_NEW);
             }
             ExitCode::from(WAITS)
         }
         Outcome::Interrupted => {
-            world.wind_down();
+            land(&mut engine, &mut world);
             let project = &world.claude.project;
             let why = if clean::vanished(project) { words::vanished(project) } else { words::INTERRUPTED.into() };
             world.say(None, &why);
             ExitCode::from(INTERRUPTED)
         }
     })
+}
+
+/// Конец ведения без конца очереди: доводит начатые проверки и записывает влитое сделанным, иначе
+/// `stop` забыл бы очередь без этих задач в итоге.
+fn land(engine: &mut Engine, world: &mut Real) {
+    for (issue, result) in world.wind_down() {
+        engine.checked(&issue, result);
+    }
+    world.beat();
+    let landed = engine.settle();
+    if landed.is_empty() {
+        return;
+    }
+    if let Err(e) = world.save(engine.queue()) {
+        world.say(None, &format!("{e:#}"));
+    }
+    for (issue, session) in landed {
+        let Some(session) = session else { continue };
+        if let Err(e) = world.finished(&issue, &session).and(world.forget(&issue)) {
+            world.say(Some(&issue), &format!("{e:#}"));
+        }
+    }
 }
 
 /// Перед первой сессией. Без своего скилла сессия начнётся, потратит деньги и ничего не сделает,
@@ -1055,10 +1078,19 @@ impl Real {
         Ok(End::Running)
     }
 
+    /// По этой записи считают, с какого времени очередь никто не ведёт.
+    fn beat(&self) {
+        if let Err(e) = self.board.beat(Timestamp::now()) {
+            eprintln!("{e:#}");
+        }
+    }
+
     /// Очередь забывают. Идущий полный прогон уберёт за собой стенд и папку, а начатую проверку
     /// задачи доводим до конца: между слиянием и закрытием работа осталась бы влитой в открытой
     /// задаче до следующего запуска (`close_landed`), а люди всё это время считали бы её несделанной.
-    pub(crate) fn wind_down(&mut self) {
+    /// Возвращает ответы этих проверок: движку они ещё не отданы.
+    pub(crate) fn wind_down(&mut self) -> Vec<(String, Result<(), Flaw>)> {
+        let mut answers = Vec::new();
         if matches!(self.whole, Final::Goes) {
             self.halt.store(true, Ordering::SeqCst);
             self.say(None, "останавливаю полный прогон");
@@ -1089,8 +1121,10 @@ impl Real {
                 }
                 Ok(News::Done { issue, result }) => {
                     self.checking.remove(&issue);
-                    let how = result.map_or_else(|f| format!("не влита: {}", words::flaw(&f)), |()| "влита".into());
+                    let how =
+                        result.as_ref().map_or_else(|f| format!("не влита: {}", words::flaw(f)), |()| "влита".into());
                     self.say(Some(&issue), &how);
+                    answers.push((issue, result));
                 }
                 Ok(News::Said { issue, text }) => self.say(issue.as_deref(), &text),
                 Ok(News::Phase { issue, at, phase }) => self.phase(&issue, at, phase),
@@ -1103,6 +1137,7 @@ impl Real {
         if !self.checking.is_empty() || matches!(self.whole, Final::Goes) {
             self.say(None, "проверки не кончились в срок: очередь выходит без них");
         }
+        answers
     }
 
     /// Убирает из списка Claude законченные сессии сделанной задачи `issue`, а без неё — всех
@@ -1671,6 +1706,7 @@ impl World for Real {
     fn sleep(&mut self, d: Duration) {
         // Тесты гоняют отладочную сборку, а почти всё их время уходило на это ожидание.
         std::thread::sleep(if cfg!(debug_assertions) { d / 10 } else { d });
+        self.beat();
     }
 
     fn brief(&self, d: SignedDuration) -> SignedDuration {
@@ -2309,6 +2345,8 @@ pub(crate) fn resume(
     let lock = board.lock()?;
     board.remember_program(&std::env::current_exe()?)?;
     let mut queue = board.queue()?.context("очереди нет: начните её командой bdvr run")?;
+    // Раньше первого слова в ленту: без записи о ведущем простой меряют по последнему событию.
+    summary::left(&board, &queue)?;
     let (how, _) =
         revise(&board, home, project, parallel)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
     // Сразу на доску: фоновый запуск прочтёт пределы оттуда.
@@ -2423,7 +2461,10 @@ pub(crate) fn stop(root: &Path, project: &Path) -> Result<ExitCode> {
     }
     let _lock = board.lock()?;
     match board.queue()? {
-        Some(queue) => forget_queue(&board, &queue)?,
+        Some(queue) => {
+            summary::left(&board, &queue)?;
+            forget_queue(&board, &queue)?;
+        }
         None => board.clear()?,
     }
     println!("очередь забыта");

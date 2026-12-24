@@ -695,6 +695,10 @@ pub const HELP_TITLE: &str = " Все клавиши ";
 
 pub const HELP_CLOSES: &str = " Esc закрыть   Свои клавиши — в настройках: Tab";
 
+/// Для окна, где прежняя строка не умещается.
+pub const HELP_CLOSES_SHORT: &str = " Esc закрыть";
+pub const HELP_SCROLLS: &str = " · ↑↓ листать";
+
 /// Клавиши, которые не переназначить; остальные — настройки `keys.*`. На 80 колонках пояснению
 /// достаётся 26 знаков.
 pub const SERVICE_KEYS: [(&str, &str); 10] = [

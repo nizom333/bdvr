@@ -39,6 +39,7 @@ const TABLES: &str = "
 const QUEUE: &str = "queue";
 const DELAYS: &str = "delays";
 const STOOD: &str = "stood";
+const SEEN: &str = "seen";
 /// Отпечаток файла программы, которая ведёт очередь.
 const PROGRAM: &str = "program";
 /// Папки проектов, чьи очереди писали на эту доску. Старое имя папки у `/w/app.rs` и `/w/app-rs`
@@ -587,6 +588,18 @@ impl Board {
         Ok(())
     }
 
+    /// Очередь сейчас ведут.
+    pub fn beat(&self, now: Timestamp) -> Result<()> {
+        self.put(SEEN, &now)
+    }
+
+    /// Когда очередь вели в последний раз. Очередь прежней версии этого не записывала — по последнему
+    /// событию ленты.
+    pub fn seen(&self) -> Result<Option<Timestamp>> {
+        let last = || Ok::<_, anyhow::Error>(self.events(None, 1)?.pop().map(|e| e.at));
+        self.note(SEEN)?.map_or_else(last, |at| Ok(Some(at)))
+    }
+
     /// Что очередь записала последним. Читать это стоит, только пока её кто-то ведёт.
     pub fn delays(&self) -> Result<Vec<Delay>> {
         Ok(self.note(DELAYS)?.unwrap_or_default())
@@ -598,7 +611,7 @@ impl Board {
 
     /// Забывает очередь и невыполненные поручения; история и нестабильные проверки остаются.
     pub fn clear(&self) -> Result<()> {
-        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3)", [QUEUE, DELAYS, STOOD])?;
+        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4)", [QUEUE, DELAYS, STOOD, SEEN])?;
         self.db.execute("DELETE FROM demand", [])?;
         self.forget_proofs()
     }

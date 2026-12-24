@@ -820,6 +820,21 @@ impl Engine {
         }
     }
 
+    /// Очередь останавливают, и шага, что назвал бы влитую задачу сделанной, уже не будет.
+    /// Влита — значит и закрыта: проверка отвечает `Ok` после закрытия. Возвращает названных впервые.
+    pub fn settle(&mut self) -> Vec<(String, Option<String>)> {
+        let jobs = self.queue.jobs.iter().map(|j| (&j.issue, &j.session));
+        let held = jobs.chain(self.queue.parked.iter().map(|p| (&p.issue, &p.session)));
+        let new = |id: &String| self.queue.merged.contains(id) && !self.queue.done.contains(id);
+        let landed: Vec<_> = held.filter(|(id, _)| new(id)).map(|(id, s)| (id.clone(), s.clone())).collect();
+        for (issue, _) in &landed {
+            self.forget(issue);
+            self.queue.parked.retain(|p| p.issue != *issue);
+            self.queue.done.push(issue.clone());
+        }
+        landed
+    }
+
     /// Убирает задачу из очереди, а убранную возвращает. `false` — её делает живой агент.
     pub fn toggle_drop(&mut self, issue: &str) -> bool {
         if self.queue.dropped.remove(issue) {

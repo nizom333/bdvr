@@ -194,8 +194,17 @@ fn the_badge_says_whether_a_person_is_needed() {
     let mut done = queue_of(10, 10);
     done.queue.as_mut().unwrap().jobs.clear();
     done.queue.as_mut().unwrap().parked.clear();
-    done.running = false;
     assert!(top(&done).contains("Готово: 10 из 10"), "{}", top(&done));
+    // Все задачи сделаны, а очередь без человека дальше не пойдёт: это не «Готово».
+    done.running = false;
+    assert!(top(&done).contains("Очередь стоит "), "{}", top(&done));
+    done.running = true;
+    for pause in [Pause::Whole { error: "нет Docker".into() }, Pause::Unmerged { issue: "a".into() }] {
+        done.queue.as_mut().unwrap().pause = Some(pause);
+        assert!(top(&done).contains("Очередь стоит"), "{}", top(&done));
+        let tiny = seen_at(&done, &mut Ui::default(), 30, 8);
+        assert!(tiny.contains("очередь стоит"), "{tiny}");
+    }
     // Название очереди — эпик или группа, по которым она идёт.
     let mut epic = queue_of(3, 0);
     epic.forest = of(json!([
@@ -2039,9 +2048,16 @@ fn the_card_shows_the_time_of_each_step() {
     }
     let bar = |step: &str| card.lines().find(|l| l.contains(step) && l.contains('─')).unwrap().matches('─').count();
     assert!(bar("код ") > bar("проверка ") && bar("проверка ") > bar("слияние "), "{card}");
+
     // Узкая карточка: время не обрезано.
     let narrow = seen_at(&shot, &mut on("a"), 80, 40);
     assert!(narrow.contains("20 мин"), "{narrow}");
+
+    // Очередь не ведут с t(23): после этого «код» не растёт.
+    (shot.running, shot.seen) = (false, Some(t(23)));
+    let card = self::card(&shot, "a");
+    let row = card.lines().find(|l| l.contains("код ") && l.contains('─')).unwrap_or_else(|| panic!("{card}"));
+    assert!(row.contains("13 мин"), "{row}");
 }
 
 #[test]
@@ -2544,4 +2560,29 @@ fn the_screen_at_40_by_20() {
   Enter  ответить   →  карточка   ?  ещё
 ";
     assert_eq!(snapshot(40, 20), expected);
+}
+
+#[test]
+fn the_list_of_keys_keeps_whole_words_in_a_narrow_window() {
+    let shot = shot();
+    let labels = words::SERVICE_KEYS.iter().map(|(_, what)| *what);
+    let labels: Vec<_> = labels
+        .chain([words::setting_title("keys.pause"), words::setting_title("keys.copy"), words::HELP_CLOSES_SHORT])
+        .collect();
+    for (width, height) in [(50, 40), (40, 20), (80, 24)] {
+        let mut ui = on("a");
+        press(&mut ui, &shot, '?');
+        // Что не уместилось, листают.
+        let mut pages = seen_at(&shot, &mut ui, width, height);
+        for _ in 0..3 {
+            key(&mut ui, &shot, KeyCode::PageDown);
+            pages += &seen_at(&shot, &mut ui, width, height);
+        }
+        assert!(ui.help, "листание список не закрывает");
+        let said = pages.replace(['│', '\n'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        for label in &labels {
+            let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(said.contains(&label), "{width}×{height}: {label}\n{pages}");
+        }
+    }
 }

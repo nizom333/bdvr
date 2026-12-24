@@ -13,6 +13,7 @@ use bdvr::finish::{Flaw, Proof};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
 use bdvr::rate::{self, Level};
+use bdvr::spans::{Mark, Phase};
 use bdvr::study::{Cause, Part, Purpose, Spent, Study, Turn};
 use bdvr::summary::{self, Reason};
 use bdvr::words;
@@ -481,6 +482,24 @@ fn since_splits_merged_tasks_by_their_first_run_and_counts_returns() {
     let (none, all) = summary::around(&b, t("2026-12-01T00:00:00Z")).unwrap();
     assert_eq!((none.tasks, none.tokens, none.secs), (0, None, None), "пустая сторона — без медианы");
     assert_eq!(all.tasks, 4);
+}
+
+#[test]
+fn the_time_of_a_merged_task_leaves_out_the_days_nobody_led_the_queue() {
+    let dir = TempDir::new().unwrap();
+    let b = open(&dir);
+    b.started("s", "a-1", t("2026-12-18T10:00:00Z")).unwrap();
+    // Очередь не вели с пятницы 11:00 по понедельник 09:00, а из них два часа ждали и человека.
+    let marks = [("2026-12-18T11:00:00Z", Phase::Closed), ("2026-12-21T09:00:00Z", Phase::Works)]
+        .map(|(at, phase)| Mark { at: t(at), phase });
+    b.put("phases a-1", &marks).unwrap();
+    let waits = [(t("2026-12-18T10:30:00Z"), t("2026-12-18T12:00:00Z"))];
+    b.put("wait a-1", &waits).unwrap();
+    b.tell(t("2026-12-21T10:00:00Z"), Some("a-1"), &format!("{} за 1 ч", words::DONE)).unwrap();
+
+    let runs = b.runs(Timestamp::UNIX_EPOCH).unwrap();
+    let events = b.events(None, u32::MAX).unwrap();
+    assert_eq!(summary::time(&b, "a-1", &runs, &events).unwrap(), 5_400, "30 мин в пятницу и час в понедельник");
 }
 
 #[test]

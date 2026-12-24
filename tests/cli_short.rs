@@ -12,10 +12,12 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use bdvr::board::{Board, Demand};
+use bdvr::digest;
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
+use bdvr::spans::{Mark, Phase};
 use bdvr::words;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
 
 #[test]
@@ -1328,4 +1330,26 @@ fn options_of_a_question_are_answered_by_number() {
         assert_eq!(*last, Demand::Answer { issue: "shop-2".into(), text: sent.into() });
         board.settle(*id).unwrap();
     }
+}
+
+/// Очередь прервали и несколько дней не вели: это не работа агента.
+#[test]
+fn a_stopped_queue_does_not_count_the_time_nobody_led_it() {
+    let s = Stand::new("unled_time");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let started = Timestamp::now() - SignedDuration::from_hours(70);
+    let ended = started + SignedDuration::from_mins(10);
+    board.started("old", "shop-1", started).unwrap();
+    board.put("phases shop-1", &[Mark { at: started, phase: Phase::Works }]).unwrap();
+    board.beat(ended).unwrap();
+    let mut queue = Queue::new(Target::Project, started);
+    queue.jobs.push(serde_json::from_value(serde_json::json!({"issue": "shop-1", "since": started})).unwrap());
+    board.save(&queue).unwrap();
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("10 мин") && !status.contains("70 ч"), "{status}");
+
+    assert_eq!(s.run(&["stop"]).status.code(), Some(0));
+    let past = digest::past(&board).expect("итог очереди");
+    assert_eq!(past.steps, [(Phase::Works, 600)]);
 }

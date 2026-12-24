@@ -53,6 +53,7 @@ pub mod revert;
 pub mod review;
 pub mod rules;
 pub mod screen;
+mod scripts;
 pub mod security;
 pub mod sessions;
 pub mod settings;

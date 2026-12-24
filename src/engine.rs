@@ -1684,7 +1684,9 @@ impl Engine {
             return self.park(issue, None, Why::Launches, v.now);
         }
         *n += 1;
-        // Задачу открыли снова: прежнее слияние — не о новой работе.
+        // Задачу открыли снова: прежнее слияние — не о новой работе, и сделанной она не числится.
+        // Появление в `done` заново — знак остановить и новую сессию.
+        self.queue.done.retain(|d| d != issue);
         self.queue.merged.remove(issue);
         self.queue.agreed.remove(issue);
         Decision::Launch { issue: issue.to_owned() }

@@ -62,6 +62,10 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
         ),
         NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
         NoFile => ("файла из «Where to look» нет в проекте", "поправьте путь; новый файл пишите `new:путь`"),
+        HugeRename => (
+            "задача меняет одно имя больше чем в 20 файлах",
+            "разложите на три задачи: добавить новое рядом, перевести места частями, убрать старое",
+        ),
         NoEpic => {
             ("задачи вне эпика", said("bd update <задача> --parent <эпик>", "bdvr task edit <задача> --parent <эпик>"))
         }
@@ -80,6 +84,9 @@ pub fn problem(p: &check::Problem) -> String {
     }
     if let Some(path) = &p.path {
         return format!("{mark}: {what}: {}: {path}\n    {how}", p.ids.join(", "));
+    }
+    if let Some((name, files)) = &p.rename {
+        return format!("{mark}: {what}: {}: `{name}`, файлов: {files}\n    {how}", p.ids.join(", "));
     }
     let ids = match (p.kind, p.ids.first()) {
         (check::Kind::Cycle, Some(first)) => format!("{} ждёт {first}", p.ids.join(" ждёт ")),

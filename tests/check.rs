@@ -24,7 +24,7 @@ fn found(tasks: Vec<Value>, target: &Target) -> Vec<(Kind, Vec<String>)> {
     let mut all = vec![json!({"id": "e", "title": "e", "status": "open", "issue_type": "epic"})];
     all.extend(tasks);
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
-    check(&forest, target, &HashSet::new(), &[], now()).unwrap().into_iter().map(|p| (p.kind, p.ids)).collect()
+    check(&forest, target, &HashSet::new(), &[], &|_| 0, now()).unwrap().into_iter().map(|p| (p.kind, p.ids)).collect()
 }
 
 /// Предложенные к объединению пары с причиной.
@@ -33,7 +33,7 @@ fn too_fine(tasks: Vec<Value>, target: &Target, taken: &[&str]) -> Vec<(Vec<Stri
     all.extend(tasks);
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
     let taken: HashSet<String> = taken.iter().map(|&id| id.to_owned()).collect();
-    let problems = check(&forest, target, &taken, &[], now()).unwrap().into_iter();
+    let problems = check(&forest, target, &taken, &[], &|_| 0, now()).unwrap().into_iter();
     problems.filter_map(|p| Some((p.ids, p.reason?))).collect()
 }
 
@@ -99,7 +99,7 @@ fn only_the_target_is_checked() {
     let tasks = vec![bare("a", "rel"), bare("b", "other")];
     assert_eq!(found(tasks, &Target::Group("rel".into())), [one(Kind::NoComplexity, &["a"])]);
     let forest = Forest::new(Vec::new());
-    assert!(check(&forest, &Target::Group("rel".into()), &HashSet::new(), &[], now()).is_none());
+    assert!(check(&forest, &Target::Group("rel".into()), &HashSet::new(), &[], &|_| 0, now()).is_none());
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn a_file_the_project_does_not_have_is_a_warning_with_task_and_path() {
         good("t", json!({"description": format!("- [ ] x\n{text}")})),
     ];
     let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
-    let problems = check(&forest, &Target::Project, &HashSet::new(), &tracked, now()).unwrap();
+    let problems = check(&forest, &Target::Project, &HashSet::new(), &tracked, &|_| 0, now()).unwrap();
     let got: Vec<_> = problems.iter().map(|p| (p.kind, p.ids.join(","), p.path.clone().unwrap())).collect();
     let missing = |path: &str| (Kind::NoFile, "t".to_owned(), path.to_owned());
     assert_eq!(got, [missing("gone.md"), missing("src/gone.rs")]);
@@ -203,4 +203,35 @@ fn repeated_bugs_are_named_and_a_shared_file_is_not_too_fine() {
     with_other.push(json!({"id": "f", "title": "f", "status": "open", "issue_type": "epic"}));
     with_other.push(good("x", json!({"parent": "f", "description": "- [ ] x\n## Where to look\n- `b.rs`"})));
     assert_eq!(found(with_other, &Target::Epic("f".into())), []);
+}
+
+#[test]
+fn a_rename_of_one_name_in_more_than_twenty_files_is_a_warning() {
+    let spread = |name: &str| match name {
+        "Issue" => 21,
+        "Level" => 20,
+        "src/a.rs" | "Queue.step" => 99,
+        _ => 0,
+    };
+    let warned = |title: &str, text: &str| {
+        let description = format!("{text}\n- [ ] x\n\n## Where to look\n- `src/a.rs`: `Issue`\n");
+        let all = vec![
+            json!({"id": "e", "title": "e", "status": "open", "issue_type": "epic"}),
+            good("t", json!({"title": title, "description": description})),
+        ];
+        let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
+        let problems = check(&forest, &Target::Project, &HashSet::new(), &[], &spread, now()).unwrap();
+        problems.into_iter().map(|p| (p.kind, p.ids, p.rename)).collect::<Vec<_>>()
+    };
+    let huge = [(Kind::HugeRename, vec!["t".to_owned()], Some(("Issue".to_owned(), 21)))];
+    assert_eq!(warned("Переименовать `Issue` в `Task`", ""), huge);
+    assert_eq!(warned("Типы", "Сменить тип: `Issue()` станет `Task`."), huge);
+    assert_eq!(warned("Names", "Rename `Issue` to `Task`, then replace `Issue` in docs."), huge);
+    assert!(!Kind::HugeRename.error());
+    // Двадцать файлов — ещё одна задача.
+    assert_eq!(warned("Переименовать `Level`", ""), []);
+    // Имя без переделки, переделка без имени, путь и слово внутри имени — не переименование.
+    assert_eq!(warned("Показать `Issue`", "Поле `Issue` видно."), []);
+    assert_eq!(warned("Переименовать кнопку", "Where: `Queue.step`, `src/a.rs`, `replace_all`."), []);
+    assert_eq!(warned("Флаг", "`replace` пишет в `Issue`."), []);
 }

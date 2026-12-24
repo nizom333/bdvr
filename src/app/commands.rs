@@ -713,7 +713,8 @@ pub(crate) fn check_cmd(
     // Доска одна на проект, из какой бы рабочей копии ни звали.
     let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
     let tracked = places::tracked(project);
-    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked, Timestamp::now())
+    let spread = |name: &str| places::mentioning(project, name);
+    let problems = check::check(&forest, &target.resolve(&forest)?, &taken, &tracked, &spread, Timestamp::now())
         .context("нет такой цели")?;
     let ok = !problems.iter().any(|p| p.kind.error());
     if json {
@@ -725,6 +726,10 @@ pub(crate) fn check_cmd(
                 let mut listed = serde_json::json!({"kind": p.kind, "level": level, "ids": p.ids, "message": message});
                 if let Some(path) = &p.path {
                     listed["path"] = path.as_str().into();
+                }
+                if let Some((name, files)) = &p.rename {
+                    listed["name"] = name.as_str().into();
+                    listed["files"] = (*files).into();
                 }
                 if let (Some(reason), [keep, other]) = (&p.reason, &p.ids[..]) {
                     listed["reason"] = words::pair_reason(keep, other, reason).into();

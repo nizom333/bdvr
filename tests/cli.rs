@@ -1380,6 +1380,31 @@ fn a_running_session_of_an_unpriced_model_keeps_spending_on_the_board() {
     queue.wait().unwrap();
 }
 
+/// Проверка первой задачи проходит, только если вторая началась, пока она идёт.
+#[test]
+fn with_ahead_the_next_task_starts_during_the_check_of_the_first() {
+    let s = Stand::new("ahead");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["group:rel"]}]"#,
+    );
+    s.file("looked", ""); // ревью дефектов не найдёт
+    let check =
+        "for n in $(seq 100); do grep -q 'implement shop-2' \"$STAND/calls\" && exit 0; sleep 0.2; done; exit 1\n";
+    s.file("project/.bdv/check", check);
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    assert!(s.run(&["config", "set", "queue.ahead", "да"]).status.success());
+    let out = s.run(&["run", "--group", "rel"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(!said.contains("возвращаю агенту") && s.calls().len() == 2, "{said}");
+    for id in ["shop-1", "shop-2"] {
+        assert_eq!(s.git(&["show", &format!("rel-integration:{id}.txt")]).trim(), id, "{said}");
+    }
+}
+
 #[test]
 fn next_and_dry_run_name_the_shared_file() {
     let s = Stand::new("shared-file");
@@ -1393,6 +1418,10 @@ fn next_and_dry_run_name_the_shared_file() {
     assert!(dry.contains(&format!("⊘ shop-2  — {why}")), "{dry}");
     let one = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
     assert!(!one.contains("общий файл"), "{one}");
+    assert!(s.run(&["config", "set", "queue.ahead", "да"]).status.success());
+    let ahead = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(ahead.contains(&format!("⊘ shop-2  — {why}")), "{ahead}");
+    assert!(s.run(&["config", "unset", "queue.ahead"]).status.success());
 
     // Взятая очередью задача в beads открыта, но начинать её второй раз нельзя.
     s.file("lazy", "");

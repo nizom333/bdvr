@@ -2921,6 +2921,7 @@ pub fn setting_help(key: &str) -> &'static str {
     match key {
         "queue.parallel" => "сколько задач делать сразу, 1–3",
         "queue.ask" => "спрашивать перед каждой следующей задачей",
+        "queue.ahead" => "начинать следующую независимую задачу, пока сданную проверяют; с --no-branch не действует",
         "queue.accept_changes" => {
             "не ждать вас из-за убранных тестов, скиллов и рискованных мест; проект может только выключить"
         }
@@ -3007,6 +3008,7 @@ pub fn setting_title(key: &str) -> &'static str {
     match key {
         "queue.parallel" => "Задач сразу",
         "queue.ask" => "Спрашивать перед задачей",
+        "queue.ahead" => "Следующая во время проверки",
         "queue.accept_changes" => "Не ждать из-за тестов и скиллов",
         "queue.cap" => "Потолок цены задачи, $",
         "queue.cap_tokens" => "Потолок токенов, млн",

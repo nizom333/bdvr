@@ -15,7 +15,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
-    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes prompt effort base min_free fresh_above quiet launches fixes silence log_days account";
+    let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead prompt effort base min_free fresh_above quiet launches fixes silence log_days account";
     let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));

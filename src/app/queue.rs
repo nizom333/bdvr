@@ -300,6 +300,7 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
     }
     let opt = Options {
         parallel: how.parallel.into(),
+        ahead: how.ahead,
         ask: how.ask,
         alone: how.no_branch,
         pace: how.pace,
@@ -2118,7 +2119,7 @@ pub(crate) fn start(
             println!("{line}");
         }
         let code = world.show_first(&forest, &target)?;
-        if how.parallel > 1 && !how.no_branch {
+        if (how.parallel > 1 || how.ahead) && !how.no_branch {
             show_clashes(&forest, &target);
         }
         println!("{}", words::limits(how.cap, how.cap_tokens, how.cap_tokens_bug, budget.budget, budget.day_budget));

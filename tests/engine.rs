@@ -53,6 +53,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         listed: now,
         now,
         parallel,
+        ahead: false,
         ask: false,
         hold: false,
         later: HashSet::new(),
@@ -2064,6 +2065,105 @@ fn folders_and_names_are_not_files_and_one_place_ignores_files() {
     // Показ без очереди: идёт первая, остальные ждут её.
     let set = f.set(&Target::Group("rel".into())).unwrap();
     assert_eq!(f.clashes(&set).get("c"), Some(&Hold::SharedFile("a".into(), "x.rs".into())));
+}
+
+/// Работу a проверяют, а `queue.ahead` включена.
+fn ahead<'a>(e: &mut Engine, f: &'a Forest) -> View<'a> {
+    View { ahead: true, ..checking(e, f) }
+}
+
+#[test]
+fn the_next_task_starts_while_the_handed_over_one_is_checked() {
+    let (mut e, f) = (engine(), wide(&[]));
+    let v = checking(&mut e, &f);
+    assert!(e.startable(&v).is_empty(), "без настройки место занято до слияния");
+    let alone = View { ahead: true, alone: true, ..checking(&mut engine(), &f) };
+    assert_eq!(step(&mut e, &alone), Decision::Wait, "папка одна на всех");
+    let v = View { ahead: true, ..v };
+    assert_eq!(e.startable(&v), ["b", "c", "d"], "e ждёт a");
+    assert_eq!(fill(&mut e, &v), ["b"], "место одно, и его занял b");
+    assert_eq!(jobs(&e), ["a", "b"]);
+}
+
+#[test]
+fn a_task_at_work_keeps_its_place_with_ahead_too() {
+    let (mut e, f) = (engine(), wide(&[]));
+    let v = View { ahead: true, ..view(&f, t(0), 1) };
+    assert_eq!(fill(&mut e, &v), ["a"]);
+    e.sessions(busy(&["qa"]), t(100));
+    assert_eq!(step(&mut e, &View { ahead: true, ..view(&f, t(100), 1) }), Decision::Wait);
+}
+
+#[test]
+fn an_early_check_frees_the_place_until_the_work_changes() {
+    let (mut e, f) = (engine(), wide(&[]));
+    checking_early(&mut e, &f);
+    let v = View { ahead: true, ..guarded(with(view(&f, t(100), 1), "qa", ready(t(99)))) };
+    assert_eq!(e.startable(&v), ["b", "c", "d"]);
+    let v = View { changed: HashSet::from(["a".to_owned()]), ..v };
+    assert_eq!(step(&mut e, &v), Decision::Drop { issue: "a".into() });
+    assert!(e.startable(&v).is_empty(), "проверку отбросили: a снова в работе");
+}
+
+#[test]
+fn what_waits_for_the_handed_over_task_or_shares_its_file_starts_after_the_merge() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = ahead(&mut e, &f);
+    assert_eq!(step(&mut e, &v), Decision::Wait, "b ждёт a");
+    e.checked("a", Ok(()));
+    assert_eq!(step(&mut e, &v), Decision::Wait, "влита, но ещё не закрыта");
+    let f = pair("closed", "open");
+    let v = View { ahead: true, ..view(&f, t(160), 1) };
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    e.sessions(state("qa", State::Done), t(160));
+    assert_eq!(step(&mut e, &v), launch("b"));
+
+    let (mut e, f) = (engine(), looking("`src/x.rs`", "`src/x.rs`", "`src/c.rs`"));
+    let v = ahead(&mut e, &f);
+    assert_eq!(e.clashes(&v), [("b".to_owned(), Hold::SharedFile("a".into(), "src/x.rs".into()))]);
+    assert_eq!(fill(&mut e, &v), ["c"], "b правит тот же файл, что и a");
+}
+
+#[test]
+fn returned_work_goes_on_beside_the_next_task_and_nothing_new_starts() {
+    let (mut e, f) = (engine(), wide(&[]));
+    let v = ahead(&mut e, &f);
+    assert_eq!(fill(&mut e, &v), ["b"]);
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    e.sessions(state("qa", State::Done), v.now);
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(failed("нет скидки"))));
+    e.launched("a", "qa".into(), v.now);
+    e.sessions(busy(&["qa", "qb"]), t(200));
+    assert_eq!(step(&mut e, &View { ahead: true, ..view(&f, t(200), 1) }), Decision::Wait, "работают двое");
+}
+
+#[test]
+fn handed_over_tasks_do_not_pile_up() {
+    let (mut e, f) = (engine(), wide(&[]));
+    let mut v = ahead(&mut e, &f);
+    for (id, session) in [("b", "qb"), ("c", "qc")] {
+        assert_eq!(fill(&mut e, &v), [id]);
+        v.now += SignedDuration::from_secs(100);
+        v.listed = v.now;
+        v.pulses.insert(session.into(), ready(v.now - SignedDuration::from_secs(1)));
+        let done = ["qa", "qb", "qc"].map(|id| Session { id: id.into(), state: State::Done });
+        e.sessions(Some(done.into()), v.now);
+        assert_eq!(step(&mut e, &v), Decision::Check { issue: id.into(), agreed: vec![], hold: false });
+    }
+    assert_eq!(step(&mut e, &v), Decision::Wait, "три открытые сессии — предел памяти");
+}
+
+#[test]
+fn a_yes_during_the_check_starts_the_next_task_and_not_the_check_again() {
+    let (mut e, f) = (engine(), wide(&[]));
+    let v = View { ask: true, ..ahead(&mut e, &f) };
+    assert_eq!(step(&mut e, &v), Decision::Paused);
+    assert_eq!(pause(&e), Some(&Pause::Ask { issue: "b".into() }));
+    e.resume();
+    assert_eq!(fill(&mut e, &v), ["b"]);
+    e.sessions(state("qa", State::Done), t(100));
+    assert_eq!(step(&mut e, &v), Decision::Wait, "проверка a ещё идёт");
 }
 
 #[test]

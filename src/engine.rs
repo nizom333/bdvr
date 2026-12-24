@@ -458,6 +458,8 @@ pub struct View<'a> {
     pub listed: Timestamp,
     pub now: Timestamp,
     pub parallel: usize,
+    /// `queue.ahead`: сданная задача, пока её проверяют и вливают, места не занимает.
+    pub ahead: bool,
     /// Спрашивать перед следующей задачей.
     pub ask: bool,
     /// Компьютер перегружен: новых сессий пока не запускать.
@@ -685,7 +687,11 @@ impl Engine {
             self.retry(&issue, &HashSet::new());
         }
         self.queue.stuck.clear();
-        self.seen.clear();
+        // Идущая проверка ответит и после паузы: вторая повторила бы её.
+        self.seen.retain(|_, s| matches!(s.check, Some(Check::Running)));
+        for seen in self.seen.values_mut() {
+            *seen = Seen { check: Some(Check::Running), ..Seen::default() };
+        }
         // Остановленную сессию могли продолжить в терминале: будить — только по свежему списку.
         self.live = None;
         self.told = true;
@@ -1015,7 +1021,7 @@ impl Engine {
             Why::Recheck => true,
             _ => false,
         };
-        if due && self.queue.jobs.len() < places(v) {
+        if due && self.vacant(v) {
             self.unpark(p, v.now, !matches!(p.why, Why::Recheck));
         }
     }
@@ -1372,7 +1378,7 @@ impl Engine {
     /// Берёт задачу, чью работу сдала сессия прежней очереди. Ещё не сдавшую не ведём: ею мог
     /// заняться человек, когда остановил очередь.
     fn adopt(&mut self, set: &Set, v: &View) -> Option<Decision> {
-        if self.queue.jobs.len() >= places(v) {
+        if !self.vacant(v) {
             return None;
         }
         let (issue, (session, since)) = set.0.iter().find_map(|r| {
@@ -1412,7 +1418,7 @@ impl Engine {
     pub fn awaits(&self, v: &View) -> bool {
         let set = v.forest.set(&self.queue.target).map(|s| self.left(&s)).unwrap_or_default();
         // Место занято остановленной человеком: взять сданное всё равно некуда.
-        let room = self.queue.jobs.len() < places(v);
+        let room = self.vacant(v);
         room && set.0.iter().any(|r| {
             let Some((session, since)) = self.former(&r.id, v) else { return false };
             let pulse = v.pulses.get(session);
@@ -1426,7 +1432,7 @@ impl Engine {
     /// Готовые задачи, которые не начать рядом с идущими: в «Where to look» назван тот же файл.
     pub fn clashes(&self, v: &View) -> Vec<(String, Hold)> {
         let q = &self.queue;
-        if places(v) < 2 || q.pause.is_some() {
+        if places(v) < 2 && !ahead(v) || q.pause.is_some() {
             return Vec::new();
         }
         // Отложенная, что вернётся сама, займёт место снова: её файлы тоже заняты. Ждущая
@@ -1452,11 +1458,26 @@ impl Engine {
         free.0.into_iter().filter(|r| r.ready && !parks(&r.id)).map(|r| r.id).collect()
     }
 
+    /// Свободно ли место задачи. Возвращённая после проверки берёт его, даже занятое: ждать — значит
+    /// заново оплатить её остывший контекст.
+    fn vacant(&self, v: &View) -> bool {
+        let jobs = &self.queue.jobs;
+        let going = jobs.iter().filter(|j| !(ahead(v) && self.handed_over(j))).count();
+        // Сессия сданной задачи ещё открыта: память у них общая.
+        going < places(v) && jobs.len() < places(v) + SPARE
+    }
+
+    /// Работа сдана: её проверяют, вливают или уже влили.
+    fn handed_over(&self, job: &Job) -> bool {
+        let check = self.seen.get(&job.issue).and_then(|s| s.check.as_ref());
+        !job.stopped && (matches!(check, Some(Check::Running)) || self.queue.merged.contains(&job.issue))
+    }
+
     /// Есть ли место ещё одной сессии.
     fn room(&self, v: &View) -> bool {
         let q = &self.queue;
         let opened = q.parked.iter().filter(|p| p.why.open()).count();
-        q.jobs.len() < places(v) && q.jobs.len() + opened < places(v) + SPARE && !self.begun(v)
+        self.vacant(v) && q.jobs.len() + opened < places(v) + SPARE && !self.begun(v)
     }
 
     /// Без общей ветки все сессии правят одну папку: начатое в ней сначала заканчивают.
@@ -1619,12 +1640,17 @@ fn returned(words: &Words) -> bool {
     matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint)
 }
 
-/// Сколько задач идёт сразу.
 /// Что считать готовым, не записано.
 fn unclear(v: &View, id: &str) -> bool {
     v.forest.get(id).is_some_and(rate::unspecified)
 }
 
+/// Начинать ли следующую, пока сданную проверяют. Без общей ветки проверка идёт в той же папке.
+fn ahead(v: &View) -> bool {
+    v.ahead && !v.alone
+}
+
+/// Сколько задач идёт сразу.
 fn places(v: &View) -> usize {
     if v.alone { 1 } else { v.parallel.max(1) }
 }

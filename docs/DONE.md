@@ -107,6 +107,8 @@
   Стенд поднимали 38 сессий, убрали за собой 5; на машине нашлось 35 серверов Dolt, чьих папок уже нет.
   Чужой сервер скрипт не тронет: сверяет рабочую папку процесса, потому что `bd dolt stop` верит номеру из файла (проба на двух стендах).
   И сам кладёт в проект скиллы: с bdvr-old.11 очередь без них не начинает, и пробный запуск из скилла `verify` на стенде отказывал.
+- [x] **Стенд, который не создался, называет причину и убирает за собой** (bdvr-60p): `bd create` повторяется до 10 с, при ошибке печатается её последняя строка, сервер останавливается, созданная скриптом папка уходит.
+  Проверено `tests/stand.rs`: `create_waits_until_the_database_is_ready`, `a_failed_init_prints_its_last_error_line_and_leaves_no_stand`, `a_failed_create_stops_the_server_and_removes_the_folder_the_script_made` — до правки падали; настоящий `bd` не запускали.
 - [x] **Проверка задачи не гоняет очередь без нужды** (bdvr-bh7.11).
   Настоящую программу проверяют две части: `tests/cli.rs` — 81 тест с очередью (`run`, `resume`, `wait`), `tests/cli_short.rs` — 22 без неё; стенд общий, `tests/common/mod.rs`.
   `scripts/parts.sh` берёт только `cli_short` для `config`, `settings`, `prefs`, `accept`, `check`, `group`, `merge` и `src/app/commands.rs`, `cli` — для `driver`, `engine`, `finish`, `ending`, `work`, `claude` и `src/app/queue.rs`, обе — для модуля, о котором неизвестно, кого он касается; одна новая строка `mod` в `src/lib.rs` всего прогона не требует.

@@ -59,6 +59,11 @@ pub const MAX_FIXES: u32 = 3;
 /// человек.
 pub const QUIET: SignedDuration = SignedDuration::from_mins(1);
 
+/// Сколько молчит сданный ход, прежде чем проверять его работу, пока список ещё показывает сессию занятой.
+/// Служебные строки конца хода дописываются до 5,8 с после `READY`, медиана 2,4 [журналы 60 сессий,
+/// 23–24.12.2026]: начатая раньше проверка приняла бы их за проснувшуюся сессию.
+pub const SETTLED: SignedDuration = SignedDuration::from_secs(6);
+
 /// Сколько занятая сессия не пишет в журнал, прежде чем её место отдают: дольше молчит
 /// только зависшая или очень долгая команда.
 pub const SILENCE_MINUTES: u32 = 60;
@@ -594,7 +599,7 @@ enum Check {
     Failed(Flaw),
 }
 
-/// Проверка, начатая раньше, чем кончилась проверка безопасности.
+/// Проверка, начатая раньше, чем можно вливать.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
     /// Ждёт разрешения вливать; внутри — последняя запись журнала сессии на её начало.
@@ -1124,9 +1129,14 @@ impl Engine {
         if session == Some(Some(State::Working)) && !ready && self.hung(job, v) {
             return self.shake(job);
         }
+        // Сданный ход список показывает занятым ещё минуту, а то и час. Проверять работу это не мешает.
+        let early = session == Some(Some(State::Working))
+            && pulse.is_some_and(|p| p.ended)
+            && said.is_some_and(|at| v.now.duration_since(at) >= SETTLED);
         let seen = self.seen.entry(job.issue.clone()).or_default();
         let done = match session {
             Some(Some(State::Done)) => true,
+            Some(Some(State::Working)) if early => true,
             Some(None) => false,
             Some(Some(State::Waiting)) => {
                 seen.ended = None;
@@ -1146,10 +1156,11 @@ impl Engine {
             }
         };
         let ended = *seen.ended.get_or_insert(v.now);
-        // Вместе с сессией закрылась бы и проверка, а найденное ею пропало бы.
-        let guarded = job.session.as_ref().is_some_and(|s| v.guarded.contains(s));
+        // Вместе с сессией закрылась бы и проверка безопасности, а найденное ею пропало бы. «Занятую» же мог
+        // разбудить хук или человек.
+        let hold = early || job.session.as_ref().is_some_and(|s| v.guarded.contains(s));
         let asked = matches!(seen.talk, Some(Some(_)));
-        if guarded && (!ready || asked) {
+        if hold && (!ready || asked) {
             return Decision::Wait;
         }
         // Закрытие могло ещё не дойти: решаем по задачам, прочитанным после конца сессии.
@@ -1164,7 +1175,7 @@ impl Engine {
             return d;
         }
         if ready {
-            return self.check(job, v, guarded);
+            return self.check(job, v, hold);
         }
         self.queue.halts.remove(&job.issue);
         let n = self.queue.nudges.entry(job.issue.clone()).or_default();
@@ -1200,8 +1211,9 @@ impl Engine {
     }
 
     /// Готовая работа: проверить её, а если не прошла — вернуть агенту или позвать человека.
-    /// `guarded` — проверка безопасности ещё идёт: проверять уже можно, вливать и возвращать — нет.
-    fn check(&mut self, job: &Job, v: &View, guarded: bool) -> Decision {
+    /// `hold` — проверять уже можно, а вливать и возвращать рано: идёт проверка безопасности или список
+    /// ещё показывает сессию занятой.
+    fn check(&mut self, job: &Job, v: &View, hold: bool) -> Decision {
         let check = &mut self.seen.entry(job.issue.clone()).or_default().check;
         let last = job.session.as_ref().and_then(|s| v.pulses.get(s)).map(|p| p.last);
         match self.held.get(&job.issue).copied() {
@@ -1209,7 +1221,7 @@ impl Engine {
             Some(Held::Waits(since)) => {
                 // Эту память стирают и `resume`, и побудка, а проверка всё ещё идёт.
                 *check = Some(Check::Running);
-                if guarded {
+                if hold {
                     return Decision::Wait;
                 }
                 self.held.remove(&job.issue);
@@ -1220,13 +1232,13 @@ impl Engine {
         let flaw = match check {
             None => {
                 *check = Some(Check::Running);
-                if guarded {
+                if hold {
                     self.held.insert(job.issue.clone(), Held::Waits(last));
                 }
                 let agreed = self.queue.agreed.get(&job.issue).cloned().unwrap_or_default();
-                return Decision::Check { issue: job.issue.clone(), agreed, hold: guarded };
+                return Decision::Check { issue: job.issue.clone(), agreed, hold };
             }
-            Some(_) if guarded => return Decision::Wait,
+            Some(_) if hold => return Decision::Wait,
             // Влитую закроет ближайшее чтение задач.
             Some(Check::Running | Check::Merged) => return Decision::Wait,
             Some(Check::Failed(flaw)) => flaw.clone(),

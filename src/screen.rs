@@ -1420,7 +1420,7 @@ fn card(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
         (Group::Yours, _) => "Эту задачу делаете вы".into(),
         (Group::Works, _) if shot.session(id).is_none() => "В работе не из этой очереди".into(),
         (Group::Works, _) => match agent.map(Agent::state) {
-            Some(State::Working) => {
+            Some(State::Working) if !handed => {
                 shot.silent(id).map_or_else(|| "Работает".into(), |quiet| capital(&words::silent(quiet)))
             }
             _ if handed => "Работа сдана: очередь проверяет её и вливает".into(),

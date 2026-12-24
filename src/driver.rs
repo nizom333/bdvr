@@ -771,10 +771,12 @@ impl Eyes {
                 }
                 Decision::Check { issue, agreed, hold } => {
                     let Some(is) = self.forest.get(&issue) else { return Ok(false) };
-                    world.say(Some(&issue), if hold { words::CHECKS_EARLY } else { words::CHECKS });
+                    let session = engine.queue().job(&issue).and_then(|j| j.session.as_ref());
+                    // Держать могут и «занятую» в списке: проверки безопасности тогда может и не быть.
+                    let guarded = session.is_some_and(|s| matches!(self.guards.get(s), Some(Guard::Runs(_))));
+                    world.say(Some(&issue), if guarded { words::CHECKS_EARLY } else { words::CHECKS });
                     self.checking.insert(issue.clone());
                     if hold {
-                        let session = engine.queue().job(&issue).and_then(|j| j.session.as_ref());
                         let last = session.and_then(|s| self.pulses.get(s)).map(|p| p.last);
                         self.held.insert(issue.clone(), last);
                     }
@@ -1037,8 +1039,10 @@ impl Eyes {
             let session = job.session.as_deref();
             let state = session.and_then(|s| self.state_of(s));
             let guarded = session.is_some_and(|s| matches!(self.guards.get(s), Some(Guard::Runs(_))));
-            // Разбуженный замечанием агент работает, хотя прежнюю проверку ещё не отбросили.
-            let woken = self.held.contains_key(&job.issue) && state == Some(State::Working);
+            // Разбуженный замечанием агент работает, хотя прежнюю проверку ещё не отбросили. Сданный ход
+            // список тоже показывает занятым.
+            let ready = session.and_then(|s| self.pulses.get(s)).is_some_and(|p| p.ready);
+            let woken = self.held.contains_key(&job.issue) && state == Some(State::Working) && !ready;
             if self.checking.contains(&job.issue) && !woken || guarded {
                 phase = Phase::Checks;
             } else if state == Some(State::Waiting) || job.stopped && queue.pause == Some(Pause::Stopped) {

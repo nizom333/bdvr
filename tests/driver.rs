@@ -743,6 +743,20 @@ fn work_waits_for_the_security_review_of_its_commit() {
     }
 }
 
+/// Claude Code показывает сданный ход занятым минуту и дольше: проверке работы это не мешает.
+#[test]
+fn work_is_checked_while_the_list_still_says_busy() {
+    let mut w = Fake::new(&[Plan::ReadyBusy]);
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    // Сдаёт она на тридцатой секунде.
+    let (check, merge) = (w.checks_at[0], w.merges_at[0]);
+    assert!(check < 45 && merge - check >= 45, "{check} {merge}");
+    assert!(!w.said.iter().any(|s| s.contains("безопасности")), "проверки безопасности и не было: {:?}", w.said);
+    // И время с этой секунды идёт проверке, а не агенту.
+    let (.., since) = w.phases.iter().find(|(_, phase, _)| *phase == Phase::Checks).unwrap();
+    assert_eq!(w.secs() - w.now.duration_since(*since).as_secs(), check, "{:?}", w.phases);
+}
+
 #[test]
 fn does_every_task_once_and_closes_the_sessions() {
     for parallel in 1..=3 {

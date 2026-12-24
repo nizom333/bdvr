@@ -297,7 +297,9 @@ impl<'a> Known<'a> {
 
     /// Слова точнее `said`: сдана, молчит, ждёт лимита или места.
     pub fn closer(&self, id: &str, mark: Mark, said: &str) -> Option<String> {
-        if (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {
+        // Сданный ход список сессий показывает занятым ещё минуту и дольше, а работу уже проверяют.
+        let over = said == words::AGENT_WORKS && self.journal(id).is_some_and(Journal::ready);
+        if over || (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {
             Some(words::QUEUE_CHECKS.into())
         } else if said == words::AGENT_WORKS {
             self.silent(id).map(words::silent)

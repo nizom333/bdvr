@@ -592,11 +592,11 @@ fn handed_over_work_is_not_called_starting() {
     let text = seen(&shot, &mut on("a"));
     assert!(text.contains("Работа сдана") && !text.contains("Сессия запускается"), "{text}");
     // И в строке списка: пока очередь проверяет сданное, это не «сессия закончила ход».
-    for state in [Some("done"), None] {
+    for state in [Some("done"), Some("working"), None] {
         shot.agents =
             state.map(|s| Agent { id: "sa".into(), state: s.into(), ..Agent::default() }).into_iter().collect();
         let text = seen_at(&shot, &mut on("a"), 220, 40);
-        assert!(text.contains(words::QUEUE_CHECKS), "{state:?}: {text}");
+        assert!(text.contains(words::QUEUE_CHECKS) && text.contains("Работа сдана"), "{state:?}: {text}");
     }
     assert!(text.contains("работала 10 мин") && !text.contains("тихо"), "{text}");
 }

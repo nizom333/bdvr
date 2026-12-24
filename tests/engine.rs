@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
     AFTER_SLEEP, CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES,
-    Parked, Patience, Pause, QUIET, Queue, SILENCE, Session, State, View, Why, Words,
+    Parked, Patience, Pause, QUIET, Queue, SETTLED, SILENCE, Session, State, View, Why, Words,
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
@@ -1366,6 +1366,21 @@ fn checking_early(e: &mut Engine, f: &Forest) {
     assert_eq!(step(e, &v), Decision::Wait, "вливать рано");
 }
 
+/// То же без проверки безопасности: ход сдан, а список ещё показывает сессию занятой.
+fn checking_while_busy(e: &mut Engine, f: &Forest) {
+    fill(e, &view(f, t(0), 1));
+    let now = t(99) + SETTLED;
+    e.sessions(busy(&["qa"]), now);
+    let v = with(view(f, now, 1), "qa", over(t(99)));
+    assert_eq!(step(e, &v), Decision::Check { issue: "a".into(), agreed: vec![], hold: true });
+    assert_eq!(step(e, &v), Decision::Wait, "вливать рано");
+}
+
+/// Ход с `READY` закончен по журналу.
+fn over(last: Timestamp) -> Pulse {
+    Pulse { ended: true, ..ready(last) }
+}
+
 fn merge(stirred: bool) -> Decision {
     Decision::Merge { issue: "a".into(), stirred }
 }
@@ -1385,30 +1400,33 @@ fn early_check_merges_once_the_security_review_ends_with_nothing_found() {
 
 #[test]
 fn finding_during_the_check_throws_its_result_away() {
-    let (mut e, f) = (engine(), pair("open", "open"));
-    checking_early(&mut e, &f);
-    // Агент проснулся и ещё ничего не изменил: проверяемое в силе.
-    e.sessions(busy(&["qa"]), t(120));
-    let woken = |now| with(view(&f, now, 1), "qa", pulse(t(119), None, 0));
-    assert_eq!(step(&mut e, &woken(t(120))), Decision::Wait);
-    let fixed = View { changed: HashSet::from(["a".to_owned()]), ..woken(t(125)) };
-    assert_eq!(step(&mut e, &fixed), Decision::Drop { issue: "a".into() });
-    assert_eq!(step(&mut e, &fixed), Decision::Wait, "отбрасывают один раз");
-    // Сдал снова раньше, чем прежняя проверка остановилась: её ответ новой не засчитан.
-    e.sessions(state("qa", State::Done), t(140));
-    let again = guarded(with(view(&f, t(140), 1), "qa", ready(t(139))));
-    assert_eq!(step(&mut e, &again), Decision::Wait);
-    e.checked("a", Ok(()));
-    assert_eq!(step(&mut e, &again), Decision::Check { issue: "a".into(), agreed: vec![], hold: true });
-    assert_eq!(step(&mut e, &with(view(&f, t(150), 1), "qa", ready(t(139)))), merge(false));
+    for start in [checking_early, checking_while_busy] {
+        let (mut e, f) = (engine(), pair("open", "open"));
+        start(&mut e, &f);
+        // Агент проснулся и ещё ничего не изменил: проверяемое в силе.
+        e.sessions(busy(&["qa"]), t(120));
+        let woken = |now| with(view(&f, now, 1), "qa", pulse(t(119), None, 0));
+        assert_eq!(step(&mut e, &woken(t(120))), Decision::Wait);
+        let fixed = View { changed: HashSet::from(["a".to_owned()]), ..woken(t(125)) };
+        assert_eq!(step(&mut e, &fixed), Decision::Drop { issue: "a".into() });
+        assert_eq!(step(&mut e, &fixed), Decision::Wait, "отбрасывают один раз");
+        // Сдал снова раньше, чем прежняя проверка остановилась: её ответ новой не засчитан.
+        e.sessions(state("qa", State::Done), t(140));
+        let again = guarded(with(view(&f, t(140), 1), "qa", ready(t(139))));
+        assert_eq!(step(&mut e, &again), Decision::Wait);
+        e.checked("a", Ok(()));
+        assert_eq!(step(&mut e, &again), Decision::Check { issue: "a".into(), agreed: vec![], hold: true });
+        assert_eq!(step(&mut e, &with(view(&f, t(150), 1), "qa", ready(t(139)))), merge(false));
+    }
 }
 
 /// Провал проверки тоже ждёт: возврат закрыл бы сессию вместе с проверкой безопасности.
 #[test]
 fn finding_after_the_check_is_answered_without_changes_or_checked_anew() {
-    for changes in [false, true] {
+    let starts = [checking_early, checking_while_busy];
+    for (changes, start) in starts.into_iter().flat_map(|start| [(false, start), (true, start)]) {
         let (mut e, f) = (engine(), pair("open", "open"));
-        checking_early(&mut e, &f);
+        start(&mut e, &f);
         // Проверка давно прошла и ждёт разрешения; замечание пришло только теперь.
         e.sessions(busy(&["qa"]), t(300));
         let changed = if changes { HashSet::from(["a".to_owned()]) } else { HashSet::new() };
@@ -1471,12 +1489,39 @@ fn finished_turn_is_checked_though_the_list_still_says_busy() {
     let (mut e, f) = (engine(), pair("open", "open"));
     fill(&mut e, &view(&f, t(0), 1));
     e.sessions(busy(&["qa"]), t(100));
-    let said = |ended| Pulse { ended, ..ready(t(99)) };
-    let at = |now| with(view(&f, now, 1), "qa", said(true));
-    assert_eq!(step(&mut e, &at(t(100))), Decision::Wait, "список мог ещё не дойти");
-    let later = t(99) + QUIET;
-    assert_eq!(step(&mut e, &with(view(&f, later, 1), "qa", said(false))), Decision::Wait, "ход не кончен");
-    assert!(matches!(step(&mut e, &at(later)), Decision::Check { .. }));
+    let settled = t(99) + SETTLED;
+    let at = |now, p| with(view(&f, now, 1), "qa", p);
+    assert_eq!(step(&mut e, &at(t(100), over(t(99)))), Decision::Wait, "журнал хода ещё дописывают");
+    assert_eq!(step(&mut e, &at(settled, ready(t(99)))), Decision::Wait, "ход не кончен");
+    let check = Decision::Check { issue: "a".into(), agreed: vec![], hold: true };
+    assert_eq!(step(&mut e, &at(settled, over(t(99)))), check);
+    // Так и не освободилась: вливают в прежний срок, не раньше.
+    let minute = t(99) + QUIET;
+    assert_eq!(step(&mut e, &at(minute - SignedDuration::from_secs(1), over(t(99)))), Decision::Wait);
+    assert_eq!(step(&mut e, &at(minute, over(t(99)))), merge(false));
+}
+
+#[test]
+fn freed_session_lets_the_early_check_merge_before_the_minute() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    checking_while_busy(&mut e, &f);
+    e.sessions(state("qa", State::Done), t(110));
+    // Освободилась, но её коммит ещё проверяют на безопасность.
+    let v = || with(view(&f, t(110), 1), "qa", over(t(99)));
+    assert_eq!(step(&mut e, &guarded(v())), Decision::Wait);
+    assert_eq!(step(&mut e, &v()), merge(false));
+}
+
+/// Продолженная сессия первые секунды не пишет ничего, и в журнале стоит её прошлое «готово».
+#[test]
+fn ready_from_before_the_continuation_starts_no_check() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    fill(&mut e, &view(&f, t(0), 1));
+    e.launched("a", "qa".into(), t(200));
+    e.sessions(busy(&["qa"]), t(200) + LAUNCH_GRACE);
+    let v = |last| with(view(&f, t(200) + LAUNCH_GRACE + SETTLED, 1), "qa", over(last));
+    assert_eq!(step(&mut e, &v(t(190))), Decision::Wait);
+    assert!(matches!(step(&mut e, &v(t(210))), Decision::Check { .. }));
 }
 
 /// Ход закончен по журналу, а список всё ещё показывает сессию занятой: движок просит проверить работу.

@@ -51,6 +51,7 @@ use bdvr::words::{Project, Standing};
 use bdvr::work::{self, Work};
 use bdvr::{accept, check, dock};
 use bdvr::{bd, group, stop, summary};
+use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
@@ -713,7 +714,11 @@ pub(crate) fn took(sum: &Sum, going: bool) -> Option<SignedDuration> {
 }
 
 /// Расход задач: строка на задачу и итог.
-pub(crate) fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
+pub(crate) fn show_spend(
+    board: &Board,
+    claude: &Claude,
+    since: Option<(&str, &(summary::Period, summary::Period))>,
+) -> Result<()> {
     let runs = spent(board, claude, None)?;
     let queue = board.queue()?;
     let mut issues: Vec<&str> = Vec::new();
@@ -759,6 +764,12 @@ pub(crate) fn show_spend(board: &Board, claude: &Claude) -> Result<()> {
     println!();
     for line in words::levels(&summary::by_level(board)?) {
         println!("{line}");
+    }
+    if let Some((day, (before, after))) = since {
+        println!();
+        for line in words::since(day, before, after) {
+            println!("{line}");
+        }
     }
     let parts = [
         words::returns(&summary::returns(board)?),
@@ -1349,29 +1360,61 @@ pub(crate) fn flaky(root: &Path, project: &Path, clear: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn spend(root: &Path, home: &Path, project: PathBuf, issue: Option<String>, json: bool) -> Result<()> {
+pub(crate) fn spend(
+    root: &Path,
+    home: &Path,
+    project: PathBuf,
+    issue: Option<String>,
+    since: Option<String>,
+    json: bool,
+) -> Result<ExitCode> {
+    let day = match since.as_deref() {
+        None => None,
+        Some(text) => match Date::strptime("%Y-%m-%d", text) {
+            Ok(day) => Some((text, day)),
+            Err(_) => {
+                eprintln!("bdvr: {}", words::since_bad(text));
+                return Ok(ExitCode::from(2));
+            }
+        },
+    };
+    ensure!(day.is_none() || issue.is_none(), "--since сравнивает всю доску: без ID задачи");
     let id = issue.map(|i| find(&project, &i)).transpose()?;
     let board = Board::open(root, &project)?;
     let claude = queue_claude(&board, home, &project);
+    // Дата включительно: начало этого дня по часам этого Mac.
+    let compare = match day {
+        Some((text, day)) => {
+            let from = day.to_datetime(Time::midnight()).to_zoned_datetime(TimeZone::system())?.timestamp();
+            Some((text, summary::around(&board, from)?))
+        }
+        None => None,
+    };
     match id {
         _ if json => {
             let runs = spent(&board, &claude, id.as_deref())?;
             let all = match id {
                 Some(_) => serde_json::to_value(&runs)?,
-                None => serde_json::json!({
-                    "runs": runs,
-                    "purposes": summary::by_purpose(&board)?,
-                    "returns": summary::returns(&board)?,
-                    "models": summary::by_model(&board)?,
-                }),
+                None => {
+                    let mut all = serde_json::json!({
+                        "runs": runs,
+                        "purposes": summary::by_purpose(&board)?,
+                        "returns": summary::returns(&board)?,
+                        "models": summary::by_model(&board)?,
+                    });
+                    if let Some((text, (before, after))) = &compare {
+                        all["since"] = serde_json::json!({ "day": text, "before": before, "after": after });
+                    }
+                    all
+                }
             };
             println!("{}", serde_json::to_string_pretty(&all)?);
         }
         Some(id) => show_study(&board, &claude, &id)?,
-        None => show_spend(&board, &claude)?,
+        None => show_spend(&board, &claude, compare.as_ref().map(|(text, pair)| (*text, pair)))?,
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 pub(crate) fn digest(root: &Path, project: &Path, since: Option<String>, json: bool) -> Result<()> {

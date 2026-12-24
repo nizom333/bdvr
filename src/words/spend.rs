@@ -8,7 +8,7 @@ use crate::security::Reviews;
 use crate::sessions::SILENT;
 use crate::spans::{Phase, Split};
 use crate::study::{Cause, Edited, Part, Purpose, Turn};
-use crate::summary::{ByModel, Group, Reason, Returned, Row, Shares, Spread};
+use crate::summary::{ByModel, Group, Period, Reason, Returned, Row, Shares, Spread};
 
 use super::*;
 
@@ -509,6 +509,40 @@ pub fn levels(rows: &[Row]) -> Vec<String> {
         ])
     }));
     out
+}
+
+/// Задачи до даты и с неё: две строки и, если с одной стороны меньше пяти задач, — что выводы рано.
+pub fn since(day: &str, before: &Period, after: &Period) -> Vec<String> {
+    let dash = || "—".to_owned();
+    let secs = |n: u64| lasted(SignedDuration::from_secs(i64::try_from(n).unwrap_or(i64::MAX)));
+    let line = |name: String, s: &Period| {
+        let first = if s.tasks == 0 {
+            dash()
+        } else {
+            format!("{} ({})", s.first_try, share(s.first_try as u64, s.tasks as u64))
+        };
+        let back = if s.studied == 0 { dash() } else { share(s.returned, s.studied) };
+        format!(
+            "{name:<12}  задач {:>3}  с первого раза {first:>10}  токенов {:>8}  время {:>10}  токенов на возвраты {back}",
+            s.tasks,
+            s.tokens.map_or_else(dash, tokens),
+            s.secs.map_or_else(dash, secs),
+        )
+    };
+    let mut out = vec![
+        format!("задачи, начатые до {day} и с него; дата включительно, по часам этого Mac"),
+        line(format!("до {day}"), before),
+        line(format!("с {day}"), after),
+    ];
+    if before.tasks.min(after.tasks) < 5 {
+        out.push("с одной стороны меньше 5 задач: выводы делать рано".to_owned());
+    }
+    out
+}
+
+/// Неверная дата у `--since`: с примером, как её писать.
+pub fn since_bad(text: &str) -> String {
+    format!("не понять --since «{text}»: нужна дата ГГГГ-ММ-ДД, например 2026-12-24")
 }
 
 /// Причины возвратов для `bdvr spend`; возвратов не было — пусто.

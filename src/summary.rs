@@ -158,6 +158,46 @@ struct Task {
     tokens: u64,
     /// Доли назначений в тысячных; `None` — не все сессии разобраны.
     purposes: Option<BTreeMap<Purpose, u64>>,
+    /// Первый запуск задачи (без сессий-помощников).
+    started: Timestamp,
+    /// Токены на возвраты и все токены разобранных сессий; `None` — не все сессии разобраны.
+    back: Option<(u64, u64)>,
+}
+
+/// Влитые задачи, начатые до даты или с неё: `bdvr spend --since`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Period {
+    pub tasks: usize,
+    pub first_try: usize,
+    /// Медиана токенов по задачам, у которых журнал есть.
+    pub tokens: Option<u64>,
+    /// Медиана секунд без ожидания человека.
+    pub secs: Option<u64>,
+    /// Токены на возвраты и все токены задач, у которых сессии разобраны: доля — их отношение.
+    pub returned: u64,
+    pub studied: u64,
+}
+
+impl Period {
+    fn of(all: &[&Task]) -> Self {
+        let tokens: Vec<u64> = all.iter().map(|t| t.tokens).filter(|n| *n > 0).collect();
+        let (returned, studied) = all.iter().filter_map(|t| t.back).fold((0, 0), |(r, s), (b, a)| (r + b, s + a));
+        Self {
+            tasks: all.len(),
+            first_try: all.iter().filter(|t| t.first_try()).count(),
+            tokens: Spread::of(tokens).map(|s| s.median),
+            secs: Spread::of(all.iter().map(|t| t.time).collect()).map(|s| s.median),
+            returned,
+            studied,
+        }
+    }
+}
+
+/// Влитые задачи до даты `from` и с неё (`from` включается во вторую).
+pub fn around(board: &Board, from: Timestamp) -> Result<(Period, Period)> {
+    let tasks = merged(board)?;
+    let (before, after): (Vec<&Task>, Vec<&Task>) = tasks.iter().partition(|t| t.started < from);
+    Ok((Period::of(&before), Period::of(&after)))
 }
 
 /// Все влитые задачи доски.
@@ -337,6 +377,7 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event], flaky: &BTre
         }
     }
     let sum: u64 = purposes.values().sum();
+    let back = (studied && sum > 0).then(|| (purposes.get(&Purpose::Returns).copied().unwrap_or_default(), sum));
     let purposes = (studied && sum > 0).then(|| {
         // Назначение, которого у задачи не было, — нуль, а не пропуск.
         Purpose::ALL
@@ -360,5 +401,7 @@ fn task(board: &Board, issue: &str, runs: &[Run], events: &[Event], flaky: &BTre
         time: seconds(time),
         requests,
         tokens: all.tokens(),
+        started: spent.iter().filter(|r| !r.side()).map(|r| r.started).min().unwrap_or(merged),
+        back,
     }))
 }

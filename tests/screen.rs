@@ -232,16 +232,22 @@ fn the_line_under_the_dots_counts_done_tasks_time_and_tokens() {
 #[test]
 fn a_task_that_needs_a_person_says_in_its_card_how_to_decide_it() {
     let mut shot = shot();
-    assert!(card(&shot, "b").contains("● Ждёт ответа → a ответить"), "{}", card(&shot, "b"));
-    assert!(card(&shot, "e").contains("◇ Сделайте сами и закройте → bd close e"), "{}", card(&shot, "e"));
+    let has = |shot: &Shot, id, said: &[&str]| {
+        let card = card(shot, id);
+        for said in said {
+            assert!(card.contains(said), "{said}: {card}");
+        }
+    };
+    has(&shot, "b", &["● Синий или зелёный?", " Enter  Ответить"]);
+    has(&shot, "e", &["◇ Сделайте сами и закройте", " Enter  Сделано, закрыть задачу"]);
     shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Ended)];
-    assert!(card(&shot, "b").contains("→ r вернуть в работу"), "{}", card(&shot, "b"));
+    has(&shot, "b", &[" r  Вернуть в работу"]);
     // Готовая работа ждёт согласия, а не слов агенту.
     let flaw = Flaw::TestsCut { tests: vec!["tests/b: файл удалён".into()], free: true };
     shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Check { flaw, repeated: false })];
-    assert!(card(&shot, "b").contains("→ r согласиться"), "{}", card(&shot, "b"));
+    has(&shot, "b", &[" r  Согласиться"]);
     (shot.agents[0].state, shot.agents[0].waiting_for) = ("blocked".into(), "permission".into());
-    assert!(card(&shot, "a").contains("Просит разрешения → o открыть сессию"), "{}", card(&shot, "a"));
+    has(&shot, "a", &["Просит разрешения", " Enter  Открыть сессию агента"]);
 }
 
 #[test]
@@ -404,11 +410,12 @@ fn question_is_seen_whole_and_answered_in_place() {
     let total = Total { model: "claude-opus-5-5".into(), report: report.into(), ..Total::default() };
     shot.runs.push(Run { session: "sb".into(), issue: "b".into(), started: t(2), ended: Some(t(4)), total });
     let text = seen(&shot, &mut ui);
-    assert!(text.contains("● Ждёт ответа") && text.contains("┃ Вопрос") && text.contains("┃ Советую синий"), "{text}");
+    assert!(text.contains("● Синий или зелёный?") && text.contains("Почему спрашивает"), "{text}");
+    assert!(text.contains("│Советую синий"), "{text}");
     assert_eq!(halves(&text).1.matches("Синий").count(), 1, "вопрос в карточке — один раз: {text}");
     assert!(text.contains("Изменено") && text.contains("• фон в bg_main.css") && !text.contains("**"), "{text}");
     assert!(!text.contains("Нужно решение") && !text.contains("READY"), "{text}");
-    assert!(text.contains("спрашивает") && text.contains("a ответить") && !text.contains("bdvr answer"), "{text}");
+    assert!(text.contains(" Enter  Ответить") && !text.contains("bdvr answer"), "{text}");
 
     assert_eq!(press(&mut ui, &shot, 'ф'), None, "русская раскладка");
     for c in "синийq".chars() {
@@ -432,7 +439,8 @@ fn an_offered_option_is_sent_by_its_number() {
     q.parked[0].why = Why::Question { text: report.asked() };
     shot.reports.insert("b".into(), report);
     let text = seen(&shot, &mut ui);
-    assert!(text.contains("1. Синий") && text.contains("2. Зелёный") && text.contains("1–2 вариант"), "{text}");
+    assert!(text.contains(" Enter  Синий · советует агент") && text.contains(" 2  Зелёный"), "{text}");
+    assert!(text.contains(" a  Ответить своими словами") && !text.contains("2. Зелёный"), "{text}");
     let sent = press(&mut ui, &shot, '2');
     assert_eq!(sent, Some(Action::Answer { issue: "b".into(), text: "Зелёный".into() }));
     for c in ['0', '3'] {
@@ -442,7 +450,130 @@ fn an_offered_option_is_sent_by_its_number() {
     // Спросили заново без отчёта: прежние варианты к новому вопросу не относятся.
     shot.queue.as_mut().unwrap().parked[0].why = Why::Question { text: "Другой?".into() };
     assert_eq!(press(&mut ui, &shot, '1'), None);
-    assert!(!seen(&shot, &mut ui).contains("вариант"));
+    assert!(!seen(&shot, &mut ui).contains("Зелёный"));
+}
+
+/// Вопрос `b` с вариантами: сам вопрос, за ним — почему агент спрашивает.
+fn offers(shot: &mut Shot, question: &str, options: &str) {
+    let lists = r#""changed":[],"verified":[],"not_verified":[]"#;
+    let json = format!(r#"{{"status":"question",{lists},"question":"{question}","options":{options}}}"#);
+    let report = bdvr::report::parse(&json, t(5)).unwrap();
+    shot.queue.as_mut().unwrap().parked[0].why = Why::Question { text: report.asked() };
+    shot.reports.insert("b".into(), report);
+}
+
+/// Части стоят в этом порядке.
+fn in_order(card: &str, parts: &[&str]) {
+    let at: Vec<_> = parts.iter().map(|p| card.find(p).unwrap_or_else(|| panic!("нет «{p}»: {card}"))).collect();
+    assert!(at.is_sorted(), "{parts:?}: {card}");
+}
+
+#[test]
+fn the_card_goes_from_the_deed_to_the_labels() {
+    let mut shot = shot();
+    offers(&mut shot, "Какую скидку брать?\\nВ задаче об этом ни слова.", r#"["Большую","Сложить обе"]"#);
+    let mut all: Vec<Issue> = shot.forest.unwrap().issues().cloned().collect();
+    all.iter_mut().filter(|is| is.id == "b").for_each(|is| is.labels.push("complexity:hard".into()));
+    shot.forest = Some(Forest::new(all));
+    shot.events.push(Event { at: t(3), issue: Some("b".into()), text: "взята в работу".into() });
+    let b = card(&shot, "b");
+    let parts = ["● Какую скидку брать?", " Enter  Большую · советует агент", " 2  Сложить обе", " a  Ответить своими"];
+    in_order(&b, &parts);
+    in_order(&b, &["Ответить своими", "Почему спрашивает", "В задаче об этом ни слова", "Ход, новое", "Задача b"]);
+    in_order(&b, &["Задача b", "Описание b", " · hard · "]);
+    let last = b.lines().filter(|l| l.starts_with('│')).rfind(|l| !l.trim_matches(['│', ' ']).is_empty()).unwrap();
+    assert!(last.contains("P0 · hard") && last.contains("усилие"), "{last}");
+
+    // У задачи без агента дело — она сама.
+    in_order(&card(&shot, "c"), &["Задача c", "▶ Готова", "Описание c"]);
+    // Остановка: причина, чем решить, подробности.
+    let why = Why::Cost { micros: 41_000_000, tokens: 0, by_tokens: false };
+    shot.queue.as_mut().unwrap().parked = vec![parked("b", why)];
+    in_order(&card(&shot, "b"), &["● Стоит уже $41.00", " r  Согласиться", "Задача b", "Описание b"]);
+}
+
+#[test]
+fn enter_does_the_main_thing_and_asks_before_what_cannot_be_undone() {
+    let enter = |ui: &mut Ui, shot: &Shot| key(ui, shot, KeyCode::Enter);
+    let mut shot = shot();
+    // Без вариантов — поле ответа.
+    let mut ui = on("b");
+    assert_eq!(enter(&mut ui, &shot), None);
+    assert!(ui.input.is_some() && ui.confirm.is_none());
+    // Идущая: её сессия, сразу, и на весь экран тоже.
+    for whole in [false, true] {
+        let mut ui = Ui { whole, ..on("a") };
+        assert_eq!(enter(&mut ui, &shot), Some(Action::Open { session: "sa".into() }));
+        assert_eq!(ui.whole, whole);
+    }
+    // Нечего делать — слова, а не карточка.
+    let mut ui = on("d");
+    assert_eq!(enter(&mut ui, &shot), None);
+    assert!(ui.flash.is_some() && !ui.whole);
+
+    offers(&mut shot, "Синий?", r#"["Синий","Зелёный"]"#);
+    let twice = |shot: &Shot, id: &str, said: &str, act: Action| {
+        let mut ui = on(id);
+        assert_eq!(enter(&mut ui, shot), None, "{id}: первое нажатие только говорит");
+        let flash = ui.flash.clone().unwrap_or_default();
+        assert!(flash.starts_with("Enter ещё раз — ") && flash.contains(said), "{id}: {flash}");
+        // `Esc` отменяет вопрос и не закрывает экран, другая клавиша — тоже отмена.
+        for other in [KeyCode::Esc, KeyCode::Char('z'), KeyCode::Char('z')] {
+            assert_eq!(key(&mut ui, shot, other), None);
+        }
+        assert_eq!(enter(&mut ui, shot), None, "{id}: спрашивает заново");
+        assert_eq!(enter(&mut ui, shot), Some(act), "{id}");
+    };
+    twice(&shot, "b", "Синий", Action::Answer { issue: "b".into(), text: "Синий".into() });
+    twice(&shot, "e", "закрыть e", Action::Close { issue: "e".into() });
+
+    // Пока человек думал, спросили другое: прежнее согласие к новому ответу не относится.
+    let mut ui = on("b");
+    enter(&mut ui, &shot);
+    offers(&mut shot, "Большой?", r#"["Большой","Малый"]"#);
+    assert_eq!(enter(&mut ui, &shot), None);
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("Большой")), "{:?}", ui.flash);
+
+    let mut ui = on("c");
+    assert_eq!((enter(&mut ui, &shot), enter(&mut ui, &shot)), (None, None), "очередь уже идёт");
+    (shot.queue, shot.running) = (None, false);
+    twice(&shot, "c", "начать очередь на c", Action::Run { epic: "c".into() });
+    // Согласие, данное `s`, — не согласие на `Enter`.
+    let mut ui = on("c");
+    press(&mut ui, &shot, 's');
+    assert_eq!(enter(&mut ui, &shot), None);
+}
+
+#[test]
+fn the_buttons_name_the_keys_the_person_has_chosen() {
+    let mut shot = shot();
+    offers(&mut shot, "Синий?", r#"["Синий","Зелёный"]"#);
+    shot.files = set_up(r#"{"keys":{"answer":"w"}}"#);
+    assert!(card(&shot, "b").contains(" w  Ответить своими словами"), "{}", card(&shot, "b"));
+}
+
+#[test]
+fn the_course_is_short_beside_the_list_and_whole_on_the_whole_screen() {
+    let mut shot = shot();
+    let event = |n| Event { at: t(n), issue: Some("b".into()), text: format!("событие-{n}") };
+    shot.events = (10..18).map(event).collect();
+    let beside = seen(&shot, &mut on("b"));
+    in_order(&beside, &["событие-17", "событие-13", "раньше ещё 3"]);
+    assert!(!beside.contains("событие-12"), "{beside}");
+    let whole = card(&shot, "b");
+    in_order(&whole, &["событие-17", "событие-10"]);
+    assert!(!whole.contains("раньше ещё"), "{whole}");
+}
+
+#[test]
+fn enter_folds_a_heading_both_ways() {
+    let (shot, mut ui) = (project(), on("state:ready"));
+    let shown = |ui: &mut Ui| halves(&seen(&shot, ui)).0.contains("1.1  Схема");
+    assert!(shown(&mut ui));
+    key(&mut ui, &shot, KeyCode::Enter);
+    assert!(!shown(&mut ui));
+    key(&mut ui, &shot, KeyCode::Enter);
+    assert!(shown(&mut ui));
 }
 
 #[test]
@@ -482,7 +613,7 @@ fn a_card_promises_only_what_will_happen() {
     // `b` вернула бы только саму задачу, а отложен эпик.
     assert_eq!(first(&shot, "p-2.1"), "‖ Лежит в отложенном p-2 → верните p-2");
     let (_, epic) = halves(&seen(&shot, &mut by_specs("p-2")));
-    assert!(epic.contains("Отложена → b вернуть"), "{epic}");
+    assert!(epic.contains("Отложена") && epic.contains(" b  Вернуть из отложенных"), "{epic}");
     let (_, epic) = halves(&seen(&shot, &mut by_specs("p-1")));
     assert!(epic.contains("В работе") && !epic.contains("не из этой очереди"), "очередь идёт по нему: {epic}");
 
@@ -509,7 +640,8 @@ fn a_ready_task_says_whether_this_queue_will_take_it() {
     shot.queue.as_mut().unwrap().target = Target::Epic("a".into());
     assert!(card(&shot, "c").contains("▶ Готова, но в эту очередь не входит"), "{}", card(&shot, "c"));
     shot.queue = None;
-    assert!(card(&shot, "c").contains("▶ Готова к началу → s начать"), "{}", card(&shot, "c"));
+    assert!(card(&shot, "c").contains("▶ Готова к началу"), "{}", card(&shot, "c"));
+    assert!(card(&shot, "c").contains(" Enter  Начать очередь"), "{}", card(&shot, "c"));
 }
 
 /// Задача с меткой для человека — не вопрос агента: клавиши очереди ей не помогут, а что делать — видно.
@@ -518,7 +650,7 @@ fn a_task_for_a_person_says_what_to_do() {
     let (shot, mut ui) = (shot(), on("e"));
     let text = seen(&shot, &mut ui);
     assert!(
-        text.contains("Ваши дела, агент их не сделает · 1") && text.contains("Сделайте сами и закройте → bd close e"),
+        text.contains("Ваши дела, агент их не сделает · 1") && text.contains("Enter  Сделано, закрыть задачу"),
         "{text}"
     );
     assert_eq!(press(&mut ui, &shot, 'r'), None);
@@ -528,7 +660,8 @@ fn a_task_for_a_person_says_what_to_do() {
 #[test]
 fn done_task_shows_its_price_and_last_words() {
     let text = card(&shot(), "g");
-    assert!(text.contains("новое 0 · из кеша 1,4 млн · вызовов 48 · opus-5-5") && text.contains("Готово"), "{text}");
+    assert!(text.contains("новое 0 · из кеша 1,4 млн · вызовов 48") && text.contains("Готово"), "{text}");
+    assert!(text.contains("модель opus-5-5"), "{text}");
 }
 
 #[test]
@@ -847,9 +980,9 @@ fn tasks_are_seen_with_reasons_and_the_numbers_only_in_the_card() {
     for hidden in ["P1", "hard", "opus"] {
         assert!(!list.contains(hidden), "{hidden} — только в карточке: {screen}");
     }
-    assert!(card.contains("▶ Готова к началу → s начать") && card.contains("P1 · hard · рискованная"), "{screen}");
+    assert!(card.contains("▶ Готова к началу") && card.contains("P1 · hard · рискованная"), "{screen}");
     assert!(card.contains("приёмочных проверок: 2"), "{screen}");
-    assert!(card.contains("модель opus, усилие medium, без советника"), "{screen}");
+    assert!(self::card(&shot, "p-1.1").contains("рискованная · модель opus, усилие medium, без советника"), "{screen}");
     assert!(card.contains("блокирует   p-1.2"), "{screen}");
     assert!(card.contains("Критерии приёмки") && card.contains("1. total считается"), "{screen}");
     assert!(card.contains("Комментарии · 1") && card.contains("какая валюта"), "{screen}");
@@ -886,15 +1019,15 @@ fn the_card_opens_on_the_whole_screen_and_leads_from_task_to_task() {
     let shot = project();
     let mut ui = Ui::default();
     let beside = seen_at(&shot, &mut ui, 80, 24);
-    assert!(beside.contains("Задачи проекта") && beside.contains("Enter  карточка"), "{beside}");
-    key(&mut ui, &shot, KeyCode::Enter);
+    assert!(beside.contains("Задачи проекта") && beside.contains("Enter  начать очередь"), "{beside}");
+    key(&mut ui, &shot, KeyCode::Right);
     let whole = seen_at(&shot, &mut ui, 80, 24);
-    assert!(!whole.contains("Задачи проекта") && whole.contains("Enter  к списку"), "{whole}");
+    assert!(!whole.contains("Задачи проекта") && whole.contains("←  к списку"), "{whole}");
     assert!(framed(&whole, 0).starts_with("╭ p-1.1 ─") && framed(&whole, 0).chars().count() == 80, "{whole}");
     // Вниз — сразу к следующей задаче, мимо шапки раздела.
     press(&mut ui, &shot, 'j');
     assert!(framed(&seen_at(&shot, &mut ui, 80, 24), 0).starts_with("╭ p-1.2 ─"));
-    for back in [KeyCode::Esc, KeyCode::Left, KeyCode::Enter, KeyCode::Char('v')] {
+    for back in [KeyCode::Esc, KeyCode::Left, KeyCode::Char('v')] {
         (ui.whole, ui.view.by) = (true, By::State);
         assert_eq!(key(&mut ui, &shot, back), None, "{back:?} не закрывает экран");
         assert!(seen(&shot, &mut ui).contains("Задачи "), "{back:?} возвращает список");
@@ -1333,7 +1466,7 @@ fn the_bottom_names_four_keys_whole() {
     }
     shot.queue = self::shot().queue;
     let said = |issue| keys(&shot, &mut on(issue), 80);
-    assert!(said("a").starts_with("  ↑↓  выбор   Enter  карточка   /  поиск   ?  ещё "), "{}", said("a"));
+    assert!(said("a").starts_with("  ↑↓  выбор   Enter  открыть сессию   /  поиск   ?  ещё "), "{}", said("a"));
     assert!(said("state:done").contains("Enter  раскрыть"), "{}", said("state:done"));
     // Под отбором найденное видно всегда: сворачивать нечего, и потом раздел не окажется свёрнут.
     let mut ui = Ui { view: Fold { find: "задача c".into(), ..Fold::default() }, ..on("state:ready") };
@@ -1720,7 +1853,7 @@ fn a_task_or_an_epic_is_deferred_after_a_question_and_a_deferred_one_is_returned
     press(&mut ui, &shot, 'b');
     assert!(ui.flash.as_deref().is_some_and(|f| f.contains("Вернуть p-2 из отложенных?")), "{:?}", ui.flash);
     assert_eq!(press(&mut ui, &shot, 'b'), Some(Action::Undefer { issue: "p-2".into() }));
-    assert!(seen(&shot, &mut by_specs("p-2")).contains("b вернуть"));
+    assert!(seen(&shot, &mut by_specs("p-2")).contains(" b  Вернуть из отложенных"));
     assert!(all_keys(&shot).contains("Отложить или вернуть"));
 }
 

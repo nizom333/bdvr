@@ -476,9 +476,9 @@ pub fn heading(title: &str) -> String {
 }
 
 /// Цена ответа на вопрос: сессия ждала дольше, чем живёт кеш, и перечитает всё заново.
-pub fn wake_price(micros: u64) -> String {
+pub fn wake_price(micros: u64, check: char) -> String {
     format!(
-        "ответ разбудит сессию: около ${:.2} за остывший кеш; если работа уже в коммите, c проверит её без сессии",
+        "ответ разбудит сессию: около ${:.2} за остывший кеш; если работа уже в коммите, {check} проверит её без сессии",
         dollars(micros)
     )
 }
@@ -851,15 +851,19 @@ pub fn plan_line(plan: Plan) -> String {
         || format!("модель — {later}"),
         |m| m.map_or_else(|| "модель аккаунта".to_owned(), |m| format!("модель {m}")),
     );
-    let effort = plan.effort.map_or_else(
-        || format!("усилие — {later}"),
-        |e| e.map_or_else(|| "усилие модели".to_owned(), |e| format!("усилие {e}")),
-    );
+    let effort = plan_effort(plan);
     let advisor = plan.advisor.map_or_else(
         || format!("советник — {later}"),
         |a| a.map_or_else(|| "без советника".to_owned(), |a| format!("советник {a}")),
     );
     format!("{model}, {effort}, {advisor}")
+}
+
+pub fn plan_effort(plan: Plan) -> String {
+    plan.effort.map_or_else(
+        || "усилие — после оценки сложности".to_owned(),
+        |e| e.map_or_else(|| "усилие модели".to_owned(), |e| format!("усилие {e}")),
+    )
 }
 
 /// Местное время, а не сегодня — с датой.

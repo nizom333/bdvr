@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, Wrap};
 
@@ -48,6 +48,9 @@ const TIME: usize = 7;
 
 /// Сколько последних шагов сессии показывать.
 const STEPS: usize = 200;
+
+/// Сколько записей хода видно в карточке рядом со списком.
+const LATEST: usize = 5;
 
 const PAGE: u16 = 10;
 
@@ -153,6 +156,10 @@ pub enum Action {
     Undefer {
         issue: String,
     },
+    /// Закрыть сделанное человеком дело, как `bd close`.
+    Close {
+        issue: String,
+    },
     /// Положить ID в буфер обмена.
     Copy {
         issue: String,
@@ -217,10 +224,6 @@ impl Shot {
             sleeps: &self.sleeps,
             now: self.now,
         }
-    }
-
-    fn session(&self, issue: &str) -> Option<&str> {
-        self.known().session(issue)
     }
 
     /// Живая сессия задачи в списке Claude Code.
@@ -390,7 +393,7 @@ pub struct Ui {
     pub under: String,
     /// Ответ, который набирают, и на какую задачу.
     pub input: Option<(String, String)>,
-    /// На сколько строк текст справа отмотан от своего начала: у ленты это конец.
+    /// На сколько строк карточка отмотана от своего начала.
     pub back: u16,
     /// Итог последнего действия.
     pub flash: Option<String>,
@@ -399,7 +402,7 @@ pub struct Ui {
     pub view: Fold,
     /// Набирают, что искать в списке.
     pub finding: bool,
-    /// Ждёт подтверждения запуск очереди на этой строке или на отмеченных.
+    /// О чём спросило первое нажатие: то же действие вторым нажатием выполнится.
     pub confirm: Option<String>,
     /// Отмеченные задачи в порядке отметки: по первой назовётся группа запуска.
     pub marked: Vec<String>,
@@ -524,11 +527,10 @@ impl Ui {
             Some(list::Row::Task { id, .. }) => Some(id.as_str()),
             _ => None,
         };
-        let (older, newer) = if task.is_some_and(|id| reads_up(shot, id)) { (PAGE, 0) } else { (0, PAGE) };
         // Пока пишут ответ, вопрос можно листать.
         match key.code {
-            KeyCode::PageUp => self.back = (self.back + older).saturating_sub(newer),
-            KeyCode::PageDown => self.back = (self.back + newer).saturating_sub(older),
+            KeyCode::PageUp => self.back = self.back.saturating_sub(PAGE),
+            KeyCode::PageDown => self.back = self.back.saturating_add(PAGE),
             _ if self.input.is_some() => return self.typed(key),
             _ if self.naming.is_some() => return self.named(key),
             _ => {}
@@ -548,6 +550,8 @@ impl Ui {
         // Отбор и вид меняют список: его надо видеть.
         self.whole &= !matches!(code, KeyCode::Char('/' | 'z' | 'g' | 'v'));
         match code {
+            // «Нет» на вопрос первого нажатия, а не выход.
+            KeyCode::Esc if confirm.is_some() => {}
             KeyCode::Esc if self.whole => self.whole = false,
             KeyCode::Esc if !self.marked.is_empty() => self.marked.clear(),
             KeyCode::Esc if !self.view.find.is_empty() => self.view.find.clear(),
@@ -563,6 +567,7 @@ impl Ui {
             KeyCode::Char('g') => self.view.ready = !self.view.ready,
             KeyCode::Char('v') => (self.view.by, self.back) = (self.view.by.next(), 0),
             KeyCode::Char('p') => return self.asked(pause(shot)),
+            KeyCode::Enter if task.is_some() => return self.main(shot, task?, confirm),
             KeyCode::Right | KeyCode::Enter | KeyCode::Left | KeyCode::Char('l' | 'h') => {
                 self.fold(code, &rows, at);
             }
@@ -576,11 +581,7 @@ impl Ui {
                 let id = task?;
                 let act = match c {
                     'a' => match ask(shot, id) {
-                        Ok(()) => {
-                            self.input = Some((id.to_owned(), String::new()));
-                            self.back = 0;
-                            return None;
-                        }
+                        Ok(()) => return self.write(id),
                         Err(e) => Err(e.into()),
                     },
                     'o' => open(shot, id),
@@ -600,7 +601,34 @@ impl Ui {
         None
     }
 
-    /// Стрелки и `Enter`: раскрыть раздел или карточку, свернуть, выйти к шапке.
+    /// Открывает поле ответа.
+    fn write(&mut self, id: &str) -> Option<Action> {
+        self.input = Some((id.to_owned(), String::new()));
+        self.back = 0;
+        None
+    }
+
+    /// `Enter` на задаче. Что нельзя отменить, первое нажатие только называет.
+    fn main(&mut self, shot: &Shot, id: &str, confirm: Option<String>) -> Option<Action> {
+        let (act, asks) = match main_deed(shot, id) {
+            Err(e) => {
+                self.flash = Some(e.into_owned());
+                return None;
+            }
+            Ok(Main { deed: Deed::Write, .. }) => return self.write(id),
+            Ok(Main { deed: Deed::Now(act), .. }) => return Some(act),
+            Ok(Main { deed: Deed::Twice(act, asks), .. }) => (act, asks),
+        };
+        // Вопрос помнит всё действие: пока человек думал, агент мог предложить другой ответ.
+        let asked = format!("enter {act:?}");
+        if confirm.as_ref() == Some(&asked) {
+            return Some(act);
+        }
+        (self.flash, self.confirm) = (Some(words::enter_again(&asks)), Some(asked));
+        None
+    }
+
+    /// Стрелки и `Enter`: раскрыть раздел, свернуть, открыть карточку, выйти к шапке.
     fn fold(&mut self, code: KeyCode, rows: &[list::Row], at: usize) {
         let Some(row) = rows.get(at) else { return };
         let out = matches!(code, KeyCode::Left | KeyCode::Char('h'));
@@ -612,14 +640,14 @@ impl Ui {
                 set.insert(under.clone());
             }
         };
+        let turns = |open: bool| code == KeyCode::Enter || open == out;
         match row {
-            list::Row::Task { .. } if self.whole => self.whole = code != KeyCode::Enter && !out,
-            list::Row::Task { .. } if !out => self.whole = true,
-            list::Row::Part { open, .. } | list::Row::Spec { open, .. } if *open == out => {
-                self.view.specs.insert(row.key().0.to_owned(), !out);
+            list::Row::Task { .. } if self.whole || !out => self.whole = !out,
+            list::Row::Part { open, .. } | list::Row::Spec { open, .. } if turns(*open) => {
+                self.view.specs.insert(row.key().0.to_owned(), !open);
             }
-            list::Row::Done { under, open, .. } if *open == out => flip(&mut self.view.done, under),
-            list::Row::More { under, open, .. } if *open == out => flip(&mut self.view.more, under),
+            list::Row::Done { under, open, .. } if turns(*open) => flip(&mut self.view.done, under),
+            list::Row::More { under, open, .. } if turns(*open) => flip(&mut self.view.more, under),
             _ if out => {
                 let head = rows.iter().position(|r| r.head() && r.key().0 == row.key().1);
                 if let Some(head) = head.filter(|&head| head != at) {
@@ -941,11 +969,6 @@ fn run(shot: &Shot, id: &str) -> Result<(), String> {
     }
 }
 
-/// Справа лента: читают с конца. Иначе — то, что ждёт человека, или описание задачи, с начала.
-fn reads_up(shot: &Shot, id: &str) -> bool {
-    shot.led(id) && (shot.group(id) == Group::Done || shot.session(id).is_some()) && need(shot, id).is_none()
-}
-
 pub fn draw(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     paint(f, shot, ui);
     theme::paint(f.buffer_mut(), shot.setting("ui.theme").text().unwrap_or_default(), shot.round());
@@ -1099,29 +1122,99 @@ fn dots(marks: &[Mark], width: usize) -> Option<Line<'static>> {
     Some(line)
 }
 
-/// Чем человек решает дело этой задачи.
-fn decide(shot: &Shot, id: &str) -> String {
-    let key = |name, what: &str| format!("{} {what}", shot.key(name));
-    let parked = shot.parked(id).map(|p| &p.why);
-    let halted =
-        shot.queue.as_ref().is_some_and(|q| q.pause == Some(Pause::Stopped) && q.job(id).is_some_and(|j| j.stopped));
-    // Готовая работа ждёт согласия, а не слов агенту.
-    if parked.is_some_and(Why::consent) && retry(shot, id).is_ok() {
-        key("retry", "согласиться")
-    } else if ask(shot, id).is_ok() {
-        match options(shot, id).len() {
-            0 => key("answer", "ответить"),
-            n => format!("1–{n} вариант, {}", key("answer", "свой ответ")),
-        }
-    } else if halted {
-        key("pause", "продолжить")
-    } else if matches!(parked, None | Some(Why::Dialog)) && open(shot, id).is_ok() {
-        key("open", "открыть сессию")
-    } else if retry(shot, id).is_ok() {
-        key("retry", "вернуть в работу")
-    } else {
-        format!("bd close {id}")
+/// Главное действие задачи.
+struct Main {
+    deed: Deed,
+    /// Подпись в карточке и короткая — внизу экрана.
+    said: String,
+    short: &'static str,
+}
+
+enum Deed {
+    /// Открыть поле ответа.
+    Write,
+    Now(Action),
+    /// После второго нажатия; рядом — что назовёт первое.
+    Twice(Action, String),
+}
+
+/// Что сделает `Enter` на задаче; отказ говорит, почему ничего.
+fn main_deed(shot: &Shot, id: &str) -> Result<Main, Cow<'static, str>> {
+    let issue = || id.to_owned();
+    if matches!(shot.parked(id).map(|p| &p.why), Some(Why::Question { .. })) {
+        let Some(first) = options(shot, id).first() else {
+            return Ok(Main { deed: Deed::Write, said: words::DEED_ANSWER.into(), short: "ответить" });
+        };
+        let act = Action::Answer { issue: issue(), text: first.clone() };
+        let deed = Deed::Twice(act, words::answer_ask(id, first));
+        return Ok(Main { deed, said: words::advised(first), short: "ответить" });
     }
+    match shot.group(id) {
+        Group::Waits | Group::Works => {
+            Ok(Main {
+                deed: Deed::Now(open(shot, id)?), said: words::DEED_OPEN.into(), short: "открыть сессию"
+            })
+        }
+        Group::Yours => {
+            let deed = Deed::Twice(Action::Close { issue: issue() }, words::close_ask(id, shot.title(id)));
+            Ok(Main { deed, said: words::DEED_CLOSE.into(), short: "закрыть" })
+        }
+        Group::Open if matches!(shot.forest.as_ref().and_then(|f| f.hold(id)), None | Some(Hold::Container)) => {
+            run(shot, id)?;
+            let deed = Deed::Twice(Action::Run { epic: issue() }, words::start_ask(id));
+            Ok(Main { deed, said: words::DEED_START.into(), short: "начать очередь" })
+        }
+        Group::Open | Group::Dropped | Group::Done => Err(words::NO_DEED.into()),
+    }
+}
+
+/// Что можно сделать с задачей: клавиша и подпись, первым — главное. На строке эпика (`task` нет)
+/// `Enter` занят свёрткой.
+fn deeds(shot: &Shot, id: &str, task: bool) -> Vec<(String, String)> {
+    let main = if task { main_deed(shot, id).ok() } else { None };
+    let writes = main.as_ref().is_some_and(|m| matches!(m.deed, Deed::Write));
+    let mut out: Vec<(String, String)> = main.into_iter().map(|m| ("Enter".to_owned(), m.said)).collect();
+    let offered = options(shot, id);
+    out.extend(offered.iter().enumerate().skip(1).map(|(i, o)| ((i + 1).to_string(), o.clone())));
+    let mut own = |name, what: &str| out.push((shot.key(name).to_string(), what.to_owned()));
+    if ask(shot, id).is_ok() && !writes {
+        own("answer", if offered.is_empty() { words::DEED_ANSWER } else { words::DEED_OWN_WORDS });
+    }
+    if shot.queue.as_ref().is_some_and(|q| q.pause == Some(Pause::Stopped) && q.job(id).is_some_and(|j| j.stopped)) {
+        own("pause", words::DEED_GO_ON);
+    }
+    // Диалог открыт в самой сессии: возвращать задачу незачем.
+    if let Some(why) = shot.parked(id).map(|p| &p.why).filter(|why| **why != Why::Dialog && retry(shot, id).is_ok()) {
+        own("retry", if why.consent() { words::DEED_AGREE } else { words::DEED_RETRY });
+        if check(shot, id).is_ok() {
+            own("check", words::DEED_CHECK);
+        }
+    }
+    if shot.group(id) == Group::Dropped {
+        own("drop", words::DEED_UNDROP);
+    } else if shot.forest.as_ref().and_then(|f| f.hold(id)) == Some(Hold::Deferred(None))
+        && deferral(shot, id) == Ok(true)
+    {
+        own("defer", words::DEED_UNDEFER);
+    }
+    if !task && run(shot, id).is_ok() {
+        own("start", words::DEED_START);
+    }
+    out
+}
+
+/// Клавиша меткой и подпись; длинная переносится под себя же.
+fn button(shot: &Shot, key: &str, what: &str, width: usize) -> Vec<Line<'static>> {
+    let pill = theme::pill(key.to_owned(), PALE, PAPER, shot.round());
+    let indent = Span::raw(key).width() + 3;
+    let mut out: Vec<Line> = wrap(&clean(what), width.saturating_sub(indent))
+        .into_iter()
+        .map(|l| Line::from(vec![" ".repeat(indent).into(), l.into()]))
+        .collect();
+    if let Some(first) = out.first_mut() {
+        first.spans.splice(..1, pill.into_iter().chain([" ".into()]));
+    }
+    out
 }
 
 pub(crate) fn frame() -> Block<'static> {
@@ -1315,7 +1408,6 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
     }
     // У «сделано» и «ещё» своей карточки нет: видна их шапка.
     let id = match row {
-        list::Row::Task { id, .. } if shot.led(id) => return draw_task(f, area, shot, id, ui),
         list::Row::Task { id, .. } => id.as_str(),
         _ => row.key().1,
     };
@@ -1339,7 +1431,7 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
             let loose: Vec<&str> = forest.listed().into_iter().filter(|id| forest.spec(id).is_none()).collect();
             about_group(shot, forest, "", &loose, width)
         }
-        _ => about(shot, forest, id, width),
+        _ => about(shot, forest, id, width, matches!(row, list::Row::Task { .. }), ui.whole),
     };
     ui.back = ui.back.min((lines.len() as u16).saturating_sub(inside.height));
     f.render_widget(Paragraph::new(lines).scroll((ui.back, 0)), inside);
@@ -1439,72 +1531,164 @@ fn whole_title(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
     wrap(&clean(title), width).into_iter().map(|l| Line::from(l).bold()).collect()
 }
 
-/// Одна фраза: что с задачей, которую очередь не вела, и что сделать вам.
+/// Одна фраза: что с задачей, которую очередь не вела.
 fn fate(shot: &Shot, forest: &Forest, is: &Issue) -> String {
     if !is.closed() && shot.queue.as_ref().is_some_and(|q| q.dropped.contains(&is.id)) {
-        return format!("{} → {} вернуть", words::DROPPED, shot.key("drop"));
+        return words::DROPPED.into();
     }
     let human = is.labels.iter().any(|l| l == HUMAN_LABEL);
     match &forest.hold(&is.id) {
         None => match shot.delay(&is.id) {
             Some(d) => format!("готова, но подождёт: {}", words::delayed_task(&d.why)),
-            None if shot.queue.is_none() => format!("{} → {} начать", words::READY, shot.key("start")),
+            None if shot.queue.is_none() => words::READY.into(),
             None if shot.queued(&is.id) => words::QUEUE_TAKES.into(),
             None => words::QUEUE_PASSES.into(),
         },
-        Some(Hold::Human) => format!("{} → bd close {}", words::DO_IT, is.id),
-        Some(Hold::Working) if human => format!("{} → bd close {}", words::YOU_DO_IT, is.id),
+        Some(Hold::Human) => words::DO_IT.into(),
+        Some(Hold::Working) if human => words::YOU_DO_IT.into(),
         // Очередь может идти по самому эпику, а «не из этой очереди» — о задачах.
         Some(Hold::Working) if is.issue_type != "epic" => words::at_work(words::WORKS_ELSEWHERE),
         Some(waits @ (Hold::Waits(_) | Hold::ParentWaits(..))) => {
             let others = forest.waits_for(&is.id).len().saturating_sub(1);
             words::waiting(waits, others, shot.queued(&is.id) && !human)
         }
-        Some(put_off @ Hold::Deferred(None)) => format!("{} → {} вернуть", words::hold(put_off), shot.key("defer")),
         // Клавиша вернула бы только саму задачу.
         Some(put_off @ Hold::Deferred(Some(top))) => format!("{} → верните {top}", words::hold(put_off)),
         Some(hold) => words::hold(hold),
     }
 }
 
-/// Карточка задачи, которую очередь не вела, и эпика: что с ней, сколько стоила, связи и текст.
-fn about(shot: &Shot, forest: &Forest, id: &str, width: usize) -> Vec<Line<'static>> {
+/// Карточка задачи или эпика (`task` нет): дело, что можно сделать, объяснение, ход, сама задача и
+/// последней строкой — приоритет, сложность и модель. `whole` — на весь экран: ход виден целиком.
+fn about(shot: &Shot, forest: &Forest, id: &str, width: usize, task: bool, whole: bool) -> Vec<Line<'static>> {
     let Some(is) = forest.get(id) else { return Vec::new() };
-    // Карточка узкая: строки переносятся, а не обрезаются у края.
-    let folded = |text: String| {
-        let lines = wrap(&text, width.saturating_sub(2));
-        lines.into_iter().map(|l| format!("  {l}")).collect::<Vec<_>>()
-    };
-    let mut out = whole_title(shot, id, width);
-    let mut said = folded(capital(&fate(shot, forest, is))).into_iter();
-    out.extend(said.next().map(|first| Line::from(vec![shot.sign(id), format!(" {}", first.trim_start()).bold()])));
-    out.extend(said.map(|l| Line::from(l).bold()));
-    out.extend(folded(labels(is).join(" · ")).into_iter().map(|l| Line::from(l).dim()));
-    if let Some(said) = words::sizing(is) {
-        out.extend(folded(capital(&said)).into_iter().map(|l| Line::from(l.trim_start().to_owned()).fg(WARN)));
+    let keys = deeds(shot, id, task).iter().flat_map(|(key, what)| button(shot, key, what, width)).collect();
+    // Дело задачи, которой занят агент, — его вопрос или слова; тогда название стоит у описания.
+    let mut text = if busy(shot, id) { whole_title(shot, id, width) } else { Vec::new() };
+    let own = written(shot, forest, id, width);
+    if !text.is_empty() && !own.is_empty() {
+        text.push(Line::default());
     }
+    text.extend(own);
+    let last = wrap(&passport(shot, is).join(" · "), width).into_iter().map(|l| Line::from(l).dim()).collect();
+    let parts: [Vec<Line>; 6] = [
+        case(shot, forest, is, width),
+        keys,
+        explained(shot, forest, is, width),
+        timeline(shot, id, width, whole),
+        text,
+        last,
+    ];
+    let mut out = Vec::new();
+    for part in parts.into_iter().filter(|p| !p.is_empty()) {
+        if !out.is_empty() {
+            out.push(Line::default());
+        }
+        out.extend(part);
+    }
+    out
+}
+
+/// Задачу ведёт очередь, и она ещё не сделана.
+fn busy(shot: &Shot, id: &str) -> bool {
+    shot.led(id) && shot.group(id) != Group::Done
+}
+
+/// Дело: вопрос агента, причина остановки или что агент делает; у остальных — сама задача и что с ней.
+fn case(shot: &Shot, forest: &Forest, is: &Issue, width: usize) -> Vec<Line<'static>> {
+    let id = is.id.as_str();
+    let inner = width.saturating_sub(2);
+    let parked = shot.parked(id).map(|p| &p.why);
+    let (mut out, state) = match parked {
+        Some(Why::Question { .. }) => (Vec::new(), page::lines(&question(shot, id).0, inner)),
+        _ if busy(shot, id) => (Vec::new(), wrap(&stage(shot, id), inner).into_iter().map(Line::from).collect()),
+        _ => {
+            let said = if shot.led(id) { words::DONE.to_owned() } else { fate(shot, forest, is) };
+            let said = wrap(&capital(&said), inner).into_iter().map(Line::from).collect();
+            (whole_title(shot, id, width), said)
+        }
+    };
+    for (i, line) in state.into_iter().enumerate() {
+        let mark = if i == 0 { shot.sign(id) } else { " ".into() };
+        let spans = [mark, " ".into()].into_iter().chain(line.spans.into_iter().map(Stylize::bold));
+        out.push(Line::from(spans.collect::<Vec<_>>()).style(line.style));
+    }
+    // Команда читается из журнала при показе: на доске ей не место, в ней может быть ключ.
+    let dialog = match parked {
+        Some(why) => *why == Why::Dialog,
+        None => shot.group(id) == Group::Waits && shot.agent(id).is_some_and(|a| a.state() == State::Waiting),
+    };
+    if let Some(call) = shot.journal(id).filter(|_| dialog).and_then(Journal::asking) {
+        out.extend(wrap(&words::asking(call), inner).into_iter().map(|l| Line::from(format!("  {l}")).fg(WARN)));
+    }
+    out
+}
+
+/// Что с задачей, которую ведёт очередь, одной фразой.
+fn stage(shot: &Shot, id: &str) -> String {
+    if let Some(why) = shot.parked(id).map(|p| &p.why) {
+        return capital(&clean(words::trouble(why).lines().next().unwrap_or_default()));
+    }
+    let agent = shot.agent(id).map(Agent::state);
+    if shot.group(id) == Group::Waits {
+        return if agent == Some(State::Waiting) {
+            "Просит разрешения"
+        } else {
+            "Агента остановили"
+        }
+        .into();
+    }
+    if shot.journal(id).is_some_and(Journal::ready) {
+        return "Работа сдана: очередь проверяет её и вливает".into();
+    }
+    match agent {
+        Some(State::Working) => {
+            let state = shot.silent(id).map_or_else(|| "Работает".into(), |quiet| capital(&words::silent(quiet)));
+            match shot.journal(id).map(|j| clean(j.latest())).filter(|said| !said.trim().is_empty()) {
+                Some(said) => format!("{state}: {}", said.trim()),
+                None => state,
+            }
+        }
+        Some(_) => "Сессия закончила ход".into(),
+        None => "Сессия запускается".into(),
+    }
+}
+
+/// Вопрос агента: сам он и остальной его текст, без вариантов — они стоят клавишами. Сам вопрос —
+/// строки первого абзаца по ту, что кончается «?», а нет её — весь абзац.
+fn question(shot: &Shot, id: &str) -> (String, String) {
+    let Some(Why::Question { text }) = shot.parked(id).map(|p| &p.why) else { return Default::default() };
+    let own = shot.reports.get(id).filter(|_| !options(shot, id).is_empty()).map(|r| r.question.as_str());
+    let text = clean(own.unwrap_or(text));
+    let lines: Vec<&str> = text.trim().lines().collect();
+    let paragraph = lines.iter().position(|l| l.trim().is_empty()).unwrap_or(lines.len());
+    let asks = lines[..paragraph].iter().position(|l| l.trim_end().ends_with('?')).map_or(paragraph, |i| i + 1);
+    (lines[..asks].join("\n"), lines[asks..].join("\n"))
+}
+
+/// Приоритет, вид, сложность, модель и усилие: последняя строка карточки.
+fn passport(shot: &Shot, is: &Issue) -> Vec<String> {
+    let mut out = labels(is);
+    // С чем работала сессия, точнее того, с чем задачу запустили бы сейчас.
+    let ran = shot.runs.iter().rfind(|r| r.issue == is.id && !r.side()).map(|r| r.total.model.as_str());
+    let ran = shot.journal(&is.id).map(Journal::model).filter(|m| !m.is_empty()).or(ran);
+    if let Some(model) = ran.filter(|m| !m.is_empty() && shot.led(&is.id)) {
+        out.push(format!("модель {}", short(model)));
+    }
+    let level = Level::of(is);
     // Без оценки сложности ни модель, ни усилие ещё не известны: говорить не о чем.
-    if !is.closed() && is.issue_type != "epic" && Level::of(is).is_some() {
+    if !is.closed() && is.issue_type != "epic" && level.is_some() {
         // Идущая очередь помнит, с чем её запустили; без неё — настройки.
         let how = shot.how.as_ref().filter(|_| shot.queue.is_some()).unwrap_or(&shot.settled);
         let asked =
             rate::Asked { model: how.model.as_deref(), effort: how.effort.as_deref(), advisor: how.advisor.as_deref() };
-        let plan = words::plan_line(how.picks.plan(asked, Level::of(is)));
-        out.extend(folded(plan).into_iter().map(|l| Line::from(l).dim()));
-        let ready = forest.hold(id).is_none() && !shot.queue.as_ref().is_some_and(|q| q.dropped.contains(id));
-        if let Some(like) = shot.typical.iter().find(|t| Some(t.level) == Level::of(is)).filter(|_| ready) {
-            out.extend(folded(words::typical(like)).into_iter().map(|l| Line::from(l).dim()));
-        }
+        let plan = how.picks.plan(asked, level);
+        out.push(if out.iter().any(|said| said.starts_with("модель ")) {
+            words::plan_effort(plan)
+        } else {
+            words::plan_line(plan)
+        });
     }
-    let mut facts = Vec::new();
-    if let Some(&n) = shot.checks.get(id).filter(|n| **n > 0) {
-        facts.push(format!("приёмочных проверок: {n}"));
-    }
-    if !facts.is_empty() {
-        out.extend(folded(facts.join(" · ")).into_iter().map(|l| Line::from(l).dim()));
-    }
-    out.push(Line::default());
-    out.extend(written(shot, forest, id, width));
     out
 }
 
@@ -1554,132 +1738,82 @@ fn draw_empty(f: &mut Frame, area: Rect, text: &str) {
     f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(frame()), area);
 }
 
-fn draw_task(f: &mut Frame, area: Rect, shot: &Shot, id: &str, ui: &mut Ui) {
-    let block = frame().title(format!(" {} ", cut(id, usize::from(area.width).saturating_sub(4))));
-    let mut inside = block.inner(area);
-    f.render_widget(block, area);
-    inside.width = inside.width.min(READABLE);
-    let width = usize::from(inside.width);
-    let head = [whole_title(shot, id, width), card(shot, id, width)].concat();
-    let height = (head.len() as u16).min(inside.height / 2);
-    let [top, _, body] =
-        Layout::vertical([Constraint::Length(height), Constraint::Length(1), Constraint::Fill(1)]).areas(inside);
-    f.render_widget(Text::from(head), top);
-    let up = reads_up(shot, id);
-    let text = shot.forest.as_ref().map(|f| written(shot, f, id, width)).unwrap_or_default();
-    // Сначала то, ради чего задачу открыли: вопрос читают сверху, ленту — с конца.
-    let lines = match need(shot, id) {
-        Some(need) => [asked(shot, id, &need, width), vec![Line::default()], text].concat(),
-        None if up => [text, vec![Line::default()], timeline(shot, id, width)].concat(),
-        None => text,
-    };
-    let end = (lines.len() as u16).saturating_sub(body.height);
-    ui.back = ui.back.min(end);
-    let from = if up { end - ui.back } else { ui.back };
-    f.render_widget(Paragraph::new(lines).scroll((from, 0)), body);
-}
-
 /// Готовые ответы на вопрос, на котором задача стоит.
 fn options<'a>(shot: &'a Shot, id: &str) -> &'a [String] {
     let Some(Why::Question { text }) = shot.parked(id).map(|p| &p.why) else { return &[] };
     shot.reports.get(id).map_or(&[], |r| r.options_for(text))
 }
 
-/// Что задача ждёт от человека: вопрос агента или почему её работа не влита.
-struct Need {
-    title: &'static str,
-    color: Color,
-    text: String,
-    question: bool,
-}
-
-fn need(shot: &Shot, id: &str) -> Option<Need> {
-    match shot.parked(id).map(|p| &p.why)? {
-        Why::Question { text } => Some(Need { title: "Вопрос", color: WARN, text: text.clone(), question: true }),
-        why if returns(why) => None,
-        why => {
-            let all = words::trouble(why);
-            let (_, rest) = all.split_once('\n')?;
-            Some(Need { title: "Подробности", color: BAD, text: rest.to_owned(), question: false })
+/// Объяснение под делом: почему агент спрашивает или что не так, его последнее сообщение, время с
+/// токенами и предупреждения о самой задаче.
+fn explained(shot: &Shot, forest: &Forest, is: &Issue, width: usize) -> Vec<Line<'static>> {
+    let id = is.id.as_str();
+    let mut out = Vec::new();
+    let said = |text: &str| wrap(text, width).into_iter().map(Line::from).collect::<Vec<_>>();
+    let need = shot.parked(id).map(|p| &p.why).filter(|why| !returns(why));
+    let asks = matches!(need, Some(Why::Question { .. }));
+    if let Some(why) = need {
+        let (title, color, text) = if asks {
+            (words::WHY_ASKS, WARN, page::lines(&question(shot, id).1, width))
+        } else {
+            let all = clean(&words::trouble(why));
+            (words::DETAILS, BAD, all.split_once('\n').map(|(_, rest)| said(rest)).unwrap_or_default())
+        };
+        if !text.is_empty() {
+            out.push(Line::from(title.fg(color).bold()));
+            out.extend(text);
         }
     }
-}
-
-/// Сверху панели: состояние одной строкой с ценой, временем и моделью, ниже — вызовы.
-fn card(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
-    let parked = shot.parked(id).map(|p| &p.why);
-    let agent = shot.agent(id);
-    let handed = shot.journal(id).is_some_and(Journal::ready);
-    let group = shot.group(id);
-    let state = match (group, parked) {
-        (_, Some(Why::Question { .. })) => "Ждёт ответа".into(),
-        (_, Some(why)) => capital(&clean(words::trouble(why).lines().next().unwrap_or_default())),
-        (Group::Waits, _) if agent.is_some() => "Просит разрешения".into(),
-        (Group::Waits, _) if shot.session(id).is_some() => "Агента остановили".into(),
-        (Group::Waits, _) => "Ждёт вас".into(),
-        (Group::Yours, _) => "Эту задачу делаете вы".into(),
-        (Group::Works, _) if shot.session(id).is_none() => "В работе не из этой очереди".into(),
-        (Group::Works, _) => match agent.map(Agent::state) {
-            Some(State::Working) if !handed => {
-                shot.silent(id).map_or_else(|| "Работает".into(), |quiet| capital(&words::silent(quiet)))
+    if let Some((at, text)) = need.and_then(|_| last_words(shot, id)) {
+        // Раздел «нужно решение» повторил бы вопрос, показанный выше.
+        let text = if asks { page::without(&text, "Needs a decision") } else { text };
+        let lines = page::lines(&clean(spoken(&text)), width);
+        if !lines.is_empty() {
+            if !out.is_empty() {
+                out.push(Line::default());
             }
-            _ if handed => "Работа сдана: очередь проверяет её и вливает".into(),
-            Some(_) => "Сессия закончила ход".into(),
-            None => "Сессия запускается".into(),
-        },
-        (Group::Open, _) => "Ждёт своей очереди".into(),
-        (Group::Dropped, _) => "Убрана из очереди".into(),
-        (Group::Done, _) => "Сделана".into(),
-    };
-    // Ждёт вас — сразу и чем это решить.
-    let state = match group {
-        Group::Waits | Group::Yours => format!("{state} → {}", decide(shot, id)),
-        _ => state,
-    };
-    let facts = facts(shot, id, handed).join(" · ");
-    let mut out: Vec<Line> = Vec::new();
-    let wide = |s: &str| Span::raw(s).width();
-    if !facts.is_empty() && 2 + wide(&state) + 3 + wide(&facts) <= width {
-        out.push(Line::from(vec![shot.sign(id), " ".into(), state.bold(), format!(" · {facts}").dim()]));
-    } else {
-        for (i, text) in wrap(&state, width.saturating_sub(2)).into_iter().enumerate() {
-            let mark = if i == 0 { shot.sign(id) } else { " ".into() };
-            out.push(Line::from(vec![mark, " ".into(), text.bold()]));
+            out.push(Line::from(format!("Последнее сообщение сессии, {}", clock(at))).dim());
+            out.extend(lines);
         }
-        out.extend(wrap(&facts, width.saturating_sub(2)).into_iter().map(|l| Line::from(format!("  {l}")).dim()));
     }
-    // Команда читается из журнала при показе: на доске ей не место, в ней может быть ключ.
-    let dialog = match parked {
-        Some(why) => *why == Why::Dialog,
-        None => group == Group::Waits && agent.is_some_and(|a| a.state() == State::Waiting),
-    };
-    if let Some(call) = shot.journal(id).filter(|_| dialog).and_then(Journal::asking) {
-        let said = wrap(&words::asking(call), width.saturating_sub(2));
-        out.extend(said.into_iter().map(|l| Line::from(format!("  {l}")).fg(WARN)));
+    let mut rest = Vec::new();
+    if let Some(micros) = shot.journal(id).filter(|_| asks).and_then(|j| j.wake(shot.now)) {
+        rest.extend(said(&words::wake_price(micros, shot.key("check"))).into_iter().map(Line::dim));
     }
-    if let Some(is) = shot.issue(id) {
-        let mut more = labels(is);
-        more.extend(shot.checks.get(id).filter(|n| **n > 0).map(|n| format!("приёмочных проверок: {n}")));
-        out.extend(
-            wrap(&more.join(" · "), width.saturating_sub(2)).into_iter().map(|l| Line::from(format!("  {l}")).dim()),
-        );
-        out.extend(words::sizing(is).map(|said| Line::from(capital(&said).fg(WARN))));
+    if shot.led(id) {
+        let handed = shot.journal(id).is_some_and(Journal::ready);
+        rest.extend(said(&facts(shot, id, handed).join(" · ")).into_iter().map(Line::dim));
+        rest.extend(shot.journal(id).filter(|j| !j.calls().is_empty()).map(|j| calls(j, width)));
     }
-    let Some(j) = shot.journal(id) else { return out };
-    if !j.doing().is_empty() {
-        out.push(Line::from(format!("  {}", cut(j.doing(), width.saturating_sub(2)))));
+    if let Some(big) = words::sizing(is) {
+        rest.extend(said(&capital(&big)).into_iter().map(|l| l.fg(WARN)));
     }
-    let shown = j.calls().len().saturating_sub(width.saturating_sub(2));
+    let ready = !shot.led(id) && fate(shot, forest, is) != words::DROPPED && forest.hold(id).is_none();
+    if let Some(like) = shot.typical.iter().find(|t| Some(t.level) == Level::of(is)).filter(|_| ready) {
+        rest.extend(said(&words::typical(like)).into_iter().map(Line::dim));
+    }
+    if let Some(n) = shot.checks.get(id).filter(|n| **n > 0) {
+        rest.extend(said(&format!("приёмочных проверок: {n}")).into_iter().map(Line::dim));
+    }
+    if !out.is_empty() && !rest.is_empty() {
+        out.push(Line::default());
+    }
+    out.extend(rest);
+    out
+}
+
+/// Последние вызовы сессии квадратиками.
+fn calls(j: &Journal, width: usize) -> Line<'static> {
+    let shown = j.calls().len().saturating_sub(width);
     let bar = j.calls()[shown..].iter().map(|c| match c {
         Call::Ok => "▪".fg(OK),
         Call::Failed => "▪".fg(BAD),
         Call::Running => "▪".fg(WORK),
     });
-    out.push(Line::from_iter(["  ".into()].into_iter().chain(bar)));
-    out
+    Line::from_iter(bar)
 }
 
-/// Время, цена, токены и модель — по журналу идущей сессии, а без него — по итогам на доске.
+/// Время и токены — по журналу идущей сессии, а без него — по итогам на доске.
 fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(j) = shot.journal(id) {
@@ -1702,54 +1836,17 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
         if j.failed() > 0 {
             out.push(format!("с ошибкой {}", j.failed()));
         }
-        out.extend((!j.model().is_empty()).then(|| short(j.model())));
         if j.compactions() > 0 {
             out.push(format!("сжатий {}", j.compactions()));
         }
         return out;
     }
     let runs: Vec<&Run> = shot.runs.iter().filter(|r| r.issue == id).collect();
-    if let Some(last) = runs.iter().rfind(|r| !r.side()) {
+    if runs.iter().any(|r| !r.side()) {
         let mut spend = Spend::default();
         runs.iter().for_each(|r| spend += r.total.spend);
         out.extend((spend.input + spend.output + spend.written + spend.read > 0).then(|| words::volume(&spend)));
         out.push(format!("вызовов {}", runs.iter().map(|r| r.total.calls).sum::<usize>()));
-        out.push(short(&last.total.model));
-    }
-    out
-}
-
-/// Задача ждёт человека. Сначала то, что нужно решить, затем последнее сообщение сессии,
-/// затем события задачи; читают сверху.
-fn asked(shot: &Shot, id: &str, need: &Need, width: usize) -> Vec<Line<'static>> {
-    let bar = || Span::styled("┃ ", Style::new().fg(need.color));
-    let inner = width.saturating_sub(2);
-    let mut out = vec![Line::from(vec![bar(), need.title.fg(need.color).bold()])];
-    let text = if need.question {
-        page::lines(&clean(&need.text), inner)
-    } else {
-        wrap(&clean(&need.text), inner).into_iter().map(Line::from).collect()
-    };
-    let price = shot.journal(id).and_then(|j| j.wake(shot.now)).filter(|_| need.question);
-    let price = price.map(|micros| wrap(&words::wake_price(micros), inner)).unwrap_or_default();
-    for line in text.into_iter().chain(price.into_iter().map(|l| Line::from(l).dim())) {
-        out.push(Line::from([bar()].into_iter().chain(line.spans).collect::<Vec<_>>()).style(line.style));
-    }
-    if let Some((at, text)) = last_words(shot, id) {
-        // Раздел «нужно решение» повторил бы вопрос, показанный выше.
-        let text = if need.question { page::without(&text, "Needs a decision") } else { text };
-        let lines = page::lines(&clean(spoken(&text)), width);
-        if !lines.is_empty() {
-            out.push(Line::default());
-            out.push(Line::from(format!("Последнее сообщение сессии, {}", clock(at))).dim());
-            out.extend(lines);
-        }
-    }
-    let events: Vec<Line> =
-        shot.events.iter().filter(|e| e.issue.as_deref() == Some(id)).map(|e| event(e, width)).collect();
-    if !events.is_empty() {
-        out.push(Line::default());
-        out.extend(events);
     }
     out
 }
@@ -1768,12 +1865,18 @@ fn last_words(shot: &Shot, id: &str) -> Option<(Timestamp, String)> {
     Some((run.ended.unwrap_or(run.started), run.total.report.clone()))
 }
 
-/// Лента задачи: события очереди и слова агента вперемешку, по времени. От события видна одна
-/// строка: подробности — в карточке, а подсказки для команд здесь не нужны.
-fn timeline(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
+/// Ход задачи: события очереди и слова агента вперемешку, новое сверху. От события видна одна
+/// строка: подробности — в объяснении, а подсказки для команд здесь не нужны. Рядом со списком
+/// (`whole` нет) — только последнее: иначе до описания не долистать.
+fn timeline(shot: &Shot, id: &str, width: usize, whole: bool) -> Vec<Line<'static>> {
+    if !shot.led(id) {
+        return Vec::new();
+    }
     let mut all: Vec<(Timestamp, Vec<Line>)> =
         shot.events.iter().filter(|e| e.issue.as_deref() == Some(id)).map(|e| (e.at, vec![event(e, width)])).collect();
-    if let Some(j) = shot.journal(id) {
+    // Последнее сообщение ждущей человека задачи уже стоит в объяснении.
+    let told = shot.parked(id).is_some_and(|p| !returns(&p.why));
+    if let Some(j) = shot.journal(id).filter(|_| !told) {
         let steps = &j.steps()[j.steps().len().saturating_sub(STEPS)..];
         for (i, s) in steps.iter().enumerate() {
             let last = i + 1 == steps.len();
@@ -1787,12 +1890,21 @@ fn timeline(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
             }
             all.push((s.at, lines));
         }
-    } else if let Some((at, text)) = last_words(shot, id) {
+    } else if let Some((at, text)) = last_words(shot, id).filter(|_| !told) {
         // Журнал законченной сессии не читаем: её последние слова есть на доске.
         all.push((at, said(at, &text, LAST_LINES, width)));
     }
+    if all.is_empty() {
+        return Vec::new();
+    }
     all.sort_by_key(|(at, _)| *at);
-    all.into_iter().flat_map(|(_, l)| l).collect()
+    let hidden = if whole { 0 } else { all.len().saturating_sub(LATEST) };
+    let mut out = vec![Line::from(words::COURSE.fg(HEAD).bold())];
+    out.extend(all.into_iter().skip(hidden).rev().flat_map(|(_, l)| l));
+    if hidden > 0 {
+        out.extend(wrap(&words::earlier(hidden), width).into_iter().map(|l| Line::from(l).dim()));
+    }
+    out
 }
 
 /// Событие очереди одной серой строкой. Вопрос целиком виден выше: здесь хватит «спрашивает».
@@ -1992,8 +2104,15 @@ fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>) -> Vec<(u8, String, Stri
     }
     let mut out = vec![hint(2, "↑↓", "выбор")];
     match row {
-        Some(list::Row::Task { .. }) => {
-            out.push(hint(1, "Enter", if ui.whole { "к списку" } else { "карточка" }));
+        Some(list::Row::Task { id, .. }) => {
+            match main_deed(shot, id) {
+                Ok(main) => out.push(hint(1, "Enter", main.short)),
+                Err(_) if !ui.whole => out.push(hint(1, "→", "карточка")),
+                Err(_) => {}
+            }
+            if ui.whole {
+                out.push(hint(1, "←", "к списку"));
+            }
         }
         Some(
             list::Row::Part { open, .. }
@@ -2001,7 +2120,7 @@ fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>) -> Vec<(u8, String, Stri
             | list::Row::Done { open, .. }
             | list::Row::More { open, .. },
         ) if !ui.view.filtering() => {
-            out.push(if *open { hint(1, "←", "свернуть") } else { hint(1, "Enter", "раскрыть") });
+            out.push(hint(1, "Enter", if *open { "свернуть" } else { "раскрыть" }));
         }
         _ => {}
     }

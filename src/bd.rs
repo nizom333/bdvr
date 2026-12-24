@@ -57,6 +57,18 @@ pub fn close(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["close", issue]).map(drop)
 }
 
+/// Закрывает дело человека. Его могли закрыть в другой сессии: повтор — не ошибка.
+pub fn close_own(project: &Path, issue: &str) -> Result<()> {
+    unless_closed(close(project, issue), issue, || list(project))
+}
+
+fn unless_closed(done: Result<()>, issue: &str, all: impl FnOnce() -> Result<Vec<Issue>>) -> Result<()> {
+    done.or_else(|e| {
+        let closed = all().is_ok_and(|all| all.iter().any(|x| x.id == issue && x.closed()));
+        if closed { Ok(()) } else { Err(e) }
+    })
+}
+
 pub fn reopen(project: &Path, issue: &str) -> Result<()> {
     bd(project, &["reopen", issue]).map(drop)
 }
@@ -292,7 +304,22 @@ fn bd(project: &Path, args: &[&str]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::unanswered;
+    use super::{unanswered, unless_closed};
+    use crate::model::Issue;
+
+    #[test]
+    fn closing_what_another_session_has_closed_is_not_an_error() {
+        let all = |status: &str| -> anyhow::Result<Vec<Issue>> {
+            Ok(vec![serde_json::from_value(serde_json::json!({"id": "a", "title": "A", "status": status}))?])
+        };
+        let failed = || Err(anyhow::anyhow!("bd close: отказ"));
+        assert!(unless_closed(failed(), "a", || all("closed")).is_ok());
+        for (issue, list) in [("a", all("open")), ("b", all("closed")), ("a", Err(anyhow::anyhow!("bd list: отказ")))]
+        {
+            let said = unless_closed(failed(), issue, || list).unwrap_err().to_string();
+            assert_eq!(said, "bd close: отказ", "ошибка остаётся первой");
+        }
+    }
 
     #[test]
     fn last_question_without_an_answer() {

@@ -269,6 +269,57 @@ pub fn deferred(id: &str, back: bool) -> String {
     format!("{id}: {}", if back { "возвращена из отложенных" } else { "отложена" })
 }
 
+/// Подписи действий в карточке задачи.
+pub const DEED_ANSWER: &str = "Ответить";
+pub const DEED_OWN_WORDS: &str = "Ответить своими словами";
+pub const DEED_OPEN: &str = "Открыть сессию агента";
+pub const DEED_CLOSE: &str = "Сделано, закрыть задачу";
+pub const DEED_START: &str = "Начать очередь";
+pub const DEED_GO_ON: &str = "Продолжить очередь";
+pub const DEED_AGREE: &str = "Согласиться";
+pub const DEED_RETRY: &str = "Вернуть в работу";
+pub const DEED_CHECK: &str = "Проверить работу как есть";
+pub const DEED_UNDROP: &str = "Вернуть в очередь";
+pub const DEED_UNDEFER: &str = "Вернуть из отложенных";
+
+/// Первый вариант ответа: его агент ставит первым, потому что советует.
+pub fn advised(option: &str) -> String {
+    format!("{option} · советует агент")
+}
+
+/// `Enter` на задаче, которой от человека ничего не нужно.
+pub const NO_DEED: &str = "для Enter здесь дела нет: от вас задаче ничего не нужно";
+
+/// Клавиша первой: строка обрезается справа, а ответ бывает длинным.
+pub fn enter_again(what: &str) -> String {
+    format!("Enter ещё раз — {what}")
+}
+
+pub fn answer_ask(id: &str, text: &str) -> String {
+    format!("ответить на вопрос {id}: {text}")
+}
+
+pub fn start_ask(id: &str) -> String {
+    format!("начать очередь на {id} с вопросом перед каждой задачей")
+}
+
+pub fn close_ask(id: &str, title: &str) -> String {
+    format!("закрыть {id}: {title}")
+}
+
+pub fn closed_by_you(id: &str) -> String {
+    format!("{id}: закрыта")
+}
+
+/// Разделы карточки.
+pub const WHY_ASKS: &str = "Почему спрашивает";
+pub const DETAILS: &str = "Подробности";
+pub const COURSE: &str = "Ход, новое сверху";
+
+pub fn earlier(count: usize) -> String {
+    format!("раньше ещё {count}: → покажет всё")
+}
+
 pub fn copied(id: &str) -> String {
     format!("скопировано: {id}")
 }
@@ -643,9 +694,10 @@ pub const HELP_CLOSES: &str = " Esc закрыть   Свои клавиши —
 
 /// Клавиши, которые не переназначить; остальные — настройки `keys.*`. На 80 колонках пояснению
 /// достаётся 26 знаков.
-pub const SERVICE_KEYS: [(&str, &str); 9] = [
+pub const SERVICE_KEYS: [(&str, &str); 10] = [
     ("↑ ↓", "Выбор"),
-    ("→ Enter", "Раскрыть, открыть карточку"),
+    ("Enter", "Главное действие, раздел"),
+    ("→", "Раскрыть, открыть карточку"),
     ("←", "Свернуть, назад к списку"),
     ("Пробел", "Отметить задачу"),
     ("PgUp PgDn", "Листать карточку"),

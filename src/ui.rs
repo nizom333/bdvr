@@ -285,6 +285,11 @@ impl App {
                 self.reread();
                 Ok(words::deferred(&issue, true))
             }
+            Action::Close { issue } => {
+                bd::close_own(&self.project, &issue)?;
+                self.reread();
+                Ok(words::closed_by_you(&issue))
+            }
             Action::Copy { issue } => {
                 clip::copy(std::process::Command::new("pbcopy"), &issue, &mut stdout())?;
                 Ok(words::copied(&issue))

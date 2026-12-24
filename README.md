@@ -14,6 +14,7 @@ bdvr run 12 13                         # только эти задачи: гр�
 bdvr task show 12                      # задача своего хранилища: суть, критерии, связи, комментарии; --comments, --log, --json
 bdvr task list --ready                 # строка на задачу своего хранилища; --epic, --label, --status
 bdvr task find оплата                  # поиск по названию, тексту и комментариям
+bdvr task import --dry-run               # перенести задачи из beads в своё хранилище со сверкой; --force
 bdvr task new "Оплата" --parent 4      # записать в своё хранилище; ещё edit, note, link, close, reopen, defer, undefer
 bdvr status                            # что идёт, что ждёт вас, сколько лимита потрачено
 bdvr status --all                      # все проекты с очередью: кто идёт, стоит или ждёт вас

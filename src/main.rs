@@ -72,6 +72,15 @@ enum AcceptOp {
 
 #[derive(Subcommand)]
 enum TaskOp {
+    /// Перенести все задачи из beads в своё хранилище и сверить каждую; beads только читается
+    Import {
+        /// Заменить хранилище, в котором уже есть изменения: они пропадут
+        #[arg(long, conflicts_with = "dry_run")]
+        force: bool,
+        /// Только посчитать и сверить, ничего не записывая
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Суть, критерии, связи и последние комментарии задач
     Show {
         #[arg(required = true, value_name = "ID")]

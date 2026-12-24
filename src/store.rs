@@ -20,6 +20,10 @@ use crate::model::{Dep, Issue, Status};
 use crate::proc::{self, Cmd};
 use crate::{bd, words};
 
+mod records;
+
+pub use records::Record;
+
 /// Версия таблиц. Другую не открываем: старая программа испортила бы то, чего не знает.
 const VERSION: i64 = 1;
 
@@ -29,16 +33,17 @@ const TABLES: &str = "
                         description TEXT NOT NULL DEFAULT '', design TEXT NOT NULL DEFAULT '',
                         acceptance TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
                         status TEXT NOT NULL DEFAULT 'open', priority INTEGER NOT NULL DEFAULT 2,
-                        type TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, closed INTEGER) STRICT;
+                        type TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, closed INTEGER,
+                        extra TEXT NOT NULL DEFAULT '{}') STRICT;
     CREATE TABLE label (issue TEXT NOT NULL REFERENCES issue (id), name TEXT NOT NULL,
                         PRIMARY KEY (issue, name)) STRICT, WITHOUT ROWID;
     CREATE TABLE link (n INTEGER PRIMARY KEY, issue TEXT NOT NULL REFERENCES issue (id),
-                       target TEXT NOT NULL REFERENCES issue (id), kind TEXT NOT NULL,
+                       target TEXT NOT NULL, kind TEXT NOT NULL, extra TEXT NOT NULL DEFAULT '{}',
                        UNIQUE (issue, target, kind)) STRICT;
     CREATE UNIQUE INDEX link_parent ON link (issue) WHERE kind = 'parent-child';
     CREATE INDEX link_target ON link (target);
     CREATE TABLE comment (n INTEGER PRIMARY KEY, issue TEXT NOT NULL REFERENCES issue (id), at INTEGER NOT NULL,
-                          who TEXT NOT NULL, text TEXT NOT NULL) STRICT;
+                          who TEXT NOT NULL, text TEXT NOT NULL, extra TEXT NOT NULL DEFAULT '{}') STRICT;
     CREATE INDEX comment_issue ON comment (issue, n);
     CREATE TABLE log (n INTEGER PRIMARY KEY, issue TEXT NOT NULL, at INTEGER NOT NULL, who TEXT NOT NULL,
                       field TEXT NOT NULL, was TEXT, now TEXT) STRICT;
@@ -167,9 +172,20 @@ impl Store {
 
     /// Заводит пустое хранилище; ID его задач начинаются с `prefix`. Уже заведённое не трогает — отказ.
     pub fn create(root: &Path, project: &Path, prefix: &str, who: &str) -> Result<Self> {
-        let good = prefix.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && prefix.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-        ensure!(good, "начало ID «{prefix}» не годится: латинские буквы, цифры, дефис, точка и подчёркивание");
+        good_prefix(prefix)?;
+        let path = Self::ready(root, project)?;
+        let new = whole(&path, |new| {
+            let mut db = Connection::open(new)?;
+            db.pragma_update(None, "fullfsync", true)?;
+            tables(&mut db, prefix)?;
+            db.close().map_err(|(_, e)| e.into())
+        })?;
+        ensure!(new, words::store_exists(&path));
+        Self::at(&path, who)
+    }
+
+    /// Путь файла задач, где уже есть всё, кроме самого файла: номер проекта и папка.
+    fn ready(root: &Path, project: &Path) -> Result<PathBuf> {
         let path = match Self::place(root, project)? {
             Some(path) => path,
             None => {
@@ -184,18 +200,7 @@ impl Store {
         let dir = path.parent().context("у хранилища нет папки")?;
         let made = fs::create_dir_all(dir).and_then(|()| fs::set_permissions(dir, Permissions::from_mode(0o700)));
         made.with_context(|| format!("не создать {}", dir.display()))?;
-        let new = whole(&path, |new| {
-            let mut db = Connection::open(new)?;
-            db.pragma_update(None, "fullfsync", true)?;
-            let tx = db.transaction()?;
-            tx.execute_batch(TABLES)?;
-            tx.execute("INSERT INTO setting VALUES ('prefix', ?1)", [prefix])?;
-            tx.pragma_update(None, "user_version", VERSION)?;
-            tx.commit()?;
-            db.close().map_err(|(_, e)| e.into())
-        })?;
-        ensure!(new, words::store_exists(&path));
-        Self::at(&path, who)
+        Ok(path)
     }
 
     /// Хранилище проекта; незаведённое — отказ: пустое вместо пропавшего скрыло бы потерю.
@@ -237,7 +242,8 @@ impl Store {
         self.read(|tx| {
             let mut rows = tx.prepare(
                 "SELECT id, title, description, design, acceptance, notes, status, priority, type, created, closed,
-                        (SELECT count(*) FROM comment WHERE issue = issue.id) FROM issue ORDER BY n",
+                        (SELECT count(*) FROM comment WHERE issue = issue.id),
+                        coalesce(json_extract(extra, '$.is_template'), 0) FROM issue ORDER BY n",
             )?;
             let rows = rows.query_map([], |r| {
                 Ok(Issue {
@@ -253,6 +259,7 @@ impl Store {
                     created_at: at(r, 9)?,
                     closed_at: r.get::<_, Option<i64>>(10)?.map(|_| at(r, 10)).transpose()?,
                     comment_count: r.get::<_, u32>(11)?.into(),
+                    is_template: r.get(12)?,
                     ..Issue::default()
                 })
             })?;
@@ -666,6 +673,22 @@ fn good(title: Option<&str>, kind: Option<&str>, status: Option<Status>, priorit
     Ok(())
 }
 
+fn good_prefix(prefix: &str) -> Result<()> {
+    let good = prefix.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && prefix.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    ensure!(good, "начало ID «{prefix}» не годится: латинские буквы, цифры, дефис, точка и подчёркивание");
+    Ok(())
+}
+
+/// Таблицы пустого хранилища.
+fn tables(db: &mut Connection, prefix: &str) -> Result<()> {
+    let tx = db.transaction()?;
+    tx.execute_batch(TABLES)?;
+    tx.execute("INSERT INTO setting VALUES ('prefix', ?1)", [prefix])?;
+    tx.pragma_update(None, "user_version", VERSION)?;
+    Ok(tx.commit()?)
+}
+
 fn found(tx: &Transaction, issue: &str) -> Result<bool> {
     Ok(tx.query_row("SELECT EXISTS (SELECT 1 FROM issue WHERE id = ?1)", [issue], |r| r.get(0))?)
 }
@@ -760,9 +783,7 @@ fn number_file(project: &Path) -> Result<PathBuf> {
 /// Ставит файл на место уже готовым: рядом его может заводить другой процесс, а сбой не оставит
 /// половины. `false` — файл уже есть, и он не тронут.
 fn whole(path: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<bool> {
-    let mut new = path.as_os_str().to_owned();
-    new.push(format!(".new-{}", &random()?[..8]));
-    let new = PathBuf::from(new);
+    let new = beside(path)?;
     let placed = make(&new).and_then(|()| match fs::hard_link(&new, path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
@@ -770,6 +791,13 @@ fn whole(path: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<bool> {
     });
     let _ = fs::remove_file(&new);
     placed.with_context(|| format!("не создать {}", path.display()))
+}
+
+/// Имя для ещё не готового файла рядом с `path`.
+fn beside(path: &Path) -> Result<PathBuf> {
+    let mut new = path.as_os_str().to_owned();
+    new.push(format!(".new-{}", &random()?[..8]));
+    Ok(PathBuf::from(new))
 }
 
 /// 32 случайных знака.

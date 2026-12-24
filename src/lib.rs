@@ -41,6 +41,7 @@ pub mod light;
 pub mod list;
 pub mod machine;
 pub mod merge;
+pub mod migrate;
 pub mod model;
 pub mod pace;
 pub mod page;

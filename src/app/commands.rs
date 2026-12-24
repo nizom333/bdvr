@@ -36,6 +36,7 @@ use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Spend};
 use bdvr::merge;
+use bdvr::migrate;
 use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
@@ -1264,6 +1265,9 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, tasks: &Door, defer
 }
 
 pub(crate) fn task_cmd(root: &Path, project: &Path, op: TaskOp) -> Result<()> {
+    if let TaskOp::Import { force, dry_run } = op {
+        return task_import(root, project, force, dry_run);
+    }
     let who = tasks::author(project);
     let store = Store::open(root, project, &who)?;
     let forest = Forest::new(store.list()?);
@@ -1306,6 +1310,19 @@ pub(crate) fn task_cmd(root: &Path, project: &Path, op: TaskOp) -> Result<()> {
     } else {
         println!("{}", task::lines(&found, limit));
     }
+    Ok(())
+}
+
+/// Идущая очередь пишет в beads, и перенос рядом с ней потерял бы часть записанного.
+fn task_import(root: &Path, project: &Path, force: bool, dry_run: bool) -> Result<()> {
+    let main = work::main_folder(project);
+    // Проверке без записи нечего заводить: доски может не быть.
+    let has_board = Board::place(root, &main).join("board.db").exists();
+    let board = (has_board || !dry_run).then(|| Board::open(root, &main)).transpose()?;
+    ensure!(!board.as_ref().is_some_and(Board::running), words::IMPORT_QUEUE_RUNS);
+    // Замок держится весь перенос: очередь не начнётся посреди него.
+    let _lock = board.filter(|_| !dry_run).map(|board| board.lock()).transpose()?;
+    println!("{}", words::tasks_moved(&migrate::run(root, &main, force, dry_run)?));
     Ok(())
 }
 

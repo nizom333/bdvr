@@ -173,7 +173,9 @@ pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Re
             }
             Ok(words::TASK_OK.to_owned())
         }
-        TaskOp::Show { .. } | TaskOp::List { .. } | TaskOp::Find { .. } => bail!("это команда чтения"),
+        TaskOp::Import { .. } | TaskOp::Show { .. } | TaskOp::List { .. } | TaskOp::Find { .. } => {
+            bail!("это не запись")
+        }
     }
 }
 

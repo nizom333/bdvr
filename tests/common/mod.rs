@@ -98,7 +98,11 @@ dep|duplicate) [ "$1" = duplicate ] && [ -e "$STAND/broke" ] && { rm "$STAND/bro
   [ "$1" = duplicate ] && sed -i.bak "s/\"$2\",\"status\":\"[a-z]*\"/\"$2\",\"status\":\"closed\"/" "$STAND/tasks.json"
   exit 0;;
 reopen) echo "$*" >> "$STAND/written"; sed -i.bak "s/\"$2\",\"status\":\"closed\"/\"$2\",\"status\":\"open\"/" "$STAND/tasks.json"; exit;;
-config) echo shop; exit;; rename) echo "$*" >> "$STAND/written"; exit;; esac
+rename) echo "$*" >> "$STAND/written"; exit;; esac
+[ "$2" = config ] && { echo shop; exit; }
+# Перенос из beads: выгрузка и два запроса к базе. Второе чтение видит `export.later`, если он есть.
+[ "$2" = export ] && { f="$STAND/export.jsonl"; [ -e "$STAND/exported" ] && [ -e "$STAND/export.later" ] && f="$STAND/export.later"; touch "$STAND/exported"; cat "$f"; exit; }
+[ "$2" = sql ] && { case "$4" in *comments*) cat "$STAND/comments.json";; *) cat "$STAND/ids.json";; esac; exit; }
 # Непустой `asked` — готовые комментарии вместо обычного вопроса.
 [ "$2" = comments ] && { [ -s "$STAND/asked" ] && cat "$STAND/asked" && exit; [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
 [ "$2" = dolt ] && { echo "$*" >> "$STAND/written"; rm "$STAND/down"; exit; }

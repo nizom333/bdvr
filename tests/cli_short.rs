@@ -1362,6 +1362,143 @@ fn own_tasks(s: &Stand) -> Store {
     Store::create(&s.root.join("home/.config/bdvr"), &s.root.join("project"), "shop", "Анна").unwrap()
 }
 
+/// Три задачи beads для переноса: эпик с закрытой задачей и отложенной, у которой есть всё, что переносится.
+fn beads_to_move(s: &Stand) {
+    let made = r#""created_at":"2026-12-01T10:00:00Z","created_by":"Анна","owner":"a@b.c""#;
+    let dep = |id: &str, on: &str, kind: &str| {
+        format!(r#"{{"issue_id":"{id}","depends_on_id":"{on}","type":"{kind}","created_by":"Анна","metadata":"{{}}"}}"#)
+    };
+    let export = [
+        format!(
+            r#"{{"id":"shop-b","title":"Эпик","status":"open","priority":1,"issue_type":"epic",{made},"comment_count":0}}"#
+        ),
+        format!(
+            r#"{{"id":"shop-b.1","title":"Готово","description":"текст","status":"closed","priority":0,"issue_type":"task",{made},"closed_at":"2026-12-02T11:30:00Z","close_reason":"влита","labels":["web","api"],"dependencies":[{}],"mystery":{{"n":[1,null]}},"comment_count":2}}"#,
+            dep("shop-b.1", "shop-b", "parent-child")
+        ),
+        format!(
+            r#"{{"id":"shop-c","title":"Позже","notes":"заметка","status":"hooked","priority":3,"issue_type":"bug",{made},"is_template":true,"dependencies":[{},{},{}],"comment_count":0}}"#,
+            dep("shop-c", "shop-b.1", "blocks"),
+            dep("shop-c", "shop-b", "related"),
+            dep("shop-c", "shop-gone", "discovered-from")
+        ),
+    ];
+    s.file("export.jsonl", &(export.join("\n") + "\n"));
+    let said = |id: u8, author: &str, text: &str, at: &str| {
+        format!(r#"{{"id":{id},"issue_id":"shop-b.1","author":"{author}","text":"{text}","created_at":"{at}"}}"#)
+    };
+    let first = said(1, "Анна", "DECISION: так", "2026-12-01T12:00:00Z");
+    let second = said(2, "Борис", "готово", "2026-12-02T11:00:00Z");
+    s.file("comments.json", &format!("[{first},{second}]"));
+    s.file("ids.json", r#"[{"id":"shop-b"},{"id":"shop-b.1"},{"id":"shop-c"}]"#);
+}
+
+/// Файлы своего хранилища проекта стенда, и недоделанные тоже.
+fn task_files(s: &Stand) -> Vec<String> {
+    let dirs = fs::read_dir(s.root.join("home/.config/bdvr/tasks")).into_iter().flatten();
+    let files = dirs.flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap());
+    let mut all: Vec<String> = files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    all.retain(|name| !name.ends_with("-wal") && !name.ends_with("-shm"));
+    all
+}
+
+#[test]
+fn tasks_move_from_beads_with_everything_they_have() {
+    let s = Stand::new("task_import");
+    beads_to_move(&s);
+    let counted = "задач 3, меток 2, связей 4, комментариев 2; сверка сошлась";
+    let kept = "close_reason, created_by, dependencies.created_by, dependencies.metadata, is_template, mystery, owner";
+
+    let dry = s.run(&["task", "import", "--dry-run"]);
+    let said = text(&dry);
+    assert_eq!(dry.status.code(), Some(0), "{said}");
+    assert!(said.contains(counted) && said.contains(kept) && said.contains("ничего не записано"), "{said}");
+    assert!(task_files(&s).is_empty() && !s.root.join("project/.git/bdvr-project").exists());
+
+    let done = s.run(&["task", "import"]);
+    let said = text(&done);
+    assert_eq!(done.status.code(), Some(0), "{said}");
+    assert!(said.contains(counted) && said.contains(kept), "{said}");
+    assert_eq!(task_files(&s), ["tasks.db"]);
+
+    let store = Store::open(&s.root.join("home/.config/bdvr"), &s.root.join("project"), "Анна").unwrap();
+    let all = store.list().unwrap();
+    assert_eq!(all.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["shop-b", "shop-b.1", "shop-c"]);
+    let (done, later) = (&all[1], &all[2]);
+    assert_eq!((done.title.as_str(), done.description.as_str(), done.priority), ("Готово", "текст", 0));
+    assert_eq!((done.status, done.parent.as_str()), (Status::Closed, "shop-b"));
+    assert_eq!(done.labels, ["api", "web"]);
+    assert_eq!(done.created_at.to_string(), "2026-12-01T10:00:00Z");
+    assert_eq!(done.closed_at.unwrap().to_string(), "2026-12-02T11:30:00Z");
+    assert_eq!((later.status, later.notes.as_str(), later.is_template), (Status::Other, "заметка", true));
+    let links: Vec<_> = later.dependencies.iter().map(|d| (d.kind.as_str(), d.depends_on_id.as_str())).collect();
+    assert_eq!(links, [("blocks", "shop-b.1"), ("related", "shop-b"), ("discovered-from", "shop-gone")]);
+    let said: Vec<_> = store.comments("shop-b.1").unwrap();
+    let said: Vec<_> = said.iter().map(|c| (c.who.as_str(), c.text.as_str(), c.at.to_string())).collect();
+    assert_eq!(said[0], ("Анна", "DECISION: так", "2026-12-01T12:00:00Z".to_owned()));
+    assert_eq!(said[1], ("Борис", "готово", "2026-12-02T11:00:00Z".to_owned()));
+    let db = Connection::open(store.path()).unwrap();
+    let extra: String = db.query_row("SELECT extra FROM issue WHERE id = 'shop-b.1'", [], |r| r.get(0)).unwrap();
+    let extra: serde_json::Value = serde_json::from_str(&extra).unwrap();
+    assert_eq!(extra["mystery"], serde_json::json!({"n": [1, null]}));
+    assert_eq!(extra["close_reason"], "влита");
+    drop(db);
+
+    // Пока в хранилище не работали, повтор заменяет его; после — только с --force.
+    let again = s.run(&["task", "import"]);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again));
+    store.comment("shop-b", "после переноса").unwrap();
+    let refused = s.run(&["task", "import"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(text(&refused).contains("--force"), "{}", text(&refused));
+    assert_eq!(store.comments("shop-b").unwrap().len(), 1);
+    let forced = s.run(&["task", "import", "--force"]);
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced));
+    // Открытое до замены соединение видит новое содержимое.
+    assert!(store.comments("shop-b").unwrap().is_empty() && store.log("shop-b").unwrap().is_empty());
+    assert_eq!(store.comments("shop-b.1").unwrap().len(), 2);
+    assert_eq!(task_files(&s), ["tasks.db"]);
+}
+
+#[test]
+fn a_move_that_does_not_add_up_leaves_no_store() {
+    let s = Stand::new("task_import_differs");
+    beads_to_move(&s);
+    // К сверке в beads задачу переписали и завели ещё одну, а в базе есть та, что не выгружается.
+    let export = fs::read_to_string(s.root.join("export.jsonl")).unwrap();
+    let new = r#"{"id":"shop-d","title":"Новая","status":"open","created_at":"2026-12-03T10:00:00Z"}"#;
+    s.file("export.later", &format!("{}{new}\n", export.replace("Готово", "Переделано")));
+    let done = s.run(&["task", "import"]);
+    let said = text(&done);
+    assert_eq!(done.status.code(), Some(1), "{said}");
+    assert!(said.contains("shop-b.1: title") && said.contains("shop-d: нет в хранилище"), "{said}");
+    assert!(task_files(&s).is_empty(), "{:?}", task_files(&s));
+
+    fs::remove_file(s.root.join("export.later")).unwrap();
+    s.file("ids.json", r#"[{"id":"shop-lost"}]"#);
+    let done = s.run(&["task", "import", "--dry-run"]);
+    let said = text(&done);
+    assert_eq!(done.status.code(), Some(1), "{said}");
+    assert!(said.contains("shop-lost: нет в выгрузке"), "{said}");
+}
+
+#[test]
+fn tasks_do_not_move_while_the_queue_runs() {
+    let s = Stand::new("task_import_running");
+    beads_to_move(&s);
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let lock = board.lock().unwrap();
+    for args in [&["task", "import"][..], &["task", "import", "--dry-run"]] {
+        let done = s.run(args);
+        assert_eq!(done.status.code(), Some(1), "{}", text(&done));
+        assert!(text(&done).contains("идёт очередь"), "{}", text(&done));
+    }
+    assert!(task_files(&s).is_empty());
+    drop(lock);
+    assert_eq!(s.run(&["task", "import"]).status.code(), Some(0));
+}
+
 #[test]
 fn own_tasks_are_shown_with_links_comments_and_log() {
     let s = Stand::new("task_show");

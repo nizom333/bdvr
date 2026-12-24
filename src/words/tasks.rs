@@ -9,6 +9,7 @@ use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
 use crate::list::{self, By, Counts, Line, Mark, Place};
 use crate::merge;
+use crate::migrate::Moved;
 use crate::model::Issue;
 use crate::rate::{self};
 
@@ -1081,4 +1082,37 @@ pub fn task_secret(field: &str, line: usize, kind: Secret) -> String {
         Secret::Random => "случайную строку, похожую на ключ",
     };
     format!("{field}, строка {line}: похоже на {kind}. Ничего не записано: уберите значение из текста")
+}
+
+pub const IMPORT_QUEUE_RUNS: &str = "идёт очередь этого проекта: перенос задач — после неё или после bdvr stop";
+
+/// Отказ заменить хранилище, в котором уже работали.
+pub fn import_changed(path: &Path) -> String {
+    format!(
+        "в хранилище {} уже есть изменения: повторный перенос их сотрёт. Если они не нужны — bdvr task import --force",
+        path.display()
+    )
+}
+
+pub fn import_differs(wrong: &[String]) -> String {
+    format!("сверка не сошлась, хранилище не тронуто. Расхождения ({}):\n{}", wrong.len(), wrong.join("\n"))
+}
+
+pub fn tasks_moved(moved: &Moved) -> String {
+    let head = if moved.path.is_some() {
+        "перенесено"
+    } else {
+        "проверка, ничего не записано"
+    };
+    let mut out = format!(
+        "{head}: задач {}, меток {}, связей {}, комментариев {}; сверка сошлась",
+        moved.tasks, moved.labels, moved.links, moved.comments
+    );
+    if !moved.kept.is_empty() {
+        out.push_str(&format!("\nсохранены как есть, bdvr их не читает: {}", moved.kept.join(", ")));
+    }
+    if let Some(path) = &moved.path {
+        out.push_str(&format!("\nхранилище: {}", path.display()));
+    }
+    out
 }

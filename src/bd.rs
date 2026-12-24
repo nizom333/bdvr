@@ -24,6 +24,25 @@ pub fn list(project: &Path) -> Result<Vec<Issue>> {
     serde_json::from_str(&out).context("bd list: непонятный ответ")
 }
 
+/// Все поля всех задач, по строке JSON на задачу: со связями и метками, без комментариев.
+pub fn export(project: &Path) -> Result<String> {
+    bd(project, &["--readonly", "export", "--all"])
+}
+
+/// Строки запроса к базе: комментарии всех задач разом, а не по запуску на задачу.
+pub fn select(project: &Path, query: &str) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+    let out = bd(project, &["--readonly", "sql", "--json", query])?;
+    let rows: Option<Vec<_>> = serde_json::from_str(&out).context("bd sql: непонятный ответ")?;
+    Ok(rows.unwrap_or_default())
+}
+
+/// Начало ID задач проекта.
+pub fn prefix(project: &Path) -> Result<String> {
+    let prefix = bd(project, &["--readonly", "config", "get", "issue_prefix"])?.trim().to_owned();
+    ensure!(!prefix.is_empty(), "у проекта нет issue_prefix: bd config set issue_prefix <имя>");
+    Ok(prefix)
+}
+
 /// Последний вопрос задачи, если на него ещё не ответили.
 pub fn question(project: &Path, issue: &str) -> Result<Option<String>> {
     Ok(unanswered(comments(project, issue)?.iter().map(String::as_str)))
@@ -161,10 +180,7 @@ pub fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -
     let to = match name {
         Some(name) => {
             good_name(name)?;
-            let prefix = bd(project, &["config", "get", "issue_prefix"])?;
-            let prefix = prefix.trim();
-            ensure!(!prefix.is_empty(), "у проекта нет issue_prefix: bd config set issue_prefix <имя>");
-            let to = format!("{prefix}-{name}");
+            let to = format!("{}-{name}", prefix(project)?);
             ensure!(bd(project, &["--readonly", "show", &to, "--json"]).is_err(), "ID {to} уже занят");
             Some(to)
         }

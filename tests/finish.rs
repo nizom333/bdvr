@@ -72,10 +72,12 @@ struct Project {
     looked: RefCell<Vec<Place>>,
     /// Что сделать посреди сверки настроек git и на какой по счёту.
     midway: RefCell<Option<Midway>>,
-    /// Что сделать, как только очередь скажет строку с таким началом; один раз.
+    /// Что сделать, как только очередь скажет строку с таким началом или возьмётся за «запись о слиянии»; один раз.
     when: RefCell<Option<When>>,
     /// Что записано влитым: ветка и диапазон.
     landed: RefCell<Vec<(String, (String, String))>>,
+    /// Коммиты, о которых записано, что полный прогон они прошли.
+    fit: RefCell<Vec<String>>,
 }
 
 impl Outside for Project {
@@ -84,10 +86,7 @@ impl Outside for Project {
     }
     fn say(&self, text: &str) {
         self.said.borrow_mut().push(text.to_owned());
-        let due = self.when.borrow_mut().take_if(|(start, _)| text.starts_with(*start));
-        if let Some((_, act)) = due {
-            act();
-        }
+        self.reached(text);
     }
     fn close(&self, issue: &str) -> Result<()> {
         if self.bd_fails {
@@ -157,7 +156,11 @@ impl Outside for Project {
         }
     }
     fn landed(&self, base: &str, range: (String, String)) {
+        self.reached("запись о слиянии");
         self.landed.borrow_mut().push((base.to_owned(), range));
+    }
+    fn fit(&self, commit: &str) {
+        self.fit.borrow_mut().push(commit.to_owned());
     }
     fn forwarded(&self, range: (String, String)) {
         self.ranges.borrow_mut().push(range);
@@ -228,6 +231,7 @@ impl Project {
             midway: RefCell::default(),
             when: RefCell::default(),
             landed: RefCell::default(),
+            fit: RefCell::default(),
         };
         fs::create_dir_all(p.main()).unwrap();
         git(&p.main(), &["init", "-q", "-b", "main"]);
@@ -249,6 +253,13 @@ impl Project {
 
     fn work(&self) -> Work {
         Work { project: self.main(), into: "rel".into(), base: None, agreed: None, build: vec![] }
+    }
+
+    fn reached(&self, step: &str) {
+        let due = self.when.borrow_mut().take_if(|(start, _)| step.starts_with(*start));
+        if let Some((_, act)) = due {
+            act();
+        }
     }
 
     fn commit(&self, at: &Path, files: &[(&str, &str)]) {
@@ -350,6 +361,25 @@ fn finished_work_is_merged_closed_and_cleaned_up() {
     assert_eq!(*p.closed.borrow(), ["t-1"]);
     assert!(!at.exists() && git(&p.main(), &["branch", "--list", "t-1"]).is_empty(), "за задачей убрано");
     assert_eq!(fs::read_to_string(p.main().join("a.txt")).unwrap(), "1\n", "папка человека не тронута");
+}
+
+/// Без записи о слиянии `bdvr revert` не знал бы, что убирать, а человек, который смотрит готовое сам, не узнал бы об этой
+/// работе.
+#[test]
+fn a_landing_cut_before_its_record_is_recorded_by_the_repeat() {
+    let mut p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    let range = (p.here("rel"), p.here("t-1"));
+    // Сделать это успела очередь, которую тут же убили.
+    git(&p.main(), &["update-ref", "-m", "bdvr", "refs/heads/rel", "t-1"]);
+    p.bd_fails = true;
+    for _ in 0..2 {
+        assert!(p.finish().is_err());
+        assert_eq!(p.ranges.borrow().as_slice(), std::slice::from_ref(&range), "записано, и только один раз");
+    }
+    p.bd_fails = false;
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.ranges.borrow().len(), 1);
 }
 
 #[test]
@@ -4059,14 +4089,19 @@ fn a_landed_task_goes_to_the_server_in_the_shared_branch() {
     assert_eq!(p.there("rel"), Some(p.here("rel")));
     assert_eq!(p.there("t-1"), None, "ветке задачи на сервере делать нечего");
 
-    // Её продолжил кто-то другой: задача закрыта, а чужое на месте.
+    // Её продолжил кто-то другой: задача закрыта, а чужое на месте. Забирает его только конец спецификации, а ветка
+    // группы, которую никуда не вливают, остаётся человеку.
     p.others("rel", "c.txt", "чужое\n");
     let theirs = p.there("rel");
-    p.task(&[("a.txt", "3\n")]);
-    let job = Finish { send: true, ..p.job(&[], Gate::default()) };
-    assert_eq!(job.run(None, &p), Ok(()));
-    assert_eq!(p.there("rel"), theirs);
-    assert!(p.told_of("заберу их, когда задачи кончатся"), "{:?}", p.said);
+    for (base, line) in [(Some("develop"), "заберу их, когда задачи кончатся"), (None, "Слейте их и отправьте сами")]
+    {
+        p.task(&[("a.txt", &format!("{base:?}\n"))]);
+        let work = Work { base: base.map(str::to_owned), ..p.work() };
+        let job = Finish { send: true, work: Some(work), ..p.job(&[], Gate::default()) };
+        assert_eq!(job.run(None, &p), Ok(()));
+        assert_eq!(p.there("rel"), theirs);
+        assert!(p.told_of(line), "{base:?}: {:?}", p.said);
+    }
 }
 
 #[test]
@@ -4132,24 +4167,29 @@ fn what_the_person_took_out_does_not_come_back_from_the_server() {
 
 #[test]
 fn a_branch_rewritten_on_the_server_is_a_question_to_the_person() {
-    let p = Project::online();
-    p.shared(&[("secret.txt", "лишнее\n")]);
-    let ending = p.flowing(Land::Pr, Push::All);
-    p.handed(&ending);
-    git(&p.other(), &["fetch", "-q"]);
-    git(&p.other(), &["push", "-q", "--force", "origin", "origin/rel~1:refs/heads/rel"]);
-    let theirs = p.there("rel");
-    let e = ending.run(&p).unwrap_err().to_string();
-    assert!(e.contains("переписали") && e.contains("git reset --hard origin/rel"), "{e}");
-    assert_eq!(p.there("rel"), theirs, "убранное не вернулось и на сервер");
+    // Человек оставляет одну из двух командами из совета, как они написаны.
+    for (advice, stays) in [
+        ("git fetch origin && git push --force-with-lease origin rel", true),
+        ("git fetch origin && git switch rel && git reset --hard origin/rel", false),
+    ] {
+        let p = Project::online();
+        p.shared(&[("secret.txt", "лишнее\n")]);
+        let ending = p.flowing(Land::Pr, Push::All);
+        p.handed(&ending);
+        git(&p.other(), &["fetch", "-q"]);
+        git(&p.other(), &["push", "-q", "--force", "origin", "origin/rel~1:refs/heads/rel"]);
+        let theirs = p.there("rel");
+        let e = ending.run(&p).unwrap_err().to_string();
+        assert!(e.contains("переписали") && e.contains(advice), "{e}");
+        assert_eq!(p.there("rel"), theirs, "убранное не вернулось и на сервер");
 
-    // Человек оставил ту, что на сервере, командами из совета.
-    git(&p.main(), &["switch", "-q", "rel"]);
-    git(&p.main(), &["reset", "-q", "--hard", "origin/rel"]);
-    git(&p.main(), &["switch", "-q", "main"]);
-    let what = p.handed(&ending);
-    assert!(what.contains("из rel в develop"), "{what}");
-    assert!(!p.files("rel").contains("secret.txt"));
+        let done = Command::new("sh").current_dir(p.main()).args(["-c", advice]).output().unwrap();
+        assert!(done.status.success(), "{advice}: {}", String::from_utf8_lossy(&done.stderr));
+        let what = p.handed(&ending);
+        assert!(what.contains("из rel в develop"), "{what}");
+        assert_eq!(p.files("rel").contains("secret.txt"), stays);
+        assert_eq!(p.there("rel"), Some(p.here("rel")));
+    }
 }
 
 #[test]
@@ -4290,6 +4330,25 @@ fn work_the_person_landed_himself_is_finished() {
     }
 }
 
+/// Очередь стояла на другом вопросе, и готовое человеку не отдавали: сама она слышала бы от git только «Needed a single
+/// revision».
+#[test]
+fn work_the_person_landed_while_the_queue_stood_is_finished() {
+    let p = Project::online();
+    let ending = Ending { merged: vec![p.here("rel")], ..p.flowing(Land::Auto, Push::None) };
+    let at = p.here("rel");
+    git(&p.main(), &["branch", "-D", "rel"]);
+    let e = ending.run(&p).unwrap_err().to_string();
+    assert!(e.contains(&format!("git branch rel {at}")) && e.contains("bdvr stop"), "{e}");
+
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    git(&p.main(), &["merge", "-q", "--no-ff", "-m", "сам", &at]);
+    let landed = p.here("develop");
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{:?}", p.said);
+    assert_eq!(p.here("develop"), landed, "второй раз не вливается");
+    assert_eq!(p.runs(), 1, "слитое руками проверено");
+}
+
 /// Удалить ветку вместо «не надо» может и человек: вернуть её или закрыть работу решает он.
 #[test]
 fn a_deleted_branch_with_unlanded_work_is_a_question_to_the_person() {
@@ -4335,6 +4394,29 @@ fn work_that_only_the_server_got_before_the_break_is_recorded_later() {
 }
 
 #[test]
+fn a_landing_is_recorded_once_whatever_cut_it() {
+    for land in [Land::Auto, Land::Ask] {
+        let p = Project::online();
+        let from = p.here("develop");
+        let ending = p.flowing(land, Push::None);
+        if land == Land::Ask {
+            p.handed(&ending);
+        }
+        *p.when.borrow_mut() = Some(("запись о слиянии", Box::new(|| panic!("обрыв"))));
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ending.run(&p)));
+        assert!(cut.is_err() && p.here("develop") != from && p.landed.borrow().is_empty(), "{land:?}");
+        assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+        let once = [("develop".to_owned(), (from, p.here("develop")))];
+        assert_eq!(*p.landed.borrow(), once, "{land:?}");
+        // Дальше очередь могла остановиться на чём-то ещё, а в develop за это время вошло другое.
+        git(&p.main(), &["checkout", "-q", "develop"]);
+        p.commit(&p.main(), &[("c.txt", "другая работа\n")]);
+        assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+        assert_eq!(*p.landed.borrow(), once, "{land:?}");
+    }
+}
+
+#[test]
 fn a_request_is_sent_and_the_server_lands_it() {
     let p = Project::online();
     p.others("develop", "c.txt", "чужое\n");
@@ -4373,6 +4455,36 @@ fn a_request_accepted_with_the_branch_deleted_everywhere_is_finished() {
     assert!(!p.work().has("rel").unwrap());
 }
 
+/// Влитое только здесь сервер ещё не принимал: удали очередь ветку, этой работы там не осталось бы.
+#[test]
+fn a_request_the_person_landed_only_here_leaves_its_branch_on_the_server() {
+    let p = Project::online();
+    let ending = p.flowing(Land::Pr, Push::All);
+    p.handed(&ending);
+    let sent = p.there("rel");
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    git(&p.main(), &["merge", "-q", "--no-ff", "-m", "сам", "rel"]);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{:?}", p.said);
+    assert_eq!(p.there("rel"), sent, "{:?}", p.said);
+    assert!(p.told_of("git push origin develop") && p.told_of("git push origin --delete rel"), "{:?}", p.said);
+    assert!(!p.told_of("сервер принял готовое"), "{:?}", p.said);
+}
+
+#[test]
+fn a_request_accepted_while_develop_went_its_own_way_is_named_as_accepted() {
+    let p = Project::online();
+    let ending = p.flowing(Land::Pr, Push::All);
+    p.handed(&ending);
+    p.taken_in(None);
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("own.txt", "своё\n")]);
+    let e = ending.run(&p).unwrap_err().to_string();
+    assert!(e.contains("pull request принят") && e.contains("git pull --no-rebase origin develop"), "{e}");
+    git(&p.main(), &["pull", "-q", "--no-rebase", "origin", "develop"]);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "совет помог: {:?}", p.said);
+    assert_eq!(p.there("rel"), None);
+}
+
 /// Эпик закрылся бы, а вместе с веткой пропало бы и то, чего сервер не принимал.
 #[test]
 fn work_added_after_the_request_was_accepted_is_not_lost() {
@@ -4396,6 +4508,24 @@ fn work_added_after_the_request_was_accepted_is_not_lost() {
     assert_eq!(p.there("rel"), None);
 }
 
+/// Влить его мог сервер, а выпуску нужен проверенный: записанное влитым повторного прогона не отменяет.
+#[test]
+fn what_the_server_accepted_is_fit_only_after_the_run() {
+    let p = Project::online();
+    p.shared(&[(".bdv/final", "grep -q 1 a.txt\n")]);
+    let ending = p.flowing(Land::Pr, Push::All);
+    p.handed(&ending);
+    p.taken_in(Some(("a.txt", "сломано при приёме\n")));
+    assert_eq!(ending.run(&p).unwrap(), Whole::Failed { code: 1 }, "{:?}", p.said);
+    let accepted = p.here("develop");
+    assert_eq!(p.landed.borrow().last().unwrap().1.1, accepted);
+    assert!(!p.fit.borrow().contains(&accepted), "прогона он не прошёл");
+
+    p.others("develop", "a.txt", "1\n");
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{:?}", p.said);
+    assert!(p.fit.borrow().contains(&p.here("develop")));
+}
+
 /// Принятое с правками по коду выглядит конфликтом, а спросить о приёме у этого сервера нечем.
 #[test]
 fn what_does_not_merge_after_a_request_is_asked_about_once() {
@@ -4407,6 +4537,42 @@ fn what_does_not_merge_after_a_request_is_asked_about_once() {
     assert!(what.contains("приняли с правками") && what.contains("b.txt"), "{what}");
     let Whole::Conflict { files, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
     assert!(files.contains("b.txt"), "человек продолжил — разбирает агент: {files}");
+}
+
+/// Приняли с правками, а в ветке уже есть и новое: совет удалить её стёр бы то, чего на сервере нет.
+#[test]
+fn the_advice_about_a_request_accepted_with_changes_works_and_loses_nothing() {
+    for gone in [false, true] {
+        for more in [false, true] {
+            let p = Project::online();
+            let ending = p.flowing(Land::Pr, Push::All);
+            p.handed(&ending);
+            p.taken_in(Some(("b.txt", "поправлено при приёме\n")));
+            if gone {
+                git(&p.other(), &["push", "-q", "origin", ":rel"]);
+            }
+            if more {
+                p.shared(&[("own.txt", "своё\n")]);
+            }
+            let what = p.handed(&ending);
+            assert!(!what.contains("branch -D"), "{what}");
+            if !more {
+                assert!(what.contains("git branch -f rel develop"), "{what}");
+                git(&p.main(), &["branch", "-f", "rel", "develop"]);
+                assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{gone}: {:?}", p.said);
+                continue;
+            }
+            assert!(what.contains("git switch rel && git merge develop"), "{what}");
+            git(&p.main(), &["switch", "-q", "rel"]);
+            assert!(
+                !Command::new("git").current_dir(p.main()).args(["merge", "-q", "develop"]).status().unwrap().success()
+            );
+            p.commit(&p.main(), &[("b.txt", "поправлено при приёме\n")]);
+            let what = p.handed(&ending);
+            assert!(what.contains("из rel в develop"), "остальное отдаётся вторым запросом: {what}");
+            assert!(p.there("rel") == Some(p.here("rel")) && p.files("rel").contains("own.txt"));
+        }
+    }
 }
 
 /// Сервер называет адрес только вместе с новой веткой, а нужен он при каждом напоминании.
@@ -4502,6 +4668,23 @@ fn an_urgent_fix_that_does_not_merge_into_develop_is_not_forgotten() {
     p.commit(&p.main(), &[(".bdv/final", &whole)]);
     assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "человек слил сам");
     assert_eq!(git(&p.main(), &["show", "develop:b.txt"]), "и то и другое");
+    assert_eq!(p.landed.borrow().len(), 1, "три запуска, а влито один раз: {:?}", p.landed);
+}
+
+/// Слитое руками проверяют перед отправкой, а прогон выполняет код проекта: сервер он мог подменить.
+#[test]
+fn git_settings_changed_by_the_second_run_stop_the_sending() {
+    let p = Project::online();
+    let mut ending = Ending { also: Some("develop".into()), ..p.flowing(Land::Auto, Push::All) };
+    ending.work.base = Some("main".into());
+    ending.work.agreed = Some(bdvr::work::git_prints(&p.main()).unwrap().into());
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    git(&p.main(), &["merge", "-q", "--ff-only", "rel"]);
+    p.commit(&p.main(), &[(".bdv/final", "git config remote.origin.pushurl ../evil\n")]);
+    let before = p.there("develop");
+    let Whole::Half { why, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+    assert!(why.contains("remote.origin.pushurl"), "{why}");
+    assert!(p.there("develop") == before && !p.told_of("не отправлена"), "и попытки не было: {:?}", p.said);
 }
 
 /// Исправление уже выпущено: молча назвать только причину значило бы скрыть это.
@@ -4514,9 +4697,12 @@ fn whatever_stops_the_second_landing_the_first_one_is_named() {
     git(&p.main(), &["checkout", "-q", "main"]);
     let mut ending = Ending { also: Some("develop".into()), ..p.flowing(Land::Auto, Push::Base) };
     ending.work.base = Some("main".into());
-    let Whole::Half { from, why, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
-    assert!(from == "main" && why.contains("разошлись"), "{why}");
+    for _ in 0..2 {
+        let Whole::Half { from, why, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+        assert!(from == "main" && why.contains("разошлись"), "{why}");
+    }
     assert_eq!(p.there("main"), Some(p.here("main")));
+    assert_eq!(p.landed.borrow().len(), 1, "влито один раз: {:?}", p.landed);
 }
 
 #[test]
@@ -4545,12 +4731,13 @@ fn a_personal_file_changed_after_the_first_landing_stops_the_second_one() {
 impl Project {
     fn release(&self, version: &str, fix: bool, push: Push) -> Result<Released> {
         let flow = Flow { land: Land::Ask, push, release: Some("main".into()), base: Some("develop".into()) };
-        let work = Work { into: "develop".into(), base: Some("main".into()), ..self.work() };
+        let agreed = Some(bdvr::work::git_prints(&self.main()).unwrap().into());
+        let work = Work { into: "develop".into(), base: Some("main".into()), agreed, ..self.work() };
         let bare = Ending::bare("release".into(), work, flow, 120, self.dir.path().join("release"));
         let done = |before: Option<&str>, _: &str| {
             vec![format!("- после {}", if before.is_some() { "тега" } else { "начала" })]
         };
-        let checked = |commit: &str| self.landed.borrow().iter().any(|(base, (_, to))| base == "main" && to == commit);
+        let checked = |commit: &str| self.fit.borrow().iter().any(|one| one == commit);
         release::run(&bare, ("develop", "main"), version, fix, &checked, &done, self)
     }
 }
@@ -4594,7 +4781,8 @@ fn a_release_that_fails_its_run_changes_nothing() {
     git(&p.main(), &["checkout", "-q", "rel"]);
     let was = p.here("main");
     let Released::Not(why) = p.release("1.0.0", false, Push::All).unwrap() else { panic!("выпущено") };
-    assert!(why.contains("код 1"), "{why}");
+    assert!(why.contains("код 1") && why.contains("Поправьте в develop"), "{why}");
+    assert!(!why.contains("git switch main"), "непроверенное в ветку выпусков не зовут: {why}");
     assert_eq!((p.here("main"), p.there("main")), (was.clone(), Some(was)));
     assert_eq!(git(&p.main(), &["tag"]), "");
 }
@@ -4616,6 +4804,40 @@ fn a_release_the_server_did_not_take_is_finished_by_the_same_command() {
     assert_eq!(p.release("1.0.0", false, Push::All).unwrap(), Released::Done { tag: "v1.0.0".into(), commit });
     assert_eq!((p.there("main"), tags()), (Some(p.here("main")), "v1.0.0".into()));
     assert_eq!(p.runs(), runs, "осталась только отправка");
+}
+
+/// Повтор команды только отправляет, а такой тег никто не проверял.
+#[test]
+fn a_tag_put_by_hand_is_not_sent_as_a_release() {
+    let p = Project::online();
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("c.txt", "не проверено\n")]);
+    git(&p.main(), &["tag", "v1.0.0"]);
+    let refused = |why: &str| {
+        let was = p.there("main");
+        let e = p.release("1.0.0", false, Push::All).unwrap_err().to_string();
+        assert!(e.contains(why) && e.contains("git tag -d v1.0.0"), "{e}");
+        assert_eq!((p.there("main"), git(&p.dir.path().join("server"), &["tag"])), (was, String::new()));
+    };
+    refused("в main этого коммита нет");
+    git(&p.main(), &["branch", "-f", "main", "develop"]);
+    refused("полного прогона этого коммита bdvr не помнит");
+    // Проверен, но в ветке выпусков его нет: отправка сдвинула бы её на сервере мимо здешней.
+    p.fit.borrow_mut().push(p.here("develop"));
+    git(&p.main(), &["branch", "-f", "main", "main~1"]);
+    refused("в main этого коммита нет");
+}
+
+/// Прогон выполняет код проекта: сменив адрес сервера, он отправил бы ветку и тег куда угодно.
+#[test]
+fn git_settings_changed_by_the_run_stop_the_release() {
+    let p = Project::online();
+    git(&p.main(), &["checkout", "-q", "main"]);
+    p.commit(&p.main(), &[(".bdv/final", "git config remote.origin.pushurl ../evil\n")]);
+    git(&p.main(), &["branch", "-f", "develop", "main"]);
+    let Released::Not(why) = p.release("1.0.0", true, Push::All).unwrap() else { panic!("выпущено") };
+    assert!(why.contains("remote.origin.pushurl"), "{why}");
+    assert_eq!(git(&p.main(), &["tag"]), "");
 }
 
 #[test]

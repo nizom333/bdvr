@@ -49,6 +49,9 @@ const PROJECTS: &str = "projects";
 /// Начало записи о нестабильной проверке; дальше — время в наносекундах, поэтому они идут по порядку.
 const FLAKY: &str = "flaky ";
 
+/// Начало записи о коммите, который прошёл полный прогон; дальше — он сам.
+const FIT: &str = "fit ";
+
 /// Начало имени ревью: в id сессий Claude Code пробелов нет.
 const REVIEW: &str = "review ";
 /// Начало записи о папке аккаунта, на котором запущена сессия; дальше — её id.
@@ -577,6 +580,16 @@ impl Board {
     pub fn forget_proofs(&self) -> Result<()> {
         self.db.execute("DELETE FROM note WHERE key LIKE 'proof %'", [])?;
         Ok(())
+    }
+
+    /// Этот коммит прошёл полный прогон. В отличие от `prove` помнится и после очереди: тег выпуска встаёт на то, что она
+    /// проверила, когда вливала.
+    pub fn fit(&self, commit: &str) -> Result<()> {
+        self.put(&format!("{FIT}{commit}"), &Timestamp::now())
+    }
+
+    pub fn is_fit(&self, commit: &str) -> Result<bool> {
+        Ok(self.note::<Timestamp>(&format!("{FIT}{commit}"))?.is_some())
     }
 
     /// Каждая — своей записью: `bdvr flaky --clear` в другом процессе не затрёт новую.

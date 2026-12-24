@@ -125,8 +125,8 @@ pub(crate) fn release(
     let agreed = Work { agreed: Some(Arc::new(now)), ..work.clone() };
     let minutes = Checks::of(&files).final_minutes;
     let bare = Ending::bare("release".into(), agreed, flow.clone(), minutes, board.checks("release"));
-    let checked = |commit: &str| digest::landed_at(&board, &to, commit).unwrap_or(false);
-    let console = Console { project, passed: RefCell::default() };
+    let checked = |commit: &str| board.is_fit(commit).unwrap_or(false);
+    let console = Console { project, board: &board, passed: RefCell::default() };
     match release::run(&bare, (&from, &to), version, fix, &checked, &done, &console)? {
         Released::Done { tag, commit } => {
             let said = words::released(&tag, &to, &commit);
@@ -148,6 +148,7 @@ pub(crate) fn release(
 /// Проверка, которую ведёт сам человек в терминале: ни задач, ни ревью у неё нет.
 struct Console<'a> {
     project: &'a Path,
+    board: &'a Board,
     /// Что прошло в этом выпуске: оба его шага часто кончаются одним и тем же кодом.
     passed: RefCell<Vec<Proof>>,
 }
@@ -174,6 +175,11 @@ impl Outside for Console<'_> {
     fn prove(&self, proof: &Proof, passed: bool) {
         if passed {
             self.passed.borrow_mut().push(proof.clone());
+        }
+    }
+    fn fit(&self, commit: &str) {
+        if let Err(e) = self.board.fit(commit) {
+            self.say(&words::fit_unsaved(&format!("{e:#}")));
         }
     }
     fn flaky(&self, _: &str) {}

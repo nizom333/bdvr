@@ -195,6 +195,39 @@ fn what_was_taken_out_on_the_server_is_not_sent_again() {
 }
 
 /// Успевший раньше узнаётся, даже если сдвинул ветку уже посреди отправки: сервер отвечает на это не «отстали», а сбоем.
+/// Убранное из ветки до приёма не предлагают второй раз, а отправленное после приёма не считают принятым: ошибись очередь
+/// в первом — вернулось бы лишнее, во втором — пропала бы работа.
+#[test]
+fn what_the_server_weighed_is_told_from_what_came_after() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    let first = s.commit(&s.shop(), "b.txt", "1\n");
+    let sent = s.commit(&s.shop(), "b.txt", "2\n");
+    let more = s.commit(&s.shop(), "c.txt", "дописано на сервере\n");
+    let anew = git(&s.shop(), &["commit-tree", "HEAD^{tree}", "-p", "develop", "-m", "переписано"]);
+    remote.share(&sent, "rel").unwrap();
+    let elsewhere = "f".repeat(40);
+    let cases: [(&str, &str, Option<&String>, &[&String]); 9] = [
+        ("как отдали", &sent, Some(&sent), &[&sent]),
+        ("ещё и дописанное", &more, None, &[&more]),
+        ("переписали", &anew, Some(&anew), &[&sent, &anew]),
+        ("переписали и удалили ветку", &anew, None, &[&sent, &anew]),
+        ("убрали конец", &first, Some(&first), &[&sent, &first]),
+        ("конец отправлен после приёма", &first, Some(&sent), &[&first]),
+        ("убрали конец или нет, не видно", &first, None, &[&first]),
+        ("принятого здесь нет", &elsewhere, None, &[&sent]),
+        ("принятого здесь нет, а отправлено уже новое", &elsewhere, Some(&sent), &[]),
+    ];
+    for (what, head, there, weighed) in cases {
+        let said = remote.weighed("rel", &sent, head, there).unwrap();
+        assert_eq!(said.iter().collect::<Vec<_>>(), weighed, "{what}");
+    }
+    // Память о ветке стёрли вместе с ней.
+    remote.forget("rel").unwrap();
+    assert_eq!(remote.weighed("rel", &sent, &elsewhere, None).unwrap(), [sent]);
+}
+
 #[test]
 fn a_branch_moved_in_the_middle_of_a_push_is_behind() {
     let s = Stand::new();

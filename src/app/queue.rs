@@ -84,6 +84,31 @@ pub(crate) fn forwarded_note(into: &str) -> String {
     format!("forwarded {into}")
 }
 
+/// Записывает, что очередь влила это в общую ветку: по этому задачу откатывают и узнают, новая ли это работа. Отдаёт, что
+/// записать не вышло.
+fn record_landing(board: &Board, into: &str, issue: Option<&str>, range: Range) -> Vec<String> {
+    let mut left = Vec::new();
+    if let Some(issue) = issue {
+        let key = revert::note(issue);
+        let spans = board.note::<Vec<Span>>(&key).map(Option::unwrap_or_default);
+        let saved = spans.and_then(|mut spans| {
+            spans.push(Span { from: range.0.clone(), to: range.1.clone(), undone: None });
+            board.put(&key, &spans)
+        });
+        if let Err(e) = saved {
+            left.push(format!("границы её работы не записаны, bdvr revert её не откатит: {e:#}"));
+        }
+    }
+    let key = forwarded_note(into);
+    let mut ranges: Vec<Range> = board.note(&key).ok().flatten().unwrap_or_default();
+    ranges.push(range);
+    // Не записалось — очередь лишний раз спросит о хуках из этого слияния.
+    if let Err(e) = board.put(&key, &ranges) {
+        left.push(format!("влитое не записано: {e:#}"));
+    }
+    left
+}
+
 /// Запись доски: сколько раз подряд целое не прошло прогон или не слилось.
 pub(crate) fn whole_note(epic: &str) -> String {
     format!("whole {epic}")
@@ -160,7 +185,7 @@ impl Asked {
         (how.model, how.advisor, how.branch) = (self.model, self.advisor, self.branch);
         (how.no_review, how.no_branch) = (self.no_review, self.no_branch);
         how.account = Some(account);
-        how.open = Work::at(project).open()?;
+        how.open = Work::at(project).place()?;
         Ok((how, budget, shown, read))
     }
 }
@@ -681,6 +706,13 @@ impl Outside for Hands {
         let _ = board.prove(&self.epic, proof, &self.name, passed);
     }
 
+    fn fit(&self, commit: &str) {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = board.fit(commit) {
+            self.say(&words::fit_unsaved(&format!("{e:#}")));
+        }
+    }
+
     fn flaky(&self, tail: &str) {
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
         let one = Flaky { at: Timestamp::now(), issue: self.name.clone(), tail: tail.to_owned() };
@@ -735,24 +767,8 @@ impl Outside for Hands {
     }
 
     fn forwarded(&self, range: Range) {
-        let mut ranges = self.ranges();
-        ranges.push(range.clone());
         let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(issue) = &self.issue {
-            let key = revert::note(issue);
-            let spans = board.note::<Vec<Span>>(&key).map(Option::unwrap_or_default);
-            let saved = spans.and_then(|mut spans| {
-                spans.push(Span { from: range.0, to: range.1, undone: None });
-                board.put(&key, &spans)
-            });
-            if let Err(e) = saved {
-                self.say(&format!("границы её работы не записаны, bdvr revert её не откатит: {e:#}"));
-            }
-        }
-        // Не записалось — очередь лишний раз спросит о хуках из этого слияния.
-        if let Err(e) = board.put(&forwarded_note(&self.into), &ranges) {
-            self.say(&format!("влитое не записано: {e:#}"));
-        }
+        record_landing(&board, &self.into, self.issue.as_deref(), range).iter().for_each(|text| self.say(text));
     }
 
     fn landed(&self, base: &str, range: Range) {
@@ -1252,6 +1268,9 @@ impl Real {
                 }
             }
             self.say(Some(id), "уже влита: закрываю");
+            if let Err(e) = self.recorded(&work, id) {
+                self.say(Some(id), &format!("границы её работы не записаны, bdvr revert её не откатит: {e:#}"));
+            }
             if let Err(e) = close_task(&self.tasks, id) {
                 self.say(Some(id), &format!("{e:#}"));
                 continue;
@@ -1263,6 +1282,19 @@ impl Real {
             if !held.into_iter().any(|(issue, session)| issue == id && session.is_some()) {
                 self.done(id, None)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Дописывает слияние задачи, если очередь убили раньше, чем она его записала.
+    fn recorded(&mut self, work: &Work, issue: &str) -> Result<()> {
+        let tip = work.commit(&rules::task_branch(issue))?;
+        let spans: Vec<Span> = self.board.note(&revert::note(issue))?.unwrap_or_default();
+        if !spans.iter().any(|span| span.to == tip)
+            && let Some(range) = work.moved_to(&tip)?
+        {
+            let left = record_landing(&self.board, &work.into, Some(issue), range);
+            left.iter().for_each(|text| self.say(Some(issue), text));
         }
         Ok(())
     }

@@ -86,7 +86,8 @@ pub struct How {
     /// `git.*`.
     #[serde(default)]
     pub flow: Flow,
-    /// Ветка, открытая в папке проекта при запуске: из неё прочитан файл проекта.
+    /// Что было открыто в папке проекта при запуске (`Work::place`): оттуда прочитан файл проекта. `None` — записала
+    /// прежняя версия или это не репозиторий.
     #[serde(default)]
     pub open: Option<String>,
     #[serde(default)]
@@ -373,15 +374,20 @@ impl How {
         said
     }
 
-    /// `git.*` при `resume`; `open` — какая ветка открыта в папке проекта сейчас. Файл проекта читают из неё, и чужая
-    /// ветка молча сменила бы порядок: например, убрала бы остановку перед слиянием.
+    /// `git.*` при `resume`; `open` — что открыто в папке проекта сейчас. Файл проекта читают оттуда, и чужая ветка молча
+    /// сменила бы порядок: например, убрала бы остановку перед слиянием. Неизвестно, с чего начали, — тоже чужая.
     pub fn reflow(&mut self, files: &[Layer], open: Option<&str>) -> Vec<String> {
         let now = Flow::of(files);
         if now == self.flow {
             return Vec::new();
         }
-        if let Some(was) = self.open.as_deref().filter(|was| open != Some(was)) {
-            return vec![words::flow_kept(open, was)];
+        if self.open.as_deref() != open {
+            return vec![words::flow_kept(open, self.open.as_deref())];
+        }
+        // Основную ветку очередь помнит с начала, а порядок без неё был бы другим: из `trunk` в `git-flow` готовое пошло бы
+        // прямо в ветку выпусков, как срочное исправление.
+        if self.flow.main() != now.main() {
+            return vec![words::flow_rebased(self.flow.main(), now.main())];
         }
         let was = std::mem::replace(&mut self.flow, now.clone());
         let text = |word: &str| Value::Text(word.to_owned().into());
@@ -416,7 +422,7 @@ pub type Reloaded = (Option<(How, Vec<String>)>, Vec<String>);
 pub fn reload(board: &Board, home: &Path, project: &Path, parallel: Option<u8>) -> Result<Reloaded> {
     let (files, skipped, read) = config::applied(home, project);
     keep_loaded(board, &read, false)?;
-    let open = Work::at(project).open()?;
+    let open = Work::at(project).place()?;
     Ok((revise(board, parallel, &files, open.as_deref())?, skipped))
 }
 

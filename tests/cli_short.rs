@@ -1505,6 +1505,37 @@ fn release_checks_develop_moves_the_main_branch_and_puts_a_tag() {
     }
 }
 
+/// Сервер завели после выпуска. Проверенное узнают по записи прошлого запуска, а чужой тег сам не уходит.
+#[test]
+fn an_earlier_release_is_only_sent_and_a_strange_tag_is_not() {
+    let s = Stand::new("release_later");
+    let main = s.git(&["branch", "--show-current"]).trim().to_owned();
+    s.file("project/.bdv/final", "echo x >> \"$STAND/finals\"\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    assert!(s.run(&["flow", "git-flow"]).status.success());
+    assert!(s.run(&["release", "0.1.0"]).status.success());
+    s.git(&["tag", "v0.2.0"]);
+    s.git(&["init", "-q", "--bare", "../server"]);
+    s.git(&["remote", "add", "origin", "../server"]);
+    assert!(s.run(&["flow", "git-flow", "--push"]).status.success());
+    // Настройки git сменил сам человек, и выпуск об этом спрашивает.
+    assert_eq!(s.run(&["release", "0.1.0"]).status.code(), Some(1));
+    let out = s.run(&["release", "0.1.0", "--agree"]);
+    assert!(out.status.success() && text(&out).contains("выпущена v0.1.0"), "{}", text(&out));
+    let there = || s.git(&["ls-remote", "origin"]);
+    assert!(there().contains(&format!("refs/heads/{main}")) && there().contains("refs/tags/v0.1.0"), "{}", there());
+    assert_eq!(fs::read_to_string(s.root.join("finals")).unwrap().lines().count(), 1, "проверено прошлым запуском");
+
+    let out = s.run(&["release", "0.2.0"]);
+    assert!(out.status.success(), "этот коммит проверен тем же прогоном: {}", text(&out));
+    s.git(&["commit", "-q", "--allow-empty", "-m", "дальше"]);
+    s.git(&["tag", "v0.3.0"]);
+    let out = s.run(&["release", "0.3.0"]);
+    assert!(!out.status.success() && text(&out).contains("git tag -d v0.3.0"), "{}", text(&out));
+    assert!(!there().contains("v0.3.0"), "{}", there());
+}
+
 /// Проверку выпуска выполняет git с настройками проекта, и отправка идёт по адресу из них.
 #[test]
 fn release_stops_at_git_settings_the_person_did_not_agree_to() {

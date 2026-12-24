@@ -49,10 +49,11 @@ pub enum Request {
 /// Что стало с pull request.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fate {
-    /// Принят: `head` — что приняли, `merge` — коммит основной ветки, с которым оно в неё вошло.
+    /// Принят в ветку `into`: `head` — что приняли, `merge` — её коммит, с которым оно в неё вошло.
     Accepted {
         head: String,
         merge: String,
+        into: String,
     },
     Waits,
     /// Закрыт непринятым.
@@ -182,6 +183,25 @@ impl<'a> Remote<'a> {
         })
     }
 
+    /// Что из общей ветки сервер рассмотрел, приняв `head`: коммиты, известные здесь. Убранное там до приёма рассмотрено
+    /// тоже, и второй раз его не предлагают; отправленное уже после — нет. `given` — что ему отдали, `there` — где ветка
+    /// там теперь. Пусто — что именно приняли, отсюда не видно.
+    pub fn weighed(&self, branch: &str, given: &str, head: &str, there: Option<&String>) -> Result<Vec<String>> {
+        let accepted = self.work.knows(head)?.then(|| head.to_owned());
+        // Память о ветке стирают вместе с ней.
+        let sent = self.seen(branch)?.unwrap_or_else(|| given.to_owned());
+        if accepted.is_some() && self.work.holds(&sent, head)? {
+            return Ok(accepted.into_iter().collect());
+        }
+        // Отправленное на месте, а в принятом его нет: оно пришло туда после приёма.
+        let later = there.map_or(Ok(false), |tip| self.work.holds(&sent, tip))?;
+        // Ветки там нет, а принято её начало: убрали конец или не успели принять, не узнать. Лишний раз покажут — не
+        // потеряется.
+        let unclear = there.is_none() && self.work.holds(head, &sent)?;
+        let sent = (!later && !unclear).then_some(sent);
+        Ok(sent.into_iter().chain(accepted).collect())
+    }
+
     /// `true` — ветки на сервере не было, её завела эта отправка.
     fn extend(&self, commit: &str, branch: &str) -> Result<(Sent, bool)> {
         let unknown = self.known(branch)?.is_none();
@@ -261,7 +281,7 @@ impl<'a> Remote<'a> {
     }
 
     pub fn fate(&self, url: &str) -> Fate {
-        let said = self.gh(&["pr", "view", url, "--json", "state,headRefOid,mergeCommit"]);
+        let said = self.gh(&["pr", "view", url, "--json", "state,headRefOid,mergeCommit,baseRefName"]);
         said.ok().filter(|done| done.code == Some(0)).map_or(Fate::Unknown, |done| fate(&done.out))
     }
 
@@ -393,6 +413,8 @@ pub fn share(work: &Work, say: &dyn Fn(&str)) -> Result<()> {
     let (branch, server) = (work.into.as_str(), remote.name.as_str());
     say(&match remote.share(&work.tip()?, branch)? {
         Sent::Done(_) => words::sent(branch, server),
+        // Ветку, которую никуда не вливают, заканчивает человек: слитое с чужим там никто не проверил бы.
+        Sent::Behind if work.base.is_none() => words::behind(branch),
         Sent::Behind => words::strangers(branch),
         Sent::Rewritten => words::rewritten_here(branch, server),
         Sent::Refused(why) => words::not_sent(branch, server, &why),
@@ -435,6 +457,7 @@ fn fate(said: &str) -> Fate {
         state: String,
         head_ref_oid: String,
         merge_commit: Option<Merge>,
+        base_ref_name: String,
     }
     #[derive(Deserialize)]
     struct Merge {
@@ -444,7 +467,7 @@ fn fate(said: &str) -> Fate {
     let Ok(said) = serde_json::from_str::<Said>(said) else { return Fate::Unknown };
     match (said.state.as_str(), said.merge_commit) {
         ("MERGED", Some(merge)) if commit(&merge.oid) && commit(&said.head_ref_oid) => {
-            Fate::Accepted { head: said.head_ref_oid, merge: merge.oid }
+            Fate::Accepted { head: said.head_ref_oid, merge: merge.oid, into: said.base_ref_name }
         }
         ("OPEN", _) => Fate::Waits,
         ("CLOSED", _) => Fate::Closed,
@@ -527,10 +550,12 @@ mod tests {
     #[test]
     fn the_answer_about_a_request_is_read_only_whole() {
         let (head, merge) = ("a".repeat(40), "b".repeat(40));
-        let said =
-            |state: &str, merge: &str| format!(r#"{{"headRefOid":"{head}","mergeCommit":{merge},"state":"{state}"}}"#);
+        let said = |state: &str, merge: &str| {
+            format!(r#"{{"baseRefName":"develop","headRefOid":"{head}","mergeCommit":{merge},"state":"{state}"}}"#)
+        };
         let commit = format!(r#"{{"oid":"{merge}"}}"#);
-        assert_eq!(fate(&said("MERGED", &commit)), Fate::Accepted { head: head.clone(), merge: merge.clone() });
+        let accepted = Fate::Accepted { head: head.clone(), merge: merge.clone(), into: "develop".into() };
+        assert_eq!(fate(&said("MERGED", &commit)), accepted);
         assert_eq!(fate(&said("OPEN", "null")), Fate::Waits);
         assert_eq!(fate(&said("CLOSED", "null")), Fate::Closed);
         for strange in [said("MERGED", "null"), said("MERGED", r#"{"oid":"--all"}"#), "MERGED".into(), String::new()] {

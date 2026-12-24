@@ -16,6 +16,7 @@ use bdvr::board::Board;
 use bdvr::digest;
 use bdvr::engine::Queue;
 use bdvr::forest::Target;
+use bdvr::revert::{self, Span};
 use bdvr::spans::{Mark, Phase};
 use bdvr::store::Store;
 use jiff::{SignedDuration, Timestamp};
@@ -1242,8 +1243,15 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
         let merged = s.git(&["rev-parse", "rel-integration"]);
         assert_eq!(s.git(&["rev-parse", "shop-1"]), merged);
         fs::remove_file(s.root.join("calls")).unwrap();
+        let board = || Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+        let key = revert::note("shop-1");
+        let spans = board().note::<Vec<Span>>(&key).unwrap().unwrap();
+        assert!(spans.len() == 1 && spans[0].to == merged.trim(), "{spans:?}");
         if again == "run" {
             assert!(s.run(&["stop"]).status.success());
+        } else {
+            // Убитая ещё раньше записать слияние не успела бы.
+            board().put(&key, &Vec::<Span>::new()).unwrap();
         }
 
         let args: &[&str] = if again == "run" { &["run", "--group", "rel"] } else { &["resume"] };
@@ -1263,6 +1271,7 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
         {
             assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
         }
+        assert_eq!(board().note::<Vec<Span>>(&key).unwrap(), Some(spans), "{again}: без записи её не откатить");
     }
 }
 
@@ -3182,12 +3191,10 @@ fn ready_work_goes_to_the_server_and_extra_branches_leave_it() {
     assert!(!left.contains("shop-6.txt") && !left.contains("shop-7.txt"), "{left}");
 }
 
-/// Сервер принял работу одним коммитом вместе с правкой человека и сам удалил ветку: по коду это конфликт.
-#[test]
-fn a_request_accepted_on_github_ends_the_epic_without_a_session() {
-    let s = Stand::new("request");
+/// Проект на GitHub с готовой спецификацией: сервер стенда и программа `gh`, которая отвечает из файла `pr-state`.
+fn github(s: &Stand) -> PathBuf {
     s.git(&["branch", "develop"]);
-    let there = server(&s, "github/shop.git");
+    let there = server(s, "github/shop.git");
     let gh = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STAND/gh-called\"\n\
               [ \"$2\" = create ] && { [ -e \"$STAND/gh-in\" ] || { echo 'gh: нужен вход' >&2; exit 4; }; }\n\
               [ \"$2\" = create ] && echo https://github.com/x/shop/pull/7\n\
@@ -3196,38 +3203,61 @@ fn a_request_accepted_on_github_ends_the_epic_without_a_session() {
     s.file("project/.bdv/config.json", r#"{"git":{"land":"pr"}}"#);
     s.file("looked", "");
     s.file("tasks.json", EPIC);
-    // Готовое ждёт человека: очередь сказала, чего.
-    let waits = |args: &[&str], line: &str| {
-        let out = s.run(args);
-        assert_eq!(out.status.code(), Some(3), "{}", text(&out));
-        assert!(text(&out).contains(line), "нет «{line}»: {}", text(&out));
-    };
-    waits(&["run", "--epic", "shop-5"], "pull request не открыт: gh: нужен вход. Откройте его сами");
+    there
+}
+
+/// Что стало с pull request: `into` — куда он, `merge` — коммит, с которым его приняли.
+fn request_is(s: &Stand, state: &str, into: &str, head: &str, merge: Option<&str>) {
+    let merge = merge.map_or("null".to_owned(), |oid| format!(r#"{{"oid":"{oid}"}}"#));
+    let said = format!(r#"{{"baseRefName":"{into}","headRefOid":"{head}","mergeCommit":{merge},"state":"{state}"}}"#);
+    s.file("pr-state", &said);
+}
+
+/// Готовое ждёт человека: очередь сказала, чего.
+fn stands(s: &Stand, args: &[&str], line: &str) {
+    let out = s.run(args);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(text(&out).contains(line), "нет «{line}»: {}", text(&out));
+}
+
+/// Второй человек со своей копией проекта: команды git в ней.
+fn other(s: &Stand, there: &Path) -> (PathBuf, impl Fn(&[&str]) -> String) {
+    let at = s.root.join("other");
+    s.git(&["clone", "-q", "-b", "develop", there.to_str().unwrap(), at.to_str().unwrap()]);
+    let dir = at.to_str().unwrap().to_owned();
+    (at, move |args: &[&str]| s.git(&[&["-C", &dir, "-c", "user.name=o", "-c", "user.email=o@o"], args].concat()))
+}
+
+/// Сервер принял работу одним коммитом вместе с правкой человека и сам удалил ветку: по коду это конфликт.
+#[test]
+fn a_request_accepted_on_github_ends_the_epic_without_a_session() {
+    let s = Stand::new("request");
+    let there = github(&s);
+    let stands = |args: &[&str], line: &str| stands(&s, args, line);
+    stands(&["run", "--epic", "shop-5"], "pull request не открыт: gh: нужен вход. Откройте его сами");
     s.file("gh-in", "");
-    waits(&["resume"], "открыт pull request: https://github.com/x/shop/pull/7");
-    let state = |state: &str, head: &str, merge: &str| {
-        s.file("pr-state", &format!(r#"{{"headRefOid":"{head}","mergeCommit":{merge},"state":"{state}"}}"#));
-    };
-    state("CLOSED", "", "null");
-    waits(&["resume"], "pull request закрыт непринятым: https://github.com/x/shop/pull/7");
-    waits(&["resume"], "открыт pull request: https://github.com/x/shop/pull/7");
+    let opened = "открыт pull request: https://github.com/x/shop/pull/7";
+    stands(&["resume"], opened);
+    request_is(&s, "CLOSED", "develop", "", None);
+    stands(&["resume"], "pull request закрыт непринятым: https://github.com/x/shop/pull/7");
+    stands(&["resume"], opened);
+    // Приняли не туда: в develop работы нет, и закрывать нечего.
+    let head = heads(&there)["shop-5-integration"].clone();
+    request_is(&s, "MERGED", "main", &head, Some(&head));
+    stands(&["resume"], "pull request принят в main, а не в develop: https://github.com/x/shop/pull/7");
+    stands(&["resume"], opened);
     let asked = fs::read_to_string(s.root.join("gh-called")).unwrap();
     assert!(asked.contains("--base develop --head shop-5-integration --title shop-5: Скидки"), "{asked}");
     assert!(asked.contains("- shop-6: Схема"), "{asked}");
     let was = heads(&there);
     assert_eq!(was["shop-5-integration"], heads(&s.root.join("project"))["shop-5-integration"]);
 
-    let other = s.root.join("other");
-    s.git(&["clone", "-q", "-b", "develop", there.to_str().unwrap(), other.to_str().unwrap()]);
-    let git = |args: &[&str]| {
-        s.git(&[&["-C", other.to_str().unwrap(), "-c", "user.name=o", "-c", "user.email=o@o"], args].concat())
-    };
+    let (at, git) = other(&s, &there);
     git(&["merge", "-q", "--squash", "origin/shop-5-integration"]);
-    fs::write(other.join("shop-6.txt"), "поправлено человеком\n").unwrap();
+    fs::write(at.join("shop-6.txt"), "поправлено человеком\n").unwrap();
     git(&["commit", "-qam", "Скидки (#7)"]);
     git(&["push", "-q", "origin", "develop", ":shop-5-integration"]);
-    let merge = format!(r#"{{"oid":"{}"}}"#, heads(&there)["develop"]);
-    state("MERGED", &was["shop-5-integration"], &merge);
+    request_is(&s, "MERGED", "develop", &was["shop-5-integration"], Some(&heads(&there)["develop"]));
     // `gh pr merge --delete-branch` удаляет ветку и здесь.
     s.git(&["branch", "-D", "shop-5-integration"]);
 
@@ -3235,7 +3265,7 @@ fn a_request_accepted_on_github_ends_the_epic_without_a_session() {
     let own = s.git(&["commit-tree", "develop^{tree}", "-p", "develop", "-m", "своё"]).trim().to_owned();
     s.git(&["branch", "-f", "develop", &own]);
     let sessions = s.calls().len();
-    waits(&["resume"], "git switch develop && git pull --no-rebase origin develop");
+    stands(&["resume"], "git switch develop && git pull --no-rebase origin develop");
     let open = s.git(&["branch", "--show-current"]);
     s.git(&["switch", "-q", "develop"]);
     s.git(&["pull", "-q", "--no-rebase", "origin", "develop"]);
@@ -3249,6 +3279,38 @@ fn a_request_accepted_on_github_ends_the_epic_without_a_session() {
     assert!(!here.contains_key("shop-5-integration"), "{here:?}");
     assert_eq!(s.git(&["show", "develop:shop-6.txt"]), "поправлено человеком\n");
     assert!(text(&s.run(&["digest"])).contains("shop-5 «Скидки» → develop"), "принятое сервером есть и в сводке");
+}
+
+/// Лишнее убрали прямо в ветке запроса и приняли без него: очередь не предлагает его второй раз, а своё, сделанное после,
+/// не теряет.
+#[test]
+fn what_was_taken_out_of_a_request_on_github_does_not_come_back() {
+    let s = Stand::new("request_rewritten");
+    let there = github(&s);
+    s.file("gh-in", "");
+    stands(&s, &["run", "--epic", "shop-5"], "открыт pull request");
+    let (at, git) = other(&s, &there);
+    fs::write(at.join("kept.txt"), "оставили только это\n").unwrap();
+    git(&["checkout", "-q", "-b", "shop-5-integration"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "без лишнего"]);
+    git(&["push", "-q", "--force", "origin", "shop-5-integration"]);
+    git(&["checkout", "-q", "develop"]);
+    git(&["merge", "-q", "--no-ff", "-m", "Скидки (#7)", "shop-5-integration"]);
+    git(&["push", "-q", "origin", "develop"]);
+    let now = heads(&there);
+    request_is(&s, "MERGED", "develop", &now["shop-5-integration"], Some(&now["develop"]));
+
+    let open = s.git(&["branch", "--show-current"]);
+    s.git(&["switch", "-q", "shop-5-integration"]);
+    s.file("project/own.txt", "сделано после\n");
+    s.git(&["add", "own.txt"]);
+    s.git(&["commit", "-qm", "после"]);
+    s.git(&["switch", "-q", open.trim()]);
+    stands(&s, &["resume"], "сервер принял готовое, оно уже в develop. В shop-5-integration есть ещё изменения");
+    let files = s.git(&["ls-tree", "--name-only", "shop-5-integration"]);
+    assert!(files.contains("kept.txt") && files.contains("own.txt") && !files.contains("shop-6.txt"), "{files}");
+    assert_eq!(heads(&there)["shop-5-integration"], heads(&s.root.join("project"))["shop-5-integration"]);
 }
 
 #[test]

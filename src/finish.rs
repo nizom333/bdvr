@@ -253,8 +253,10 @@ pub trait Outside {
     fn forwarded(&self, range: Range);
     /// Всё, что она влила раньше, от старого к новому.
     fn ranges(&self) -> Vec<Range>;
-    /// Работа целиком влита в основную ветку `base`.
+    /// Работа целиком влита в основную ветку `base`. Прошла ли она там полный прогон, говорит `fit`: влить мог и сервер.
     fn landed(&self, _base: &str, _range: Range) {}
+    /// Этот коммит прошёл полный прогон.
+    fn fit(&self, _commit: &str) {}
     /// Эти изменения задачи очередь приняла без человека: их посмотрит ревью всей работы. `at` —
     /// диапазон коммитов задачи `от..до`.
     fn accepted(&self, _lines: &[String], _at: &str) -> Result<()> {
@@ -481,10 +483,14 @@ impl Finish {
             let sure = || self.untouched(out).map(|now| *seen.borrow_mut() = now);
             out.merging(true);
             if work.forward(&tips, &sure)? {
-                // Повтор после обрыва: общая ветка уже на работе, второй строки о слиянии не нужно.
                 if before != tips.task {
                     out.forwarded((before.clone(), tips.task.clone()));
                     out.say(&format!("влита в {}: {}..{}", work.into, &before[..8], &tips.task[..8]));
+                } else if !out.ranges().iter().any(|(_, to)| *to == tips.task)
+                    && let Ok(Some(range)) = work.moved_to(&tips.task)
+                {
+                    // Повтор после обрыва: общая ветка уже на работе, а записать это прошлый раз не успел.
+                    out.forwarded(range);
                 }
                 if let Some(seen) = seen.take() {
                     absorb(work, seen, &out.ranges(), out);

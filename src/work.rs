@@ -1169,7 +1169,7 @@ impl Work {
             return Ok(Ok(Tips { task: tip.to_owned(), into }));
         }
         let text = format!("Merge branch '{base}' into {}", self.into);
-        Ok(Ok(Tips { task: self.knot(&tree, tip, &into, &text)?, into }))
+        Ok(Ok(Tips { task: self.knot(&tree, &[tip, &into], &text)?, into }))
     }
 
     /// Дерево, где вместе и `tip`, и `into`. `None` — нового для `into` здесь нет: всё влито раньше, пусть и другими
@@ -1209,8 +1209,9 @@ impl Work {
     }
 
     /// Коммит слияния с этим деревом; ни одна ветка на него ещё не смотрит.
-    fn knot(&self, tree: &str, tip: &str, other: &str, text: &str) -> Result<String> {
-        let args = ["commit-tree", tree, "-p", tip, "-p", other, "-m", text];
+    fn knot(&self, tree: &str, parents: &[&str], text: &str) -> Result<String> {
+        let mut args = vec!["commit-tree", tree, "-m", text];
+        parents.iter().for_each(|parent| args.extend(["-p", parent]));
         Ok(self.git(&self.project, &args)?.trim().to_owned())
     }
 
@@ -1225,7 +1226,7 @@ impl Work {
             other.to_owned()
         } else {
             match self.melt(&tip, other)? {
-                Ok(tree) => self.knot(&tree, &tip, other, &format!("Merge {name} into {}", self.into))?,
+                Ok(tree) => self.knot(&tree, &[&tip, other], &format!("Merge {name} into {}", self.into))?,
                 Err(files) => return Ok(Err(files)),
             }
         };
@@ -1234,22 +1235,51 @@ impl Work {
         Ok(Ok(self.forward(&tips, sure)?.then_some((tips.into, tips.task))))
     }
 
-    /// Работу `taken` сервер принял по-своему: одним общим коммитом или вместе с правками. По самим коммитам это выглядело
-    /// бы конфликтом, поэтому общая ветка продолжается от нынешней основной, а сделанное в `tip` сверх принятого ложится
-    /// поверх. `false` — ветку в этот миг сдвинули. Ошибка внутри — файлы, в которых это сверх не слилось.
-    pub fn conclude(&self, tip: &str, taken: &str, sure: Sure) -> Result<Result<bool, String>, Flaw> {
+    /// Коммит, которым кончается принятое сервером: код — как в нынешней основной ветке, а всё, что в `weighed`, за ним.
+    /// Приняли его одним общим коммитом или вместе с правками — по самим коммитам это выглядело бы конфликтом.
+    pub fn acceptance(&self, weighed: &[String]) -> Result<String> {
         let base = self.commit(self.base.as_deref().context("нет основной ветки")?)?;
-        let text = format!("{} is accepted", self.into);
-        let end = self.knot(&self.tree(&base)?, taken, &base, &text)?;
-        let task = if self.within(tip, taken)? {
-            end
+        let parents: Vec<&str> = weighed.iter().chain([&base]).map(String::as_str).collect();
+        self.knot(&self.tree(&base)?, &parents, &format!("{} is accepted", self.into))
+    }
+
+    /// Продолжает общую ветку от `end` из `acceptance`; сделанное в `tip` сверх принятого ложится поверх. `false` — ветку в
+    /// этот миг сдвинули. Ошибка внутри — файлы, в которых это сверх не слилось.
+    pub fn conclude(&self, tip: &str, end: &str, sure: Sure) -> Result<Result<bool, String>, Flaw> {
+        let task = if self.within(tip, end)? {
+            end.to_owned()
         } else {
-            match self.melt(tip, &end)? {
-                Ok(tree) => self.knot(&tree, tip, &end, &text)?,
+            match self.melt(tip, end)? {
+                Ok(tree) => self.knot(&tree, &[tip, end], &format!("Merge accepted {}", self.into))?,
                 Err(files) => return Ok(Err(files)),
             }
         };
         self.forward(&Tips { task, into: tip.to_owned() }, sure).map(Ok)
+    }
+
+    /// Те из этих коммитов, что не входят в остальные: в последнем слиянии ветки есть и все прежние.
+    pub fn latest(&self, commits: &[String]) -> Result<Vec<String>> {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["merge-base", "--independent"];
+        args.extend(commits.iter().map(String::as_str));
+        Ok(self.git(&self.project, &args)?.lines().map(str::to_owned).collect())
+    }
+
+    /// Откуда общую ветку сдвинули на этот коммит, по журналу самой ветки: он есть и тогда, когда очередь убили сразу
+    /// после слияния. `None` — там такого нет.
+    pub fn moved_to(&self, commit: &str) -> Result<Option<Range>> {
+        let name = format!("refs/heads/{}", self.into);
+        let log = self.git(&self.project, &["reflog", "show", "--format=%H", &name, "--"])?;
+        let all: Vec<&str> = log.lines().collect();
+        for (to, from) in all.iter().zip(all.iter().skip(1)) {
+            // На тот же коммит ветку могли и вернуть: слияние только растит её.
+            if *to == commit && from != to && self.holds(from, to)? {
+                return Ok(Some((from.to_string(), commit.to_owned())));
+            }
+        }
+        Ok(None)
     }
 
     /// Есть ли в основной ветке всё, что в этом коммите, пусть и другими коммитами.
@@ -1374,6 +1404,15 @@ impl Work {
     /// Заводит ветку на этом коммите; открытой ни в одной папке она не становится.
     pub fn begin(&self, branch: &str, commit: &str) -> Result<()> {
         self.git(&self.project, &["branch", "--no-track", branch, commit]).map(drop)
+    }
+
+    /// Что открыто в папке проекта: ветка или, без неё, сам коммит. `None` — коммитов здесь ещё нет.
+    pub fn place(&self) -> Result<Option<String>> {
+        let Some(branch) = self.open()? else {
+            let done = self.raw(&self.project, &["rev-parse", "-q", "--verify", "HEAD"])?;
+            return Ok((done.code == Some(0)).then(|| done.out.trim().to_owned()));
+        };
+        Ok(Some(branch))
     }
 
     /// Какая ветка открыта в папке проекта; `None` — открыт просто коммит.

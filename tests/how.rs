@@ -135,6 +135,7 @@ fn a_project_file_never_raises_the_limit_of_a_running_queue() {
 #[test]
 fn resume_takes_the_order_of_branches_anew() {
     let mut how = How::new(flags(&[]), vec![]);
+    how.open = Some("develop".into());
     assert_eq!(
         (how.flow.clone(), how.flow.online()),
         (Flow::default(), false),
@@ -153,13 +154,31 @@ fn resume_takes_the_order_of_branches_anew() {
     );
 
     // Файл проекта читают из открытой ветки: на чужой он другой, и остановка перед слиянием пропала бы молча.
-    how.open = Some("develop".into());
     for open in [Some("master"), None] {
         let said = how.reflow(&[], open);
         assert!(how.flow.land == Land::Ask && said.len() == 1 && said[0].contains("git switch develop"), "{said:?}");
     }
     assert_eq!(how.reflow(&ask, Some("rel")), Vec::<String>::new(), "в общей ветке порядок тот же");
     assert_eq!((how.reflow(&[], Some("develop")).len(), how.flow.land), (3, Land::Auto));
+
+    // Без ветки сравнивают сам коммит. Начала очередь прежняя версия — с чего, неизвестно, и это тоже чужое.
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let mut how = How::new(flags(&[]), ask.clone());
+    how.open = Some(commit.into());
+    let said = how.reflow(&[], Some("develop"));
+    assert!(how.flow.land == Land::Ask && said[0].contains("git switch --detach 01234567,"), "{said:?}");
+    how.open = None;
+    let said = how.reflow(&[], Some(commit));
+    assert!(how.flow.land == Land::Ask && said[0].contains("на 01234567, а с чего начата очередь"), "{said:?}");
+    how.open = Some(commit.into());
+    assert_eq!((how.reflow(&[], Some(commit)).len(), how.flow.land), (3, Land::Auto));
+
+    // Основную ветку начатая очередь помнит: с новым порядком её готовое ушло бы прямо в ветку выпусков.
+    let mut how = How::new(flags(&[]), file(r#"{"queue":{"base":"main"}}"#));
+    how.open = Some("main".into());
+    let said = how.reflow(&file(r#"{"queue":{"base":"develop"},"git":{"release":"main"}}"#), Some("main"));
+    assert!(how.flow.release.is_none() && said.len() == 1, "{said:?}");
+    assert!(said[0].contains("была main, стала develop") && said[0].contains("bdvr stop"), "{said:?}");
 
     // Флаг `--base` запуска основную ветку проекта не меняет.
     let how = How::new(flags(&[("queue.base", Value::Text("master".into()))]), file(r#"{"queue":{"base":"dev"}}"#));

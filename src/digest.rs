@@ -77,12 +77,6 @@ pub fn landed_since(board: &Board, name: &str, since: Timestamp) -> Result<bool>
     Ok(all.iter().any(|one| one.name == name && one.at >= since))
 }
 
-/// Этим ли коммитом кончилось слияние готовой работы в ветку `base`: такой прошёл полный прогон.
-pub fn landed_at(board: &Board, base: &str, commit: &str) -> Result<bool> {
-    let all: Vec<Landed> = board.note(LANDED)?.unwrap_or_default();
-    Ok(all.iter().any(|one| one.base == base && one.range.1 == commit))
-}
-
 /// О той же работе просят снова — прежняя просьба устарела.
 pub fn look(board: &Board, one: Look) -> Result<()> {
     let name = one.name.clone();

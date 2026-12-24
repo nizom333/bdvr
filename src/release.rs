@@ -97,6 +97,9 @@ pub fn run(
     match (here, there, &remote) {
         // Прошлый раз оборвался на отправке: осталась только она.
         (Some(commit), Some(false), Some(remote)) => {
+            // Тег мог поставить и человек, и не здесь: отправка выпустила бы то, чего никто не проверял.
+            let held = work.holds(&commit, &work.commit(to)?)?;
+            ensure!(held && checked(&commit), words::tag_unproven(&tag, &commit, (!held).then_some(to), &remote.name));
             remote.fetch(&[to])?;
             send(work, remote, (to, &commit), &tag, out)?;
             return Ok(Released::Done { tag, commit });
@@ -112,7 +115,7 @@ pub fn run(
     }
     let ready = match fix {
         true if checked(&work.commit(to)?) => Ok(()),
-        true => plain.verify(&work.commit(to)?, out)?,
+        true => plain.verify(&work.commit(to)?, to, out)?,
         false => plain.carry((from, to), checked, out)?,
     };
     if let Err(why) = ready {

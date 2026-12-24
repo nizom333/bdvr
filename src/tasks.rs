@@ -1,7 +1,7 @@
 //! Задачи проекта: одна дверь к двум хранилищам. Что за ней, решает `tasks.store`: `bd` или своё (`store`).
 //! Идущая очередь помнит, с чем начата, и все команды идут туда же, куда она.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
+use crate::engine::Raise;
 use crate::forest::{GROUP_PREFIX, Target};
 use crate::how::{self, How};
 use crate::model::{Issue, Status, URGENT_LABEL};
@@ -53,6 +54,11 @@ impl Kind {
         let own = settings::find(KEY).is_ok_and(|entry| settings::resolve(entry, layers).0.text() == Some("own"));
         if own { Self::Own } else { Self::Beads }
     }
+}
+
+/// Запись доски: сессия подъёма и сколько раз задача была закрыта к нему.
+fn raise_note(issue: &str) -> String {
+    format!("raise {issue}")
 }
 
 #[derive(Debug, Clone)]
@@ -150,6 +156,52 @@ impl Door {
             Some(store) => store.comments(issue),
             None => bd::thread(&self.project, issue),
         }
+    }
+
+    /// Сколько раз задачу закрывали. Число, а не время: `events.created_at` у bd — местное время с
+    /// пометкой `Z` [замер 25.12.2026: bd 0.59].
+    pub fn closures(&self, issue: &str) -> Result<usize> {
+        let closed = Status::Closed.name();
+        Ok(match self.own()? {
+            Some(store) => {
+                store.log(issue)?.iter().filter(|c| c.field == "status" && c.now.as_deref() == Some(closed)).count()
+            }
+            None => {
+                let id = issue.replace('\'', "''");
+                let query = format!("select id from events where issue_id = '{id}' and event_type = '{closed}'");
+                bd::select(&self.project, &query)?.len()
+            }
+        })
+    }
+
+    /// Запоминает на доске, сколько раз была закрыта каждая поднятая задача, пока это ещё тот счёт,
+    /// что при подъёме.
+    pub fn mark_raises(&self, board: &Board, raised: &BTreeMap<String, Raise>) -> Result<()> {
+        for (issue, raise) in raised {
+            let key = raise_note(issue);
+            if board.note::<(String, usize)>(&key)?.is_some_and(|(from, _)| from == raise.from) {
+                continue;
+            }
+            // Не прочиталось — очередь не останавливаем: спросим при следующей записи.
+            if let Ok(n) = self.closures(issue) {
+                board.put(&key, &(&raise.from, n))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Поднятые задачи, которые с подъёма закрывали, хоть и открыли снова: их начинают заново.
+    pub fn reclosed(&self, board: &Board, raised: &BTreeMap<String, Raise>) -> Result<BTreeSet<String>> {
+        let mut gone = BTreeSet::new();
+        for (issue, raise) in raised {
+            let mark = board.note::<(String, usize)>(&raise_note(issue))?;
+            if let Some((_, then)) = mark.filter(|(from, _)| *from == raise.from)
+                && self.closures(issue)? > then
+            {
+                gone.insert(issue.clone());
+            }
+        }
+        Ok(gone)
     }
 
     pub fn all_comments(&self) -> Result<HashMap<String, Vec<Comment>>> {

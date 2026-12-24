@@ -231,6 +231,7 @@
 - [x] Подъём на модель сильнее: ключ `queue.stronger`, слова в ленте, `status` и карточке, расход по моделям в `spend` (bdvr-onz.1, `src/settings.rs`, `src/engine.rs`, `src/app/`, `src/screen.rs`; тесты `engine`, `how`, `settings`, `screen`, `cli`).
   Проверено `tests/engine.rs` (решения, `stop` и `resume`, лимит), `tests/driver.rs`, `tests/journal.rs` и `tests/cli.rs` (`a_stronger_model_*`) настоящей программой; Claude в них поддельный.
 - [x] Замечания ревью о подъёме (bdvr-onz.2): подъём помнят и после `stop` (`src/board.rs`, `src/engine.rs`, `src/app/queue.rs`), а карточка и `run --dry-run` называют модель и усилие поднятой задачи (`src/screen.rs`, `src/rate.rs`). Проверено `tests/board.rs`, `engine`, `screen` и `tests/cli.rs` (`a_new_queue_after_stop_*`).
+- [x] Замечания ревью о подъёме (bdvr-onz.3): метка выше подъёма не понижается до него, а задачу, закрытую без очереди или влитую при остановке, начинают заново (`src/rate.rs`, `src/tasks.rs`, `src/engine.rs`, `src/app/queue.rs`, `src/screen.rs`, `src/ui.rs`). Проверено `rate`, тестами `engine`, `screen` и `tests/cli.rs` (`a_new_queue_after_stop_*`, `a_task_closed_and_reopened_*`).
 
 ## 3. Шаги делает supervisor
 

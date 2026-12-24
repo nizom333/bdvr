@@ -203,6 +203,12 @@ fn the_card_of_a_raised_task_names_the_model_and_effort_it_is_run_with() {
     shot.raised.insert("a".into(), raise);
     let seen = card(&shot);
     assert!(seen.contains("модель sonnet, усилие medium"), "{seen}");
+    // Метку после подъёма поставили выше: подъём её не понижает.
+    let harder = json!([{"id": "a", "title": "Задача", "status": "open", "labels": ["complexity:hard"],
+                         "created_at": t(0)}]);
+    shot.forest = of(harder);
+    let seen = card(&shot);
+    assert!(seen.contains("модель opus, усилие high"), "{seen}");
 }
 
 #[test]

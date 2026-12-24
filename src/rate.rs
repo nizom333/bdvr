@@ -275,11 +275,28 @@ impl Picks {
         (!model.is_some_and(|own| covers(advisor, own) || covers(own, advisor))).then_some(advisor)
     }
 
-    /// [`Picks::plan`] задачи, которую могли поднять: модель и усилие нового уровня, но названное
-    /// человеком при запуске важнее.
+    /// Названная модель и уровень задачи, которую могли поднять. Подъём только усиливает: метка или
+    /// настройка сильнее него остаётся в силе, а названное человеком при запуске важнее всего.
+    pub fn lifted<'a>(
+        &self,
+        asked: Option<&'a str>,
+        own: Option<Level>,
+        raised: Option<Level>,
+    ) -> (Option<&'a str>, Option<Level>) {
+        let level = own.max(raised);
+        let Some(raised) = raised else { return (asked, level) };
+        let set = level.map(|l| &*self.models[l as usize]);
+        let rung = Level::ALL.iter().position(|l| set == Some(l.model()));
+        // Полное имя или «как у аккаунта» не с чем сравнить: берут его, только если метка выше подъёма.
+        let enough = rung.map_or(own > Some(raised), |at| at >= raised as usize);
+        (asked.or((!enough).then(|| raised.model())), level)
+    }
+
+    /// [`Picks::plan`] задачи, которую могли поднять.
     pub fn planned<'a>(&'a self, mut asked: Asked<'a>, own: Option<Level>, raised: Option<Level>) -> Plan<'a> {
-        asked.model = asked.model.or(raised.map(Level::model));
-        self.plan(asked, raised.or(own))
+        let (model, level) = self.lifted(asked.model, own, raised);
+        asked.model = model;
+        self.plan(asked, level)
     }
 
     /// Всё о сессии задачи уровня `level`; без уровня известно то, что при любой оценке одинаково.
@@ -305,6 +322,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_raise_never_makes_the_model_weaker() {
+        let of = |models: [&str; 3], own, raised| {
+            let picks = Picks { models: models.map(str::to_owned), ..Picks::default() };
+            let (named, level) = picks.lifted(None, Some(own), Some(raised));
+            picks.model(named, level).map(str::to_owned)
+        };
+        let usual = ["haiku", "sonnet", "opus"];
+        let (simple, medium, hard) = (Level::Simple, Level::Medium, Level::Hard);
+        assert_eq!(of(usual, simple, medium).as_deref(), Some("sonnet"));
+        assert_eq!(of(usual, hard, medium).as_deref(), Some("opus"), "метка выше подъёма");
+        assert_eq!(of(["haiku", "opus", "opus"], medium, medium).as_deref(), Some("opus"), "настройка сильнее");
+        assert_eq!(of(["haiku", "haiku", "haiku"], hard, medium).as_deref(), Some("sonnet"), "настройка слабее");
+        assert_eq!(of(["haiku", "sonnet", "fable"], hard, medium).as_deref(), Some("fable"));
+        assert_eq!(of(["haiku", "sonnet", ACCOUNT], hard, medium), None);
+    }
 
     #[test]
     fn a_model_is_not_advised_by_itself_under_either_name() {

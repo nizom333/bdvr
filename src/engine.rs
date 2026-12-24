@@ -869,6 +869,8 @@ impl Engine {
         for (issue, _) in &landed {
             self.forget(issue);
             self.queue.parked.retain(|p| p.issue != *issue);
+            // Закрыта: откроют снова — начнут заново, а `stop` сохранил бы подъём.
+            self.queue.raised.remove(issue);
             self.queue.done.push(issue.clone());
         }
         landed

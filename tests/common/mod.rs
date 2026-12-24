@@ -104,7 +104,7 @@ rename) echo "$*" >> "$STAND/written"; exit;; esac
 [ "$2" = config ] && { echo shop; exit; }
 # Перенос из beads: выгрузка и два запроса к базе. Второе чтение видит `export.later`, если он есть.
 [ "$2" = export ] && { f="$STAND/export.jsonl"; [ -e "$STAND/exported" ] && [ -e "$STAND/export.later" ] && f="$STAND/export.later"; touch "$STAND/exported"; cat "$f"; exit; }
-[ "$2" = sql ] && { case "$4" in *comments*) cat "$STAND/comments.json";; *) cat "$STAND/ids.json";; esac; exit; }
+[ "$2" = sql ] && { case "$4" in *events*) cat "$STAND/events.json" 2>/dev/null || echo '[]';; *comments*) cat "$STAND/comments.json";; *) cat "$STAND/ids.json";; esac; exit; }
 # Непустой `asked` — готовые комментарии вместо обычного вопроса.
 [ "$2" = comments ] && { [ -s "$STAND/asked" ] && cat "$STAND/asked" && exit; [ -e "$STAND/asked" ] && echo '[{"text":"QUESTION: какой цвет?"}]' || echo '[]'; exit; }
 [ "$2" = dolt ] && { echo "$*" >> "$STAND/written"; rm "$STAND/down"; exit; }

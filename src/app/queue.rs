@@ -1730,9 +1730,7 @@ impl Real {
         if let Some(how) = self.board.note::<How>(how::KEY)? {
             self.heed(&how);
         }
-        // Поднятой — модель и усилие её нового уровня, но названное человеком при запуске важнее.
-        let level = raised.or(level);
-        let named = self.model.as_deref().or(raised.map(Level::model));
+        let (named, level) = self.picks.lifted(self.model.as_deref(), level, raised);
         let model = self.picks.model(named, level).map(str::to_owned);
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
@@ -1804,7 +1802,9 @@ impl Real {
             }
             return Ok(ExitCode::from(WAITS));
         };
-        let raised = self.board.raised()?;
+        let mut raised = self.board.raised()?;
+        let gone = self.tasks.reclosed(&self.board, &raised)?;
+        raised.retain(|id, _| !gone.contains(id));
         let raised = |id: &str| raised.get(id).map(|r| r.level);
         let plan = self.picks.planned(self.asked(), Level::of(is), raised(&is.id));
         let [model, effort, advisor] = [plan.model, plan.effort, plan.advisor].map(Option::flatten);
@@ -1825,9 +1825,9 @@ impl Real {
         }
         println!("{}", words::passed(&environ::passed(&cmd.command())));
         for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {
-            let level = raised(&is.id).or(Level::of(is));
-            let unrated = !self.picks.rating && level.is_none();
-            println!("{}", words::planned(&is.id, self.picks.planned(self.asked(), level, raised(&is.id)), unrated));
+            let (own, raised) = (Level::of(is), raised(&is.id));
+            let unrated = !self.picks.rating && own.max(raised).is_none();
+            println!("{}", words::planned(&is.id, self.picks.planned(self.asked(), own, raised), unrated));
         }
         Ok(ExitCode::SUCCESS)
     }
@@ -2126,8 +2126,9 @@ impl World for Real {
 
     fn model(&self, is: &Issue, raised: Option<Level>) -> Option<String> {
         let rated = || self.rated.get(&is.id).map(|r| r.level).or(self.unrated.then_some(Level::Medium));
-        let named = self.model.as_deref().or(raised.map(Level::model));
-        self.picks.model(named, self.picks.level(is).or_else(rated)).map(str::to_owned)
+        let own = self.picks.level(is).or_else(rated);
+        let (named, level) = self.picks.lifted(self.model.as_deref(), own, raised);
+        self.picks.model(named, level).map(str::to_owned)
     }
 
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {
@@ -2321,6 +2322,7 @@ impl World for Real {
 
     fn save(&mut self, queue: &Queue) -> Result<()> {
         summary::track(&self.board, queue, Timestamp::now())?;
+        self.tasks.mark_raises(&self.board, &queue.raised)?;
         self.board.save(queue)
     }
 
@@ -2530,7 +2532,10 @@ pub(crate) fn start(
         world.say(None, &words::oversized_list(&big));
     }
     let mut queue = Queue::new(target, Timestamp::now());
-    queue.inherit(world.board.raised()?, &forest);
+    let mut raised = world.board.raised()?;
+    let gone = world.tasks.reclosed(&world.board, &raised)?;
+    raised.retain(|id, _| !gone.contains(id));
+    queue.inherit(raised, &forest);
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
     if detach {
@@ -2575,6 +2580,9 @@ pub(crate) fn resume(
     summary::left(&board, &queue)?;
     let (how, _) =
         revise(&board, home, project, parallel)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
+    // Задачу могли закрыть и открыть снова, пока очередь никто не вёл.
+    let gone = Door::named(how.store, home, project).reclosed(&board, &queue.raised)?;
+    queue.raised.retain(|id, _| !gone.contains(id));
     // Сразу на доску: фоновый запуск прочтёт пределы оттуда.
     queue.budget = budget.budget.map(driver::micros).or(queue.budget);
     queue.day_budget = budget.day_budget.map(driver::micros).or(queue.day_budget);

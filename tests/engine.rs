@@ -1753,6 +1753,18 @@ fn the_change_of_models_survives_stop_and_resume_and_happens_once() {
     assert!(e.queue().raised.contains_key("a"));
 }
 
+/// Очередь останавливают, когда поднятую задачу уже влили: открытую снова начинают заново.
+#[test]
+fn a_raised_task_merged_as_the_queue_stops_loses_its_raise() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = failing(&mut e, &f, "haiku", &[failed("нет скидки"), failed("нет скидки")]);
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    assert_eq!(e.queue().raised("a"), Some(Level::Medium));
+    e.checked("a", Ok(()));
+    assert_eq!(e.settle().len(), 1);
+    assert_eq!(e.queue().raised("a"), None);
+}
+
 /// `bdvr stop` забывает очередь, а новая берёт подъёмы прежней.
 #[test]
 fn a_new_queue_remembers_the_raise_of_a_task_still_open() {

@@ -428,9 +428,48 @@ fn a_new_queue_after_stop_does_not_raise_the_task_twice() {
     s.run(&["stop"]);
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
     assert!(dry.contains("shop-1: модель sonnet, усилие medium"), "{dry}");
+    // Метку поставили выше подъёма: он её не понижает.
+    let simple = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    s.file("tasks.json", &simple.replace("complexity:simple", "complexity:hard"));
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains("shop-1: модель opus, усилие medium"), "{dry}");
+    s.file("tasks.json", &simple);
     let said = text(&s.run(&["run", "--group", "rel"]));
     assert!(said.contains("та же ошибка второй раз подряд") && !said.contains("новая сессия"), "{said}");
     assert!(text(&s.run(&["status"])).contains("haiku не справился, дальше sonnet"), "{said}");
+}
+
+/// Закрытую и открытую снова, пока очередь никто не вёл, начинают заново: и `run`, и `resume`.
+#[test]
+fn a_task_closed_and_reopened_without_a_queue_loses_its_raise() {
+    for resume in [false, true] {
+        let s = Stand::new(if resume { "reclosed_resume" } else { "reclosed_run" });
+        s.file(
+            "tasks.json",
+            r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:simple"]}]"#,
+        );
+        s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
+        s.git(&["add", ".bdv/check"]);
+        s.git(&["commit", "-qm", "проверка"]);
+        s.run(&["run", "--group", "rel"]);
+        assert!(text(&s.run(&["status"])).contains("haiku не справился"));
+        if !resume {
+            s.run(&["stop"]);
+        }
+        s.file("events.json", r#"[{"id":"1"}]"#);
+        if resume {
+            // С прежним подъёмом вернувшаяся задача сразу ждала бы человека: теперь он положен заново.
+            let said = text(&s.run(&["resume"]));
+            assert!(said.contains("дальше sonnet: новая сессия"), "{said}");
+        } else {
+            let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+            assert!(dry.contains("shop-1: модель haiku, усилие low"), "{dry}");
+            s.run(&["run", "--group", "rel"]);
+            // Подъём положен заново, а не сразу человек.
+            let status = text(&s.run(&["status"]));
+            assert!(status.contains("haiku не справился, дальше sonnet"), "{status}");
+        }
+    }
 }
 
 #[test]

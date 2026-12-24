@@ -2227,15 +2227,15 @@ fn passport(shot: &Shot, is: &Issue) -> Vec<String> {
     if let Some(model) = ran.filter(|m| !m.is_empty() && shot.led(&is.id)) {
         out.push(format!("модель {}", short(model)));
     }
-    let raised = raise.map(|r| r.level);
-    let level = raised.or(Level::of(is));
+    let (own, raised) = (Level::of(is), raise.map(|r| r.level));
+    let level = own.max(raised);
     // Без оценки сложности ни модель, ни усилие ещё не известны: говорить не о чем.
     if !is.closed() && is.issue_type != "epic" && level.is_some() {
         // Идущая очередь помнит, с чем её запустили; без неё — настройки.
         let how = shot.how.as_ref().filter(|_| shot.queue.is_some()).unwrap_or(&shot.settled);
         let asked =
             rate::Asked { model: how.model.as_deref(), effort: how.effort.as_deref(), advisor: how.advisor.as_deref() };
-        let plan = how.picks.planned(asked, level, raised);
+        let plan = how.picks.planned(asked, own, raised);
         out.push(if out.iter().any(|said| said.starts_with("модель ")) {
             words::plan_effort(plan)
         } else {

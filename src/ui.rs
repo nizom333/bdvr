@@ -1,6 +1,6 @@
 //! Экран вживую: снимок мира собирают отдельные потоки, этот рисует его и слушает клавиши.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{IsTerminal, stdin, stdout};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -164,14 +164,21 @@ fn watch_board(shot: Shared, board: Board, claude: Claude) {
     thread::spawn(move || {
         let mut journals = HashMap::new();
         let mut counted = None::<Instant>;
+        // Поднятые, что с подъёма закрывали: счёт с beads — запуск `bd`, поэтому не каждый раз.
+        let mut reclosed = BTreeSet::new();
         loop {
             let claude = queue_claude(&board, &claude.home, &claude.project);
-            let read = read_board(&shot, &board, &claude, &mut journals);
+            let read = read_board(&shot, &board, &claude, &mut journals, &reclosed);
             heard(&shot, "доска", read);
             // Перебирает всю историю доски: чаще, чем задачи, незачем.
             if counted.is_none_or(|at| at.elapsed() >= TASKS_EVERY) {
                 if let Some(typical) = heard(&shot, "доска", summary::typical(&board)) {
                     see(&shot).typical = typical;
+                }
+                let gone =
+                    Door::of(&claude.home, &claude.project).and_then(|door| door.reclosed(&board, &board.raised()?));
+                if let Some(gone) = heard(&shot, "доска", gone) {
+                    reclosed = gone;
                 }
                 counted = Some(Instant::now());
             }
@@ -186,12 +193,17 @@ fn read_board(
     board: &Board,
     claude: &Claude,
     journals: &mut HashMap<String, (String, Journal)>,
+    reclosed: &BTreeSet<String>,
 ) -> Result<()> {
     let now = Timestamp::now();
     let today = now.to_zoned_datetime(TimeZone::system()).start_of_day()?.timestamp();
     let (queue, running, outdated) = (board.queue()?, board.running(), board.outdated());
     let how = board.note(how::KEY)?;
-    let raised = board.raised()?;
+    let mut raised = board.raised()?;
+    // Идущая очередь свои подъёмы ведёт сама.
+    if queue.is_none() {
+        raised.retain(|id, _| !reclosed.contains(id));
+    }
     let delays = if running { board.delays()? } else { Vec::new() };
     let (stood, beat) = (board.stood()?, board.seen()?);
     let (files, skipped) = config::layers(&claude.home, &claude.project);

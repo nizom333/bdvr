@@ -46,7 +46,8 @@ const BACKUPS: &str = "копии задач";
 
 type Shared = Arc<Mutex<Shot>>;
 
-pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
+/// `project` — основная папка; `from_copy` — экран открыли из рабочей копии.
+pub fn run(project: &Path, home: &Path, root: &Path, from_copy: bool) -> Result<()> {
     ensure!(stdin().is_terminal() && stdout().is_terminal(), "экрану нужен терминал; без него — bdvr status");
     let claude = queue_claude(&Board::open(root, project)?, home, project);
     let shot = Shared::default();
@@ -61,7 +62,7 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
         Checked { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
     watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
-    let mut app = App { project: project.to_owned(), board, claude, shot, ui: Ui::default() };
+    let mut app = App { project: project.to_owned(), from_copy, board, claude, shot, ui: Ui::default() };
     ratatui::run(|terminal| app.run(terminal))
 }
 
@@ -214,6 +215,7 @@ fn read_board(
 
 struct App {
     project: PathBuf,
+    from_copy: bool,
     board: Board,
     claude: Claude,
     shot: Shared,
@@ -267,6 +269,15 @@ impl App {
 
     /// Выполняет просьбу и отвечает, что вышло.
     fn perform(&self, act: Action, terminal: &mut DefaultTerminal) -> Result<String> {
+        let queued = match act {
+            Action::Resume => Some("bdvr resume"),
+            Action::Run { .. } | Action::RunGroup { .. } | Action::RunMarked { .. } => Some("bdvr run"),
+            _ => None,
+        };
+        // Как сами команды: из рабочей копии очередь не начинают и не продолжают.
+        if let Some(command) = queued.filter(|_| self.from_copy) {
+            bail!(words::run_from_copy(&words::at_project(command, &self.project)));
+        }
         match act {
             Action::Quit => Ok(String::new()),
             Action::Answer { issue, text } => self.pass(&Demand::Answer { issue, text }, "ответ передан очереди"),

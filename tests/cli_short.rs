@@ -987,6 +987,17 @@ fn config_measure_tells_what_the_session_keys_cost() {
     assert_eq!(cost("session.compact"), same);
     assert_eq!(cost("session.keep_plugins"), "старт сессии, токены: с умолчанием 1002, сейчас 1002");
     assert!(!ok(&["config", "queue.cap"]).contains("старт сессии"));
+
+    s.git(&["worktree", "add", "-q", ".claude/worktrees/x"]);
+    let copy = s.root.join("project/.claude/worktrees/x");
+    let from_copy = |args: &[&str]| text(&s.command(args).current_dir(&copy).output().unwrap());
+    let shown = from_copy(&["config", "session.keep_plugins"]);
+    assert!(shown.contains("с умолчанием 1002"), "{shown}");
+    fs::remove_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    from_copy(&["config", "measure"]);
+    for said in [from_copy(&["config", "session.keep_plugins"]), ok(&["config", "session.keep_plugins"])] {
+        assert!(said.contains("с умолчанием 1002"), "{said}");
+    }
 }
 
 #[test]
@@ -1533,6 +1544,44 @@ fn a_worktree_shares_the_queue_of_the_main_folder() {
     assert!(text(&out).contains("bdvr resume"), "{}", text(&out));
     let out = from_copy(&["stop"]);
     assert!(out.status.success() && board.queue().unwrap().is_none(), "{}", text(&out));
+}
+
+/// Экран из копии показывает доску основной папки, но очередь из неё, как `bdvr run`, не начинает.
+#[test]
+fn the_screen_of_a_worktree_does_not_start_the_queue() {
+    let s = Stand::new("screen_worktree");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема"}]"#);
+    s.git(&["worktree", "add", "-q", ".claude/worktrees/x"]);
+    let main = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &main).unwrap();
+    board.save(&Queue::new(Target::Project, Timestamp::now())).unwrap();
+    // Экрану нужен терминал; широкий, чтобы ответ поместился в строку. Путь основной папки
+    // на экране есть только в отказе, а ratatui пишет его по пустым ячейкам целиком.
+    s.file(
+        "screen.exp",
+        r#"set timeout 20
+set stty_init "rows 40 columns 300"
+spawn -noecho {*}$argv
+expect {
+  "shop-1" {}
+  default { exit 2 }
+}
+send p
+expect {
+  -ex "screen_worktree/project'" {}
+  default { exit 3 }
+}
+send q
+expect eof
+"#,
+    );
+    let screen = s.command(&[]);
+    let mut c = std::process::Command::new("/usr/bin/expect");
+    c.env_clear().envs(screen.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    c.env("TERM", "xterm-256color").current_dir(main.join(".claude/worktrees/x"));
+    let out = c.arg(s.root.join("screen.exp")).arg(screen.get_program()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(board.events(None, 1).unwrap().is_empty() && !board.running());
 }
 
 #[test]

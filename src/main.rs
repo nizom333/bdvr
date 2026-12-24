@@ -778,7 +778,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     bdvr::tasks::speak(tasks().map(|door| door.kind()).unwrap_or_default());
     match cli.command.unwrap_or(Command::Ui) {
         Command::Config { key, op } => commands::config_cmd(&home, &root, &project, key.as_deref(), op)?,
-        Command::Ui => ui::run(&main, &home, &root)?,
+        Command::Ui => ui::run(&main, &home, &root, main != project)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => {
             let main = work::main_tree(&project);

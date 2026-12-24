@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::board::{Board, Demand};
 use bdvr::claude::Claude;
 use bdvr::digest;
@@ -19,7 +19,8 @@ use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::settings::{self, Value};
 use bdvr::tab;
-use bdvr::{accept, bd, clip, config, proc, summary, words, work};
+use bdvr::tasks::{self, Door};
+use bdvr::{accept, clip, config, proc, summary, words, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
@@ -38,6 +39,8 @@ const TASKS_EVERY: Duration = Duration::from_secs(15);
 /// Как часто смотреть, не сдвинулась ли очередь: тогда задачи и сессии читаются сразу.
 const QUEUE_EVERY: Duration = Duration::from_millis(500);
 const EVENTS: u32 = 500;
+/// Имя задач в строке о том, что не прочиталось.
+const TASKS: &str = "задачи";
 
 type Shared = Arc<Mutex<Shot>>;
 
@@ -52,7 +55,8 @@ pub fn run(project: &Path, home: &Path, root: &Path) -> Result<()> {
         s.project = project.file_name().unwrap_or_default().to_string_lossy().into_owned();
     }
     watch_board(Arc::clone(&shot), Board::open(root, project)?, claude.clone());
-    let tasks = Tasks { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
+    let tasks =
+        Checked { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
     watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
     let mut app = App { project: project.to_owned(), board, claude, shot, ui: Ui::default() };
@@ -83,7 +87,7 @@ fn heard<T>(shot: &Shared, what: &'static str, answer: Result<T>) -> Option<T> {
 }
 
 /// Откуда списку брать цену задач и их проверки.
-struct Tasks {
+struct Checked {
     board: Board,
     checks: std::path::PathBuf,
     /// Основная папка проекта: проверки хранятся по ней.
@@ -91,16 +95,19 @@ struct Tasks {
 }
 
 /// Задачи и сессии: каждый ответ ждут до нескольких секунд, поэтому отдельно от доски.
-fn watch_world(shot: Shared, mut claude: Claude, tasks: Tasks) {
+fn watch_world(shot: Shared, mut claude: Claude, tasks: Checked) {
     thread::spawn(move || {
         let (mut agents_at, mut tasks_at) = (None::<Instant>, None::<Instant>);
         let mut queue = None;
+        let (home, project) = (claude.home.clone(), claude.project.clone());
         loop {
+            // Каждый раз заново: очередь могла начаться или кончиться, а настройка — смениться.
+            let door = || Door::of(&home, &project);
             // Комментарии — только у задачи, которую смотрят в списке, и сразу, как её выбрали.
             let looking = see(&shot).looking.clone();
             let have = see(&shot).comments.as_ref().map(|(id, _)| id.clone());
             if let Some(id) = looking.filter(|id| have.as_ref() != Some(id) || tasks_at.is_none()) {
-                let said = heard(&shot, "bd", bd::comments(&claude.project, &id)).unwrap_or_default();
+                let said = heard(&shot, TASKS, door().and_then(|d| d.comments(&id))).unwrap_or_default();
                 see(&shot).comments = Some((id, said.iter().map(|c| plain(c)).collect()));
             }
             let moved = {
@@ -121,7 +128,7 @@ fn watch_world(shot: Shared, mut claude: Claude, tasks: Tasks) {
                 agents_at = Some(Instant::now());
             }
             if due(tasks_at, TASKS_EVERY) {
-                if let Some(all) = heard(&shot, "bd", bd::list(&claude.project)) {
+                if let Some(all) = heard(&shot, TASKS, door().and_then(|d| d.list())) {
                     see(&shot).forest = Some(Forest::new(all));
                 }
                 let checks = accept::counts(&tasks.checks, &tasks.at);
@@ -279,17 +286,17 @@ impl App {
             }
             Action::Drop { issue } => Ok(format!("{issue}: {}", drop_task(&self.board, &issue)?)),
             Action::Defer { issue } => {
-                bd::defer(&self.project, &issue)?;
+                self.tasks()?.defer(&issue)?;
                 self.reread();
                 Ok(words::deferred(&issue, false))
             }
             Action::Undefer { issue } => {
-                bd::undefer(&self.project, &issue)?;
+                self.tasks()?.undefer(&issue)?;
                 self.reread();
                 Ok(words::deferred(&issue, true))
             }
             Action::Close { issue } => {
-                bd::close_own(&self.project, &issue)?;
+                self.tasks()?.close_own(&issue)?;
                 self.reread();
                 Ok(words::closed_by_you(&issue))
             }
@@ -322,6 +329,11 @@ impl App {
     fn set(&self, key: &str, value: Option<Value>, shared: bool) -> Result<String> {
         let entry = settings::find(key).map_err(|why| anyhow!(why))?;
         let home = &self.claude.home;
+        if key == tasks::KEY
+            && let Some(why) = tasks::locked(home, &self.project)?
+        {
+            bail!(why);
+        }
         let path = if shared { config::project(&self.project)? } else { config::person(home) };
         config::save(&path, entry, value.clone(), !shared)?;
         let (files, skipped) = config::layers(home, &self.project);
@@ -331,10 +343,15 @@ impl App {
         Ok(said)
     }
 
+    /// Хранилище на этот миг: очередь и настройка меняются, пока экран открыт.
+    fn tasks(&self) -> Result<Door> {
+        Door::of(&self.claude.home, &self.project)
+    }
+
     /// Сразу перечитывает задачи, чтобы изменённая не стояла в списке по-старому. Не вышло —
     /// их прочитает поток задач: само изменение уже сделано.
     fn reread(&self) {
-        if let Some(all) = heard(&self.shot, "bd", bd::list(&self.project)) {
+        if let Some(all) = heard(&self.shot, TASKS, self.tasks().and_then(|d| d.list())) {
             see(&self.shot).forest = Some(Forest::new(all));
         }
     }

@@ -2,26 +2,15 @@
 //! `undefer`. Всё, что можно отклонить, отклоняется до первой записи, а повтор команды ничего не добавляет.
 
 use std::io::{self, IsTerminal as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 use bdvr::forest::Forest;
 use bdvr::model::{Issue, Status};
 use bdvr::store::{Edit, Id, New, Store};
-use bdvr::{bug, places, task, words};
+use bdvr::{bug, task, words};
 
 use crate::{TaskOp, Texts};
-
-/// Кто пишет — по тем же правилам, что у bd: переменная окружения, имя из git, имя пользователя.
-pub(crate) fn author(project: &Path) -> String {
-    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    set("BEADS_ACTOR")
-        .or_else(|| set("BD_ACTOR"))
-        .or_else(|| places::git(project, &["config", "user.name"]).into_iter().next())
-        .filter(|name| !name.is_empty())
-        .or_else(|| set("USER"))
-        .unwrap_or_else(|| "bdvr".to_owned())
-}
 
 /// Выполняет команду записи и возвращает строку ответа.
 pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Result<String> {

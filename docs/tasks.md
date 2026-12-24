@@ -126,9 +126,14 @@
 
 ## Задачи своего хранилища
 
-`bdvr task` читает и меняет своё хранилище `tasks.db`; очередь пока берёт задачи из beads, а команд переноса ещё нет.
-Поэтому команды `bd` выше, в остальных главах и в подсказках программы пока настоящие: им замена — таблица в конце.
-Без хранилища каждая команда кончается кодом 1 и ничего не создаёт.
+Откуда очередь, экран и остальные команды берут задачи, решает настройка `tasks.store`: `beads` (умолчание) или `own` — своё хранилище `tasks.db`.
+При `own` программа `bd` не запускает; `bdvr task` работает со своим хранилищем при любом значении.
+Начатая очередь помнит своё хранилище: пока она не закончена, `bdvr config` и экран настройку не меняют, а правка файла руками её не переключает.
+Рабочие копии задач и ревью видят то же хранилище, что и проект; пробная копия `bench` — отдельный клон, до настоящих задач она не достаёт.
+У `bdvr spec` при `own` действуют поля `--description`, `--body-file`, `--design`, `--design-file`, `--acceptance`, `--notes`, `--priority` и `--labels`; на другое — отказ.
+
+Команд переноса из beads ещё нет, а подсказки программы, правила сессий и скиллы пока называют команды `bd`: им замена — таблица в конце.
+Без хранилища каждая команда `bdvr task` кончается кодом 1 и ничего не создаёт.
 
 - `bdvr task show <ID>…` — название, тип, приоритет, статус, метки, связи с названиями и статусами, описание, решение, критерии, заметки и три последних комментария.
   `--comments` — вся переписка, `--log` — ещё и журнал изменений (значения обрезаны до 80 знаков).
@@ -174,11 +179,11 @@ ID можно называть коротко (`pay.2` вместо `shop-pay.2`
 | `bd create --body-file -` | `bdvr task new "<название>" --description-file -` |
 | `bd update <id> …`, `--append-notes` | `bdvr task edit <ID> …`, `--append-notes` |
 | `bd update <id> --parent <эпик>` | `bdvr task edit <ID> --parent <эпик>` |
-| `bd label add`, `bd label remove` | `bdvr task edit <ID> --add-label`, `--remove-label`; группы — `bdvr group` (пока только beads) |
+| `bd label add`, `bd label remove` | `bdvr task edit <ID> --add-label`, `--remove-label`; группы — `bdvr group` |
 | `bd comments add <id> -f <файл>` | `bdvr task note <ID> --file <файл>` |
 | `bd dep add <задача> <блокер>`, `--blocked-by` | `bdvr task link <ID> <БЛОКЕР>` |
 | `bd dep remove <задача> <блокер>` | `bdvr task link <ID> <БЛОКЕР> --remove` |
 | `bd close <id>` | `bdvr task close <ID>` |
 | `bd duplicate <id> --of <главная>` | `bdvr task close <ID> --duplicate-of <главная>` |
 | `bd reopen`, `bd defer`, `bd undefer` | `bdvr task reopen`, `defer`, `undefer` |
-| `bd duplicates` | `bdvr merge` предлагает похожие (пока только beads) |
+| `bd duplicates` | `bdvr merge` предлагает похожие |

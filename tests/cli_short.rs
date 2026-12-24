@@ -1647,3 +1647,61 @@ fn a_refused_write_of_own_tasks_changes_nothing() {
         }
     }
 }
+
+#[test]
+fn every_command_takes_tasks_from_the_own_store() {
+    let s = Stand::new("own-short");
+    s.git(&["branch", "develop"]);
+    let store = s.own();
+    let get = |id: &str| store.list().unwrap().into_iter().find(|x| x.id == id).unwrap();
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+
+    assert!(ok(&["list"]).contains("Схема"));
+    assert!(ok(&["next", "--epic", "pay"]).contains("shop-pay.1"));
+    s.run(&["check", "--epic", "pay"]);
+    ok(&["group", "add", "rel", "shop-pay.1"]);
+    assert_eq!(get("shop-pay.1").labels, ["complexity:simple", "group:rel"]);
+    ok(&["group", "remove", "rel", "shop-pay.1"]);
+    assert_eq!(get("shop-pay.1").labels, ["complexity:simple"]);
+
+    s.file("body.md", "Зачем: деньги\n");
+    let body = format!("--body-file={}", s.root.join("body.md").display());
+    assert!(
+        ok(&["spec", "Склад", "--name", "store", &body, "--priority", "P1", "--labels", "a,b"]).contains("shop-store")
+    );
+    let spec = get("shop-store");
+    assert_eq!((spec.description.as_str(), spec.priority, spec.issue_type.as_str()), ("Зачем: деньги", 1, "epic"));
+    assert_eq!(spec.labels, ["a", "b"]);
+    for refused in [&["spec", "Ещё", "--name", "store"][..], &["spec", "Ещё", "--graph=x"], &["spec", "Ещё", "--due=x"]]
+    {
+        assert!(!s.run(refused).status.success(), "{refused:?}");
+    }
+
+    ok(&["bug", "Не считает скидку", "--urgent"]);
+    let bug = store.list().unwrap().into_iter().find(|x| x.issue_type == "bug").unwrap();
+    assert_eq!((bug.priority, bug.labels.as_slice()), (0, &["urgent".to_owned()][..]));
+
+    let add =
+        |title, description, acceptance| store.add(&New { title, description, acceptance, ..New::default() }).unwrap();
+    let (one, two) = (add("Список заказов", "a", "- раз"), add("Поиск заказов", "b", "- два"));
+    ok(&["merge", &one, &two]);
+    assert!(get(&two).closed() && !get(&one).closed());
+    let count = store.list().unwrap().len();
+    let long: String = (1..=10).map(|n| format!("- [ ] номер {n}\n")).collect();
+    let big =
+        store.add(&New { id: Id::In("shop-pay"), title: "Большая", acceptance: &long, ..New::default() }).unwrap();
+    ok(&["split", &big]);
+    let all = store.list().unwrap();
+    assert!(all.len() > count + 1, "{all:?}");
+    let part = all.last().unwrap();
+    assert!(part.id.starts_with("shop-pay.") && part.dependencies.iter().any(|d| d.kind == "blocks"), "{part:?}");
+    assert!(!s.root.join("bd-called").exists(), "{}", fs::read_to_string(s.root.join("bd-called")).unwrap());
+
+    // Настройка beads, как и её отсутствие, ведёт в bd.
+    ok(&["config", "set", "tasks.store", "beads"]);
+    assert!(!s.run(&["list"]).status.success() && s.root.join("bd-called").exists());
+}

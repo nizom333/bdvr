@@ -133,6 +133,14 @@ fn create(project: &Path, title: &str, text: &str, kind: &str, extra: &[String])
 const SPEC_OWN: [&str; 9] =
     ["--id", "--parent", "--type", "-t", "--title", "--json", "--silent", "--dry-run", "--graph"];
 
+/// Нет ли среди флагов тех, что решает сама спека.
+pub(crate) fn spec_flags(flags: &[String]) -> Result<()> {
+    match flags.iter().find(|f| SPEC_OWN.contains(&f.split('=').next().unwrap_or_default())) {
+        Some(own) => bail!("{own} решает сама спека: уберите его"),
+        None => Ok(()),
+    }
+}
+
 /// Годится ли слово в ID спеки.
 pub(crate) fn good_name(name: &str) -> Result<()> {
     let good = name.len() <= 24
@@ -149,9 +157,7 @@ pub(crate) fn good_name(name: &str) -> Result<()> {
 /// задача пропадает. Поэтому эпик заводится с обычным ID, а `bd rename` на занятый откажет.
 /// Остальные флаги идут в `bd create`; ввод — тоже: `--body-file -` читает описание из него.
 pub fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -> Result<String> {
-    if let Some(own) = flags.iter().find(|f| SPEC_OWN.contains(&f.split('=').next().unwrap_or_default())) {
-        bail!("{own} решает сама спека: уберите его");
-    }
+    spec_flags(flags)?;
     let to = match name {
         Some(name) => {
             good_name(name)?;

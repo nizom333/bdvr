@@ -55,6 +55,7 @@ use bdvr::setup;
 use bdvr::shelf;
 use bdvr::spans::{self, Mark, Phase, Sleep};
 use bdvr::study;
+use bdvr::tasks::Door;
 use bdvr::tidy;
 use bdvr::words::{self, dollars};
 use bdvr::work::{self, Range, Work};
@@ -515,23 +516,23 @@ pub(crate) fn brief(d: SignedDuration) -> SignedDuration {
     if cfg!(debug_assertions) { d / 4 } else { d }
 }
 
-pub(crate) fn close_task(project: &Path, issue: &str) -> Result<()> {
-    let mut closed = bd::close(project, issue);
+pub(crate) fn close_task(tasks: &Door, issue: &str) -> Result<()> {
+    let mut closed = tasks.close(issue);
     for _ in 0..CLOSE_TRIES {
         if closed.is_ok() {
             break;
         }
         // Базу на мгновение могла занять другая сессия.
         thread::sleep(brief(SignedDuration::from_secs(2)).unsigned_abs());
-        closed = bd::close(project, issue);
+        closed = tasks.close(issue);
     }
     closed
 }
 
 /// Дописывает тем, кто ждал задачу, что она сделала и где; отдаёт, кому дописал. Повтор не
 /// дублирует записку.
-pub(crate) fn hand_over(project: &Path, board: &Board, issue: &str, report: &str) -> Result<Vec<String>> {
-    let forest = Forest::new(bd::list(project)?);
+pub(crate) fn hand_over(tasks: &Door, board: &Board, issue: &str, report: &str) -> Result<Vec<String>> {
+    let forest = Forest::new(tasks.list()?);
     let title = forest.get(issue).map(|x| x.title.clone()).unwrap_or_default();
     let Some(note) = handoff::note(issue, &title, report, &board.touched(issue)) else { return Ok(Vec::new()) };
     let mut told = Vec::new();
@@ -539,7 +540,7 @@ pub(crate) fn hand_over(project: &Path, board: &Board, issue: &str, report: &str
         if forest.get(heir).is_some_and(|x| x.notes.contains(&handoff::mark(issue))) {
             continue;
         }
-        bd::append_notes(project, heir, &note)?;
+        tasks.append_notes(heir, &note)?;
         told.push(heir.to_owned());
     }
     Ok(told)
@@ -548,6 +549,7 @@ pub(crate) fn hand_over(project: &Path, board: &Board, issue: &str, report: &str
 /// Руки проверки, которая идёт в своём потоке.
 pub(crate) struct Hands {
     pub(crate) claude: Claude,
+    pub(crate) tasks: Door,
     /// Задача; у конца группы её нет.
     pub(crate) issue: Option<String>,
     /// Имя задачи, эпика или группы — для записей о расходе и прошедших проверках.
@@ -569,7 +571,7 @@ impl Hands {
         if flaky::repeated(&all, |_| None).is_none() {
             return Ok(());
         }
-        let forest = Forest::new(bd::list(&self.claude.project)?);
+        let forest = Forest::new(self.tasks.list()?);
         // После закрытой задачи счёт начинается заново.
         let since = |key: &str| {
             let id = board.note::<String>(&flaky::note(key)).ok().flatten()?;
@@ -579,7 +581,7 @@ impl Hands {
         };
         let Some(repeat) = flaky::repeated(&all, since) else { return Ok(()) };
         let (title, text) = words::unstable_task(&repeat);
-        let id = bd::found(&self.claude.project, self.issue.as_deref(), &title, &text)?;
+        let id = self.tasks.found(self.issue.as_deref(), &title, &text)?;
         board.put(&flaky::note(&repeat.key), &id)?;
         self.say(&format!("проверка мигнула уже раз: {}. Отложена в {id}: {title}", repeat.seen.len()));
         Ok(())
@@ -600,7 +602,7 @@ impl Outside for Hands {
     }
 
     fn close(&self, issue: &str) -> Result<()> {
-        close_task(&self.claude.project, issue)
+        close_task(&self.tasks, issue)
     }
 
     fn undock(&self, copy: &Path) -> Result<Vec<String>> {
@@ -610,7 +612,7 @@ impl Outside for Hands {
     fn review(&self, look: &Look) -> Result<Seen, Blind> {
         // Из переписки нужны решения: остальное в комментариях — рассказ автора о своей работе.
         let said = |is: &Issue| {
-            let all = bd::comments(&self.claude.project, &is.id).unwrap_or_default();
+            let all = self.tasks.comments(&is.id).unwrap_or_default();
             all.into_iter().filter(|c| bd::decides(c)).collect()
         };
         // Время до наносекунды заранее не угадать, а больше от этого слова ничего не нужно.
@@ -656,7 +658,7 @@ impl Outside for Hands {
 
     fn found(&self, f: &Finding) -> Result<String> {
         let text = words::old_defect(f);
-        bd::found(&self.claude.project, self.issue.as_deref(), &words::title(&f.what), &text)
+        self.tasks.found(self.issue.as_deref(), &words::title(&f.what), &text)
     }
 
     // Не прочиталось или не записалось — проверка просто запустится ещё раз.
@@ -833,6 +835,7 @@ impl Drop for Usage {
 /// Настоящий мир: bd, claude и диск.
 pub(crate) struct Real {
     pub(crate) claude: Claude,
+    pub(crate) tasks: Door,
     pub(crate) board: Board,
     pub(crate) proofs: Arc<Mutex<Board>>,
     pub(crate) target: Target,
@@ -890,6 +893,7 @@ pub(crate) struct Real {
 
 impl Real {
     pub(crate) fn new(project: &Path, home: &Path, board: Board, how: &How, target: &Target) -> Result<Self> {
+        let tasks = Door::named(how.store, home, project);
         let into = into_branch(how, target);
         ensure!(into.is_some() || how.no_branch, "для всех задач проекта назовите ветку: --branch ИМЯ или --no-branch");
         // Без `queue.land_groups` ветка группы остаётся человеку.
@@ -916,9 +920,8 @@ impl Real {
         }
         if let Some(w) = &work
             && let Some(base) = &w.base
-            && let Some(stray) = w.strays(|| {
-                Ok(Forest::new(bd::list(project)?).all_ids(target).into_iter().map(str::to_owned).collect())
-            })?
+            && let Some(stray) =
+                w.strays(|| Ok(Forest::new(tasks.list()?).all_ids(target).into_iter().map(str::to_owned).collect()))?
         {
             bail!(words::stray_branch(&w.into, base, &stray));
         }
@@ -936,6 +939,7 @@ impl Real {
                 session: Default::default(),
                 away,
             },
+            tasks,
             board,
             target: target.clone(),
             prompt: how.prompt.clone(),
@@ -998,7 +1002,7 @@ impl Real {
     pub(crate) fn ending(&self, mut work: Work) -> Result<Ending> {
         // С доски: согласие последней задачи записал её поток.
         work.agreed = Some(Arc::new(self.board.note::<Prints>(GIT)?.unwrap_or_default()));
-        let forest = Forest::new(bd::list(&self.claude.project)?);
+        let forest = Forest::new(self.tasks.list()?);
         let spec = match &self.target {
             Target::Epic(id) => Some(forest.get(id).cloned().context("эпика больше нет")?),
             Target::Group(_) | Target::Project => None,
@@ -1067,9 +1071,9 @@ impl Real {
         // задачи закрыла сама очередь, влив её: открытую снова она взяла бы второй раз.
         if let Some(spec) = &ending.spec
             && spec.closed()
-            && !Forest::new(bd::list(&self.claude.project)?).children(&spec.id).is_empty()
+            && !Forest::new(self.tasks.list()?).children(&spec.id).is_empty()
         {
-            bd::reopen(&self.claude.project, &spec.id)?;
+            self.tasks.reopen(&spec.id)?;
         }
         if let Some(spec) = &ending.spec {
             digest::titled(&self.board, &spec.id, &spec.title)?;
@@ -1077,6 +1081,7 @@ impl Real {
         let news = self.news.0.clone();
         let hands = Hands {
             claude: self.claude.clone(),
+            tasks: self.tasks.clone(),
             issue: ending.spec.as_ref().map(|s| s.id.clone()),
             name: ending.name.clone(),
             news: news.clone(),
@@ -1165,7 +1170,7 @@ impl Real {
         }
         let closed = match issue {
             Some(issue) => HashSet::from([issue.to_owned()]),
-            None => bd::list(&self.claude.project)?.into_iter().filter(Issue::closed).map(|is| is.id).collect(),
+            None => self.tasks.list()?.into_iter().filter(Issue::closed).map(|is| is.id).collect(),
         };
         let listed = self.claude.listed()?;
         let shelved = self.board.journals();
@@ -1207,7 +1212,7 @@ impl Real {
     /// Очередь убили между слиянием и закрытием: влитая задача закрывается без новой сессии.
     pub(crate) fn close_landed(&mut self, queue: &Queue) -> Result<()> {
         let Some(work) = self.work.clone() else { return Ok(()) };
-        let forest = Forest::new(bd::list(&self.claude.project)?);
+        let forest = Forest::new(self.tasks.list()?);
         let Some(set) = forest.set(&queue.target) else { return Ok(()) };
         for row in set.0.iter().filter(|r| !r.closed && !queue.dropped.contains(&r.id)) {
             let id = row.id.as_str();
@@ -1221,7 +1226,7 @@ impl Real {
                 }
             }
             self.say(Some(id), "уже влита: закрываю");
-            if let Err(e) = close_task(&self.claude.project, id) {
+            if let Err(e) = close_task(&self.tasks, id) {
                 self.say(Some(id), &format!("{e:#}"));
                 continue;
             }
@@ -1284,7 +1289,7 @@ impl Real {
         for at in self.handouts(issue) {
             let _ = fs::remove_file(at);
         }
-        match hand_over(&self.claude.project, &self.board, issue, &report) {
+        match hand_over(&self.tasks, &self.board, issue, &report) {
             Ok(told) if told.is_empty() => {}
             Ok(told) => self.say(Some(issue), &format!("записка дописана: {}", told.join(", "))),
             Err(e) => self.say(Some(issue), &format!("записка следующей задаче не дописана: {e:#}")),
@@ -1328,7 +1333,9 @@ impl Real {
                 // Работа уже влита: неудачная уборка ей не мешает.
                 if tidied {
                     let said = RefCell::new(Vec::new());
-                    let run = tidy_up(&self.board, &self.claude, &|text| said.borrow_mut().push(text.to_owned()));
+                    let run = tidy_up(&self.board, &self.tasks, &self.claude, &|text| {
+                        said.borrow_mut().push(text.to_owned())
+                    });
                     said.into_inner().iter().for_each(|text| self.say(None, text));
                     if let Err(e) = run {
                         self.say(None, &format!("уборка не вышла: {e:#}"));
@@ -1398,7 +1405,7 @@ impl Real {
     }
 
     pub(crate) fn open_task(&mut self, title: &str, text: &str) -> Result<End> {
-        let id = bd::add(&self.claude.project, &self.target, title, text)?;
+        let id = self.tasks.add(&self.target, title, text)?;
         self.board.put(&repair_note(&id), &true)?;
         self.say(None, &format!("заведена {id}: {title}"));
         Ok(End::More)
@@ -1411,15 +1418,15 @@ impl Real {
             self.board.put(&sealed_note(id), &self.postponed(id)?)?;
             self.board.put(&repair_note(id), &true)?;
             // Сначала комментарий: оборванное посередине повторит следующий прогон.
-            bd::comment(&self.claude.project, id, &words::later_failed(what))?;
-            bd::reopen(&self.claude.project, id)?;
+            self.tasks.comment(id, &words::later_failed(what))?;
+            self.tasks.reopen(id)?;
             self.say(Some(id), &format!("открыта снова: не прошла приёмка в конце эпика\n{what}"));
         }
         Ok(End::More)
     }
 
     pub(crate) fn close_epic(&mut self, epic: &str) -> Result<()> {
-        let forest = Forest::new(bd::list(&self.claude.project)?);
+        let forest = Forest::new(self.tasks.list()?);
         let open = forest.open_in(epic);
         if forest.get(epic).is_some_and(Issue::closed) {
             self.say(Some(epic), "проверен целиком и закрыт");
@@ -1429,7 +1436,7 @@ impl Real {
                 &format!("проверен целиком, но остаётся открытым: в нём не закрыты {}", open.join(", ")),
             );
         } else {
-            bd::close(&self.claude.project, epic)?;
+            self.tasks.close(epic)?;
             self.say(Some(epic), "проверен целиком и закрыт");
         }
         Ok(())
@@ -1556,7 +1563,7 @@ impl Real {
     /// предыдущей, держит прочитанное до записки «Done in …».
     fn brief(&self, issue: &str, forest: &Forest) -> Result<String> {
         let is = forest.get(issue).context("задачи нет в списке bd")?;
-        let comments = bd::comments(&self.claude.project, issue)?;
+        let comments = self.tasks.comments(issue)?;
         let copy = self.work.as_ref().filter(|w| w.dir(&is.id).exists());
         let left = copy.map(|w| w.left(&is.id)).transpose()?;
         Ok(brief::text(forest, is, &comments, left.as_ref()))
@@ -1565,7 +1572,7 @@ impl Real {
     /// Узнаёт сложность и риск задачи `issue` и заодно остальных неоценённых задач очереди: одна
     /// короткая сессия читает, метки ставим мы. Что поставил человек, не меняем.
     pub(crate) fn rate(&mut self, issue: &str) -> Result<Rated> {
-        let all = bd::list(&self.claude.project)?;
+        let all = self.tasks.list()?;
         let forest = Forest::new(all);
         let set = forest.set(&self.target).map(|s| s.0).unwrap_or_default();
         let mut tasks: Vec<&Issue> = set
@@ -1588,9 +1595,9 @@ impl Real {
         let rated = rate::parse(answer, &tasks)?;
         let mut risky = Vec::new();
         for (is, new) in tasks.iter().filter_map(|is| Some((is, rated.get(&is.id)?))) {
-            bd::label(&self.claude.project, &is.id, &new.level.label())?;
+            self.tasks.label(&is.id, &new.level.label())?;
             if new.risky && !rate::risky(is) {
-                bd::label(&self.claude.project, &is.id, rate::RISK)?;
+                self.tasks.label(&is.id, rate::RISK)?;
                 risky.push(is.id.as_str());
             }
         }
@@ -1619,7 +1626,7 @@ impl Real {
             lines.iter().for_each(|line| self.say(Some(&is.id), line));
         }
         digest::titled(&self.board, &is.id, &is.title)?;
-        let known = || bd::list(&self.claude.project).and_then(|all| self.brief(&is.id, &Forest::new(all)));
+        let known = || self.tasks.list().and_then(|all| self.brief(&is.id, &Forest::new(all)));
         // Без справки сессия прочтёт задачу сама: останавливать её из-за этого незачем.
         let brief = light::own_skill(&self.prompt).map(|_| known()).transpose().unwrap_or_else(|e| {
             self.say(Some(&is.id), &words::no_brief(&format!("{e:#}")));
@@ -1732,14 +1739,14 @@ impl World for Real {
     }
 
     fn tasks(&mut self) -> Result<Vec<Issue>> {
-        let tasks = bd::list(&self.claude.project)?;
+        let tasks = self.tasks.list()?;
         // Метки оценки теперь в списке, а человек мог их и снять.
         self.rated.clear();
         Ok(tasks)
     }
 
     fn start_dolt(&mut self) -> Result<()> {
-        bd::start_dolt(&self.claude.project)
+        self.tasks.start_dolt()
     }
 
     fn agents(&mut self) -> Result<Vec<Agent>> {
@@ -1878,6 +1885,7 @@ impl World for Real {
         let into = self.work.as_ref().map(|w| w.into.clone()).unwrap_or_default();
         let hands = Hands {
             claude: self.claude.clone(),
+            tasks: self.tasks.clone(),
             issue: Some(is.id.clone()),
             name: is.id.clone(),
             news: news.clone(),
@@ -2098,7 +2106,7 @@ impl World for Real {
     }
 
     fn question(&mut self, issue: &str) -> Result<Option<String>> {
-        bd::question(&self.claude.project, issue)
+        self.tasks.question(issue)
     }
 
     fn report(&mut self, issue: &str) -> Option<Report> {
@@ -2107,7 +2115,7 @@ impl World for Real {
     }
 
     fn answer(&mut self, issue: &str, text: &str) -> Result<()> {
-        bd::answer(&self.claude.project, issue, text)
+        self.tasks.answer(issue, text)
     }
 
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>> {
@@ -2246,7 +2254,8 @@ pub(crate) fn start(
     dry_run: bool,
     detach: bool,
 ) -> Result<ExitCode> {
-    let mut forest = Forest::new(bd::list(project)?);
+    let tasks = Door::of(home, project)?;
+    let mut forest = Forest::new(tasks.list()?);
     let (mut add, mut said, mut held) = (Vec::new(), Vec::new(), Vec::new());
     let target = if issues.is_empty() {
         target.resolve(&forest)?
@@ -2260,7 +2269,9 @@ pub(crate) fn start(
         held = run.held;
         target
     };
-    let (how, budget, settings, read) = how.settle(home, project, budget)?;
+    let (mut how, budget, settings, read) = how.settle(home, project, budget)?;
+    // Файл настроек могли поменять, пока читались задачи: очередь пойдёт туда, откуда они прочитаны.
+    how.store = tasks.kind();
     if let Target::Epic(top) = &target
         && let Some(said) = deferred_epic(&forest, top)
     {
@@ -2313,7 +2324,7 @@ pub(crate) fn start(
     }
     // Метки пишутся, только когда очередь точно начнётся: замок взят, другой очереди нет.
     for id in &add {
-        bd::label(project, id, &group::label(target.name()))?;
+        tasks.label(id, &group::label(target.name()))?;
     }
     said.iter().for_each(|line| world.say(None, line));
     world.board.put(how::KEY, &how)?;
@@ -2400,9 +2411,9 @@ pub(crate) fn pause(root: &Path, project: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn answer(root: &Path, project: &Path, issue: &str, text: String) -> Result<()> {
+pub(crate) fn answer(root: &Path, project: &Path, tasks: &Door, issue: &str, text: String) -> Result<()> {
     let board = Board::open(root, project)?;
-    let issue = find(project, issue)?;
+    let issue = find(tasks, issue)?;
     let text = chosen(&board, &issue, text)?;
     pass(&board, &Demand::Answer { issue, text })?;
 
@@ -2429,9 +2440,9 @@ fn chosen(board: &Board, issue: &str, text: String) -> Result<String> {
     found.cloned().with_context(said)
 }
 
-pub(crate) fn retry(root: &Path, project: &Path, issue: &str, checks: bool) -> Result<()> {
+pub(crate) fn retry(root: &Path, project: &Path, tasks: &Door, issue: &str, checks: bool) -> Result<()> {
     let board = Board::open(root, project)?;
-    let issue = find(project, issue)?;
+    let issue = find(tasks, issue)?;
     pass(&board, &if checks { Demand::Check { issue } } else { Demand::Retry { issue } })?;
 
     Ok(())

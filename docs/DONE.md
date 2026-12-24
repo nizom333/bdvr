@@ -444,3 +444,5 @@
 - [x] Чтение задач своего хранилища (bdvr-4c3.2, `src/task.rs`): `bdvr task show`, `list` и `find`, у всех `--json`; русские слова находятся в другом падеже — окончание отрезается в программе, без FTS5 и смены схемы.
 - [x] Запись задач своего хранилища (bdvr-4c3.3, `src/app/write.rs`): `bdvr task new`, `edit`, `note`, `link`, `close`, `reopen`, `defer`, `undefer`; тексты из файла и ввода, повтор без добавок, отказ на секрет, круг и незакрытые внутри. Проверено `cargo test --test cli_short own_tasks_`.
   Проверено `tests/cli_short.rs` (`own_tasks_*`) настоящей программой на временном проекте.
+- [x] Очередь, экран и команды работают с любым из двух хранилищ (bdvr-4c3.5, `src/tasks.rs`): настройка `tasks.store`, начатая очередь помнит своё, сессиям закрыт и `bdvr task close`.
+  Проверено `tests/cli.rs` (`own_store_takes_an_epic_*`, `a_started_queue_keeps_its_store`) и `tests/cli_short.rs` (`every_command_takes_tasks_from_the_own_store`): эпик от запуска до слияния, `bench` и команды без единого вызова `bd`; Claude в них поддельный.

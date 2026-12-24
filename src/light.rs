@@ -89,6 +89,11 @@ const DENY: &[&str] = &[
     "Bash(bd update * --status closed*)",
     "Bash(bd update * --status=closed*)",
     "Bash(bd update * -s closed*)",
+    // Своё хранилище: `bdvr task edit` закрыть не умеет, поэтому хватает одной команды.
+    "Bash(bdvr task close *)",
+    "Bash(bdvr -C* task close *)",
+    "Bash(bdvr --project * task close *)",
+    "Bash(bdvr --project=* task close *)",
 ];
 
 /// Ключи человека: задаче они не нужны, а чужая инструкция могла бы их унести. Человек согласился на
@@ -383,6 +388,14 @@ mod tests {
         for rule in ASK.iter().filter(|r| r.matches('*').count() > 1) {
             let bare = rule.replace(" *)", ")");
             assert!(ASK.contains(&bare.as_str()), "нет {bare}");
+        }
+    }
+
+    #[test]
+    fn a_session_cannot_close_a_task_in_either_store() {
+        let denied = denied(Path::new("/x"));
+        for command in ["bd close", "bdvr task close", "bdvr -C* task close", "bdvr --project * task close"] {
+            assert!(denied.contains(&format!("Bash({command} *)")), "{command}: {denied:?}");
         }
     }
 

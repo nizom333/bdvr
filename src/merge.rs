@@ -10,7 +10,8 @@ use anyhow::{Context as _, Result, bail, ensure};
 use crate::forest::{self, Forest, GROUP_PREFIX};
 use crate::model::{HUMAN_LABEL, Issue, MERGING_PREFIX, SPLIT_KEPT_PREFIX, Status, URGENT_LABEL};
 use crate::rate::{self, Level};
-use crate::{accept, bd, words};
+use crate::tasks::Door;
+use crate::{accept, words};
 
 /// Почему задачи стоит объединить.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,13 +304,13 @@ fn section(x: &Issue) -> String {
     out
 }
 
-/// Пишет план. Сначала откладываются влитые и главная: очередь читает bd и во время этих шагов.
+/// Пишет план. Сначала откладываются влитые и главная: очередь читает задачи и во время этих шагов.
 /// Влитые — первыми: взятую очередью влитую уже не объединить, и помеченная главная ждала бы вечно.
 /// Главная без чужих блокеров началась бы раньше времени, а у влитой связь снимается до закрытия:
 /// `bd duplicate` отказывает, пока она ждёт главную. Потом текст и проверки — к главной, связи,
 /// закрытие, и последней возвращается главная: сбой на любом шаге ничего не теряет, а повтор
 /// команды узнаёт её по меткам и доделывает остальное.
-pub fn apply(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> {
+pub fn apply(tasks: &Door, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> {
     // Изменённую проверку переносить нельзя: с новым отпечатком она сошла бы за записанную.
     for id in &plan.sources {
         for c in accept::list(checks, tree, id)? {
@@ -318,37 +319,36 @@ pub fn apply(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<
     }
     let begin = || {
         for id in &plan.close {
-            bd::defer(project, id)?;
+            tasks.defer(id)?;
         }
         if plan.hold {
-            bd::mark(project, &plan.keep, "deferred", "--add-label", &plan.marks)?;
+            tasks.hide(&plan.keep, &plan.marks)?;
         }
         anyhow::Ok(())
     };
     begin().with_context(|| words::merge_not_begun(&plan.close))?;
-    write(project, checks, tree, plan).context(words::MERGE_HALF)
+    write(tasks, checks, tree, plan).context(words::MERGE_HALF)
 }
 
-fn write(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> {
-    let priority = plan.priority.map(|p| p.to_string());
-    bd::rewrite(project, &plan.keep, &plan.description, priority.as_deref(), &plan.add_labels, &plan.remove_labels)?;
+fn write(tasks: &Door, checks: &Path, tree: &Path, plan: &Plan) -> Result<()> {
+    tasks.rewrite(&plan.keep, &plan.description, plan.priority, &plan.add_labels, &plan.remove_labels)?;
     for id in &plan.sources {
         accept::transfer(checks, tree, id, &plan.keep)?;
     }
     for (task, on) in &plan.add_blocks {
-        bd::block(project, task, on)?;
+        tasks.block(task, on)?;
     }
     for (task, on) in &plan.remove_blocks {
-        bd::unblock(project, task, on)?;
+        tasks.unblock(task, on)?;
     }
     for id in &plan.close {
-        bd::duplicate(project, id, &plan.keep)?;
+        tasks.duplicate(id, &plan.keep)?;
     }
     for id in &plan.sources {
         accept::remove(checks, tree, id, None)?;
     }
     if !plan.marks.is_empty() {
-        bd::mark(project, &plan.keep, "open", "--remove-label", &plan.marks)?;
+        tasks.unhide(&plan.keep, &plan.marks)?;
     }
     Ok(())
 }

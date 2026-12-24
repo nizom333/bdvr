@@ -1053,9 +1053,18 @@ pub const TASK_NO_WORDS: &str = "нечего искать: в запросе н
 
 pub const TASK_OK: &str = "ok";
 pub const TASK_EMPTY_TEXT: &str = "пустой текст. Ничего не записано";
+pub const STORE_LOCKED: &str = "tasks.store не сменить: очередь уже начата с нынешним хранилищем. Сначала доведите её до конца или забудьте: bdvr stop";
 pub const TASK_NOTHING: &str = "нечего менять: не названо ни одно поле";
 pub const TASK_ONE_STDIN: &str = "стандартный ввод читается один раз, а нужен двум полям";
 pub const TASK_ONE_DUPLICATE: &str = "дублем закрывают одну задачу за раз";
+
+/// Флаг `bdvr spec`, которого своё хранилище не знает.
+pub fn spec_flag(name: &str) -> String {
+    format!(
+        "{name}: такого поля в своём хранилище нет. Можно --description, --body-file, --design, --design-file, \
+         --acceptance, --notes, --priority и --labels"
+    )
+}
 
 pub fn task_closed_defer(id: &str) -> String {
     format!("{id} закрыта, откладывать нечего. Сначала bdvr task reopen {id}")

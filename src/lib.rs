@@ -68,6 +68,7 @@ pub mod study;
 pub mod summary;
 pub mod tab;
 pub mod task;
+pub mod tasks;
 pub mod theme;
 pub mod tidy;
 pub mod words;

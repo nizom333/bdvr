@@ -13,6 +13,8 @@ use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bdvr::store::{Id, New, Store};
+
 /// Срок ловит зависание, а не медленную машину: без нагрузки ждут секунды, а при нагрузке 273 на 8 ядрах
 /// не хватило двух минут [bdvr-koz.6, 24.12.2026].
 pub const HANG: Duration = Duration::from_secs(600);
@@ -138,6 +140,8 @@ exit 0
 
 pub const CLAUDE: &str = r#"#!/bin/sh
 account=$(basename "${CLAUDE_CONFIG_DIR:-main}")
+# Какое своё хранилище задач нашла бы программа из этой папки: номер проекта лежит в git.
+number() { [ ! -e "$STAND/numbers" ] || echo "$1 $(cat "$(git -C "$2" rev-parse --path-format=absolute --git-common-dir)/bdvr-project" 2>/dev/null)" >> "$STAND/numbers"; }
 if [ "$1" = agents ]; then
   echo "$account" >> "$STAND/listed"
   # По разу на каждый вид непонятного ответа, дальше — настоящий список.
@@ -176,6 +180,7 @@ case "$*" in *hurts*)
   echo tidy >> "$STAND/tidied"; cat > "$STAND/tidy-prompt"
   echo '{"structured_output":{"tasks":[{"title":"Разделить total","spots":[0],"what":"Две работы","check":"Две функции"}],"rules":[]},"total_cost_usd":0.5,"usage":{"input_tokens":1000}}'; exit;;
 *'isolated copy without beads'*)
+  number bench .
   printf '%s\n' "$@" > "$STAND/bench-args"; pwd >> "$STAND/bench-dirs"
   # Настройки с переменными из .bdv/env приходят файлом.
   for a; do case "$a" in */bdvr-env/*) cat "$a" >> "$STAND/bench-args";; esac; done
@@ -187,6 +192,7 @@ case "$*" in *hurts*)
   [ $((n % 3)) = 0 ] || { echo done > shop-1.txt; echo BENCH_KEY >> .bdv/env; git add -A; git -c user.name=t -c user.email=t@t commit -qm shop-1; }
   echo "{\"result\":\"READY\",\"num_turns\":7,\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":$((n * 1000))}}"; exit;;
 *findings*)
+  number review .
   cat >> "$STAND/looks"; pwd >> "$STAND/looks"; printf '%s\n' "$@" > "$STAND/look-args"
   # Отказ настоящего Claude Code на неверное имя модели [замер 22.12.2026, 2.1.355].
   case "$*" in *claude-opus-5-55*) echo '{"is_error":true,"subtype":"success","api_error_status":404,"result":"There is an issue with the selected model (claude-opus-5-55).","total_cost_usd":0}'; exit 1;; esac
@@ -273,6 +279,7 @@ if [ -e "$STAND/lazy" ]; then ready=; else
   fi
   # С --no-branch копии нет: сессия работает в папке проекта и закрывает задачу сама.
   at=".claude/worktrees/$id"; [ -e "$STAND/alone" ] && { at=.; bd close "$id" > /dev/null; }
+  number session "$at"
   (cd "$at" && echo "$id" >> "$id.txt" && git add -A && git commit -qm "$id") || exit 1
   # Запись об отпечатке пропала с доски, пока сессия работала.
   [ -e "$STAND/forget" ] && for b in $(find "$HOME" -name board.db); do sqlite3 "$b" "delete from note where key='git'"; done
@@ -315,6 +322,28 @@ if [ -e "$STAND/hooked" ]; then
 fi
 echo "backgrounded · $sid · $id"
 "#;
+
+impl Stand {
+    /// Своё хранилище с эпиком shop-pay и двумя задачами, вторая ждёт первую. Настройка записана, а bd с этой
+    /// минуты только отказывает и оставляет след в `bd-called`.
+    pub fn own(&self) -> Store {
+        let store = Store::create(&self.root.join("home/.config/bdvr"), &self.root.join("project"), "shop", "Анна");
+        let store = store.unwrap();
+        let labels = ["complexity:simple".to_owned()];
+        let epic =
+            New { id: Id::Named("pay"), title: "Оплата", issue_type: "epic", labels: &labels, ..New::default() };
+        store.add(&epic).unwrap();
+        let one = New { id: Id::In("shop-pay"), title: "Схема", acceptance: "x", inherit: true, ..New::default() };
+        store.add(&one).unwrap();
+        store.add(&New { title: "API", links: &[("blocks", "shop-pay.1")], ..one }).unwrap();
+        let bd = self.root.join("bin/bd");
+        fs::remove_file(&bd).unwrap();
+        symlink(script("no-bd", "#!/bin/sh\necho \"$*\" >> \"$STAND/bd-called\"\nexit 1\n"), &bd).unwrap();
+        let set = self.run(&["config", "set", "tasks.store", "own"]);
+        assert!(set.status.success(), "{}", text(&set));
+        store
+    }
+}
 
 /// Дописывает критерии каждой задаче, у которой их нет.
 pub fn specified(tasks: &str) -> String {

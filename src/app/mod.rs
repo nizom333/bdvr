@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
-use bdvr::bd;
 use bdvr::board::{Board, Demand, Run, Total};
 use bdvr::claude::{self, Claude, Question, Reply};
 use bdvr::config;
@@ -19,6 +18,7 @@ use bdvr::journal::Journal;
 use bdvr::report::{self, Report};
 use bdvr::security::{self, Reviews};
 use bdvr::settings::Checks;
+use bdvr::tasks::Door;
 use bdvr::tidy;
 use bdvr::words;
 use jiff::Timestamp;
@@ -102,8 +102,8 @@ pub(crate) fn queue_claude(board: &Board, home: &Path, project: &Path) -> Claude
 }
 
 /// Задача по её номеру, можно коротко.
-pub(crate) fn find(project: &Path, issue: &str) -> Result<String> {
-    let forest = Forest::new(bd::list(project)?);
+pub(crate) fn find(tasks: &Door, issue: &str) -> Result<String> {
+    let forest = Forest::new(tasks.list()?);
     Ok(forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned())
 }
 
@@ -246,8 +246,8 @@ fn pause_line(q: &Queue, running: bool) -> Option<String> {
 }
 
 /// Уборка: скрипт находит места, модель выбирает, задачи ждут человека.
-pub(crate) fn tidy_up(board: &Board, claude: &Claude, say: &dyn Fn(&str)) -> Result<()> {
-    let issues = bd::list(&claude.project)?;
+pub(crate) fn tidy_up(board: &Board, tasks: &Door, claude: &Claude, say: &dyn Fn(&str)) -> Result<()> {
+    let issues = tasks.list()?;
     let working: Vec<String> = board.queue()?.iter().flat_map(|q| &q.jobs).map(|j| j.issue.clone()).collect();
     let spots = tidy::fresh(tidy::scan(&claude.project), &issues, &working);
     let defects = tidy::defects(board)?;
@@ -268,8 +268,8 @@ pub(crate) fn tidy_up(board: &Board, claude: &Claude, say: &dyn Fn(&str)) -> Res
     let chores = tidy::choose(answer.map_err(|e| anyhow!("{e}"))?, &spots, &defects)?;
     let mut ids = Vec::new();
     for chore in &chores {
-        let id = bd::found(&claude.project, None, &chore.title, &chore.text)?;
-        bd::label(&claude.project, &id, &format!("{GROUP_PREFIX}{}", tidy::GROUP))?;
+        let id = tasks.found(None, &chore.title, &chore.text)?;
+        tasks.label(&id, &format!("{GROUP_PREFIX}{}", tidy::GROUP))?;
         let used: Vec<_> = chore.defects.iter().map(|i| &defects[*i]).collect();
         tidy::ruled(board, &used)?;
         say(&format!("заведена {id}: {}", chore.title));

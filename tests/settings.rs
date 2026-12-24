@@ -16,7 +16,7 @@ fn value(key: &str, layers: &[Layer]) -> (Value, Origin) {
 #[test]
 fn an_untouched_setting_keeps_todays_behaviour() {
     let keys = "parallel ask cap cap_tokens cap_tokens_bug budget day_budget pace week_limit accept_changes ahead land_groups prompt effort base min_free fresh_above quiet call_command launches fixes silence log_days account";
-    let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).collect();
+    let keys: Vec<_> = keys.split(' ').map(|name| format!("queue.{name}")).chain(["tasks.store".into()]).collect();
     let by_level =
         ["models", "effort", "advisor"].iter().flat_map(|s| ["simple", "medium", "hard"].map(|l| format!("{s}.{l}")));
     let review = [
@@ -41,6 +41,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         keys.into_iter().chain(by_level).chain(other).chain(checks).chain(session).chain(ui).chain(own).collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
+    assert_eq!(value("tasks.store", &[]), (Value::Text("beads".into()), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
     assert_eq!(value("queue.cap", &[]), (Value::Int(40), Origin::Default));
     let text = |t: &'static str| Value::Text(t.into());

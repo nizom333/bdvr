@@ -16,7 +16,7 @@ use crate::review;
 use crate::settings::{
     self, CAP, CAP_TOKENS, CAP_TOKENS_BUG, Checks, Layer, MIN_FREE, Origin, Session, Value, WEEK_LIMIT,
 };
-use crate::words;
+use crate::{tasks, words};
 
 /// Запись о запуске на доске.
 pub const KEY: &str = "how";
@@ -50,6 +50,9 @@ fn week_limit() -> u32 {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct How {
+    /// `tasks.store`. Со значением запуска: под идущей очередью хранилище не меняется.
+    #[serde(default)]
+    pub store: tasks::Kind,
     pub parallel: u8,
     /// `queue.ahead`.
     #[serde(default)]
@@ -200,6 +203,7 @@ impl How {
         let flagged = settings::find("queue.effort").is_ok_and(|e| settings::resolve(e, &layers).1 == Origin::Flag);
         let effort = text("queue.effort").filter(|e| flagged || e != "auto");
         Self {
+            store: tasks::Kind::of(&layers),
             parallel: parallel(&layers),
             ahead: value("queue.ahead", &layers).on(),
             ask: value("queue.ask", &layers).on(),

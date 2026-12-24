@@ -8,7 +8,8 @@ use anyhow::{Context as _, Result, ensure};
 
 use crate::forest::Forest;
 use crate::model::{Issue, MERGING_PREFIX, PART_PREFIX, SPLIT_KEPT_PREFIX, SPLITTING_PREFIX, Status};
-use crate::{accept, bd, rate, words};
+use crate::tasks::Door;
+use crate::{accept, rate, words};
 
 /// Одна часть: первая — сама исходная задача.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,20 +156,20 @@ fn only(text: &str, range: &std::ops::Range<usize>, index: &mut usize) -> String
 /// ждёт предыдущую, поэтому очередь не возьмёт ни одну раньше времени. Критерии уходят из исходной
 /// последней командой, вместе с меткой: до неё повтор видит весь прежний текст и доделывает
 /// остальное, после неё доделывать нечего.
-pub fn apply(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<Vec<String>> {
+pub fn apply(tasks: &Door, checks: &Path, tree: &Path, plan: &Plan) -> Result<Vec<String>> {
     for c in accept::list(checks, tree, &plan.keep)? {
         ensure!(!c.changed(), "{}: проверка {} изменена после записи", plan.keep, c.name);
     }
-    write(project, checks, tree, plan).context(words::split_half(&plan.keep))
+    write(tasks, checks, tree, plan).context(words::split_half(&plan.keep))
 }
 
-fn write(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<Vec<String>> {
+fn write(tasks: &Door, checks: &Path, tree: &Path, plan: &Plan) -> Result<Vec<String>> {
     let keep = &plan.keep;
     if !plan.marked {
         if plan.hold {
-            bd::mark(project, keep, "deferred", "--add-label", std::slice::from_ref(&plan.mark))?;
+            tasks.hide(keep, std::slice::from_ref(&plan.mark))?;
         } else {
-            bd::label(project, keep, &plan.mark)?;
+            tasks.label(keep, &plan.mark)?;
         }
     }
     let mut ids = vec![keep.clone()];
@@ -177,27 +178,27 @@ fn write(project: &Path, checks: &Path, tree: &Path, plan: &Plan) -> Result<Vec<
         let id = match &part.id {
             Some(id) => {
                 if part.unlinked {
-                    bd::block(project, id, previous)?;
+                    tasks.block(id, previous)?;
                 }
                 id.clone()
             }
-            None => bd::part(project, plan, part, previous)?,
+            None => tasks.part(plan, part, previous)?,
         };
         if part.defer {
-            bd::defer(project, &id)?;
+            tasks.defer(&id)?;
         }
         ids.push(id);
     }
     let last = ids.last().map_or(keep.as_str(), String::as_str);
     for waiter in &plan.waiters {
         if !plan.rewired.contains(waiter) {
-            bd::block(project, waiter, last)?;
+            tasks.block(waiter, last)?;
         }
-        bd::unblock(project, waiter, keep)?;
+        tasks.unblock(waiter, keep)?;
     }
     accept::transfer(checks, tree, keep, last)?;
     accept::remove(checks, tree, keep, None)?;
     let first = plan.parts.first().context("нет частей")?;
-    bd::trim(project, keep, &first.description, &first.acceptance, plan.hold, &plan.mark)?;
+    tasks.trim(keep, &first.description, &first.acceptance, plan.hold, &plan.mark)?;
     Ok(ids)
 }

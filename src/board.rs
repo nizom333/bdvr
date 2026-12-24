@@ -506,6 +506,11 @@ impl Board {
         self.running() && self.replaced()
     }
 
+    /// Переписка законченных сессий, убранная из Claude Code. Не мусор: `clean` доску с ней не трогает.
+    pub fn journals(&self) -> PathBuf {
+        self.dir.join("journals")
+    }
+
     /// Куда пишет очередь, запущенная без терминала.
     pub fn log(&self) -> PathBuf {
         self.dir.join("run.log")

@@ -166,18 +166,19 @@ pub(crate) fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Resu
     runs()
 }
 
-/// Читает журнал сессии и записывает её итог; журнала нет — прежний итог остаётся.
+/// Читает журнал сессии и записывает её итог; журнала нет или он неполон — прежний итог остаётся.
 pub(crate) fn measure(board: &Board, claude: &Claude, session: &str, ended: Option<Timestamp>) -> Result<Total> {
     let mut journal = Journal::default();
     if let Some(full) = claude.full_id(session) {
         journal.read(&claude.of(session).account_dir(), &full);
     }
-    let total = if journal.calls().is_empty() {
-        board.runs(Timestamp::UNIX_EPOCH)?.into_iter().find(|r| r.session == session).map(|r| r.total)
-    } else {
-        Some(Total::from(&journal))
+    let known = board.runs(Timestamp::UNIX_EPOCH)?.into_iter().find(|r| r.session == session).map(|r| r.total);
+    // Меньше запросов, чем уже учтено, — от переписки осталась часть: прежний итог вернее.
+    let total = match known {
+        Some(known) if journal.calls().is_empty() || journal.calls().len() < known.calls => known,
+        _ if journal.calls().is_empty() => Total::default(),
+        _ => Total::from(&journal),
     };
-    let total = total.unwrap_or_default();
     board.measured(session, &total, ended)?;
     // Справочные цифры: из-за них ни задача, ни отчёт о расходе не срываются.
     let _ = secured(board, claude, session);

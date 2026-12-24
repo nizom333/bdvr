@@ -10,17 +10,27 @@ use crate::claude::{Agent, Claude};
 use crate::engine::{Queue, State};
 use crate::journal::Journal;
 use crate::model::{Issue, Status};
+use crate::shelf;
 use crate::{stop, work};
 
 /// Сколько занятая сессия не пишет в журнал, прежде чем сказать «молчит»: как `silent` у bdv
 /// (`bdv status --help`).
 pub const SILENT: SignedDuration = SignedDuration::from_mins(5);
 
-/// Законченные сессии, которые пора убрать из списка Claude: они есть на доске проекта (`board`:
-/// сессия → задача), и их задача закрыта. Чужую по имени от своей не отличить, поэтому имя не в счёт.
-pub fn unneeded<'a>(listed: &'a [Agent], board: &HashMap<String, String>, closed: &HashSet<String>) -> Vec<&'a str> {
-    let ended = listed.iter().filter(|a| a.pid.is_none() && a.state != "working");
-    ended.filter(|a| board.get(&a.id).is_some_and(|i| closed.contains(i))).map(|a| a.id.as_str()).collect()
+/// Сессии закрытых задач с доски, которые никто не держит: ни процесса, ни работы. `true` — сессия ещё
+/// числится фоновой и ждёт `claude rm`. `listed` — все сессии, вместе с открытыми человеком.
+pub fn unneeded<'a>(
+    listed: &[Agent],
+    board: &'a HashMap<String, String>,
+    closed: &HashSet<String>,
+) -> Vec<(&'a str, bool)> {
+    let own = |a: &Agent, session: &str| a.id == session || shelf::names(session, &a.session_id);
+    let held = |session: &str| listed.iter().any(|a| own(a, session) && (a.pid.is_some() || a.state == "working"));
+    let background = |session: &str| listed.iter().any(|a| a.kind == "background" && a.id == session);
+    let ended = board.iter().filter(|(session, issue)| closed.contains(*issue) && !held(session));
+    let mut all: Vec<_> = ended.map(|(session, _)| (session.as_str(), background(session))).collect();
+    all.sort_unstable();
+    all
 }
 
 /// Порядок вариантов — порядок в списке: ждущие человека первыми.

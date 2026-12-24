@@ -416,8 +416,9 @@ impl Claude {
 
     /// Вместе с законченными: их процесс вышел, и без `--all` Claude Code их не называет
     /// [замер 23.12.2026: 4 фоновых без процесса в обычном списке и 157 с `--all`].
+    /// Вместе с открытыми человеком.
     pub fn listed(&self) -> Result<Vec<Agent>> {
-        Ok(self.listing(&["--all"])?.into_iter().filter(|a| a.kind == "background").collect())
+        self.listing(&["--all"])
     }
 
     /// Вместе с сессиями, открытыми человеком в терминале.

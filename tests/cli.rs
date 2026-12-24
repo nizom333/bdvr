@@ -5,6 +5,7 @@ mod common;
 use common::*;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
 use std::thread;
@@ -237,6 +238,58 @@ fn removed(s: &Stand) -> Vec<String> {
         fs::read_to_string(s.root.join("removed")).unwrap_or_default().lines().map(str::to_owned).collect();
     all.sort();
     all
+}
+
+#[test]
+fn transcripts_of_closed_tasks_move_to_the_board() {
+    let s = Stand::new("shelve");
+    s.file("all.json", &ended(&["sshop-1", "sshop-2"]));
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let project = s.root.join("home/.claude/projects/p");
+    let root = s.root.join("home/.config/bdvr");
+    let journals = fs::read_dir(&root).unwrap().flatten().map(|b| b.path().join("journals"));
+    let journals = journals.into_iter().find(|j| j.is_dir()).expect("переписка на доске");
+    for id in ["sshop-1", "sshop-2"] {
+        let name = format!("{id}-full.jsonl");
+        assert!(journals.join(&name).is_file() && !project.join(&name).exists(), "{name}: {}", text(&out));
+    }
+
+    // Оставшиеся с прошлых запусков: одна убрана из списка раньше, сводки на доске ещё не было.
+    let back = |name: &str| fs::rename(journals.join(name), project.join(name)).unwrap();
+    back("sshop-1-full.jsonl");
+    back("sshop-2-full.jsonl");
+    fs::create_dir_all(project.join("sshop-1-full/subagents")).unwrap();
+    s.file("all.json", &ended(&["sshop-2"]));
+    let board = journals.with_file_name("board.db");
+    let forgot = Command::new("sqlite3").arg(&board).arg("update run set body = '{}', ended = null").status();
+    assert!(forgot.unwrap().success());
+    let spend = text(&s.run(&["spend", "shop-1"]));
+    assert!(Command::new("sqlite3").arg(&board).arg("update run set body = '{}'").status().unwrap().success());
+    // Занятое имя: исходный файл цел, очередь идёт дальше.
+    fs::write(journals.join("sshop-2-full.jsonl"), "чужое").unwrap();
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    assert!(said.contains("перенесена из папки Claude Code") && said.contains(": 1\n"), "{said}");
+    assert!(said.contains("переписка осталась") && said.contains("уже есть"), "{said}");
+    assert!(journals.join("sshop-1-full/subagents").is_dir() && !project.join("sshop-1-full").exists(), "{said}");
+    assert!(project.join("sshop-2-full.jsonl").is_file(), "{said}");
+    assert_eq!(fs::read_to_string(journals.join("sshop-2-full.jsonl")).unwrap(), "чужое");
+    assert_eq!(text(&s.run(&["spend", "shop-1"])), spend);
+
+    // Нет прав на запись в journals/.
+    let locked = |mode| fs::set_permissions(&journals, fs::Permissions::from_mode(mode)).unwrap();
+    fs::remove_file(journals.join("sshop-2-full.jsonl")).unwrap();
+    locked(0o500);
+    s.file("all.json", "[]");
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    locked(0o700);
+    assert!(said.contains("переписка осталась") && project.join("sshop-2-full.jsonl").is_file(), "{said}");
+
+    // Переносится, а повтор ничего не делает.
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    assert!(said.contains("перенесена из папки Claude Code") && !project.join("sshop-2-full.jsonl").exists(), "{said}");
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    assert!(!said.contains("перенесена") && !said.contains("осталась"), "{said}");
 }
 
 #[test]

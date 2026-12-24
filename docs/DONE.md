@@ -19,6 +19,9 @@
 - [x] `bdvr spend --since ГГГГ-ММ-ДД` сравнивает влитые задачи, начатые до даты и с неё (bdvr-4kp.5, 24.12.2026): `summary::around` в `src/summary.rs`, текст в `src/words/spend.rs`, ключ в `src/main.rs`; неверная дата — код 2, без модели.
   Проверено `tests/board.rs`, `since_splits_merged_tasks_by_their_first_run_and_counts_returns` (граница дня входит в «с», медианы, доли), и `tests/cli_short.rs`, `spend_since_names_a_date_and_refuses_a_bad_one_with_code_2`; на доске проекта (только чтение) до 2026-12-24 — 91 задача, с — 39; с настоящим Claude Code не запускали, сессий не было.
 
+- [x] Переписка законченной задачи уходит из `~/.claude/projects` в `journals/` папки доски, вернуть — `mv` обратно, до этого `claude --resume` её не видит (bdvr-4kp.2, 24.12.2026): `src/shelf.rs`, `sweep` в `src/app/queue.rs`, `unneeded` в `src/sessions.rs`.
+  Проверено `tests/cli.rs`, `transcripts_of_closed_tasks_move_to_the_board`, `tests/shelf.rs` и `tests/sweep.rs` с поддельным `claude`; с настоящим Claude Code и переносом между дисками не запускали.
+
 ## 2. Ночь без человека — готово, кроме двух опытов
 
 - [x] **Лимит и сбои.**

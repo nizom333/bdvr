@@ -52,6 +52,7 @@ use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
 use bdvr::sessions;
 use bdvr::settings::{self, Layer, Value};
 use bdvr::setup;
+use bdvr::shelf;
 use bdvr::spans::{self, Mark, Phase, Sleep};
 use bdvr::study;
 use bdvr::tidy;
@@ -286,8 +287,14 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
         world.say(None, &format!("влитые, но не закрытые задачи не проверены: {e:#}"));
     }
     match world.sweep(None) {
-        Ok(0) => {}
-        Ok(gone) => world.say(None, &words::removed(gone)),
+        Ok((gone, moved)) => {
+            if gone > 0 {
+                world.say(None, &words::removed(gone));
+            }
+            if moved > 0 {
+                world.say(None, &words::shelved(moved, &world.board.journals()));
+            }
+        }
         Err(e) => world.say(None, &format!("законченные сессии не убраны из списка Claude: {e:#}")),
     }
     // Первый сигнал — доделать начатую проверку и выйти, второй — выйти сразу. У закрытого терминала
@@ -1044,33 +1051,53 @@ impl Real {
     }
 
     /// Убирает из списка Claude законченные сессии сделанной задачи `issue`, а без неё — всех
-    /// закрытых; возвращает, сколько убрано.
-    pub(crate) fn sweep(&mut self, issue: Option<&str>) -> Result<usize> {
+    /// закрытых, и переносит их переписку на доску; возвращает, сколько убрано и сколько перенесено.
+    pub(crate) fn sweep(&mut self, issue: Option<&str>) -> Result<(usize, usize)> {
         let runs = self.board.runs(Timestamp::UNIX_EPOCH)?;
         let own = runs.into_iter().filter(|r| !r.side() && issue.is_none_or(|i| r.issue == i));
         let board: HashMap<String, String> = own.map(|r| (r.session, r.issue)).collect();
         if board.is_empty() {
-            return Ok(0);
+            return Ok((0, 0));
         }
         let closed = match issue {
             Some(issue) => HashSet::from([issue.to_owned()]),
             None => bd::list(&self.claude.project)?.into_iter().filter(Issue::closed).map(|is| is.id).collect(),
         };
         let listed = self.claude.listed()?;
-        let (mut gone, mut refused) = (0, Vec::new());
-        for session in sessions::unneeded(&listed, &board, &closed) {
+        let shelved = self.board.journals();
+        let mut projects: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        let (mut gone, mut moved, mut refused, mut stayed) = (0, 0, Vec::new(), Vec::new());
+        for (session, in_list) in sessions::unneeded(&listed, &board, &closed) {
+            let account = self.claude.of(session).account_dir();
+            let entries = projects.entry(account).or_insert_with_key(|dir| shelf::entries(dir));
+            let files = shelf::of(entries, session);
+            if !in_list && files.is_empty() {
+                continue;
+            }
             // Сначала расход и разбор — на доску: после уборки за ними никто не придёт.
             measure(&self.board, &self.claude, session, None)?;
             self.journals.remove(session);
-            match self.claude.rm(session) {
-                Ok(()) => gone += 1,
-                Err(e) => refused.push(format!("{session}: {e:#}")),
+            if in_list {
+                if let Err(e) = self.claude.rm(session) {
+                    refused.push(format!("{session}: {e:#}"));
+                    continue;
+                }
+                gone += 1;
+            }
+            if !files.is_empty() {
+                match shelf::shelve(&files, &shelved) {
+                    Ok(()) => moved += 1,
+                    Err(e) => stayed.push(format!("{session}: {e:#}")),
+                }
             }
         }
         if let Some(first) = refused.first() {
             self.say(issue, &words::not_removed(refused.len(), first));
         }
-        Ok(gone)
+        if let Some(first) = stayed.first() {
+            self.say(issue, &words::not_shelved(stayed.len(), first));
+        }
+        Ok((gone, moved))
     }
 
     /// Очередь убили между слиянием и закрытием: влитая задача закрывается без новой сессии.

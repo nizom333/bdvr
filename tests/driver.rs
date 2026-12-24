@@ -159,6 +159,7 @@ struct Fake {
 
 const OPT: Options = Options {
     parallel: 1,
+    ahead: false,
     ask: false,
     alone: false,
     pace: false,

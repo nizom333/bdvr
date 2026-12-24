@@ -51,6 +51,9 @@ fn week_limit() -> u32 {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct How {
     pub parallel: u8,
+    /// `queue.ahead`.
+    #[serde(default)]
+    pub ahead: bool,
     pub ask: bool,
     /// `queue.accept_changes`.
     #[serde(default)]
@@ -192,6 +195,7 @@ impl How {
         let effort = text("queue.effort").filter(|e| flagged || e != "auto");
         Self {
             parallel: parallel(&layers),
+            ahead: value("queue.ahead", &layers).on(),
             ask: value("queue.ask", &layers).on(),
             accept_changes: value("queue.accept_changes", &layers).on(),
             prompt: text("queue.prompt").unwrap_or_default(),

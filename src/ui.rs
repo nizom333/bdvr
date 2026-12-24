@@ -191,6 +191,7 @@ fn read_board(
     let since = queue.as_ref().map_or(today, |q| q.started.min(today));
     let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
     let sleeps = board.note(bdvr::spans::SLEEPS)?.unwrap_or_default();
+    let pauses = board.note(bdvr::spans::PAUSES)?.unwrap_or_default();
     let past = digest::past(board);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
     let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
@@ -209,7 +210,7 @@ fn read_board(
     (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled, s.marks) = (reports, settled, marks);
-    (s.sleeps, s.past) = (sleeps, past);
+    (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);
     (s.files, s.skipped) = (files, skipped);
     Ok(())
 }

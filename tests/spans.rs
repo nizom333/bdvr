@@ -36,6 +36,13 @@ fn time_is_split_by_phases_and_adds_up() {
 }
 
 #[test]
+fn acceptance_is_part_of_the_checks() {
+    let marks = [mark(0, Phase::Works), mark(10, Phase::Checks), mark(15, Phase::Accept)];
+    let s = split(&marks, &[], t(0), t(20));
+    assert_eq!((s.works, s.checks, whole(&s)), (m(10), m(10), m(20)));
+}
+
+#[test]
 fn sleep_is_not_counted_and_is_named_apart() {
     let marks = [mark(0, Phase::Works), mark(30, Phase::Checks)];
     // Сон на стыке фаз, за краем задачи и записанный дважды.

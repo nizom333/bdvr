@@ -337,6 +337,18 @@ pub const WHY_ASKS: &str = "Почему спрашивает";
 pub const DETAILS: &str = "Подробности";
 
 /// Шаги карточки с их временем; молчание агента — тоже код.
+/// Шкала времени очереди: подписи строк и пустот.
+pub fn lane(n: usize) -> String {
+    format!("Место {n}")
+}
+pub const YOU: &str = "Вы";
+pub const LIMIT_GAP: &str = "лимит";
+pub const PAUSE_GAP: &str = "пауза";
+pub const STOOD_GAP: &str = "стоит";
+pub const SLEEP_GAP: &str = "сон";
+pub const LATEST_EVENTS: &str = "Последние события, новое сверху";
+pub const DOWN_TO_TASKS: &str = "к задачам";
+
 pub const STEP_NAMES: [&str; 4] = ["код", "проверка", "слияние", "ждала вас"];
 pub const COURSE: &str = "Ход, новое сверху";
 
@@ -716,7 +728,7 @@ pub const BADGE_DRAINS: &str = "Доводит начатое";
 pub const BADGE_NO_QUEUE: &str = "Очередь не запущена";
 
 /// «1 задача», «3 задачи», «5 задач».
-fn many(n: u64, [one, few, rest]: [&str; 3]) -> &str {
+pub(crate) fn many(n: u64, [one, few, rest]: [&str; 3]) -> &str {
     match (n % 10, n % 100) {
         (_, 11..=14) => rest,
         (1, _) => one,
@@ -1057,7 +1069,7 @@ pub fn past_into(branch: &str) -> String {
 pub fn past_step(phase: Phase, secs: u64) -> String {
     let name = match phase {
         Phase::Works => "работа агента",
-        Phase::Checks => "проверки",
+        Phase::Checks | Phase::Accept => "проверки",
         Phase::Merge => "слияние",
         Phase::Limit => "ожидание лимита или очереди",
         Phase::Human => "ожидание вас",
@@ -1306,6 +1318,7 @@ pub fn above(count: usize) -> String {
 pub fn step(phase: Phase) -> &'static str {
     match phase {
         Phase::Checks => "проверки",
+        Phase::Accept => "приёмка",
         Phase::Merge => "слияние",
         _ => "пишет код",
     }

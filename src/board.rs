@@ -22,6 +22,7 @@ use crate::finish::Proof;
 use crate::journal::{Journal, Spend};
 use crate::machine::Strain;
 use crate::pace::Window;
+use crate::spans;
 use crate::study::Study;
 use crate::words::DONE;
 
@@ -541,7 +542,13 @@ impl Board {
         self.put(QUEUE, queue)?;
         // Очередь пишут часто, а нужно время первой записи с этой остановкой.
         if queue.pause.is_none() {
-            self.db.execute("DELETE FROM note WHERE key = ?1", [STOOD])?;
+            // Кончившуюся остановку показывает шкала времени на экране.
+            if let Some(from) = self.stood()? {
+                let mut past: Vec<spans::Sleep> = self.note(spans::PAUSES)?.unwrap_or_default();
+                past.push((from, Timestamp::now()));
+                self.put(spans::PAUSES, &past)?;
+                self.db.execute("DELETE FROM note WHERE key = ?1", [STOOD])?;
+            }
         } else if self.stood()?.is_none() {
             self.put(STOOD, &Timestamp::now())?;
         }
@@ -611,7 +618,8 @@ impl Board {
 
     /// Забывает очередь и невыполненные поручения; история и нестабильные проверки остаются.
     pub fn clear(&self) -> Result<()> {
-        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4)", [QUEUE, DELAYS, STOOD, SEEN])?;
+        let gone = [QUEUE, DELAYS, STOOD, SEEN, spans::PAUSES];
+        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4, ?5)", gone)?;
         self.db.execute("DELETE FROM demand", [])?;
         self.forget_proofs()
     }

@@ -242,6 +242,8 @@ pub trait Outside {
     }
     /// Проверка прошла и начато слияние (`false` — общую ветку передвинули, проверяем снова).
     fn merging(&self, _on: bool) {}
+    /// Идут приёмочные проверки задачи.
+    fn accepting(&self, _on: bool) {}
     /// То же о хуках и настройках git: этот отпечаток — один на проект.
     fn reseal_git(&self, prints: &Prints);
     /// То же о личном файле настроек, тоже один на проект.
@@ -632,7 +634,10 @@ impl Finish {
             limit: self.times.accept,
             untouched: &|| self.untouched(out).map(drop),
         };
-        let Accepted { missing, broken } = place.run(&checks)?;
+        out.accepting(true);
+        let done = place.run(&checks);
+        out.accepting(false);
+        let Accepted { missing, broken } = done?;
         out.say(&words::acceptance("приёмка", checks.len(), missing.len() + broken.len(), since.elapsed()));
         if !broken.is_empty() {
             return Err(Flaw::AcceptBroken { what: broken.join("\n") });

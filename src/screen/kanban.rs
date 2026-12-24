@@ -243,7 +243,7 @@ fn step(shot: &Shot, id: &str, under: &str, said: &str) -> String {
     let marks = shot.marks(id);
     let last = marks.last();
     let phase = last.map_or(Phase::Works, |m| m.phase);
-    let phase = if checks && phase != Phase::Merge { Phase::Checks } else { phase };
+    let phase = if checks && !matches!(phase, Phase::Accept | Phase::Merge) { Phase::Checks } else { phase };
     let since = last.map_or(job.since, |m| m.at);
     let time = shot.now.duration_since(since) - spans::asleep(&shot.sleeps, since, shot.now);
     let latest = shot.journal(id).map(|j| clean(j.latest())).filter(|l| !checks && !l.trim().is_empty());

@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 pub enum Phase {
     Works,
     Checks,
+    /// Приёмочные проверки задачи; в разборе времени это часть проверок.
+    Accept,
     /// Проверка прошла: очередь вливает работу и убирает за ней.
     Merge,
     Limit,
@@ -34,6 +36,8 @@ pub fn note(issue: &str) -> String {
     format!("phases {issue}")
 }
 pub const SLEEPS: &str = "sleeps";
+/// Прошлые паузы и остановки очереди, парами времён, как сны.
+pub const PAUSES: &str = "pauses";
 
 /// Добавляет отметку, если фаза сменилась. Отметка задним числом (молчание началось с последней
 /// записи журнала) не раньше предыдущей.
@@ -109,7 +113,7 @@ pub fn split(marks: &[Mark], sleeps: &[Sleep], from: Timestamp, to: Timestamp) -
         let time = until.duration_since(at) - asleep(sleeps, at, until);
         *match phase {
             Phase::Works => &mut out.works,
-            Phase::Checks => &mut out.checks,
+            Phase::Checks | Phase::Accept => &mut out.checks,
             Phase::Merge => &mut out.merge,
             Phase::Limit => &mut out.limit,
             Phase::Human => &mut out.human,

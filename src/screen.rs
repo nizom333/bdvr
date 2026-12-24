@@ -6,6 +6,7 @@
 //! его `ui` — поручением на доске.
 
 mod kanban;
+mod road;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -103,6 +104,8 @@ pub struct Shot {
     pub runs: Vec<Run>,
     /// Когда компьютер спал, пока шла очередь.
     pub sleeps: Vec<Sleep>,
+    /// Кончившиеся паузы и остановки очереди.
+    pub pauses: Vec<Sleep>,
     /// Отметки задач очереди: что с задачей было и с какого времени.
     pub marks: HashMap<String, Vec<spans::Mark>>,
     /// Что не прочиталось: откуда и почему.
@@ -340,7 +343,8 @@ impl Shot {
         };
         let checking = |id: &str| {
             let phase = self.marks(id).last().map(|m| m.phase);
-            matches!(phase, Some(spans::Phase::Checks | spans::Phase::Merge)) || known.handed(id)
+            let checks = |p| matches!(p, spans::Phase::Checks | spans::Phase::Accept | spans::Phase::Merge);
+            phase.is_some_and(checks) || known.handed(id)
         };
         let stages = list::Stages { queued: &queued, finished: &finished, checking: &checking };
         let closer = |id: &str, mark, said: &str| known.closer(id, mark, said);
@@ -432,6 +436,9 @@ fn returns(why: &Why) -> bool {
     matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck)
 }
 
+/// `Ui::selected`, когда выбрана вся очередь: строка с её названием над списком.
+const QUEUE_ROW: &str = "queue:";
+
 /// Что выбрано и набрано на экране.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Ui {
@@ -468,6 +475,8 @@ pub struct Ui {
     pub prefs: Prefs,
     /// Ширина окна при последней отрисовке; 0 — ещё не рисовали.
     pub width: u16,
+    /// Есть ли очередь, чью строку можно выбрать: по последнему снимку.
+    pub queued: bool,
 }
 
 impl Ui {
@@ -496,6 +505,9 @@ impl Ui {
 
     /// Где в них выбранная; пропавшую заменяет первая задача, которой нужен человек, или просто первая.
     fn at(&self, rows: &[list::Row]) -> Option<usize> {
+        if self.selected.as_deref() == Some(QUEUE_ROW) && self.queued {
+            return None;
+        }
         let same = |r: &list::Row| Some(r.key().0) == self.selected.as_deref();
         let at = rows.iter().position(|r| same(r) && r.key().1 == self.under);
         at.or_else(|| rows.iter().position(same))
@@ -503,6 +515,23 @@ impl Ui {
             .or_else(|| rows.iter().position(|r| *r == list::Row::Past))
             .or_else(|| rows.iter().position(|r| matches!(r, list::Row::Task { .. })))
             .or((!rows.is_empty()).then_some(0))
+    }
+
+    fn on_queue(&self) -> bool {
+        self.queued && self.selected.as_deref() == Some(QUEUE_ROW)
+    }
+
+    /// Вверх отсюда — строка очереди: выше нет ни задачи, ни свёрнутой шапки.
+    fn tops(&self, rows: &[list::Row], at: usize) -> bool {
+        let open = |r: &list::Row| matches!(r, list::Row::Part { open: true, .. } | list::Row::Spec { open: true, .. });
+        let column = |r: &list::Row| Column::of(r.key().1);
+        match rows.get(at) {
+            Some(here @ list::Row::Task { .. }) if self.board() => {
+                !rows[..at].iter().any(|r| matches!(r, list::Row::Task { .. }) && column(r) == column(here))
+            }
+            Some(list::Row::Task { .. }) => rows[..at].iter().all(open),
+            _ => at == 0,
+        }
     }
 
     /// Задача или эпик выбранной строки: чьи комментарии читать.
@@ -569,6 +598,7 @@ impl Ui {
 
     /// Разбирает клавишу. Буквы работают и в русской раскладке; свои клавиши переводит `keys`.
     pub fn press(&mut self, key: KeyEvent, shot: &Shot) -> Option<Action> {
+        self.queued = shot.queue.is_some();
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control {
             return matches!(key.code, KeyCode::Char('c' | 'с')).then_some(Action::Quit);
@@ -636,7 +666,7 @@ impl Ui {
         }
         // Клавиша могла прийти раньше перерисовки: человек ещё читает карточку, а под курсором уже другая
         // задача.
-        if self.whole && !self.reads(row.as_ref()) {
+        if self.whole && !self.on_queue() && !self.reads(row.as_ref()) {
             self.whole = false;
             return None;
         }
@@ -644,10 +674,30 @@ impl Ui {
         let confirm = self.confirm.take();
         self.flash = None;
         // Выбор держится за задачу, а не за место: очередь переставляет и сворачивает строки.
-        let at = at.unwrap_or(0);
+        // У строки очереди места в списке нет: клавиши задач по ней ничего не находят.
+        let at = at.unwrap_or(if self.on_queue() { usize::MAX } else { 0 });
         self.pick(&rows, at);
         // Отбор и вид меняют список: его надо видеть.
         self.whole &= !matches!(code, KeyCode::Char('/' | 'z' | 'g' | 'v' | 'f' | 'F'));
+        if self.on_queue() {
+            match code {
+                KeyCode::Up | KeyCode::Char('k') => return None,
+                KeyCode::Down | KeyCode::Char('j') if !self.whole => {
+                    self.go(&rows, 0);
+                    return None;
+                }
+                KeyCode::Down | KeyCode::Char('j') => return None,
+                KeyCode::Right | KeyCode::Enter | KeyCode::Char('l') => {
+                    self.whole = true;
+                    return None;
+                }
+                KeyCode::Left | KeyCode::Char('h') => {
+                    self.whole = false;
+                    return None;
+                }
+                _ => {}
+            }
+        }
         match code {
             // «Нет» на вопрос первого нажатия, а не выход.
             KeyCode::Esc if confirm.is_some() => {}
@@ -656,6 +706,9 @@ impl Ui {
             KeyCode::Esc if !self.view.find.is_empty() => self.view.find.clear(),
             KeyCode::Char('q') | KeyCode::Esc => return Some(Action::Quit),
             KeyCode::Down | KeyCode::Char('j') => self.go(&rows, self.step(&rows, at, true)),
+            KeyCode::Up | KeyCode::Char('k') if self.queued && !self.whole && self.tops(&rows, at) => {
+                (self.selected, self.under, self.back) = (Some(QUEUE_ROW.into()), String::new(), 0);
+            }
             KeyCode::Up | KeyCode::Char('k') => self.go(&rows, self.step(&rows, at, false)),
             KeyCode::Char('/') => self.finding = true,
             KeyCode::Char('?') => (self.help, self.help_from) = (true, 0),
@@ -1185,6 +1238,7 @@ fn split(area: Rect, shot: &Shot, card: Card) -> [Rect; 2] {
 fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     ui.prune(shot);
     ui.width = f.area().width;
+    ui.queued = shot.queue.is_some();
     let width = usize::from(f.area().width);
     if f.area().width < LEAST.0 || f.area().height < LEAST.1 {
         return draw_tiny(f, shot);
@@ -1192,7 +1246,7 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     let news = news(shot, ui, width);
     // Пустая строка сообщений отдана списку; настройкам она нужна всегда.
     let said = ui.tab == Tab::Settings || news.is_some();
-    let top_lines = header(shot, width, f.area().height);
+    let top_lines = header(shot, width, f.area().height, ui.tab == Tab::Tasks && ui.on_queue());
     // Строка фильтров видна всегда, пока виден список задач.
     let chips = u16::from(ui.tab == Tab::Tasks && !ui.help);
     let [top, chips_at, main, news_at, keys] = Layout::vertical([
@@ -1222,7 +1276,7 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     let at = ui.at(&rows);
     let row = at.map(|i| &rows[i]);
     // Задача могла исчезнуть, пока её читали: тогда снова виден список, а не карточка соседней.
-    ui.whole &= ui.reads(row);
+    ui.whole &= ui.on_queue() || ui.reads(row);
     if shot.forest.is_none() {
         draw_empty(f, main, "Читаю задачи…");
     // Отвечают, видя вопрос: где список вместо карточки, на время ответа наоборот.
@@ -1296,7 +1350,7 @@ fn draw_tiny(f: &mut Frame, shot: &Shot) {
 
 /// Верх экрана: метка «нужен ли человек» с проектом, название очереди со счётом и расходом всей
 /// очереди, под ними полоска готового.
-fn header(shot: &Shot, width: usize, height: u16) -> Vec<Line<'static>> {
+fn header(shot: &Shot, width: usize, height: u16, chosen: bool) -> Vec<Line<'static>> {
     let parts = shot.progress();
     let (done, all) = (parts[0], parts.iter().sum());
     let mut first = Line::from(" ");
@@ -1314,7 +1368,13 @@ fn header(shot: &Shot, width: usize, height: u16) -> Vec<Line<'static>> {
         out.push(said.map_or_else(Line::default, Line::from));
         return out;
     };
-    out.push(queue_line(shot, q, (done, all), width));
+    let mut line = queue_line(shot, q, (done, all), width);
+    if chosen {
+        // Знак вместо отступа: выбор виден и без цвета.
+        line.spans[0].content = line.spans[0].content.replacen(' ', "▸", 1).into();
+        line = line.reversed().bold();
+    }
+    out.push(line);
     if height >= BAR_FROM && all > 0 {
         out.push(bar(parts, width));
     }
@@ -1324,11 +1384,7 @@ fn header(shot: &Shot, width: usize, height: u16) -> Vec<Line<'static>> {
 /// «Очередь X · 5 из 10 готово», справа расход всей очереди. Тесно — сокращается название, потом
 /// пропадают слова «вся очередь», потом и сам расход.
 fn queue_line(shot: &Shot, q: &Queue, (done, all): (usize, usize), width: usize) -> Line<'static> {
-    let title = match &q.target {
-        Target::Epic(id) => shot.title(id),
-        Target::Group(name) => name,
-        Target::Project => "",
-    };
+    let title = queue_title(shot, q);
     let count = if all > 0 { format!(" · {}", words::done_of(done, all)) } else { String::new() };
     let (spend, time) = shot.spent();
     let spent = format!("{} · {} токенов", words::lasted(time), words::tokens(spend.tokens()));
@@ -1545,6 +1601,23 @@ const TALL: u16 = 30;
 
 /// Строка задачи: знак, номер, название, справа — чего она ждёт или из какого этапа.
 /// `named` — этап, названный строкой выше: второй раз его не пишут.
+/// Где в строке кончается название, поместившееся целиком.
+fn title_end(row: &list::Row, indent: usize, number_room: usize) -> usize {
+    let list::Row::Task { number, title, depth, .. } = row else { return 0 };
+    let wide = |s: &str| Span::raw(s).width();
+    lead(indent, *depth) + wide(number).max(number_room) + 2 + wide(title)
+}
+
+/// Конец пути задачи вместе с отступом перед ним и перед пояснением.
+const ROAD: usize = 2 + road::WIDE;
+
+/// Помещается ли путь, не обрезая ни названия, ни обрывка причины.
+fn road_fits(row: &list::Row, column: usize, room: usize) -> bool {
+    let list::Row::Task { words, .. } = row else { return false };
+    let kept = if words.is_empty() { 0 } else { Span::raw(words.as_str()).width().min(SCRAP) + 3 };
+    column + ROAD + kept <= room
+}
+
 fn task_line(
     row: &list::Row,
     marked: bool,
@@ -1552,6 +1625,7 @@ fn task_line(
     number_room: usize,
     room: usize,
     named: &mut String,
+    road: Option<(usize, Vec<Span<'static>>)>,
 ) -> Line<'static> {
     let list::Row::Task { number, title, mark, words, stage, depth, .. } = row else { return Line::default() };
     let wide = |s: &str| Span::raw(s).width();
@@ -1559,8 +1633,11 @@ fn task_line(
     let lead = lead(indent, *depth);
     let left = room.saturating_sub(lead + wide(&number) + 2);
     let kept = if words.is_empty() || left < ROOMY { 0 } else { (wide(words) + 1).min(SCRAP) + 1 };
-    let title = cut_words(title, left.saturating_sub(kept));
-    let rest = left.saturating_sub(wide(&title) + 2);
+    let title = cut_words(title, if road.is_some() { left } else { left.saturating_sub(kept) });
+    // Путь стоит общим столбцом, пояснение — сразу за ним.
+    let pad = road.as_ref().map_or(0, |(column, _)| column.saturating_sub(lead + wide(&number) + 2 + wide(&title)) + 2);
+    let taken = if road.is_some() { pad + road::WIDE + 1 } else { 0 };
+    let rest = left.saturating_sub(wide(&title) + taken + 2);
     let (note, least) = if words.is_empty() { (stage, STAGE) } else { (words, SCRAP) };
     let again = words.is_empty() && stage == named;
     let note = if !again && (wide(note) <= rest || rest >= least) { cut_words(note, rest) } else { String::new() };
@@ -1570,7 +1647,11 @@ fn task_line(
         // Пустое место читалось бы как этап строки выше.
         named.clear();
     }
-    let gap = " ".repeat(left.saturating_sub(wide(&title) + wide(&note)));
+    let gap = match &road {
+        Some(_) if note.is_empty() => String::new(),
+        Some(_) => "   ".to_owned(),
+        None => " ".repeat(left.saturating_sub(wide(&title) + wide(&note))),
+    };
     let note = if words.is_empty() || *mark != Mark::Yours { note.dim() } else { note.fg(WARN) };
     let marked = marked.then(|| MARKED.fg(HEAD));
     // Под держащей знак «ждёт» повторил бы уголок.
@@ -1584,7 +1665,12 @@ fn task_line(
         };
         [vec![step.into()], corner, vec![" ".into()]].concat()
     };
-    spans.extend([format!("{number}  {title}{gap}").into(), note]);
+    spans.push(format!("{number}  {title}").into());
+    if let Some((_, road)) = road {
+        spans.push(" ".repeat(pad).into());
+        spans.extend(road);
+    }
+    spans.extend([gap.into(), note]);
     Line::from(spans)
 }
 
@@ -1665,7 +1751,23 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
     let mut items = Vec::new();
     let mut chosen = None;
     let mut named = String::new();
-    for (i, row) in rows.iter().enumerate() {
+    let indent = if flat { 0 } else { 2 };
+    let mut roads: Vec<Option<(usize, Vec<Span>)>> = rows
+        .iter()
+        .map(|row| {
+            let list::Row::Task { id, .. } = row else { return None };
+            let end = title_end(row, indent, number_room);
+            road::path(shot, id).filter(|_| road_fits(row, end, room)).map(|path| (end, path))
+        })
+        .collect();
+    let column = roads.iter().flatten().map(|(end, _)| *end).max().unwrap_or(0);
+    for (row, road) in rows.iter().zip(&mut roads) {
+        // Длинному пояснению общий столбец тесен: путь встаёт сразу за названием.
+        if let Some((end, _)) = road.as_mut().filter(|_| road_fits(row, column, room)) {
+            *end = column;
+        }
+    }
+    for (i, (row, road)) in rows.iter().zip(roads).enumerate() {
         if apart && i > 0 && heading(row) {
             items.push(ListItem::new(""));
         }
@@ -1683,8 +1785,7 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
                 spec_line(title, *open, *counts, ui.marked.contains(id), room)
             }
             list::Row::Task { id, .. } => {
-                let indent = if flat { 0 } else { 2 };
-                task_line(row, ui.marked.contains(id), indent, number_room, room, &mut named)
+                task_line(row, ui.marked.contains(id), indent, number_room, room, &mut named, road)
             }
             list::Row::More { count, open, .. } => {
                 Line::from(format!("  {} {}", fold(*open), words::more_count(*count))).dim()
@@ -1694,7 +1795,7 @@ fn draw_list(f: &mut Frame, area: Rect, shot: &Shot, ui: &Ui, rows: &[list::Row]
         if let (Some(said), list::Row::Task { number, depth, .. }) = (latest[i], row) {
             // Вровень с названием.
             let number = Span::raw(number.as_str()).width().max(number_room);
-            let lead = lead(if flat { 0 } else { 2 }, *depth) + number + 2;
+            let lead = lead(indent, *depth) + number + 2;
             let said = cut_words(said, room.saturating_sub(lead));
             item.push(Line::from(format!("{}{said}", " ".repeat(lead))).dim());
         }
@@ -1737,6 +1838,9 @@ fn epic_note(shot: &Shot, id: &str, depth: usize) -> Option<&'static str> {
 
 fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&list::Row>) {
     let Some(forest) = &shot.forest else { return };
+    if let Some(q) = shot.queue.as_ref().filter(|_| ui.on_queue()) {
+        return draw_queue(f, area, shot, ui, q);
+    }
     let Some(row) = row else {
         return draw_empty(f, area, nothing(&ui.view));
     };
@@ -1787,6 +1891,34 @@ fn draw_card(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, row: Option<&l
             about(shot, forest, id, width, task, ui.whole)
         }
     };
+    let most = (lines.len() as u16).saturating_sub(inside.height);
+    ui.most = Some(most);
+    f.render_widget(Paragraph::new(lines).scroll((ui.back.min(most), 0)), inside);
+}
+
+/// Название очереди: эпика, группы или всего проекта.
+fn queue_title<'a>(shot: &'a Shot, q: &'a Queue) -> &'a str {
+    match &q.target {
+        Target::Epic(id) => shot.title(id),
+        Target::Group(name) => name,
+        Target::Project => "",
+    }
+}
+
+/// Карточка всей очереди: шкала времени и последние события.
+fn draw_queue(f: &mut Frame, area: Rect, shot: &Shot, ui: &mut Ui, q: &Queue) {
+    let title = format!("{} {}", words::QUEUE, queue_title(shot, q));
+    let title = cut_words(title.trim(), usize::from(area.width).saturating_sub(4));
+    let block = frame().title(format!(" {title} "));
+    let inside = block.inner(area);
+    f.render_widget(block, area);
+    let width = usize::from(inside.width.min(READABLE));
+    let mut lines = road::scale(shot, q, width);
+    let events = road::latest(shot, q, width);
+    if !lines.is_empty() && !events.is_empty() {
+        lines.push(Line::default());
+    }
+    lines.extend(events);
     let most = (lines.len() as u16).saturating_sub(inside.height);
     ui.most = Some(most);
     f.render_widget(Paragraph::new(lines).scroll((ui.back.min(most), 0)), inside);
@@ -2518,6 +2650,15 @@ fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Vec<(u8
     // Карточки рядом нет: без подсказки про неё не узнать.
     let hidden = !ui.whole && u16::try_from(width).is_ok_and(|w| placed(w, shot) == Card::Over);
     match row {
+        None if ui.on_queue() => {
+            out[0] = hint(2, "↓", words::DOWN_TO_TASKS);
+            if hidden {
+                out.push(hint(1, "→", "карточка"));
+            }
+            if ui.whole {
+                out = vec![hint(1, "←", "к списку")];
+            }
+        }
         Some(list::Row::Task { id, .. }) => {
             match main_deed(shot, id) {
                 Ok(main) => out.push(hint(1, "Enter", main.short)),

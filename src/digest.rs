@@ -77,7 +77,7 @@ pub fn titled(board: &Board, issue: &str, title: &str) -> Result<()> {
     board.put(&title_note(issue), &title)
 }
 
-/// Форма `bdvr digest --json`: описана в README, её читает бот.
+/// Форма `bdvr digest --json`: описана в `docs/screen.md`, её читает бот.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Digest {
     pub since: Timestamp,

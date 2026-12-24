@@ -22,7 +22,7 @@ const BOTH: &str = "--test=cli --test=cli_short";
 
 #[test]
 fn a_change_runs_the_parts_that_name_it() {
-    assert_eq!(parts(&["src/page.rs", "docs/PLAN.md"]), "--lib --test=page");
+    assert_eq!(parts(&["src/page.rs", "docs/PLAN.md"]), "--lib --test=page --test=docs");
     // Строки списка рисует экран, и его тесты называют этот модуль тоже.
     let list = "--lib --test=list --test=screen --test=page";
     assert_eq!(parts(&["src/list.rs", "tests/list.rs", "tests/page.rs"]), list);
@@ -30,7 +30,8 @@ fn a_change_runs_the_parts_that_name_it() {
     assert_eq!(parts(&["tests/cli_short.rs"]), "--test=cli_short");
     assert_eq!(parts(&["tests/common/mod.rs"]), BOTH);
     assert_eq!(parts(&["scripts/stand.sh"]), "--test=stand");
-    assert_eq!(parts(&["README.md", "docs/RESEARCH.md"]), "none");
+    assert_eq!(parts(&["README.md", "docs/RESEARCH.md"]), "--test=docs");
+    assert_eq!(parts(&["AGENTS.md", ".claude/skills/bdvr/SKILL.md"]), "none");
 }
 
 #[test]

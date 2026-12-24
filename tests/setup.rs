@@ -419,7 +419,7 @@ fn a_command_planted_in_git_config_does_not_run() {
 fn every_bd_list_example_asks_for_all_tasks() {
     let texts = [
         ("skills/bdvr/SKILL.md", include_str!("../skills/bdvr/SKILL.md")),
-        ("README.md", include_str!("../README.md")),
+        ("docs/from-bdv.md", include_str!("../docs/from-bdv.md")),
     ];
     for (file, text) in texts {
         // Примеры — это код в обратных кавычках с `--flat`.

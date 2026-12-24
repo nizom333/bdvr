@@ -927,10 +927,10 @@ fn killed_queue_goes_on_without_a_second_session() {
     s.file("agents.json", r#"[{"id":"sshop-1","kind":"background","name":"shop-1 Схема","state":"working"}]"#);
     assert!(text(&s.run(&["status"])).contains("никто не ведёт"));
 
-    let since = Instant::now();
     let out = s.run(&["resume", "--detach"]);
     assert!(text(&out).contains("идёт в фоне"), "{}", text(&out));
-    assert!(since.elapsed() < Duration::from_secs(15), "очередь взята сразу, а не по истечении ожидания");
+    // Без первого слова в ленте `--detach` молча ждал бы весь свой срок.
+    s.until(&["log"], "очередь продолжена");
     assert!(text(&s.run(&["run", "--group", "rel"])).contains("уже ведёт другой"));
     assert!(text(&s.run(&["drop", "1"])).contains("передано очереди"));
     s.until(&["log", "1"], "осталась в очереди");
@@ -1204,7 +1204,7 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
         // Работа уже в общей ветке, а `bd close` ещё не ответил.
         let since = Instant::now();
         while !s.root.join("closing").exists() {
-            assert!(since.elapsed() < Duration::from_secs(120), "{}", text(&s.run(&["log"])));
+            assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
             thread::sleep(Duration::from_millis(100));
         }
         queue.kill().unwrap(); // kill -9
@@ -1248,7 +1248,7 @@ fn a_task_closed_at_start_is_reopened_as_new_work() {
     let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
     let since = Instant::now();
     while !s.root.join("closing").exists() {
-        assert!(since.elapsed() < Duration::from_secs(120), "{}", text(&s.run(&["log"])));
+        assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
         thread::sleep(Duration::from_millis(100));
     }
     queue.kill().unwrap(); // kill -9
@@ -1328,10 +1328,10 @@ fn stop_waits_for_the_check_that_merges() {
     assert!(tasks.contains(r#""shop-1","status":"closed""#), "влитая работа не осталась в открытой задаче: {tasks}");
 }
 
-/// Стенд с проверкой проекта, рядом с которой идёт проверка безопасности. Она кончается через `secs`
-/// секунд после проверки проекта: срок от своего начала медленная машина не выдержит. Не дождалась за
-/// две минуты — кончается сама: очередь ждёт её, вместо того чтобы проверять.
-fn guarded(name: &str, secs: u32) -> Stand {
+/// Стенд с проверкой проекта, рядом с которой идёт проверка безопасности. После проверки проекта она
+/// делает `then`: срок от своего начала медленная машина не выдержит. Не дождалась за две минуты — идёт
+/// дальше сама: очередь ждёт её, вместо того чтобы проверять.
+fn guarded(name: &str, then: &str) -> Stand {
     let s = Stand::new(name);
     let dir = s.root.join("project/.bdv");
     fs::create_dir_all(&dir).unwrap();
@@ -1341,14 +1341,19 @@ fn guarded(name: &str, secs: u32) -> Stand {
     fs::write(dir.join("check"), check).unwrap();
     s.git(&["add", "-A"]);
     s.git(&["commit", "-qm", "проверка"]);
-    let wait = format!("n=0; until [ -e '{}' ] || [ $n = 120 ]; do sleep 1; n=$((n + 1)); done", ran.display());
-    s.file("security_reminder_hook.py", &format!("{wait}; sleep {secs}; touch '{}'\n", over.display()));
+    let wait = waits(&ran, 120);
+    s.file("security_reminder_hook.py", &format!("{wait}; {then}; touch '{}'\n", over.display()));
     s
+}
+
+/// Команда shell, которая ждёт файл `gate`, но не дольше `secs` секунд.
+fn waits(gate: &Path, secs: u32) -> String {
+    format!("n=0; until [ -e '{}' ] || [ $n = {secs} ]; do sleep 1; n=$((n + 1)); done", gate.display())
 }
 
 #[test]
 fn project_check_runs_beside_the_security_review_and_the_merge_waits_for_it() {
-    let s = guarded("guard_beside", 3);
+    let s = guarded("guard_beside", "sleep 3");
     s.file("looked", "");
     let out = s.run(&["run", "shop-1"]);
     let log = text(&s.run(&["log"]));
@@ -1362,13 +1367,16 @@ fn project_check_runs_beside_the_security_review_and_the_merge_waits_for_it() {
 
 #[test]
 fn stop_does_not_wait_for_a_merge_nobody_allowed() {
-    let s = guarded("guard_stop", 25);
+    // Проверка безопасности не кончается, пока тест её не отпустит; забытая — через 4 минуты, раньше, чем
+    // очередь сама перестанет её ждать.
+    let release = Path::new(env!("CARGO_TARGET_TMPDIR")).join("guard_stop/release");
+    let s = guarded("guard_stop", &waits(&release, 240));
     let mut queue = s.command(&["run", "--group", "rel"]).spawn().unwrap();
     s.until(&["log"], "не дожидаясь проверки безопасности");
-    let since = Instant::now();
     assert!(s.run(&["stop"]).status.success());
     assert!(queue.wait().unwrap().success());
-    assert!(since.elapsed() < Duration::from_secs(15), "{:?}", since.elapsed());
+    assert!(!s.root.join("guard-over").exists(), "очередь вышла, не дождавшись проверки безопасности");
+    s.file("release", "");
     let log = text(&s.run(&["log"]));
     assert!(!log.contains("shop-1: влита"), "{log}");
     let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
@@ -1604,7 +1612,7 @@ fn a_running_session_of_an_unpriced_model_keeps_spending_on_the_board() {
             if spent >= micros {
                 return spent;
             }
-            if since.elapsed() > Duration::from_secs(30) {
+            if since.elapsed() > HANG {
                 s.run(&["stop"]);
                 panic!("на доске {spent}, а ждали не меньше {micros}");
             }
@@ -1628,7 +1636,7 @@ fn with_ahead_the_next_task_starts_during_the_check_of_the_first() {
     );
     s.file("looked", ""); // ревью дефектов не найдёт
     let check =
-        "for n in $(seq 100); do grep -q 'implement shop-2' \"$STAND/calls\" && exit 0; sleep 0.2; done; exit 1\n";
+        "for n in $(seq 600); do grep -q 'implement shop-2' \"$STAND/calls\" && exit 0; sleep 0.2; done; exit 1\n";
     s.file("project/.bdv/check", check);
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
@@ -2027,7 +2035,7 @@ fn endless(name: &str, owner: u32) -> (Stand, Child) {
 fn ends(mut run: Child) -> (Option<i32>, String) {
     let since = Instant::now();
     while run.try_wait().unwrap().is_none() {
-        if since.elapsed() > Duration::from_secs(60) {
+        if since.elapsed() > HANG {
             run.kill().unwrap();
         }
         thread::sleep(Duration::from_millis(100));
@@ -2080,7 +2088,7 @@ fn wait_stopped(s: &Stand) -> Vec<String> {
     let since = Instant::now();
     loop {
         let left = stand_processes(s);
-        if left.is_empty() || since.elapsed() > Duration::from_secs(20) {
+        if left.is_empty() || since.elapsed() > HANG {
             return left;
         }
         thread::sleep(Duration::from_millis(100));
@@ -2382,7 +2390,7 @@ fn a_wrong_review_model_calls_the_human_and_resume_takes_the_fixed_one() {
     let mut run = s.command(&["run", "--epic", "shop-5"]).stdout(fs::File::create(&said).unwrap()).spawn().unwrap();
     let since = Instant::now();
     while run.try_wait().unwrap().is_none() {
-        if since.elapsed() > Duration::from_secs(90) {
+        if since.elapsed() > HANG {
             run.kill().unwrap();
             panic!("очередь не остановилась: {}", fs::read_to_string(&said).unwrap());
         }

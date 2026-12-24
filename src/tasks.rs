@@ -191,6 +191,11 @@ impl Door {
         Ok(())
     }
 
+    /// Прежняя жизнь задачи разобрана: следующее `reclosed` — только о закрытии после этого.
+    pub fn mark_over(&self, board: &Board, issue: &str) -> Result<()> {
+        board.put(&closed_note(issue), &(None::<String>, self.closures(issue)?))
+    }
+
     /// Задачи, которые с тех пор закрывали, хоть и открыли снова: их начинают заново.
     pub fn reclosed<'a>(
         &self,

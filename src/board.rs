@@ -42,6 +42,8 @@ const DELAYS: &str = "delays";
 const STOOD: &str = "stood";
 const SEEN: &str = "seen";
 /// Подъёмы забытой очереди; см. [`Board::raised`].
+/// Начало записи о задаче, начатой заново: с какого времени считать расход.
+const OVER: &str = "over ";
 const RAISED: &str = "raised";
 /// Отпечаток файла программы, которая ведёт очередь.
 const PROGRAM: &str = "program";
@@ -776,8 +778,18 @@ impl Board {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Сессии каждой задачи и чего стоила каждая, без ревью и оценки. Сделанная начинает счёт
-    /// заново: откроют её снова — это будет другая работа.
+    /// Задачу закрывали и открыли снова без очереди: расход до `at` и подъём — о прежней жизни.
+    pub fn start_over(&self, issue: &str, at: Timestamp) -> Result<()> {
+        self.put(&format!("{OVER}{issue}"), &at.as_millisecond())?;
+        let mut raised: BTreeMap<String, Raise> = self.note(RAISED)?.unwrap_or_default();
+        if raised.remove(issue).is_some() {
+            self.put(RAISED, &raised)?;
+        }
+        Ok(())
+    }
+
+    /// Сессии каждой задачи и чего стоила каждая, без ревью и оценки. Сделанная или начатая заново
+    /// начинает счёт с нуля: это уже другая работа.
     pub fn costs(&self) -> Result<HashMap<String, Vec<(String, Cost)>>> {
         let mut done: HashMap<String, Timestamp> = HashMap::new();
         let mut q = self.db.prepare_cached(
@@ -786,6 +798,13 @@ impl Board {
         for row in q.query_map([DONE], |r| Ok((r.get(0)?, at(r, 1)?)))? {
             let (issue, at) = row?;
             done.insert(issue, at);
+        }
+        let mut q =
+            self.db.prepare_cached("SELECT substr(key, length(?1) + 1), body FROM note WHERE key LIKE ?1 || '%'")?;
+        for row in q.query_map([OVER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (issue, body) = row?;
+            let over = Timestamp::from_millisecond(serde_json::from_str(&body)?)?;
+            done.entry(issue).and_modify(|at| *at = (*at).max(over)).or_insert(over);
         }
         let mut all: HashMap<String, Vec<(String, Cost)>> = HashMap::new();
         for r in self.runs(Timestamp::UNIX_EPOCH)? {

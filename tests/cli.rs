@@ -3628,3 +3628,27 @@ fn a_merged_spec_runs_the_retro_when_turned_on() {
     assert!(out.status.success() && said.contains("уроки: одна сессия sonnet"), "{said}");
     assert!(fs::read_to_string(s.root.join("retro-prompt")).unwrap().contains("- shop-6: нет сети"), "{said}");
 }
+
+/// Прежняя сессия закрытой и открытой снова задачи не становится «чужой», а её расход не в счёт.
+#[test]
+fn a_reopened_task_stops_its_old_session_and_forgets_what_it_spent() {
+    for resume in [false, true] {
+        let s = Stand::new(if resume { "again_resume" } else { "again_run" });
+        s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+        s.file("lazy", "");
+        let run = ["run", "--group", "rel", "--cap-tokens", "1"];
+        let first = text(&s.run(&run));
+        assert!(first.contains("больше потолка"), "{first}");
+        if !resume {
+            s.run(&["stop"]);
+        }
+        s.file("agents.json", &ended(&["sshop-1"]));
+        s.file("events.json", r#"[{"id":"1"}]"#);
+        fs::remove_file(s.root.join("stops")).ok();
+        let said = text(&s.run(if resume { &["resume"] } else { &run }));
+        assert!(said.contains("сессия sshop-1 запущена"), "{said}");
+        assert!(!said.contains("не из очереди"), "{said}");
+        let stops = fs::read_to_string(s.root.join("stops")).unwrap_or_default();
+        assert!(stops.starts_with("sshop-1\n"), "{stops}");
+    }
+}

@@ -1,7 +1,7 @@
 //! Ведение очереди: `run`, `resume` и поручения идущей очереди; мир для `engine`.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
@@ -16,8 +16,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, needs, plain, put_off, repair_note,
-    retro_up, sealed_note, secured, show_queue, tidy_up, untested_note,
+    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, needs, plain, put_off, queue_claude,
+    repair_note, retro_up, sealed_note, secured, show_queue, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -2431,6 +2431,43 @@ fn base_branch(how: &How, target: &Target) -> Option<String> {
 
 /// Заводит ветки, куда вливается готовое, если они есть только на сервере, как в свежей копии репозитория: иначе оно
 /// осталось бы в общей. Отдаёт строки о них.
+/// Задачи, которые закрывали после того, как очередь о них записала: среди тех, чей расход ещё
+/// в счёт, и названных в `more`. Сделанных очередью среди них нет, и bd о них не спрашивают.
+fn reclosed<'a>(tasks: &Door, board: &Board, more: impl IntoIterator<Item = &'a String>) -> Result<BTreeSet<String>> {
+    let spent = board.costs()?;
+    let mut all: BTreeSet<String> = spent.into_keys().collect();
+    all.extend(more.into_iter().cloned());
+    tasks.reclosed(board, &all)
+}
+
+/// Прежняя жизнь задач кончилась: их сессии останавливаются, READY и расход не в счёт новой.
+fn start_over(tasks: &Door, claude: &Claude, board: &Board, gone: &BTreeSet<String>) -> Result<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let now = Timestamp::now();
+    let runs = board.runs(Timestamp::UNIX_EPOCH)?;
+    let own: Vec<_> = runs.into_iter().filter(|r| !r.side() && gone.contains(&r.issue)).collect();
+    if !own.is_empty() {
+        // Законченная, но не остановленная стала бы «чужой», и задачу отложили бы вместо новой сессии.
+        let listed = claude.agents()?;
+        for r in own {
+            if listed.iter().any(|a| a.id == r.session) {
+                claude.stop(&r.session)?;
+            }
+            if r.ended.is_none() {
+                measure(board, claude, &r.session, Some(now))?;
+            }
+        }
+    }
+    for issue in gone {
+        board.start_over(issue, now)?;
+        // Последней: пока метка прежняя, оборванное повторится.
+        tasks.mark_over(board, issue)?;
+    }
+    Ok(())
+}
+
 fn adopt(project: &Path, how: &How, target: &Target) -> Result<Vec<String>> {
     let Some(base) = base_branch(how, target).filter(|_| !how.no_branch) else { return Ok(Vec::new()) };
     let mut names = vec![base.as_str()];
@@ -2569,7 +2606,8 @@ pub(crate) fn start(
     }
     let mut queue = Queue::new(target, Timestamp::now());
     let mut raised = world.board.raised()?;
-    let gone = world.tasks.reclosed(&world.board, raised.keys())?;
+    let gone = reclosed(&world.tasks, &world.board, raised.keys())?;
+    start_over(&world.tasks, &world.claude, &world.board, &gone)?;
     raised.retain(|id, _| !gone.contains(id));
     // Модель, названная теперь при запуске или в настройке уровня сильнее подъёма, отменяет его:
     // слова о нём называли бы не ту, на которой идёт задача.
@@ -2624,16 +2662,20 @@ pub(crate) fn resume(
         revise(&board, home, project, parallel)?.context("неизвестно, как вести очередь: bdvr stop, затем bdvr run")?;
     // Задачу могли закрыть и открыть снова, пока очередь никто не вёл.
     let tasks = Door::named(how.store, home, project);
-    let gone = tasks.reclosed(&board, queue.remembered().keys())?;
+    let remembered = queue.remembered();
+    let mut gone = reclosed(&tasks, &board, remembered.keys())?;
     if !gone.is_empty() {
-        // Всё ещё закрытую разберёт очередь: там же она проверит, дошёл ли код.
+        // Всё ещё закрытую из очереди разберёт она сама: там же она проверит, дошёл ли код.
         let forest = Forest::new(tasks.list()?);
-        gone.iter().filter(|id| forest.get(id).is_some_and(|is| !is.closed())).for_each(|id| queue.forget(id));
+        gone.retain(|id| !remembered.contains_key(id) || forest.get(id).is_some_and(|is| !is.closed()));
+        gone.iter().for_each(|id| queue.forget(id));
     }
     // Сразу на доску: фоновый запуск прочтёт пределы оттуда.
     queue.budget = budget.budget.map(driver::micros).or(queue.budget);
     queue.day_budget = budget.day_budget.map(driver::micros).or(queue.day_budget);
     board.save(&queue)?;
+    // После записи очереди: упади мы раньше, метки останутся и следующий `resume` всё повторит.
+    start_over(&tasks, &queue_claude(&board, home, project), &board, &gone)?;
     if detach {
         drop(lock);
         return in_background(project, &board);

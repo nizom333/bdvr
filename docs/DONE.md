@@ -408,3 +408,4 @@
 - [x] `src/words.rs` поделён на части по темам в `src/words/` (bdvr-koz.4): только перенос, вызовы `words::…` прежние; `scripts/parts.sh` считает файл из папки модуля самим модулем.
   Проверено `cargo clippy --all-targets`, тестами `words`, `tests/parts.rs`, `tests/docs.rs`.
 - [x] Замечания ревью (bdvr-koz.5): `run` и `resume` не берут общую ветку, начатую не от основной (`Work::strays`), а `scripts/parts.sh` проверяет закрытый модуль тестами тех, кто им пользуется; тесты в `tests/cli.rs` и `tests/parts.rs`.
+- [x] Замечания ревью (bdvr-koz.6): `Work::strays` смотрит и ветки задач, начатые от прежней общей, и отказ называет команду для каждой; `tests/cli.rs`, `task_branches_started_off_the_stray_shared_branch_do_not_land_either`.

@@ -670,6 +670,54 @@ fn a_group_branch_started_off_develop_does_not_land() {
     assert!(!said.contains("начата не от develop"), "{said}");
 }
 
+/// Ветки задач, начатые от прежней общей ветки, несут те же чужие коммиты: переставить одну общую мало.
+#[test]
+fn task_branches_started_off_the_stray_shared_branch_do_not_land_either() {
+    let s = landing_group("land_group_stray_tasks", "true", true);
+    s.git(&["checkout", "-qb", "wip"]);
+    fs::write(s.root.join("project/unfinished.txt"), "черновик").unwrap();
+    s.git(&["add", "unfinished.txt"]);
+    s.git(&["commit", "-qm", "черновик"]);
+    let out = s.run(&["run", "--group", "rel"]);
+    assert!(out.status.success(), "{}", text(&out));
+    land_groups(&s);
+    // Прерванная задача с рабочей копией и незакоммиченным и задача, у которой осталась одна ветка.
+    let copy = s.root.join("project/.claude/worktrees/shop-2");
+    let at = copy.to_str().unwrap();
+    s.git(&["worktree", "add", "-q", "-b", "shop-2", at, "rel-integration"]);
+    fs::write(copy.join("half.txt"), "начато\n").unwrap();
+    s.git(&["-C", at, "add", "half.txt"]);
+    s.git(&["-C", at, "commit", "-qm", "половина"]);
+    fs::write(copy.join("half.txt"), "начато и не закоммичено\n").unwrap();
+    s.git(&["branch", "shop-1", "rel-integration"]);
+    let fork = s.git(&["rev-parse", "--short=12", "wip"]).trim().to_owned();
+    let tree = fs::canonicalize(&copy).unwrap().display().to_string();
+    let in_copy = format!("git -C '{tree}' rebase --autostash --onto rel-integration {fork}");
+    let bare = format!("git rebase --autostash --onto rel-integration {fork} shop-1");
+
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    let shared = said.find(&format!("git rebase --onto develop {fork} rel-integration")).expect(&said);
+    assert!(said.find(&in_copy).expect(&said) > shared && said.contains(&bare), "{said}");
+
+    s.git(&["checkout", "-q", "--detach"]);
+    s.git(&["rebase", "-q", "--onto", "develop", &fork, "rel-integration"]);
+    let before = s.git(&["rev-parse", "develop"]);
+    for args in [&["run", "--group", "rel", "--dry-run"][..], &["run", "--group", "rel"]] {
+        let out = s.run(args);
+        let said = text(&out);
+        assert!(!out.status.success() && said.contains(&in_copy) && said.contains(&bare), "{said}");
+        assert!(!said.contains("git rebase --onto develop"), "общая уже переставлена: {said}");
+    }
+    assert_eq!(s.git(&["rev-parse", "develop"]), before);
+
+    s.git(&["-C", at, "rebase", "-q", "--autostash", "--onto", "rel-integration", &fork]);
+    s.git(&["rebase", "-q", "--autostash", "--onto", "rel-integration", &fork, "shop-1"]);
+    s.git(&["checkout", "-q", "wip"]);
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    assert!(!said.contains("чужие коммиты"), "{said}");
+    assert!(!s.git(&["ls-tree", "--name-only", "develop"]).contains("unfinished.txt"));
+}
+
 #[test]
 fn without_a_branch_a_group_does_not_land() {
     let s = landing_group("land_group_no_branch", "true", true);

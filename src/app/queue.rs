@@ -835,9 +835,11 @@ impl Real {
         }
         if let Some(w) = &work
             && let Some(base) = &w.base
-            && let Some((fork, commits)) = w.strays()?
+            && let Some(stray) = w.strays(|| {
+                Ok(Forest::new(bd::list(project)?).all_ids(target).into_iter().map(str::to_owned).collect())
+            })?
         {
-            bail!(words::stray_branch(&w.into, base, &fork, &commits));
+            bail!(words::stray_branch(&w.into, base, &stray));
         }
         ensure!(how.prompt.contains("{id}"), "в --prompt нет {{id}}: сессия не узнает свою задачу");
         let account = claude::account_of(how.account.clone(), home);

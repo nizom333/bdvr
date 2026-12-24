@@ -324,5 +324,18 @@ fn a_stuck_task_inside_an_open_nested_epic_is_named_under_the_project() {
     // Внутри s.1 всё закрыто: назвать надо её, а не s.
     assert_eq!(stuck(&nested("open", json!([])), &Target::Project, &[]), ["s.1 Held(Container) <- t"]);
     assert_eq!(stuck(&nested("open", json!(["ready-for-human"])), &Target::Project, &[]), ["s.1 Held(Human) <- t"]);
-    assert_eq!(stuck(&nested("in_progress", json!([])), &Target::Project, &[]), ["s.1 Held(Working) <- t"]);
+    assert_eq!(stuck(&nested("in_progress", json!([])), &Target::Project, &[]), ["s.1 Held(Container) <- t"]);
+}
+
+#[test]
+fn an_empty_container_in_progress_is_closed_not_reopened() {
+    // Очередь не берёт контейнер ни в каком статусе: «bd update --status open» ничего не сдвинет.
+    let f = forest(json!([
+        issue("s", "in_progress", 1, json!({"issue_type": "epic"})),
+        issue("s.1", "closed", 2, json!({"parent": "s"})),
+        issue("t", "open", 3, json!({"dependencies": blocks("t", &["s"])})),
+    ]));
+    let found = f.stuck(&Target::Project, &|_| false);
+    let said: Vec<String> = found.iter().map(|s| bdvr::words::run_stuck(s, &Target::Project, &[])).collect();
+    assert_eq!(said, ["s застряла: внутри всё закрыто, а сама открыта; ждут: t. Двинуть: bd close s"]);
 }

@@ -379,13 +379,14 @@ impl Forest {
         } else {
             (x.status != Status::Open).then_some(Hold::Status)
         };
-        // Пустой контейнер с меткой или в работе назван своей причиной: сделать надо её, а не
-        // «закрыть внутри».
+        // Пустой контейнер с меткой назван своей причиной: её снимает человек. Статус («в работе»,
+        // не «open») не назван: очередь не берёт контейнер ни в каком статусе, и совет открыть
+        // его ничего не сдвинет.
         if container {
             if !self.open_queued_in(id, members).is_empty() {
                 return None;
             }
-            return Some(Why::Held(hold.unwrap_or(Hold::Container)));
+            return Some(Why::Held(if hold == Some(Hold::Human) { Hold::Human } else { Hold::Container }));
         }
         hold.map(Why::Held).or(outside.then_some(Why::Outside))
     }

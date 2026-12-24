@@ -140,7 +140,8 @@ fn resume_takes_the_order_of_branches_anew() {
         (Flow::default(), false),
         "без спроса на сервер ничего не уходит"
     );
-    let said = how.revise(None, &file(r#"{"git":{"land":"ask","push":"all","release":"master"}}"#));
+    let ask = file(r#"{"git":{"land":"ask","push":"all","release":"master"}}"#);
+    let said = how.reflow(&ask, Some("develop"));
     assert_eq!((how.flow.land, how.flow.push), (Land::Ask, Push::All));
     assert_eq!(
         said,
@@ -150,6 +151,15 @@ fn resume_takes_the_order_of_branches_anew() {
             "настройка git.release: было —, стало master"
         ]
     );
+
+    // Файл проекта читают из открытой ветки: на чужой он другой, и остановка перед слиянием пропала бы молча.
+    how.open = Some("develop".into());
+    for open in [Some("master"), None] {
+        let said = how.reflow(&[], open);
+        assert!(how.flow.land == Land::Ask && said.len() == 1 && said[0].contains("git switch develop"), "{said:?}");
+    }
+    assert_eq!(how.reflow(&ask, Some("rel")), Vec::<String>::new(), "в общей ветке порядок тот же");
+    assert_eq!((how.reflow(&[], Some("develop")).len(), how.flow.land), (3, Land::Auto));
 
     // Флаг `--base` запуска основную ветку проекта не меняет.
     let how = How::new(flags(&[("queue.base", Value::Text("master".into()))]), file(r#"{"queue":{"base":"dev"}}"#));

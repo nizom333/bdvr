@@ -1,5 +1,6 @@
 //! Порядок веток и выпуск версии: `bdvr flow` и `bdvr release`.
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use bdvr::release::{self, Released};
 use bdvr::review::{Blind, Finding, Look, Seen};
 use bdvr::settings::{self, Checks, Session};
 use bdvr::work::{self, Range, Work};
-use bdvr::{digest, dock, words};
+use bdvr::{digest, dock, remote, words};
 use jiff::Timestamp;
 
 use crate::app::{GIT, plain};
@@ -31,25 +32,30 @@ pub(crate) fn flow(home: &Path, project: &Path, name: Option<&str>, push: bool, 
         skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
         Flow::of(&files)
     };
-    let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None, build: vec![] };
+    let work = Work::at(project);
+    let there =
+        |branch: &str| work.has(branch).unwrap_or(false) || remote::offers(&work, branch).is_ok_and(|b| b.is_some());
     let Some(name) = name else {
         let flow = read();
-        println!("{}", words::flow(&flow, work.has(flow.main())?));
+        println!("{}", words::flow(&flow, there(flow.main())));
         return Ok(());
     };
     let template = Template::find(name).with_context(|| words::no_flow(name))?;
     // Уже выбранная ветка выпусков — и есть главная, как бы она ни называлась.
     let main = match main.or_else(|| read().release) {
         Some(main) => main,
-        None => {
-            let mut usual = ["master", "main"].into_iter();
-            usual.find(|b| work.has(b).unwrap_or(false)).context(words::NO_MAIN)?.to_owned()
-        }
+        None => ["master", "main"].into_iter().find(|b| there(b)).context(words::NO_MAIN)?.to_owned(),
     };
-    ensure!(work.has(&main)?, "нет ветки {main}");
+    ensure!(there(&main), "нет ветки {main}");
     let base = template.base(&main);
+    // Ветку, которая на сервере уже есть, заводят от неё: от главной она разошлась бы с той с первого коммита.
+    for branch in [main.as_str(), base] {
+        if let Some(from) = remote::adopt(&work, branch)? {
+            println!("{}", words::branch_made(branch, &from));
+        }
+    }
     if !work.has(base)? {
-        work.begin(base, &main)?;
+        work.begin(base, &work.commit(&main)?)?;
         println!("{}", words::branch_made(base, &main));
     }
     let path = config::project(project)?;
@@ -86,6 +92,11 @@ pub(crate) fn release(
     let board = Board::open(root, project)?;
     let build = Session::of(&files).build;
     let work = Work { project: project.to_owned(), into: from.clone(), base: Some(to.clone()), agreed: None, build };
+    for branch in [&from, &to] {
+        if let Some(there) = remote::adopt(&work, branch)? {
+            println!("{}", words::branch_made(branch, &there));
+        }
+    }
     let done = |before: Option<&str>, now: &str| {
         let held = |old: &str, new: &str| work.holds(old, new).unwrap_or(false);
         let fresh = |commit: &str| held(commit, now) && !before.is_some_and(|before| held(commit, before));
@@ -96,6 +107,8 @@ pub(crate) fn release(
         println!("{}", words::release_pending(&pending, &from, &to, &done(Some(&pending.range.0), &pending.range.1)));
         return Ok(ExitCode::SUCCESS);
     };
+    // Свой замок, а не замок очереди: выпускать можно и пока она идёт, но не дважды сразу.
+    let _lock = board.claim("release.lock")?.context(words::RELEASE_GOES)?;
     // Проверка выполнит код проекта, а отправка пойдёт по адресу из настроек git: сверить их надо раньше.
     let now = work::git_prints(project)?;
     let shown = board.note::<String>(SHOWN)?.filter(|_| agree);
@@ -110,8 +123,11 @@ pub(crate) fn release(
     }
     board.put(GIT, &now)?;
     let agreed = Work { agreed: Some(Arc::new(now)), ..work.clone() };
-    let bare = Ending::bare(agreed, flow.clone(), Checks::of(&files).final_minutes, board.checks("release"));
-    match release::run(&bare, (&from, &to), version, fix, &done, &Console { project })? {
+    let minutes = Checks::of(&files).final_minutes;
+    let bare = Ending::bare("release".into(), agreed, flow.clone(), minutes, board.checks("release"));
+    let checked = |commit: &str| digest::landed_at(&board, &to, commit).unwrap_or(false);
+    let console = Console { project, passed: RefCell::default() };
+    match release::run(&bare, (&from, &to), version, fix, &checked, &done, &console)? {
         Released::Done { tag, commit } => {
             let said = words::released(&tag, &to, &commit);
             println!("{said}");
@@ -122,7 +138,8 @@ pub(crate) fn release(
             Ok(ExitCode::SUCCESS)
         }
         Released::Not(why) => {
-            println!("{}", plain(&words::not_released(&why)));
+            let again = format!("bdvr release {version}{}", if fix { " --fix" } else { "" });
+            println!("{}", plain(&words::not_released(&why, &again)));
             Ok(ExitCode::FAILURE)
         }
     }
@@ -131,6 +148,8 @@ pub(crate) fn release(
 /// Проверка, которую ведёт сам человек в терминале: ни задач, ни ревью у неё нет.
 struct Console<'a> {
     project: &'a Path,
+    /// Что прошло в этом выпуске: оба его шага часто кончаются одним и тем же кодом.
+    passed: RefCell<Vec<Proof>>,
 }
 
 impl Outside for Console<'_> {
@@ -149,10 +168,14 @@ impl Outside for Console<'_> {
     fn found(&self, _: &Finding) -> Result<String> {
         bail!("у выпуска ревью нет")
     }
-    fn proven(&self, _: &Proof) -> Option<String> {
-        None
+    fn proven(&self, proof: &Proof) -> Option<String> {
+        self.passed.borrow().contains(proof).then(|| words::THIS_RELEASE.to_owned())
     }
-    fn prove(&self, _: &Proof, _: bool) {}
+    fn prove(&self, proof: &Proof, passed: bool) {
+        if passed {
+            self.passed.borrow_mut().push(proof.clone());
+        }
+    }
     fn flaky(&self, _: &str) {}
     fn flakes(&self) -> Vec<Flaky> {
         Vec::new()

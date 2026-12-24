@@ -17,6 +17,7 @@ use crate::review;
 use crate::settings::{
     self, CAP, CAP_TOKENS, CAP_TOKENS_BUG, Checks, Layer, MIN_FREE, Origin, Session, Value, WEEK_LIMIT,
 };
+use crate::work::Work;
 use crate::{tasks, words};
 
 /// Запись о запуске на доске.
@@ -85,6 +86,9 @@ pub struct How {
     /// `git.*`.
     #[serde(default)]
     pub flow: Flow,
+    /// Ветка, открытая в папке проекта при запуске: из неё прочитан файл проекта.
+    #[serde(default)]
+    pub open: Option<String>,
     #[serde(default)]
     pub pace: bool,
     #[serde(default = "week_limit")]
@@ -259,9 +263,9 @@ impl How {
     }
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
-    /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `git.*`, `queue.launches`,
+    /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
     /// `queue.fixes`, `queue.silence` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
-    /// не исправить. Отдаёт строки о том, что изменилось.
+    /// не исправить. Отдаёт строки о том, что изменилось. Порядок веток меняет `reflow`.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         // Флага у команды нет: берётся нынешняя.
         self.call_command = value("queue.call_command", files).text().map(str::to_owned);
@@ -348,19 +352,7 @@ impl How {
                 said.push(words::changed(key, &was, &now));
             }
         }
-        let now = Flow::of(files);
-        let was = std::mem::replace(&mut self.flow, now.clone());
         let text = |word: &str| Value::Text(word.to_owned().into());
-        let named = |branch: &Option<String>| branch.as_deref().map_or(Value::Unset, text);
-        for (key, was, now) in [
-            ("git.land", text(was.land.word()), text(now.land.word())),
-            ("git.push", text(was.push.word()), text(now.push.word())),
-            ("git.release", named(&was.release), named(&now.release)),
-        ] {
-            if was != now {
-                said.push(words::changed(key, &was, &now));
-            }
-        }
         let now = rules(files);
         let was = std::mem::replace(&mut self.review, now.clone());
         let int = Value::Int;
@@ -379,6 +371,28 @@ impl How {
             }
         }
         said
+    }
+
+    /// `git.*` при `resume`; `open` — какая ветка открыта в папке проекта сейчас. Файл проекта читают из неё, и чужая
+    /// ветка молча сменила бы порядок: например, убрала бы остановку перед слиянием.
+    pub fn reflow(&mut self, files: &[Layer], open: Option<&str>) -> Vec<String> {
+        let now = Flow::of(files);
+        if now == self.flow {
+            return Vec::new();
+        }
+        if let Some(was) = self.open.as_deref().filter(|was| open != Some(was)) {
+            return vec![words::flow_kept(open, was)];
+        }
+        let was = std::mem::replace(&mut self.flow, now.clone());
+        let text = |word: &str| Value::Text(word.to_owned().into());
+        let named = |branch: &Option<String>| branch.as_deref().map_or(Value::Unset, text);
+        let changes = [
+            ("git.land", text(was.land.word()), text(now.land.word())),
+            ("git.push", text(was.push.word()), text(now.push.word())),
+            ("git.release", named(&was.release), named(&now.release)),
+        ];
+        let changes = changes.into_iter().filter(|(_, was, now)| was != now);
+        changes.map(|(key, was, now)| words::changed(key, &was, &now)).collect()
     }
 }
 
@@ -402,12 +416,14 @@ pub type Reloaded = (Option<(How, Vec<String>)>, Vec<String>);
 pub fn reload(board: &Board, home: &Path, project: &Path, parallel: Option<u8>) -> Result<Reloaded> {
     let (files, skipped, read) = config::applied(home, project);
     keep_loaded(board, &read, false)?;
-    Ok((revise(board, parallel, &files)?, skipped))
+    let open = Work::at(project).open()?;
+    Ok((revise(board, parallel, &files, open.as_deref())?, skipped))
 }
 
-pub fn revise(board: &Board, flag: Option<u8>, files: &[Layer]) -> Result<Option<(How, Vec<String>)>> {
+fn revise(board: &Board, flag: Option<u8>, files: &[Layer], open: Option<&str>) -> Result<Option<(How, Vec<String>)>> {
     let Some(mut how) = board.note::<How>(KEY)? else { return Ok(None) };
-    let said = how.revise(flag, files);
+    let mut said = how.revise(flag, files);
+    said.extend(how.reflow(files, open));
     board.put(KEY, &how)?;
     for line in &said {
         board.tell(Timestamp::now(), None, line)?;

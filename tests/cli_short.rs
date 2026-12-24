@@ -1417,6 +1417,36 @@ fn flow_writes_a_ready_order_of_branches_into_the_project() {
     assert!(said.contains("git.land = ask, и он строже"), "{said}");
 }
 
+/// Следующий выпуск такое исправление потерял бы, а узнать об этом лучше до начала работы.
+#[test]
+fn an_urgent_fix_with_nowhere_else_to_go_is_named_at_once() {
+    let s = Stand::new("urgent_alone");
+    let main = s.git(&["branch", "--show-current"]).trim().to_owned();
+    s.file("project/.bdv/config.json", &format!(r#"{{"git":{{"release":"{main}"}}}}"#));
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема"}]"#);
+    let dry = || text(&s.run(&["run", "--epic", "shop-1", "--base", &main, "--dry-run"]));
+    let said = dry();
+    assert!(said.contains(&format!("ветки develop здесь нет: исправление попадёт только в {main}")), "{said}");
+    s.git(&["branch", "develop"]);
+    let said = dry();
+    assert!(said.contains("потом и в develop") && !said.contains("попадёт только"), "{said}");
+}
+
+/// Заведённая от главной, она разошлась бы с той, что на сервере, с первого же коммита.
+#[test]
+fn flow_continues_develop_from_the_server() {
+    let s = Stand::new("flow_server");
+    let theirs = s.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "чужое"]).trim().to_owned();
+    s.git(&["init", "-q", "--bare", "../server"]);
+    s.git(&["remote", "add", "origin", "../server"]);
+    s.git(&["push", "-q", "origin", &format!("{theirs}:refs/heads/develop")]);
+    let now = text(&s.run(&["flow"]));
+    assert!(now.starts_with("Сейчас: готовое очередь вливает в develop"), "очередь заведёт её сама: {now}");
+    let out = s.run(&["flow", "git-flow"]);
+    assert!(text(&out).contains("создана ветка develop от origin/develop"), "{}", text(&out));
+    assert_eq!(s.git(&["rev-parse", "develop"]).trim(), theirs);
+}
+
 #[test]
 fn release_checks_develop_moves_the_main_branch_and_puts_a_tag() {
     let s = Stand::new("release");
@@ -1449,6 +1479,10 @@ fn release_checks_develop_moves_the_main_branch_and_puts_a_tag() {
     for line in ["выпусков ещё не было", "- shop-5: Скидки", "bdvr release 0.1.0"] {
         assert!(out.contains(line), "нет {line}: {out}");
     }
+    let other = board.claim("release.lock").unwrap();
+    let out = s.run(&["release", "0.1.0"]);
+    assert!(!out.status.success() && text(&out).contains("уже выпускают в другом окне"), "{}", text(&out));
+    drop(other);
     let out = s.run(&["release", "0.1.0"]);
     assert!(out.status.success() && text(&out).contains("на сервер ничего не отправлено"), "{}", text(&out));
     assert_eq!((at(&main), at("v0.1.0")), (at("develop"), at("develop")));

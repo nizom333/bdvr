@@ -67,14 +67,16 @@ pub fn tag(version: &str) -> Result<String> {
     Ok(format!("v{number}"))
 }
 
-/// Выпускает ветку `from` в `to`. `plain` — чем проверять и что отправлять; ветки в нём не важны. `fix` — выпустить
-/// то, что в `to` уже есть: после срочного исправления, без остального из `from`. `done` — что вошло между двумя
-/// коммитами, строками для текста тега; первого коммита нет, если выпусков ещё не было.
+/// Выпускает ветку `from` в `to`. `plain` — чем проверять и что отправлять; ветки в нём те же. `fix` — выпустить то, что
+/// в `to` уже есть: после срочного исправления, без остального из `from`. `checked` — прошёл ли уже этот коммит полный
+/// прогон. `done` — что вошло между двумя коммитами, строками для текста тега; первого коммита нет, если выпусков ещё
+/// не было.
 pub fn run(
     plain: &Ending,
     (from, to): (&str, &str),
     version: &str,
     fix: bool,
+    checked: &dyn Fn(&str) -> bool,
     done: &dyn Fn(Option<&str>, &str) -> Vec<String>,
     out: &dyn Outside,
 ) -> Result<Released> {
@@ -82,35 +84,74 @@ pub fn run(
     for branch in [from, to] {
         ensure!(work.has(branch)?, "нет ветки {branch}");
     }
-    if let Some(commit) = tagged(work, &tag)? {
-        bail!("{tag} уже выпущена: {commit}");
+    let here = tagged(work, &tag)?;
+    let remote = if plain.flow.push == Push::None { None } else { Remote::of(work)? };
+    // Версию могли выпустить и с другого компьютера.
+    let there = remote.as_ref().and_then(|remote| match remote.tags() {
+        Ok(tags) => Some(tags.contains(&tag)),
+        Err(e) => {
+            out.say(&words::server_silent(&remote.name, &format!("{e:#}")));
+            None
+        }
+    });
+    match (here, there, &remote) {
+        // Прошлый раз оборвался на отправке: осталась только она.
+        (Some(commit), Some(false), Some(remote)) => {
+            remote.fetch(&[to])?;
+            send(work, remote, (to, &commit), &tag, out)?;
+            return Ok(Released::Done { tag, commit });
+        }
+        (Some(commit), ..) => bail!("{tag} уже выпущена: {commit}"),
+        (None, Some(true), Some(remote)) => bail!(words::tag_taken(&tag, &remote.name)),
+        _ => {}
     }
-    // Срочное исправление из ветки выпусков не должно пропасть из рабочей.
-    if let Err(why) = plain.carry(to, from, out)? {
+    // Срочное исправление из ветки выпусков не должно пропасть из рабочей. Нечего переносить — саму рабочую проверит
+    // следующий шаг, а при `fix` выпускают не её.
+    if let Err(why) = plain.carry((to, from), &|_| true, out)? {
         return Ok(Released::Not(why));
     }
-    if !fix && let Err(why) = plain.carry(from, to, out)? {
+    let ready = match fix {
+        true if checked(&work.commit(to)?) => Ok(()),
+        true => plain.verify(&work.commit(to)?, out)?,
+        false => plain.carry((from, to), checked, out)?,
+    };
+    if let Err(why) = ready {
         return Ok(Released::Not(why));
+    }
+    // Рабочая ветка теперь вся в ветке выпусков и проверена вместе с ней: на сервере они нужны обе.
+    if !fix
+        && plain.flow.push != Push::None
+        && remote::deliver(work, &work.commit(from)?, from, &|text| out.say(text))? == Sent::Behind
+    {
+        out.say(&words::behind(from));
     }
     let commit = work.commit(to)?;
     let before = last(work, &commit)?.map(|tag| tagged(work, &tag)).transpose()?.flatten();
     let text = words::release_text(&tag, &done(before.as_deref(), &commit));
     // Подпись спросила бы пароль ключа; подписать тег можно и потом.
     work.git(&work.project, &["tag", "-a", "--no-sign", "-m", &text, &tag, &commit])?;
-    if plain.flow.push != Push::None {
-        send(plain, to, &commit, &tag, out)?;
+    if let Some(remote) = &remote {
+        send(work, remote, (to, &commit), &tag, out)?;
     }
     Ok(Released::Done { tag, commit })
 }
 
-fn send(plain: &Ending, to: &str, commit: &str, tag: &str, out: &dyn Outside) -> Result<()> {
-    if !remote::deliver(&plain.work, commit, to, &|text| out.say(text))? {
-        out.say(&words::behind(to));
+/// Отправляет ветку выпусков и тег: один без другой показал бы на сервере выпуск, которого там нет.
+fn send(work: &Work, remote: &Remote, (to, commit): (&str, &str), tag: &str, out: &dyn Outside) -> Result<()> {
+    match remote::deliver(work, commit, to, &|text| out.say(text))? {
+        Sent::Done(_) => {}
+        // Об отказе сервера уже сказано, а о чужих коммитах — нет.
+        sent => {
+            if sent == Sent::Behind {
+                out.say(&words::behind(to));
+            }
+            out.say(&words::tag_waits(tag, to, &remote.name));
+            return Ok(());
+        }
     }
-    let Some(remote) = Remote::of(&plain.work)? else { return Ok(()) };
-    out.say(&match remote.push_tag(tag) {
+    out.say(&match remote.push_tag(tag)? {
         Sent::Done(_) => words::tag_sent(tag, &remote.name),
-        Sent::Behind => words::tag_not_sent(tag, &remote.name, "там уже есть другой"),
+        Sent::Behind | Sent::Rewritten => words::tag_not_sent(tag, &remote.name, "там уже есть другой"),
         Sent::Refused(why) => words::tag_not_sent(tag, &remote.name, &why),
     });
     Ok(())

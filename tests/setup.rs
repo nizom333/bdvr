@@ -328,6 +328,10 @@ fn settings_outside_the_commit_and_a_missing_base_are_named() {
     git(&["commit", "-q", "-m", "прогон"]);
     git(&["branch", setup::BASE]);
     assert!(setup::main_branch(p, "develop").is_none() && setup::main_branch(p, "другая").is_some());
+    // Свежая копия репозитория: ветку, о которой знает сервер, очередь заведёт сама.
+    git(&["remote", "add", "origin", "../нет"]);
+    git(&["update-ref", "refs/remotes/origin/другая", "HEAD"]);
+    assert!(setup::main_branch(p, "другая").is_none());
     let r = kinds(&setup::check(p));
     assert!(!r.contains(&Kind::Loose), "{r:?}");
 }

@@ -41,7 +41,7 @@ use bdvr::migrate;
 use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
-use bdvr::remote;
+use bdvr::remote::{self, Sent};
 use bdvr::report::{self};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::security::Reviews;
@@ -634,15 +634,6 @@ pub(crate) fn undo(
     };
     let said = words::reverted(base, &commit);
     println!("{id}: {said}");
-    if flow.push != Push::None {
-        // Адрес сервера и команда, что с ним говорит, — тоже настройки git: по несогласованным ничего не уходит.
-        let same = finish::compare_git(None, &agreed, &work::git_prints(project)?, &|_| false, &[]);
-        if let Err(flaw) = same {
-            println!("{}", plain(&words::unsent(base, &words::flaw(&flaw))));
-        } else if !remote::deliver(&work, &commit, base, &|text| println!("{}", plain(text)))? {
-            println!("{}", words::behind(base));
-        }
-    }
     board.put(&revert::note(id), &spans).context("откат сделан, но не записан на доску")?;
     // Кода в ветке больше нет: отложенные проверки в конце эпика упали бы зря.
     board.put(&later_note(id), &None::<Prints>)?;
@@ -654,6 +645,17 @@ pub(crate) fn undo(
         .and_then(|()| tasks.comment(id, &words::revert_comment(base, &commit)))
         .with_context(|| format!("откат сделан, но задача {id} не открыта заново: {}", words::by_hand(id)))?;
     println!("{id}: снова открыта с меткой {HUMAN_LABEL}: очередь сама её не возьмёт");
+    // Последним: сервер может молчать минутами, а откат к этому времени уже записан всюду. Своя ветка человека,
+    // названная в `--base`, на сервер сама не уходит.
+    if flow.push != Push::None && (base == flow.main() || Some(base) == flow.release.as_deref()) {
+        // Адрес сервера и команда, что с ним говорит, — тоже настройки git: по несогласованным ничего не уходит.
+        let same = finish::compare_git(None, &agreed, &work::git_prints(project)?, &|_| false, &[]);
+        if let Err(flaw) = same {
+            println!("{}", plain(&words::unsent(base, &words::flaw(&flaw))));
+        } else if remote::deliver(&work, &commit, base, &|text| println!("{}", plain(text)))? == Sent::Behind {
+            println!("{}", words::behind(base));
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
 

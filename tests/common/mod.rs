@@ -182,6 +182,7 @@ case "$*" in *hurts*)
   echo "{\"structured_output\":{\"items\":[$(item Корзина '"cart.rs:1","pay.rs"'),$(item Склад '"store.rs"'),$(item Пустой '')]},\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":1000}}"; exit;;
 *spots*)
   echo tidy >> "$STAND/tidied"; cat > "$STAND/tidy-prompt"
+  [ -e "$STAND/cut" ] && { rm "$STAND/cut"; kill -9 $PPID; exit 1; }
   echo '{"structured_output":{"tasks":[{"title":"Разделить total","spots":[0],"what":"Две работы","check":"Две функции"}],"rules":[]},"total_cost_usd":0.5,"usage":{"input_tokens":1000}}'; exit;;
 *'isolated copy without beads'*)
   number bench .

@@ -31,6 +31,25 @@ pub fn unsent(branch: &str, why: &str) -> String {
     format!("ветка {branch} не отправлена на сервер: {why}. Уйдёт со следующей готовой работой")
 }
 
+/// Которая из двух веток верна, знает только человек: очередь вернула бы убранное или стёрла чужое.
+fn rewritten(branch: &str, server: &str, so: &str) -> String {
+    format!(
+        "ветку {branch} переписали здесь или на {server}, {so}. Оставьте одну:\n\
+         здешнюю — git push --force-with-lease {server} {branch}; коммиты, которые есть только там, пропадут\n\
+         ту, что на {server}, — git fetch {server} && git switch {branch} && git reset --hard {server}/{branch}; \
+         пропадут здешние"
+    )
+}
+
+/// Посреди работы: очередь идёт дальше.
+pub fn rewritten_here(branch: &str, server: &str) -> String {
+    rewritten(branch, server, "и больше она не отправляется")
+}
+
+pub fn rewritten_apart(branch: &str, server: &str) -> String {
+    format!("{}\nПотом — bdvr resume", rewritten(branch, server, "и слияние вернуло бы убранное"))
+}
+
 /// Общую ветку продолжил кто-то ещё; посреди работы чужое не вливается.
 pub fn strangers(branch: &str) -> String {
     format!("на сервере в ветке {branch} есть коммиты, которых здесь нет: заберу их, когда задачи кончатся")
@@ -47,6 +66,13 @@ pub fn server_silent(server: &str, why: &str) -> String {
     format!("{server} не ответил: {why}. Продолжаю с тем, что есть здесь")
 }
 
+/// Готовое отдано серверу, и дальше всё зависит от его ответа.
+pub fn server_needed(server: &str, why: &str) -> String {
+    format!(
+        "{server} не ответил: {why}. Готовое уже там, а приняли ли его, без ответа не узнать\nПовторить — bdvr resume"
+    )
+}
+
 pub fn refreshed(branch: &str, server: &str, range: &Range) -> String {
     format!("ветка {branch} обновлена с {server}: {}", from_to(range))
 }
@@ -58,7 +84,7 @@ pub fn brought(branch: &str, from: &str, range: &Range) -> String {
 /// Две одноимённые ветки разошлись, а сливать их некому: спецификации, где это проверили бы, здесь нет.
 pub fn parted(branch: &str, server: &str) -> String {
     format!(
-        "ветка {branch} здесь и на {server} разошлись. Слейте их сами: git switch {branch} && git pull {server} {branch}"
+        "ветка {branch} здесь и на {server} разошлись. Слейте их сами: git switch {branch} && git pull --no-rebase {server} {branch}"
     )
 }
 
@@ -71,6 +97,30 @@ pub fn left_there(branch: &str, server: &str, why: &str) -> String {
 }
 
 pub const NEW_THERE: &str = "в ней есть коммиты, которых нет в основной ветке";
+
+/// То же о ветке, которую ещё только отправляют.
+pub const OTHERS_THERE: &str = "там есть коммиты, которых здесь нет";
+
+pub const NOT_OURS: &str = "её завела не очередь";
+
+/// Удалили бы — на сервере не осталось бы ни одной копии этой работы.
+pub fn only_there(base: &str) -> String {
+    format!("в {base} там её работы ещё нет")
+}
+
+/// Код с тех пор не менялся: его проверили перед тем, как показать.
+pub fn shown_passed(what: &str) -> String {
+    format!("{what}: код тот же, что вам показали, повтор не нужен")
+}
+
+/// Человек удалил общую ветку, не влив её: молча вернуть или закрыть — одинаково неверно.
+pub fn shared_gone(branch: &str, base: &str, commit: &str) -> String {
+    format!(
+        "ветки {branch} здесь больше нет, и её изменений в {base} нет\n\
+         Вернуть — git branch {branch} {commit}, потом bdvr resume\n\
+         Работа не нужна — bdvr stop"
+    )
+}
 
 /// Готовое ждёт человека, который захотел посмотреть его сам (`git.land` = `ask`).
 pub fn own_first(base: &str, branch: &str, online: bool) -> String {
@@ -117,16 +167,49 @@ pub fn request_gone(base: &str, branch: &str, server: &str) -> String {
     )
 }
 
-/// `again` — очередь уже просила принять pull request.
+pub fn request_closed(url: &str, branch: &str) -> String {
+    format!(
+        "pull request закрыт непринятым: {url}\n\
+         Открыть новый — bdvr resume\n\
+         Работа не нужна — bdvr stop: ветка {branch} останется здесь"
+    )
+}
+
+/// `more` — ветка, в которой есть и то, чего сервер не принимал.
+pub fn accepted_there(base: &str, more: Option<&str>) -> String {
+    let more = more.map(|branch| format!(". В {branch} есть ещё изменения: проверю их и отдам отдельно"));
+    format!("сервер принял готовое, оно уже в {base}{}", more.unwrap_or_default())
+}
+
+/// Принятое лежит на сервере, а здесь основная ветка ушла в сторону.
+pub fn accepted_apart(base: &str, server: &str) -> String {
+    format!(
+        "pull request принят, но {base} здесь и на {server} разошлись, и принятого здесь ещё нет\n\
+         Слейте их: git switch {base} && git pull --no-rebase {server} {base}\n\
+         Потом — bdvr resume"
+    )
+}
+
+/// Без `gh` принятое с правками не отличить от настоящего конфликта, и агент стал бы разбирать готовое.
+pub fn maybe_accepted(base: &str, branch: &str, files: &str) -> String {
+    format!(
+        "отданное не сливается с {base}. Так бывает, когда pull request приняли с правками\n\
+         Приняли — работа закончена: bdvr stop, потом закройте задачу и удалите ветку: git branch -D {branch}\n\
+         Не приняли — bdvr resume: конфликт разберёт агент\n\
+         Файлы:\n{files}"
+    )
+}
+
+/// `again` — об этом же pull request очередь уже говорила.
 pub fn requested(request: &Request, base: &str, branch: &str, again: bool) -> String {
     let after = format!("Примете — bdvr resume: он обновит {base} и уберёт ветку {branch}");
     match request {
         Request::Open(url) if again => format!("pull request ещё не принят: {url}\n{after}"),
         Request::Open(url) => format!("всё проверено, открыт pull request: {url}\n{after}"),
-        Request::Offered(url) if again => format!("ветка {branch} ещё не влита в {base}: {url}\n{after}"),
-        Request::Offered(url) => {
-            format!("всё проверено, ветка {branch} отправлена. Откройте pull request: {url}\n{after}")
-        }
+        Request::Offered { url, .. } if again => format!("ветка {branch} ещё не влита в {base}: {url}\n{after}"),
+        Request::Offered { url, why } => format!(
+            "всё проверено, ветка {branch} отправлена, но pull request не открыт: {why}. Откройте его сами: {url}\n{after}"
+        ),
         Request::Not(why) => {
             format!("всё проверено, но pull request не открыт: {why}. Откройте его сами: из {branch} в {base}\n{after}")
         }
@@ -146,10 +229,7 @@ pub fn urgent_landed(release: &str, also: &str) -> String {
 
 /// Исправление уже выпущено, а в рабочую ветку не попало: следующий выпуск его потерял бы.
 pub fn half_landed(from: &str, to: &str, why: &str) -> String {
-    format!(
-        "влито в {from}, но не в {to}: {why}\n\
-         Слейте сами: git switch {to} && git merge {from}. Потом — bdvr resume"
-    )
+    format!("влито в {from}, но не в {to}: {why}\nПотом — bdvr resume")
 }
 
 pub fn carrying(from: &str, to: &str) -> String {
@@ -157,11 +237,22 @@ pub fn carrying(from: &str, to: &str) -> String {
 }
 
 pub fn carry_conflict(from: &str, to: &str, files: &str) -> String {
-    format!("ветка {from} не сливается с {to}, конфликт в файлах:\n{files}")
+    format!(
+        "ветка {from} не сливается с {to}, конфликт в файлах:\n{files}\n\
+         Слейте сами: git switch {to} && git merge {from}"
+    )
 }
 
-pub fn carry_failed(to: &str, code: i32, log: &str) -> String {
-    format!("вместе с {to} полный прогон не прошёл, код {code}. Вывод: {log}")
+pub fn carry_failed(from: &str, to: &str, code: i32, log: &str) -> String {
+    format!(
+        "вместе с {to} полный прогон не прошёл, код {code}. Вывод: {log}\n\
+         Слейте сами и поправьте: git switch {to} && git merge {from}"
+    )
+}
+
+/// Вливать нечего, но самой ветки ещё никто не проверял.
+pub fn unfit(branch: &str, code: i32, log: &str) -> String {
+    format!("ветка {branch} не прошла полный прогон, код {code}. Вывод: {log}\nПоправьте прямо в ней")
 }
 
 pub fn released(tag: &str, to: &str, commit: &str) -> String {
@@ -177,6 +268,15 @@ pub fn tag_not_sent(tag: &str, server: &str, why: &str) -> String {
     format!("тег {tag} не отправлен на {server}: {why}. Отправить: git push {server} {tag}")
 }
 
+/// Тег без ветки показал бы на сервере выпуск, которого в ветке выпусков нет.
+pub fn tag_waits(tag: &str, to: &str, server: &str) -> String {
+    format!("тег {tag} не отправлен: сначала нужна ветка {to}. Отправить вместе: git push --atomic {server} {to} {tag}")
+}
+
+pub fn tag_taken(tag: &str, server: &str) -> String {
+    format!("{tag} уже выпущена: тег есть на {server}, его поставили не здесь")
+}
+
 pub fn release_only_here(to: &str, tag: &str) -> String {
     format!("на сервер ничего не отправлено (git.push = none). Отправить: git push origin {to} {tag}")
 }
@@ -186,8 +286,9 @@ pub fn release_text(tag: &str, done: &[String]) -> String {
     if done.is_empty() { tag.to_owned() } else { format!("{tag}\n\n{}", done.join("\n")) }
 }
 
-pub fn not_released(why: &str) -> String {
-    format!("версия не выпущена: {why}")
+/// `again` — команда, которой это повторить.
+pub fn not_released(why: &str, again: &str) -> String {
+    format!("версия не выпущена: {why}\nПотом — снова {again}")
 }
 
 /// Ответ `bdvr release` без номера.
@@ -223,6 +324,11 @@ fn next(tag: &str, fix: bool) -> Option<String> {
 pub fn release_git(what: &str, version: &str) -> String {
     format!("{what}\nСогласны — bdvr release {version} --agree")
 }
+
+pub const RELEASE_GOES: &str = "версию этого проекта уже выпускают в другом окне";
+
+/// Где то же самое уже проверено: «то же дерево уже проверено в …».
+pub const THIS_RELEASE: &str = "этом же выпуске";
 
 pub const NO_RELEASES: &str =
     "ветка выпусков не задана (git.release): выберите порядок веток, например bdvr flow git-flow";
@@ -315,6 +421,19 @@ pub fn flow_saved(path: &str) -> String {
 /// Файл проекта не может ослабить то, что человек выбрал для себя.
 pub fn flow_stricter(land: &str) -> String {
     format!("в вашем файле git.land = {land}, и он строже: действует он")
+}
+
+/// `resume` прочёл файл проекта не с той ветки, на которой очередь начали.
+pub fn flow_kept(open: Option<&str>, was: &str) -> String {
+    let open = open.map_or_else(|| "не на ветке".to_owned(), |open| format!("на {open}"));
+    format!(
+        "папка проекта открыта {open}, а очередь начата с {was}: порядок веток остаётся прежним. Нужен новый — git switch {was}, потом bdvr resume"
+    )
+}
+
+/// Срочному исправлению некуда идти дальше ветки выпусков: следующий выпуск его потерял бы.
+pub fn urgent_alone(release: &str, usual: &str) -> String {
+    format!("ветки {usual} здесь нет: исправление попадёт только в {release}, а в {usual} его нужно будет влить самим")
 }
 
 /// Настройки читаются из папки проекта, а она отстаёт от основной ветки.

@@ -1995,8 +1995,11 @@ fn a_merged_task_is_reverted_after_the_queue_is_forgotten_and_waits_for_a_person
     let nowhere = text(&s.run(&["revert", "shop-1"]));
     assert!(nowhere.contains("нет ветки develop"), "{nowhere}");
 
+    let there = bare(&s, "server");
+    s.file("project/.bdv/config.json", r#"{"git":{"push":"all"}}"#);
     let out = s.run(&["revert", "shop-1", "--base", "rel-integration"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(heads(&there), BTreeMap::new(), "названная ветка на сервер сама не уходит");
     let tip = s.git(&["rev-parse", "rel-integration"]).trim().to_owned();
     assert!(text(&out).contains(&format!("убрана из rel-integration коммитом {tip}")), "{}", text(&out));
     assert_eq!(s.git(&["log", "-1", "--format=%s", "rel-integration"]).trim(), "Revert shop-1: Схема");
@@ -2326,6 +2329,29 @@ fn tidy_makes_put_off_tasks_and_runs_after_a_spec_only_when_turned_on() {
     }
     assert!(fs::read_to_string(s.root.join("tidy-prompt")).unwrap().contains("0. cart.rs:1"));
     assert!(text(&s.run(&["digest", "--since", "2026-01-01"])).contains("уборка: 1 тыс."));
+}
+
+/// Уборка идёт минутами, а ветки спецификации к этому времени уже нет.
+#[test]
+fn a_queue_killed_during_the_tidying_closes_the_spec_when_resumed() {
+    let s = Stand::new("cut-tidy");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file("tasks.json", EPIC);
+    let body: String = (0..120).map(|i| format!("    step({i});\n")).collect();
+    s.file("project/cart.rs", &format!("fn total() {{\n{body}}}\n"));
+    s.git(&["add", "cart.rs"]);
+    s.git(&["commit", "-qm", "код"]);
+    s.run(&["tidy", "--every", "1"]);
+    s.file("cut", "");
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    assert!(out.status.code().is_none() && !s.root.join("cut").exists(), "{}", text(&out));
+    assert!(!heads(&s.root.join("project")).contains_key("shop-5-integration"));
+    let landed = s.git(&["rev-parse", "develop"]);
+    let sessions = s.calls().len();
+    let out = s.run(&["resume"]);
+    assert!(out.status.success() && text(&out).contains("shop-5: проверен целиком и закрыт"), "{}", text(&out));
+    assert_eq!((s.git(&["rev-parse", "develop"]), s.calls().len()), (landed, sessions));
 }
 
 #[test]
@@ -3067,12 +3093,18 @@ fn a_stuck_blocker_is_said_before_the_first_session_and_in_dry_run() {
     assert!(s.run(&["stop"]).status.success());
 }
 
-/// Сервер стенда: голый репозиторий `name`, где уже есть всё готовое из `develop`; у проекта он `origin`.
-fn server(s: &Stand, name: &str) -> PathBuf {
+/// Сервер стенда: голый репозиторий `name`, пока пустой; у проекта он `origin`.
+fn bare(s: &Stand, name: &str) -> PathBuf {
     let dir = s.root.join(name);
     fs::create_dir_all(&dir).unwrap();
     s.git(&["init", "-q", "--bare", dir.to_str().unwrap()]);
     s.git(&["remote", "add", "origin", dir.to_str().unwrap()]);
+    dir
+}
+
+/// То же, и там уже есть всё готовое из `develop`.
+fn server(s: &Stand, name: &str) -> PathBuf {
+    let dir = bare(s, name);
     s.git(&["push", "-q", "origin", "develop"]);
     dir
 }
@@ -3092,6 +3124,8 @@ fn ready_work_goes_to_the_server_and_extra_branches_leave_it() {
     let s = Stand::new("sends");
     s.git(&["branch", "develop"]);
     let there = server(&s, "server");
+    // Как в свежей копии репозитория: о develop знают, а самой ветки ещё нет.
+    s.git(&["branch", "-D", "develop"]);
     s.file("project/.bdv/config.json", r#"{"git":{"push":"all"}}"#);
     s.file("looked", "");
     let more = r#",{"id":"shop-7","status":"open","title":"Отчёт","parent":"shop-5"}]"#;
@@ -3099,16 +3133,21 @@ fn ready_work_goes_to_the_server_and_extra_branches_leave_it() {
     let dry = text(&s.run(&["run", "--epic", "shop-5", "--dry-run"]));
     let line = "на сервер уходят develop и ветка спецификации";
     assert!(dry.contains(line) && heads(&there).len() == 1, "{dry}");
+    assert!(!heads(&s.root.join("project")).contains_key("develop"), "проба ничего не заводит: {dry}");
 
-    // Кто-то успел раньше: общая ветка начнётся уже с его кода, а не столкнётся с ним в конце.
-    let theirs = s.git(&["commit-tree", "develop^{tree}", "-p", "develop", "-m", "чужое"]).trim().to_owned();
-    s.git(&["push", "-q", "origin", &format!("{theirs}:refs/heads/develop")]);
+    // Кто-то успел раньше: общая ветка начнётся уже с его кода, а не столкнётся с ним в конце. Коммит появляется прямо на
+    // сервере: отправку, даже по адресу, git запоминает и здесь.
+    let on = |args: &[&str]| {
+        s.git(&[&["--git-dir", there.to_str().unwrap(), "-c", "user.name=o", "-c", "user.email=o@o"], args].concat())
+    };
+    let theirs = on(&["commit-tree", "develop^{tree}", "-p", "develop", "-m", "чужое"]).trim().to_owned();
+    on(&["update-ref", "refs/heads/develop", &theirs]);
     let out = s.run(&["run", "--epic", "shop-5"]);
     let said = text(&out);
     assert!(out.status.success(), "{said}");
     let mut from = 0;
     for line in [
-        line,
+        "создана ветка develop от origin/develop",
         "ветка develop обновлена с origin",
         "сессия sshop-6 запущена",
         "ветка shop-5-integration отправлена на origin",
@@ -3130,8 +3169,11 @@ fn ready_work_goes_to_the_server_and_extra_branches_leave_it() {
     assert!(text(&out).contains("core.sshcommand"), "{}", text(&out));
     assert_eq!(heads(&there)["develop"], here["develop"]);
 
-    // Откат уходит туда же: иначе на сервере осталась бы убранная задача.
+    // Откат уходит туда же: иначе на сервере осталась бы убранная задача. И уходит последним: сервер молчит минутами, а
+    // прерви его человек — откат остался бы незаписанным.
     s.git(&["config", "--unset", "core.sshCommand"]);
+    let hook = there.join("hooks/pre-receive");
+    fs::copy(script("written", "#!/bin/sh\ngrep -q 'reopen shop-6' \"$STAND/written\"\n"), &hook).unwrap();
     let out = s.run(&["revert", "shop-6"]);
     assert!(out.status.success(), "{}", text(&out));
     let here = heads(&s.root.join("project"));
@@ -3147,16 +3189,28 @@ fn a_request_accepted_on_github_ends_the_epic_without_a_session() {
     s.git(&["branch", "develop"]);
     let there = server(&s, "github/shop.git");
     let gh = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STAND/gh-called\"\n\
+              [ \"$2\" = create ] && { [ -e \"$STAND/gh-in\" ] || { echo 'gh: нужен вход' >&2; exit 4; }; }\n\
               [ \"$2\" = create ] && echo https://github.com/x/shop/pull/7\n\
               [ \"$2\" = view ] && cat \"$STAND/pr-state\"\nexit 0\n";
     symlink(script("gh", gh), s.root.join("bin/gh")).unwrap();
     s.file("project/.bdv/config.json", r#"{"git":{"land":"pr"}}"#);
     s.file("looked", "");
     s.file("tasks.json", EPIC);
-    let out = s.run(&["run", "--epic", "shop-5"]);
-    let said = text(&out);
-    assert_eq!(out.status.code(), Some(3), "{said}");
-    assert!(said.contains("открыт pull request: https://github.com/x/shop/pull/7"), "{said}");
+    // Готовое ждёт человека: очередь сказала, чего.
+    let waits = |args: &[&str], line: &str| {
+        let out = s.run(args);
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+        assert!(text(&out).contains(line), "нет «{line}»: {}", text(&out));
+    };
+    waits(&["run", "--epic", "shop-5"], "pull request не открыт: gh: нужен вход. Откройте его сами");
+    s.file("gh-in", "");
+    waits(&["resume"], "открыт pull request: https://github.com/x/shop/pull/7");
+    let state = |state: &str, head: &str, merge: &str| {
+        s.file("pr-state", &format!(r#"{{"headRefOid":"{head}","mergeCommit":{merge},"state":"{state}"}}"#));
+    };
+    state("CLOSED", "", "null");
+    waits(&["resume"], "pull request закрыт непринятым: https://github.com/x/shop/pull/7");
+    waits(&["resume"], "открыт pull request: https://github.com/x/shop/pull/7");
     let asked = fs::read_to_string(s.root.join("gh-called")).unwrap();
     assert!(asked.contains("--base develop --head shop-5-integration --title shop-5: Скидки"), "{asked}");
     assert!(asked.contains("- shop-6: Схема"), "{asked}");
@@ -3172,14 +3226,26 @@ fn a_request_accepted_on_github_ends_the_epic_without_a_session() {
     fs::write(other.join("shop-6.txt"), "поправлено человеком\n").unwrap();
     git(&["commit", "-qam", "Скидки (#7)"]);
     git(&["push", "-q", "origin", "develop", ":shop-5-integration"]);
-    s.file("pr-state", "MERGED\n");
+    let merge = format!(r#"{{"oid":"{}"}}"#, heads(&there)["develop"]);
+    state("MERGED", &was["shop-5-integration"], &merge);
+    // `gh pr merge --delete-branch` удаляет ветку и здесь.
+    s.git(&["branch", "-D", "shop-5-integration"]);
+
+    // Здешняя develop ушла в сторону: закрыть эпик сейчас значило бы остаться без принятой работы.
+    let own = s.git(&["commit-tree", "develop^{tree}", "-p", "develop", "-m", "своё"]).trim().to_owned();
+    s.git(&["branch", "-f", "develop", &own]);
     let sessions = s.calls().len();
+    waits(&["resume"], "git switch develop && git pull --no-rebase origin develop");
+    let open = s.git(&["branch", "--show-current"]);
+    s.git(&["switch", "-q", "develop"]);
+    s.git(&["pull", "-q", "--no-rebase", "origin", "develop"]);
+    s.git(&["switch", "-q", open.trim()]);
+
     let out = s.run(&["resume"]);
     let said = text(&out);
     assert!(out.status.success() && said.contains("shop-5: проверен целиком и закрыт"), "{said}");
     assert_eq!(s.calls().len(), sessions, "ни сессии, ни ревью");
     let here = heads(&s.root.join("project"));
-    assert_eq!(here["develop"], heads(&there)["develop"]);
     assert!(!here.contains_key("shop-5-integration"), "{here:?}");
     assert_eq!(s.git(&["show", "develop:shop-6.txt"]), "поправлено человеком\n");
     assert!(text(&s.run(&["digest"])).contains("shop-5 «Скидки» → develop"), "принятое сервером есть и в сводке");
@@ -3203,8 +3269,12 @@ fn an_urgent_fix_waits_for_a_look_and_lands_in_both_branches() {
     assert!(said.contains("Сначала посмотрите сами"), "{said}");
     assert!(!s.git(&["ls-tree", "--name-only", &main]).contains("shop-6.txt"));
 
+    // Чтобы посмотреть, папку проекта переключили, а в другой ветке и порядок веток другой.
+    s.git(&["checkout", "-q", "-b", "look"]);
+    s.file("project/.bdv/config.json", "{}");
     let out = s.run(&["resume"]);
     let said = text(&out);
+    assert!(said.contains(&format!("git switch {main}, потом bdvr resume")), "{said}");
     assert!(out.status.success() && said.contains("bdvr release НОМЕР --fix"), "{said}");
     for branch in [&main, "develop"] {
         assert!(s.git(&["ls-tree", "--name-only", branch]).contains("shop-6.txt"), "{branch}: {said}");

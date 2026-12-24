@@ -23,7 +23,7 @@ use crate::flow::{Flow, Land, Push};
 use crate::model::Issue;
 use crate::pace;
 use crate::proc::{self, Cmd};
-use crate::remote::{self, Remote, Request, Sent};
+use crate::remote::{self, Beside, Fate, Remote, Request, Sent};
 use crate::review::{self, Blind, Finding, Look, Place, Rules};
 use crate::rules;
 use crate::words;
@@ -77,14 +77,17 @@ pub enum Whole {
 /// Готовое, которое отдали человеку.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handed {
-    /// `Ending::merged` на тот миг.
+    /// `Ending::queue` и `Ending::merged` на тот миг: с другими человек видел уже не это.
+    queue: Timestamp,
     merged: Vec<String>,
     /// Основная ветка и общая.
     range: Range,
-    /// Адрес pull request, если очередь его открыла.
-    request: Option<String>,
+    /// Что вышло с pull request; `None` — его не просили или он уже кончился.
+    request: Option<Request>,
     /// Вершина общей ветки на сервере, о которой сказано уже после показа: на неё согласие и есть.
     there: Option<String>,
+    /// Вершина основной ветки, с которой готовое не слилось: не приняли ли его на сервере, человека уже спросили.
+    asked: Option<String>,
 }
 
 /// Настройки, с которыми согласился человек, какие они сейчас.
@@ -115,6 +118,8 @@ pub struct Ending {
     pub accept_changes: bool,
     /// Порядок веток: кто вливает готовое и что уходит на сервер.
     pub flow: Flow,
+    /// Когда начата очередь: согласие, данное прежней, на новую не переходит.
+    pub queue: Timestamp,
     /// Коммиты, которыми очередь вливала задачи: добавился новый — человек видел уже не всё.
     pub merged: Vec<String>,
     /// Куда ещё влить то, что вливается в ветку выпусков: срочное исправление нужно и в рабочей.
@@ -166,6 +171,22 @@ struct Past {
     /// Совпавшие файлы, что ревью уже видело.
     overlapped: BTreeSet<String>,
     handed: Option<Handed>,
+    /// Коммит общей ветки, который сервер принял. Тот же, что в `handed`, — всё отданное принято и записано.
+    taken: Option<String>,
+    /// Что уходит в основную ветку на сервере: он мог принять, а здесь записать это не успели.
+    going: Option<Range>,
+    /// Что прошло последним: код, который человеку уже показали, при продолжении заново не проверяют.
+    passed: Vec<Proof>,
+}
+
+impl Handed {
+    /// Адрес открытого pull request.
+    fn url(&self) -> Option<&str> {
+        match &self.request {
+            Some(Request::Open(url)) => Some(url),
+            _ => None,
+        }
+    }
 }
 
 impl Past {
@@ -215,7 +236,7 @@ enum Due {
 impl Ending {
     pub fn run(&self, out: &dyn Outside) -> Result<Whole> {
         // Прогон, брошенный убитой очередью, ещё идёт в папке, которую lay сейчас уберёт.
-        if proc::end_orphan(&self.log(), &self.script().display().to_string())? {
+        if self.end_orphan()? {
             out.say("остановлен полный прогон, оставшийся от прежней очереди");
         }
         // Флаг человек набрал сам, а о настройке мог забыть: молчание походило бы на ревью без замечаний.
@@ -248,7 +269,7 @@ impl Ending {
         }
         if let (Some(from), Some(to)) = (&self.work.base, &self.also) {
             // На чём бы ни споткнулся перенос, исправление уже в ветке выпусков: сказать надо и об этом.
-            if let Err(why) = this.carry(from, to, out).unwrap_or_else(|e| Err(format!("{e:#}"))) {
+            if let Err(why) = this.carry((from, to), &|_| false, out).unwrap_or_else(|e| Err(format!("{e:#}"))) {
                 return Ok(Whole::Half { from: from.clone(), to: to.clone(), why });
             }
             out.say(&words::urgent_landed(from, to));
@@ -256,11 +277,12 @@ impl Ending {
         Ok(Whole::Passed)
     }
 
-    /// Перенос веток сам по себе, без спецификации: `carry` возьмёт отсюда, чем проверять и что отправлять.
-    pub fn bare(work: Work, flow: Flow, minutes: u32, logs: PathBuf) -> Self {
+    /// Перенос веток сам по себе, без спецификации: `carry` возьмёт отсюда, чем проверять и что отправлять. `name` — чей
+    /// он: по нему называется папка прогона.
+    pub fn bare(name: String, work: Work, flow: Flow, minutes: u32, logs: PathBuf) -> Self {
         Self {
             work,
-            name: String::new(),
+            name,
             spec: None,
             full: true,
             tasks: Vec::new(),
@@ -269,6 +291,7 @@ impl Ending {
             overlapped: Vec::new(),
             accept_changes: false,
             flow,
+            queue: Timestamp::UNIX_EPOCH,
             merged: Vec::new(),
             also: None,
             unseen: true,
@@ -284,33 +307,62 @@ impl Ending {
     }
 
     /// Вливает ветку `from` в `to` целиком: полный прогон и слияние, без задач и ревью — их ветка прошла раньше.
-    /// Ошибка внутри — почему не вышло; ветки тогда на месте.
-    pub fn carry(&self, from: &str, to: &str, out: &dyn Outside) -> Result<Result<(), String>> {
+    /// `checked` — проверен ли уже этот коммит `to`: того, что слили руками, не проверял никто. Ошибка внутри — почему
+    /// не вышло; ветки тогда на месте.
+    pub fn carry(
+        &self,
+        (from, to): (&str, &str),
+        checked: &dyn Fn(&str) -> bool,
+        out: &dyn Outside,
+    ) -> Result<Result<(), String>> {
         let work = Work { into: from.to_owned(), base: Some(to.to_owned()), ..self.work.clone() };
-        let name = format!("{from}-{to}");
+        // С именем того, кто переносит: у очереди и у выпуска версии прогоны идут в разных папках.
+        let name = format!("{}-{from}-{to}", self.name);
         let logs = self.logs.join(rules::task_branch(&name));
         let flow = Flow { land: Land::Auto, ..self.flow.clone() };
         let (stop, person) = (self.stop.clone(), self.person.clone());
-        let plain = Self { name, stop, person, ..Self::bare(work, flow, self.minutes, logs) };
-        // Прогон, брошенный прерванным переносом, ещё идёт в папке, которую lay сейчас уберёт.
-        proc::end_orphan(&plain.log(), &plain.script().display().to_string())?;
+        let plain = Self { stop, person, ..Self::bare(name, work, flow, self.minutes, logs) };
         if let Some(whole) = plain.gather(out)? {
             return Ok(Err(plain.failed(whole)));
         }
-        // Влито раньше: прогон ответил бы о том же коде.
-        if plain.work.spent(&plain.work.tip()?)? {
-            if self.flow.push != Push::None
-                && !remote::deliver(&plain.work, &plain.work.commit(to)?, to, &|text| out.say(text))?
-            {
-                out.say(&words::behind(to));
-            }
+        if !plain.work.spent(&plain.work.tip()?)? {
+            // Прогон, брошенный прерванным переносом, ещё идёт в папке, которую lay сейчас уберёт.
+            plain.end_orphan()?;
+            out.say(&words::carrying(from, to));
+            return Ok(match plain.whole(out)? {
+                Whole::Passed => Ok(()),
+                other => Err(plain.failed(other)),
+            });
+        }
+        let now = plain.work.commit(to)?;
+        if checked(&now) {
             return Ok(Ok(()));
         }
-        out.say(&words::carrying(from, to));
-        Ok(match plain.whole(out)? {
-            Whole::Passed => Ok(()),
-            other => Err(plain.failed(other)),
+        if let Err(why) = plain.verify(&now, out)? {
+            return Ok(Err(why));
+        }
+        if self.flow.push != Push::None
+            && remote::deliver(&plain.work, &now, to, &|text| out.say(text))? == Sent::Behind
+        {
+            out.say(&words::behind(to));
+        }
+        Ok(Ok(()))
+    }
+
+    /// Полный прогон на вершине основной ветки, ничего не вливая. Ошибка внутри — почему он не прошёл.
+    pub fn verify(&self, commit: &str, out: &dyn Outside) -> Result<Result<(), String>> {
+        self.end_orphan()?;
+        let whole = self.judge(&Tips { task: commit.to_owned(), into: commit.to_owned() }, out)?;
+        let base = self.work.base.as_deref().unwrap_or_default();
+        Ok(match whole {
+            None => Ok(()),
+            Some(Whole::Failed { code }) => Err(words::unfit(base, code, &self.log().display().to_string())),
+            Some(other) => Err(self.failed(other)),
         })
+    }
+
+    fn end_orphan(&self) -> Result<bool> {
+        proc::end_orphan(&self.log(), &self.script().display().to_string())
     }
 
     /// Почему ветка не перенесена, словами для человека.
@@ -319,7 +371,7 @@ impl Ending {
         let log = self.log().display().to_string();
         match whole {
             Whole::Conflict { files, .. } => words::carry_conflict(&self.work.into, to, &files),
-            Whole::Failed { code } => words::carry_failed(to, code, &log),
+            Whole::Failed { code } => words::carry_failed(&self.work.into, to, code, &log),
             Whole::Late { minutes } => format!("{}. Вывод: {log}", words::late(minutes, "checks.final_minutes")),
             Whole::Git { what, .. } => what,
             other => format!("{other:?}"),
@@ -333,14 +385,18 @@ impl Ending {
 
     /// Вершина общей ветки. Человек мог влить готовое сам и удалить её — тогда та, что ему отдали.
     fn tip(&self) -> Result<String> {
-        match self.past().handed {
-            Some(handed) if !self.work.has(&self.work.into)? => Ok(handed.range.1),
-            _ => self.work.tip(),
-        }
+        let into = &self.work.into;
+        let Some(handed) = self.past().handed.filter(|_| !self.work.has(into).unwrap_or(true)) else {
+            return self.work.tip();
+        };
+        let (given, base) = (handed.range.1, self.work.base.as_deref().unwrap_or_default());
+        ensure!(self.work.spent(&given)?, words::shared_gone(into, base, &given));
+        Ok(given)
     }
 
-    /// Забирает с сервера чужое: новое в основной ветке и то, что в общую добавили с другого компьютера. `Some` —
-    /// дальше без человека или агента нельзя. Сервер молчит — вливается то, что есть: о неотправленном скажет отправка.
+    /// Забирает с сервера чужое: принятый pull request, новое в основной ветке и то, что в общую добавили с другого
+    /// компьютера. `Some` — дальше без человека или агента нельзя. Сервер молчит — вливается то, что есть: о
+    /// неотправленном скажет отправка.
     fn gather(&self, out: &dyn Outside) -> Result<Option<Whole>> {
         let Some(base) = self.work.base.as_deref().filter(|_| self.flow.online()) else { return Ok(None) };
         let Some(remote) = Remote::of(&self.work)? else { return Ok(None) };
@@ -349,97 +405,190 @@ impl Ending {
             return stopped(flaw).map(Some);
         }
         let (into, server) = (self.work.into.as_str(), remote.name.as_str());
+        let given = self.past().handed.filter(|_| self.flow.land == Land::Pr);
         let there = match remote.fetch(&[into, base]) {
             Ok(there) => there,
             Err(e) => {
-                out.say(&words::server_silent(server, &format!("{e:#}")));
+                let why = format!("{e:#}");
+                // Отданное принимает сервер: без его ответа прогон проверил бы то, что уже проверено.
+                if let Some(handed) = given.filter(|_| self.seen()) {
+                    return Ok(Some(Whole::Own { what: words::server_needed(server, &why), handed }));
+                }
+                out.say(&words::server_silent(server, &why));
                 return Ok(None);
             }
         };
+        if let Some(handed) = given.filter(|_| !self.work.has(into).unwrap_or(true)) {
+            // Приняв pull request, ветку часто удаляют и здесь, а сверять его дальше не с чем.
+            self.work.begin(into, &handed.range.1)?;
+        }
         let sure = || self.untouched(out).map(drop);
-        if let Some(tip) = there.get(base) {
-            match self.work.refresh(base, tip, &sure) {
-                Ok(Some(range)) => out.say(&words::refreshed(base, server, &range)),
+        // Две одноимённые ветки у переноса сливать некому: своей работы, где это проверили бы, у него нет.
+        let both = [base, into];
+        for &branch in if self.is_bare() { &both[..] } else { &both[..1] } {
+            let Some(tip) = there.get(branch) else { continue };
+            match self.work.refresh(branch, tip, &sure) {
+                Ok(Some(range)) => out.say(&words::refreshed(branch, server, &range)),
                 Ok(None) => {}
-                Err(flaw) => return halted(flaw, base).map(Some),
+                Err(flaw) => return halted(flaw, branch).map(Some),
             }
+            let same = !self.is_bare() || self.work.holds(tip, &self.work.commit(branch)?)?;
+            ensure!(same, words::parted(branch, server));
         }
-        for (branch, tip) in [base, into].iter().filter_map(|b| Some((*b, there.get(*b)?))) {
-            if !self.work.has(into)? {
-                break;
-            }
-            let here = self.work.tip()?;
-            if self.work.holds(tip, &here)? || self.work.holds(tip, &self.work.commit(base)?)? {
-                continue;
-            }
-            // Слитое здесь проверит конец спецификации, а у переноса своей работы нет: разбирать некому.
-            let grows = branch == into && self.work.holds(&here, tip)?;
-            ensure!(!self.is_bare() || grows, words::parted(branch, server));
-            let from = format!("{server}/{branch}");
-            // Человек согласился влить то, что видел, а это пришло после показа.
-            let handed = self.past().handed.filter(|_| branch == into && self.flow.land == Land::Ask && self.seen());
-            if let Some(handed) = handed.filter(|handed| handed.there.as_ref() != Some(tip)) {
-                let handed = Handed { there: Some(tip.clone()), ..handed };
-                return Ok(Some(Whole::Own { what: words::own_more(into, &from), handed }));
-            }
-            match self.work.take(tip, &from, &sure) {
-                Ok(Ok(Some(range))) => out.say(&words::brought(into, &from, &range)),
-                Ok(Ok(None)) => {}
-                Ok(Err(files)) => return Ok(Some(Whole::Conflict { base: from, files })),
-                Err(flaw) => return halted(flaw, into).map(Some),
-            }
+        if self.is_bare() {
+            return Ok(None);
         }
-        self.answered(&remote, there.contains_key(into), out)
+        if let Some(whole) = self.answered(&remote, there.contains_key(into), out)? {
+            return Ok(Some(whole));
+        }
+        if let Some(whole) = self.others(&remote, there.get(into), out)? {
+            return Ok(Some(whole));
+        }
+        let Some(tip) = there.get(base) else { return Ok(None) };
+        if self.work.holds(tip, &self.work.commit(base)?)? {
+            return Ok(None);
+        }
+        // Основная разошлась со своей копией на сервере: сойдутся они в общей ветке, и слитое проверит этот же прогон.
+        ensure!(self.work.has(into)?, words::parted(base, server));
+        self.take(tip, &format!("{server}/{base}"), out)
+    }
+
+    /// Добавляет в общую ветку коммит с сервера; `Some` — не вышло.
+    fn take(&self, tip: &str, from: &str, out: &dyn Outside) -> Result<Option<Whole>> {
+        let into = self.work.into.as_str();
+        match self.work.take(tip, from, &|| self.untouched(out).map(drop)) {
+            Ok(Ok(range)) => {
+                range.iter().for_each(|range| out.say(&words::brought(into, from, range)));
+                Ok(None)
+            }
+            Ok(Err(files)) => Ok(Some(Whole::Conflict { base: from.to_owned(), files })),
+            Err(flaw) => halted(flaw, into).map(Some),
+        }
+    }
+
+    /// Что в общую ветку на сервере добавили другие; `there` — её вершина там.
+    fn others(&self, remote: &Remote, there: Option<&String>, out: &dyn Outside) -> Result<Option<Whole>> {
+        let (into, server) = (self.work.into.as_str(), remote.name.as_str());
+        let Some(tip) = there else {
+            // Ветки там больше нет: память о ней не дала бы отправить её заново.
+            return remote.forget(into).map(|()| None);
+        };
+        // Учтённое раньше не берут, даже если здесь этих коммитов уже нет: ветку переписал сам человек.
+        if remote.seen(into)?.as_ref() == Some(tip) || !self.work.has(into)? {
+            return Ok(None);
+        }
+        match remote.beside(into, tip, &self.work.tip()?)? {
+            Beside::Apart => bail!(words::rewritten_apart(into, server)),
+            Beside::More if !self.work.holds(tip, &self.work.commit(&self.base()?)?)? => {}
+            Beside::More | Beside::Held => return remote.count(into, tip).map(|()| None),
+        }
+        let from = format!("{server}/{into}");
+        // Человек согласился влить то, что видел, а это пришло после показа.
+        let handed = self.past().handed.filter(|_| self.flow.land == Land::Ask && self.seen());
+        if let Some(handed) = handed.filter(|handed| handed.there.as_ref() != Some(tip)) {
+            let handed = Handed { there: Some(tip.clone()), ..handed };
+            return Ok(Some(Whole::Own { what: words::own_more(into, &from), handed }));
+        }
+        let whole = self.take(tip, &from, out)?;
+        if self.work.holds(tip, &self.work.tip()?)? {
+            remote.count(into, tip)?;
+        }
+        Ok(whole)
     }
 
     /// Что стало с готовым, которое отдали серверу. Принятое одним общим коммитом да ещё с правками человека по коду
     /// веток выглядит конфликтом, и агент стал бы его разбирать. `there` — есть ли ещё ветка на сервере.
     fn answered(&self, remote: &Remote, there: bool, out: &dyn Outside) -> Result<Option<Whole>> {
-        let handed = self.past().handed.filter(|_| self.flow.land == Land::Pr && self.seen());
-        let (Some(handed), Some(base)) = (handed, self.work.base.as_deref()) else { return Ok(None) };
-        let (into, tip) = (self.work.into.as_str(), self.tip()?);
-        if self.work.spent(&tip)? {
+        let past = self.past();
+        let Some(handed) = past.handed.clone().filter(|_| self.flow.land == Land::Pr) else { return Ok(None) };
+        let (given, base, into) = (&handed.range.1, self.base()?, self.work.into.as_str());
+        if past.taken.as_ref() == Some(given) {
             return Ok(None);
         }
-        if handed.request.as_ref().is_some_and(|url| remote.accepted(url)) {
-            return match self.work.conclude(&tip, &|| self.untouched(out).map(drop)) {
-                Ok(_) => Ok(None),
-                Err(flaw) => halted(flaw, into).map(Some),
-            };
-        }
-        if there || remote.known(into)?.is_none() {
-            return Ok(None);
-        }
-        // Спросят один раз: продолжат — ветка уйдёт на сервер снова.
-        remote.forget(into)?;
-        Ok(Some(Whole::Own { what: words::request_gone(base, into, &remote.name), handed }))
+        let own = |what: String| Ok(Some(Whole::Own { what, handed: Handed { request: None, ..handed.clone() } }));
+        let taken = match handed.url().map_or(Fate::Unknown, |url| remote.fate(url)) {
+            Fate::Accepted { head, merge } => {
+                // Иначе общую ветку сравнили бы с основной, где принятого ещё нет, и работа из неё пропала бы.
+                let here = self.work.holds(&merge, &self.work.commit(&base)?)?;
+                ensure!(here, words::accepted_apart(&base, &remote.name));
+                if self.work.knows(&head)? { head } else { given.clone() }
+            }
+            // Без `gh` о приёме говорит сам код.
+            _ if self.work.spent(given)? => given.clone(),
+            Fate::Closed => return own(words::request_closed(handed.url().unwrap_or_default(), into)),
+            Fate::Waits => return Ok(None),
+            // Спросят один раз: ветки на сервере больше нет, и память о ней сотрёт `others`.
+            Fate::Unknown if !there && remote.seen(into)?.is_some() => {
+                remote.forget(into)?;
+                return own(words::request_gone(&base, into, &remote.name));
+            }
+            Fate::Unknown => return Ok(None),
+        };
+        self.accept_there(past, handed, &taken, out)
     }
 
-    /// Влитая общая ветка на сервере больше не нужна.
+    /// Сервер принял `taken`: общая ветка продолжается от нынешней основной.
+    fn accept_there(&self, past: Past, handed: Handed, taken: &str, out: &dyn Outside) -> Result<Option<Whole>> {
+        let (base, into) = (self.base()?, self.work.into.as_str());
+        let (now, tip) = (self.work.commit(&base)?, self.work.tip()?);
+        let mut conflict = None;
+        // Человек мог влить основную сам: тогда лишнего в общей уже нет.
+        if !self.work.holds(&now, &tip)? {
+            match self.work.conclude(&tip, taken, &|| self.untouched(out).map(drop)) {
+                Ok(Ok(moved)) => ensure!(moved, "ветку {into} только что сдвинули: повторите bdvr resume"),
+                Ok(Err(files)) => conflict = Some(Whole::Conflict { base: base.clone(), files }),
+                Err(flaw) => return halted(flaw, into).map(Some),
+            }
+        }
+        if handed.range.0 != now {
+            out.landed(&base, (handed.range.0.clone(), now.clone()));
+        }
+        let handed = Handed { range: (now, taken.to_owned()), request: None, ..handed };
+        self.remember(&Past { handed: Some(handed), taken: Some(taken.to_owned()), ..past })?;
+        // Сделанное после приёма приняли бы вторым запросом, о котором никто не просил: о нём говорят сразу.
+        let more = conflict.is_some() || !self.work.spent(&self.work.tip()?)?;
+        out.say(&words::accepted_there(&base, more.then_some(into)));
+        Ok(conflict)
+    }
+
+    fn base(&self) -> Result<String> {
+        self.work.base.clone().context("нет основной ветки")
+    }
+
+    /// Влитая общая ветка на сервере больше не нужна. Удаляется только заведённая очередью, и только когда всё, что в
+    /// ней есть, на сервере уже влито.
     fn clear(&self, out: &dyn Outside) -> Result<()> {
         let into = self.work.into.as_str();
-        if !self.flow.online() || self.work.base.is_none() || self.is_bare() {
-            return Ok(());
-        }
+        let Some(base) = self.work.base.as_deref().filter(|_| self.flow.online()) else { return Ok(()) };
         let Some(remote) = Remote::of(&self.work)? else { return Ok(()) };
-        let Some(known) = remote.known(into)? else { return Ok(()) };
-        // Принятое сервером по-своему сверяется с общей веткой: она уже кончилась тем, что в основной.
-        let ours = self.work.has(into)? && self.work.holds(&known, &self.work.tip()?)?;
-        if !ours && !self.work.spent(&known)? {
-            out.say(&words::left_there(into, &remote.name, words::NEW_THERE));
+        if remote.seen(into)?.is_none() {
             return Ok(());
         }
-        out.say(&match remote.drop(into)? {
-            Sent::Done(_) => words::dropped_there(into, &remote.name),
-            Sent::Behind => words::left_there(into, &remote.name, words::NEW_THERE),
-            Sent::Refused(why) => words::left_there(into, &remote.name, &why),
-        });
+        let left = |why: &str| out.say(&words::left_there(into, &remote.name, why));
+        let Some(at) = remote.fetch(&[into, base])?.remove(into) else { return remote.forget(into) };
+        if !remote.made(into)? {
+            left(words::NOT_OURS);
+            return Ok(());
+        }
+        let on = remote.known(base)?;
+        let landed = on.is_some_and(|on| self.work.spent_in(&at, &on).unwrap_or(false))
+            || self.past().taken.is_some_and(|taken| self.work.holds(&at, &taken).unwrap_or(false));
+        if !landed {
+            let ours = self.work.holds(&at, &self.tip()?)?;
+            left(&if ours { words::only_there(base) } else { words::NEW_THERE.to_owned() });
+            return Ok(());
+        }
+        match remote.drop(into, &at)? {
+            Sent::Done(_) => out.say(&words::dropped_there(into, &remote.name)),
+            Sent::Refused(why) => left(&why),
+            Sent::Behind | Sent::Rewritten => left(words::NEW_THERE),
+        }
         Ok(())
     }
 
     /// Смотрел ли человек это готовое. Его собственные коммиты поверх — не новая работа очереди.
     fn seen(&self) -> bool {
-        self.past().handed.is_some_and(|handed| handed.merged == self.merged)
+        self.past().handed.is_some_and(|handed| handed.queue == self.queue && handed.merged == self.merged)
     }
 
     /// Готовое человеку отдали; `handed` — из `Whole::Own`.
@@ -450,53 +599,97 @@ impl Ending {
     /// Готовое, которое вливает не очередь: его сначала смотрит человек или принимает сервер. `None` — вливать.
     fn own(&self, tip: &str, tips: &Tips, out: &dyn Outside) -> Result<Option<Whole>> {
         let Some(base) = self.work.base.as_deref() else { return Ok(None) };
-        let (into, seen) = (self.work.into.as_str(), self.seen());
+        let into = self.work.into.as_str();
         if self.flow.land == Land::Auto || tips.task == tips.into {
             return Ok(None);
         }
-        let own = |what: String, at: &str, request: Option<String>| {
+        let old = self.past().handed;
+        let own = |what: String, at: &str, request: Option<Request>| {
             let range = (tips.into.clone(), at.to_owned());
-            let handed = Handed { merged: self.merged.clone(), range, request, there: None };
-            Ok(Some(Whole::Own { what, handed }))
+            let (queue, merged) = (self.queue, self.merged.clone());
+            let asked = old.as_ref().and_then(|old| old.asked.clone());
+            Ok(Some(Whole::Own { what, handed: Handed { queue, merged, range, request, there: None, asked } }))
         };
         if self.flow.land == Land::Ask {
-            if !seen {
+            if !self.seen() {
                 return own(words::own_first(base, into, self.flow.online()), tip, None);
             }
-            // Правил прямо в этой ветке и забыл закоммитить: влилось бы без его правок.
-            let open = self.work.trees()?.into_iter().find(|t| t.branch.as_deref() == Some(into) && t.path.exists());
-            if let Some(at) = open.map(|t| t.path) {
-                let files = self.work.dirty(&at)?;
-                ensure!(files.is_empty(), words::own_dirty(into, &at.display().to_string(), &files));
-            }
-            return Ok(None);
+            return self.all_committed().map(|()| None);
         }
+        let known = old.as_ref().and_then(|old| old.request.clone());
         let Some(remote) = Remote::of(&self.work)? else {
-            return own(words::not_requested(into, words::NO_SERVER), tip, None);
+            return own(words::not_requested(into, words::NO_SERVER), tip, known);
         };
         // Ветка здесь и на сервере — одна и та же, вместе со свежей основной. Адрес сервера — тоже настройка git:
         // сверка стоит прямо перед отправкой.
         let sure = || self.untouched(out).map(drop);
-        let moved = match self.work.has(into)? {
-            true => self.work.forward(&Tips { task: tips.task.clone(), into: tip.to_owned() }, &sure).map(drop),
-            false => sure(),
-        };
-        if let Err(flaw) = moved {
+        if let Err(flaw) = self.work.forward(&Tips { task: tips.task.clone(), into: tip.to_owned() }, &sure) {
             return halted(flaw, into).map(Some);
         }
-        let offered = match remote.push(&tips.task, into) {
+        // Без основной ветки на сервере принимать готовое некуда.
+        if !remote.has(base).unwrap_or(true) {
+            remote::deliver(&self.work, &tips.into, base, &|text| out.say(text))?;
+        }
+        let new = remote.seen(into)?.as_ref() != Some(&tips.task);
+        let offered = match remote.share(&tips.task, into)? {
             Sent::Done(link) => link,
-            Sent::Behind => return own(words::not_requested(into, words::NEW_THERE), &tips.task, None),
-            Sent::Refused(why) => return own(words::not_requested(into, &why), &tips.task, None),
+            Sent::Behind => return own(words::not_requested(into, words::OTHERS_THERE), &tips.task, known),
+            Sent::Rewritten => return own(words::rewritten_apart(into, &remote.name), &tips.task, known),
+            Sent::Refused(why) => return own(words::not_requested(into, &why), &tips.task, known),
         };
-        out.say(&words::sent(into, &remote.name));
-        let title = self.spec.as_ref().map_or_else(|| self.name.clone(), |s| format!("{}: {}", s.id, s.title));
-        let request = remote.request(base, into, &title, &words::request_text(&self.tasks), offered)?;
-        let what = words::requested(&request, base, into, seen);
-        own(what, &tips.task, if let Request::Open(url) = request { Some(url) } else { None })
+        if new {
+            out.say(&words::sent(into, &remote.name));
+        }
+        let request = match known.clone() {
+            Some(open @ Request::Open(_)) => open,
+            known => {
+                let title = self.spec.as_ref().map_or_else(|| self.name.clone(), |s| format!("{}: {}", s.id, s.title));
+                let now = remote.request(base, into, &title, &words::request_text(&self.tasks), offered)?;
+                // Адрес сервер называет один раз, когда ветка для него новая.
+                match (now, known) {
+                    (Request::Not(_), Some(known @ Request::Offered { .. })) => known,
+                    (now, _) => now,
+                }
+            }
+        };
+        let again = known.as_ref() == Some(&request);
+        own(words::requested(&request, base, into, again), &tips.task, Some(request))
+    }
+
+    /// Человек правил прямо в общей ветке и мог забыть закоммитить: влилось бы без его правок.
+    fn all_committed(&self) -> Result<()> {
+        let into = self.work.into.as_str();
+        let open = self.work.trees()?.into_iter().find(|t| t.branch.as_deref() == Some(into) && t.path.exists());
+        if let Some(at) = open.map(|t| t.path) {
+            let files = self.work.dirty(&at)?;
+            ensure!(files.is_empty(), words::own_dirty(into, &at.display().to_string(), &files));
+        }
+        Ok(())
+    }
+
+    /// Не слилось то, что отдали серверу. Так выглядит и принятое с правками, а без `gh` о приёме знает только человек:
+    /// его спрашивают один раз на каждую новую вершину основной ветки.
+    fn doubt(&self, files: &str) -> Result<Option<Whole>> {
+        let past = self.past();
+        let given = past.handed.filter(|h| self.flow.land == Land::Pr && past.taken.as_ref() != Some(&h.range.1));
+        let (Some(handed), base) = (given, self.base()?) else { return Ok(None) };
+        let now = self.work.commit(&base)?;
+        if handed.asked.as_ref() == Some(&now) {
+            return Ok(None);
+        }
+        let waits = match (handed.url(), Remote::of(&self.work)?) {
+            (Some(url), Some(remote)) => remote.fate(url) == Fate::Waits,
+            _ => false,
+        };
+        let what = words::maybe_accepted(&base, &self.work.into, files);
+        Ok((!waits).then_some(Whole::Own { what, handed: Handed { asked: Some(now), ..handed } }))
     }
 
     fn whole(&self, out: &dyn Outside) -> Result<Whole> {
+        if self.flow.land == Land::Ask && self.seen() {
+            // До прогона: иначе о забытых правках сказали бы через полчаса.
+            self.all_committed()?;
+        }
         for _ in 0..RACES {
             if let Some(whole) = self.gather(out)? {
                 return Ok(whole);
@@ -505,6 +698,9 @@ impl Ending {
             let tips = match self.work.joined(&tip)? {
                 Ok(tips) => tips,
                 Err(files) => {
+                    if let Some(whole) = self.doubt(&files)? {
+                        return Ok(whole);
+                    }
                     let base = self.work.base.clone().unwrap_or_default();
                     return Ok(Whole::Conflict { base, files });
                 }
@@ -540,21 +736,21 @@ impl Ending {
             Err(whole) => return Ok(Some(whole)),
         };
         let proof = self.proof(&tips.task, out)?;
-        let proof = proof.filter(|p| {
-            // Свежая копия коммита ничем от него не отличается: прошедшее дерево не проверяют снова.
-            let done = out.proven(p);
-            done.iter().for_each(|at| out.say(&finish::again("полный прогон", at)));
-            done.is_none()
-        });
         let accept = match later.checks.is_empty() {
             true => None,
             false => Some(Proof { tree: self.work.tree(&tips.task)?, script: later.mark }),
         };
-        let accept = accept.filter(|p| {
-            let done = out.proven(p);
-            done.iter().for_each(|at| out.say(&finish::again("приёмка эпика", at)));
+        let all: Vec<Proof> = proof.iter().chain(&accept).cloned().collect();
+        let shown = if self.seen() { self.past().passed } else { Vec::new() };
+        // Свежая копия коммита ничем от него не отличается: прошедшее дерево не проверяют снова.
+        let left = |proof: &Proof, what: &str| {
+            let done = out.proven(proof).map(|at| finish::again(what, &at));
+            let done = done.or_else(|| shown.contains(proof).then(|| words::shown_passed(what)));
+            done.iter().for_each(|said| out.say(said));
             done.is_none()
-        });
+        };
+        let proof = proof.filter(|p| left(p, "полный прогон"));
+        let accept = accept.filter(|p| left(p, "приёмка эпика"));
         let due = self.due(tips)?;
         if proof.is_none() && accept.is_none() && matches!(due, Due::Nothing) {
             return Ok(None);
@@ -563,6 +759,9 @@ impl Ending {
         let whole = self.judge_in(&at, tips, (proof.as_ref(), accept.as_ref()), due, out);
         if let Err(e) = out.undock(&at).and_then(|_| self.work.lift(&at, &|text| out.say(text))) {
             out.say(&format!("папка полного прогона осталась: {e:#}"));
+        }
+        if matches!(whole, Ok(None)) && !self.is_bare() {
+            self.remember(&Past { passed: all, ..self.past() })?;
         }
         whole
     }
@@ -646,7 +845,11 @@ impl Ending {
         // Из самого коммита и вне папки прогона: там файл могли бы подменить.
         let script = self.script();
         fs::write(&script, &proof.script).context("не записать полный прогон")?;
-        out.say("все задачи влиты: запускаю полный прогон");
+        out.say(if self.is_bare() {
+            "запускаю полный прогон"
+        } else {
+            "все задачи влиты: запускаю полный прогон"
+        });
         let cmd = Cmd {
             program: "sh".into(),
             args: vec![script.display().to_string()],
@@ -960,8 +1163,12 @@ impl Ending {
                 Err(flaw @ (Flaw::GitChanged { .. } | Flaw::PersonChanged { .. })) => return Ok(Err(flaw)),
                 Err(flaw) => bail!(words::flaw(&flaw)),
             }
+            if tips.into != tips.task && !self.is_bare() {
+                let going = Some((tips.into.clone(), tips.task.clone()));
+                self.remember(&Past { going, ..self.past() })?;
+            }
             // Сначала сервер: чужое там найдётся раньше, чем своя ветка уйдёт вперёд.
-            if !remote::deliver(&self.work, &tips.task, base, &|text| out.say(text))? {
+            if remote::deliver(&self.work, &tips.task, base, &|text| out.say(text))? == Sent::Behind {
                 return Ok(Ok(false));
             }
         }
@@ -981,10 +1188,14 @@ impl Ending {
                 out.say(&format!("влито в {base}: {}..{}", &tips.into[..8], &tips.task[..8]));
                 Ok(Ok(true))
             }
-            // Влила не очередь: приняли на сервере или слил сам человек.
+            // Влила не эта попытка: слил сам человек, или прежняя оборвалась, едва сервер всё принял.
             Ok(true) => {
-                if let Some(handed) = self.past().handed.filter(|handed| handed.range.0 != tips.into) {
-                    out.landed(base, (handed.range.0, tips.into.clone()));
+                let past = self.past();
+                let given = past.handed.map(|handed| handed.range);
+                let went = [past.going, given].into_iter().flatten();
+                let went = went.into_iter().find(|(_, to)| self.work.spent_in(to, &tips.into).unwrap_or(false));
+                if let Some((from, _)) = went.filter(|(from, _)| *from != tips.into) {
+                    out.landed(base, (from, tips.into.clone()));
                 }
                 Ok(Ok(true))
             }
@@ -999,6 +1210,11 @@ impl Ending {
     pub fn tidy(&self) -> Result<()> {
         let _ = fs::remove_file(self.memory());
         self.work.drop_shared()
+    }
+
+    /// Убрано ли уже за этой работой: ни ветки, ни памяти о ней.
+    pub fn is_tidied(&self) -> Result<bool> {
+        Ok(!self.memory().exists() && !self.work.has(&self.work.into)?)
     }
 
     pub fn log(&self) -> PathBuf {

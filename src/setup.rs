@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 
 use crate::light::has_command;
-use crate::work::INERT;
-use crate::{dotdir, settings, tasks, words};
+use crate::work::{INERT, Work};
+use crate::{dotdir, remote, settings, tasks, words};
 
 /// Больше строк в начале контекста — инструкции выполняются хуже и стоят дороже: так в
 /// документации Claude Code.
@@ -453,7 +453,9 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
 /// Есть ли основная ветка: её имя — из настроек, а не из файлов проекта, поэтому вне `check`.
 pub fn main_branch(project: &Path, base: &str) -> Option<Finding> {
     let there = |name: &str| git(project, &["rev-parse", "--verify", "-q", name]);
-    (there("HEAD") && !there(&format!("refs/heads/{base}"))).then(|| {
+    // Ветку, которая есть только на сервере, очередь заводит сама.
+    let offered = || remote::offers(&Work::at(project), base).is_ok_and(|there| there.is_some());
+    (there("HEAD") && !there(&format!("refs/heads/{base}")) && !offered()).then(|| {
         found(
             Kind::NoBase,
             1.0,

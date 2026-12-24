@@ -87,15 +87,15 @@ fn a_branch_on_the_server_is_only_continued() {
     let work = s.work();
     let remote = Remote::of(&work).unwrap().unwrap();
     let first = s.commit(&s.shop(), "b.txt", "1\n");
-    assert_eq!(remote.push(&first, "rel"), Sent::Done(None));
+    assert_eq!(remote.push(&first, "rel").unwrap(), Sent::Done(None));
     assert_eq!(s.there("rel"), Some(first.clone()));
     assert_eq!(remote.known("rel").unwrap(), Some(first));
     let second = s.commit(&s.shop(), "b.txt", "2\n");
-    assert_eq!(remote.push(&second, "rel"), Sent::Done(None));
+    assert_eq!(remote.push(&second, "rel").unwrap(), Sent::Done(None));
 
     let theirs = s.others("rel", "c.txt");
     let third = s.commit(&s.shop(), "b.txt", "3\n");
-    assert_eq!(remote.push(&third, "rel"), Sent::Behind);
+    assert_eq!(remote.push(&third, "rel").unwrap(), Sent::Behind);
     assert_eq!(s.there("rel"), Some(theirs), "чужой коммит на месте");
 }
 
@@ -119,21 +119,113 @@ fn a_branch_with_new_commits_is_not_deleted() {
     let work = s.work();
     let remote = Remote::of(&work).unwrap().unwrap();
     let ours = s.commit(&s.shop(), "b.txt", "1\n");
-    remote.push(&ours, "rel");
+    remote.share(&ours, "rel").unwrap();
     let theirs = s.others("rel", "c.txt");
-    assert_eq!(remote.drop("rel").unwrap(), Sent::Behind);
-    assert_eq!(s.there("rel"), Some(theirs));
+    assert_eq!(remote.drop("rel", &ours).unwrap(), Sent::Behind);
+    assert_eq!(s.there("rel"), Some(theirs.clone()));
 
     remote.fetch(&["rel"]).unwrap();
-    assert_eq!(remote.drop("rel").unwrap(), Sent::Done(None));
-    assert_eq!((s.there("rel"), remote.known("rel").unwrap()), (None, None));
-    assert_eq!(remote.drop("rel").unwrap(), Sent::Done(None), "о ветке не знают — удалять нечего");
+    assert_eq!(remote.drop("rel", &theirs).unwrap(), Sent::Done(None));
+    assert_eq!((s.there("rel"), remote.known("rel").unwrap(), remote.made("rel").unwrap()), (None, None, false));
 
     // Её уже удалил сервер, приняв pull request.
-    remote.push(&ours, "rel");
+    remote.share(&ours, "rel").unwrap();
     git(&s.at("server"), &["branch", "-D", "rel"]);
-    assert_eq!(remote.drop("rel").unwrap(), Sent::Done(None));
-    assert_eq!(remote.known("rel").unwrap(), None);
+    assert_eq!(remote.drop("rel", &ours).unwrap(), Sent::Done(None));
+    assert_eq!((remote.known("rel").unwrap(), remote.seen("rel").unwrap()), (None, None));
+}
+
+/// `refs/remotes` двигает любой `git fetch` человека: по ним чужой коммит выглядел бы уже взятым, а чужая ветка — своей.
+#[test]
+fn what_the_queue_left_on_the_server_it_remembers_itself() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    let ours = s.commit(&s.shop(), "b.txt", "1\n");
+    assert_eq!((remote.seen("rel").unwrap(), remote.made("rel").unwrap()), (None, false));
+    remote.share(&ours, "rel").unwrap();
+    assert_eq!((remote.seen("rel").unwrap(), remote.made("rel").unwrap()), (Some(ours.clone()), true));
+    s.others("rel", "c.txt");
+    git(&s.shop(), &["fetch", "-q", "--prune"]);
+    assert_eq!(remote.seen("rel").unwrap(), Some(ours.clone()), "человек увидел чужое, а очередь его не брала");
+    assert_eq!(git(&s.shop(), &["branch", "-a"]).matches("bdvr").count(), 0, "человеку эта память не мешает");
+
+    // Эту ветку на сервере завёл сам человек.
+    git(&s.shop(), &["push", "-q", "origin", "HEAD:refs/heads/mine"]);
+    let more = s.commit(&s.shop(), "b.txt", "2\n");
+    assert_eq!(remote.share(&more, "mine").unwrap(), Sent::Done(None));
+    assert_eq!((remote.seen("mine").unwrap(), remote.made("mine").unwrap()), (Some(more), false));
+}
+
+#[test]
+fn a_branch_rewritten_here_does_not_replace_the_one_on_the_server() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    let first = s.commit(&s.shop(), "b.txt", "1\n");
+    remote.share(&first, "rel").unwrap();
+    git(&s.shop(), &["commit", "-q", "--amend", "-m", "переписано"]);
+    let second = git(&s.shop(), &["rev-parse", "HEAD"]);
+    assert_eq!(remote.share(&second, "rel").unwrap(), Sent::Rewritten);
+    assert_eq!(s.there("rel"), Some(first));
+    // Заменил сам человек.
+    git(&s.shop(), &["push", "-q", "--force", "origin", "HEAD:refs/heads/rel"]);
+    assert_eq!(remote.share(&second, "rel").unwrap(), Sent::Done(None));
+    assert_eq!(remote.seen("rel").unwrap(), Some(second));
+}
+
+/// Для git такая ветка просто отстала, и отправка молча вернула бы убранное.
+#[test]
+fn what_was_taken_out_on_the_server_is_not_sent_again() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    let first = s.commit(&s.shop(), "b.txt", "1\n");
+    let second = s.commit(&s.shop(), "secret.txt", "лишнее\n");
+    remote.share(&second, "rel").unwrap();
+    git(&s.at("server"), &["branch", "-f", "rel", &first]);
+    let third = s.commit(&s.shop(), "b.txt", "2\n");
+    assert_eq!(remote.share(&third, "rel").unwrap(), Sent::Rewritten);
+    assert_eq!(s.there("rel"), Some(first));
+
+    // Убрали всю ветку: её заводят заново.
+    git(&s.at("server"), &["branch", "-D", "rel"]);
+    assert_eq!(remote.share(&third, "rel").unwrap(), Sent::Done(None));
+    assert_eq!((s.there("rel"), remote.made("rel").unwrap()), (Some(third), true));
+}
+
+/// Успевший раньше узнаётся, даже если сдвинул ветку уже посреди отправки: сервер отвечает на это не «отстали», а сбоем.
+#[test]
+fn a_branch_moved_in_the_middle_of_a_push_is_behind() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    let theirs = s.others("develop", "c.txt");
+    git(&s.at("server"), &["branch", "-f", "develop", &format!("{theirs}~1")]);
+    let hook = s.at("server").join("hooks/pre-receive");
+    let body = format!("#!/bin/sh\nunset GIT_QUARANTINE_PATH\ngit update-ref refs/heads/develop {theirs}\n");
+    fs::write(&hook, body).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&s.shop(), &["checkout", "-q", "develop"]);
+    let ours = s.commit(&s.shop(), "b.txt", "1\n");
+    assert_eq!(remote.push(&ours, "develop").unwrap(), Sent::Behind);
+    assert_eq!(s.there("develop"), Some(theirs));
+}
+
+/// Связь оборвалась, когда сервер уже всё записал: «не отправлено» было бы неправдой, а повтор — чужим коммитом.
+#[test]
+fn a_lost_answer_is_asked_again() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    let hook = s.at("server").join("hooks/reference-transaction");
+    fs::write(&hook, "#!/bin/sh\n[ \"$1\" = committed ] && kill -9 $PPID\nexit 0\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let ours = s.commit(&s.shop(), "b.txt", "1\n");
+    assert_eq!(remote.share(&ours, "rel").unwrap(), Sent::Done(None));
+    assert_eq!((s.there("rel"), remote.made("rel").unwrap()), (Some(ours), true));
+    git(&s.shop(), &["tag", "-a", "-m", "v1.0.0", "v1.0.0"]);
+    assert_eq!(remote.push_tag("v1.0.0").unwrap(), Sent::Done(None));
 }
 
 #[test]
@@ -161,18 +253,19 @@ fn a_refusal_is_told_and_nothing_is_lost() {
     let ours = s.commit(&s.shop(), "b.txt", "1\n");
     let said = std::cell::RefCell::new(Vec::new());
     let say = |text: &str| said.borrow_mut().push(text.to_owned());
-    assert!(remote::deliver(&work, &ours, "develop", &say).unwrap(), "слиянию отказ не мешает");
+    let deliver = || remote::deliver(&work, &ours, "develop", &say).unwrap();
+    assert!(matches!(deliver(), Sent::Refused(_)));
     assert!(said.borrow()[0].contains("develop is protected"), "{said:?}");
     assert!(said.borrow()[0].contains("git push origin develop"), "{said:?}");
 
     // Сервера нет: ни отправка, ни забор не ждут и не падают без слов.
     git(&s.shop(), &["remote", "set-url", "origin", "../nowhere"]);
-    assert!(remote::deliver(&work, &ours, "develop", &say).unwrap());
+    assert!(matches!(deliver(), Sent::Refused(_)));
     assert!(said.borrow()[1].contains("не отправлена"), "{said:?}");
     assert!(Remote::of(&work).unwrap().unwrap().fetch(&["develop"]).is_err());
 
     git(&s.shop(), &["remote", "remove", "origin"]);
-    assert!(remote::deliver(&work, &ours, "develop", &say).unwrap());
+    assert!(matches!(deliver(), Sent::Refused(_)));
     assert!(said.borrow()[2].contains("нет удалённого репозитория"), "{said:?}");
 }
 
@@ -203,7 +296,10 @@ fn a_request_without_github_is_left_to_the_person() {
         remote.request("develop", "rel", "Скидка", "- t-1: Скидка", offered.map(str::to_owned)).unwrap()
     };
     let url = "https://git.example.com/shop/-/merge_requests/new?source=rel";
-    assert_eq!(ask(Some(url)), Request::Offered(url.to_owned()));
+    let Request::Offered { url: offered, why } = ask(Some(url)) else {
+        panic!("адрес назвал сам сервер")
+    };
+    assert!(offered == url && why.contains("gh"), "{offered}: {why}");
     assert!(matches!(ask(None), Request::Not(_)));
 }
 
@@ -213,10 +309,38 @@ fn a_tag_goes_to_the_server_once() {
     let work = s.work();
     let remote = Remote::of(&work).unwrap().unwrap();
     git(&s.shop(), &["tag", "-a", "-m", "v1.0.0", "v1.0.0"]);
-    assert_eq!(remote.push_tag("v1.0.0"), Sent::Done(None));
+    assert_eq!(remote.push_tag("v1.0.0").unwrap(), Sent::Done(None));
     assert_eq!(git(&s.at("server"), &["tag"]), "v1.0.0");
     git(&s.shop(), &["tag", "-d", "v1.0.0"]);
     s.commit(&s.shop(), "b.txt", "1\n");
     git(&s.shop(), &["tag", "-a", "-m", "v1.0.0", "v1.0.0"]);
-    assert!(matches!(remote.push_tag("v1.0.0"), Sent::Refused(_)), "чужой выпуск не переписать");
+    assert_eq!(remote.push_tag("v1.0.0").unwrap(), Sent::Behind, "чужой выпуск не переписать");
+}
+
+#[test]
+fn releases_of_others_are_seen() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    assert!(remote.tags().unwrap().is_empty());
+    for tag in ["v1.0.0", "прочее"] {
+        git(&s.other(), &["tag", "-a", "-m", tag, tag]);
+    }
+    git(&s.other(), &["push", "-q", "origin", "--tags"]);
+    assert_eq!(remote.tags().unwrap().into_iter().collect::<Vec<_>>(), ["v1.0.0"]);
+    assert_eq!(git(&s.shop(), &["tag"]), "v1.0.0", "тег теперь есть и здесь");
+}
+
+/// Свежая копия репозитория знает о `develop`, а самой ветки в ней нет.
+#[test]
+fn a_branch_that_is_only_on_the_server_starts_from_there() {
+    let s = Stand::new();
+    let work = s.work();
+    let theirs = s.others("develop", "c.txt");
+    git(&s.shop(), &["fetch", "-q"]);
+    assert_eq!(remote::adopt(&work, "develop").unwrap(), None, "ветка уже есть");
+    git(&s.shop(), &["branch", "-D", "develop"]);
+    assert_eq!(remote::adopt(&work, "develop").unwrap().as_deref(), Some("origin/develop"));
+    assert_eq!(git(&s.shop(), &["rev-parse", "develop"]), theirs);
+    assert_eq!(remote::adopt(&work, "rel").unwrap(), None, "о ней не знает и сервер");
 }

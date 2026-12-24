@@ -480,7 +480,12 @@ impl Board {
     }
 
     fn try_lock(&self) -> Result<Option<File>> {
-        let file = File::create(self.dir.join("lock"))?;
+        self.claim("lock")
+    }
+
+    /// Замок с этим именем: держится, пока жив возвращённый файл. `None` — его держит другой процесс.
+    pub fn claim(&self, name: &str) -> Result<Option<File>> {
+        let file = File::create(self.dir.join(name))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
             Err(fs::TryLockError::WouldBlock) => Ok(None),

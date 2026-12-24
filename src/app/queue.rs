@@ -160,6 +160,7 @@ impl Asked {
         (how.model, how.advisor, how.branch) = (self.model, self.advisor, self.branch);
         (how.no_review, how.no_branch) = (self.no_review, self.no_branch);
         how.account = Some(account);
+        how.open = Work::at(project).open()?;
         Ok((how, budget, shown, read))
     }
 }
@@ -411,7 +412,13 @@ pub(crate) fn skill_check(world: &Real) -> Result<Option<String>> {
     let file = setup::skill_file(name);
     let (now, branch) = match &world.work {
         Some(work) => {
-            let from = work.source()?;
+            let mut from = work.source()?;
+            // Пробный запуск веток не заводит: файлы он читает там, откуда основную завёл бы настоящий.
+            if work.base.as_ref() == Some(&from)
+                && let Some((there, _)) = remote::offers(work, &from)?
+            {
+                from = there;
+            }
             (work.find(&from, &file)?, Some(from))
         }
         // Без веток сессия работает в самом проекте и видит незакоммиченное.
@@ -507,7 +514,7 @@ pub(crate) enum Final {
     Ahead,
     Goes,
     /// С вершиной общей ветки, на которой он шёл: `None` — её не прочесть, тогда верим ответу.
-    Over(Result<Whole>, Option<String>),
+    Over(Box<Result<Whole>>, Option<String>),
     /// Ревью помешал лимит или сбой: начать снова в это время.
     Later(Timestamp),
 }
@@ -900,18 +907,13 @@ impl Real {
         let tasks = Door::named(how.store, home, project);
         let into = into_branch(how, target);
         ensure!(into.is_some() || how.no_branch, "для всех задач проекта назовите ветку: --branch ИМЯ или --no-branch");
-        // Без `queue.land_groups` ветка группы остаётся человеку.
-        let base = match (&how.base, target) {
-            (_, Target::Project) => None,
-            (_, Target::Group(_)) if !how.land_groups => None,
-            (Some(named), _) => Some(named.clone()),
-            (None, _) => Some(setup::BASE.to_owned()),
-        };
+        let base = base_branch(how, target);
         let build = how.session.build.clone();
         let mut work = into.clone().map(|into| Work { project: project.to_owned(), into, base, agreed: None, build });
         if let Some(w) = &mut work
             && let Some(base) = &w.base
             && !w.has(base)?
+            && remote::offers(w, base)?.is_none()
         {
             ensure!(how.base.is_none(), "нет ветки {base}");
             w.base = None;
@@ -1058,6 +1060,7 @@ impl Real {
         let loaded = self.board.note::<Vec<Stamp>>(LOADED)?.unwrap_or_default();
         let person = Some(Personal { path, sealed, loaded });
         let stop = self.halt.clone();
+        let queue = self.board.queue()?.map(|queue| queue.started).unwrap_or_default();
         Ok(Ending {
             work,
             name,
@@ -1069,6 +1072,7 @@ impl Real {
             overlapped,
             accept_changes,
             flow: how.flow,
+            queue,
             merged,
             also,
             unseen,
@@ -1085,6 +1089,10 @@ impl Real {
 
     pub(crate) fn start_whole(&mut self, work: Work) -> Result<End> {
         let ending = self.ending(work)?;
+        // Прошлый раз оборвался, уже убрав ветку: проверять нечего, а закрыть могли не успеть.
+        if ending.is_tidied()? && digest::landed_since(&self.board, &ending.name, ending.queue)? {
+            return self.finish_whole(Whole::Passed);
+        }
         // Эпик закрывается сам, вместе с последней задачей (в bd и в своём хранилище), а он ещё не проверен. Цель из одной
         // задачи закрыла сама очередь, влив её: открытую снова она взяла бы второй раз.
         if let Some(spec) = &ending.spec
@@ -1991,7 +1999,7 @@ impl World for Real {
                 News::Whole(result) => {
                     // Прогон отвечает о вершине на свой конец, а она та же, что сейчас.
                     let tip = self.work.as_ref().and_then(|w| w.tip().ok());
-                    self.whole = Final::Over(result, tip);
+                    self.whole = Final::Over(Box::new(result), tip);
                 }
                 News::Done { issue, result } => {
                     self.checking.remove(&issue);
@@ -2022,7 +2030,7 @@ impl World for Real {
                 self.say(None, "после полного прогона общую ветку сдвинули: проверяю заново");
                 self.start_whole(work)
             }
-            Final::Over(whole, _) => whole.and_then(|w| self.finish_whole(w)),
+            Final::Over(whole, _) => (*whole).and_then(|w| self.finish_whole(w)),
         };
         next.unwrap_or_else(|e| End::Stuck(format!("{e:#}")))
     }
@@ -2283,11 +2291,40 @@ impl World for Real {
     }
 }
 
-/// Куда ещё нужно готовое. Срочное исправление вливается прямо в ветку выпусков, а нужно оно и там, где идёт вся работа.
-fn also(work: &Work, flow: &Flow) -> Result<Option<String>> {
+/// Основная ветка этой цели; `None` — готовое остаётся в общей. Без `queue.land_groups` ветка группы остаётся человеку.
+fn base_branch(how: &How, target: &Target) -> Option<String> {
+    match (&how.base, target) {
+        (_, Target::Project) => None,
+        (_, Target::Group(_)) if !how.land_groups => None,
+        (Some(named), _) => Some(named.clone()),
+        (None, _) => Some(setup::BASE.to_owned()),
+    }
+}
+
+/// Заводит ветки, куда вливается готовое, если они есть только на сервере, как в свежей копии репозитория: иначе оно
+/// осталось бы в общей. Отдаёт строки о них.
+fn adopt(project: &Path, how: &How, target: &Target) -> Result<Vec<String>> {
+    let Some(base) = base_branch(how, target).filter(|_| !how.no_branch) else { return Ok(Vec::new()) };
+    let mut names = vec![base.as_str()];
+    names.extend(urgent(Some(&base), &how.flow));
+    let work = Work::at(project);
+    let mut said = Vec::new();
+    for name in names {
+        said.extend(remote::adopt(&work, name)?.map(|from| words::branch_made(name, &from)));
+    }
+    Ok(said)
+}
+
+/// Куда ещё нужно срочное исправление: оно вливается прямо в ветку выпусков, а нужно и там, где идёт вся работа.
+/// `None` — это обычная работа.
+fn urgent<'a>(base: Option<&str>, flow: &'a Flow) -> Option<&'a str> {
     let usual = flow.main();
-    let urgent = work.base.is_some() && work.base == flow.release && work.base.as_deref() != Some(usual);
-    Ok(if urgent && work.has(usual)? { Some(usual.to_owned()) } else { None })
+    (base.is_some() && base == flow.release.as_deref() && base != Some(usual)).then_some(usual)
+}
+
+fn also(work: &Work, flow: &Flow) -> Result<Option<String>> {
+    let Some(usual) = urgent(work.base.as_deref(), flow) else { return Ok(None) };
+    Ok(if work.has(usual)? || remote::offers(work, usual)?.is_some() { Some(usual.to_owned()) } else { None })
 }
 
 fn branches(work: &Work, flow: &Flow) -> Result<String> {
@@ -2329,7 +2366,16 @@ pub(crate) fn start(
     {
         bail!(said);
     }
+    if !dry_run {
+        said.extend(adopt(project, &how, &target)?);
+    }
     let mut world = Real::new(project, home, Board::open(root, project)?, &how, &target)?;
+    if let Some(work) = &world.work
+        && let Some(usual) = urgent(work.base.as_deref(), &how.flow)
+        && also(work, &how.flow)?.is_none()
+    {
+        said.push(words::urgent_alone(work.base.as_deref().unwrap_or_default(), usual));
+    }
     let drift = skill_check(&world)?;
     // Сданную прежней очередью работу новая возьмёт, хоть задача и в работе.
     let former = world.former(Timestamp::now())?;
@@ -2446,6 +2492,7 @@ pub(crate) fn resume(
     for (id, _) in board.demands()?.iter().filter(|(_, d)| matches!(d, Demand::Pause | Demand::Stop)) {
         board.settle(*id)?;
     }
+    let adopted = adopt(project, &how, &queue.target)?;
     let mut world = Real::new(project, home, board, &how, &queue.target)?;
     let drift = skill_check(&world)?;
     let mut engine = Engine::new(queue);
@@ -2456,6 +2503,7 @@ pub(crate) fn resume(
     // Первое слово в ленте: по нему `--detach` видит, что очередь взята. Продолженная очередь
     // с уже идущей задачей иначе молчала бы, и запуск ждал бы весь DETACH_WAIT.
     world.say(None, "очередь продолжена");
+    adopted.iter().for_each(|line| world.say(None, line));
     if let Some(line) = &drift {
         world.say(None, line);
     }

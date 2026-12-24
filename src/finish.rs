@@ -204,7 +204,7 @@ pub fn forget(logs: &Path) {
 }
 
 /// Что именно проверяли: дерево кода и содержимое файла команды. Прошедшее второй раз не запускают.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proof {
     pub tree: String,
     pub script: String,
@@ -367,10 +367,7 @@ impl Finish {
     fn deliver(&self, work: &Work, out: &dyn Outside) -> Result<()> {
         // Проверки выполняли код задачи, а адрес сервера — тоже настройка git.
         self.untouched(out).map_err(|flaw| anyhow!(words::flaw(&flaw)))?;
-        if !remote::deliver(work, &work.tip()?, &work.into, &|text| out.say(text))? {
-            out.say(&words::strangers(&work.into));
-        }
-        Ok(())
+        remote::share(work, &|text| out.say(text))
     }
 
     fn logs_ready(&self) -> Result<()> {

@@ -661,7 +661,7 @@ fn session_id(out: &str) -> Option<String> {
 }
 
 /// Убирает цвета терминала: ESC [ … буква.
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {

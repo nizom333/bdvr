@@ -238,7 +238,7 @@ pub fn flaw(flaw: &Flaw) -> String {
                 signal => format!("её остановил сигнал {signal}"),
             };
             format!(
-                "проверка проекта оборвалась с кодом {code}: {how}. Тесты не провалены; поправьте стенд и верните: bdvr retry\n{tail}"
+                "проверка проекта оборвалась с кодом {code}: {how}\nТесты не провалены; поправьте стенд и верните: bdvr retry\n{tail}"
             )
         }
         Flaw::Check { tail, .. } => format!("не прошла проверка проекта\n{tail}"),

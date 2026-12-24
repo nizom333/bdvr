@@ -437,6 +437,12 @@ pub(crate) fn wait(board: &Board, timeout: Option<u32>) -> Result<ExitCode> {
 
 /// Что приходит из потока проверки.
 pub(crate) enum News {
+    /// Проверка дошла до слияния или вернулась к проверке.
+    Phase {
+        issue: String,
+        at: Timestamp,
+        phase: Phase,
+    },
     Said {
         issue: Option<String>,
         text: String,
@@ -547,6 +553,13 @@ impl Outside for Hands {
     fn say(&self, text: &str) {
         // Очередь уже закрылась — сказать некому.
         let _ = self.news.send(News::Said { issue: self.issue.clone(), text: text.to_owned() });
+    }
+
+    fn merging(&self, on: bool) {
+        let phase = if on { Phase::Merge } else { Phase::Checks };
+        if let Some(issue) = self.issue.clone() {
+            let _ = self.news.send(News::Phase { issue, at: Timestamp::now(), phase });
+        }
     }
 
     fn close(&self, issue: &str) -> Result<()> {
@@ -1080,6 +1093,7 @@ impl Real {
                     self.say(Some(&issue), &how);
                 }
                 Ok(News::Said { issue, text }) => self.say(issue.as_deref(), &text),
+                Ok(News::Phase { issue, at, phase }) => self.phase(&issue, at, phase),
                 Ok(News::Reviewed { name, spend }) => {
                     let _ = self.board.reviewed(&name, spend, Timestamp::now());
                 }
@@ -1869,6 +1883,7 @@ impl World for Real {
         while let Ok(news) = self.news.1.try_recv() {
             match news {
                 News::Said { issue, text } => self.say(issue.as_deref(), &text),
+                News::Phase { issue, at, phase } => self.phase(&issue, at, phase),
                 News::Reviewed { name, spend } => {
                     if let Err(e) = self.board.reviewed(&name, spend, Timestamp::now()) {
                         self.say(None, &format!("{e:#}"));

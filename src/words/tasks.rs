@@ -314,6 +314,9 @@ pub fn closed_by_you(id: &str) -> String {
 /// Разделы карточки.
 pub const WHY_ASKS: &str = "Почему спрашивает";
 pub const DETAILS: &str = "Подробности";
+
+/// Шаги карточки с их временем; молчание агента — тоже код.
+pub const STEP_NAMES: [&str; 4] = ["код", "проверка", "слияние", "ждала вас"];
 pub const COURSE: &str = "Ход, новое сверху";
 
 pub fn earlier(count: usize) -> String {
@@ -949,7 +952,8 @@ pub fn past_into(branch: &str) -> String {
 pub fn past_step(phase: Phase, secs: u64) -> String {
     let name = match phase {
         Phase::Works => "работа агента",
-        Phase::Checks => "проверки и слияние",
+        Phase::Checks => "проверки",
+        Phase::Merge => "слияние",
         Phase::Limit => "ожидание лимита или очереди",
         Phase::Human => "ожидание вас",
         Phase::Silent => "молчание агента",

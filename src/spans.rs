@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 pub enum Phase {
     Works,
     Checks,
+    /// Проверка прошла: очередь вливает работу и убирает за ней.
+    Merge,
     Limit,
     Human,
     Silent,
@@ -45,11 +47,12 @@ pub fn push(marks: &mut Vec<Mark>, at: Timestamp, phase: Phase) -> bool {
     true
 }
 
-/// Пять частей в сумме дают всё время без сна и без того, пока задача была закрыта.
+/// Шесть частей в сумме дают всё время без сна и без того, пока задача была закрыта.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Split {
     pub works: SignedDuration,
     pub checks: SignedDuration,
+    pub merge: SignedDuration,
     pub limit: SignedDuration,
     pub human: SignedDuration,
     pub silent: SignedDuration,
@@ -64,6 +67,7 @@ impl Split {
         let all = [
             (Phase::Works, self.works),
             (Phase::Checks, self.checks),
+            (Phase::Merge, self.merge),
             (Phase::Limit, self.limit),
             (Phase::Human, self.human),
             (Phase::Silent, self.silent),
@@ -100,6 +104,7 @@ pub fn split(marks: &[Mark], sleeps: &[Sleep], from: Timestamp, to: Timestamp) -
         *match phase {
             Phase::Works => &mut out.works,
             Phase::Checks => &mut out.checks,
+            Phase::Merge => &mut out.merge,
             Phase::Limit => &mut out.limit,
             Phase::Human => &mut out.human,
             Phase::Silent => &mut out.silent,

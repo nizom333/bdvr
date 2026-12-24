@@ -15,7 +15,7 @@ use bdvr::prefs::saved;
 use bdvr::rate::Level;
 use bdvr::screen::{Action, Shot, Tab, Ui, draw};
 use bdvr::settings::{Layer, Origin, TABLE, Value, find, layer};
-use bdvr::spans::Phase;
+use bdvr::spans::{Mark, Phase};
 use bdvr::summary::Typical;
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
@@ -1976,7 +1976,7 @@ fn the_past_queue_opens_the_list() {
         "Влито в develop",
         "Время по шагам",
         "работа агента: 42 мин",
-        "проверки и слияние: 10 мин",
+        "проверки: 10 мин",
         "Прочтите сами",
         "src/pay.rs",
         "здесь считают деньги",
@@ -2015,4 +2015,53 @@ fn a_ready_task_says_how_long_the_like_ones_took() {
     let said = card(&shot, "shop-1");
     assert!(said.contains("Похожие по сложности шли от 12 мин до 30 мин, медиана 1,2 млн токенов"), "{said}");
     assert!(!card(&shot, "shop-2").contains("Похожие"), "о сложных записей мало");
+}
+
+#[test]
+fn the_card_shows_the_time_of_each_step() {
+    let mut shot = shot();
+    // Без отметок на доске строк нет.
+    let bare = card(&shot, "a");
+    assert!(!bare.contains("ждала вас") && !bare.contains("код "), "{bare}");
+
+    let mark = |min, phase| Mark { at: t(min), phase };
+    let marks = vec![mark(12, Phase::Checks), mark(16, Phase::Merge), mark(17, Phase::Human), mark(21, Phase::Works)];
+    shot.marks.insert("a".into(), marks);
+    let card = card(&shot, "a");
+    in_order(&card, &["код ", "проверка ", "слияние ", "ждала вас "]);
+    // Задача взята в t(1): 11 минут кода до проверки и 9 после ожидания.
+    for (step, time) in [("код ", "20 мин"), ("проверка ", "4 мин"), ("слияние ", "1 мин"), ("ждала вас ", "4 мин")]
+    {
+        let row =
+            card.lines().find(|l| l.contains(step) && l.contains('─')).unwrap_or_else(|| panic!("{step}: {card}"));
+        assert!(row.contains(time), "{row}");
+    }
+    let bar = |step: &str| card.lines().find(|l| l.contains(step) && l.contains('─')).unwrap().matches('─').count();
+    assert!(bar("код ") > bar("проверка ") && bar("проверка ") > bar("слияние "), "{card}");
+    // Узкая карточка: время не обрезано.
+    let narrow = seen_at(&shot, &mut on("a"), 80, 40);
+    assert!(narrow.contains("20 мин"), "{narrow}");
+}
+
+#[test]
+fn a_stop_by_a_check_names_it_and_shows_three_lines_of_its_end() {
+    let mut shot = shot();
+    let tail = "строка-1\nстрока-2\n\u{1b}[31mстрока-3\u{1b}[0m\n\n10%\rстрока-4\nстрока-5\n".to_owned();
+    let stop = |shot: &mut Shot, flaw| {
+        shot.queue.as_mut().unwrap().parked = vec![parked("b", Why::Check { flaw, repeated: false })];
+        card(shot, "b")
+    };
+    let flaw = Flaw::Check { code: Some(1), tail: tail.clone(), minutes: 20, both: String::new() };
+    let b = stop(&mut shot, flaw);
+    in_order(&b, &["не прошла проверка проекта", "Подробности", "строка-3", "строка-4", "строка-5"]);
+    assert!(!b.contains("строка-2") && !b.contains("[31m") && !b.contains("10%") && !b.contains("bdvr "), "{b}");
+
+    let b = stop(&mut shot, Flaw::Check { code: Some(137), tail, minutes: 20, both: String::new() });
+    in_order(&b, &["оборвалась с кодом 137", "строка-5"]);
+    assert!(!b.contains("bdvr "), "{b}");
+
+    let what = "- скидка считается\nа-1\nа-2\nа-3\nа-4\n- второе\nб-1".to_owned();
+    let b = stop(&mut shot, Flaw::Accept { what, both: String::new() });
+    in_order(&b, &["не прошла приёмка", "скидка считается", "а-2", "а-3", "а-4"]);
+    assert!(!b.contains("а-1") && !b.contains("б-1"), "{b}");
 }

@@ -232,7 +232,8 @@ fn steps(board: &Board, runs: &[Run], now: Timestamp) -> Result<Vec<(Phase, u64)
         let first = from.entry(&r.issue).or_insert(r.started);
         *first = r.started.min(*first);
     }
-    let mut all = [Phase::Works, Phase::Checks, Phase::Limit, Phase::Human, Phase::Silent].map(|p| (p, 0));
+    let mut all =
+        [Phase::Works, Phase::Checks, Phase::Merge, Phase::Limit, Phase::Human, Phase::Silent].map(|p| (p, 0));
     for (issue, from) in from {
         let marks: Vec<spans::Mark> = board.note(&spans::note(issue))?.unwrap_or_default();
         // Без отметок всё время до сих пор сошло бы за работу агента.
@@ -240,7 +241,7 @@ fn steps(board: &Board, runs: &[Run], now: Timestamp) -> Result<Vec<(Phase, u64)
             continue;
         }
         let split = spans::split(&marks, &sleeps, from, now);
-        let times = [split.works, split.checks, split.limit, split.human, split.silent];
+        let times = [split.works, split.checks, split.merge, split.limit, split.human, split.silent];
         for (sum, time) in all.iter_mut().zip(times) {
             sum.1 += u64::try_from(time.as_secs()).unwrap_or_default();
         }

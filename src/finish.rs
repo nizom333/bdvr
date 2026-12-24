@@ -240,6 +240,8 @@ pub trait Outside {
     fn postponed(&self, _issue: &str, _prints: &Prints) -> Result<()> {
         bail!("отпечатки отложенных проверок хранить негде")
     }
+    /// Проверка прошла и начато слияние (`false` — общую ветку передвинули, проверяем снова).
+    fn merging(&self, _on: bool) {}
     /// То же о хуках и настройках git: этот отпечаток — один на проект.
     fn reseal_git(&self, prints: &Prints);
     /// То же о личном файле настроек, тоже один на проект.
@@ -465,6 +467,7 @@ impl Finish {
             let seen = RefCell::new(None);
             // Ещё раз — перед самой командой: настройки мог сменить и кто-то со стороны.
             let sure = || self.untouched(out).map(|now| *seen.borrow_mut() = now);
+            out.merging(true);
             if work.forward(&tips, &sure)? {
                 // Повтор после обрыва: общая ветка уже на работе, второй строки о слиянии не нужно.
                 if before != tips.task {
@@ -480,6 +483,7 @@ impl Finish {
                 }
                 return Ok(());
             }
+            out.merging(false);
         }
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
     }

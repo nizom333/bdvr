@@ -70,6 +70,9 @@ struct Project {
 }
 
 impl Outside for Project {
+    fn merging(&self, on: bool) {
+        self.said.borrow_mut().push(format!("merging {on}"));
+    }
     fn say(&self, text: &str) {
         self.said.borrow_mut().push(text.to_owned());
         let due = self.when.borrow_mut().take_if(|(start, _)| text.starts_with(*start));
@@ -333,6 +336,18 @@ fn finished_work_is_merged_closed_and_cleaned_up() {
     assert_eq!(*p.closed.borrow(), ["t-1"]);
     assert!(!at.exists() && git(&p.main(), &["branch", "--list", "t-1"]).is_empty(), "за задачей убрано");
     assert_eq!(fs::read_to_string(p.main().join("a.txt")).unwrap(), "1\n", "папка человека не тронута");
+}
+
+#[test]
+fn the_merge_step_starts_only_after_the_checks_have_passed() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+    let said = p.said.borrow();
+    let at =
+        |start: &str| said.iter().position(|s| s.starts_with(start)).unwrap_or_else(|| panic!("{start}: {said:?}"));
+    assert!(at("merging true") < at("влита в "), "{said:?}");
+    assert!(!said.iter().any(|s| s == "merging false"), "{said:?}");
 }
 
 /// Проект, чья проверка записывает каждый свой запуск; читает BDV_INTO — значит, не запоминается.

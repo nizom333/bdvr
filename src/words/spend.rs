@@ -384,7 +384,8 @@ pub fn went(time: SignedDuration, split: Option<&Split>) -> String {
     if let Some((phase, most)) = split.most().filter(|_| time > LONG_TASK) {
         let on = match phase {
             Phase::Works => "работу агента",
-            Phase::Checks => "проверки и слияние",
+            Phase::Checks => "проверки",
+            Phase::Merge => "слияние",
             Phase::Limit => "ожидание лимита или очереди",
             Phase::Human => "ожидание вас",
             Phase::Silent => "молчание агента",
@@ -430,7 +431,7 @@ pub struct Live<'a> {
 
 pub fn live(l: &Live) -> String {
     let now = match (l.phase, l.quiet) {
-        _ if l.handed || l.phase == Some(Phase::Checks) => "проверки и слияние".to_owned(),
+        _ if l.handed || matches!(l.phase, Some(Phase::Checks | Phase::Merge)) => "проверки и слияние".to_owned(),
         (Some(Phase::Human), _) => "ждёт вас".to_owned(),
         (Some(Phase::Limit), _) => "ждёт лимит или очередь".to_owned(),
         (_, None) => SESSION_STARTS.to_owned(),

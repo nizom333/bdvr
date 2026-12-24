@@ -18,9 +18,10 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, Wrap};
 
 use crate::board::{Delay, Event, Reason, Run};
-use crate::claude::Agent;
+use crate::claude::{self, Agent};
 use crate::digest::Past;
 use crate::engine::{Parked, Pause, Queue, State, Why};
+use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::group;
 use crate::how::How;
@@ -97,6 +98,8 @@ pub struct Shot {
     pub runs: Vec<Run>,
     /// Когда компьютер спал, пока шла очередь.
     pub sleeps: Vec<Sleep>,
+    /// Отметки задач очереди: что с задачей было и с какого времени.
+    pub marks: HashMap<String, Vec<spans::Mark>>,
     /// Что не прочиталось: откуда и почему.
     pub troubles: BTreeMap<&'static str, String>,
     /// Сколько приёмочных проверок у задачи.
@@ -1571,10 +1574,11 @@ fn about(shot: &Shot, forest: &Forest, id: &str, width: usize, task: bool, whole
     }
     text.extend(own);
     let last = wrap(&passport(shot, is).join(" · "), width).into_iter().map(|l| Line::from(l).dim()).collect();
-    let parts: [Vec<Line>; 6] = [
+    let parts: [Vec<Line>; 7] = [
         case(shot, forest, is, width),
         keys,
         explained(shot, forest, is, width),
+        steps(shot, id, width),
         timeline(shot, id, width, whole),
         text,
         last,
@@ -1757,7 +1761,11 @@ fn explained(shot: &Shot, forest: &Forest, is: &Issue, width: usize) -> Vec<Line
             (words::WHY_ASKS, WARN, page::lines(&question(shot, id).1, width))
         } else {
             let all = clean(&words::trouble(why));
-            (words::DETAILS, BAD, all.split_once('\n').map(|(_, rest)| said(rest)).unwrap_or_default())
+            let rest = match check_end(why, width) {
+                Some(end) => end.into_iter().map(Line::from).collect(),
+                None => all.split_once('\n').map(|(_, rest)| said(rest)).unwrap_or_default(),
+            };
+            (words::DETAILS, BAD, rest)
         };
         if !text.is_empty() {
             out.push(Line::from(title.fg(color).bold()));
@@ -1863,6 +1871,49 @@ fn last_words(shot: &Shot, id: &str) -> Option<(Timestamp, String)> {
     }
     let run = shot.runs.iter().rfind(|r| r.issue == id && !r.total.report.is_empty())?;
     Some((run.ended.unwrap_or(run.started), run.total.report.clone()))
+}
+
+/// Конец вывода упавшей проверки: не больше трёх строк, у приёмки — под названием первой упавшей.
+fn check_end(why: &Why, width: usize) -> Option<Vec<String>> {
+    let Why::Check { flaw, .. } = why else { return None };
+    let (name, output) = match flaw {
+        Flaw::Check { tail, .. } => (None, tail.clone()),
+        Flaw::Accept { what, .. } | Flaw::AcceptBroken { what } => {
+            let (name, rest) = what.split_once('\n').unwrap_or((what, ""));
+            let own: Vec<&str> = rest.lines().take_while(|l| !l.starts_with("- ")).collect();
+            (Some(name.trim_start_matches("- ")), own.join("\n"))
+        }
+        _ => return None,
+    };
+    // `\r` переписывает строку на месте: видно только то, что осталось после него.
+    let lines = output.lines().map(|l| claude::strip_ansi(l.trim_end().rsplit('\r').next().unwrap_or_default()));
+    let lines: Vec<String> = lines.filter(|l| !l.trim().is_empty()).collect();
+    let end = lines[lines.len().saturating_sub(3)..].iter().map(|l| cut(l, width));
+    Some(name.map(|n| cut(n, width)).into_iter().chain(end).collect())
+}
+
+/// Сколько заняли шаги: линия — доля от их суммы. Без отметок на доске строк нет.
+fn steps(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
+    let Some(marks) = shot.marks.get(id).filter(|m| shot.led(id) && !m.is_empty()) else { return Vec::new() };
+    let own = shot.runs.iter().filter(|r| r.issue == id && !r.side()).map(|r| r.started).min();
+    let job = shot.queue.as_ref().and_then(|q| q.job(id)).map(|j| j.since);
+    let from = own.or(job).unwrap_or(marks[0].at);
+    let split = spans::split(marks, &shot.sleeps, from, shot.now);
+    let times = [split.works + split.silent, split.checks, split.merge, split.human];
+    let all: i64 = times.iter().map(|d| d.as_secs()).sum();
+    // Название шага и время по краям, линии — что осталось.
+    let room = width.saturating_sub(22).min(30);
+    let rows = words::STEP_NAMES.into_iter().zip(times).filter(|(_, d)| d.as_secs() > 0);
+    rows.map(|(name, time)| {
+        let long = usize::try_from(time.as_secs() * room as i64 / all).unwrap_or_default().max(1).min(room);
+        let color = if name == words::STEP_NAMES[3] { WARN } else { WORK };
+        Line::from(vec![
+            format!("{name:<10} ").into(),
+            "─".repeat(long).fg(color),
+            format!("{:<pad$} {}", "", words::lasted(time), pad = room - long).dim(),
+        ])
+    })
+    .collect()
 }
 
 /// Ход задачи: события очереди и слова агента вперемешку, новое сверху. От события видна одна

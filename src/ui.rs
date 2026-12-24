@@ -178,8 +178,11 @@ fn read_board(
     let past = digest::past(board);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
     let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
-    let mut reports = HashMap::new();
+    let (mut reports, mut marks) = (HashMap::new(), HashMap::new());
     for id in ids {
+        if let Some(kept) = board.note(&bdvr::spans::note(id))? {
+            marks.insert(id.clone(), kept);
+        }
         if let Some(report) = board.note(&report::note(id))? {
             reports.insert(id.clone(), report);
         }
@@ -189,7 +192,7 @@ fn read_board(
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.outdated, s.delays, s.stood) = (outdated, delays, stood);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
-    (s.reports, s.settled) = (reports, settled);
+    (s.reports, s.settled, s.marks) = (reports, settled, marks);
     (s.sleeps, s.past) = (sleeps, past);
     (s.files, s.skipped) = (files, skipped);
     Ok(())

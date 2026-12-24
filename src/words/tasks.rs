@@ -1,6 +1,7 @@
 use crate::spans::Phase;
 use crate::summary::Typical;
 use jiff::SignedDuration;
+use jiff::tz::TimeZone;
 use std::path::Path;
 
 use crate::bug::{self, Secret};
@@ -12,7 +13,9 @@ use crate::merge;
 use crate::migrate::Moved;
 use crate::model::Issue;
 use crate::rate::{self};
+use crate::store::{Backup, Restored};
 
+use super::clean::space;
 use super::*;
 
 /// Почему очередь не возьмёт задачу, словами.
@@ -996,6 +999,50 @@ pub fn store_version(found: i64, own: i64) -> String {
 pub fn store_broken(path: &Path, why: &str) -> String {
     format!("файл задач повреждён: {} ({why}). Ничего не записано, верните его из копии", path.display())
 }
+
+pub fn backup_missing(name: &str) -> String {
+    format!("нет копии {name}: список — bdvr task backup")
+}
+
+pub fn backup_bad(name: &str) -> String {
+    format!("копия {name} не прошла проверку, база осталась как была")
+}
+
+pub fn backup_failed(why: &str) -> String {
+    format!("копия задач не сделана: {why}. Задачи записываются дальше, но без свежей копии")
+}
+
+pub const BACKUP_NONE: &str = "копий пока нет: первая появится при первом изменении задач";
+
+pub fn backups(all: &[Backup]) -> String {
+    let width = all.iter().map(|x| x.name.len()).max().unwrap_or_default();
+    let line = |x: &Backup| {
+        let made = x.made.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string();
+        let tasks = x.tasks.map_or_else(|| "не читается".to_owned(), |n| format!("задач {n}"));
+        format!("{:width$}  {made}  {:>9}  {tasks}", x.name, space(x.size))
+    };
+    all.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+pub fn restored(name: &str, done: &Restored) -> String {
+    let mut out = format!("восстановлено из {name}: задач {}", done.tasks);
+    if let Some(previous) = &done.previous {
+        out.push_str(&format!("\nпрежняя база сохранена копией {previous}"));
+    }
+    out
+}
+
+pub fn exported(tasks: usize, file: &Path) -> String {
+    format!("выгружено задач {tasks}: {}", file.display())
+}
+
+pub fn import_empty(file: &Path) -> String {
+    format!("в файле нет задач: {}", file.display())
+}
+
+pub const IMPORT_NO_PREFIX: &str = "в файле не названо начало ID, а своего хранилища нет: это не выгрузка bdvr";
+
+pub const RESTORE_QUEUE_RUNS: &str = "идёт очередь этого проекта: восстановление — после неё или после bdvr stop";
 
 pub fn store_busy(path: &Path) -> String {
     format!("хранилище задач занято другой программой дольше минуты: {}. Ничего не записано, повторите", path.display())

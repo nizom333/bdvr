@@ -201,6 +201,8 @@ pub fn setting_help(key: &str) -> &'static str {
         "tasks.store" => {
             "где задачи: beads — в beads, own — в своём хранилище bdvr; пока очередь не закончена, не меняется"
         }
+        "tasks.backup_days" => "сколько дневных копий своего хранилища задач хранить",
+        "tasks.backup_months" => "сколько месячных копий своего хранилища задач хранить",
         "queue.parallel" => "сколько задач делать сразу, 1–3",
         "queue.ask" => "спрашивать перед каждой следующей задачей",
         "queue.ahead" => "начинать следующую независимую задачу, пока сданную проверяют; с --no-branch не действует",
@@ -294,6 +296,8 @@ pub fn origin(origin: Origin) -> &'static str {
 pub fn setting_title(key: &str) -> &'static str {
     match key {
         "tasks.store" => "Где задачи",
+        "tasks.backup_days" => "Дневных копий задач",
+        "tasks.backup_months" => "Месячных копий задач",
         "queue.parallel" => "Задач сразу",
         "queue.ask" => "Спрашивать перед задачей",
         "queue.ahead" => "Следующая во время проверки",

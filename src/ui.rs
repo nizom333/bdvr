@@ -18,6 +18,7 @@ use bdvr::prefs;
 use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
 use bdvr::settings::{self, Value};
+use bdvr::store::Store;
 use bdvr::tab;
 use bdvr::tasks::{self, Door};
 use bdvr::{accept, clip, config, proc, summary, words, work};
@@ -41,6 +42,7 @@ const QUEUE_EVERY: Duration = Duration::from_millis(500);
 const EVENTS: u32 = 500;
 /// Имя задач в строке о том, что не прочиталось.
 const TASKS: &str = "задачи";
+const BACKUPS: &str = "копии задач";
 
 type Shared = Arc<Mutex<Shot>>;
 
@@ -132,7 +134,12 @@ fn watch_world(shot: Shared, mut claude: Claude, tasks: Checked) {
                     see(&shot).forest = Some(Forest::new(all));
                 }
                 let checks = accept::counts(&tasks.checks, &tasks.at);
+                let failed = Store::backup_trouble(&home.join(".config/bdvr"), &project);
                 let mut s = see(&shot);
+                match failed {
+                    Some(why) => s.troubles.insert(BACKUPS, plain(&words::backup_failed(&why))),
+                    None => s.troubles.remove(BACKUPS),
+                };
                 s.checks = checks;
                 // Комментарии могли прибавиться: перечитать их со следующим кругом.
                 s.comments = None;

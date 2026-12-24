@@ -173,9 +173,13 @@ pub(crate) fn write(store: &Store, who: &str, forest: &Forest, op: TaskOp) -> Re
             }
             Ok(words::TASK_OK.to_owned())
         }
-        TaskOp::Import { .. } | TaskOp::Show { .. } | TaskOp::List { .. } | TaskOp::Find { .. } => {
-            bail!("это не запись")
-        }
+        TaskOp::Import { .. }
+        | TaskOp::Backup
+        | TaskOp::Restore { .. }
+        | TaskOp::Export { .. }
+        | TaskOp::Show { .. }
+        | TaskOp::List { .. }
+        | TaskOp::Find { .. } => bail!("это не запись"),
     }
 }
 

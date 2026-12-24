@@ -134,7 +134,7 @@ pub fn arch_every(n: u32) -> String {
     }
 }
 
-fn space(bytes: u64) -> String {
+pub(super) fn space(bytes: u64) -> String {
     let (value, unit) = match bytes {
         b if b >= 1_000_000_000 => (b as f64 / 1e9, "ГБ"),
         b if b >= 1_000_000 => (b as f64 / 1e6, "МБ"),

@@ -2,13 +2,14 @@
 //! читается.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::store::{Record, Store};
+use crate::store::{HISTORY, PREFIX, Record, Store};
 use crate::{bd, words};
 
 /// Что перенесено, или было бы перенесено.
@@ -51,6 +52,39 @@ pub fn run(root: &Path, project: &Path, force: bool, dry_run: bool) -> Result<Mo
         Store::rehearse(&prefix, &first.records, check)?;
     } else {
         moved.path = Some(Store::import(root, project, &prefix, &first.records, force, check)?);
+    }
+    Ok(moved)
+}
+
+/// Читает обратно файл `bdvr task export` и сверяет каждую задачу с ним.
+pub fn load(root: &Path, project: &Path, file: &Path, force: bool, dry_run: bool) -> Result<Moved> {
+    let text = fs::read_to_string(file).with_context(|| format!("не прочитать {}", file.display()))?;
+    let mut records = Vec::new();
+    let mut prefix = None;
+    for (n, line) in text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
+        let mut record: Record =
+            serde_json::from_str(line).with_context(|| format!("{}, строка {}", file.display(), n + 1))?;
+        if let Some(Value::String(named)) = record.remove(PREFIX) {
+            prefix = Some(named);
+        }
+        records.push(record);
+    }
+    // Пустой файл с `--force` стёр бы все задачи.
+    ensure!(!records.is_empty(), words::import_empty(file));
+    let prefix = match prefix {
+        Some(prefix) => prefix,
+        None => Store::open(root, project, "bdvr").and_then(|s| s.id_prefix()).context(words::IMPORT_NO_PREFIX)?,
+    };
+    let check = |stored: &[Record]| {
+        let wrong = differences(&records, stored);
+        ensure!(wrong.is_empty(), words::import_differs(&wrong));
+        Ok(())
+    };
+    let mut moved = count(&records);
+    if dry_run {
+        Store::rehearse(&prefix, &records, check)?;
+    } else {
+        moved.path = Some(Store::import(root, project, &prefix, &records, force, check)?);
     }
     Ok(moved)
 }
@@ -192,7 +226,7 @@ fn count(records: &[Record]) -> Moved {
         moved.labels += many("labels").len();
         moved.links += many("dependencies").len();
         moved.comments += many("comments").len();
-        let derived = ["dependencies", "dependency_count", "dependent_count", "comment_count"];
+        let derived = ["dependencies", "dependency_count", "dependent_count", "comment_count", HISTORY];
         let unknown = record.keys().filter(|k| !COLUMNS.contains(&k.as_str()) && !derived.contains(&k.as_str()));
         kept.extend(unknown.cloned());
         for (field, columns) in

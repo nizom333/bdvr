@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-use crate::{engine, keys, rate, review, tasks, theme, words};
+use crate::{engine, keys, rate, review, store, tasks, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
 pub const PROJECT: &str = ".bdvr/config.json";
@@ -448,6 +448,20 @@ pub const TABLE: &[Entry] = &[
         section: Section::Tasks,
         kind: Kind::Choice(tasks::STORES),
         default: Value::Text(Cow::Borrowed("beads")),
+        only_stronger: false,
+    },
+    Entry {
+        key: store::KEEP_DAYS,
+        section: Section::Tasks,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(store::DAYS),
+        only_stronger: false,
+    },
+    Entry {
+        key: store::KEEP_MONTHS,
+        section: Section::Tasks,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(store::MONTHS),
         only_stronger: false,
     },
     Entry {

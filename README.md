@@ -15,6 +15,9 @@ bdvr task show 12                      # задача своего хранил�
 bdvr task list --ready                 # строка на задачу своего хранилища; --epic, --label, --status
 bdvr task find оплата                  # поиск по названию, тексту и комментариям
 bdvr task import --dry-run               # перенести задачи из beads в своё хранилище со сверкой; --force
+bdvr task backup                         # копии своего хранилища: дата, размер, число задач
+bdvr task restore day-2026-12-24         # вернуть базу из проверенной копии; прежняя остаётся
+bdvr task export tasks.jsonl             # по строке JSON на задачу; назад — bdvr task import --from
 bdvr task new "Оплата" --parent 4      # записать в своё хранилище; ещё edit, note, link, close, reopen, defer, undefer
 bdvr status                            # что идёт, что ждёт вас, сколько лимита потрачено
 bdvr status --all                      # все проекты с очередью: кто идёт, стоит или ждёт вас

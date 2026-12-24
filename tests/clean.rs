@@ -10,6 +10,7 @@ use bdvr::board::Board;
 use bdvr::clean::{Clean, Found, Junk, Removed, vanished};
 use bdvr::dolt::Lost;
 use bdvr::model::{Issue, Status};
+use bdvr::store::{New, Store};
 use bdvr::work::Work;
 use jiff::Timestamp;
 use tempfile::TempDir;
@@ -389,4 +390,17 @@ fn without_a_base_branches_stay() {
     let mut clean = p.clean();
     clean.work.base = None;
     assert!(clean.scan(&[task("t-1", true)]).unwrap().items.is_empty());
+}
+
+#[test]
+fn the_task_store_and_its_copies_stay() {
+    let p = Project::new();
+    let store = Store::create(&p.boards, &p.main, "shop", "Анна").unwrap();
+    store.add(&New { title: "Первая", ..New::default() }).unwrap();
+    let file = store.path().to_owned();
+    let copies = Store::backups(&p.boards, &p.main).unwrap().len();
+    let (found, removed) = p.run(&[]);
+    assert_eq!((names(&found), removed.count), (Vec::new(), 0));
+    assert!(file.exists());
+    assert_eq!(Store::backups(&p.boards, &p.main).unwrap().len(), copies);
 }

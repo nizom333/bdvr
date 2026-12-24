@@ -12,7 +12,7 @@ use crate::forest::{GROUP_PREFIX, Target};
 use crate::how::{self, How};
 use crate::model::{Issue, Status, URGENT_LABEL};
 use crate::settings::{self, Layer};
-use crate::store::{Edit, Id, New, Store};
+use crate::store::{Edit, Id, Keep, New, Store};
 use crate::{bd, config, places, split, words, work};
 
 /// Настройка, которая решает, где задачи.
@@ -39,8 +39,8 @@ impl Kind {
 #[derive(Debug, Clone)]
 pub struct Door {
     project: PathBuf,
-    /// Своё хранилище: папка программы и кто пишет. `None` — beads.
-    own: Option<(PathBuf, String)>,
+    /// Своё хранилище: папка программы, кто пишет и сколько копий хранить. `None` — beads.
+    own: Option<(PathBuf, String, Keep)>,
 }
 
 /// Папка программы: в ней доски и хранилища задач.
@@ -85,7 +85,10 @@ impl Door {
     }
 
     pub fn named(kind: Kind, home: &Path, project: &Path) -> Self {
-        let own = (kind == Kind::Own).then(|| (root(home), author(project)));
+        let own = (kind == Kind::Own).then(|| {
+            let keep = Keep::of(&config::layers(home, project).0);
+            (root(home), author(project), keep)
+        });
         Self { project: project.to_owned(), own }
     }
 
@@ -100,7 +103,9 @@ impl Door {
 
     /// Своё хранилище; `None` — задачи в beads.
     fn own(&self) -> Result<Option<Store>> {
-        self.own.as_ref().map(|(root, who)| Store::open(root, &self.project, who)).transpose()
+        let open =
+            |(root, who, keep): &(PathBuf, String, Keep)| Ok(Store::open(root, &self.project, who)?.keeping(*keep));
+        self.own.as_ref().map(open).transpose()
     }
 
     /// Все задачи проекта, закрытые тоже.

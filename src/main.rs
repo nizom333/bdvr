@@ -80,6 +80,22 @@ enum TaskOp {
         /// Только посчитать и сверить, ничего не записывая
         #[arg(long)]
         dry_run: bool,
+        /// Читать не beads, а файл bdvr task export
+        #[arg(long, value_name = "ФАЙЛ")]
+        from: Option<PathBuf>,
+    },
+    /// Копии своего хранилища: дата, размер и число задач
+    Backup,
+    /// Проверить копию и вернуть базу из неё; прежняя остаётся среди копий
+    Restore {
+        /// Имя из bdvr task backup
+        #[arg(value_name = "КОПИЯ")]
+        copy: String,
+    },
+    /// Выгрузить все задачи в файл: по строке JSON на задачу с комментариями, связями и журналом
+    Export {
+        #[arg(value_name = "ФАЙЛ")]
+        file: PathBuf,
     },
     /// Суть, критерии, связи и последние комментарии задач
     Show {
@@ -769,7 +785,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return commands::bug(&root, &project, &tasks()?.at(&work::main_tree(&project)), &ask);
         }
         Command::List { deferred } => commands::list(&root, &home, &project, &main_tasks()?, deferred)?,
-        Command::Task(op) => commands::task_cmd(&root, &project, *op)?,
+        Command::Task(op) => commands::task_cmd(&home, &root, &project, *op)?,
         Command::Next(target) => commands::next(&root, &project, &tasks()?, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, tasks(), &target, json));

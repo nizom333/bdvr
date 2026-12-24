@@ -42,6 +42,8 @@
 | `queue.quiet` | да, нет | нет |
 | `queue.call_command` | путь к программе, полный или с `~/`, только в вашем файле: [своя команда уведомлений](waits.md#своя-команда-telegram-и-другое) | нет |
 | `tasks.store` | `beads`, `own`: [где задачи](tasks.md#задачи-своего-хранилища); пока очередь не закончена, не меняется | `beads` |
+| `tasks.backup_days` | от 1: сколько [дневных копий](tasks.md#копии-и-восстановление) своего хранилища хранить | 14 |
+| `tasks.backup_months` | от 1: сколько месячных копий | 6 |
 | `models.simple`, `models.medium`, `models.hard` | `haiku`, `sonnet`, `opus`, `fable`, `account` (модель аккаунта, без `--model`) или полное имя | `haiku`, `sonnet`, `opus` |
 | `effort.simple`, `effort.medium`, `effort.hard` | `model` (уровень самой модели), `low`, `medium`, `high`, `xhigh`, `max` | `low`, `medium`, `medium` |
 | `advisor.simple`, `advisor.medium`, `advisor.hard` | `none` или модель | `none` |

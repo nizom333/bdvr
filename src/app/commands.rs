@@ -48,7 +48,7 @@ use bdvr::settings::{self, Origin, Section, Session, Value};
 use bdvr::setup;
 use bdvr::spans::{self, Mark, Sleep};
 use bdvr::split;
-use bdvr::store::Store;
+use bdvr::store::{Keep, Store};
 use bdvr::task;
 use bdvr::tasks::{self, Door};
 use bdvr::tidy;
@@ -854,6 +854,8 @@ pub(crate) struct Said<'a> {
     pub(crate) queue: &'a Queue,
     pub(crate) outdated: bool,
     pub(crate) delayed: Vec<Delay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) backup_failed: Option<String>,
 }
 
 /// Команда, разрешения на которую ждёт каждая отложенная из-за диалога задача.
@@ -1264,12 +1266,26 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, tasks: &Door, defer
     Ok(())
 }
 
-pub(crate) fn task_cmd(root: &Path, project: &Path, op: TaskOp) -> Result<()> {
-    if let TaskOp::Import { force, dry_run } = op {
-        return task_import(root, project, force, dry_run);
+pub(crate) fn task_cmd(home: &Path, root: &Path, project: &Path, op: TaskOp) -> Result<()> {
+    // Этим трём целое хранилище не нужно: им восстанавливают и пропавшее.
+    match &op {
+        TaskOp::Import { force, dry_run, from } => {
+            return task_import(root, project, from.as_deref(), *force, *dry_run);
+        }
+        TaskOp::Backup => {
+            let all = Store::backups(root, project)?;
+            println!("{}", if all.is_empty() { words::BACKUP_NONE.to_owned() } else { words::backups(&all) });
+            return Ok(());
+        }
+        TaskOp::Restore { copy } => return task_restore(root, project, copy),
+        _ => {}
     }
     let who = tasks::author(project);
-    let store = Store::open(root, project, &who)?;
+    let store = Store::open(root, project, &who)?.keeping(Keep::of(&config::layers(home, project).0));
+    if let TaskOp::Export { file } = &op {
+        println!("{}", words::exported(store.export(file)?, file));
+        return Ok(());
+    }
     let forest = Forest::new(store.list()?);
     let (found, limit, json, none) = match &op {
         TaskOp::Show { issues, comments, log, json } => {
@@ -1314,7 +1330,7 @@ pub(crate) fn task_cmd(root: &Path, project: &Path, op: TaskOp) -> Result<()> {
 }
 
 /// Идущая очередь пишет в beads, и перенос рядом с ней потерял бы часть записанного.
-fn task_import(root: &Path, project: &Path, force: bool, dry_run: bool) -> Result<()> {
+fn task_import(root: &Path, project: &Path, from: Option<&Path>, force: bool, dry_run: bool) -> Result<()> {
     let main = work::main_folder(project);
     // Проверке без записи нечего заводить: доски может не быть.
     let has_board = Board::place(root, &main).join("board.db").exists();
@@ -1322,7 +1338,22 @@ fn task_import(root: &Path, project: &Path, force: bool, dry_run: bool) -> Resul
     ensure!(!board.as_ref().is_some_and(Board::running), words::IMPORT_QUEUE_RUNS);
     // Замок держится весь перенос: очередь не начнётся посреди него.
     let _lock = board.filter(|_| !dry_run).map(|board| board.lock()).transpose()?;
-    println!("{}", words::tasks_moved(&migrate::run(root, &main, force, dry_run)?));
+    let moved = match from {
+        Some(file) => migrate::load(root, &main, file, force, dry_run)?,
+        None => migrate::run(root, &main, force, dry_run)?,
+    };
+    println!("{}", words::tasks_moved(&moved));
+    Ok(())
+}
+
+/// Идущая очередь пишет в хранилище: замена базы посреди неё потеряла бы сделанное.
+fn task_restore(root: &Path, project: &Path, copy: &str) -> Result<()> {
+    let main = work::main_folder(project);
+    let board = Board::open(root, &main)?;
+    ensure!(!board.running(), words::RESTORE_QUEUE_RUNS);
+    let _lock = board.lock()?;
+    let done = Store::restore(root, &main, copy, &tasks::author(project))?;
+    println!("{}", words::restored(copy, &done));
     Ok(())
 }
 
@@ -1354,14 +1385,18 @@ pub(crate) fn sessions(root: &Path, home: &Path, project: &Path, tasks: &Door, j
 
 pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> Result<()> {
     let board = Board::open(root, &project)?;
+    let backup_failed = Store::backup_trouble(root, &project);
     // Записи умершего процесса — уже не решения очереди.
     let delayed = if board.running() { board.delays()? } else { Vec::new() };
     match board.queue()? {
         Some(q) if json => {
-            let said = Said { queue: &q, outdated: board.outdated(), delayed };
+            let said = Said { queue: &q, outdated: board.outdated(), delayed, backup_failed };
             println!("{}", serde_json::to_string_pretty(&said)?);
         }
         Some(q) => {
+            if let Some(why) = &backup_failed {
+                println!("{}", plain(&words::backup_failed(why)));
+            }
             if board.outdated() {
                 println!("{}", words::OUTDATED);
             }
@@ -1371,7 +1406,12 @@ pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> 
             show_limits(&board)?;
         }
         None if json => println!("null"),
-        None => println!("очереди нет"),
+        None => {
+            if let Some(why) = &backup_failed {
+                println!("{}", plain(&words::backup_failed(why)));
+            }
+            println!("очереди нет");
+        }
     }
 
     Ok(())

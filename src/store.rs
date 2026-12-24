@@ -20,12 +20,16 @@ use crate::model::{Dep, Issue, Status};
 use crate::proc::{self, Cmd};
 use crate::{bd, words};
 
+mod backup;
 mod records;
 
-pub use records::Record;
+pub use backup::{Backup, DAYS, KEEP_DAYS, KEEP_MONTHS, Keep, MONTHS, Restored};
+pub use records::{HISTORY, PREFIX, Record};
 
 /// Версия таблиц. Другую не открываем: старая программа испортила бы то, чего не знает.
-const VERSION: i64 = 1;
+const VERSION: i64 = 1 + STEPS.len() as i64;
+/// SQL перехода на следующую версию, по порядку. `TABLES` — версия 1: новая база проходит те же шаги.
+const STEPS: &[&str] = &[];
 
 const TABLES: &str = "
     CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -153,6 +157,7 @@ pub struct Store {
     db: Connection,
     path: PathBuf,
     who: String,
+    keep: Keep,
 }
 
 impl Store {
@@ -218,6 +223,7 @@ impl Store {
             db.busy_timeout(WAIT)?;
             // Закрываясь, SQLite переносит журнал WAL в сам файл. Пока файл не проверен, менять его нельзя.
             db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+            Self::upgrade(path, STEPS)?;
             known(path, &db)?;
             let health: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
             ensure!(health == "ok", words::store_broken(path, &health));
@@ -230,7 +236,13 @@ impl Store {
             Ok(db)
         };
         let db = ready().map_err(|e| plain(path, e))?;
-        Ok(Self { db, path: path.to_owned(), who: who.to_owned() })
+        Ok(Self { db, path: path.to_owned(), who: who.to_owned(), keep: Keep::default() })
+    }
+
+    /// Сколько копий хранить: из настроек проекта.
+    pub fn keeping(mut self, keep: Keep) -> Self {
+        self.keep = keep;
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -488,6 +500,8 @@ impl Store {
     }
 
     fn write<T>(&self, what: impl FnOnce(&Write) -> Result<T>) -> Result<T> {
+        // До транзакции: VACUUM внутри неё не выполняется.
+        self.daily();
         let run = || {
             let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
             // Пока эта программа шла, таблицы могла сменить новая.
@@ -685,6 +699,9 @@ fn tables(db: &mut Connection, prefix: &str) -> Result<()> {
     let tx = db.transaction()?;
     tx.execute_batch(TABLES)?;
     tx.execute("INSERT INTO setting VALUES ('prefix', ?1)", [prefix])?;
+    for step in STEPS {
+        tx.execute_batch(step)?;
+    }
     tx.pragma_update(None, "user_version", VERSION)?;
     Ok(tx.commit()?)
 }

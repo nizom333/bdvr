@@ -1457,7 +1457,10 @@ fn tasks_move_from_beads_with_everything_they_have() {
     // Открытое до замены соединение видит новое содержимое.
     assert!(store.comments("shop-b").unwrap().is_empty() && store.log("shop-b").unwrap().is_empty());
     assert_eq!(store.comments("shop-b.1").unwrap().len(), 2);
-    assert_eq!(task_files(&s), ["tasks.db"]);
+    // Перед заменой прежняя база ушла в копии; других файлов не осталось.
+    let mut files = task_files(&s);
+    files.sort();
+    assert_eq!(files, ["backups", "tasks.db"]);
 }
 
 #[test]
@@ -1841,4 +1844,57 @@ fn every_command_takes_tasks_from_the_own_store() {
     // Настройка beads, как и её отсутствие, ведёт в bd.
     ok(&["config", "set", "tasks.store", "beads"]);
     assert!(!s.run(&["list"]).status.success() && s.root.join("bd-called").exists());
+}
+
+#[test]
+fn own_tasks_are_copied_restored_exported_and_read_back() {
+    let s = Stand::new("task_backup");
+    s.own();
+    let ok = |args: &[&str]| {
+        let done = s.run(args);
+        assert_eq!(done.status.code(), Some(0), "{args:?}: {}", text(&done));
+        text(&done)
+    };
+    let listed = ok(&["task", "backup"]);
+    let day = listed.lines().find(|l| l.starts_with("day-")).expect("копия дня").to_owned();
+    assert!(day.contains("КБ") && day.ends_with("задач 0"), "{day}");
+    let day = day.split_whitespace().next().unwrap();
+
+    let file = s.root.join("tasks.jsonl");
+    let file = file.to_str().unwrap();
+    ok(&["task", "note", "shop-pay.1", "DECISION: так"]);
+    assert!(ok(&["task", "export", file]).contains("выгружено задач 3"));
+    let shown = ok(&["task", "show", "shop-pay.1", "--log"]);
+
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project").canonicalize().unwrap());
+    let lock = board.unwrap().lock().unwrap();
+    let refused = s.run(&["task", "restore", day]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(text(&refused).contains("идёт очередь"), "{}", text(&refused));
+    drop(lock);
+
+    let restored = ok(&["task", "restore", day]);
+    assert!(restored.contains("задач 0") && restored.contains("прежняя база сохранена копией before-"), "{restored}");
+    assert_eq!(ok(&["task", "list"]).trim(), "задач нет");
+
+    let back = ok(&["task", "import", "--from", file, "--force"]);
+    assert!(back.contains("задач 3") && back.contains("сверка сошлась"), "{back}");
+    assert!(!back.contains("сохранены как есть"), "{back}");
+    assert_eq!(ok(&["task", "show", "shop-pay.1", "--log"]), shown);
+}
+
+#[test]
+fn a_failed_copy_is_told_by_status_and_work_goes_on() {
+    let s = Stand::new("task_backup_failed");
+    let store = own_tasks(&s);
+    fs::write(store.path().with_file_name("backups"), "не папка").unwrap();
+    let new = s.run(&["task", "new", "Первая"]);
+    assert_eq!(new.status.code(), Some(0), "{}", text(&new));
+    let status = s.run(&["status"]);
+    assert_eq!(status.status.code(), Some(0));
+    assert!(text(&status).contains("копия задач не сделана"), "{}", text(&status));
+
+    s.run(&["config", "set", "tasks.backup_days", "1"]);
+    let days = s.run(&["config", "tasks.backup_days"]);
+    assert!(text(&days).contains('1'), "{}", text(&days));
 }

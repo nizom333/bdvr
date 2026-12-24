@@ -9,8 +9,9 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bdvr::migrate;
 use bdvr::model::{Issue, Status};
-use bdvr::store::{Change, Edit, Id, New, Store};
+use bdvr::store::{Change, Edit, Id, Keep, New, Store};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -290,6 +291,11 @@ fn six_processes_write_at_once_and_nothing_is_lost() {
         assert!(log.iter().all(|c| x.title.starts_with(&c.who)), "{log:?}");
         assert_eq!(log.last().unwrap().now.as_deref(), Some("closed"));
     }
+    // Первое изменение дня сделали все разом, пока писали: копия одна и целая.
+    only(&place, "day-");
+    let copy = Store::backups(&place.root(), &place.project()).unwrap();
+    assert!(copy.iter().all(|x| x.tasks.is_some()), "{copy:?}");
+    assert_eq!(Store::backup_trouble(&place.root(), &place.project()), None);
 }
 
 #[test]
@@ -425,4 +431,191 @@ fn many_creators_make_one_store() {
     assert_eq!(made.iter().filter(|ok| **ok).count(), 1);
     let left: Vec<_> = fs::read_dir(place.file().parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["tasks.db"]);
+}
+
+fn copies(place: &Place) -> Vec<String> {
+    let all = Store::backups(&place.root(), &place.project()).unwrap();
+    let mut names: Vec<String> = all.into_iter().map(|x| x.name).collect();
+    names.sort();
+    names
+}
+
+fn backups_dir(place: &Place) -> PathBuf {
+    place.file().with_file_name("backups")
+}
+
+fn only(place: &Place, start: &str) -> String {
+    let all: Vec<String> = copies(place).into_iter().filter(|n| n.starts_with(start)).collect();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all[0].clone()
+}
+
+#[test]
+fn the_first_change_of_a_day_copies_the_base_once() {
+    let place = Place::new();
+    let store = place.create();
+    assert!(copies(&place).is_empty());
+    let id = store.add(&task("Первая")).unwrap();
+    store.add(&task("Вторая")).unwrap();
+    store.comment(&id, "DECISION: так").unwrap();
+    let day = only(&place, "day-");
+    only(&place, "month-");
+    let all = Store::backups(&place.root(), &place.project()).unwrap();
+    // Копия снята перед первым изменением: в ней ещё нет задач.
+    assert!(all.iter().all(|x| x.tasks == Some(0) && x.size > 0), "{all:?}");
+    let db = Connection::open(backups_dir(&place).join(format!("{day}.db"))).unwrap();
+    let health: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(health, "ok");
+    drop(db);
+    assert_eq!(Store::backup_trouble(&place.root(), &place.project()), None);
+}
+
+#[test]
+fn listing_copies_leaves_no_files_beside_them() {
+    let place = Place::new();
+    place.create().add(&task("Первая")).unwrap();
+    copies(&place);
+    assert_eq!(fs::read_dir(backups_dir(&place)).unwrap().count(), 2);
+}
+
+#[test]
+fn old_copies_are_dropped_down_to_the_settings() {
+    let place = Place::new();
+    let store = place.create().keeping(Keep { days: 2, months: 1 });
+    fs::create_dir(backups_dir(&place)).unwrap();
+    for name in ["day-2000-01-01", "day-2000-01-02", "month-2000-01", "before-2000-01-01-000000-000"] {
+        fs::write(backups_dir(&place).join(format!("{name}.db")), "x").unwrap();
+    }
+    store.add(&task("Первая")).unwrap();
+    let left = copies(&place);
+    assert_eq!(left.len(), 4, "{left:?}");
+    assert_eq!(left[0], "before-2000-01-01-000000-000");
+    assert_eq!(left[1], "day-2000-01-02");
+    assert!(left[2].starts_with("day-2") && left[2] != "day-2000-01-01");
+    assert!(left[3].starts_with("month-") && left[3] != "month-2000-01");
+}
+
+#[test]
+fn a_failed_copy_does_not_stop_the_work_and_is_told() {
+    let place = Place::new();
+    let store = place.create();
+    fs::write(backups_dir(&place), "не папка").unwrap();
+    let id = store.add(&task("Первая")).unwrap();
+    assert_eq!(get(&store, &id).title, "Первая");
+    let why = Store::backup_trouble(&place.root(), &place.project()).expect("о копии сказано");
+    assert!(why.contains("backups"), "{why}");
+    fs::remove_file(backups_dir(&place)).unwrap();
+    store.comment(&id, "ещё").unwrap();
+    assert_eq!(Store::backup_trouble(&place.root(), &place.project()), None);
+}
+
+#[test]
+fn restore_brings_the_copy_back_and_keeps_what_was() {
+    let place = Place::new();
+    let store = place.create();
+    store.add(&task("Первая")).unwrap();
+    let day = only(&place, "day-");
+    store.add(&task("Вторая")).unwrap();
+
+    let done = Store::restore(&place.root(), &place.project(), &day, "Анна").unwrap();
+    assert_eq!(done.tasks, 0);
+    // Открытое до восстановления соединение видит новое содержимое.
+    assert!(store.list().unwrap().is_empty());
+    let previous = done.previous.expect("прежняя сохранена");
+
+    Store::restore(&place.root(), &place.project(), &format!("{previous}.db"), "Анна").unwrap();
+    let back = place.open().unwrap().list().unwrap();
+    assert_eq!(back.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), ["Первая", "Вторая"]);
+    assert_eq!(place.open().unwrap().log(&back[0].id).unwrap().len(), 4);
+}
+
+#[test]
+fn restore_replaces_a_broken_or_lost_base_and_sets_the_old_one_aside() {
+    let place = Place::new();
+    let store = place.create();
+    store.add(&task("Первая")).unwrap();
+    store.add(&task("Вторая")).unwrap();
+    drop(store);
+    let day = only(&place, "day-");
+    fs::write(place.file(), "это не база").unwrap();
+
+    let done = Store::restore(&place.root(), &place.project(), &day, "Анна").unwrap();
+    let previous = done.previous.expect("повреждённая сохранена");
+    let kept = fs::read_to_string(backups_dir(&place).join(format!("{previous}.db"))).unwrap();
+    assert_eq!(kept, "это не база");
+    assert!(place.open().unwrap().list().unwrap().is_empty());
+
+    fs::remove_file(place.file()).unwrap();
+    let done = Store::restore(&place.root(), &place.project(), &day, "Анна").unwrap();
+    assert_eq!(done.previous, None);
+    place.open().unwrap().add(&task("После")).unwrap();
+}
+
+#[test]
+fn a_bad_or_unknown_copy_is_refused_and_the_base_stays() {
+    let place = Place::new();
+    let store = place.create();
+    store.add(&task("Первая")).unwrap();
+    fs::write(backups_dir(&place).join("torn.db"), "мусор").unwrap();
+    let restore = |name: &str| said(Store::restore(&place.root(), &place.project(), name, "Анна"));
+    assert!(restore("torn").contains("не прошла проверку"));
+    assert!(restore("нет-такой").contains("нет копии"));
+    assert!(restore("../../tasks").contains("нет копии"));
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert!(!copies(&place).iter().any(|n| n.starts_with("before-")));
+    let names = fs::read_dir(place.file().parent().unwrap()).unwrap();
+    assert!(names.map(|e| e.unwrap().file_name()).all(|n| !n.to_string_lossy().contains(".new-")));
+}
+
+#[test]
+fn a_copy_is_made_before_the_tables_change_version() {
+    let place = Place::new();
+    place.create().add(&task("Первая")).unwrap();
+    let step = ["ALTER TABLE issue ADD COLUMN files TEXT"];
+    Store::upgrade(&place.file(), &step).unwrap();
+    Store::upgrade(&place.file(), &step).unwrap();
+    let version = |file: &Path| -> i64 {
+        Connection::open(file).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+    };
+    let copy = backups_dir(&place).join(format!("{}.db", only(&place, "upgrade-")));
+    assert_eq!((version(&place.file()), version(&copy)), (2, 1));
+}
+
+#[test]
+fn an_export_is_read_back_without_losses() {
+    let place = Place::new();
+    let store = place.create();
+    let labels = ["api".to_owned(), "web".to_owned()];
+    let epic = store.add(&New { issue_type: "epic", labels: &labels, ..task("Эпик") }).unwrap();
+    let one = store.add(&New { id: Id::In(&epic), priority: 0, notes: "заметка", ..task("Раз") }).unwrap();
+    let two = store.add(&New { id: Id::In(&epic), design: "решение", ..task("Два") }).unwrap();
+    store.block(&two, &one).unwrap();
+    store.comment(&one, "первый\nс переносом").unwrap();
+    store.comment(&one, "второй").unwrap();
+    store.close(&one).unwrap();
+    let seen = |store: &Store| {
+        let all = store.list().unwrap();
+        let logs: Vec<_> = all.iter().map(|x| store.log(&x.id).unwrap()).collect();
+        (format!("{all:?}"), store.all_comments().unwrap(), logs)
+    };
+    let before = seen(&store);
+    let file = place.dir.path().join("out.jsonl");
+    assert_eq!(store.export(&file).unwrap(), 3);
+    assert_eq!(fs::read_to_string(&file).unwrap().lines().count(), 3);
+
+    let other = Place::new();
+    migrate::load(&other.root(), &other.project(), &file, false, false).unwrap();
+    assert_eq!(seen(&other.open().unwrap()), before);
+    // ID нового заведения начинаются так же.
+    assert!(other.open().unwrap().add(&task("Новая")).unwrap().starts_with("app-"));
+
+    // Заменить базу с изменениями — только с `force`, и прежняя остаётся копией.
+    let refused = said(migrate::load(&place.root(), &place.project(), &file, false, false));
+    assert!(refused.contains("--force"), "{refused}");
+    migrate::load(&place.root(), &place.project(), &file, true, false).unwrap();
+    assert_eq!(seen(&store), before);
+    only(&place, "before-");
+
+    fs::write(&file, "\n").unwrap();
+    assert!(said(migrate::load(&place.root(), &place.project(), &file, true, false)).contains("нет задач"));
 }

@@ -2,8 +2,8 @@
 //! хранилище при переносе и так же читаются обратно для сверки. Поле без своего столбца лежит в `extra`.
 
 use std::collections::HashMap;
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{BufWriter, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -11,11 +11,17 @@ use jiff::Timestamp;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value};
 
+use super::backup::set_aside;
 use super::{Store, beside, good_prefix, known, plain, tables};
 use crate::board::at;
 use crate::words;
 
 pub type Record = Map<String, Value>;
+
+/// Поле выгрузки с журналом изменений; у beads такого нет.
+pub const HISTORY: &str = "bdvr_log";
+/// Поле выгрузки с началом ID: по нему файл читается и в пустое место.
+pub const PREFIX: &str = "bdvr_prefix";
 
 impl Store {
     /// Есть ли у проекта хранилище с изменениями после заведения или переноса.
@@ -46,9 +52,15 @@ impl Store {
             fill(&mut db, prefix, records)?;
             check(&stored(&db)?)?;
             db.close().map_err(|(_, e)| e)?;
+            // Журнал WAL, переживший пропавший файл, испортил бы новый.
+            if !path.exists() {
+                set_aside(&path)?;
+            }
             match fs::hard_link(&new, &path) {
                 Ok(()) => Ok(()),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => Self::at(&path, "bdvr")?.replace(&new, force),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    Self::at(&path, "bdvr")?.replace(&new, force).map(drop)
+                }
                 Err(e) => Err(e).with_context(|| format!("не создать {}", path.display())),
             }
         })();
@@ -64,24 +76,52 @@ impl Store {
         check(&stored(&db)?)
     }
 
+    /// Все задачи в файл: по строке JSON на задачу, с комментариями, связями и журналом. Отдаёт их число.
+    pub fn export(&self, file: &Path) -> Result<usize> {
+        let records = self.read(|tx| {
+            let prefix: String = tx.query_row("SELECT value FROM setting WHERE key = 'prefix'", [], |r| r.get(0))?;
+            let mut all = stored(tx)?;
+            all.iter_mut().for_each(|x| drop(x.insert(PREFIX.into(), prefix.clone().into())));
+            Ok(all)
+        })?;
+        let new = beside(file)?;
+        let written = (|| {
+            let mut out = BufWriter::new(File::create_new(&new)?);
+            for record in &records {
+                writeln!(out, "{}", serde_json::to_string(record)?)?;
+            }
+            out.into_inner()?.sync_all()?;
+            Ok::<_, anyhow::Error>(fs::rename(&new, file)?)
+        })();
+        let _ = fs::remove_file(&new);
+        written.with_context(|| format!("не записать {}", file.display()))?;
+        Ok(records.len())
+    }
+
+    /// Начало ID задач.
+    pub fn id_prefix(&self) -> Result<String> {
+        self.read(|tx| Ok(tx.query_row("SELECT value FROM setting WHERE key = 'prefix'", [], |r| r.get(0))?))
+    }
+
     /// Не переименование поверх: у старого файла есть журнал WAL и, может быть, читатели. Одна транзакция
     /// меняет содержимое целиком, и чужая запись не проскочит между проверкой и заменой.
-    fn replace(&self, new: &Path, force: bool) -> Result<()> {
+    pub(super) fn replace(&self, new: &Path, force: bool) -> Result<String> {
         let new = new.to_str().context("путь хранилища — не UTF-8")?;
         let run = || {
             self.db.execute("ATTACH DATABASE ?1 AS new", [new])?;
             let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
             known(&self.path, &tx)?;
             ensure!(force || !logged(&tx)?, words::import_changed(&self.path));
+            let previous = self.keep_current()?;
             for table in ["comment", "link", "label", "log", "issue", "setting"] {
                 tx.execute(&format!("DELETE FROM main.{table}"), [])?;
             }
-            for table in ["setting", "issue", "label", "link", "comment"] {
+            for table in ["setting", "issue", "label", "link", "comment", "log"] {
                 tx.execute(&format!("INSERT INTO main.{table} SELECT * FROM new.{table}"), [])?;
             }
             tx.commit()?;
             self.db.execute("DETACH DATABASE new", [])?;
-            Ok(())
+            Ok(previous)
         };
         run().map_err(|e| plain(&self.path, e))
     }
@@ -118,7 +158,8 @@ fn insert(tx: &Transaction, id: &str, mut x: Record) -> Result<()> {
     };
     let created = time(&mut x, "created_at")?.context("поле created_at: пусто")?;
     let closed = time(&mut x, "closed_at")?;
-    let [labels, dependencies, comments] = ["labels", "dependencies", "comments"].map(|field| list(&mut x, field));
+    let [labels, dependencies, comments, history] =
+        ["labels", "dependencies", "comments", HISTORY].map(|field| list(&mut x, field));
     let extra = Value::Object(x).to_string();
     let row =
         params![id, title, description, design, acceptance, notes, status, priority, kind, created, closed, extra];
@@ -149,6 +190,15 @@ fn insert(tx: &Transaction, id: &str, mut x: Record) -> Result<()> {
         let at = time(&mut comment, "created_at")?.context("поле comments: нет времени")?;
         let row = params![id, at, who, said, Value::Object(comment).to_string()];
         tx.execute("INSERT INTO comment (issue, at, who, text, extra) VALUES (?1, ?2, ?3, ?4, ?5)", row)?;
+    }
+    for change in history? {
+        let Value::Object(mut change) = change else { bail!("поле {HISTORY}: не объект") };
+        let at = time(&mut change, "at")?.with_context(|| format!("поле {HISTORY}: нет времени"))?;
+        let who = text(&mut change, "who")?;
+        let field = text(&mut change, "field")?;
+        let [was, now] = ["was", "now"].map(|key| change.remove(key).and_then(|v| v.as_str().map(str::to_owned)));
+        let row = params![id, at, who, field, was, now];
+        tx.execute("INSERT INTO log (issue, at, who, field, was, now) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", row)?;
     }
     Ok(())
 }
@@ -232,6 +282,20 @@ fn stored(db: &Connection) -> Result<Vec<Record>> {
         x.insert("author".into(), r.get::<_, String>(2)?.into());
         x.insert("text".into(), r.get::<_, String>(3)?.into());
         add(r.get(0)?, "comments", x.into());
+    }
+    let mut log = db.prepare("SELECT issue, at, who, field, was, now FROM log ORDER BY n")?;
+    let mut rows = log.query([])?;
+    while let Some(r) = rows.next()? {
+        let mut x = Record::new();
+        x.insert("at".into(), at(r, 1)?.to_string().into());
+        x.insert("who".into(), r.get::<_, String>(2)?.into());
+        x.insert("field".into(), r.get::<_, String>(3)?.into());
+        for (n, key) in [(4, "was"), (5, "now")] {
+            if let Some(text) = r.get::<_, Option<String>>(n)? {
+                x.insert(key.into(), text.into());
+            }
+        }
+        add(r.get(0)?, HISTORY, x.into());
     }
     Ok(all)
 }

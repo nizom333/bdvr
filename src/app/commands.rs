@@ -17,10 +17,11 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::collections::BTreeMap;
 
 use bdvr::accept::Prints;
+use bdvr::arch;
 use bdvr::bench::{self, Bench};
 use bdvr::board::{Board, Delay, Demand, Run, Sum};
 use bdvr::bug;
-use bdvr::claude::{self, Claude};
+use bdvr::claude::{self, Claude, Question, Reply};
 use bdvr::clean::Clean;
 use bdvr::config;
 use bdvr::digest;
@@ -1443,18 +1444,69 @@ pub(crate) fn tidy_dry_run(project: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
-    let board = Board::open(root, &project)?;
-    let account = claude::account_from_env(home);
-    let claude = Claude {
-        account,
+/// `Claude` для короткого вопроса вне очереди.
+fn asker(home: &Path, project: PathBuf) -> Claude {
+    Claude {
+        account: claude::account_from_env(home),
         home: home.to_path_buf(),
         project,
         in_place: false,
         marks: None,
         session: Default::default(),
         away: Vec::new(),
+    }
+}
+
+pub(crate) fn arch_every(root: &Path, project: &Path, n: u32) -> Result<()> {
+    arch::every(&Board::open(root, project)?, n)?;
+    println!("{}", words::arch_every(n));
+
+    Ok(())
+}
+
+pub(crate) fn arch(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
+    let board = Board::open(root, &project)?;
+    let claude = asker(home, project);
+    let issues = bd::list(&claude.project)?;
+    println!("{}", words::arch_cost());
+    let mark = format!("{:x}", Timestamp::now().as_nanosecond());
+    let Reply { answer, spend, .. } = claude.ask(&Question {
+        prompt: arch::prompt(&issues, &mark),
+        schema: arch::SCHEMA,
+        model: arch::MODEL,
+        effort: arch::EFFORT,
+        stranger: Some((&claude.project, arch::BUDGET)),
+    })?;
+    board.reviewed("архитектура", spend, Timestamp::now())?;
+    println!("архитектура: {}", words::amount(&spend));
+    let items = arch::choose(answer.map_err(|e| anyhow!("{e}"))?, &issues)?;
+    arch::keep(&board, &items)?;
+    for (i, item) in items.iter().enumerate() {
+        println!("{}", plain(&words::arch_item(i + 1, item)).trim_end());
+    }
+    println!("{}", if items.is_empty() { words::ARCH_NONE } else { words::ARCH_HOW });
+
+    Ok(())
+}
+
+pub(crate) fn arch_take(root: &Path, project: &Path, number: usize) -> Result<()> {
+    let items = arch::kept(&Board::open(root, project)?)?;
+    let Some(item) = number.checked_sub(1).and_then(|i| items.get(i)) else {
+        bail!("пункта {number} нет: пунктов {}. Новая проверка: bdvr arch", items.len());
     };
+    if let Some(id) = item.taken(&bd::list(project)?) {
+        bail!("пункт {number} уже стал эпиком {id}");
+    }
+    let id = bd::spec(project, &item.title, None, &[format!("--description={}", item.description())])?;
+    bd::defer(project, &id).with_context(|| format!("эпик {id} заведён, но не отложен"))?;
+    println!("{}", words::arch_taken(&id));
+
+    Ok(())
+}
+
+pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
+    let board = Board::open(root, &project)?;
+    let claude = asker(home, project);
     tidy_up(&board, &claude, &|text| println!("{}", plain(text)))?;
 
     Ok(())

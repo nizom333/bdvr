@@ -8,6 +8,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
+use crate::arch::Item;
 use crate::bench::{Bound, Range, Round, Score};
 use crate::board::{Delay, Reason as Delayed, Sum, Total};
 use crate::bug;
@@ -2283,6 +2284,57 @@ pub fn tidy_every(n: u32) -> String {
         0 => "сама уборка больше не запускается".into(),
         1 => "уборка будет запускаться после каждой влитой спецификации".into(),
         n => format!("уборка будет запускаться после каждых {n} влитых спецификаций"),
+    }
+}
+
+/// Что будет запущено: называется до запуска.
+pub fn arch_cost() -> String {
+    format!(
+        "проверка архитектуры: одна сессия {}, только читает; потолок — ${} по прайсу API",
+        crate::arch::MODEL,
+        crate::arch::BUDGET
+    )
+}
+
+pub const ARCH_NONE: &str = "проверка архитектуры ничего не предложила";
+pub const ARCH_HOW: &str = "Взять пункт в спецификацию: bdvr arch --take <номер>. Пока не взят, в beads он не записан";
+pub const ARCH_DUE: &str =
+    "пора проверить архитектуру: bdvr arch (платная сессия; цена без запуска: bdvr arch --dry-run)";
+
+/// Пункт проверки, как его читает человек.
+pub fn arch_item(number: usize, item: &Item) -> String {
+    format!(
+        "{number}. {}\n   мешает: {}\n   где: {}\n   станет лучше: {}",
+        item.title,
+        item.hurts,
+        item.places.join(", "),
+        item.gain
+    )
+}
+
+/// Описание эпика из пункта проверки.
+pub fn arch_epic(item: &Item) -> String {
+    let places: Vec<String> = item.places.iter().map(|p| format!("- `{p}`")).collect();
+    format!(
+        "Пункт проверки архитектуры. Браться ли за него, решает человек: пока эпик отложен.\n\n\
+         ## Что мешает\n\n{}\n\n## Где в коде\n\n{}\n\n## Что станет лучше\n\n{}\n",
+        item.hurts,
+        places.join("\n"),
+        item.gain
+    )
+}
+
+/// Ответ на `bdvr arch --take`.
+pub fn arch_taken(id: &str) -> String {
+    format!("заведён отложенный эпик {id}. Дальше: bd undefer {id}, затем /bdvr-tickets {id} разложит его на задачи")
+}
+
+/// Ответ на `bdvr arch --every`.
+pub fn arch_every(n: u32) -> String {
+    match n {
+        0 => "проверку архитектуры очередь больше не предлагает".into(),
+        1 => "очередь будет предлагать проверку архитектуры после каждой влитой спецификации".into(),
+        n => format!("очередь будет предлагать проверку архитектуры после каждых {n} влитых спецификаций"),
     }
 }
 

@@ -22,6 +22,7 @@ use crate::app::{
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
+use bdvr::arch;
 use bdvr::board::{Board, Delay, Demand, Flaky, Sum, Total};
 use bdvr::brief;
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
@@ -1165,6 +1166,7 @@ impl Real {
                     self.close_epic(&spec.id)?;
                 }
                 let tidied = ending.spec.is_some() && tidy::due(&self.board)?;
+                let arch = ending.spec.is_some() && arch::due(&self.board)?;
                 if ending.work.base.is_none() {
                     self.say(None, &format!("готовое — в ветке {}", ending.work.into));
                 }
@@ -1188,6 +1190,10 @@ impl Real {
                     if let Err(e) = run {
                         self.say(None, &format!("уборка не вышла: {e:#}"));
                     }
+                }
+                // Только строка: проверка платная, запускает её человек.
+                if arch {
+                    self.say(None, words::ARCH_DUE);
                 }
                 return Ok(End::Done);
             }

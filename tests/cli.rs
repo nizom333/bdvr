@@ -1949,6 +1949,23 @@ fn tidy_makes_put_off_tasks_and_runs_after_a_spec_only_when_turned_on() {
 }
 
 #[test]
+fn a_merged_spec_only_reminds_about_the_architecture_check_when_turned_on() {
+    let s = Stand::new("arch-due");
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-5","status":"open","title":"Эпик","issue_type":"epic"},
+{"id":"shop-6","status":"open","title":"Схема","labels":["complexity:simple"],"parent":"shop-5"}]"#,
+    );
+    assert!(text(&s.run(&["arch", "--every", "1"])).contains("после каждой влитой спецификации"));
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    let said = text(&out);
+    assert!(out.status.success() && said.contains("пора проверить архитектуру: bdvr arch"), "{said}");
+    assert!(!s.root.join("arched").exists(), "сама очередь проверку не запускает");
+}
+
+#[test]
 fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     let s = Stand::new("bench");
     s.file(

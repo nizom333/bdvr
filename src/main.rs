@@ -261,6 +261,20 @@ enum Command {
         #[arg(long, value_name = "N", conflicts_with = "dry_run")]
         every: Option<u32>,
     },
+    /// Проверить архитектуру: до пяти пунктов о границах частей, взятый пункт становится эпиком
+    ///
+    /// Одна платная сессия только читает код, потолок — $3. В beads без --take ничего не пишется.
+    Arch {
+        /// Только назвать модель и потолок цены: без сессии
+        #[arg(long)]
+        dry_run: bool,
+        /// Предлагать проверку после каждых N влитых спецификаций; 0 — выключить (так и по умолчанию)
+        #[arg(long, value_name = "N", conflicts_with = "dry_run")]
+        every: Option<u32>,
+        /// Завести отложенный эпик из пункта с этим номером
+        #[arg(long, value_name = "НОМЕР", conflicts_with_all = ["dry_run", "every"])]
+        take: Option<usize>,
+    },
     /// Убрать из develop одну влитую задачу: один коммит, остальные задачи остаются
     ///
     /// Перед этим на результате проходит .bdv/check. Задача открывается снова с меткой ready-for-human.
@@ -592,6 +606,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Tidy { every: Some(n), .. } => commands::tidy_every(&root, &project, n)?,
         Command::Tidy { dry_run: true, .. } => commands::tidy_dry_run(&project)?,
         Command::Tidy { .. } => commands::tidy(&root, &home, project)?,
+        Command::Arch { every: Some(n), .. } => commands::arch_every(&root, &project, n)?,
+        Command::Arch { take: Some(n), .. } => commands::arch_take(&root, &project, n)?,
+        Command::Arch { dry_run: true, .. } => println!("{}", words::arch_cost()),
+        Command::Arch { .. } => commands::arch(&root, &home, project)?,
         Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), yes)?,
         Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, &base),
         Command::Drop { issue } => commands::drop_one(&root, &project, &issue)?,

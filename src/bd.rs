@@ -15,8 +15,8 @@ use crate::split;
 
 /// Метки комментариев: решение сессии, её вопрос и ответ на него.
 const DECISION: &str = "DECISION:";
-const QUESTION: &str = "QUESTION:";
-const ANSWER: &str = "ANSWER:";
+pub(crate) const QUESTION: &str = "QUESTION:";
+pub(crate) const ANSWER: &str = "ANSWER:";
 
 /// Все задачи проекта, закрытые тоже. Без `--flat` bd не слушает `--json`.
 pub fn list(project: &Path) -> Result<Vec<Issue>> {
@@ -40,7 +40,7 @@ pub fn comments(project: &Path, issue: &str) -> Result<Vec<String>> {
     Ok(all.into_iter().flatten().map(|c| c.text).collect())
 }
 
-fn unanswered<'a>(texts: impl Iterator<Item = &'a str>) -> Option<String> {
+pub(crate) fn unanswered<'a>(texts: impl Iterator<Item = &'a str>) -> Option<String> {
     texts.fold(None, |open, text| match text.trim() {
         t if t.starts_with(QUESTION) => Some(t[QUESTION.len()..].trim().to_owned()),
         t if t.starts_with(ANSWER) => None,
@@ -133,6 +133,17 @@ fn create(project: &Path, title: &str, text: &str, kind: &str, extra: &[String])
 const SPEC_OWN: [&str; 9] =
     ["--id", "--parent", "--type", "-t", "--title", "--json", "--silent", "--dry-run", "--graph"];
 
+/// Годится ли слово в ID спеки.
+pub(crate) fn good_name(name: &str) -> Result<()> {
+    let good = name.len() <= 24
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    ensure!(good, "слово «{name}» не годится: строчные латинские буквы, цифры и дефис, до 24 знаков");
+    Ok(())
+}
+
 /// Заводит спеку — эпик верхнего уровня — и возвращает её ID: `<префикс>-<name>`, а без
 /// `name` — какой даст bd. Не `bd create --id`: занятый ID он молча перезаписывает, и чужая
 /// задача пропадает. Поэтому эпик заводится с обычным ID, а `bd rename` на занятый откажет.
@@ -143,12 +154,7 @@ pub fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -
     }
     let to = match name {
         Some(name) => {
-            let good = name.len() <= 24
-                && name.starts_with(|c: char| c.is_ascii_lowercase())
-                && !name.ends_with('-')
-                && !name.contains("--")
-                && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-            ensure!(good, "слово «{name}» не годится: строчные латинские буквы, цифры и дефис, до 24 знаков");
+            good_name(name)?;
             let prefix = bd(project, &["config", "get", "issue_prefix"])?;
             let prefix = prefix.trim();
             ensure!(!prefix.is_empty(), "у проекта нет issue_prefix: bd config set issue_prefix <имя>");

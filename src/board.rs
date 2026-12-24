@@ -790,7 +790,7 @@ impl Board {
 
 /// WAL: экран читает, пока очередь пишет. Режим хранит сам файл, поэтому включается он один раз, а
 /// занятую базу его смена не ждёт, а отказывает — ждём сами.
-fn use_wal(db: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn use_wal(db: &Connection) -> rusqlite::Result<()> {
     let mut tries = 0;
     loop {
         let done = db
@@ -806,7 +806,7 @@ fn use_wal(db: &Connection) -> rusqlite::Result<()> {
     }
 }
 
-fn at(row: &rusqlite::Row, column: usize) -> rusqlite::Result<Timestamp> {
+pub(crate) fn at(row: &rusqlite::Row, column: usize) -> rusqlite::Result<Timestamp> {
     Timestamp::from_millisecond(row.get(column)?)
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Integer, Box::new(e)))
 }

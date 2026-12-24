@@ -63,6 +63,7 @@ pub mod shelf;
 pub mod spans;
 pub mod split;
 pub mod stop;
+pub mod store;
 pub mod study;
 pub mod summary;
 pub mod tab;

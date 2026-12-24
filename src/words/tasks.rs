@@ -975,3 +975,36 @@ pub fn typical(like: &Typical) -> String {
 fn seconds(secs: u64) -> String {
     super::lasted(SignedDuration::from_secs(i64::try_from(secs).unwrap_or(i64::MAX)))
 }
+
+pub fn no_store(project: &Path) -> String {
+    format!("{}: своё хранилище задач ещё не заведено", project.display())
+}
+
+pub fn store_lost(path: &Path) -> String {
+    format!("хранилище задач заведено, но файла нет: {}. Верните его из копии", path.display())
+}
+
+pub fn store_exists(path: &Path) -> String {
+    format!("хранилище задач уже есть: {}", path.display())
+}
+
+pub fn store_version(found: i64, own: i64) -> String {
+    format!("хранилище задач версии {found}, а эта программа знает {own}: обновите bdvr. Файл не тронут")
+}
+
+pub fn store_broken(path: &Path, why: &str) -> String {
+    format!("файл задач повреждён: {} ({why}). Ничего не записано, верните его из копии", path.display())
+}
+
+pub fn store_busy(path: &Path) -> String {
+    format!("хранилище задач занято другой программой дольше минуты: {}. Ничего не записано, повторите", path.display())
+}
+
+pub fn store_open_inside(issue: &str, inside: &[String]) -> String {
+    format!("{issue} не закрыть, внутри есть незакрытые: {}", inside.join(", "))
+}
+
+/// `circle`: каждая задача ждёт следующую, последняя — снова первая.
+pub fn store_circle(circle: &[String]) -> String {
+    format!("связь замкнула бы круг, и ни одну из этих задач нельзя было бы закончить: {}", circle.join(" → "))
+}

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 use bdvr::board::Board;
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
+use bdvr::words;
 use jiff::Timestamp;
 use rusqlite::Connection;
 
@@ -1103,6 +1104,23 @@ alpha — идёт · в работе 1, сделано 0
     assert!(states[1].1["path"].is_null() && states[1].1["command"].is_null(), "{said}");
     assert_eq!((states[2].1["working"].as_u64(), states[3].1["name"].as_str()), (Some(1), Some("broken-1")));
     assert!(!root.join("broken-1/lock").exists() && !root.join("broken-1/board.db-wal").exists());
+}
+
+#[test]
+fn status_all_keeps_the_counts_after_a_long_reason() {
+    let p = words::Project {
+        name: "shop".into(),
+        path: None,
+        state: words::Standing::Stands,
+        why: Some("замечание ".repeat(40)),
+        working: 0,
+        done: 12,
+        waiting: Vec::new(),
+        command: None,
+        error: None,
+    };
+    let said = words::project(&p);
+    assert!(said.starts_with("shop — стоит: замечание ") && said.ends_with("… · в работе 0, сделано 12"), "{said}");
 }
 
 #[test]

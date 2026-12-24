@@ -80,6 +80,8 @@ pub struct Stuck {
     pub why: Why,
     /// Не входит в запуск: мало её двинуть, надо ещё добавить.
     pub outside: bool,
+    /// Эпик или задача запуска ждут её сами: перенесённая внутрь, она ждала бы саму себя.
+    pub awaited: bool,
     /// Прямо или через другие задачи, в порядке выполнения.
     pub waiting: Vec<String>,
 }
@@ -296,6 +298,10 @@ impl Forest {
     pub fn stuck(&self, target: &Target, handed: &dyn Fn(&str) -> bool) -> Vec<Stuck> {
         let (Some(set), Some(members)) = (self.set(target), self.members(target)) else { return Vec::new() };
         let members: HashSet<usize> = members.into_iter().collect();
+        let awaited = match target {
+            Target::Epic(id) => self.behind(id),
+            _ => HashSet::new(),
+        };
         let mut found: HashMap<&str, Stuck> = HashMap::new();
         for row in set.0.iter().filter(|r| !r.closed) {
             let mut seen = HashSet::from([row.id.as_str()]);
@@ -304,17 +310,21 @@ impl Forest {
                 if !seen.insert(b) {
                     continue;
                 }
-                let outside = self.index.get(b).is_some_and(|&i| self.is_work(i) && !members.contains(&i));
-                let why = self.why_stuck(b, outside, handed);
-                let container = self.index.get(b).is_some_and(|&i| !self.is_work(i));
-                // Эпик и задачу с подзадачами очередь не берёт: они закроются тем, что внутри.
+                let i = self.index.get(b);
+                let member = i.is_some_and(|i| members.contains(i));
+                let outside = !member && i.is_some_and(|&i| self.is_work(i));
+                // Эпик и задачу с подзадачами вне запуска очередь не берёт: они закроются тем, что
+                // внутри. Входящие в запуск она берёт сама.
+                let container = !member && i.is_some_and(|&i| !self.is_work(i));
+                let why = self.why_stuck(b, outside, container, handed);
                 if container && why.is_none() {
                     next.extend(self.open_in(b).into_iter().filter(|id| self.is_task(id)));
                 } else if why.is_some() || !handed(b) {
                     next.extend(self.waits_for(b));
                 }
                 if let Some(why) = why {
-                    let new = || Stuck { id: b.to_owned(), why, outside, waiting: Vec::new() };
+                    let awaited = awaited.contains(b);
+                    let new = || Stuck { id: b.to_owned(), why, outside, awaited, waiting: Vec::new() };
                     found.entry(b).or_insert_with(new).waiting.push(row.id.clone());
                 }
             }
@@ -324,13 +334,26 @@ impl Forest {
         out
     }
 
-    fn why_stuck(&self, id: &str, outside: bool, handed: &dyn Fn(&str) -> bool) -> Option<Why> {
+    /// Всё, чего ждёт `id`: прямо, через другие задачи и через то, что лежит внутри ждомого.
+    fn behind<'a>(&'a self, id: &'a str) -> HashSet<&'a str> {
+        let mut seen = HashSet::new();
+        let mut next = self.waits_for(id);
+        while let Some(b) = next.pop() {
+            if seen.insert(b) {
+                next.extend(self.waits_for(b));
+                next.extend(self.open_in(b));
+            }
+        }
+        seen
+    }
+
+    fn why_stuck(&self, id: &str, outside: bool, container: bool, handed: &dyn Fn(&str) -> bool) -> Option<Why> {
         let Some(&i) = self.index.get(id) else { return Some(Why::Missing) };
         let x = &self.issues[i];
         if x.held() || self.deferred(i) {
             return self.hold(id).map(Why::Held);
         }
-        if !self.is_work(i) {
+        if container {
             let empty = !self.open_in(id).into_iter().any(|id| self.is_task(id));
             return empty.then_some(Why::Held(Hold::Container));
         }

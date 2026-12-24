@@ -206,9 +206,89 @@ fn stuck_is_found_through_parents_and_containers() {
 #[test]
 fn a_long_list_of_waiting_tasks_is_cut_and_counted() {
     let waiting = (1..=8).map(|n| format!("t-{n}")).collect();
-    let s = Stuck { id: "t-0".into(), why: Why::Held(Hold::Human), outside: true, waiting };
+    let s = Stuck { id: "t-0".into(), why: Why::Held(Hold::Human), outside: true, awaited: false, waiting };
     assert_eq!(
         bdvr::words::run_stuck(&s, &Target::Group("rel".into()), &[]),
         "t-0 застряла: её делает человек; ждут: t-1, t-2, t-3, t-4, t-5 и ещё 3. Двинуть: сделайте сами и bd close t-0"
     );
+}
+
+#[test]
+fn a_blocker_the_target_waits_for_is_never_offered_to_be_moved_inside_it() {
+    let said = |v: Value, epic: &str| -> Vec<String> {
+        let target = Target::Epic(epic.into());
+        let found = forest(v).stuck(&target, &|_| false);
+        found.iter().map(|s| bdvr::words::run_stuck(s, &target, &[])).collect()
+    };
+    // Эпик ждёт сам, через чужую задачу и через чужой эпик.
+    let lines = said(
+        json!([
+            issue("e", "open", 1, json!({"issue_type": "epic", "dependencies": blocks("e", &["other", "x"])})),
+            issue("e.1", "open", 2, json!({"parent": "e"})),
+            issue("other", "open", 3, json!({"dependencies": blocks("other", &["far"])})),
+            issue("far", "deferred", 4, json!({})),
+            issue("x", "open", 5, json!({"issue_type": "epic"})),
+            issue("x.1", "open", 6, json!({"parent": "x"})),
+        ]),
+        "e",
+    );
+    assert_eq!(
+        lines,
+        [
+            "far застряла: отложена, не входит в запуск; ждут: e.1. Двинуть: bd undefer far, затем сделайте отдельно, не перенося в e (e ждёт эту задачу): bdvr run far",
+            "other застряла: не входит в запуск; ждут: e.1. Двинуть: сделайте отдельно, не перенося в e (e ждёт эту задачу): bdvr run other",
+            "x.1 застряла: не входит в запуск; ждут: e.1. Двинуть: сделайте отдельно, не перенося в e (e ждёт эту задачу): bdvr run x.1",
+        ]
+    );
+    // Одна задача вместо эпика: с подзадачей она выпала бы из своего же запуска.
+    let lines = said(
+        json!([
+            issue("shop-12", "open", 1, json!({"dependencies": blocks("shop-12", &["shop-7"])})),
+            issue("shop-7", "open", 2, json!({})),
+        ]),
+        "shop-12",
+    );
+    assert_eq!(
+        lines,
+        [
+            "shop-7 застряла: не входит в запуск; ждут: shop-12. Двинуть: сделайте отдельно, не перенося в shop-12 (shop-12 ждёт эту задачу): bdvr run shop-7"
+        ]
+    );
+    // Блокер, которого ждёт только задача внутри, переносить можно.
+    let lines = said(
+        json!([
+            issue("e", "open", 1, json!({"issue_type": "epic"})),
+            issue("e.1", "open", 2, json!({"parent": "e", "dependencies": blocks("e.1", &["other"])})),
+            issue("other", "open", 3, json!({})),
+        ]),
+        "e",
+    );
+    assert_eq!(lines, ["other застряла: не входит в запуск; ждут: e.1. Двинуть: bd update other --parent e"]);
+}
+
+#[test]
+fn a_task_with_subtasks_the_queue_takes_itself_is_judged_as_a_task() {
+    let tasks = |status: &str, child: &str, labels: Value| {
+        forest(json!([
+            issue("e", "open", 1, json!({"issue_type": "epic"})),
+            issue("e.1", status, 2, json!({"parent": "e", "labels": labels})),
+            issue("e.1.1", child, 3, json!({"parent": "e.1"})),
+            issue(
+                "e.2",
+                "open",
+                4,
+                json!({"parent": "e", "labels": ["group:g"], "dependencies": blocks("e.2", &["e.1"])})
+            ),
+        ]))
+    };
+    for target in [Target::Epic("e".into()), Target::Group("g".into())] {
+        let found = |status, child, more: &str| {
+            let labels = json!(["group:g", more]);
+            stuck(&tasks(status, child, labels), &target, &[])
+        };
+        assert_eq!(found("open", "open", ""), [""; 0], "{target:?}");
+        assert_eq!(found("open", "closed", ""), [""; 0], "{target:?}");
+        assert_eq!(found("open", "closed", "ready-for-human"), ["e.1 Held(Human) <- e.2"], "{target:?}");
+        assert_eq!(found("in_progress", "open", ""), ["e.1 Held(Working) <- e.2"], "{target:?}");
+    }
 }

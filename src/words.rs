@@ -695,6 +695,10 @@ pub fn run_stuck(s: &Stuck, target: &Target, again: &[String]) -> String {
         let add = match target {
             Target::Group(_) if !again.is_empty() => Some(format!("bdvr run {} {id}", again.join(" "))),
             Target::Group(name) => Some(format!("bdvr group add {name} {id}")),
+            // `--parent` запер бы очередь: задача оказалась бы внутри того, что ждёт её саму.
+            Target::Epic(epic) if s.awaited => {
+                Some(format!("сделайте отдельно, не перенося в {epic} ({epic} ждёт эту задачу): bdvr run {id}"))
+            }
             Target::Epic(epic) => Some(format!("bd update {id} --parent {epic}")),
             Target::Project => None,
         };
@@ -1371,7 +1375,9 @@ pub fn project(p: &Project) -> String {
             return line(&format!("{name} — доска не читается: {}", p.error.as_deref().unwrap_or_default()));
         }
     };
-    let mut out = line(&format!("{name} — {state} · в работе {}, сделано {}", p.working, p.done));
+    // Режется только причина: числа нужны по каждому проекту.
+    let mut out = line(&format!("{name} — {state}"));
+    out.push_str(&format!(" · в работе {}, сделано {}", p.working, p.done));
     if let Some(command) = &p.command {
         out.push_str(&format!("\n  дальше: {command}"));
     }

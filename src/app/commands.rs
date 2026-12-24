@@ -158,7 +158,7 @@ fn measure(home: &Path, root: &Path, project: &Path) -> Result<()> {
             measured.changed.insert(key.to_owned(), (value, tokens));
         }
     }
-    Board::open(root, project)?.put(MEASURED, &measured)
+    Board::open(root, &work::main_folder(project))?.put(MEASURED, &measured)
 }
 
 /// Строка о цене ключа `session.*` на старте сессии.
@@ -223,7 +223,7 @@ pub(crate) fn config_cmd(
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     // Без доски замера не было, а заводить её ради показа незачем.
     let measured: Measured = match Board::place(root, project).exists() {
-        true => Board::open(root, project)?.note(MEASURED)?.unwrap_or_default(),
+        true => Board::open(root, &work::main_folder(project))?.note(MEASURED)?.unwrap_or_default(),
         false => Measured::default(),
     };
     let line = |entry: &settings::Entry| {

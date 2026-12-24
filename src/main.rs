@@ -767,11 +767,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let root = home.join(".config/bdvr");
     // Только командам, которым нужны задачи: за дверью — вызов git и чтение доски.
     let tasks = || Door::of(&home, &project);
+    // Доска очереди названа по папке, а BEADS_DIR сессий лежит в ней: из рабочей копии это пустые двойники.
+    let main = work::main_folder(&project);
+    // Ветку для слияния берут из этой папки, поэтому очередь не уводят в основную молча, а отказывают.
+    let here_only = |command: &str| {
+        ensure!(main == project, words::run_from_copy(&words::at_project(command, &main)));
+        anyhow::Ok(())
+    };
     // Подсказки и тексты сессиям называют команды того хранилища, что выбрано в проекте.
     bdvr::tasks::speak(tasks().map(|door| door.kind()).unwrap_or_default());
     match cli.command.unwrap_or(Command::Ui) {
         Command::Config { key, op } => commands::config_cmd(&home, &root, &project, key.as_deref(), op)?,
-        Command::Ui => ui::run(&project, &home, &root)?,
+        Command::Ui => ui::run(&main, &home, &root)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => {
             let main = work::main_tree(&project);
@@ -784,52 +791,53 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let ask = commands::BugAsk { text, log, shot, dry_run, new, to, urgent };
             return commands::bug(&root, &project, &tasks()?.at(&work::main_tree(&project)), &ask);
         }
-        Command::List { deferred } => commands::list(&root, &home, &project, &tasks()?, deferred)?,
+        Command::List { deferred } => commands::list(&root, &home, &main, &tasks()?, deferred)?,
         Command::Task(op) => commands::task_cmd(&home, &root, &project, *op)?,
-        Command::Next(target) => commands::next(&root, &project, &tasks()?, target)?,
+        Command::Next(target) => commands::next(&root, &main, &tasks()?, target)?,
         Command::Check { target, json } => {
             return Ok(commands::check(&root, &project, tasks(), &target, json));
         }
         Command::Run { issues, target, how, budget, dry_run, detach } => {
+            here_only("bdvr run")?;
             return queue::start(&root, &home, &project, issues, target, *how, budget, dry_run, detach);
         }
         Command::Resume { parallel, budget, no_review, detach, stay } => {
+            here_only("bdvr resume")?;
             return queue::resume(&root, &home, &project, parallel, budget, no_review, detach, stay);
         }
-        Command::Pause => queue::pause(&root, &project)?,
-        Command::Answer { issue, text } => queue::answer(&root, &project, &tasks()?, &issue, text)?,
-        Command::Retry { issue, checks } => queue::retry(&root, &project, &tasks()?, &issue, checks)?,
-        Command::Wait { timeout } => return queue::wait(&Board::open(&root, &project)?, timeout),
+        Command::Pause => queue::pause(&root, &main)?,
+        Command::Answer { issue, text } => queue::answer(&root, &main, &tasks()?, &issue, text)?,
+        Command::Retry { issue, checks } => queue::retry(&root, &main, &tasks()?, &issue, checks)?,
+        Command::Wait { timeout } => return queue::wait(&Board::open(&root, &main)?, timeout),
         Command::Status { json, all: true, .. } => commands::status_all(&root, json)?,
-        Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &project, &tasks()?, json)?,
-        Command::Status { json, .. } => commands::status(&root, &home, project, json)?,
-        Command::Log { issue } => commands::log(&root, &project, &tasks()?, issue)?,
-        Command::Flaky { clear } => commands::flaky(&root, &project, clear)?,
+        Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &main, &tasks()?, json)?,
+        Command::Status { json, .. } => commands::status(&root, &home, main, json)?,
+        Command::Log { issue } => commands::log(&root, &main, &tasks()?, issue)?,
+        Command::Flaky { clear } => commands::flaky(&root, &main, clear)?,
         Command::Spend { issue, since, json } => {
-            return commands::spend(&root, &home, project.clone(), &tasks()?, issue, since, json);
+            return commands::spend(&root, &home, main.clone(), &tasks()?, issue, since, json);
         }
-        Command::Digest { since, json } => commands::digest(&root, &project, since, json)?,
+        Command::Digest { since, json } => commands::digest(&root, &main, since, json)?,
         Command::Report { issue } => {
-            // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
-            return commands::hand_in(&root, &work::main_folder(&project), &tasks()?, &issue);
+            return commands::hand_in(&root, &main, &tasks()?, &issue);
         }
         Command::Bench { set, add, model, effort, runs, cap, agree } => {
-            return commands::bench(&root, &home, &project, &tasks()?, set, add, model, effort, runs, cap, agree);
+            return commands::bench(&root, &home, &main, &tasks()?, set, add, model, effort, runs, cap, agree);
         }
-        Command::Tidy { every: Some(n), .. } => commands::tidy_every(&root, &project, n)?,
-        Command::Tidy { dry_run: true, .. } => commands::tidy_dry_run(&project, &tasks()?)?,
-        Command::Tidy { .. } => commands::tidy(&root, &home, project.clone(), &tasks()?)?,
-        Command::Arch { every: Some(n), .. } => commands::arch_every(&root, &project, n)?,
-        Command::Arch { take: Some(n), .. } => commands::arch_take(&root, &project, &tasks()?, n)?,
+        Command::Tidy { every: Some(n), .. } => commands::tidy_every(&root, &main, n)?,
+        Command::Tidy { dry_run: true, .. } => commands::tidy_dry_run(&main, &tasks()?)?,
+        Command::Tidy { .. } => commands::tidy(&root, &home, main.clone(), &tasks()?)?,
+        Command::Arch { every: Some(n), .. } => commands::arch_every(&root, &main, n)?,
+        Command::Arch { take: Some(n), .. } => commands::arch_take(&root, &main, &tasks()?, n)?,
         Command::Arch { dry_run: true, .. } => println!("{}", words::arch_cost()),
-        Command::Arch { .. } => commands::arch(&root, &home, project.clone(), &tasks()?)?,
-        Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), &tasks()?, yes)?,
-        Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &tasks()?, &issue, &base),
-        Command::Drop { issue } => commands::drop_one(&root, &project, &tasks()?, &issue)?,
+        Command::Arch { .. } => commands::arch(&root, &home, main.clone(), &tasks()?)?,
+        Command::Clean { yes } => commands::clean(&root, &home, &main, &tasks()?, yes)?,
+        Command::Revert { issue, base } => return commands::undo(&root, &home, &main, &tasks()?, &issue, &base),
+        Command::Drop { issue } => commands::drop_one(&root, &main, &tasks()?, &issue)?,
         Command::Group { json, op } => commands::group_cmd(&tasks()?, json, op)?,
         Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &tasks()?, &issue, dry_run)?,
         Command::Merge { issues, dry_run } => commands::merge(&root, &home, &project, &tasks()?, &issues, dry_run)?,
-        Command::Stop => return queue::stop(&root, &project),
+        Command::Stop => return queue::stop(&root, &main),
         Command::Setup { json, accept, skills, force, prompt, apply, model, budget } => {
             return commands::setup(&home, project, json, accept, skills, force, prompt, apply, model, budget);
         }

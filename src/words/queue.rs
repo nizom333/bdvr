@@ -586,6 +586,10 @@ pub fn at_project(command: &str, path: &Path) -> String {
     }
 }
 
+pub fn run_from_copy(command: &str) -> String {
+    format!("из рабочей копии очередь не ведут: доска и база задач — в основной папке. Запустите: {command} …")
+}
+
 /// Команда, которая сдвинет стоящую очередь.
 pub fn go_on(why: &Pause) -> String {
     match why {

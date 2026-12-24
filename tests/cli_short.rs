@@ -1512,6 +1512,29 @@ fn beads_are_read_from_the_main_folder_in_a_worktree() {
     }
 }
 
+/// Доска названа по папке, и из копии видна пустая: там нашлась бы вторая очередь на те же задачи.
+#[test]
+fn a_worktree_shares_the_queue_of_the_main_folder() {
+    let s = Stand::new("queue_worktree");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема"}]"#);
+    s.git(&["worktree", "add", "-q", ".claude/worktrees/x"]);
+    let main = s.root.join("project").canonicalize().unwrap();
+    let copy = main.join(".claude/worktrees/x");
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &main).unwrap();
+    board.save(&Queue::new(Target::Project, Timestamp::now())).unwrap();
+    let from_copy = |args: &[&str]| s.command(args).current_dir(&copy).output().unwrap();
+
+    for args in [&["run", "--all"][..], &["run", "--all", "--dry-run"], &["resume"], &["resume", "--detach"]] {
+        let out = from_copy(args);
+        let said = text(&out);
+        assert!(!out.status.success() && said.contains(&format!("-C '{}'", main.display())), "{args:?}: {said}");
+    }
+    let out = from_copy(&["status"]);
+    assert!(text(&out).contains("bdvr resume"), "{}", text(&out));
+    let out = from_copy(&["stop"]);
+    assert!(out.status.success() && board.queue().unwrap().is_none(), "{}", text(&out));
+}
+
 #[test]
 fn a_move_that_does_not_add_up_leaves_no_store() {
     let s = Stand::new("task_import_differs");

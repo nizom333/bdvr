@@ -405,3 +405,5 @@
 - [x] Группа вливается в основную ветку сама (bdvr-koz.1, 24.12.2026): с `queue.land_groups` = да готовая группа проходит конец эпика — ревью, `.bdv/final`, слияние (`src/ending.rs`, `src/app/queue.rs`); по умолчанию «нет», файл проекта включить не может.
   Проверено `tests/settings.rs`, `tests/how.rs`, `a_group_lands_like_an_epic_when_the_person_says_so` и соседними тестами `tests/cli.rs`; с настоящим Claude Code не запускали.
 - [x] Чтение скриптов и настроек сторожем вынесено из `src/work.rs` в `src/scripts.rs` (bdvr-koz.3): только перенос, поведение прежнее; проверено `tests/finish.rs` без правок.
+- [x] `src/words.rs` поделён на части по темам в `src/words/` (bdvr-koz.4): только перенос, вызовы `words::…` прежние; `scripts/parts.sh` считает файл из папки модуля самим модулем.
+  Проверено `cargo clippy --all-targets`, тестами `words`, `tests/parts.rs`, `tests/docs.rs`.

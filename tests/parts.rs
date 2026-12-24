@@ -51,6 +51,16 @@ fn a_test_naming_the_module_inside_braces_is_found() {
 }
 
 #[test]
+fn a_file_of_a_module_folder_is_that_module() {
+    // Иначе `words/queue.rs` выбрал бы тесты по имени `queue`, а не `words`.
+    let whole = parts(&["src/words/mod.rs"]);
+    assert!(whole.split(' ').any(|w| w == "--test=digest"), "{whole}");
+    for file in ["src/words/queue.rs", "src/words/settings.rs", "src/words/tasks.rs"] {
+        assert_eq!(parts(&[file]), whole, "{file}");
+    }
+}
+
+#[test]
 fn a_queue_change_runs_the_queue() {
     for module in ["driver", "engine", "finish", "ending", "work", "claude"] {
         let chosen = parts(&[&format!("src/{module}.rs")]);

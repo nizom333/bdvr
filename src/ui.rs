@@ -175,8 +175,8 @@ fn watch_board(shot: Shared, board: Board, claude: Claude) {
                 if let Some(typical) = heard(&shot, "доска", summary::typical(&board)) {
                     see(&shot).typical = typical;
                 }
-                let gone =
-                    Door::of(&claude.home, &claude.project).and_then(|door| door.reclosed(&board, &board.raised()?));
+                let gone = Door::of(&claude.home, &claude.project)
+                    .and_then(|door| door.reclosed(&board, board.raised()?.keys()));
                 if let Some(gone) = heard(&shot, "доска", gone) {
                     reclosed = gone;
                 }

@@ -439,6 +439,61 @@ fn a_new_queue_after_stop_does_not_raise_the_task_twice() {
     assert!(text(&s.run(&["status"])).contains("haiku не справился, дальше sonnet"), "{said}");
 }
 
+#[test]
+fn a_raised_task_runs_on_the_model_the_feed_and_status_name() {
+    let s = Stand::new("raised_named");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:simple"]}]"#,
+    );
+    s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    assert!(s.run(&["config", "set", "models.medium", "opus"]).status.success());
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    let models: Vec<_> =
+        s.calls().iter().filter_map(|c| c.iter().position(|a| a == "--model").map(|at| c[at + 1].clone())).collect();
+    assert_eq!(models, ["haiku", "sonnet"], "{said}");
+    assert!(said.contains("haiku не справился, дальше sonnet: новая сессия"), "{said}");
+    assert!(text(&s.run(&["status"])).contains("дальше sonnet"), "{said}");
+    // Настройку уровня сделали сильнее подъёма: новая очередь идёт на ней и о подъёме не говорит.
+    s.run(&["stop"]);
+    assert!(s.run(&["config", "set", "models.simple", "opus"]).status.success());
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    let status = text(&s.run(&["status"]));
+    assert!(!status.contains("дальше sonnet"), "{said}\n{status}");
+}
+
+/// Закрытую и открытую снова при стоящей очереди начинают заново и без подъёма: прежнюю сессию не
+/// продолжают и не берут, счёт идёт с нуля.
+#[test]
+fn a_task_closed_and_reopened_without_a_queue_starts_over() {
+    for resume in [false, true] {
+        let s = Stand::new(if resume { "over_resume" } else { "over_run" });
+        s.file(
+            "tasks.json",
+            r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:hard"]}]"#,
+        );
+        s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
+        s.git(&["add", ".bdv/check"]);
+        s.git(&["commit", "-qm", "проверка"]);
+        s.file("named", "");
+        let first = text(&s.run(&["run", "--group", "rel"]));
+        assert!(first.contains("та же ошибка второй раз подряд"), "{first}");
+        if !resume {
+            s.run(&["stop"]);
+        }
+        s.file("events.json", r#"[{"id":"1"}]"#);
+        fs::remove_file(s.root.join("calls")).unwrap();
+        let said = text(&s.run(if resume { &["resume"] } else { &["run", "--group", "rel"] }));
+        assert!(said.contains("сессия sshop-1 запущена") && !said.contains("веду её дальше"), "{said}");
+        let first_call = s.calls().remove(0);
+        assert!(first_call.windows(2).any(|w| w == ["--model", "opus"]), "{first_call:?}");
+        // Счёт с нуля: до человека снова весь путь, с возвратом сессии на исправление.
+        assert_eq!(said.matches("возвращаю агенту").count(), 1, "{said}");
+    }
+}
+
 /// Закрытую и открытую снова, пока очередь никто не вёл, начинают заново: и `run`, и `resume`.
 #[test]
 fn a_task_closed_and_reopened_without_a_queue_loses_its_raise() {

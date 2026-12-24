@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::Issue;
+use crate::review;
 
 const LABEL: &str = "complexity:";
 
@@ -275,21 +276,22 @@ impl Picks {
         (!model.is_some_and(|own| covers(advisor, own) || covers(own, advisor))).then_some(advisor)
     }
 
-    /// Названная модель и уровень задачи, которую могли поднять. Подъём только усиливает: метка или
-    /// настройка сильнее него остаётся в силе, а названное человеком при запуске важнее всего.
+    /// Названная модель и уровень задачи, которую могли поднять. Подъём только усиливает: настройка
+    /// уровня самой задачи сильнее него остаётся в силе, а названное человеком при запуске важнее всего.
+    /// Настройка уровня подъёма не решает: сессия шла бы не на той модели, что названа в словах о нём.
     pub fn lifted<'a>(
-        &self,
+        &'a self,
         asked: Option<&'a str>,
         own: Option<Level>,
         raised: Option<Level>,
     ) -> (Option<&'a str>, Option<Level>) {
         let level = own.max(raised);
         let Some(raised) = raised else { return (asked, level) };
-        let set = level.map(|l| &*self.models[l as usize]);
-        let rung = Level::ALL.iter().position(|l| set == Some(l.model()));
-        // Полное имя или «как у аккаунта» не с чем сравнить: берут его, только если метка выше подъёма.
-        let enough = rung.map_or(own > Some(raised), |at| at >= raised as usize);
-        (asked.or((!enough).then(|| raised.model())), level)
+        // «Как у аккаунта» и чужое имя не с чем сравнить: берут их, только если метка выше подъёма.
+        let kept = own.map(|l| &*self.models[l as usize]).filter(|set| {
+            review::strength(set).map_or(own > Some(raised), |at| Some(at) >= review::strength(raised.model()))
+        });
+        (asked.or(kept).or(Some(raised.model())), level)
     }
 
     /// [`Picks::plan`] задачи, которую могли поднять.
@@ -338,6 +340,23 @@ mod tests {
         assert_eq!(of(["haiku", "haiku", "haiku"], hard, medium).as_deref(), Some("sonnet"), "настройка слабее");
         assert_eq!(of(["haiku", "sonnet", "fable"], hard, medium).as_deref(), Some("fable"));
         assert_eq!(of(["haiku", "sonnet", ACCOUNT], hard, medium), None);
+    }
+
+    /// Подъём называют по лестнице («haiku не справился, дальше sonnet»), поэтому настройка другого
+    /// уровня не решает, с чем пойдёт сессия, а настройка уровня самой задачи сильнее остаётся.
+    #[test]
+    fn a_raise_is_compared_with_the_setting_of_the_tasks_own_level() {
+        let of = |models: [&str; 3], own| {
+            let picks = Picks { models: models.map(str::to_owned), ..Picks::default() };
+            let (named, level) = picks.lifted(None, Some(own), Some(Level::Medium));
+            picks.model(named, level).map(str::to_owned)
+        };
+        let (simple, medium) = (Level::Simple, Level::Medium);
+        assert_eq!(of(["haiku", "opus", "opus"], simple).as_deref(), Some("sonnet"));
+        assert_eq!(of(["haiku", "fable", "opus"], medium).as_deref(), Some("fable"));
+        assert_eq!(of(["fable", "sonnet", "opus"], simple).as_deref(), Some("fable"));
+        let full = "claude-fable-5-2";
+        assert_eq!(of(["haiku", full, "opus"], medium).as_deref(), Some(full));
     }
 
     #[test]

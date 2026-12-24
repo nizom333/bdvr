@@ -10,7 +10,6 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
-use crate::engine::Raise;
 use crate::forest::{GROUP_PREFIX, Target};
 use crate::how::{self, How};
 use crate::model::{Issue, Status, URGENT_LABEL};
@@ -56,9 +55,9 @@ impl Kind {
     }
 }
 
-/// Запись доски: сессия подъёма и сколько раз задача была закрыта к нему.
-fn raise_note(issue: &str) -> String {
-    format!("raise {issue}")
+/// Запись доски: сессия задачи и сколько раз задача была закрыта к ней.
+fn closed_note(issue: &str) -> String {
+    format!("closed {issue}")
 }
 
 #[derive(Debug, Clone)]
@@ -174,28 +173,34 @@ impl Door {
         })
     }
 
-    /// Запоминает на доске, сколько раз была закрыта каждая поднятая задача, пока это ещё тот счёт,
-    /// что при подъёме.
-    pub fn mark_raises(&self, board: &Board, raised: &BTreeMap<String, Raise>) -> Result<()> {
-        for (issue, raise) in raised {
-            let key = raise_note(issue);
-            if board.note::<(String, usize)>(&key)?.is_some_and(|(from, _)| from == raise.from) {
+    /// Запоминает на доске, сколько раз была закрыта каждая задача, о работе которой очередь помнит,
+    /// пока это ещё тот счёт, что при её сессии.
+    pub fn mark_closures(&self, board: &Board, remembered: &BTreeMap<String, Option<String>>) -> Result<()> {
+        for (issue, session) in remembered {
+            let key = closed_note(issue);
+            let mark = board.note::<(Option<String>, usize)>(&key)?;
+            // Без сессии счёт не обновляют: иначе закрытие, что было до этой записи, потерялось бы.
+            if mark.is_some_and(|(from, _)| session.is_none() || from == *session) {
                 continue;
             }
             // Не прочиталось — очередь не останавливаем: спросим при следующей записи.
             if let Ok(n) = self.closures(issue) {
-                board.put(&key, &(&raise.from, n))?;
+                board.put(&key, &(session, n))?;
             }
         }
         Ok(())
     }
 
-    /// Поднятые задачи, которые с подъёма закрывали, хоть и открыли снова: их начинают заново.
-    pub fn reclosed(&self, board: &Board, raised: &BTreeMap<String, Raise>) -> Result<BTreeSet<String>> {
+    /// Задачи, которые с тех пор закрывали, хоть и открыли снова: их начинают заново.
+    pub fn reclosed<'a>(
+        &self,
+        board: &Board,
+        issues: impl IntoIterator<Item = &'a String>,
+    ) -> Result<BTreeSet<String>> {
         let mut gone = BTreeSet::new();
-        for (issue, raise) in raised {
-            let mark = board.note::<(String, usize)>(&raise_note(issue))?;
-            if let Some((_, then)) = mark.filter(|(from, _)| *from == raise.from)
+        for issue in issues {
+            let mark = board.note::<(Option<String>, usize)>(&closed_note(issue))?;
+            if let Some((_, then)) = mark
                 && self.closures(issue)? > then
             {
                 gone.insert(issue.clone());

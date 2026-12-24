@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-use crate::{engine, flow, keys, rate, review, theme, words};
+use crate::{engine, flow, keys, rate, review, store, tasks, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
 pub const PROJECT: &str = ".bdvr/config.json";
@@ -17,6 +17,7 @@ pub const PROJECT: &str = ".bdvr/config.json";
 pub enum Section {
     Queue,
     Git,
+    Tasks,
     Models,
     Effort,
     Advisor,
@@ -475,6 +476,29 @@ pub const TABLE: &[Entry] = &[
         kind: Kind::Branch,
         default: Value::Unset,
         only_stronger: false,
+    },
+    Entry {
+        key: tasks::KEY,
+        section: Section::Tasks,
+        kind: Kind::Choice(tasks::STORES),
+        default: Value::Text(Cow::Borrowed("beads")),
+        only_stronger: false,
+    },
+    Entry {
+        key: store::KEEP_DAYS,
+        section: Section::Tasks,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(store::DAYS),
+        // Меньшее число стёрло бы старые копии, а файл проекта приходит из репозитория.
+        only_stronger: true,
+    },
+    Entry {
+        key: store::KEEP_MONTHS,
+        section: Section::Tasks,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(store::MONTHS),
+        // Меньшее число стёрло бы старые копии, а файл проекта приходит из репозитория.
+        only_stronger: true,
     },
     Entry {
         key: "models.simple",

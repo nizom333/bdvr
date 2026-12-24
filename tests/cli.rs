@@ -17,6 +17,7 @@ use bdvr::digest;
 use bdvr::engine::Queue;
 use bdvr::forest::Target;
 use bdvr::spans::{Mark, Phase};
+use bdvr::store::Store;
 use jiff::{SignedDuration, Timestamp};
 
 #[test]
@@ -1160,6 +1161,8 @@ fn session_and_check_get_only_the_listed_variables() {
     assert!(settings.contains(r#""CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1""#), "{settings}");
     assert!(!settings.contains(r#""DOCKER_HOST""#) && !settings.contains(r#""CARGO_HOME""#), "{settings}");
 
+    // Проект на beads: иначе setup завёл бы своё хранилище.
+    fs::create_dir_all(s.root.join("project/.beads")).unwrap();
     let setup = text(&with(&["setup"]));
     let line = setup.lines().find(|l| l.contains("не получат переменных: ")).expect("что не дойдёт");
     for name in kept {
@@ -3211,4 +3214,98 @@ fn an_urgent_fix_waits_for_a_look_and_lands_in_both_branches() {
         .args(["merge-base", "--is-ancestor", &unfinished, &main])
         .status();
     assert_eq!(released.unwrap().code(), Some(1), "недоделанное из develop не выпущено");
+}
+
+/// Статусы задач своего хранилища по ID.
+fn statuses(store: &Store) -> Vec<(String, String)> {
+    store.list().unwrap().into_iter().map(|x| (x.id, x.status.name().to_owned())).collect()
+}
+
+#[test]
+fn own_store_takes_an_epic_from_the_start_to_the_merge_without_bd() {
+    let s = Stand::new("own-epic");
+    let dir = s.root.join("project/.bdv");
+    fs::create_dir_all(&dir).unwrap();
+    // Сломано, пока не сделают задачу об ошибке: её заводит сама очередь.
+    fs::write(dir.join("final"), "[ -e shop-pay.3.txt ] || { echo 'скидка: 0 вместо 5'; exit 7; }\n").unwrap();
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    s.git(&["branch", "develop"]);
+    s.file("looked", ""); // ревью дефектов не найдёт
+    s.file("numbers", "");
+    let store = s.own();
+    let check = s.root.join("check.sh");
+    fs::write(&check, "[ -s shop-pay.1.txt ] || exit 1\n").unwrap();
+    let args = ["accept", "add", "shop-pay.1", "--name", "file", "--what", "файл", "--file", check.to_str().unwrap()];
+    let add = s.run(&args);
+    assert!(add.status.success(), "{}", text(&add));
+
+    let out = s.run(&["run", "--epic", "pay"]);
+    assert!(out.status.success(), "{}", text(&out));
+    for line in ["заведена shop-pay.3: Полный прогон не проходит", "shop-pay: проверен целиком и закрыт"]
+    {
+        assert!(text(&out).contains(line), "нет {line}: {}", text(&out));
+    }
+    let all = store.list().unwrap();
+    assert_eq!(all.len(), 4, "{all:?}");
+    assert!(all.iter().all(|x| x.closed()), "{all:?}");
+    let heir = all.iter().find(|x| x.id == "shop-pay.2").unwrap();
+    assert!(heir.notes.contains("shop-pay.1"), "записка о сделанном блокере: {}", heir.notes);
+    let develop = s.git(&["ls-tree", "--name-only", "develop"]);
+    for file in ["shop-pay.1.txt", "shop-pay.2.txt", "shop-pay.3.txt"] {
+        assert!(develop.contains(file), "{file} не влит в develop: {develop}");
+    }
+
+    // Проба видит только свою копию, а рабочая копия задачи и ревью — настоящее хранилище.
+    assert!(text(&s.run(&["bench", "small", "--add", "shop-pay.1"])).contains("в наборе"));
+    let log = text(&s.run(&["bench", "small", "--model", "haiku", "--effort", "low", "--agree", "6"]));
+    let number = fs::read_to_string(s.root.join("project/.git/bdvr-project")).unwrap();
+    let numbers = fs::read_to_string(s.root.join("numbers")).unwrap();
+    for (who, number) in [("session", number.trim()), ("review", number.trim()), ("bench", "")] {
+        let seen: Vec<&str> = numbers.lines().filter_map(|l| l.strip_prefix(who)).map(str::trim).collect();
+        assert!(!seen.is_empty() && seen.iter().all(|n| *n == number), "{who}: {numbers}{log}");
+    }
+    assert!(!s.root.join("bd-called").exists(), "{}", fs::read_to_string(s.root.join("bd-called")).unwrap());
+
+    // Ни правило сессии, ни постановка не называют bd; в настройках запуска (JSON) остаются запреты.
+    let calls = fs::read_to_string(s.root.join("calls")).unwrap();
+    assert!(calls.contains("bdvr task note <id> --file <file>"), "{calls}");
+    let bd = |l: &&str| !l.starts_with('{') && l.split(|c: char| !c.is_alphanumeric()).any(|w| w == "bd");
+    assert_eq!(calls.lines().filter(bd).collect::<Vec<_>>(), [""; 0]);
+    let handed =
+        fs::read_dir(&s.root).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("handed-"));
+    let briefs: Vec<String> = handed.map(|f| fs::read_to_string(f.path()).unwrap()).collect();
+    assert!(!briefs.is_empty() && briefs.iter().all(|b| b.lines().filter(bd).count() == 0), "{briefs:?}");
+}
+
+#[test]
+fn a_started_queue_keeps_its_store() {
+    let s = Stand::new("own-kept");
+    s.file("broken", "");
+    let store = s.own();
+    let out = s.run(&["run", "--epic", "pay", "--no-review"]);
+    assert_ne!(statuses(&store)[1].1, "closed", "{}", text(&out));
+
+    let refused = s.run(&["config", "set", "tasks.store", "beads"]);
+    assert!(!refused.status.success() && text(&refused).contains("очередь уже начата"), "{}", text(&refused));
+    let refused = s.run(&["config", "unset", "tasks.store"]);
+    assert!(!refused.status.success(), "{}", text(&refused));
+    // Правка файла мимо команды идущей очереди и её экрана тоже не касается.
+    s.file("home/.config/bdvr/config.json", r#"{"tasks":{"store":"beads"}}"#);
+    let listed = s.run(&["list"]);
+    assert!(text(&listed).contains("shop-pay.1"), "{}", text(&listed));
+    fs::remove_file(s.root.join("broken")).unwrap();
+    let out = text(&s.run(&["resume"]));
+    // Правку личного файла слияние ждёт с согласием человека: он возвращает файл, и очередь доходит до конца.
+    assert!(out.contains("shop-pay.1: сессия"), "{out}");
+    s.file("home/.config/bdvr/config.json", r#"{"tasks":{"store":"own"}}"#);
+    s.run(&["retry", "shop-pay.1"]);
+    let out = s.run(&["resume"]);
+    assert!(statuses(&store).iter().all(|(_, status)| status == "closed"), "{}", text(&out));
+    assert!(!s.root.join("bd-called").exists());
+
+    // Очереди больше нет: дальше решает настройка.
+    assert!(s.run(&["config", "set", "tasks.store", "beads"]).status.success());
+    s.run(&["list"]);
+    assert!(s.root.join("bd-called").exists(), "без очереди задачи берутся по настройке");
 }

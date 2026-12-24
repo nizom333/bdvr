@@ -1,11 +1,11 @@
 ---
 name: bdvr
-description: Run and watch the beads queue; check, group, merge beads tasks. Use when the user asks what is running, stuck, finished or next, manages several tasks, or mentions bdvr or a `group:<name>` label.
+description: Run and watch the task queue; check, group, merge tasks. Use when the user asks what is running, stuck, finished or next, manages several tasks, or mentions bdvr or a `group:<name>` label.
 ---
 
 # bdvr
 
-bdvr runs the queue; bd creates, edits and closes tasks. Never run old `bdv`. Flags: `bdvr <command> --help`.
+bdvr runs the queue; `bdvr task` reads and changes tasks. Never run old `bdv`. Flags: `bdvr <command> --help`.
 
 ## Which command answers
 
@@ -14,7 +14,7 @@ bdvr runs the queue; bd creates, edits and closes tasks. Never run old `bdv`. Fl
 - One task: `bdvr log <ID>`, cost `bdvr spend <ID>`. Night: `bdvr digest`.
 - Junk: `bdvr clean`; `--yes` deletes, when asked, never «Решите сами»/«Устарело».
 - Ready for the queue? `bdvr check --epic <ID>`; fix until no errors.
-- Lists: `bd --readonly list --flat --json -n 0` plus `--label group:<name>`, `--parent <ID>` or `--status <status>`. No `--flat`: `--json` ignored; no `-n 0`: silent cut. Ready: `bdvr next`, never `bd ready` (offers what the queue already has) or `bd list --ready` (ignores blockers).
+- Lists: `bdvr task list --json` plus `--label group:<name>`, `--epic <ID>` or `--status <status>`. Ready: `bdvr next`, never `bdvr task list --ready` (offers what the queue already has).
 
 ## Leading the queue
 
@@ -27,9 +27,9 @@ Each request pays for the whole chat: after reporting advise `/clear`. A new ses
 
 ## Changing tasks
 
-- First `bd search <words>`; add to an open task: `bd update <ID> --append-notes "…"`.
-- Spec: `bdvr spec "<title>" --name <word>`, its tasks: `bd create --parent <ID>`. Never `bd create --id`: silently overwrites that task.
-- Non-urgent wish: create, then `bd defer <ID>`; `bd undefer <ID>` returns it.
+- First `bdvr task find <words>`; add to an open task: `bdvr task edit <ID> --append-notes "…"`.
+- Spec: `bdvr spec "<title>" --name <word>`, its tasks: `bdvr task new "<title>" --parent <ID>`.
+- Non-urgent wish: create, then `bdvr task defer <ID>`; `undefer` returns it.
 - Similar small ones: `bdvr merge`, show `--dry-run` first. Groups: `bdvr group add|remove|delete`.
 
 ## What only the user decides

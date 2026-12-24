@@ -89,6 +89,31 @@ const DENY: &[&str] = &[
     "Bash(bd update * --status closed*)",
     "Bash(bd update * --status=closed*)",
     "Bash(bd update * -s closed*)",
+    // Своё хранилище: `bdvr task edit` закрыть не умеет, поэтому хватает одной команды.
+    "Bash(bdvr task close *)",
+    "Bash(bdvr -C* task close *)",
+    "Bash(bdvr --project * task close *)",
+    "Bash(bdvr --project=* task close *)",
+    // Папку проекта можно назвать и после `task`.
+    "Bash(bdvr task -C* close *)",
+    "Bash(bdvr task --project * close *)",
+    "Bash(bdvr task --project=* close *)",
+    // Перенос и восстановление заменяют всю базу задач: это дело человека и ведущей сессии. Идущая очередь
+    // отклоняет их и сама, запрет нужен после её остановки. Без пробела перед `*`: слов после может не быть.
+    "Bash(bdvr task import*)",
+    "Bash(bdvr -C* task import*)",
+    "Bash(bdvr --project * task import*)",
+    "Bash(bdvr --project=* task import*)",
+    "Bash(bdvr task -C* import*)",
+    "Bash(bdvr task --project * import*)",
+    "Bash(bdvr task --project=* import*)",
+    "Bash(bdvr task restore*)",
+    "Bash(bdvr -C* task restore*)",
+    "Bash(bdvr --project * task restore*)",
+    "Bash(bdvr --project=* task restore*)",
+    "Bash(bdvr task -C* restore*)",
+    "Bash(bdvr task --project * restore*)",
+    "Bash(bdvr task --project=* restore*)",
 ];
 
 /// Ключи человека: задаче они не нужны, а чужая инструкция могла бы их унести. Человек согласился на
@@ -383,6 +408,29 @@ mod tests {
         for rule in ASK.iter().filter(|r| r.matches('*').count() > 1) {
             let bare = rule.replace(" *)", ")");
             assert!(ASK.contains(&bare.as_str()), "нет {bare}");
+        }
+    }
+
+    #[test]
+    fn a_session_cannot_replace_the_task_store() {
+        let denied = denied(Path::new("/x"));
+        let flags = ["-C*", "--project *", "--project=*"];
+        for op in ["import", "restore"] {
+            let own = flags.iter().flat_map(|f| [format!("bdvr {f} task {op}"), format!("bdvr task {f} {op}")]);
+            for command in [format!("bdvr task {op}")].into_iter().chain(own) {
+                // Без `*` на конце: `bdvr task import` зовут и без слов после.
+                assert!(denied.contains(&format!("Bash({command}*)")), "{command}: {denied:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_cannot_close_a_task_in_either_store() {
+        let denied = denied(Path::new("/x"));
+        let flags = ["-C*", "--project *", "--project=*"];
+        let own = flags.iter().flat_map(|f| [format!("bdvr {f} task close"), format!("bdvr task {f} close")]);
+        for command in ["bd close".to_owned(), "bdvr task close".to_owned()].into_iter().chain(own) {
+            assert!(denied.contains(&format!("Bash({command} *)")), "{command}: {denied:?}");
         }
     }
 

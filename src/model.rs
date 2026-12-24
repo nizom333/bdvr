@@ -48,6 +48,20 @@ impl From<String> for Status {
     }
 }
 
+impl Status {
+    /// Как статус называет bd.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::InProgress => "in_progress",
+            Self::Open => "open",
+            Self::Blocked => "blocked",
+            Self::Deferred => "deferred",
+            Self::Other => "other",
+            Self::Closed => "closed",
+        }
+    }
+}
+
 /// Связь задачи с другой задачей.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Dep {

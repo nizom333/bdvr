@@ -27,12 +27,13 @@ use bdvr::bench::{self};
 use bdvr::board::Board;
 use bdvr::forest::{Forest, Target};
 use bdvr::settings::{self};
+use bdvr::tasks::Door;
 use bdvr::words::{self};
 use bdvr::work::{self};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
-/// Ведёт задачи beads одну за другой: каждую — в новой фоновой сессии Claude Code.
+/// Ведёт задачи проекта одну за другой: каждую — в новой фоновой сессии Claude Code.
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
@@ -66,6 +67,200 @@ enum AcceptOp {
     Run { issue: String },
     /// Убрать проверку задачи; без имени — все
     Rm { issue: String, name: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum TaskOp {
+    /// Перенести все задачи из beads в своё хранилище и сверить каждую; beads только читается
+    Import {
+        /// Заменить хранилище, в котором уже есть изменения: они пропадут
+        #[arg(long, conflicts_with = "dry_run")]
+        force: bool,
+        /// Только посчитать и сверить, ничего не записывая
+        #[arg(long)]
+        dry_run: bool,
+        /// Читать не beads, а файл bdvr task export
+        #[arg(long, value_name = "ФАЙЛ")]
+        from: Option<PathBuf>,
+    },
+    /// Копии своего хранилища: дата, размер и число задач
+    Backup,
+    /// Проверить копию и вернуть базу из неё; прежняя остаётся среди копий
+    Restore {
+        /// Имя из bdvr task backup
+        #[arg(value_name = "КОПИЯ")]
+        copy: String,
+    },
+    /// Выгрузить все задачи в файл: по строке JSON на задачу с комментариями, связями и журналом
+    Export {
+        #[arg(value_name = "ФАЙЛ")]
+        file: PathBuf,
+    },
+    /// Суть, критерии, связи и последние комментарии задач
+    Show {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+        /// Вся переписка, а не последние комментарии
+        #[arg(long)]
+        comments: bool,
+        /// Ещё и журнал изменений
+        #[arg(long)]
+        log: bool,
+        /// Для программ: всё целиком, комментарии все
+        #[arg(long)]
+        json: bool,
+    },
+    /// Строка на задачу: незакрытые, не больше 50
+    List {
+        /// Только задачи эпика, и вложенные глубже
+        #[arg(long, value_name = "ID")]
+        epic: Option<String>,
+        /// Только с этой меткой
+        #[arg(long, value_name = "МЕТКА")]
+        label: Option<String>,
+        /// Только с этим статусом, в том числе closed
+        #[arg(long, value_parser = ["open", "in_progress", "blocked", "deferred", "closed"])]
+        status: Option<String>,
+        /// Только готовые к работе: открыты и ничего не ждут
+        #[arg(long)]
+        ready: bool,
+        /// Для программ: все отобранные
+        #[arg(long)]
+        json: bool,
+    },
+    /// Найти по словам в названии, тексте и комментариях, и закрытые: до 8 строк
+    Find {
+        #[arg(required = true, value_name = "СЛОВО")]
+        words: Vec<String>,
+        /// Для программ: все найденные
+        #[arg(long)]
+        json: bool,
+    },
+    /// Завести задачу; печатает её ID
+    New {
+        #[arg(value_name = "НАЗВАНИЕ")]
+        title: String,
+        /// В этой задаче: ID получит номер в ней, метки перейдут от неё
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
+        /// Слово для ID вместо случайных знаков
+        #[arg(long, value_name = "СЛОВО", conflicts_with = "parent")]
+        name: Option<String>,
+        #[arg(long = "type", value_name = "ТИП", default_value = "task")]
+        issue_type: String,
+        /// От 0 (срочно) до 4; можно P1
+        #[arg(long, default_value = "2", value_parser = priority)]
+        priority: i64,
+        /// Метки через запятую или несколькими --label
+        #[arg(long = "label", value_name = "МЕТКА", value_delimiter = ',')]
+        labels: Vec<String>,
+        /// Что должно быть сделано раньше
+        #[arg(long, value_name = "ID")]
+        blocked_by: Vec<String>,
+        #[command(flatten)]
+        texts: Texts,
+    },
+    /// Поменять поля, статус, метки и родителя
+    Edit {
+        #[arg(value_name = "ID")]
+        issue: String,
+        #[arg(long, value_name = "НАЗВАНИЕ")]
+        title: Option<String>,
+        #[arg(long = "type", value_name = "ТИП")]
+        issue_type: Option<String>,
+        #[arg(long, value_parser = priority)]
+        priority: Option<i64>,
+        /// Закрывает только close
+        #[arg(long, value_parser = ["open", "in_progress", "blocked", "deferred"])]
+        status: Option<String>,
+        #[arg(long = "add-label", value_name = "МЕТКА", value_delimiter = ',')]
+        add_labels: Vec<String>,
+        #[arg(long = "remove-label", value_name = "МЕТКА", value_delimiter = ',')]
+        remove_labels: Vec<String>,
+        /// Переложить в эту задачу; пустая строка — вынуть
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
+        /// Дописать к заметкам с новой строки
+        #[arg(long, value_name = "ТЕКСТ", conflicts_with_all = ["notes", "notes_file"])]
+        append_notes: Option<String>,
+        #[arg(long, value_name = "ФАЙЛ", conflicts_with_all = ["append_notes", "notes", "notes_file"])]
+        append_notes_file: Option<PathBuf>,
+        #[command(flatten)]
+        texts: Texts,
+    },
+    /// Добавить комментарий; без текста и --file читает стандартный ввод
+    Note {
+        #[arg(value_name = "ID")]
+        issue: String,
+        #[arg(value_name = "ТЕКСТ", conflicts_with = "file")]
+        text: Option<String>,
+        /// Текст из файла; «-» — стандартный ввод
+        #[arg(long, short, value_name = "ФАЙЛ")]
+        file: Option<PathBuf>,
+    },
+    /// Связать задачи: первая ждёт вторую
+    Link {
+        #[arg(value_name = "ID")]
+        issue: String,
+        #[arg(value_name = "БЛОКЕР")]
+        on: String,
+        /// Вид связи
+        #[arg(long, default_value = "blocks",
+              value_parser = ["blocks", "parent-child", "related", "discovered-from", "duplicates"])]
+        kind: String,
+        /// Убрать связь
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Закрыть задачи
+    Close {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+        /// Закрыть одну задачу как дубль другой
+        #[arg(long, value_name = "ID")]
+        duplicate_of: Option<String>,
+    },
+    /// Открыть закрытые задачи
+    Reopen {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+    },
+    /// Отложить задачи
+    Defer {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+    },
+    /// Вернуть отложенные
+    Undefer {
+        #[arg(required = true, value_name = "ID")]
+        issues: Vec<String>,
+    },
+}
+
+/// Длинные тексты задачи: строкой или из файла, «-» вместо файла — стандартный ввод.
+#[derive(Args)]
+struct Texts {
+    #[arg(long, value_name = "ТЕКСТ", conflicts_with = "description_file")]
+    description: Option<String>,
+    #[arg(long, value_name = "ФАЙЛ")]
+    description_file: Option<PathBuf>,
+    #[arg(long, value_name = "ТЕКСТ", conflicts_with = "design_file")]
+    design: Option<String>,
+    #[arg(long, value_name = "ФАЙЛ")]
+    design_file: Option<PathBuf>,
+    /// Критерии приёмки
+    #[arg(long, value_name = "ТЕКСТ", conflicts_with = "acceptance_file")]
+    acceptance: Option<String>,
+    #[arg(long, value_name = "ФАЙЛ")]
+    acceptance_file: Option<PathBuf>,
+    #[arg(long, value_name = "ТЕКСТ", conflicts_with = "notes_file")]
+    notes: Option<String>,
+    #[arg(long, value_name = "ФАЙЛ")]
+    notes_file: Option<PathBuf>,
+}
+
+fn priority(text: &str) -> Result<i64, std::num::ParseIntError> {
+    text.strip_prefix(['P', 'p']).unwrap_or(text).parse()
 }
 
 #[derive(Subcommand)]
@@ -134,6 +329,9 @@ enum Command {
         #[arg(long)]
         deferred: bool,
     },
+    /// Задачи своего хранилища bdvr: читать и менять. Очередь берёт их при tasks.store = own
+    #[command(subcommand)]
+    Task(Box<TaskOp>),
     /// Показать задачи по порядку выполнения
     Next(TargetArgs),
     /// Проверить, готовы ли задачи к очереди; ничего не меняет. Код 0 — ошибок нет, 1 — есть, 2 — неверные аргументы
@@ -377,7 +575,7 @@ enum Command {
         /// Слово в ID спеки: строчные латинские буквы, цифры и дефис
         #[arg(long)]
         name: Option<String>,
-        /// Остальное передаётся bd create, например --body-file -
+        /// Остальное — поля задачи, как у bd create, например --body-file -
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         flags: Vec<String>,
     },
@@ -590,63 +788,85 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let project = project_root(&here);
     let home = std::env::home_dir().context("нет домашней папки")?;
     let root = home.join(".config/bdvr");
+    // Только командам, которым нужны задачи: за дверью — вызов git и чтение доски.
+    let tasks = || Door::of(&home, &project);
+    // Доска очереди названа по папке, а BEADS_DIR сессий лежит в ней: из рабочей копии это пустые двойники.
+    let main = work::main_folder(&project);
+    // Ветку для слияния берут из этой папки, поэтому очередь не уводят в основную молча, а отказывают.
+    let here_only = |command: &str| {
+        ensure!(main == project, words::run_from_copy(&words::at_project(command, &main)));
+        anyhow::Ok(())
+    };
+    // Подсказки и тексты сессиям называют команды того хранилища, что выбрано в проекте.
+    bdvr::tasks::speak(tasks().map(|door| door.kind()).unwrap_or_default());
     match cli.command.unwrap_or(Command::Ui) {
         Command::Config { key, op } => commands::config_cmd(&home, &root, &project, key.as_deref(), op)?,
         Command::Flow { name, push, main } => branches::flow(&home, &project, name.as_deref(), push, main)?,
         Command::Release { version, fix, agree } => {
-            return branches::release(&root, &home, &project, version.as_deref(), fix, agree);
+            return branches::release(&root, &home, &main, version.as_deref(), fix, agree);
         }
-        Command::Ui => ui::run(&project, &home, &root)?,
+        Command::Ui => ui::run(&main, &home, &root)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
-        Command::Accept(op) => return commands::accept_cmd(op, &home, &work::main_tree(&project), &here),
-        Command::Spec { title, name, flags } => commands::spec(&project, &title, name.as_deref(), &flags)?,
+        Command::Accept(op) => {
+            let main = work::main_tree(&project);
+            return commands::accept_cmd(op, &home, &main, &tasks()?.at(&main), &here);
+        }
+        Command::Spec { title, name, flags } => {
+            commands::spec(&tasks()?.at(&work::main_tree(&project)), &title, name.as_deref(), &flags)?
+        }
         Command::Bug { text, log, shot, dry_run, new, to, urgent } => {
             let ask = commands::BugAsk { text, log, shot, dry_run, new, to, urgent };
-            return commands::bug(&root, &project, &ask);
+            return commands::bug(&root, &project, &tasks()?.at(&work::main_tree(&project)), &ask);
         }
-        Command::List { deferred } => commands::list(&root, &home, &project, deferred)?,
-        Command::Next(target) => commands::next(&root, &project, target)?,
+        Command::List { deferred } => commands::list(&root, &home, &main, &tasks()?, deferred)?,
+        Command::Task(op) => commands::task_cmd(&home, &root, &project, *op)?,
+        Command::Next(target) => commands::next(&root, &main, &tasks()?, target)?,
         Command::Check { target, json } => {
-            return Ok(commands::check(&root, &project, &target, json));
+            return Ok(commands::check(&root, &project, tasks(), &target, json));
         }
         Command::Run { issues, target, how, budget, dry_run, detach } => {
+            here_only("bdvr run")?;
             return queue::start(&root, &home, &project, issues, target, *how, budget, dry_run, detach);
         }
         Command::Resume { parallel, budget, no_review, detach, stay } => {
+            here_only("bdvr resume")?;
             return queue::resume(&root, &home, &project, parallel, budget, no_review, detach, stay);
         }
-        Command::Pause => queue::pause(&root, &project)?,
-        Command::Answer { issue, text } => queue::answer(&root, &project, &issue, text)?,
-        Command::Retry { issue, checks } => queue::retry(&root, &project, &issue, checks)?,
-        Command::Wait { timeout } => return queue::wait(&Board::open(&root, &project)?, timeout),
+        Command::Pause => queue::pause(&root, &main)?,
+        Command::Answer { issue, text } => queue::answer(&root, &main, &tasks()?, &issue, text)?,
+        Command::Retry { issue, checks } => queue::retry(&root, &main, &tasks()?, &issue, checks)?,
+        Command::Wait { timeout } => return queue::wait(&Board::open(&root, &main)?, timeout),
         Command::Status { json, all: true, .. } => commands::status_all(&root, json)?,
-        Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &project, json)?,
-        Command::Status { json, .. } => commands::status(&root, &home, project, json)?,
-        Command::Log { issue } => commands::log(&root, &project, issue)?,
-        Command::Flaky { clear } => commands::flaky(&root, &project, clear)?,
-        Command::Spend { issue, since, json } => return commands::spend(&root, &home, project, issue, since, json),
-        Command::Digest { since, json } => commands::digest(&root, &project, since, json)?,
+        Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &main, &tasks()?, json)?,
+        Command::Status { json, .. } => commands::status(&root, &home, main, json)?,
+        Command::Log { issue } => commands::log(&root, &main, &tasks()?, issue)?,
+        Command::Flaky { clear } => commands::flaky(&root, &main, clear)?,
+        Command::Spend { issue, since, json } => {
+            return commands::spend(&root, &home, main.clone(), &tasks()?, issue, since, json);
+        }
+        Command::Digest { since, json } => commands::digest(&root, &main, since, json)?,
         Command::Report { issue } => {
-            // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.
-            return commands::hand_in(&root, &work::main_folder(&project), &issue);
+            return commands::hand_in(&root, &main, &tasks()?, &issue);
         }
         Command::Bench { set, add, model, effort, runs, cap, agree } => {
-            return commands::bench(&root, &home, &project, set, add, model, effort, runs, cap, agree);
+            return commands::bench(&root, &home, &main, &tasks()?, set, add, model, effort, runs, cap, agree);
         }
-        Command::Tidy { every: Some(n), .. } => commands::tidy_every(&root, &project, n)?,
-        Command::Tidy { dry_run: true, .. } => commands::tidy_dry_run(&project)?,
-        Command::Tidy { .. } => commands::tidy(&root, &home, project)?,
-        Command::Arch { every: Some(n), .. } => commands::arch_every(&root, &project, n)?,
-        Command::Arch { take: Some(n), .. } => commands::arch_take(&root, &project, n)?,
+        Command::Tidy { every: Some(n), .. } => commands::tidy_every(&root, &main, n)?,
+        Command::Tidy { dry_run: true, .. } => commands::tidy_dry_run(&main, &tasks()?)?,
+        Command::Tidy { .. } => commands::tidy(&root, &home, main.clone(), &tasks()?)?,
+        Command::Arch { every: Some(n), .. } => commands::arch_every(&root, &main, n)?,
+        Command::Arch { take: Some(n), .. } => commands::arch_take(&root, &main, &tasks()?, n)?,
         Command::Arch { dry_run: true, .. } => println!("{}", words::arch_cost()),
-        Command::Arch { .. } => commands::arch(&root, &home, project)?,
-        Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), yes)?,
-        Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, base.as_deref()),
-        Command::Drop { issue } => commands::drop_one(&root, &project, &issue)?,
-        Command::Group { json, op } => commands::group_cmd(&project, json, op)?,
-        Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &issue, dry_run)?,
-        Command::Merge { issues, dry_run } => commands::merge(&root, &home, &project, &issues, dry_run)?,
-        Command::Stop => return queue::stop(&root, &project),
+        Command::Arch { .. } => commands::arch(&root, &home, main.clone(), &tasks()?)?,
+        Command::Clean { yes } => commands::clean(&root, &home, &main, &tasks()?, yes)?,
+        Command::Revert { issue, base } => {
+            return commands::undo(&root, &home, &main, &tasks()?, &issue, base.as_deref());
+        }
+        Command::Drop { issue } => commands::drop_one(&root, &main, &tasks()?, &issue)?,
+        Command::Group { json, op } => commands::group_cmd(&tasks()?, json, op)?,
+        Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &tasks()?, &issue, dry_run)?,
+        Command::Merge { issues, dry_run } => commands::merge(&root, &home, &project, &tasks()?, &issues, dry_run)?,
+        Command::Stop => return queue::stop(&root, &main),
         Command::Setup { json, accept, skills, force, prompt, apply, model, budget } => {
             return commands::setup(&home, project, json, accept, skills, force, prompt, apply, model, budget);
         }

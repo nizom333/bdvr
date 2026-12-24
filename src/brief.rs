@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::forest::Forest;
 use crate::model::Issue;
+use crate::tasks::said;
 use crate::work::Left;
 
 /// Сколько байт заметок эпика брать, с конца: с каждой влитой задачей их больше, а нужны последние
@@ -75,7 +76,8 @@ fn last(epic: &Issue) -> String {
     };
     let mut kept: Vec<&str> = notes.lines().rev().take_while(fits).collect();
     kept.reverse();
-    format!("(the last ones; all of them: `bd show {}`)\n{}", epic.id, kept.join("\n"))
+    let show = said("bd show", "bdvr task show");
+    format!("(the last ones; all of them: `{show} {}`)\n{}", epic.id, kept.join("\n"))
 }
 
 fn branch(left: &Left) -> String {

@@ -3,6 +3,7 @@
 use bdvr::flow::{Flow, Land};
 use bdvr::import;
 use bdvr::settings::{self, Layer, Origin, TABLE, Value};
+use bdvr::store::Keep;
 
 fn layer(origin: Origin, text: &str) -> Layer {
     let (layer, skipped) = settings::layer(origin, text);
@@ -33,6 +34,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     ]
     .map(|name| format!("review.{name}"));
     let git = ["land", "push", "release"].map(|name| format!("git.{name}"));
+    let tasks = ["store", "backup_days", "backup_months"].map(|name| format!("tasks.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
     let session = ["compact", "mcp", "keep_plugins", "tests", "build"].map(|name| format!("session.{name}"));
@@ -42,6 +44,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let keys: Vec<_> = keys
         .into_iter()
         .chain(git)
+        .chain(tasks)
         .chain(by_level)
         .chain(other)
         .chain(checks)
@@ -51,6 +54,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         .collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
+    assert_eq!(value("tasks.store", &[]), (Value::Text("beads".into()), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
     assert_eq!(value("queue.cap", &[]), (Value::Int(40), Origin::Default));
     let text = |t: &'static str| Value::Text(t.into());
@@ -494,4 +498,17 @@ fn the_call_command_is_taken_from_the_file_of_the_person_only() {
         assert!(entry.parse(bad).is_err(), "{bad:?}");
     }
     assert_eq!(entry.parse("/usr/local/bin/mine"), Ok(Value::Text("/usr/local/bin/mine".into())));
+}
+
+#[test]
+fn a_project_file_can_only_keep_more_copies_of_tasks() {
+    let layers = |project: u32, person: u32| {
+        let text = |n| format!(r#"{{"tasks":{{"backup_days":{n},"backup_months":{n}}}}}"#);
+        [layer(Origin::Project, &text(project)), layer(Origin::Person, &text(person))]
+    };
+    for key in ["tasks.backup_days", "tasks.backup_months"] {
+        assert_eq!(value(key, &layers(1, 10)), (Value::Int(10), Origin::Person), "{key}");
+        assert_eq!(value(key, &layers(30, 10)), (Value::Int(30), Origin::Project), "{key}");
+    }
+    assert_eq!(Keep::of(&layers(1, 20)[..1]), Keep::default());
 }

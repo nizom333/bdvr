@@ -37,6 +37,7 @@ use crate::report::Report;
 use crate::settings::{self, Layer, Origin, Value};
 use crate::spans::{self, Sleep};
 use crate::summary::Typical;
+use crate::tasks;
 use crate::theme::{self, BAD, HEAD, INK, OK, PALE, PAPER, WARN, WORK};
 use crate::words;
 
@@ -850,7 +851,12 @@ impl Ui {
 type Asked = Result<Action, Cow<'static, str>>;
 
 /// Ответ клавиши очереди на задачу для человека: вернуть её некуда, она и так ваша.
-const YOURS: &str = "задача для вас: сделайте её и закройте командой bd close";
+fn yours() -> &'static str {
+    tasks::said(
+        "задача для вас: сделайте её и закройте командой bd close",
+        "задача для вас: сделайте её и закройте командой bdvr task close",
+    )
+}
 
 fn pause(shot: &Shot) -> Asked {
     match &shot.queue {
@@ -874,7 +880,7 @@ fn open(shot: &Shot, id: &str) -> Asked {
 
 fn retry(shot: &Shot, id: &str) -> Asked {
     if shot.group(id) == Group::Yours {
-        return Err(YOURS.into());
+        return Err(yours().into());
     }
     match shot.parked(id).map(|p| &p.why) {
         Some(Why::Question { .. }) => Err(format!("задача ждёт ответа: клавиша {}", shot.key("answer")).into()),

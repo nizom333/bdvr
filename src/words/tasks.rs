@@ -1,17 +1,22 @@
 use crate::spans::Phase;
 use crate::summary::Typical;
+use crate::tasks::said;
 use jiff::SignedDuration;
+use jiff::tz::TimeZone;
 use std::path::Path;
 
-use crate::bug;
+use crate::bug::{self, Secret};
 use crate::check;
 use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
 use crate::list::{self, By, Counts, Line, Mark, Place};
 use crate::merge;
+use crate::migrate::Moved;
 use crate::model::Issue;
 use crate::rate::{self};
+use crate::store::{Backup, Restored};
 
+use super::clean::space;
 use super::*;
 
 /// Почему очередь не возьмёт задачу, словами.
@@ -27,7 +32,7 @@ pub fn hold(hold: &Hold) -> String {
         Hold::ParentWaits(p, b) => format!("{p} ждёт {b}"),
         Hold::Human => "её делает человек".into(),
         Hold::Container => "очередь берёт задачи внутри".into(),
-        Hold::Status => "статус в bd не «open»".into(),
+        Hold::Status => said("статус в bd не «open»", "статус не «open»").into(),
         Hold::SharedFile(other, path) => format!("ждёт {other}: общий файл {path}"),
     }
 }
@@ -37,15 +42,29 @@ pub fn lack(kind: check::Kind) -> (&'static str, &'static str) {
     use check::Kind::*;
     match kind {
         NoCriteria => (NO_CRITERIA, "допишите строки «- [ ]» в описание: что видно, когда задача готова"),
-        Cycle => ("зависимости по кругу", "уберите одну из них: bd dep remove <задача> <блокер>"),
-        NoComplexity => ("нет метки complexity:*", "bd label add <задача> complexity:simple, medium или hard"),
+        Cycle => (
+            "зависимости по кругу",
+            said(
+                "уберите одну из них: bd dep remove <задача> <блокер>",
+                "уберите одну из них: bdvr task link <задача> <блокер> --remove",
+            ),
+        ),
+        NoComplexity => (
+            "нет метки complexity:*",
+            said(
+                "bd label add <задача> complexity:simple, medium или hard",
+                "bdvr task edit <задача> --add-label complexity:simple, medium или hard",
+            ),
+        ),
         TooManyCriteria => (
             "больше шести критериев приёмки, у complexity:hard — больше трёх",
             "разделите задачу: она велика для одной сессии. Показать деление: bdvr split <задача> --dry-run",
         ),
         NoWhere => ("нет раздела «Where to look»", "назовите в описании файлы, с которых начать"),
         NoFile => ("файла из «Where to look» нет в проекте", "поправьте путь; новый файл пишите `new:путь`"),
-        NoEpic => ("задачи вне эпика", "bd update <задача> --parent <эпик>"),
+        NoEpic => {
+            ("задачи вне эпика", said("bd update <задача> --parent <эпик>", "bdvr task edit <задача> --parent <эпик>"))
+        }
         TooFine => ("спека разрезана слишком мелко", "склейте задачи или объясните, почему они раздельны"),
         Repeated => ("в одном файле три бага и больше", REPEATED),
     }
@@ -85,7 +104,8 @@ pub const MERGE_LOOP: &str = "задачи ждут друг друга чере
 /// Сбой до записи текста: главная не тронута, но часть влитых уже может быть отложена.
 pub fn merge_not_begun(others: &[String]) -> String {
     let others = others.join(" ");
-    format!("объединение не начато. Повторите команду или верните задачи в очередь: bd undefer {others}")
+    let undefer = said("bd undefer", "bdvr task undefer");
+    format!("объединение не начато. Повторите команду или верните задачи в очередь: {undefer} {others}")
 }
 
 pub const MERGE_HALF: &str = "объединение не доделано: задачи отложены, чтобы очередь их не взяла, — повторите команду";
@@ -169,9 +189,10 @@ pub fn split_half(id: &str) -> String {
 }
 
 pub fn split_changed(id: &str, mark: &str) -> String {
+    let edit = said("bd update", "bdvr task edit");
     format!(
         "{id}: описание, критерии или сложность изменены после начала деления. Верните прежние и повторите \
-         команду или уберите лишние части и метку: bd update {id} --remove-label {mark} --status open"
+         команду или уберите лишние части и метку: {edit} {id} --remove-label {mark} --status open"
     )
 }
 
@@ -369,29 +390,33 @@ pub fn run_group(name: &str, ids: &[&str]) -> String {
 pub fn run_stuck(s: &Stuck, target: &Target, again: &[String]) -> String {
     const SHOWN: usize = 5;
     let id = &s.id;
+    let (show, close) = (said("bd show", "bdvr task show"), said("bd close", "bdvr task close"));
+    let (undefer, edit) = (said("bd undefer", "bdvr task undefer"), said("bd update", "bdvr task edit"));
     let (why, mut moves) = match &s.why {
         StuckWhy::Outside => ("не входит в запуск".to_owned(), None),
-        StuckWhy::Missing => ("такой задачи в bd нет".to_owned(), Some(format!("bd show {id}"))),
+        StuckWhy::Missing => {
+            (said("такой задачи в bd нет", "такой задачи нет").to_owned(), Some(format!("{show} {id}")))
+        }
         StuckWhy::Subtasks(epic) => (
             "задача с подзадачами, этот запуск её не берёт".to_owned(),
             Some(match epic {
-                Some(epic) => format!("bdvr run --epic {epic} (bd close {id} — только если её работа сделана)"),
-                None => format!("bd close {id}, только если её работа сделана"),
+                Some(epic) => format!("bdvr run --epic {epic} ({close} {id} — только если её работа сделана)"),
+                None => format!("{close} {id}, только если её работа сделана"),
             }),
         ),
         StuckWhy::Held(held) => match held {
-            Hold::Deferred(top) => (hold(held), Some(format!("bd undefer {}", top.as_ref().unwrap_or(id)))),
+            Hold::Deferred(top) => (hold(held), Some(format!("{undefer} {}", top.as_ref().unwrap_or(id)))),
             Hold::Merging(keep, others) => {
                 ("слияние не закончено".to_owned(), Some(format!("bdvr merge {keep} {}", others.join(" "))))
             }
             Hold::Splitting(id) => ("деление не закончено".to_owned(), Some(format!("bdvr split {id}"))),
             Hold::Working => (
                 "в работе, а сданной работы нет".to_owned(),
-                Some(format!("bd update {id} --status open (если над ней никто не работает)")),
+                Some(format!("{edit} {id} --status open (если над ней никто не работает)")),
             ),
-            Hold::Human => (hold(held), Some(format!("сделайте сами и bd close {id}"))),
-            Hold::Container => ("внутри всё закрыто, а сама открыта".to_owned(), Some(format!("bd close {id}"))),
-            _ => (hold(held), Some(format!("bd update {id} --status open"))),
+            Hold::Human => (hold(held), Some(format!("сделайте сами и {close} {id}"))),
+            Hold::Container => ("внутри всё закрыто, а сама открыта".to_owned(), Some(format!("{close} {id}"))),
+            _ => (hold(held), Some(format!("{edit} {id} --status open"))),
         },
     };
     let mut why = why;
@@ -404,7 +429,7 @@ pub fn run_stuck(s: &Stuck, target: &Target, again: &[String]) -> String {
             Target::Epic(epic) if s.awaited => {
                 Some(format!("сделайте отдельно, не перенося в {epic} ({epic} ждёт эту задачу): bdvr run {id}"))
             }
-            Target::Epic(epic) => Some(format!("bd update {id} --parent {epic}")),
+            Target::Epic(epic) => Some(format!("{edit} {id} --parent {epic}")),
             Target::Project => None,
         };
         if s.why != StuckWhy::Outside {
@@ -482,7 +507,9 @@ pub const DO_IT: &str = "сделайте сами и закройте";
 
 pub const DROPPED: &str = "убрана из очереди";
 
-pub const NOT_OPEN: &str = "очередь её не берёт: статус в bd не «open»";
+pub fn not_open() -> &'static str {
+    said("очередь её не берёт: статус в bd не «open»", "очередь её не берёт: статус не «open»")
+}
 
 /// Вывод `bdvr list`: те же разделы и слова, что на экране; отложенные — только по просьбе.
 pub fn listing(lines: &[Line], deferred: bool) -> String {
@@ -876,9 +903,10 @@ pub fn bug_held(id: &str, why: &Hold) -> String {
 /// Задача в работе вне очереди. Когда очередь её возьмёт, не обещаем: работу прежней очереди она
 /// подхватит сама, а работу человека — нет.
 pub fn bug_working(id: &str) -> String {
+    let edit = said("bd update", "bdvr task edit");
     format!(
         "{id} в работе вне очереди: пока это так, она его не возьмёт; \
-         если над ним никто не работает, вернуть: bd update {id} --status open"
+         если над ним никто не работает, вернуть: {edit} {id} --status open"
     )
 }
 
@@ -886,7 +914,7 @@ pub fn bug_working(id: &str) -> String {
 /// для вошедшего — что мешает его взять.
 pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, Option<Option<String>>, bool)>) -> String {
     if deferred {
-        return format!("{id} отложен: вернуть — bd undefer {id}");
+        return format!("{id} отложен: вернуть — {} {id}", said("bd undefer", "bdvr task undefer"));
     }
     match queue {
         None => format!("очереди нет; запустить: bdvr run {id}"),
@@ -897,7 +925,7 @@ pub fn bug_urgent(id: &str, deferred: bool, queue: Option<(&Target, Option<Optio
         Some((target, None, _)) => {
             let how = match target {
                 Target::Group(name) => format!("bdvr group add {name} {id}"),
-                Target::Epic(epic) => format!("bd update {id} --parent {epic}"),
+                Target::Epic(epic) => format!("{} {id} --parent {epic}", said("bd update", "bdvr task edit")),
                 Target::Project => format!("bdvr retry {id}"),
             };
             format!("{id} не входит в цель очереди; добавить его: {how}")
@@ -974,4 +1002,201 @@ pub fn typical(like: &Typical) -> String {
 
 fn seconds(secs: u64) -> String {
     super::lasted(SignedDuration::from_secs(i64::try_from(secs).unwrap_or(i64::MAX)))
+}
+
+pub fn no_store(project: &Path) -> String {
+    format!("{}: своё хранилище задач ещё не заведено", project.display())
+}
+
+pub fn store_lost(path: &Path) -> String {
+    format!("хранилище задач заведено, но файла нет: {}. Верните его из копии", path.display())
+}
+
+pub fn store_exists(path: &Path) -> String {
+    format!("хранилище задач уже есть: {}", path.display())
+}
+
+pub fn store_version(found: i64, own: i64) -> String {
+    format!("хранилище задач версии {found}, а эта программа знает {own}: обновите bdvr. Файл не тронут")
+}
+
+pub fn store_broken(path: &Path, why: &str) -> String {
+    format!("файл задач повреждён: {} ({why}). Ничего не записано, верните его из копии", path.display())
+}
+
+pub fn backup_missing(name: &str) -> String {
+    format!("нет копии {name}: список — bdvr task backup")
+}
+
+pub fn backup_bad(name: &str) -> String {
+    format!("копия {name} не прошла проверку, база осталась как была")
+}
+
+pub fn backup_failed(why: &str) -> String {
+    format!("копия задач не сделана: {why}. Задачи записываются дальше, но без свежей копии")
+}
+
+pub const BACKUP_NONE: &str = "копий пока нет: первая появится при первом изменении задач";
+
+pub fn backups(all: &[Backup]) -> String {
+    let width = all.iter().map(|x| x.name.len()).max().unwrap_or_default();
+    let line = |x: &Backup| {
+        let made = x.made.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string();
+        let tasks = x.tasks.map_or_else(|| "не читается".to_owned(), |n| format!("задач {n}"));
+        format!("{:width$}  {made}  {:>9}  {tasks}", x.name, space(x.size))
+    };
+    all.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+pub fn restored(name: &str, done: &Restored) -> String {
+    let mut out = format!("восстановлено из {name}: задач {}", done.tasks);
+    if let Some(previous) = &done.previous {
+        out.push_str(&format!("\nпрежняя база сохранена копией {previous}"));
+    }
+    out
+}
+
+pub fn exported(tasks: usize, file: &Path) -> String {
+    format!("выгружено задач {tasks}: {}", file.display())
+}
+
+pub fn import_empty(file: &Path) -> String {
+    format!("в файле нет задач: {}", file.display())
+}
+
+pub const IMPORT_NO_PREFIX: &str = "в файле не названо начало ID, а своего хранилища нет: это не выгрузка bdvr";
+
+pub const RESTORE_QUEUE_RUNS: &str = "идёт очередь этого проекта: восстановление — после неё или после bdvr stop";
+
+pub fn store_busy(path: &Path) -> String {
+    format!("хранилище задач занято другой программой дольше минуты: {}. Ничего не записано, повторите", path.display())
+}
+
+pub fn store_open_inside(issue: &str, inside: &[String]) -> String {
+    format!("{issue} не закрыть, внутри есть незакрытые: {}", inside.join(", "))
+}
+
+/// `circle`: каждая задача ждёт следующую, последняя — снова первая.
+pub fn store_circle(circle: &[String]) -> String {
+    format!("связь замкнула бы круг, и ни одну из этих задач нельзя было бы закончить: {}", circle.join(" → "))
+}
+
+pub fn task_unknown(id: &str, similar: &[String]) -> String {
+    if similar.is_empty() {
+        return format!("нет задачи {id}");
+    }
+    format!("нет задачи {id}; похожие: {}", similar.join(", "))
+}
+
+/// Как назвать связь у задачи; `own` — связь записана у неё самой, а не у другой.
+pub fn task_link(kind: &str, own: bool) -> String {
+    let name = match (kind, own) {
+        ("parent-child", true) => "лежит в",
+        ("parent-child", false) => "внутри",
+        ("blocks", true) => "ждёт",
+        ("blocks", false) => "её ждут",
+        ("duplicates", true) => "дубль задачи",
+        ("duplicates", false) => "её дубли",
+        (_, true) => return kind.to_owned(),
+        (_, false) => return format!("{kind} (от других)"),
+    };
+    name.to_owned()
+}
+
+pub const TASK_DESIGN: &str = "Решение";
+pub const TASK_ACCEPTANCE: &str = "Критерии приёмки";
+pub const TASK_NOTES: &str = "Заметки";
+pub const TASK_LOG: &str = "Журнал";
+
+pub fn task_comments(hidden: usize, id: &str) -> String {
+    if hidden == 0 {
+        return "Комментарии".to_owned();
+    }
+    format!("Последние комментарии; раньше ещё {hidden}: bdvr task show {id} --comments")
+}
+
+pub fn task_more(n: usize) -> String {
+    format!("ещё {n}")
+}
+
+pub const TASK_NONE: &str = "задач нет";
+pub const TASK_NOT_FOUND: &str = "ничего не найдено";
+pub const TASK_NO_WORDS: &str = "нечего искать: в запросе нет ни букв, ни цифр";
+
+/// Начало ID нового хранилища — имя папки проекта, насколько оно годится.
+pub fn id_prefix(project: &Path) -> String {
+    let name = project.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let kept: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect();
+    let kept = kept.trim_start_matches(['-', '_', '.']);
+    if kept.is_empty() { "task".to_owned() } else { kept.to_owned() }
+}
+
+pub fn store_made(prefix: &str) -> String {
+    format!("задачи — в своём хранилище bdvr, ID начинаются с «{prefix}-»; выбор записан в настройки проекта")
+}
+
+pub const TASK_NO_LOG: &str = "журнал изменений есть только у своего хранилища: в beads это bd history <ID>";
+pub const TASK_OK: &str = "ok";
+pub const TASK_EMPTY_TEXT: &str = "пустой текст. Ничего не записано";
+pub const STORE_LOCKED: &str = "tasks.store не сменить: очередь уже начата с нынешним хранилищем. Сначала доведите её до конца или забудьте: bdvr stop";
+pub const TASK_NOTHING: &str = "нечего менять: не названо ни одно поле";
+pub const TASK_ONE_STDIN: &str = "стандартный ввод читается один раз, а нужен двум полям";
+pub const TASK_ONE_DUPLICATE: &str = "дублем закрывают одну задачу за раз";
+
+/// Флаг `bdvr spec`, которого своё хранилище не знает.
+pub fn spec_flag(name: &str) -> String {
+    format!(
+        "{name}: такого поля в своём хранилище нет. Можно --description, --body-file, --design, --design-file, \
+         --acceptance, --notes, --priority и --labels"
+    )
+}
+
+pub fn task_closed_defer(id: &str) -> String {
+    format!("{id} закрыта, откладывать нечего. Сначала bdvr task reopen {id}")
+}
+
+/// Отказ записать строку, похожую на секрет: называет вид, саму строку не повторяет.
+pub fn task_secret(field: &str, line: usize, kind: Secret) -> String {
+    let kind = match kind {
+        Secret::PrivateKey => "закрытый ключ",
+        Secret::Webhook => "адрес вебхука",
+        Secret::Url => "пароль или токен в адресе",
+        Secret::Token => "ключ известного вида",
+        Secret::Assigned => "пароль, ключ или токен",
+        Secret::Random => "случайную строку, похожую на ключ",
+    };
+    format!("{field}, строка {line}: похоже на {kind}. Ничего не записано: уберите значение из текста")
+}
+
+pub const IMPORT_QUEUE_RUNS: &str = "идёт очередь этого проекта: перенос задач — после неё или после bdvr stop";
+
+/// Отказ заменить хранилище, в котором уже работали.
+pub fn import_changed(path: &Path) -> String {
+    format!(
+        "в хранилище {} уже есть изменения: повторный перенос их сотрёт. Если они не нужны — bdvr task import --force",
+        path.display()
+    )
+}
+
+pub fn import_differs(wrong: &[String]) -> String {
+    format!("сверка не сошлась, хранилище не тронуто. Расхождения ({}):\n{}", wrong.len(), wrong.join("\n"))
+}
+
+pub fn tasks_moved(moved: &Moved) -> String {
+    let head = if moved.path.is_some() {
+        "перенесено"
+    } else {
+        "проверка, ничего не записано"
+    };
+    let mut out = format!(
+        "{head}: задач {}, меток {}, связей {}, комментариев {}; сверка сошлась",
+        moved.tasks, moved.labels, moved.links, moved.comments
+    );
+    if !moved.kept.is_empty() {
+        out.push_str(&format!("\nсохранены как есть, bdvr их не читает: {}", moved.kept.join(", ")));
+    }
+    if let Some(path) = &moved.path {
+        out.push_str(&format!("\nхранилище: {}", path.display()));
+    }
+    out
 }

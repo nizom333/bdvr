@@ -496,8 +496,13 @@ impl Claude {
     /// контекста хук не влияет [замер 24.12.2026, 2.1.357: с `--max-turns 1` расход — один запрос].
     pub fn start_size(&self, model: &str) -> Result<(u64, f64)> {
         let is = Issue { id: "measure".into(), title: "замер старта".into(), ..Issue::default() };
-        let rule =
-            rules::session(&self.project, Some("measure-integration"), crate::settings::CAP, self.session.tests_later);
+        let rule = rules::session(
+            &self.project,
+            Some("measure-integration"),
+            crate::settings::CAP,
+            self.session.tests_later,
+            crate::tasks::speaking(),
+        );
         let prompt = "/bdvr-implement measure: это замер старта, ничего не делай и ответь OK";
         let mut cmd = self.launch_cmd(&is, prompt, &rule, Some(model), Some("low"), None)?;
         let head = ["-p", "--output-format", "json", "--no-session-persistence", "--max-budget-usd", "1"];

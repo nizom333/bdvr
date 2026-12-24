@@ -696,7 +696,7 @@ fn state<'a>(
             (Mark::Waits, Said { row: words::waits_for(first, others), head: words::until_closed(first, others) })
         }
         Some(Hold::Deferred(_)) => (Mark::Later, Said::default()),
-        Some(Hold::Status) => say(Mark::Waits, words::NOT_OPEN),
+        Some(Hold::Status) => say(Mark::Waits, words::not_open()),
         Some(hold) => (Mark::Waits, words::hold(&hold).into()),
     }
 }

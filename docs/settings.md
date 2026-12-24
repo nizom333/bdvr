@@ -44,6 +44,9 @@
 | `git.land` | кто вливает готовое: `auto` — очередь сразу, `ask` — очередь, когда посмотрите вы, `pr` — сервер через pull request ([ветки](branches.md)); проект может только строже | `auto` |
 | `git.push` | что уходит на сервер: `none` — ничего, `base` — основная ветка, `all` — и общая ветка спецификации | `none` |
 | `git.release` | ветка выпусков: её двигают `bdvr release` и срочное исправление | нет |
+| `tasks.store` | `beads`, `own`: [где задачи](tasks.md#задачи-своего-хранилища); пока очередь не закончена, не меняется | `beads` |
+| `tasks.backup_days` | от 1: сколько [дневных копий](tasks.md#копии-и-восстановление) своего хранилища хранить; файл проекта может только увеличить | 14 |
+| `tasks.backup_months` | от 1: сколько месячных копий; файл проекта может только увеличить | 6 |
 | `models.simple`, `models.medium`, `models.hard` | `haiku`, `sonnet`, `opus`, `fable`, `account` (модель аккаунта, без `--model`) или полное имя | `haiku`, `sonnet`, `opus` |
 | `effort.simple`, `effort.medium`, `effort.hard` | `model` (уровень самой модели), `low`, `medium`, `high`, `xhigh`, `max` | `low`, `medium`, `medium` |
 | `advisor.simple`, `advisor.medium`, `advisor.hard` | `none` или модель | `none` |

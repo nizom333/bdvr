@@ -5,6 +5,7 @@ mod common;
 use common::*;
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,7 +16,9 @@ use bdvr::board::{Board, Demand};
 use bdvr::digest;
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
+use bdvr::model::Status;
 use bdvr::spans::{Mark, Phase};
+use bdvr::store::{Id, New, Store};
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
@@ -1359,6 +1362,8 @@ fn a_stopped_queue_does_not_count_the_time_nobody_led_it() {
 #[test]
 fn flow_writes_a_ready_order_of_branches_into_the_project() {
     let s = Stand::new("flow");
+    // Задачи — в beads: иначе `setup` завёл бы своё хранилище и записал бы его в тот же файл.
+    fs::create_dir_all(s.root.join("project/.beads")).unwrap();
     let main = s.git(&["branch", "--show-current"]).trim().to_owned();
     let file = s.root.join("project/.bdvr/config.json");
     let read = || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap();
@@ -1369,9 +1374,9 @@ fn flow_writes_a_ready_order_of_branches_into_the_project() {
     };
     let all = ok(&["flow"]);
     assert!(all.starts_with("Сейчас: ветки develop нет, и готовое остаётся в ветке спецификации"), "{all}");
-    assert!(text(&s.run(&["setup"])).contains("bdvr flow git-flow создаст develop"));
     assert!(["git-flow", "review", "pr", "trunk"].iter().all(|name| all.contains(name)), "{all}");
     assert!(!all.contains('●') && !file.exists(), "ещё ничего не выбрано, и показ ничего не пишет: {all}");
+    assert!(text(&s.run(&["setup"])).contains("bdvr flow git-flow создаст develop"));
 
     let said = ok(&["flow", "git-flow"]);
     assert!(said.contains(&format!("создана ветка develop от {main}")) && said.contains("закоммитьте его"), "{said}");
@@ -1485,4 +1490,722 @@ fn release_stops_at_git_settings_the_person_did_not_agree_to() {
     assert_eq!(s.run(&["release", "0.2.0"]).status.code(), Some(1), "без согласия показанное не принимается");
     assert!(s.run(&["release", "0.2.0", "--agree"]).status.success());
     assert!(s.git(&["tag"]).contains("v0.2.0"));
+}
+
+/// Пустое своё хранилище проекта стенда.
+fn own_tasks(s: &Stand) -> Store {
+    Store::create(&s.root.join("home/.config/bdvr"), &s.root.join("project"), "shop", "Анна").unwrap()
+}
+
+/// Три задачи beads для переноса: эпик с закрытой задачей и отложенной, у которой есть всё, что переносится.
+fn beads_to_move(s: &Stand) {
+    let made = r#""created_at":"2026-12-01T10:00:00Z","created_by":"Анна","owner":"a@b.c""#;
+    let dep = |id: &str, on: &str, kind: &str| {
+        format!(r#"{{"issue_id":"{id}","depends_on_id":"{on}","type":"{kind}","created_by":"Анна","metadata":"{{}}"}}"#)
+    };
+    let export = [
+        format!(
+            r#"{{"id":"shop-b","title":"Эпик","status":"open","priority":1,"issue_type":"epic",{made},"comment_count":0}}"#
+        ),
+        format!(
+            r#"{{"id":"shop-b.1","title":"Готово","description":"текст","status":"closed","priority":0,"issue_type":"task",{made},"closed_at":"2026-12-02T11:30:00Z","close_reason":"влита","labels":["web","api"],"dependencies":[{}],"mystery":{{"n":[1,null]}},"comment_count":2}}"#,
+            dep("shop-b.1", "shop-b", "parent-child")
+        ),
+        format!(
+            r#"{{"id":"shop-c","title":"Позже","notes":"заметка","status":"hooked","priority":3,"issue_type":"bug",{made},"is_template":true,"dependencies":[{},{},{}],"comment_count":0}}"#,
+            dep("shop-c", "shop-b.1", "blocks"),
+            dep("shop-c", "shop-b", "related"),
+            dep("shop-c", "shop-gone", "discovered-from")
+        ),
+    ];
+    s.file("export.jsonl", &(export.join("\n") + "\n"));
+    let said = |id: u8, author: &str, text: &str, at: &str| {
+        format!(r#"{{"id":{id},"issue_id":"shop-b.1","author":"{author}","text":"{text}","created_at":"{at}"}}"#)
+    };
+    let first = said(1, "Анна", "DECISION: так", "2026-12-01T12:00:00Z");
+    let second = said(2, "Борис", "готово", "2026-12-02T11:00:00Z");
+    s.file("comments.json", &format!("[{first},{second}]"));
+    s.file("ids.json", r#"[{"id":"shop-b"},{"id":"shop-b.1"},{"id":"shop-c"}]"#);
+}
+
+/// Файлы своего хранилища проекта стенда, и недоделанные тоже.
+fn task_files(s: &Stand) -> Vec<String> {
+    let dirs = fs::read_dir(s.root.join("home/.config/bdvr/tasks")).into_iter().flatten();
+    let files = dirs.flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap());
+    let mut all: Vec<String> = files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    all.retain(|name| !name.ends_with("-wal") && !name.ends_with("-shm"));
+    all
+}
+
+#[test]
+fn tasks_move_from_beads_with_everything_they_have() {
+    let s = Stand::new("task_import");
+    beads_to_move(&s);
+    let counted = "задач 3, меток 2, связей 4, комментариев 2; сверка сошлась";
+    let kept = "close_reason, created_by, dependencies.created_by, dependencies.metadata, is_template, mystery, owner";
+
+    let dry = s.run(&["task", "import", "--dry-run"]);
+    let said = text(&dry);
+    assert_eq!(dry.status.code(), Some(0), "{said}");
+    assert!(said.contains(counted) && said.contains(kept) && said.contains("ничего не записано"), "{said}");
+    assert!(task_files(&s).is_empty() && !s.root.join("project/.git/bdvr-project").exists());
+
+    let done = s.run(&["task", "import"]);
+    let said = text(&done);
+    assert_eq!(done.status.code(), Some(0), "{said}");
+    assert!(said.contains(counted) && said.contains(kept), "{said}");
+    assert_eq!(task_files(&s), ["tasks.db"]);
+
+    let store = Store::open(&s.root.join("home/.config/bdvr"), &s.root.join("project"), "Анна").unwrap();
+    let all = store.list().unwrap();
+    assert_eq!(all.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["shop-b", "shop-b.1", "shop-c"]);
+    let (done, later) = (&all[1], &all[2]);
+    assert_eq!((done.title.as_str(), done.description.as_str(), done.priority), ("Готово", "текст", 0));
+    assert_eq!((done.status, done.parent.as_str()), (Status::Closed, "shop-b"));
+    assert_eq!(done.labels, ["api", "web"]);
+    assert_eq!(done.created_at.to_string(), "2026-12-01T10:00:00Z");
+    assert_eq!(done.closed_at.unwrap().to_string(), "2026-12-02T11:30:00Z");
+    assert_eq!((later.status, later.notes.as_str(), later.is_template), (Status::Other, "заметка", true));
+    let links: Vec<_> = later.dependencies.iter().map(|d| (d.kind.as_str(), d.depends_on_id.as_str())).collect();
+    assert_eq!(links, [("blocks", "shop-b.1"), ("related", "shop-b"), ("discovered-from", "shop-gone")]);
+    let said: Vec<_> = store.comments("shop-b.1").unwrap();
+    let said: Vec<_> = said.iter().map(|c| (c.who.as_str(), c.text.as_str(), c.at.to_string())).collect();
+    assert_eq!(said[0], ("Анна", "DECISION: так", "2026-12-01T12:00:00Z".to_owned()));
+    assert_eq!(said[1], ("Борис", "готово", "2026-12-02T11:00:00Z".to_owned()));
+    let db = Connection::open(store.path()).unwrap();
+    let extra: String = db.query_row("SELECT extra FROM issue WHERE id = 'shop-b.1'", [], |r| r.get(0)).unwrap();
+    let extra: serde_json::Value = serde_json::from_str(&extra).unwrap();
+    assert_eq!(extra["mystery"], serde_json::json!({"n": [1, null]}));
+    assert_eq!(extra["close_reason"], "влита");
+    drop(db);
+
+    // Пока в хранилище не работали, повтор заменяет его; после — только с --force.
+    let again = s.run(&["task", "import"]);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again));
+    store.comment("shop-b", "после переноса").unwrap();
+    let refused = s.run(&["task", "import"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(text(&refused).contains("--force"), "{}", text(&refused));
+    assert_eq!(store.comments("shop-b").unwrap().len(), 1);
+    let forced = s.run(&["task", "import", "--force"]);
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced));
+    // Открытое до замены соединение видит новое содержимое.
+    assert!(store.comments("shop-b").unwrap().is_empty() && store.log("shop-b").unwrap().is_empty());
+    assert_eq!(store.comments("shop-b.1").unwrap().len(), 2);
+    // Перед заменой прежняя база ушла в копии; других файлов не осталось.
+    let mut files = task_files(&s);
+    files.sort();
+    assert_eq!(files, ["backups", "tasks.db"]);
+}
+
+/// Перенос сохраняет связи с удалёнными задачами, и снять такую больше нечем.
+#[test]
+fn a_link_to_a_task_that_is_gone_is_removed() {
+    let s = Stand::new("task_unlink_gone");
+    beads_to_move(&s);
+    let out = s.run(&["task", "import"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    s.file("home/.config/bdvr/config.json", r#"{"tasks":{"store":"own"}}"#);
+    let store = Store::open(&s.root.join("home/.config/bdvr"), &s.root.join("project"), "Анна").unwrap();
+    let links = || {
+        let all = store.list().unwrap();
+        let x = all.into_iter().find(|x| x.id == "shop-c").unwrap();
+        x.dependencies.into_iter().map(|d| d.depends_on_id).collect::<Vec<_>>()
+    };
+    // Опечатка — по-прежнему отказ, а не «ok».
+    let (code, said) = writes(&s, &["link", "shop-c", "shop-gnoe", "--remove"], "");
+    assert_eq!(code, Some(1), "{said}");
+    // Новую связь с пропавшей задачей не завести.
+    assert_eq!(writes(&s, &["link", "shop-b", "shop-gone"], "").0, Some(1));
+    // Короткий ID — как у живых задач.
+    assert_eq!(done(&s, &["link", "c", "gone", "--kind", "discovered-from", "--remove"], ""), "ok");
+    assert_eq!(links(), ["shop-b.1", "shop-b"]);
+}
+
+/// В рабочей копии лежит свой `.beads`, и `bd` из неё поднял бы пустую базу.
+#[test]
+fn beads_are_read_from_the_main_folder_in_a_worktree() {
+    let s = Stand::new("task_worktree");
+    fs::create_dir(s.root.join("project/.beads")).unwrap();
+    s.file("project/.beads/metadata.json", "{}");
+    s.git(&["add", ".beads"]);
+    s.git(&["commit", "-qm", "beads"]);
+    s.git(&["worktree", "add", "-q", ".claude/worktrees/x"]);
+    // Поддельный bd, который сначала записывает, откуда его позвали.
+    let bd = s.root.join("bin/bd");
+    fs::remove_file(&bd).unwrap();
+    let real = script("bd", BD);
+    fs::write(&bd, format!("#!/bin/sh\npwd -P >> \"$STAND/where\"\nexec '{}' \"$@\"\n", real.display())).unwrap();
+    fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+    let main = s.root.join("project").canonicalize().unwrap();
+    let copy = main.join(".claude/worktrees/x");
+    for args in [&["task", "list"][..], &["task", "new", "Новая"], &["next", "--all"], &["check", "--all"]] {
+        let _ = fs::remove_file(s.root.join("where"));
+        let out = s.command(args).current_dir(&copy).output().unwrap();
+        let from = fs::read_to_string(s.root.join("where")).unwrap_or_else(|e| panic!("{args:?}: {e}: {}", text(&out)));
+        assert!(from.lines().all(|dir| Path::new(dir) == main), "{args:?}: bd позван из {from}");
+    }
+}
+
+/// Доска названа по папке, и из копии видна пустая: там нашлась бы вторая очередь на те же задачи.
+#[test]
+fn a_worktree_shares_the_queue_of_the_main_folder() {
+    let s = Stand::new("queue_worktree");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема"}]"#);
+    s.git(&["worktree", "add", "-q", ".claude/worktrees/x"]);
+    let main = s.root.join("project").canonicalize().unwrap();
+    let copy = main.join(".claude/worktrees/x");
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &main).unwrap();
+    board.save(&Queue::new(Target::Project, Timestamp::now())).unwrap();
+    let from_copy = |args: &[&str]| s.command(args).current_dir(&copy).output().unwrap();
+
+    for args in [&["run", "--all"][..], &["run", "--all", "--dry-run"], &["resume"], &["resume", "--detach"]] {
+        let out = from_copy(args);
+        let said = text(&out);
+        assert!(!out.status.success() && said.contains(&format!("-C '{}'", main.display())), "{args:?}: {said}");
+    }
+    let out = from_copy(&["status"]);
+    assert!(text(&out).contains("bdvr resume"), "{}", text(&out));
+    let out = from_copy(&["stop"]);
+    assert!(out.status.success() && board.queue().unwrap().is_none(), "{}", text(&out));
+}
+
+#[test]
+fn a_move_that_does_not_add_up_leaves_no_store() {
+    let s = Stand::new("task_import_differs");
+    beads_to_move(&s);
+    // К сверке в beads задачу переписали и завели ещё одну, а в базе есть та, что не выгружается.
+    let export = fs::read_to_string(s.root.join("export.jsonl")).unwrap();
+    let new = r#"{"id":"shop-d","title":"Новая","status":"open","created_at":"2026-12-03T10:00:00Z"}"#;
+    s.file("export.later", &format!("{}{new}\n", export.replace("Готово", "Переделано")));
+    let done = s.run(&["task", "import"]);
+    let said = text(&done);
+    assert_eq!(done.status.code(), Some(1), "{said}");
+    assert!(said.contains("shop-b.1: title") && said.contains("shop-d: нет в хранилище"), "{said}");
+    assert!(task_files(&s).is_empty(), "{:?}", task_files(&s));
+
+    fs::remove_file(s.root.join("export.later")).unwrap();
+    s.file("ids.json", r#"[{"id":"shop-lost"}]"#);
+    let done = s.run(&["task", "import", "--dry-run"]);
+    let said = text(&done);
+    assert_eq!(done.status.code(), Some(1), "{said}");
+    assert!(said.contains("shop-lost: нет в выгрузке"), "{said}");
+}
+
+#[test]
+fn tasks_do_not_move_while_the_queue_runs() {
+    let s = Stand::new("task_import_running");
+    beads_to_move(&s);
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let lock = board.lock().unwrap();
+    for args in [&["task", "import"][..], &["task", "import", "--dry-run"]] {
+        let done = s.run(args);
+        assert_eq!(done.status.code(), Some(1), "{}", text(&done));
+        assert!(text(&done).contains("идёт очередь"), "{}", text(&done));
+    }
+    assert!(task_files(&s).is_empty());
+    drop(lock);
+    assert_eq!(s.run(&["task", "import"]).status.code(), Some(0));
+}
+
+#[test]
+fn own_tasks_are_shown_with_links_comments_and_log() {
+    let s = Stand::new("task_show");
+    let before = s.run(&["task", "list"]);
+    assert_eq!(before.status.code(), Some(1), "{}", text(&before));
+    assert!(text(&before).contains("ещё не заведено"), "{}", text(&before));
+    let store = own_tasks(&s);
+    let add = |new: New| store.add(&new).unwrap();
+    let epic = add(New { id: Id::Named("pay"), title: "Оплата", issue_type: "epic", ..New::default() });
+    let base = add(New { id: Id::In(&epic), title: "Схема базы", ..New::default() });
+    let api = add(New {
+        id: Id::In(&epic),
+        title: "API\u{1b}[31m оплаты\nподделка",
+        description: "Суть задачи\u{1b}]0;x\u{7}",
+        acceptance: "- [ ] отвечает 200",
+        labels: &["web".to_owned()],
+        links: &[("blocks", base.as_str())],
+        ..New::default()
+    });
+    for n in 1..=5 {
+        store.comment(&api, &format!("реплика {n}\u{9b}2J")).unwrap();
+    }
+
+    let out = s.run(&["task", "show", "pay.2", &base]);
+    assert!(out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    for part in ["shop-pay.2: API оплаты подделка", "Суть задачи", "- [ ] отвечает 200", "web"]
+    {
+        assert!(said.contains(part), "нет {part}: {said}");
+    }
+    assert!(said.contains("shop-pay «Оплата»") && said.contains("shop-pay.1 «Схема базы» (open)"), "{said}");
+    assert!(said.contains("shop-pay.2 «API оплаты подделка» (open)"), "у первой видно, кто ждёт: {said}");
+    assert!(said.contains("реплика 3") && said.contains("реплика 5") && !said.contains("реплика 2"), "{said}");
+    assert!(said.contains("--comments") && !said.contains("## Журнал"), "{said}");
+    assert!(!said.contains(|c: char| c.is_control() && c != '\n' && c != '\t'), "{said:?}");
+
+    let all = text(&s.run(&["task", "show", &api, "--comments", "--log"]));
+    assert!(all.contains("реплика 1") && all.contains("## Журнал") && all.contains("Анна"), "{all}");
+    assert!(!all.contains(|c: char| c.is_control() && c != '\n' && c != '\t'), "{all:?}");
+
+    let json = s.run(&["task", "show", &api, "--json", "--log"]);
+    let raw = text(&json);
+    assert!(!raw.contains(|c: char| c.is_control() && c != '\n'), "{raw:?}");
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v[0]["id"], api.as_str());
+    assert_eq!(v[0]["comments"][0]["text"], "реплика 1\u{9b}2J", "программе текст как есть");
+    assert_eq!(v[0]["links"][1]["id"], base.as_str(), "{v}");
+    assert!(v[0]["log"].as_array().is_some_and(|l| !l.is_empty()), "{v}");
+
+    let missing = s.run(&["task", "show", &api, "shop-pay.9"]);
+    assert_eq!(missing.status.code(), Some(1), "{}", text(&missing));
+    let said = text(&missing);
+    assert!(said.contains("нет задачи shop-pay.9") && said.contains("shop-pay.1, shop-pay.2"), "{said}");
+    assert!(!said.contains("Суть задачи"), "{said}");
+    let far = text(&s.run(&["task", "show", "совсем-другое"]));
+    assert!(far.contains("нет задачи совсем-другое") && !far.contains("shop-"), "{far}");
+}
+
+#[test]
+fn own_tasks_are_listed_and_filtered() {
+    let s = Stand::new("task_list");
+    let store = own_tasks(&s);
+    let empty = s.run(&["task", "list"]);
+    assert!(empty.status.success() && text(&empty).contains("задач нет"), "{}", text(&empty));
+    let add = |new: New| store.add(&new).unwrap();
+    let epic = add(New { id: Id::Named("pay"), title: "Оплата", issue_type: "epic", ..New::default() });
+    let base = add(New { id: Id::In(&epic), title: "Схема", ..New::default() });
+    add(New { id: Id::In(&epic), title: "API", links: &[("blocks", base.as_str())], ..New::default() });
+    add(New { id: Id::Named("old"), title: "Старое", status: Status::Closed, ..New::default() });
+    add(New { id: Id::Named("web"), title: "Сайт", labels: &["web".to_owned()], priority: 0, ..New::default() });
+
+    let ids = |args: &[&str]| {
+        let out = s.run(&[&["task", "list", "--json"], args].concat());
+        assert!(out.status.success(), "{}", text(&out));
+        let v: Vec<serde_json::Value> = serde_json::from_str(&text(&out)).unwrap();
+        v.iter().map(|x| x["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&[]), ["shop-web", "shop-pay", "shop-pay.1", "shop-pay.2"]);
+    assert_eq!(ids(&["--epic", "pay"]), ["shop-pay.1", "shop-pay.2"]);
+    assert_eq!(ids(&["--label", "web"]), ["shop-web"]);
+    assert_eq!(ids(&["--status", "closed"]), ["shop-old"]);
+    assert_eq!(ids(&["--ready"]), ["shop-web", "shop-pay.1"]);
+    assert_eq!(ids(&["--ready", "--epic", "shop-pay"]), ["shop-pay.1"]);
+    let line = text(&s.run(&["task", "list", "--label", "web"]));
+    assert_eq!(line, "shop-web  P0  open  Сайт  [web]\n");
+    let bad = s.run(&["task", "list", "--epic", "нет"]);
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad));
+
+    for n in 0..50 {
+        add(New { title: &format!("Ещё одна {n}"), ..New::default() });
+    }
+    let said = text(&s.run(&["task", "list"]));
+    assert_eq!(said.lines().count(), 51, "{said}");
+    assert_eq!(said.lines().last(), Some("ещё 4"), "{said}");
+    assert_eq!(ids(&[]).len(), 54, "программе всё");
+}
+
+#[test]
+fn own_tasks_are_found_by_russian_words_in_any_form() {
+    let s = Stand::new("task_find");
+    let store = own_tasks(&s);
+    let add = |new: New| store.add(&new).unwrap();
+    add(New { id: Id::Named("a"), title: "Очередь задач", ..New::default() });
+    add(New {
+        id: Id::Named("b"), title: "Сбой", description: "Ошибка при ОПЛАТЕ заказа", ..New::default()
+    });
+    add(New { id: Id::Named("c"), title: "Отчёт", status: Status::Closed, ..New::default() });
+    store.comment("shop-c", "Проверки прошли, человека не звали").unwrap();
+
+    let found = |words: &[&str]| {
+        let out = s.run(&[&["task", "find"], words].concat());
+        assert!(out.status.success(), "{}", text(&out));
+        let said = text(&out);
+        said.lines().filter_map(|l| l.split_once("  ")).map(|(id, _)| id.to_owned()).collect::<Vec<_>>()
+    };
+    for (words, id) in [
+        (&["задача"][..], "shop-a"),
+        (&["ОЧЕРЕДЬЮ"], "shop-a"),
+        (&["ошибок"], "shop-b"),
+        (&["оплата", "заказы"], "shop-b"),
+        (&["отчетом"], "shop-c"),
+        (&["проверка"], "shop-c"),
+        (&["проверок"], "shop-c"),
+        (&["человек"], "shop-c"),
+        (&["пров"], "shop-c"),
+    ] {
+        assert_eq!(found(words), [id], "{words:?}");
+    }
+    assert!(found(&["оплата", "очередь"]).is_empty(), "нужны все слова");
+    assert!(text(&s.run(&["task", "find", "самолёт"])).contains("ничего не найдено"));
+    assert_eq!(s.run(&["task", "find", "!"]).status.code(), Some(1));
+
+    for n in 0..10 {
+        add(New { title: &format!("Билет {n}"), ..New::default() });
+    }
+    let said = text(&s.run(&["task", "find", "билеты"]));
+    assert_eq!(said.lines().count(), 9, "{said}");
+    assert_eq!(said.lines().last(), Some("ещё 2"), "{said}");
+    let v: Vec<serde_json::Value> = serde_json::from_str(&text(&s.run(&["task", "find", "билет", "--json"]))).unwrap();
+    assert_eq!(v.len(), 10);
+}
+
+/// `bdvr task` на стенде от имени «Борис».
+fn writes(s: &Stand, args: &[&str], stdin: &str) -> (Option<i32>, String) {
+    let mut run = s.command(&[&["task"], args].concat());
+    run.env("BEADS_ACTOR", "Борис").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = run.spawn().unwrap();
+    // Команда, что ввод не читает, могла уже выйти.
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    let out = child.wait_with_output().unwrap();
+    (out.status.code(), text(&out))
+}
+
+fn done(s: &Stand, args: &[&str], stdin: &str) -> String {
+    let (code, said) = writes(s, args, stdin);
+    assert_eq!(code, Some(0), "{args:?}: {said}");
+    said.trim_end().to_owned()
+}
+
+#[test]
+fn own_tasks_are_written_by_commands() {
+    let s = Stand::new("task_write");
+    let store = own_tasks(&s);
+    let file = s.root.join("text.md");
+    fs::write(&file, "## Что\nиз файла\n").unwrap();
+    let file = file.to_str().unwrap();
+    let task = |id: &str| store.list().unwrap().into_iter().find(|x| x.id == id).unwrap();
+
+    let new = ["new", "Оплата", "--type", "epic", "--name", "pay", "--label", "web,group:a"];
+    assert_eq!(done(&s, &new, ""), "shop-pay");
+    let base = ["new", "Схема", "--parent", "pay", "--description-file", file, "--priority", "P1"];
+    assert_eq!(done(&s, &base, ""), "shop-pay.1");
+    let api = ["new", "API", "--parent", "pay", "--acceptance-file", "-", "--blocked-by", "pay.1"];
+    assert_eq!(done(&s, &api, "- [ ] отвечает 200\n"), "shop-pay.2");
+    assert_eq!(task("shop-pay.1").description, "## Что\nиз файла");
+    assert_eq!(task("shop-pay.1").priority, 1);
+    assert_eq!(task("shop-pay.2").acceptance_criteria, "- [ ] отвечает 200");
+    assert_eq!(task("shop-pay.2").labels, ["group:a", "web"]);
+
+    let edit = ["edit", "pay.2", "--title", "API оплаты", "--append-notes", "Where to look: src", "--add-label", "x"];
+    assert_eq!(done(&s, &edit, ""), "ok");
+    assert_eq!(done(&s, &["edit", "pay.2", "--remove-label", "web", "--status", "in_progress"], ""), "ok");
+    assert_eq!(done(&s, &["note", "pay.2", "первый"], ""), "ok");
+    assert_eq!(done(&s, &["note", "pay.2", "--file", file], ""), "ok");
+    assert_eq!(done(&s, &["note", "pay.2"], "со ввода\n"), "ok");
+    let said: Vec<(String, String)> =
+        store.comments("shop-pay.2").unwrap().into_iter().map(|c| (c.who, c.text)).collect();
+    assert_eq!(said.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["первый", "## Что\nиз файла", "со ввода"]);
+    assert!(said.iter().all(|c| c.0 == "Борис"), "{said:?}");
+    let now = task("shop-pay.2");
+    assert_eq!((now.title.as_str(), now.notes.as_str()), ("API оплаты", "Where to look: src"));
+    assert_eq!((now.labels.join(","), now.status), ("group:a,x".to_owned(), Status::InProgress));
+
+    assert_eq!(done(&s, &["defer", "pay.2"], ""), "ok");
+    assert_eq!(task("shop-pay.2").status, Status::Deferred);
+    assert_eq!(done(&s, &["undefer", "pay.2"], ""), "ok");
+    assert_eq!(task("shop-pay.2").status, Status::Open);
+    assert_eq!(done(&s, &["link", "pay.2", "pay.1", "--remove"], ""), "ok");
+    assert!(task("shop-pay.2").dependencies.iter().all(|d| d.kind != "blocks"));
+    assert_eq!(done(&s, &["link", "pay.2", "pay.1"], ""), "ok");
+
+    done(&s, &["new", "Другое", "--name", "other"], "");
+    assert_eq!(done(&s, &["edit", "pay.2", "--parent", "other"], ""), "ok");
+    assert_eq!(task("shop-pay.2").parent, "shop-other");
+    assert_eq!(done(&s, &["edit", "pay.2", "--parent", ""], ""), "ok");
+    assert_eq!(task("shop-pay.2").parent, "");
+    assert_eq!(done(&s, &["close", "other", "--duplicate-of", "pay"], ""), "ok");
+    assert_eq!(task("shop-other").status, Status::Closed);
+
+    // Повтор той же команды ничего не меняет.
+    for args in [
+        &new[..],
+        &base,
+        &edit,
+        &["link", "pay.2", "pay.1"],
+        &["link", "pay.2", "pay.1", "--kind", "related", "--remove"],
+        &["note", "pay.2", "со ввода"],
+        &["close", "pay.1"],
+        &["reopen", "pay.1"],
+        &["defer", "pay.1"],
+        &["undefer", "pay.1"],
+    ] {
+        let first = done(&s, args, "");
+        let before = (format!("{:?}", store.list().unwrap()), store.all_comments().unwrap().len());
+        let log = store.log("shop-pay.1").unwrap().len() + store.log("shop-pay.2").unwrap().len();
+        assert_eq!(done(&s, args, ""), first, "{args:?}");
+        assert_eq!((format!("{:?}", store.list().unwrap()), store.all_comments().unwrap().len()), before, "{args:?}");
+        let after = store.log("shop-pay.1").unwrap().len() + store.log("shop-pay.2").unwrap().len();
+        assert_eq!(after, log, "{args:?}");
+    }
+    assert_eq!(store.list().unwrap().len(), 4);
+}
+
+#[test]
+fn a_refused_write_of_own_tasks_changes_nothing() {
+    let s = Stand::new("task_refuse");
+    let store = own_tasks(&s);
+    done(&s, &["new", "Оплата", "--type", "epic", "--name", "pay"], "");
+    done(&s, &["new", "Схема", "--parent", "pay"], "");
+    done(&s, &["new", "API", "--parent", "pay", "--blocked-by", "pay.1"], "");
+    let state = || {
+        let all = store.list().unwrap();
+        let logs: usize = all.iter().map(|x| store.log(&x.id).unwrap().len()).sum();
+        (format!("{all:?}"), logs)
+    };
+    let before = state();
+    let refused = |args: &[&str], stdin: &str, why: &str| {
+        let (code, said) = writes(&s, args, stdin);
+        assert!(code.is_some_and(|c| c != 0), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+        assert_eq!(state(), before, "{args:?}: {said}");
+        said
+    };
+
+    refused(&["note", "pay.1"], "  \n", "пустой текст");
+    refused(&["note", "pay.1", ""], "", "пустой текст");
+    refused(&["edit", "pay.1", "--title", "x", "--description-file", "-"], "", "пустой текст");
+    refused(&["new", "Новая", "--description", " "], "", "пустой текст");
+    refused(&["new", " "], "", "нет названия");
+    refused(&["edit", "pay.1"], "", "нечего менять");
+    refused(&["edit", "pay.1", "--colour", "red"], "", "--colour");
+    refused(&["new", "Новая", "--assignee", "я"], "", "--assignee");
+    refused(&["edit", "pay.1", "--status", "closed"], "", "closed");
+    refused(&["link", "pay.1", "pay.2"], "", "круг");
+    refused(&["edit", "pay.1", "--title", "x", "--parent", "pay.1"], "", "самой собой");
+    refused(&["edit", "pay", "--parent", "pay.1"], "", "круг");
+    refused(&["close", "pay"], "", "внутри есть незакрытые: shop-pay.1, shop-pay.2");
+    refused(&["new", "Новая", "--blocked-by", "shop-нет"], "", "нет задачи shop-нет");
+
+    let key = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+    let pem = "текст\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----";
+    for (args, stdin, kind) in [
+        (&["note", "pay.1", key][..], "", "ключ известного вида"),
+        (&["note", "pay.1"], "password = hunter2222", "пароль, ключ или токен"),
+        (&["new", "Новая", "--description-file", "-"], pem, "закрытый ключ"),
+        (&["edit", "pay.1", "--append-notes", "postgres://app:s3cr3tpw@db.local/x"], "", "в адресе"),
+        (&["edit", "pay.1", "--add-label", key], "", "ключ известного вида"),
+        (&["new", key], "", "ключ известного вида"),
+    ] {
+        let said = refused(args, stdin, kind);
+        for secret in [key, "hunter2222", "MIIEow", "s3cr3tpw"] {
+            assert!(!said.contains(secret), "секрет напечатан: {said}");
+        }
+    }
+}
+
+#[test]
+fn every_command_takes_tasks_from_the_own_store() {
+    let s = Stand::new("own-short");
+    s.git(&["branch", "develop"]);
+    let store = s.own();
+    let get = |id: &str| store.list().unwrap().into_iter().find(|x| x.id == id).unwrap();
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+
+    assert!(ok(&["list"]).contains("Схема"));
+    assert!(ok(&["next", "--epic", "pay"]).contains("shop-pay.1"));
+    s.run(&["check", "--epic", "pay"]);
+    ok(&["group", "add", "rel", "shop-pay.1"]);
+    assert_eq!(get("shop-pay.1").labels, ["complexity:simple", "group:rel"]);
+    ok(&["group", "remove", "rel", "shop-pay.1"]);
+    assert_eq!(get("shop-pay.1").labels, ["complexity:simple"]);
+
+    s.file("body.md", "Зачем: деньги\n");
+    let body = format!("--body-file={}", s.root.join("body.md").display());
+    assert!(
+        ok(&["spec", "Склад", "--name", "store", &body, "--priority", "P1", "--labels", "a,b"]).contains("shop-store")
+    );
+    let spec = get("shop-store");
+    assert_eq!((spec.description.as_str(), spec.priority, spec.issue_type.as_str()), ("Зачем: деньги", 1, "epic"));
+    assert_eq!(spec.labels, ["a", "b"]);
+    for refused in [&["spec", "Ещё", "--name", "store"][..], &["spec", "Ещё", "--graph=x"], &["spec", "Ещё", "--due=x"]]
+    {
+        assert!(!s.run(refused).status.success(), "{refused:?}");
+    }
+
+    ok(&["bug", "Не считает скидку", "--urgent"]);
+    let bug = store.list().unwrap().into_iter().find(|x| x.issue_type == "bug").unwrap();
+    assert_eq!((bug.priority, bug.labels.as_slice()), (0, &["urgent".to_owned()][..]));
+
+    let add =
+        |title, description, acceptance| store.add(&New { title, description, acceptance, ..New::default() }).unwrap();
+    let (one, two) = (add("Список заказов", "a", "- раз"), add("Поиск заказов", "b", "- два"));
+    let hints = text(&s.run(&["check", "--all"]));
+    assert!(hints.contains("bdvr task edit <задача>") && !names_bd(&hints), "{hints}");
+    ok(&["merge", &one, &two]);
+    assert!(get(&two).closed() && !get(&one).closed());
+    let count = store.list().unwrap().len();
+    let long: String = (1..=10).map(|n| format!("- [ ] номер {n}\n")).collect();
+    let big =
+        store.add(&New { id: Id::In("shop-pay"), title: "Большая", acceptance: &long, ..New::default() }).unwrap();
+    ok(&["split", &big]);
+    let all = store.list().unwrap();
+    assert!(all.len() > count + 1, "{all:?}");
+    let part = all.last().unwrap();
+    assert!(part.id.starts_with("shop-pay.") && part.dependencies.iter().any(|d| d.kind == "blocks"), "{part:?}");
+    assert!(!s.root.join("bd-called").exists(), "{}", fs::read_to_string(s.root.join("bd-called")).unwrap());
+
+    // Настройка beads, как и её отсутствие, ведёт в bd.
+    ok(&["config", "set", "tasks.store", "beads"]);
+    assert!(!s.run(&["list"]).status.success() && s.root.join("bd-called").exists());
+}
+
+#[test]
+fn own_tasks_are_copied_restored_exported_and_read_back() {
+    let s = Stand::new("task_backup");
+    s.own();
+    let ok = |args: &[&str]| {
+        let done = s.run(args);
+        assert_eq!(done.status.code(), Some(0), "{args:?}: {}", text(&done));
+        text(&done)
+    };
+    let listed = ok(&["task", "backup"]);
+    let day = listed.lines().find(|l| l.starts_with("day-")).expect("копия дня").to_owned();
+    assert!(day.contains("КБ") && day.ends_with("задач 0"), "{day}");
+    let day = day.split_whitespace().next().unwrap();
+
+    let file = s.root.join("tasks.jsonl");
+    let file = file.to_str().unwrap();
+    ok(&["task", "note", "shop-pay.1", "DECISION: так"]);
+    assert!(ok(&["task", "export", file]).contains("выгружено задач 3"));
+    let shown = ok(&["task", "show", "shop-pay.1", "--log"]);
+
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project").canonicalize().unwrap());
+    let lock = board.unwrap().lock().unwrap();
+    let refused = s.run(&["task", "restore", day]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(text(&refused).contains("идёт очередь"), "{}", text(&refused));
+    drop(lock);
+
+    let restored = ok(&["task", "restore", day]);
+    assert!(restored.contains("задач 0") && restored.contains("прежняя база сохранена копией before-"), "{restored}");
+    assert_eq!(ok(&["task", "list"]).trim(), "задач нет");
+
+    let back = ok(&["task", "import", "--from", file, "--force"]);
+    assert!(back.contains("задач 3") && back.contains("сверка сошлась"), "{back}");
+    assert!(!back.contains("сохранены как есть"), "{back}");
+    assert_eq!(ok(&["task", "show", "shop-pay.1", "--log"]), shown);
+}
+
+#[test]
+fn a_failed_copy_is_told_by_status_and_work_goes_on() {
+    let s = Stand::new("task_backup_failed");
+    let store = own_tasks(&s);
+    fs::write(store.path().with_file_name("backups"), "не папка").unwrap();
+    let new = s.run(&["task", "new", "Первая"]);
+    assert_eq!(new.status.code(), Some(0), "{}", text(&new));
+    let status = s.run(&["status"]);
+    assert_eq!(status.status.code(), Some(0));
+    assert!(text(&status).contains("копия задач не сделана"), "{}", text(&status));
+
+    s.run(&["config", "set", "tasks.backup_days", "1"]);
+    let days = s.run(&["config", "tasks.backup_days"]);
+    assert!(text(&days).contains('1'), "{}", text(&days));
+}
+
+/// Называет ли текст команду или имя `bd`.
+fn names_bd(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric()).any(|word| word == "bd")
+}
+
+#[test]
+fn setup_gives_a_new_project_its_own_store_without_bd() {
+    let s = Stand::new("setup-own");
+    let bd = s.root.join("bin/bd");
+    fs::remove_file(&bd).unwrap();
+    s.file("bin/bd", "#!/bin/sh\necho \"$*\" >> \"$STAND/bd-called\"\nexit 1\n");
+    fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+    let chosen = s.root.join("project/.bdvr/config.json");
+
+    // Только посмотреть — ничего не заводит.
+    let out = s.run(&["setup", "--json"]);
+    assert!(!chosen.exists(), "{}", text(&out));
+    assert!(!text(&out).contains("bd init"), "{}", text(&out));
+
+    let first = text(&s.run(&["setup"]));
+    assert!(first.contains("ID начинаются с «project-»") && !names_bd(&first), "{first}");
+    assert!(fs::read_to_string(&chosen).unwrap().contains("own"));
+    let new = s.run(&["task", "new", "Первая"]);
+    assert!(new.status.success() && text(&new).contains("project-"), "{}", text(&new));
+    let again = text(&s.run(&["setup"]));
+    assert!(!again.contains("ID начинаются"), "{again}");
+    assert!(!s.root.join("project/.beads").exists() && !s.root.join("bd-called").exists(), "{first}{again}");
+
+    // Подсказки программы — тоже без bd.
+    let next = text(&s.run(&["next"]));
+    assert!(!names_bd(&next), "{next}");
+}
+
+#[test]
+fn setup_offers_to_move_beads_and_moves_nothing() {
+    let s = Stand::new("setup-beads");
+    fs::create_dir_all(s.root.join("project/.beads")).unwrap();
+    let out = text(&s.run(&["setup", "--apply"]));
+    assert!(out.contains("bdvr task import"), "{out}");
+    assert!(!s.root.join("project/.bdvr/config.json").exists(), "{out}");
+    assert!(
+        !s.root.join("home/.config/bdvr").join("Users").exists() && !s.root.join("project/.git/bdvr-project").exists()
+    );
+}
+
+#[test]
+fn task_commands_work_with_beads_too() {
+    let s = Stand::new("task-beads");
+    fs::create_dir_all(s.root.join("project/.beads")).unwrap();
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+    s.file("comments.json", "[]");
+    assert!(ok(&["task", "list"]).contains("Схема"));
+    assert!(ok(&["task", "show", "shop-1"]).contains("Схема"));
+    assert!(ok(&["task", "find", "схема"]).contains("shop-1"));
+    ok(&["task", "new", "Отчёт", "--priority", "P1", "--description", "зачем"]);
+    ok(&["task", "edit", "shop-1", "--append-notes", "записка", "--add-label", "web"]);
+    ok(&["task", "note", "shop-1", "QUESTION: какой?"]);
+    // Текст, похожий на ключ bd, остаётся текстом: иначе bd прочитал бы файл мимо проверки на секреты.
+    ok(&["task", "note", "shop-1", "--", "--file=/etc/hosts"]);
+    ok(&["task", "link", "shop-1", "shop-2", "--kind", "related"]);
+    ok(&["task", "link", "shop-2", "shop-1", "--remove"]);
+    ok(&["task", "close", "shop-1"]);
+    ok(&["task", "reopen", "shop-1"]);
+    ok(&["task", "defer", "shop-1"]);
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    for call in [
+        "create --title=Отчёт --type=task --priority=1 --description=зачем --silent",
+        "update shop-1 --append-notes записка --add-label web",
+        "comments add shop-1",
+        "comments add shop-1 -- --file=/etc/hosts",
+        "dep add shop-1 shop-2 --type related",
+        "dep remove shop-2 shop-1",
+        "reopen shop-1",
+        "defer shop-1",
+    ] {
+        assert!(written.contains(call), "{call}: {written}");
+    }
+    let log = s.run(&["task", "show", "shop-1", "--log"]);
+    assert!(!log.status.success() && text(&log).contains("bd history"), "{}", text(&log));
+}
+
+#[test]
+fn start_help_follows_the_store_of_the_project() {
+    let s = Stand::new("prime-own");
+    let p = s.root.join("project/.beads");
+    fs::create_dir_all(&p).unwrap();
+    let help = || fs::read_to_string(p.join("PRIME.md")).unwrap();
+    let set = |value: &str| assert!(s.run(&["config", "set", "tasks.store", value]).status.success());
+    set("own");
+    assert!(help().contains("`bdvr task show <id>`") && !names_bd(&help()), "{}", help());
+    set("beads");
+    assert!(help().contains("`bd show <id>`"), "{}", help());
+    // Свою справку человека смена хранилища не трогает.
+    s.file("project/.beads/PRIME.md", "своя");
+    set("own");
+    assert_eq!(help(), "своя");
 }

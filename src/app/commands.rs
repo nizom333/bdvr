@@ -9,11 +9,12 @@ use std::sync::atomic::AtomicBool;
 
 use std::sync::Arc;
 
+use crate::app::write;
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
     reviews, show_queue, spent, tidy_up,
 };
-use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
+use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::collections::BTreeMap;
 
@@ -36,6 +37,7 @@ use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Spend};
 use bdvr::merge;
+use bdvr::migrate;
 use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
@@ -48,12 +50,15 @@ use bdvr::settings::{self, Origin, Section, Session, Value};
 use bdvr::setup;
 use bdvr::spans::{self, Mark, Sleep};
 use bdvr::split;
+use bdvr::store::{Keep, Store};
+use bdvr::task;
+use bdvr::tasks::{self, Door};
 use bdvr::tidy;
 use bdvr::words;
 use bdvr::words::{Project, Standing};
 use bdvr::work::{self, Work};
 use bdvr::{accept, check, dock};
-use bdvr::{bd, group, stop, summary};
+use bdvr::{group, stop, summary};
 use jiff::civil::Time;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
@@ -155,7 +160,7 @@ fn measure(home: &Path, root: &Path, project: &Path) -> Result<()> {
             measured.changed.insert(key.to_owned(), (value, tokens));
         }
     }
-    Board::open(root, project)?.put(MEASURED, &measured)
+    Board::open(root, &work::main_folder(project))?.put(MEASURED, &measured)
 }
 
 /// Строка о цене ключа `session.*` на старте сессии.
@@ -183,6 +188,11 @@ pub(crate) fn config_cmd(
         if let Some(why) = settings::refusal(&files, entry, value.as_ref(), shared) {
             return Err(anyhow!(why));
         }
+        if entry.key == tasks::KEY
+            && let Some(why) = tasks::locked(home, project)?
+        {
+            return Err(anyhow!(why));
+        }
         let path = if shared { config::project(project)? } else { config::person(home) };
         config::save(&path, entry, value, !shared)
     };
@@ -190,11 +200,17 @@ pub(crate) fn config_cmd(
         Some(ConfigOp::Set { key, value, in_project }) => {
             let entry = found(&key)?;
             save(entry, Some(entry.parse(&value).map_err(|why| anyhow!(why))?), in_project)?;
+            if key == tasks::KEY {
+                reword(home, project)?;
+            }
             Some(entry)
         }
         Some(ConfigOp::Unset { key, in_project }) => {
             let entry = found(&key)?;
             save(entry, None, in_project)?;
+            if key == tasks::KEY {
+                reword(home, project)?;
+            }
             Some(entry)
         }
         Some(ConfigOp::Import) => return import_bdv(home),
@@ -209,7 +225,7 @@ pub(crate) fn config_cmd(
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     // Без доски замера не было, а заводить её ради показа незачем.
     let measured: Measured = match Board::place(root, project).exists() {
-        true => Board::open(root, project)?.note(MEASURED)?.unwrap_or_default(),
+        true => Board::open(root, &work::main_folder(project))?.note(MEASURED)?.unwrap_or_default(),
         false => Measured::default(),
     };
     let line = |entry: &settings::Entry| {
@@ -235,6 +251,44 @@ pub(crate) fn config_cmd(
             }
             show_accounts(home, project, &layers);
         }
+    }
+    Ok(())
+}
+
+/// Хранилище сменили: подсказки и наша справка в начале сессии называют его команды.
+fn reword(home: &Path, project: &Path) -> Result<()> {
+    tasks::speak(Door::of(home, project)?.kind());
+    setup::prime(project).context("короткая справка не записана")
+}
+
+/// Проект без `.beads`, где хранилище не выбрано или выбрано своё: заводит его и записывает выбор в
+/// настройки проекта. `write` — нет: только говорит о своих командах, ничего не трогая.
+fn adopt(home: &Path, project: &Path, write: bool) -> Result<()> {
+    let main = work::main_folder(project);
+    let entry = settings::find(tasks::KEY).map_err(|why| anyhow!(why))?;
+    let (layers, _) = config::layers(home, &main);
+    let (_, origin) = settings::resolve(entry, &layers);
+    let chosen = origin != Origin::Default;
+    let beads = chosen && tasks::Kind::of(&layers) == tasks::Kind::Beads;
+    // Без git своё хранилище не узнало бы проект.
+    if beads || main.join(".beads").is_dir() || places::git(&main, &["rev-parse", "--git-common-dir"]).is_empty() {
+        return Ok(());
+    }
+    tasks::speak(tasks::Kind::Own);
+    if !write {
+        return Ok(());
+    }
+    let root = home.join(".config/bdvr");
+    // Копии без базы — база пропала: пустая на её месте спрятала бы это.
+    let lost = || Store::backups(&root, &main).is_ok_and(|kept| !kept.is_empty());
+    if Store::open(&root, &main, &tasks::author(&main)).is_err() && !lost() {
+        let prefix = words::id_prefix(&main);
+        Store::create(&root, &main, &prefix, &tasks::author(&main))?;
+        println!("{}", words::store_made(&prefix));
+    }
+    if !chosen {
+        let value = entry.parse("own").map_err(|why| anyhow!(why))?;
+        config::save(&config::project(&main)?, entry, Some(value), false)?;
     }
     Ok(())
 }
@@ -279,12 +333,12 @@ fn show_accounts(home: &Path, project: &Path, layers: &[settings::Layer]) {
 }
 
 /// `bdvr accept`: отвечает агенту, который пишет или проходит проверки, поэтому по-английски.
-pub(crate) fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path) -> Result<ExitCode> {
+pub(crate) fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, tasks: &Door, here: &Path) -> Result<ExitCode> {
     use bdvr::accept::{Added, Answer};
     let root = accept::root(home);
     match op {
         AcceptOp::Add { issue, what, name, file } => {
-            let issue = find(project, &issue)?;
+            let issue = find(tasks, &issue)?;
             let script = match file {
                 Some(f) => fs::read_to_string(&f).with_context(|| format!("cannot read {}", f.display()))?,
                 None => std::io::read_to_string(std::io::stdin())?,
@@ -308,7 +362,7 @@ pub(crate) fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path)
             println!("{}", if tasks.is_empty() { "no checks".to_owned() } else { tasks.join("\n") });
         }
         AcceptOp::List { issue: Some(issue) } => {
-            let checks = accept::list(&root, project, &find(project, &issue)?)?;
+            let checks = accept::list(&root, project, &find(tasks, &issue)?)?;
             if checks.is_empty() {
                 println!("no checks");
             }
@@ -318,11 +372,11 @@ pub(crate) fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, here: &Path)
             }
         }
         AcceptOp::Rm { issue, name } => {
-            let n = accept::remove(&root, project, &find(project, &issue)?, name.as_deref())?;
+            let n = accept::remove(&root, project, &find(tasks, &issue)?, name.as_deref())?;
             println!("removed: {n}");
         }
         AcceptOp::Run { issue } => {
-            let issue = find(project, &issue)?;
+            let issue = find(tasks, &issue)?;
             let checks = accept::list(&root, project, &issue)?;
             let env = [("BDV_TASK".to_owned(), bdvr::rules::task_branch(&issue))];
             let limit = finish::minutes(checks_of(home, project).accept_minutes);
@@ -368,8 +422,8 @@ pub(crate) fn resolve_all(forest: &Forest, issues: &[String]) -> Result<Vec<Stri
 }
 
 /// `bdvr group`: список групп, и сбор их по задачам. Метку пишет `bd label`, а имя проверяет `group`.
-pub(crate) fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Result<()> {
-    let forest = Forest::new(bd::list(project)?);
+pub(crate) fn group_cmd(tasks: &Door, json: bool, op: Option<GroupOp>) -> Result<()> {
+    let forest = Forest::new(tasks.list()?);
     match op {
         None => {
             let sums = group::summaries(&forest);
@@ -390,7 +444,7 @@ pub(crate) fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Resu
                 println!("{}", plain(&words::group_created(&name)));
             }
             for id in &ids {
-                bd::label(project, id, &group::label(&name))?;
+                tasks.label(id, &group::label(&name))?;
                 println!("{}", plain(&words::group_joined(id, &name)));
             }
         }
@@ -400,7 +454,7 @@ pub(crate) fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Resu
             let label = group::label(&name);
             for id in &ids {
                 if forest.get(id).is_some_and(|x| x.labels.contains(&label)) {
-                    bd::unlabel(project, id, &label)?;
+                    tasks.unlabel(id, &label)?;
                     println!("{}", plain(&words::group_left(id, &name)));
                 } else {
                     println!("{}", plain(&words::group_not_member(id, &name)));
@@ -409,12 +463,12 @@ pub(crate) fn group_cmd(project: &Path, json: bool, op: Option<GroupOp>) -> Resu
         }
         Some(GroupOp::Delete { name }) => {
             let label = group::label(&name);
-            let tasks: Vec<&str> =
+            let members: Vec<&str> =
                 forest.issues().filter(|x| x.labels.contains(&label)).map(|x| x.id.as_str()).collect();
-            ensure!(!tasks.is_empty(), words::group_missing(&name));
-            println!("{}", plain(&words::group_delete(&name, tasks.len())));
-            for id in tasks {
-                bd::unlabel(project, id, &label)?;
+            ensure!(!members.is_empty(), words::group_missing(&name));
+            println!("{}", plain(&words::group_delete(&name, members.len())));
+            for id in members {
+                tasks.unlabel(id, &label)?;
             }
         }
     }
@@ -429,8 +483,15 @@ pub(crate) fn taken_by_queue(board: &Board) -> Result<HashSet<String>> {
 }
 
 /// `bdvr merge`: пары или объединение названных задач.
-pub(crate) fn merge_cmd(project: &Path, checks: &Path, board: &Board, issues: &[String], dry_run: bool) -> Result<()> {
-    let forest = Forest::new(bd::list(project)?);
+pub(crate) fn merge_cmd(
+    project: &Path,
+    tasks: &Door,
+    checks: &Path,
+    board: &Board,
+    issues: &[String],
+    dry_run: bool,
+) -> Result<()> {
+    let forest = Forest::new(tasks.list()?);
     let taken = taken_by_queue(board)?;
     let Some((keep, others)) = issues.split_first() else {
         let pairs = merge::suggest(&forest, &taken);
@@ -452,7 +513,7 @@ pub(crate) fn merge_cmd(project: &Path, checks: &Path, board: &Board, issues: &[
             println!("{}\n", plain(plan.added.trim_start()));
         }
     } else {
-        merge::apply(project, checks, &tree, &plan)?;
+        merge::apply(tasks, checks, &tree, &plan)?;
     }
     let changes = words::merge_changes(&plan, moved);
     if changes.is_empty() {
@@ -463,11 +524,11 @@ pub(crate) fn merge_cmd(project: &Path, checks: &Path, board: &Board, issues: &[
 }
 
 /// `bdvr split`: деление названной задачи.
-pub(crate) fn split(root: &Path, home: &Path, project: &Path, issue: &str, dry_run: bool) -> Result<()> {
+pub(crate) fn split(root: &Path, home: &Path, project: &Path, tasks: &Door, issue: &str, dry_run: bool) -> Result<()> {
     let project = work::main_folder(project);
     let board = Board::open(root, &project)?;
     let checks = accept::root(home);
-    let forest = Forest::new(bd::list(&project)?);
+    let forest = Forest::new(tasks.list()?);
     let id = resolve_all(&forest, &[issue.to_owned()])?.remove(0);
     let plan = split::plan(&forest, &id, &taken_by_queue(&board)?)?;
     let tree = work::main_tree(&project);
@@ -489,7 +550,7 @@ pub(crate) fn split(root: &Path, home: &Path, project: &Path, issue: &str, dry_r
         }
         plan.parts.last().and_then(|p| p.id.clone())
     } else {
-        let ids = split::apply(&project, &checks, &tree, &plan)?;
+        let ids = split::apply(tasks, &checks, &tree, &plan)?;
         println!("{}", plain(&words::split_done(&id, &ids)));
         ids.last().cloned()
     };
@@ -502,7 +563,7 @@ pub(crate) fn split(root: &Path, home: &Path, project: &Path, issue: &str, dry_r
 }
 
 /// `bdvr report`: отвечает агенту, поэтому по-английски.
-pub(crate) fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCode> {
+pub(crate) fn hand_in(root: &Path, project: &Path, tasks: &Door, issue: &str) -> Result<ExitCode> {
     let text = io::read_to_string(io::stdin()).context("cannot read the report from stdin")?;
     let report = match report::parse(&text, Timestamp::now()) {
         Ok(report) => report,
@@ -511,7 +572,7 @@ pub(crate) fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCo
             return Ok(ExitCode::FAILURE);
         }
     };
-    let id = find(project, issue)?;
+    let id = find(tasks, issue)?;
     let board = Board::open(root, project)?;
     let queue = board.queue()?;
     // Отложенную сессию человек мог продолжить сам: очередь ждёт её и дальше.
@@ -522,8 +583,8 @@ pub(crate) fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCo
     }
     // Вопрос живёт в комментариях задачи: там его видят человек, экран и ответ на него.
     let asked = report.asked();
-    if report.status == report::Status::Question && bd::question(project, &id)?.as_ref() != Some(&asked) {
-        bd::ask(project, &id, &asked)?;
+    if report.status == report::Status::Question && tasks.question(&id)?.as_ref() != Some(&asked) {
+        tasks.ask(&id, &asked)?;
     }
     board.put(&report::note(&id), &report)?;
     println!("the report on {id} is saved: end your turn");
@@ -532,8 +593,15 @@ pub(crate) fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCo
 
 /// `bdvr revert`: сначала ветка, потом доска и `bd`. Очередь может идти: ветку сдвигают, только
 /// если её вершина прежняя.
-pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: Option<&str>) -> Result<ExitCode> {
-    let forest = Forest::new(bd::list(project)?);
+pub(crate) fn undo(
+    root: &Path,
+    home: &Path,
+    project: &Path,
+    tasks: &Door,
+    issue: &str,
+    base: Option<&str>,
+) -> Result<ExitCode> {
+    let forest = Forest::new(tasks.list()?);
     let id = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?;
     let title = forest.get(id).map(|is| is.title.clone()).unwrap_or_default();
     let board = Board::open(root, project)?;
@@ -580,9 +648,10 @@ pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: 
     board.put(&later_note(id), &None::<Prints>)?;
     board.tell(Timestamp::now(), Some(id), &said)?;
     // Сначала метка: открытую без неё идущая очередь успела бы взять.
-    bd::label(project, id, HUMAN_LABEL)
-        .and_then(|()| if forest.get(id).is_some_and(Issue::closed) { bd::reopen(project, id) } else { Ok(()) })
-        .and_then(|()| bd::comment(project, id, &words::revert_comment(base, &commit)))
+    tasks
+        .label(id, HUMAN_LABEL)
+        .and_then(|()| if forest.get(id).is_some_and(Issue::closed) { tasks.reopen(id) } else { Ok(()) })
+        .and_then(|()| tasks.comment(id, &words::revert_comment(base, &commit)))
         .with_context(|| format!("откат сделан, но задача {id} не открыта заново: {}", words::by_hand(id)))?;
     println!("{id}: снова открыта с меткой {HUMAN_LABEL}: очередь сама её не возьмёт");
     Ok(ExitCode::SUCCESS)
@@ -629,8 +698,14 @@ pub(crate) fn show_next(forest: &Forest, target: &Target, led: &HashSet<String>)
     Ok(())
 }
 
-pub(crate) fn check_cmd(root: &Path, project: &Path, target: &TargetArgs, json: bool) -> Result<ExitCode> {
-    let forest = Forest::new(bd::list(project)?);
+pub(crate) fn check_cmd(
+    root: &Path,
+    project: &Path,
+    tasks: &Door,
+    target: &TargetArgs,
+    json: bool,
+) -> Result<ExitCode> {
+    let forest = Forest::new(tasks.list()?);
     // Доска одна на проект, из какой бы рабочей копии ни звали.
     let taken = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
     let tracked = places::tracked(project);
@@ -821,15 +896,15 @@ fn checked_tasks(board: &Board, runs: &[Run]) -> Result<(Reviews, u64, usize)> {
     Ok((all, price, tasks))
 }
 
-pub(crate) fn show_sessions(board: &Board, home: &Path, project: PathBuf, json: bool) -> Result<()> {
-    let issues = bd::list(&project)?;
+pub(crate) fn show_sessions(board: &Board, home: &Path, project: PathBuf, tasks: &Door, json: bool) -> Result<()> {
+    let issues = tasks.list()?;
     let queue = board.queue()?;
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let started = runs.into_iter().filter(|r| !r.side()).map(|r| (r.session, r.issue)).collect();
     let claude = queue_claude(board, home, &project);
     let known = sessions::Known { issues: &issues, queue: queue.as_ref(), started, marks: board.dir() };
     // Не прочитались комментарии — о вопросе не знаем: сессия остаётся «закончила».
-    let asked = |id: &str| matches!(bd::question(&claude.project, id), Ok(Some(_)));
+    let asked = |id: &str| matches!(tasks.question(id), Ok(Some(_)));
     let all = sessions::overview(&claude, &known, Timestamp::now(), asked);
     println!("{}", if json { serde_json::to_string_pretty(&all)? } else { plain(&words::sessions(&all)) });
     Ok(())
@@ -842,6 +917,8 @@ pub(crate) struct Said<'a> {
     pub(crate) queue: &'a Queue,
     pub(crate) outdated: bool,
     pub(crate) delayed: Vec<Delay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) backup_failed: Option<String>,
 }
 
 /// Команда, разрешения на которую ждёт каждая отложенная из-за диалога задача.
@@ -914,8 +991,8 @@ pub(crate) fn show_limits(board: &Board) -> Result<()> {
 }
 
 /// Кладёт закрытые задачи в набор для сравнения. Исходный коммит — с которого их влила очередь.
-pub(crate) fn bench_add(bench: &Bench, board: &Board, checks: &Path, ids: &[String]) -> Result<ExitCode> {
-    let forest = Forest::new(bd::list(&bench.claude.project)?);
+pub(crate) fn bench_add(bench: &Bench, tasks: &Door, board: &Board, checks: &Path, ids: &[String]) -> Result<ExitCode> {
+    let forest = Forest::new(tasks.list()?);
     let mut code = ExitCode::SUCCESS;
     for id in ids {
         let id = forest.resolve(id).with_context(|| format!("нет задачи {id}"))?;
@@ -993,7 +1070,7 @@ pub(crate) fn apply_setup(
         .context("не запустился claude")?;
     ensure!(status.success(), "сессия настройки закончилась ошибкой");
     setup::runnable(project);
-    setup::prime(project).context("короткая справка beads не записана")?;
+    setup::prime(project).context("короткая справка не записана")?;
     println!();
     let after = setup_report(home, project, account);
     show_setup(&after);
@@ -1013,8 +1090,8 @@ pub(crate) fn setup_report(home: &Path, project: &Path, account: &Path) -> setup
     report
 }
 
-pub(crate) fn spec(project: &Path, title: &str, name: Option<&str>, flags: &[String]) -> Result<()> {
-    let id = bd::spec(&work::main_tree(project), title, name, flags)?;
+pub(crate) fn spec(tasks: &Door, title: &str, name: Option<&str>, flags: &[String]) -> Result<()> {
+    let id = tasks.spec(title, name, flags)?;
     println!("{id}");
 
     Ok(())
@@ -1032,14 +1109,14 @@ pub(crate) struct BugAsk {
 }
 
 /// `project` — где баг замечен: это может быть рабочая копия, а задачи — в основной папке.
-pub(crate) fn bug(root: &Path, project: &Path, ask: &BugAsk) -> Result<ExitCode> {
+pub(crate) fn bug(root: &Path, project: &Path, tasks: &Door, ask: &BugAsk) -> Result<ExitCode> {
     let found = gather(project, ask)?;
     let title = found.text.lines().find(|l| *l != bug::HIDDEN).unwrap_or(&found.text);
     let title = words::title(title);
     let report = words::bug_report(&found);
-    let tasks = work::main_tree(project);
+    let main = work::main_tree(project);
     if let Some(id) = &ask.to {
-        let all = bd::list(&tasks)?;
+        let all = tasks.list()?;
         let Some(old) = all.iter().find(|is| is.id == *id && !is.closed()).cloned() else {
             bail!(words::bug_target(id));
         };
@@ -1047,13 +1124,13 @@ pub(crate) fn bug(root: &Path, project: &Path, ask: &BugAsk) -> Result<ExitCode>
         if ask.dry_run {
             println!("{}", plain(&note));
         } else {
-            bd::append_notes(&tasks, id, &note)?;
+            tasks.append_notes(id, &note)?;
             println!("{}", words::bug_appended(id));
-            advise(root, &tasks, ask.urgent, all, old)?;
+            advise(root, tasks, &main, ask.urgent, all, old)?;
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let all = bd::list(&tasks)?;
+    let all = tasks.list()?;
     let like = |other: &str| merge::alike(&title, other).is_some() || title.to_lowercase() == other.to_lowercase();
     let alike: Vec<(&str, String)> = all
         .iter()
@@ -1070,7 +1147,7 @@ pub(crate) fn bug(root: &Path, project: &Path, ask: &BugAsk) -> Result<ExitCode>
         return Ok(if ask.dry_run { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     if !ask.dry_run {
-        let id = bd::bug(&tasks, &title, &text, ask.urgent)?;
+        let id = tasks.bug(&title, &text, ask.urgent)?;
         println!("{}", words::bug_added(&id, &title, found.files.len()));
         let new = Issue {
             id,
@@ -1080,16 +1157,16 @@ pub(crate) fn bug(root: &Path, project: &Path, ask: &BugAsk) -> Result<ExitCode>
             created_at: Timestamp::now(),
             ..Issue::default()
         };
-        advise(root, &tasks, false, all, new)?;
+        advise(root, tasks, &main, false, all, new)?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
 /// Что сказать о записанном баге: повторы в его файлах и, если он срочный, попадёт ли в очередь.
 /// `mark` — пометить срочным: новый заведён таким сразу.
-fn advise(root: &Path, tasks: &Path, mark: bool, mut all: Vec<Issue>, mut bug: Issue) -> Result<()> {
+fn advise(root: &Path, tasks: &Door, project: &Path, mark: bool, mut all: Vec<Issue>, mut bug: Issue) -> Result<()> {
     if mark {
-        bd::urgent(tasks, &bug.id)?;
+        tasks.urgent(&bug.id)?;
         bug.labels.push(URGENT_LABEL.to_owned());
     }
     let (id, files) = (bug.id.clone(), forest::named(&bug.description));
@@ -1106,7 +1183,7 @@ fn advise(root: &Path, tasks: &Path, mark: bool, mut all: Vec<Issue>, mut bug: I
     if !urgent {
         return Ok(());
     }
-    let board = Board::open(root, &work::main_folder(tasks))?;
+    let board = Board::open(root, &work::main_folder(project))?;
     let queue = board.queue()?;
     let forest = Forest::new(all);
     let taken = queue.as_ref().map(|q| {
@@ -1208,10 +1285,10 @@ fn end_of(path: &Path) -> Result<String> {
 }
 
 /// Незакрытые задачи проекта по разделам экрана: печатает раз и выходит. Очередь не нужна.
-pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> Result<()> {
+pub(crate) fn list(root: &Path, home: &Path, project: &Path, tasks: &Door, deferred: bool) -> Result<()> {
     let project = work::main_folder(project);
     let board = Board::open(root, &project)?;
-    let forest = Forest::new(bd::list(&project)?);
+    let forest = Forest::new(tasks.list()?);
     let queue = board.queue()?;
     let running = board.running();
     let claude = queue_claude(&board, home, &project);
@@ -1254,8 +1331,107 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, deferred: bool) -> 
     Ok(())
 }
 
-pub(crate) fn next(root: &Path, project: &Path, target: TargetArgs) -> Result<()> {
-    let forest = Forest::new(bd::list(project)?);
+pub(crate) fn task_cmd(home: &Path, root: &Path, project: &Path, op: TaskOp) -> Result<()> {
+    // Этим трём целое хранилище не нужно: им восстанавливают и пропавшее.
+    match &op {
+        TaskOp::Import { force, dry_run, from } => {
+            return task_import(root, project, from.as_deref(), *force, *dry_run);
+        }
+        TaskOp::Backup => {
+            let all = Store::backups(root, project)?;
+            println!("{}", if all.is_empty() { words::BACKUP_NONE.to_owned() } else { words::backups(&all) });
+            return Ok(());
+        }
+        TaskOp::Restore { copy } => return task_restore(root, project, copy),
+        _ => {}
+    }
+    let who = tasks::author(project);
+    let own = || -> Result<Store> {
+        Ok(Store::open(root, project, &who)?.keeping(Keep::of(&config::layers(home, project).0)))
+    };
+    if let TaskOp::Export { file } = &op {
+        println!("{}", words::exported(own()?.export(file)?, file));
+        return Ok(());
+    }
+    // Без `.beads` вести задачи в bd негде: команды работают со своим хранилищем и до его выбора.
+    let main = work::main_folder(project);
+    let beads = Door::of(home, project)?.kind() == tasks::Kind::Beads && main.join(".beads").is_dir();
+    let store = if beads { None } else { Some(own()?) };
+    let door = Door::named(if beads { tasks::Kind::Beads } else { tasks::Kind::Own }, home, project);
+    let forest = Forest::new(door.list()?);
+    let (found, limit, json, none) = match &op {
+        TaskOp::Show { issues, comments, log, json } => {
+            // Сначала все ID: при неверном не печатается ничего.
+            let issues = issues.iter().map(|id| task::resolve(&forest, id)).collect::<Result<Vec<_>>>()?;
+            let (mut texts, mut values) = (Vec::new(), Vec::new());
+            for is in issues.into_iter().filter_map(|id| forest.get(id)) {
+                let said = door.thread(&is.id)?;
+                ensure!(!*log || store.is_some(), words::TASK_NO_LOG);
+                let log = store.as_ref().filter(|_| *log).map(|s| s.log(&is.id)).transpose()?;
+                if *json {
+                    values.push(task::show_json(&forest, is, &said, log.as_deref()));
+                } else {
+                    texts.push(task::show(&forest, is, &said, *comments, log.as_deref()));
+                }
+            }
+            let out = if *json { task::printed(&values.into()) } else { texts.join("\n\n---\n\n") };
+            println!("{out}");
+            return Ok(());
+        }
+        TaskOp::List { epic, label, status, ready, json } => {
+            let status = status.clone().map(Status::from);
+            let filter = task::Filter { epic: epic.as_deref(), label: label.as_deref(), status, ready: *ready };
+            (task::list(&forest, &filter)?, task::LISTED, *json, words::TASK_NONE)
+        }
+        TaskOp::Find { words: query, json } => {
+            let found = task::find(&forest, &door.all_comments()?, &query.join(" "))?;
+            (found, task::FOUND, *json, words::TASK_NOT_FOUND)
+        }
+        _ => {
+            println!("{}", write::write(&door, &who, &forest, op)?);
+            return Ok(());
+        }
+    };
+    if json {
+        println!("{}", task::printed(&found.into_iter().map(task::row_json).collect()));
+    } else if found.is_empty() {
+        println!("{none}");
+    } else {
+        println!("{}", task::lines(&found, limit));
+    }
+    Ok(())
+}
+
+/// Идущая очередь пишет в beads, и перенос рядом с ней потерял бы часть записанного.
+fn task_import(root: &Path, project: &Path, from: Option<&Path>, force: bool, dry_run: bool) -> Result<()> {
+    let main = work::main_folder(project);
+    // Проверке без записи нечего заводить: доски может не быть.
+    let has_board = Board::place(root, &main).join("board.db").exists();
+    let board = (has_board || !dry_run).then(|| Board::open(root, &main)).transpose()?;
+    ensure!(!board.as_ref().is_some_and(Board::running), words::IMPORT_QUEUE_RUNS);
+    // Замок держится весь перенос: очередь не начнётся посреди него.
+    let _lock = board.filter(|_| !dry_run).map(|board| board.lock()).transpose()?;
+    let moved = match from {
+        Some(file) => migrate::load(root, &main, file, force, dry_run)?,
+        None => migrate::run(root, &main, force, dry_run)?,
+    };
+    println!("{}", words::tasks_moved(&moved));
+    Ok(())
+}
+
+/// Идущая очередь пишет в хранилище: замена базы посреди неё потеряла бы сделанное.
+fn task_restore(root: &Path, project: &Path, copy: &str) -> Result<()> {
+    let main = work::main_folder(project);
+    let board = Board::open(root, &main)?;
+    ensure!(!board.running(), words::RESTORE_QUEUE_RUNS);
+    let _lock = board.lock()?;
+    let done = Store::restore(root, &main, copy, &tasks::author(project))?;
+    println!("{}", words::restored(copy, &done));
+    Ok(())
+}
+
+pub(crate) fn next(root: &Path, project: &Path, tasks: &Door, target: TargetArgs) -> Result<()> {
+    let forest = Forest::new(tasks.list()?);
     // Доска одна на проект, из какой бы рабочей копии ни звали.
     let led = taken_by_queue(&Board::open(root, &work::main_folder(project))?)?;
     show_next(&forest, &target.resolve(&forest)?, &led)?;
@@ -1264,31 +1440,36 @@ pub(crate) fn next(root: &Path, project: &Path, target: TargetArgs) -> Result<()
 }
 
 // 1 занят найденными ошибками, поэтому любой сбой здесь — 2, как у неверных аргументов.
-pub(crate) fn check(root: &Path, project: &Path, target: &TargetArgs, json: bool) -> ExitCode {
-    check_cmd(root, project, target, json).unwrap_or_else(|e| {
+pub(crate) fn check(root: &Path, project: &Path, tasks: Result<Door>, target: &TargetArgs, json: bool) -> ExitCode {
+    let done = tasks.and_then(|tasks| check_cmd(root, project, &tasks, target, json));
+    done.unwrap_or_else(|e| {
         eprintln!("bdvr: {e:#}");
         ExitCode::from(2)
     })
 }
 
-pub(crate) fn sessions(root: &Path, home: &Path, project: &Path, json: bool) -> Result<()> {
+pub(crate) fn sessions(root: &Path, home: &Path, project: &Path, tasks: &Door, json: bool) -> Result<()> {
     let project = work::main_folder(project);
     let board = Board::open(root, &project)?;
-    show_sessions(&board, home, project, json)?;
+    show_sessions(&board, home, project, tasks, json)?;
 
     Ok(())
 }
 
 pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> Result<()> {
     let board = Board::open(root, &project)?;
+    let backup_failed = Store::backup_trouble(root, &project);
     // Записи умершего процесса — уже не решения очереди.
     let delayed = if board.running() { board.delays()? } else { Vec::new() };
     match board.queue()? {
         Some(q) if json => {
-            let said = Said { queue: &q, outdated: board.outdated(), delayed };
+            let said = Said { queue: &q, outdated: board.outdated(), delayed, backup_failed };
             println!("{}", serde_json::to_string_pretty(&said)?);
         }
         Some(q) => {
+            if let Some(why) = &backup_failed {
+                println!("{}", plain(&words::backup_failed(why)));
+            }
             if board.outdated() {
                 println!("{}", words::OUTDATED);
             }
@@ -1298,7 +1479,12 @@ pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> 
             show_limits(&board)?;
         }
         None if json => println!("null"),
-        None => println!("очереди нет"),
+        None => {
+            if let Some(why) = &backup_failed {
+                println!("{}", plain(&words::backup_failed(why)));
+            }
+            println!("очереди нет");
+        }
     }
 
     Ok(())
@@ -1367,8 +1553,8 @@ fn look(dir: PathBuf) -> Option<Project> {
     })
 }
 
-pub(crate) fn log(root: &Path, project: &Path, issue: Option<String>) -> Result<()> {
-    let id = issue.map(|i| find(project, &i)).transpose()?;
+pub(crate) fn log(root: &Path, project: &Path, tasks: &Door, issue: Option<String>) -> Result<()> {
+    let id = issue.map(|i| find(tasks, &i)).transpose()?;
     show_log(&Board::open(root, project)?, id.as_deref())?;
 
     Ok(())
@@ -1390,6 +1576,7 @@ pub(crate) fn spend(
     root: &Path,
     home: &Path,
     project: PathBuf,
+    tasks: &Door,
     issue: Option<String>,
     since: Option<String>,
     json: bool,
@@ -1405,7 +1592,7 @@ pub(crate) fn spend(
         },
     };
     ensure!(day.is_none() || issue.is_none(), "--since сравнивает всю доску: без ID задачи");
-    let id = issue.map(|i| find(&project, &i)).transpose()?;
+    let id = issue.map(|i| find(tasks, &i)).transpose()?;
     let board = Board::open(root, &project)?;
     let claude = queue_claude(&board, home, &project);
     // Дата включительно: начало этого дня по часам этого Mac.
@@ -1458,6 +1645,7 @@ pub(crate) fn bench(
     root: &Path,
     home: &Path,
     project: &Path,
+    tasks: &Door,
     set: String,
     add: Vec<String>,
     model: Option<String>,
@@ -1479,7 +1667,7 @@ pub(crate) fn bench(
     };
     let bench = Bench::open(&claude, board.dir(), &set)?;
     if !add.is_empty() {
-        return bench_add(&bench, &board, &accept::root(home), &add);
+        return bench_add(&bench, tasks, &board, &accept::root(home), &add);
     }
     let rounds = bench.rounds()?;
     let (Some(model), Some(effort)) = (model, effort) else {
@@ -1521,8 +1709,8 @@ pub(crate) fn tidy_every(root: &Path, project: &Path, n: u32) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn tidy_dry_run(project: &Path) -> Result<()> {
-    let spots = tidy::fresh(tidy::scan(project), &bd::list(project)?, &[]);
+pub(crate) fn tidy_dry_run(project: &Path, tasks: &Door) -> Result<()> {
+    let spots = tidy::fresh(tidy::scan(project), &tasks.list()?, &[]);
     if spots.is_empty() {
         println!("{}", words::TIDY_NOTHING);
     }
@@ -1551,10 +1739,10 @@ pub(crate) fn arch_every(root: &Path, project: &Path, n: u32) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn arch(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
+pub(crate) fn arch(root: &Path, home: &Path, project: PathBuf, tasks: &Door) -> Result<()> {
     let board = Board::open(root, &project)?;
     let claude = asker(home, project);
-    let issues = bd::list(&claude.project)?;
+    let issues = tasks.list()?;
     println!("{}", words::arch_cost());
     let mark = format!("{:x}", Timestamp::now().as_nanosecond());
     let Reply { answer, spend, .. } = claude.ask(&Question {
@@ -1571,36 +1759,36 @@ pub(crate) fn arch(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
     for (i, item) in items.iter().enumerate() {
         println!("{}", plain(&words::arch_item(i + 1, item)).trim_end());
     }
-    println!("{}", if items.is_empty() { words::ARCH_NONE } else { words::ARCH_HOW });
+    println!("{}", if items.is_empty() { words::ARCH_NONE } else { words::arch_how() });
 
     Ok(())
 }
 
-pub(crate) fn arch_take(root: &Path, project: &Path, number: usize) -> Result<()> {
+pub(crate) fn arch_take(root: &Path, project: &Path, tasks: &Door, number: usize) -> Result<()> {
     let items = arch::kept(&Board::open(root, project)?)?;
     let Some(item) = number.checked_sub(1).and_then(|i| items.get(i)) else {
         bail!("пункта {number} нет: пунктов {}. Новая проверка: bdvr arch", items.len());
     };
-    if let Some(id) = item.taken(&bd::list(project)?) {
+    if let Some(id) = item.taken(&tasks.list()?) {
         bail!("пункт {number} уже стал эпиком {id}");
     }
-    let id = bd::spec(project, &item.title, None, &[format!("--description={}", item.description())])?;
-    bd::defer(project, &id).with_context(|| format!("эпик {id} заведён, но не отложен"))?;
+    let id = tasks.spec(&item.title, None, &[format!("--description={}", item.description())])?;
+    tasks.defer(&id).with_context(|| format!("эпик {id} заведён, но не отложен"))?;
     println!("{}", words::arch_taken(&id));
 
     Ok(())
 }
 
-pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf) -> Result<()> {
+pub(crate) fn tidy(root: &Path, home: &Path, project: PathBuf, tasks: &Door) -> Result<()> {
     let board = Board::open(root, &project)?;
     let claude = asker(home, project);
-    tidy_up(&board, &claude, &|text| println!("{}", plain(text)))?;
+    tidy_up(&board, tasks, &claude, &|text| println!("{}", plain(text)))?;
 
     Ok(())
 }
 
 /// `bdvr clean`: список мусора, а с `yes` — удаление.
-pub(crate) fn clean(root: &Path, home: &Path, project: &Path, yes: bool) -> Result<()> {
+pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes: bool) -> Result<()> {
     let (layers, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     let value = |key| settings::find(key).ok().map(|e| settings::resolve(e, &layers).0);
@@ -1626,14 +1814,18 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, yes: bool) -> Resu
             break;
         }
     }
-    let servers = dolt::lost();
+    let mut servers = dolt::lost();
+    // Со своим хранилищем свои серверы проект не ищет; чужие брошенные убирает по-прежнему.
+    if tasks.kind() == tasks::Kind::Own {
+        servers.retain(|s| !s.project.starts_with(project));
+    }
     let clean = Clean { work, root: root.to_owned(), log_days, now: Timestamp::now(), servers };
-    let found = clean.scan(&bd::list(project)?)?;
+    let found = clean.scan(&tasks.list()?)?;
     if clean.work.base.is_none() {
         println!("{}", plain(&words::clean_no_base(named.as_deref())));
     }
     let kept = if yes {
-        let done = clean.remove(&found.items, &bd::list(project)?, &|line| println!("{}", plain(line)))?;
+        let done = clean.remove(&found.items, &tasks.list()?, &|line| println!("{}", plain(line)))?;
         if done.count == 0 {
             println!("{}", words::CLEAN_NOTHING);
         } else {
@@ -1662,7 +1854,7 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, yes: bool) -> Resu
         kept.iter().for_each(|line| println!("  {}", plain(line)));
     }
     // После удаления: отчёт о том, что в проекте осталось.
-    let report = clean.report(&bd::list(project)?)?;
+    let report = clean.report(&tasks.list()?)?;
     if !report.doubt.is_empty() {
         println!("{}", words::CLEAN_DOUBT);
         report.doubt.iter().for_each(|d| println!("  {}", plain(&words::clean_doubt(&d.what, d.why, d.size))));
@@ -1674,18 +1866,25 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, yes: bool) -> Resu
     Ok(())
 }
 
-pub(crate) fn drop_one(root: &Path, project: &Path, issue: &str) -> Result<()> {
+pub(crate) fn drop_one(root: &Path, project: &Path, tasks: &Door, issue: &str) -> Result<()> {
     let board = Board::open(root, project)?;
-    let id = find(project, issue)?;
+    let id = find(tasks, issue)?;
     println!("{id}: {}", drop_task(&board, &id)?);
 
     Ok(())
 }
 
-pub(crate) fn merge(root: &Path, home: &Path, project: &Path, issues: &[String], dry_run: bool) -> Result<()> {
+pub(crate) fn merge(
+    root: &Path,
+    home: &Path,
+    project: &Path,
+    tasks: &Door,
+    issues: &[String],
+    dry_run: bool,
+) -> Result<()> {
     let project = work::main_folder(project);
     let board = Board::open(root, &project)?;
-    merge_cmd(&project, &accept::root(home), &board, issues, dry_run)?;
+    merge_cmd(&project, tasks, &accept::root(home), &board, issues, dry_run)?;
 
     Ok(())
 }
@@ -1721,6 +1920,7 @@ pub(crate) fn setup(
         shared.for_each(|f| println!("{}\n  {}", f.what, f.how));
         return Ok(ExitCode::SUCCESS);
     }
+    adopt(home, &project, !json && !prompt)?;
     let report = setup_report(home, &project, &account);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);

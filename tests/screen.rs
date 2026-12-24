@@ -1193,7 +1193,7 @@ fn set(key: &'static str, value: Option<Value>, shared: bool) -> Option<Action> 
 fn settings_are_seen_by_sections_with_value_origin_and_help() {
     let files = [(Origin::Project, r#"{"queue":{"ask":true}}"#), (Origin::Person, r#"{"queue":{"parallel":3}}"#)];
     let (mut shot, mut ui) = prefs(&files);
-    let screen = seen_at(&shot, &mut ui, 140, 60);
+    let screen = seen_at(&shot, &mut ui, 140, 70);
     for section in ["Очередь", "Модели", "Усилие", "Советник", "Оценка", "Ревью"]
     {
         assert!(screen.contains(section), "{section}: {screen}");
@@ -1207,7 +1207,7 @@ fn settings_are_seen_by_sections_with_value_origin_and_help() {
     assert!(screen.contains("целое от 1 до 3") && screen.contains("сколько задач делать сразу"), "{screen}");
     assert!(screen.contains("P пишу: все проекты"), "{screen}");
     press(&mut ui, &shot, 'З');
-    assert!(seen_at(&shot, &mut ui, 140, 60).contains("P пишу: этот проект"));
+    assert!(seen_at(&shot, &mut ui, 140, 70).contains("P пишу: этот проект"));
     // Курсор на последней настройке виден и в низком окне; любой размер рисуется.
     go_to(&mut ui, &shot, "review.budget");
     assert!(seen_at(&shot, &mut ui, 100, 12).contains("Потолок ревью"));
@@ -1337,7 +1337,7 @@ fn what_was_written_but_does_not_act_is_said() {
 
 fn frame(shot: &Shot, ui: &mut Ui, width: u16) -> ratatui::buffer::Buffer {
     // Все настройки и открытый список тем: на 80 строках образцы последних уже не видны.
-    let mut terminal = Terminal::new(TestBackend::new(width, 90)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(width, 96)).unwrap();
     terminal.draw(|f| draw(f, shot, ui)).unwrap();
     terminal.backend().buffer().clone()
 }
@@ -1528,7 +1528,7 @@ fn all_the_keys_are_listed_by_a_question_mark_until_escape() {
 fn a_new_key_is_awaited_on_enter_and_reset_by_u() {
     let (mut shot, mut ui) = prefs(&[]);
     go_to(&mut ui, &shot, "keys.drop");
-    let screen = seen_at(&shot, &mut ui, 140, 90);
+    let screen = seen_at(&shot, &mut ui, 140, 96);
     assert!(screen.contains("Клавиши") && screen.contains("Убрать задачу"), "{screen}");
     let text = |t: &'static str| Value::Text(t.into());
     // Занятая и служебная не принимаются, и названо, чья она.
@@ -1541,14 +1541,14 @@ fn a_new_key_is_awaited_on_enter_and_reset_by_u() {
         (KeyCode::Enter, "служебная"),
     ] {
         assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
-        assert!(seen_at(&shot, &mut ui, 140, 90).contains("Нажмите новую клавишу"));
+        assert!(seen_at(&shot, &mut ui, 140, 96).contains("Нажмите новую клавишу"));
         assert_eq!(key(&mut ui, &shot, code), None, "{code:?}");
         assert!(ui.flash.as_deref().is_some_and(|f| f.contains(whose)), "{code:?}: {:?}", ui.flash);
         assert_eq!(ui.tab, Tab::Settings);
     }
     key(&mut ui, &shot, KeyCode::Enter);
     assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None);
-    assert!(!seen_at(&shot, &mut ui, 140, 90).contains("Нажмите новую клавишу"));
+    assert!(!seen_at(&shot, &mut ui, 140, 96).contains("Нажмите новую клавишу"));
     // Клавиши пишутся только в ваш файл, что бы ни выбрали клавишей P.
     press(&mut ui, &shot, 'P');
     key(&mut ui, &shot, KeyCode::Enter);

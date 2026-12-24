@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::tasks::said;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
@@ -51,7 +52,12 @@ pub fn sessions(all: &Overview) -> String {
 
 pub const UNLISTED: &str = "claude agents: список сессий недоступен, спрошу ещё раз";
 
-pub const NO_TASKS: &str = "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop";
+pub fn no_tasks() -> &'static str {
+    said(
+        "bd list вернул пусто, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop",
+        "список задач пуст, хотя очередь ведёт задачи: считаю это сбоем чтения, а не концом работы. Если задачи удалены нарочно — bdvr stop",
+    )
+}
 
 pub const GUARDED: &str = "агент закончил: жду проверку безопасности его коммита";
 
@@ -256,7 +262,10 @@ pub fn pause(why: &Pause) -> String {
         }
         Pause::Stuck { .. } => "Исправьте её, затем bdvr resume",
         Pause::LaunchLost { .. } => "Проверьте claude agents, затем bdvr resume",
-        Pause::Unmerged { .. } => "Чтобы влить, сначала откройте задачу снова: bd reopen. Затем bdvr resume",
+        Pause::Unmerged { .. } => said(
+            "Чтобы влить, сначала откройте задачу снова: bd reopen. Затем bdvr resume",
+            "Чтобы влить, сначала откройте задачу снова: bdvr task reopen. Затем bdvr resume",
+        ),
         Pause::Whole { error } if error.contains("bdvr resume") => return stands(why),
         Pause::Whole { .. } => "Повторить: bdvr resume",
         Pause::TargetGone => "Забыть очередь: bdvr stop",
@@ -396,6 +405,9 @@ pub fn revert_failed(base: &str, code: Option<i32>, tail: &str, minutes: u32) ->
 
 /// Что сделать самому, если `bd` не ответил после отката.
 pub fn by_hand(id: &str) -> String {
+    if said("beads", "own") == "own" {
+        return format!("bdvr task edit {id} --add-label ready-for-human, затем bdvr task reopen {id}");
+    }
     format!("bd label add {id} ready-for-human, затем bd reopen {id}")
 }
 
@@ -574,13 +586,17 @@ pub fn at_project(command: &str, path: &Path) -> String {
     }
 }
 
+pub fn run_from_copy(command: &str) -> String {
+    format!("из рабочей копии очередь не ведут: доска и база задач — в основной папке. Запустите: {command} …")
+}
+
 /// Команда, которая сдвинет стоящую очередь.
 pub fn go_on(why: &Pause) -> String {
     match why {
         Pause::Budget { day: true, .. } => "bdvr resume --day-budget …".into(),
         Pause::Budget { .. } => "bdvr resume --budget …".into(),
         Pause::TargetGone => "bdvr stop".into(),
-        Pause::Unmerged { issue } => format!("bd reopen {issue} && bdvr resume"),
+        Pause::Unmerged { issue } => format!("{} {issue} && bdvr resume", said("bd reopen", "bdvr task reopen")),
         _ => "bdvr resume".into(),
     }
 }

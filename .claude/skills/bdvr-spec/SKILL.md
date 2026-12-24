@@ -1,6 +1,6 @@
 ---
 name: bdvr-spec
-description: Turn an idea into an agreed spec in beads, with notes on the code for the sessions that will build it.
+description: Turn an idea into an agreed spec, with notes on the code for the sessions that will build it.
 disable-model-invocation: true
 ---
 

@@ -113,11 +113,46 @@ fn hidden(lines: &[&str]) -> Vec<bool> {
 }
 
 fn secret(line: &str) -> bool {
+    kind(line).is_some()
+}
+
+/// На что похожа строка: вид называют человеку вместо неё самой.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Secret {
+    PrivateKey,
+    Webhook,
+    Url,
+    Token,
+    Assigned,
+    Random,
+}
+
+fn kind(line: &str) -> Option<Secret> {
     let lower = line.to_lowercase();
-    assigned(&lower)
-        || in_url(line)
-        || webhook(&lower)
-        || line.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=.:/".contains(c))).any(random)
+    let words = || line.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=.:/".contains(c)));
+    if webhook(&lower) {
+        Some(Secret::Webhook)
+    } else if in_url(line) {
+        Some(Secret::Url)
+    } else if words().any(|word| word.split('/').any(token)) {
+        Some(Secret::Token)
+    } else if assigned(&lower) {
+        Some(Secret::Assigned)
+    } else {
+        words().any(random).then_some(Secret::Random)
+    }
+}
+
+/// Первая строка текста, похожая на секрет: номер с единицы и вид. Смотрит и на текст как есть, и на
+/// очищенный: секрет прячут и внутрь кода терминала, и за невидимые знаки.
+pub fn find_secret(text: &str) -> Option<(usize, Secret)> {
+    let first = |text: &str| {
+        text.lines().enumerate().find_map(|(at, line)| {
+            let pem = line.contains("-----BEGIN") && line.contains("PRIVATE KEY");
+            Some((at + 1, if pem { Secret::PrivateKey } else { kind(line)? }))
+        })
+    };
+    first(&clean(text)).or_else(|| first(text))
 }
 
 /// «password=…», «"api_key": "…"», «Bearer …», «--token …».

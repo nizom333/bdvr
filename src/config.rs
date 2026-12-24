@@ -68,15 +68,39 @@ impl Stamp {
         Ok(Self { link, text })
     }
 
+    /// Что сверяют и показывают. `ui.view` экран пишет сам на каждую клавишу `v`, и очереди он ничего не
+    /// меняет: согласия на него не ждут.
     fn json(&self) -> Option<Json> {
-        serde_json::from_str(self.text.as_deref()?).ok()
+        let mut json: Json = serde_json::from_str(self.text.as_deref()?).ok()?;
+        if let Some(all) = json.as_object_mut()
+            && let Some(ui) = all.get_mut("ui").and_then(Json::as_object_mut)
+            && ui.remove("view").is_some()
+            && ui.is_empty()
+        {
+            all.remove("ui");
+        }
+        Some(json)
+    }
+
+    /// В файле нет ничего, кроме вида: так выглядит и тот, что `v` завёл на пустом месте.
+    fn only_view(&self) -> bool {
+        let raw: Option<Json> = self.text.as_deref().and_then(|text| serde_json::from_str(text).ok());
+        raw.is_some_and(|raw| raw.pointer("/ui/view").is_some())
+            && self.json() == Some(Json::Object(Default::default()))
+    }
+
+    /// Согласился ли человек на это содержимое. Согласие на удалённый файл держится и после `v`.
+    pub fn agreed(&self, agreed: &dyn Fn(&str) -> bool) -> bool {
+        let gone = || Self { link: self.link.clone(), text: None };
+        agreed(&self.mark()) || self.only_view() && agreed(&gone().mark())
     }
 
     /// Одни и те же настройки: пробелы и порядок строк не в счёт.
     pub fn same(&self, other: &Self) -> bool {
+        let created = |gone: &Self, now: &Self| gone.text.is_none() && now.only_view();
         let text = match (self.json(), other.json()) {
             (Some(a), Some(b)) => a == b,
-            _ => self.text == other.text,
+            _ => self.text == other.text || created(self, other) || created(other, self),
         };
         text && self.link == other.link
     }

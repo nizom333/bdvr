@@ -449,7 +449,7 @@ pub fn rows(
     view: &Fold,
     closer: impl Fn(&str, Mark, &str) -> Option<String>,
 ) -> Vec<Row> {
-    let tasks = sifted(tasks(forest, queue, agents, closer), view);
+    let tasks = sifted(tasks(forest, queue, agents, closer), view, false);
     if view.filter == Filter::Backlog {
         let find = view.find.to_lowercase();
         return backlog(forest, tasks, |text: &str| text.to_lowercase().contains(&find));
@@ -462,12 +462,12 @@ pub fn rows(
 }
 
 /// То, что прошло фильтр и поиск. В бэклоге эпики ищут отдельно, поэтому поиск там свой.
-fn sifted<'a>(mut tasks: Vec<Task<'a>>, view: &Fold) -> Vec<Task<'a>> {
+fn sifted<'a>(mut tasks: Vec<Task<'a>>, view: &Fold, columns: bool) -> Vec<Task<'a>> {
     // Выбранная, пока на неё смотрят, доделалась: из-под курсора не уходит.
     // Под другим фильтром сделанной не место.
     let finished = |t: &Task| t.home == Mark::Done && view.filter == Filter::All && view.keeps(t);
-    // У колонок есть своя «Готово».
-    let column = |t: &Task| t.home == Mark::Done && view.filter == Filter::All && view.by == By::Board;
+    // У колонок есть своя «Готово». Вид `board` в узком окне рисуется списком, и там её нет.
+    let column = |t: &Task| columns && t.home == Mark::Done && view.filter == Filter::All;
     tasks.retain(|t| view.filter.takes(t.home) || finished(t) || column(t));
     let find = view.find.to_lowercase();
     let has = |text: &str| text.to_lowercase().contains(&find);
@@ -537,7 +537,7 @@ pub fn board(
     closer: impl Fn(&str, Mark, &str) -> Option<String>,
     stages: Stages,
 ) -> Vec<Row> {
-    let tasks = sifted(tasks(forest, queue, agents, closer), view);
+    let tasks = sifted(tasks(forest, queue, agents, closer), view, true);
     let place = |t: &Task| match t.home {
         Mark::Yours => YOURS,
         Mark::Own => OWN,

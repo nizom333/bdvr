@@ -10,6 +10,7 @@ mod road;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -22,6 +23,7 @@ use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, 
 
 use crate::board::{Delay, Event, Reason, Run};
 use crate::claude::{self, Agent};
+use crate::config;
 use crate::digest::Past;
 use crate::engine::{Parked, Pause, Queue, State, Why};
 use crate::finish::Flaw;
@@ -480,6 +482,12 @@ pub struct Ui {
 }
 
 impl Ui {
+    /// `opened`, когда доска ещё не читана: сперва кладёт в снимок файлы настроек.
+    pub fn at_launch(shot: &mut Shot, home: &Path, project: &Path) -> Self {
+        (shot.files, shot.skipped) = config::layers(home, project);
+        Self::opened(shot)
+    }
+
     /// Экран, открытый с тем видом, что выбирали в прошлый раз: `ui.view`.
     pub fn opened(shot: &Shot) -> Self {
         let by = By::named(shot.setting("ui.view").text().unwrap_or_default());
@@ -729,8 +737,8 @@ impl Ui {
             }
             KeyCode::Char('p') => return self.asked(pause(shot)),
             KeyCode::Enter if task.is_some() => return self.main(shot, task?, confirm),
-            KeyCode::Right | KeyCode::Char('l') if self.board() => self.across(&rows, at, true),
-            KeyCode::Left | KeyCode::Char('h') if self.board() => self.across(&rows, at, false),
+            KeyCode::Right | KeyCode::Char('l') if self.board() && !self.whole => self.across(&rows, at, true),
+            KeyCode::Left | KeyCode::Char('h') if self.board() && !self.whole => self.across(&rows, at, false),
             KeyCode::Right | KeyCode::Enter | KeyCode::Left | KeyCode::Char('l' | 'h') => {
                 self.fold(code, &rows, at);
             }
@@ -1158,7 +1166,14 @@ fn back_and_run(shot: &Shot, id: &str) -> Result<(), String> {
     if let Some(first) = waits.first() {
         return Err(format!("{id} {}: очереди здесь нечего делать", words::waits_for(first, waits.len() - 1)));
     }
-    Ok(())
+    // Есть ли что начинать, `run` спросит о задаче, уже возвращённой в работу.
+    let back = forest.issues().cloned().map(|mut x| {
+        if x.id == id {
+            x.status = Status::Open;
+        }
+        x
+    });
+    startable(shot, &Forest::new(back.collect()), id)
 }
 
 /// Можно ли начать очередь на строке: другой очереди нет, и в ней есть что делать.
@@ -1166,7 +1181,11 @@ fn run(shot: &Shot, id: &str) -> Result<(), String> {
     if shot.queue.is_some() {
         return Err(BUSY.into());
     }
-    let forest = shot.forest.as_ref().ok_or(NOT_READ)?;
+    startable(shot, shot.forest.as_ref().ok_or(NOT_READ)?, id)
+}
+
+/// Есть ли в строке, что взять очереди.
+fn startable(shot: &Shot, forest: &Forest, id: &str) -> Result<(), String> {
     let (target, name) = match group_of(id) {
         Some("") => return Err("это не группа: запустите задачу или эпик".into()),
         Some(name) => (Target::Group(name.to_owned()), format!("группе {name}")),
@@ -1179,8 +1198,10 @@ fn run(shot: &Shot, id: &str) -> Result<(), String> {
             (Target::Epic(id.to_owned()), id.to_owned())
         }
     };
+    // Дела человека в наборе тоже «готовы», но очередь их не берёт.
+    let takes = |id: &str| forest.get(id).is_some_and(|x| !x.labels.iter().any(|l| l == HUMAN_LABEL));
     match forest.set(&target) {
-        Some(set) if set.next().is_some() => Ok(()),
+        Some(set) if set.0.iter().any(|r| r.ready && takes(&r.id)) => Ok(()),
         _ => Err(format!("в {name} нет готовых задач: {} покажет только готовые", shot.key("ready"))),
     }
 }
@@ -2645,7 +2666,7 @@ fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Vec<(u8
         out.extend([own(2, "group", "в группу"), hint(4, "Пробел", "отметить"), hint(3, "Esc", "снять")]);
         return out;
     }
-    let board = ui.board();
+    let board = ui.board() && !ui.whole;
     let mut out = vec![hint(2, if board { "←↑↓→" } else { "↑↓" }, "выбор")];
     // Карточки рядом нет: без подсказки про неё не узнать.
     let hidden = !ui.whole && u16::try_from(width).is_ok_and(|w| placed(w, shot) == Card::Over);

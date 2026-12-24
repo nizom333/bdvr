@@ -62,7 +62,7 @@ pub fn run(project: &Path, home: &Path, root: &Path, from_copy: bool) -> Result<
         Checked { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
     watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
-    let ui = Ui::opened(&see(&shot));
+    let ui = Ui::at_launch(&mut see(&shot), home, project);
     let mut app = App { project: project.to_owned(), from_copy, board, claude, shot, ui };
     ratatui::run(|terminal| app.run(terminal))
 }

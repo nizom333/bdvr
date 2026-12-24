@@ -606,8 +606,8 @@ impl Outside for Hands {
         self.entered(if on { Phase::Merge } else { Phase::Checks });
     }
 
-    fn accepting(&self, on: bool) {
-        self.entered(if on { Phase::Accept } else { Phase::Checks });
+    fn accepting(&self) {
+        self.entered(Phase::Accept);
     }
 
     fn close(&self, issue: &str) -> Result<()> {

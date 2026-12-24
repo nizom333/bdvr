@@ -3048,6 +3048,79 @@ fn the_screen_opens_with_the_view_chosen_last_time() {
     }
 }
 
+/// Настройки лежат в файлах, а доска при старте ещё не читана: вид берут из них сразу.
+#[test]
+fn the_screen_reads_the_settings_before_it_takes_the_view() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = bdvr::config::person(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, r#"{"ui": {"view": "board"}}"#).unwrap();
+    let mut shot = Shot::default();
+    assert_eq!(Ui::at_launch(&mut shot, dir.path(), dir.path()).view.by, By::Board);
+    assert_eq!(shot.setting("ui.view").text(), Some("board"));
+}
+
+/// Вид `board` в узком окне — обычный список: раздела «Готово» под «Все» в нём нет.
+#[test]
+fn a_narrow_board_shows_no_done_tasks_in_the_list() {
+    let shot = shot();
+    for by in [By::State, By::Board] {
+        let mut ui = Ui { view: Fold { by, ..Fold::default() }, ..on("a") };
+        let screen = seen_at(&shot, &mut ui, 69, 30);
+        assert!(!screen.contains("▸ Готово"), "{by:?}: {screen}");
+    }
+}
+
+/// Карточка, открытая в узком окне, после расширения остаётся своей: `←` возвращает к списку.
+#[test]
+fn a_whole_card_on_the_board_does_not_walk_the_columns() {
+    let shot = mock();
+    for code in [KeyCode::Left, KeyCode::Char('h'), KeyCode::Right, KeyCode::Char('l')] {
+        let mut ui = on_board("shop-16");
+        seen_at(&shot, &mut ui, 60, 30);
+        key(&mut ui, &shot, KeyCode::Right);
+        assert!(ui.whole);
+        let screen = seen_at(&shot, &mut ui, 120, 40);
+        assert!(!screen.contains("←↑↓→"), "{screen}");
+        key(&mut ui, &shot, code);
+        assert_eq!(ui.selected.as_deref(), Some("shop-16"), "{code:?}");
+        assert_eq!(ui.whole, matches!(code, KeyCode::Right | KeyCode::Char('l')), "{code:?}");
+    }
+}
+
+/// Возвращать ради запуска нечего: отказ звучит до возврата, как у `s` на неотложенной.
+#[test]
+fn the_backlog_does_not_return_what_the_queue_would_not_take() {
+    let is = |id: &str, status: &str, kind: &str, labels: &[&str]| {
+        json!({"id": id, "title": id, "status": status, "issue_type": kind, "labels": labels, "created_at": t(0),
+               "parent": id.split_once('.').map_or("", |x| x.0)})
+    };
+    let all = json!([
+        is("p-1", "deferred", "task", &["ready-for-human"]),
+        is("p-2", "deferred", "epic", &[]),
+        is("p-2.1", "open", "task", &["ready-for-human"]),
+        is("p-2.2", "deferred", "task", &[]),
+        is("p-3", "deferred", "epic", &[]),
+        is("p-3.1", "deferred", "task", &[]),
+    ]);
+    let shot = Shot { forest: of(all), ..Shot::default() };
+    for id in ["p-1", "p-2", "p-3", "p-3.1"] {
+        let mut ui = backlog(id);
+        for _ in 0..2 {
+            assert_eq!(press(&mut ui, &shot, 's'), None, "{id}");
+        }
+        assert!(ui.flash.is_some(), "{id}");
+    }
+    // Тот же эпик, уже возвращённый в работу, отвечает так же.
+    let mut open: Vec<Issue> = shot.forest.as_ref().unwrap().issues().cloned().collect();
+    open.iter_mut().filter(|x| x.id == "p-2").for_each(|x| x.status = Status::Open);
+    let shot = Shot { forest: Some(Forest::new(open)), ..Shot::default() };
+    let mut ui = on("p-2");
+    ui.view.by = By::Specs;
+    assert_eq!((press(&mut ui, &shot, 's'), press(&mut ui, &shot, 's')), (None, None));
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("нет готовых задач")), "{:?}", ui.flash);
+}
+
 fn board_snapshot(width: u16, height: u16) -> String {
     let screen = seen_at(&mock(), &mut on_board("shop-14"), width, height);
     screen.lines().map(|l| format!("{}\n", l.trim_end())).collect()

@@ -1786,6 +1786,7 @@ fn flow_lists_in_frontmatter_hide_no_script() {
         "hooks:\n  Stop: [{hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: &a [{hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: !!seq [{hooks: [{command: tools/a.sh}]}]",
+        "hooks:\n  Stop: [{x: \"]}\"\n    , hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: [{hooks: []}\n    , {hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: [\n    {hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop:\n    - hooks:\n        - command: sh\n          args: [-x,\n            tools/a.sh]",
@@ -1804,10 +1805,14 @@ fn a_variable_or_a_flag_does_not_hide_the_script_of_a_hook() {
     let settings = r#"{"hooks": {"Stop": [{"hooks": [
         {"command": "DIR=tools; sh $DIR/a.sh"},
         {"command": "bash -e \"$B\"; node -c \"$C\"; python3 -e \"$E\""},
+        {"command": "bash -euo pipefail \"$O\"; bash -lc \"sh $LC/a.sh\"; bash --rcfile rc -c -x \"sh $RC/a.sh\""},
         {"command": "bash -c \"sh $IN/a.sh\""},
         {"command": "sh $PWD/tools/ok.sh; bash -c \"sh tools/ok.sh\"; bash -c \"$INLINE\"; node -e \"$CODE\"; php -r \"$PHP\""}
     ]}]}}"#;
-    let want: Vec<String> = ["$B", "$C", "$DIR/a.sh", "$E", "$IN/a.sh", "$INLINE"].iter().map(|w| words::script_unread(file, w)).collect();
+    let want: Vec<String> = ["$B", "$C", "$DIR/a.sh", "$E", "$IN/a.sh", "$INLINE", "$LC/a.sh", "$O", "$RC/a.sh"]
+        .iter()
+        .map(|w| words::script_unread(file, w))
+        .collect();
     assert_eq!(unread(&[(file, settings)]), want);
 }
 

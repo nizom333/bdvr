@@ -1771,7 +1771,8 @@ fn frontmatter_commands(body: &str) -> (Vec<String>, Option<String>) {
         // Список или словарь в скобках, который не закрыт в той же строке или прячет команду.
         let hides = |text: &str| {
             let flow = text.starts_with(['[', '{']);
-            let open = text.matches(['[', '{']).count() != text.matches([']', '}']).count();
+            let bare = unquoted(text);
+            let open = bare.matches(['[', '{']).count() != bare.matches([']', '}']).count();
             flow && (open || text.contains("command"))
         };
         odd |= hides(entry);
@@ -1810,6 +1811,38 @@ fn frontmatter_commands(body: &str) -> (Vec<String>, Option<String>) {
         }
     }
     (commands, odd.then(|| lines.join("\n")))
+}
+
+/// Значение YAML без строк в кавычках и комментария: скобки в них ничего не открывают.
+fn unquoted(text: &str) -> String {
+    let mut quote = None;
+    let mut bare = String::new();
+    for c in text.chars() {
+        match quote {
+            Some(open) => quote = (c != open).then_some(open),
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && bare.ends_with(char::is_whitespace) => break,
+            None => bare.push(c),
+        }
+    }
+    bare
+}
+
+/// Где после оболочки `words[from]` стоит то, что она запустит: номер слова и команда ли это после
+/// `-c`. Флаги бывают слитными (`-euo`), а некоторые берут следующее слово себе.
+fn shell_runs(words: &[&str], from: usize) -> Option<(usize, bool)> {
+    let mut command = false;
+    let mut at = from + 1;
+    while let Some(word) = words.get(at) {
+        if !word.starts_with(['-', '+']) {
+            return Some((at, command));
+        }
+        let short = !word.starts_with("--");
+        command |= short && word.starts_with('-') && word.contains('c');
+        let takes = short && word.ends_with(['o', 'O']) || ["--rcfile", "--init-file"].contains(word);
+        at += 1 + usize::from(takes);
+    }
+    None
 }
 
 /// Слово команды как путь от корня репозитория.
@@ -1870,18 +1903,25 @@ fn unresolved(command: &str) -> BTreeSet<String> {
             let name = words[from].rsplit('/').next().unwrap_or_default();
             // Флаг, после которого идёт сама программа, а не имя файла: у каждого свой, `bash -e x.sh`
             // запускает файл.
-            let inline = match name {
-                "node" | "ruby" | "perl" => "-e",
-                "php" => "-r",
-                _ => "-c",
+            let script = if ["sh", "bash", "zsh", "dash"].contains(&name) {
+                match shell_runs(&words, from) {
+                    // За `-c` у оболочки — снова команда.
+                    Some((next, true)) => {
+                        at = program(next);
+                        None
+                    }
+                    found => found.map(|(next, _)| next),
+                }
+            } else {
+                // У остальных за таким флагом — код на их языке.
+                let inline = match name {
+                    "node" | "ruby" | "perl" => "-e",
+                    "php" => "-r",
+                    _ => "-c",
+                };
+                let next = words[from + 1..].iter().position(|w| !w.starts_with('-') || *w == inline);
+                next.map(|n| from + 1 + n).filter(|&i| RUNS.contains(&name) && words[i] != inline)
             };
-            let next = words[from + 1..].iter().position(|w| !w.starts_with('-') || *w == inline);
-            let mut script = next.map(|n| from + 1 + n).filter(|_| RUNS.contains(&name));
-            if let Some(flag) = script.filter(|&i| words[i] == inline) {
-                // У оболочки за `-c` — снова команда, у остальных — код на их языке.
-                at = ["sh", "bash", "zsh", "dash"].contains(&name).then(|| program(flag + 1)).flatten();
-                script = None;
-            }
             for word in [Some(from), script].into_iter().flatten().map(|i| words[i]) {
                 // Только `$PWD` точно ведёт в проект: что лежит в другой переменной, по команде не видно.
                 let inside = word.strip_prefix("$PWD/").or_else(|| word.strip_prefix("${PWD}/"));

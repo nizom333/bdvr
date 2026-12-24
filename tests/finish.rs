@@ -1990,15 +1990,64 @@ fn review_settings_turn_it_off_and_set_the_rounds() {
     assert_eq!(whole, Whole::Defects { findings: vec![finding("минус", true)], last: true });
 }
 
+/// Исправление меняет код, и прогон, прошедший до ревью, пропал бы.
 #[test]
-fn a_failed_review_merges_nothing() {
-    let p = Project::new();
+fn the_full_run_waits_for_a_review_without_defects() {
+    let p = Project::counted("true", "true # весь проект");
+    p.shared(&[("a.txt", "2\n")]);
+    p.answers(vec![finding("минус", true)]);
+    for _ in 0..2 {
+        assert!(matches!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Defects { .. }));
+    }
+    assert_eq!((p.runs(), p.shown.borrow().len()), (0, 1), "замечания прежние: ни прогона, ни второго ревью");
+    p.shared(&[("a.txt", "3\n")]);
+    assert_eq!(p.landing(&["t-1", "t-2"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.runs(), 1);
+    let said = p.said.borrow();
+    let at = |what: &str| said.iter().position(|s| s.starts_with(what)).unwrap_or_else(|| panic!("{what}: {said:?}"));
+    assert!(at("ревью: дефектов 0") < at("все задачи влиты: запускаю полный прогон"), "{said:?}");
+    assert!(at("полный прогон прошёл") < at("влито в develop"), "{said:?}");
+}
+
+#[test]
+fn a_clean_review_does_not_replace_the_full_run() {
+    let p = Project::counted("true", "grep -q 3 a.txt");
+    p.shared(&[("a.txt", "2\n")]);
+    assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Failed { code: 1 });
+    assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");
+    p.shared(&[("a.txt", "3\n")]);
+    assert_eq!(p.landing(&["t-1", "t-2"]).run(&p).unwrap(), Whole::Passed);
+    let shown = p.shown.borrow();
+    assert!(shown.len() == 2 && shown[1].2, "после прогона, который не прошёл, смотрят только исправление: {shown:?}");
+}
+
+/// Прежние версии тестов лежат в той же папке: прогон принял бы их за часть проекта.
+#[test]
+fn the_full_run_does_not_meet_the_files_laid_for_the_review() {
+    let p = Project::counted("true", "[ ! -e .bdvr-before ] # весь проект");
+    p.accept_changes.set(true);
+    let at = p.task(&[("a.txt", "2\n")]);
+    fs::remove_file(at.join("tests/a_test.sh")).unwrap();
+    p.commit(&at, &[]);
+    assert_eq!(p.finish(), Ok(()));
+    assert_eq!(p.whole(), Whole::Passed, "{:?}", p.said);
+    assert_eq!(p.asked.borrow()[0].1, ["true\n"], "ревью их получило");
+    // Упавший повторился бы на чистом коммите и прошёл: видно это только по числу запусков.
+    assert_eq!((p.runs(), p.flaky.borrow().len()), (2, 0), "проверка задачи и один прогон: {:?}", p.said);
+}
+
+/// Повтора ждут от минуты до получаса: прогон за это время успевает пройти.
+#[test]
+fn a_failed_review_merges_nothing_and_does_not_hold_the_full_run() {
+    let p = Project::counted("true", "true # весь проект");
     p.shared(&[("a.txt", "2\n")]);
     let blind = Blind::Later("нет сети".into());
     p.looks.borrow_mut().push_back(Err(blind.clone()));
     assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Blind(blind));
     assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");
+    assert_eq!(p.runs(), 1);
     assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.runs(), 1, "на том же дереве прогон не повторяется");
 }
 
 #[test]
@@ -2925,6 +2974,7 @@ fn postponed_acceptance_waits_for_a_failed_full_run() {
     let ran = p.postponed_with("2\n");
     assert_eq!(p.whole(), Whole::Failed { code: 1 });
     assert!(!ran.exists());
+    assert!(p.shown.borrow().is_empty(), "тесты ещё не шли ни разу: ревью ждёт их");
 }
 
 #[test]

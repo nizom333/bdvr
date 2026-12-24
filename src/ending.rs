@@ -1,5 +1,5 @@
-//! Конец спецификации или группы, когда все её задачи влиты в общую ветку: свежая `develop`, полный
-//! прогон, одно ревью на всё сразу и слияние. Каждую задачу до этого проверял только скрипт.
+//! Конец спецификации или группы, когда все её задачи влиты в общую ветку: свежая `develop`, одно
+//! ревью на всё сразу, полный прогон и слияние. Каждую задачу до этого проверял только скрипт.
 //! Всё идёт в отдельной папке, чтобы не мешать человеку.
 
 use std::cell::RefCell;
@@ -268,7 +268,21 @@ impl Ending {
         due: Due,
         out: &dyn Outside,
     ) -> Result<Option<Whole>> {
-        // Ревью — последним: смотреть то, что не проходит проверок, рано.
+        // Ревью — раньше прогона: оно почти всегда что-то находит, а после исправления прогон нужен
+        // заново. Замер по ленте, 22–24.12.2026: с замечаниями 18 ревью из 24, а прогон на 3–6 минут
+        // по-настоящему упал один раз из 31. Отложены проверки — значит, и тесты ещё не шли ни разу
+        // (`session.tests: later`): смотреть то, что не работает, рано.
+        let (first, last) = if self.later.is_empty() { (due, Due::Nothing) } else { (Due::Nothing, due) };
+        let seen = self.look(at, tips, first, out)?;
+        if matches!(seen, Some(Whole::Defects { .. })) {
+            return Ok(seen);
+        }
+        // Ревью не вышло — его повторят не сразу, а прогон понадобится всё равно.
+        ensure!(!self.stop.load(Ordering::SeqCst), "остановлено до полного прогона");
+        // Прежние тесты, разложенные для ревью, прогон принял бы за часть проекта: он идёт на коммите.
+        if at.join(review::BEFORE).exists() {
+            self.work.lay(&self.name, &tips.task, &|text| out.say(text))?;
+        }
         if let Some(proof) = proof
             && let Some(whole) = self.check(proof, &tips.task, at, out)?
         {
@@ -280,6 +294,13 @@ impl Ending {
         {
             return Ok(Some(whole));
         }
+        match seen {
+            Some(blind) => Ok(Some(blind)),
+            None => self.look(at, tips, last, out),
+        }
+    }
+
+    fn look(&self, at: &Path, tips: &Tips, due: Due, out: &dyn Outside) -> Result<Option<Whole>> {
         match due {
             Due::Nothing => Ok(None),
             Due::Same(findings) => Ok(Some(Whole::Defects { findings, last: false })),

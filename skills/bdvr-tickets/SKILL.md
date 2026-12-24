@@ -17,6 +17,9 @@ Spec: $ARGUMENTS. Not in this conversation yet: `bd show <id>`.
 - A database schema or a new seam in the architecture is agreed with the user now, before any code: write the decision into the epic. A small task needs no plan beyond its criteria.
 - A choice the code does not answer is a question to the user. If it can wait, make it a task with the label `ready-for-human` that blocks the ones that need it. Never write your own pick into a task as if it were decided: the builder cannot tell it from a requirement.
 
+- Describe the result and the rule behind it, not the steps: the builder reads the code and finds the way itself. Name a step only where another way would be wrong, and say why.
+- Make the result exact enough to compare with. An endpoint: method, path, request body, status and response body, and one refused request with its answer. A screen: what is on it, what each action does, the empty and the error state; if people will look at it, a second pass: open it, take a screenshot, fix what looks worst, two rounds at most. A command: what is typed and what it prints. Speed: what is slow, how to measure it, the number to reach, and that a change stays only if it is clearly faster. Several sources (a mockup, a document, the code): ask to report where they disagree.
+
 Two labels:
 
 - `complexity:simple`: you can name the files and the change now, and there is an example to follow. `complexity:hard`: the approach has to be found. Everything else is `complexity:medium`. It picks the model, and a failed task does not move to a stronger one: when unsure, rate higher.
@@ -30,16 +33,19 @@ Rules for tasks in the project's AGENTS.md win over this file.
 
 ```markdown
 ## What to build
-<what will work for the user, 1-3 sentences>
+<the result for the user, then the logic: which rule decides the outcome and why, 2-5 sentences; what is out of scope, if someone could expect it>
 
 ## Acceptance criteria
 - [ ] <behaviour and how it is seen: the command, the route, the status code, the exact text; for speed, size or a limit, the number>
+- [ ] <for example: `POST /cart/coupon` with `{"code": "SALE10"}` → 200 `{"total": 900, "discount": 100}`; the same code again → 422 `{"error": "already used"}`>
+- [ ] Unchanged: <only what this change could break: a response format, a price, a screen>
 
 ## Where to look
 - Start with: `<path>`: `<name>`, `<name>` — <what is there>
 - Example to follow: `<path>`: `<name>`, its test `<path>`
 - To create: `new:<path>`
 - Docs: `<file>`, <section>, if the project has them
+- Image: `<path>` — <what to take from it; attach a mockup or screenshot instead of describing it>
 - Evidence, for a bug: <exact error text, log lines>
 - Trap: <what the code does not show at once>
 ```

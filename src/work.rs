@@ -1885,8 +1885,11 @@ fn unquoted(text: &str) -> String {
 }
 
 fn starts_value(before: &str) -> bool {
-    let before = before.trim_end();
-    before.is_empty() || before.ends_with(['[', '{', ',', ':'])
+    let text = before.trim_end();
+    // Перед строкой могут стоять ещё тег, якорь или `?`.
+    let last = text.rsplit(|c: char| c.is_whitespace() || "[{,".contains(c)).next().unwrap_or_default();
+    let marked = before.ends_with(char::is_whitespace) && (last.starts_with(['!', '&']) || last == "?");
+    text.is_empty() || text.ends_with(['[', '{', ',', ':']) || marked
 }
 
 /// Где после оболочки `words[from]` стоит то, что она запустит: номер слова и команда ли это после
@@ -2010,8 +2013,10 @@ fn unresolved(command: &str) -> BTreeSet<String> {
 
 /// Ключи настроек Claude Code, кроме `hooks`, значение которых программа выполняет сама и которые
 /// принимает из настроек проекта: https://code.claude.com/docs/en/settings-reference (Scope «Any file»).
-const SETTINGS_COMMANDS: [&str; 7] = [
+const SETTINGS_COMMANDS: [&str; 8] = [
     "/statusLine/command",
+    // В новой документации ключ удалён, но 2.1.357 его ещё выполняет («deprecated» в самой программе).
+    "/subagentStatusLine/command",
     "/fileSuggestion/command",
     "/apiKeyHelper",
     "/awsAuthRefresh",

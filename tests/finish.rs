@@ -1791,8 +1791,10 @@ fn every_command_of_the_settings_files_is_guarded_with_its_script() {
         "apiKeyHelper": "sh tools/key.sh", "awsAuthRefresh": "tools/aws.sh --x",
         "awsCredentialExport": "tools/export.sh", "gcpAuthRefresh": "tools/gcp.sh",
         "otelHeadersHelper": "tools/otel.sh",
+        "subagentStatusLine": {"type": "command", "command": "tools/agents.sh"},
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "tools/stop.sh"}]}]}}"#;
-    let own = ["aws", "export", "gcp", "key", "line", "otel", "stop", "suggest"].map(|n| format!("tools/{n}.sh"));
+    let own =
+        ["agents", "aws", "export", "gcp", "key", "line", "otel", "stop", "suggest"].map(|n| format!("tools/{n}.sh"));
     let own: Vec<&str> = own.iter().map(String::as_str).collect();
     let files: Vec<(&str, &str)> = own.iter().chain(&["tools/free.sh"]).map(|f| (*f, "x\n")).collect();
     for file in [".claude/settings.json", ".claude/settings.local.json"] {
@@ -1853,6 +1855,9 @@ fn flow_lists_in_frontmatter_hide_no_script() {
         "hooks:\n  Stop: &a [{hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: !!seq [{hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: [{x: \"]}\"\n    , command: tools/a.sh}]",
+        "hooks:\n  Stop: [{x: !!str \"]}\"\n    , command: tools/a.sh}]",
+        "hooks:\n  Stop: [{x: &a '{]}'\n    , command: tools/a.sh}]",
+        "hooks:\n  Stop: [{? \"]}\"\n    : 1, command: tools/a.sh}]",
         "hooks:\n  Stop: [{hooks: []}\n    , {hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop: [\n    {hooks: [{command: tools/a.sh}]}]",
         "hooks:\n  Stop:\n    - hooks:\n        - command: sh\n          args: [-x,\n            tools/a.sh]",

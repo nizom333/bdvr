@@ -78,6 +78,8 @@ struct Fake {
     /// Каждая запись задержек на доску по порядку.
     delays: Vec<Vec<Delay>>,
     retired: Vec<String>,
+    /// Человек пишет в сессию, пока её работу вливают.
+    joined: bool,
     awake: bool,
     /// Секунды, в которые `bd` не отвечает.
     tasks_fail: std::ops::Range<i64>,
@@ -205,6 +207,7 @@ impl Fake {
             limits: Limits::default(),
             delays: Vec::new(),
             retired: Vec::new(),
+            joined: false,
             awake: false,
             tasks_fail: 0..0,
             slow_launch: false,
@@ -491,6 +494,9 @@ impl World for Fake {
         self.held.retain(|i| i != issue);
         self.checking.push(issue.to_owned());
         self.merges_at.push(self.secs());
+        if self.joined {
+            self.pulses.values_mut().for_each(|p| (p.ready, p.ended, p.told) = (false, false, Some(self.now)));
+        }
     }
     fn drop_check(&mut self, issue: &str) {
         self.held.retain(|i| i != issue);
@@ -770,6 +776,20 @@ fn does_every_task_once_and_closes_the_sessions() {
         assert!(w.agents.is_empty(), "остались сессии: {:?}", w.agents);
         assert_eq!(w.finished.len(), 5);
     }
+}
+
+/// Случай bdvr-cbk: ход закончен, а команда, ушедшая в фон, ещё 16 минут держала сессию «занятой».
+#[test]
+fn a_session_kept_busy_by_its_own_command_is_closed_after_the_merge() {
+    let mut w = Fake::new(&[Plan::ReadyBusy]);
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert_eq!((&w.retired[..], w.agents.len()), (&["s0".to_owned()][..], 0), "{:?}", w.said);
+
+    // После READY в неё написал человек: разговор не обрываем.
+    let mut w = Fake::new(&[Plan::ReadyBusy]);
+    w.joined = true;
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert_eq!((w.finished.len(), w.retired.len(), w.agents.len()), (1, 0, 1), "{:?}", w.said);
 }
 
 #[test]

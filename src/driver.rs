@@ -938,9 +938,16 @@ impl Eyes {
             if times(after) <= times(before) {
                 continue;
             }
+            // Занятую не трогаем: в ней человек. Но занятой показана и та, чей ход с READY закончен, а её
+            // команда ещё идёт в фоне: сервер разработки не кончился бы сам. Слова человека READY снимают,
+            // поэтому журнал читается сейчас, а не берётся с начала слияния.
+            let over = match self.state_of(session) {
+                Some(State::Done) => true,
+                Some(State::Working) => world.pulse(session).is_some_and(|p| p.ready && p.ended),
+                _ => false,
+            };
             let mut closed = world.finished(issue, session);
-            // Занятую не трогаем: в ней человек.
-            if self.state_of(session) == Some(State::Done) {
+            if over {
                 closed = closed.and(world.retire(session));
             }
             closed = closed.and(world.forget(issue));

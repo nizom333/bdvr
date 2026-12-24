@@ -7,7 +7,7 @@ use std::process::Command;
 use bdvr::board::Board;
 use bdvr::forest;
 use bdvr::model::{Issue, Status};
-use bdvr::review::Finding;
+use bdvr::review::{self, Finding};
 use bdvr::tidy::{self, Kind, Spot};
 use jiff::Timestamp;
 use serde_json::json;
@@ -139,8 +139,12 @@ fn an_error_of_two_reviews_becomes_a_lint_rule_once() {
         what: "деньги\nв f64".into(),
         example: "0.1+0.2".into(),
         ours: true,
+        kind: Default::default(),
+        rule: String::new(),
     };
     let now = Timestamp::now();
+    let scope = Finding { kind: review::Kind::Scope, ..found("c.rs:1") };
+    tidy::remember(&board, "shop-0", &[scope], now).unwrap();
     tidy::remember(&board, "shop-1", &[found("a.rs:1"), found("a.rs:2")], now).unwrap();
     assert!(tidy::defects(&board).unwrap().is_empty(), "одно ревью сравнивать не с чем");
     tidy::remember(&board, "shop-2", &[found("b.rs:1")], now).unwrap();

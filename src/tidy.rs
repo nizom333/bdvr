@@ -14,7 +14,7 @@ use crate::board::Board;
 use crate::forest;
 use crate::model::{Issue, Status};
 use crate::places::git;
-use crate::review::Finding;
+use crate::review::{self, Finding};
 use crate::study::is_test;
 use crate::words;
 use crate::work::skips;
@@ -327,11 +327,13 @@ pub fn fresh(spots: Vec<Spot>, issues: &[Issue], working: &[String]) -> Vec<Spot
 
 /// Запоминает, что нашло ревью работы `name`.
 pub fn remember(board: &Board, name: &str, found: &[Finding], at: Timestamp) -> Result<()> {
+    // Сделанное сверх задачи — не ошибка, правило из него не выйдет.
+    let found: Vec<_> = found.iter().filter(|f| f.kind != review::Kind::Scope).collect();
     if found.is_empty() {
         return Ok(());
     }
     let mut all: Vec<Defect> = board.note(DEFECTS)?.unwrap_or_default();
-    all.extend(found.iter().map(|f| Defect {
+    all.extend(found.into_iter().map(|f| Defect {
         at,
         name: name.to_owned(),
         text: words::one_line(&f.text()),

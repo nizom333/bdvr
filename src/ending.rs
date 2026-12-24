@@ -1109,7 +1109,9 @@ impl Ending {
             Ok(seen) => seen,
             Err(blind) => return Ok(Some(Whole::Blind(blind))),
         };
-        let (ours, others): (Vec<_>, Vec<_>) = seen.found.findings.into_iter().partition(|f| f.ours);
+        let (scope, found): (Vec<_>, Vec<_>) =
+            seen.found.findings.into_iter().partition(|f| f.kind == review::Kind::Scope);
+        let (ours, others): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| f.ours);
         past.tasks.extend(tasks.iter().map(|t| t.id.clone()));
         past.commit = Some(tips.task.clone());
         past.accepted.extend(marks);
@@ -1129,6 +1131,15 @@ impl Ending {
         self.remember(&past)?;
         let secs = since.elapsed().as_secs();
         out.say(&words::reviewed(round, ours.len(), seen.cost, secs));
+        // Бывшее и до этой работы — не лишнее в ней.
+        let scope: Vec<_> = scope.into_iter().filter(|f| f.ours).collect();
+        if !scope.is_empty() {
+            let place = |f: &Finding| Place { place: f.place.clone(), why: format!("{}: {}", words::BEYOND, f.what) };
+            out.beyond(&scope.iter().map(place).collect::<Vec<_>>(), (tips.into.clone(), tips.task.clone()));
+            for f in &scope {
+                out.say(&f.text());
+            }
+        }
         for f in &others {
             match out.found(f) {
                 Ok(id) => out.say(&format!("был и до этой работы, отложен в {id}: {}", f.text())),

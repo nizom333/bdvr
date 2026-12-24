@@ -17,8 +17,10 @@ use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::Words;
 use bdvr::finish::{Finish, Flaw, Outside, Proof, Times};
 use bdvr::flaky;
+use bdvr::flow::{Flow, Land, Push};
 use bdvr::gate::Gate;
 use bdvr::model::Issue;
+use bdvr::release::{self, Released};
 use bdvr::revert::{Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Look, Place, Rules, Seen};
 use bdvr::words;
@@ -322,6 +324,7 @@ impl Project {
             git: self.git_sealed.borrow().clone(),
             person: self.person.borrow().clone(),
             times: self.times.get(),
+            send: false,
             gate: Arc::new(gate),
         }
     }
@@ -1021,6 +1024,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         git: None,
         person: None,
         times: Times::default(),
+        send: false,
         gate: Arc::default(),
     };
     assert_eq!(finish.run(None, &p), Ok(()));
@@ -2083,6 +2087,9 @@ impl Project {
                     .collect()
             },
             accept_changes: false,
+            flow: Flow::default(),
+            merged: Vec::new(),
+            also: None,
             overlapped: Vec::new(),
             unseen: false,
             person: self.person.borrow().clone(),
@@ -3943,4 +3950,336 @@ fn a_script_the_guard_cannot_make_out_is_sent_to_the_list_in_use() {
     assert!(said(&[]).contains("впишите их в .bdvr/guard"));
     assert!(said(&[(".bdvr/guard", "x\n"), (".bdv/guard", "x\n")]).contains("впишите их в .bdvr/guard"));
     assert!(said(&[(".bdv/guard", "x\n")]).contains("впишите их в .bdv/guard"));
+}
+
+/// Сервер проекта и второй человек со своей копией.
+impl Project {
+    /// На сервере `main` и `develop`, в общей ветке — готовая задача, полный прогон считает свои запуски.
+    fn online() -> Self {
+        let p = Self::counted("true", "true # весь проект");
+        p.shared(&[("b.txt", "готово\n")]);
+        git(&p.main(), &["branch", "develop", "main"]);
+        git(p.dir.path(), &["init", "-q", "--bare", "-b", "main", "server"]);
+        git(&p.main(), &["remote", "add", "origin", "../server"]);
+        git(&p.main(), &["push", "-q", "origin", "main", "develop"]);
+        git(p.dir.path(), &["clone", "-q", "server", "other"]);
+        for (k, v) in [("user.name", "o"), ("user.email", "o@o")] {
+            git(&p.other(), &["config", k, v]);
+        }
+        p
+    }
+
+    fn other(&self) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join("other")
+    }
+
+    /// Второй человек продолжил ветку на сервере.
+    fn others(&self, branch: &str, file: &str, body: &str) {
+        git(&self.other(), &["fetch", "-q"]);
+        git(&self.other(), &["checkout", "-q", "-B", branch, &format!("origin/{branch}")]);
+        self.commit(&self.other(), &[(file, body)]);
+        git(&self.other(), &["push", "-q", "origin", branch]);
+    }
+
+    /// Вершина ветки на сервере; `None` — её там нет.
+    fn there(&self, branch: &str) -> Option<String> {
+        let all = git(&self.dir.path().join("server"), &["for-each-ref", "--format=%(refname) %(objectname)"]);
+        let name = format!("refs/heads/{branch} ");
+        all.lines().find_map(|line| line.strip_prefix(&name).map(str::to_owned))
+    }
+
+    fn here(&self, branch: &str) -> String {
+        git(&self.main(), &["rev-parse", branch])
+    }
+
+    /// Готовая спецификация, которая вливается в `develop` этим порядком веток.
+    fn flowing(&self, land: Land, push: Push) -> Ending {
+        let flow = Flow { land, push, release: Some("main".into()), base: Some("develop".into()) };
+        Ending { flow, merged: vec!["1".into()], ..self.landing(&["t-1"]) }
+    }
+
+    /// Готовое отдали человеку: что ему сказано.
+    fn handed(&self, ending: &Ending) -> String {
+        let Whole::Own { what, handed } = ending.run(self).unwrap() else {
+            panic!("влито без человека: {:?}", self.said)
+        };
+        ending.hand(handed).unwrap();
+        what
+    }
+
+    fn told_of(&self, part: &str) -> bool {
+        self.said.borrow().iter().any(|s| s.contains(part))
+    }
+}
+
+#[test]
+fn a_landed_task_goes_to_the_server_in_the_shared_branch() {
+    let p = Project::online();
+    p.task(&[("a.txt", "2\n")]);
+    let job = Finish { send: true, ..p.job(&[], Gate::default()) };
+    assert_eq!(job.run(None, &p), Ok(()));
+    assert_eq!(p.there("rel"), Some(p.here("rel")));
+    assert_eq!(p.there("t-1"), None, "ветке задачи на сервере делать нечего");
+
+    // Её продолжил кто-то другой: задача закрыта, а чужое на месте.
+    p.others("rel", "c.txt", "чужое\n");
+    let theirs = p.there("rel");
+    p.task(&[("a.txt", "3\n")]);
+    let job = Finish { send: true, ..p.job(&[], Gate::default()) };
+    assert_eq!(job.run(None, &p), Ok(()));
+    assert_eq!(p.there("rel"), theirs);
+    assert!(p.told_of("заберу их, когда задачи кончатся"), "{:?}", p.said);
+}
+
+#[test]
+fn ready_work_is_landed_here_and_on_the_server() {
+    let p = Project::online();
+    git(&p.main(), &["push", "-q", "origin", "rel"]);
+    p.others("develop", "c.txt", "чужое\n");
+    p.others("rel", "d.txt", "добавлено с другого компьютера\n");
+    let ending = p.flowing(Land::Auto, Push::All);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    assert_eq!(git(&p.main(), &["ls-tree", "--name-only", "develop"]).matches(".txt").count(), 4, "{:?}", p.said);
+    assert_eq!(p.there("develop"), Some(p.here("develop")));
+    assert_eq!(p.there("rel"), None, "лишняя ветка убрана и с сервера");
+    assert_eq!(p.there("main"), Some(p.here("main")), "главная ветка на месте");
+    assert_eq!(p.runs(), 1, "проверено вместе с чужим и один раз");
+    ending.tidy().unwrap();
+    assert!(!p.work().has("rel").unwrap());
+}
+
+#[test]
+fn a_push_of_others_during_the_run_is_checked_too() {
+    let p = Project::online();
+    let other = p.other();
+    let act = move || {
+        git(&other, &["checkout", "-q", "develop"]);
+        fs::write(other.join("c.txt"), "успел раньше\n").unwrap();
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "успел"]);
+        git(&other, &["push", "-q", "origin", "develop"]);
+    };
+    *p.when.borrow_mut() = Some(("все задачи влиты: запускаю полный прогон", Box::new(act)));
+    assert_eq!(p.flowing(Land::Auto, Push::Base).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(p.runs(), 2, "слитое с чужим проверено заново");
+    assert_eq!(git(&p.main(), &["show", "develop:c.txt"]), "успел раньше");
+    assert_eq!(p.there("develop"), Some(p.here("develop")));
+}
+
+#[test]
+fn a_silent_server_does_not_hold_ready_work() {
+    let p = Project::online();
+    git(&p.main(), &["remote", "set-url", "origin", "../nowhere"]);
+    assert_eq!(p.flowing(Land::Auto, Push::All).run(&p).unwrap(), Whole::Passed);
+    assert_eq!(git(&p.main(), &["show", "develop:b.txt"]), "готово");
+    assert!(p.told_of("origin не ответил") && p.told_of("git push origin develop"), "{:?}", p.said);
+}
+
+#[test]
+fn nothing_is_sent_unless_the_project_asks() {
+    let p = Project::online();
+    p.others("develop", "c.txt", "чужое\n");
+    let theirs = p.there("develop");
+    assert_eq!(p.flowing(Land::Auto, Push::None).run(&p).unwrap(), Whole::Passed);
+    assert_eq!((p.there("develop"), p.there("rel")), (theirs, None));
+    assert!(p.here("origin/develop") == p.here("main"), "сервер и не спрашивали");
+}
+
+#[test]
+fn ready_work_waits_for_the_person_who_wants_to_look() {
+    let p = Project::online();
+    p.shared(&[("src/auth.rs", "1\n")]);
+    let ending = p.flowing(Land::Ask, Push::None);
+    let what = p.handed(&ending);
+    assert!(what.contains("git diff develop...rel") && what.contains("bdvr resume"), "{what}");
+    assert_eq!(p.here("develop"), p.here("main"), "ничего не влито");
+    assert_eq!((p.runs(), p.shown.borrow().len()), (1, 1));
+
+    // Поправил сам: полный прогон — заново, ревью и второй вопрос — нет.
+    p.shared(&[("b.txt", "поправлено\n")]);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    assert_eq!(git(&p.main(), &["show", "develop:b.txt"]), "поправлено");
+    assert_eq!((p.runs(), p.shown.borrow().len()), (2, 1));
+}
+
+#[test]
+fn new_work_of_the_queue_is_shown_to_the_person_again() {
+    let p = Project::online();
+    let ending = p.flowing(Land::Ask, Push::None);
+    p.handed(&ending);
+    p.shared(&[("c.txt", "ещё одна задача\n")]);
+    let more = Ending { merged: vec!["1".into(), "2".into()], ..ending };
+    p.handed(&more);
+    assert_eq!(p.shown.borrow().len(), 2, "её код ревью смотрит");
+    assert_eq!(more.run(&p).unwrap(), Whole::Passed);
+}
+
+#[test]
+fn changes_the_person_forgot_to_commit_stop_the_landing() {
+    let p = Project::online();
+    let ending = p.flowing(Land::Ask, Push::None);
+    p.handed(&ending);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    fs::write(p.main().join("b.txt"), "поправлено\n").unwrap();
+    let e = ending.run(&p).unwrap_err().to_string();
+    assert!(e.contains("незакоммиченные") && e.contains("b.txt"), "{e}");
+    assert_eq!(p.here("develop"), p.here("main"));
+    git(&p.main(), &["commit", "-qam", "своё"]);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    assert_eq!(git(&p.main(), &["show", "develop:b.txt"]), "поправлено");
+}
+
+#[test]
+fn work_the_person_landed_himself_is_finished() {
+    for squash in [false, true] {
+        let p = Project::online();
+        let ending = p.flowing(Land::Ask, Push::None);
+        p.handed(&ending);
+        git(&p.main(), &["checkout", "-q", "develop"]);
+        if squash {
+            git(&p.main(), &["merge", "-q", "--squash", "rel"]);
+            git(&p.main(), &["commit", "-qm", "одним коммитом"]);
+        } else {
+            git(&p.main(), &["merge", "-q", "--no-ff", "-m", "сам", "rel"]);
+        }
+        git(&p.main(), &["branch", "-D", "rel"]);
+        let landed = p.here("develop");
+        assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{squash}");
+        assert_eq!(p.here("develop"), landed, "второй раз не вливается");
+        ending.tidy().unwrap();
+    }
+}
+
+#[test]
+fn a_request_is_sent_and_the_server_lands_it() {
+    let p = Project::online();
+    p.others("develop", "c.txt", "чужое\n");
+    let ending = p.flowing(Land::Pr, Push::All);
+    let what = p.handed(&ending);
+    assert!(what.contains("из rel в develop") && what.contains("bdvr resume"), "{what}");
+    assert_eq!(p.there("rel"), Some(p.here("rel")), "вместе со свежей основной веткой");
+    let before = p.there("develop");
+    let again = p.handed(&ending);
+    assert_eq!(p.there("develop"), before, "сам не вливает: {again}");
+    assert_eq!(p.runs(), 1);
+
+    p.others("rel", "b.txt", "поправлено на сервере\n");
+    git(&p.other(), &["checkout", "-q", "develop"]);
+    git(&p.other(), &["pull", "-q", "origin", "develop"]);
+    git(&p.other(), &["merge", "-q", "--squash", "origin/rel"]);
+    git(&p.other(), &["commit", "-qm", "принято одним коммитом"]);
+    git(&p.other(), &["push", "-q", "origin", "develop"]);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{:?}", p.said);
+    assert_eq!(p.there("develop"), Some(p.here("develop")));
+    assert_eq!(git(&p.main(), &["show", "develop:b.txt"]), "поправлено на сервере");
+    assert_eq!(p.there("rel"), None);
+    ending.tidy().unwrap();
+    assert!(!p.work().has("rel").unwrap());
+}
+
+/// Приняли её с правками или отклонили, по коду не понять: агент разбирал бы то, что и не конфликт.
+#[test]
+fn a_branch_that_left_the_server_unlanded_is_a_question_to_the_person() {
+    let p = Project::online();
+    let ending = p.flowing(Land::Pr, Push::All);
+    p.handed(&ending);
+    git(&p.other(), &["fetch", "-q"]);
+    git(&p.other(), &["push", "-q", "origin", ":rel"]);
+    let what = p.handed(&ending);
+    assert!(what.contains("ветки rel на origin больше нет") && what.contains("bdvr stop"), "{what}");
+    assert_eq!(p.there("rel"), None);
+    let what = p.handed(&ending);
+    assert!(what.contains("из rel в develop"), "продолжили — ветка снова на сервере: {what}");
+    assert_eq!(p.there("rel"), Some(p.here("rel")));
+}
+
+#[test]
+fn an_urgent_fix_lands_in_both_branches() {
+    let p = Project::online();
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("c.txt", "ещё не выпущено\n")]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    let mut ending = Ending { also: Some("develop".into()), ..p.flowing(Land::Auto, Push::All) };
+    ending.work.base = Some("main".into());
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+    let files = |branch: &str| git(&p.main(), &["ls-tree", "--name-only", branch]);
+    assert!(files("main").contains("b.txt") && !files("main").contains("c.txt"), "{}", files("main"));
+    assert!(files("develop").contains("b.txt") && files("develop").contains("c.txt"), "{}", files("develop"));
+    assert_eq!(p.runs(), 2, "слитое с develop проверено отдельно");
+    assert_eq!((p.there("main"), p.there("develop")), (Some(p.here("main")), Some(p.here("develop"))));
+    assert!(p.told_of("bdvr release НОМЕР --fix"), "{:?}", p.said);
+}
+
+#[test]
+fn an_urgent_fix_that_does_not_merge_into_develop_is_not_forgotten() {
+    let p = Project::online();
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("b.txt", "другое\n")]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    let mut ending = Ending { also: Some("develop".into()), ..p.flowing(Land::Auto, Push::None) };
+    ending.work.base = Some("main".into());
+    let Whole::Half { from, to, why } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+    assert_eq!((from.as_str(), to.as_str()), ("main", "develop"));
+    assert!(why.contains("b.txt"), "{why}");
+
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    assert!(!Command::new("git").current_dir(p.main()).args(["merge", "-q", "main"]).status().unwrap().success());
+    p.commit(&p.main(), &[("b.txt", "и то и другое\n")]);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "человек слил сам");
+    assert_eq!(git(&p.main(), &["show", "develop:b.txt"]), "и то и другое");
+}
+
+impl Project {
+    fn release(&self, version: &str, fix: bool, push: Push) -> Result<Released> {
+        let flow = Flow { land: Land::Ask, push, release: Some("main".into()), base: Some("develop".into()) };
+        let bare = Ending::bare(self.work(), flow, 120, self.dir.path().join("release"));
+        let done = |before: Option<&str>, _: &str| {
+            vec![format!("- после {}", if before.is_some() { "тега" } else { "начала" })]
+        };
+        release::run(&bare, ("develop", "main"), version, fix, &done, self)
+    }
+}
+
+#[test]
+fn a_release_moves_the_main_branch_and_puts_a_tag() {
+    let p = Project::online();
+    assert_eq!(p.flowing(Land::Auto, Push::None).run(&p).unwrap(), Whole::Passed);
+    assert_ne!(p.here("main"), p.here("develop"));
+    let commit = p.here("develop");
+    let runs = p.runs();
+    assert_eq!(p.release("1.0.0", false, Push::All).unwrap(), Released::Done { tag: "v1.0.0".into(), commit });
+    assert_eq!(p.here("main"), p.here("v1.0.0^{commit}"));
+    assert_eq!(p.runs(), runs, "это дерево уже прошло полный прогон");
+    assert_eq!(git(&p.main(), &["tag", "-l", "--format=%(contents)", "v1.0.0"]), "v1.0.0\n\n- после начала");
+    assert_eq!((p.there("main"), p.there("develop")), (Some(p.here("main")), Some(p.here("develop"))));
+    assert_eq!(git(&p.dir.path().join("server"), &["tag"]), "v1.0.0");
+    assert!(p.release("v1.0.0", false, Push::All).unwrap_err().to_string().contains("уже выпущена"));
+}
+
+#[test]
+fn a_fix_is_released_without_the_unfinished_work() {
+    let p = Project::online();
+    p.release("1.0.0", false, Push::None).unwrap();
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("c.txt", "ещё не выпущено\n")]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    p.commit(&p.main(), &[("d.txt", "срочно\n")]);
+    let fixed = p.here("main");
+    p.release("1.0.1", true, Push::None).unwrap();
+    assert_eq!((p.here("main"), p.here("v1.0.1^{commit}")), (fixed.clone(), fixed));
+    assert_eq!(git(&p.main(), &["show", "develop:d.txt"]), "срочно", "исправление есть и в рабочей ветке");
+    assert_eq!(git(&p.main(), &["tag", "-l", "--format=%(contents)", "v1.0.1"]), "v1.0.1\n\n- после тега");
+}
+
+#[test]
+fn a_release_that_fails_its_run_changes_nothing() {
+    let p = Project::online();
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[(".bdv/final", "exit 1\n")]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    let was = p.here("main");
+    let Released::Not(why) = p.release("1.0.0", false, Push::All).unwrap() else { panic!("выпущено") };
+    assert!(why.contains("код 1"), "{why}");
+    assert_eq!((p.here("main"), p.there("main")), (was.clone(), Some(was)));
+    assert_eq!(git(&p.main(), &["tag"]), "");
 }

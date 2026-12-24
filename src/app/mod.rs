@@ -1,5 +1,6 @@
 //! Программа `bdvr`: код команд. Здесь — общее для коротких команд и очереди.
 
+pub(crate) mod branches;
 pub(crate) mod commands;
 pub(crate) mod queue;
 

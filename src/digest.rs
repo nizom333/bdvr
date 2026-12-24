@@ -56,6 +56,21 @@ pub fn landed(board: &Board, one: Landed) -> Result<()> {
     push(board, LANDED, one, |_| true)
 }
 
+/// Какие спецификации и группы влиты: строки «ID: название», от старого к новому. Нужна ли запись, `fresh` решает по
+/// коммиту, которым кончилось слияние.
+pub fn landed_titles(board: &Board, fresh: &dyn Fn(&str) -> bool) -> Result<Vec<String>> {
+    let all: Vec<Landed> = board.note(LANDED)?.unwrap_or_default();
+    let mut lines = Vec::new();
+    for one in all.into_iter().filter(|l| fresh(&l.range.1)) {
+        let title = board.note::<String>(&title_note(&one.name))?;
+        let line = title.map_or_else(|| format!("- {}", one.name), |title| format!("- {}: {title}", one.name));
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    Ok(lines)
+}
+
 /// О той же работе просят снова — прежняя просьба устарела.
 pub fn look(board: &Board, one: Look) -> Result<()> {
     let name = one.name.clone();

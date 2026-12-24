@@ -56,8 +56,8 @@ while IFS= read -r file || [ -n "$file" ]; do
       for t in $own; do add "--test=$(basename "$t" .rs)"; done
       # Кого ещё касается модуль из этих двух списков, по именам в tests/ не узнать.
       case "$name" in
-      driver | engine | finish | ending | work | claude) add --test=cli ;;
-      config | settings | prefs | accept | check | group | merge | split) add --test=cli_short ;;
+      driver | engine | finish | ending | work | claude | remote) add --test=cli ;;
+      config | settings | prefs | accept | check | group | merge | split | flow | release) add --test=cli_short ;;
       *) [ -n "$own" ] || both ;;
       esac
     done ;;

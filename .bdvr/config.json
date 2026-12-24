@@ -1,4 +1,12 @@
 {
+  "queue": {
+    "base": "develop"
+  },
+  "git": {
+    "land": "auto",
+    "push": "none",
+    "release": "master"
+  },
   "session": {
     "build": "target/debug/build"
   }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Answer, Check, Prints};
@@ -20,6 +20,7 @@ use crate::environ;
 use crate::gate::Gate;
 use crate::guard;
 use crate::proc::{self, Cmd};
+use crate::remote;
 use crate::review::{Blind, Finding, Look, Place, Seen};
 use crate::rules;
 use crate::settings::{self, Checks};
@@ -310,6 +311,8 @@ pub struct Finish {
     /// Личный файл настроек, с которым согласился человек; `None` — не сверять.
     pub person: Option<Personal>,
     pub times: Times,
+    /// `git.push: all`: общая ветка уходит на сервер вместе с каждой задачей.
+    pub send: bool,
     /// Закрыта — проверить проект сейчас, а остальное, когда разрешат.
     pub gate: Arc<Gate>,
 }
@@ -351,6 +354,21 @@ impl Finish {
         }
         if let Err(e) = work.tidy(&self.issue, &|text| out.say(text)) {
             out.say(&format!("рабочая копия осталась: {e:#}"));
+        }
+        if self.send
+            && let Err(e) = self.deliver(work, out)
+        {
+            out.say(&words::not_sent(&work.into, "сервер", &format!("{e:#}")));
+        }
+        Ok(())
+    }
+
+    /// Отправляет общую ветку. Чужое в ней забирает конец спецификации: там слитое и проверят.
+    fn deliver(&self, work: &Work, out: &dyn Outside) -> Result<()> {
+        // Проверки выполняли код задачи, а адрес сервера — тоже настройка git.
+        self.untouched(out).map_err(|flaw| anyhow!(words::flaw(&flaw)))?;
+        if !remote::deliver(work, &work.tip()?, &work.into, &|text| out.say(text))? {
+            out.say(&words::strangers(&work.into));
         }
         Ok(())
     }

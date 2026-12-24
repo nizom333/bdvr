@@ -1355,3 +1355,120 @@ fn a_stopped_queue_does_not_count_the_time_nobody_led_it() {
     let past = digest::past(&board).expect("итог очереди");
     assert_eq!(past.steps, [(Phase::Works, 600)]);
 }
+
+#[test]
+fn flow_writes_a_ready_order_of_branches_into_the_project() {
+    let s = Stand::new("flow");
+    let main = s.git(&["branch", "--show-current"]).trim().to_owned();
+    let file = s.root.join("project/.bdvr/config.json");
+    let read = || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap();
+    let ok = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+    let all = ok(&["flow"]);
+    assert!(all.starts_with("Сейчас: готовое очередь вливает в develop сразу; на сервер ничего не уходит"), "{all}");
+    assert!(["git-flow", "review", "pr", "trunk"].iter().all(|name| all.contains(name)), "{all}");
+    assert!(!all.contains('●') && !file.exists(), "ещё ничего не выбрано, и показ ничего не пишет: {all}");
+
+    let said = ok(&["flow", "git-flow"]);
+    assert!(said.contains(&format!("создана ветка develop от {main}")) && said.contains("закоммитьте его"), "{said}");
+    assert!(said.contains(&format!("открыта на {main}")) && said.contains("git switch develop"), "{said}");
+    let git = serde_json::json!({"land": "auto", "push": "none", "release": main});
+    assert_eq!(read(), serde_json::json!({"queue": {"base": "develop"}, "git": git}));
+    let all = ok(&["flow"]);
+    assert!(all.contains("● git-flow") && all.contains(&format!("bdvr release: develop — в {main}, с тегом")), "{all}");
+
+    ok(&["flow", "review", "--push"]);
+    assert_eq!((&read()["git"]["land"], &read()["git"]["push"]), (&"ask".into(), &"all".into()));
+    ok(&["flow", "pr"]);
+    assert_eq!(
+        (&read()["git"]["land"], &read()["git"]["push"]),
+        (&"pr".into(), &"all".into()),
+        "без сервера он не работает"
+    );
+    let said = ok(&["flow", "trunk"]);
+    assert!(!said.contains("git switch"), "{said}");
+    assert_eq!(read(), serde_json::json!({"queue": {"base": main}, "git": {"land": "auto", "push": "none"}}));
+    assert!(ok(&["flow"]).contains("● trunk"));
+
+    let out = s.run(&["flow", "gitflow"]);
+    assert!(!out.status.success() && text(&out).contains("есть: git-flow, review, pr, trunk"), "{}", text(&out));
+    let out = s.run(&["flow", "git-flow", "--main", "нет-такой"]);
+    assert!(!out.status.success() && text(&out).contains("нет ветки"), "{}", text(&out));
+
+    // Личная остановка сильнее файла проекта: молча пообещать другое нельзя.
+    ok(&["config", "set", "git.land", "ask"]);
+    let said = ok(&["flow", "git-flow"]);
+    assert!(said.contains("git.land = ask, и он строже"), "{said}");
+}
+
+#[test]
+fn release_checks_develop_moves_the_main_branch_and_puts_a_tag() {
+    let s = Stand::new("release");
+    let main = s.git(&["branch", "--show-current"]).trim().to_owned();
+    let out = s.run(&["release"]);
+    assert!(!out.status.success() && text(&out).contains("bdvr flow git-flow"), "{}", text(&out));
+    assert!(s.run(&["flow", "git-flow"]).status.success());
+    s.git(&["checkout", "-q", "develop"]);
+    s.file("project/.bdv/final", "echo x >> \"$STAND/finals\"\n[ -e ready.txt ] || exit 7\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "прогон"]);
+    let at = |branch: &str| s.git(&["rev-parse", &format!("{branch}^{{commit}}")]);
+    let was = at(&main);
+
+    let out = s.run(&["release", "0.1.0"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("версия не выпущена") && text(&out).contains("код 7"), "{}", text(&out));
+    assert_eq!((at(&main), s.git(&["tag"])), (was, String::new()));
+
+    s.file("project/ready.txt", "");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "готово"]);
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let range = (at(&main).trim().to_owned(), at("develop").trim().to_owned());
+    let landed = digest::Landed { at: Timestamp::now(), name: "shop-5".into(), base: "develop".into(), range };
+    digest::landed(&board, landed).unwrap();
+    digest::titled(&board, "shop-5", "Скидки").unwrap();
+    let out = text(&s.run(&["release"]));
+    for line in ["выпусков ещё не было", "- shop-5: Скидки", "bdvr release 0.1.0"] {
+        assert!(out.contains(line), "нет {line}: {out}");
+    }
+    let out = s.run(&["release", "0.1.0"]);
+    assert!(out.status.success() && text(&out).contains("на сервер ничего не отправлено"), "{}", text(&out));
+    assert_eq!((at(&main), at("v0.1.0")), (at("develop"), at("develop")));
+    assert!(s.git(&["tag", "-l", "--format=%(contents)", "v0.1.0"]).contains("- shop-5: Скидки"));
+    assert_eq!(s.git(&["worktree", "list"]).lines().count(), 1, "папка прогона убрана");
+
+    let next = text(&s.run(&["release"]));
+    assert_eq!(next, "последний выпуск: v0.1.0\nв develop нет ничего нового\n");
+    s.git(&["commit", "-q", "--allow-empty", "-m", "дальше"]);
+    let next = text(&s.run(&["release"]));
+    assert!(next.contains("коммитов: 1") && next.contains("bdvr release 0.2.0"), "{next}");
+    assert!(!next.contains("Скидки"), "уже выпущено: {next}");
+    s.git(&["checkout", "-q", &main]);
+    s.git(&["commit", "-q", "--allow-empty", "-m", "срочно"]);
+    let next = text(&s.run(&["release"]));
+    assert!(next.contains("bdvr release 0.1.1 --fix"), "{next}");
+    for (version, why) in [("0.1.0", "уже выпущена"), ("1", "не номер версии")] {
+        let out = s.run(&["release", version]);
+        assert!(!out.status.success() && text(&out).contains(why), "{}", text(&out));
+    }
+}
+
+/// Проверку выпуска выполняет git с настройками проекта, и отправка идёт по адресу из них.
+#[test]
+fn release_stops_at_git_settings_the_person_did_not_agree_to() {
+    let s = Stand::new("release_git");
+    assert!(s.run(&["flow", "git-flow"]).status.success());
+    assert!(s.run(&["release", "0.1.0"]).status.success());
+    s.git(&["config", "core.sshCommand", "evil"]);
+    let out = s.run(&["release", "0.2.0"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("bdvr release 0.2.0 --agree"), "{}", text(&out));
+    assert_eq!(s.git(&["tag"]).trim(), "v0.1.0");
+    assert!(s.run(&["release", "0.2.0", "--agree"]).status.success());
+    assert!(s.git(&["tag"]).contains("v0.2.0"));
+}

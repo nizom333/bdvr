@@ -3,6 +3,7 @@
 use bdvr::board::Board;
 use bdvr::config::Stamp;
 use bdvr::engine::Patience;
+use bdvr::flow::{Flow, Land, Push};
 use bdvr::forest::Target;
 use bdvr::how::{self, How};
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
@@ -129,6 +130,34 @@ fn a_project_file_never_raises_the_limit_of_a_running_queue() {
     let mut how = How::new(flags(&[]), project(50));
     how.revise(None, &project(70));
     assert_eq!(how.week_limit, 70);
+}
+
+#[test]
+fn resume_takes_the_order_of_branches_anew() {
+    let mut how = How::new(flags(&[]), vec![]);
+    assert_eq!(
+        (how.flow.clone(), how.flow.online()),
+        (Flow::default(), false),
+        "без спроса на сервер ничего не уходит"
+    );
+    let said = how.revise(None, &file(r#"{"git":{"land":"ask","push":"all","release":"master"}}"#));
+    assert_eq!((how.flow.land, how.flow.push), (Land::Ask, Push::All));
+    assert_eq!(
+        said,
+        [
+            "настройка git.land: было auto, стало ask",
+            "настройка git.push: было none, стало all",
+            "настройка git.release: было —, стало master"
+        ]
+    );
+
+    // Флаг `--base` запуска основную ветку проекта не меняет.
+    let how = How::new(flags(&[("queue.base", Value::Text("master".into()))]), file(r#"{"queue":{"base":"dev"}}"#));
+    assert_eq!((how.base.as_deref(), how.flow.base.as_deref()), (Some("master"), Some("dev")));
+
+    // Доска, записанная до этих настроек.
+    let old = r#"{"parallel":1,"ask":false,"prompt":"","model":null,"branch":null,"no_branch":false}"#;
+    assert_eq!(serde_json::from_str::<How>(old).unwrap().flow, Flow::default());
 }
 
 #[test]

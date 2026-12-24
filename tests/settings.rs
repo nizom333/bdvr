@@ -1,5 +1,6 @@
 //! Таблица настроек и порядок источников: без файлов и без запуска Claude.
 
+use bdvr::flow::{Flow, Land};
 use bdvr::import;
 use bdvr::settings::{self, Layer, Origin, TABLE, Value};
 
@@ -31,14 +32,23 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         "security_stop",
     ]
     .map(|name| format!("review.{name}"));
+    let git = ["land", "push", "release"].map(|name| format!("git.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
     let session = ["compact", "mcp", "keep_plugins", "tests", "build"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open"].map(|name| format!("ui.{name}"));
     let own = "pause answer open retry check drop search closed ready groups group start defer copy";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
-    let keys: Vec<_> =
-        keys.into_iter().chain(by_level).chain(other).chain(checks).chain(session).chain(ui).chain(own).collect();
+    let keys: Vec<_> = keys
+        .into_iter()
+        .chain(git)
+        .chain(by_level)
+        .chain(other)
+        .chain(checks)
+        .chain(session)
+        .chain(ui)
+        .chain(own)
+        .collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
     assert_eq!(value("queue.parallel", &[]), (Value::Int(1), Origin::Default));
     assert_eq!(value("queue.ask", &[]), (Value::Bool(false), Origin::Default));
@@ -109,6 +119,16 @@ fn a_project_file_can_only_make_the_review_stronger() {
     // Остальных ключей это не касается.
     let layers = [layer(Origin::Project, r#"{"queue":{"cap":1}}"#)];
     assert_eq!(value("queue.cap", &layers), (Value::Int(1), Origin::Project));
+}
+
+#[test]
+fn a_project_file_can_add_a_stop_before_the_landing_but_not_take_it_away() {
+    let land = |origin, how: &str| layer(origin, &format!(r#"{{"git":{{"land":"{how}"}}}}"#));
+    let of = |layers: &[Layer]| Flow::of(layers).land;
+    assert_eq!(of(&[]), Land::Auto);
+    assert_eq!(of(&[land(Origin::Project, "ask")]), Land::Ask);
+    assert_eq!(of(&[land(Origin::Project, "auto"), land(Origin::Person, "ask")]), Land::Ask);
+    assert_eq!(of(&[land(Origin::Project, "pr"), land(Origin::Person, "ask")]), Land::Pr);
 }
 
 #[test]

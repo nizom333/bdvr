@@ -184,6 +184,7 @@ pub fn no_bdv(path: &Path) -> String {
 pub fn section(section: Section) -> &'static str {
     match section {
         Section::Queue => "Очередь",
+        Section::Git => "Ветки",
         Section::Models => "Модели",
         Section::Effort => "Усилие",
         Section::Advisor => "Советник",
@@ -224,6 +225,11 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.quiet" => "не звать уведомлениями",
         "queue.call_command" => "своя программа для уведомлений; только в вашем файле",
         "queue.account" => "аккаунт Claude Code для сессий очереди, имя из accounts",
+        "git.land" => {
+            "кто вливает готовое: auto — очередь сразу, ask — сначала смотрите вы, pr — через pull request; проект: только строже"
+        }
+        "git.push" => "что уходит на сервер: none — ничего, base — основная ветка, all — и общая ветка спецификации",
+        "git.release" => "ветка выпусков, её двигают bdvr release и срочные исправления; не задана — выпусков нет",
         "queue.launches" => "сколько раз запускать одну задачу, потом она ждёт вас, 1–10",
         "queue.log_days" => "журналы очереди старше стольких дней убирает bdvr clean",
         "queue.fixes" => "сколько раз агент исправляет не прошедшее проверку, потом задача ждёт вас, 0–10",
@@ -313,6 +319,9 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.quiet" => "Без уведомлений",
         "queue.call_command" => "Своя команда уведомлений",
         "queue.account" => "Аккаунт",
+        "git.land" => "Кто вливает готовое",
+        "git.push" => "Отправка на сервер",
+        "git.release" => "Ветка выпусков",
         "queue.launches" => "Запусков задачи",
         "queue.fixes" => "Исправлений задачи",
         "queue.log_days" => "Хранить журналы, дней",

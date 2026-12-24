@@ -35,6 +35,7 @@ use bdvr::engine::{Cost, Engine, Queue, Why, Words};
 use bdvr::environ;
 use bdvr::finish::{Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
+use bdvr::flow::{Flow, Land, Push};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::gate::Gate;
 use bdvr::handoff;
@@ -46,6 +47,7 @@ use bdvr::pace::Limits;
 use bdvr::places;
 use bdvr::proc;
 use bdvr::rate::{self, Level, Picks, Rated};
+use bdvr::remote;
 use bdvr::report::{self, Report};
 use bdvr::revert::{self, Span};
 use bdvr::review::{self, Blind, Finding, Look, Place, Seen};
@@ -866,6 +868,8 @@ pub(crate) struct Real {
     pub(crate) awake: Option<Child>,
     /// `None` — общей ветки нет.
     pub(crate) work: Option<Work>,
+    /// `git.*`: говорит ли очередь с сервером.
+    flow: Flow,
     /// Какие изменённые настройки git уже назвали: повторять на каждой задаче незачем.
     pub(crate) told_git: Option<String>,
     /// То же о личном файле настроек.
@@ -955,6 +959,7 @@ impl Real {
             usage: Usage::default(),
             awake: None,
             work,
+            flow: Flow::default(),
             told_git: None,
             told_person: None,
             accept: accept::root(home),
@@ -971,8 +976,9 @@ impl Real {
         Ok(world)
     }
 
-    /// Берёт `session.*`: с ними запускаются следующие сессии.
+    /// Берёт `session.*` и `git.*`: с ними запускаются следующие сессии.
     fn heed(&mut self, how: &How) {
+        self.flow = how.flow.clone();
         let into = self.work.as_ref().map(|w| w.into.as_str());
         self.tests_later = how.tests_later(&self.target);
         self.rule = rules::session(&self.claude.project, into, how.cap, self.tests_later);
@@ -1018,14 +1024,17 @@ impl Real {
         }
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
         let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
+        let also = also(&work, &how.flow)?;
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
         let accept_changes = how.accept_changes;
         let full = spec.is_some() || matches!(self.target, Target::Group(_)) && how.land_groups;
         let accept_limit = bdvr::finish::minutes(how.checks.accept_minutes);
         let logs = self.board.checks(&name);
         let (mut accepted, mut overlapped) = (Vec::new(), Vec::new());
-        let mut later = Vec::new();
+        let (mut later, mut merged) = (Vec::new(), Vec::new());
         for is in &tasks {
+            let spans: Vec<Span> = self.board.note(&revert::note(&is.id))?.unwrap_or_default();
+            merged.extend(spans.into_iter().map(|span| span.to));
             // По записи, а не по настройке: её могли сменить, а проверки уже отложены. В ветке группы
             // кода задач, влитых в ветку эпика, нет.
             if spec.is_some()
@@ -1038,6 +1047,8 @@ impl Real {
             let files: Vec<(String, String)> = self.board.note(&ending::overlap_note(&is.id))?.unwrap_or_default();
             overlapped.extend(files.into_iter().map(|(at, line)| (at, format!("{}: {line}", is.id))));
         }
+        // Порядок задач меняется вместе с ними, а сравнивают потом всё целиком.
+        merged.sort();
         let path = config::person(&self.claude.home);
         let sealed = self.board.note(PERSON)?.unwrap_or_default();
         let loaded = self.board.note::<Vec<Stamp>>(LOADED)?.unwrap_or_default();
@@ -1053,6 +1064,9 @@ impl Real {
             accepted,
             overlapped,
             accept_changes,
+            flow: how.flow,
+            merged,
+            also,
             unseen,
             person,
             review,
@@ -1357,6 +1371,11 @@ impl Real {
                 ending.settled(mark)?;
                 return Ok(End::Stuck(words::git_changed_whole(&what)));
             }
+            Whole::Own { what, handed } => {
+                ending.hand(handed)?;
+                return Ok(End::Stuck(what));
+            }
+            Whole::Half { from, to, why } => return Ok(End::Stuck(words::half_landed(&from, &to, &why))),
             Whole::Blind(Blind::Lost(error)) => return Ok(End::Stuck(words::review_lost(&error))),
             Whole::Blind(Blind::Later(error)) => {
                 let at = ending::again(&error, self.blind, Timestamp::now());
@@ -1609,6 +1628,21 @@ impl Real {
     }
 
     /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
+    /// Общая ветка начинается со свежей основной: чужое с сервера лучше узнать сейчас, чем конфликтом в конце.
+    fn freshen(&mut self) {
+        let Some(work) = self.work.clone().filter(|_| self.flow.online()) else { return };
+        // По настройкам git, на которые человек не соглашался, к серверу не ходят: адрес — одна из них.
+        if self.told_git.is_some() || work.has(&work.into).unwrap_or(true) {
+            return;
+        }
+        let Some(base) = &work.base else { return };
+        match remote::refresh(&work, base) {
+            Ok(None) => {}
+            Ok(Some((server, range))) => self.say(None, &words::refreshed(base, &server, &range)),
+            Err(e) => self.say(None, &words::server_silent("сервер", &format!("{e:#}"))),
+        }
+    }
+
     pub(crate) fn start(&mut self, is: &Issue, level: Option<Level>, why: Option<&str>) -> Result<String> {
         // С доски: `resume` мог поменять настройки у идущей очереди.
         if let Some(how) = self.board.note::<How>(how::KEY)? {
@@ -1618,6 +1652,7 @@ impl Real {
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
         self.seal_person(&is.id)?;
+        self.freshen();
         if let Some(work) = &self.work {
             let lines = work.start(&is.id).context("рабочая копия задачи не создана")?;
             lines.iter().for_each(|line| self.say(Some(&is.id), line));
@@ -1850,9 +1885,10 @@ impl World for Real {
         let prints = self.sealed(&is.id).and_then(|sealed| {
             let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
             let untested = self.board.note::<bool>(&untested_note(&is.id))?.unwrap_or(false);
-            Ok((sealed, how.checks.into(), how.accepts(), (untested, how.tests_later(&self.target))))
+            let send = how.flow.push == Push::All;
+            Ok((sealed, how.checks.into(), how.accepts(), (untested, how.tests_later(&self.target), send)))
         });
-        let (sealed, times, accept_changes, (tests_later, accept_later)) = match prints {
+        let (sealed, times, accept_changes, (tests_later, accept_later, send)) = match prints {
             Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
@@ -1874,6 +1910,7 @@ impl World for Real {
             git: None,
             person: None,
             times,
+            send,
             gate,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
@@ -2238,6 +2275,17 @@ impl World for Real {
     }
 }
 
+/// Куда ещё нужно готовое. Срочное исправление вливается прямо в ветку выпусков, а нужно оно и там, где идёт вся работа.
+fn also(work: &Work, flow: &Flow) -> Result<Option<String>> {
+    let usual = flow.base.clone().unwrap_or_else(|| setup::BASE.to_owned());
+    let urgent = work.base.is_some() && work.base == flow.release && work.base.as_ref() != Some(&usual);
+    Ok(if urgent && work.has(&usual)? { Some(usual) } else { None })
+}
+
+fn branches(work: &Work, flow: &Flow) -> Result<String> {
+    Ok(words::branches(flow, &work.into, work.base.as_deref(), also(work, flow)?.as_deref()))
+}
+
 #[expect(clippy::too_many_arguments, reason = "поля команды, как их разобрал clap")]
 pub(crate) fn start(
     root: &Path,
@@ -2306,6 +2354,9 @@ pub(crate) fn start(
         }
         println!("{}", words::limits(how.cap, how.cap_tokens, how.cap_tokens_bug, budget.budget, budget.day_budget));
         println!("{}", words::review_plan(&how.review, how.no_review, how.no_branch));
+        if let Some(work) = &world.work {
+            println!("{}", branches(work, &how.flow)?);
+        }
         settings.iter().for_each(|line| println!("{line}"));
         return Ok(code);
     }
@@ -2320,6 +2371,11 @@ pub(crate) fn start(
         bd::label(project, id, &group::label(target.name()))?;
     }
     said.iter().for_each(|line| world.say(None, line));
+    // Об отправке на сервер и об остановке перед слиянием человек узнаёт сразу, а не утром.
+    if let Some(work) = world.work.clone().filter(|_| how.flow.online() || how.flow.land != Land::Auto) {
+        let line = branches(&work, &how.flow)?;
+        world.say(None, &line);
+    }
     world.board.put(how::KEY, &how)?;
     how::keep_loaded(&world.board, &read, true)?;
     let big = oversized(&forest, &target);

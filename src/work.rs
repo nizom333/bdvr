@@ -1027,6 +1027,16 @@ impl Work {
         self.advance(base, tips, sure)
     }
 
+    /// Подтягивает ветку к коммиту `tip`, если своих коммитов в ней нет. `None` — уже там или свои есть.
+    pub fn refresh(&self, branch: &str, tip: &str, sure: Sure) -> Result<Option<Range>, Flaw> {
+        let now = self.commit(branch)?;
+        if now == tip || !self.holds(&now, tip)? {
+            return Ok(None);
+        }
+        let tips = Tips { task: tip.to_owned(), into: now };
+        Ok(self.advance(branch, &tips, sure)?.then_some((tips.into, tips.task)))
+    }
+
     fn advance(&self, branch: &str, tips: &Tips, sure: Sure) -> Result<bool, Flaw> {
         let open = self.trees()?.into_iter().find(|t| t.branch.as_deref() == Some(branch)).map(|t| t.path);
         let moved = |work: &Self| work.commit(branch).map(|now| now != tips.into);
@@ -1147,25 +1157,81 @@ impl Work {
         let into = self.commit(base)?;
         let holds = |old: &str, new: &str| self.ask(&self.project, &["merge-base", "--is-ancestor", old, new]);
         if holds(&into, tip)? {
-            return Ok(Ok(Tips { task: tip.to_owned(), into }));
+            // Коммиты в ней свои, а код тот же: вливать нечего. Так кончается ветка, которую принял сервер.
+            let task = if self.tree(tip)? == self.tree(&into)? { into.clone() } else { tip.to_owned() };
+            return Ok(Ok(Tips { task, into }));
         }
         // Влито раньше, а закрыть не успели.
         if holds(tip, &into)? {
             return Ok(Ok(Tips { task: into.clone(), into }));
         }
-        let merge =
-            self.raw(&self.project, &["merge-tree", "--write-tree", "--name-only", "--no-messages", tip, &into])?;
+        let tree = match self.melt(tip, &into)? {
+            Ok(tree) => tree,
+            Err(files) => return Ok(Err(files)),
+        };
+        // Другими коммитами в ней уже всё это есть: pull request приняли одним общим.
+        if tree == self.tree(&into)? {
+            return Ok(Ok(Tips { task: into.clone(), into }));
+        }
+        let text = format!("Merge branch '{base}' into {}", self.into);
+        Ok(Ok(Tips { task: self.knot(&tree, tip, &into, &text)?, into }))
+    }
+
+    /// Дерево, где вместе и `tip`, и `other`, или файлы, которые не слились. Рабочая копия не нужна, ветки на месте.
+    fn melt(&self, tip: &str, other: &str) -> Result<Result<String, String>> {
+        let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", tip, other];
+        let merge = self.raw(&self.project, &args)?;
         let mut lines = merge.out.lines();
         let tree = lines.next().unwrap_or_default();
         match merge.code {
-            Some(0) => {
-                let text = format!("Merge branch '{base}' into {}", self.into);
-                let commit = ["commit-tree", tree, "-p", tip, "-p", &into, "-m", &text];
-                Ok(Ok(Tips { task: self.git(&self.project, &commit)?.trim().to_owned(), into }))
-            }
+            Some(0) => Ok(Ok(tree.to_owned())),
             Some(1) => Ok(Err(lines.collect::<Vec<_>>().join("\n"))),
             _ => bail!("git merge-tree: {}", reason(&merge)),
         }
+    }
+
+    /// Коммит слияния с этим деревом; ни одна ветка на него ещё не смотрит.
+    fn knot(&self, tree: &str, tip: &str, other: &str, text: &str) -> Result<String> {
+        let args = ["commit-tree", tree, "-p", tip, "-p", other, "-m", text];
+        Ok(self.git(&self.project, &args)?.trim().to_owned())
+    }
+
+    /// Добавляет в общую ветку коммит со стороны, например с сервера; `name` — откуда он. `None` — он в ней уже есть.
+    /// Ошибка внутри — файлы, которые не слились.
+    pub fn take(&self, other: &str, name: &str, sure: Sure) -> Result<Result<Option<Range>, String>, Flaw> {
+        let tip = self.tip()?;
+        if self.holds(other, &tip)? {
+            return Ok(Ok(None));
+        }
+        let task = if self.holds(&tip, other)? {
+            other.to_owned()
+        } else {
+            match self.melt(&tip, other)? {
+                Ok(tree) => self.knot(&tree, &tip, other, &format!("Merge {name} into {}", self.into))?,
+                Err(files) => return Ok(Err(files)),
+            }
+        };
+        let tips = Tips { task, into: tip };
+        // Ветку сдвинули в этот миг: возьмём в следующий раз.
+        Ok(Ok(self.forward(&tips, sure)?.then_some((tips.into, tips.task))))
+    }
+
+    /// Работу `tip` сервер принял по-своему: одним общим коммитом или вместе с правками. Общая ветка кончается тем, что
+    /// теперь в основной; по самим коммитам это выглядело бы конфликтом.
+    pub fn conclude(&self, tip: &str, sure: Sure) -> Result<bool, Flaw> {
+        let base = self.commit(self.base.as_deref().context("нет основной ветки")?)?;
+        let task = self.knot(&self.tree(&base)?, tip, &base, &format!("{} is accepted", self.into))?;
+        if self.has(&self.into)? {
+            return self.forward(&Tips { task, into: tip.to_owned() }, sure);
+        }
+        sure()?;
+        self.begin(&self.into, &task)?;
+        Ok(true)
+    }
+
+    /// Есть ли в основной ветке всё, что в этом коммите, пусть и другими коммитами.
+    pub fn spent(&self, commit: &str) -> Result<bool> {
+        Ok(self.joined(commit)?.is_ok_and(|tips| tips.task == tips.into))
     }
 
     /// С какого коммита началась общая ветка: где она разошлась с тем, что открыто в папке проекта, или
@@ -1190,8 +1256,7 @@ impl Work {
         if !self.has(&self.into)? {
             return Ok(());
         }
-        let landed = self.ask(&self.project, &["merge-base", "--is-ancestor", &self.tip()?, &self.commit(base)?])?;
-        ensure!(landed, "её код не влит в {base}");
+        ensure!(self.spent(&self.tip()?)?, "её код не влит в {base}");
         // Открытую в рабочей копии git не удалит и скажет где.
         self.git(&self.project, &["branch", "-D", &self.into]).map(drop)
     }
@@ -1274,6 +1339,17 @@ impl Work {
         self.ask(at, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
     }
 
+    /// Заводит ветку от `from`; открытой ни в одной папке она не становится.
+    pub fn begin(&self, branch: &str, from: &str) -> Result<()> {
+        self.git(&self.project, &["branch", "--no-track", branch, &self.commit(from)?]).map(drop)
+    }
+
+    /// Какая ветка открыта в папке проекта; `None` — открыт просто коммит.
+    pub fn open(&self) -> Result<Option<String>> {
+        let done = self.raw(&self.project, &["symbolic-ref", "-q", "--short", "HEAD"])?;
+        Ok((done.code == Some(0)).then(|| done.out.trim().to_owned()))
+    }
+
     pub fn has(&self, branch: &str) -> Result<bool> {
         self.ask(&self.project, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
     }
@@ -1354,13 +1430,13 @@ impl Work {
         }
     }
 
-    fn git(&self, at: &Path, args: &[&str]) -> Result<String> {
+    pub(crate) fn git(&self, at: &Path, args: &[&str]) -> Result<String> {
         let done = self.raw(at, args)?;
         ensure!(done.code == Some(0), "git {}: {}", args[0], reason(&done));
         Ok(done.out)
     }
 
-    fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
+    pub(crate) fn raw(&self, at: &Path, args: &[&str]) -> Result<Done> {
         let question = settled(args).then(|| (at.to_owned(), args.join("\0")));
         if let Some(done) = question.as_ref().and_then(|q| ANSWERS.lock().ok()?.get(q)) {
             return Ok(done);
@@ -1370,6 +1446,19 @@ impl Work {
             answers.put(question, &done);
         }
         Ok(done)
+    }
+
+    /// Команда git, которая говорит с сервером. Спросить пароль или фразу ключа ей не у кого: очередь идёт без
+    /// человека, а вопрос ssh в терминале остановил бы её до утра.
+    pub(crate) fn far(&self, args: &[&str]) -> Result<Done> {
+        let mut own = self.muted(&self.project, args)?;
+        own.insert("SSH_ASKPASS_REQUIRE".to_owned(), "force".to_owned());
+        if std::env::var_os("SSH_ASKPASS").is_none() {
+            own.insert("SSH_ASKPASS".to_owned(), "false".to_owned());
+        }
+        // Замолчавшее соединение: иначе ждали бы весь срок `exec`.
+        let slow = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30"];
+        self.exec(&self.project, &[&INERT[..], &slow, args].concat(), own)
     }
 
     /// Окружение, которое выключает хуки из настроек и команды, на которые человек не соглашался.
@@ -1881,7 +1970,7 @@ fn still_test(old: &str, new: &str) -> bool {
 }
 
 /// Главная строка отказа git.
-fn reason(done: &Done) -> String {
+pub(crate) fn reason(done: &Done) -> String {
     let all = format!("{}\n{}", done.out, done.err);
     let lines = || all.lines().map(str::trim).filter(|l| !l.is_empty());
     let main = lines().find(|l| ["CONFLICT", "error:", "fatal:"].iter().any(|s| l.starts_with(s)));

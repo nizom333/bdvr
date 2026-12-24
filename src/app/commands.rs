@@ -30,6 +30,7 @@ use bdvr::dolt;
 use bdvr::engine::{Engine, Parked, Queue, Why};
 use bdvr::environ;
 use bdvr::finish;
+use bdvr::flow::{Flow, Push};
 use bdvr::forest::{self, Forest, Hold, Target};
 use bdvr::how::{self, How};
 use bdvr::import;
@@ -38,6 +39,7 @@ use bdvr::merge;
 use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
+use bdvr::remote;
 use bdvr::report::{self};
 use bdvr::revert::{self, Revert, Span, Undo};
 use bdvr::security::Reviews;
@@ -541,7 +543,8 @@ pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: 
         Some(prints) => prints,
         None => work::git_prints(project)?,
     };
-    let build = settings::Session::of(&config::layers(home, project).0).build;
+    let files = config::layers(home, project).0;
+    let build = settings::Session::of(&files).build;
     let agreed = Some(Arc::new(agreed));
     let work = Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed, build };
     let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
@@ -561,6 +564,12 @@ pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: 
     };
     let said = words::reverted(base, &commit);
     println!("{id}: {said}");
+    if Flow::of(&files).push != Push::None {
+        // Сверка с тем, что было до проверки, уже прошла: откат делал её перед самым слиянием.
+        if !remote::deliver(&work, &commit, base, &|text| println!("{}", plain(text)))? {
+            println!("{}", words::behind(base));
+        }
+    }
     board.put(&revert::note(id), &spans).context("откат сделан, но не записан на доску")?;
     // Кода в ветке больше нет: отложенные проверки в конце эпика упали бы зря.
     board.put(&later_note(id), &None::<Prints>)?;

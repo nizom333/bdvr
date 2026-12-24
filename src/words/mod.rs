@@ -3,6 +3,7 @@
 
 mod checks;
 mod clean;
+mod git;
 mod queue;
 mod review;
 mod session;
@@ -14,6 +15,7 @@ mod tests;
 
 pub use checks::*;
 pub use clean::*;
+pub use git::*;
 pub use queue::*;
 pub use review::*;
 pub use session::*;

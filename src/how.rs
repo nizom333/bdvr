@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::board::Board;
 use crate::config::{self, Stamp};
 use crate::engine::Patience;
+use crate::flow::Flow;
 use crate::forest::Target;
 use crate::rate::Picks;
 use crate::review;
@@ -78,6 +79,9 @@ pub struct How {
     #[serde(default)]
     pub review: review::Rules,
     pub no_branch: bool,
+    /// `git.*`.
+    #[serde(default)]
+    pub flow: Flow,
     #[serde(default)]
     pub pace: bool,
     #[serde(default = "week_limit")]
@@ -187,6 +191,7 @@ impl How {
         let set_week_limit = Some(limit_of_week(&files));
         let set_own_week_limit = Some(own_limit_of_week(&files));
         let set_accept = Some(accepting(&files));
+        let flow = Flow::of(&files);
         let flag_week_limit = settings::find("queue.week_limit")
             .ok()
             .and_then(|e| settings::written(std::slice::from_ref(&flags), Origin::Flag, e))
@@ -216,6 +221,7 @@ impl How {
             },
             review: rules(&layers),
             base: text("queue.base"),
+            flow,
             pace: value("queue.pace", &layers).on(),
             week_limit: limit_of_week(&layers),
             cap: number("queue.cap", CAP),
@@ -249,10 +255,9 @@ impl How {
     }
 
     /// `resume`: берёт из настроек новые `queue.parallel`, `queue.ask`, `queue.accept_changes` и `queue.week_limit`, флаг
-    /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `queue.launches`,
+    /// запуска остаётся, пока файл не менялся. Ещё все `review.*`, `checks.*`, `session.*`, `git.*`, `queue.launches`,
     /// `queue.fixes`, `queue.silence` и `queue.call_command`: флагов у них нет, а неверную модель или короткий срок иначе
-    /// не исправить. Отдаёт строки
-    /// о том, что изменилось.
+    /// не исправить. Отдаёт строки о том, что изменилось.
     pub fn revise(&mut self, flag: Option<u8>, files: &[Layer]) -> Vec<String> {
         // Флага у команды нет: берётся нынешняя.
         self.call_command = value("queue.call_command", files).text().map(str::to_owned);
@@ -339,10 +344,22 @@ impl How {
                 said.push(words::changed(key, &was, &now));
             }
         }
+        let now = Flow::of(files);
+        let was = std::mem::replace(&mut self.flow, now.clone());
+        let text = |word: &str| Value::Text(word.to_owned().into());
+        let named = |branch: &Option<String>| branch.as_deref().map_or(Value::Unset, text);
+        for (key, was, now) in [
+            ("git.land", text(was.land.word()), text(now.land.word())),
+            ("git.push", text(was.push.word()), text(now.push.word())),
+            ("git.release", named(&was.release), named(&now.release)),
+        ] {
+            if was != now {
+                said.push(words::changed(key, &was, &now));
+            }
+        }
         let now = rules(files);
         let was = std::mem::replace(&mut self.review, now.clone());
         let int = Value::Int;
-        let text = |s: &str| Value::Text(s.to_owned().into());
         for (key, was, now) in [
             ("review.enabled", Value::Bool(was.enabled), Value::Bool(now.enabled)),
             ("review.model", text(&was.model), text(&now.model)),

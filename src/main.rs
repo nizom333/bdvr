@@ -22,7 +22,7 @@ use std::process::{self, ExitCode};
 
 use anyhow::{Context, Result, ensure};
 use app::checks_of;
-use app::{commands, queue};
+use app::{branches, commands, queue};
 use bdvr::bench::{self};
 use bdvr::board::Board;
 use bdvr::forest::{Forest, Target};
@@ -102,6 +102,30 @@ enum Command {
         key: Option<String>,
         #[command(subcommand)]
         op: Option<ConfigOp>,
+    },
+    /// Порядок веток: какой действует и какие есть. С именем — записать его в настройки проекта
+    ///
+    /// Готовые: git-flow, review (сначала смотрите вы), pr (через pull request), trunk (одна ветка).
+    Flow {
+        /// git-flow, review, pr или trunk
+        name: Option<String>,
+        /// Отправлять на сервер: ветку спецификации после каждой задачи и основную, когда в неё влито готовое
+        #[arg(long, requires = "name")]
+        push: bool,
+        /// Главная ветка, если она не master и не main
+        #[arg(long, value_name = "ВЕТКА", requires = "name")]
+        main: Option<String>,
+    },
+    /// Выпустить версию: рабочая ветка целиком уходит в ветку выпусков, на неё встаёт тег. Без номера — что войдёт
+    Release {
+        /// Номер, например 1.2.0
+        version: Option<String>,
+        /// Поставить версию на то, что в ветке выпусков уже есть: после срочного исправления
+        #[arg(long, requires = "version")]
+        fix: bool,
+        /// Согласиться с изменениями в хуках и настройках git, которые назвал прошлый запуск
+        #[arg(long, requires = "version")]
+        agree: bool,
     },
     /// Открыть экран: что ждёт вас, что в работе, что дальше
     Ui,
@@ -569,6 +593,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let root = home.join(".config/bdvr");
     match cli.command.unwrap_or(Command::Ui) {
         Command::Config { key, op } => commands::config_cmd(&home, &root, &project, key.as_deref(), op)?,
+        Command::Flow { name, push, main } => branches::flow(&home, &project, name.as_deref(), push, main)?,
+        Command::Release { version, fix, agree } => {
+            return branches::release(&root, &home, &project, version.as_deref(), fix, agree);
+        }
         Command::Ui => ui::run(&project, &home, &root)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => return commands::accept_cmd(op, &home, &work::main_tree(&project), &here),

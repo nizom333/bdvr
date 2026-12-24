@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
-use crate::{engine, keys, rate, review, theme, words};
+use crate::{engine, flow, keys, rate, review, theme, words};
 
 /// Файл настроек проекта, в git. Задача, которая его меняет, без человека не вливается.
 pub const PROJECT: &str = ".bdvr/config.json";
@@ -16,6 +16,7 @@ pub const PROJECT: &str = ".bdvr/config.json";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Queue,
+    Git,
     Models,
     Effort,
     Advisor,
@@ -451,6 +452,27 @@ pub const TABLE: &[Entry] = &[
         key: "queue.account",
         section: Section::Queue,
         kind: Kind::Account,
+        default: Value::Unset,
+        only_stronger: false,
+    },
+    Entry {
+        key: "git.land",
+        section: Section::Git,
+        kind: Kind::Choice(flow::LANDS),
+        default: Value::Text(Cow::Borrowed(flow::LANDS[0])),
+        only_stronger: true,
+    },
+    Entry {
+        key: "git.push",
+        section: Section::Git,
+        kind: Kind::Choice(flow::PUSHES),
+        default: Value::Text(Cow::Borrowed(flow::PUSHES[0])),
+        only_stronger: false,
+    },
+    Entry {
+        key: "git.release",
+        section: Section::Git,
+        kind: Kind::Branch,
         default: Value::Unset,
         only_stronger: false,
     },

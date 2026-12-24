@@ -747,7 +747,6 @@ pub(crate) struct Opening {
     texts: Vec<(PathBuf, String)>,
 }
 
-/// Настоящий мир: bd, claude и диск.
 /// Ответ `/usage` и время, когда о нём спросили.
 type Reading = (Timestamp, Result<Limits>);
 
@@ -774,6 +773,7 @@ impl Drop for Usage {
     }
 }
 
+/// Настоящий мир: bd, claude и диск.
 pub(crate) struct Real {
     pub(crate) claude: Claude,
     pub(crate) board: Board,

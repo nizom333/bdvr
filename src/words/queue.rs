@@ -785,7 +785,7 @@ pub fn stale(age: SignedDuration) -> String {
     format!("устарело, {}", long_ago(age))
 }
 
-/// Перед новой задачей показание не удалось снять заново: она пойдёт по старому.
+/// Лимиты не прочитались: очередь идёт по прежнему показанию.
 pub fn limits_unread(e: &anyhow::Error) -> String {
     format!("лимиты: {e:#}")
 }

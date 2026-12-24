@@ -61,6 +61,10 @@ pub fn pressed(layers: &[Layer], code: KeyCode) -> KeyCode {
     if c.is_ascii_uppercase() && c.to_ascii_lowercase() == of(layers, "filter") {
         return KeyCode::Char('F');
     }
+    // С Shift клавиша открытия раскрывает окошко сессии.
+    if c.is_ascii_uppercase() && c.to_ascii_lowercase() == of(layers, "open") {
+        return KeyCode::Char('O');
+    }
     if c == 'F' || actions().any(|e| only(&e.default) == Some(c)) {
         return KeyCode::Null;
     }

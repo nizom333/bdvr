@@ -14,6 +14,7 @@ use bdvr::digest;
 use bdvr::forest::Forest;
 use bdvr::how;
 use bdvr::journal::Journal;
+use bdvr::pane::Pane;
 use bdvr::prefs;
 use bdvr::report;
 use bdvr::screen::{self, Action, Shot, Tab, Ui};
@@ -25,7 +26,10 @@ use bdvr::{accept, clip, config, proc, summary, words, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use ratatui::crossterm::execute;
 
 use crate::app::commands::drop_task;
@@ -40,6 +44,8 @@ const TASKS_EVERY: Duration = Duration::from_secs(15);
 /// Как часто смотреть, не сдвинулась ли очередь: тогда задачи и сессии читаются сразу.
 const QUEUE_EVERY: Duration = Duration::from_millis(500);
 const EVENTS: u32 = 500;
+/// Как часто спрашивать окошко сессии о новой картинке.
+const ECHO: Duration = Duration::from_millis(15);
 /// Имя задач в строке о том, что не прочиталось.
 const TASKS: &str = "задачи";
 const BACKUPS: &str = "копии задач";
@@ -63,7 +69,8 @@ pub fn run(project: &Path, home: &Path, root: &Path, from_copy: bool) -> Result<
     watch_world(Arc::clone(&shot), claude.clone(), tasks);
     let board = Board::open(root, project)?;
     let ui = Ui::at_launch(&mut see(&shot), home, project);
-    let mut app = App { project: project.to_owned(), from_copy, board, claude, shot, ui };
+    let project = project.to_owned();
+    let mut app = App { project, from_copy, board, claude, shot, ui, pane: None, captured: false };
     ratatui::run(|terminal| app.run(terminal))
 }
 
@@ -222,6 +229,10 @@ struct App {
     claude: Claude,
     shot: Shared,
     ui: Ui,
+    /// Терминал окошка и чья в нём сессия.
+    pane: Option<(String, Pane)>,
+    /// Просили ли у внешнего терминала мышь и различимые клавиши.
+    captured: bool,
 }
 
 impl App {
@@ -229,6 +240,7 @@ impl App {
         // Вставка приходит целиком, а не россыпью клавиш: «й» в ней не закроет экран.
         execute!(std::io::stdout(), EnableBracketedPaste)?;
         let ran = self.serve(terminal);
+        self.capture(false);
         execute!(std::io::stdout(), DisableBracketedPaste)?;
         ran
     }
@@ -236,49 +248,141 @@ impl App {
     fn serve(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         loop {
             self.look();
-            terminal.draw(|f| screen::draw(f, &see(&self.shot), &mut self.ui))?;
-            if !event::poll(FRAME)? {
+            self.keep_pane();
+            self.draw(terminal)?;
+            self.capture(self.ui.typing());
+            if !self.wait()? {
                 continue;
             }
-            let key = match event::read()? {
-                Event::Key(key) => key,
-                Event::Paste(text) => {
-                    self.ui.paste(&text);
-                    continue;
+            loop {
+                if !self.take(event::read()?, terminal)? {
+                    return Ok(());
                 }
-                _ => continue,
-            };
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
-            let act = self.ui.press(key, &see(&self.shot));
-            match act {
-                None => {}
-                Some(Action::Quit) => return Ok(()),
-                Some(act) => {
-                    // Сделанное с отмеченными снимает отметки; после отказа они на месте.
-                    let on_marked = matches!(act, Action::RunMarked { .. } | Action::Group { .. });
-                    // Запомненный вид говорит только об отказе: прежнее сообщение остаётся.
-                    let quiet = matches!(act, Action::View { .. });
-                    let viewed = matches!(act, Action::Set { key: "ui.view", .. });
-                    let done = self.perform(act, terminal);
-                    if viewed && done.is_ok() {
-                        self.ui.view.by = Ui::opened(&see(&self.shot)).view.by;
-                    }
-                    if on_marked && done.is_ok() {
-                        self.ui.marked.clear();
-                    }
-                    let said = done.unwrap_or_else(|e| format!("{e:#}"));
-                    if !(quiet && said.is_empty()) {
-                        self.ui.flash = Some(said).filter(|s| !s.is_empty());
-                    }
+                // Мышь шлёт события пачками: агенту они уходят все, а рисуется после.
+                if !(self.ui.typing() && event::poll(Duration::ZERO)?) {
+                    break;
                 }
             }
         }
     }
 
+    fn draw(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let mut resized = Ok(());
+        terminal.draw(|f| {
+            screen::draw(f, &see(&self.shot), &mut self.ui);
+            let (Some(a), Some((_, pane))) = (&self.ui.attached, &self.pane) else { return };
+            if a.area.is_empty() {
+                return;
+            }
+            resized = pane.resize(a.area.height, a.area.width);
+            if let Some(cursor) = pane.draw(a.area, f.buffer_mut()).filter(|_| a.typing) {
+                f.set_cursor_position(cursor);
+            }
+        })?;
+        resized
+    }
+
+    /// Ждёт события; `false` — пора перерисовать без него.
+    fn wait(&mut self) -> Result<bool> {
+        let until = Instant::now() + FRAME;
+        loop {
+            let step = if self.pane.is_some() { ECHO } else { FRAME };
+            if event::poll(step)? {
+                return Ok(true);
+            }
+            let news = self.pane.as_mut().is_some_and(|(_, p)| p.fresh() || p.ended().is_some());
+            if news || Instant::now() >= until {
+                return Ok(false);
+            }
+        }
+    }
+
+    /// Закрывает окошко, которого на экране больше нет, и то, чья команда закончилась. Агента это не трогает:
+    /// его сессию держит Claude Code.
+    fn keep_pane(&mut self) {
+        let wanted = self.ui.attached.as_ref().map(|a| &a.session);
+        if self.pane.as_ref().is_some_and(|(session, _)| Some(session) != wanted) {
+            self.pane = None;
+        }
+        let Some((session, pane)) = self.pane.as_mut() else { return };
+        if let Some(code) = pane.ended() {
+            let why = words::session_over(session, code, pane.last_line().as_deref());
+            self.pane = None;
+            self.ui.closed(why);
+        }
+    }
+
+    /// Мышь и различимые Shift+Enter нужны только агенту: списку они помешали бы выделять текст.
+    fn capture(&mut self, on: bool) {
+        if on == self.captured {
+            return;
+        }
+        self.captured = on;
+        let keys = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        // Терминал, который этого не умеет, просьбу пропускает.
+        let _ = if on {
+            execute!(std::io::stdout(), EnableMouseCapture, PushKeyboardEnhancementFlags(keys))
+        } else {
+            execute!(std::io::stdout(), PopKeyboardEnhancementFlags, DisableMouseCapture)
+        };
+    }
+
+    /// Разбирает одно событие; `false` — выход.
+    fn take(&mut self, event: Event, terminal: &mut DefaultTerminal) -> Result<bool> {
+        let pane = self.pane.as_ref().map(|(_, pane)| pane).filter(|_| self.ui.typing());
+        let key = match event {
+            Event::Key(key) => key,
+            Event::Paste(text) => {
+                match pane {
+                    Some(pane) => pane.paste(&text),
+                    None => self.ui.paste(&text),
+                }
+                return Ok(true);
+            }
+            Event::Mouse(mouse) => {
+                if let (Some(pane), Some(a)) = (pane, &self.ui.attached) {
+                    pane.mouse(mouse, a.area);
+                }
+                return Ok(true);
+            }
+            _ => return Ok(true),
+        };
+        if key.kind != KeyEventKind::Press {
+            return Ok(true);
+        }
+        let act = self.ui.press(key, &see(&self.shot));
+        match act {
+            None => {}
+            Some(Action::Quit) => return Ok(false),
+            Some(Action::Type { key }) => {
+                if let Some((_, pane)) = &self.pane {
+                    pane.key(key);
+                }
+            }
+            Some(act) => {
+                // Сделанное с отмеченными снимает отметки; после отказа они на месте.
+                let on_marked = matches!(act, Action::RunMarked { .. } | Action::Group { .. });
+                // Запомненный вид говорит только об отказе: прежнее сообщение остаётся.
+                let quiet = matches!(act, Action::View { .. });
+                let viewed = matches!(act, Action::Set { key: "ui.view", .. });
+                let done = self.perform(act, terminal);
+                if viewed && done.is_ok() {
+                    self.ui.view.by = Ui::opened(&see(&self.shot)).view.by;
+                }
+                if on_marked && done.is_ok() {
+                    self.ui.marked.clear();
+                }
+                let said = done.unwrap_or_else(|e| format!("{e:#}"));
+                if !(quiet && said.is_empty()) {
+                    self.ui.flash = Some(said).filter(|s| !s.is_empty());
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Выполняет просьбу и отвечает, что вышло.
-    fn perform(&self, act: Action, terminal: &mut DefaultTerminal) -> Result<String> {
+    fn perform(&mut self, act: Action, terminal: &mut DefaultTerminal) -> Result<String> {
         let queued = match act {
             Action::Resume => Some("bdvr resume"),
             Action::Run { .. } | Action::UndeferRun { .. } | Action::RunGroup { .. } | Action::RunMarked { .. } => {
@@ -291,7 +395,8 @@ impl App {
             bail!(words::run_from_copy(&words::at_project(command, &self.project)));
         }
         match act {
-            Action::Quit => Ok(String::new()),
+            // Выход и ввод агенту разбирает `take`.
+            Action::Quit | Action::Type { .. } => Ok(String::new()),
             Action::Answer { issue, text } => self.pass(&Demand::Answer { issue, text }, "ответ передан очереди"),
             Action::Retry { issue } => self.pass(&Demand::Retry { issue }, "передано очереди"),
             Action::Check { issue } => {
@@ -346,6 +451,7 @@ impl App {
                 Ok(words::command_copied(&session))
             }
             Action::Open { session } if see(&self.shot).opens_tab() => self.open_tab(&session),
+            Action::Open { session } if see(&self.shot).opens_inside() => self.open_inside(session, terminal),
             Action::Open { session } => self.open(&session, terminal),
             Action::Run { epic } => self.start("--epic", &epic),
             Action::RunGroup { group } => self.start("--group", &group),
@@ -453,6 +559,24 @@ impl App {
             .context("терминал не умеет вкладки")?;
         proc::run(&cmd).context("вкладка не открылась")?;
         Ok(format!("сессия {session} открыта новой вкладкой"))
+    }
+
+    /// Открывает сессию окошком: сперва рисует экран, чтобы узнать его размер.
+    fn open_inside(&mut self, session: String, terminal: &mut DefaultTerminal) -> Result<String> {
+        self.pane = None;
+        self.draw(terminal)?;
+        let area = self.ui.attached.as_ref().map(|a| a.area).unwrap_or_default();
+        let claude = queue_claude(&self.board, &self.claude.home, &self.claude.project);
+        match Pane::open(&claude.attached(&session), area.height, area.width) {
+            Ok(pane) => {
+                self.pane = Some((session, pane));
+                Ok(String::new())
+            }
+            Err(e) => {
+                self.ui.attached = None;
+                Err(e.context("сессия не открылась"))
+            }
+        }
     }
 
     /// Отдаёт терминал самой сессии. Ctrl+Z возвращает сюда, а стрелка влево — в список агентов

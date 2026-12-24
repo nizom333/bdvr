@@ -11,6 +11,7 @@ use bdvr::list::{By, Filter, Fold};
 use bdvr::machine::Strain;
 use bdvr::model::{Issue, Status};
 use bdvr::pace::{Limits, Span, Window};
+use bdvr::pane::picture::Picture;
 use bdvr::prefs::saved;
 use bdvr::rate::Level;
 use bdvr::screen::{Action, Shot, Tab, Ui, draw};
@@ -101,7 +102,7 @@ fn seen(shot: &Shot, ui: &mut Ui) -> String {
 fn halves(screen: &str) -> (String, String) {
     let framed = screen.lines().skip_while(|l| !l.starts_with('╭')).take_while(|l| l.starts_with(['╭', '│', '╰']));
     let framed: Vec<Vec<char>> = framed.map(|l| l.chars().collect()).collect();
-    let at = framed[0].iter().rposition(|c| *c == '╭').unwrap();
+    let at = framed[0].iter().rposition(|c| matches!(c, '╭' | '┏')).unwrap();
     let half = |cells: &[char]| cells.iter().collect::<String>();
     let (list, card): (Vec<_>, Vec<_>) = framed.iter().map(|l| (half(&l[..at]), half(&l[at..]))).unzip();
     (list.join("\n"), card.join("\n"))
@@ -1481,11 +1482,268 @@ fn the_card_goes_right_or_under_the_list_and_the_list_width_is_set() {
 fn the_list_of_keys_tells_where_the_session_opens() {
     let mut shot = shot();
     shot.tabs = true;
-    assert!(all_keys(&shot).contains("Сессия (назад — Ctrl+Z)"), "без настройки — поверх: {}", all_keys(&shot));
+    let page = all_keys(&shot);
+    assert!(shot.opens_inside() && page.contains("Сессия, назад Ctrl+]"), "без настройки — внутри: {page}");
+    assert!(page.contains(" O ") && page.contains("Сессия: весь экран"), "{page}");
+    shot.files = set_up(r#"{"ui":{"open":"here"}}"#);
+    let page = all_keys(&shot);
+    assert!(page.contains("Сессия (назад — Ctrl+Z)") && !page.contains("Сессия: весь экран"), "{page}");
     shot.files = set_up(r#"{"ui":{"open":"tab"}}"#);
     assert!(shot.opens_tab() && all_keys(&shot).contains("Сессия вкладкой"));
     shot.tabs = false;
-    assert!(!shot.opens_tab() && all_keys(&shot).contains("Ctrl+Z"), "терминал без вкладок — поверх");
+    assert!(!shot.opens_tab() && !shot.opens_inside());
+    assert!(all_keys(&shot).contains("Ctrl+Z"), "терминал без вкладок — поверх");
+}
+
+fn chord(ui: &mut Ui, shot: &Shot, c: char) -> Option<Action> {
+    ui.press(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL), shot)
+}
+
+fn open_sa() -> Option<Action> {
+    Some(Action::Open { session: "sa".into() })
+}
+
+/// Кому идёт ввод и на весь ли экран окошко; `None` — окошка нет.
+fn seat(ui: &Ui) -> Option<(bool, bool)> {
+    ui.attached.as_ref().map(|a| (a.typing, a.full))
+}
+
+#[test]
+fn an_open_session_takes_every_key_until_ctrl_bracket() {
+    let shot = shot();
+    for opens in [KeyCode::Char('o'), KeyCode::Char('щ'), KeyCode::Enter] {
+        let mut ui = on("a");
+        seen(&shot, &mut ui);
+        assert_eq!(key(&mut ui, &shot, opens), open_sa(), "{opens:?}");
+        assert_eq!(seat(&ui), Some((true, false)));
+        let screen = seen(&shot, &mut ui);
+        let (list, pane) = halves(&screen);
+        assert!(list.contains("Задача a") && pane.starts_with('┏'), "{screen}");
+        assert!(pane.contains("Сессия sa · a") && pane.contains("Ввод идёт агенту · Ctrl+] — к списку"), "{screen}");
+    }
+    let mut ui = on("a");
+    press(&mut ui, &shot, 'o');
+    // Всё, в том числе клавиши самого экрана и Claude Code.
+    for (code, mods) in [
+        (KeyCode::Char('q'), KeyModifiers::NONE),
+        (KeyCode::Esc, KeyModifiers::NONE),
+        (KeyCode::Tab, KeyModifiers::NONE),
+        (KeyCode::Char('c'), KeyModifiers::CONTROL),
+        (KeyCode::Char('o'), KeyModifiers::CONTROL),
+        (KeyCode::Char('f'), KeyModifiers::CONTROL),
+    ] {
+        let typed = KeyEvent::new(code, mods);
+        assert_eq!(ui.press(typed, &shot), Some(Action::Type { key: typed }));
+    }
+    // Без расширенной клавиатуры Ctrl+] приходит как Ctrl+5, в русской раскладке — как Ctrl+ъ.
+    for c in [']', '5', 'ъ'] {
+        let mut ui = on("a");
+        press(&mut ui, &shot, 'o');
+        assert_eq!(chord(&mut ui, &shot, c), None, "{c}");
+        assert_eq!(seat(&ui), Some((false, false)));
+        let screen = seen(&shot, &mut ui);
+        let (_, pane) = halves(&screen);
+        assert!(pane.starts_with('╭') && pane.contains("Ввод у списка"), "окошко на месте: {screen}");
+        assert!(screen.lines().last().unwrap().contains("закрыть окошко"), "{screen}");
+        // Та же сессия не открывается второй раз.
+        assert_eq!(press(&mut ui, &shot, 'o'), None);
+        assert_eq!(seat(&ui), Some((true, false)));
+    }
+}
+
+#[test]
+fn the_window_expands_by_shift_and_closes_when_another_task_is_chosen() {
+    let shot = shot();
+    let mut ui = on("a");
+    seen(&shot, &mut ui);
+    assert_eq!(press(&mut ui, &shot, 'O'), None);
+    assert!(ui.flash.as_deref().unwrap().contains("сначала откройте"), "{:?}", ui.flash);
+    press(&mut ui, &shot, 'o');
+    chord(&mut ui, &shot, ']');
+    for big in ['O', 'Щ'] {
+        assert_eq!(press(&mut ui, &shot, big), None);
+        assert_eq!(seat(&ui), Some((false, true)));
+        let screen = seen(&shot, &mut ui);
+        assert!(screen.starts_with('╭') && !screen.contains("Задача b"), "на весь экран: {screen}");
+        assert!(screen.contains("Ввод у списка · o агенту · O рядом"), "{screen}");
+        // Списка не видно: его клавиши не двигают выбор вслепую.
+        press(&mut ui, &shot, 'j');
+        assert_eq!(seat(&ui), Some((false, true)));
+        press(&mut ui, &shot, big);
+        assert_eq!(seat(&ui), Some((false, false)));
+    }
+    press(&mut ui, &shot, 'O');
+    press(&mut ui, &shot, 'o');
+    assert_eq!(seat(&ui), Some((true, true)), "писать агенту можно и на весь экран");
+    chord(&mut ui, &shot, ']');
+    assert_eq!(seat(&ui), Some((false, false)));
+    // Выход из программы — из списка, и агента он не трогает.
+    assert_eq!(press(&mut ui, &shot, 'q'), Some(Action::Quit));
+    press(&mut ui, &shot, 'j');
+    assert_eq!(seat(&ui), None);
+    let screen = seen(&shot, &mut ui);
+    assert!(!screen.contains("Сессия sa"), "{screen}");
+
+    let mut ui = on("a");
+    press(&mut ui, &shot, 'o');
+    chord(&mut ui, &shot, ']');
+    seen(&shot, &mut ui);
+    assert_eq!(key(&mut ui, &shot, KeyCode::Esc), None);
+    assert_eq!(seat(&ui), None, "Esc закрывает окошко, а не экран");
+}
+
+#[test]
+fn a_narrow_window_gives_the_session_the_whole_screen() {
+    let shot = shot();
+    let mut ui = on("a");
+    seen_at(&shot, &mut ui, 109, 30);
+    press(&mut ui, &shot, 'o');
+    let screen = seen_at(&shot, &mut ui, 109, 30);
+    assert!(screen.starts_with('┏') && !screen.contains("Задача b"), "{screen}");
+    let beside = seen_at(&shot, &mut ui, 110, 30);
+    assert!(!beside.starts_with('┏') && beside.contains("Задача b"), "{beside}");
+    chord(&mut ui, &shot, ']');
+    let list = seen_at(&shot, &mut ui, 109, 30);
+    assert!(!list.contains("Сессия sa") && list.contains("Задача b"), "{list}");
+    press(&mut ui, &shot, 'O');
+    assert!(seen_at(&shot, &mut ui, 109, 30).starts_with('╭'));
+    press(&mut ui, &shot, 'O');
+    assert!(seen_at(&shot, &mut ui, 109, 30).contains("Задача b"));
+}
+
+#[test]
+fn other_ways_of_opening_leave_the_screen_as_it_was() {
+    let mut shot = shot();
+    for open in ["here", "tab"] {
+        shot.files = set_up(&format!(r#"{{"ui":{{"open":"{open}"}}}}"#));
+        let mut ui = on("a");
+        assert_eq!(press(&mut ui, &shot, 'o'), open_sa());
+        assert_eq!(seat(&ui), None);
+        assert_eq!(press(&mut ui, &shot, 'O'), None);
+        assert_eq!(seat(&ui), None);
+    }
+}
+
+#[test]
+fn a_session_that_ended_or_did_not_open_is_told_in_words() {
+    let shot = shot();
+    let mut ui = on("a");
+    seen(&shot, &mut ui);
+    press(&mut ui, &shot, 'o');
+    ui.closed(words::session_over("sa", 1, Some("No session found")));
+    assert_eq!(seat(&ui), None);
+    let screen = seen(&shot, &mut ui);
+    assert!(screen.contains("сессия sa: claude attach закончился с кодом 1 — No session found"), "{screen}");
+    assert!(screen.contains("Задача b") && screen.contains("╭ a "), "список и карточка целы: {screen}");
+    assert!(words::session_over("sa", 0, None).contains("закрыта"));
+}
+
+/// Окошко с тем, что написала в нём команда.
+fn with_session(width: u16, height: u16) -> String {
+    let shot = mock();
+    let mut ui = on("shop-16");
+    seen_at(&shot, &mut ui, width, height);
+    press(&mut ui, &shot, 'o');
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|f| {
+            draw(f, &shot, &mut ui);
+            let area = ui.attached.as_ref().unwrap().area;
+            let mut picture = Picture::new(area.height, area.width);
+            picture.feed("> Верни деньги за заказ\r\n\r\n● Читаю app/Pay.php".as_bytes());
+            picture.draw(area, f.buffer_mut());
+        })
+        .unwrap();
+    let lines = terminal.backend().buffer().content().chunks(usize::from(width));
+    lines.map(|l| l.iter().map(|c| c.symbol()).collect::<String>().trim_end().to_owned() + "\n").collect()
+}
+
+#[test]
+fn the_session_at_140_by_40() {
+    let expected = "\
+\x20 Нужен ваш ответ                                                                                                                   магазин
+ Очередь Оплата по частям · 1 из 7 готово                                                                      вся очередь: 0 с · 0 токенов
+ ███████████████████◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆◆▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+ ( Все 7 ) Нужны вы 1  Идут 1  Ждут других 2  Начать 2  Ваши дела 1  Бэклог 0  Готово 1                                            f фильтр
+╭ Задачи проекта ──────────────────────────────────────────────────────────────────╮┏ Сессия sa · shop-16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+│ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?    │┃> Верни деньги за заказ                               ┃
+│ ● 14  Скидка по купону  ◆──○──○──○   Оплата по частям                            │┃                                                      ┃
+│                                                                                  │┃● Читаю app/Pay.php                                   ┃
+│ Идёт · 1 — агент работает                                                        │┃                                                      ┃
+│▌● 16  Возврат денег     ◉──○──○──○   Оплата по частям                            │┃                                                      ┃
+│  ╰─ 18  История платежей покупателя за всё время                                 │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│ Можно начать · 2                                                                 │┃                                                      ┃
+│ ▶ 17  Чек на почту                                               Оплата по частям│┃                                                      ┃
+│  ╰─ 19  Письмо о просрочке платежа                                               │┃                                                      ┃
+│ ▶ 20  Напоминание за день до списания денег с карты покупателя                   │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│ Ваши дела, агент их не сделает · 1                                               │┃                                                      ┃
+│ ◇ 7   Подписать договор с банком                                 Оплата по частям│┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+│                                                                                  │┃                                                      ┃
+╰──────────────────────────────────────────────────────────────────────────────────╯┗ Ввод идёт агенту · Ctrl+] — к списку ━━━━━━━━━━━━━━━━┛
+ Ввод идёт агенту · Ctrl+] — к списку
+";
+    assert_eq!(with_session(140, 40), expected);
+}
+
+#[test]
+fn the_session_at_90_by_34() {
+    let expected = "\
+┏ Сессия sa · shop-16 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃> Верни деньги за заказ                                                                 ┃
+┃                                                                                        ┃
+┃● Читаю app/Pay.php                                                                     ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┃                                                                                        ┃
+┗ Ввод идёт агенту · Ctrl+] — к списку ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+";
+    assert_eq!(with_session(90, 34), expected);
 }
 
 #[test]

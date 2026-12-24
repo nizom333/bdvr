@@ -5,6 +5,7 @@
 //! проверяются без терминала. Очередью экран не управляет: он просит о действии, а выполняет
 //! его `ui` — поручением на доске.
 
+mod attached;
 mod kanban;
 mod road;
 
@@ -45,6 +46,8 @@ use crate::summary::Typical;
 use crate::tasks;
 use crate::theme::{self, BAD, HEAD, INK, OK, PALE, PAPER, WARN, WORK};
 use crate::words;
+
+pub use attached::Attached;
 
 /// Сколько строк слов агента показывать в ленте. Последние слова видны почти целиком.
 const TEXT_LINES: usize = 6;
@@ -148,6 +151,10 @@ pub enum Action {
     },
     Open {
         session: String,
+    },
+    /// Отдать нажатое агенту в окошке.
+    Type {
+        key: KeyEvent,
     },
     Pause,
     Resume,
@@ -272,6 +279,11 @@ impl Shot {
     /// Откроется ли сессия новой вкладкой.
     pub fn opens_tab(&self) -> bool {
         self.tabs && self.setting("ui.open").text() == Some("tab")
+    }
+
+    /// Откроется ли сессия окошком в самом экране.
+    pub fn opens_inside(&self) -> bool {
+        self.setting("ui.open").text() == Some("inside")
     }
 
     /// Рисовать ли закругления: `ui.round`.
@@ -483,6 +495,8 @@ pub struct Ui {
     pub width: u16,
     /// Есть ли очередь, чью строку можно выбрать: по последнему снимку.
     pub queued: bool,
+    /// Сессия, открытая окошком.
+    pub attached: Option<Attached>,
 }
 
 impl Ui {
@@ -505,7 +519,8 @@ impl Ui {
 
     /// Видны колонки, а не список: у бэклога их нет, а в узком окне остаётся список.
     fn board(&self) -> bool {
-        self.view.by == By::Board && self.view.filter != Filter::Backlog && !self.narrow()
+        let beside = self.attached.is_some() && self.width >= BESIDE;
+        self.view.by == By::Board && self.view.filter != Filter::Backlog && !self.narrow() && !beside
     }
 
     /// Строки списка: выбранную и отмеченные задачи свёртка не прячет.
@@ -608,8 +623,8 @@ impl Ui {
         }
     }
 
-    /// Разбирает клавишу. Буквы работают и в русской раскладке; свои клавиши переводит `keys`.
-    pub fn press(&mut self, key: KeyEvent, shot: &Shot) -> Option<Action> {
+    /// Разбирает клавишу списка и настроек; окошко сессии — в `attached`.
+    fn on_list(&mut self, key: KeyEvent, shot: &Shot) -> Option<Action> {
         self.queued = shot.queue.is_some();
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control {
@@ -714,6 +729,7 @@ impl Ui {
             // «Нет» на вопрос первого нажатия, а не выход.
             KeyCode::Esc if confirm.is_some() => {}
             KeyCode::Esc if self.whole => self.whole = false,
+            KeyCode::Esc if self.attached.as_ref().is_some_and(|a| !a.area.is_empty()) => self.attached = None,
             KeyCode::Esc if !self.marked.is_empty() => self.marked.clear(),
             KeyCode::Esc if !self.view.find.is_empty() => self.view.find.clear(),
             KeyCode::Char('q') | KeyCode::Esc => return Some(Action::Quit),
@@ -752,6 +768,7 @@ impl Ui {
             KeyCode::Char('s') => return self.start(shot, row?, confirm),
             KeyCode::Char('b') => return self.defer(shot, &row?, confirm),
             KeyCode::Char('y') => return self.copy(&row?),
+            KeyCode::Char('O') if shot.opens_inside() => self.expand(),
             KeyCode::Char(c) => {
                 let id = task?;
                 let act = match c {
@@ -1268,6 +1285,12 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     ui.prune(shot);
     ui.width = f.area().width;
     ui.queued = shot.queue.is_some();
+    if let Some(a) = ui.attached.as_mut() {
+        a.area = Rect::default();
+    }
+    if ui.covered() {
+        return attached::draw(f, f.area(), shot, ui);
+    }
     let width = usize::from(f.area().width);
     if f.area().width < LEAST.0 || f.area().height < LEAST.1 {
         return draw_tiny(f, shot);
@@ -1309,8 +1332,12 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     if shot.forest.is_none() {
         draw_empty(f, main, "Читаю задачи…");
     // Отвечают, видя вопрос: где список вместо карточки, на время ответа наоборот.
-    } else if ui.whole || (placed(f.area().width, shot) == Card::Over && ui.input.is_some()) {
+    } else if ui.whole && !ui.typing() || (placed(f.area().width, shot) == Card::Over && ui.input.is_some()) {
         draw_card(f, main, shot, ui, row);
+    } else if ui.attached.is_some() && ui.input.is_none() && f.area().width >= BESIDE && (ui.typing() || !ui.whole) {
+        let [side, body] = split(main, shot, Card::Right);
+        draw_list(f, side, shot, ui, &rows, at);
+        attached::draw(f, body, shot, ui);
     } else if ui.board() {
         let [columns, body] = Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).areas(main);
         kanban::draw(f, columns, shot, ui, &rows, at);
@@ -2603,6 +2630,9 @@ fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Lin
     if let Some(text) = answer.or(ui.naming.as_ref().map(|(_, name)| name)) {
         return typed(" › ", text);
     }
+    if ui.typing() {
+        return Line::from(format!(" {}", words::TYPING_AGENT)).fg(WARN);
+    }
     let part = |key: &str, what: &str| {
         let mut out = Line::default();
         if !key.is_empty() {
@@ -2710,6 +2740,10 @@ fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Vec<(u8
         }
         _ => {}
     }
+    if ui.attached.as_ref().is_some_and(|a| !a.area.is_empty()) {
+        out.push(hint(1, &attached::expands(shot).to_string(), "весь экран"));
+        out.push(hint(2, "Esc", "закрыть окошко"));
+    }
     out.push(own(3, "search", "поиск"));
     out
 }
@@ -2728,11 +2762,15 @@ fn draw_keys(f: &mut Frame, area: Rect, shot: &Shot, from: &mut u16) -> bool {
     let own = keys::actions().filter_map(|e| Some((shot.key(e.key.strip_prefix("keys.")?), e.key)));
     let title = |name: &str| match name {
         "keys.open" if shot.opens_tab() => words::OPENS_TAB,
+        "keys.open" if shot.opens_inside() => words::OPENS_INSIDE,
         "keys.open" => words::OPENS_HERE,
         _ => words::setting_title(name),
     };
     let own: Vec<(String, &str)> = own.map(|(key, name)| (key.to_string(), title(name))).collect();
-    let service: Vec<(String, &str)> = words::SERVICE_KEYS.map(|(key, what)| (key.to_owned(), what)).into();
+    let mut service: Vec<(String, &str)> = words::SERVICE_KEYS.map(|(key, what)| (key.to_owned(), what)).into();
+    if shot.opens_inside() {
+        service.push((attached::expands(shot).to_string(), words::EXPANDS));
+    }
     let longest = service.iter().chain(&own).map(|(_, what)| what.chars().count()).max().unwrap_or_default();
     let column = usize::from(inside.width / 2);
     let two = column >= KEY_WIDTH + longest;

@@ -727,8 +727,8 @@ pub const TABLE: &[Entry] = &[
     Entry {
         key: "ui.open",
         section: Section::Ui,
-        kind: Kind::Choice(&["tab", "here"]),
-        default: Value::Text(Cow::Borrowed("here")),
+        kind: Kind::Choice(&["inside", "here", "tab"]),
+        default: Value::Text(Cow::Borrowed("inside")),
         only_stronger: false,
     },
     Entry {

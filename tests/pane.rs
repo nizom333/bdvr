@@ -391,6 +391,17 @@ fn a_real_shell_sees_a_terminal_of_its_size_and_follows_the_new_one() {
 }
 
 #[test]
+fn the_last_line_of_an_ended_command_tells_why() {
+    for (script, last) in
+        [("echo ждём; echo 'No session found'; echo; exit 1", Some("No session found")), ("exit 1", None)]
+    {
+        let mut pane = Pane::open(&sh(script), 5, 40).unwrap();
+        wait("выход", || pane.ended().is_some());
+        assert_eq!(pane.last_line().as_deref(), last, "{script}");
+    }
+}
+
+#[test]
 fn keys_and_mouse_reach_a_real_shell() {
     let script = "stty raw -echo; printf '\\033[?1000h\\033[?1006hготов'; dd bs=1 count=20 2>/dev/null | od -An -tx1";
     let pane = Pane::open(&sh(script), 24, 80).unwrap();

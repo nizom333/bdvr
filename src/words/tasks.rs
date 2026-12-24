@@ -724,6 +724,30 @@ pub const START_NOT_A_TASK: &str = "очередь начинают на зад�
 /// Действие «открыть сессию» в списке всех клавиш: куда она откроется и как вернуться.
 pub const OPENS_TAB: &str = "Сессия вкладкой";
 pub const OPENS_HERE: &str = "Сессия (назад — Ctrl+Z)";
+pub const OPENS_INSIDE: &str = "Сессия, назад Ctrl+]";
+pub const EXPANDS: &str = "Сессия: весь экран";
+
+/// Подписи окошка сессии.
+pub const TYPING_AGENT: &str = "Ввод идёт агенту · Ctrl+] — к списку";
+pub const NOTHING_TO_EXPAND: &str = "раскрывать нечего: сначала откройте сессию задачи";
+
+pub fn typing_list(open: char, expand: char, full: bool) -> String {
+    let way = if full { "рядом" } else { "весь экран" };
+    format!("Ввод у списка · {open} агенту · {expand} {way}")
+}
+
+pub fn session_title(session: &str, issue: &str) -> String {
+    format!("Сессия {session} · {issue}")
+}
+
+/// Почему окошко закрылось: `claude attach` закончился. `last` — последняя его строка.
+pub fn session_over(session: &str, code: u32, last: Option<&str>) -> String {
+    if code == 0 {
+        return format!("сессия {session} закрыта; агент, если не закончил, работает дальше");
+    }
+    let last = last.map_or_else(String::new, |last| format!(" — {last}"));
+    format!("сессия {session}: claude attach закончился с кодом {code}{last}")
+}
 
 /// Клавиша «все клавиши» и подпись к ней в нижней строке.
 pub const HELP_KEY: (&str, &str) = ("?", "ещё");

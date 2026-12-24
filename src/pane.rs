@@ -51,6 +51,8 @@ const OUTER: &[&str] = &[
 pub struct Pane {
     picture: Arc<Mutex<Picture>>,
     fresh: Arc<AtomicBool>,
+    /// Вывод дочитан до конца.
+    drained: Arc<AtomicBool>,
     /// Пишет отдельный поток: команда, которая не читает ввод, остановила бы экран.
     input: Sender<Vec<u8>>,
     master: Box<dyn MasterPty + Send>,
@@ -74,8 +76,13 @@ impl Pane {
         let (input, typed) = mpsc::channel();
         thread::spawn(move || type_in(keyboard, &typed));
         let (seen, news, answers) = (picture.clone(), fresh.clone(), input.clone());
-        thread::spawn(move || watch(output, &seen, &news, &answers));
-        Ok(Self { picture, fresh, input, master: pair.master, child, code: None })
+        let drained = Arc::new(AtomicBool::new(false));
+        let done = drained.clone();
+        thread::spawn(move || {
+            watch(output, &seen, &news, &answers);
+            done.store(true, Ordering::SeqCst);
+        });
+        Ok(Self { picture, fresh, drained, input, master: pair.master, child, code: None })
     }
 
     /// Изменилась ли картинка с прошлого вопроса.
@@ -132,6 +139,22 @@ impl Pane {
             self.code = Some(status.exit_code());
         }
         self.code
+    }
+
+    /// Последняя непустая строка закончившейся команды: по ней видно, почему она закончилась.
+    pub fn last_line(&self) -> Option<String> {
+        let until = Instant::now() + GRACE;
+        while !self.drained.load(Ordering::SeqCst) && Instant::now() < until {
+            thread::sleep(LOOK);
+        }
+        let picture = self.look();
+        let (rows, cols) = picture.size();
+        let area = Rect::new(0, 0, cols, rows);
+        let mut buf = Buffer::empty(area);
+        picture.draw(area, &mut buf);
+        let lines = buf.content.chunks(cols.into()).rev();
+        let mut lines = lines.map(|l| l.iter().map(|c| c.symbol()).collect::<String>().trim().to_owned());
+        lines.find(|l| !l.is_empty())
     }
 
     fn look(&self) -> MutexGuard<'_, Picture> {

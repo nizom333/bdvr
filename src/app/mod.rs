@@ -3,15 +3,15 @@
 pub(crate) mod commands;
 pub(crate) mod queue;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use bdvr::bd;
-use bdvr::board::{Board, Run, Total};
+use bdvr::board::{Board, Demand, Run, Total};
 use bdvr::claude::{self, Claude, Question, Reply};
 use bdvr::config;
-use bdvr::engine::{Pause, Queue};
+use bdvr::engine::{Needs, Pause, Queue};
 use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
 use bdvr::how::{self, How};
 use bdvr::journal::Journal;
@@ -24,6 +24,24 @@ use jiff::Timestamp;
 
 /// Код выхода очереди, которая ждёт человека.
 pub(crate) const WAITS: u8 = 3;
+
+/// Чего очередь ждёт от человека с учётом поручений, которые она ещё не прочитала.
+pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Needs<'a> {
+    let told: HashSet<&str> = demands
+        .iter()
+        .filter_map(|d| match d {
+            Demand::Retry { issue } | Demand::Check { issue } | Demand::Drop { issue } => Some(issue.as_str()),
+            Demand::Answer { issue, .. } => Some(issue.as_str()),
+            Demand::Pause | Demand::Resume { .. } | Demand::Stop => None,
+        })
+        .collect();
+    let mut needs = queue.needs(led, &told);
+    // Эти поручения очередь вот-вот прочтёт и пойдёт дальше или забудется.
+    if led && demands.iter().any(|d| matches!(d, Demand::Resume { .. } | Demand::Stop)) {
+        (needs.stands, needs.tasks) = (false, Vec::new());
+    }
+    needs
+}
 
 /// Запись доски: лимиты подписки и когда их узнали.
 pub(crate) const LIMITS: &str = "limits";

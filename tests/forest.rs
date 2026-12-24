@@ -1,6 +1,6 @@
 //! Порядок задач: кто готов, кто ждёт, что входит в цель.
 
-use bdvr::forest::{Forest, Set, Target};
+use bdvr::forest::{Forest, Hold, Set, Stuck, Target, Why};
 use serde_json::{Value, json};
 
 fn forest(v: Value) -> Forest {
@@ -121,4 +121,208 @@ fn an_urgent_task_is_first_among_ready_and_does_not_jump_its_blockers() {
     let order = ids(&set);
     let at = |id| order.iter().position(|x| *x == id).unwrap();
     assert!(at("stuck") > at("a"), "ждущая не обгоняет блокер: {order:?}");
+}
+
+/// Застрявшие строкой: `ID причина [вне] <- ждущие`.
+fn stuck(f: &Forest, target: &Target, handed: &[&str]) -> Vec<String> {
+    let found = f.stuck(target, &|id| handed.contains(&id));
+    let line = |s: &Stuck| {
+        let outside = if s.outside { " вне" } else { "" };
+        format!("{} {:?}{outside} <- {}", s.id, s.why, s.waiting.join(" "))
+    };
+    found.iter().map(line).collect()
+}
+
+#[test]
+fn every_stuck_blocker_is_named_once_with_all_who_wait() {
+    let rel = json!(["group:rel"]);
+    let task = |id: &str, status: &str, on: &[&str]| {
+        issue(id, status, 1, json!({"labels": rel, "dependencies": blocks(id, on)}))
+    };
+    let f = forest(json!([
+        task("t-1", "deferred", &[]),
+        issue(
+            "t-2",
+            "open",
+            2,
+            json!({"labels": ["group:rel", "ready-for-human"], "dependencies": blocks("t-2", &["t-1"])})
+        ),
+        task("t-3", "open", &["t-2"]),
+        task("t-4", "open", &["t-1"]),
+        task("t-5", "in_progress", &[]),
+        task("t-6", "open", &["t-5", "t-7"]),
+        issue("t-7", "open", 3, json!({})),
+        task("t-8", "open", &["t-9"]),
+        task("t-9", "open", &[]),
+        task("t-10", "blocked", &[]),
+        task("t-11", "open", &["t-10", "t-gone"]),
+    ]));
+    let rel = Target::Group("rel".into());
+    assert_eq!(
+        stuck(&f, &rel, &[]),
+        [
+            "t-1 Held(Deferred(None)) <- t-4 t-2 t-3",
+            "t-2 Held(Human) <- t-3",
+            "t-5 Held(Working) <- t-6",
+            "t-7 Outside вне <- t-6",
+            "t-10 Held(Status) <- t-11",
+            "t-gone Missing <- t-11",
+        ]
+    );
+    // Сданную работу очередь вольёт сама.
+    assert!(stuck(&f, &rel, &["t-5"]).iter().all(|l| !l.starts_with("t-5 ")));
+}
+
+#[test]
+fn stuck_is_found_through_parents_and_containers() {
+    let f = forest(json!([
+        issue("e", "open", 1, json!({"issue_type": "epic", "dependencies": blocks("e", &["other"])})),
+        issue("e.1", "open", 2, json!({"parent": "e", "dependencies": blocks("e.1", &["x"])})),
+        issue("e.2", "open", 3, json!({"parent": "e", "dependencies": blocks("e.2", &["d"])})),
+        issue("x", "open", 4, json!({"issue_type": "epic"})),
+        issue("x.1", "deferred", 5, json!({"parent": "x"})),
+        issue("x.2", "open", 6, json!({"parent": "x"})),
+        issue("d", "closed", 7, json!({})),
+        issue("other", "open", 8, json!({"dependencies": blocks("other", &["root"])})),
+        issue("root", "deferred", 9, json!({})),
+    ]));
+    let e = Target::Epic("e".into());
+    assert_eq!(
+        stuck(&f, &e, &[]),
+        [
+            "other Outside вне <- e.1 e.2",
+            "root Held(Deferred(None)) вне <- e.1 e.2",
+            "x.1 Held(Deferred(None)) вне <- e.1",
+            "x.2 Outside вне <- e.1",
+        ]
+    );
+    // Во всём проекте «вне запуска» не бывает, а отложенная ждущая не называется.
+    assert_eq!(
+        stuck(&f, &Target::Project, &[]),
+        ["root Held(Deferred(None)) <- e.1 e.2 other", "x.1 Held(Deferred(None)) <- e.1"]
+    );
+}
+
+#[test]
+fn a_long_list_of_waiting_tasks_is_cut_and_counted() {
+    let waiting = (1..=8).map(|n| format!("t-{n}")).collect();
+    let s = Stuck { id: "t-0".into(), why: Why::Held(Hold::Human), outside: true, awaited: false, waiting };
+    assert_eq!(
+        bdvr::words::run_stuck(&s, &Target::Group("rel".into()), &[]),
+        "t-0 застряла: её делает человек; ждут: t-1, t-2, t-3, t-4, t-5 и ещё 3. Двинуть: сделайте сами и bd close t-0"
+    );
+}
+
+#[test]
+fn a_blocker_the_target_waits_for_is_never_offered_to_be_moved_inside_it() {
+    let said = |v: Value, epic: &str| -> Vec<String> {
+        let target = Target::Epic(epic.into());
+        let found = forest(v).stuck(&target, &|_| false);
+        found.iter().map(|s| bdvr::words::run_stuck(s, &target, &[])).collect()
+    };
+    // Эпик ждёт сам, через чужую задачу и через чужой эпик.
+    let lines = said(
+        json!([
+            issue("e", "open", 1, json!({"issue_type": "epic", "dependencies": blocks("e", &["other", "x"])})),
+            issue("e.1", "open", 2, json!({"parent": "e"})),
+            issue("other", "open", 3, json!({"dependencies": blocks("other", &["far"])})),
+            issue("far", "deferred", 4, json!({})),
+            issue("x", "open", 5, json!({"issue_type": "epic"})),
+            issue("x.1", "open", 6, json!({"parent": "x"})),
+        ]),
+        "e",
+    );
+    assert_eq!(
+        lines,
+        [
+            "far застряла: отложена, не входит в запуск; ждут: e.1. Двинуть: bd undefer far, затем сделайте отдельно, не перенося в e (e ждёт эту задачу): bdvr run far",
+            "other застряла: не входит в запуск; ждут: e.1. Двинуть: сделайте отдельно, не перенося в e (e ждёт эту задачу): bdvr run other",
+            "x.1 застряла: не входит в запуск; ждут: e.1. Двинуть: сделайте отдельно, не перенося в e (e ждёт эту задачу): bdvr run x.1",
+        ]
+    );
+    // Одна задача вместо эпика: с подзадачей она выпала бы из своего же запуска.
+    let lines = said(
+        json!([
+            issue("shop-12", "open", 1, json!({"dependencies": blocks("shop-12", &["shop-7"])})),
+            issue("shop-7", "open", 2, json!({})),
+        ]),
+        "shop-12",
+    );
+    assert_eq!(
+        lines,
+        [
+            "shop-7 застряла: не входит в запуск; ждут: shop-12. Двинуть: сделайте отдельно, не перенося в shop-12 (shop-12 ждёт эту задачу): bdvr run shop-7"
+        ]
+    );
+    // Блокер, которого ждёт только задача внутри, переносить можно.
+    let lines = said(
+        json!([
+            issue("e", "open", 1, json!({"issue_type": "epic"})),
+            issue("e.1", "open", 2, json!({"parent": "e", "dependencies": blocks("e.1", &["other"])})),
+            issue("other", "open", 3, json!({})),
+        ]),
+        "e",
+    );
+    assert_eq!(lines, ["other застряла: не входит в запуск; ждут: e.1. Двинуть: bd update other --parent e"]);
+}
+
+#[test]
+fn a_task_with_subtasks_the_queue_takes_itself_is_judged_as_a_task() {
+    let tasks = |status: &str, child: &str, labels: Value| {
+        forest(json!([
+            issue("e", "open", 1, json!({"issue_type": "epic"})),
+            issue("e.1", status, 2, json!({"parent": "e", "labels": labels})),
+            issue("e.1.1", child, 3, json!({"parent": "e.1"})),
+            issue(
+                "e.2",
+                "open",
+                4,
+                json!({"parent": "e", "labels": ["group:g"], "dependencies": blocks("e.2", &["e.1"])})
+            ),
+        ]))
+    };
+    for target in [Target::Epic("e".into()), Target::Group("g".into())] {
+        let found = |status, child, more: &str| {
+            let labels = json!(["group:g", more]);
+            stuck(&tasks(status, child, labels), &target, &[])
+        };
+        assert_eq!(found("open", "open", ""), [""; 0], "{target:?}");
+        assert_eq!(found("open", "closed", ""), [""; 0], "{target:?}");
+        assert_eq!(found("open", "closed", "ready-for-human"), ["e.1 Held(Human) <- e.2"], "{target:?}");
+        assert_eq!(found("in_progress", "open", ""), ["e.1 Held(Working) <- e.2"], "{target:?}");
+    }
+}
+
+#[test]
+fn a_task_with_subtasks_inside_a_nested_epic_is_found_as_work() {
+    let nested = |status: &str, labels: Value| {
+        forest(json!([
+            issue("e", "open", 1, json!({"issue_type": "epic"})),
+            issue("s", "open", 2, json!({"issue_type": "epic", "parent": "e"})),
+            issue("s.1", status, 3, json!({"parent": "s", "labels": labels})),
+            issue("s.1.1", "closed", 4, json!({"parent": "s.1"})),
+            issue("e.2", "open", 5, json!({"parent": "e", "dependencies": blocks("e.2", &["s"])})),
+        ]))
+    };
+    let e = Target::Epic("e".into());
+    // Очередь берёт s.1 сама, поэтому ждущая s не «застряла, всё закрыто»: сделать надо s.1.
+    assert_eq!(stuck(&nested("open", json!([])), &e, &[]), [""; 0]);
+    assert_eq!(stuck(&nested("open", json!(["ready-for-human"])), &e, &[]), ["s.1 Held(Human) <- e.2"]);
+}
+
+#[test]
+fn a_stuck_task_inside_an_open_nested_epic_is_named_under_the_project() {
+    // Целиком проект: s.1 не входит в набор (у неё есть закрытая подзадача), но открыта и держит s.
+    let nested = |status: &str, labels: Value| {
+        forest(json!([
+            issue("s", "open", 1, json!({"issue_type": "epic"})),
+            issue("s.1", status, 2, json!({"parent": "s", "labels": labels})),
+            issue("s.1.1", "closed", 3, json!({"parent": "s.1"})),
+            issue("t", "open", 4, json!({"dependencies": blocks("t", &["s"])})),
+        ]))
+    };
+    // Внутри s.1 всё закрыто: назвать надо её, а не s.
+    assert_eq!(stuck(&nested("open", json!([])), &Target::Project, &[]), ["s.1 Held(Container) <- t"]);
+    assert_eq!(stuck(&nested("open", json!(["ready-for-human"])), &Target::Project, &[]), ["s.1 Held(Human) <- t"]);
+    assert_eq!(stuck(&nested("in_progress", json!([])), &Target::Project, &[]), ["s.1 Held(Working) <- t"]);
 }

@@ -153,7 +153,11 @@ case "$*" in *--max-turns*)
   n=1000; case "$*" in *--mcp-config*) n=1500;; esac
   echo "{\"is_error\":true,\"subtype\":\"error_max_turns\",\"total_cost_usd\":0.03,\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":$n}}"; exit 1;;
 esac
-case "$*" in *spots*)
+case "$*" in *hurts*)
+  echo arch >> "$STAND/arched"; cat > "$STAND/arch-prompt"; printf '%s\n' "$@" > "$STAND/arch-args"
+  item() { echo "{\"title\":\"$1\",\"hurts\":\"$1 мешает\",\"places\":[$2],\"gain\":\"$1 лучше\"}"; }
+  echo "{\"structured_output\":{\"items\":[$(item Корзина '"cart.rs:1","pay.rs"'),$(item Склад '"store.rs"'),$(item Пустой '')]},\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":1000}}"; exit;;
+*spots*)
   echo tidy >> "$STAND/tidied"; cat > "$STAND/tidy-prompt"
   echo '{"structured_output":{"tasks":[{"title":"Разделить total","spots":[0],"what":"Две работы","check":"Две функции"}],"rules":[]},"total_cost_usd":0.5,"usage":{"input_tokens":1000}}'; exit;;
 *'isolated copy without beads'*)

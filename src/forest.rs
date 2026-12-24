@@ -73,6 +73,28 @@ pub enum Hold {
     SharedFile(String, String),
 }
 
+/// Незакрытая задача, которую очередь сама не сделает, и те задачи запуска, что её ждут.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stuck {
+    pub id: String,
+    pub why: Why,
+    /// Не входит в запуск: мало её двинуть, надо ещё добавить.
+    pub outside: bool,
+    /// Эпик или задача запуска ждут её сами: перенесённая внутрь, она ждала бы саму себя.
+    pub awaited: bool,
+    /// Прямо или через другие задачи, в порядке выполнения.
+    pub waiting: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    Held(Hold),
+    /// Ничего не мешает, но её нет в запуске.
+    Outside,
+    /// Блокера нет в bd.
+    Missing,
+}
+
 impl Set {
     pub fn without(&self, drop: impl Fn(&str) -> bool) -> Self {
         Self(self.0.iter().filter(|r| !drop(&r.id)).cloned().collect())
@@ -269,6 +291,103 @@ impl Forest {
             }
         }
         out
+    }
+
+    /// Кто из блокеров задач запуска не сдвинется без человека, по ID. `handed` — у задачи в
+    /// работе есть сданная работа: её очередь вольёт сама.
+    pub fn stuck(&self, target: &Target, handed: &dyn Fn(&str) -> bool) -> Vec<Stuck> {
+        let (Some(set), Some(members)) = (self.set(target), self.members(target)) else { return Vec::new() };
+        let members: HashSet<usize> = members.into_iter().collect();
+        let awaited = match target {
+            Target::Epic(id) => self.behind(id),
+            _ => HashSet::new(),
+        };
+        let mut found: HashMap<&str, Stuck> = HashMap::new();
+        for row in set.0.iter().filter(|r| !r.closed) {
+            let mut seen = HashSet::from([row.id.as_str()]);
+            let mut next = self.waits_for(&row.id);
+            while let Some(b) = next.pop() {
+                if !seen.insert(b) {
+                    continue;
+                }
+                let i = self.index.get(b);
+                let member = i.is_some_and(|i| members.contains(i));
+                let outside = !member && i.is_some_and(|&i| self.is_work(i));
+                // Эпик и задачу с подзадачами вне запуска очередь не берёт: они закроются тем, что
+                // внутри. Входящие в запуск она берёт сама.
+                let container = !member && i.is_some_and(|&i| !self.is_work(i));
+                let why = self.why_stuck(b, outside, container, &members, handed);
+                if container && why.is_none() {
+                    next.extend(self.open_queued_in(b, &members));
+                } else if why.is_some() || !handed(b) {
+                    next.extend(self.waits_for(b));
+                }
+                if let Some(why) = why {
+                    let awaited = awaited.contains(b);
+                    let new = || Stuck { id: b.to_owned(), why, outside, awaited, waiting: Vec::new() };
+                    found.entry(b).or_insert_with(new).waiting.push(row.id.clone());
+                }
+            }
+        }
+        let mut out: Vec<Stuck> = found.into_values().collect();
+        out.sort_by_cached_key(|s| natural(&s.id));
+        out
+    }
+
+    /// Всё, чего ждёт `id`: прямо, через другие задачи и через то, что лежит внутри ждомого.
+    fn behind<'a>(&'a self, id: &'a str) -> HashSet<&'a str> {
+        let mut seen = HashSet::new();
+        let mut next = self.waits_for(id);
+        while let Some(b) = next.pop() {
+            if seen.insert(b) {
+                next.extend(self.waits_for(b));
+                next.extend(self.open_in(b));
+            }
+        }
+        seen
+    }
+
+    /// Открытое внутри `top`, что очередь берёт сама или что само держит внутри себя такое:
+    /// задача без подзадач, входящая в набор, и эпик или задача с подзадачами, которые не в наборе.
+    /// Такой контейнер назовёт `stuck` сам, глубже; `top` тогда не «внутри всё закрыто».
+    fn open_queued_in(&self, top: &str, members: &HashSet<usize>) -> Vec<&str> {
+        let queued = |id: &&str| {
+            let Some(&i) = self.index.get(*id) else { return false };
+            let container = !self.is_work(i) && !self.issues[i].is_template;
+            self.is_task(id) || members.contains(&i) || container
+        };
+        self.open_in(top).into_iter().filter(queued).collect()
+    }
+
+    fn why_stuck(
+        &self,
+        id: &str,
+        outside: bool,
+        container: bool,
+        members: &HashSet<usize>,
+        handed: &dyn Fn(&str) -> bool,
+    ) -> Option<Why> {
+        let Some(&i) = self.index.get(id) else { return Some(Why::Missing) };
+        let x = &self.issues[i];
+        if x.held() || self.deferred(i) {
+            return self.hold(id).map(Why::Held);
+        }
+        let hold = if x.labels.iter().any(|l| l == crate::model::HUMAN_LABEL) {
+            Some(Hold::Human)
+        } else if x.status == Status::InProgress {
+            (!handed(id)).then_some(Hold::Working)
+        } else {
+            (x.status != Status::Open).then_some(Hold::Status)
+        };
+        // Пустой контейнер с меткой или в работе назван своей причиной: сделать надо её, а не
+        // «закрыть внутри».
+        if container {
+            if !self.open_queued_in(id, members).is_empty() {
+                return None;
+            }
+            return Some(Why::Held(hold.unwrap_or(Hold::Container)));
+        }
+        hold.map(Why::Held).or(outside.then_some(Why::Outside))
     }
 
     fn open_blocker(&self, i: usize) -> Option<&str> {

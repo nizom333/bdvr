@@ -421,16 +421,26 @@ pub fn choose(answer: Value, spots: &[Spot], defects: &[Defect]) -> Result<Vec<C
 
 /// Включает уборку после каждых `n` спецификаций; ноль выключает.
 pub fn every(board: &Board, n: u32) -> Result<()> {
-    board.put(EVERY, &(n, 0u32))
+    counted(board, EVERY, n)
 }
 
 /// Ещё одна спецификация влита. Пора ли убирать? По умолчанию — никогда.
 pub fn due(board: &Board) -> Result<bool> {
-    let (n, done) = board.note::<(u32, u32)>(EVERY)?.unwrap_or_default();
+    count(board, EVERY)
+}
+
+/// Заводит в записи `key` счётчик спецификаций с шагом `n`.
+pub(crate) fn counted(board: &Board, key: &str, n: u32) -> Result<()> {
+    board.put(key, &(n, 0u32))
+}
+
+/// Считает ещё одну спецификацию; истина — на каждой `n`-й.
+pub(crate) fn count(board: &Board, key: &str) -> Result<bool> {
+    let (n, done) = board.note::<(u32, u32)>(key)?.unwrap_or_default();
     if n == 0 {
         return Ok(false);
     }
     let now = done + 1 >= n;
-    board.put(EVERY, &(n, if now { 0 } else { done + 1 }))?;
+    board.put(key, &(n, if now { 0 } else { done + 1 }))?;
     Ok(now)
 }

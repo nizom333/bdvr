@@ -9,12 +9,14 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bdvr::board::Board;
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
+use bdvr::words;
 use jiff::Timestamp;
+use rusqlite::Connection;
 
 #[test]
 fn places_are_shared_and_freed_with_their_holder() {
@@ -1002,4 +1004,177 @@ fn config_shows_the_accounts_and_their_limits_with_age() {
         let refused = s.run(&[&["config", "set"][..], args].concat());
         assert!(!refused.status.success(), "{args:?}: {}", text(&refused));
     }
+}
+
+/// Имена, времена изменения и содержимое всего в папке доски.
+fn snapshot(dir: &Path) -> Vec<(String, SystemTime, Vec<u8>)> {
+    let mut all: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let path = e.unwrap().path();
+            let changed = fs::metadata(&path).unwrap().modified().unwrap();
+            (path.file_name().unwrap().to_string_lossy().into_owned(), changed, fs::read(&path).unwrap())
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn status_all_shows_every_project_with_a_queue_and_changes_nothing() {
+    let s = Stand::new("status_all");
+    let root = s.root.join("home/.config/bdvr");
+    let project = |name: &str| {
+        let dir = s.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    };
+    let board = |dir: &Path, queue: &Queue| {
+        let board = Board::open(&root, dir).unwrap();
+        board.save(queue).unwrap();
+        board.dir().to_owned()
+    };
+    let job = serde_json::json!({"issue": "a-1", "session": "s1", "since": Timestamp::now()});
+
+    // Первая идёт: замок держим, как держала бы его очередь.
+    let runs = project("alpha");
+    let mut queue = Queue::new(Target::Project, Timestamp::now());
+    queue.jobs.push(serde_json::from_value(job).unwrap());
+    let _lock = Board::open(&root, &runs).unwrap().lock().unwrap();
+    let runs_board = board(&runs, &queue);
+
+    // Вторая стоит: её никто не ведёт.
+    let stands = project("be ta");
+    let mut queue = Queue::new(Target::Project, Timestamp::now());
+    queue.done = vec!["b-1".into(), "b-2".into()];
+    let stands_board = board(&stands, &queue);
+
+    // Третья ждёт ответа.
+    let asks = project("gamma");
+    let mut queue = Queue::new(Target::Project, Timestamp::now());
+    queue.parked.push(Parked {
+        issue: "c-1".into(),
+        session: None,
+        since: Timestamp::now(),
+        why: Why::Question { text: "Синий или зелёный?".into() },
+        words: Words::GoOn,
+    });
+    let asks_board = board(&asks, &queue);
+
+    // Без очереди и удалённый проект в список не попадают.
+    let empty = Board::open(&root, &project("empty")).unwrap().dir().to_owned();
+    let gone = project("gone");
+    let gone_board = board(&gone, &Queue::new(Target::Project, Timestamp::now()));
+    fs::remove_dir(&gone).unwrap();
+
+    let boards = [runs_board, stands_board, asks_board, empty, gone_board];
+    let before: Vec<_> = boards.iter().map(|d| snapshot(d)).collect();
+    let out = s.run(&["status", "--all"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "gamma — ждёт вас (задач: 1) · в работе 0, сделано 0
+  дальше: bdvr -C '{}' status
+be ta — стоит: очередь никто не ведёт · в работе 0, сделано 2
+  дальше: bdvr -C '{}' resume
+alpha — идёт · в работе 1, сделано 0
+",
+            asks.display(),
+            stands.display()
+        )
+    );
+    assert_eq!(boards.iter().map(|d| snapshot(d)).collect::<Vec<_>>(), before);
+    assert!(s.calls().is_empty(), "{:?}", s.calls());
+
+    // Нечитаемая доска — одна строка, остальные на месте. Доска без пути названа своей папкой.
+    fs::create_dir_all(root.join("broken-1")).unwrap();
+    fs::write(root.join("broken-1/board.db"), "не база").unwrap();
+    let old = Connection::open(boards[1].join("board.db")).unwrap();
+    old.execute("DELETE FROM note WHERE key = 'projects'", []).unwrap();
+    drop(old);
+    let out = s.run(&["status", "--all", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let states: Vec<_> = said.as_array().unwrap().iter().map(|p| (p["state"].as_str().unwrap(), p)).collect();
+    assert_eq!(states.iter().map(|(s, _)| *s).collect::<Vec<_>>(), ["waits", "stands", "runs", "unreadable"], "{said}");
+    assert_eq!(states[0].1["path"], asks.display().to_string());
+    assert_eq!(states[0].1["waiting"], serde_json::json!(["c-1"]));
+    assert_eq!(states[1].1["name"], boards[1].file_name().unwrap().to_str().unwrap());
+    assert!(states[1].1["path"].is_null() && states[1].1["command"].is_null(), "{said}");
+    assert_eq!((states[2].1["working"].as_u64(), states[3].1["name"].as_str()), (Some(1), Some("broken-1")));
+    assert!(!root.join("broken-1/lock").exists() && !root.join("broken-1/board.db-wal").exists());
+}
+
+#[test]
+fn status_all_keeps_the_counts_after_a_long_reason() {
+    let p = words::Project {
+        name: "shop".into(),
+        path: None,
+        state: words::Standing::Stands,
+        why: Some("замечание ".repeat(40)),
+        working: 0,
+        done: 12,
+        waiting: Vec::new(),
+        command: None,
+        error: None,
+    };
+    let said = words::project(&p);
+    assert!(said.starts_with("shop — стоит: замечание ") && said.ends_with("… · в работе 0, сделано 12"), "{said}");
+}
+
+#[test]
+fn status_all_with_no_boards_says_so_and_creates_nothing() {
+    let s = Stand::new("status_all_empty");
+    let out = s.run(&["status", "--all"]);
+    assert_eq!((out.status.code(), text(&out).as_str()), (Some(0), "очередей нет\n"));
+    assert_eq!(text(&s.run(&["status", "--all", "--json"])), "[]\n");
+    assert!(!s.root.join("home/.config/bdvr").exists());
+}
+
+#[test]
+fn arch_names_its_price_keeps_items_and_makes_an_epic_only_when_asked() {
+    let s = Stand::new("arch");
+    s.file("tasks.json", "[]");
+    let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
+
+    let dry = text(&s.run(&["arch", "--dry-run"]));
+    assert!(dry.contains("потолок — $3") && !s.root.join("arched").exists(), "{dry}");
+    let early = s.run(&["arch", "--take", "1"]);
+    assert!(!early.status.success() && text(&early).contains("пунктов 0"), "{}", text(&early));
+
+    let out = s.run(&["arch"]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(said.find("потолок — $3") < said.find("1. Корзина"), "{said}");
+    for line in ["мешает: Корзина мешает", "где: cart.rs:1, pay.rs", "станет лучше: Корзина лучше", "2. Склад"]
+    {
+        assert!(said.contains(line), "нет {line}: {said}");
+    }
+    assert!(!said.contains("Пустой"), "без места в коде пункта нет: {said}");
+    assert!(fs::read_to_string(s.root.join("arch-args")).unwrap().contains("--max-budget-usd\n3\n"));
+    assert_eq!(written(), "", "без выбора человека в beads ничего не пишется");
+    for wrong in ["0", "3"] {
+        assert!(!s.run(&["arch", "--take", wrong]).status.success(), "пункта {wrong} нет");
+    }
+
+    let taken = text(&s.run(&["arch", "--take", "1"]));
+    assert!(taken.contains("отложенный эпик shop-9"), "{taken}");
+    let made = written();
+    for line in ["create --type=epic --title=Корзина", "Корзина мешает", "arch: cart.rs + pay.rs", "defer shop-9"]
+    {
+        assert!(made.contains(line), "нет {line}: {made}");
+    }
+
+    // Эпик виден на доске beads: пункт не берётся и не предлагается снова, хоть строки и сдвинулись.
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-9","status":"deferred","title":"Корзина","issue_type":"epic","description":"x\narch: cart.rs + pay.rs"}]"#,
+    );
+    let twice = s.run(&["arch", "--take", "1"]);
+    assert!(!twice.status.success() && text(&twice).contains("уже стал эпиком shop-9"), "{}", text(&twice));
+    assert_eq!(written(), made);
+    let again = text(&s.run(&["arch"]));
+    assert!(again.contains("1. Склад") && !again.contains("Корзина"), "{again}");
+    assert!(fs::read_to_string(s.root.join("arch-prompt")).unwrap().contains("- Корзина: cart.rs + pay.rs"));
 }

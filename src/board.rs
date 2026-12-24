@@ -324,6 +324,19 @@ pub enum Reason {
     },
 }
 
+/// Что видно на доске, которую только читают.
+pub struct Peek {
+    pub projects: Vec<PathBuf>,
+    pub queue: Option<Queue>,
+    pub demands: Vec<Demand>,
+    pub running: bool,
+}
+
+/// Ведёт ли кто-нибудь очередь доски в папке `dir`. Файл замка не создаёт.
+fn led(dir: &Path) -> bool {
+    File::open(dir.join("lock")).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
 #[derive(Debug)]
 pub struct Board {
     db: Connection,
@@ -343,7 +356,7 @@ impl Board {
     /// Пути проектов, записанные на доске в папке `dir`; пусто — их нет или доску не прочитать.
     /// Ничего не создаёт.
     pub fn projects_of(dir: &Path) -> Vec<PathBuf> {
-        Self::peek(dir).and_then(|board| board.note(PROJECTS).ok()?).unwrap_or_default()
+        Self::ready(dir).and_then(|board| board.note(PROJECTS)).ok().flatten().unwrap_or_default()
     }
 
     /// Нет ли на доске в папке `dir` ни одной записи. Не прочиталась — считается, что есть.
@@ -360,15 +373,37 @@ impl Board {
             }
             Ok(true)
         };
-        Self::peek(dir).is_some_and(|board| empty(board).unwrap_or(false))
+        Self::ready(dir).and_then(empty).unwrap_or(false)
     }
 
-    /// Готовая доска в папке `dir`: в отличие от `open`, ничего не создаёт.
-    fn peek(dir: &Path) -> Option<Self> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let db = Connection::open_with_flags(dir.join("board.db"), flags).ok()?;
-        db.busy_timeout(Duration::from_secs(1)).ok()?;
-        Some(Self { db, dir: dir.to_owned() })
+    /// Готовая доска в папке `dir`, только на чтение: в отличие от `open`, ничего не создаёт и не меняет.
+    fn ready(dir: &Path) -> Result<Self> {
+        let path = dir.join("board.db");
+        // Без журнала WAL и обычное чтение создало бы `-wal` и `-shm`. `immutable` читает один файл базы,
+        // а журнала нет только у доски, в которую всё уже перенесено.
+        let still = if dir.join("board.db-wal").exists() { "" } else { "&immutable=1" };
+        let name = path.display().to_string().replace('%', "%25").replace('?', "%3f").replace('#', "%23");
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
+        let db = Connection::open_with_flags(format!("file:{name}?mode=ro{still}"), flags)?;
+        db.busy_timeout(Duration::from_secs(1))?;
+        Ok(Self { db, dir: dir.to_owned() })
+    }
+
+    /// Что на доске в папке `dir`: чья она, какая очередь и чего просит.
+    pub fn peek(dir: &Path) -> Result<Peek> {
+        let board = Self::ready(dir)?;
+        match board.db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
+            // Доску только заводят: в ней ещё ничего нет.
+            0 => return Ok(Peek { projects: Vec::new(), queue: None, demands: Vec::new(), running: false }),
+            VERSION => {}
+            other => bail!("доска версии {other}, а нужна {VERSION}"),
+        }
+        Ok(Peek {
+            projects: board.note(PROJECTS)?.unwrap_or_default(),
+            queue: board.queue()?,
+            demands: board.demand_rows()?.iter().filter_map(|(_, body)| serde_json::from_str(body).ok()).collect(),
+            running: led(dir),
+        })
     }
 
     /// Замок очереди доски в папке `dir`; `None` — его держит идущая очередь или взять не вышло.
@@ -451,8 +486,7 @@ impl Board {
     /// Ведёт ли кто-нибудь очередь сейчас. Спрашивают общим замком: с исключительным два вопроса сразу
     /// принимали друг друга за очередь, и `bdvr resume` рядом с открытым экраном отдавал поручение никому.
     pub fn running(&self) -> bool {
-        let file = File::create(self.dir.join("lock"));
-        file.is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+        led(&self.dir)
     }
 
     /// Запоминает, какой программой ведётся очередь. Зовётся под замком очереди.
@@ -696,16 +730,20 @@ impl Board {
 
     /// Невыполненные поручения по порядку. Непонятное — от другой версии — снимается.
     pub fn demands(&self) -> Result<Vec<(i64, Demand)>> {
-        let mut q = self.db.prepare_cached("SELECT id, body FROM demand ORDER BY id")?;
-        let rows: Vec<(i64, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         let mut all = Vec::new();
-        for (id, body) in rows {
+        for (id, body) in self.demand_rows()? {
             match serde_json::from_str(&body) {
                 Ok(d) => all.push((id, d)),
                 Err(_) => self.settle(id)?,
             }
         }
         Ok(all)
+    }
+
+    fn demand_rows(&self) -> Result<Vec<(i64, String)>> {
+        let mut q = self.db.prepare_cached("SELECT id, body FROM demand ORDER BY id")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok(rows)
     }
 
     /// Поручение выполнено.

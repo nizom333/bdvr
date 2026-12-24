@@ -1,12 +1,14 @@
 //! Слова очереди: человеку — что случилось и что сделать, сессии — почему её продолжают.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
 
+use crate::arch::Item;
 use crate::bench::{Bound, Range, Round, Score};
 use crate::board::{Delay, Reason as Delayed, Sum, Total};
 use crate::bug;
@@ -18,7 +20,7 @@ use crate::ending::SCRIPT;
 use crate::engine::{Parked, Pause, Why, Words};
 use crate::finish::{CHECK as PROJECT_CHECK, Flaw};
 use crate::flaky;
-use crate::forest::{Hold, Target};
+use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
 use crate::journal::{Paid, Spend};
 use crate::list::{By, Counts, Line, Mark};
 use crate::machine::Strain;
@@ -670,6 +672,58 @@ pub fn run_group(name: &str, ids: &[&str]) -> String {
     format!("группа {name}: {}", ids.join(", "))
 }
 
+/// Предупреждение о застрявшей: причина, кто её ждёт и чем двинуть. `again` — задачи, названные в
+/// `run --dry-run`: группы у них ещё нет, и добавленная в неё помешала бы самому запуску.
+pub fn run_stuck(s: &Stuck, target: &Target, again: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let id = &s.id;
+    let (why, mut moves) = match &s.why {
+        StuckWhy::Outside => ("не входит в запуск".to_owned(), None),
+        StuckWhy::Missing => ("такой задачи в bd нет".to_owned(), Some(format!("bd show {id}"))),
+        StuckWhy::Held(held) => match held {
+            Hold::Deferred(top) => (hold(held), Some(format!("bd undefer {}", top.as_ref().unwrap_or(id)))),
+            Hold::Merging(keep, others) => {
+                ("слияние не закончено".to_owned(), Some(format!("bdvr merge {keep} {}", others.join(" "))))
+            }
+            Hold::Splitting(id) => ("деление не закончено".to_owned(), Some(format!("bdvr split {id}"))),
+            Hold::Working => (
+                "в работе, а сданной работы нет".to_owned(),
+                Some(format!("bd update {id} --status open (если над ней никто не работает)")),
+            ),
+            Hold::Human => (hold(held), Some(format!("сделайте сами и bd close {id}"))),
+            Hold::Container => ("внутри всё закрыто, а сама открыта".to_owned(), Some(format!("bd close {id}"))),
+            _ => (hold(held), Some(format!("bd update {id} --status open"))),
+        },
+    };
+    let mut why = why;
+    // Сделанную человеком добавлять в запуск незачем.
+    if s.outside && s.why != StuckWhy::Held(Hold::Human) {
+        let add = match target {
+            Target::Group(_) if !again.is_empty() => Some(format!("bdvr run {} {id}", again.join(" "))),
+            Target::Group(name) => Some(format!("bdvr group add {name} {id}")),
+            // `--parent` запер бы очередь: задача оказалась бы внутри того, что ждёт её саму.
+            Target::Epic(epic) if s.awaited => {
+                Some(format!("сделайте отдельно, не перенося в {epic} ({epic} ждёт эту задачу): bdvr run {id}"))
+            }
+            Target::Epic(epic) => Some(format!("bd update {id} --parent {epic}")),
+            Target::Project => None,
+        };
+        if s.why != StuckWhy::Outside {
+            why.push_str(", не входит в запуск");
+        }
+        moves = match (moves, add) {
+            (Some(first), Some(add)) => Some(format!("{first}, затем {add}")),
+            (first, add) => first.or(add),
+        };
+    }
+    let mut waiting = s.waiting.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if s.waiting.len() > SHOWN {
+        waiting.push_str(&format!(" и ещё {}", s.waiting.len() - SHOWN));
+    }
+    let moves = moves.map(|m| format!(". Двинуть: {m}")).unwrap_or_default();
+    format!("{id} застряла: {why}; ждут: {waiting}{moves}")
+}
+
 pub fn run_held(id: &str, why: &Hold) -> String {
     format!("{id} не начнётся: {}", hold(why))
 }
@@ -1279,6 +1333,70 @@ pub fn back(p: &Parked) -> Option<String> {
         (Why::Question { .. }, _) => Some(format!("bdvr answer {id} \"…\"")),
         (Why::Dialog | Why::Silent, Some(session)) => Some(format!("claude attach {session}")),
         _ => Some(format!("bdvr retry {id}")),
+    }
+}
+
+/// Что с очередью проекта; порядок — в каком их перечислять.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Waits,
+    Stands,
+    Runs,
+    Unreadable,
+}
+
+/// Строка `bdvr status --all` об одном проекте.
+#[derive(Debug, Serialize)]
+pub struct Project {
+    pub name: String,
+    /// `None` — доска не знает, где проект.
+    pub path: Option<PathBuf>,
+    pub state: Standing,
+    /// Почему стоит.
+    pub why: Option<String>,
+    pub working: usize,
+    pub done: usize,
+    /// Задачи, что ждут человека.
+    pub waiting: Vec<String>,
+    pub command: Option<String>,
+    /// Почему доска не читается.
+    pub error: Option<String>,
+}
+
+impl Project {
+    pub fn unreadable(name: String, error: String) -> Self {
+        let (path, why, command, error) = (None, None, None, Some(error));
+        Self { name, path, state: Standing::Unreadable, why, working: 0, done: 0, waiting: Vec::new(), command, error }
+    }
+}
+
+pub fn project(p: &Project) -> String {
+    let name = &p.name;
+    let state = match p.state {
+        Standing::Waits => format!("ждёт вас (задач: {})", p.waiting.len()),
+        Standing::Stands => format!("стоит: {}", p.why.as_deref().unwrap_or(NOBODY)),
+        Standing::Runs => "идёт".into(),
+        Standing::Unreadable => {
+            return line(&format!("{name} — доска не читается: {}", p.error.as_deref().unwrap_or_default()));
+        }
+    };
+    // Режется только причина: числа нужны по каждому проекту.
+    let mut out = line(&format!("{name} — {state}"));
+    out.push_str(&format!(" · в работе {}, сделано {}", p.working, p.done));
+    if let Some(command) = &p.command {
+        out.push_str(&format!("\n  дальше: {command}"));
+    }
+    out
+}
+
+/// Та же команда для проекта в другой папке.
+pub fn at_project(command: &str, path: &Path) -> String {
+    let at = format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
+    match command.strip_prefix("bdvr ") {
+        Some(rest) => format!("bdvr -C {at} {rest}"),
+        // Команду из двух (`bd reopen … && bdvr resume`) флагом не перенаправить.
+        None => format!("cd {at} && {command}"),
     }
 }
 
@@ -2178,6 +2296,57 @@ pub fn tidy_every(n: u32) -> String {
         0 => "сама уборка больше не запускается".into(),
         1 => "уборка будет запускаться после каждой влитой спецификации".into(),
         n => format!("уборка будет запускаться после каждых {n} влитых спецификаций"),
+    }
+}
+
+/// Что будет запущено: называется до запуска.
+pub fn arch_cost() -> String {
+    format!(
+        "проверка архитектуры: одна сессия {}, только читает; потолок — ${} по прайсу API",
+        crate::arch::MODEL,
+        crate::arch::BUDGET
+    )
+}
+
+pub const ARCH_NONE: &str = "проверка архитектуры ничего не предложила";
+pub const ARCH_HOW: &str = "Взять пункт в спецификацию: bdvr arch --take <номер>. Пока не взят, в beads он не записан";
+pub const ARCH_DUE: &str =
+    "пора проверить архитектуру: bdvr arch (платная сессия; цена без запуска: bdvr arch --dry-run)";
+
+/// Пункт проверки, как его читает человек.
+pub fn arch_item(number: usize, item: &Item) -> String {
+    format!(
+        "{number}. {}\n   мешает: {}\n   где: {}\n   станет лучше: {}",
+        item.title,
+        item.hurts,
+        item.places.join(", "),
+        item.gain
+    )
+}
+
+/// Описание эпика из пункта проверки.
+pub fn arch_epic(item: &Item) -> String {
+    let places: Vec<String> = item.places.iter().map(|p| format!("- `{p}`")).collect();
+    format!(
+        "Пункт проверки архитектуры. Браться ли за него, решает человек: пока эпик отложен.\n\n\
+         ## Что мешает\n\n{}\n\n## Где в коде\n\n{}\n\n## Что станет лучше\n\n{}\n",
+        item.hurts,
+        places.join("\n"),
+        item.gain
+    )
+}
+
+/// Ответ на `bdvr arch --take`.
+pub fn arch_taken(id: &str) -> String {
+    format!("заведён отложенный эпик {id}. Дальше: bd undefer {id}, затем /bdvr-tickets {id} разложит его на задачи")
+}
+
+/// Ответ на `bdvr arch --every`.
+pub fn arch_every(n: u32) -> String {
+    match n {
+        0 => "проверку архитектуры очередь больше не предлагает".into(),
+        1 => "очередь будет предлагать проверку архитектуры после каждой влитой спецификации".into(),
+        n => format!("очередь будет предлагать проверку архитектуры после каждых {n} влитых спецификаций"),
     }
 }
 

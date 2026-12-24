@@ -16,12 +16,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, plain, put_off, repair_note,
+    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, needs, plain, put_off, repair_note,
     sealed_note, secured, show_queue, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::accept::Prints;
+use bdvr::arch;
 use bdvr::board::{Board, Delay, Demand, Flaky, Sum, Total};
 use bdvr::brief;
 use bdvr::claude::{self, Agent, Claude, Question, Reply};
@@ -40,7 +41,7 @@ use bdvr::handoff;
 use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::machine::Strain;
-use bdvr::model::{HUMAN_LABEL, Issue};
+use bdvr::model::{HUMAN_LABEL, Issue, Status};
 use bdvr::pace::Limits;
 use bdvr::places;
 use bdvr::proc;
@@ -405,20 +406,7 @@ pub(crate) fn wait(board: &Board, timeout: Option<u32>) -> Result<ExitCode> {
         };
         seen = true;
         let demands: Vec<Demand> = board.demands()?.into_iter().map(|(_, d)| d).collect();
-        let told: HashSet<&str> = demands
-            .iter()
-            .filter_map(|d| match d {
-                Demand::Retry { issue } | Demand::Check { issue } | Demand::Drop { issue } => Some(issue.as_str()),
-                Demand::Answer { issue, .. } => Some(issue.as_str()),
-                Demand::Pause | Demand::Resume { .. } | Demand::Stop => None,
-            })
-            .collect();
-        let led = board.running();
-        let mut needs = queue.needs(led, &told);
-        // Эти поручения очередь вот-вот прочтёт и пойдёт дальше или забудется.
-        if led && demands.iter().any(|d| matches!(d, Demand::Resume { .. } | Demand::Stop)) {
-            (needs.stands, needs.tasks) = (false, Vec::new());
-        }
+        let needs = needs(&queue, board.running(), &demands);
         let last = board.events(None, 1)?.pop().map(|e| e.text);
         let late = deadline.is_some_and(|d| Instant::now() >= d);
         let now = (needs.stands || !needs.tasks.is_empty())
@@ -1178,6 +1166,7 @@ impl Real {
                     self.close_epic(&spec.id)?;
                 }
                 let tidied = ending.spec.is_some() && tidy::due(&self.board)?;
+                let arch = ending.spec.is_some() && arch::due(&self.board)?;
                 if ending.work.base.is_none() {
                     self.say(None, &format!("готовое — в ветке {}", ending.work.into));
                 }
@@ -1201,6 +1190,10 @@ impl Real {
                     if let Err(e) = run {
                         self.say(None, &format!("уборка не вышла: {e:#}"));
                     }
+                }
+                // Только строка: проверка платная, запускает её человек.
+                if arch {
+                    self.say(None, words::ARCH_DUE);
                 }
                 return Ok(End::Done);
             }
@@ -2098,13 +2091,24 @@ pub(crate) fn start(
     let drift = skill_check(&world)?;
     // Сданную прежней очередью работу новая возьмёт, хоть задача и в работе.
     let former = world.former(Timestamp::now())?;
+    let handed: HashSet<&str> = forest
+        .issues()
+        .filter(|x| x.status == Status::InProgress)
+        .map(|x| x.id.as_str())
+        .filter(|id| former.get(*id).is_some_and(|(s, _)| world.pulse(s).is_some_and(|p| p.ready)))
+        .collect();
+    let stuck = forest.stuck(&target, &|id| handed.contains(id));
     for (id, why) in &held {
-        let handed = matches!(why, Hold::Working)
-            && former.get(id).is_some_and(|(s, _)| world.pulse(s).is_some_and(|p| p.ready));
-        if !handed {
+        // Что назовут строки о застрявших, здесь не повторяется.
+        let told = stuck
+            .iter()
+            .any(|s| s.id == *id || matches!(why, Hold::Waits(_) | Hold::ParentWaits(..)) && s.waiting.contains(id));
+        if !told && !(matches!(why, Hold::Working) && handed.contains(id.as_str())) {
             said.push(words::run_held(id, why));
         }
     }
+    let again: &[String] = if dry_run { &issues } else { &[] };
+    said.extend(stuck.iter().map(|s| words::run_stuck(s, &target, again)));
     if how.session.tests_later && !how.tests_later(&target) {
         said.push(words::TESTS_NOW.to_owned());
     }

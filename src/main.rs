@@ -182,6 +182,9 @@ enum Command {
         /// Все сессии проекта и задачи «в работе» без сессии; очередь для этого не нужна
         #[arg(long)]
         sessions: bool,
+        /// Все проекты с очередью, первыми — те, что ждут вас; читаются только доски bdvr
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
     },
     /// Показать события очереди или одной задачи
     Log { issue: Option<String> },
@@ -257,6 +260,20 @@ enum Command {
         /// Убирать самой после каждых N влитых спецификаций; 0 — выключить (так и по умолчанию)
         #[arg(long, value_name = "N", conflicts_with = "dry_run")]
         every: Option<u32>,
+    },
+    /// Проверить архитектуру: до пяти пунктов о границах частей, взятый пункт становится эпиком
+    ///
+    /// Одна платная сессия только читает код, потолок — $3. В beads без --take ничего не пишется.
+    Arch {
+        /// Только назвать модель и потолок цены: без сессии
+        #[arg(long)]
+        dry_run: bool,
+        /// Предлагать проверку после каждых N влитых спецификаций; 0 — выключить (так и по умолчанию)
+        #[arg(long, value_name = "N", conflicts_with = "dry_run")]
+        every: Option<u32>,
+        /// Завести отложенный эпик из пункта с этим номером
+        #[arg(long, value_name = "НОМЕР", conflicts_with_all = ["dry_run", "every"])]
+        take: Option<usize>,
     },
     /// Убрать из develop одну влитую задачу: один коммит, остальные задачи остаются
     ///
@@ -572,8 +589,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Answer { issue, text } => queue::answer(&root, &project, &issue, text)?,
         Command::Retry { issue, checks } => queue::retry(&root, &project, &issue, checks)?,
         Command::Wait { timeout } => return queue::wait(&Board::open(&root, &project)?, timeout),
-        Command::Status { json, sessions: true } => commands::sessions(&root, &home, &project, json)?,
-        Command::Status { json, sessions: false } => commands::status(&root, &home, project, json)?,
+        Command::Status { json, all: true, .. } => commands::status_all(&root, json)?,
+        Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &project, json)?,
+        Command::Status { json, .. } => commands::status(&root, &home, project, json)?,
         Command::Log { issue } => commands::log(&root, &project, issue)?,
         Command::Flaky { clear } => commands::flaky(&root, &project, clear)?,
         Command::Spend { issue, json } => commands::spend(&root, &home, project, issue, json)?,
@@ -588,6 +606,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Tidy { every: Some(n), .. } => commands::tidy_every(&root, &project, n)?,
         Command::Tidy { dry_run: true, .. } => commands::tidy_dry_run(&project)?,
         Command::Tidy { .. } => commands::tidy(&root, &home, project)?,
+        Command::Arch { every: Some(n), .. } => commands::arch_every(&root, &project, n)?,
+        Command::Arch { take: Some(n), .. } => commands::arch_take(&root, &project, n)?,
+        Command::Arch { dry_run: true, .. } => println!("{}", words::arch_cost()),
+        Command::Arch { .. } => commands::arch(&root, &home, project)?,
         Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), yes)?,
         Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, &base),
         Command::Drop { issue } => commands::drop_one(&root, &project, &issue)?,

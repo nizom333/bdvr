@@ -16,7 +16,7 @@ const RUSSIAN: &str = "йцукенгшщзхъфывапролджэячсми�
 const LATIN: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<`~";
 
 /// Та же физическая клавиша в латинской раскладке. Точка — это `/` русской раскладки.
-fn latin(c: char) -> char {
+pub(crate) fn latin(c: char) -> char {
     if c == '.' {
         return '/';
     }

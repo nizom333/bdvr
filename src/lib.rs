@@ -46,6 +46,7 @@ pub mod migrate;
 pub mod model;
 pub mod pace;
 pub mod page;
+pub mod pane;
 pub mod places;
 pub mod prefs;
 pub mod price;

@@ -611,7 +611,12 @@ impl Claude {
 
     /// Открывает сессию в этом терминале.
     pub fn attach(&self, session: &str) -> std::process::Command {
-        self.of(session).cmd(vec!["attach".into(), session.to_owned()]).command()
+        self.attached(session).command()
+    }
+
+    /// Та же команда для своего окошка (`pane`).
+    pub fn attached(&self, session: &str) -> Cmd {
+        self.of(session).cmd(vec!["attach".into(), session.to_owned()])
     }
 
     fn cmd(&self, args: Vec<String>) -> Cmd {

@@ -455,14 +455,16 @@ pub const TABLE: &[Entry] = &[
         section: Section::Tasks,
         kind: Kind::Int { min: 1, max: u32::MAX },
         default: Value::Int(store::DAYS),
-        only_stronger: false,
+        // Меньшее число стёрло бы старые копии, а файл проекта приходит из репозитория.
+        only_stronger: true,
     },
     Entry {
         key: store::KEEP_MONTHS,
         section: Section::Tasks,
         kind: Kind::Int { min: 1, max: u32::MAX },
         default: Value::Int(store::MONTHS),
-        only_stronger: false,
+        // Меньшее число стёрло бы старые копии, а файл проекта приходит из репозитория.
+        only_stronger: true,
     },
     Entry {
         key: "models.simple",

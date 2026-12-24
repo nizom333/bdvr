@@ -1885,11 +1885,20 @@ fn unquoted(text: &str) -> String {
 }
 
 fn starts_value(before: &str) -> bool {
-    let text = before.trim_end();
-    // Перед строкой могут стоять ещё тег, якорь или `?`.
-    let last = text.rsplit(|c: char| c.is_whitespace() || "[{,".contains(c)).next().unwrap_or_default();
-    let marked = before.ends_with(char::is_whitespace) && (last.starts_with(['!', '&']) || last == "?");
-    text.is_empty() || text.ends_with(['[', '{', ',', ':']) || marked
+    let mut text = before.trim_end();
+    // Перед строкой могут стоять тег, якорь или `?`, но только если они сами в начале значения:
+    // в `a & 'b` это знаки обычного текста.
+    let mut apart = before.ends_with(char::is_whitespace);
+    while apart {
+        let last = text.rsplit(|c: char| c.is_whitespace() || "[{,".contains(c)).next().unwrap_or_default();
+        if !last.starts_with(['!', '&']) && last != "?" {
+            break;
+        }
+        let rest = &text[..text.len() - last.len()];
+        text = rest.trim_end();
+        apart = !text.is_empty();
+    }
+    text.is_empty() || text.ends_with(['[', '{', ',', ':'])
 }
 
 /// Где после оболочки `words[from]` стоит то, что она запустит: номер слова и команда ли это после

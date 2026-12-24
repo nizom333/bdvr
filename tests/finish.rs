@@ -1867,8 +1867,10 @@ fn flow_lists_in_frontmatter_hide_no_script() {
         assert_eq!(edited(&[(file, &body)], &[("tools/a.sh", "x\n")]), runs_commands(&["tools/a.sh"]), "{head}");
     }
     // Кавычка посреди значения без кавычек строки не открывает: скобки за ней настоящие.
-    let open = "---\nhooks:\n  Stop: [a's, [b's],\n    c]\n---\n";
-    assert_eq!(unread(&[(file, open)]), [words::commands_unread(file)]);
+    for stop in ["[a's, [b's]", "[a & ', [b']", "[a ? ', [b']", "[a !x ', [b']"] {
+        let open = format!("---\nhooks:\n  Stop: {stop},\n    c]\n---\n");
+        assert_eq!(unread(&[(file, &open)]), [words::commands_unread(file)], "{stop}");
+    }
     let closed = "---\ntools: [don't, stop]\nhooks:\n  Stop:\n    - hooks:\n        - command: tools/a.sh\n---\n";
     assert_eq!(unread(&[(file, closed)]), Vec::<String>::new());
     let plain = "---\ntools: [Read, Grep]\nhooks:\n  Stop:\n    - hooks:\n        - command: tools/a.sh\n---\n";

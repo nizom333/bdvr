@@ -1,5 +1,6 @@
 //! Доска: очередь пишет, экран читает, каждый через своё подключение.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -12,7 +13,7 @@ use bdvr::finish::{Flaw, Proof};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
 use bdvr::rate::{self, Level};
-use bdvr::study::{Cause, Part, Study, Turn};
+use bdvr::study::{Cause, Part, Purpose, Spent, Study, Turn};
 use bdvr::summary::{self, Reason};
 use bdvr::words;
 use jiff::Timestamp;
@@ -440,4 +441,44 @@ fn queue_is_outdated_when_its_program_was_replaced_while_it_runs() {
     assert!(board.outdated());
     drop(lock);
     assert!(!board.outdated(), "очередь не идёт");
+}
+
+#[test]
+fn since_splits_merged_tasks_by_their_first_run_and_counts_returns() {
+    let dir = TempDir::new().unwrap();
+    let b = open(&dir);
+    // Задача запущена в `from`, влита в `to`; `back` токенов из `tokens` пошло на возвраты.
+    let done = |issue: &str, from: &str, to: &str, tokens: u64, back: u64, returned: bool| {
+        let session = format!("s-{issue}");
+        b.started(&session, issue, t(from)).unwrap();
+        let mut purposes = BTreeMap::new();
+        purposes.insert(Purpose::Edit, Spent { tokens: tokens - back, ..Spent::default() });
+        purposes.insert(Purpose::Returns, Spent { tokens: back, ..Spent::default() });
+        let study = Study { all: Part { requests: 1, micros: 0, tokens }, purposes, ..Study::default() };
+        let total = Total { spend: Spend { read: tokens, ..Spend::default() }, study, ..Total::default() };
+        b.measured(&session, &total, Some(t(to))).unwrap();
+        if returned {
+            b.tell(t(to), Some(issue), &format!("{}проверка не прошла", words::RETURNED)).unwrap();
+        }
+        b.tell(t(to), Some(issue), &format!("{} за 1 мин", words::DONE)).unwrap();
+    };
+    done("a-1", "2026-12-10T10:00:00Z", "2026-12-10T11:00:00Z", 100_000, 0, false);
+    done("a-2", "2026-12-20T10:00:00Z", "2026-12-20T12:00:00Z", 300_000, 150_000, true);
+    // Начата в день границы: входит в «с».
+    done("a-3", "2026-12-24T00:00:00Z", "2026-12-24T10:00:00Z", 200_000, 0, false);
+    done("a-4", "2026-12-24T12:00:00Z", "2026-12-24T13:00:00Z", 500_000, 0, false);
+
+    let (before, after) = summary::around(&b, t("2026-12-24T00:00:00Z")).unwrap();
+    assert_eq!((before.tasks, before.first_try), (2, 1));
+    assert_eq!(before.tokens, Some(200_000), "медиана двух: между 100 и 300 тыс.");
+    assert_eq!(before.secs, Some(5_400), "медиана 1 ч и 2 ч");
+    assert_eq!((before.returned, before.studied), (150_000, 400_000));
+    assert_eq!((after.tasks, after.first_try), (2, 2));
+    assert_eq!(after.tokens, Some(350_000));
+    assert_eq!(after.secs, Some(19_800), "медиана 10 ч и 1 ч");
+    assert_eq!((after.returned, after.studied), (0, 700_000));
+
+    let (none, all) = summary::around(&b, t("2026-12-01T00:00:00Z")).unwrap();
+    assert_eq!((none.tasks, none.tokens, none.secs), (0, None, None), "пустая сторона — без медианы");
+    assert_eq!(all.tasks, 4);
 }

@@ -197,6 +197,9 @@ enum Command {
     /// Показать, чего стоила каждая задача, и сводку по сложности, а с ID — на что ушли запросы её сессий
     Spend {
         issue: Option<String>,
+        /// Сравнить задачи, начатые до этого дня и с него (включительно, по часам этого Mac): ГГГГ-ММ-ДД
+        #[arg(long, value_name = "ГГГГ-ММ-ДД")]
+        since: Option<String>,
         /// Все итоги целиком: для скриптов и агентов
         #[arg(long)]
         json: bool,
@@ -594,7 +597,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Status { json, .. } => commands::status(&root, &home, project, json)?,
         Command::Log { issue } => commands::log(&root, &project, issue)?,
         Command::Flaky { clear } => commands::flaky(&root, &project, clear)?,
-        Command::Spend { issue, json } => commands::spend(&root, &home, project, issue, json)?,
+        Command::Spend { issue, since, json } => return commands::spend(&root, &home, project, issue, since, json),
         Command::Digest { since, json } => commands::digest(&root, &project, since, json)?,
         Command::Report { issue } => {
             // Сессия зовёт её из рабочей копии задачи, а доска — у основной папки.

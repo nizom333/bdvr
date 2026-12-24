@@ -280,6 +280,23 @@ fn screen_needs_a_terminal() {
 }
 
 #[test]
+fn spend_since_names_a_date_and_refuses_a_bad_one_with_code_2() {
+    let s = Stand::new("spend_since");
+    for bad in ["вчера", "2026-02-30"] {
+        let out = s.run(&["spend", "--since", bad]);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).contains("например 2026-12-24"), "{}", text(&out));
+    }
+    let out = s.run(&["spend", "shop-1", "--since", "2026-12-24"]);
+    assert_eq!(out.status.code(), Some(1), "сравнивает всю доску: {}", text(&out));
+    let out = s.run(&["spend", "--since", "2026-12-24"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let out = text(&out);
+    assert!(out.contains("до 2026-12-24") && out.contains("с 2026-12-24"), "{out}");
+    assert!(out.contains("выводы делать рано"), "задач нет — так и сказано: {out}");
+}
+
+#[test]
 fn a_digest_without_a_queue_says_so() {
     let s = Stand::new("digest");
     let out = s.run(&["digest"]);

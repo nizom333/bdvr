@@ -2968,7 +2968,8 @@ fn hooks_and_signing_programs_from_the_config_are_not_run() {
     work.settle("t-1").unwrap();
     assert!(at.join("b.txt").exists() && !trace.exists(), "слияние");
     // Журнал ветки читают, убирая работу; с этой настройкой git проверяет в нём подписи.
-    fs::write(&gpg, format!("#!/bin/sh\necho gpg >> '{}'\nprintf '\n[GNUPG:] SIG_CREATED x\n' >&2\necho -----BEGIN PGP SIGNATURE-----\n", trace.display())).unwrap();
+    // Ввод дочитывается: выйди программа раньше, чем git допишет, — и он счёл бы подпись неудачной.
+    fs::write(&gpg, format!("#!/bin/sh\ncat > /dev/null\necho gpg >> '{}'\nprintf '\n[GNUPG:] SIG_CREATED x\n' >&2\necho -----BEGIN PGP SIGNATURE-----\n", trace.display())).unwrap();
     git(&at, &["commit", "-q", "--allow-empty", "-S", "-m", "подписано"]);
     git(&main, &["config", "gpg.program", &gpg.display().to_string()]);
     git(&main, &["config", "log.showSignature", "true"]);

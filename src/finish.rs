@@ -358,7 +358,7 @@ impl Finish {
         if self.send
             && let Err(e) = self.deliver(work, out)
         {
-            out.say(&words::not_sent(&work.into, "сервер", &format!("{e:#}")));
+            out.say(&words::unsent(&work.into, &format!("{e:#}")));
         }
         Ok(())
     }
@@ -795,7 +795,7 @@ pub(crate) fn same_git(
 }
 
 /// То же для личного файла настроек.
-pub(crate) fn same_person(person: &Personal, agreed: &dyn Fn(&str) -> bool, out: &dyn Outside) -> Result<(), Flaw> {
+pub(crate) fn same_person(person: &Personal, agreed: &dyn Fn(&str) -> bool, out: &dyn Outside) -> Result<Stamp, Flaw> {
     let now = Stamp::of(&person.path)?;
     for loaded in &person.loaded {
         if !person.sealed.same(loaded) && !agreed(&loaded.mark()) {
@@ -813,7 +813,7 @@ pub(crate) fn same_person(person: &Personal, agreed: &dyn Fn(&str) -> bool, out:
     if now != person.sealed {
         out.reseal_person(&now);
     }
-    Ok(())
+    Ok(now)
 }
 
 /// Чем настройки `now` отличаются от согласованных; `ranges` — что влила сама очередь.

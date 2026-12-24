@@ -308,19 +308,20 @@ fn settings_outside_the_commit_and_a_missing_base_are_named() {
     };
     write(p, "CLAUDE.md", "Тесты: make test\n");
     write(p, ".bdv/final", "make test\n");
-    assert!(!kinds(&setup::check(p)).contains(&Kind::NoBase), "вне git веток нет");
+    assert!(setup::main_branch(p, "develop").is_none(), "вне git веток нет");
     git(&["init", "-q"]);
     git(&["add", "CLAUDE.md"]);
     git(&["commit", "-q", "-m", "начало"]);
     let r = setup::check(p);
     let loose = r.findings.iter().find(|f| f.kind == Kind::Loose).unwrap();
     assert!(loose.what.contains(".bdv/final") && !loose.what.contains("CLAUDE.md"), "{}", loose.what);
-    assert!(kinds(&r).contains(&Kind::NoBase));
+    assert_eq!(setup::main_branch(p, "develop").unwrap().kind, Kind::NoBase);
     git(&["add", ".bdv/final"]);
     git(&["commit", "-q", "-m", "прогон"]);
     git(&["branch", setup::BASE]);
+    assert!(setup::main_branch(p, "develop").is_none() && setup::main_branch(p, "другая").is_some());
     let r = kinds(&setup::check(p));
-    assert!(!r.contains(&Kind::Loose) && !r.contains(&Kind::NoBase), "{r:?}");
+    assert!(!r.contains(&Kind::Loose), "{r:?}");
 }
 
 #[test]

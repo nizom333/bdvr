@@ -3091,7 +3091,8 @@ fn ready_work_goes_to_the_server_and_extra_branches_leave_it() {
     let there = server(&s, "server");
     s.file("project/.bdv/config.json", r#"{"git":{"push":"all"}}"#);
     s.file("looked", "");
-    s.file("tasks.json", EPIC);
+    let more = r#",{"id":"shop-7","status":"open","title":"Отчёт","parent":"shop-5"}]"#;
+    s.file("tasks.json", &EPIC.replace(']', more));
     let dry = text(&s.run(&["run", "--epic", "shop-5", "--dry-run"]));
     let line = "на сервер уходят develop и ветка спецификации";
     assert!(dry.contains(line) && heads(&there).len() == 1, "{dry}");
@@ -3119,12 +3120,21 @@ fn ready_work_goes_to_the_server_and_extra_branches_leave_it() {
     assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-6.txt"));
     assert!(!here.contains_key("shop-5-integration"), "{here:?}");
 
+    // Команда, что говорит с сервером, — тоже настройка git: по чужой ничего не уходит.
+    s.git(&["config", "core.sshCommand", "evil"]);
+    let out = s.run(&["revert", "shop-7"]);
+    assert!(out.status.success() && text(&out).contains("не отправлена на сервер"), "{}", text(&out));
+    assert!(text(&out).contains("core.sshcommand"), "{}", text(&out));
+    assert_eq!(heads(&there)["develop"], here["develop"]);
+
     // Откат уходит туда же: иначе на сервере осталась бы убранная задача.
+    s.git(&["config", "--unset", "core.sshCommand"]);
     let out = s.run(&["revert", "shop-6"]);
     assert!(out.status.success(), "{}", text(&out));
     let here = heads(&s.root.join("project"));
     assert_eq!(heads(&there)["develop"], here["develop"], "{}", text(&out));
-    assert!(!s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-6.txt"));
+    let left = s.git(&["ls-tree", "--name-only", "develop"]);
+    assert!(!left.contains("shop-6.txt") && !left.contains("shop-7.txt"), "{left}");
 }
 
 /// Сервер принял работу одним коммитом вместе с правкой человека и сам удалил ветку: по коду это конфликт.

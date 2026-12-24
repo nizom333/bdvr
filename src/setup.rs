@@ -269,16 +269,6 @@ pub fn check(project: &Path) -> Report {
             "git add этих файлов и коммит в общую ветку",
         ));
     }
-    if git(project, &["rev-parse", "--verify", "-q", "HEAD"])
-        && !git(project, &["rev-parse", "--verify", "-q", &format!("refs/heads/{BASE}")])
-    {
-        r.findings.push(found(
-            Kind::NoBase,
-            1.0,
-            format!("нет ветки {BASE}: готовая спецификация останется в своей ветке, влить её придётся вам"),
-            "git branch develop; другая основная ветка — bdvr run --base <ветка>",
-        ));
-    }
     let litter = litter(project);
     if !litter.is_empty() {
         r.findings.push(found(
@@ -420,6 +410,19 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
             "напишите правило обычным предложением и скажите, когда оно действует и почему",
         ));
     }
+}
+
+/// Есть ли основная ветка: её имя — из настроек, а не из файлов проекта, поэтому вне `check`.
+pub fn main_branch(project: &Path, base: &str) -> Option<Finding> {
+    let there = |name: &str| git(project, &["rev-parse", "--verify", "-q", name]);
+    (there("HEAD") && !there(&format!("refs/heads/{base}"))).then(|| {
+        found(
+            Kind::NoBase,
+            1.0,
+            format!("нет ветки {base}: готовую спецификацию очереди влить некуда"),
+            "bdvr flow git-flow создаст develop; работаете в одной ветке — bdvr flow trunk",
+        )
+    })
 }
 
 /// Чего не хватает на компьютере, чтобы очередь работала.

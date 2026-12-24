@@ -87,15 +87,15 @@ fn a_branch_on_the_server_is_only_continued() {
     let work = s.work();
     let remote = Remote::of(&work).unwrap().unwrap();
     let first = s.commit(&s.shop(), "b.txt", "1\n");
-    assert_eq!(remote.push(&first, "rel").unwrap(), Sent::Done(None));
+    assert_eq!(remote.push(&first, "rel"), Sent::Done(None));
     assert_eq!(s.there("rel"), Some(first.clone()));
     assert_eq!(remote.known("rel").unwrap(), Some(first));
     let second = s.commit(&s.shop(), "b.txt", "2\n");
-    assert_eq!(remote.push(&second, "rel").unwrap(), Sent::Done(None));
+    assert_eq!(remote.push(&second, "rel"), Sent::Done(None));
 
     let theirs = s.others("rel", "c.txt");
     let third = s.commit(&s.shop(), "b.txt", "3\n");
-    assert_eq!(remote.push(&third, "rel").unwrap(), Sent::Behind);
+    assert_eq!(remote.push(&third, "rel"), Sent::Behind);
     assert_eq!(s.there("rel"), Some(theirs), "чужой коммит на месте");
 }
 
@@ -119,7 +119,7 @@ fn a_branch_with_new_commits_is_not_deleted() {
     let work = s.work();
     let remote = Remote::of(&work).unwrap().unwrap();
     let ours = s.commit(&s.shop(), "b.txt", "1\n");
-    remote.push(&ours, "rel").unwrap();
+    remote.push(&ours, "rel");
     let theirs = s.others("rel", "c.txt");
     assert_eq!(remote.drop("rel").unwrap(), Sent::Behind);
     assert_eq!(s.there("rel"), Some(theirs));
@@ -130,7 +130,7 @@ fn a_branch_with_new_commits_is_not_deleted() {
     assert_eq!(remote.drop("rel").unwrap(), Sent::Done(None), "о ветке не знают — удалять нечего");
 
     // Её уже удалил сервер, приняв pull request.
-    remote.push(&ours, "rel").unwrap();
+    remote.push(&ours, "rel");
     git(&s.at("server"), &["branch", "-D", "rel"]);
     assert_eq!(remote.drop("rel").unwrap(), Sent::Done(None));
     assert_eq!(remote.known("rel").unwrap(), None);
@@ -213,10 +213,10 @@ fn a_tag_goes_to_the_server_once() {
     let work = s.work();
     let remote = Remote::of(&work).unwrap().unwrap();
     git(&s.shop(), &["tag", "-a", "-m", "v1.0.0", "v1.0.0"]);
-    assert_eq!(remote.push_tag("v1.0.0").unwrap(), Sent::Done(None));
+    assert_eq!(remote.push_tag("v1.0.0"), Sent::Done(None));
     assert_eq!(git(&s.at("server"), &["tag"]), "v1.0.0");
     git(&s.shop(), &["tag", "-d", "v1.0.0"]);
     s.commit(&s.shop(), "b.txt", "1\n");
     git(&s.shop(), &["tag", "-a", "-m", "v1.0.0", "v1.0.0"]);
-    assert!(matches!(remote.push_tag("v1.0.0").unwrap(), Sent::Refused(_)), "чужой выпуск не переписать");
+    assert!(matches!(remote.push_tag("v1.0.0"), Sent::Refused(_)), "чужой выпуск не переписать");
 }

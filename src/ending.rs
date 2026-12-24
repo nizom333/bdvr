@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accept::{self, Check, Prints};
 use crate::board::Flaky;
-use crate::config::{self, Personal};
+use crate::config::{self, Personal, Stamp};
 use crate::environ;
 use crate::finish::{self, Accepted, Accepting, CHECK, CHECK_TAIL, Flaw, Outside, Proof};
 use crate::flow::{Flow, Land, Push};
@@ -83,6 +83,14 @@ pub struct Handed {
     range: Range,
     /// Адрес pull request, если очередь его открыла.
     request: Option<String>,
+    /// Вершина общей ветки на сервере, о которой сказано уже после показа: на неё согласие и есть.
+    there: Option<String>,
+}
+
+/// Настройки, с которыми согласился человек, какие они сейчас.
+struct Agreed {
+    git: Option<Prints>,
+    person: Option<Stamp>,
 }
 
 /// Спецификация или группа, все задачи которой влиты.
@@ -227,8 +235,10 @@ impl Ending {
             Err(flaw) => return stopped(flaw),
         };
         // Дальше — с только что согласованным: иначе эти фильтры молчали бы в прогоне и слиянии.
-        let work = Work { agreed: now.map(Arc::new), ..self.work.clone() };
-        let this = Self { work, ..self.clone() };
+        let work = Work { agreed: now.git.map(Arc::new), ..self.work.clone() };
+        let person = self.person.as_ref().zip(now.person);
+        let person = person.map(|(p, sealed)| Personal { path: p.path.clone(), sealed, loaded: Vec::new() });
+        let this = Self { work, person, ..self.clone() };
         let whole = this.whole(out)?;
         if whole != Whole::Passed {
             return Ok(whole);
@@ -237,7 +247,8 @@ impl Ending {
             out.say(&words::left_there(&self.work.into, "сервере", &format!("{e:#}")));
         }
         if let (Some(from), Some(to)) = (&self.work.base, &self.also) {
-            if let Err(why) = this.carry(from, to, out)? {
+            // На чём бы ни споткнулся перенос, исправление уже в ветке выпусков: сказать надо и об этом.
+            if let Err(why) = this.carry(from, to, out).unwrap_or_else(|e| Err(format!("{e:#}"))) {
                 return Ok(Whole::Half { from: from.clone(), to: to.clone(), why });
             }
             out.say(&words::urgent_landed(from, to));
@@ -279,7 +290,8 @@ impl Ending {
         let name = format!("{from}-{to}");
         let logs = self.logs.join(rules::task_branch(&name));
         let flow = Flow { land: Land::Auto, ..self.flow.clone() };
-        let plain = Self { name, stop: self.stop.clone(), ..Self::bare(work, flow, self.minutes, logs) };
+        let (stop, person) = (self.stop.clone(), self.person.clone());
+        let plain = Self { name, stop, person, ..Self::bare(work, flow, self.minutes, logs) };
         // Прогон, брошенный прерванным переносом, ещё идёт в папке, которую lay сейчас уберёт.
         proc::end_orphan(&plain.log(), &plain.script().display().to_string())?;
         if let Some(whole) = plain.gather(out)? {
@@ -364,6 +376,12 @@ impl Ending {
             let grows = branch == into && self.work.holds(&here, tip)?;
             ensure!(!self.is_bare() || grows, words::parted(branch, server));
             let from = format!("{server}/{branch}");
+            // Человек согласился влить то, что видел, а это пришло после показа.
+            let handed = self.past().handed.filter(|_| branch == into && self.flow.land == Land::Ask && self.seen());
+            if let Some(handed) = handed.filter(|handed| handed.there.as_ref() != Some(tip)) {
+                let handed = Handed { there: Some(tip.clone()), ..handed };
+                return Ok(Some(Whole::Own { what: words::own_more(into, &from), handed }));
+            }
             match self.work.take(tip, &from, &sure) {
                 Ok(Ok(Some(range))) => out.say(&words::brought(into, &from, &range)),
                 Ok(Ok(None)) => {}
@@ -437,7 +455,8 @@ impl Ending {
             return Ok(None);
         }
         let own = |what: String, at: &str, request: Option<String>| {
-            let handed = Handed { merged: self.merged.clone(), range: (tips.into.clone(), at.to_owned()), request };
+            let range = (tips.into.clone(), at.to_owned());
+            let handed = Handed { merged: self.merged.clone(), range, request, there: None };
             Ok(Some(Whole::Own { what, handed }))
         };
         if self.flow.land == Land::Ask {
@@ -465,7 +484,7 @@ impl Ending {
         if let Err(flaw) = moved {
             return halted(flaw, into).map(Some);
         }
-        let offered = match remote.push(&tips.task, into)? {
+        let offered = match remote.push(&tips.task, into) {
             Sent::Done(link) => link,
             Sent::Behind => return own(words::not_requested(into, words::NEW_THERE), &tips.task, None),
             Sent::Refused(why) => return own(words::not_requested(into, &why), &tips.task, None),
@@ -903,16 +922,14 @@ impl Ending {
         })
     }
 
-    fn untouched(&self, out: &dyn Outside) -> Result<Option<Prints>, Flaw> {
+    fn untouched(&self, out: &dyn Outside) -> Result<Agreed, Flaw> {
         let past = self.past();
         let agreed = |mark: &str| [&past.git, &past.person].iter().any(|a| a.as_deref() == Some(mark));
         let git = self.work.agreed.as_ref();
         let git = git.map(|sealed| finish::same_git(&self.work.project, Some(&self.work), sealed, &agreed, out));
         let git = git.transpose()?;
-        if let Some(person) = &self.person {
-            finish::same_person(person, &agreed, out)?;
-        }
-        Ok(git)
+        let person = self.person.as_ref().map(|person| finish::same_person(person, &agreed, out)).transpose()?;
+        Ok(Agreed { git, person })
     }
 
     /// Что прежние круги говорили о файлах этих замечаний, круг за кругом.
@@ -949,7 +966,7 @@ impl Ending {
             }
         }
         let seen = RefCell::new(None);
-        let sure = || self.untouched(out).map(|now| *seen.borrow_mut() = now);
+        let sure = || self.untouched(out).map(|now| *seen.borrow_mut() = now.git);
         match self.work.land(base, tips, &sure) {
             Ok(true) if tips.into != tips.task => {
                 let range = (tips.into.clone(), tips.task.clone());

@@ -9,16 +9,20 @@ use bdvr::accept::Prints;
 use bdvr::board::{Board, Flaky};
 use bdvr::config::{self, Stamp};
 use bdvr::ending::Ending;
-use bdvr::finish::{self, Outside, Proof};
+use bdvr::finish::{self, Flaw, Outside, Proof};
 use bdvr::flow::{Flow, Push, Template};
 use bdvr::release::{self, Released};
 use bdvr::review::{Blind, Finding, Look, Seen};
 use bdvr::settings::{self, Checks, Session};
 use bdvr::work::{self, Range, Work};
-use bdvr::{digest, dock, setup, words};
+use bdvr::{digest, dock, words};
 use jiff::Timestamp;
 
 use crate::app::{GIT, plain};
+
+/// Запись доски: какие изменения в хуках и настройках git назвал прошлый `release`. Согласие — на них и ни на какие
+/// другие.
+const SHOWN: &str = "release git";
 
 /// `bdvr flow`: показать порядок веток или записать готовый в файл проекта.
 pub(crate) fn flow(home: &Path, project: &Path, name: Option<&str>, push: bool, main: Option<String>) -> Result<()> {
@@ -30,7 +34,7 @@ pub(crate) fn flow(home: &Path, project: &Path, name: Option<&str>, push: bool, 
     let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None, build: vec![] };
     let Some(name) = name else {
         let flow = read();
-        println!("{}", words::flow(&flow, flow.base.as_deref().unwrap_or(setup::BASE)));
+        println!("{}", words::flow(&flow, work.has(flow.main())?));
         return Ok(());
     };
     let template = Template::find(name).with_context(|| words::no_flow(name))?;
@@ -78,7 +82,7 @@ pub(crate) fn release(
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     let flow = Flow::of(&files);
     let to = flow.release.clone().context(words::NO_RELEASES)?;
-    let from = flow.base.clone().unwrap_or_else(|| setup::BASE.to_owned());
+    let from = flow.main().to_owned();
     let board = Board::open(root, project)?;
     let build = Session::of(&files).build;
     let work = Work { project: project.to_owned(), into: from.clone(), base: Some(to.clone()), agreed: None, build };
@@ -94,10 +98,13 @@ pub(crate) fn release(
     };
     // Проверка выполнит код проекта, а отправка пойдёт по адресу из настроек git: сверить их надо раньше.
     let now = work::git_prints(project)?;
+    let shown = board.note::<String>(SHOWN)?.filter(|_| agree);
     if let Some(sealed) = board.note::<Prints>(GIT)?
-        && !agree
-        && let Err(flaw) = finish::compare_git(None, &sealed, &now, &|_| false, &[])
+        && let Err(flaw) = finish::compare_git(None, &sealed, &now, &|mark| shown.as_deref() == Some(mark), &[])
     {
+        if let Flaw::GitChanged { mark, .. } = &flaw {
+            board.put(SHOWN, mark)?;
+        }
         println!("{}", plain(&words::release_git(&words::flaw(&flaw), version)));
         return Ok(ExitCode::FAILURE);
     }

@@ -4102,6 +4102,25 @@ fn ready_work_waits_for_the_person_who_wants_to_look() {
     assert_eq!((p.runs(), p.shown.borrow().len()), (2, 1));
 }
 
+/// Согласие было о том, что показали: пришедшее потом с сервера вливалось бы никем не виденным.
+#[test]
+fn commits_that_came_after_the_look_are_shown_before_they_land() {
+    let p = Project::online();
+    git(&p.main(), &["push", "-q", "origin", "rel"]);
+    let ending = p.flowing(Land::Ask, Push::All);
+    p.handed(&ending);
+    for file in ["c.txt", "d.txt"] {
+        p.others("rel", file, "не показано\n");
+        let what = p.handed(&ending);
+        assert!(what.contains("git diff rel...origin/rel") && what.contains("bdvr resume"), "{what}");
+        assert_eq!(p.here("develop"), p.here("main"), "ничего не влито");
+    }
+    assert_eq!(p.runs(), 1, "до согласия новое и не проверяется");
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{:?}", p.said);
+    assert_eq!(git(&p.main(), &["ls-tree", "--name-only", "develop"]).matches(".txt").count(), 4);
+    assert_eq!((p.runs(), p.shown.borrow().len()), (2, 1), "прогон заново, ревью — нет");
+}
+
 #[test]
 fn new_work_of_the_queue_is_shown_to_the_person_again() {
     let p = Project::online();
@@ -4227,6 +4246,44 @@ fn an_urgent_fix_that_does_not_merge_into_develop_is_not_forgotten() {
     p.commit(&p.main(), &[("b.txt", "и то и другое\n")]);
     assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "человек слил сам");
     assert_eq!(git(&p.main(), &["show", "develop:b.txt"]), "и то и другое");
+}
+
+/// Исправление уже выпущено: молча назвать только причину значило бы скрыть это.
+#[test]
+fn whatever_stops_the_second_landing_the_first_one_is_named() {
+    let p = Project::online();
+    p.others("develop", "c.txt", "чужое\n");
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("d.txt", "своё\n")]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    let mut ending = Ending { also: Some("develop".into()), ..p.flowing(Land::Auto, Push::Base) };
+    ending.work.base = Some("main".into());
+    let Whole::Half { from, why, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+    assert!(from == "main" && why.contains("разошлись"), "{why}");
+    assert_eq!(p.there("main"), Some(p.here("main")));
+}
+
+#[test]
+fn a_personal_file_changed_after_the_first_landing_stops_the_second_one() {
+    let p = Project::online();
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("c.txt", "ещё не выпущено\n")]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    let path = personal(&p, Some("{}"));
+    let person = p.person.borrow().clone();
+    let mut ending = Ending { also: Some("develop".into()), person, ..p.flowing(Land::Auto, Push::None) };
+    ending.work.base = Some("main".into());
+
+    // На первую правку согласились в этом же запуске: перенос сверяет уже с ней.
+    fs::write(&path, r#"{"review":{"rounds":2}}"#).unwrap();
+    let Whole::Git { mark, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+    ending.settled(mark).unwrap();
+    let act = move || fs::write(&path, r#"{"review":{"enabled":false}}"#).unwrap();
+    *p.when.borrow_mut() = Some(("вливаю main в develop", Box::new(act)));
+    let before = p.here("develop");
+    let Whole::Half { why, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+    assert!(why.contains("review.enabled") && why.contains("review.rounds: 2 → не задано"), "{why}");
+    assert_eq!(p.here("develop"), before);
 }
 
 impl Project {

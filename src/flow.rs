@@ -73,6 +73,11 @@ impl Flow {
         }
     }
 
+    /// Основная ветка: сюда вливается готовая работа.
+    pub fn main(&self) -> &str {
+        self.base.as_deref().unwrap_or(setup::BASE)
+    }
+
     /// Говорит ли очередь с сервером.
     pub fn online(&self) -> bool {
         self.push != Push::None || self.land == Land::Pr
@@ -121,7 +126,7 @@ impl Template {
     /// Который из них сейчас действует; отправку на сервер выбирают отдельно, и порядка она не меняет. `None` — ни
     /// один: например, работа идёт в `develop`, а откуда выпускать, не выбрано.
     pub fn now(flow: &Flow) -> Option<&'static Self> {
-        let develop = flow.base.as_deref().is_none_or(|base| base == setup::BASE);
+        let develop = flow.main() == setup::BASE;
         TEMPLATES
             .iter()
             .find(|t| t.land == flow.land && t.releases == flow.release.is_some() && (t.releases || !develop))

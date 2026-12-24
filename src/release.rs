@@ -108,7 +108,7 @@ fn send(plain: &Ending, to: &str, commit: &str, tag: &str, out: &dyn Outside) ->
         out.say(&words::behind(to));
     }
     let Some(remote) = Remote::of(&plain.work)? else { return Ok(()) };
-    out.say(&match remote.push_tag(tag).unwrap_or_else(|e| Sent::Refused(format!("{e:#}"))) {
+    out.say(&match remote.push_tag(tag) {
         Sent::Done(_) => words::tag_sent(tag, &remote.name),
         Sent::Behind => words::tag_not_sent(tag, &remote.name, "там уже есть другой"),
         Sent::Refused(why) => words::tag_not_sent(tag, &remote.name, &why),

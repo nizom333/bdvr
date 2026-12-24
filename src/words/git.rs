@@ -26,6 +26,11 @@ pub fn not_sent(branch: &str, server: &str, why: &str) -> String {
     )
 }
 
+/// До сервера дело не дошло: назвать его и команду отправки здесь нечем.
+pub fn unsent(branch: &str, why: &str) -> String {
+    format!("ветка {branch} не отправлена на сервер: {why}. Уйдёт со следующей готовой работой")
+}
+
 /// Общую ветку продолжил кто-то ещё; посреди работы чужое не вливается.
 pub fn strangers(branch: &str) -> String {
     format!("на сервере в ветке {branch} есть коммиты, которых здесь нет: заберу их, когда задачи кончатся")
@@ -69,13 +74,25 @@ pub const NEW_THERE: &str = "в ней есть коммиты, которых �
 
 /// Готовое ждёт человека, который захотел посмотреть его сам (`git.land` = `ask`).
 pub fn own_first(base: &str, branch: &str, online: bool) -> String {
-    let there =
-        if online { " Отправленные в эту ветку на сервер — тоже." } else { "" };
+    let there = if online {
+        " Можно и через сервер: о пришедшем оттуда сначала скажу."
+    } else {
+        ""
+    };
     format!(
         "всё проверено, осталось влить в {base}. Сначала посмотрите сами: так выбрано в git.land\n\
          Все изменения: git diff {base}...{branch}\n\
          Поправить: git switch {branch} и закоммитить — ваши коммиты проверит полный прогон, без ревью.{there}\n\
          Влить — bdvr resume"
+    )
+}
+
+/// После показа в общую ветку на сервере добавили ещё: согласие было не об этом.
+pub fn own_more(branch: &str, from: &str) -> String {
+    format!(
+        "в {from} появились коммиты, которых вы здесь ещё не видели\n\
+         Посмотреть: git diff {branch}...{from}\n\
+         Проверить и влить вместе с ними — bdvr resume"
     )
 }
 
@@ -245,13 +262,18 @@ pub fn branches(flow: &Flow, into: &str, base: Option<&str>, also: Option<&str>)
     format!("ветки: задачи — в {into}, {}{then}; {}", lands(flow.land, base), sends(flow, base, also))
 }
 
-/// Ответ `bdvr flow`: что действует и что ещё бывает.
-pub fn flow(flow: &Flow, base: &str) -> String {
+/// Ответ `bdvr flow`: что действует и что ещё бывает. `there` — есть ли основная ветка: без неё вливать некуда.
+pub fn flow(flow: &Flow, there: bool) -> String {
+    let base = flow.main();
     let release = match &flow.release {
         Some(release) => format!("Версии выпускает bdvr release: {base} — в {release}, с тегом."),
         None => "Ветки выпусков нет.".to_owned(),
     };
-    let mut text = format!("Сейчас: {}; {}. {release}\n", lands(flow.land, base), sends(flow, base, None));
+    let mut text = if there {
+        format!("Сейчас: {}; {}. {release}\n", lands(flow.land, base), sends(flow, base, None))
+    } else {
+        format!("Сейчас: ветки {base} нет, и готовое остаётся в ветке спецификации.\n")
+    };
     let now = Template::now(flow).map(|t| t.name);
     for template in &TEMPLATES {
         let mark = if now == Some(template.name) { "●" } else { " " };

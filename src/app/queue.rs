@@ -1627,7 +1627,6 @@ impl Real {
         rated.get(issue).copied().with_context(|| format!("оценка сложности: о {issue} ничего не сказано"))
     }
 
-    /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
     /// Общая ветка начинается со свежей основной: чужое с сервера лучше узнать сейчас, чем конфликтом в конце.
     fn freshen(&mut self) {
         let Some(work) = self.work.clone().filter(|_| self.flow.online()) else { return };
@@ -1643,6 +1642,7 @@ impl Real {
         }
     }
 
+    /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
     pub(crate) fn start(&mut self, is: &Issue, level: Option<Level>, why: Option<&str>) -> Result<String> {
         // С доски: `resume` мог поменять настройки у идущей очереди.
         if let Some(how) = self.board.note::<How>(how::KEY)? {
@@ -2277,9 +2277,9 @@ impl World for Real {
 
 /// Куда ещё нужно готовое. Срочное исправление вливается прямо в ветку выпусков, а нужно оно и там, где идёт вся работа.
 fn also(work: &Work, flow: &Flow) -> Result<Option<String>> {
-    let usual = flow.base.clone().unwrap_or_else(|| setup::BASE.to_owned());
-    let urgent = work.base.is_some() && work.base == flow.release && work.base.as_ref() != Some(&usual);
-    Ok(if urgent && work.has(&usual)? { Some(usual) } else { None })
+    let usual = flow.main();
+    let urgent = work.base.is_some() && work.base == flow.release && work.base.as_deref() != Some(usual);
+    Ok(if urgent && work.has(usual)? { Some(usual.to_owned()) } else { None })
 }
 
 fn branches(work: &Work, flow: &Flow) -> Result<String> {

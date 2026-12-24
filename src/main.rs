@@ -27,7 +27,6 @@ use bdvr::bench::{self};
 use bdvr::board::Board;
 use bdvr::forest::{Forest, Target};
 use bdvr::settings::{self};
-use bdvr::setup;
 use bdvr::words::{self};
 use bdvr::work::{self};
 use clap::error::ErrorKind;
@@ -302,14 +301,14 @@ enum Command {
         #[arg(long, value_name = "НОМЕР", conflicts_with_all = ["dry_run", "every"])]
         take: Option<usize>,
     },
-    /// Убрать из develop одну влитую задачу: один коммит, остальные задачи остаются
+    /// Убрать из основной ветки одну влитую задачу: один коммит, остальные задачи остаются
     ///
     /// Перед этим на результате проходит .bdvr/check. Задача открывается снова с меткой ready-for-human.
     Revert {
         issue: String,
-        /// Из какой ветки убрать
-        #[arg(long, value_name = "ВЕТКА", default_value = setup::BASE)]
-        base: String,
+        /// Из какой ветки убрать; без него — из основной: queue.base, а не задана — develop
+        #[arg(long, value_name = "ВЕТКА")]
+        base: Option<String>,
     },
     /// Убрать задачу из очереди или вернуть убранную
     Drop { issue: String },
@@ -642,7 +641,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Arch { dry_run: true, .. } => println!("{}", words::arch_cost()),
         Command::Arch { .. } => commands::arch(&root, &home, project)?,
         Command::Clean { yes } => commands::clean(&root, &home, &work::main_folder(&project), yes)?,
-        Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, &base),
+        Command::Revert { issue, base } => return commands::undo(&root, &home, &project, &issue, base.as_deref()),
         Command::Drop { issue } => commands::drop_one(&root, &project, &issue)?,
         Command::Group { json, op } => commands::group_cmd(&project, json, op)?,
         Command::Split { issue, dry_run } => commands::split(&root, &home, &project, &issue, dry_run)?,

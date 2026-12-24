@@ -532,7 +532,7 @@ pub(crate) fn hand_in(root: &Path, project: &Path, issue: &str) -> Result<ExitCo
 
 /// `bdvr revert`: сначала ветка, потом доска и `bd`. Очередь может идти: ветку сдвигают, только
 /// если её вершина прежняя.
-pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: &str) -> Result<ExitCode> {
+pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: Option<&str>) -> Result<ExitCode> {
     let forest = Forest::new(bd::list(project)?);
     let id = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?;
     let title = forest.get(id).map(|is| is.title.clone()).unwrap_or_default();
@@ -544,9 +544,11 @@ pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: 
         None => work::git_prints(project)?,
     };
     let files = config::layers(home, project).0;
-    let build = settings::Session::of(&files).build;
-    let agreed = Some(Arc::new(agreed));
-    let work = Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed, build };
+    let (build, flow) = (settings::Session::of(&files).build, Flow::of(&files));
+    let base = base.unwrap_or(flow.main());
+    let agreed = Arc::new(agreed);
+    let work =
+        Work { project: project.to_owned(), into: base.to_owned(), base: None, agreed: Some(agreed.clone()), build };
     let mut spans: Vec<Span> = board.note(&revert::note(id))?.unwrap_or_default();
     let minutes = checks_of(home, project).task_minutes;
     let revert = Revert { work: &work, branch: base, issue: id, title: &title, logs: board.checks(id), minutes };
@@ -564,9 +566,12 @@ pub(crate) fn undo(root: &Path, home: &Path, project: &Path, issue: &str, base: 
     };
     let said = words::reverted(base, &commit);
     println!("{id}: {said}");
-    if Flow::of(&files).push != Push::None {
-        // Сверка с тем, что было до проверки, уже прошла: откат делал её перед самым слиянием.
-        if !remote::deliver(&work, &commit, base, &|text| println!("{}", plain(text)))? {
+    if flow.push != Push::None {
+        // Адрес сервера и команда, что с ним говорит, — тоже настройки git: по несогласованным ничего не уходит.
+        let same = finish::compare_git(None, &agreed, &work::git_prints(project)?, &|_| false, &[]);
+        if let Err(flaw) = same {
+            println!("{}", plain(&words::unsent(base, &words::flaw(&flaw))));
+        } else if !remote::deliver(&work, &commit, base, &|text| println!("{}", plain(text)))? {
             println!("{}", words::behind(base));
         }
     }
@@ -957,6 +962,7 @@ pub(crate) fn show_setup(report: &setup::Report) {
 /// Одна сессия изучает проект и правит его инструкции. Ей хватает чтения и правки файлов:
 /// команд она не запускает, поэтому потолок цены и разрешение на правки — весь её доступ.
 pub(crate) fn apply_setup(
+    home: &Path,
     project: &Path,
     account: &Path,
     main_account: bool,
@@ -989,7 +995,7 @@ pub(crate) fn apply_setup(
     setup::runnable(project);
     setup::prime(project).context("короткая справка beads не записана")?;
     println!();
-    let after = setup_report(project, account);
+    let after = setup_report(home, project, account);
     show_setup(&after);
     println!(
         "\nправки не закоммичены: посмотрите git status и git diff и закоммитьте: сессии задач видят только коммит"
@@ -998,8 +1004,9 @@ pub(crate) fn apply_setup(
 }
 
 /// Проверка проекта и компьютера одним отчётом.
-pub(crate) fn setup_report(project: &Path, account: &Path) -> setup::Report {
+pub(crate) fn setup_report(home: &Path, project: &Path, account: &Path) -> setup::Report {
     let mut report = setup::check(project);
+    report.findings.extend(setup::main_branch(project, Flow::of(&config::layers(home, project).0).main()));
     report.findings.extend(setup::environment());
     report.findings.extend(setup::flow_skills(project, account));
     report.findings.sort_by_key(|f| f.level);
@@ -1714,13 +1721,13 @@ pub(crate) fn setup(
         shared.for_each(|f| println!("{}\n  {}", f.what, f.how));
         return Ok(ExitCode::SUCCESS);
     }
-    let report = setup_report(&project, &account);
+    let report = setup_report(home, &project, &account);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else if prompt {
         println!("{}", setup::prompt(&report, budget));
     } else if apply {
-        return apply_setup(&project, &account, other.is_none(), &report, &model, budget);
+        return apply_setup(home, &project, &account, other.is_none(), &report, &model, budget);
     } else {
         show_setup(&report);
         println!("{}", words::withheld(&environ::withheld(&environ::added(&project)), &environ::file(&project)));

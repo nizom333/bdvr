@@ -77,11 +77,11 @@ impl<'a> Remote<'a> {
     }
 
     /// Продолжает ветку на сервере до этого коммита. Переписать её не может: чужие коммиты остаются.
-    pub fn push(&self, commit: &str, branch: &str) -> Result<Sent> {
+    pub fn push(&self, commit: &str, branch: &str) -> Sent {
         self.send(&format!("{commit}:refs/heads/{branch}"), None)
     }
 
-    pub fn push_tag(&self, tag: &str) -> Result<Sent> {
+    pub fn push_tag(&self, tag: &str) -> Sent {
         self.send(&format!("refs/tags/{tag}"), None)
     }
 
@@ -93,7 +93,7 @@ impl<'a> Remote<'a> {
             return Ok(Sent::Done(None));
         }
         let lease = format!("--force-with-lease=refs/heads/{branch}:{known}");
-        self.send(&format!(":refs/heads/{branch}"), Some(&lease))
+        Ok(self.send(&format!(":refs/heads/{branch}"), Some(&lease)))
     }
 
     /// Где ветка на сервере была в последний раз; `None` — о ней здесь не знают.
@@ -167,20 +167,23 @@ impl<'a> Remote<'a> {
         Ok(ours.map(|(tip, name)| (name["refs/heads/".len()..].to_owned(), tip.to_owned())).collect())
     }
 
-    fn send(&self, spec: &str, lease: Option<&str>) -> Result<Sent> {
+    fn send(&self, spec: &str, lease: Option<&str>) -> Sent {
         let mut args = vec!["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no"];
         args.extend(lease);
         args.extend(["--", &self.name, spec]);
-        let done = self.work.far(&args)?;
+        let done = match self.work.far(&args) {
+            Ok(done) => done,
+            Err(e) => return Sent::Refused(format!("{e:#}")),
+        };
         if done.code == Some(0) {
-            return Ok(Sent::Done(done.err.lines().filter(|l| l.starts_with("remote:")).find_map(link)));
+            return Sent::Done(done.err.lines().filter(|l| l.starts_with("remote:")).find_map(link));
         }
         let behind = ["(fetch first)", "(non-fast-forward)", "(stale info)"];
         let refused = done.out.lines().find(|l| l.starts_with('!'));
-        Ok(match refused {
+        match refused {
             Some(line) if behind.iter().any(|mark| line.contains(mark)) => Sent::Behind,
             _ => Sent::Refused(why(&done)),
-        })
+        }
     }
 }
 
@@ -194,7 +197,7 @@ pub fn deliver(work: &Work, commit: &str, branch: &str, say: &dyn Fn(&str)) -> R
     if remote.known(branch)?.as_deref() == Some(commit) {
         return Ok(true);
     }
-    match remote.push(commit, branch).unwrap_or_else(|e| Sent::Refused(format!("{e:#}"))) {
+    match remote.push(commit, branch) {
         Sent::Done(_) => say(&words::sent(branch, &remote.name)),
         Sent::Behind => return Ok(false),
         Sent::Refused(why) => say(&words::not_sent(branch, &remote.name, &why)),

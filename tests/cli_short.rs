@@ -1368,7 +1368,8 @@ fn flow_writes_a_ready_order_of_branches_into_the_project() {
         text(&out)
     };
     let all = ok(&["flow"]);
-    assert!(all.starts_with("Сейчас: готовое очередь вливает в develop сразу; на сервер ничего не уходит"), "{all}");
+    assert!(all.starts_with("Сейчас: ветки develop нет, и готовое остаётся в ветке спецификации"), "{all}");
+    assert!(text(&s.run(&["setup"])).contains("bdvr flow git-flow создаст develop"));
     assert!(["git-flow", "review", "pr", "trunk"].iter().all(|name| all.contains(name)), "{all}");
     assert!(!all.contains('●') && !file.exists(), "ещё ничего не выбрано, и показ ничего не пишет: {all}");
 
@@ -1378,6 +1379,7 @@ fn flow_writes_a_ready_order_of_branches_into_the_project() {
     let git = serde_json::json!({"land": "auto", "push": "none", "release": main});
     assert_eq!(read(), serde_json::json!({"queue": {"base": "develop"}, "git": git}));
     let all = ok(&["flow"]);
+    assert!(all.starts_with("Сейчас: готовое очередь вливает в develop сразу; на сервер ничего не уходит"), "{all}");
     assert!(all.contains("● git-flow") && all.contains(&format!("bdvr release: develop — в {main}, с тегом")), "{all}");
 
     ok(&["flow", "review", "--push"]);
@@ -1390,6 +1392,12 @@ fn flow_writes_a_ready_order_of_branches_into_the_project() {
     );
     let said = ok(&["flow", "trunk"]);
     assert!(!said.contains("git switch"), "{said}");
+    // Без develop этому порядку хорошо: ни проверка проекта, ни откат её не ищут.
+    s.git(&["branch", "-D", "develop"]);
+    let ready = text(&s.run(&["setup"]));
+    assert!(!ready.contains("нет ветки"), "{ready}");
+    let undone = text(&s.run(&["revert", "shop-1"]));
+    assert!(undone.contains("неизвестно, где начинается"), "{undone}");
     assert_eq!(read(), serde_json::json!({"queue": {"base": main}, "git": {"land": "auto", "push": "none"}}));
     assert!(ok(&["flow"]).contains("● trunk"));
 
@@ -1468,7 +1476,13 @@ fn release_stops_at_git_settings_the_person_did_not_agree_to() {
     let out = s.run(&["release", "0.2.0"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(text(&out).contains("bdvr release 0.2.0 --agree"), "{}", text(&out));
+
+    // Соглашаются с тем, что показали: подменённое потом спросят снова.
+    s.git(&["config", "core.sshCommand", "worse"]);
+    let out = s.run(&["release", "0.2.0", "--agree"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert_eq!(s.git(&["tag"]).trim(), "v0.1.0");
+    assert_eq!(s.run(&["release", "0.2.0"]).status.code(), Some(1), "без согласия показанное не принимается");
     assert!(s.run(&["release", "0.2.0", "--agree"]).status.success());
     assert!(s.git(&["tag"]).contains("v0.2.0"));
 }

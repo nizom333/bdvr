@@ -191,6 +191,7 @@ fn read_board(
     let today = now.to_zoned_datetime(TimeZone::system()).start_of_day()?.timestamp();
     let (queue, running, outdated) = (board.queue()?, board.running(), board.outdated());
     let how = board.note(how::KEY)?;
+    let raised = board.raised()?;
     let delays = if running { board.delays()? } else { Vec::new() };
     let (stood, beat) = (board.stood()?, board.seen()?);
     let (files, skipped) = config::layers(&claude.home, &claude.project);
@@ -215,6 +216,7 @@ fn read_board(
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);
+    s.raised = raised;
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled, s.marks) = (reports, settled, marks);
     (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);

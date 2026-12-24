@@ -1753,6 +1753,25 @@ fn the_change_of_models_survives_stop_and_resume_and_happens_once() {
     assert!(e.queue().raised.contains_key("a"));
 }
 
+/// `bdvr stop` забывает очередь, а новая берёт подъёмы прежней.
+#[test]
+fn a_new_queue_remembers_the_raise_of_a_task_still_open() {
+    let same = [failed("нет скидки"), failed("нет скидки")];
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = failing(&mut e, &f, "haiku", &same);
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    let former = e.queue().raised.clone();
+
+    let next = |f: &Forest| {
+        let mut q = Queue::new(Target::Project, t(0));
+        q.inherit(former.clone(), f);
+        q
+    };
+    assert_eq!(next(&f).raised("a"), Some(Level::Medium));
+    assert_eq!(next(&pair("closed", "open")).raised("a"), None, "закрытая начнёт заново");
+    assert_eq!(next(&Forest::new(Vec::new())).raised("a"), None, "удалённая — тоже");
+}
+
 #[test]
 fn a_limit_is_waited_out_instead_of_waking_the_weaker_session() {
     let same = [failed("нет скидки"), failed("нет скидки")];

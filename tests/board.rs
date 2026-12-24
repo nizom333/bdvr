@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use bdvr::board::{self, Board, Delay, Demand, Flaky, Run, Sum, Total};
-use bdvr::engine::{Cost, Parked, Pause, Queue, Why};
+use bdvr::engine::{Cost, Parked, Pause, Queue, Raise, Why};
 use bdvr::finish::{Flaw, Proof};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
@@ -165,6 +165,25 @@ fn a_pause_that_ended_is_remembered_until_the_queue_is_forgotten() {
     assert!(past().len() == 1 && past()[0].0 == from && past()[0].1 >= from, "{:?}", past());
     board.clear().unwrap();
     assert!(past().is_empty());
+}
+
+#[test]
+fn the_raised_models_outlive_the_forgotten_queue() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let mut queue = Queue::new(Target::Project, t("2026-01-01T00:00:00Z"));
+    let raise = Raise { level: Level::Medium, from: "s1".into(), tried: vec![] };
+    queue.raised.insert("shop-1".into(), raise.clone());
+    board.save(&queue).unwrap();
+    board.clear().unwrap();
+    board.clear().unwrap();
+    assert_eq!(board.raised().unwrap().get("shop-1"), Some(&raise));
+    // Следующая очередь подъёма не унаследовала — после неё его и нет.
+    queue.raised.clear();
+    board.save(&queue).unwrap();
+    assert!(board.raised().unwrap().is_empty());
+    board.clear().unwrap();
+    assert!(board.raised().unwrap().is_empty());
 }
 
 #[test]

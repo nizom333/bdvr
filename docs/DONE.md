@@ -230,6 +230,7 @@
 - [x] Не справилась модель — один раз берёт модель сильнее (bdvr-am6, `src/engine.rs`, `src/rate.rs`, `src/driver.rs`, `src/app/queue.rs`): после последнего исправления или одинаковой ошибки подряд новая сессия на следующей модели, потом человек.
 - [x] Подъём на модель сильнее: ключ `queue.stronger`, слова в ленте, `status` и карточке, расход по моделям в `spend` (bdvr-onz.1, `src/settings.rs`, `src/engine.rs`, `src/app/`, `src/screen.rs`; тесты `engine`, `how`, `settings`, `screen`, `cli`).
   Проверено `tests/engine.rs` (решения, `stop` и `resume`, лимит), `tests/driver.rs`, `tests/journal.rs` и `tests/cli.rs` (`a_stronger_model_*`) настоящей программой; Claude в них поддельный.
+- [x] Замечания ревью о подъёме (bdvr-onz.2): подъём помнят и после `stop` (`src/board.rs`, `src/engine.rs`, `src/app/queue.rs`), а карточка и `run --dry-run` называют модель и усилие поднятой задачи (`src/screen.rs`, `src/rate.rs`). Проверено `tests/board.rs`, `engine`, `screen` и `tests/cli.rs` (`a_new_queue_after_stop_*`).
 
 ## 3. Шаги делает supervisor
 

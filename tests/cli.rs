@@ -415,6 +415,25 @@ fn status_says_that_the_stronger_model_took_over() {
 }
 
 #[test]
+fn a_new_queue_after_stop_does_not_raise_the_task_twice() {
+    let s = Stand::new("raised_stop");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:simple"]}]"#,
+    );
+    s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    s.run(&["run", "--group", "rel"]);
+    s.run(&["stop"]);
+    let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
+    assert!(dry.contains("shop-1: модель sonnet, усилие medium"), "{dry}");
+    let said = text(&s.run(&["run", "--group", "rel"]));
+    assert!(said.contains("та же ошибка второй раз подряд") && !said.contains("новая сессия"), "{said}");
+    assert!(text(&s.run(&["status"])).contains("haiku не справился, дальше sonnet"), "{said}");
+}
+
+#[test]
 fn answer_after_ready_is_a_return_for_the_new_session_too() {
     let s = Stand::new("fresh_answer");
     s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);

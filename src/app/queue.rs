@@ -1804,7 +1804,9 @@ impl Real {
             }
             return Ok(ExitCode::from(WAITS));
         };
-        let plan = self.picks.plan(self.asked(), Level::of(is));
+        let raised = self.board.raised()?;
+        let raised = |id: &str| raised.get(id).map(|r| r.level);
+        let plan = self.picks.planned(self.asked(), Level::of(is), raised(&is.id));
         let [model, effort, advisor] = [plan.model, plan.effort, plan.advisor].map(Option::flatten);
         let brief = light::own_skill(&self.prompt).map(|_| self.brief(&is.id, forest)).transpose();
         let brief = brief.unwrap_or_else(|e| {
@@ -1823,8 +1825,9 @@ impl Real {
         }
         println!("{}", words::passed(&environ::passed(&cmd.command())));
         for is in set.0.iter().filter(|r| !r.closed).filter_map(|r| forest.get(&r.id)) {
-            let unrated = !self.picks.rating && Level::of(is).is_none();
-            println!("{}", words::planned(&is.id, self.picks.plan(self.asked(), Level::of(is)), unrated));
+            let level = raised(&is.id).or(Level::of(is));
+            let unrated = !self.picks.rating && level.is_none();
+            println!("{}", words::planned(&is.id, self.picks.planned(self.asked(), level, raised(&is.id)), unrated));
         }
         Ok(ExitCode::SUCCESS)
     }
@@ -2527,6 +2530,7 @@ pub(crate) fn start(
         world.say(None, &words::oversized_list(&big));
     }
     let mut queue = Queue::new(target, Timestamp::now());
+    queue.inherit(world.board.raised()?, &forest);
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
     if detach {

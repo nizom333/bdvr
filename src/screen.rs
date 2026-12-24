@@ -26,7 +26,7 @@ use crate::board::{Delay, Event, Reason, Run};
 use crate::claude::{self, Agent};
 use crate::config;
 use crate::digest::Past;
-use crate::engine::{Parked, Pause, Queue, State, Why};
+use crate::engine::{Parked, Pause, Queue, Raise, State, Why};
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::group;
@@ -82,6 +82,8 @@ pub struct Shot {
     /// Начало сегодняшнего дня.
     pub today: Timestamp,
     pub queue: Option<Queue>,
+    /// Подъёмы забытой очереди: следующая их унаследует.
+    pub raised: BTreeMap<String, Raise>,
     /// С чем запущена очередь.
     pub how: Option<How>,
     /// С чем пошла бы очередь, запущенная сейчас без флагов.
@@ -2215,19 +2217,25 @@ fn question(shot: &Shot, id: &str) -> (String, String) {
 fn passport(shot: &Shot, is: &Issue) -> Vec<String> {
     let mut out = labels(is);
     // С чем работала сессия, точнее того, с чем задачу запустили бы сейчас.
-    let ran = shot.runs.iter().rfind(|r| r.issue == is.id && !r.side()).map(|r| r.total.model.as_str());
-    let ran = shot.journal(&is.id).map(Journal::model).filter(|m| !m.is_empty()).or(ran);
+    let raise = shot.queue.as_ref().map_or(&shot.raised, |q| &q.raised).get(&is.id);
+    // Прежняя сессия поднятой задачи — на модели, что уже не справилась: новую ею не называем.
+    let former = |session: &str| raise.is_some_and(|r| r.from == session);
+    let ran = shot.runs.iter().rfind(|r| r.issue == is.id && !r.side()).filter(|r| !former(&r.session));
+    let ran = ran.map(|r| r.total.model.as_str());
+    let journal = shot.known().session(&is.id).filter(|s| !former(s)).and_then(|s| shot.journals.get(s));
+    let ran = journal.map(Journal::model).filter(|m| !m.is_empty()).or(ran);
     if let Some(model) = ran.filter(|m| !m.is_empty() && shot.led(&is.id)) {
         out.push(format!("модель {}", short(model)));
     }
-    let level = Level::of(is);
+    let raised = raise.map(|r| r.level);
+    let level = raised.or(Level::of(is));
     // Без оценки сложности ни модель, ни усилие ещё не известны: говорить не о чем.
     if !is.closed() && is.issue_type != "epic" && level.is_some() {
         // Идущая очередь помнит, с чем её запустили; без неё — настройки.
         let how = shot.how.as_ref().filter(|_| shot.queue.is_some()).unwrap_or(&shot.settled);
         let asked =
             rate::Asked { model: how.model.as_deref(), effort: how.effort.as_deref(), advisor: how.advisor.as_deref() };
-        let plan = how.picks.plan(asked, level);
+        let plan = how.picks.planned(asked, level, raised);
         out.push(if out.iter().any(|said| said.starts_with("модель ")) {
             words::plan_effort(plan)
         } else {

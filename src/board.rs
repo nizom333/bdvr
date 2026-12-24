@@ -4,7 +4,7 @@
 //! знают, поэтому экран можно закрыть, а очередь — перезапустить. Задачи здесь не хранятся:
 //! они в beads.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use crate::engine::{Cost, Patience, Queue};
+use crate::engine::{Cost, Patience, Queue, Raise};
 use crate::finish::Proof;
 use crate::journal::{Journal, Spend};
 use crate::machine::Strain;
@@ -41,6 +41,8 @@ const QUEUE: &str = "queue";
 const DELAYS: &str = "delays";
 const STOOD: &str = "stood";
 const SEEN: &str = "seen";
+/// Подъёмы забытой очереди; см. [`Board::raised`].
+const RAISED: &str = "raised";
 /// Отпечаток файла программы, которая ведёт очередь.
 const PROGRAM: &str = "program";
 /// Папки проектов, чьи очереди писали на эту доску. Старое имя папки у `/w/app.rs` и `/w/app-rs`
@@ -637,8 +639,21 @@ impl Board {
         self.put(DELAYS, &delays)
     }
 
-    /// Забывает очередь и невыполненные поручения; история и нестабильные проверки остаются.
+    /// Подъёмы на модель сильнее: идущей очереди, а забытой — те, что были у неё в конце.
+    pub fn raised(&self) -> Result<BTreeMap<String, Raise>> {
+        match self.queue()? {
+            Some(queue) => Ok(queue.raised),
+            None => Ok(self.note(RAISED)?.unwrap_or_default()),
+        }
+    }
+
+    /// Забывает очередь и невыполненные поручения; история, нестабильные проверки и подъёмы
+    /// остаются.
     pub fn clear(&self) -> Result<()> {
+        // Из записанной очереди, а не из памяти: так подъём не теряет и `stop` стоящей очереди.
+        if let Some(queue) = self.queue()? {
+            self.put(RAISED, &queue.raised)?;
+        }
         let gone = [QUEUE, DELAYS, STOOD, SEEN, spans::PAUSES];
         self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4, ?5)", gone)?;
         self.db.execute("DELETE FROM demand", [])?;

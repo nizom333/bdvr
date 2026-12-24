@@ -275,6 +275,13 @@ impl Picks {
         (!model.is_some_and(|own| covers(advisor, own) || covers(own, advisor))).then_some(advisor)
     }
 
+    /// [`Picks::plan`] задачи, которую могли поднять: модель и усилие нового уровня, но названное
+    /// человеком при запуске важнее.
+    pub fn planned<'a>(&'a self, mut asked: Asked<'a>, own: Option<Level>, raised: Option<Level>) -> Plan<'a> {
+        asked.model = asked.model.or(raised.map(Level::model));
+        self.plan(asked, raised.or(own))
+    }
+
     /// Всё о сессии задачи уровня `level`; без уровня известно то, что при любой оценке одинаково.
     pub fn plan<'a>(&'a self, asked: Asked<'a>, level: Option<Level>) -> Plan<'a> {
         let at = |level| {

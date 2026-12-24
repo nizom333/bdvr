@@ -445,6 +445,13 @@ impl Queue {
         self.raised.get(issue).map(|r| r.level)
     }
 
+    /// Берёт подъёмы прежней очереди: второго не будет и после `stop`. Закрытую задачу, открытую
+    /// снова, начинают заново.
+    pub fn inherit(&mut self, raised: BTreeMap<String, Raise>, forest: &Forest) {
+        self.raised = raised;
+        self.raised.retain(|id, _| forest.get(id).is_some_and(|is| !is.closed()));
+    }
+
     fn job_mut(&mut self, issue: &str) -> Option<&mut Job> {
         self.jobs.iter_mut().find(|j| j.issue == issue)
     }

@@ -178,6 +178,34 @@ fn the_card_says_that_the_stronger_model_took_over() {
 }
 
 #[test]
+fn the_card_of_a_raised_task_names_the_model_and_effort_it_is_run_with() {
+    let task = json!([{"id": "a", "title": "Задача", "status": "in_progress", "labels": ["complexity:simple"],
+                       "created_at": t(0)}]);
+    let mut shot = Shot { forest: of(task), ..shot() };
+    shot.settled.picks.models = ["haiku", "sonnet", "opus"].map(String::from);
+    shot.settled.picks.effort = ["low", "medium", "high"].map(String::from);
+    let raise = Raise { level: Level::Medium, from: "sa".into(), tried: vec![] };
+    shot.queue.as_mut().unwrap().raised.insert("a".into(), raise.clone());
+    // Новая сессия ещё не началась: на доске и в задаче только прежняя.
+    let former = Total { model: "claude-haiku-5-5".into(), ..Total::default() };
+    shot.runs = vec![Run { session: "sa".into(), issue: "a".into(), started: t(1), ended: None, total: former }];
+    let card = |shot: &Shot| self::card(shot, "a");
+    let seen = card(&shot);
+    assert!(seen.contains("модель sonnet, усилие medium") && !seen.contains("модель haiku"), "{seen}");
+    // Новая идёт и уже названа.
+    shot.queue.as_mut().unwrap().jobs[0].session = Some("sb".into());
+    let now = Total { model: "claude-sonnet-5-6".into(), ..Total::default() };
+    shot.runs.push(Run { session: "sb".into(), issue: "a".into(), started: t(2), ended: None, total: now });
+    let seen = card(&shot);
+    assert!(seen.contains("модель sonnet") && seen.contains("усилие medium"), "{seen}");
+    // Очередь забыта, а подъём помнят.
+    shot.queue = None;
+    shot.raised.insert("a".into(), raise);
+    let seen = card(&shot);
+    assert!(seen.contains("модель sonnet, усилие medium"), "{seen}");
+}
+
+#[test]
 fn the_badge_says_whether_a_person_is_needed() {
     let mut shot = Shot { project: "магазин".into(), ..shot() };
     let top = |shot: &Shot| line(&seen_at(shot, &mut Ui::default(), 80, 24), 0).to_owned();

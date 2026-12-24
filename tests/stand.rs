@@ -103,6 +103,7 @@ fn stop_ends_the_server_of_the_stand_it_made_and_keeps_the_folder() {
     assert!(made.status.success(), "{}", said(&made));
     let _server = Server::start(&Path::new(dir).join(".beads"), Path::new(dir));
 
+    let mut asked = 0;
     for (answer, code) in [
         ((0, "Dolt server stopped."), 0),
         // Успел выйти сам: убирать уже нечего, и это не ошибка.
@@ -112,6 +113,8 @@ fn stop_ends_the_server_of_the_stand_it_made_and_keeps_the_folder() {
         let out = bench.stand(&["--stop", dir], answer);
         assert_eq!(out.status.code(), Some(code), "{answer:?}: {}", said(&out));
         assert_eq!(said(&out).contains(answer.1), code == 2, "причина отказа названа: {}", said(&out));
+        let stops = bench.calls().iter().filter(|c| c.contains("|dolt stop|")).count();
+        assert_eq!(std::mem::replace(&mut asked, stops) + 1, stops, "один `bd dolt stop` на вызов");
         assert_eq!(bench.calls().last().unwrap(), &format!("{dir}|dolt stop|"), "своя база, а не настоящая");
     }
     assert!(Path::new(dir).join("README.md").is_file(), "папку скрипт не удаляет");
@@ -217,4 +220,29 @@ fn a_failed_stand_keeps_a_folder_the_person_named() {
     let out = bench.run(&[stand.to_str().unwrap()], &[("CODE", "0"), ("INIT_FAILS", "Error: нет прав")]);
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     assert!(stand.is_dir(), "папку, названную человеком, удалили");
+}
+
+#[test]
+fn a_failed_stand_by_a_relative_path_is_removed_with_its_server() {
+    let bench = Bench::new();
+    let out = bench.run(&["stand"], &[("CODE", "0"), ("SERVER", "1"), ("CREATE_FAILS", "1000")]);
+    let pid = Pid(fs::read_to_string(bench.at("pids")).unwrap().trim().to_owned());
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    let stop = format!("{}|dolt stop|", bench.at("stand").display());
+    assert!(bench.calls().contains(&stop), "сервер не остановлен: {:?}", bench.calls());
+    assert!(!bench.at("stand").exists(), "папка осталась");
+    drop(pid);
+}
+
+#[test]
+fn a_second_run_in_a_working_stand_leaves_its_server_alone() {
+    let bench = Bench::new();
+    let stand = bench.at("stand");
+    let dir = stand.to_str().unwrap();
+    assert!(bench.stand(&[dir], (0, "")).status.success());
+    let _server = Server::start(&stand.join(".beads"), &stand);
+    let before = bench.calls();
+    let out = bench.stand(&[dir], (0, "Dolt server stopped."));
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert_eq!(bench.calls(), before, "`bd dolt stop` остановила бы сервер работающего стенда");
 }

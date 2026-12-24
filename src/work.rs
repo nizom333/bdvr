@@ -420,13 +420,13 @@ impl Work {
         Ok(watch)
     }
 
-    /// Всё, что лежит в коммите.
+    /// Файлы и ссылки коммита. Подмодуля здесь нет: это номер коммита, читать у него нечего.
     fn files(&self, tip: &str) -> Result<Vec<File>> {
         let list = self.git(&self.project, &["ls-tree", "-r", "-z", "--full-tree", tip])?;
         let file = |entry: &str| {
             let (head, path) = entry.split_once('\t')?;
             let mut head = head.split(' ');
-            let (mode, id) = (head.next()?, head.nth(1)?);
+            let (mode, "blob", id) = (head.next()?, head.next()?, head.next()?) else { return None };
             Some(File { mode: mode.to_owned(), id: id.to_owned(), path: path.to_owned() })
         };
         Ok(list.split('\0').filter_map(file).collect())
@@ -534,14 +534,14 @@ impl Work {
         Ok(all.into_iter().collect())
     }
 
-    /// Объявляет ли файл из папок Claude Code хуки — в общей ветке или в задаче. Ссылка на его месте
-    /// тоже считается: что за ней окажется, по изменениям не видно.
+    /// Объявляет ли файл из папок Claude Code хуки — в общей ветке или в задаче. Ссылка или подмодуль
+    /// на его месте тоже считаются: что за ними окажется, по изменениям не видно.
     fn hooked(&self, tips: &Tips, path: &str) -> Result<bool> {
         for tip in [&tips.into, &tips.task] {
             let entry = self.entry(tip, path)?;
             let mut head = entry.split_whitespace();
             match (head.next(), head.next(), head.next()) {
-                (Some("120000"), _, _) => return Ok(true),
+                (Some("120000" | "160000"), _, _) => return Ok(true),
                 (_, Some("blob"), Some(id)) if declares_hooks(&self.blob(id)?) => return Ok(true),
                 _ => {}
             }
@@ -1793,24 +1793,63 @@ fn frontmatter_commands(body: &str) -> (Vec<String>, Option<String>) {
         let more = lines[at + 1..].iter().take_while(|next| {
             next.trim().is_empty()
                 || indent(next) > column
-                || (value.is_empty() && indent(next) == column && next.trim_start().starts_with("- "))
+                || ((value.is_empty() || value.starts_with('#'))
+                    && indent(next) == column
+                    && next.trim_start().starts_with("- "))
         });
-        for part in [value].into_iter().chain(more.map(|next| next.trim())) {
+        let more: Vec<&str> = more.copied().collect();
+        for part in [value].into_iter().chain(more.iter().map(|next| next.trim())) {
             let part = part.strip_prefix("- ").unwrap_or(part).trim();
             odd |= part.starts_with(['&', '*']) || hides(part);
-            let part = match (part.chars().next(), part.len()) {
-                (Some('"'), 2..) if part.ends_with('"') => part[1..part.len() - 1].replace("\\\"", "\""),
-                (Some('\''), 2..) if part.ends_with('\'') => part[1..part.len() - 1].replace("''", "'"),
-                (Some('['), _) => part.replace(['[', ']', ','], " "),
-                (Some('|' | '>'), ..=2) => continue,
-                _ => part.to_owned(),
-            };
-            if !part.is_empty() {
-                commands.push(part);
-            }
         }
+        scalars(value, &more, &mut commands);
     }
     (commands, odd.then(|| lines.join("\n")))
+}
+
+/// Значения, что начинаются в `value` и идут дальше строками `more`. Каждый пункт списка — своё, а
+/// блок `|`, `>` и перенесённая строка — одна команда: иначе `cd` из первой строки не дойдёт до второй.
+fn scalars(value: &str, more: &[&str], all: &mut Vec<String>) {
+    let value = value.trim();
+    let item = |line: &str| line.trim() == "-" || line.trim_start().starts_with("- ");
+    if value.is_empty() || value.starts_with('#') {
+        let meant = |line: &&str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+        let Some(first) = more.iter().position(meant) else { return };
+        if !item(more[first]) {
+            return scalars(more[first], &more[first + 1..], all);
+        }
+        let column = |line: &str| line.len() - line.trim_start().len();
+        let mut start = first;
+        for end in first + 1..=more.len() {
+            if more.get(end).is_none_or(|line| column(line) == column(more[first]) && item(line)) {
+                scalars(&more[start].trim_start()[1..], &more[start + 1..end], all);
+                start = end;
+            }
+        }
+        return;
+    }
+    let block = value.starts_with(['|', '>']);
+    let mut text = String::new();
+    for line in (!block).then_some(value).into_iter().chain(more.iter().map(|line| line.trim())) {
+        if !text.is_empty() {
+            text.push(if value.starts_with('|') || line.is_empty() { '\n' } else { ' ' });
+        }
+        text.push_str(line);
+    }
+    let text = text.trim();
+    let quoted = |quote: char| !block && text.len() > 1 && text.starts_with(quote) && text.ends_with(quote);
+    let command = if quoted('"') {
+        text[1..text.len() - 1].replace("\\\"", "\"")
+    } else if quoted('\'') {
+        text[1..text.len() - 1].replace("''", "'")
+    } else if !block && text.starts_with('[') {
+        text.replace(['[', ']', ','], " ")
+    } else {
+        text.to_owned()
+    };
+    if !command.is_empty() {
+        all.push(command);
+    }
 }
 
 /// Значение YAML без строк в кавычках и комментария: скобки в них ничего не открывают.

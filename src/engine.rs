@@ -1552,7 +1552,8 @@ impl Engine {
             self.limits_asked = Some(next);
             return Decision::ReadLimits;
         }
-        if v.ask && (!self.told || self.yes_for.as_ref().is_some_and(|y| *y != next)) {
+        // «Да» о названной задаче ждёт её саму: место, занятое после вопроса, его не отменяет.
+        if v.ask && !self.yes_for.as_ref().map_or(self.told, |y| *y == next) {
             (self.told, self.yes_for) = (false, None);
             return self.stop_at(Pause::Ask { issue: next });
         }

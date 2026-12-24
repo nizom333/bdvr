@@ -11,12 +11,14 @@ unset BEADS_DIR
 TITLE='# Стенд bdvr'
 # Что скрипт создал и что убирать при ошибке: папка (или временная, если её не назвали), файлы вывода bd.
 made= dir= out= err=
+# Сервер в $dir — от этого запуска: чужой при отказе не останавливаем.
+ours=
 # Ошибка: сервер базы стенда останавливается, созданная скриптом папка уходит. Папку, названную человеком, оставляем.
 tidy() {
     [ -z "$out" ] || rm -f -- "$out"
     [ -z "$err" ] || rm -f -- "$err"
     [ "$1" -eq 0 ] && return 0
-    if [ -n "$dir" ] && [ -d "$dir/.beads" ] && ! (stop "$dir"); then
+    if [ -n "$ours" ] && [ -d "$dir/.beads" ] && ! (stop "$dir"); then
         echo "сервер базы в $dir не остановлен: папку не трогаю, остановите его через --stop" >&2
         return 0
     fi
@@ -68,6 +70,8 @@ esac
 # Всё, что может отказать, проверяется до первой записи на диск.
 skills=$(cd "$(dirname "$0")/../skills" && pwd)
 if [ $# -eq 1 ]; then dir=$1; else made=$(mktemp -d); dir=$made/bdvr-stand; fi
+# После `cd` в стенд уборка должна найти ту же папку.
+case $dir in /* | '') ;; *) here=$(pwd -P); dir=$here/$dir; [ -z "$made" ] || made=$here/$made ;; esac
 if [ -e "$dir" ]; then
     [ -d "$dir" ] || fail "$dir уже есть и это не папка"
     [ -z "$(ls -A "$dir")" ] || fail "в $dir уже есть файлы: стенд нужен в пустой папке"
@@ -103,6 +107,7 @@ create() {
         sleep 0.2
     done
 }
+ours=1
 bd init --prefix live >"$out" 2>"$err" || bd_failed
 git add -A && git commit -qm "bd init" > /dev/null 2>&1 || true
 id() { python3 -I -c 'import json,sys; o=json.load(sys.stdin); print((o[0] if isinstance(o,list) else o)["id"])'; }

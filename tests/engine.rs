@@ -2095,6 +2095,27 @@ fn a_task_at_work_keeps_its_place_with_ahead_too() {
 }
 
 #[test]
+fn yes_survives_a_task_that_comes_back_to_the_only_place() {
+    let (mut e, f) = (engine(), wide(&[]));
+    let v = View { ask: true, ..ahead(&mut e, &f) };
+    assert_eq!(step(&mut e, &v), Decision::Paused);
+    assert_eq!(pause(&e), Some(&Pause::Ask { issue: "b".into() }));
+    // Проверка не прошла, и a снова занимает единственное место.
+    e.checked("a", Err(failed("нет скидки")));
+    assert_eq!(step(&mut e, &v), Decision::ListSessions);
+    e.sessions(state("qa", State::Done), t(100));
+    assert!(matches!(step(&mut e, &v), Decision::Wake { .. }));
+    e.launched("a", "qa".into(), t(101));
+    e.resume();
+    e.sessions(busy(&["qa"]), t(102));
+    assert_eq!(step(&mut e, &View { ask: true, ahead: true, ..view(&f, t(102), 1) }), Decision::Wait, "b некуда");
+    e.sessions(state("qa", State::Done), t(200));
+    let v = View { ask: true, ahead: true, ..with(view(&f, t(200), 1), "qa", ready(t(199))) };
+    assert!(matches!(step(&mut e, &v), Decision::Check { .. }));
+    assert_eq!(step(&mut e, &v), launch("b"), "о ней уже сказали «да»");
+}
+
+#[test]
 fn an_early_check_frees_the_place_until_the_work_changes() {
     let (mut e, f) = (engine(), wide(&[]));
     checking_early(&mut e, &f);

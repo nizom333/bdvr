@@ -1655,6 +1655,32 @@ fn a_link_among_skills_needs_a_persons_word() {
     assert_eq!(cut_lines(&p), runs_commands(&[".claude/skills/s"]));
 }
 
+/// Подмодуль в коммите: номер коммита, которого в репозитории нет.
+fn submodule(at: &Path, path: &str, commit: char) {
+    let entry = format!("160000,{},{path}", commit.to_string().repeat(40));
+    git(at, &["update-index", "--add", "--cacheinfo", &entry]);
+    fs::create_dir_all(at.join(path)).unwrap();
+}
+
+#[test]
+fn a_submodule_among_skills_stops_only_the_task_that_changes_it() {
+    let paths = [".claude/skills/foo", ".claude/skills/bdvr-implement", ".claude/agents/x", "Makefile.d"];
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "exit 0\nmake test\n")]);
+    git(&p.main(), &["checkout", "-q", "rel"]);
+    paths.iter().for_each(|path| submodule(&p.main(), path, '1'));
+    git(&p.main(), &["commit", "-qm", "подмодули"]);
+    git(&p.main(), &["checkout", "-q", "main"]);
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    submodule(&at, ".claude/skills/foo", '2');
+    git(&at, &["commit", "-qm", "подмодуль"]);
+    assert_eq!(cut_lines(&p), runs_commands(&[".claude/skills/foo"]));
+}
+
 #[test]
 fn scripts_of_the_hooks_in_settings_need_a_persons_word() {
     let settings = r#"{"hooks": {
@@ -1722,6 +1748,25 @@ fn scripts_of_the_hooks_in_frontmatter_need_a_persons_word() {
     ];
     let free = ["tools/body.sh", "tools/other.sh", "scripts/other.sh"];
     let files: Vec<(&str, &str)> = own.iter().chain(&free).map(|f| (*f, "x\n")).collect();
+    assert_eq!(edited(&shared, &files), runs_commands(&own));
+}
+
+#[test]
+fn a_cd_reaches_the_next_line_of_a_command_in_frontmatter() {
+    let head = |body: &str| format!("---\nhooks:\n  Stop:\n    - hooks:\n{body}---\n");
+    let agent = head(concat!(
+        "        - command: |\n            cd a\n            ./x.sh\n",
+        "        - command: |-\n\n            cd b\n            - not-an-item\n            ./x.sh\n",
+        "        - command: >\n            cd c &&\n            ./x.sh\n",
+        "        - command: cd d &&\n            ./x.sh\n",
+        "        - command: \"cd e &&\n            ./x.sh\"\n",
+        "        - command:\n            # comment\n            |\n              cd f\n              ./x.sh\n",
+        "        - command: sh\n          args:\n          - -c\n          - |\n            cd g\n            ./x.sh\n",
+        "        - command: sh\n          args: # comment\n          - cd h && ./x.sh\n",
+    ));
+    let shared = [(".claude/agents/a.md", agent.as_str())];
+    let own = ["a/x.sh", "b/x.sh", "c/x.sh", "d/x.sh", "e/x.sh", "f/x.sh", "g/x.sh", "h/x.sh"];
+    let files: Vec<(&str, &str)> = own.iter().map(|f| (*f, "x\n")).collect();
     assert_eq!(edited(&shared, &files), runs_commands(&own));
 }
 

@@ -1,11 +1,12 @@
 //! Слова очереди: человеку — что случилось и что сделать, сессии — почему её продолжают.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
 
 use crate::bench::{Bound, Range, Round, Score};
 use crate::board::{Delay, Reason as Delayed, Sum, Total};
@@ -1321,6 +1322,68 @@ pub fn back(p: &Parked) -> Option<String> {
         (Why::Question { .. }, _) => Some(format!("bdvr answer {id} \"…\"")),
         (Why::Dialog | Why::Silent, Some(session)) => Some(format!("claude attach {session}")),
         _ => Some(format!("bdvr retry {id}")),
+    }
+}
+
+/// Что с очередью проекта; порядок — в каком их перечислять.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Waits,
+    Stands,
+    Runs,
+    Unreadable,
+}
+
+/// Строка `bdvr status --all` об одном проекте.
+#[derive(Debug, Serialize)]
+pub struct Project {
+    pub name: String,
+    /// `None` — доска не знает, где проект.
+    pub path: Option<PathBuf>,
+    pub state: Standing,
+    /// Почему стоит.
+    pub why: Option<String>,
+    pub working: usize,
+    pub done: usize,
+    /// Задачи, что ждут человека.
+    pub waiting: Vec<String>,
+    pub command: Option<String>,
+    /// Почему доска не читается.
+    pub error: Option<String>,
+}
+
+impl Project {
+    pub fn unreadable(name: String, error: String) -> Self {
+        let (path, why, command, error) = (None, None, None, Some(error));
+        Self { name, path, state: Standing::Unreadable, why, working: 0, done: 0, waiting: Vec::new(), command, error }
+    }
+}
+
+pub fn project(p: &Project) -> String {
+    let name = &p.name;
+    let state = match p.state {
+        Standing::Waits => format!("ждёт вас (задач: {})", p.waiting.len()),
+        Standing::Stands => format!("стоит: {}", p.why.as_deref().unwrap_or(NOBODY)),
+        Standing::Runs => "идёт".into(),
+        Standing::Unreadable => {
+            return line(&format!("{name} — доска не читается: {}", p.error.as_deref().unwrap_or_default()));
+        }
+    };
+    let mut out = line(&format!("{name} — {state} · в работе {}, сделано {}", p.working, p.done));
+    if let Some(command) = &p.command {
+        out.push_str(&format!("\n  дальше: {command}"));
+    }
+    out
+}
+
+/// Та же команда для проекта в другой папке.
+pub fn at_project(command: &str, path: &Path) -> String {
+    let at = format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
+    match command.strip_prefix("bdvr ") {
+        Some(rest) => format!("bdvr -C {at} {rest}"),
+        // Команду из двух (`bd reopen … && bdvr resume`) флагом не перенаправить.
+        None => format!("cd {at} && {command}"),
     }
 }
 

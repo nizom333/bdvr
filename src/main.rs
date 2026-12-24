@@ -182,6 +182,9 @@ enum Command {
         /// Все сессии проекта и задачи «в работе» без сессии; очередь для этого не нужна
         #[arg(long)]
         sessions: bool,
+        /// Все проекты с очередью, первыми — те, что ждут вас; читаются только доски bdvr
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
     },
     /// Показать события очереди или одной задачи
     Log { issue: Option<String> },
@@ -572,8 +575,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Answer { issue, text } => queue::answer(&root, &project, &issue, text)?,
         Command::Retry { issue, checks } => queue::retry(&root, &project, &issue, checks)?,
         Command::Wait { timeout } => return queue::wait(&Board::open(&root, &project)?, timeout),
-        Command::Status { json, sessions: true } => commands::sessions(&root, &home, &project, json)?,
-        Command::Status { json, sessions: false } => commands::status(&root, &home, project, json)?,
+        Command::Status { json, all: true, .. } => commands::status_all(&root, json)?,
+        Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &project, json)?,
+        Command::Status { json, .. } => commands::status(&root, &home, project, json)?,
         Command::Log { issue } => commands::log(&root, &project, issue)?,
         Command::Flaky { clear } => commands::flaky(&root, &project, clear)?,
         Command::Spend { issue, json } => commands::spend(&root, &home, project, issue, json)?,

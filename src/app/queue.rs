@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, plain, put_off, repair_note,
+    GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, needs, plain, put_off, repair_note,
     sealed_note, secured, show_queue, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
@@ -405,20 +405,7 @@ pub(crate) fn wait(board: &Board, timeout: Option<u32>) -> Result<ExitCode> {
         };
         seen = true;
         let demands: Vec<Demand> = board.demands()?.into_iter().map(|(_, d)| d).collect();
-        let told: HashSet<&str> = demands
-            .iter()
-            .filter_map(|d| match d {
-                Demand::Retry { issue } | Demand::Check { issue } | Demand::Drop { issue } => Some(issue.as_str()),
-                Demand::Answer { issue, .. } => Some(issue.as_str()),
-                Demand::Pause | Demand::Resume { .. } | Demand::Stop => None,
-            })
-            .collect();
-        let led = board.running();
-        let mut needs = queue.needs(led, &told);
-        // Эти поручения очередь вот-вот прочтёт и пойдёт дальше или забудется.
-        if led && demands.iter().any(|d| matches!(d, Demand::Resume { .. } | Demand::Stop)) {
-            (needs.stands, needs.tasks) = (false, Vec::new());
-        }
+        let needs = needs(&queue, board.running(), &demands);
         let last = board.events(None, 1)?.pop().map(|e| e.text);
         let late = deadline.is_some_and(|d| Instant::now() >= d);
         let now = (needs.stands || !needs.tasks.is_empty())

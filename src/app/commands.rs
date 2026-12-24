@@ -9,8 +9,8 @@ use std::process::{self, ExitCode, Stdio};
 use std::sync::Arc;
 
 use crate::app::{
-    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, plain, put_off, queue_claude, queue_line, reviews,
-    show_queue, spent, tidy_up,
+    GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
+    reviews, show_queue, spent, tidy_up,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -46,6 +46,7 @@ use bdvr::spans::{self, Mark, Sleep};
 use bdvr::split;
 use bdvr::tidy;
 use bdvr::words;
+use bdvr::words::{Project, Standing};
 use bdvr::work::{self, Work};
 use bdvr::{accept, check, dock};
 use bdvr::{bd, group, stop, summary};
@@ -1245,6 +1246,69 @@ pub(crate) fn status(root: &Path, home: &Path, project: PathBuf, json: bool) -> 
     }
 
     Ok(())
+}
+
+/// Проекты с очередью по доскам в `root`. Чужие доски только читаются.
+pub(crate) fn status_all(root: &Path, json: bool) -> Result<()> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("не прочитать {}", root.display())),
+    };
+    let mut all: Vec<Project> =
+        entries.iter().map(|e| e.path()).filter(|dir| dir.join("board.db").exists()).filter_map(look).collect();
+    all.sort_by(|a, b| (a.state, &a.name, &a.path).cmp(&(b.state, &b.name, &b.path)));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&all)?);
+    } else if all.is_empty() {
+        println!("очередей нет");
+    } else {
+        all.iter().for_each(|p| println!("{}", plain(&words::project(p))));
+    }
+    Ok(())
+}
+
+/// Что сказать о доске в папке `dir`; `None` — очереди на ней нет или проект удалён.
+fn look(dir: PathBuf) -> Option<Project> {
+    let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let peek = match Board::peek(&dir) {
+        Ok(peek) => peek,
+        Err(e) => return Some(Project::unreadable(folder, format!("{e:#}"))),
+    };
+    let queue = peek.queue?;
+    // Старое имя папки бывает общим у двух путей: берём тот, что ещё есть.
+    let path = peek.projects.iter().rev().find(|p| p.is_dir()).cloned();
+    if path.is_none() && !peek.projects.is_empty() {
+        return None;
+    }
+    let needs = needs(&queue, peek.running, &peek.demands);
+    let state = if !needs.tasks.is_empty() {
+        Standing::Waits
+    } else if needs.stands {
+        Standing::Stands
+    } else {
+        Standing::Runs
+    };
+    let why = (state == Standing::Stands)
+        .then(|| queue.pause.as_ref().map_or_else(|| words::NOBODY.to_owned(), words::stands));
+    let next = match state {
+        Standing::Waits => Some("bdvr status".to_owned()),
+        Standing::Stands => Some(queue.pause.as_ref().map_or_else(|| "bdvr resume".to_owned(), words::go_on)),
+        Standing::Runs | Standing::Unreadable => None,
+    };
+    let command = path.as_ref().zip(next).map(|(path, next)| words::at_project(&next, path));
+    let name = path.as_deref().and_then(Path::file_name).map_or(folder, |n| n.to_string_lossy().into_owned());
+    Some(Project {
+        name,
+        path,
+        state,
+        why,
+        working: queue.jobs.len(),
+        done: queue.done.len(),
+        waiting: needs.tasks.iter().map(|p| p.issue.clone()).collect(),
+        command,
+        error: None,
+    })
 }
 
 pub(crate) fn log(root: &Path, project: &Path, issue: Option<String>) -> Result<()> {

@@ -1,5 +1,5 @@
 /** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
-import type { Card, Row, Step, View } from '../core'
+import type { Card, Moment, NewForm, Row, Step, View } from '../core'
 import { busy, limited, quiet } from './schedule'
 
 export interface Screen {
@@ -12,6 +12,8 @@ export interface Screen {
   first?: string
   /** На образце инспектор спрятан. */
   hidden?: boolean
+  /** Образец снят на форме новой задачи: что в ней набрано и что ответила программа. */
+  create?: { kind: 'task' | 'bug'; title: string; details?: string; urgent?: boolean; form: NewForm; soon: [Moment, Moment] }
 }
 
 const NAMES = ['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'] as const
@@ -345,4 +347,24 @@ export const screens: Record<string, Screen> = {
   Stopped: stopped(),
   Line: { view: list, cards: { [card.id]: card }, start: 'list' },
   Limit: limit(),
+  NewTask: {
+    ...timed(screen(track('you'), {}), busy),
+    create: {
+      kind: 'task',
+      title: 'Корзина одна на всех устройствах',
+      details: 'Покупатель вошёл с телефона и видит корзину, которую собрал на компьютере.',
+      form: { log: null, epics: [] },
+      soon: [ahead('16:26'), ahead('16:44')],
+    },
+  },
+  NewHot: {
+    ...timed(screen(track('you'), {}), busy),
+    create: {
+      kind: 'bug',
+      title: 'Заказ не оформляется, если скидка на товар 100%',
+      urgent: true,
+      form: { log: { path: '/work/shop/storage/logs/laravel.log', name: 'laravel.log', error: 'DivisionByZeroError в Checkout.php, строка 88', at: at('14:02') }, epics: [] },
+      soon: [ahead('14:21'), ahead('14:48')],
+    },
+  },
 }

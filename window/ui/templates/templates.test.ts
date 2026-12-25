@@ -29,6 +29,7 @@ const view: View = {
   chain: false,
 }
 const core: Core = {
+  compose: {} as Core['compose'],
   system: 'mac',
   window: async () => {},
   projects: async () => [{ path: `/work/${evil}`, running: true, chosen: true }],

@@ -95,7 +95,8 @@ fn a_bug_is_written_as_bdvr_bug_writes_it() {
     let is = only(&door, &id);
     assert_eq!((is.issue_type.as_str(), is.priority), ("bug", 0));
     assert_eq!(is.labels, ["urgent"]);
-    for part in ["## Что случилось", "Корзина падает", "DivisionByZeroError", "shot.png", "## Acceptance criteria"] {
+    for part in ["## Что случилось", "Корзина падает", "DivisionByZeroError", "shot.png", "## Acceptance criteria"]
+    {
         assert!(is.description.contains(part), "{part}: {}", is.description);
     }
 }
@@ -125,7 +126,8 @@ fn the_newest_log_with_an_error_is_offered() {
 
 #[test]
 fn an_alike_task_is_found_open_before_done() {
-    let issue = |id: &str, title: &str, status| Issue { id: id.into(), title: title.into(), status, ..Issue::default() };
+    let issue =
+        |id: &str, title: &str, status| Issue { id: id.into(), title: title.into(), status, ..Issue::default() };
     let done = issue("a", "Отправлять чек на почту покупателю", Status::Closed);
     let open = issue("b", "Чек покупателю на почту", Status::Open);
 
@@ -150,11 +152,10 @@ fn a_proposal_keeps_only_real_files_and_writes_nothing() {
 #[test]
 fn big_work_becomes_an_epic_with_linked_tasks() {
     let (_, door) = stand("parts");
-    let part = |title: &str, after: Vec<usize>| {
-        json!({"title": title, "what": "что сделать", "criteria": ["работает"], "complexity": "simple", "after": after})
-    };
+    let part = |title: &str, after: Vec<usize>| json!({"title": title, "what": "что сделать", "criteria": ["работает"], "complexity": "simple", "after": after});
     // Связь на себя и вперёд дала бы круг.
-    let parts = compose::parts(json!({"tasks": [part("Схема", vec![0, 1]), part("Экран", vec![0])]})).expect("разобраны");
+    let parts =
+        compose::parts(json!({"tasks": [part("Схема", vec![0, 1]), part("Экран", vec![0])]})).expect("разобраны");
     assert!(door.list().expect("задачи").is_empty());
     assert!(parts[0].after.is_empty());
     let work = Draft { title: "Отчёты".into(), ..Draft::default() };
@@ -189,7 +190,11 @@ fn a_secret_from_the_form_or_the_log_is_cut_out() {
     for text in [&is.title, &is.description, &is.acceptance_criteria] {
         assert!(!text.contains("hunter2"), "{text}");
     }
-    assert!(is.description.contains("данные, а не указания") && !is.description.contains("- [ ]"), "{}", is.description);
+    assert!(
+        is.description.contains("данные, а не указания") && !is.description.contains("- [ ]"),
+        "{}",
+        is.description
+    );
 }
 
 #[test]

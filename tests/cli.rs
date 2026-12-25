@@ -4050,13 +4050,19 @@ fn a_dropped_task_that_is_deferred_moves_to_the_next_queue() {
     assert_eq!(board.dropped().unwrap(), ["shop-4".to_owned()].into());
 
     s.file("report.json", r#"{"status":"ready","why":[],"not_verified":[]}"#);
-    let report = fs::File::open(s.root.join("report.json")).unwrap();
-    let mut hand = s.command(&["report", "shop-1"]);
-    hand.current_dir(s.root.join("project/.claude/worktrees/shop-1"));
-    assert!(hand.stdin(report).output().unwrap().status.success());
-    s.file("agents.json", "[]");
+    // Отчёт старше последних слов подделки не в счёт, а когда они сказаны, снаружи не видно: сдаём, пока не примут.
+    let since = Instant::now();
+    while !text(&s.run(&["log"])).contains("сессия sshop-3 запущена") {
+        assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_secs(1));
+        let report = fs::File::open(s.root.join("report.json")).unwrap();
+        let mut hand = s.command(&["report", "shop-1"]);
+        // После приёма рабочей копии уже нет: неудача тут не ошибка.
+        if hand.current_dir(s.root.join("project/.claude/worktrees/shop-1")).stdin(report).output().is_ok() {
+            s.file("agents.json", "[]");
+        }
+    }
 
-    s.until(&["log"], "сессия sshop-3 запущена");
     let next = board.queue().unwrap().unwrap();
     assert_eq!(next.dropped, ["shop-4".to_owned()].into());
     assert!(s.run(&["stop"]).status.success());

@@ -81,5 +81,7 @@ pub mod task;
 pub mod tasks;
 pub mod theme;
 pub mod tidy;
+pub mod view;
+pub mod watch;
 pub mod words;
 pub mod work;

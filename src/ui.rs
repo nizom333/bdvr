@@ -1,33 +1,28 @@
 //! Экран вживую: снимок мира собирают отдельные потоки, этот рисует его и слушает клавиши.
 
-use std::collections::{BTreeSet, HashMap};
 use std::io::{IsTerminal, stdin, stdout};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bdvr::board::{Board, Demand};
 use bdvr::claude::Claude;
-use bdvr::digest;
 use bdvr::forest::Forest;
 use bdvr::found;
 use bdvr::how;
-use bdvr::journal::Journal;
 use bdvr::pane::Pane;
 use bdvr::prefs;
-use bdvr::report;
-use bdvr::screen::{self, Action, Shot, Tab, Ui};
+use bdvr::screen::{self, Action, Tab, Ui};
 use bdvr::settings::{self, Value};
-use bdvr::store::Store;
 use bdvr::tab;
 use bdvr::tasks::{self, Door};
-use bdvr::{accept, clip, config, proc, rules, summary, words, work};
+use bdvr::watch::{self, Shared, TASKS, heard, see};
+use bdvr::{clip, config, proc, rules, words, work};
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind,
@@ -37,40 +32,25 @@ use ratatui::crossterm::execute;
 
 use crate::app::commands::{drop_task, urgent_said};
 use crate::app::queue::start_in_background;
-use crate::app::{LIMITS, plain, queue_claude};
+use crate::app::{plain, queue_claude};
 
 /// Как часто перерисовывать; клавиша будит сразу.
 const FRAME: Duration = Duration::from_millis(500);
-const BOARD_EVERY: Duration = Duration::from_secs(1);
-const AGENTS_EVERY: Duration = Duration::from_secs(5);
-const TASKS_EVERY: Duration = Duration::from_secs(15);
-/// Как часто смотреть, не сдвинулась ли очередь: тогда задачи и сессии читаются сразу.
-const QUEUE_EVERY: Duration = Duration::from_millis(500);
-const EVENTS: u32 = 500;
 /// Как часто спрашивать окошко сессии о новой картинке.
 const ECHO: Duration = Duration::from_millis(15);
-/// Имя задач в строке о том, что не прочиталось.
-const TASKS: &str = "задачи";
-const BACKUPS: &str = "копии задач";
 const SORTING: &str = "разбор находок";
-
-type Shared = Arc<Mutex<Shot>>;
 
 /// `project` — основная папка; `launched` — откуда экран открыли: это может быть рабочая копия.
 pub fn run(project: &Path, launched: &Path, home: &Path, root: &Path) -> Result<()> {
     ensure!(stdin().is_terminal() && stdout().is_terminal(), "экрану нужен терминал; без него — bdvr status");
     let claude = queue_claude(&Board::open(root, project)?, home, project);
-    let shot = Shared::default();
+    let shot = watch::shot(project);
     {
         let mut s = see(&shot);
         s.tabs = tab::command(env, None, project, "").is_some();
         s.draws_round = tab::draws_round(env);
-        s.project = project.file_name().unwrap_or_default().to_string_lossy().into_owned();
     }
-    watch_board(Arc::clone(&shot), Board::open(root, project)?, claude.clone());
-    let tasks =
-        Checked { board: Board::open(root, project)?, checks: accept::root(home), at: work::main_tree(project) };
-    watch_world(Arc::clone(&shot), claude.clone(), tasks);
+    watch::start(&shot, home, project, root)?;
     let board = Board::open(root, project)?;
     let ui = Ui::at_launch(&mut see(&shot), home, project);
     let project = project.to_owned();
@@ -82,169 +62,6 @@ pub fn run(project: &Path, launched: &Path, home: &Path, root: &Path) -> Result<
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
-}
-
-fn see(shot: &Shared) -> MutexGuard<'_, Shot> {
-    shot.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Отмечает, прочиталось ли `what`, и отдаёт прочитанное.
-fn heard<T>(shot: &Shared, what: &'static str, answer: Result<T>) -> Option<T> {
-    let mut s = see(shot);
-    match answer {
-        Ok(v) => {
-            s.troubles.remove(what);
-            Some(v)
-        }
-        Err(e) => {
-            s.troubles.insert(what, format!("{what}: {e:#}"));
-            None
-        }
-    }
-}
-
-/// Откуда списку брать цену задач и их проверки.
-struct Checked {
-    board: Board,
-    checks: std::path::PathBuf,
-    /// Основная папка проекта: проверки хранятся по ней.
-    at: PathBuf,
-}
-
-/// Задачи и сессии: каждый ответ ждут до нескольких секунд, поэтому отдельно от доски.
-fn watch_world(shot: Shared, mut claude: Claude, tasks: Checked) {
-    thread::spawn(move || {
-        let (mut agents_at, mut tasks_at) = (None::<Instant>, None::<Instant>);
-        let mut queue = None;
-        let (home, project) = (claude.home.clone(), claude.project.clone());
-        loop {
-            // Каждый раз заново: очередь могла начаться или кончиться, а настройка — смениться.
-            let door = || Door::of(&home, &project);
-            // Комментарии — только у задачи, которую смотрят в списке, и сразу, как её выбрали.
-            let looking = see(&shot).looking.clone();
-            let have = see(&shot).comments.as_ref().map(|(id, _)| id.clone());
-            if let Some(id) = looking.filter(|id| have.as_ref() != Some(id) || tasks_at.is_none()) {
-                let said = heard(&shot, TASKS, door().and_then(|d| d.comments(&id))).unwrap_or_default();
-                see(&shot).comments = Some((id, said.iter().map(|c| plain(c)).collect()));
-            }
-            let moved = {
-                let s = see(&shot);
-                let moved = s.queue != queue;
-                queue.clone_from(&s.queue);
-                moved
-            };
-            let due = |at: Option<Instant>, every| moved || at.is_none_or(|t| t.elapsed() >= every);
-            // Новую очередь могли начать на другом аккаунте, пока экран открыт.
-            if moved {
-                claude = queue_claude(&tasks.board, &claude.home, &claude.project);
-            }
-            if due(agents_at, AGENTS_EVERY) {
-                if let Some(agents) = heard(&shot, "claude", claude.agents()) {
-                    see(&shot).agents = agents;
-                }
-                agents_at = Some(Instant::now());
-            }
-            if due(tasks_at, TASKS_EVERY) {
-                if let Some(all) = heard(&shot, TASKS, door().and_then(|d| d.list())) {
-                    see(&shot).forest = Some(Forest::new(all));
-                }
-                let checks = accept::counts(&tasks.checks, &tasks.at);
-                let failed = Store::backup_trouble(&home.join(".config/bdvr"), &project);
-                let mut s = see(&shot);
-                match failed {
-                    Some(why) => s.troubles.insert(BACKUPS, plain(&words::backup_failed(&why))),
-                    None => s.troubles.remove(BACKUPS),
-                };
-                s.checks = checks;
-                // Комментарии могли прибавиться: перечитать их со следующим кругом.
-                s.comments = None;
-                drop(s);
-                tasks_at = Some(Instant::now());
-            }
-            thread::sleep(QUEUE_EVERY);
-        }
-    });
-}
-
-fn watch_board(shot: Shared, board: Board, claude: Claude) {
-    thread::spawn(move || {
-        let mut journals = HashMap::new();
-        let mut counted = None::<Instant>;
-        // Поднятые, что с подъёма закрывали: счёт с beads — запуск `bd`, поэтому не каждый раз.
-        let mut reclosed = BTreeSet::new();
-        loop {
-            let claude = queue_claude(&board, &claude.home, &claude.project);
-            let read = read_board(&shot, &board, &claude, &mut journals, &reclosed);
-            heard(&shot, "доска", read);
-            // Перебирает всю историю доски: чаще, чем задачи, незачем.
-            if counted.is_none_or(|at| at.elapsed() >= TASKS_EVERY) {
-                if let Some(typical) = heard(&shot, "доска", summary::typical(&board)) {
-                    see(&shot).typical = typical;
-                }
-                let gone = Door::of(&claude.home, &claude.project)
-                    .and_then(|door| door.reclosed(&board, board.raised()?.keys()));
-                if let Some(gone) = heard(&shot, "доска", gone) {
-                    reclosed = gone;
-                }
-                counted = Some(Instant::now());
-            }
-            thread::sleep(BOARD_EVERY);
-        }
-    });
-}
-
-/// Читает доску и журналы. Медленное — без замка: экран не замирает.
-fn read_board(
-    shot: &Shared,
-    board: &Board,
-    claude: &Claude,
-    journals: &mut HashMap<String, (String, Journal)>,
-    reclosed: &BTreeSet<String>,
-) -> Result<()> {
-    let now = Timestamp::now();
-    let today = now.to_zoned_datetime(TimeZone::system()).start_of_day()?.timestamp();
-    let (queue, running, outdated) = (board.queue()?, board.running(), board.outdated());
-    let how = board.note(how::KEY)?;
-    let mut raised = board.raised()?;
-    // Идущая очередь свои подъёмы ведёт сама.
-    if queue.is_none() {
-        raised.retain(|id, _| !reclosed.contains(id));
-    }
-    let delays = if running { board.delays()? } else { Vec::new() };
-    let (stood, beat) = (board.stood()?, board.seen()?);
-    let (files, skipped) = config::layers(&claude.home, &claude.project);
-    let settled = bdvr::how::How::new(bdvr::settings::Layer::flags([]), files.clone());
-    let since = queue.as_ref().map_or(today, |q| q.started.min(today));
-    let (events, runs, limits) = (board.events(None, EVENTS)?, board.runs(since)?, board.note(LIMITS)?);
-    let sleeps = board.note(bdvr::spans::SLEEPS)?.unwrap_or_default();
-    let pauses = board.note(bdvr::spans::PAUSES)?.unwrap_or_default();
-    let past = digest::past(board);
-    // Замок до черновика: отпустивший его черновик уже записал.
-    let sorting = found::sorting(board);
-    let (notes, draft) = (board.found()?, found::draft(board)?);
-    let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
-    let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
-    let (mut reports, mut marks) = (HashMap::new(), HashMap::new());
-    for id in ids {
-        if let Some(kept) = board.note(&bdvr::spans::note(id))? {
-            marks.insert(id.clone(), kept);
-        }
-        if let Some(report) = board.note(&report::note(id))? {
-            reports.insert(id.clone(), report);
-        }
-    }
-    let seen = claude.journals(queue.as_ref(), journals);
-    let mut s = see(shot);
-    (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
-    (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);
-    s.raised = raised;
-    (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
-    (s.reports, s.settled, s.marks) = (reports, settled, marks);
-    (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);
-    (s.files, s.skipped) = (files, skipped);
-    (s.found, s.notes, s.draft) = (notes.len(), notes, draft);
-    s.sorting = sorting || s.sent;
-    Ok(())
 }
 
 struct App {

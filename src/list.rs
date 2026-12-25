@@ -155,7 +155,8 @@ pub fn group_of(id: &str) -> Option<&str> {
 }
 
 /// Что с задачей, коротко: по этому считают и красят, подробности — в словах.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mark {
     /// Нужен человек.
     Yours,

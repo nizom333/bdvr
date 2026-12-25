@@ -10,11 +10,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use bdvr::board::{Board, Demand, Run, Total};
-use bdvr::claude::{self, Claude, Question, Reply};
+use bdvr::claude::{Claude, Question, Reply};
 use bdvr::config;
 use bdvr::engine::{Needs, Pause, Queue};
 use bdvr::forest::{Forest, GROUP_PREFIX, Hold, Target};
-use bdvr::how::{self, How};
 use bdvr::journal::Journal;
 use bdvr::report::{self, Report};
 use bdvr::retro;
@@ -22,6 +21,7 @@ use bdvr::security::{self, Reviews};
 use bdvr::settings::Checks;
 use bdvr::tasks::Door;
 use bdvr::tidy;
+pub(crate) use bdvr::watch::{LIMITS, plain, queue_claude};
 use bdvr::words;
 use jiff::Timestamp;
 
@@ -45,9 +45,6 @@ pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Need
     }
     needs
 }
-
-/// Запись доски: лимиты подписки и когда их узнали.
-pub(crate) const LIMITS: &str = "limits";
 
 /// Запись доски: отпечатки приёмочных проверок задачи на момент запуска её первой сессии.
 pub(crate) fn sealed_note(issue: &str) -> String {
@@ -84,23 +81,6 @@ pub(crate) fn checks_of(home: &Path, project: &Path) -> Checks {
     let (files, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
     Checks::of(&files)
-}
-
-/// `Claude` на аккаунте, на котором начата очередь проекта, вместе с сессиями на других: иначе их не
-/// увидеть. Только смотреть: сессий задач он не запускает.
-pub(crate) fn queue_claude(board: &Board, home: &Path, project: &Path) -> Claude {
-    let recorded = board.note::<How>(how::KEY).ok().flatten().and_then(|h| h.account);
-    let mut claude = Claude {
-        account: claude::account_of(recorded, home),
-        home: home.to_owned(),
-        project: project.to_owned(),
-        in_place: false,
-        marks: None,
-        session: Default::default(),
-        away: Vec::new(),
-    };
-    claude.away = board.away(&claude.account_dir()).unwrap_or_default();
-    claude
 }
 
 /// Задача по её номеру, можно коротко.
@@ -144,11 +124,6 @@ pub(crate) fn deferred_epic(forest: &Forest, top: &str) -> Option<String> {
     let back = whose.as_deref().unwrap_or(top);
     let undefer = bdvr::tasks::said("bd undefer", "bdvr task undefer");
     Some(format!("{top}: {} — очередь не возьмёт из него ничего. Вернуть: {undefer} {back}", words::hold(&h)))
-}
-
-/// Чужой текст для терминала: управляющие знаки могли бы стереть экран или подделать вывод.
-pub(crate) fn plain(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
 }
 
 /// Говорит человеку в терминале. О ветке с похожим на ключ — ещё и в ленту: терминал закроют, а напомнит о ней сводка.

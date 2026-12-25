@@ -305,7 +305,7 @@ impl Shot {
     }
 
     /// То, по чему `list` уточняет слова о задачах.
-    fn known(&self) -> list::Known<'_> {
+    pub(crate) fn known(&self) -> list::Known<'_> {
         list::Known {
             queue: self.queue.as_ref(),
             agents: &self.agents,
@@ -2663,10 +2663,15 @@ fn timeline(shot: &Shot, id: &str, width: usize, whole: bool) -> Vec<Line<'stati
     out
 }
 
+/// Что от события видно: первая строка, а вопрос агента — без самого вопроса.
+pub(crate) fn headline(text: &str) -> &str {
+    let first = text.lines().next().unwrap_or_default();
+    if first.strip_prefix(words::ASKS).is_some_and(|r| r.starts_with(':')) { words::ASKS } else { first }
+}
+
 /// Событие очереди одной серой строкой. Вопрос целиком виден выше: здесь хватит «спрашивает».
 fn event(e: &Event, width: usize) -> Line<'static> {
-    let first = e.text.lines().next().unwrap_or_default();
-    let first = if first.strip_prefix(words::ASKS).is_some_and(|r| r.starts_with(':')) { words::ASKS } else { first };
+    let first = headline(&e.text);
     Line::from(vec![format!("{:TIME$}", clock(e.at)).into(), cut_words(first, width.saturating_sub(TIME)).into()]).dim()
 }
 

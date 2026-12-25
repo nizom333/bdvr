@@ -1,8 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, test, vi } from 'vitest'
+import type { View } from '../core'
+import { unfold } from '../motion'
 import { templates } from '../templates'
 import { ru } from '../words'
 import { demo } from './core'
+import { screens } from './shop'
+
+vi.mock('../motion', async (original) => ({ ...(await original<typeof import('../motion')>()), unfold: vi.fn() }))
 
 test('страница на данных макета открывает эпик и карточку ждущей задачи', async () => {
   const page = mount(templates.default, { props: { core: demo('Kanban'), words: ru } })
@@ -80,6 +85,25 @@ test('инспектор прячется кнопкой и ⌥⌘I', async () =
   expect(page.find('aside.card').exists()).toBe(true)
   page.unmount()
   localStorage.clear()
+})
+
+test('карточка раскрывается только у вопроса, что появился при открытом окне', async () => {
+  const core = demo('Main')
+  const card = screens.Main!.cards['shop-pay.3']!
+  let send: (view: View) => void = () => {}
+  core.watch = async (_, on) => {
+    send = on
+    on(screens.Main!.view)
+  }
+  core.look = async () => send({ ...screens.Main!.view, card })
+  vi.mocked(unfold).mockClear()
+  const page = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  expect(unfold).not.toHaveBeenCalled()
+  send({ ...screens.Main!.view, card: { ...card, ask: { ...card.ask!, since: '2026-12-24T15:00:00+05:00' } } })
+  await flushPromises()
+  expect(unfold).toHaveBeenCalledOnce()
+  page.unmount()
 })
 
 test('незнакомый экран не открывается пустым', () => {

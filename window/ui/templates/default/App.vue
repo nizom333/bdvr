@@ -8,6 +8,8 @@ import Empty from './Empty.vue'
 import Foreseen from './Foreseen.vue'
 import Header from './Header.vue'
 import ListView from './queue/ListView.vue'
+import Scheme from './queue/Scheme.vue'
+import Branch from './inspector/Branch.vue'
 import Inspector from './inspector/Inspector.vue'
 import { useInspector } from './inspector/shown'
 import type { Tab } from './Nav.vue'
@@ -32,7 +34,7 @@ const path = ref('')
 const view = shallowRef<View>()
 const { trouble, attempt } = useAttempt(words)
 
-const { chosen, tab, show, board, toList, selected, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
+const { chosen, tab, show, board, toList, selected, floor, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
 const list = useTemplateRef('list')
 const { clock, at, shown, play, stop } = usePlayback(view, words)
 
@@ -100,23 +102,20 @@ onMounted(() =>
           <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
           <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
             <Kanban v-if="board" :view="shown!" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
+            <Scheme v-else-if="tab === 'queue' && show === 'scheme'" v-bind="{ words, selected, floor }" :view="shown!" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
             <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ words, selected }" :view="shown!" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
             <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
             <Timeline v-if="tab === 'queue' && (view.places.length || view.forecast)" :view="view" :words="words" :now="clock" :at="at" @select="select" @play="play" @stop="stop" />
           </Page>
         </Foreseen>
       </main>
+      <Branch v-if="view && floor && !hidden" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
       <Inspector
-        v-if="view && card && !hidden"
+        v-else-if="view && card && !hidden"
         :key="`${path} ${selected}`"
         v-model:width="width"
-        :card="card"
-        :view="view"
-        :words="words"
+        v-bind="{ card, view, words, arrive, tell, copy }"
         :system="core.system"
-        :arrive="arrive"
-        :tell="tell"
-        :copy="copy"
         @hide="toggle"
       />
     </div>

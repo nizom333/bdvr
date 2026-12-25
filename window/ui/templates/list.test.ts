@@ -25,7 +25,7 @@ async function list(view: View = shot) {
     act: async (_, what) => void asked.push(what),
     copy: async (_, session) => void copied.push(session),
   }
-  const page = mount(templates.default, { props: { core, words: ru }, attachTo: document.body })
+  const page = mount(templates.default, { props: { core, words: ru, start: 'list' }, attachTo: document.body })
   await flushPromises()
   const rows = () => page.findAll('[role="option"]')
   const row = (number: string) => rows().find((r) => r.find('.number').text() === number)!

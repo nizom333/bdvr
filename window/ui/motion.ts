@@ -158,6 +158,18 @@ export function shrink(el: HTMLElement, anchor: Parameters<typeof origin>[1], ki
   )
 }
 
+/** Поворот схемы: каждый кусок доходит от прежнего вида до нового. Звать до смены, вернувшееся — после. */
+export function turn(root: Element) {
+  const were = [...root.querySelectorAll('[data-turn]')].map((el) => [el, getComputedStyle(el).transform] as const)
+  return () => {
+    for (const [el, from] of were) {
+      // Идущий поворот снимается раньше, чем читается, куда идти.
+      running.get(el)?.cancel()
+      play(el, [{ transform: from }, { transform: getComputedStyle(el).transform }], { duration: 420, easing: E }, false)
+    }
+  }
+}
+
 /** Прежний раздел гаснет. */
 export const fade = (el: HTMLElement) => leave(el, () => [{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: E })
 

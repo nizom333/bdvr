@@ -7,7 +7,7 @@ export interface Screen {
   /** Карточки задач, которые можно открыть. */
   cards: Record<string, Card>
   /** Под каким из трёх видов очереди снят образец. */
-  start?: 'list' | 'board'
+  start?: 'scheme' | 'board' | 'list'
 }
 
 const NAMES = ['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'] as const
@@ -216,7 +216,7 @@ const waiting: View = {
 
 /** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
-  Kanban: kanban(),
+  Kanban: { ...kanban(), start: 'board' },
   Main: timed(screen(track('you'), {}), busy),
   Calm: timed(screen(track('now'), calm), quiet),
   Stopped: timed(screen(track('you', 'check'), stopped), busy),

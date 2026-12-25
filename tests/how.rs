@@ -5,7 +5,7 @@ use bdvr::config::Stamp;
 use bdvr::engine::Patience;
 use bdvr::flow::{Flow, Land, Push};
 use bdvr::forest::Target;
-use bdvr::how::{self, How};
+use bdvr::how::{self, How, Uncalled};
 use bdvr::settings::{self, Checks, Layer, Origin, Value};
 
 fn file(text: &str) -> Vec<Layer> {
@@ -249,6 +249,30 @@ fn resume_takes_the_new_word_about_accepting_changes() {
     let said = how.revise(None, &file(r#"{"queue":{"accept_changes":false}}"#));
     assert!(!how.accept_changes);
     assert_eq!(said, ["настройка queue.accept_changes: было да, стало нет"]);
+}
+
+#[test]
+fn the_choice_of_the_window_outlives_resume_until_the_project_forbids_it() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = Board::open(dir.path(), dir.path()).unwrap();
+    let mut how = How::new(flags(&[]), vec![]);
+    how.review.enabled = false;
+    board.put(how::KEY, &how).unwrap();
+    // Ревью выключено: убранный тест после очереди никто не увидит.
+    assert_eq!(how::call(&board, &[], true).unwrap(), Some(Uncalled::NoReview));
+    how.review.enabled = true;
+    board.put(how::KEY, &how).unwrap();
+
+    assert_eq!(how::call(&board, &[], true).unwrap(), None);
+    let mut how = board.note::<How>(how::KEY).unwrap().unwrap();
+    assert!(how.accepts());
+    assert_eq!(how.revise(None, &[]), Vec::<String>::new());
+    assert!(how.accepts());
+
+    let forbid = [settings::layer(Origin::Project, r#"{"queue":{"accept_changes":false}}"#).0];
+    how.revise(None, &forbid);
+    assert!(!how.accept_changes);
+    assert_eq!(how.called, None);
 }
 
 #[test]

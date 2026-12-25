@@ -10,6 +10,8 @@ const view: View = {
   running: true,
   paused: false,
   resume: null,
+  accept: false,
+  road: { epic: true, base: 'develop', live: null, stops: [] },
   card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
@@ -256,10 +258,14 @@ test.each(Object.entries(templates))('шаблон %s без ведущего о
 })
 
 test.each(Object.entries(templates))('шаблон %s ставит очередь на паузу и продолжает', async (_, template) => {
-  const { page, asked: told, click, send } = await asked(template)
-  await click(ru.pause)
+  const { page, asked: told, send } = await asked(template)
+  const press = async (label: string) => {
+    await page.find(`button[aria-label="${label}"]`).trigger('click')
+    await flushPromises()
+  }
+  await press(ru.pause)
   await send({ ...view, paused: true, card })
-  await click(ru.resume)
+  await press(ru.resume)
   expect(told.slice(1)).toEqual([{ do: 'pause' }, { do: 'resume' }])
   page.unmount()
 })
@@ -294,4 +300,86 @@ test.each(Object.entries(templates))('шаблон %s рисует свои кн
   const mac = await open(template, core)
   expect(mac.find(`button[aria-label="${ru.close}"]`).exists()).toBe(false)
   mac.unmount()
+})
+
+const steps = (at: number, names: View['road']['stops']): View['queue'][number]['steps'] =>
+  names.map((name, i) => ({ name, state: i < at ? 'done' : i === at ? 'you' : 'ahead', from: null, to: null, time: { secs: 0, since: null } }))
+const stepping = (names: View['road']['stops'], road: View['road']): View => ({
+  ...view,
+  progress: { title: 'Оплата', parts: [1, 0, 0, 1, 0] },
+  queue: [{ ...tasks[0]!, id: 'a', number: '3', mark: 'yours', words: 'нужен ответ', step: 0, steps: steps(1, names) }],
+  troubles: [],
+  road,
+})
+
+async function driven(shot: View, act: Core['act'] = async () => {}) {
+  let send: (view: View) => void = () => {}
+  const page = await open(templates.default, {
+    ...core,
+    act,
+    watch: async (_, on) => {
+      send = on
+      on(shot)
+    },
+  })
+  const press = async (selector: string) => {
+    await page.find(selector).trigger('click')
+    await flushPromises()
+  }
+  const branches = () => page.findAll('.branch').map((b) => b.text())
+  const stops = () => page.findAll('[role="listitem"]').filter((c) => c.find('.stop').exists()).map((c) => c.find('.full').text())
+  return { page, press, branches, stops, send: (view: View) => send(view) }
+}
+
+test('путь строится из веток проекта: без выпусков нет блоков release и основной ветки', async () => {
+  const road = { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] as const }
+  const full = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'], { ...road, stops: [...road.stops] }))
+  expect(full.branches()).toEqual([ru.branches.task, ru.branches.epic, 'develop', 'release', 'main'])
+  expect(full.stops()).toEqual([ru.pathSteps.merge, ru.pathSteps.base, ru.pathSteps.live])
+  expect(full.page.find('[aria-current="step"] .full').text()).toBe(ru.pathSteps.check)
+  expect(full.page.text()).toContain(`${ru.taskStep('3', 2, 9)}.`)
+  expect(full.page.text()).toContain('Нужен ответ.')
+
+  const short = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base'], { epic: true, base: 'develop', live: null, stops: [] }))
+  expect(short.branches()).toEqual([ru.branches.task, ru.branches.epic, 'develop'])
+  expect(short.page.text()).toContain(ru.landed)
+  expect(short.stops()).toEqual([])
+})
+
+test('«Звать меня» уходит поручением, а отказ ядра виден словами', async () => {
+  const asked: unknown[] = []
+  const shot = stepping(['code', 'merge'], view.road)
+  const { page, press } = await driven(shot, async (_, what) => {
+    asked.push(what)
+    throw { why: 'no_review' }
+  })
+  const choice = `[role="radiogroup"][aria-label="${ru.callMe}"] button`
+  const [trouble, important] = page.findAll(choice)
+  expect(important!.attributes('aria-checked')).toBe('true')
+  await press(`${choice}:first-of-type`)
+
+  expect(trouble!.text()).toBe(ru.calls.trouble)
+  expect(asked).toEqual([{ do: 'call', accept: true }])
+  expect(page.text()).toContain(ru.refusals.no_review())
+})
+
+test('назад и вперёд возвращают раздел, а инспектор убирается кнопкой', async () => {
+  const shot = stepping(['code', 'merge'], view.road)
+  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, tokens: null, time: null, events: [] }
+  const { page, press } = await driven({ ...shot, card })
+  const title = () => page.find('h1').text()
+  const nav = (label: string) => `button[aria-label="${label}"]`
+  expect(title()).toBe('Оплата')
+  expect(page.find(nav(ru.back)).attributes('disabled')).toBeDefined()
+
+  await press(`nav button:nth-of-type(2)`)
+  expect(title()).toBe(ru.tasks)
+  await press(nav(ru.back))
+  expect(title()).toBe('Оплата')
+  await press(nav(ru.forward))
+  expect(title()).toBe(ru.tasks)
+
+  expect(page.find('aside.card').exists()).toBe(true)
+  await press(nav(ru.inspector))
+  expect(page.find('aside.card').exists()).toBe(false)
 })

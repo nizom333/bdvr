@@ -2631,6 +2631,7 @@ pub(crate) fn start(
         held = run.held;
         target
     };
+    let flagged = how.accept_changes.is_some();
     let (mut how, budget, settings, read) = how.settle(home, project, budget)?;
     // Файл настроек могли поменять, пока читались задачи: очередь пойдёт туда, откуда они прочитаны.
     how.store = tasks.kind();
@@ -2705,6 +2706,13 @@ pub(crate) fn start(
     if let Some(work) = world.work.clone().filter(|_| how.flow.online() || how.flow.land != Land::Auto) {
         let line = branches(&work, &how.flow)?;
         world.say(None, &line);
+    }
+    // Флаг — более новое слово, чем выбор в окне.
+    if flagged {
+        world.board.put(how::CALL, &None::<bool>)?;
+    } else {
+        how.called = world.board.note::<Option<bool>>(how::CALL)?.flatten();
+        how.follow(&config::applied(home, project).0);
     }
     world.board.put(how::KEY, &how)?;
     how::keep_loaded(&world.board, &read, true)?;

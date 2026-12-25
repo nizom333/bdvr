@@ -1,11 +1,23 @@
 /** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
-import type { Card, Row, View } from '../core'
+import type { Card, Row, Step, View } from '../core'
 
 export interface Screen {
   view: View
   /** Карточки задач, которые можно открыть. */
   cards: Record<string, Card>
 }
+
+const NAMES = ['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'] as const
+
+/** `step` — как у `Row`: шаги до него пройдены, на нём задача стоит. */
+const path = (step: number | null, mark: Row['mark']): Step[] =>
+  NAMES.map((name, i) => ({
+    name,
+    state: step === null || i > step || (step === 4 && i === 4) ? 'ahead' : i < step ? 'done' : mark === 'yours' ? 'you' : 'now',
+    from: null,
+    to: null,
+    time: { secs: 0, since: null },
+  }))
 
 const row = (
   n: number,
@@ -15,7 +27,7 @@ const row = (
   complexity: Row['complexity'],
   step: Row['step'] = null,
   program = false,
-): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: [] })
+): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark) })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
 const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0)
@@ -58,6 +70,8 @@ const view: View = {
   running: true,
   paused: false,
   resume: null,
+  accept: false,
+  road: { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] },
   card: null,
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },

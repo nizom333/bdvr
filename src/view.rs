@@ -21,7 +21,7 @@ use crate::screen::{self, Shot, headline};
 use crate::spans::Phase;
 use crate::watch::plain;
 use crate::words;
-pub use past::{Asked, Clock, Next, Segment, State, Step, StepName, Who};
+pub use past::{Asked, Clock, Next, Road, Segment, State, Step, StepName, Who};
 
 /// Сколько последних событий в снимке.
 const EVENTS: usize = 20;
@@ -38,6 +38,9 @@ pub struct View {
     pub paused: bool,
     /// Команда, что продолжит очередь, которую никто не ведёт. См. [`View::at`].
     pub resume: Option<String>,
+    /// Очередь принимает убранные тесты и рискованные места сама: «Звать меня» — «в беде».
+    pub accept: bool,
+    pub road: past::Road,
     /// Задача, которую смотрят. См. [`View::about`].
     pub card: Option<Card>,
     /// Задачи ещё ни разу не прочитаны: пустота ниже пока ничего не значит.
@@ -343,6 +346,7 @@ impl Rows<'_> {
 impl View {
     pub fn of(shot: &Shot, now: Timestamp) -> Self {
         let now = minute(now);
+        let how = shot.how.as_ref().unwrap_or(&shot.settled);
         let running = shot.running && shot.queue.is_some();
         let known = Known { now, ..shot.known() };
         let lines = shot.forest.as_ref().map(|forest| list::flat(forest, &known)).unwrap_or_default();
@@ -394,6 +398,8 @@ impl View {
             running,
             paused: shot.queue.as_ref().is_some_and(|q| q.pause.is_some()),
             resume: None,
+            accept: how.accepts(),
+            road: past::road(how, shot.queue.as_ref()),
             card: None,
             reading: shot.forest.is_none(),
             progress,

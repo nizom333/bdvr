@@ -19,6 +19,8 @@ const folded = ref(new Set<Mark>(['later']))
 const scroller = useTemplateRef('scroller')
 const scrolled = ref(0)
 const height = ref(window.innerHeight)
+const field = useTemplateRef('field')
+defineExpose({ find: () => field.value?.focus() })
 
 const all = computed<Line[]>(() => {
   if (tab === 'tasks') return lines(view.sections, folded.value, query.value)
@@ -79,7 +81,7 @@ onBeforeUnmount(() => {
 <template>
   <label class="search">
     <Icon name="search" />
-    <input v-model="query" type="search" :placeholder="words.search" :aria-label="words.search" />
+    <input ref="field" v-model="query" type="search" :placeholder="words.search" :aria-label="words.search" />
   </label>
   <ColumnNames :words="words" :tab="tab" />
   <div ref="scroller" class="scroller" @scroll="scrolled = ($event.target as HTMLElement).scrollTop">

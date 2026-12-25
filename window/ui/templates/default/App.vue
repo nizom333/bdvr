@@ -1,29 +1,30 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { nextTick, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
 import type { Core, Demand, Project, View } from '../../core'
+import { slide } from '../../motion'
 import { refused, type Words } from '../../words'
 import Caption from './Caption.vue'
 import Card from './Card.vue'
+import Empty from './Empty.vue'
 import Header from './Header.vue'
 import type { Tab } from './Nav.vue'
 import Page from './Page.vue'
+import Path from './Path.vue'
+import { usePlace } from './place'
 import Side from './Side.vue'
+import StatusLine from './StatusLine.vue'
 import TaskList from './TaskList.vue'
+import Views, { type Show } from './Views.vue'
 import './colors.css'
 import './base.css'
 
 /** Разделы в том порядке, в каком стоят слева. */
 const TABS: Tab[] = ['queue', 'tasks']
-const { core, words } = defineProps<{ core: Core; words: Words }>()
+const { core, words, start } = defineProps<{ core: Core; words: Words; start?: Show }>()
 const projects = shallowRef<Project[]>()
 const path = ref('')
 const view = shallowRef<View>()
 const trouble = ref('')
-const chosen = ref<Tab>()
-const selected = ref('')
-// Пока человек не выбрал сам: очередь, а без неё задачи.
-const tab = computed<Tab>(() => chosen.value ?? (view.value?.progress ? 'queue' : 'tasks'))
-
 async function attempt(what: () => Promise<void>) {
   trouble.value = ''
   try {
@@ -33,16 +34,22 @@ async function attempt(what: () => Promise<void>) {
   }
 }
 
-function select(id: string) {
-  selected.value = id
-  return attempt(() => core.look(id))
-}
+const { chosen, tab, show, selected, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
+const inspector = ref(true)
+const list = useTemplateRef('list')
+const card = useTemplateRef('card')
 
-function show(fresh: View) {
+function receive(fresh: View) {
   view.value = fresh
   // Пока человек не выбрал сам: первая ждущая его, а без неё идущая. Дальше выбор не прыгает.
   const first = fresh.now.find((t) => t.mark === 'yours') ?? fresh.now[0]
-  if (!selected.value && first) select(first.id)
+  if (!selected.value && first) look(first.id)
+}
+
+async function inspect() {
+  inspector.value = !inspector.value
+  await nextTick()
+  if (card.value) slide(card.value.$el)
 }
 
 const open = (next: string) =>
@@ -50,7 +57,8 @@ const open = (next: string) =>
     path.value = next
     view.value = undefined
     selected.value = ''
-    return core.watch(next, show)
+    history.clear()
+    return core.watch(next, receive)
   })
 
 const act = (what: Demand) => attempt(() => core.act(path.value, what))
@@ -71,21 +79,35 @@ onMounted(() =>
 <template>
   <div class="frame">
     <Caption v-if="core.system === 'windows'" :words="words" :act="core.window" />
-    <div v-if="projects && !projects.length" class="empty">
-      <div class="grip" data-tauri-drag-region></div>
-      <p>{{ words.noProjects }}</p>
-      <code>bdvr run</code>
-    </div>
+    <Empty v-if="projects && !projects.length" :words="words" />
     <div v-else class="window" data-tauri-drag-region>
-      <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" @pick="open" @show="chosen = $event" />
+      <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" @pick="open" @show="history.visit(() => (chosen = $event))" />
       <main data-tauri-drag-region>
-        <Header v-if="view" :view="view" :words="words" :tab="tab" @act="act" />
+        <Header
+          v-if="view"
+          :view="view"
+          :words="words"
+          :tab="tab"
+          :back="history.canBack.value"
+          :forward="history.canForward.value"
+          :inspector="inspector"
+          @act="act"
+          @back="history.back"
+          @forward="history.forward"
+          @search="list?.find()"
+          @inspect="inspect"
+        />
+        <template v-if="view && tab === 'queue'">
+          <Views :show="show" :words="words" @pick="history.visit(() => (show = $event))" />
+          <Path :view="view" :words="words" :selected="selected" />
+          <StatusLine :view="view" :words="words" :selected="selected" />
+        </template>
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
         <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
-          <TaskList :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+          <TaskList ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
         </Page>
       </main>
-      <Card v-if="view?.card && view.card.id === selected" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />
+      <Card v-if="inspector && view?.card && view.card.id === selected" ref="card" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />
     </div>
   </div>
 </template>
@@ -113,31 +135,5 @@ main {
 .trouble {
   padding: 4px 16px;
   color: var(--you-text);
-}
-
-.empty {
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 12px;
-  flex: 1;
-  padding: 24px;
-  text-align: center;
-}
-
-/* Без проектов шапки нет, а окно всё равно таскают за верх. */
-.grip {
-  position: fixed;
-  inset: 0 0 auto;
-  height: 40px;
-}
-
-code {
-  padding: 4px 12px;
-  border-radius: var(--radius);
-  background: var(--panel-strong);
-  font-family: ui-monospace, Menlo, Consolas, monospace;
-  user-select: text;
-  -webkit-user-select: text;
 }
 </style>

@@ -66,6 +66,8 @@ struct Project {
     later: RefCell<Vec<(String, Prints)>>,
     times: Cell<Times>,
     accept_changes: Cell<bool>,
+    /// Задача помечена «с остановкой».
+    held: Cell<bool>,
     /// Что очередь приняла без человека, и коммит задачи при каждой строке.
     accepted: RefCell<Vec<String>>,
     overlaps: RefCell<Vec<String>>,
@@ -89,6 +91,9 @@ struct Project {
 }
 
 impl Outside for Project {
+    fn stops(&self, _: &str) -> anyhow::Result<bool> {
+        Ok(self.held.get())
+    }
     fn merging(&self, on: bool) {
         self.said.borrow_mut().push(format!("merging {on}"));
     }
@@ -259,6 +264,7 @@ impl Project {
             flaky: RefCell::default(),
             times: Cell::default(),
             accept_changes: Cell::default(),
+            held: Default::default(),
             accepted: RefCell::default(),
             overlaps: RefCell::default(),
             told_overlaps: RefCell::default(),
@@ -553,6 +559,24 @@ fn git_settings_and_tests_are_compared_after_the_wait() {
         p.commit(&at, &[]);
     });
     assert!(matches!(done, Err(Flaw::TestsCut { .. })), "{done:?}");
+}
+
+#[test]
+fn a_task_with_a_stop_is_merged_only_after_the_person_agrees_to_this_very_commit() {
+    let (p, _) = early("true");
+    let at = p.task(&[("a.txt", "2\n")]);
+    p.held.set(true);
+
+    let Err(Flaw::Held { mark }) = p.finish() else { panic!("должна встать перед слиянием") };
+    assert_eq!(p.rel("a.txt"), "1");
+    assert!(p.closed.borrow().is_empty());
+
+    p.commit(&at, &[("a.txt", "3\n")]);
+    let again = p.finish_with(std::slice::from_ref(&mark));
+    let Err(Flaw::Held { mark }) = again else { panic!("новый коммит спрашивают снова: {again:?}") };
+
+    p.finish_with(&[mark]).unwrap();
+    assert_eq!(p.rel("a.txt"), "3");
 }
 
 #[test]

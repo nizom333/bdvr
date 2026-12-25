@@ -1,6 +1,7 @@
 //! Снимок очереди для окна: готовые к показу строки. Отметки, слова и порядок — те же, что у
 //! `bdvr list`; своих расчётов о задачах здесь нет.
 
+mod changes;
 mod past;
 
 use std::collections::HashMap;
@@ -11,17 +12,19 @@ use serde::Serialize;
 
 use crate::board::{self, Demand};
 use crate::engine::{Engine, Why};
+use crate::finish::Flaw;
 use crate::forecast::Forecast;
 use crate::forest::{Forest, Target};
-use crate::journal::{Journal, Paid, Spend};
+use crate::journal::{Journal, Spend};
 use crate::list::{self, Known, Line, Mark};
 use crate::model::Issue;
 use crate::pace::Span;
-use crate::rate::Level;
+use crate::rate::{self, Level};
 use crate::screen::{self, Shot, headline};
 use crate::spans::Phase;
 use crate::watch::plain;
 use crate::words;
+pub use changes::{Changes, File, changes};
 pub use past::{Asked, Clock, Next, Segment, State, Step, StepName, Who};
 
 /// Сколько последних событий в снимке.
@@ -155,16 +158,54 @@ pub struct Card {
     pub session: Option<String>,
     /// Модель, с которой работала сессия.
     pub model: Option<String>,
-    /// Токены по журналу сессии или по итогам на доске.
-    pub tokens: Option<String>,
+    /// Помечена «с остановкой»: без человека очередь её не вольёт.
+    pub stop: bool,
+    /// Очередь за задачу уже бралась: модель и усилие больше не выбирают.
+    pub started: bool,
+    /// С чем пойдёт сессия: выбранное задаче или по настройкам.
+    pub planned: Planned,
+    /// Токены всех сессий и предел задачи.
+    pub tokens: Option<Tokens>,
+    /// Что агент сказал о сделанном последним.
+    pub report: Option<String>,
+    /// Ветка и изменения: их добавляет [`changes`], снимок git не читает.
+    pub changes: Option<Changes>,
     /// Сколько задача идёт с первой сессии.
     pub time: Option<Clock>,
     /// Последние события задачи, новые сверху.
     pub events: Vec<Event>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Planned {
+    /// `None` — ещё не известна: задачу не оценивали или модель аккаунта.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Tokens {
+    pub spent: u64,
+    pub cap: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskKind {
+    Question,
+    Dialog,
+    /// Всё прошло, ждёт разрешения влить.
+    Held,
+    /// Работа не прошла проверку.
+    Check,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ask {
+    pub kind: AskKind,
+    /// Задачу можно вернуть без ответа словами.
+    pub retry: bool,
     /// Когда задачу отложили с этим вопросом; `None` — диалог открыт в самой сессии.
     pub since: Option<Timestamp>,
     /// Вопрос агента или то, что не так.
@@ -193,24 +234,44 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
         // Диалог открыт в самой сессии: на доске о нём ничего нет.
         None => (words.to_owned(), String::new()),
     };
+    let why = parked.map(|p| &p.why);
+    let kind = match why {
+        Some(Why::Question { .. }) => AskKind::Question,
+        Some(Why::Check { flaw: Flaw::Held { .. }, .. }) => AskKind::Held,
+        Some(Why::Check { .. }) => AskKind::Check,
+        Some(Why::Dialog) | None => AskKind::Dialog,
+        Some(_) => AskKind::Other,
+    };
+    let engine = shot.queue.as_ref().map(|q| Engine::new(q.clone()));
     Ask {
+        kind,
+        retry: engine.as_ref().is_some_and(|e| e.takes_retry(id)),
         since: parked.map(|p| p.since),
         title: text(&title),
         details: text(&details),
-        options: screen::options(shot, id).iter().map(|o| line(o)).collect(),
-        answers: shot.queue.as_ref().is_some_and(|q| Engine::new(q.clone()).takes_answer(id)),
+        options: screen::options(shot, id).iter().map(|o| text(o)).collect(),
+        answers: engine.is_some_and(|e| e.takes_answer(id)),
     }
 }
 
+/// С какой моделью и усилием пойдёт сессия задачи.
+fn planned(shot: &Shot, is: &Issue) -> Planned {
+    let how = shot.how.as_ref().filter(|_| shot.queue.is_some()).unwrap_or(&shot.settled);
+    let raised = shot.queue.as_ref().map_or(&shot.raised, |q| &q.raised).get(&is.id).map(|r| r.level);
+    let model = rate::pinned(is, rate::MODEL_PIN).filter(|_| raised.is_none()).or(how.model.as_deref());
+    let effort = rate::pinned(is, rate::EFFORT_PIN).or(how.effort.as_deref());
+    let plan = how.picks.planned(rate::Asked { model, effort, advisor: how.advisor.as_deref() }, Level::of(is), raised);
+    let named = |of: Option<Option<&str>>| of.flatten().map(line);
+    Planned { model: model.map(line).or_else(|| named(plan.model)), effort: effort.map(line).or_else(|| named(plan.effort)) }
+}
+
 /// Токены и время всех сессий задачи, что очередь вела.
-fn cost(shot: &Shot, id: &str) -> (Option<String>, Option<Clock>) {
+fn cost(shot: &Shot, id: &str) -> (u64, Option<Clock>) {
     let runs: Vec<_> = shot.runs.iter().filter(|r| r.issue == id && !r.side()).collect();
     let mut spend = Spend::default();
     for r in &runs {
         spend += shot.journals.get(&r.session).map_or(r.total.spend, Journal::spend);
     }
-    // Деньги показывает `bdvr spend`: здесь, как в терминале у идущей задачи, только токены.
-    let tokens = (spend.tokens() > 0).then(|| words::volume(&Spend { paid: Paid::default(), ..spend }));
     let time = runs.iter().map(|r| r.started).min().map(|from| {
         let marks = shot.marks(id);
         let going = shot.queue.as_ref().is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some());
@@ -231,7 +292,7 @@ fn cost(shot: &Shot, id: &str) -> (Option<String>, Option<Clock>) {
         let rest = Clock::of(&shot.sleeps, at, to.map(|to| to.max(at)));
         Clock { secs: clock.secs + rest.secs, since: rest.since }
     });
-    (tokens, time)
+    (spend.tokens(), time)
 }
 
 /// Начало минуты. Слова задач зависят от времени и считаются от него: они меняются не чаще раза в неё.
@@ -431,7 +492,13 @@ impl View {
             let words = if row.words.is_empty() { section.to_owned() } else { row.words.clone() };
             let ask = (row.mark == Mark::Yours).then(|| ask(shot, id, &words));
             let answered = |d: &Demand| matches!(d, Demand::Answer { issue, .. } if issue == id);
-            let (tokens, time) = cost(shot, id);
+            let (spent, time) = cost(shot, id);
+            let is = shot.forest.as_ref().and_then(|f| f.get(id));
+            let how = shot.how.as_ref().unwrap_or(&shot.settled);
+            let bug = is.is_some_and(|is| is.issue_type == "bug");
+            let cap = if bug { how.cap_tokens.min(how.cap_tokens_bug) } else { how.cap_tokens };
+            let queue = shot.queue.as_ref();
+            let taken = queue.is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some() || q.done.iter().any(|d| d == id));
             let events = shot.events.iter().rev().filter(|e| e.issue.as_deref() == Some(id)).take(CARD_EVENTS);
             Card {
                 id: row.id.clone(),
@@ -447,7 +514,12 @@ impl View {
                 words,
                 session: shot.known().agent(id).map(|a| line(&a.id)),
                 model: screen::ran(shot, id).map(line),
-                tokens,
+                stop: is.is_some_and(rate::stops),
+                started: taken || row.mark == Mark::Done || shot.runs.iter().any(|r| r.issue == id && !r.side()),
+                planned: is.map(|is| planned(shot, is)).unwrap_or_default(),
+                tokens: (spent > 0).then_some(Tokens { spent, cap: u64::from(cap) * 1_000_000 }),
+                report: screen::last_words(shot, id).map(|(_, said)| text(&said)).filter(|said| !said.is_empty()),
+                changes: None,
                 time,
                 events: events.map(event).collect(),
             }

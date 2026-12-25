@@ -466,6 +466,7 @@ pub fn returned_for(event: &str) -> Option<Reason> {
 /// Что очередь сделает с задачей, которую вернул человек.
 pub fn retried(why: &Why) -> &'static str {
     match why {
+        Why::Check { flaw: Flaw::Held { .. }, .. } => "разрешение принято: волью",
         Why::Check {
             flaw:
                 Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. } | Flaw::PersonChanged { .. },

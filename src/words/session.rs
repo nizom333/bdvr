@@ -173,6 +173,7 @@ pub fn renew(issue: &str, range: Option<(&str, &str)>, words: &Words, flaw: Opti
 /// Что агенту исправить.
 fn fix(flaw: &Flaw) -> String {
     let what = match flaw {
+        Flaw::Held { .. } => "работу не влили: человек смотрит её сам. Сделай то, что он написал".into(),
         Flaw::Uncommitted { files } => {
             format!("{DIRTY} commit what belongs to the task, remove the rest.\n{files}")
         }

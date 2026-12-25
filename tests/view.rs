@@ -12,7 +12,7 @@ use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
 use bdvr::spans;
 use bdvr::spans::{Mark, Phase, Stage};
-use bdvr::view::{AskKind, By, Clock, Step, StepName, Unreleased, View, Who, released_at};
+use bdvr::view::{AskKind, By, Clock, Step, StepName, Unreleased, Version, View, Who, released_at, released_version};
 use bdvr::watch::{self, BoardWatch};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -868,4 +868,29 @@ fn the_release_branch_says_when_it_was_moved_last() {
 
     assert_eq!(released_at(dir.path(), "release"), Some(t(0)));
     assert_eq!(released_at(dir.path(), "live"), None);
+}
+
+#[test]
+fn the_version_that_is_out_and_the_next_one_come_from_the_release_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let mut run = std::process::Command::new("git");
+        run.arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "tag.gpgSign=false"]);
+        assert!(run.args(args).output().unwrap().status.success(), "{args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "начало"]);
+    assert_eq!(released_version(dir.path(), "main"), None, "выпусков ещё не было");
+    git(&["tag", "v1.8.3"]);
+    git(&["commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "после"]);
+    assert_eq!(released_version(dir.path(), "main"), Some("v1.8.3".to_owned()));
+
+    let mut s = shot();
+    s.settled = how("develop", Some("main"));
+    let told = |s: &Shot, tag: &str| View::of(s, t(90)).version(Some(tag.to_owned())).version;
+    let version = |current: &str, next: Option<&str>| Version { current: current.into(), next: next.map(Into::into) };
+    assert_eq!(told(&s, "v1.8.3"), Some(version("1.8.3", Some("1.9.0"))));
+    assert_eq!(told(&s, "v2-final"), Some(version("2-final", None)));
+    s.settled = how("main", None);
+    assert_eq!(told(&s, "v1.8.3"), None, "выпусков в проекте нет");
 }

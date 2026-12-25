@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bdvr::board::Board;
-use bdvr::view::{Changes, View, changes, released_at};
+use bdvr::view::{Changes, View, changes, released_at, released_version};
 use bdvr::watch::{self, BoardWatch, WorldWatch};
 use jiff::Timestamp;
 
@@ -71,7 +71,7 @@ pub fn follow(
         let (mut looked, mut reread) = (String::new(), true);
         // Ветку и изменения читает git: о той же задаче — не чаще раза в `CHANGES_EVERY`.
         let mut known: Option<(String, Instant, Option<Changes>)> = None;
-        let mut released: Option<(Instant, Option<Timestamp>)> = None;
+        let mut released: Option<(Instant, Option<Timestamp>, Option<String>)> = None;
         while alive.strong_count() > 0 {
             let read = || {
                 if reread {
@@ -82,10 +82,12 @@ pub fn follow(
                 let (shot, now) = (watch::see(&shot), Timestamp::now());
                 let mut view = View::of(&shot, now).at(&project).about(&shot, &looked, &demands);
                 if let Some(live) = &view.road.live {
-                    if released.is_none_or(|(at, _)| at.elapsed() >= CHANGES_EVERY) {
-                        released = Some((Instant::now(), released_at(&project, live)));
+                    if released.as_ref().is_none_or(|(at, ..)| at.elapsed() >= CHANGES_EVERY) {
+                        let (at, tag) = (released_at(&project, live), released_version(&project, live));
+                        released = Some((Instant::now(), at, tag));
                     }
-                    view = view.unreleased(&shot, released.and_then(|(_, at)| at));
+                    let (at, tag) = released.as_ref().map(|(_, at, tag)| (*at, tag.clone())).unwrap_or_default();
+                    view = view.unreleased(&shot, at).version(tag);
                 }
                 if let Some(card) = &mut view.card {
                     let fresh =

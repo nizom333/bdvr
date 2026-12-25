@@ -19,7 +19,28 @@ pub struct Unreleased {
     pub since: Timestamp,
 }
 
+/// Номер, что сейчас у покупателей, и номер следующего выпуска.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Version {
+    pub current: String,
+    /// Следующий по счёту второго числа; `None` — из тега его не вывести.
+    pub next: Option<String>,
+}
+
+fn following(number: &str) -> Option<String> {
+    let mut parts = number.split(['-', '+']).next()?.split('.');
+    let (major, minor) = (parts.next()?, parts.next()?.parse::<u64>().ok()?);
+    Some(format!("{major}.{}.0", minor + 1))
+}
+
 impl View {
+    /// `tag` — тег последнего выпуска; читает его тот, у кого есть git.
+    pub fn version(mut self, tag: Option<String>) -> Self {
+        let number = tag.filter(|_| self.road.live.is_some()).map(|tag| line(tag.trim_start_matches('v')));
+        self.version = number.map(|current| Version { next: following(&current), current });
+        self
+    }
+
     /// `since` — когда двигали ветку выпусков; `None` — её ещё нет. Время читает тот, у кого есть git.
     pub fn unreleased(mut self, shot: &Shot, since: Option<Timestamp>) -> Self {
         let (Some(forest), Some(since), Some(_)) = (&shot.forest, since, &self.road.live) else { return self };
@@ -47,4 +68,10 @@ pub fn released_at(project: &Path, live: &str) -> Option<Timestamp> {
     let branch = format!("refs/heads/{live}");
     let at = places::git(project, &["log", "-1", "--format=%ct", &branch, "--"]);
     Timestamp::from_second(at.first()?.parse().ok()?).ok()
+}
+
+/// Тег последнего выпуска в ветке выпусков, как у `release::last`.
+pub fn released_version(project: &Path, live: &str) -> Option<String> {
+    let branch = format!("refs/heads/{live}");
+    places::git(project, &["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", &branch]).into_iter().next()
 }

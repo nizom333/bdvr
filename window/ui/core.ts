@@ -21,6 +21,8 @@ export interface View {
   road: Road
   /** Что уже в основной ветке и ждёт выпуска: эпики по одному, баги одной строкой. */
   unreleased: { epic: string | null; bugs: number; since: string }[]
+  /** Номер, что у покупателей, и следующий; `null` — выпусков нет или ещё не было. */
+  version: { current: string; next: string | null } | null
   /** Задача, которую попросили смотреть. */
   card: Card | null
   reading: boolean

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { descend, move, vRing } from '../../../motion'
-import { type Camera, depth, faces, project, type Spot, type Tone } from '../../../scheme'
+import { type Camera, depth, faces, project, type Spot, type Stored, type Tone } from '../../../scheme'
+import Icon from '../Icon.vue'
 
-const props = defineProps<{ camera: Camera; spot: Spot & { up?: number }; size: [number, number, number]; tone: Tone; number?: string; selected?: boolean; name?: string; still?: boolean }>()
+const props = defineProps<{ camera: Camera; spot: Spot & { up?: number }; size: [number, number, number]; tone: Tone | Stored['tone']; number?: string; icon?: Stored['icon']; selected?: boolean; name?: string; still?: boolean }>()
 const emit = defineEmits<{ pick: [] }>()
 
 const sides = computed(() => faces(props.camera, ...props.size))
@@ -53,7 +54,7 @@ const box = computed(() => {
       </span>
       <span class="body" :style="lifted" data-turn>
         <span class="side" :style="[box.side, { transform: sides.side }]" data-turn></span>
-        <span class="front" :style="[box.front, { transform: sides.front }]" data-turn>{{ number }}</span>
+        <span class="front" :style="[box.front, { transform: sides.front }]" data-turn><Icon v-if="icon" :name="icon" />{{ number }}</span>
         <span class="top" :style="[box.top, { transform: sides.top }]" data-turn></span>
       </span>
     </span>
@@ -119,6 +120,11 @@ i {
   font-weight: 700;
 }
 
+.front svg {
+  width: 20px;
+  height: 20px;
+}
+
 .side {
   background: color-mix(in oklab, var(--c), #000 24%);
 }
@@ -130,30 +136,6 @@ i {
   box-shadow: inset 0 0 0 3px var(--ct);
   }
 }
-
-.agent {
-  --c: var(--agent);
-  --ct: var(--agent-on);
-}
-
-.program {
-  --c: var(--program);
-  --ct: var(--program-on);
-}
-
-.you {
-  --c: var(--you);
-  --ct: var(--you-on);
-}
-
-.mine { --c: color-mix(in oklab, var(--you) 34%, var(--page)); }
-
-.hold {
-  --c: color-mix(in oklab, var(--agent) 36%, var(--page));
-}
-
-.done {
-  --c: color-mix(in oklab, var(--text) 74%, var(--page));
-  --ct: var(--page);
-}
 </style>
+
+<style scoped src="./tones.css"></style>

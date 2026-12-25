@@ -82,7 +82,7 @@ button :deep(svg) {
 }
 
 .step button {
-  top: 5px;
+  top: 11px;
   left: 0;
   display: inline-flex;
   align-items: center;

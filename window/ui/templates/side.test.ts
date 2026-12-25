@@ -29,7 +29,7 @@ const view: View = {
   chain: false,
   accept: false,
   road: { epic: true, base: 'develop', live: null, branch: null, stops: [] },
-  unreleased: [],
+  unreleased: [], version: null,
 }
 
 function program(shown: View = view) {

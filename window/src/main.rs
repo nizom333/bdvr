@@ -1,12 +1,17 @@
 //! Окно bdvr. Данные берёт из библиотеки `bdvr`, рисует страница из `ui/`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod act;
 mod feed;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::process::Command;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bdvr::board::Board;
+use bdvr::clip;
 use bdvr::view::View;
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -24,9 +29,28 @@ struct Project {
     chosen: bool,
 }
 
-/// Жетон идущей слежки: новый останавливает прежнюю.
+/// Идущая слежка: новый жетон останавливает прежнюю.
 #[derive(Default)]
-struct Watching(Mutex<Arc<()>>);
+struct Watch {
+    alive: Arc<()>,
+    wake: Option<Sender<feed::Wake>>,
+}
+
+#[derive(Default)]
+struct Watching(Mutex<Watch>);
+
+impl Watching {
+    fn lock(&self) -> MutexGuard<'_, Watch> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wake(&self, why: feed::Wake) {
+        if let Some(wake) = &self.lock().wake {
+            // Поток кончился — будить некого.
+            let _ = wake.send(why);
+        }
+    }
+}
 
 /// Из всех папок доски — последняя, что есть на диске и не временная.
 fn lasting(paths: Vec<PathBuf>, there: impl Fn(&Path) -> bool) -> Option<PathBuf> {
@@ -72,7 +96,7 @@ fn watch(
     channel: Channel<View>,
 ) -> Result<(), String> {
     let alive = Arc::new(());
-    *watching.0.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&alive);
+    *watching.lock() = Watch { alive: Arc::clone(&alive), wake: None };
     let memory = memory(&app)?;
     let kept = memory.parent().map_or(Ok(()), std::fs::create_dir_all);
     if let Err(e) = kept.and_then(|()| std::fs::write(&memory, path.display().to_string())) {
@@ -84,13 +108,51 @@ fn watch(
             eprintln!("снимок не ушёл на страницу: {e}");
         }
     };
-    feed::follow(&home()?, &path, &alive, visible, send).map_err(|e| format!("{e:#}"))
+    let wake = feed::follow(&home()?, &path, &alive, visible, send).map_err(|e| format!("{e:#}"))?;
+    let mut now = watching.lock();
+    // Пока начинали, могли выбрать другой проект.
+    if Arc::ptr_eq(&now.alive, &alive) {
+        now.wake = Some(wake);
+    }
+    Ok(())
+}
+
+/// Следующие снимки — с карточкой задачи `id`.
+#[tauri::command]
+fn look(watching: State<'_, Watching>, id: String) {
+    watching.wake(feed::Wake::Look(id));
+}
+
+#[tauri::command]
+fn act(watching: State<'_, Watching>, path: PathBuf, what: act::Act) -> Result<(), String> {
+    act::perform(&home()?, &path, what).map_err(|e| format!("{e:#}"))?;
+    watching.wake(feed::Wake::Reread);
+    Ok(())
+}
+
+/// Терминала у окна нет: не взял `pbcopy` — это отказ, а не строка OSC 52.
+struct NoTerminal;
+
+impl Write for NoTerminal {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("не скопировать: pbcopy не отвечает"))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn copy(path: PathBuf, session: Option<String>) -> Result<(), String> {
+    let line = act::command(&home()?, &path, session.as_deref()).map_err(|e| format!("{e:#}"))?;
+    clip::copy(Command::new("pbcopy"), &line, &mut NoTerminal).map_err(|e| e.to_string())
 }
 
 fn main() {
     let run = tauri::Builder::default()
         .manage(Watching::default())
-        .invoke_handler(tauri::generate_handler![projects, watch])
+        .invoke_handler(tauri::generate_handler![projects, watch, look, act, copy])
         .run(tauri::generate_context!());
     if let Err(e) = run {
         eprintln!("окно не открылось: {e}");

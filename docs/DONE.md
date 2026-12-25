@@ -539,3 +539,5 @@
 - [x] Левая панель окна с живыми данными: выбор проекта, «Сейчас», лимит подписки, русский и английский; снимок уходит, только когда изменился (bdvr-window.2, `window/`, `src/view.rs`, `src/journal.rs`).
   Проверено `tests/view.rs`, `tests/journal.rs`, `make window`, снимками окна в тёмной и светлой теме и замером: 92 МБ, 1,2% одного ядра.
 - [x] Список задач в окне: «Очередь» с шагами и «Задачи» по разделам `bdvr list`, поиск, стрелки, не больше 100 строк в странице (bdvr-window.3, `src/view.rs`, `window/ui/`). Проверено `tests/view.rs`, `window/ui/visible.test.ts`, `templates.test.ts` и снимками страницы в WKWebView на 1280 и 720 точках.
+
+- [x] Карточка задачи и ответ агенту в окне, пауза и продолжение очереди (bdvr-window.4, `src/view.rs`, `window/src/act.rs`, `window/ui/`). Проверено `tests/view.rs`, тестами `act.rs` и `templates.test.ts`, снимками страницы в WKWebView.

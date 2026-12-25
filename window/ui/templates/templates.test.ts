@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, test } from 'vitest'
-import type { Core, View } from '../core'
+import type { Card, Core, View } from '../core'
 import { ru } from '../words'
 import { templates } from '.'
 
@@ -8,6 +8,9 @@ const evil = '<img src=x onerror=alert(1)>'
 const view: View = {
   project: evil,
   running: true,
+  paused: false,
+  resume: null,
+  card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
   now: [{ id: 'a', title: evil, mark: 'yours', words: evil, program: false, minutes: 14 }],
@@ -20,6 +23,9 @@ const view: View = {
 const core: Core = {
   projects: async () => [{ path: `/work/${evil}`, running: true, chosen: true }],
   watch: async (_, on) => on(view),
+  look: async () => {},
+  act: async () => {},
+  copy: async () => {},
 }
 
 const open = async (template: (typeof templates)[keyof typeof templates], program: Core) => {
@@ -46,7 +52,7 @@ test.each(Object.entries(templates))('шаблон %s открывает про�
     { path: '/work/bank', running: true, chosen: false },
     { path: '/work/shop', running: false, chosen: true },
   ]
-  await open(template, { projects: async () => two, watch: async (path) => void asked.push(path) })
+  await open(template, { ...core, projects: async () => two, watch: async (path) => void asked.push(path) })
   expect(asked).toEqual(['/work/shop'])
 })
 
@@ -113,5 +119,102 @@ test.each(Object.entries(templates))('шаблон %s держит выбор и
   await flushPromises()
   expect(selected()).toEqual(['29задача 29'])
   expect(scroller.scrollTop).toBe(scrolled)
+  page.unmount()
+})
+
+const card: Card = {
+  id: 'a',
+  number: '3',
+  title: 'Возврат денег',
+  mark: 'yours',
+  program: false,
+  complexity: 'hard',
+  words: 'ждёт вашего ответа',
+  step: 0,
+  minutes_here: 14,
+  ask: { title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
+  sent: false,
+  session: 'ab12',
+  model: 'opus-5-5',
+  tokens: null,
+  minutes: 20,
+  events: [{ at: '2026-12-25T11:07:00Z', text: 'спрашивает' }],
+}
+
+/** Окно с карточкой ждущей задачи и тем, что оно попросило у программы. */
+async function asked(template: (typeof templates)[keyof typeof templates], shown: Partial<View> = {}) {
+  const asked: unknown[] = []
+  let send: (view: View) => void = () => {}
+  const page = await open(template, {
+    ...core,
+    watch: async (_, on) => {
+      send = on
+      on({ ...view, card, ...shown })
+    },
+    look: async (id) => void asked.push(['look', id]),
+    act: async (_, what) => void asked.push(what),
+    copy: async (_, session) => void asked.push(['copy', session]),
+  })
+  const button = (text: string) => page.findAll('button').find((b) => b.text().startsWith(text))
+  const click = async (text: string) => {
+    await button(text)!.trigger('click')
+    await flushPromises()
+  }
+  return { page, asked, button, click, send: async (next: View) => (send(next), flushPromises()) }
+}
+
+test.each(Object.entries(templates))('шаблон %s открывает ждущую задачу и шлёт ответ один раз', async (_, template) => {
+  const { page, asked: told, button, click, send } = await asked(template)
+  expect(told).toEqual([['look', 'a']])
+  expect(page.text()).toContain('Сразу или после проверки?')
+
+  await click('После проверки')
+  expect(told.at(-1)).toEqual({ do: 'answer', issue: 'a', text: 'После проверки' })
+  expect(page.text()).toContain(ru.sent)
+  expect(button('Сразу')).toBeUndefined()
+
+  // Очередь приняла ответ, и вопрос пропал; потом она спросила снова.
+  await send({ ...view, card: { ...card, ask: null, mark: 'ready' } })
+  expect(page.text()).toContain(ru.sent)
+  await send({ ...view, card })
+  expect(button('Сразу')).toBeDefined()
+  page.unmount()
+})
+
+test.each(Object.entries(templates))('шаблон %s не шлёт пустой ответ, а свои слова шлёт', async (_, template) => {
+  const { page, asked: told } = await asked(template)
+  const field = page.find('textarea')
+  await field.setValue('  \n')
+  await field.trigger('keydown', { key: 'Enter' })
+  await page.find('form').trigger('submit')
+  expect(told).toHaveLength(1)
+
+  await field.setValue(' после обеда ')
+  await field.trigger('keydown', { key: 'Enter' })
+  await field.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(told.slice(1)).toEqual([{ do: 'answer', issue: 'a', text: 'после обеда' }])
+  page.unmount()
+})
+
+test.each(Object.entries(templates))('шаблон %s без ведущего очередь называет команду и не теряет ответ', async (_, template) => {
+  const resume = "bdvr -C '/work/shop' resume"
+  const { page, asked: told, button, click } = await asked(template, { running: false, resume, card: { ...card, sent: true } })
+  expect(page.text()).toContain(resume)
+  expect(page.text()).toContain(ru.keptAnswer)
+  expect(button('Сразу')).toBeUndefined()
+
+  await page.find(`aside button[aria-label="${ru.copy}"]`).trigger('click')
+  await click(ru.copyCommand)
+  expect(told.slice(1)).toEqual([['copy', null], ['copy', 'ab12']])
+  page.unmount()
+})
+
+test.each(Object.entries(templates))('шаблон %s ставит очередь на паузу и продолжает', async (_, template) => {
+  const { page, asked: told, click, send } = await asked(template)
+  await click(ru.pause)
+  await send({ ...view, paused: true, card })
+  await click(ru.resume)
+  expect(told.slice(1)).toEqual([{ do: 'pause' }, { do: 'resume' }])
   page.unmount()
 })

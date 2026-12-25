@@ -288,7 +288,7 @@ impl Shot {
     }
 
     /// Отметки задачи; у очереди, что никто не ведёт, время после последнего раза не в счёт.
-    fn marks(&self, id: &str) -> Vec<spans::Mark> {
+    pub(crate) fn marks(&self, id: &str) -> Vec<spans::Mark> {
         let mut marks = self.marks.get(id).cloned().unwrap_or_default();
         if let Some(seen) = self.seen.filter(|_| !self.running) {
             spans::left(&mut marks, seen);
@@ -2357,7 +2357,7 @@ fn stage(shot: &Shot, id: &str) -> String {
 
 /// Вопрос агента: сам он и остальной его текст, без вариантов — они стоят клавишами. Сам вопрос —
 /// строки первого абзаца по ту, что кончается «?», а нет её — весь абзац.
-fn question(shot: &Shot, id: &str) -> (String, String) {
+pub(crate) fn question(shot: &Shot, id: &str) -> (String, String) {
     let Some(Why::Question { text }) = shot.parked(id).map(|p| &p.why) else { return Default::default() };
     let own = shot.reports.get(id).filter(|_| !options(shot, id).is_empty()).map(|r| r.question.as_str());
     let text = clean(own.unwrap_or(text));
@@ -2367,18 +2367,23 @@ fn question(shot: &Shot, id: &str) -> (String, String) {
     (lines[..asks].join("\n"), lines[asks..].join("\n"))
 }
 
+/// Модель, с которой работала сессия задачи очереди: точнее той, с которой задачу запустили бы сейчас.
+pub(crate) fn ran<'a>(shot: &'a Shot, id: &str) -> Option<&'a str> {
+    let raise = shot.queue.as_ref().map_or(&shot.raised, |q| &q.raised).get(id);
+    // Прежняя сессия поднятой задачи — на модели, что уже не справилась: новую ею не называем.
+    let former = |session: &str| raise.is_some_and(|r| r.from == session);
+    let ran = shot.runs.iter().rfind(|r| r.issue == id && !r.side()).filter(|r| !former(&r.session));
+    let ran = ran.map(|r| r.total.model.as_str());
+    let journal = shot.known().session(id).filter(|s| !former(s)).and_then(|s| shot.journals.get(s));
+    let ran = journal.map(Journal::model).filter(|m| !m.is_empty()).or(ran);
+    ran.filter(|m| !m.is_empty() && shot.led(id))
+}
+
 /// Приоритет, вид, сложность, модель и усилие: последняя строка карточки.
 fn passport(shot: &Shot, is: &Issue) -> Vec<String> {
     let mut out = labels(is);
-    // С чем работала сессия, точнее того, с чем задачу запустили бы сейчас.
     let raise = shot.queue.as_ref().map_or(&shot.raised, |q| &q.raised).get(&is.id);
-    // Прежняя сессия поднятой задачи — на модели, что уже не справилась: новую ею не называем.
-    let former = |session: &str| raise.is_some_and(|r| r.from == session);
-    let ran = shot.runs.iter().rfind(|r| r.issue == is.id && !r.side()).filter(|r| !former(&r.session));
-    let ran = ran.map(|r| r.total.model.as_str());
-    let journal = shot.known().session(&is.id).filter(|s| !former(s)).and_then(|s| shot.journals.get(s));
-    let ran = journal.map(Journal::model).filter(|m| !m.is_empty()).or(ran);
-    if let Some(model) = ran.filter(|m| !m.is_empty() && shot.led(&is.id)) {
+    if let Some(model) = ran(shot, &is.id) {
         out.push(format!("модель {}", short(model)));
     }
     let (own, raised) = (Level::of(is), raise.map(|r| r.level));
@@ -2446,7 +2451,7 @@ fn draw_empty(f: &mut Frame, area: Rect, text: &str) {
 }
 
 /// Готовые ответы на вопрос, на котором задача стоит.
-fn options<'a>(shot: &'a Shot, id: &str) -> &'a [String] {
+pub(crate) fn options<'a>(shot: &'a Shot, id: &str) -> &'a [String] {
     let Some(Why::Question { text }) = shot.parked(id).map(|p| &p.why) else { return &[] };
     shot.reports.get(id).map_or(&[], |r| r.options_for(text))
 }

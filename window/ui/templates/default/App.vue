@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
-import type { Core, Project, View } from '../../core'
+import type { Core, Demand, Project, View } from '../../core'
 import type { Words } from '../../words'
+import Card from './Card.vue'
 import Header from './Header.vue'
 import type { Tab } from './Nav.vue'
 import Side from './Side.vue'
@@ -15,6 +16,7 @@ const path = ref('')
 const view = shallowRef<View>()
 const trouble = ref('')
 const chosen = ref<Tab>()
+const selected = ref('')
 // Пока человек не выбрал сам: очередь, а без неё задачи.
 const tab = computed<Tab>(() => chosen.value ?? (view.value?.progress ? 'queue' : 'tasks'))
 
@@ -27,12 +29,30 @@ async function attempt(what: () => Promise<void>) {
   }
 }
 
+function select(id: string) {
+  selected.value = id
+  return attempt(() => core.look(id))
+}
+
+function show(fresh: View) {
+  view.value = fresh
+  // Пока человек не выбрал сам: первая ждущая его, а без неё идущая. Дальше выбор не прыгает.
+  const first = fresh.now.find((t) => t.mark === 'yours') ?? fresh.now[0]
+  if (!selected.value && first) select(first.id)
+}
+
 const open = (next: string) =>
   attempt(() => {
     path.value = next
     view.value = undefined
-    return core.watch(next, (fresh) => (view.value = fresh))
+    selected.value = ''
+    return core.watch(next, show)
   })
+
+const act = (what: Demand) => attempt(() => core.act(path.value, what))
+// Отказ ответу и копированию показывает сама карточка.
+const send = (issue: string, text: string) => core.act(path.value, { do: 'answer', issue, text })
+const copy = (session: string | null) => core.copy(path.value, session)
 
 onMounted(() =>
   attempt(async () => {
@@ -52,10 +72,11 @@ onMounted(() =>
   <div v-else class="window">
     <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" @pick="open" @show="chosen = $event" />
     <main>
-      <Header v-if="view" :view="view" :words="words" :tab="tab" />
+      <Header v-if="view" :view="view" :words="words" :tab="tab" @act="act" />
       <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
-      <TaskList v-if="view" :key="`${path} ${tab}`" :view="view" :words="words" :tab="tab" />
+      <TaskList v-if="view" :key="`${path} ${tab}`" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
     </main>
+    <Card v-if="view?.card && view.card.id === selected" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />
   </div>
 </template>
 

@@ -1,6 +1,6 @@
 //! Снимок очереди для окна: что в нём есть и что он повторяет за `bdvr list`.
 
-use bdvr::board::{Board, Delay, Event, Reason};
+use bdvr::board::{Board, Delay, Demand, Event, Reason};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Queue, Why, Words};
 use bdvr::forest::{Forest, Target};
@@ -292,4 +292,44 @@ fn without_a_queue_or_tasks_there_is_nothing_to_count() {
     let unread = View::of(&Shot { forest: None, ..shot() }, t(30));
     assert_eq!(unread.progress, None);
     assert!(unread.reading);
+}
+
+#[test]
+fn the_card_of_a_waiting_task_has_its_question_and_only_its_events() {
+    let mut asked = shot();
+    asked.events.push(Event {
+        at: t(26), issue: Some("b".into()), text: "спрашивает: Синий или зелёный?".into()
+    });
+
+    let card = View::of(&asked, t(30)).about(&asked, "b", &[], t(30)).card.unwrap();
+
+    assert_eq!((card.number.as_str(), card.title.as_str(), card.step), ("b", "Вторая", Some(0)));
+    assert_eq!(card.minutes_here, Some(9));
+    let ask = card.ask.unwrap();
+    assert_eq!((ask.title.as_str(), ask.answers, card.sent), ("Синий или зелёный?", true, false));
+    assert_eq!(card.events.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["спрашивает"]);
+}
+
+#[test]
+fn the_card_says_an_answer_waits_on_the_board_and_a_working_task_asks_nothing() {
+    let answer = [Demand::Answer { issue: "b".into(), text: "синий".into() }];
+    let view = View::of(&shot(), t(30));
+
+    assert!(view.clone().about(&shot(), "b", &answer, t(30)).card.unwrap().sent);
+    let working = view.clone().about(&shot(), "a", &answer, t(30)).card.unwrap();
+    assert_eq!((working.ask, working.sent, working.session.as_deref()), (None, false, Some("sa")));
+    assert_eq!(working.events.len(), 8);
+    assert_eq!(working.events[0].text, "событие 24");
+    assert_eq!(view.about(&shot(), "нет такой", &[], t(30)).card, None);
+}
+
+#[test]
+fn a_queue_nobody_leads_names_the_command_to_go_on() {
+    let project = std::path::Path::new("/work/shop");
+    let view = View::of(&shot(), t(30)).at(project);
+    assert_eq!(view.resume, None);
+
+    let stopped = View::of(&Shot { running: false, ..shot() }, t(30)).at(project);
+    assert_eq!(stopped.resume.as_deref(), Some("bdvr -C '/work/shop' resume"));
+    assert_eq!(View::of(&Shot { queue: None, ..shot() }, t(30)).at(project).resume, None);
 }

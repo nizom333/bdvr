@@ -12,10 +12,10 @@ import TaskRow from './TaskRow.vue'
 /** Высоты строк — как в стилях TaskRow и SectionHead. */
 const HEIGHTS: Record<Tab, number> = { queue: 48, tasks: 32 }
 
-const { view, words, tab } = defineProps<{ view: View; words: Words; tab: Tab }>()
+const { view, words, tab, selected } = defineProps<{ view: View; words: Words; tab: Tab; selected: string }>()
+const emit = defineEmits<{ select: [id: string] }>()
 const query = ref('')
 const folded = ref(new Set<Mark>(['later']))
-const selected = ref('')
 const scroller = useTemplateRef('scroller')
 const scrolled = ref(0)
 const height = ref(window.innerHeight)
@@ -45,11 +45,11 @@ function fold(mark: Mark) {
 
 function move(step: 1 | -1) {
   const rows = all.value.flatMap((line, at) => (line.kind === 'row' ? [{ id: line.row.id, at }] : []))
-  const now = rows.findIndex((r) => r.id === selected.value)
+  const now = rows.findIndex((r) => r.id === selected)
   const next = rows[now < 0 ? 0 : Math.min(Math.max(now + step, 0), rows.length - 1)]
   const box = scroller.value
   if (!next || !box) return
-  selected.value = next.id
+  emit('select', next.id)
   box.scrollTop = reveal(next.at, box.scrollTop, box.clientHeight || height.value, HEIGHTS[tab])
   scrolled.value = box.scrollTop
 }
@@ -57,7 +57,8 @@ function move(step: 1 | -1) {
 function key(e: KeyboardEvent) {
   if (e.key === 'Escape') query.value = ''
   // В выборе проекта стрелки выбирают проект.
-  if (e.target instanceof HTMLSelectElement || e.metaKey || e.altKey || e.ctrlKey) return
+  // В своих словах ответа стрелки двигают курсор.
+  if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.altKey || e.ctrlKey) return
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
   e.preventDefault()
   move(e.key === 'ArrowDown' ? 1 : -1)
@@ -88,7 +89,7 @@ onBeforeUnmount(() => {
       <svg class="gap" :height="shown.above" aria-hidden="true" />
       <template v-for="line in shown.part" :key="line.kind === 'row' ? line.row.id : line.section.mark">
         <SectionHead v-if="line.kind === 'head'" :section="line.section" :open="!!query.trim() || !folded.has(line.section.mark)" @fold="fold(line.section.mark)" />
-        <TaskRow v-else :row="line.row" :words="words" :tab="tab" :selected="line.row.id === selected" @click="selected = line.row.id" />
+        <TaskRow v-else :row="line.row" :words="words" :tab="tab" :selected="line.row.id === selected" @click="$emit('select', line.row.id)" />
       </template>
       <svg class="gap" :height="shown.below" aria-hidden="true" />
     </ul>

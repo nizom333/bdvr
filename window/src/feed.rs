@@ -1,11 +1,13 @@
 //! Следит за выбранным проектом и отдаёт странице снимок, только когда есть что сказать.
 
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
 use anyhow::Result;
+use bdvr::board::Board;
 use bdvr::view::View;
 use bdvr::watch::{self, BoardWatch, WorldWatch};
 use jiff::Timestamp;
@@ -15,6 +17,14 @@ use jiff::Timestamp;
 const BOARD_EVERY: Duration = Duration::from_secs(2);
 /// Задачи и сессии `WorldWatch` читает по своим срокам, это шаг проверки этих сроков.
 const WORLD_EVERY: Duration = Duration::from_millis(500);
+
+/// Что прервало ожидание.
+pub enum Wake {
+    /// Смотрят другую задачу: хватит того, что уже прочитано.
+    Look(String),
+    /// Доску только что меняли.
+    Reread,
+}
 
 /// Что страница уже знает.
 #[derive(Default)]
@@ -44,24 +54,37 @@ pub fn follow(
     alive: &Arc<()>,
     visible: impl Fn() -> bool + Clone + Send + 'static,
     send: impl Fn(View) + Send + 'static,
-) -> Result<()> {
+) -> Result<Sender<Wake>> {
     let root = home.join(".config/bdvr");
     let mut board = BoardWatch::new(home, project, &root)?;
     let mut world = WorldWatch::new(home, project, &root)?;
     let shot = watch::shot(project);
     let (seen, alive, shown) = (Arc::clone(&shot), Arc::downgrade(alive), visible.clone());
     let same = Weak::clone(&alive);
+    let (wake, woken) = mpsc::channel();
+    let dir = Board::place(&root, project);
+    let project = project.to_owned();
     thread::spawn(move || {
         let mut feed = Feed::default();
+        let (mut looked, mut reread) = (String::new(), true);
         while alive.strong_count() > 0 {
             let read = || {
-                board.step(&shot);
-                View::of(&watch::see(&shot), Timestamp::now())
+                if reread {
+                    board.step(&shot);
+                }
+                // Не прочиталось — карточка скажет об ответе на следующем шаге.
+                let demands = Board::peek(&dir).map(|p| p.demands).unwrap_or_default();
+                let (shot, now) = (watch::see(&shot), Timestamp::now());
+                View::of(&shot, now).at(&project).about(&shot, &looked, &demands, now)
             };
             if let Some(view) = feed.turn(visible(), read) {
                 send(view);
             }
-            thread::sleep(BOARD_EVERY);
+            match woken.recv_timeout(BOARD_EVERY) {
+                Ok(Wake::Look(id)) => (looked, reread) = (id, false),
+                Ok(Wake::Reread) | Err(RecvTimeoutError::Timeout) => reread = true,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
         }
     });
     // Свой поток: ответы `claude` и задач ждут секунды.
@@ -73,7 +96,7 @@ pub fn follow(
             thread::sleep(WORLD_EVERY);
         }
     });
-    Ok(())
+    Ok(wake)
 }
 
 #[cfg(test)]

@@ -12,6 +12,11 @@ export interface Project {
 export interface View {
   project: string
   running: boolean
+  paused: boolean
+  /** Команда, что продолжит очередь, которую никто не ведёт. */
+  resume: string | null
+  /** Задача, которую попросили смотреть. */
+  card: Card | null
   reading: boolean
   /** `parts` — задачи очереди: готово, не прошло, ждёт человека, идёт, впереди. */
   progress: { title: string | null; parts: [number, number, number, number, number] } | null
@@ -56,6 +61,38 @@ export interface Row {
   step: number | null
 }
 
+export interface Card {
+  id: string
+  number: string
+  title: string
+  mark: Mark
+  program: boolean
+  complexity: 'simple' | 'medium' | 'hard' | null
+  words: string
+  step: number | null
+  minutes_here: number | null
+  /** Чего задача ждёт от человека. */
+  ask: Ask | null
+  /** Ответ на доске, очередь его ещё не прочла. */
+  sent: boolean
+  session: string | null
+  model: string | null
+  tokens: string | null
+  minutes: number | null
+  events: { at: string; text: string }[]
+}
+
+export interface Ask {
+  title: string
+  details: string
+  options: string[]
+  /** Очередь примет ответ словами. */
+  answers: boolean
+}
+
+/** Поручения очереди — `Act` в `src/act.rs`. */
+export type Demand = { do: 'pause' } | { do: 'resume' } | { do: 'answer'; issue: string; text: string }
+
 export interface Limit {
   used: number
   resets: string
@@ -65,6 +102,11 @@ export interface Core {
   projects(): Promise<Project[]>
   /** Снимки проекта приходят, пока не попросят следить за другим. */
   watch(path: string, on: (view: View) => void): Promise<void>
+  /** Следующие снимки — с карточкой этой задачи. */
+  look(id: string): Promise<void>
+  act(path: string, what: Demand): Promise<void>
+  /** В буфер: команда сессии, а без неё — продолжить очередь. */
+  copy(path: string, session: string | null): Promise<void>
 }
 
 let latest: Channel<View> | undefined
@@ -80,4 +122,7 @@ export const core: Core = {
     }
     return invoke('watch', { path, channel })
   },
+  look: (id) => invoke('look', { id }),
+  act: (path, what) => invoke('act', { path, what }),
+  copy: (path, session) => invoke('copy', { path, session }),
 }

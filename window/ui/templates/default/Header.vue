@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { View } from '../../core'
+import type { Demand, View } from '../../core'
 import type { Words } from '../../words'
+import Button from './Button.vue'
 import type { Tab } from './Nav.vue'
 
 const { view, words, tab } = defineProps<{ view: View; words: Words; tab: Tab }>()
+defineEmits<{ act: [what: Demand] }>()
 
 const title = computed(() => {
   if (tab === 'tasks') return words.tasks
@@ -22,14 +24,28 @@ const state = computed(() => {
 
 <template>
   <header>
-    <h1>{{ title }}</h1>
-    <p>{{ state }}</p>
+    <div class="named">
+      <h1>{{ title }}</h1>
+      <p>{{ state }}</p>
+    </div>
+    <template v-if="view.running">
+      <Button v-if="view.paused" @click="$emit('act', { do: 'resume' })">{{ words.resume }}</Button>
+      <Button v-else @click="$emit('act', { do: 'pause' })">{{ words.pause }}</Button>
+    </template>
   </header>
 </template>
 
 <style scoped>
 header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
   padding: 12px 16px;
+}
+
+.named {
+  flex: 1;
+  min-width: 0;
 }
 
 h1 {

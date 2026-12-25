@@ -2,22 +2,28 @@
 //! `bdvr list`; своих расчётов о задачах здесь нет.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
+use crate::board::{self, Demand};
+use crate::engine::{Engine, Why};
 use crate::forest::{Forest, Target};
+use crate::journal::{Journal, Paid, Spend};
 use crate::list::{self, Known, Line, Mark};
 use crate::model::Issue;
 use crate::pace::Span;
 use crate::rate::Level;
-use crate::screen::{Shot, headline};
+use crate::screen::{self, Shot, headline};
 use crate::spans;
 use crate::watch::plain;
 use crate::words;
 
 /// Сколько последних событий в снимке.
 const EVENTS: usize = 20;
+/// Сколько последних событий задачи в её карточке.
+const CARD_EVENTS: usize = 8;
 
 /// Всё, что окно показывает об одном проекте.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -25,6 +31,12 @@ pub struct View {
     pub project: String,
     /// Очередь есть, и её кто-то ведёт.
     pub running: bool,
+    /// Новых задач очередь не берёт.
+    pub paused: bool,
+    /// Команда, что продолжит очередь, которую никто не ведёт. См. [`View::at`].
+    pub resume: Option<String>,
+    /// Задача, которую смотрят. См. [`View::about`].
+    pub card: Option<Card>,
     /// Задачи ещё ни разу не прочитаны: пустота ниже пока ничего не значит.
     pub reading: bool,
     /// `None` — очереди нет или задачи не прочитаны.
@@ -106,9 +118,99 @@ pub struct Event {
     pub text: String,
 }
 
+/// Всё о выбранной задаче.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Card {
+    pub id: String,
+    pub number: String,
+    pub title: String,
+    pub mark: Mark,
+    pub program: bool,
+    pub complexity: Option<Level>,
+    /// Что с задачей сейчас.
+    pub words: String,
+    /// Как [`Row::step`].
+    pub step: Option<u8>,
+    /// Сколько задача в нынешнем шаге, если идёт или ждёт человека.
+    pub minutes_here: Option<i64>,
+    /// Чего задача ждёт от человека.
+    pub ask: Option<Ask>,
+    /// Ответ лежит на доске, очередь его ещё не прочла.
+    pub sent: bool,
+    /// Живая сессия задачи: к ней подключает команда.
+    pub session: Option<String>,
+    /// Модель, с которой работала сессия.
+    pub model: Option<String>,
+    /// Токены по журналу сессии или по итогам на доске.
+    pub tokens: Option<String>,
+    /// Сколько задача идёт с первой сессии; сон компьютера не в счёт.
+    pub minutes: Option<i64>,
+    /// Последние события задачи, новые сверху.
+    pub events: Vec<Event>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ask {
+    /// Вопрос агента или то, что не так.
+    pub title: String,
+    pub details: String,
+    /// Готовые ответы, если сессия их назвала.
+    pub options: Vec<String>,
+    /// Очередь примет ответ словами.
+    pub answers: bool,
+}
+
+/// Текст в несколько строк: управляющие знаки убраны, переносы на месте.
+fn text(of: &str) -> String {
+    plain(&of.replace('\t', "    ")).trim().to_owned()
+}
+
+fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
+    let parked = shot.queue.as_ref().and_then(|q| q.parked(id));
+    let (title, details) = match parked.map(|p| &p.why) {
+        Some(Why::Question { .. }) => screen::question(shot, id),
+        Some(why) => {
+            let all = words::trouble(why);
+            let (first, rest) = all.split_once('\n').unwrap_or((&all, ""));
+            (first.to_owned(), rest.to_owned())
+        }
+        // Диалог открыт в самой сессии: на доске о нём ничего нет.
+        None => (words.to_owned(), String::new()),
+    };
+    Ask {
+        title: text(&title),
+        details: text(&details),
+        options: screen::options(shot, id).iter().map(|o| line(o)).collect(),
+        answers: shot.queue.as_ref().is_some_and(|q| Engine::new(q.clone()).takes_answer(id)),
+    }
+}
+
+/// Токены и минуты всех сессий задачи, что очередь вела.
+fn cost(shot: &Shot, id: &str, now: Timestamp) -> (Option<String>, Option<i64>) {
+    let runs: Vec<_> = shot.runs.iter().filter(|r| r.issue == id && !r.side()).collect();
+    let mut spend = Spend::default();
+    for r in &runs {
+        spend += shot.journals.get(&r.session).map_or(r.total.spend, Journal::spend);
+    }
+    // Деньги показывает `bdvr spend`: здесь, как в терминале у идущей задачи, только токены.
+    let tokens = (spend.tokens() > 0).then(|| words::volume(&Spend { paid: Paid::default(), ..spend }));
+    let minutes = runs.iter().map(|r| r.started).min().map(|from| {
+        let going = shot.queue.as_ref().is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some());
+        let ended = runs.iter().filter_map(|r| r.ended).max().filter(|_| !going);
+        let to = ended.unwrap_or(now).max(from);
+        let closed = spans::split(&shot.marks(id), &shot.sleeps, from, to).closed;
+        (to.duration_since(from) - spans::asleep(&shot.sleeps, from, to) - closed).max(SignedDuration::ZERO).as_mins()
+    });
+    (tokens, minutes)
+}
+
 /// Переносы и управляющие знаки чужого текста не должны ломать строку.
 fn line(text: &str) -> String {
     plain(&text.replace(['\n', '\t'], " "))
+}
+
+fn event(e: &board::Event) -> Event {
+    Event { at: e.at, issue: e.issue.as_deref().map(line), text: line(headline(&e.text)) }
 }
 
 /// Из чего делаются строки списков.
@@ -232,9 +334,7 @@ impl View {
             let window = limits.0.iter().find(|w| w.span == span && w.model.is_none() && w.resets > now)?;
             Some(Limit { used: window.used.round() as u32, resets: window.resets })
         };
-        let last = &shot.events[shot.events.len().saturating_sub(EVENTS)..];
-        let events =
-            last.iter().map(|e| Event { at: e.at, issue: e.issue.as_deref().map(line), text: line(headline(&e.text)) });
+        let events = shot.events[shot.events.len().saturating_sub(EVENTS)..].iter().map(event);
         let progress = shot.queue.as_ref().zip(shot.forest.as_ref()).map(|(queue, forest)| {
             let title = match &queue.target {
                 Target::Epic(id) => Some(line(forest.get(id).map_or(id, |epic| &epic.title))),
@@ -246,6 +346,9 @@ impl View {
         Self {
             project: line(&shot.project),
             running,
+            paused: shot.queue.as_ref().is_some_and(|q| q.pause.is_some()),
+            resume: None,
+            card: None,
             reading: shot.forest.is_none() && shot.troubles.is_empty(),
             progress,
             now: going,
@@ -256,5 +359,45 @@ impl View {
             events: events.collect(),
             troubles: shot.troubles.values().map(|why| line(why)).collect(),
         }
+    }
+
+    /// Называет команду, если очередь проекта `project` есть, а вести её некому.
+    pub fn at(mut self, project: &Path) -> Self {
+        let stopped = !self.running && self.progress.is_some();
+        self.resume = stopped.then(|| words::at_project("bdvr resume", project));
+        self
+    }
+
+    /// Добавляет карточку задачи `id`; `demands` — поручения, которые очередь ещё не прочла.
+    pub fn about(mut self, shot: &Shot, id: &str, demands: &[Demand], now: Timestamp) -> Self {
+        let listed = self.sections.iter().flat_map(|s| s.rows.iter().map(move |r| (r, s.name)));
+        let queued = self.queue.iter().find(|r| r.id == id);
+        let found = queued.map(|r| (r, "")).or_else(|| listed.clone().find(|(r, _)| r.id == id));
+        self.card = found.map(|(row, section)| {
+            let words = if row.words.is_empty() { section.to_owned() } else { row.words.clone() };
+            let ask = (row.mark == Mark::Yours).then(|| ask(shot, id, &words));
+            let answered = |d: &Demand| matches!(d, Demand::Answer { issue, .. } if issue == id);
+            let (tokens, minutes) = cost(shot, id, now);
+            let events = shot.events.iter().rev().filter(|e| e.issue.as_deref() == Some(id)).take(CARD_EVENTS);
+            Card {
+                id: row.id.clone(),
+                number: row.number.clone(),
+                title: row.title.clone(),
+                mark: row.mark,
+                program: row.program,
+                complexity: row.complexity,
+                step: shot.step(id).or(row.step),
+                minutes_here: self.now.iter().find(|n| n.id == id).map(|n| n.minutes),
+                sent: ask.is_some() && demands.iter().any(answered),
+                ask,
+                words,
+                session: shot.known().agent(id).map(|a| line(&a.id)),
+                model: screen::ran(shot, id).map(line),
+                tokens,
+                minutes,
+                events: events.map(event).collect(),
+            }
+        });
+        self
     }
 }

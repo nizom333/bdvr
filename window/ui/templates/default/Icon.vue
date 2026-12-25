@@ -17,6 +17,7 @@ const paths = {
   simple: 'M4 13v-3',
   medium: 'M4 13v-3M8 13V7',
   hard: 'M4 13v-3M8 13V7M12 13V3',
+  copy: 'M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3',
   search: 'M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10M10.5 10.5L14 14',
   chevron: 'M6 4l4 4-4 4',
 }

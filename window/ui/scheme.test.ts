@@ -100,3 +100,16 @@ test('путь выбранной задачи идёт по всем клетк
   expect(d.match(/Q/g)).toHaveLength(4)
   expect(route(view, all, cubes.find((c) => c.number === '6')!).match(/[LQ]/g)).toHaveLength(9)
 })
+
+test('ждущий человека кубик подписью не закрыть, даже если другого места ей нет', () => {
+  const tag = { id: 'other', x: 100, y: 200, w: 80, h: 23, first: false }
+  const above = box(0, 0, 200, 190)
+  expect(placeLabels([tag], [{ rect: above, hard: true }], { width: 200, height: 200 }).get('other')).toBeNull()
+  expect(placeLabels([tag], [{ rect: above }], { width: 200, height: 200 }).get('other')).toBeTruthy()
+})
+
+test('остановленный перед слиянием стоит у края ветки задачи, а не на клетке слияния', () => {
+  const stopped = rows.map((r) => (r.number === '3' ? { ...r, step: 3, stops: ['merge' as const] } : r))
+  const [task] = scene(stopped).floors
+  expect(cube('3', stopped)).toMatchObject({ floor: 'task', x: task!.x + task!.w - 15, up: 20 })
+})

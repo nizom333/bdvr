@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vRing } from '../../motion'
 import type { Words } from '../../words'
 import Tile from './parts/Tile.vue'
 
@@ -11,7 +12,10 @@ const ICONS = ['code', 'test', 'accept', 'merge'] as const
 <template>
   <ol>
     <li v-for="(icon, i) in ICONS" :key="icon" :class="{ ahead: i > step }" :aria-current="i === step ? 'step' : undefined">
-      <Tile size="small" :tone="i === step ? tone : 'plain'" :name="i < step ? 'done' : icon" />
+      <span class="mark">
+        <Tile size="small" :tone="i === step ? tone : 'plain'" :name="i < step ? 'done' : icon" />
+        <i v-if="i === step && (tone === 'agent' || tone === 'program')" v-ring class="ring" :class="tone" aria-hidden="true"></i>
+      </span>
       <span class="name">{{ words.steps[i] }}</span>
       <span v-if="i === step && minutes !== null" class="time">{{ words.minutes(minutes) }}</span>
     </li>
@@ -35,6 +39,26 @@ li {
 
 .name {
   flex: 1;
+}
+
+.mark {
+  position: relative;
+  display: flex;
+}
+
+.ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 6.5px;
+  pointer-events: none;
+}
+
+.ring.agent {
+  box-shadow: 0 0 0 2.5px var(--agent);
+}
+
+.ring.program {
+  box-shadow: 0 0 0 2.5px var(--program);
 }
 
 .ahead,

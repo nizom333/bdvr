@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Section } from '../../core'
+import { vTurn } from '../../motion'
 import Icon from './Icon.vue'
 import { sign } from './sign'
 
@@ -10,7 +11,7 @@ defineEmits<{ fold: [] }>()
 <template>
   <li role="presentation">
     <button type="button" :aria-expanded="open" @click="$emit('fold')">
-      <Icon class="turn" :class="{ open }" name="chevron" />
+      <Icon v-turn="open" :class="{ open }" name="chevron" />
       <Icon :name="sign({ mark: section.mark, program: false }).icon" />
       <span>{{ section.name }}</span>
       <span class="count">{{ section.count }}</span>
@@ -36,10 +37,6 @@ button {
   font: inherit;
   font-weight: 600;
   white-space: nowrap;
-}
-
-.turn {
-  transition: transform 0.12s;
 }
 
 .open {

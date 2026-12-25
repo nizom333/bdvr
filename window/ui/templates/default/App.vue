@@ -6,11 +6,14 @@ import Caption from './Caption.vue'
 import Card from './Card.vue'
 import Header from './Header.vue'
 import type { Tab } from './Nav.vue'
+import Page from './Page.vue'
 import Side from './Side.vue'
 import TaskList from './TaskList.vue'
 import './colors.css'
 import './base.css'
 
+/** Разделы в том порядке, в каком стоят слева. */
+const TABS: Tab[] = ['queue', 'tasks']
 const { core, words } = defineProps<{ core: Core; words: Words }>()
 const projects = shallowRef<Project[]>()
 const path = ref('')
@@ -78,7 +81,9 @@ onMounted(() =>
       <main data-tauri-drag-region>
         <Header v-if="view" :view="view" :words="words" :tab="tab" @act="act" />
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
-        <TaskList v-if="view" :key="`${path} ${tab}`" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+        <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
+          <TaskList :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+        </Page>
       </main>
       <Card v-if="view?.card && view.card.id === selected" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />
     </div>

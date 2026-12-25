@@ -106,6 +106,8 @@ export interface Road {
   base: string
   live: string | null
   stops: Step['name'][]
+  /** Общая ветка очереди; `null` — задачи вливаются прямо в основную. */
+  branch: string | null
 }
 
 export interface Segment {
@@ -160,6 +162,9 @@ export interface Row {
   step: number | null
   /** Весь путь задачи очереди; у остальных пуст. */
   steps: Step[]
+  /** Номера открытых задач, после которых эта может начаться. */
+  waits_for: string[]
+  risky: boolean
   /** Дальше — тоже только у строк очереди. Живая сессия задачи. */
   session: string | null
   /** Остановленная, которую можно вернуть: с какого времени она стоит. */
@@ -231,6 +236,7 @@ export type Demand =
   | { do: 'retry'; issue: string; since: string }
   | { do: 'mode'; issue: string; stop: boolean }
   | { do: 'model'; issue: string; model: string; effort: string }
+  | { do: 'order'; issues: string[] }
   | { do: 'defer'; issue: string }
   | { do: 'open'; session: string }
 

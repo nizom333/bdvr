@@ -387,7 +387,8 @@ impl Shot {
     /// Задачи очереди, а без неё — всего проекта.
     pub(crate) fn set(&self) -> Option<Set> {
         let target = self.queue.as_ref().map_or(&Target::Project, |q| &q.target);
-        self.forest.as_ref()?.set(target)
+        let order = self.queue.as_ref().map_or(&[][..], |q| &q.order);
+        Some(self.forest.as_ref()?.set(target)?.ordered(order))
     }
 
     /// Строки списка; пока задачи не прочитаны, их нет.

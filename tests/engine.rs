@@ -2568,3 +2568,23 @@ fn only_files_to_change_keep_tasks_apart() {
     let f = looking("Change: `src/a.rs`\n- Read: `src/x.rs`", "`src/a.rs`", "`src/x.rs`");
     assert_eq!(fill(&mut engine(), &view(&f, t(1), 3)), ["a", "c"]);
 }
+
+#[test]
+fn the_order_the_person_chose_is_the_order_of_launches() {
+    let mut e = engine();
+    e.reorder(vec!["d".into(), "c".into(), "e".into(), "a".into()]);
+    let f = wide(&[]);
+
+    // b не переставляли: она остаётся на своей третьей строке (после a идёт e). e названа раньше a, но ждёт
+    // её, и очередь не берёт e, пока a не готова.
+    assert_eq!(fill(&mut e, &view(&f, t(0), 4)), ["d", "c", "b", "a"]);
+}
+
+#[test]
+fn a_task_nobody_named_keeps_its_place_and_an_unknown_name_is_ignored() {
+    let mut e = engine();
+    e.reorder(vec!["нет".into(), "c".into(), "b".into()]);
+    let f = wide(&[]);
+
+    assert_eq!(fill(&mut e, &view(&f, t(0), 3)), ["a", "c", "b"]);
+}

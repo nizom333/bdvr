@@ -683,6 +683,10 @@ impl Eyes {
                     world.say(None, "очередь идёт дальше");
                 }
                 Demand::Stop => return Ok(true),
+                Demand::Order { issues } => {
+                    engine.reorder(issues);
+                    world.say(None, "порядок запуска изменён");
+                }
                 Demand::Call { accept } => {
                     if accept {
                         engine.accept_cuts();

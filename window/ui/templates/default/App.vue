@@ -14,6 +14,7 @@ import type { Tab } from './Nav.vue'
 import Page from './Page.vue'
 import Path from './Path.vue'
 import { usePlace } from './place'
+import Kanban from './queue/Kanban.vue'
 import Side from './Side.vue'
 import StatusLine from './StatusLine.vue'
 import TaskList from './TaskList.vue'
@@ -37,7 +38,7 @@ async function attempt(what: () => Promise<void>) {
   }
 }
 
-const { chosen, tab, show, selected, floor, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
+const { chosen, tab, show, board, toList, selected, floor, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
 const list = useTemplateRef('list')
 
 function receive(fresh: View) {
@@ -62,8 +63,7 @@ const tell = (what: Demand) => core.act(path.value, what)
 const copy = (session: string | null) => core.copy(path.value, session)
 const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
 const { hidden, width, arrive, toggle } = useInspector(card)
-// Enter открывает карточку, даже если инспектор спрятан.
-const reveal = (id: string) => (select(id), hidden.value && toggle())
+const reveal = (id: string) => (select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
 
 onMounted(() =>
   attempt(async () => {
@@ -93,7 +93,7 @@ onMounted(() =>
           @act="act"
           @back="history.back"
           @forward="history.forward"
-          @search="list?.find()"
+          @search="toList().then(() => list?.find())"
           @inspect="toggle"
         />
         <template v-if="view && tab === 'queue'">
@@ -103,7 +103,8 @@ onMounted(() =>
         </template>
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
         <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
-          <Scheme v-if="tab === 'queue' && show === 'scheme'" v-bind="{ view, words, selected, floor }" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
+          <Kanban v-if="board" :view="view" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
+          <Scheme v-else-if="tab === 'queue' && show === 'scheme'" v-bind="{ view, words, selected, floor }" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
           <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ view, words, selected }" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
           <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
         </Page>

@@ -313,6 +313,9 @@ pub struct Queue {
     /// Задачи, убранные из очереди.
     #[serde(default)]
     pub dropped: BTreeSet<String>,
+    /// Порядок запуска, что выбрал человек: см. [`Set::ordered`].
+    #[serde(default)]
+    pub order: Vec<String>,
     /// Сколько раз запускали каждую задачу.
     #[serde(default)]
     pub launches: BTreeMap<String, u32>,
@@ -411,6 +414,7 @@ impl Queue {
             parked: Vec::new(),
             done: Vec::new(),
             dropped: BTreeSet::new(),
+            order: Vec::new(),
             launches: BTreeMap::new(),
             nudges: BTreeMap::new(),
             halts: BTreeMap::new(),
@@ -902,6 +906,11 @@ impl Engine {
         landed
     }
 
+    /// Задачи `issues` пойдут в этом порядке; того, что они ждут, это не отменяет.
+    pub fn reorder(&mut self, issues: Vec<String>) {
+        self.queue.order = issues;
+    }
+
     /// Убирает задачу из очереди, а убранную возвращает. `false` — её делает живой агент.
     pub fn toggle_drop(&mut self, issue: &str) -> bool {
         if self.queue.dropped.remove(issue) {
@@ -1134,9 +1143,9 @@ impl Engine {
         self.limited(v.now) && !session.is_some_and(|s| v.away.contains(s))
     }
 
-    /// Набор без убранных задач.
+    /// Набор без убранных задач, в порядке человека.
     fn left(&self, set: &Set) -> Set {
-        set.without(|id| self.queue.dropped.contains(id))
+        set.without(|id| self.queue.dropped.contains(id)).ordered(&self.queue.order)
     }
 
     /// Шаг задачи, которая уже в работе.

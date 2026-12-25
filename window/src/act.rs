@@ -41,6 +41,10 @@ pub enum Act {
         model: String,
         effort: String,
     },
+    /// Порядок запуска ждущих задач, первая — первой.
+    Order {
+        issues: Vec<String>,
+    },
     /// Убрать из готовых: очередь отложенную не берёт.
     Defer {
         issue: String,
@@ -203,6 +207,17 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
     let resume = || words::at_project("bdvr resume", project);
     let demand = match act {
+        Act::Order { issues } => {
+            // Стоящая очередь поручений не читает, а окно должно показать новый порядок сразу: под её замком
+            // пишем сами.
+            if let Some(_led) = Board::hold(board.dir()) {
+                let mut queue = queue;
+                queue.order = issues;
+                board.save(&queue)?;
+                return Ok(());
+            }
+            Demand::Order { issues }
+        }
         Act::Pause => {
             ensure(board.running(), || Refusal::AlreadyStopped)?;
             Demand::Pause
@@ -350,6 +365,20 @@ mod tests {
             accept: false,
         };
         assert_eq!(demands(&board), [Demand::Pause, resume]);
+    }
+
+    #[test]
+    fn a_new_order_goes_to_a_led_queue_and_straight_to_the_board_of_a_stopped_one() {
+        let (home, project, board) = stand("order");
+        let order = |ids: &[&str]| Act::Order { issues: ids.iter().map(|id| (*id).into()).collect() };
+
+        perform(&home, &project, order(&["b", "a"])).expect("очередь стоит");
+        assert_eq!(board.queue().expect("очередь").expect("есть").order, ["b", "a"]);
+        assert_eq!(demands(&board), []);
+
+        let _led = Board::hold(board.dir()).expect("замок очереди");
+        perform(&home, &project, order(&["a", "b"])).expect("очередь идёт");
+        assert_eq!(demands(&board), [Demand::Order { issues: vec!["a".into(), "b".into()] }]);
     }
 
     #[test]

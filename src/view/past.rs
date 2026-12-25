@@ -11,6 +11,7 @@ use crate::flow::Land;
 use crate::forecast::{self, Forecast, Given, Spent};
 use crate::forest::{Forest, Target};
 use crate::how::How;
+use crate::rules;
 use crate::screen::{self, Shot};
 use crate::spans::{self, Phase, Sleep, Stage};
 
@@ -189,6 +190,8 @@ pub struct Road {
     pub live: Option<String>,
     /// Перед какими шагами остановка.
     pub stops: Vec<StepName>,
+    /// Общая ветка очереди; `None` — задачи вливаются прямо в основную.
+    pub branch: Option<String>,
 }
 
 pub(super) fn road(how: &How, queue: Option<&Queue>) -> Road {
@@ -208,7 +211,8 @@ pub(super) fn road(how: &How, queue: Option<&Queue>) -> Road {
     }
     let base = how.base.clone().unwrap_or_else(|| how.flow.main().to_owned());
     let epic = queue.is_some_and(|q| matches!(q.target, Target::Epic(_)));
-    Road { epic, base, live: how.flow.release.clone(), stops }
+    let branch = queue.and_then(|q| rules::into_branch(how, &q.target)).map(|b| super::line(&b));
+    Road { epic, branch, base, live: how.flow.release.clone(), stops }
 }
 
 /// Чем было занято место.

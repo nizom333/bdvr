@@ -58,3 +58,10 @@ test('две кнопки поворачивают схему', async () => {
   await page.get(`button[aria-label="${ru.scheme.left}"]`).trigger('click')
   expect(where()).toBe(before)
 })
+
+test('поиск со схемы ведёт в список', async () => {
+  const page = await open()
+  await page.get(`button[aria-label="${ru.find}"]`).trigger('click')
+  await flushPromises()
+  expect(page.find('input[type="search"]').exists()).toBe(true)
+})

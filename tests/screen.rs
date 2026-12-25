@@ -4068,6 +4068,12 @@ fn a_draft_is_reviewed_edited_and_taken_on_the_second_press() {
     let Some(Action::Draft { entry, .. }) = pushed(&mut ui, &shot, KeyCode::Enter) else { panic!("название") };
     assert_eq!(entry.title, "Оплата qи s");
 
+    // Похожее на секрет в черновик не попадает, как и в поле находки.
+    press(&mut ui, &shot, 'e');
+    ui.paste(" password=hunter2hunter2");
+    let Some(Action::Draft { entry, .. }) = pushed(&mut ui, &shot, KeyCode::Enter) else { panic!("название") };
+    assert!(!entry.title.contains("hunter2"), "{}", entry.title);
+
     pushed(&mut ui, &shot, KeyCode::Enter);
     let screen = seen(&shot, &mut ui);
     assert!(screen.contains("Пункт 1") && !screen.contains("Черновик:"), "пункт целиком: {screen}");

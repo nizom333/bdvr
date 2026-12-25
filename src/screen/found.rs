@@ -10,6 +10,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use super::{Action, BESIDE, PAGE, READABLE, Shot, Ui, clean, cut, frame, wrap};
+use crate::bug;
 use crate::found::{Entry, Kind};
 use crate::keys;
 use crate::words;
@@ -94,7 +95,7 @@ impl Ui {
                 KeyCode::Backspace => drop(title.pop()),
                 KeyCode::Char(c) => title.push(c),
                 KeyCode::Enter => {
-                    let said = words::title(&review.title.take()?);
+                    let said = words::title(&bug::redact(&bug::clean(&review.title.take()?)));
                     return (!said.is_empty()).then(|| edit(Entry { title: said, ..entry.clone() }))?;
                 }
                 _ => {}

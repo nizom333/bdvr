@@ -182,9 +182,9 @@ impl Forest {
         self.sorted((0..self.issues.len()).filter(task).collect())
     }
 
-    /// ID всех задач `target`, и закрытых.
+    /// ID всех задач `target`, и закрытых, и отложенных: память об убранном переходит и на них.
     pub fn ids(&self, target: &Target) -> BTreeSet<String> {
-        self.set(target).into_iter().flat_map(|set| set.0).map(|row| row.id).collect()
+        self.all_ids(target).into_iter().map(str::to_owned).collect()
     }
 
     /// Что очередь возьмёт в `target`: без закрытых, отложенных и тех, что человек убрал (`dropped`).

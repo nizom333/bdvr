@@ -441,6 +441,17 @@ impl Queue {
         self.jobs.iter().find(|j| j.issue == issue)
     }
 
+    /// Ведёт задачу или вела: агент, ожидание или уже сделана.
+    pub fn has(&self, issue: &str) -> bool {
+        self.job(issue).is_some() || self.parked(issue).is_some() || self.done.iter().any(|d| d == issue)
+    }
+
+    /// Берёт задачу сама или уже ведёт: тогда память о кончившихся очередях (`Board::dropped`) о ней
+    /// не говорит.
+    pub fn takes(&self, issue: &str, forest: &Forest) -> bool {
+        self.has(issue) || forest.set(&self.target).is_some_and(|s| s.0.iter().any(|r| r.id == issue))
+    }
+
     pub fn parked(&self, issue: &str) -> Option<&Parked> {
         self.parked.iter().find(|p| p.issue == issue)
     }
@@ -925,9 +936,10 @@ impl Engine {
     }
 
     /// [`Engine::toggle_drop`], которому известно и про убранное из кончившихся очередей (`before`, см.
-    /// `Board::dropped`): такую задачу возвращают, а не убирают ещё раз.
-    pub fn drop_or_return(&mut self, issue: &str, before: bool) -> bool {
-        (before && !self.queue.dropped.contains(issue)) || self.toggle_drop(issue)
+    /// `Board::dropped`): такую задачу, если очередь сама её не берёт, возвращают, а не убирают ещё раз.
+    pub fn drop_or_return(&mut self, issue: &str, before: bool, forest: &Forest) -> bool {
+        let remembered = before && !self.queue.dropped.contains(issue) && !self.queue.takes(issue, forest);
+        remembered || self.toggle_drop(issue)
     }
 
     /// Человек остановил агента задачи: очередь стоит, остальные агенты работают.

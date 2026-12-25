@@ -268,7 +268,7 @@ impl App {
             }
             Action::Drop { issue } => {
                 let claude = queue_claude(&self.board, &self.claude.home, &self.claude.project);
-                Ok(format!("{issue}: {}", drop_task(&self.board, &claude, &issue)?))
+                Ok(format!("{issue}: {}", drop_task(&self.board, &claude, &self.tasks()?, &issue)?))
             }
             Action::Defer { issue } => {
                 self.tasks()?.defer(&issue)?;

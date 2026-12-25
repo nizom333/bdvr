@@ -678,7 +678,7 @@ pub(crate) fn undo(
 }
 
 /// Убирает задачу из очереди или возвращает убранную; отвечает, что вышло.
-pub(crate) fn drop_task(board: &Board, claude: &Claude, id: &str) -> Result<&'static str> {
+pub(crate) fn drop_task(board: &Board, claude: &Claude, tasks: &Door, id: &str) -> Result<&'static str> {
     if board.running() {
         board.demand(&Demand::Drop { issue: id.to_owned() })?;
         return Ok("передано очереди");
@@ -693,7 +693,9 @@ pub(crate) fn drop_task(board: &Board, claude: &Claude, id: &str) -> Result<&'st
         return Ok("снова в очереди");
     };
     let mut engine = Engine::new(queue);
-    ensure!(engine.drop_or_return(id, before), "{id} сейчас делает агент");
+    // Задачи читаем, только когда доске есть что помнить: без этого ответ от них не зависит.
+    let forest = Forest::new(if before { tasks.list()? } else { Vec::new() });
+    ensure!(engine.drop_or_return(id, before, &forest), "{id} сейчас делает агент");
     let dropped = engine.queue().dropped.contains(id);
     if dropped {
         driver::start_over(&mut engine, &mut Past { board, claude }, id)?;
@@ -2086,7 +2088,7 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes:
 pub(crate) fn drop_one(root: &Path, home: &Path, project: &Path, tasks: &Door, issue: &str) -> Result<()> {
     let board = Board::open(root, project)?;
     let id = find(tasks, issue)?;
-    println!("{id}: {}", drop_task(&board, &queue_claude(&board, home, project), &id)?);
+    println!("{id}: {}", drop_task(&board, &queue_claude(&board, home, project), tasks, &id)?);
 
     Ok(())
 }

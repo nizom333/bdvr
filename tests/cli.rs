@@ -4024,6 +4024,44 @@ fn the_chain_leaves_alone_what_the_person_dropped_from_an_earlier_queue() {
     assert!(said.contains("сессия sshop-2 запущена"), "{said}");
 }
 
+/// bdvr-look.15: отложенную очередь не берёт, но память о ней переходит так же, как об остальных.
+#[test]
+fn a_dropped_task_that_is_deferred_moves_to_the_next_queue() {
+    let s = Stand::new("chain_deferred");
+    s.file("looked", "");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"deferred","title":"Поиск","labels":["group:rel"]},
+{"id":"shop-3","status":"open","title":"Фильтр","labels":["group:search"]},
+{"id":"shop-4","status":"deferred","title":"Сортировка","labels":["group:search"]}]"#,
+    );
+    s.file("wordless", "");
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    let mut before = Queue::new(Target::Group("search".into()), Timestamp::now());
+    before.dropped = ["shop-2".to_owned(), "shop-4".to_owned()].into();
+    board.save(&before).unwrap();
+    assert!(s.run(&["stop"]).status.success());
+    board.set_chain(true).unwrap();
+
+    assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
+    s.until(&["log"], "сессия sshop-1 запущена");
+    // Цель названа человеком: убранное из неё, и отложенное, эта очередь берёт.
+    assert_eq!(board.dropped().unwrap(), ["shop-4".to_owned()].into());
+
+    s.file("report.json", r#"{"status":"ready","why":[],"not_verified":[]}"#);
+    let report = fs::File::open(s.root.join("report.json")).unwrap();
+    let mut hand = s.command(&["report", "shop-1"]);
+    hand.current_dir(s.root.join("project/.claude/worktrees/shop-1"));
+    assert!(hand.stdin(report).output().unwrap().status.success());
+    s.file("agents.json", "[]");
+
+    s.until(&["log"], "сессия sshop-3 запущена");
+    let next = board.queue().unwrap().unwrap();
+    assert_eq!(next.dropped, ["shop-4".to_owned()].into());
+    assert!(s.run(&["stop"]).status.success());
+}
+
 #[test]
 fn a_paused_queue_finishes_its_work_and_takes_nothing_more() {
     let s = Stand::new("chain_paused");

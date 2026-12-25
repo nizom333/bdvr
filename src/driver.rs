@@ -728,7 +728,12 @@ impl Eyes {
                     // Молчащую и ждущую ответа очередь держит живыми нарочно: убранной это не нужно.
                     let kept = engine.queue().parked(&issue).and_then(|p| p.session.clone());
                     let before = world.dropped_before()?.contains(&issue);
-                    let text = match (engine.drop_or_return(&issue, before), engine.queue().dropped.contains(&issue)) {
+                    // Отсрочку могли только что снять: берёт ли очередь задачу, судят по свежему списку.
+                    if before {
+                        self.read_tasks(world);
+                    }
+                    let done = engine.drop_or_return(&issue, before, &self.forest);
+                    let text = match (done, engine.queue().dropped.contains(&issue)) {
                         (false, _) => "осталась в очереди: её сейчас делает агент",
                         (true, true) => "убрана из очереди",
                         (true, false) => "снова в очереди",

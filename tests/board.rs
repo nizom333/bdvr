@@ -210,6 +210,12 @@ fn what_the_person_dropped_is_remembered_after_the_queue_until_the_next_one_has_
     board.save(&queue).unwrap();
     board.clear().unwrap();
     assert_eq!(board.dropped().unwrap(), ids(&["f.1"]));
+
+    // bdvr-look.15: задачу вела очередь новее — прежняя память о ней кончилась.
+    queue.done.push("f.1".into());
+    board.save(&queue).unwrap();
+    board.clear().unwrap();
+    assert_eq!(board.dropped().unwrap(), ids(&[]));
 }
 
 #[test]

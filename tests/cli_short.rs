@@ -2667,4 +2667,12 @@ fn a_task_dropped_from_a_queue_that_has_ended_is_returned_by_drop() {
     assert!(said.contains("shop-1: снова в очереди"), "{said}");
     assert!(board.dropped().unwrap().is_empty());
     assert!(board.queue().unwrap().unwrap().dropped.is_empty());
+
+    // bdvr-look.15: идущая берёт задачу сама — прежняя память не в счёт, и она убирается.
+    assert!(s.run(&["stop"]).status.success());
+    ended();
+    board.save(&Queue::new(Target::Group("rel".into()), Timestamp::now())).unwrap();
+    let said = text(&s.run(&["drop", "shop-1"]));
+    assert!(said.contains("shop-1: убрана из очереди"), "{said}");
+    assert!(board.queue().unwrap().unwrap().dropped.contains("shop-1"));
 }

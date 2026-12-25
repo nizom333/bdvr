@@ -449,9 +449,11 @@ impl Shot {
         self.queue.is_some() && self.set().is_some_and(|s| s.0.iter().any(|r| r.id == id))
     }
 
-    /// Убрана из этой очереди или из кончившейся. Из вторых ту, что эта очередь всё равно возьмёт, не считают.
+    /// Убрана из этой очереди или из кончившейся. Из вторых ту, что эта очередь берёт или ведёт, не считают.
     fn removed(&self, id: &str) -> bool {
-        self.queue.as_ref().is_some_and(|q| q.dropped.contains(id)) || (self.dropped.contains(id) && !self.queued(id))
+        let takes = |q: &Queue| self.forest.as_ref().is_some_and(|f| q.takes(id, f));
+        self.queue.as_ref().is_some_and(|q| q.dropped.contains(id))
+            || (self.dropped.contains(id) && !self.queue.as_ref().is_some_and(takes))
     }
 
     fn delay(&self, id: &str) -> Option<&Delay> {
@@ -470,8 +472,7 @@ impl Shot {
 
     /// Задачу ведёт или уже сделала эта очередь: о ней есть сессия, события и вопросы.
     fn led(&self, id: &str) -> bool {
-        let led = |q: &Queue| q.job(id).is_some() || q.parked(id).is_some() || q.done.iter().any(|d| d == id);
-        self.queue.as_ref().is_some_and(led)
+        self.queue.as_ref().is_some_and(|q| q.has(id))
     }
 
     fn group(&self, id: &str) -> Group {

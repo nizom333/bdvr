@@ -744,7 +744,11 @@ impl Board {
         // Из записанной очереди, а не из памяти: так подъём не теряет и `stop` стоящей очереди.
         if let Some(queue) = self.queue()? {
             self.put(RAISED, &queue.raised)?;
-            self.put(DROPPED, &self.dropped()?)?;
+            // Задачу, что эта очередь вела, прежняя память убранной больше не называет.
+            let mut dropped: BTreeSet<String> = self.note(DROPPED)?.unwrap_or_default();
+            dropped.retain(|id| !queue.has(id));
+            dropped.extend(queue.dropped);
+            self.put(DROPPED, &dropped)?;
         }
         let gone = [QUEUE, BASE, DELAYS, STOOD, SEEN, spans::PAUSES];
         self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6)", gone)?;

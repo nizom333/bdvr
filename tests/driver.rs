@@ -2131,3 +2131,27 @@ fn a_drop_demand_returns_what_an_ended_queue_dropped() {
     assert!(w.remembered.is_empty());
     assert!(w.said.iter().any(|s| s.contains("снова в очереди")), "{:?}", w.said);
 }
+
+/// bdvr-look.15: память о кончившейся очереди не действует на задачу, которую идущая берёт или ведёт.
+#[test]
+fn a_drop_demand_removes_what_this_queue_takes_despite_an_ended_one() {
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    w.remembered.extend(["t-0".to_owned(), "t-1".to_owned()]);
+    let drop = |issue: &str| Demand::Drop { issue: issue.into() };
+    w.demands = vec![(60, drop("t-1")), (61, drop("t-0")), (5400, Demand::Stop)];
+    let (_, q) = w.run(1);
+    assert_eq!(q.dropped, BTreeSet::from(["t-1".to_owned()]), "{:?}", w.said);
+    assert!(w.said.iter().any(|s| s.contains("сейчас делает агент")), "{:?}", w.said);
+}
+
+/// bdvr-look.15: отсрочку сняли и тут же убрали — очередь судит по свежим задачам, а не по прочитанным раньше.
+#[test]
+fn a_drop_demand_right_after_undefer_removes_the_task() {
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    w.issues[1].status = Status::Deferred;
+    w.remembered.insert("t-1".into());
+    w.hand = vec![(62, 1, Status::Open)];
+    w.demands = vec![(63, Demand::Drop { issue: "t-1".into() }), (5400, Demand::Stop)];
+    let (_, q) = w.run(1);
+    assert_eq!(q.dropped, BTreeSet::from(["t-1".to_owned()]), "{:?}", w.said);
+}

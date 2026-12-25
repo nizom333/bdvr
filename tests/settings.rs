@@ -37,8 +37,8 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let tasks = ["store", "backup_days", "backup_months"].map(|name| format!("tasks.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
-    let session = ["compact", "mcp", "keep_plugins", "reread_note", "tests", "build", "long_output"]
-        .map(|name| format!("session.{name}"));
+    let session =
+        ["compact", "mcp", "keep_plugins", "tests", "build", "long_output"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open", "view"].map(|name| format!("ui.{name}"));
     let own =
         "pause answer open retry check drop search filter closed ready groups group start defer copy copy_command";
@@ -139,6 +139,14 @@ fn a_project_file_can_only_make_the_review_stronger() {
     // Остальных ключей это не касается.
     let layers = [layer(Origin::Project, r#"{"queue":{"cap":1}}"#)];
     assert_eq!(value("queue.cap", &layers), (Value::Int(1), Origin::Project));
+}
+
+/// Убранный ключ в старом файле называется пропущенным, а остальное действует.
+#[test]
+fn an_old_file_with_the_removed_key_still_loads() {
+    let (file, skipped) = settings::layer(Origin::Person, r#"{"session":{"reread_note":true,"mcp":true}}"#);
+    assert_eq!(value("session.mcp", &[file]), (Value::Bool(true), Origin::Person));
+    assert!(skipped.len() == 1 && skipped[0].contains("session.reread_note"), "{skipped:?}");
 }
 
 #[test]

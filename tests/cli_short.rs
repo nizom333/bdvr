@@ -1017,7 +1017,7 @@ fn config_measure_tells_what_the_session_keys_cost() {
     assert_eq!(cost("session.compact"), same);
     assert_eq!(cost("session.keep_plugins"), "старт сессии, токены: с умолчанием 1002, сейчас 1002");
     // Хуки в начало разговора не попадают, и `measure` их не мерит: обещать замер нечего.
-    for other in ["queue.cap", "session.build", "session.long_output", "session.reread_note"] {
+    for other in ["queue.cap", "session.build", "session.long_output"] {
         assert!(!ok(&["config", other]).contains("старт сессии"), "{other} на старт не влияет");
     }
 

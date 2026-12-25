@@ -201,6 +201,8 @@ const OVERLAP: &str = "overlap";
 pub const COMMITS: &str = "commits";
 pub const CHECKS: &str = "checks";
 const TOUCHED: &str = "touched";
+/// Итог проверок слияния, которое вот-вот пройдёт: первой строкой — вершина задачи.
+const GOING_CHECKS: &str = "checks.going";
 /// Где стояла папка проекта до первой сессии: без общей ветки коммиты задачи считаются отсюда.
 const FROM: &str = "from";
 
@@ -222,6 +224,20 @@ fn record(logs: &Path, files: Option<Vec<String>>, commits: Option<String>) {
     }
 }
 
+/// Слияние с вершиной задачи `tip` прошло, а итог его проверок записать не успели. Отложенный для
+/// другой вершины — о несостоявшемся слиянии, и в отчёт не идёт.
+pub fn sum_landed(logs: &Path, tip: &str) {
+    let going = fs::read_to_string(logs.join(GOING_CHECKS)).unwrap_or_default();
+    if let Some((_, text)) = going.split_once('\n').filter(|(of, _)| *of == tip) {
+        let _ = fs::write(logs.join(CHECKS), text);
+    }
+}
+
+fn summary(checked: Option<String>, acceptance: Option<String>) -> String {
+    let lines: Vec<String> = checked.into_iter().chain(acceptance).collect();
+    if lines.is_empty() { words::NO_CHECKS.to_owned() } else { lines.join("\n") }
+}
+
 /// Задача закрыта. Откроют снова — это будет другая работа: согласия на настройки
 /// спрашиваются заново. `logs` — папка проверок задачи.
 pub fn forget(logs: &Path) {
@@ -232,7 +248,7 @@ pub fn forget(logs: &Path) {
 /// Перед первой сессией новой работы: записанное о прежней — не о ней. Не в `forget`: после закрытия
 /// это ещё читают отчёт и записка. `alone` — папка проекта, когда общей ветки нет.
 pub fn anew(logs: &Path, alone: Option<&Path>) -> Result<()> {
-    for name in [TOUCHED, COMMITS, CHECKS, FROM] {
+    for name in [TOUCHED, COMMITS, CHECKS, GOING_CHECKS, FROM] {
         let _ = fs::remove_file(logs.join(name));
     }
     let Some(project) = alone else { return Ok(()) };
@@ -387,7 +403,7 @@ impl Finish {
         let Some(work) = &self.work else {
             let accepted = self.accept(&self.project, None, out)?;
             self.record_alone();
-            self.sum_up(None, accepted);
+            self.sum_up(&summary(None, accepted));
             return Ok(out.close(&self.issue)?);
         };
         let work = &Work { agreed: now.map(Arc::new), ..work.clone() };
@@ -543,7 +559,10 @@ impl Finish {
             let sure = || self.untouched(out).map(|now| *seen.borrow_mut() = now);
             out.merging(true);
             let moves = range.0 != range.1;
+            let sum = summary(checked, acceptance);
             if moves {
+                // До сдвига: после обрыва сразу за ним проверки помнить будет некому.
+                let _ = fs::write(self.logs.join(GOING_CHECKS), format!("{}\n{sum}", range.1));
                 out.forwarding(&range);
             }
             if work.forward(&tips, &sure)? {
@@ -554,7 +573,7 @@ impl Finish {
                 if let Some(landed) = &landed {
                     record_work(work, &self.logs, landed);
                 }
-                self.sum_up(checked, acceptance);
+                self.sum_up(&sum);
                 if let Some(landed) = landed {
                     out.forwarded(landed);
                 }
@@ -623,9 +642,7 @@ impl Finish {
         record(&self.logs, files, Some(git(&["log", "--oneline", "--no-decorate", "--no-merges", &range])));
     }
 
-    fn sum_up(&self, checked: Option<String>, acceptance: Option<String>) {
-        let lines: Vec<String> = checked.into_iter().chain(acceptance).collect();
-        let text = if lines.is_empty() { words::NO_CHECKS.to_owned() } else { lines.join("\n") };
+    fn sum_up(&self, text: &str) {
         let _ = fs::write(self.logs.join(CHECKS), text);
     }
 

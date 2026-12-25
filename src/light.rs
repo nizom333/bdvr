@@ -16,8 +16,6 @@ use crate::work::INERT;
 
 /// Сколько секунд ждать отметку о конце хода: это запись одного маленького файла.
 const STOP_SECONDS: u32 = 10;
-/// Хук чтения: читает один файл. Зависший не должен держать сессию дольше этого.
-const SEEN_SECONDS: u32 = 10;
 const SHORTEN_SECONDS: u32 = 10;
 
 /// Инструменты сессии с нашим скиллом. 104 сессии ai-getaway за неделю до 20.12.2026 сделали
@@ -267,7 +265,6 @@ struct Worktree {
 #[derive(Default)]
 pub struct Hooks<'a> {
     pub stop: Option<&'a str>,
-    pub seen: Option<&'a str>,
     pub shorten: Option<&'a str>,
 }
 
@@ -294,11 +291,6 @@ pub fn settings(
     if let Some(command) = hooks.stop {
         events.insert("Stop".into(), serde_json::json!([{"hooks": [hook(command, STOP_SECONDS)]}]));
     }
-    if let Some(command) = hooks.seen {
-        after.push(serde_json::json!({"matcher": "Read|Bash", "hooks": [hook(command, SEEN_SECONDS)]}));
-        events.insert("PreCompact".into(), serde_json::json!([{"hooks": [hook(command, SEEN_SECONDS)]}]));
-    }
-    // Оба хука ответ заменяют, но не один и тот же: чтения файлов сокращение пропускает.
     if let Some(command) = hooks.shorten {
         after.push(serde_json::json!({"matcher": "Bash", "hooks": [hook(command, SHORTEN_SECONDS)]}));
     }

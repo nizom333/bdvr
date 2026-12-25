@@ -743,8 +743,6 @@ enum HookOp {
     Stop { board: PathBuf },
     /// Команда Bash ответила: длинный ответ — в файл
     Output { limit: usize },
-    /// Сессия читала: повтор неизменённых строк заменить отметкой
-    Seen { board: PathBuf },
 }
 
 fn put(mut to: impl Write, line: Arguments<'_>) {
@@ -804,9 +802,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     if let Some(Command::Hook(HookOp::Output { limit })) = &cli.command {
         return Ok(commands::shorten(*limit));
-    }
-    if let Some(Command::Hook(HookOp::Seen { board })) = &cli.command {
-        return Ok(commands::note_reread(board));
     }
     let here = match cli.project {
         Some(p) => p.canonicalize().with_context(|| format!("нет папки {}", p.display()))?,

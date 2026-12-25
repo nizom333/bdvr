@@ -1527,6 +1527,11 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
             assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
             thread::sleep(Duration::from_millis(100));
         }
+        s.file("report.json", r#"{"status":"ready","why":["схема"],"not_verified":[]}"#);
+        let mut report = s.command(&["report", "shop-1"]);
+        report.current_dir(s.root.join("project/.claude/worktrees/shop-1"));
+        let handed = report.stdin(fs::File::open(s.root.join("report.json")).unwrap()).output().unwrap();
+        assert!(handed.status.success(), "{}", text(&handed));
         queue.kill().unwrap(); // kill -9
         queue.wait().unwrap();
         let merged = s.git(&["rev-parse", "rel-integration"]);
@@ -1541,7 +1546,7 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
         } else {
             // Убитая ещё раньше записать слияние не успела бы.
             board().put(&key, &Vec::<Span>::new()).unwrap();
-            for name in ["touched", "commits"] {
+            for name in ["touched", "commits", "checks"] {
                 fs::remove_file(board().checks("shop-1").join(name)).unwrap();
             }
         }
@@ -1567,6 +1572,8 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
         assert_eq!(board().touched("shop-1"), ["shop-1.txt"], "{again}");
         let commits = board().landed_lines("shop-1", "commits");
         assert!(commits.len() == 1 && commits[0].ends_with(" shop-1"), "{again}: {commits:?}");
+        let shown = text(&s.run(&["log", "shop-1"]));
+        assert!(shown.contains("## Checks"), "{again}: итог проверок пропал: {shown}");
     }
 }
 
@@ -2715,7 +2722,7 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     let noted = written();
 
     // Хуки из настроек пробная сессия получает те же: иначе bench не сравнил бы, что даёт ключ.
-    assert!(s.run(&["config", "set", "session.reread_note", "да"]).status.success());
+    assert!(s.run(&["config", "set", "session.long_output", "10000"]).status.success());
     let base = ["bench", "small", "--model", "haiku", "--effort", "low"];
     let ask = s.run(&base);
     assert!(text(&ask).contains("сессий: 3") && text(&ask).contains("--agree 6"), "{}", text(&ask));
@@ -2741,7 +2748,7 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     for part in ["--max-budget-usd\n2\n", "--model\nhaiku\n", "--effort\nlow\n", "Bash(bd *)", "/bench/small/**)"] {
         assert!(args.contains(part), "нет {part}: {args}");
     }
-    assert!(args.contains(" hook seen "), "{args}");
+    assert!(args.contains(" hook output 10000"), "{args}");
     // Пробная сессия настоящую базу задач не видит.
     assert!(args.contains(r#""BEADS_DIR":""#), "{args}");
     let base = format!(r#""BEADS_DIR":"{}""#, s.root.join("project/.beads").display());

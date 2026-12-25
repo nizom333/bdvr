@@ -250,7 +250,6 @@ pub fn setting_help(key: &str) -> &'static str {
         "session.compact" => "на скольких токенах сессия сжимает контекст; auto — решает Claude Code",
         "session.mcp" => "давать сессии MCP-серверы из .mcp.json проекта; их описания идут в каждый запрос",
         "session.keep_plugins" => "плагины, которые остаются в сессии сверх security-guidance, через запятую",
-        "session.reread_note" => "повторно прочитанные неизменённые строки сессия получает отметкой, а не текстом",
         "session.tests" => "part — сессия гоняет тесты своей части; later — пишет, а запускает их прогон в конце эпика",
         "session.build" => {
             "папки сборки, которые копия задачи получает готовыми, через запятую; Rust — target/debug/build"
@@ -356,7 +355,6 @@ pub fn setting_title(key: &str) -> &'static str {
         "session.compact" => "Потолок контекста",
         "session.mcp" => "MCP-серверы проекта",
         "session.keep_plugins" => "Оставить плагины",
-        "session.reread_note" => "Отметка вместо повтора",
         "session.tests" => "Тесты в сессиях",
         "session.build" => "Готовая сборка",
         "session.long_output" => "Длинные ответы в файл",

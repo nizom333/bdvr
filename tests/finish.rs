@@ -15,7 +15,7 @@ use bdvr::board::Flaky;
 use bdvr::config::{Personal, Stamp};
 use bdvr::ending::{self, Ending, Whole};
 use bdvr::engine::Words;
-use bdvr::finish::{Finish, Flaw, Outside, Proof, Times};
+use bdvr::finish::{self, Finish, Flaw, Outside, Proof, Times};
 use bdvr::flaky;
 use bdvr::flow::{Flow, Land, Push};
 use bdvr::gate::Gate;
@@ -414,6 +414,27 @@ fn a_landing_cut_before_its_record_is_recorded_by_the_repeat() {
     assert_eq!(p.finish(), Ok(()));
     assert_eq!(p.ranges.borrow().len(), 1);
     assert_eq!(fs::read_to_string(&touched).unwrap(), "a.txt");
+}
+
+/// Очередь убили до записи итога: берётся отложенный, но только о том слиянии, что прошло.
+#[test]
+fn the_checks_of_a_cut_landing_are_kept_only_for_its_own_work() {
+    let p = Project::new();
+    p.task(&[("a.txt", "2\n")]);
+    let tip = p.here("t-1");
+    assert_eq!(p.finish(), Ok(()));
+    let logs = p.dir.path().join("logs");
+    let checks = fs::read_to_string(logs.join("checks")).unwrap();
+    fs::remove_file(logs.join("checks")).unwrap();
+    finish::sum_landed(&logs, &p.here("main"));
+    assert!(!logs.join("checks").exists(), "итог другой работы");
+    finish::sum_landed(&logs, &tip);
+    assert_eq!(fs::read_to_string(logs.join("checks")).unwrap(), checks);
+    // Задачу открыли заново: отложенное о прежней работе уходит вместе с остальным.
+    fs::remove_file(logs.join("checks")).unwrap();
+    finish::anew(&logs, None).unwrap();
+    finish::sum_landed(&logs, &tip);
+    assert!(!logs.join("checks").exists());
 }
 
 /// По записанным слияниям очередь решает, о каких хуках не спрашивать. Общую ветку может сдвинуть и агент, а с ней — журнал

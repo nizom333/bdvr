@@ -217,7 +217,7 @@ impl<'a> Bench<'a> {
             told.display()
         );
         let is = Issue { id: task.id.clone(), title: task.title.clone(), ..Issue::default() };
-        // Отметки — вне копии: без папки для них не ставятся хуки, и `session.reread_note` не мерился бы.
+        // Отметки — вне копии: без папки для них не ставятся хуки, и пробная сессия шла бы не так, как в очереди.
         let marks = Some(place.0.join("marks"));
         let claude = Claude { project: copy.clone(), in_place: true, marks, ..self.claude.clone() };
         let since = Instant::now();

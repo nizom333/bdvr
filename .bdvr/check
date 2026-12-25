@@ -7,4 +7,8 @@ if [ -n "$BDV_INTO" ] && files=$(git diff --name-only "$BDV_INTO" HEAD 2>/dev/nu
   pick=$(git show "$BDV_INTO:scripts/parts.sh" 2>/dev/null); then
   parts=$(printf '%s\n' "$files" | sh -c "$pick" scripts/parts.sh) || parts=all
 fi
+# Окно стоит на библиотеке bdvr, поэтому его касается и src/. Не понять, что изменилось, — тоже проверяем.
+if [ -z "$files" ] || printf '%s\n' "$files" | grep -qE '^(window/|src/|Cargo\.)'; then
+  make window || exit 1
+fi
 exec make check PARTS="$parts"

@@ -4,7 +4,7 @@
 PREFIX ?= $(HOME)/.local
 LOG := target/check.log
 
-.PHONY: help check test fmt install start
+.PHONY: help check test fmt install start window window-memory
 
 help: ## Показать команды
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -52,6 +52,17 @@ install: ## Собрать и поставить bdvr в $(PREFIX)/bin
 	@cargo install --path . --offline --locked --root $(PREFIX) > target/install.log 2>&1 \
 		|| { echo "провал, лог: target/install.log"; grep -n -E "^error" target/install.log | head -n 10; exit 1; }
 	@$(PREFIX)/bin/bdvr --version
+
+window: ## Собрать окно и проверить его: формат, линтер, тесты
+	@mkdir -p target
+	@{ cargo fmt -p bdvr-window --check && cargo clippy --offline -p bdvr-window --all-targets -- -D warnings \
+		&& cargo test --offline -p bdvr-window $(if $(wildcard window/ui/*.test.js),&& node --test window/ui/) \
+		&& cargo build --offline -p bdvr-window; } > target/window.log 2>&1 \
+		|| { echo "провал, лог: target/window.log"; grep -n -E '^(error|warning)|FAILED|panicked|^Diff in' target/window.log | head -20; exit 1; }
+	@echo "ok: окно"
+
+window-memory: window ## Открыть окно и измерить его память (предел в scripts/window-memory.sh)
+	@sh scripts/window-memory.sh
 
 start: ## Измерить в токенах старт обычной сессии в проекте: make start P=папка-проекта
 	@test -n "$(P)" || { echo "назовите проект: make start P=~/проект"; exit 2; }

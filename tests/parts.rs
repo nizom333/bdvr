@@ -147,12 +147,16 @@ fn a_task_cannot_choose_its_own_tests() {
         git add .; git commit -qm a; git branch into");
     let check = format!("sh '{own}/.bdvr/check'");
     sh("echo '//' > src/page.rs; git commit -qam b");
-    assert_eq!(sh(&check), "check PARTS=--lib --test=page");
+    assert_eq!(sh(&check), "window\ncheck PARTS=--lib --test=page", "окно стоит на библиотеке");
     sh("echo 'echo none' > scripts/parts.sh; git commit -qam c");
-    assert_eq!(sh(&check), "check PARTS=all");
+    assert_eq!(sh(&check), "window\ncheck PARTS=all");
+    sh("git reset -q --hard into; mkdir docs; echo x > docs/a.md; git add .; git commit -qm d");
+    assert_eq!(sh(&check), "check PARTS=--test=docs", "текстов окно не касается");
+    sh("git reset -q --hard into; mkdir window; echo x > window/a.js; git add .; git commit -qm d");
+    assert_eq!(sh(&check), "window\ncheck PARTS=none", "окно bdvr не касается");
     sh("git branch -f into; git rm -q scripts/parts.sh; git commit -qm d; git branch -f into
         echo '//2' > src/page.rs; git commit -qam e");
-    assert_eq!(sh(&check), "check PARTS=all", "выбирать нечем");
+    assert_eq!(sh(&check), "window\ncheck PARTS=all", "выбирать нечем");
 }
 
 #[test]

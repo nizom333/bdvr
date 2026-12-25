@@ -511,3 +511,5 @@
 - [x] Замечания ревью (bdvr-7cp.7, `src/forest.rs`, `src/finish.rs`, `src/app/queue.rs`): метка «прочитать» не забирает соседние пункты, а после обрыва слияния при запуске дописываются и файлы с коммитами.
   Проверено новыми тестами в `tests/forest.rs`, `tests/finish.rs` и `tests/cli.rs` (`a_task_merged_but_not_closed_is_closed_without_a_session`), падавшими без правки.
 - [x] Очередь убили после сдвига общей ветки, но до записи итога проверок: он отложен в `checks.going` вместе с вершиной задачи и попадает в отчёт только о ней (bdvr-3c4, `src/finish.rs`). Проверено `tests/finish.rs` и `tests/cli.rs` с настоящим `kill`.
+- [x] Находки ручной проверки записываются подряд клавишей `n` и `bdvr found`, не задачами (bdvr-3po.1, `src/found.rs`, `src/screen.rs`, `src/board.rs`).
+  Проверено `tests/found.rs`, `tests/screen.rs`, `tests/cli_short.rs` и запуском настоящего экрана в tmux.

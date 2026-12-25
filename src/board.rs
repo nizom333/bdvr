@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::{Cost, Patience, Queue, Raise};
 use crate::finish::Proof;
+use crate::found::Finding;
 use crate::journal::{Journal, Spend};
 use crate::machine::Strain;
 use crate::pace::Window;
@@ -53,6 +54,11 @@ const PROJECTS: &str = "projects";
 
 /// Начало записи о нестабильной проверке; дальше — время в наносекундах, поэтому они идут по порядку.
 const FLAKY: &str = "flaky ";
+
+/// Начало записи о находке; дальше — её номер с нулями впереди, поэтому они идут по порядку.
+const FOUND: &str = "found ";
+/// Последний выданный номер находки.
+const FOUND_LAST: &str = "found-last";
 
 /// Начало записи о коммите, который прошёл полный прогон; дальше — он сам.
 const FIT: &str = "fit ";
@@ -623,6 +629,28 @@ impl Board {
     pub fn clear_flaky(&self) -> Result<()> {
         self.db.execute("DELETE FROM note WHERE key LIKE ?1 || '%'", [FLAKY])?;
         Ok(())
+    }
+
+    /// Номер и запись — одной транзакцией: экран и `bdvr found` пишут из разных процессов.
+    pub fn add_found(&self, mut finding: Finding) -> Result<u64> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
+        finding.id = self.note(FOUND_LAST)?.unwrap_or(0) + 1;
+        self.put(FOUND_LAST, &finding.id)?;
+        self.put(&format!("{FOUND}{:020}", finding.id), &finding)?;
+        tx.commit()?;
+        Ok(finding.id)
+    }
+
+    /// Находки от старых к новым.
+    pub fn found(&self) -> Result<Vec<Finding>> {
+        let mut q = self.db.prepare_cached("SELECT body FROM note WHERE key LIKE ?1 || '%' ORDER BY key")?;
+        let rows: Vec<String> = q.query_map([FOUND], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        rows.iter().map(|b| serde_json::from_str(b).context("на доске испорчена запись о находке")).collect()
+    }
+
+    /// `false` — такой нет.
+    pub fn drop_found(&self, id: u64) -> Result<bool> {
+        Ok(self.db.execute("DELETE FROM note WHERE key = ?1", [format!("{FOUND}{id:020}")])? > 0)
     }
 
     /// Очередь сейчас ведут.

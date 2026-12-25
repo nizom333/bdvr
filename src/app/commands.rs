@@ -35,6 +35,7 @@ use bdvr::environ;
 use bdvr::finish;
 use bdvr::flow::{Flow, Push};
 use bdvr::forest::{self, Forest, Hold, Target};
+use bdvr::found;
 use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Spend};
@@ -1155,6 +1156,27 @@ pub(crate) struct BugAsk {
     pub new: bool,
     pub to: Option<String>,
     pub urgent: bool,
+}
+
+/// `main` — чья доска, `project` — где находка замечена: это может быть рабочая копия.
+pub(crate) fn found(root: &Path, main: &Path, project: &Path, text: Option<&str>, drop: Option<u64>) -> Result<()> {
+    let board = Board::open(root, main)?;
+    if let Some(id) = drop {
+        ensure!(board.drop_found(id)?, words::no_found(id));
+        println!("{}", words::found_dropped(id));
+    } else if let Some(text) = text {
+        let id = found::add(&board, project, text, Timestamp::now())?.context(words::FOUND_EMPTY)?;
+        println!("{}", words::found_added(id));
+    } else {
+        let all = board.found()?;
+        if all.is_empty() {
+            println!("{}", words::NOTHING_FOUND);
+        }
+        for one in all {
+            println!("{}", plain(&words::found_line(&one)));
+        }
+    }
+    Ok(())
 }
 
 /// `project` — где баг замечен: это может быть рабочая копия, а задачи — в основной папке.

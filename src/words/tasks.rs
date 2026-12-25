@@ -9,6 +9,7 @@ use crate::bug::{self, Secret};
 use crate::check;
 use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
+use crate::found::Finding;
 use crate::list::{self, By, Column, Counts, Filter, Line, Mark, Place, Shelf};
 use crate::merge;
 use crate::migrate::Moved;
@@ -839,6 +840,41 @@ pub const WEEK_OLD: &str = " · старое";
 pub fn week_old(age: &str) -> String {
     format!("{WEEK_OLD}, {age}")
 }
+
+/// Подпись поля находки на нижней строке.
+pub const FOUND_FIELD: &str = " Находка › ";
+
+pub fn found_hint(saved: usize) -> String {
+    let said = "Enter — записать, Esc — закрыть";
+    if saved == 0 { said.to_owned() } else { format!("{said} · записано: {saved}") }
+}
+
+/// Верх экрана; `key` — клавиша разбора.
+pub fn found_waiting(count: usize, key: char) -> String {
+    format!("Находок {count} · {key} разобрать")
+}
+
+pub fn found_added(id: u64) -> String {
+    format!("записана находка {id}")
+}
+
+pub fn found_dropped(id: u64) -> String {
+    format!("находка {id} убрана")
+}
+
+/// Строка `bdvr found`; продолжение многострочной находки — с отступом.
+pub fn found_line(one: &Finding) -> String {
+    let at = one.at.to_zoned_datetime(TimeZone::system()).strftime("%d.%m %H:%M");
+    let branch = one.branch.as_deref().unwrap_or("без ветки");
+    format!("{}  {at}  {branch}  {}", one.id, one.text.replace('\n', "\n    "))
+}
+
+pub fn no_found(id: u64) -> String {
+    format!("нет находки {id}; номера покажет bdvr found")
+}
+
+pub const FOUND_EMPTY: &str = "пустую находку не записываю";
+pub const NOTHING_FOUND: &str = "находок нет";
 
 pub const HELP_TITLE: &str = " Все клавиши ";
 

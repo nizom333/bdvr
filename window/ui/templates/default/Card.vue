@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Card, View } from '../../core'
+import { minutes, type Card, type View } from '../../core'
 import type { Words } from '../../words'
 import Command from './Command.vue'
 import Feed from './Feed.vue'
 import Need from './Need.vue'
+import { now } from './now'
 import { sign } from './sign'
 import Steps from './Steps.vue'
 
@@ -20,7 +21,7 @@ const look = computed(() => sign(card))
 const facts = computed(() =>
   [
     [words.model, card.model],
-    [words.time, card.minutes === null ? null : words.minutes(card.minutes)],
+    [words.time, card.time && words.minutes(minutes(card.time, now.value))],
     [words.tokens, card.tokens],
   ].filter(([, value]) => value),
 )
@@ -37,7 +38,7 @@ const facts = computed(() =>
     </header>
     <Need :card="card" :view="view" :words="words" :send="send" :copy="copy" />
     <Command v-if="card.session" :label="words.copyCommand" :words="words" :copy="() => copy(card.session)" />
-    <Steps v-if="card.step !== null" :step="card.step" :minutes="card.minutes_here" :tone="look.tone" :words="words" />
+    <Steps v-if="card.step !== null" :step="card.step" :minutes="card.time_here && minutes(card.time_here, now)" :tone="look.tone" :words="words" />
     <dl v-if="facts.length">
       <template v-for="[name, value] in facts" :key="name ?? ''">
         <dt>{{ name }}</dt>

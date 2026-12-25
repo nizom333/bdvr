@@ -75,7 +75,7 @@ pub fn follow(
                 // Не прочиталось — карточка скажет об ответе на следующем шаге.
                 let demands = Board::peek(&dir).map(|p| p.demands).unwrap_or_default();
                 let (shot, now) = (watch::see(&shot), Timestamp::now());
-                View::of(&shot, now).at(&project).about(&shot, &looked, &demands, now)
+                View::of(&shot, now).at(&project).about(&shot, &looked, &demands)
             };
             if let Some(view) = feed.turn(visible(), read) {
                 send(view);

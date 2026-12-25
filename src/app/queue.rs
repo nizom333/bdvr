@@ -57,7 +57,7 @@ use bdvr::sessions;
 use bdvr::settings::{self, Layer, Value};
 use bdvr::setup;
 use bdvr::shelf;
-use bdvr::spans::{self, Mark, Phase, Sleep};
+use bdvr::spans::{self, Mark, Phase, Sleep, Stage};
 use bdvr::study;
 use bdvr::tasks::Door;
 use bdvr::tidy;
@@ -534,6 +534,11 @@ pub(crate) enum News {
         at: Timestamp,
         phase: Phase,
     },
+    Stage {
+        name: String,
+        at: Timestamp,
+        stage: Option<Stage>,
+    },
     Said {
         issue: Option<String>,
         text: String,
@@ -667,6 +672,10 @@ impl Outside for Hands {
 
     fn accepting(&self) {
         self.entered(Phase::Accept);
+    }
+
+    fn stage(&self, stage: Option<Stage>) {
+        let _ = self.news.send(News::Stage { name: self.name.clone(), at: Timestamp::now(), stage });
     }
 
     fn close(&self, issue: &str) -> Result<()> {
@@ -1249,6 +1258,7 @@ impl Real {
                 Ok(News::Said { issue, text }) => self.say(issue.as_deref(), &text),
                 Ok(News::Call(why)) => self.calls.push(why),
                 Ok(News::Phase { issue, at, phase }) => self.phase(&issue, at, phase),
+                Ok(News::Stage { name, at, stage }) => self.stage(&name, at, stage),
                 Ok(News::Reviewed { name, spend }) => {
                     let _ = self.board.reviewed(&name, spend, Timestamp::now());
                 }
@@ -2175,6 +2185,7 @@ impl World for Real {
                 News::Said { issue, text } => self.say(issue.as_deref(), &text),
                 News::Call(why) => self.calls.push(why),
                 News::Phase { issue, at, phase } => self.phase(&issue, at, phase),
+                News::Stage { name, at, stage } => self.stage(&name, at, stage),
                 News::Reviewed { name, spend } => {
                     if let Err(e) = self.board.reviewed(&name, spend, Timestamp::now()) {
                         self.say(None, &format!("{e:#}"));
@@ -2487,6 +2498,24 @@ impl World for Real {
         println!("{} {about}{}", now.to_zoned_datetime(TimeZone::system()).strftime("%H:%M:%S"), plain(text));
         // Не записалось событие — не повод останавливать работу.
         if let Err(e) = self.board.tell(now, issue, text) {
+            eprintln!("{e:#}");
+        }
+    }
+}
+
+impl Real {
+    fn stage(&mut self, name: &str, at: Timestamp, stage: Option<Stage>) {
+        let key = spans::stages(name);
+        let kept = self.board.note::<Vec<(Timestamp, Option<Stage>)>>(&key).and_then(|marks| {
+            let mut marks = marks.unwrap_or_default();
+            if marks.last().is_some_and(|m| m.1 == stage) {
+                return Ok(());
+            }
+            marks.push((at, stage));
+            self.board.put(&key, &marks)
+        });
+        // Как и с отметками задач: пропадёт только разбор времени.
+        if let Err(e) = kept {
             eprintln!("{e:#}");
         }
     }

@@ -26,6 +26,7 @@ use crate::remote::{self, Sent};
 use crate::review::{Blind, Finding, Look, Place, Seen};
 use crate::rules;
 use crate::settings::{self, Checks};
+use crate::spans::Stage;
 use crate::words;
 use crate::work::{self, Cut, Range, Tips, Work};
 
@@ -307,6 +308,8 @@ pub trait Outside {
     fn merging(&self, _on: bool) {}
     /// Идут приёмочные проверки задачи.
     fn accepting(&self) {}
+    /// Чем занят конец эпика или группы; `None` — ничем.
+    fn stage(&self, _stage: Option<Stage>) {}
     /// То же о хуках и настройках git: этот отпечаток — один на проект.
     fn reseal_git(&self, prints: &Prints);
     /// То же о личном файле настроек, тоже один на проект.

@@ -28,6 +28,22 @@ pub struct Mark {
     pub phase: Phase,
 }
 
+/// Что очередь делает с эпиком или группой целиком, по порядку.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Review,
+    /// Полный прогон и отложенная приёмка.
+    Run,
+    /// Слияние в основную ветку.
+    Merge,
+}
+
+/// Ключ записи доски с этапами эпика или группы `name`: с какого времени какой, `None` — никакой.
+pub fn stages(name: &str) -> String {
+    format!("stages {name}")
+}
+
 /// Компьютер спал с первого времени по второе.
 pub type Sleep = (Timestamp, Timestamp);
 

@@ -59,7 +59,7 @@ pub(super) fn path(shot: &Shot, id: &str) -> Option<Vec<Span<'static>>> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Code,
     Check,
     You,
@@ -67,20 +67,20 @@ enum Kind {
 }
 
 /// Отрезок одной задачи внутри очереди, без сна.
-struct Part {
-    from: Timestamp,
-    to: Timestamp,
-    kind: Kind,
+pub(crate) struct Part {
+    pub(crate) from: Timestamp,
+    pub(crate) to: Timestamp,
+    pub(crate) kind: Kind,
 }
 
 /// Что было с задачей с начала очереди.
-fn parts(shot: &Shot, q: &Queue, id: &str) -> Vec<Part> {
+fn parts(shot: &Shot, q: &Queue, id: &str, now: Timestamp) -> Vec<Part> {
     let mut marks = shot.marks(id);
     if let Some(job) = q.job(id).filter(|_| marks.is_empty()) {
         marks.push(crate::spans::Mark { at: job.since, phase: Phase::Works });
     }
     let closed = q.done.iter().any(|d| d == id).then(|| shot.issue(id).and_then(|x| x.closed_at)).flatten();
-    let end = closed.map_or(shot.now, |at| at.min(shot.now));
+    let end = closed.map_or(now, |at| at.min(now));
     let mut out = Vec::new();
     for (i, mark) in marks.iter().enumerate() {
         let kind = match mark.phase {
@@ -116,9 +116,61 @@ fn awake(sleeps: &[Sleep], from: Timestamp, to: Timestamp) -> Vec<Sleep> {
 }
 
 /// Подряд идущие код и проверки одной задачи: всё это время место занято ею.
-struct Stint {
-    number: String,
-    parts: Vec<Part>,
+pub(crate) struct Stint {
+    pub(crate) id: String,
+    /// Которое место она занимала, с нуля.
+    pub(crate) place: usize,
+    pub(crate) parts: Vec<Part>,
+}
+
+/// Прошлое очереди по местам.
+pub(crate) struct Lanes {
+    pub(crate) stints: Vec<Stint>,
+    /// Мест не меньше, чем велено: задач разом бывает и больше, если `parallel` убавили.
+    pub(crate) places: usize,
+    /// Отрезки, когда ждали человека, с номером задачи.
+    yours: Vec<(Part, String)>,
+    /// Ждали без человека: лимит, сбой сервера.
+    pub(crate) limits: Vec<Sleep>,
+}
+
+/// Кто какое место занимал с начала очереди до `now`.
+pub(crate) fn lanes(shot: &Shot, q: &Queue, now: Timestamp) -> Lanes {
+    let ids = q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)).chain(&q.done);
+    let mut stints = Vec::new();
+    let (mut yours, mut limits) = (Vec::new(), Vec::new());
+    for id in ids {
+        let stint = |parts| Stint { id: id.clone(), place: 0, parts };
+        let mut going: Vec<Part> = Vec::new();
+        for part in parts(shot, q, id, now) {
+            let goes_on = going.last().is_some_and(|last| last.to == part.from);
+            if !going.is_empty() && (!goes_on || !matches!(part.kind, Kind::Code | Kind::Check)) {
+                stints.push(stint(std::mem::take(&mut going)));
+            }
+            match part.kind {
+                Kind::Code | Kind::Check => going.push(part),
+                Kind::You => yours.push((part, number(id))),
+                Kind::Limit => limits.push((part.from, part.to)),
+            }
+        }
+        if !going.is_empty() {
+            stints.push(stint(going));
+        }
+    }
+    stints.sort_by_key(|s| s.parts[0].from);
+
+    let places = shot.how.as_ref().unwrap_or(&shot.settled).parallel.max(1);
+    // Занятое до какого времени.
+    let mut busy = vec![q.started; places.into()];
+    for stint in &mut stints {
+        let from = stint.parts[0].from;
+        stint.place = busy.iter().position(|&until| until <= from).unwrap_or_else(|| {
+            busy.push(q.started);
+            busy.len() - 1
+        });
+        busy[stint.place] = stint.parts.last().map_or(from, |p| p.to);
+    }
+    Lanes { stints, places: busy.len(), yours, limits }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -170,42 +222,14 @@ pub(super) fn scale(shot: &Shot, q: &Queue, width: usize) -> Vec<Line<'static>> 
     }
     let scale = Scale { from: q.started, secs, wide };
 
-    let ids = q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)).chain(&q.done);
-    let mut stints = Vec::new();
-    let (mut yours, mut limits) = (Vec::new(), Vec::new());
-    for id in ids {
-        let mut stint: Vec<Part> = Vec::new();
-        for part in parts(shot, q, id) {
-            let goes_on = stint.last().is_some_and(|last| last.to == part.from);
-            if !stint.is_empty() && (!goes_on || !matches!(part.kind, Kind::Code | Kind::Check)) {
-                stints.push(Stint { number: number(id), parts: std::mem::take(&mut stint) });
-            }
-            match part.kind {
-                Kind::Code | Kind::Check => stint.push(part),
-                Kind::You => yours.push((part, number(id))),
-                Kind::Limit => limits.push((part.from, part.to)),
-            }
-        }
-        if !stint.is_empty() {
-            stints.push(Stint { number: number(id), parts: stint });
-        }
-    }
-    stints.sort_by_key(|s| s.parts[0].from);
-
-    let places = shot.how.as_ref().unwrap_or(&shot.settled).parallel.max(1);
-    // Занятое до какого времени и какой клетки; задач разом бывает и больше, если `parallel` убавили.
-    let mut lanes: Vec<(Vec<Cell>, Timestamp, usize)> = vec![(vec![Cell::Empty; wide], q.started, 0); places.into()];
+    let Lanes { stints, places, mut yours, limits } = lanes(shot, q, shot.now);
+    // Клетки каждого места и первая свободная.
+    let mut lanes: Vec<(Vec<Cell>, usize)> = vec![(vec![Cell::Empty; wide], 0); places];
     for (n, stint) in stints.iter().enumerate() {
-        let from = stint.parts[0].from;
-        let free = lanes.iter().position(|lane| lane.1 <= from).unwrap_or_else(|| {
-            lanes.push((vec![Cell::Empty; wide], q.started, 0));
-            lanes.len() - 1
-        });
-        let (cells, until, cursor) = &mut lanes[free];
+        let (cells, cursor) = &mut lanes[stint.place];
         for part in &stint.parts {
             let range = scale.cells(part.from, part.to, *cursor);
             *cursor = range.end;
-            *until = part.to;
             let cell = if part.kind == Kind::Code { Cell::Code(n) } else { Cell::Check(n) };
             cells[range].fill(cell);
         }
@@ -236,7 +260,7 @@ pub(super) fn scale(shot: &Shot, q: &Queue, width: usize) -> Vec<Line<'static>> 
     for (i, (cells, ..)) in lanes.iter().enumerate() {
         let mut text: Vec<Span> = cells.iter().map(|&c| span(c)).collect();
         for (n, stint) in stints.iter().enumerate() {
-            sign(&mut text, cells, Cell::Code(n), &stint.number);
+            sign(&mut text, cells, Cell::Code(n), &number(&stint.id));
         }
         out.push(row(&words::lane(i + 1), text));
     }

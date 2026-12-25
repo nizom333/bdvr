@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Now } from '../../core'
+import { minutes, type Now } from '../../core'
 import type { Words } from '../../words'
+import { now } from './now'
 import Tile from './parts/Tile.vue'
 import { sign } from './sign'
 
@@ -15,7 +16,7 @@ const look = computed(() => sign(task))
     <Tile :tone="look.tone" :name="look.icon" />
     <div>
       <p class="title">{{ task.title }}</p>
-      <p class="said">{{ task.words }}, {{ words.minutes(task.minutes) }}</p>
+      <p class="said">{{ task.words }}, {{ words.minutes(minutes(task.time, now)) }}</p>
     </div>
   </li>
 </template>

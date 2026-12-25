@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { minutes, type Card, type View } from '../../core'
+import { vUnfold } from '../../motion'
 import type { Words } from '../../words'
 import Ask from './Ask.vue'
 import Command from './Command.vue'
@@ -33,7 +34,7 @@ async function send(text: string) {
 </script>
 
 <template>
-  <section v-if="card.ask && !sent" class="you">
+  <section v-if="card.ask && !sent" v-unfold="question" class="you">
     <div class="head">
       <Tile size="large" tone="ink" name="ask" />
       <p>

@@ -12,7 +12,8 @@ export interface Item {
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, useId, useTemplateRef } from 'vue'
+import { grow, shrink, type Growth } from '../../../motion'
 import Icon from '../Icon.vue'
 import { place, type Rect } from './place'
 
@@ -24,6 +25,8 @@ const id = useId()
 const list = useTemplateRef('list')
 const active = ref(items.findIndex((i) => i.value === chosen))
 const marks = computed(() => chosen !== undefined || items.some((i) => i.icon))
+const growth: Growth = chosen === undefined ? 'menu' : 'window'
+let away = () => {}
 let typed = ''
 let typing: ReturnType<typeof setTimeout> | undefined
 let before: Element | null = null
@@ -82,15 +85,18 @@ onMounted(() => {
   Object.assign(box.style, { left: `${at.left}px`, top: `${at.top}px`, maxHeight: `${at.maxHeight}px` })
   box.focus()
   show(active.value)
+  grow(box, anchor, growth)
   window.addEventListener('resize', close)
   window.addEventListener('blur', close)
 })
 onBeforeUnmount(() => {
+  away = shrink(list.value!, anchor, growth)
   clearTimeout(typing)
   window.removeEventListener('resize', close)
   window.removeEventListener('blur', close)
   if (before instanceof HTMLElement) before.focus()
 })
+onUnmounted(() => away())
 </script>
 
 <template>

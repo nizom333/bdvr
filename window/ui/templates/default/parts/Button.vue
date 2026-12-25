@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { press } from '../../../motion'
+
 defineProps<{ kind?: 'black' | 'gray' | 'clear'; small?: boolean; disabled?: boolean }>()
 </script>
 
 <template>
-  <button type="button" :class="[kind ?? 'gray', { small }]" :disabled="disabled"><slot /></button>
+  <button type="button" :class="[kind ?? 'gray', { small }]" :disabled="disabled" @pointerdown="press"><slot /></button>
 </template>
 
 <style scoped>

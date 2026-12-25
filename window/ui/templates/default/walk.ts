@@ -21,8 +21,11 @@ export const icon = (name: Step['name']) => ICONS[name]
 const FLOOR_ICONS = { task: 'branch', epic: 'epic', base: 'branch', release: 'release', live: 'store' } as const satisfies Record<FloorKey, IconName>
 
 /** Ветка пути или этажа схемы: значок и как она называется. */
-export function branch(words: Words, road: View['road'], key: FloorKey) {
-  const names = { task: words.branches.task, epic: road.epic ? words.branches.epic : words.branches.shared, base: road.base, release: words.branches.release, live: road.live }
+export function branch(words: Words, { road, version }: Pick<View, 'road' | 'version'>, key: FloorKey) {
+  // Ветки выпуска у bdvr нет: этаж называется по номеру, что соберётся следующим.
+  const next = version?.next?.replace(/\.0$/, '')
+  const release = next ? `${words.branches.release}/${next}` : words.branches.release
+  const names = { task: words.branches.task, epic: road.epic ? words.branches.epic : words.branches.shared, base: road.base, release, live: road.live }
   return { key, icon: FLOOR_ICONS[key], label: names[key] }
 }
 

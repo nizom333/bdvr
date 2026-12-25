@@ -27,7 +27,7 @@ use crate::watch::plain;
 use crate::words;
 pub use changes::{Changes, File, changes};
 pub use past::{Asked, Clock, Next, Road, Segment, State, Step, StepName, Who, soon};
-pub use waiting::{Unreleased, released_at};
+pub use waiting::{Unreleased, Version, released_at, released_version};
 
 /// Сколько последних событий в снимке.
 const EVENTS: usize = 20;
@@ -49,6 +49,8 @@ pub struct View {
     pub road: past::Road,
     /// Что ждёт выпуска. См. [`View::unreleased`].
     pub unreleased: Vec<Unreleased>,
+    /// Номер выпуска; `None` — выпусков в проекте нет или ещё не было. См. [`View::version`].
+    pub version: Option<Version>,
     /// Задача, которую смотрят. См. [`View::about`].
     pub card: Option<Card>,
     /// Задачи ещё ни разу не прочитаны: пустота ниже пока ничего не значит.
@@ -557,6 +559,7 @@ impl View {
             accept: how.accepts(),
             road: past::road(shot, how),
             unreleased: Vec::new(),
+            version: None,
             card: None,
             reading: shot.forest.is_none(),
             progress,

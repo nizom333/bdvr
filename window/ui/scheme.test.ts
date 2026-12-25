@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { screens } from './demo/shop'
-import { camera, floors, meets, place, placeLabels, project, route, stopsAt, type Rect } from './scheme'
+import { type Camera, camera, type Cube, CUBE, depth, floors, meets, place, placeLabels, project, route, stopsAt, stored, type Rect } from './scheme'
 
 const view = screens.Main!.view
 const names = view.queue[0]!.steps.map((s) => s.name)
@@ -89,7 +89,7 @@ test('подписи соседних кубиков не налезают и н
 test('остановка стоит там, где работа упрётся: у края прежнего этажа или перед клеткой шага', () => {
   const { floors: all } = scene()
   const [task, epic] = [all[0]!, all[1]!]
-  expect(stopsAt(all, ['merge']).map((g) => [g.floor, g.x])).toEqual([['task', task.x + task.w - 15]])
+  expect(stopsAt(all, ['merge']).map((g) => [g.floor, g.x])).toEqual([['task', task.x + task.w - 4]])
   expect(stopsAt(all, ['run']).map((g) => [g.floor, g.x])).toEqual([['epic', epic.pads[2]!.x - epic.pads[2]!.w / 2]])
   expect(epic.pads[2]!.step).toBe('run')
   expect(stopsAt(all, ['code'])).toHaveLength(1)
@@ -115,4 +115,70 @@ test('остановленный перед слиянием стоит у кр�
   const stopped = rows.map((r) => (r.number === '3' ? { ...r, step: 3, stops: ['merge' as const] } : r))
   const [task] = scene(stopped).floors
   expect(cube('3', stopped)).toMatchObject({ floor: 'task', x: task!.x + task!.w - 15, up: 20 })
+})
+
+/** Контур кубика на экране — выпуклая оболочка восьми углов. */
+function outline(eye: Camera, c: Cube): [number, number][] {
+  const side = CUBE * c.scale
+  const points = [-side / 2, side / 2].flatMap((dx) => [-side / 2, side / 2].flatMap((dy) => [0, side].map((dz) => project(eye, c.x + dx, c.y + dy, c.z + c.up + dz))))
+  points.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const turn = (o: number[], a: number[], b: number[]) => (a[0]! - o[0]!) * (b[1]! - o[1]!) - (a[1]! - o[1]!) * (b[0]! - o[0]!)
+  const half = (list: [number, number][]) => list.reduce<[number, number][]>((out, p) => {
+    while (out.length > 1 && turn(out.at(-2)!, out.at(-1)!, p) <= 0) out.pop()
+    return [...out, p]
+  }, []).slice(0, -1)
+  return [...half(points), ...half([...points].reverse())]
+}
+/** Пересекаются ли выпуклые контуры: нет разделяющей оси — значит да. Касание до точки не в счёт. */
+function covers(a: [number, number][], b: [number, number][]) {
+  return [a, b].every((shape) => shape.every((p, i) => {
+    const q = shape[(i + 1) % shape.length]!
+    const along = (s: [number, number][]) => s.map((v) => (v[0] * (q[1] - p[1]) - v[1] * (q[0] - p[0])) / Math.hypot(q[0] - p[0], q[1] - p[1]))
+    const [x, y] = [along(a), along(b)]
+    return Math.min(Math.max(...x), Math.max(...y)) - Math.max(Math.min(...x), Math.min(...y)) > 1
+  }))
+}
+function hidden(queue: typeof rows) {
+  const { floors: all, cubes } = scene(queue)
+  const eye = camera(all, 812, 482, 25)
+  const near = (c: Cube) => depth(eye, c.x, c.y, c.z)
+  return cubes.filter((c) => c.tone === 'you').flatMap((you) => cubes.filter((c) => c !== you && near(c) >= near(you) && covers(outline(eye, you), outline(eye, c))).map((c) => `${you.number} под ${c.number}`))
+}
+
+test('ждущий человека кубик не закрыт ни одним соседним, кто бы ни ждал', () => {
+  expect(hidden(rows)).toEqual([])
+  for (const [i, one] of rows.entries()) {
+    if (one.step === null || one.mark === 'done') continue
+    const queue = rows.map((r, j) => ({ ...r, mark: j === i ? ('yours' as const) : r.mark === 'yours' ? ('works' as const) : r.mark }))
+    expect(hidden(queue)).toEqual([])
+  }
+  // Пятеро на одном шаге: второй столбец тоже не наезжает.
+  expect(hidden(rows.map((r) => (r.step === 4 || r.step === null ? r : { ...r, step: 0 })).concat([0, 1, 2].map((n) => ({ ...rows[3]!, id: `more.${n}`, number: `${10 + n}` }))))).toEqual([])
+})
+
+test('на этаже основной ветки лежат эпик и число багов, на последнем — коробка с нынешней версией', () => {
+  const { floors: all } = scene()
+  const got = stored(all, view.unreleased, view.version)
+  expect(got.map((s) => [s.floor, s.tone, s.icon ?? s.number])).toEqual([
+    ['base', 'far', 'epic'],
+    ['base', 'far', '+4'],
+    ['live', 'live', '1.8.0'],
+  ])
+  const since = view.unreleased[0]!.since
+  const two = [{ epic: 'А', bugs: 0, since }, { epic: 'Б', bugs: 0, since }, { epic: null, bugs: 4, since }]
+  expect(stored(all, two, null).map((s) => s.icon ?? s.number)).toEqual(['epic', '+5'])
+  expect(stored(all, [], null)).toEqual([])
+  expect(stored(floors(names.slice(0, 4), false), view.unreleased, view.version).map((s) => s.floor)).toEqual(['base', 'base'])
+})
+
+test('подпись ждущего человека стоит выше соседних, даже когда его кубик расставляют первым', () => {
+  const labels = [
+    { id: 'near', x: 200, y: 250, w: 130, h: 23, first: false },
+    { id: 'you', x: 200, y: 220, w: 135, h: 23, first: true },
+    { id: 'far', x: 260, y: 260, w: 140, h: 23, first: false },
+  ]
+  const got = placeLabels(labels, [{ rect: box(180, 220, 40, 45), owner: 'you', hard: true }], { width: 500, height: 400 })
+  const top = (id: string) => labels.find((l) => l.id === id)!.y - got.get(id)!.up - 23
+  expect(top('you')).toBeLessThan(top('near'))
+  expect(top('you')).toBeLessThan(top('far'))
 })

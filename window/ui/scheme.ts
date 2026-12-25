@@ -3,7 +3,7 @@
  * Мир в точках: x по ходу работы, y к зрителю, z вверх; на экран он ложится плоскими сдвигами
  * (`matrix`), без перспективы: с сотнями элементов 3D-преобразования тормозят.
  */
-import type { Row, Step } from './core'
+import type { Row, Step, View } from './core'
 
 export type Name = Step['name']
 export type FloorKey = 'task' | 'epic' | 'base' | 'release' | 'live'
@@ -16,6 +16,8 @@ const DROP = 50
 const LANE = 44
 const LANES = 4
 const laneY = (lane: number) => (lane - 1.5) * LANE
+/** Дорожка задачи по её номеру в очереди: соседние по очереди не встают друг перед другом. */
+const ORDER = [1, 3, 0, 2]
 
 /** Ветка шага: без общей ветки задача вливается сразу в основную. Одна для пути и схемы. */
 export function branchOf(name: Name, shared: boolean): FloorKey {
@@ -128,16 +130,30 @@ export function place(names: Name[], rows: Row[], shared: boolean): { floors: Fl
   }
 
   const taken = new Map<Pad['step'], Set<number>>()
-  const cubes = rows.map((row, index): Cube => {
+  /** Дорожки прямо перед ждущим человека: кубик там закрыл бы его. */
+  const shadow = new Map<Pad['step'], Set<number>>()
+  const yours = (row: Row) => toneOf(row) === 'you'
+  const slots = new Map<Row, number>()
+  // Ждущие человека выбирают место первыми.
+  for (const row of [...rows].sort((a, b) => Number(yours(b)) - Number(yours(a)))) {
+    const step = padOf(row)
+    const used = taken.get(step) ?? new Set<number>()
+    const dark = shadow.get(step) ?? new Set<number>()
+    taken.set(step, used)
+    shadow.set(step, dark)
+    const room = Math.ceil(rows.filter((r) => padOf(r) === step).length / LANES) * LANES
+    // Свой ряд у задачи один на всех шагах; занят — первое свободное место.
+    const own = calm(step) ? 0 : ORDER[rows.indexOf(row) % LANES]!
+    const free = [own, ...Array.from({ length: room }, (_, i) => i)].filter((s) => !used.has(s))
+    const slot = free.find((s) => !dark.has(s)) ?? free[0]!
+    used.add(slot)
+    slots.set(row, slot)
+    if (yours(row) && slot % LANES < LANES - 1) for (let col = 0; col < room / LANES; col++) dark.add(col * LANES + (slot % LANES) + 1)
+  }
+  const cubes = rows.map((row): Cube => {
     const step = padOf(row)
     const { floor, pad } = at(step)
-    const used = taken.get(step) ?? new Set<number>()
-    taken.set(step, used)
-    // Свой ряд у задачи один на всех шагах; занят — ближайшее свободное место.
-    let slot = calm(step) ? 0 : index % LANES
-    if (used.has(slot)) slot = 0
-    while (used.has(slot)) slot++
-    used.add(slot)
+    const slot = slots.get(row)!
     const col = Math.floor(slot / LANES)
     const cols = Math.ceil(rows.filter((r) => padOf(r) === step).length / LANES)
     const x = calm(step) ? pad.x + ((Math.max(cols, 2) - 1) / 2 - col) * (cols > 2 ? PITCH.calm : 38) : pad.x + ((cols - 1) / 2 - col) * PITCH.busy
@@ -152,6 +168,32 @@ export function place(names: Name[], rows: Row[], shared: boolean): { floors: Fl
     return { id: row.id, number: row.number, title: row.title, tone, scale: calm(step) ? (cols > 2 ? 0.75 : 0.84) : 1, up: tone === 'you' ? LIFT : 0, label: row.mark === 'works' || row.mark === 'yours', ...spot }
   })
   return { floors: all, cubes, box: null }
+}
+
+/** То, что лежит на нижних этажах: не задача очереди, а уже сделанное. */
+export interface Stored extends Spot {
+  id: string
+  size: [number, number, number]
+  tone: 'far' | 'live'
+  number?: string
+  icon?: 'epic'
+}
+
+/** Эпики и баги, что ждут выпуска, — на основной ветке, нынешняя версия — у покупателей. */
+export function stored(all: Floor[], waiting: View['unreleased'], version: View['version']): Stored[] {
+  const on = (key: FloorKey, y: number) => {
+    const floor = all.find((f) => f.key === key)
+    return floor && { floor: key, pad: floor.pads[0]!.step, x: floor.pads[0]!.x, y, z: floor.z }
+  }
+  const out: Stored[] = []
+  const epics = waiting.filter((w) => w.epic !== null).length
+  // Коробка — один эпик; остальные эпики и баги — числом.
+  const more = Math.max(0, epics - 1) + waiting.reduce((sum, w) => sum + w.bugs, 0)
+  const [box, few, live] = [on('base', -62), on('base', 62), on('live', 0)]
+  if (box && epics) out.push({ ...box, id: 'waits:epic', size: [44, 44, 33], tone: 'far', icon: 'epic' })
+  if (few && more) out.push({ ...few, id: 'waits:more', size: [32, 32, 32], tone: 'far', number: `+${more}` })
+  if (live && version) out.push({ ...live, id: 'version', size: [74, 74, 46], tone: 'live', number: version.current })
+  return out
 }
 
 export interface Camera {
@@ -226,7 +268,7 @@ export function stopsAt(all: Floor[], stops: Name[]): (Spot & { pad: Name })[] {
     if (!at) return []
     const { floor, pad, i } = at
     const before = all[i - 1]
-    const spot = floor.pads[0] === pad && before ? { floor: before.key, x: before.x + before.w - 15, z: before.z } : { floor: floor.key, x: pad.x - pad.w / 2, z: floor.z }
+    const spot = floor.pads[0] === pad && before ? { floor: before.key, x: before.x + before.w - 4, z: before.z } : { floor: floor.key, x: pad.x - pad.w / 2, z: floor.z }
     return [{ ...spot, pad: step, y: 0 }]
   })
 }
@@ -283,7 +325,11 @@ export function placeLabels(tags: Tag[], walls: Wall[], size: { width: number; h
   const done: Rect[] = []
   const stems: Rect[] = []
   const stem = (tag: Tag, up: number): Rect => ({ l: tag.x - 1, r: tag.x + 1, t: tag.y - up, b: tag.y })
-  for (const tag of [...tags].sort((a, b) => Number(b.first) - Number(a.first) || b.y - a.y)) {
+  /** Над кубиком того, кто ждёт человека, место его подписи. */
+  const reserved = tags.filter((t) => t.first).map((t) => stem(t, 60))
+  // Ждущие человека — последними: их подпись встаёт выше уже расставленных.
+  for (const tag of [...tags].sort((a, b) => Number(a.first) - Number(b.first) || b.y - a.y)) {
+    const ceiling = tag.first ? Math.min(Infinity, ...done.map((d) => d.t)) : Infinity
     const side = Math.max(0, Math.floor(tag.w / 2 - 11))
     const shifts = [0, side, -side]
     for (let d = 12; d < side; d += 12) shifts.push(d, -d)
@@ -296,7 +342,9 @@ export function placeLabels(tags: Tag[], walls: Wall[], size: { width: number; h
         if (under.some((w) => w.hard)) continue
         // Ножка через чужую подпись путает, чья она: лучше отойти вбок.
         const crossed = done.filter((d) => meets(stem(tag, up), d)).length + stems.filter((s) => meets(rect, s)).length
-        const cost = up + Math.abs(dx) * 0.3 + under.length * 90 + crossed * 100
+        const below = rect.t > ceiling - 10 ? 500 : 0
+        const taking = tag.first ? 0 : reserved.filter((s) => meets(rect, s)).length
+        const cost = up + Math.abs(dx) * 0.3 + under.length * 90 + (crossed + taking) * 100 + below
         if (!best || cost < best.cost) best = { up, dx, rect, cost }
       }
     if (best) done.push(best.rect), stems.push(stem(tag, best.up))

@@ -14,7 +14,8 @@ const at = (dz: number) => {
   const { x, z, w, d } = props.floor
   return { width: `${w}px`, height: `${d}px`, transform: plane(props.camera, x, -d / 2, z + dz) }
 }
-const pads = computed(() => props.floor.pads.map((p) => ({ ...p, style: { left: `${p.x - p.w / 2 - props.floor.x + 3}px`, width: `${p.w - 6}px` } })))
+// Этаж из одного шага на клетки не делится.
+const pads = computed(() => (props.floor.pads.length > 1 ? props.floor.pads : []).map((p) => ({ ...p, style: { left: `${p.x - p.w / 2 - props.floor.x + 3}px`, width: `${p.w - 6}px` } })))
 </script>
 
 <template>
@@ -37,7 +38,7 @@ const pads = computed(() => props.floor.pads.map((p) => ({ ...p, style: { left: 
 }
 
 .live {
-  --face: var(--program);
+  --face: color-mix(in oklab, var(--program) 89%, var(--floor));
   --side: var(--live-edge);
 }
 

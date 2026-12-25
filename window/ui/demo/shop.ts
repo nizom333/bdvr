@@ -1,5 +1,6 @@
 /** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
 import type { Card, Row, Step, View } from '../core'
+import { busy, limited, quiet } from './schedule'
 
 export interface Screen {
   view: View
@@ -166,10 +167,6 @@ const stopped: Partial<Card> = {
 /** У доски сверх общего макета есть прогноз и время вопроса. */
 function kanban(): Screen {
   const base = screen(track('you'), {})
-  // Сроки считаются от «сейчас»: макет не должен стареть.
-  const soon = (task: string, kind: 'agent' | 'program', secs: number) => [
-    { kind, what: { task }, from: { at: new Date().toISOString(), after: 0 }, to: { at: new Date().toISOString(), after: secs }, rough: false },
-  ]
   const words: Record<string, string> = { [receipt.id]: 'пишет тест без почты' }
   const times: Record<string, number> = { [receipt.id]: 660, [history.id]: 120 }
   return {
@@ -181,8 +178,7 @@ function kanban(): Screen {
         const steps = spent ? r.steps.map((s, i) => (i === r.step ? { ...s, time: { secs: spent, since: null } } : s)) : r.steps
         return { ...r, words: words[r.id] ?? r.words, steps }
       }),
-      asked: [{ task: refund.id, from: '2026-12-24T14:07:00+05:00', to: null }],
-      forecast: { places: [soon(receipt.id, 'agent', 170), soon(history.id, 'program', 110)], person: [], end: null, rough: false },
+      ...busy,
     },
   }
 }
@@ -195,10 +191,6 @@ const merged = (r: Row, to: string, took: number): Row => ({
   steps: r.steps.map((s, i) => (i < 4 ? { ...s, to: i === 3 ? at(to) : null, time: { secs: i ? 0 : took * 60, since: null } } : s)),
 })
 const stops = (r: Row, over: Partial<Row> = {}): Row => ({ ...r, stops: ['merge'], defer: true, ...over })
-// Срок впереди настоящих часов: на экране остаётся только время.
-const soon = (time: string) => ({ at: `2099-12-24T${time}:00+05:00`, after: 0 })
-const stage = (name: 'review' | 'run', to: string) => ({ kind: 'agent' as const, what: { stage: name }, from: soon(to), to: soon(to), rough: false })
-
 const list: View = {
   ...view,
   now: view.now.map((t) => ({ ...t, time: { secs: t.id === receipt.id ? 720 : t.id === history.id ? 180 : t.time.secs, since: null } })),
@@ -211,15 +203,23 @@ const list: View = {
     stops(retry),
     stops(report, { words: 'после задачи 5' }),
   ],
-  asked: [{ task: refund.id, from: at('14:07'), to: null }],
-  forecast: { places: [[stage('review', '15:02'), stage('run', '15:39')]], person: [], end: soon('16:25'), rough: false },
+  ...busy,
+}
+
+const timed = (shown: Screen, line: typeof busy): Screen => ({ ...shown, view: { ...shown.view, ...line } })
+
+const waiting: View = {
+  ...list,
+  ...limited,
+  queue: list.queue.map((r) => (r.id === receipt.id ? { ...r, words: 'ждёт лимита', paused: at('16:40') } : r)),
 }
 
 /** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
   Kanban: kanban(),
-  Main: screen(track('you'), {}),
-  Calm: screen(track('now'), calm),
-  Stopped: screen(track('you', 'check'), stopped),
+  Main: timed(screen(track('you'), {}), busy),
+  Calm: timed(screen(track('now'), calm), quiet),
+  Stopped: timed(screen(track('you', 'check'), stopped), busy),
   Line: { view: list, cards: { [card.id]: card }, start: 'list' },
+  Limit: { view: waiting, cards: { [card.id]: card }, start: 'list' },
 }

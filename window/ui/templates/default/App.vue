@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
 import type { Core, Demand, Project, View } from '../../core'
-import { refused, type Words } from '../../words'
+import type { Words } from '../../words'
+import { useAttempt } from './attempt'
 import Caption from './Caption.vue'
 import Empty from './Empty.vue'
+import Foreseen from './Foreseen.vue'
 import Header from './Header.vue'
 import ListView from './queue/ListView.vue'
 import Inspector from './inspector/Inspector.vue'
@@ -12,7 +14,9 @@ import type { Tab } from './Nav.vue'
 import Page from './Page.vue'
 import Path from './Path.vue'
 import { usePlace } from './place'
+import { usePlayback } from './playback'
 import Kanban from './queue/Kanban.vue'
+import Timeline from './queue/Timeline.vue'
 import Side from './Side.vue'
 import StatusLine from './StatusLine.vue'
 import TaskList from './TaskList.vue'
@@ -26,18 +30,11 @@ const { core, words, start } = defineProps<{ core: Core; words: Words; start?: S
 const projects = shallowRef<Project[]>()
 const path = ref('')
 const view = shallowRef<View>()
-const trouble = ref('')
-async function attempt(what: () => Promise<void>) {
-  trouble.value = ''
-  try {
-    await what()
-  } catch (e) {
-    trouble.value = refused(words, e)
-  }
-}
+const { trouble, attempt } = useAttempt(words)
 
 const { chosen, tab, show, board, toList, selected, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
 const list = useTemplateRef('list')
+const { clock, at, shown, play, stop } = usePlayback(view, words)
 
 function receive(fresh: View) {
   view.value = fresh
@@ -94,17 +91,20 @@ onMounted(() =>
           @search="toList().then(() => list?.find())"
           @inspect="toggle"
         />
-        <template v-if="view && tab === 'queue'">
-          <Views :show="show" :words="words" @pick="history.visit(() => (show = $event))" />
-          <Path :view="view" :words="words" :selected="selected" />
-          <StatusLine :view="view" :words="words" :selected="selected" />
-        </template>
-        <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
-        <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
-          <Kanban v-if="board" :view="view" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
-          <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ view, words, selected }" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
-          <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
-        </Page>
+        <Foreseen :at="at">
+          <template v-if="view && tab === 'queue'">
+            <Views :show="show" :words="words" @pick="history.visit(() => (show = $event))" />
+            <Path :view="shown!" :words="words" :selected="selected" />
+            <StatusLine :view="shown!" :words="words" :selected="selected" />
+          </template>
+          <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
+          <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
+            <Kanban v-if="board" :view="shown!" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
+            <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ words, selected }" :view="shown!" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
+            <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+            <Timeline v-if="tab === 'queue' && (view.places.length || view.forecast)" :view="view" :words="words" :now="clock" :at="at" @select="select" @play="play" @stop="stop" />
+          </Page>
+        </Foreseen>
       </main>
       <Inspector
         v-if="view && card && !hidden"

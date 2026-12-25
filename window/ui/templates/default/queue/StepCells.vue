@@ -4,12 +4,13 @@ import { minutes, type Row, type View } from '../../../core'
 import { move } from '../../../motion'
 import type { Words } from '../../../words'
 import type { IconName } from '../Icon.vue'
-import { now } from '../now'
+import { useNow } from '../now'
 import { clock } from './clock'
 import StepTile, { type Tile } from './StepTile.vue'
 
 /** Четыре шага задачи: пройденные — точки на линии, нынешний — плитка, от слияния линия идёт к эпику. */
 const { row, view, words } = defineProps<{ row: Row; view: View; words: Words; first: boolean; last: boolean; spine: number }>()
+const now = useNow()
 
 const NAMES = ['code', 'check', 'accept', 'merge'] as const
 const WORKS: IconName[] = ['code', 'test', 'accept', 'merge']

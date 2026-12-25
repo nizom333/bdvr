@@ -1,3 +1,4 @@
+import './freeze'
 import { createApp } from 'vue'
 import { templates } from '../templates'
 import { ru } from '../words'

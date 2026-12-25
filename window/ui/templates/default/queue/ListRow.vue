@@ -3,13 +3,14 @@ import { computed } from 'vue'
 import { minutes, type Row, type View } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
-import { now } from '../now'
+import { useNow } from '../now'
 import { clock } from './clock'
 import ModeCell from './ModeCell.vue'
 import StepCells from './StepCells.vue'
 
 /** `spine` — на сколько строк ниже этой кончается влитое: дальше линия к эпику пунктиром. */
 const { row, words } = defineProps<{ row: Row; view: View; words: Words; selected: boolean; first: boolean; last: boolean; spine: number }>()
+const now = useNow()
 defineEmits<{ session: [] }>()
 
 const merged = computed(() => {

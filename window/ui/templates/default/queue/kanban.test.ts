@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../../demo/freeze'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Demand, View } from '../../../core'

@@ -1,0 +1,82 @@
+/* Отрезки шкалы: синий — агент, чёрный — программа, оранжевый — человек; прогноз бледнее, лимит штрихом. */
+.track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--panel);
+}
+
+button {
+  position: absolute;
+  min-width: 2px;
+  padding: 0 0 0 5px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  background: var(--bright);
+  color: var(--on);
+  font: inherit;
+  font-size: var(--small);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.small button {
+  font-size: 10.5px;
+}
+
+button:hover {
+  filter: brightness(1.08);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--text-dim);
+  outline-offset: -2px;
+}
+
+.agent { --bright: var(--agent); --on: var(--agent-on); --pale: var(--agent-soft); --ink: var(--agent-soft-text); }
+.program { --bright: var(--program); --on: var(--program-on); --pale: var(--program-soft); --ink: var(--text); }
+.you { --bright: var(--you); --on: var(--you-on); --pale: var(--you-soft); --ink: var(--you-text); }
+.sleep { --bright: var(--track); --on: var(--text-dim); --pale: var(--track); --ink: var(--text-dim); }
+
+.ahead {
+  background: var(--pale);
+  color: var(--ink);
+}
+
+.cut {
+  background: linear-gradient(90deg, var(--bright) var(--cut), var(--pale) var(--cut));
+}
+
+.cut.right > span {
+  position: absolute;
+  left: calc(var(--cut) + 5px);
+  color: var(--ink);
+}
+
+.you.ahead,
+.you.cut,
+.mine {
+  box-shadow: inset 0 0 0 1.5px var(--you);
+}
+
+.mine {
+  background: var(--you-soft);
+  color: var(--text);
+}
+
+.limit {
+  background: repeating-linear-gradient(135deg, var(--hatch) 0 3px, var(--hatch-gap) 3px 8px);
+  box-shadow: inset 0 0 0 1.5px var(--hatch-edge);
+  color: var(--agent-soft-text);
+}
+
+.limit span:not(:empty) {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--hatch-gap);
+  line-height: 18px;
+}

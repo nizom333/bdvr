@@ -21,11 +21,19 @@
   /* Агент работает и тратит токены. */
   --agent: light-dark(#2347f5, #4666ff);
   --agent-on: #ffffff;
+  /* То же впереди, по прогнозу, и штрих ожидания лимита. */
+  --agent-soft: color-mix(in oklab, var(--agent) 20%, var(--page));
+  --agent-soft-text: light-dark(#1d3cd9, #9fb1ff);
+  --hatch: color-mix(in oklab, var(--agent) 30%, var(--page));
+  --hatch-gap: color-mix(in oklab, var(--agent) 9%, var(--page));
+  --hatch-edge: color-mix(in oklab, var(--agent) 45%, var(--page));
   /* Работает программа: проверки, слияние. */
   --program: light-dark(#14161c, #f2f3f6);
   --program-on: light-dark(#ffffff, #14161c);
+  --program-soft: color-mix(in oklab, var(--text) 20%, var(--page));
   /* Нужен человек. */
   --you: light-dark(#ff6b1f, #ff7a35);
   --you-on: #14161c;
+  --you-soft: light-dark(#ffe3d3, #44281a);
   --you-text: light-dark(#a63c00, #ffac80);
 }

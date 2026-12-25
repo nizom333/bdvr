@@ -2,9 +2,10 @@
 import { computed } from 'vue'
 import { minutes, moment, type Row, type View } from '../../../core'
 import type { Words } from '../../../words'
-import { now } from '../now'
+import { useNow } from '../now'
 
 export function useCard(row: () => Row, view: () => View, words: Words) {
+  const now = useNow()
   const ahead = computed(() => view().forecast?.places.flat().find((a) => 'task' in a.what && a.what.task === row().id))
   const left = computed(() => (row().mark === 'works' && ahead.value ? Math.max(1, Math.ceil((moment(ahead.value.to, now.value) - now.value) / 60_000)) : null))
 

@@ -479,6 +479,10 @@ fn the_next_epics_and_groups_are_those_the_queue_does_not_take() {
     };
 
     assert_eq!(next(&shot), [(true, "f".into(), "Поиск".into(), 1), (false, "tidy".into(), "tidy".into(), 1)]);
+    // Убранное человеком «сама» не возьмёт — нет его и в «Дальше».
+    shot.dropped = ["f.1".to_owned()].into();
+    assert_eq!(next(&shot), [(false, "tidy".into(), "tidy".into(), 1)]);
+    shot.dropped.clear();
     // Очередь по всему проекту берёт всё сама.
     shot.queue = Some(Queue::new(Target::Project, t(0)));
     assert!(next(&shot).is_empty());

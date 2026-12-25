@@ -391,12 +391,12 @@ pub(super) fn next(shot: &Shot, forest: &Forest, ahead: Option<&Forecast>) -> Ve
     let how = shot.how.as_ref().unwrap_or(&shot.settled);
     let mut start = ahead.and_then(|f| f.end);
     forest
-        .upcoming(queue.map(|q| &q.target))
+        .upcoming(queue.map(|q| &q.target), &shot.dropped)
         .into_iter()
         .map(|(target, title, left)| {
             let epic = matches!(target, Target::Epic(_));
             let at = start;
-            start = start.map(|at| at.plus(forecast::lasts(&shot.usual, forest, &target, how)));
+            start = start.map(|at| at.plus(forecast::lasts(&shot.usual, forest, &target, how, &shot.dropped)));
             Next { epic, id: target.name().to_owned(), title: title.to_owned(), left, start: at }
         })
         .collect()

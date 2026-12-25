@@ -12,7 +12,7 @@ mod road;
 pub(crate) use road::{Kind, lanes};
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use jiff::tz::TimeZone;
@@ -89,6 +89,8 @@ pub struct Shot {
     pub queue: Option<Queue>,
     /// Подъёмы забытой очереди: следующая их унаследует.
     pub raised: BTreeMap<String, Raise>,
+    /// [`crate::board::Board::dropped`].
+    pub dropped: BTreeSet<String>,
     /// [`crate::board::Board::chain`].
     pub chain: bool,
     /// С чем запущена очередь.

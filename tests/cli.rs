@@ -3987,6 +3987,41 @@ fn a_finished_queue_takes_the_next_group_only_when_asked_to() {
     }
 }
 
+/// Убранную человеком задачу «сама» не берёт и через очередь: эпик, где осталась она одна, пропущен,
+/// а в группе с другими задачами она так и числится убранной.
+#[test]
+fn the_chain_leaves_alone_what_the_person_dropped_from_an_earlier_queue() {
+    let s = Stand::new("chain_dropped");
+    let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"Поиск","labels":["group:alone"]},
+{"id":"shop-3","status":"open","title":"Фильтр","labels":["group:search"]},
+{"id":"shop-4","status":"open","title":"Сортировка","labels":["group:search"]}]"#;
+    s.file("tasks.json", tasks);
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    let mut before = Queue::new(Target::Group("search".into()), Timestamp::now());
+    before.dropped = ["shop-2".to_owned(), "shop-4".to_owned()].into();
+    board.save(&before).unwrap();
+    assert!(s.run(&["stop"]).status.success());
+    board.set_chain(true).unwrap();
+
+    let out = s.run(&["run", "--group", "rel"]);
+
+    assert!(out.status.success(), "{}", text(&out));
+    s.until(&["log"], "готовое — в ветке search-integration");
+    let since = Instant::now();
+    while board.queue().unwrap().is_some() || board.running() {
+        assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_millis(200));
+    }
+    let log = text(&s.run(&["log"]));
+    assert!(!log.contains("сессия sshop-2") && !log.contains("сессия sshop-4"), "{log}");
+
+    // Названное человеком теперь — его новое слово: группа идёт вся.
+    board.set_chain(false).unwrap();
+    let said = text(&s.run(&["run", "--group", "alone"]));
+    assert!(said.contains("сессия sshop-2 запущена"), "{said}");
+}
+
 #[test]
 fn a_paused_queue_finishes_its_work_and_takes_nothing_more() {
     let s = Stand::new("chain_paused");

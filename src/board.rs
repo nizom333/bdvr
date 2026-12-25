@@ -4,7 +4,7 @@
 //! знают, поэтому экран можно закрыть, а очередь — перезапустить. Задачи здесь не хранятся:
 //! они в beads.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -41,12 +41,14 @@ const TABLES: &str = "
 const QUEUE: &str = "queue";
 /// Выключатель «сама»: кончив, очередь берёт следующий эпик или группу. `clear` его не трогает.
 const CHAIN: &str = "chain";
+/// Что человек убрал из очередей, которых уже нет; см. [`Board::dropped`].
+const DROPPED: &str = "dropped";
 const DELAYS: &str = "delays";
 const STOOD: &str = "stood";
 const SEEN: &str = "seen";
-/// Подъёмы забытой очереди; см. [`Board::raised`].
 /// Начало записи о задаче, начатой заново: с какого времени считать расход.
 const OVER: &str = "over ";
+/// Подъёмы забытой очереди; см. [`Board::raised`].
 const RAISED: &str = "raised";
 /// Отпечаток файла программы, которая ведёт очередь.
 const PROGRAM: &str = "program";
@@ -720,12 +722,27 @@ impl Board {
         }
     }
 
-    /// Забывает очередь и невыполненные поручения; история, нестабильные проверки и подъёмы
-    /// остаются. `true` — среди стёртых поручений были пауза или остановка: тогда «сама» следующее не берёт.
+    /// Задачи, что человек убрал из этой очереди и из забытых: «сама» их не берёт.
+    pub fn dropped(&self) -> Result<BTreeSet<String>> {
+        let mut all: BTreeSet<String> = self.note(DROPPED)?.unwrap_or_default();
+        all.extend(self.queue()?.into_iter().flat_map(|q| q.dropped));
+        Ok(all)
+    }
+
+    /// Об этих задачах отныне помнит новая очередь: сначала записывают её.
+    pub fn take_dropped(&self, ids: &BTreeSet<String>) -> Result<()> {
+        let mut kept: BTreeSet<String> = self.note(DROPPED)?.unwrap_or_default();
+        kept.retain(|id| !ids.contains(id));
+        self.put(DROPPED, &kept)
+    }
+
+    /// Забывает очередь и невыполненные поручения; история, нестабильные проверки, подъёмы и
+    /// убранное человеком остаются. `true` — среди стёртых поручений были пауза или остановка: тогда «сама» следующее не берёт.
     pub fn clear(&self) -> Result<bool> {
         // Из записанной очереди, а не из памяти: так подъём не теряет и `stop` стоящей очереди.
         if let Some(queue) = self.queue()? {
             self.put(RAISED, &queue.raised)?;
+            self.put(DROPPED, &self.dropped()?)?;
         }
         let gone = [QUEUE, DELAYS, STOOD, SEEN, spans::PAUSES];
         self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4, ?5)", gone)?;

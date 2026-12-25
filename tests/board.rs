@@ -1,6 +1,6 @@
 //! Доска: очередь пишет, экран читает, каждый через своё подключение.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -184,6 +184,32 @@ fn the_raised_models_outlive_the_forgotten_queue() {
     assert!(board.raised().unwrap().is_empty());
     board.clear().unwrap();
     assert!(board.raised().unwrap().is_empty());
+}
+
+/// «Сама» дойдёт до того же эпика через несколько очередей.
+#[test]
+fn what_the_person_dropped_is_remembered_after_the_queue_until_the_next_one_has_it() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let ids = |all: &[&str]| all.iter().map(|id| (*id).to_owned()).collect::<BTreeSet<_>>();
+    let mut queue = Queue::new(Target::Project, t("2026-01-01T00:00:00Z"));
+    queue.dropped = ids(&["e.1", "e.2"]);
+    board.save(&queue).unwrap();
+    assert_eq!(board.dropped().unwrap(), ids(&["e.1", "e.2"]));
+    board.clear().unwrap();
+    queue.dropped = ids(&["f.1"]);
+    board.save(&queue).unwrap();
+    board.clear().unwrap();
+    assert_eq!(board.dropped().unwrap(), ids(&["e.1", "e.2", "f.1"]));
+
+    // Очередь переняла убранное, человек вернул задачу — после неё та и осталась возвращённой.
+    queue.dropped = ids(&["e.1"]);
+    board.save(&queue).unwrap();
+    board.take_dropped(&ids(&["e.1", "e.2", "e.3"])).unwrap();
+    queue.dropped.clear();
+    board.save(&queue).unwrap();
+    board.clear().unwrap();
+    assert_eq!(board.dropped().unwrap(), ids(&["f.1"]));
 }
 
 #[test]

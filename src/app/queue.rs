@@ -423,17 +423,23 @@ fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
         return Ok(false);
     }
     let forest = Forest::new(world.tasks.list()?);
-    let Some((target, ..)) = forest.upcoming(Some(&done.target)).into_iter().next() else { return Ok(false) };
+    let dropped = world.board.dropped()?;
+    let Some((target, ..)) = forest.upcoming(Some(&done.target), &dropped).into_iter().next() else {
+        return Ok(false);
+    };
     let mut how: How = world.board.note(how::KEY)?.context("неизвестно, как вели прошлую очередь")?;
     // Общую ветку, названную флагом, уже влили: у следующей она своя.
     how.branch = None;
     world.board.put(how::KEY, &how)?;
     let said = words::chain_next(&target);
+    let inside = forest.ids(&target);
     let mut queue = Queue::new(target, Timestamp::now());
     queue.inherit(world.board.raised()?, &forest);
+    queue.dropped = dropped.intersection(&inside).cloned().collect();
     queue.budget = done.budget;
     queue.day_budget = done.day_budget;
     world.board.save(&queue)?;
+    world.board.take_dropped(&inside)?;
     world.say(None, &said);
     Ok(true)
 }
@@ -2770,6 +2776,8 @@ pub(crate) fn start(
     if !big.is_empty() {
         world.say(None, &words::oversized_list(&big));
     }
+    // Человек сам назвал цель: убранное когда-то из другой очереди эта берёт.
+    world.board.take_dropped(&forest.ids(&target))?;
     let mut queue = Queue::new(target, Timestamp::now());
     let mut raised = world.board.raised()?;
     let gone = reclosed(&world.tasks, &world.board, raised.keys())?;

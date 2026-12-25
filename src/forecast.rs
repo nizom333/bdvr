@@ -89,12 +89,10 @@ impl Usual {
 
 /// Грубая оценка эпика или группы, до которых очередь ещё не дошла: их задачи поровну по местам и
 /// ревью с прогоном. Связей и общих файлов здесь нет — их посчитает прогноз, когда очередь начнётся.
-pub fn lasts(usual: &Usual, forest: &Forest, target: &Target, how: &How) -> i64 {
-    let rows = forest.set(target).map(|set| set.0).unwrap_or_default();
-    let tasks: i64 = rows
-        .iter()
-        .filter(|r| !r.closed)
-        .filter_map(|r| forest.get(&r.id))
+pub fn lasts(usual: &Usual, forest: &Forest, target: &Target, how: &How, dropped: &BTreeSet<String>) -> i64 {
+    let tasks: i64 = forest
+        .untaken(target, dropped)
+        .into_iter()
         .map(|is| usual.took(Level::of(is)).0)
         .map(|took| took.code + took.program)
         .sum();

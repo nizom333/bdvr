@@ -182,15 +182,30 @@ impl Forest {
         self.sorted((0..self.issues.len()).filter(task).collect())
     }
 
-    /// Верхние задачи и все эпики, по ID: среди них и спеки.
+    /// ID всех задач `target`, и закрытых.
+    pub fn ids(&self, target: &Target) -> BTreeSet<String> {
+        self.set(target).into_iter().flat_map(|set| set.0).map(|row| row.id).collect()
+    }
+
+    /// Что очередь возьмёт в `target`: без закрытых, отложенных и тех, что человек убрал (`dropped`).
+    pub fn untaken(&self, target: &Target, dropped: &BTreeSet<String>) -> Vec<&Issue> {
+        let deferred = |id: &str| matches!(self.hold(id), Some(Hold::Deferred(_)));
+        let rows = self.set(target).map(|set| set.0).unwrap_or_default();
+        let open = rows.iter().filter(|r| !r.closed && !dropped.contains(&r.id) && !deferred(&r.id));
+        open.filter_map(|r| self.get(&r.id)).collect()
+    }
+
     /// Эпики и группы, что ещё не у очереди `taken`: эпики по приоритету, за ними группы по именам,
     /// у каждого — сколько задач в нём взять. В этом порядке их берёт «сама».
-    pub fn upcoming<'a>(&'a self, taken: Option<&Target>) -> Vec<(Target, &'a str, usize)> {
+    pub fn upcoming<'a>(
+        &'a self,
+        taken: Option<&Target>,
+        dropped: &BTreeSet<String>,
+    ) -> Vec<(Target, &'a str, usize)> {
         // Очередь по всему проекту берёт всё сама.
         if taken == Some(&Target::Project) {
             return Vec::new();
         }
-        let deferred = |id: &str| matches!(self.hold(id), Some(Hold::Deferred(_)));
         let mut epics: Vec<_> = self
             .roots_and_epics()
             .into_iter()
@@ -205,13 +220,13 @@ impl Forest {
             .chain(groups)
             .filter(|(target, _)| Some(target) != taken)
             .filter_map(|(target, title)| {
-                let rows = self.set(&target).map(|set| set.0).unwrap_or_default();
-                let left = rows.iter().filter(|r| !r.closed && !deferred(&r.id)).count();
+                let left = self.untaken(&target, dropped).len();
                 (left > 0).then_some((target, title, left))
             })
             .collect()
     }
 
+    /// Верхние задачи и все эпики, по ID: среди них и спеки.
     pub fn roots_and_epics(&self) -> Vec<&str> {
         let top = |&i: &usize| self.shown(i) && (!self.parent.contains_key(&i) || self.issues[i].issue_type == "epic");
         self.sorted((0..self.issues.len()).filter(top).collect())

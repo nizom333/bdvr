@@ -573,7 +573,9 @@ fn a_task_with_a_stop_is_merged_only_after_the_person_agrees_to_this_very_commit
 
     p.commit(&at, &[("a.txt", "3\n")]);
     let again = p.finish_with(std::slice::from_ref(&mark));
-    let Err(Flaw::Held { mark }) = again else { panic!("новый коммит спрашивают снова: {again:?}") };
+    let Err(Flaw::Held { mark }) = again else {
+        panic!("новый коммит спрашивают снова: {again:?}")
+    };
 
     p.finish_with(&[mark]).unwrap();
     assert_eq!(p.rel("a.txt"), "3");

@@ -2883,8 +2883,6 @@ fn forget_queue(board: &Board, queue: &Queue) -> Result<()> {
     board.clear()
 }
 
-/// Общая ветка очереди; `None` — веток нет или она не названа.
-
 pub(crate) fn stop(root: &Path, project: &Path) -> Result<ExitCode> {
     let board = Board::open(root, project)?;
     if board.running() {

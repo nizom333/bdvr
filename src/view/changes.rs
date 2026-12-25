@@ -26,20 +26,22 @@ pub struct File {
 pub fn changes(shot: &Shot, project: &Path, id: &str) -> Option<Changes> {
     let into = rules::into_branch(shot.how.as_ref()?, &shot.queue.as_ref()?.target)?;
     let branch = rules::task_branch(id);
-    let exists = |name: &str| !places::git(project, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")]).is_empty();
+    let exists =
+        |name: &str| !places::git(project, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")]).is_empty();
     if !exists(&branch) || !exists(&into) {
         return None;
     }
     let range = format!("refs/heads/{into}...refs/heads/{branch}");
-    let mut files: Vec<File> = places::git(project, &["-c", "core.quotepath=false", "diff", "--no-renames", "--numstat", &range])
-        .iter()
-        .filter_map(|line| {
-            let mut cols = line.splitn(3, '\t');
-            // У двоичного файла вместо чисел «-».
-            let [added, removed] = [cols.next()?, cols.next()?].map(|n| n.parse().unwrap_or(0));
-            Some(File { path: super::line(cols.next()?), added, removed })
-        })
-        .collect();
+    let mut files: Vec<File> =
+        places::git(project, &["-c", "core.quotepath=false", "diff", "--no-renames", "--numstat", &range])
+            .iter()
+            .filter_map(|line| {
+                let mut cols = line.splitn(3, '\t');
+                // У двоичного файла вместо чисел «-».
+                let [added, removed] = [cols.next()?, cols.next()?].map(|n| n.parse().unwrap_or(0));
+                Some(File { path: super::line(cols.next()?), added, removed })
+            })
+            .collect();
     files.sort_by_key(|f| std::cmp::Reverse(u64::from(f.added) + u64::from(f.removed)));
     Some(Changes { branch, files })
 }

@@ -264,14 +264,6 @@ export const vRing: Directive<Element> = {
   unmounted: (el) => stops.get(el)?.(),
 }
 
-/** Значение — какой это вопрос: другой вопрос на той же карточке раскрывается заново. */
-export const vUnfold: Directive<Element, string | null> = {
-  mounted: unfold,
-  updated: (el, { value, oldValue }) => {
-    if (value !== oldValue) unfold(el)
-  },
-}
-
 /** Значок раскрытия: повёрнут, когда раскрыто. Сам поворот задан стилем, здесь только путь к нему. */
 export const vTurn: Directive<Element, boolean> = {
   updated: (el, { value, oldValue }) => {

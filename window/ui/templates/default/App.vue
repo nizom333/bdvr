@@ -3,8 +3,9 @@ import { computed, onMounted, ref, shallowRef } from 'vue'
 import type { Core, Demand, Project, View } from '../../core'
 import { refused, type Words } from '../../words'
 import Caption from './Caption.vue'
-import Card from './Card.vue'
 import Header from './Header.vue'
+import Inspector from './inspector/Inspector.vue'
+import { useInspector } from './inspector/shown'
 import type { Tab } from './Nav.vue'
 import Page from './Page.vue'
 import Side from './Side.vue'
@@ -54,9 +55,11 @@ const open = (next: string) =>
   })
 
 const act = (what: Demand) => attempt(() => core.act(path.value, what))
-// Отказ ответу и копированию показывает сама карточка.
-const send = (issue: string, text: string) => core.act(path.value, { do: 'answer', issue, text })
+// Отказ поручению и копированию показывает сам инспектор.
+const tell = (what: Demand) => core.act(path.value, what)
 const copy = (session: string | null) => core.copy(path.value, session)
+const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
+const { hidden, width, arrive, toggle } = useInspector(card)
 
 onMounted(() =>
   attempt(async () => {
@@ -79,13 +82,25 @@ onMounted(() =>
     <div v-else class="window" data-tauri-drag-region>
       <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" @pick="open" @show="chosen = $event" />
       <main data-tauri-drag-region>
-        <Header v-if="view" :view="view" :words="words" :tab="tab" @act="act" />
+        <Header v-if="view" :view="view" :words="words" :tab="tab" :hidden="hidden && !!card" @act="act" @show="toggle" />
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
         <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
           <TaskList :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
         </Page>
       </main>
-      <Card v-if="view?.card && view.card.id === selected" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />
+      <Inspector
+        v-if="view && card && !hidden"
+        :key="`${path} ${selected}`"
+        v-model:width="width"
+        :card="card"
+        :view="view"
+        :words="words"
+        :system="core.system"
+        :arrive="arrive"
+        :tell="tell"
+        :copy="copy"
+        @hide="toggle"
+      />
     </div>
   </div>
 </template>

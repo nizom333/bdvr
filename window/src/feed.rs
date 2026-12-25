@@ -4,11 +4,11 @@ use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bdvr::board::Board;
-use bdvr::view::View;
+use bdvr::view::{Changes, View, changes};
 use bdvr::watch::{self, BoardWatch, WorldWatch};
 use jiff::Timestamp;
 
@@ -17,6 +17,8 @@ use jiff::Timestamp;
 const BOARD_EVERY: Duration = Duration::from_secs(2);
 /// Задачи и сессии `WorldWatch` читает по своим срокам, это шаг проверки этих сроков.
 const WORLD_EVERY: Duration = Duration::from_millis(500);
+/// `git diff` выбранной задачи.
+const CHANGES_EVERY: Duration = Duration::from_secs(10);
 
 /// Что прервало ожидание.
 pub enum Wake {
@@ -67,6 +69,8 @@ pub fn follow(
     thread::spawn(move || {
         let mut feed = Feed::default();
         let (mut looked, mut reread) = (String::new(), true);
+        // Ветку и изменения читает git: о той же задаче — не чаще раза в `CHANGES_EVERY`.
+        let mut known: Option<(String, Instant, Option<Changes>)> = None;
         while alive.strong_count() > 0 {
             let read = || {
                 if reread {
@@ -75,7 +79,16 @@ pub fn follow(
                 // Не прочиталось — карточка скажет об ответе на следующем шаге.
                 let demands = Board::peek(&dir).map(|p| p.demands).unwrap_or_default();
                 let (shot, now) = (watch::see(&shot), Timestamp::now());
-                View::of(&shot, now).at(&project).about(&shot, &looked, &demands)
+                let mut view = View::of(&shot, now).at(&project).about(&shot, &looked, &demands);
+                if let Some(card) = &mut view.card {
+                    let fresh =
+                        known.as_ref().is_some_and(|(id, at, _)| *id == card.id && at.elapsed() < CHANGES_EVERY);
+                    if !fresh {
+                        known = Some((card.id.clone(), Instant::now(), changes(&shot, &project, &card.id)));
+                    }
+                    card.changes = known.as_ref().and_then(|(_, _, changes)| changes.clone());
+                }
+                view
             };
             if let Some(view) = feed.turn(visible(), read) {
                 send(view);

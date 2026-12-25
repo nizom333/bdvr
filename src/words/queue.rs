@@ -730,6 +730,7 @@ pub fn parked(p: &Parked) -> String {
                 | Flaw::ChecksChanged { .. }
                 | Flaw::GitChanged { .. }
                 | Flaw::PersonChanged { .. } => "согласиться",
+                Flaw::Held { .. } => "влить",
                 _ => "проверить ещё раз",
             };
             format!("{what}\n  {again}: bdvr retry {id}, сказать агенту, что делать: bdvr answer {id} \"…\"")

@@ -167,12 +167,30 @@ export interface Card {
   sent: boolean
   session: string | null
   model: string | null
-  tokens: string | null
+  /** Модель и усилие, с которыми задачу возьмут; `null` — по настройкам сессии. */
+  planned: { model: string | null; effort: string | null }
+  /** Очередь за задачу уже бралась: модель ей не меняют. */
+  started: boolean
+  /** «С остановкой»: перед слиянием ждёт человека. */
+  stop: boolean
+  tokens: { spent: number; cap: number } | null
+  /** Что сессия сказала напоследок. */
+  report: string | null
+  changes: Changes | null
   time: Clock | null
   events: { at: string; text: string }[]
 }
 
+export interface Changes {
+  branch: string
+  files: { path: string; added: number; removed: number }[]
+}
+
 export interface Ask {
+  /** `held` — всё прошло, ждёт разрешения влить; `check` — не прошла проверку. */
+  kind: 'question' | 'dialog' | 'held' | 'check' | 'other'
+  /** Задачу можно вернуть без ответа словами. */
+  retry: boolean
   /** Когда задан вопрос: тот же заголовок в другое время — новый вопрос. */
   since: string | null
   title: string
@@ -183,13 +201,20 @@ export interface Ask {
 }
 
 /** Поручения очереди — `Act` в `src/act.rs`. */
-export type Demand = { do: 'pause' } | { do: 'resume' } | { do: 'answer'; issue: string; text: string }
+export type Demand =
+  | { do: 'pause' }
+  | { do: 'resume' }
+  | { do: 'answer'; issue: string; text: string }
+  | { do: 'retry'; issue: string }
+  | { do: 'mode'; issue: string; stop: boolean }
+  | { do: 'model'; issue: string; model: string; effort: string }
+  | { do: 'open'; session: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'no_clipboard' }
   | { why: 'not_led'; command: string }
-  | { why: 'foreign_task' | 'not_asked' | 'already_told'; issue: string }
+  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'started'; issue: string }
   | { why: 'not_session'; session: string }
   | { why: 'other'; text: string }
 

@@ -1,5 +1,5 @@
 /** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
-import type { Card, Row, View } from '../core'
+import type { Card, Row, Step, View } from '../core'
 
 export interface Screen {
   view: View
@@ -35,16 +35,23 @@ const card: Card = {
   step: 0,
   time_here: { secs: 840, since: null },
   ask: {
+    kind: 'question',
+    retry: false,
     since: '2026-12-24T14:07:00+05:00',
     title: 'Возвращать деньги сразу или после проверки менеджером?',
     details: 'Возврат уже работает, осталось решить, кто его подтверждает.',
-    options: ['Сразу', 'После проверки'],
+    options: ['Сразу\nПокупатель доволен, но ошибочный возврат не остановить', 'После проверки\nБезопаснее, но ждать придётся до одного дня'],
     answers: true,
   },
   sent: false,
   session: 'ab12',
   model: null,
+  planned: { model: 'opus', effort: 'medium' },
+  started: true,
+  stop: true,
   tokens: null,
+  report: 'Возврат написан и покрыт тестами, осталось решить, кто его подтверждает.',
+  changes: { branch: 'shop-pay.3', files: [{ path: 'app/Services/Refund.php', added: 46, removed: 2 }] },
   time: null,
   events: [
     { at: '2026-12-24T14:18:00+05:00', text: 'Задача 5 сдана, идёт проверка' },
@@ -81,7 +88,67 @@ const view: View = {
   next: [],
 }
 
+const minutes = (count: number) => ({ secs: count * 60, since: null })
+const step = (name: Step['name'], state: Step['state'], spent = 0): Step => ({ name, state, from: null, to: null, time: minutes(spent) })
+const LATER: Step['name'][] = ['review', 'run', 'base', 'release', 'live']
+const path = (now: Step['state'], name: 'code' | 'check' = 'code'): Step[] => [
+  step('code', name === 'code' ? now : 'done', name === 'code' ? (now === 'now' ? 19 : 14) : 15),
+  step('check', name === 'check' ? now : 'ahead', 3),
+  step('accept', 'ahead'),
+  step('merge', 'ahead'),
+  ...LATER.map((later) => step(later, 'ahead')),
+]
+
+/** Тот же макет с задачей 3 в другом положении. */
+function screen(steps: Step[], change: Partial<Card>): Screen {
+  const shown = { ...card, ...change }
+  const at = <T extends Row>(row: T): T => (row.id === shown.id ? { ...row, mark: shown.mark, words: shown.words, steps } : row)
+  // Окно само открывает первую ждущую задачу: ею и должна быть показываемая.
+  const own = { id: shown.id, title: shown.title, mark: 'yours' as const, words: shown.words, program: shown.program, time: shown.time_here! }
+  const now = shown.mark === 'yours' ? [own, ...view.now.filter((n) => n.id !== shown.id && n.mark !== 'yours')] : view.now
+  return {
+    view: { ...view, now, queue: view.queue.map(at), sections: view.sections.map((s) => ({ ...s, rows: s.rows.map(at) })) },
+    cards: { [shown.id]: shown },
+  }
+}
+
+const calm: Partial<Card> = {
+  mark: 'waits',
+  program: true,
+  words: 'ждёт свободного места',
+  ask: null,
+  stop: false,
+  tokens: { spent: 4_200_000, cap: 20_000_000 },
+  events: [{ at: '2026-12-24T14:21:00+05:00', text: 'Задача 3 решила сама: после проверки' }, ...card.events],
+}
+
+const stopped: Partial<Card> = {
+  step: 1,
+  id: receipt.id,
+  number: receipt.number,
+  title: receipt.title,
+  complexity: 'medium',
+  stop: false,
+  report: 'Письмо отправляется, осталась задержка при недоступной почте.',
+  changes: { branch: 'shop-pay.4', files: [{ path: 'app/Mail/Receipt.php', added: 82, removed: 0 }] },
+  program: true,
+  words: 'не проходит проверку',
+  time_here: minutes(3),
+  ask: {
+    kind: 'check',
+    retry: true,
+    since: '2026-12-24T14:07:00+05:00',
+    title: 'Тест «почта недоступна» не проходит. Как быть?',
+    details: 'Агент чинил три раза: письмо всё равно уходит сразу, а не через 5 минут.',
+    options: [],
+    answers: true,
+  },
+}
+
 /** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
-  Kanban: { view, cards: { [card.id]: card } },
+  Kanban: screen(path('you'), {}),
+  Main: screen(path('you'), {}),
+  Calm: screen(path('now'), calm),
+  Stopped: screen(path('you', 'check'), stopped),
 }

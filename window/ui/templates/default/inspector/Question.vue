@@ -1,0 +1,185 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { minutes, type Ask, type Card, type Demand } from '../../../core'
+import { unfold } from '../../../motion'
+import type { Words } from '../../../words'
+import Tile from '../parts/Tile.vue'
+import { now } from '../now'
+import Reply from './Reply.vue'
+import { useTell } from './tell'
+
+/** `fresh` — вопрос появился при открытом окне: только тогда карточка раскрывается движением. */
+const props = defineProps<{ card: Card; ask: Ask; words: Words; running: boolean; fresh: boolean; tell: (what: Demand) => Promise<void> }>()
+const emit = defineEmits<{ sent: []; changes: [] }>()
+
+const { busy, trouble, tell } = useTell(props.words)
+const report = ref(false)
+const root = useTemplateRef('root')
+const title = computed(() => {
+  if (props.ask.kind === 'held') return props.words.held
+  if (props.ask.kind === 'check') return props.words.checkFails
+  return props.ask.answers ? props.words.asks : props.words.needsYou
+})
+
+const key = () => `${props.ask.since} ${props.ask.title}`
+// Принятое второй раз не шлётся, даже пока карточка ещё на экране.
+let told = ''
+
+async function send(what: Demand) {
+  const asked = key()
+  if (told === asked || !(await tell(() => props.tell(what)))) return
+  told = asked
+  emit('sent')
+}
+const answer = (text: string) => send({ do: 'answer', issue: props.card.id, text })
+const retry = () => send({ do: 'retry', issue: props.card.id })
+
+/** Цифра выбирает вариант, пока человек не пишет свой ответ. */
+function digit(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || !props.ask.answers) return
+  if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return
+  const option = /^[1-9]$/.test(e.key) ? props.ask.options[Number(e.key) - 1] : undefined
+  if (option !== undefined) answer(option)
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', digit)
+  if (props.fresh) unfold(root.value!)
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', digit))
+watch(key, () => {
+    told = ''
+    report.value = false
+    trouble.value = ''
+    nextTick(() => unfold(root.value!))
+})
+</script>
+
+<template>
+  <section ref="root" class="you">
+    <div class="head">
+      <Tile size="large" tone="ink" :name="ask.kind === 'check' ? 'fail' : ask.kind === 'held' ? 'stop' : 'ask'" />
+      <p>
+        <strong>{{ title }}</strong>
+        <span v-if="card.time_here">{{ words.waitsFor(words.minutes(minutes(card.time_here, now))) }}</span>
+      </p>
+    </div>
+    <h3>{{ ask.title }}</h3>
+    <p v-if="ask.details || card.report" class="details">
+      {{ ask.details }}
+      <button v-if="card.report" type="button" class="link" :aria-expanded="report" @click="report = !report">{{ words.done_ }}</button>
+    </p>
+    <p v-if="report && card.report" class="details">{{ card.report }}</p>
+    <p v-if="ask.kind === 'held'" class="row">
+      <button type="button" class="see" @click="emit('changes')">{{ words.seeChanges }}</button>
+      <button type="button" class="land" :disabled="busy || !ask.retry" @click="retry">{{ busy ? words.sending : words.land }}</button>
+    </p>
+    <Reply :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :answer="answer" />
+    <button v-if="ask.kind === 'check' && ask.retry" type="button" class="see" :disabled="busy" @click="retry">{{ busy ? words.sending : words.again }}</button>
+    <p v-if="trouble" role="alert">{{ trouble }}</p>
+    <p v-if="running" class="foot">
+      {{ ask.kind === 'check' ? words.othersGo : words.others }}
+      <button v-if="ask.kind === 'question' && ask.answers" type="button" class="link" :disabled="busy" @click="answer(words.decideText)">{{ words.decide }}</button>
+    </p>
+  </section>
+</template>
+
+<style scoped>
+.you {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--you);
+  color: var(--you-on);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.head p {
+  display: grid;
+  line-height: 16px;
+}
+
+.head span,
+.foot {
+  font-size: var(--small);
+  line-height: 15px;
+}
+
+h3 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 22px;
+}
+
+h3,
+.details {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+h3 {
+  white-space: pre-line;
+}
+
+/* Длинное объяснение не уводит поле ответа за край. */
+.details {
+  max-height: 160px;
+  overflow: auto;
+}
+
+.row {
+  display: flex;
+  gap: 4px;
+}
+
+.see,
+.land {
+  flex: 1;
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--radius);
+  font: inherit;
+  font-weight: 500;
+}
+
+.see {
+  background: var(--page);
+  color: var(--text);
+}
+
+.land {
+  background: var(--you-on);
+  color: #ffffff;
+}
+
+.link {
+  align-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.foot .link {
+  display: block;
+}
+
+button:disabled {
+  opacity: 0.6;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--you-on);
+}
+</style>

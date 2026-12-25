@@ -2,11 +2,13 @@
 import { computed } from 'vue'
 import type { Demand, View } from '../../core'
 import type { Words } from '../../words'
+import Icon from './Icon.vue'
 import Button from './parts/Button.vue'
 import type { Tab } from './Nav.vue'
 
-const { view, words, tab } = defineProps<{ view: View; words: Words; tab: Tab }>()
-defineEmits<{ act: [what: Demand] }>()
+/** `hidden` — инспектор спрятан: вернуть его отсюда. */
+const { view, words, tab } = defineProps<{ view: View; words: Words; tab: Tab; hidden: boolean }>()
+defineEmits<{ act: [what: Demand]; show: [] }>()
 
 const title = computed(() => {
   if (tab === 'tasks') return words.tasks
@@ -32,6 +34,7 @@ const state = computed(() => {
       <Button v-if="view.paused" @click="$emit('act', { do: 'resume' })">{{ words.resume }}</Button>
       <Button v-else @click="$emit('act', { do: 'pause' })">{{ words.pause }}</Button>
     </template>
+    <Button v-if="hidden" kind="clear" :aria-label="words.show" @click="$emit('show')"><Icon name="inspector" /></Button>
   </header>
 </template>
 

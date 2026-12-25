@@ -262,7 +262,10 @@ fn planned(shot: &Shot, is: &Issue) -> Planned {
     let effort = rate::pinned(is, rate::EFFORT_PIN).or(how.effort.as_deref());
     let plan = how.picks.planned(rate::Asked { model, effort, advisor: how.advisor.as_deref() }, Level::of(is), raised);
     let named = |of: Option<Option<&str>>| of.flatten().map(line);
-    Planned { model: model.map(line).or_else(|| named(plan.model)), effort: effort.map(line).or_else(|| named(plan.effort)) }
+    Planned {
+        model: model.map(line).or_else(|| named(plan.model)),
+        effort: effort.map(line).or_else(|| named(plan.effort)),
+    }
 }
 
 /// Токены и время всех сессий задачи, что очередь вела.
@@ -498,7 +501,8 @@ impl View {
             let bug = is.is_some_and(|is| is.issue_type == "bug");
             let cap = if bug { how.cap_tokens.min(how.cap_tokens_bug) } else { how.cap_tokens };
             let queue = shot.queue.as_ref();
-            let taken = queue.is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some() || q.done.iter().any(|d| d == id));
+            let taken =
+                queue.is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some() || q.done.iter().any(|d| d == id));
             let events = shot.events.iter().rev().filter(|e| e.issue.as_deref() == Some(id)).take(CARD_EVENTS);
             Card {
                 id: row.id.clone(),

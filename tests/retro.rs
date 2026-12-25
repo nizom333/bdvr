@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use bdvr::board::{Board, Flaky, Total};
 use bdvr::journal::Spend;
+use bdvr::lesson::{self, Lesson};
 use bdvr::model::Issue;
 use bdvr::rate::{self, Level};
 use bdvr::retro::{self, Kind, Scope, Sign};
@@ -144,4 +145,47 @@ fn every_nth_epic_hands_over_the_epics_since_the_last_time() {
     assert_eq!(retro::due(&board, "b", 2).unwrap(), None);
     assert_eq!(retro::due(&board, "c", 2).unwrap(), Some(vec!["b".to_owned(), "c".to_owned()]));
     assert_eq!(retro::due(&board, "d", 2).unwrap(), None);
+}
+
+#[test]
+fn fixed_bugs_with_their_cause_are_evidence_and_a_shared_cause_wants_a_check() {
+    let dir = TempDir::new().unwrap();
+    let (board, mut issues, comments) = board(&dir);
+    let before = retro::collect(&board, &issues, &comments, &Scope::Since(Timestamp::UNIX_EPOCH)).unwrap();
+    assert!(!retro::prompt(&before, &[], "m").contains("why_no_check"), "без багов задание прежнее");
+    for (id, tasks) in [("bug-1", vec!["shop.1".to_owned()]), ("bug-2", vec![])] {
+        let mut bug = issue(id, "");
+        bug.issue_type = "bug".into();
+        issues.push(bug);
+        let lesson = Lesson {
+            at: t("21T00:00"),
+            tasks,
+            files: vec!["a.rs".into()],
+            why: vec!["пустую корзину не проверяли".into()],
+            ..Lesson::default()
+        };
+        board.put(&lesson::note(id), &lesson).unwrap();
+    }
+    let all = retro::collect(&board, &issues, &comments, &Scope::Since(t("20T23:00"))).unwrap();
+    let texts: Vec<(&str, &str)> = all.iter().map(|e| (e.task.as_str(), e.text.as_str())).collect();
+    assert_eq!(
+        texts,
+        [
+            ("bug-1", "внесла shop.1; файлы: a.rs; причина: пустую корзину не проверяли"),
+            ("bug-2", "кто внёс, не видно по истории; файлы: a.rs; причина: пустую корзину не проверяли"),
+        ]
+    );
+    assert!(words::retro_list(&all).starts_with("Исправленные баги:\n- bug-1"));
+    assert!(retro::prompt(&all, &[], "m").contains("why_no_check"));
+
+    let rule = |place: &str, why: &str| {
+        let mut v = item(place, "rule", place, &["bug-1", "bug-2"], "strong");
+        v["why_no_check"] = json!(why);
+        v
+    };
+    let answer = json!({"items": [rule("a", " "), rule("b", "это вопрос вкуса")]});
+    let items = retro::choose(answer, &all, &[]).unwrap();
+    assert_eq!([items[0].kind, items[1].kind], [Kind::Check, Kind::Rule]);
+    assert!(words::retro_item(2, &items[1]).contains("это вопрос вкуса"));
+    assert!(items[1].description().contains("это вопрос вкуса"));
 }

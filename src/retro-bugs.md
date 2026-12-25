@@ -1,0 +1,1 @@
+Under "Исправленные баги" each line is a fixed bug: the task that brought it in, its files and its cause, with why the checks missed it. Two or more bugs with one cause are a proposal with them as witnesses: of kind `check`; `rule` only when no program can check it, and then `why_no_check` says why.

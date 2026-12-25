@@ -41,6 +41,7 @@ use bdvr::gate::Gate;
 use bdvr::handoff;
 use bdvr::how::{self, How, LOADED, PERSON};
 use bdvr::journal::{Journal, Pulse, Spend};
+use bdvr::lesson::{self, Lesson};
 use bdvr::machine::Strain;
 use bdvr::model::{HUMAN_LABEL, Issue, Status};
 use bdvr::pace::Limits;
@@ -1397,6 +1398,32 @@ impl Real {
             Ok(told) => self.say(Some(issue), &format!("записка дописана: {}", told.join(", "))),
             Err(e) => self.say(Some(issue), &format!("записка следующей задаче не дописана: {e:#}")),
         }
+        // Задача уже закрыта: урок ей не помеха.
+        if let Err(e) = self.learn(issue) {
+            self.say(Some(issue), &format!("урок бага не записан: {e:#}"));
+        }
+        Ok(())
+    }
+
+    /// Урок влитого бага: кто внёс и почему пропустили.
+    fn learn(&mut self, issue: &str) -> Result<()> {
+        let all = self.tasks.list()?;
+        if !all.iter().any(|is| is.id == issue && is.issue_type == "bug") {
+            return Ok(());
+        }
+        let spans: Vec<Span> = self.board.note(&revert::note(issue))?.unwrap_or_default();
+        let ranges: Vec<Range> = spans.into_iter().filter(|s| s.undone.is_none()).map(|s| (s.from, s.to)).collect();
+        let ids = all.iter().map(|is| is.id.as_str()).collect();
+        let found = self.work.as_ref().map_or_else(|| Ok(Lesson::default()), |w| lesson::find(w, &ranges, issue, &ids));
+        // Причина из отчёта нужна урокам и тогда, когда история не прочиталась.
+        let mut lesson = found.unwrap_or_else(|e| {
+            self.say(Some(issue), &format!("история не прочиталась: {e:#}"));
+            Lesson::default()
+        });
+        lesson.at = Timestamp::now();
+        lesson.why = handed_in(&self.board, issue)?.map(|r| r.why).unwrap_or_default();
+        self.board.put(&lesson::note(issue), &lesson)?;
+        self.say(Some(issue), &words::bug_by(&lesson.tasks));
         Ok(())
     }
 

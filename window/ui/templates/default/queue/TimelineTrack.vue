@@ -106,7 +106,7 @@ function over(e: Event, bar: { told: string; at: number }) {
       @focus="over($event, bar)"
       @blur="$emit('hover', null)"
     >
-      <span>{{ bar.text }}</span>
+      <span><i>{{ bar.text }}</i></span>
     </button>
   </div>
 </template>

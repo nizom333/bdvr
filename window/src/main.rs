@@ -73,7 +73,8 @@ fn memory(app: &AppHandle) -> Result<PathBuf, Refusal> {
     Ok(app.path().app_config_dir().map_err(other)?.join("project"))
 }
 
-#[tauri::command]
+/// Не в главном потоке: пока Mac ждёт ответа о доступе к папке, чтение стоит, а окно рисуется.
+#[tauri::command(async)]
 fn projects(app: AppHandle) -> Result<Vec<Project>, Refusal> {
     let boards = match std::fs::read_dir(home()?.join(".config/bdvr")) {
         Ok(boards) => boards,
@@ -97,8 +98,17 @@ fn on_screen(window: &WebviewWindow) -> bool {
     window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
 }
 
-/// Начинает слать странице снимки проекта `path` и запоминает выбор.
-#[tauri::command]
+/// Первое чтение папки проекта: на нём Mac спрашивает доступ и ждёт ответа.
+fn readable(project: &Path) -> Result<(), Refusal> {
+    match std::fs::read_dir(project) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(Refusal::Denied),
+        // Остальное назовут те, кто читает дальше.
+        _ => Ok(()),
+    }
+}
+
+/// Начинает слать странице снимки проекта `path` и запоминает выбор. Не в главном потоке, как [`projects`].
+#[tauri::command(async)]
 fn watch(
     app: AppHandle,
     window: WebviewWindow,
@@ -113,6 +123,7 @@ fn watch(
     if let Err(e) = kept.and_then(|()| std::fs::write(&memory, path.display().to_string())) {
         eprintln!("выбор проекта не запомнен: {e}");
     }
+    readable(&path)?;
     let visible = move || on_screen(&window);
     let send = move |view| {
         if let Err(e) = channel.send(view) {
@@ -258,6 +269,23 @@ mod tests {
             .filter(|line| russian(line))
             .collect();
         assert!(found.is_empty(), "перенесите текст в window/ui/words.ts, а отсюда верните Refusal: {found:#?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_the_system_does_not_open_is_named_as_denied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = std::env::temp_dir().join(format!("bdvr-window-denied-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("папка");
+        let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("права");
+        assert!(readable(&folder).is_ok());
+        mode(0o000);
+        let got = readable(&folder);
+        mode(0o700);
+        std::fs::remove_dir(&folder).expect("уборка");
+        assert!(matches!(got, Err(Refusal::Denied)));
+        assert!(readable(&folder).is_ok(), "пропавшая папка — не отказ");
     }
 
     #[test]

@@ -109,6 +109,8 @@ pub enum Refusal {
         session: String,
     },
     NoClipboard,
+    /// Mac не пустил к папке проекта.
+    Denied,
     /// Проект велит ждать человека (`queue.accept_changes`).
     ProjectCalls,
     /// Без ревью всей работы очередь сама не принимает.

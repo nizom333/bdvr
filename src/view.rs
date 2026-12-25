@@ -376,11 +376,14 @@ struct Rows<'a> {
     forest: &'a Forest,
     /// Начало ID, общее для всех: имя проекта.
     same: &'a str,
+    /// «Эпик.» в очереди эпика: её задачи различает то, что дальше. В общих списках пусто.
+    epic: &'a str,
 }
 
 impl Rows<'_> {
     fn number<'i>(&self, id: &'i str) -> &'i str {
-        id.strip_prefix(self.same).unwrap_or(id)
+        let inside = id.strip_prefix(self.epic).filter(|_| !self.epic.is_empty());
+        inside.or_else(|| id.strip_prefix(self.same)).unwrap_or(id)
     }
 
     fn row(&self, is: &Issue, mark: Mark, words: &str) -> Row {
@@ -528,8 +531,12 @@ impl View {
         let (queue, sections) = match &shot.forest {
             Some(forest) => {
                 let ids = forest.listed();
-                let rows = Rows { shot, forest, same: list::prefix(&ids) };
-                (rows.queue(&lines), rows.sections(&lines))
+                let rows = Rows { shot, forest, same: list::prefix(&ids), epic: "" };
+                let epic = match shot.queue.as_ref().map(|q| &q.target) {
+                    Some(Target::Epic(id)) => format!("{id}."),
+                    _ => String::new(),
+                };
+                (Rows { epic: &epic, ..rows }.queue(&lines), rows.sections(&lines))
             }
             None => Default::default(),
         };

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
+import Access from './Access.vue'
 import type { Core, Demand, Project, View } from '../../core'
 import type { Words } from '../../words'
 import { useAttempt } from './attempt'
@@ -102,6 +103,7 @@ onMounted(() =>
             <StatusLine :view="shown!" :words="words" :selected="selected" />
           </template>
           <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
+          <Access v-if="!view && !trouble" :words="words" :mac="core.system === 'mac'" />
           <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
             <Kanban v-if="board" :view="shown!" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
             <Scheme v-else-if="tab === 'queue' && show === 'scheme'" v-bind="{ words, selected, floor }" :view="shown!" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />

@@ -107,16 +107,33 @@ function together(rows: Row[]): Name | undefined {
 }
 
 const padOf = (row: Row): Pad['step'] => (row.step === null ? 'wait' : (OWN[row.step] ?? 'merge'))
+/**
+ * Ждущие, когда их больше двух, стоят через дорожку: на соседней передний кубик закрывает номер заднего.
+ * Мест тогда пять; не хватило — четыре задачи и «+N».
+ */
+const SPREAD = [3, 1]
+const WAIT_ALL = 5
+
 /** Кубики в столбцах по четыре: у ждущих и сделанных они мельче и теснее. */
 const PITCH = { calm: 34, busy: 40 }
 
-export function place(names: Name[], rows: Row[], shared: boolean): { floors: Floor[]; cubes: Cube[]; box: Spot | null } {
+export function place(names: Name[], rows: Row[], shared: boolean): { floors: Floor[]; cubes: Cube[]; box: Spot | null; rest: (Spot & { count: number }) | null } {
   const whole = together(rows)
+  // Ждущий человека виден всегда, остальные — по порядку очереди.
+  const waiting = rows.filter((r) => padOf(r) === 'wait').sort((a, b) => Number(toneOf(b) === 'you') - Number(toneOf(a) === 'you'))
+  const folded = new Set(waiting.length > WAIT_ALL ? waiting.slice(WAIT_ALL - 1) : [])
+  const spread = waiting.length > SPREAD.length
+  const places = waiting.length - folded.size + (folded.size ? 1 : 0)
+  /** Место `i`-го ждущего: от ближнего к клетке кода. */
+  const seat = (i: number) => ({ col: Math.floor(i / SPREAD.length), lane: SPREAD[i % SPREAD.length]! })
+  const seatX = (pad: Pad, col: number) => pad.x + ((Math.ceil(places / SPREAD.length) - 1) / 2 - col) * PITCH.calm
+  const shown = rows.filter((r) => !folded.has(r))
+  const columns = (pad: Pad['step']) => (pad === 'wait' && spread ? Math.ceil(places / SPREAD.length) : Math.ceil(shown.filter((r) => padOf(r) === pad).length / LANES))
   const calm = (pad: Pad['step']) => pad === 'wait' || pad === 'merge'
   const crowd: Partial<Record<Name | 'wait', number>> = {}
   if (!whole)
-    for (const pad of new Set(rows.map(padOf))) {
-      const cols = Math.ceil(rows.filter((r) => padOf(r) === pad).length / LANES)
+    for (const pad of new Set(shown.map(padOf))) {
+      const cols = columns(pad)
       if (cols > 1) crowd[pad] = cols * (calm(pad) ? PITCH.calm : PITCH.busy) + 14
     }
   const all = floors(names, shared, crowd)
@@ -126,7 +143,7 @@ export function place(names: Name[], rows: Row[], shared: boolean): { floors: Fl
   }
   if (whole) {
     const { floor, pad } = at(whole)
-    return { floors: all, cubes: [], box: { floor: floor.key, pad: pad.step, x: pad.x, y: 0, z: floor.z } }
+    return { floors: all, cubes: [], box: { floor: floor.key, pad: pad.step, x: pad.x, y: 0, z: floor.z }, rest: null }
   }
 
   const taken = new Map<Pad['step'], Set<number>>()
@@ -135,13 +152,13 @@ export function place(names: Name[], rows: Row[], shared: boolean): { floors: Fl
   const yours = (row: Row) => toneOf(row) === 'you'
   const slots = new Map<Row, number>()
   // Ждущие человека выбирают место первыми.
-  for (const row of [...rows].sort((a, b) => Number(yours(b)) - Number(yours(a)))) {
+  for (const row of [...shown].sort((a, b) => Number(yours(b)) - Number(yours(a)))) {
     const step = padOf(row)
     const used = taken.get(step) ?? new Set<number>()
     const dark = shadow.get(step) ?? new Set<number>()
     taken.set(step, used)
     shadow.set(step, dark)
-    const room = Math.ceil(rows.filter((r) => padOf(r) === step).length / LANES) * LANES
+    const room = Math.ceil(shown.filter((r) => padOf(r) === step).length / LANES) * LANES
     // Свой ряд у задачи один на всех шагах; занят — первое свободное место.
     const own = calm(step) ? 0 : ORDER[rows.indexOf(row) % LANES]!
     const free = [own, ...Array.from({ length: room }, (_, i) => i)].filter((s) => !used.has(s))
@@ -150,24 +167,28 @@ export function place(names: Name[], rows: Row[], shared: boolean): { floors: Fl
     slots.set(row, slot)
     if (yours(row) && slot % LANES < LANES - 1) for (let col = 0; col < room / LANES; col++) dark.add(col * LANES + (slot % LANES) + 1)
   }
-  const cubes = rows.map((row): Cube => {
+  const cubes = shown.map((row): Cube => {
     const step = padOf(row)
     const { floor, pad } = at(step)
     const slot = slots.get(row)!
     const col = Math.floor(slot / LANES)
-    const cols = Math.ceil(rows.filter((r) => padOf(r) === step).length / LANES)
+    const cols = columns(step)
     const x = calm(step) ? pad.x + ((Math.max(cols, 2) - 1) / 2 - col) * (cols > 2 ? PITCH.calm : 38) : pad.x + ((cols - 1) / 2 - col) * PITCH.busy
     const tone = toneOf(row)
-    const spot = { floor: floor.key, pad: step, x, y: laneY(slot % LANES), z: floor.z }
+    const sat = step === 'wait' && spread ? seat(waiting.indexOf(row)) : undefined
+    const spot = { floor: floor.key, pad: step, x: sat ? seatX(pad, sat.col) : x, y: laneY(sat ? sat.lane : slot % LANES), z: floor.z }
     // Ждущий человека перед шагом стоит у его края: на клетку без него нельзя.
     if (tone === 'you' && row.step && row.step < 4 && row.stops.includes(step as Name)) {
       const before = all[all.indexOf(floor) - 1]
       if (floor.pads[0] === pad && before) Object.assign(spot, { floor: before.key, x: before.x + before.w - 15, z: before.z })
       else spot.x = pad.x - pad.w / 2
     }
-    return { id: row.id, number: row.number, title: row.title, tone, scale: calm(step) ? (cols > 2 ? 0.75 : 0.84) : 1, up: tone === 'you' ? LIFT : 0, label: row.mark === 'works' || row.mark === 'yours', ...spot }
+    return { id: row.id, number: row.number, title: row.title, tone, scale: calm(step) ? (cols > 2 && !sat ? 0.75 : 0.84) : 1, up: tone === 'you' ? LIFT : 0, label: row.mark === 'works' || row.mark === 'yours', ...spot }
   })
-  return { floors: all, cubes, box: null }
+  const { floor, pad } = at('wait')
+  const last = seat(places - 1)
+  const rest = folded.size ? { floor: floor.key, pad: pad.step, x: seatX(pad, last.col), y: laneY(last.lane), z: floor.z, count: folded.size } : null
+  return { floors: all, cubes, box: null, rest }
 }
 
 /** То, что лежит на нижних этажах: не задача очереди, а уже сделанное. */

@@ -44,7 +44,7 @@ const count = computed(() => {
     <template v-else-if="count">
       <div class="epic">
         <p class="name">
-          <span>{{ view.progress.title ?? words.wholeQueue }}</span>
+          <span class="title">{{ view.progress.title ?? words.wholeQueue }}</span>
           <span class="count">{{ words.of(count.done, count.total) }}</span>
         </p>
         <Bar :parts="count.bar" split />
@@ -91,6 +91,14 @@ h2 {
   gap: 8px;
   margin-bottom: 5px;
   font-weight: 600;
+}
+
+.title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
 }
 
 .count {

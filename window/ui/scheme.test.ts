@@ -38,9 +38,28 @@ test('двое на одном шаге не стоят друг в друге',
 
 test('шестьдесят задач стоят каждая на своём месте', () => {
   const many = Array.from({ length: 60 }, (_, i) => ({ ...rows[i % rows.length]!, id: `x.${i}`, number: `${i}` }))
-  const { cubes } = place(names, many, true)
-  expect(cubes).toHaveLength(60)
-  expect(new Set(cubes.map((c) => `${c.floor} ${c.x} ${c.y}`)).size).toBe(60)
+  const { cubes, rest } = place(names, many, true)
+  // Часть ждущих сложена в «+N».
+  expect(cubes.length + rest!.count).toBe(60)
+  expect(new Set([...cubes, rest!].map((c) => `${c.floor} ${c.x} ${c.y}`)).size).toBe(cubes.length + 1)
+})
+
+test('из двенадцати ждущих видны первые четыре, остальные — числом; пять помещаются все', () => {
+  const waiting = (count: number) => Array.from({ length: count }, (_, i) => ({ ...rows[5]!, id: `x.${i + 1}`, number: `${i + 1}` }))
+  const crowd = place(names, waiting(12), true)
+  expect(crowd.cubes.map((c) => c.number)).toEqual(['1', '2', '3', '4'])
+  expect(crowd.rest).toMatchObject({ floor: 'task', pad: 'wait', count: 8 })
+  expect(crowd.cubes.map((c) => `${c.x} ${c.y}`)).not.toContain(`${crowd.rest!.x} ${crowd.rest!.y}`)
+
+  // Ни один кубик не стоит прямо перед другим: его номер был бы закрыт.
+  const spots = [...crowd.cubes, crowd.rest!]
+  for (const a of spots) for (const b of spots) if (a !== b && a.x === b.x) expect(Math.abs(a.y - b.y)).toBeGreaterThanOrEqual(2 * CUBE)
+
+  const five = place(names, waiting(5), true)
+  expect(five.cubes).toHaveLength(5)
+  expect(five.rest).toBeNull()
+  expect(place(names, waiting(6), true).rest!.count).toBe(2)
+  expect(place(names, [], true).rest).toBeNull()
 })
 
 test('пока идёт прогон эпика, задачи сложены в коробку на этаже этого шага', () => {

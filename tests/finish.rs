@@ -637,6 +637,29 @@ fn consent_to_merge_outlives_what_others_brought_but_not_a_new_edit_of_the_task(
     let grafts = p.main().join(".git/info/grafts");
     fs::create_dir_all(grafts.parent().unwrap()).unwrap();
     fs::write(&grafts, format!("{edit} {mark} {}\n", git(&p.main(), &["rev-parse", "rel"]))).unwrap();
+    assert!(p.finish_with(std::slice::from_ref(&mark)).is_err() && p.rel("a.txt") == "1");
+
+    // То же через кеш коммитов: в нём второго родителя вписывают рядом с деревом.
+    fs::remove_file(&grafts).unwrap();
+    // Прошлая попытка влила сюда общую ветку, а ответы о том коммите очередь помнит: нужен новый.
+    git(&at, &["reset", "-q", "--hard", &edit]);
+    git(&at, &["commit", "-q", "--amend", "-m", "ещё раз"]);
+    let edit = git(&at, &["rev-parse", "HEAD"]);
+    git(&at, &["commit-graph", "write", "--reachable"]);
+    let graph = p.main().join(".git/objects/info/commit-graph");
+    let all = git(&at, &["rev-list", "--all"]);
+    let mut all: Vec<&str> = all.lines().collect();
+    all.sort_unstable();
+    let rel = git(&p.main(), &["rev-parse", "rel"]);
+    let place = u32::try_from(all.iter().position(|c| *c == rel).unwrap()).unwrap();
+    let tree = git(&at, &["rev-parse", "HEAD^{tree}"]);
+    let tree: Vec<u8> = (0..tree.len()).step_by(2).map(|i| u8::from_str_radix(&tree[i..i + 2], 16).unwrap()).collect();
+    let mut body = fs::read(&graph).unwrap();
+    let second = body.windows(tree.len()).position(|w| w == tree).unwrap() + tree.len() + 4;
+    body[second..second + 4].copy_from_slice(&place.to_be_bytes());
+    fs::remove_file(&graph).unwrap();
+    fs::write(&graph, body).unwrap();
+    assert_eq!(git(&at, &["rev-list", "--parents", "-n1", "HEAD"]), format!("{edit} {mark} {rel}"), "подмена удалась");
     assert!(p.finish_with(&[mark]).is_err() && p.rel("a.txt") == "1");
 }
 

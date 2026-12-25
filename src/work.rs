@@ -1709,9 +1709,18 @@ pub(crate) const REAL: [(&str, &str); 2] = [("GIT_NO_REPLACE_OBJECTS", "1"), ("G
 /// Флаги для каждого вызова git самой программой. Папка `.git/hooks` общая для всех копий и не
 /// попадает ни в один diff: положенное туда сессией выполнила бы сама очередь. `core.fsmonitor` из
 /// `.git/config` — такая же команда, её запускает даже `git ls-files`. С `log.showSignature` чтение
-/// журнала ветки запускало бы программу подписи.
-pub(crate) const INERT: [&str; 6] =
-    ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"];
+/// журнала ветки запускало бы программу подписи. Кеш `commit-graph` git не сверяет с самими коммитами:
+/// переписанный, он назвал бы чужих родителей.
+pub(crate) const INERT: [&str; 8] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "core.commitGraph=false",
+];
 
 /// Команды, которые только читают репозиторий: ни хуков, ни фильтров они не запускают, и узнавать
 /// о них перед каждой незачем. `branch` и `update-ref` запускают `reference-transaction`.

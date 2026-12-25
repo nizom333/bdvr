@@ -2632,3 +2632,39 @@ fn a_finding_is_never_appended_to_a_record_the_queue_does_not_take() {
         assert!(!said(&["task", "show", id]).contains("Замечено ещё раз"), "{id}");
     }
 }
+
+/// bdvr-look.14: убранное из кончившейся очереди человек возвращает тем же `drop`.
+#[test]
+fn a_task_dropped_from_a_queue_that_has_ended_is_returned_by_drop() {
+    let s = Stand::new("drop_back");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"Поиск","labels":["group:search"]}]"#,
+    );
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let ended = || {
+        let mut queue = Queue::new(Target::Group("rel".into()), Timestamp::now());
+        queue.dropped.insert("shop-1".into());
+        board.save(&queue).unwrap();
+        board.clear().unwrap();
+    };
+
+    // Очереди нет.
+    ended();
+    let said = text(&s.run(&["drop", "shop-1"]));
+    assert!(said.contains("shop-1: снова в очереди"), "{said}");
+    assert!(board.dropped().unwrap().is_empty());
+    assert!(board.queue().unwrap().is_none());
+    let again = s.run(&["drop", "shop-1"]);
+    assert!(!again.status.success() && text(&again).contains("очереди нет"), "{}", text(&again));
+
+    // Идёт уже другая, стоящая.
+    ended();
+    board.save(&Queue::new(Target::Group("search".into()), Timestamp::now())).unwrap();
+    let said = text(&s.run(&["drop", "shop-1"]));
+    assert!(said.contains("shop-1: снова в очереди"), "{said}");
+    assert!(board.dropped().unwrap().is_empty());
+    assert!(board.queue().unwrap().unwrap().dropped.is_empty());
+}

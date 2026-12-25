@@ -449,6 +449,11 @@ impl Shot {
         self.queue.is_some() && self.set().is_some_and(|s| s.0.iter().any(|r| r.id == id))
     }
 
+    /// Убрана из этой очереди или из кончившейся. Из вторых ту, что эта очередь всё равно возьмёт, не считают.
+    fn removed(&self, id: &str) -> bool {
+        self.queue.as_ref().is_some_and(|q| q.dropped.contains(id)) || (self.dropped.contains(id) && !self.queued(id))
+    }
+
     fn delay(&self, id: &str) -> Option<&Delay> {
         self.known().delay(id)
     }
@@ -483,7 +488,7 @@ impl Shot {
         if q.is_some_and(|q| q.done.iter().any(|d| d == id)) || is.is_some_and(Issue::closed) {
             return Group::Done;
         }
-        if q.is_some_and(|q| q.dropped.contains(id)) {
+        if self.removed(id) {
             return Group::Dropped;
         }
         let human = is.is_some_and(|is| is.labels.iter().any(|l| l == HUMAN_LABEL));
@@ -1236,14 +1241,17 @@ fn check(shot: &Shot, id: &str) -> Asked {
 }
 
 fn drop_or_return(shot: &Shot, id: &str) -> Asked {
-    let q = shot.queue.as_ref().ok_or(Cow::Borrowed("очереди нет: убирать неоткуда"))?;
+    let removed = shot.removed(id);
+    if shot.queue.is_none() && !removed {
+        return Err("очереди нет: убирать неоткуда".into());
+    }
     if shot.group(id) == Group::Done {
         return Err("задача уже сделана".into());
     }
-    if q.job(id).is_some_and(|j| !j.stopped) {
+    if shot.queue.as_ref().and_then(|q| q.job(id)).is_some_and(|j| !j.stopped) {
         return Err("её сейчас делает агент".into());
     }
-    if !(shot.led(id) || q.dropped.contains(id) || shot.queued(id)) {
+    if !(shot.led(id) || removed || shot.queued(id)) {
         return Err("эта задача не из этой очереди".into());
     }
     Ok(Action::Drop { issue: id.to_owned() })
@@ -2246,7 +2254,7 @@ fn whole_title(shot: &Shot, id: &str, width: usize) -> Vec<Line<'static>> {
 
 /// Одна фраза: что с задачей, которую очередь не вела.
 fn fate(shot: &Shot, forest: &Forest, is: &Issue) -> String {
-    if !is.closed() && shot.queue.as_ref().is_some_and(|q| q.dropped.contains(&is.id)) {
+    if !is.closed() && shot.removed(&is.id) {
         return words::DROPPED.into();
     }
     let human = is.labels.iter().any(|l| l == HUMAN_LABEL);

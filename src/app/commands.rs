@@ -684,17 +684,26 @@ pub(crate) fn drop_task(board: &Board, claude: &Claude, id: &str) -> Result<&'st
         return Ok("передано очереди");
     }
     let _lock = board.lock()?;
-    let mut engine = Engine::new(board.queue()?.context("очереди нет")?);
-    ensure!(engine.toggle_drop(id), "{id} сейчас делает агент");
-    if engine.queue().dropped.contains(id) {
+    // Убранное из кончившейся очереди помнит доска: вернуть его можно и без очереди.
+    let before = board.dropped()?.contains(id);
+    let one = [id.to_owned()].into();
+    let Some(queue) = board.queue()? else {
+        ensure!(before, "очереди нет");
+        board.take_dropped(&one)?;
+        return Ok("снова в очереди");
+    };
+    let mut engine = Engine::new(queue);
+    ensure!(engine.drop_or_return(id, before), "{id} сейчас делает агент");
+    let dropped = engine.queue().dropped.contains(id);
+    if dropped {
         driver::start_over(&mut engine, &mut Past { board, claude }, id)?;
     }
     board.save(engine.queue())?;
-    Ok(if engine.queue().dropped.contains(id) {
-        "убрана из очереди"
-    } else {
-        "снова в очереди"
-    })
+    if dropped {
+        return Ok("убрана из очереди");
+    }
+    board.take_dropped(&one)?;
+    Ok("снова в очереди")
 }
 
 /// `led` — задачи, которые уже у очереди: beads о них не знает, и там они свободны.

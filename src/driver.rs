@@ -112,6 +112,10 @@ pub trait World: Memory {
     /// Поручения человека, которые ещё не выполнены.
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>>;
     fn settle(&mut self, demand: i64) -> Result<()>;
+    /// Что человек убрал из очередей, этой и кончившихся.
+    fn dropped_before(&mut self) -> Result<BTreeSet<String>>;
+    /// Задачу вернули: кончившиеся очереди её больше не держат. Зовут после записи очереди.
+    fn forget_dropped(&mut self, issue: &str) -> Result<()>;
     /// Оценить сложность задачи, чтобы `model` назвала её модель. Оценка стоит денег: зовётся, только
     /// когда от модели зависит, начинать ли задачу.
     fn size(&mut self, issue: &Issue);
@@ -723,7 +727,8 @@ impl Eyes {
                 Demand::Drop { issue } => {
                     // Молчащую и ждущую ответа очередь держит живыми нарочно: убранной это не нужно.
                     let kept = engine.queue().parked(&issue).and_then(|p| p.session.clone());
-                    let text = match (engine.toggle_drop(&issue), engine.queue().dropped.contains(&issue)) {
+                    let before = world.dropped_before()?.contains(&issue);
+                    let text = match (engine.drop_or_return(&issue, before), engine.queue().dropped.contains(&issue)) {
                         (false, _) => "осталась в очереди: её сейчас делает агент",
                         (true, true) => "убрана из очереди",
                         (true, false) => "снова в очереди",
@@ -734,6 +739,10 @@ impl Eyes {
                             world.say(Some(&issue), &format!("{e:#}"));
                         }
                         self.start_over(engine, world, &issue);
+                    } else {
+                        // Сначала очередь: упавшая между ними вернёт задачу ещё раз, а не уберёт.
+                        world.save(engine.queue())?;
+                        world.forget_dropped(&issue)?;
                     }
                 }
             }

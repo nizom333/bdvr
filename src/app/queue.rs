@@ -2450,6 +2450,14 @@ impl World for Real {
         self.board.settle(demand)
     }
 
+    fn dropped_before(&mut self) -> Result<BTreeSet<String>> {
+        self.board.dropped()
+    }
+
+    fn forget_dropped(&mut self, issue: &str) -> Result<()> {
+        self.board.take_dropped(&[issue.to_owned()].into())
+    }
+
     fn finished(&mut self, issue: &str, session: Option<&str>) -> Result<()> {
         if let Some(session) = session {
             measure(&self.board, &self.claude, session, Some(Timestamp::now()))?;

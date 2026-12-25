@@ -4131,3 +4131,22 @@ fn ctrl_s_in_the_finding_field_fixes_it_now() {
     assert_eq!(save(&mut ui, 's'), fix);
     assert_eq!(save(&mut ui, 'ы'), fix);
 }
+
+/// bdvr-look.14: убранную из кончившейся очереди видно убранной и возвращают клавишей.
+#[test]
+fn a_task_dropped_from_an_ended_queue_can_be_returned() {
+    let mut ended = shot();
+    ended.queue = None;
+    ended.dropped.insert("c".into());
+    assert_eq!(press(&mut on("c"), &ended, 'x'), Some(Action::Drop { issue: "c".into() }));
+    let seen = card(&ended, "c");
+    assert!(seen.contains("Убрана из очереди") && seen.contains("Вернуть в очередь"), "{seen}");
+
+    // Идёт другая очередь: задача не из неё.
+    let mut other = shot();
+    other.queue = Some(Queue::new(Target::Group("search".into()), t(0)));
+    other.dropped.insert("c".into());
+    assert_eq!(press(&mut on("c"), &other, 'x'), Some(Action::Drop { issue: "c".into() }));
+    let seen = card(&other, "c");
+    assert!(seen.contains("Убрана из очереди"), "{seen}");
+}

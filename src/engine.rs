@@ -924,6 +924,12 @@ impl Engine {
         true
     }
 
+    /// [`Engine::toggle_drop`], которому известно и про убранное из кончившихся очередей (`before`, см.
+    /// `Board::dropped`): такую задачу возвращают, а не убирают ещё раз.
+    pub fn drop_or_return(&mut self, issue: &str, before: bool) -> bool {
+        (before && !self.queue.dropped.contains(issue)) || self.toggle_drop(issue)
+    }
+
     /// Человек остановил агента задачи: очередь стоит, остальные агенты работают.
     pub fn halted(&mut self, issue: &str) {
         if let Some(j) = self.queue.job_mut(issue) {

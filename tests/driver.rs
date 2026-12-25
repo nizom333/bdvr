@@ -1,6 +1,6 @@
 //! Цикл очереди в поддельном мире с виртуальными часами: час работы — миллисекунды.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -67,6 +67,7 @@ struct Fake {
     list_fails: bool,
     /// Поручения и секунда, на которой человек их оставил.
     demands: Vec<(i64, Demand)>,
+    remembered: BTreeSet<String>,
     finished: Vec<String>,
     pulses: HashMap<String, Pulse>,
     /// Вопросы без ответа.
@@ -218,6 +219,7 @@ impl Fake {
             wakes: 0,
             list_fails: false,
             demands: Vec::new(),
+            remembered: BTreeSet::new(),
             finished: Vec::new(),
             pulses: HashMap::new(),
             reports: HashMap::new(),
@@ -662,6 +664,13 @@ impl World for Fake {
     fn demands(&mut self) -> Result<Vec<(i64, Demand)>> {
         let secs = self.secs();
         Ok(self.demands.iter().filter(|(at, _)| *at <= secs).cloned().collect())
+    }
+    fn dropped_before(&mut self) -> Result<BTreeSet<String>> {
+        Ok(self.remembered.clone())
+    }
+    fn forget_dropped(&mut self, issue: &str) -> Result<()> {
+        self.remembered.remove(issue);
+        Ok(())
     }
     fn settle(&mut self, demand: i64) -> Result<()> {
         self.demands.retain(|(id, _)| *id != demand);
@@ -2109,4 +2118,16 @@ fn a_paused_background_queue_leaves_only_when_its_program_was_replaced() {
     let mut w = Fake::new(&[Plan::Closes; 2]);
     w.replaced = true;
     assert_eq!(w.run(1).0, Outcome::Finished, "без паузы замена программы очередь не трогает");
+}
+
+/// bdvr-look.14: задачу, убранную из кончившейся очереди, поручение возвращает, а не убирает ещё раз.
+#[test]
+fn a_drop_demand_returns_what_an_ended_queue_dropped() {
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    w.remembered.insert("old-1".into());
+    w.demands = vec![(5400, Demand::Drop { issue: "old-1".into() }), (5400, Demand::Stop)];
+    let (_, q) = w.run(1);
+    assert!(q.dropped.is_empty(), "{:?}", q.dropped);
+    assert!(w.remembered.is_empty());
+    assert!(w.said.iter().any(|s| s.contains("снова в очереди")), "{:?}", w.said);
 }

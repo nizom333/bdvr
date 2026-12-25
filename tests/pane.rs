@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use bdvr::pane::Pane;
-use bdvr::pane::picture::Picture;
+use bdvr::pane::picture::{Look, Paint, Picture, Run};
 use bdvr::proc::{Cmd, alive};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -97,6 +97,31 @@ fn colours_marks_and_the_cursor_are_kept() {
     assert_eq!(drawn(&picture, 20, 3).1, Some(Position::new(19, 0)), "курсор за краем ждёт на краю");
     picture.feed(b"\x1b[6n");
     assert_eq!(picture.feed(b"\x1b[6n\x1b[5n"), b"\x1b[1;20R\x1b[0n");
+}
+
+#[test]
+fn a_line_is_runs_of_one_look_without_escapes_and_links() {
+    let mut picture = Picture::new(3, 12);
+    picture.feed(
+        "a\x1b[1;31mбв\x1b[0m \x1b]8;;http://evil\x07漢\x1b]8;;\x07e\u{301}.\r\n\x1b[44m  \x1b[0m\x1b[2;5H".as_bytes(),
+    );
+    let run = |text: &str, look, sign| Run { text: text.into(), look, sign };
+    let (no, red) = (Look::default(), Look { fg: Paint::Index(1), bold: true, ..Look::default() });
+    let first = [
+        run("a", no, None),
+        run("бв", red, None),
+        run(" ", no, None),
+        run("漢", no, Some(2)),
+        run("e\u{301}", no, Some(1)),
+        run(".", no, None),
+    ];
+    let blue = Look { bg: Paint::Index(4), ..no };
+    assert_eq!(picture.lines(), [first.to_vec(), vec![run("  ", blue, None)], vec![]]);
+    assert_eq!(picture.cursor(), Some((1, 4)));
+    let json = serde_json::to_value(&picture.lines()[0][1]).unwrap();
+    assert_eq!(json, serde_json::json!({"text": "бв", "look": {"fg": {"index": 1}, "bold": true}}));
+    picture.feed(b"\x1b[?25l");
+    assert_eq!(picture.cursor(), None);
 }
 
 #[test]

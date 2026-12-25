@@ -1,5 +1,6 @@
 //! Своё окошко терминала: команда в псевдотерминале и её картинка. Внешний терминал о нём не знает: всё,
-//! что команда пишет, разбирает `picture`, а наружу уходят только знаки и цвета в буфер ratatui.
+//! что команда пишет, разбирает `picture`, а наружу уходят только знаки и цвета: экрану — в буфер ratatui,
+//! окну — строками.
 //!
 //! Сессию агента держит сам Claude Code, поэтому закрыть окошко с `claude attach` можно в любой миг.
 
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::crossterm::event::MouseEventKind;
 use ratatui::layout::{Position, Rect};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 
@@ -22,7 +23,10 @@ use crate::proc::{self, Cmd};
 
 pub mod picture;
 
-use picture::Picture;
+/// Окно от ratatui не зависит, а клавиши называет так же.
+pub use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+
+use picture::{Line, Picture};
 
 /// Сколько ждать, пока команда закончит сама: экран всё это время стоит.
 const GRACE: Duration = Duration::from_secs(1);
@@ -63,9 +67,13 @@ pub struct Pane {
 impl Pane {
     /// Запускает команду в терминале `rows` на `cols`. Срок `c.timeout` здесь не действует.
     pub fn open(c: &Cmd, rows: u16, cols: u16) -> Result<Self> {
+        Self::show(c, Picture::new(rows, cols))
+    }
+
+    /// То же с готовой пустой картинкой: у неё своя длина истории.
+    pub fn show(c: &Cmd, picture: Picture) -> Result<Self> {
         // Без папки библиотека молча запустила бы команду в домашней.
         ensure!(c.dir.is_dir(), "нет папки {}", c.dir.display());
-        let picture = Picture::new(rows, cols);
         let pair = native_pty_system().openpty(size(&picture)).context("не открыть псевдотерминал")?;
         let output = pair.master.try_clone_reader()?;
         let keyboard = pair.master.take_writer()?;
@@ -95,6 +103,11 @@ impl Pane {
         self.look().draw(area, buf)
     }
 
+    /// Читает картинку под замком: всё прочитанное — одного мига.
+    pub fn read<T>(&self, read: impl FnOnce(&Picture) -> T) -> T {
+        read(&self.look())
+    }
+
     /// Новый размер; команда узнаёт о нём сама, сигналом от терминала.
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
         let mut picture = self.look();
@@ -113,6 +126,17 @@ impl Pane {
     /// Мышь внешнего экрана; `area` — где на нём нарисовано окошко. Колесо без интереса команды листает историю.
     pub fn mouse(&self, event: MouseEvent, area: Rect) {
         let bytes = self.look().mouse(event, area);
+        self.send(bytes);
+    }
+
+    /// Щелчок колеса над знаком в строке `row` и столбце `col`, от нуля.
+    pub fn wheel(&self, up: bool, row: u16, col: u16) {
+        let kind = if up { MouseEventKind::ScrollUp } else { MouseEventKind::ScrollDown };
+        let mut picture = self.look();
+        let (rows, cols) = picture.size();
+        let event = MouseEvent { kind, column: col, row, modifiers: KeyModifiers::NONE };
+        let bytes = picture.mouse(event, Rect::new(0, 0, cols, rows));
+        drop(picture);
         self.send(bytes);
     }
 
@@ -147,14 +171,9 @@ impl Pane {
         while !self.drained.load(Ordering::SeqCst) && Instant::now() < until {
             thread::sleep(LOOK);
         }
-        let picture = self.look();
-        let (rows, cols) = picture.size();
-        let area = Rect::new(0, 0, cols, rows);
-        let mut buf = Buffer::empty(area);
-        picture.draw(area, &mut buf);
-        let lines = buf.content.chunks(cols.into()).rev();
-        let mut lines = lines.map(|l| l.iter().map(|c| c.symbol()).collect::<String>().trim().to_owned());
-        lines.find(|l| !l.is_empty())
+        let lines = self.look().lines();
+        let text = |line: &Line| line.iter().map(|run| run.text.as_str()).collect::<String>().trim().to_owned();
+        lines.iter().rev().map(text).find(|l| !l.is_empty())
     }
 
     fn look(&self) -> MutexGuard<'_, Picture> {

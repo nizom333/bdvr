@@ -24,6 +24,7 @@ async function list(view: View = shot) {
     look: async (id) => void looked.push(id),
     act: async (_, what) => void asked.push(what),
     copy: async (_, session) => void copied.push(session),
+    terminal: async () => ({ input: async () => {}, close: async () => {} }),
   }
   const page = mount(templates.default, { props: { core, words: ru, start: 'list' }, attachTo: document.body })
   await flushPromises()

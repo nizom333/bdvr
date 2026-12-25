@@ -41,11 +41,11 @@ export interface Floor {
   z: number
 }
 
-/** `crowd` — сколько точек нужно клетке, где кубиков много. */
-export function floors(names: Name[], crowd: Partial<Record<Name | 'wait', number>> = {}): Floor[] {
+/** `shared` — у очереди есть общая ветка; `crowd` — сколько точек нужно клетке, где кубиков много. */
+export function floors(names: Name[], shared: boolean, crowd: Partial<Record<Name | 'wait', number>> = {}): Floor[] {
   const groups: { key: FloorKey; steps: Name[] }[] = []
   for (const name of names) {
-    const key = branchOf(name, names.includes('run'))
+    const key = branchOf(name, shared)
     if (groups.at(-1)?.key !== key) groups.push({ key, steps: [] })
     groups.at(-1)!.steps.push(name)
   }
@@ -108,7 +108,7 @@ const padOf = (row: Row): Pad['step'] => (row.step === null ? 'wait' : (OWN[row.
 /** Кубики в столбцах по четыре: у ждущих и сделанных они мельче и теснее. */
 const PITCH = { calm: 34, busy: 40 }
 
-export function place(names: Name[], rows: Row[]): { floors: Floor[]; cubes: Cube[]; box: Spot | null } {
+export function place(names: Name[], rows: Row[], shared: boolean): { floors: Floor[]; cubes: Cube[]; box: Spot | null } {
   const whole = together(rows)
   const calm = (pad: Pad['step']) => pad === 'wait' || pad === 'merge'
   const crowd: Partial<Record<Name | 'wait', number>> = {}
@@ -117,7 +117,7 @@ export function place(names: Name[], rows: Row[]): { floors: Floor[]; cubes: Cub
       const cols = Math.ceil(rows.filter((r) => padOf(r) === pad).length / LANES)
       if (cols > 1) crowd[pad] = cols * (calm(pad) ? PITCH.calm : PITCH.busy) + 14
     }
-  const all = floors(names, crowd)
+  const all = floors(names, shared, crowd)
   const at = (step: Pad['step']) => {
     const floor = all.find((f) => f.pads.some((p) => p.step === step)) ?? all[0]!
     return { floor, pad: floor.pads.find((p) => p.step === step) ?? floor.pads[0]! }

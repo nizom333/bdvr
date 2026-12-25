@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { moment, type Step, type View } from '../../../core'
 import type { Words } from '../../../words'
 import { useNow } from '../now'
-import { stepName } from '../walk'
+import { stepName, wholeSteps } from '../walk'
 import { clock } from './clock'
 import EpicStep from './EpicStep.vue'
 
@@ -11,7 +11,7 @@ import EpicStep from './EpicStep.vue'
 const { view, words } = defineProps<{ view: View; words: Words }>()
 const now = useNow()
 
-const steps = computed(() => view.queue[0]?.steps.slice(4) ?? [])
+const steps = computed(() => wholeSteps(view))
 
 function when(step: Step) {
   if (step.state === 'now') return words.stepState.now

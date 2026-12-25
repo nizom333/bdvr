@@ -626,6 +626,17 @@ fn consent_to_merge_outlives_what_others_brought_but_not_a_new_edit_of_the_task(
     let edit = git(&at, &["rev-parse", "HEAD"]);
     git(&at, &["replace", &edit, &clean]);
     git(&at, &["reset", "-q", "--hard"]);
+    assert!(p.finish_with(std::slice::from_ref(&mark)).is_err() && p.rel("a.txt") == "1");
+
+    // И подменой родителей обычный коммит слиянием не притворится.
+    git(&at, &["replace", "-d", &edit]);
+    git(&at, &["reset", "-q", "--hard", &mark]);
+    git(&at, &["checkout", "-q", &clean, "--", "."]);
+    p.commit(&at, &[]);
+    let edit = git(&at, &["rev-parse", "HEAD"]);
+    let grafts = p.main().join(".git/info/grafts");
+    fs::create_dir_all(grafts.parent().unwrap()).unwrap();
+    fs::write(&grafts, format!("{edit} {mark} {}\n", git(&p.main(), &["rev-parse", "rel"]))).unwrap();
     assert!(p.finish_with(&[mark]).is_err() && p.rel("a.txt") == "1");
 }
 

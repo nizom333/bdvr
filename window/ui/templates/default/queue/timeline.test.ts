@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { ru } from '../../../words'
+import { told } from './TimelineTrack.vue'
 
 const START = Date.parse('2026-12-24T14:21:00+05:00')
 
@@ -92,4 +94,10 @@ test('прогноз доходит до конца и стоит там', async
   const end = timeline(page).find('.line b').text()
   await vi.advanceTimersByTimeAsync(60_000)
   expect(timeline(page).find('.line b').text()).toBe(end)
+})
+
+test('ожидание всего эпика подсказка задачей не называет, и без прогноза тоже', () => {
+  const bar = { kind: 'you', task: null, stage: null, stop: null, from: START, to: START + 60_000, rough: false } as const
+  expect(told(bar, undefined, START + 60_000, ru)).toMatch(/^Эпик: /)
+  expect(told({ ...bar, task: 'shop-pay.3' }, undefined, START + 60_000, ru)).toMatch(/^Задача /)
 })

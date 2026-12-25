@@ -10,7 +10,8 @@ export const share = (at: number, { start, finish }: Pick<Timeline, 'start' | 'f
 /** Отрезок словами: задача, шаг и сроки. */
 export function told(bar: Bar, row: Row | undefined, seen: number, words: Words) {
   const t = words.timeline
-  const whom = bar.stage ? t.whole : bar.task ? `${words.cardTask(row?.number ?? bar.task)}${row ? ` «${row.title}»` : ''}` : ''
+  // Ждать человека может и вся работа, а в прошлом и без прогноза её этап не назван.
+  const whom = bar.stage || (bar.kind === 'you' && !bar.task) ? t.whole : bar.task ? `${words.cardTask(row?.number ?? bar.task)}${row ? ` «${row.title}»` : ''}` : ''
   const step = bar.stop ? t.stops[bar.stop] : bar.stage ? t.stages[bar.stage] : t.what[bar.kind]
   const when = `${clock(bar.from, words)}–${clock(bar.to, words)}`
   return [whom ? `${whom}: ${step}` : step, when, bar.from >= seen && t.forecast, bar.rough && t.rough].filter(Boolean).join(', ')

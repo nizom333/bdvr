@@ -14,11 +14,9 @@ const path = computed(() => walk(view, selected))
 const groups = computed(() => {
   if (!path.value) return []
   const { steps, at } = path.value
-  // Без общей ветки задача вливается сразу в основную.
-  const shared = steps.some((s) => s.name === 'run')
   const out: (ReturnType<typeof branch> & { here: boolean; cells: { step: Step; i: number }[] })[] = []
   steps.forEach((step, i) => {
-    const key = branchOf(step.name, shared)
+    const key = branchOf(step.name, !!view.road.branch)
     if (out.at(-1)?.key !== key) out.push({ ...branch(words, view.road, key), here: false, cells: [] })
     out.at(-1)!.cells.push({ step, i })
     if (i === at) out.at(-1)!.here = true
@@ -26,7 +24,8 @@ const groups = computed(() => {
   return out
 })
 
-const stops = (name: Step['name']) => view.road.stops.includes(name)
+/** Перед слиянием встаёт сама задача, дальше — вся очередь. */
+const stops = (name: Step['name']) => view.road.stops.includes(name) || !!path.value?.row.stops.includes(name)
 const spoken = (step: Step) => [stepName(words, view, step.name), words.stepState[step.state], stops(step.name) ? words.stopBefore : ''].filter(Boolean).join(', ')
 </script>
 

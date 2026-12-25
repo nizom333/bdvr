@@ -479,8 +479,14 @@ fn the_past_of_each_place_has_work_checks_limits_and_sleep_that_never_overlap() 
             ],
         ]
     );
-    let asked: Vec<_> = view.asked.iter().map(|a| (a.task.as_str(), a.from, a.to)).collect();
-    assert_eq!(asked, [("b", t(12), None)]);
+    let asked: Vec<_> = view.asked.iter().map(|a| (a.task.as_deref(), a.from, a.to)).collect();
+    assert_eq!(asked, [(Some("b"), t(12), None)]);
+
+    // Стоит вся работа, а не задача: номера у ожидания нет.
+    let queue = shot.queue.as_mut().unwrap();
+    (queue.target, queue.pause) = (Target::Group("rel".into()), Some(Pause::Whole { error: "прочтите".into() }));
+    shot.stood = Some(t(39));
+    assert_eq!(View::of(&shot, t(40)).asked.last().map(|a| (a.task.as_deref(), a.from)), Some((None, t(39))));
 }
 
 #[test]

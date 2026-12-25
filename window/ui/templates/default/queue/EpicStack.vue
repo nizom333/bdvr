@@ -1,13 +1,16 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { Step, View } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
-import { icon } from '../walk'
+import { icon, wholeSteps } from '../walk'
 import DoneNumbers from './DoneNumbers.vue'
 
 /** Куда уходит сделанное: общая ветка с номерами влитых задач, под ней ветки выпуска. */
 const { view, words } = defineProps<{ view: View; words: Words }>()
 
+const steps = computed(() => wholeSteps(view).map((s) => s.name))
+const stages = computed(() => (['review', 'run'] as const).filter((name) => steps.value.includes(name)))
 const stops = (name: Step['name']) => view.road.stops.includes(name)
 </script>
 
@@ -21,13 +24,10 @@ const stops = (name: Step['name']) => view.road.stops.includes(name)
       </h3>
       <p v-if="view.road.branch" class="sub">{{ view.road.branch }}</p>
       <DoneNumbers :view="view" :words="words" />
-      <template v-if="view.road.branch">
-        <p class="stage"><Icon :name="icon('review')" />{{ words.stepNames.review }}</p>
-        <p class="stage"><Icon :name="icon('run')" />{{ words.stepNames.run }}</p>
-      </template>
+      <p v-for="name in stages" :key="name" class="stage"><Icon :name="icon(name)" />{{ words.stepNames[name] }}</p>
     </div>
 
-    <div v-if="view.road.branch" class="block" :class="{ stop: stops('base') }">
+    <div v-if="steps.includes('base')" class="block" :class="{ stop: stops('base') }">
       <h3><Icon name="branch" />{{ view.road.base }}</h3>
       <p v-if="view.road.live" class="sub">{{ words.waitsRelease }}</p>
     </div>

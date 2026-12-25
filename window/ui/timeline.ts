@@ -67,7 +67,7 @@ function person(view: View, now: number): Bar[] {
     const { task, stage } = whose(need.what)
     const bar: Bar = { kind: need.stop === 'own' ? 'mine' : 'you', task, stage, stop: need.stop, from: moment(need.from, now), to: moment(need.to, now), rough: false }
     const same = open.find((o) => o.task === task && bar.from <= now)
-    if (same) Object.assign(same, { to: Math.max(bar.to, now), stop: need.stop })
+    if (same) Object.assign(same, { to: Math.max(bar.to, now), stop: need.stop, stage })
     else bars.push(bar)
   }
   return bars.sort((a, b) => a.from - b.from)

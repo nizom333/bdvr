@@ -685,7 +685,7 @@ impl Eyes {
                 Demand::Stop => return Ok(true),
                 Demand::Order { issues } => {
                     engine.reorder(issues);
-                    world.say(None, "порядок запуска изменён");
+                    world.say(None, words::REORDERED);
                 }
                 Demand::Call { accept } => {
                     if accept {

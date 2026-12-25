@@ -38,6 +38,9 @@ export function walk(view: View, selected: string) {
   return { row, steps: row.steps, at, tone } as const
 }
 
+/** Шаги после слияния задачи, общие для всей очереди; чего она не сделает, того здесь нет. */
+export const wholeSteps = (view: View) => view.queue[0]?.steps.slice(4) ?? []
+
 export function stepName(words: Words, view: View, name: Step['name'], short = false) {
   if (name === 'base' && !view.road.live) return words.landed
   return (short ? words.shortSteps : words.pathSteps)[name]

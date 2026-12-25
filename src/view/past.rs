@@ -349,8 +349,8 @@ fn begun(shot: &Shot, id: &str) -> Spent {
 /// Когда был нужен человек.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Asked {
-    /// ID задачи, а об эпике целиком — эпика или имя группы.
-    pub task: String,
+    /// `None` — человека ждёт вся работа, а не одна задача: так же её называет прогноз.
+    pub task: Option<String>,
     pub from: Timestamp,
     /// `None` — ждём до сих пор.
     pub to: Option<Timestamp>,
@@ -363,10 +363,10 @@ pub(super) fn asked(shot: &Shot) -> Vec<Asked> {
     for id in ids {
         let marks: Vec<_> = shot.marks(id).iter().map(|m| (m.at, m.phase)).collect();
         let human = between(&marks).filter(|s| s.0 == Phase::Human && s.2.is_none_or(|to| to > q.started));
-        out.extend(human.map(|(_, from, to)| Asked { task: id.clone(), from: from.max(q.started), to }));
+        out.extend(human.map(|(_, from, to)| Asked { task: Some(id.clone()), from: from.max(q.started), to }));
     }
     if let (Some(Pause::Whole { .. }), Some(from)) = (&q.pause, shot.stood) {
-        out.push(Asked { task: q.target.name().to_owned(), from, to: None });
+        out.push(Asked { task: None, from, to: None });
     }
     out.sort_by(|a, b| (a.from, &a.task).cmp(&(b.from, &b.task)));
     out

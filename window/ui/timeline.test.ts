@@ -51,6 +51,13 @@ test('ожидание человека идёт от вопроса до кон
   ])
 })
 
+test('эпик ждёт человека целиком: ожидание и его прогноз — одна полоса этапа', () => {
+  const merge: Need = { ...need('', '14:07', '14:30'), what: { stage: 'merge' } }
+  const model = timeline(view({ asked: [{ task: null, from: at('14:07'), to: null }], forecast: { places: [], person: [merge], end: soon('14:30'), rough: false } }), NOW)
+  expect(model.you.map((b) => [b.task, b.stage, b.from, b.to])).toEqual([[null, 'merge', t('14:07'), t('14:30')]])
+  expect(model).toMatchObject({ asks: true, later: 0 })
+})
+
 test('заголовок считает, сколько раз человек ещё нужен; своё дело не в счёт', () => {
   expect(timeline(view(), NOW)).toMatchObject({ asks: true, later: 1, end: t('16:25') })
   const own = view({ asked: [], forecast: { places: [], person: [need('2', '15:00', '15:10', 'own')], end: null, rough: false } })

@@ -339,18 +339,26 @@ async function driven(shot: View, act: Core['act'] = async () => {}) {
 }
 
 test('путь строится из веток проекта: без выпусков нет блоков release и основной ветки', async () => {
-  const road = { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] as const, branch: null }
-  const full = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'], { ...road, stops: [...road.stops] }))
+  const road = { epic: true, base: 'develop', live: 'main', stops: ['base', 'live'] as const, branch: 'pay-integration' }
+  const shot = stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'], { ...road, stops: [...road.stops] })
+  // Остановка перед слиянием — у самой задачи, остальные — у всей очереди.
+  const full = await driven({ ...shot, queue: shot.queue.map((r) => ({ ...r, stops: ['merge'] })) })
   expect(full.branches()).toEqual([ru.branches.task, ru.branches.epic, 'develop', 'release', 'main'])
   expect(full.stops()).toEqual([ru.pathSteps.merge, ru.pathSteps.base, ru.pathSteps.live])
   expect(full.page.find('[aria-current="step"] .full').text()).toBe(ru.pathSteps.check)
   expect(full.page.text()).toContain(`${ru.taskStep('3', 2, 9)}.`)
   expect(full.page.text()).toContain('Нужен ответ.')
 
-  const short = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base'], { epic: true, base: 'develop', live: null, stops: [], branch: null }))
+  const short = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base'], { epic: true, base: 'develop', live: null, stops: [], branch: 'pay-integration' }))
   expect(short.branches()).toEqual([ru.branches.task, ru.branches.epic, 'develop'])
   expect(short.page.text()).toContain(ru.landed)
   expect(short.stops()).toEqual([])
+
+  const four = ['code', 'check', 'accept', 'merge'] as const
+  const group = await driven(stepping([...four], { epic: false, base: 'rel-integration', live: null, stops: [], branch: 'rel-integration' }))
+  expect(group.branches()).toEqual([ru.branches.task, ru.branches.shared])
+  const alone = await driven(stepping([...four], { epic: true, base: 'develop', live: null, stops: [], branch: null }))
+  expect(alone.branches()).toEqual([ru.branches.task, 'develop'])
 })
 
 test('«Звать меня» уходит поручением, а отказ ядра виден словами', async () => {

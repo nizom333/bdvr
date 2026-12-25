@@ -414,7 +414,6 @@ fn names(text: &str) -> BTreeSet<&str> {
 
 /// Строки ответа git; не ответил — пусто: подсказка не стоит остановки задачи.
 pub fn git(dir: &Path, args: &[&str]) -> Vec<String> {
-    let out =
-        Command::new("git").env(REAL, "1").args(INERT).arg("-C").arg(dir).args(args).stdin(Stdio::null()).output();
+    let out = Command::new("git").envs(REAL).args(INERT).arg("-C").arg(dir).args(args).stdin(Stdio::null()).output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()).unwrap_or_default()
 }

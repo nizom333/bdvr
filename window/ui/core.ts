@@ -121,7 +121,8 @@ export interface Segment {
 }
 
 export interface Asked {
-  task: string
+  /** `null` — ждёт вся работа, а не одна задача. */
+  task: string | null
   from: string
   to: string | null
 }

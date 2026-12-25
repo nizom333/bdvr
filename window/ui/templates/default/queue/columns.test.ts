@@ -35,3 +35,14 @@ test('перестановка даёт новый порядок, а раньш
   expect(moved(waiting, '5', -1)).toBeNull()
   expect(moved(waiting, '7', 5)).toBeNull()
 })
+
+test('уже нарушенный порядок чужих задач перестановке не мешает', () => {
+  // `x` давно стоит раньше `a`, которую ждёт: такой порядок пришёл из программы.
+  const waiting = [row('b', null, 'waits'), row('x', null, 'waits', ['a', 'b']), row('a', null, 'waits'), row('c', null, 'waits'), row('d', null, 'waits')]
+
+  expect(moved(waiting, 'd', 3)).toEqual({ order: ['b', 'x', 'a', 'd', 'c'] })
+  // Сама `x` может уйти дальше, хотя и там ещё стоит раньше `a`.
+  expect(moved(waiting.toSpliced(2, 0, waiting[4]!).slice(0, 5), 'x', 2)).toEqual({ order: ['b', 'd', 'x', 'a', 'c'] })
+  expect(moved(waiting, 'x', 0)).toMatchObject({ task: { id: 'x' }, blocker: { id: 'b' } })
+  expect(moved(waiting, 'b', 2)).toMatchObject({ task: { id: 'x' }, blocker: { id: 'b' } })
+})

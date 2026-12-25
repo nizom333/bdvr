@@ -12,7 +12,7 @@ const width = defineModel<number>('width', { required: true })
 const emit = defineEmits<{ select: [id: string]; hide: [] }>()
 
 const names = computed(() => props.view.queue[0]?.steps.map((s) => s.name) ?? [])
-const scene = computed(() => place(names.value, props.view.queue))
+const scene = computed(() => place(names.value, props.view.queue, !!props.view.road.branch))
 const title = computed(() => floorTitle({ view: props.view, words: props.words, selected: '', names: names.value }, props.floor))
 const tasks = computed(() => scene.value.cubes.filter((c) => c.floor === props.floor))
 /** Пока идёт общий шаг, на этаже лежит одна коробка со всеми задачами. */

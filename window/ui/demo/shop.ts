@@ -85,7 +85,7 @@ const view: View = {
   paused: false,
   resume: null,
   accept: false,
-  road: { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'], branch: 'shop-pay-integration' },
+  road: { epic: true, base: 'develop', live: 'main', stops: ['base', 'live'], branch: 'shop-pay-integration' },
   card: null,
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },

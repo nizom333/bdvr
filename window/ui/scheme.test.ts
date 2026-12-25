@@ -5,11 +5,11 @@ import { camera, floors, meets, place, placeLabels, project, route, stopsAt, typ
 const view = screens.Main!.view
 const names = view.queue[0]!.steps.map((s) => s.name)
 const rows = view.queue
-const scene = (queue = rows) => place(names, queue)
+const scene = (queue = rows) => place(names, queue, true)
 const cube = (number: string, queue = rows) => scene(queue).cubes.find((c) => c.number === number)!
 
 test('этажи — по веткам проекта, верхний — ветка задачи, нижний — то, что у покупателей', () => {
-  const all = floors(names)
+  const all = floors(names, true)
   expect(all.map((f) => [f.key, f.steps])).toEqual([
     ['task', ['code', 'check', 'accept']],
     ['epic', ['merge', 'review', 'run']],
@@ -17,7 +17,10 @@ test('этажи — по веткам проекта, верхний — вет
     ['release', ['release']],
     ['live', ['live']],
   ])
-  expect(floors(['code', 'check', 'accept', 'merge']).map((f) => f.key)).toEqual(['task', 'base'])
+  const four = names.slice(0, 4)
+  expect(floors(four, false).map((f) => f.key)).toEqual(['task', 'base'])
+  // Группа, которую целиком не вливают: прогона нет, а общая ветка есть.
+  expect(floors(four, true).map((f) => f.key)).toEqual(['task', 'epic'])
 })
 
 test('кубики стоят на клетке своего шага: идущий и ждущий человека — с подписью, остальные номером', () => {
@@ -35,7 +38,7 @@ test('двое на одном шаге не стоят друг в друге',
 
 test('шестьдесят задач стоят каждая на своём месте', () => {
   const many = Array.from({ length: 60 }, (_, i) => ({ ...rows[i % rows.length]!, id: `x.${i}`, number: `${i}` }))
-  const { cubes } = place(names, many)
+  const { cubes } = place(names, many, true)
   expect(cubes).toHaveLength(60)
   expect(new Set(cubes.map((c) => `${c.floor} ${c.x} ${c.y}`)).size).toBe(60)
 })
@@ -43,7 +46,7 @@ test('шестьдесят задач стоят каждая на своём м
 test('пока идёт прогон эпика, задачи сложены в коробку на этаже этого шага', () => {
   const run = rows.map((r) => ({ ...r, step: 4, mark: 'done' as const, steps: r.steps.map((s) => ({ ...s, state: (s.name === 'run' ? 'now' : 'done') as 'now' | 'done' | 'ahead' })) }))
   run.forEach((r) => r.steps.slice(6).forEach((s) => (s.state = 'ahead')))
-  const got = place(names, run)
+  const got = place(names, run, true)
   expect(got.cubes).toEqual([])
   expect(got.box).toMatchObject({ floor: 'epic', pad: 'run' })
 })

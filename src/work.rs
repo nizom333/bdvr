@@ -1639,15 +1639,14 @@ impl Work {
 }
 
 fn git(at: &Path, args: &[&str], own: BTreeMap<String, String>) -> Cmd {
-    // Объекты видны настоящие: вливаются и уходят на сервер они, а не подмены из `refs/replace`.
-    let real = (REAL, "1");
-    let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C"), real];
+    let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
     Cmd {
         program: "git".into(),
         args: args.iter().map(ToString::to_string).collect(),
         only: None,
         env: quiet
             .iter()
+            .chain(&REAL)
             .map(|(k, v)| ((*k).into(), Some((*v).into())))
             .chain(own.into_iter().map(|(k, v)| (k, Some(v.into()))))
             .collect(),
@@ -1703,8 +1702,9 @@ fn settled(args: &[&str]) -> bool {
     }
 }
 
-/// С нею git не верит подменам объектов из `refs/replace`.
-pub(crate) const REAL: &str = "GIT_NO_REPLACE_OBJECTS";
+/// С ними git не верит подменам: объектов из `refs/replace` и родителей из `info/grafts`. Путь к файлу, которого не
+/// бывает: на пустой git жаловался бы в каждом ответе.
+pub(crate) const REAL: [(&str, &str); 2] = [("GIT_NO_REPLACE_OBJECTS", "1"), ("GIT_GRAFT_FILE", "/dev/null/none")];
 
 /// Флаги для каждого вызова git самой программой. Папка `.git/hooks` общая для всех копий и не
 /// попадает ни в один diff: положенное туда сессией выполнила бы сама очередь. `core.fsmonitor` из

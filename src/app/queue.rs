@@ -388,7 +388,7 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
                 match follow(&mut world, engine.queue()) {
                     Ok(next) => again = next,
                     // Сделанное сделано: из-за следующей очереди эта не падает.
-                    Err(e) => world.say(None, &format!("следующая очередь не начата: {e:#}")),
+                    Err(e) => world.say(None, &words::next_not_begun(&format!("{e:#}"))),
                 }
             }
             ExitCode::SUCCESS
@@ -429,7 +429,7 @@ fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
     let Some((target, ..)) = forest.upcoming(Some(&done.target), &dropped).into_iter().next() else {
         return Ok(false);
     };
-    let mut how: How = world.board.note(how::KEY)?.context("неизвестно, как вели прошлую очередь")?;
+    let mut how: How = world.board.note(how::KEY)?.context(words::HOW_FORGOTTEN)?;
     // Общую ветку, названную флагом, уже влили: у следующей она своя.
     how.branch = None;
     world.board.put(how::KEY, &how)?;
@@ -2809,7 +2809,7 @@ fn go_on(root: &Path, project: &Path, ended: Ended) -> Result<ExitCode> {
         // Просьбы, пришедшие, пока записывали следующую: замок отпущен, и новых на доску уже не кладут.
         if board.demands()?.iter().any(|(_, d)| matches!(d, Demand::Pause | Demand::Stop)) {
             board.clear()?;
-            println!("следующее очередь не берёт: вы просили остановиться");
+            println!("{}", words::CHAIN_HALTED);
         } else {
             return in_background(project, &board);
         }

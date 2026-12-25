@@ -8,6 +8,7 @@ import { screens } from '../../../demo/shop'
 import { move } from '../../../motion'
 import { ru } from '../../../words'
 import { templates } from '../..'
+import EpicStack from './EpicStack.vue'
 import Kanban from './Kanban.vue'
 
 vi.mock('../../../motion', async (original) => ({ ...(await original<typeof import('../../../motion')>()), move: vi.fn() }))
@@ -121,4 +122,20 @@ test('поиск с доски открывает список', async () => {
   expect(page.find('.kanban').exists()).toBe(false)
   expect(document.activeElement?.tagName).toBe('INPUT')
   page.unmount()
+})
+
+test('блоки после задач — только те шаги, что очередь сделает', () => {
+  const stack = (names: string[], road: Partial<View['road']> = {}) => {
+    const queue = view.queue.map((r) => ({ ...r, steps: r.steps.filter((s) => names.includes(s.name)) }))
+    const page = mount(EpicStack, { props: { words: ru, view: { ...view, queue, road: { ...view.road, live: null, ...road } } } })
+    return { stages: page.findAll('.stage').map((s) => s.text()), blocks: page.findAll('h3').map((h) => h.text()) }
+  }
+  const four = ['code', 'check', 'accept', 'merge']
+
+  expect(stack([...four, 'review', 'run', 'base'])).toEqual({ stages: [ru.stepNames.review, ru.stepNames.run], blocks: [ru.branches.epic, 'develop'] })
+  expect(stack([...four, 'run', 'base'])).toEqual({ stages: [ru.stepNames.run], blocks: [ru.branches.epic, 'develop'] })
+  // Группу целиком не вливают: всё кончается в её общей ветке.
+  expect(stack(four, { epic: false })).toEqual({ stages: [], blocks: [ru.branches.shared] })
+  // Общей ветки нет: задачи сразу в основной.
+  expect(stack(four, { branch: null })).toEqual({ stages: [], blocks: ['develop'] })
 })

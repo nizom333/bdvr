@@ -20,15 +20,22 @@ export function columns(queue: Row[], order: string[] = []): Record<Column, Row[
   return out
 }
 
-/** Ждущую `id` — на место `to`. `null` — ничего не меняется; `blocker` — кого `task` ждёт и обогнать не может. */
+/**
+ * Ждущую `id` — на место `to`. `null` — ничего не меняется; `blocker` — кого `task` ждёт и обогнать не может.
+ * Смотрим только на тех, кого `id` обгоняет: порядок остальных был таким и до неё, пусть и нарушенный.
+ */
 export function moved(waiting: Row[], id: string, to: number): { order: string[] } | { task: Row; blocker: Row } | null {
   const from = waiting.findIndex((r) => r.id === id)
   if (from < 0 || to < 0 || to >= waiting.length || to === from) return null
+  const row = waiting[from]!
   const next = waiting.filter((r) => r.id !== id)
-  next.splice(to, 0, waiting[from]!)
-  for (const [i, task] of next.entries()) {
-    const blocker = next.slice(i + 1).find((r) => task.waits_for.includes(r.id))
-    if (blocker) return { task, blocker }
+  next.splice(to, 0, row)
+  if (to < from) {
+    const blocker = waiting.slice(to, from).find((r) => row.waits_for.includes(r.id))
+    if (blocker) return { task: row, blocker }
+  } else {
+    const task = waiting.slice(from + 1, to + 1).find((r) => r.waits_for.includes(id))
+    if (task) return { task, blocker: row }
   }
   return { order: next.map((r) => r.id) }
 }

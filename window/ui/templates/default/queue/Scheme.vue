@@ -21,7 +21,7 @@ const size = ref({ width: 812, height: 482 })
 const offset = ref(0)
 
 const names = computed(() => view.queue[0]?.steps.map((s) => s.name) ?? [])
-const scene = computed(() => place(names.value, view.queue))
+const scene = computed(() => place(names.value, view.queue, !!view.road.branch))
 const eye = computed(() => camera(scene.value.floors, size.value.width, size.value.height, YAW + offset.value))
 const at = computed(() => walk(view, selected))
 const here = computed(() => (at.value?.tone === 'done' || at.value?.tone === 'idle' ? undefined : at.value?.steps[at.value.at]?.name))

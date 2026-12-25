@@ -116,7 +116,7 @@ async function shoot(browser, url, { width, height, dark }) {
   browser.errors.length = 0
   await page.ask('Page.navigate', { url })
   // Готово, когда нарисована карточка выбранной задачи и шрифты на месте.
-  while (!(await page.run(`!!document.querySelector('#app aside.card')`).catch(() => false))) {
+  while (!(await page.run(`!!document.querySelector('#app aside.card section')`).catch(() => false))) {
     if (browser.errors.length) throw new Error(`страница упала: ${browser.errors[0]}`)
     await sleep(50)
   }

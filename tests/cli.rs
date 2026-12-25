@@ -558,6 +558,20 @@ fn a_working_session_of_a_reopened_task_is_not_cut_off() {
     assert!(!status.contains("больше потолка"), "прежний расход не в счёт: {status}");
 }
 
+#[test]
+fn a_task_is_started_with_the_model_and_effort_pinned_to_it() {
+    let s = Stand::new("pinned_model");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","model:opus","effort:max"]}]"#,
+    );
+    s.file("lazy", "");
+    s.run(&["run", "--group", "rel", "--model", "haiku"]);
+    let first = &s.calls()[0];
+    let flag = |name: &str| first.iter().skip_while(|a| *a != name).nth(1).map(String::as_str);
+    assert_eq!((flag("--model"), flag("--effort")), (Some("opus"), Some("max")), "{first:?}");
+}
+
 /// Закрытую и открытую снова при стоящей очереди начинают заново и без подъёма: прежнюю сессию не
 /// продолжают и не берут, счёт идёт с нуля.
 #[test]

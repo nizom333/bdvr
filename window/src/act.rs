@@ -8,7 +8,7 @@ use bdvr::board::{Board, Demand};
 use bdvr::engine::Engine;
 use bdvr::how::{self, How};
 use bdvr::tasks::Door;
-use bdvr::{config, settings, tab, watch, words};
+use bdvr::{config, rate, settings, tab, watch, words};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +26,20 @@ pub enum Act {
         issue: String,
         text: String,
     },
-    /// Вернуть остановленную: то же, что клавиша экрана.
+    /// Вернуть отложенную: у остановки перед слиянием это «Влить».
     Retry {
         issue: String,
         since: Timestamp,
+    },
+    /// «С остановкой» (`stop`) или «Сама» — одной задаче.
+    Mode {
+        issue: String,
+        stop: bool,
+    },
+    Model {
+        issue: String,
+        model: String,
+        effort: String,
     },
     /// Убрать из готовых: очередь отложенную не берёт.
     Defer {
@@ -40,6 +50,9 @@ pub enum Act {
         session: String,
     },
 }
+
+const MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Почему отказано. Слова на обоих языках — в `window/ui/words.ts`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -62,8 +75,12 @@ pub enum Refusal {
     AlreadyTold {
         issue: String,
     },
-    /// Задача ждёт уже не того, что видел человек.
+    /// Задача ждёт уже не того, что на карточке.
     Changed {
+        issue: String,
+    },
+    /// Очередь за задачу уже бралась: модель ей не меняют.
+    Started {
         issue: String,
     },
     /// Задачу держит очередь или чужое слияние: откладывать нельзя.
@@ -107,6 +124,32 @@ fn board(home: &Path, project: &Path) -> Result<Board> {
     Ok(Board::open(&root, project)?)
 }
 
+/// Хранилище задач то же, что у идущей очереди.
+fn tasks(home: &Path, project: &Path, board: &Board) -> Result<Door> {
+    let how = match board.note::<How>(how::KEY)? {
+        Some(how) => how,
+        None => How::new(settings::Layer::flags([]), config::layers(home, project).0),
+    };
+    Ok(Door::named(how.store, home, project))
+}
+
+/// Режим и модель — метки задачи: их пишут в хранилище задач, очередь прочтёт их сама, даже идущая.
+fn mark(home: &Path, project: &Path, board: &Board, issue: &str, set: &[(&str, Option<&str>)]) -> Result<()> {
+    let tasks = tasks(home, project, board)?;
+    let all = tasks.list()?;
+    let is = all.iter().find(|is| is.id == issue).ok_or_else(|| Refusal::ForeignTask { issue: issue.to_owned() })?;
+    for &(pin, value) in set {
+        let new = value.map(|value| format!("{pin}{value}"));
+        for old in is.labels.iter().filter(|l| l.starts_with(pin) && Some(*l) != new.as_ref()) {
+            tasks.unlabel(issue, old)?;
+        }
+        if let Some(new) = new.filter(|new| !is.labels.contains(new)) {
+            tasks.label(issue, &new)?;
+        }
+    }
+    Ok(())
+}
+
 /// Файл `.command` открывает терминал по умолчанию: разрешения управлять чужой программой это не просит.
 fn script(dir: &Path, session: &str, line: &str) -> std::io::Result<PathBuf> {
     let path = dir.join(format!("bdvr-session-{session}.command"));
@@ -121,11 +164,7 @@ fn defer(home: &Path, project: &Path, board: &Board, issue: &str) -> Result<()> 
     let held = board
         .queue()?
         .is_some_and(|q| q.job(issue).is_some() || q.parked(issue).is_some_and(|p| p.why.returns() || p.why.open()));
-    let how = match board.note::<How>(how::KEY)? {
-        Some(how) => how,
-        None => How::new(settings::Layer::flags([]), config::layers(home, project).0),
-    };
-    let tasks = Door::named(how.store, home, project);
+    let tasks = tasks(home, project, board)?;
     let all = tasks.list()?;
     let is = all.iter().find(|is| is.id == issue).ok_or_else(|| Refusal::ForeignTask { issue: issue.to_owned() })?;
     let merging = all.iter().any(|main| !main.closed() && main.merging().any(|of| of == issue));
@@ -141,8 +180,25 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         return ensure(opened.success(), || other(opened.to_string()));
     }
     let board = board(home, project)?;
-    if let Act::Defer { issue } = &act {
-        return defer(home, project, &board, issue);
+    match &act {
+        Act::Defer { issue } => return defer(home, project, &board, issue),
+        Act::Mode { issue, stop } => {
+            // Метка без значения: «начало» — она вся.
+            let (pin, value) = rate::STOP.split_at(rate::STOP.len() - "merge".len());
+            return mark(home, project, &board, issue, &[(pin, stop.then_some(value))]);
+        }
+        Act::Model { issue, model, effort } => {
+            ensure(MODELS.contains(&model.as_str()) && EFFORTS.contains(&effort.as_str()), || {
+                other(format!("{model}, {effort}"))
+            })?;
+            let taken = board
+                .queue()?
+                .is_some_and(|q| q.job(issue).is_some() || q.parked(issue).is_some() || q.done.contains(issue));
+            ensure(!taken, || Refusal::Started { issue: issue.clone() })?;
+            let set = [(rate::MODEL_PIN, Some(model.as_str())), (rate::EFFORT_PIN, Some(effort.as_str()))];
+            return mark(home, project, &board, issue, &set);
+        }
+        _ => {}
     }
     let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
     let resume = || words::at_project("bdvr resume", project);
@@ -186,7 +242,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             Demand::Answer { issue, text }
         }
         Act::Retry { issue, since } => {
-            // Согласие даётся на то, что человек видел в строке.
+            // Согласие даётся на то, что человек видел на карточке.
             let other = queue.parked(&issue).is_some_and(|p| p.since != since);
             ensure(!other, || Refusal::Changed { issue: issue.clone() })?;
             ensure(Engine::new(queue).takes_retry(&issue), || Refusal::NotAsked { issue: issue.clone() })?;
@@ -194,7 +250,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
             Demand::Retry { issue }
         }
-        Act::Defer { .. } | Act::Open { .. } => return Ok(()),
+        Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } | Act::Open { .. } => return Ok(()),
     };
     Ok(board.demand(&demand)?)
 }
@@ -319,6 +375,35 @@ mod tests {
 
         assert_eq!(refusal(&home, &project, retry()), Refusal::AlreadyTold { issue: "a".into() });
         assert_eq!(demands(&board), [Demand::Retry { issue: "a".into() }]);
+    }
+
+    #[test]
+    fn mode_and_model_are_labels_of_one_task_and_a_taken_task_keeps_its_model() {
+        let (home, project, _board) = stand("labels");
+        std::fs::create_dir_all(project.join(".bdvr")).expect("папка");
+        // Своё хранилище узнаёт проект по папке git.
+        assert!(Command::new("git").arg("init").arg("-q").arg(&project).status().expect("git").success());
+        std::fs::write(project.join(".bdvr/config.json"), r#"{"tasks":{"store":"own"}}"#).expect("настройки");
+        Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна").expect("хранилище");
+        let tasks = Door::named(bdvr::tasks::Kind::Own, &home, &project);
+        let new = |title: &str| tasks.add(&Target::Project, title, "").expect("задача");
+        let (one, two) = (new("Первая"), new("Вторая"));
+        let labels = |id: &str| tasks.list().expect("задачи").into_iter().find(|is| is.id == id).expect(id).labels;
+        let model =
+            |issue: &str, model: &str| Act::Model { issue: issue.into(), model: model.into(), effort: "low".into() };
+
+        perform(&home, &project, Act::Mode { issue: one.clone(), stop: true }).expect("режим");
+        perform(&home, &project, model(&one, "opus")).expect("модель");
+        perform(&home, &project, model(&one, "haiku")).expect("модель");
+
+        let mut said = labels(&one);
+        said.sort();
+        assert_eq!(said, ["effort:low", "model:haiku", "stop:merge"]);
+        assert_eq!(labels(&two), Vec::<String>::new());
+        perform(&home, &project, Act::Mode { issue: one.clone(), stop: false }).expect("режим");
+        assert!(!labels(&one).contains(&"stop:merge".to_owned()));
+        assert_eq!(refusal(&home, &project, model("a", "opus")), Refusal::Started { issue: "a".into() });
+        assert!(matches!(refusal(&home, &project, model(&two, "gpt")), Refusal::Other { .. }));
     }
 
     #[test]

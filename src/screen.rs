@@ -2581,7 +2581,7 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
 }
 
 /// Чем сессия закончила: по журналу, а без него — итог на доске.
-fn last_words(shot: &Shot, id: &str) -> Option<(Timestamp, String)> {
+pub(crate) fn last_words(shot: &Shot, id: &str) -> Option<(Timestamp, String)> {
     // Отчёт прежней работы у открытой заново задачи — уже не о ней.
     let began = shot.runs.iter().rfind(|r| r.issue == id && !r.side()).map(|r| r.started);
     if let Some(report) = shot.reports.get(id).filter(|r| began.is_none_or(|at| r.at >= at)) {

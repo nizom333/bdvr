@@ -301,6 +301,36 @@ fn question_gives_the_place_to_the_next_task() {
 }
 
 #[test]
+fn a_stop_before_the_merge_waits_for_the_person_and_their_yes_goes_to_the_check() {
+    let mut e = engine();
+    let f = pair("in_progress", "open");
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    e.sessions(state("qa", State::Done), t(60));
+    e.step(&view(&f, t(60), 1));
+    let now = t(60) + QUIET;
+    e.sessions(state("qa", State::Done), now);
+    let v = view(&f, now, 1);
+    assert_eq!(e.step(&v), Decision::ReadTalk { issue: "a".into() });
+    e.talk("a", Some("готово".into()));
+    e.step(&v);
+    assert!(e.recheck("a"));
+    e.step(&v);
+    let later = now + LAUNCH_GRACE;
+    e.sessions(state("qa", State::Done), later);
+    let v = view(&f, later, 1);
+    assert_eq!(e.step(&v), Decision::Check { issue: "a".into(), agreed: vec![], hold: false });
+
+    e.checked("a", Err(Flaw::Held { mark: "c1".into() }));
+    e.step(&v);
+
+    assert!(matches!(why(&e, "a"), Some(Why::Check { flaw: Flaw::Held { .. }, repeated: false })), "{:?}", e.queue());
+    assert!(e.queue().raised.is_empty() && !e.queue().fixes.contains_key("a"), "остановка — не провал");
+    assert!(e.takes_answer("a"), "можно отправить с замечанием");
+    assert!(e.retry("a", &HashSet::new()));
+    assert_eq!(e.queue().agreed["a"], ["c1"]);
+}
+
+#[test]
 fn question_after_the_commit_is_settled_by_the_checks_without_waking() {
     let mut e = engine();
     let f = pair("in_progress", "open");

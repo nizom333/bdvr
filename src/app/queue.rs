@@ -682,6 +682,10 @@ impl Outside for Hands {
         close_task(&self.tasks, issue)
     }
 
+    fn stops(&self, issue: &str) -> Result<bool> {
+        Ok(self.tasks.list()?.iter().any(|is| is.id == issue && rate::stops(is)))
+    }
+
     fn undock(&self, copy: &Path) -> Result<Vec<String>> {
         dock::clean(copy, &self.claude.project)
     }
@@ -988,7 +992,7 @@ pub(crate) struct Real {
 impl Real {
     pub(crate) fn new(project: &Path, home: &Path, board: Board, how: &How, target: &Target) -> Result<Self> {
         let tasks = Door::named(how.store, home, project);
-        let into = into_branch(how, target);
+        let into = rules::into_branch(how, target);
         ensure!(into.is_some() || how.no_branch, "для всех задач проекта назовите ветку: --branch ИМЯ или --no-branch");
         let base = base_branch(how, target);
         let build = how.session.build.clone();
@@ -1699,6 +1703,11 @@ impl Real {
         self.board.note::<String>(&rate::risk_note(issue)).ok().flatten().is_some_and(|risk| risk != "low")
     }
 
+    /// Модель, названная человеком: меткой этой задачи, пока её не подняли, или при запуске для всех.
+    fn asked_for<'a>(&'a self, is: &'a Issue, raised: Option<Level>) -> Option<&'a str> {
+        rate::pinned(is, rate::MODEL_PIN).filter(|_| raised.is_none()).or(self.model.as_deref())
+    }
+
     /// Что названо при запуске для всех задач сразу.
     pub(crate) fn asked(&self) -> rate::Asked<'_> {
         rate::Asked { model: self.model.as_deref(), effort: self.effort.as_deref(), advisor: self.advisor.as_deref() }
@@ -1828,7 +1837,7 @@ impl Real {
         if let Some(how) = self.board.note::<How>(how::KEY)? {
             self.heed(&how);
         }
-        let (named, level) = self.picks.lifted(self.model.as_deref(), level, raised);
+        let (named, level) = self.picks.lifted(self.asked_for(is, raised), level, raised);
         let model = self.picks.model(named, level).map(str::to_owned);
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
@@ -1857,7 +1866,8 @@ impl Real {
             written.with_context(|| format!("не записать {}", at.display()))?;
         }
         let prompt = why.map_or(prompt.clone(), |why| format!("{prompt}\n\n{why}"));
-        let effort = self.picks.effort(self.effort.as_deref(), level).map(str::to_owned);
+        let effort = rate::pinned(is, rate::EFFORT_PIN).or(self.effort.as_deref());
+        let effort = self.picks.effort(effort, level).map(str::to_owned);
         // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
         // могла поправить прежняя сессия.
         if self.sealed(&is.id)?.is_none() {
@@ -2237,13 +2247,13 @@ impl World for Real {
     fn chosen(&self, is: &Issue, session: &str) -> Option<String> {
         let level = Level::of(is).max(self.begun(&is.id));
         let real = self.journals.get(session).map_or("", |(_, journal)| journal.model());
-        self.picks.chosen(self.model.as_deref(), level, real).map(str::to_owned)
+        self.picks.chosen(self.asked_for(is, self.begun(&is.id)), level, real).map(str::to_owned)
     }
 
     fn model(&self, is: &Issue, raised: Option<Level>) -> Option<String> {
         let rated = || self.rated.get(&is.id).map(|r| r.level).or(self.unrated.then_some(Level::Medium));
         let own = self.picks.level(is).or_else(rated);
-        let (named, level) = self.picks.lifted(self.model.as_deref(), own, raised);
+        let (named, level) = self.picks.lifted(self.asked_for(is, raised), own, raised);
         self.picks.model(named, level).map(str::to_owned)
     }
 
@@ -2873,22 +2883,12 @@ pub(crate) fn retry(root: &Path, project: &Path, tasks: &Door, issue: &str, chec
 
 /// Очереди конец: сначала итог для экрана, потом доска её забывает.
 fn forget_queue(board: &Board, queue: &Queue) -> Result<()> {
-    let into = into_branch(&board.note::<How>(how::KEY)?.unwrap_or_default(), &queue.target);
+    let into = rules::into_branch(&board.note::<How>(how::KEY)?.unwrap_or_default(), &queue.target);
     // Без итога экран обойдётся, а незабытая очередь мешала бы следующей.
     if let Err(e) = digest::finished(board, queue, into, Timestamp::now()) {
         eprintln!("итог очереди не записан: {e:#}");
     }
     board.clear()
-}
-
-/// Общая ветка очереди; `None` — веток нет или она не названа.
-fn into_branch(how: &How, target: &Target) -> Option<String> {
-    match (how.no_branch, &how.branch, target) {
-        (true, ..) => None,
-        (_, Some(branch), _) => Some(branch.clone()),
-        (_, _, Target::Epic(name) | Target::Group(name)) => Some(rules::integration_branch(name)),
-        (_, _, Target::Project) => None,
-    }
 }
 
 pub(crate) fn stop(root: &Path, project: &Path) -> Result<ExitCode> {

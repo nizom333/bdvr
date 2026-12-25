@@ -217,7 +217,8 @@ impl Why {
                 flaw: Flaw::TestsCut { .. }
                     | Flaw::ChecksChanged { .. }
                     | Flaw::GitChanged { .. }
-                    | Flaw::PersonChanged { .. },
+                    | Flaw::PersonChanged { .. }
+                    | Flaw::Held { .. },
                 ..
             } | Self::Cost { .. }
         )
@@ -799,7 +800,8 @@ impl Engine {
                 flaw:
                     Flaw::ChecksChanged { ref mark, .. }
                     | Flaw::GitChanged { ref mark, .. }
-                    | Flaw::PersonChanged { ref mark, .. },
+                    | Flaw::PersonChanged { ref mark, .. }
+                    | Flaw::Held { ref mark },
                 ..
             } => {
                 q.agreed.entry(issue.to_owned()).or_default().push(mark.clone());
@@ -1321,12 +1323,18 @@ impl Engine {
         };
         // Не прошла: дальше работу сдаёт сама сессия.
         self.queue.handed.remove(&job.issue);
+        // Остановка по просьбе человека — не провал: ни попыток, ни модели сильнее.
+        if matches!(flaw, Flaw::Held { .. }) {
+            self.queue.handed.remove(&job.issue);
+            let why = Why::Check { flaw, repeated: false };
+            return self.park(&job.issue, job.session.clone(), why, v.now);
+        }
         let repeated = self.repeats(&job.issue, &flaw);
         self.queue.flaws.insert(job.issue.clone(), flaw.clone());
         self.queue.halts.remove(&job.issue);
         let n = self.queue.fixes.entry(job.issue.clone()).or_default();
         // Чужой новый код — не ошибка агента.
-        *n += u32::from(!matches!(flaw, Flaw::NewCode { .. }));
+        *n += u32::from(!matches!(flaw, Flaw::NewCode { .. } | Flaw::Held { .. }));
         if repeated || !flaw.for_agent() || *n > v.patience.fixes {
             let Some((level, from)) = self.stronger(job, &flaw, v) else {
                 return self.park(&job.issue, job.session.clone(), Why::Check { flaw, repeated }, v.now);

@@ -3,6 +3,7 @@
 use bdvr::board::{Board, Delay, Demand, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
+use bdvr::finish::Flaw;
 use bdvr::flow::Flow;
 use bdvr::forecast::{Ahead, Took, What};
 use bdvr::forest::{Forest, Target};
@@ -11,7 +12,7 @@ use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
 use bdvr::spans;
 use bdvr::spans::{Mark, Phase, Stage};
-use bdvr::view::{Clock, Step, StepName, View, Who};
+use bdvr::view::{AskKind, Clock, Step, StepName, View, Who};
 use bdvr::watch::{self, BoardWatch};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -95,6 +96,33 @@ fn a_view_is_json_with_the_queue_its_tasks_limits_and_last_events() {
 
 fn rows(view: &View) -> Vec<&bdvr::view::Row> {
     view.sections.iter().flat_map(|s| &s.rows).collect()
+}
+
+#[test]
+fn the_card_says_the_mode_the_model_and_the_stop_the_task_waits_at() {
+    let mut s = shot();
+    let all = json!([
+        {"id": "b", "title": "Вторая", "status": "in_progress", "created_at": t(0),
+         "labels": ["stop:merge", "model:opus", "effort:high"]},
+        {"id": "c", "title": "Третья", "status": "open", "created_at": t(0)},
+    ]);
+    s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    let q = s.queue.as_mut().unwrap();
+    q.parked[0].why = Why::Check { flaw: Flaw::Held { mark: "c1".into() }, repeated: false };
+
+    let card = View::of(&s, t(30)).about(&s, "b", &[]).card.unwrap();
+    assert!(card.stop && card.started);
+    assert_eq!((card.planned.model.as_deref(), card.planned.effort.as_deref()), (Some("opus"), Some("high")));
+    let ask = card.ask.unwrap();
+    assert!(ask.kind == AskKind::Held && ask.retry && ask.answers);
+
+    let other = View::of(&s, t(30)).about(&s, "c", &[]).card.unwrap();
+    assert!(!other.stop && !other.started);
+
+    let cut = Flaw::TestsCut { tests: vec!["tests/a.rs".into()], free: true };
+    s.queue.as_mut().unwrap().parked[0].why = Why::Check { flaw: cut, repeated: false };
+    let card = View::of(&s, t(30)).about(&s, "b", &[]).card.unwrap();
+    assert_eq!(card.ask.unwrap().kind, AskKind::Consent);
 }
 
 #[test]
@@ -636,4 +664,26 @@ fn a_queue_row_says_what_can_be_done_with_the_task_and_where_it_stops() {
     // Отложенную очередью по беде вернуть можно.
     shot.queue.as_mut().unwrap().parked.last_mut().unwrap().why = Why::Ended;
     assert!(View::of(&shot, t(30)).queue.iter().any(|r| r.id == "c" && r.retry.is_some() && r.defer && !r.asks));
+}
+
+#[test]
+fn a_task_labelled_to_stop_shows_it_in_its_row() {
+    let mut s = shot();
+    let all = json!([
+        {"id": "b", "title": "Вторая", "status": "in_progress", "created_at": t(0), "labels": ["stop:merge"]},
+        {"id": "c", "title": "Третья", "status": "open", "created_at": t(0)},
+    ]);
+    s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    // Очередь принимает сама и вливает в общую ветку: перед слиянием задачи никто не ждёт.
+    let mut how = How::default();
+    how.base = Some("develop".into());
+    how.accept_changes = true;
+    how.review.enabled = true;
+    s.how = Some(how);
+
+    let view = View::of(&s, t(30));
+    let stops = |id: &str| view.queue.iter().find(|r| r.id == id).map(|r| r.stops.clone());
+
+    assert_eq!(stops("b"), Some(vec![StepName::Merge]));
+    assert_eq!(stops("c"), Some(vec![]));
 }

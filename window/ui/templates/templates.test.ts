@@ -160,11 +160,16 @@ const card: Card = {
   words: 'ждёт вашего ответа',
   step: 0,
   time_here: { secs: 840, since: null },
-  ask: { since: '2026-12-25T10:53:00Z', title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
+  ask: { kind: 'question', retry: false, since: '2026-12-25T10:53:00Z', title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
   sent: false,
   session: 'ab12',
   model: 'opus-5-5',
+  planned: { model: null, effort: null },
+  started: true,
+  stop: false,
   tokens: null,
+  report: null,
+  changes: null,
   time: { secs: 1200, since: null },
   events: [{ at: '2026-12-25T11:07:00Z', text: 'спрашивает' }],
 }
@@ -366,7 +371,7 @@ test('«Звать меня» уходит поручением, а отказ �
 
 test('назад и вперёд возвращают раздел, а инспектор убирается кнопкой', async () => {
   const shot = stepping(['code', 'merge'], view.road)
-  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, tokens: null, time: null, events: [] }
+  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [] }
   const { page, press } = await driven({ ...shot, card })
   const title = () => page.find('h1').text()
   const nav = (label: string) => `button[aria-label="${label}"]`

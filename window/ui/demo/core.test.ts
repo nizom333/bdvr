@@ -1,8 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import type { View } from '../core'
+import { unfold } from '../motion'
 import { templates } from '../templates'
 import { ru } from '../words'
 import { demo } from './core'
+import { screens } from './shop'
+
+vi.mock('../motion', async (original) => ({ ...(await original<typeof import('../motion')>()), unfold: vi.fn() }))
 
 test('страница на данных макета открывает эпик и карточку ждущей задачи', async () => {
   const page = mount(templates.default, { props: { core: demo('Kanban'), words: ru } })
@@ -10,6 +15,110 @@ test('страница на данных макета открывает эпи�
   expect(page.text()).toContain('Оплата картой')
   expect(page.text()).toContain('сделано 2 из 7')
   expect(page.find('aside.card').text()).toContain('Возвращать деньги сразу или после проверки менеджером?')
+  page.unmount()
+})
+
+test('цифра выбирает вариант, пока человек не пишет, и ответ уходит поручением', async () => {
+  const core = demo('Main')
+  const act = vi.spyOn(core, 'act')
+  const page = mount(templates.default, { props: { core, words: ru }, attachTo: document.body })
+  await flushPromises()
+  await page.find('aside.card textarea').trigger('keydown', { key: '1' })
+  expect(act).not.toHaveBeenCalled()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: '2' }))
+  await flushPromises()
+  expect(act).toHaveBeenCalledWith('/work/shop', { do: 'answer', issue: 'shop-pay.3', text: expect.stringMatching(/^После проверки/) })
+  expect(page.find('aside.card').text()).toContain(ru.sent)
+  page.unmount()
+})
+
+test('пока поручение идёт, кнопка это показывает, а отказ виден словами', async () => {
+  const core = demo('Stopped')
+  let fail: (why: unknown) => void = () => {}
+  core.act = () => new Promise((_, no) => (fail = no))
+  const page = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  const again = page.findAll('aside.card button').find((b) => b.text() === ru.again)!
+  await again.trigger('click')
+  expect(again.text()).toBe(ru.sending)
+  expect(again.attributes('disabled')).toBeDefined()
+  fail({ why: 'already_told', issue: 'shop-pay.3' })
+  await flushPromises()
+  expect(page.find('aside.card').text()).toContain('ответ уже передан')
+  page.unmount()
+})
+
+test('режим, «пусть решит сама» и переключатель на слиянии меняют одну задачу', async () => {
+  const core = demo('Main')
+  const act = vi.spyOn(core, 'act')
+  const page = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  await page.find('aside.card button[aria-pressed="true"]').trigger('click')
+  await flushPromises()
+  expect(act).toHaveBeenLastCalledWith('/work/shop', { do: 'mode', issue: 'shop-pay.3', stop: false })
+  await page.findAll('aside.card button').find((b) => b.text() === ru.decide)!.trigger('click')
+  await flushPromises()
+  expect(act).toHaveBeenLastCalledWith('/work/shop', { do: 'answer', issue: 'shop-pay.3', text: ru.decideText })
+  page.unmount()
+})
+
+test('начатой задаче модель не выбирают, а «+46 −2» раскрывает файлы', async () => {
+  const page = mount(templates.default, { props: { core: demo('Calm'), words: ru } })
+  await flushPromises()
+  const card = page.find('aside.card')
+  expect(card.find(`button[aria-label^="${ru.model}:"]`).exists()).toBe(false)
+  expect(card.text()).toContain('4,2 из 20 млн')
+  expect(card.find('ul li code').exists()).toBe(false)
+  await card.findAll('button').find((b) => b.text() === '+46 −2')!.trigger('click')
+  expect(card.find('ul li code').text()).toBe('app/Services/Refund.php')
+  page.unmount()
+})
+
+test('инспектор прячется кнопкой и ⌥⌘I', async () => {
+  localStorage.clear()
+  const page = mount(templates.default, { props: { core: demo('Main'), words: ru }, attachTo: document.body })
+  await flushPromises()
+  await page.find(`button[aria-label="${ru.hide}"]`).trigger('click')
+  expect(page.find('aside.card').exists()).toBe(false)
+  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyI', altKey: true, metaKey: true }))
+  await flushPromises()
+  expect(page.find('aside.card').exists()).toBe(true)
+  page.unmount()
+  localStorage.clear()
+})
+
+test('карточка раскрывается только у вопроса, что появился при открытом окне', async () => {
+  const core = demo('Main')
+  const card = screens.Main!.cards['shop-pay.3']!
+  let send: (view: View) => void = () => {}
+  core.watch = async (_, on) => {
+    send = on
+    on(screens.Main!.view)
+  }
+  core.look = async () => send({ ...screens.Main!.view, card })
+  vi.mocked(unfold).mockClear()
+  const page = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  expect(unfold).not.toHaveBeenCalled()
+  send({ ...screens.Main!.view, card: { ...card, ask: { ...card.ask!, since: '2026-12-24T15:00:00+05:00' } } })
+  await flushPromises()
+  expect(unfold).toHaveBeenCalledOnce()
+  page.unmount()
+})
+
+test('где повтор значит согласие, кнопка так и называется', async () => {
+  const core = demo('Stopped')
+  const shown = screens.Stopped!.cards['shop-pay.4']!
+  const card = { ...shown, ask: { ...shown.ask!, kind: 'consent' as const } }
+  core.look = async () => {}
+  core.watch = async (_, on) => on({ ...screens.Stopped!.view, card })
+  const act = vi.spyOn(core, 'act')
+  const page = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  const buttons = page.findAll('aside.card button')
+  expect(buttons.some((b) => b.text() === ru.again)).toBe(false)
+  await buttons.find((b) => b.text() === ru.agree)!.trigger('click')
+  expect(act).toHaveBeenCalledWith('/work/shop', { do: 'retry', issue: 'shop-pay.4', since: card.ask.since })
   page.unmount()
 })
 

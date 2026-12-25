@@ -739,6 +739,22 @@ impl Board {
         Ok(all)
     }
 
+    /// «Просто записать»: очередь эту задачу не берёт. Идущей — поручением, стоящую правим сами, без
+    /// очереди помним до той, что появится.
+    pub fn keep_out(&self, issue: &str) -> Result<()> {
+        if self.running() {
+            return self.demand(&Demand::Drop { issue: issue.to_owned() });
+        }
+        let _lock = self.lock()?;
+        if let Some(mut queue) = self.queue()? {
+            queue.dropped.insert(issue.to_owned());
+            return self.save(&queue);
+        }
+        let mut kept: BTreeSet<String> = self.note(DROPPED)?.unwrap_or_default();
+        kept.insert(issue.to_owned());
+        self.put(DROPPED, &kept)
+    }
+
     /// Об этих задачах отныне помнит новая очередь: сначала записывают её.
     pub fn take_dropped(&self, ids: &BTreeSet<String>) -> Result<()> {
         let mut kept: BTreeSet<String> = self.note(DROPPED)?.unwrap_or_default();

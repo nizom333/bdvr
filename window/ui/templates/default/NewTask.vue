@@ -3,15 +3,17 @@ import { nextTick, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
 import type { Words } from '../../words'
 import Icon from './Icon.vue'
 
-/** `quiet` — вторая такая кнопка, под колонкой доски: клавиша остаётся за первой. */
+/** `quiet` — вторая такая кнопка, под колонкой доски: записывает строкой, а клавиша и форма — за первой. */
 const { words, mac, add, quiet } = defineProps<{
   words: Words
   mac: boolean
   quiet?: boolean
   /** `false` — не записано: набранное остаётся. */
-  add: (title: string) => Promise<boolean>
+  add?: (title: string) => Promise<boolean>
 }>()
-const emit = defineEmits<{ open: [] }>()
+/** `create` — открыть форму, из которой она растёт. */
+const emit = defineEmits<{ open: []; create: [from: DOMRect] }>()
+const button = useTemplateRef('button')
 const writing = ref(false)
 const title = ref('')
 const busy = ref(false)
@@ -19,6 +21,7 @@ const field = useTemplateRef('field')
 
 async function open() {
   emit('open')
+  if (!quiet) return emit('create', button.value!.getBoundingClientRect())
   writing.value = true
   await nextTick()
   field.value?.focus()
@@ -27,7 +30,7 @@ async function open() {
 async function save() {
   if (busy.value || !title.value.trim()) return
   busy.value = true
-  const saved = await add(title.value)
+  const saved = await add!(title.value)
   busy.value = false
   if (!saved) return
   title.value = ''
@@ -56,7 +59,7 @@ onUnmounted(() => window.removeEventListener('keydown', key))
       @keydown.esc="writing = false"
       @blur="writing = !!title.trim()"
     />
-    <button v-else type="button" :aria-label="words.newTask" @click="open">
+    <button v-else ref="button" type="button" :aria-label="words.newTask" @click="open">
       <Icon name="plus" />
       <span>{{ quiet ? words.addTask : words.newTask }}</span>
       <kbd v-if="!quiet">{{ mac ? '⌘N' : 'Ctrl N' }}</kbd>

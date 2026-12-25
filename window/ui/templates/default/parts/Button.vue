@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { press } from '../../../motion'
 
-defineProps<{ kind?: 'black' | 'gray' | 'clear'; small?: boolean; disabled?: boolean }>()
+defineProps<{ kind?: 'black' | 'gray' | 'clear' | 'agent'; small?: boolean; disabled?: boolean }>()
 </script>
 
 <template>
@@ -39,6 +39,11 @@ button {
 .black {
   background: var(--program);
   color: var(--program-on);
+}
+
+.agent {
+  background: var(--agent);
+  color: var(--agent-on);
 }
 
 .clear {

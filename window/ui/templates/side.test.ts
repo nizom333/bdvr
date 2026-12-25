@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, test } from 'vitest'
 import type { Core, Demand, View } from '../core'
+import { screens } from '../demo/shop'
 import { ru } from '../words'
 import { templates } from '.'
 import StopMark from './default/inspector/StopMark.vue'
@@ -36,6 +37,7 @@ function program(shown: View = view) {
   const asked: Demand[] = []
   const copied: (string | null)[] = []
   const core: Core = {
+    compose: {} as Core['compose'],
     system: 'mac',
     window: async () => {},
     projects: async () => [{ path: '/work/shop', running: true, chosen: true }],
@@ -120,11 +122,14 @@ test('«сама» просит включить, а без неё у следу
   on.unmount()
 })
 
-test('«Новая задача» записывает строку, пустую не шлёт, при отказе не теряет', async () => {
-  const fine = program()
-  const page = await open(fine.core)
-  press({ metaKey: true, code: 'KeyN' })
+const quiet = (page: Awaited<ReturnType<typeof open>>) => page.findAll('button').find((b) => b.text() === ru.addTask)!
+
+test('строка в колонке доски записывает задачу, пустую не шлёт, при отказе не теряет', async () => {
+  // Доска есть только у непустой очереди.
+  const fine = program(screens.Main!.view)
+  const page = mount(templates.default, { props: { core: fine.core, words: ru, start: 'board' }, attachTo: document.body })
   await flushPromises()
+  await quiet(page).trigger('click')
   const field = page.get(`input[aria-label="${ru.newTask}"]`)
 
   await field.setValue('   ')
@@ -137,9 +142,10 @@ test('«Новая задача» записывает строку, пусту�
   expect(page.find('input[aria-label="Новая задача"]').exists()).toBe(false)
   page.unmount()
 
-  const refusing = { ...program().core, act: async () => Promise.reject({ why: 'no_board' }) }
-  const again = await open(refusing)
-  await again.get(`button[aria-label="${ru.newTask}"]`).trigger('click')
+  const refusing = { ...program(screens.Main!.view).core, act: async () => Promise.reject({ why: 'no_board' }) }
+  const again = mount(templates.default, { props: { core: refusing, words: ru, start: 'board' }, attachTo: document.body })
+  await flushPromises()
+  await quiet(again).trigger('click')
   const kept = again.get(`input[aria-label="${ru.newTask}"]`)
   await kept.setValue('Чек')
   await kept.trigger('keydown.enter')

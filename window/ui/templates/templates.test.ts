@@ -132,7 +132,7 @@ const card: Card = {
   words: 'ждёт вашего ответа',
   step: 0,
   minutes_here: 14,
-  ask: { title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
+  ask: { since: '2026-12-25T10:53:00Z', title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
   sent: false,
   session: 'ab12',
   model: 'opus-5-5',
@@ -176,8 +176,28 @@ test.each(Object.entries(templates))('шаблон %s открывает жду�
   // Очередь приняла ответ, и вопрос пропал; потом она спросила снова.
   await send({ ...view, card: { ...card, ask: null, mark: 'ready' } })
   expect(page.text()).toContain(ru.sent)
-  await send({ ...view, card })
+  await send({ ...view, card: { ...card, ask: { ...card.ask!, since: '2026-12-25T11:30:00Z' } } })
   expect(button('Сразу')).toBeDefined()
+  page.unmount()
+})
+
+test.each(Object.entries(templates))('шаблон %s даёт ответить на тот же вопрос, спрошенный заново', async (_, template) => {
+  const { page, button, click, send } = await asked(template)
+  await click('После проверки')
+  // Свёрнутое окно снимков не получает: вопроса, что пропал и появился снова, страница не видела.
+  await send({ ...view, card: { ...card, ask: { ...card.ask!, since: '2026-12-25T11:30:00Z' } } })
+  expect(button('Сразу')!.attributes('disabled')).toBeUndefined()
+  expect(page.text()).not.toContain(ru.sent)
+  page.unmount()
+})
+
+test.each(Object.entries(templates))('шаблон %s не обещает, что прочитанный ответ ещё прочтут', async (_, template) => {
+  const { page, click, send } = await asked(template)
+  await click('После проверки')
+  const resume = "bdvr -C '/work/shop' resume"
+  await send({ ...view, running: false, resume, card: { ...card, ask: null, mark: 'ready' } })
+  expect(page.text()).toContain(resume)
+  expect(page.text()).not.toContain(ru.keptAnswer)
   page.unmount()
 })
 

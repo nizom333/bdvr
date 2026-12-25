@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import type { Card, View } from '../../core'
 import type { Words } from '../../words'
 import Ask from './Ask.vue'
@@ -14,26 +14,19 @@ const props = defineProps<{
   copy: (session: null) => Promise<void>
 }>()
 
+/** Вопрос на карточке: тот же заголовок, спрошенный заново, — уже другой вопрос. */
+const question = computed(() => props.card.ask && `${props.card.ask.since} ${props.card.ask.title}`)
 /** Вопрос, на который отсюда уже ответили. */
 const answered = ref<string>()
-const gone = ref(false)
-watch(
-  () => props.card.ask?.title,
-  (title) => {
-    // Очередь приняла ответ и спросила снова — это новый вопрос.
-    if (title === undefined) gone.value = true
-    else if (gone.value || title !== answered.value) answered.value = undefined
-  },
-)
-const sent = computed(() => props.card.sent || answered.value !== undefined)
+// Пока снимок с доски не дошёл, об ответе знает только страница.
+const sent = computed(() => props.card.sent || (answered.value !== undefined && (!question.value || question.value === answered.value)))
 // Очередь есть, а вести её некому: карточка задачи из этой очереди говорит, чем продолжить.
 const stopped = computed(() => (props.card.step !== null || props.card.ask ? props.view.resume : null))
 
 async function send(text: string) {
-  const asked = props.card.ask?.title
+  const asked = question.value
   await props.send(props.card.id, text)
-  answered.value = asked
-  gone.value = false
+  answered.value = asked ?? undefined
 }
 </script>
 
@@ -48,14 +41,14 @@ async function send(text: string) {
     </div>
     <h3>{{ card.ask.title }}</h3>
     <p v-if="card.ask.details" class="details">{{ card.ask.details }}</p>
-    <Ask :ask="card.ask" :words="words" :send="send" />
+    <Ask :key="question ?? ''" :ask="card.ask" :words="words" :send="send" />
     <p v-if="view.running" class="foot">{{ words.others }}</p>
   </section>
   <p v-if="sent" class="note" role="status"><Icon name="check" />{{ words.sent }}</p>
   <section v-if="stopped" class="note stopped">
     <p>{{ words.notLed }}</p>
     <Command :command="stopped" :words="words" :copy="() => copy(null)" />
-    <p v-if="sent">{{ words.keptAnswer }}</p>
+    <p v-if="card.sent">{{ words.keptAnswer }}</p>
   </section>
 </template>
 

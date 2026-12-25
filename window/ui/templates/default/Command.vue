@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import type { Words } from '../../words'
+import { refused, type Words } from '../../words'
 import Button from './Button.vue'
 import Icon from './Icon.vue'
 
@@ -19,7 +19,7 @@ async function take() {
     await props.copy()
     copied.value = true
   } catch (e) {
-    trouble.value = String(e)
+    trouble.value = refused(props.words, e)
   }
 }
 </script>

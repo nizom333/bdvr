@@ -1,3 +1,5 @@
+import type { Refusal } from './core'
+
 /** Все тексты страницы. Слова о задачах приходят из программы готовыми. */
 export const ru = {
   locale: 'ru',
@@ -47,6 +49,19 @@ export const ru = {
   feed: 'Лента',
   pause: 'Пауза',
   resume: 'Продолжить',
+  refusals: {
+    no_home: () => 'не найти домашнюю папку',
+    no_board: () => 'у проекта нет очереди',
+    no_queue: () => 'очереди нет',
+    already_stopped: () => 'очередь и так стоит',
+    not_led: (command: string) => `очередь никто не ведёт, продолжить: ${command}`,
+    empty_answer: () => 'пустой ответ не отправляется',
+    foreign_task: (issue: string) => `${issue}: такой задачи нет в очереди проекта`,
+    not_asked: (issue: string) => `${issue} ни о чём не спрашивает: ответ не передан`,
+    already_told: (issue: string) => `${issue}: ответ уже передан`,
+    not_session: (session: string) => `это не сессия: ${session}`,
+    no_clipboard: () => 'не скопировать: буфер обмена не отвечает',
+  },
   minutes: (count: number) => (count < 60 ? `${count}\u00a0мин` : `${Math.floor(count / 60)}\u00a0ч ${count % 60}\u00a0мин`),
 }
 
@@ -100,7 +115,29 @@ export const en: Words = {
   feed: 'Feed',
   pause: 'Pause',
   resume: 'Continue',
+  refusals: {
+    no_home: () => 'the home folder is not found',
+    no_board: () => 'the project has no queue',
+    no_queue: () => 'there is no queue',
+    already_stopped: () => 'the queue is already stopped',
+    not_led: (command) => `nobody is running the queue, continue it with: ${command}`,
+    empty_answer: () => 'an empty answer is not sent',
+    foreign_task: (issue) => `${issue}: no such task in the queue of this project`,
+    not_asked: (issue) => `${issue} asks nothing: the answer was not passed`,
+    already_told: (issue) => `${issue}: the answer is already passed`,
+    not_session: (session) => `not a session: ${session}`,
+    no_clipboard: () => 'not copied: the clipboard does not answer',
+  },
   minutes: (count) => (count < 60 ? `${count}\u00a0min` : `${Math.floor(count / 60)}\u00a0h ${count % 60}\u00a0min`),
+}
+
+/** Отказ программы словами; чужую ошибку показываем как есть. */
+export function refused(words: Words, error: unknown): string {
+  if (typeof error !== 'object' || error === null || !('why' in error)) return String(error)
+  const refusal = error as Refusal
+  if (refusal.why === 'other') return refusal.text
+  const value = 'issue' in refusal ? refusal.issue : 'command' in refusal ? refusal.command : 'session' in refusal ? refusal.session : ''
+  return words.refusals[refusal.why](value)
 }
 
 /** Не русский — английский. */

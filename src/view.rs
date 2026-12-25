@@ -16,7 +16,7 @@ use crate::model::Issue;
 use crate::pace::Span;
 use crate::rate::Level;
 use crate::screen::{self, Shot, headline};
-use crate::spans;
+use crate::spans::{self, Phase};
 use crate::watch::plain;
 use crate::words;
 
@@ -151,6 +151,8 @@ pub struct Card {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ask {
+    /// Когда задачу отложили с этим вопросом; `None` — диалог открыт в самой сессии.
+    pub since: Option<Timestamp>,
     /// Вопрос агента или то, что не так.
     pub title: String,
     pub details: String,
@@ -178,6 +180,7 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
         None => (words.to_owned(), String::new()),
     };
     Ask {
+        since: parked.map(|p| p.since),
         title: text(&title),
         details: text(&details),
         options: screen::options(shot, id).iter().map(|o| line(o)).collect(),
@@ -202,6 +205,20 @@ fn cost(shot: &Shot, id: &str, now: Timestamp) -> (Option<String>, Option<i64>) 
         (to.duration_since(from) - spans::asleep(&shot.sleeps, from, to) - closed).max(SignedDuration::ZERO).as_mins()
     });
     (tokens, minutes)
+}
+
+/// Начало минуты. Всё, что зависит от времени, считается от него: снимок меняется не чаще раза в неё.
+fn minute(now: Timestamp) -> Timestamp {
+    Timestamp::from_second(now.as_second().div_euclid(60) * 60).unwrap_or(now)
+}
+
+/// Задача ждёт человека: его ждут и тогда, когда очередь никто не ведёт.
+fn waits_for_person(shot: &Shot, id: &str) -> bool {
+    match shot.marks(id).last() {
+        Some(mark) => mark.phase == Phase::Human,
+        // Без отметок остаётся причина, по которой задачу отложили.
+        None => shot.queue.as_ref().and_then(|q| q.parked(id)).is_some_and(|p| !p.why.returns()),
+    }
 }
 
 /// Переносы и управляющие знаки чужого текста не должны ломать строку.
@@ -292,19 +309,19 @@ impl Rows<'_> {
 
 impl View {
     pub fn of(shot: &Shot, now: Timestamp) -> Self {
-        // Всё, что зависит от времени, считается от начала минуты: снимок меняется не чаще раза в неё.
-        let now = Timestamp::from_second(now.as_second().div_euclid(60) * 60).unwrap_or(now);
+        let now = minute(now);
         let running = shot.running && shot.queue.is_some();
         let known = Known { now, ..shot.known() };
         let lines = shot.forest.as_ref().map(|forest| list::flat(forest, &known)).unwrap_or_default();
-        // Время очереди, что никто не ведёт, стоит там, где её вели в последний раз.
-        let end = if running { now } else { shot.seen.unwrap_or(now) };
+        // Работа и проверки очереди, что никто не ведёт, стоят там, где её вели в последний раз.
+        let end = |id: &str| if running || waits_for_person(shot, id) { now } else { shot.seen.unwrap_or(now) };
         let since = |id: &str| {
             let queue = shot.queue.as_ref()?;
             let started = queue.job(id).map(|j| j.since).or_else(|| queue.parked(id).map(|p| p.since))?;
             Some(shot.marks.get(id).and_then(|m| m.last()).map_or(started, |m| m.at))
         };
-        let minutes = |from: Timestamp| {
+        let minutes = |id: &str, from: Timestamp| {
+            let end = end(id);
             let passed = end.duration_since(from) - spans::asleep(&shot.sleeps, from, end);
             passed.max(SignedDuration::ZERO).as_mins()
         };
@@ -316,7 +333,7 @@ impl View {
                 mark: l.mark,
                 words: line(&l.words),
                 program: l.mark == Mark::Works && shot.checking(&l.id),
-                minutes: minutes(since(&l.id)?),
+                minutes: minutes(&l.id, since(&l.id)?),
             })
         });
         let going = going.collect();
@@ -349,7 +366,7 @@ impl View {
             paused: shot.queue.as_ref().is_some_and(|q| q.pause.is_some()),
             resume: None,
             card: None,
-            reading: shot.forest.is_none() && shot.troubles.is_empty(),
+            reading: shot.forest.is_none(),
             progress,
             now: going,
             queue,
@@ -377,7 +394,7 @@ impl View {
             let words = if row.words.is_empty() { section.to_owned() } else { row.words.clone() };
             let ask = (row.mark == Mark::Yours).then(|| ask(shot, id, &words));
             let answered = |d: &Demand| matches!(d, Demand::Answer { issue, .. } if issue == id);
-            let (tokens, minutes) = cost(shot, id, now);
+            let (tokens, minutes) = cost(shot, id, minute(now));
             let events = shot.events.iter().rev().filter(|e| e.issue.as_deref() == Some(id)).take(CARD_EVENTS);
             Card {
                 id: row.id.clone(),

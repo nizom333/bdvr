@@ -10,6 +10,7 @@ use std::process::Command;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use act::Refusal;
 use bdvr::board::Board;
 use bdvr::clip;
 use bdvr::view::View;
@@ -57,21 +58,25 @@ fn lasting(paths: Vec<PathBuf>, there: impl Fn(&Path) -> bool) -> Option<PathBuf
     paths.into_iter().rev().find(|p| !TEMPORARY.iter().any(|t| p.starts_with(t)) && there(p))
 }
 
-fn home() -> Result<PathBuf, String> {
-    Ok(std::env::home_dir().ok_or("не найти домашнюю папку")?)
+fn home() -> Result<PathBuf, Refusal> {
+    std::env::home_dir().ok_or(Refusal::NoHome)
+}
+
+fn other(e: impl std::fmt::Display) -> Refusal {
+    Refusal::Other { text: format!("{e:#}") }
 }
 
 /// Файл с проектом, выбранным последним.
-fn memory(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("project"))
+fn memory(app: &AppHandle) -> Result<PathBuf, Refusal> {
+    Ok(app.path().app_config_dir().map_err(other)?.join("project"))
 }
 
 #[tauri::command]
-fn projects(app: AppHandle) -> Result<Vec<Project>, String> {
+fn projects(app: AppHandle) -> Result<Vec<Project>, Refusal> {
     let boards = match std::fs::read_dir(home()?.join(".config/bdvr")) {
         Ok(boards) => boards,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(other(e)),
     };
     let chosen = std::fs::read_to_string(memory(&app)?).map(PathBuf::from).ok();
     let mut all: Vec<Project> = boards
@@ -94,7 +99,7 @@ fn watch(
     watching: State<'_, Watching>,
     path: PathBuf,
     channel: Channel<View>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let alive = Arc::new(());
     *watching.lock() = Watch { alive: Arc::clone(&alive), wake: None };
     let memory = memory(&app)?;
@@ -108,7 +113,7 @@ fn watch(
             eprintln!("снимок не ушёл на страницу: {e}");
         }
     };
-    let wake = feed::follow(&home()?, &path, &alive, visible, send).map_err(|e| format!("{e:#}"))?;
+    let wake = feed::follow(&home()?, &path, &alive, visible, send).map_err(other)?;
     let mut now = watching.lock();
     // Пока начинали, могли выбрать другой проект.
     if Arc::ptr_eq(&now.alive, &alive) {
@@ -124,8 +129,8 @@ fn look(watching: State<'_, Watching>, id: String) {
 }
 
 #[tauri::command]
-fn act(watching: State<'_, Watching>, path: PathBuf, what: act::Act) -> Result<(), String> {
-    act::perform(&home()?, &path, what).map_err(|e| format!("{e:#}"))?;
+fn act(watching: State<'_, Watching>, path: PathBuf, what: act::Act) -> Result<(), Refusal> {
+    act::perform(&home()?, &path, what)?;
     watching.wake(feed::Wake::Reread);
     Ok(())
 }
@@ -135,7 +140,7 @@ struct NoTerminal;
 
 impl Write for NoTerminal {
     fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(std::io::Error::other("не скопировать: pbcopy не отвечает"))
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -144,9 +149,9 @@ impl Write for NoTerminal {
 }
 
 #[tauri::command]
-fn copy(path: PathBuf, session: Option<String>) -> Result<(), String> {
-    let line = act::command(&home()?, &path, session.as_deref()).map_err(|e| format!("{e:#}"))?;
-    clip::copy(Command::new("pbcopy"), &line, &mut NoTerminal).map_err(|e| e.to_string())
+fn copy(path: PathBuf, session: Option<String>) -> Result<(), Refusal> {
+    let line = act::command(&home()?, &path, session.as_deref())?;
+    clip::copy(Command::new("pbcopy"), &line, &mut NoTerminal).map_err(|_| Refusal::NoClipboard)
 }
 
 fn main() {
@@ -163,6 +168,24 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Страница двуязычна: текст отсюда человек с английской системой увидел бы по-русски.
+    #[test]
+    fn the_program_writes_no_texts_for_a_person() {
+        let sources = [include_str!("main.rs"), include_str!("act.rs"), include_str!("feed.rs")];
+        let russian = |line: &str| {
+            let code = line.split("//").next().unwrap_or_default();
+            // Вывод в stderr окно не показывает.
+            !code.contains("eprintln!")
+                && code.split('"').skip(1).step_by(2).any(|s| s.chars().any(|c| ('а'..='я').contains(&c)))
+        };
+        let found: Vec<_> = sources
+            .iter()
+            .flat_map(|s| s.lines().take_while(|line| *line != "#[cfg(test)]"))
+            .filter(|line| russian(line))
+            .collect();
+        assert!(found.is_empty(), "перенесите текст в window/ui/words.ts, а отсюда верните Refusal: {found:#?}");
+    }
 
     #[test]
     fn temporary_and_missing_folders_are_not_projects() {

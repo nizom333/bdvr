@@ -541,3 +541,5 @@
 - [x] Список задач в окне: «Очередь» с шагами и «Задачи» по разделам `bdvr list`, поиск, стрелки, не больше 100 строк в странице (bdvr-window.3, `src/view.rs`, `window/ui/`). Проверено `tests/view.rs`, `window/ui/visible.test.ts`, `templates.test.ts` и снимками страницы в WKWebView на 1280 и 720 точках.
 
 - [x] Карточка задачи и ответ агенту в окне, пауза и продолжение очереди (bdvr-window.4, `src/view.rs`, `window/src/act.rs`, `window/ui/`). Проверено `tests/view.rs`, тестами `act.rs` и `templates.test.ts`, снимками страницы в WKWebView.
+
+- [x] Замечания ревью окна (bdvr-window.6, `src/view.rs`, `window/`): повторный вопрос снова принимает ответ, без ведущего ожидание человека идёт, непрочитанные задачи не выдаются за пустые, отказы окна двуязычны. Проверено `tests/view.rs`, `tests/docs.rs`, тестами окна и `templates.test.ts`.

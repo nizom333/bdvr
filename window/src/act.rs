@@ -2,11 +2,10 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
 use bdvr::board::{Board, Demand};
 use bdvr::engine::Engine;
 use bdvr::{how, tab, watch, words};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Что странице позволено просить: остального очередь от окна не услышит.
 #[derive(Deserialize)]
@@ -17,24 +16,67 @@ pub enum Act {
     Answer { issue: String, text: String },
 }
 
+/// Почему отказано. Слова на обоих языках — в `window/ui/words.ts`.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Refusal {
+    NoHome,
+    NoBoard,
+    NoQueue,
+    AlreadyStopped,
+    NotLed {
+        command: String,
+    },
+    EmptyAnswer,
+    ForeignTask {
+        issue: String,
+    },
+    NotAsked {
+        issue: String,
+    },
+    AlreadyTold {
+        issue: String,
+    },
+    NotSession {
+        session: String,
+    },
+    NoClipboard,
+    /// Что сказала библиотека или система: показывается как есть.
+    Other {
+        text: String,
+    },
+}
+
+impl From<anyhow::Error> for Refusal {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Other { text: format!("{e:#}") }
+    }
+}
+
+type Result<T> = std::result::Result<T, Refusal>;
+
+fn ensure(holds: bool, or: impl FnOnce() -> Refusal) -> Result<()> {
+    if holds { Ok(()) } else { Err(or()) }
+}
+
 fn board(home: &Path, project: &Path) -> Result<Board> {
     let root = home.join(".config/bdvr");
     // `open` завёл бы доску и там, где её не было.
-    ensure!(Board::place(&root, project).join("board.db").is_file(), "у проекта нет очереди");
-    Board::open(&root, project)
+    ensure(Board::place(&root, project).join("board.db").is_file(), || Refusal::NoBoard)?;
+    Ok(Board::open(&root, project)?)
 }
 
 pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     let board = board(home, project)?;
-    let queue = board.queue()?.context("очереди нет")?;
+    let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
     let resume = || words::at_project("bdvr resume", project);
     let demand = match act {
         Act::Pause => {
-            ensure!(board.running(), "очередь и так стоит");
+            ensure(board.running(), || Refusal::AlreadyStopped)?;
             Demand::Pause
         }
         Act::Resume => {
-            ensure!(board.running(), "очередь никто не ведёт, продолжить: {}", resume());
+            ensure(board.running(), || Refusal::NotLed { command: resume() })?;
             // Как клавиша экрана: новые настройки доходят до идущей очереди.
             let (revised, _) = how::reload(&board, home, project, None)?;
             let how = revised.map(|(how, _)| how);
@@ -46,24 +88,25 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         }
         Act::Answer { issue, text } => {
             let text = text.trim().to_owned();
-            ensure!(!text.is_empty(), "пустой ответ не отправляется");
+            ensure(!text.is_empty(), || Refusal::EmptyAnswer)?;
             let queued = queue.job(&issue).is_some() || queue.parked(&issue).is_some() || queue.done.contains(&issue);
-            ensure!(queued, "{issue}: такой задачи нет в очереди проекта");
-            ensure!(Engine::new(queue).takes_answer(&issue), "{issue} ни о чём не спрашивает: ответ не передан");
+            ensure(queued, || Refusal::ForeignTask { issue: issue.clone() })?;
+            ensure(Engine::new(queue).takes_answer(&issue), || Refusal::NotAsked { issue: issue.clone() })?;
             let waits = board.demands()?;
             let told = waits.iter().any(|(_, d)| matches!(d, Demand::Answer { issue: of, .. } if *of == issue));
-            ensure!(!told, "{issue}: ответ уже передан");
+            ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
             Demand::Answer { issue, text }
         }
     };
-    board.demand(&demand)
+    Ok(board.demand(&demand)?)
 }
 
 /// Строка для буфера: сессия — как клавиша `Y` на экране терминала, без неё — продолжить очередь.
 pub fn command(home: &Path, project: &Path, session: Option<&str>) -> Result<String> {
     let Some(session) = session else { return Ok(words::at_project("bdvr resume", project)) };
     // Строку вставят в оболочку.
-    ensure!(session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "это не сессия: {session}");
+    let plain = session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    ensure(plain, || Refusal::NotSession { session: session.to_owned() })?;
     let account = watch::queue_claude(&board(home, project)?, home, project).of(session).account;
     Ok(tab::line(account.as_deref(), project, session))
 }
@@ -101,8 +144,8 @@ mod tests {
         Act::Answer { issue: issue.into(), text: text.into() }
     }
 
-    fn refusal(home: &Path, project: &Path, act: Act) -> String {
-        perform(home, project, act).expect_err("отказ").to_string()
+    fn refusal(home: &Path, project: &Path, act: Act) -> Refusal {
+        perform(home, project, act).expect_err("отказ")
     }
 
     #[test]
@@ -113,7 +156,7 @@ mod tests {
 
         let told = [Demand::Answer { issue: "a".into(), text: "синий".into() }];
         assert_eq!(demands(&board), told);
-        assert!(refusal(&home, &project, answer("a", "зелёный")).contains("уже передан"));
+        assert_eq!(refusal(&home, &project, answer("a", "зелёный")), Refusal::AlreadyTold { issue: "a".into() });
         assert_eq!(demands(&board), told);
     }
 
@@ -121,9 +164,10 @@ mod tests {
     fn empty_and_foreign_answers_are_refused_and_the_board_stays() {
         let (home, project, board) = stand("refused");
 
-        assert!(refusal(&home, &project, answer("a", " \n")).contains("пустой"));
-        assert!(refusal(&home, &project, answer("чужая", "да")).contains("нет в очереди проекта"));
-        assert!(refusal(&home, &home.join("bank"), answer("a", "да")).contains("нет очереди"));
+        assert_eq!(refusal(&home, &project, answer("a", " \n")), Refusal::EmptyAnswer);
+        let foreign = Refusal::ForeignTask { issue: "чужая".into() };
+        assert_eq!(refusal(&home, &project, answer("чужая", "да")), foreign);
+        assert_eq!(refusal(&home, &home.join("bank"), answer("a", "да")), Refusal::NoBoard);
         assert_eq!(demands(&board), []);
         assert!(!Board::place(&home.join(".config/bdvr"), &home.join("bank")).exists());
     }
@@ -131,8 +175,10 @@ mod tests {
     #[test]
     fn pause_and_resume_go_to_a_led_queue_only() {
         let (home, project, board) = stand("pause");
-        assert!(refusal(&home, &project, Act::Pause).contains("стоит"));
-        assert!(refusal(&home, &project, Act::Resume).contains("resume"));
+        assert_eq!(refusal(&home, &project, Act::Pause), Refusal::AlreadyStopped);
+        let command = words::at_project("bdvr resume", &project);
+        let said = serde_json::to_value(refusal(&home, &project, Act::Resume)).expect("json");
+        assert_eq!(said, serde_json::json!({"why": "not_led", "command": command}));
         let _led = Board::hold(board.dir()).expect("замок очереди");
 
         perform(&home, &project, Act::Pause).expect("пауза");

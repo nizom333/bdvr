@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import type { Core, Demand, Project, View } from '../../core'
-import type { Words } from '../../words'
+import { refused, type Words } from '../../words'
 import Card from './Card.vue'
 import Header from './Header.vue'
 import type { Tab } from './Nav.vue'
@@ -25,7 +25,7 @@ async function attempt(what: () => Promise<void>) {
   try {
     await what()
   } catch (e) {
-    trouble.value = String(e)
+    trouble.value = refused(words, e)
   }
 }
 

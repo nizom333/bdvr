@@ -1,6 +1,6 @@
 //! Снимок очереди для окна: что в нём есть и что он повторяет за `bdvr list`.
 
-use bdvr::board::{Board, Delay, Demand, Event, Reason};
+use bdvr::board::{Board, Delay, Demand, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Queue, Why, Words};
 use bdvr::forest::{Forest, Target};
@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 
 fn t(mins: i64) -> Timestamp {
     "2026-12-20T09:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_mins(mins)
+}
+
+fn run(issue: &str, started: Timestamp) -> Run {
+    Run { session: format!("s{issue}"), issue: issue.into(), started, ended: None, total: Total::default() }
 }
 
 fn after(mins: i64, secs: i64) -> Timestamp {
@@ -201,6 +205,8 @@ fn unread_tasks_are_said_in_words_and_the_rest_stays() {
     assert_eq!(view.troubles, ["задачи: bd не отвечает"]);
     assert!(view.sections.is_empty() && view.queue.is_empty());
     assert!(view.running);
+    // Пустота здесь — не «очереди нет» и не «задач нет»: задачи ещё не читались.
+    assert!(view.reading);
     assert_eq!((view.events.len(), view.week.map(|w| w.used)), (20, Some(30)));
 }
 
@@ -214,11 +220,31 @@ fn a_view_changes_with_time_once_a_minute_at_most() {
 }
 
 #[test]
-fn time_stands_for_a_queue_that_nobody_leads() {
-    let left = Shot { running: false, seen: Some(t(19)), ..shot() };
+fn the_card_changes_with_time_once_a_minute_at_most() {
+    let mut shot = shot();
+    shot.runs = vec![run("a", after(0, 30))];
+    let card = |now| View::of(&shot, now).about(&shot, "a", &[], now);
 
-    assert_eq!(View::of(&left, t(30)).now, View::of(&left, t(300)).now);
-    assert_eq!(View::of(&left, t(300)).now.iter().map(|n| n.minutes).collect::<Vec<_>>(), [9, 3]);
+    assert_eq!(card(after(7, 1)), card(after(7, 59)));
+    assert_ne!(card(after(7, 59)), card(after(8, 0)));
+}
+
+#[test]
+fn an_unled_queue_stops_the_work_but_not_the_wait_for_a_person() {
+    let mut left = Shot { running: false, seen: Some(t(19)), ..shot() };
+    left.runs = vec![run("a", t(1)), run("b", t(1))];
+    left.marks.insert("b".into(), vec![Mark { at: t(16), phase: Phase::Human }]);
+    let minutes = |shot: &Shot, now| View::of(shot, now).now.iter().map(|n| n.minutes).collect::<Vec<_>>();
+    let card = |id, now| View::of(&left, now).about(&left, id, &[], now).card.unwrap();
+
+    // a проверяли до 19-й минуты, когда очередь видели в последний раз; b всё ещё ждёт ответа.
+    assert_eq!(minutes(&left, t(30)), [9, 9]);
+    assert_eq!(minutes(&left, t(300)), [9, 279]);
+    assert_eq!((card("b", t(300)).minutes_here, card("b", t(300)).minutes), (Some(279), Some(294)));
+    assert_eq!((card("a", t(300)).minutes_here, card("a", t(300)).minutes), (Some(9), card("a", t(30)).minutes));
+    // Доска без отметок: кого ждут, видно по причине, по которой задача отложена.
+    left.marks.remove("b");
+    assert_eq!(minutes(&left, t(300)), [9, 279]);
 }
 
 #[test]
@@ -306,6 +332,8 @@ fn the_card_of_a_waiting_task_has_its_question_and_only_its_events() {
     assert_eq!((card.number.as_str(), card.title.as_str(), card.step), ("b", "Вторая", Some(0)));
     assert_eq!(card.minutes_here, Some(9));
     let ask = card.ask.unwrap();
+    // По нему страница отличает тот же вопрос, заданный заново.
+    assert_eq!(ask.since, Some(t(16)));
     assert_eq!((ask.title.as_str(), ask.answers, card.sent), ("Синий или зелёный?", true, false));
     assert_eq!(card.events.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["спрашивает"]);
 }

@@ -85,6 +85,16 @@ fn every_chapter_is_named_where_people_and_sessions_look() {
     }
 }
 
+/// У окна мало файлов, и новый легко забыть.
+#[test]
+fn every_file_of_the_window_is_in_the_code_chapter() {
+    let chapter = read("docs/code.md");
+    for path in tracked(&["window/src"]) {
+        let row = format!("| `{path}` |");
+        assert!(chapter.contains(&row), "docs/code.md: добавьте строку таблицы {row} — что знает этот файл");
+    }
+}
+
 #[test]
 fn the_overview_stays_short() {
     let size = read("README.md").len();

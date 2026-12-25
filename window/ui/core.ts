@@ -83,6 +83,8 @@ export interface Card {
 }
 
 export interface Ask {
+  /** Когда задан вопрос: тот же заголовок в другое время — новый вопрос. */
+  since: string | null
   title: string
   details: string
   options: string[]
@@ -92,6 +94,14 @@ export interface Ask {
 
 /** Поручения очереди — `Act` в `src/act.rs`. */
 export type Demand = { do: 'pause' } | { do: 'resume' } | { do: 'answer'; issue: string; text: string }
+
+/** Почему программа отказала — `Refusal` в `src/act.rs`. */
+export type Refusal =
+  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'no_clipboard' }
+  | { why: 'not_led'; command: string }
+  | { why: 'foreign_task' | 'not_asked' | 'already_told'; issue: string }
+  | { why: 'not_session'; session: string }
+  | { why: 'other'; text: string }
 
 export interface Limit {
   used: number

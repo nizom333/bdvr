@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { Ask } from '../../core'
-import type { Words } from '../../words'
+import { refused, type Words } from '../../words'
 import Button from './Button.vue'
 
 const props = defineProps<{ ask: Ask; words: Words; send: (text: string) => Promise<void> }>()
@@ -16,7 +16,7 @@ async function answer(text: string) {
   try {
     await props.send(text.trim())
   } catch (e) {
-    trouble.value = String(e)
+    trouble.value = refused(props.words, e)
     busy.value = false
   }
 }

@@ -8,6 +8,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use serde::Serialize;
 use vt100::{Callbacks, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen};
 
 use crate::keys;
@@ -25,6 +26,49 @@ const WIDER: &[u8] = "\u{fe0f}".as_bytes();
 /// Строк за один щелчок колеса.
 const WHEEL: u8 = 3;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Paint {
+    #[default]
+    Default,
+    /// Номер в палитре из 256 цветов.
+    Index(u8),
+    Rgb(u8, u8, u8),
+}
+
+/// Цвет и начертание. Обычное в JSON не пишется: отрезков в кадре сотни.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Look {
+    #[serde(skip_serializing_if = "is_default")]
+    pub fg: Paint,
+    #[serde(skip_serializing_if = "is_default")]
+    pub bg: Paint,
+    #[serde(skip_serializing_if = "is_default")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub dim: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub underline: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub inverse: bool,
+}
+
+/// Отрезок строки одного вида.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Run {
+    pub text: String,
+    pub look: Look,
+    /// Весь текст — один знак на столько столбцов: широкий или составной. `None` — у каждого `char` свой
+    /// столбец. Иначе место знака пришлось бы угадывать по ширине, а её каждый считает по-своему.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign: Option<u16>,
+}
+
+/// Строка без пустого места в конце.
+pub type Line = Vec<Run>;
+
 pub struct Picture {
     parser: Parser<Answers>,
     glue: Glue,
@@ -32,7 +76,12 @@ pub struct Picture {
 
 impl Picture {
     pub fn new(rows: u16, cols: u16) -> Self {
-        let parser = Parser::new_with_callbacks(at_least(rows), at_least(cols), HISTORY, Answers::default());
+        Self::keeping(rows, cols, HISTORY)
+    }
+
+    /// То же со своей длиной истории.
+    pub fn keeping(rows: u16, cols: u16, history: usize) -> Self {
+        let parser = Parser::new_with_callbacks(at_least(rows), at_least(cols), history, Answers::default());
         Self { parser, glue: Glue::default() }
     }
 
@@ -68,30 +117,80 @@ impl Picture {
         std::mem::take(&mut self.parser.callbacks_mut().0)
     }
 
-    /// Рисует картинку в `area` и отдаёт место курсора, если он виден.
-    pub fn draw(&self, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    /// Что видно сейчас, сверху вниз. Управляющих последовательностей и ссылок команды здесь нет: только знаки.
+    pub fn lines(&self) -> Vec<Line> {
+        (0..self.size().0).map(|row| self.line(row)).collect()
+    }
+
+    fn line(&self, row: u16) -> Line {
         let screen = self.parser.screen();
-        let area = area.intersection(buf.area);
-        let (rows, cols) = self.size();
-        for y in 0..area.height {
-            let mut half = false;
-            for x in 0..area.width {
-                let to = &mut buf[(area.x + x, area.y + y)];
-                to.reset();
-                let Some(cell) = screen.cell(y, x).filter(|_| y < rows && x < cols) else { continue };
-                to.set_style(style(cell));
-                // Широкому знаку на краю места нет: внешний терминал перенёс бы его на строку ниже.
-                if !half && cell.has_contents() && !(cell.is_wide() && x + 1 >= area.width.min(cols)) {
-                    to.set_symbol(&plain(cell.contents()));
-                }
-                half = !half && cell.is_wide();
+        let cols = self.size().1;
+        let mut line = Line::new();
+        let mut col = 0;
+        while col < cols {
+            let Some(cell) = screen.cell(row, col) else { break };
+            let mut text = plain(cell.contents());
+            // Широкому знаку на краю места нет: внешний терминал перенёс бы его на строку ниже.
+            let cut = cell.is_wide() && col + 1 == cols;
+            let width = if cell.is_wide() && !cut { 2 } else { 1 };
+            if text.is_empty() || cut {
+                text = " ".to_owned();
+            }
+            let sign = (width > 1 || text.chars().nth(1).is_some()).then_some(width);
+            let look = look(cell);
+            match line.last_mut() {
+                Some(last) if sign.is_none() && last.sign.is_none() && last.look == look => last.text.push_str(&text),
+                _ => line.push(Run { text, look, sign }),
+            }
+            col += width;
+        }
+        if let Some(last) = line.last_mut().filter(|last| last.look == Look::default()) {
+            last.text.truncate(last.text.trim_end_matches(' ').len());
+            if last.text.is_empty() {
+                line.pop();
             }
         }
+        line
+    }
+
+    /// Строка и столбец курсора, если он виден.
+    pub fn cursor(&self) -> Option<(u16, u16)> {
+        let screen = self.parser.screen();
         let (row, col) = screen.cursor_position();
         // После знака в последнем столбце курсор ждёт за краем.
-        let col = col.min(cols - 1);
-        let seen = !screen.hide_cursor() && screen.scrollback() == 0 && row < area.height && col < area.width;
-        seen.then(|| Position::new(area.x + col, area.y + row))
+        (!screen.hide_cursor() && screen.scrollback() == 0).then(|| (row, col.min(self.size().1 - 1)))
+    }
+
+    /// Рисует картинку в `area` и отдаёт место курсора, если он виден.
+    pub fn draw(&self, area: Rect, buf: &mut Buffer) -> Option<Position> {
+        let area = area.intersection(buf.area);
+        for y in 0..area.height {
+            for x in 0..area.width {
+                buf[(area.x + x, area.y + y)].reset();
+            }
+            if y >= self.size().0 {
+                continue;
+            }
+            let mut x = 0;
+            for run in self.line(y) {
+                let style = style(run.look);
+                let mut put = |symbol: &str, width: u16| {
+                    for part in x..(x + width).min(area.width) {
+                        buf[(area.x + part, area.y + y)].set_style(style);
+                    }
+                    if x + width <= area.width {
+                        buf[(area.x + x, area.y + y)].set_symbol(symbol);
+                    }
+                    x += width;
+                };
+                match run.sign {
+                    Some(width) => put(&run.text, width),
+                    None => run.text.chars().for_each(|c| put(c.encode_utf8(&mut [0; 4]), 1)),
+                }
+            }
+        }
+        let (row, col) = self.cursor()?;
+        (row < area.height && col < area.width).then(|| Position::new(area.x + col, area.y + row))
     }
 
     /// Листает историю: `lines` больше нуля — к старому.
@@ -158,23 +257,44 @@ fn at_least(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n).map_or(LEAST, |n| n.max(LEAST))
 }
 
-fn style(cell: &vt100::Cell) -> Style {
-    let marks = [
-        (cell.bold(), Modifier::BOLD),
-        (cell.dim(), Modifier::DIM),
-        (cell.italic(), Modifier::ITALIC),
-        (cell.underline(), Modifier::UNDERLINED),
-        (cell.inverse(), Modifier::REVERSED),
-    ];
-    let marks = marks.into_iter().filter(|(on, _)| *on).map(|(_, mark)| mark).collect();
-    Style::new().fg(color(cell.fgcolor())).bg(color(cell.bgcolor())).add_modifier(marks)
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
-fn color(c: vt100::Color) -> Color {
-    match c {
-        vt100::Color::Default => Color::Reset,
-        vt100::Color::Idx(i) => Color::Indexed(i),
-        vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+fn look(cell: &vt100::Cell) -> Look {
+    let paint = |c| match c {
+        vt100::Color::Default => Paint::Default,
+        vt100::Color::Idx(i) => Paint::Index(i),
+        vt100::Color::Rgb(r, g, b) => Paint::Rgb(r, g, b),
+    };
+    Look {
+        fg: paint(cell.fgcolor()),
+        bg: paint(cell.bgcolor()),
+        bold: cell.bold(),
+        dim: cell.dim(),
+        italic: cell.italic(),
+        underline: cell.underline(),
+        inverse: cell.inverse(),
+    }
+}
+
+fn style(look: Look) -> Style {
+    let marks = [
+        (look.bold, Modifier::BOLD),
+        (look.dim, Modifier::DIM),
+        (look.italic, Modifier::ITALIC),
+        (look.underline, Modifier::UNDERLINED),
+        (look.inverse, Modifier::REVERSED),
+    ];
+    let marks = marks.into_iter().filter(|(on, _)| *on).map(|(_, mark)| mark).collect();
+    Style::new().fg(color(look.fg)).bg(color(look.bg)).add_modifier(marks)
+}
+
+fn color(paint: Paint) -> Color {
+    match paint {
+        Paint::Default => Color::Reset,
+        Paint::Index(i) => Color::Indexed(i),
+        Paint::Rgb(r, g, b) => Color::Rgb(r, g, b),
     }
 }
 

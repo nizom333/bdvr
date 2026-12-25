@@ -3,6 +3,7 @@
 
 mod act;
 mod feed;
+mod session;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,8 @@ use bdvr::clip;
 use bdvr::view::View;
 use serde::Serialize;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent};
 
 /// Сюда система складывает временное: учебные и тестовые проекты.
 const TEMPORARY: [&str; 4] = ["/private/var/folders", "/var/folders", "/private/tmp", "/tmp"];
@@ -91,6 +93,10 @@ fn projects(app: AppHandle) -> Result<Vec<Project>, Refusal> {
     Ok(all)
 }
 
+fn on_screen(window: &WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
+}
+
 /// Начинает слать странице снимки проекта `path` и запоминает выбор.
 #[tauri::command]
 fn watch(
@@ -107,7 +113,7 @@ fn watch(
     if let Err(e) = kept.and_then(|()| std::fs::write(&memory, path.display().to_string())) {
         eprintln!("выбор проекта не запомнен: {e}");
     }
-    let visible = move || window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+    let visible = move || on_screen(&window);
     let send = move |view| {
         if let Err(e) = channel.send(view) {
             eprintln!("снимок не ушёл на страницу: {e}");
@@ -154,14 +160,80 @@ fn copy(path: PathBuf, session: Option<String>) -> Result<(), Refusal> {
     clip::copy(Command::new("pbcopy"), &line, &mut NoTerminal).map_err(|_| Refusal::NoClipboard)
 }
 
+/// Открывает сессию терминалом внутри окна и отдаёт его номер. Как и остальные команды терминала — не в главном
+/// потоке: запуск и закрытие `claude` остановили бы окно.
+#[tauri::command(async)]
+fn terminal_open(
+    window: WebviewWindow,
+    terminals: State<'_, session::Terminals>,
+    path: PathBuf,
+    session: String,
+    rows: u16,
+    cols: u16,
+    channel: Channel<session::Frame>,
+) -> Result<u32, Refusal> {
+    let home = home()?;
+    let command = session::command(&home, &path, &session)?;
+    let led = move || session::led(&home, &path, &session);
+    let label = window.label().to_owned();
+    let send = move |frame| channel.send(frame).is_ok();
+    terminals.open(&label, &command, (rows, cols), led, move || on_screen(&window), send)
+}
+
+#[tauri::command(async)]
+fn terminal_input(terminals: State<'_, session::Terminals>, id: u32, input: session::Input) -> Result<(), Refusal> {
+    terminals.input(id, input)
+}
+
+/// Страница нарисовала последний кадр: можно слать следующий.
+#[tauri::command(async)]
+fn terminal_drawn(terminals: State<'_, session::Terminals>, id: u32) {
+    terminals.drawn(id);
+}
+
+#[tauri::command(async)]
+fn terminal_close(terminals: State<'_, session::Terminals>, id: u32) {
+    terminals.close(id);
+}
+
 fn main() {
-    let run = tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(Watching::default())
-        .invoke_handler(tauri::generate_handler![projects, watch, look, act, copy])
-        .run(tauri::generate_context!());
-    if let Err(e) = run {
-        eprintln!("окно не открылось: {e}");
-        std::process::exit(1);
+        .manage(session::Terminals::default())
+        .invoke_handler(tauri::generate_handler![
+            projects,
+            watch,
+            look,
+            act,
+            copy,
+            terminal_open,
+            terminal_input,
+            terminal_drawn,
+            terminal_close
+        ])
+        // Перезагруженная страница о своих терминалах уже не знает.
+        .on_page_load(|webview, page| {
+            if page.event() == PageLoadEvent::Started {
+                webview.state::<session::Terminals>().close_of(webview.label());
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                window.state::<session::Terminals>().close_of(window.label());
+            }
+        })
+        .build(tauri::generate_context!());
+    match app {
+        Ok(app) => app.run(|app, event| {
+            // По ⌘Q окна закрываются без своего события.
+            if matches!(event, RunEvent::Exit) {
+                app.state::<session::Terminals>().close_all();
+            }
+        }),
+        Err(e) => {
+            eprintln!("окно не открылось: {e}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -172,7 +244,8 @@ mod tests {
     /// Страница двуязычна: текст отсюда человек с английской системой увидел бы по-русски.
     #[test]
     fn the_program_writes_no_texts_for_a_person() {
-        let sources = [include_str!("main.rs"), include_str!("act.rs"), include_str!("feed.rs")];
+        let sources =
+            [include_str!("main.rs"), include_str!("act.rs"), include_str!("feed.rs"), include_str!("session.rs")];
         let russian = |line: &str| {
             let code = line.split("//").next().unwrap_or_default();
             // Вывод в stderr окно не показывает.

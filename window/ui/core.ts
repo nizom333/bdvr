@@ -254,12 +254,49 @@ export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'project_calls' | 'no_review' }
   | { why: 'not_led'; command: string }
   | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started'; issue: string }
-  | { why: 'not_session'; session: string }
+  | { why: 'not_session' | 'foreign_session'; session: string }
   | { why: 'other'; text: string }
 
 export interface Limit {
   used: number
   resets: string
+}
+
+export type Paint = 'default' | { index: number } | { rgb: [number, number, number] }
+
+/** Отрезок строки терминала: чего в `look` нет, то обычное. */
+export interface Run {
+  /** Чужой текст: только текстом, не разметкой. */
+  text: string
+  look: { fg?: Paint; bg?: Paint; bold?: true; dim?: true; italic?: true; underline?: true; inverse?: true }
+  /** Весь текст — один знак на столько столбцов; иначе у каждого знака свой столбец. */
+  sign?: number
+}
+
+/** Что изменилось на терминале — `Frame` в `src/session.rs`. */
+export interface Frame {
+  rows: number
+  cols: number
+  /** Изменившиеся строки с номерами от нуля; сменился размер — прежние строки не в счёт. */
+  lines: [number, Run[]][]
+  /** Строка и столбец. */
+  cursor: [number, number] | null
+  /** Программа закончилась, кадров больше не будет. */
+  ended: { code: number; last: string | null } | null
+}
+
+/** Ввод терминала — `Input` в `src/session.rs`. */
+export type Input =
+  | { do: 'key'; key: string; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean }
+  | { do: 'paste'; text: string }
+  /** Щелчки колеса, до 127: больше нуля — к старому. */
+  | { do: 'wheel'; steps: number; row: number; col: number }
+  | { do: 'resize'; rows: number; cols: number }
+
+/** Открытый терминал сессии; закрытый агента не останавливает. */
+export interface Terminal {
+  input(what: Input): Promise<void>
+  close(): Promise<void>
 }
 
 export interface Core {
@@ -274,6 +311,8 @@ export interface Core {
   act(path: string, what: Demand): Promise<void>
   /** В буфер: команда сессии, а без неё — продолжить очередь. */
   copy(path: string, session: string | null): Promise<void>
+  /** Кадры идут, пока окно видно и страница успевает их рисовать. */
+  terminal(path: string, session: string, size: { rows: number; cols: number }, on: (frame: Frame) => void): Promise<Terminal>
 }
 
 let latest: Channel<View> | undefined
@@ -294,4 +333,32 @@ export const core: Core = {
   look: (id) => invoke('look', { id }),
   act: (path, what) => invoke('act', { path, what }),
   copy: (path, session) => invoke('copy', { path, session }),
+  terminal: async (path, session, size, on) => {
+    const channel = new Channel<Frame>()
+    let closed = false
+    const opened = new Promise<number>((resolve, reject) => {
+      channel.onmessage = (frame) => {
+        if (closed) return
+        on(frame)
+        // Следующий кадр — после нарисованного: спящая страница новых не просит.
+        requestAnimationFrame(() => void opened.then((id) => invoke('terminal_drawn', { id })))
+      }
+      invoke<number>('terminal_open', { path, session, ...size, channel }).then(resolve, reject)
+    })
+    const id = await opened
+    // По одному: программа разбирает вызовы не по порядку, и буквы поменялись бы местами.
+    let last: Promise<unknown> = Promise.resolve()
+    const next = (run: () => Promise<void>) => {
+      const done = last.then(run)
+      last = done.catch(() => {})
+      return done
+    }
+    return {
+      input: (input) => next(() => invoke('terminal_input', { id, input })),
+      close: () => {
+        closed = true
+        return next(() => invoke('terminal_close', { id }))
+      },
+    }
+  },
 }

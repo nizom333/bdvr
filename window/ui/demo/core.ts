@@ -18,5 +18,6 @@ export function demo(name: string): Core {
     look: async (id) => send({ ...screen.view, card: screen.cards[id] ?? null }),
     act: async () => {},
     copy: async () => {},
+    terminal: async () => ({ input: async () => {}, close: async () => {} }),
   }
 }

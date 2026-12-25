@@ -104,6 +104,10 @@ pub enum Refusal {
     NotSession {
         session: String,
     },
+    /// Очередь этого проекта её не ведёт: писать туда из окна нельзя.
+    ForeignSession {
+        session: String,
+    },
     NoClipboard,
     /// Проект велит ждать человека (`queue.accept_changes`).
     ProjectCalls,
@@ -121,7 +125,7 @@ impl From<anyhow::Error> for Refusal {
     }
 }
 
-type Result<T> = std::result::Result<T, Refusal>;
+pub type Result<T> = std::result::Result<T, Refusal>;
 
 fn ensure(holds: bool, or: impl FnOnce() -> Refusal) -> Result<()> {
     if holds { Ok(()) } else { Err(or()) }
@@ -131,7 +135,7 @@ fn other(text: String) -> Refusal {
     Refusal::Other { text }
 }
 
-fn board(home: &Path, project: &Path) -> Result<Board> {
+pub fn board(home: &Path, project: &Path) -> Result<Board> {
     let root = home.join(".config/bdvr");
     // `open` завёл бы доску и там, где её не было.
     ensure(Board::place(&root, project).join("board.db").is_file(), || Refusal::NoBoard)?;
@@ -340,6 +344,18 @@ mod tests {
         perform(home, project, act).expect_err("отказ")
     }
 
+    /// Очередь идёт. Отпущенный замок ещё миг держит программа, которую в это время запускает соседний тест.
+    fn lead(board: &Board) -> std::fs::File {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(led) = Board::hold(board.dir()) {
+                return led;
+            }
+            assert!(std::time::Instant::now() < until, "замок очереди");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn an_answer_lies_on_the_board_once_even_with_nobody_leading() {
         let (home, project, board) = stand("answer");
@@ -371,7 +387,7 @@ mod tests {
         let command = words::at_project("bdvr resume", &project);
         let said = serde_json::to_value(refusal(&home, &project, Act::Resume)).expect("json");
         assert_eq!(said, serde_json::json!({"why": "not_led", "command": command}));
-        let _led = Board::hold(board.dir()).expect("замок очереди");
+        let _led = lead(&board);
 
         perform(&home, &project, Act::Pause).expect("пауза");
         perform(&home, &project, Act::Resume).expect("дальше");
@@ -429,7 +445,7 @@ mod tests {
         assert_eq!(board.queue().expect("очередь").expect("есть").order, ["b", "a"]);
         assert_eq!(demands(&board), []);
 
-        let _led = Board::hold(board.dir()).expect("замок очереди");
+        let _led = lead(&board);
         perform(&home, &project, order(&["a", "b"])).expect("очередь идёт");
         assert_eq!(demands(&board), [Demand::Order { issues: vec!["a".into(), "b".into()] }]);
     }
@@ -525,7 +541,7 @@ mod tests {
         assert_eq!(called(), Some(true));
         assert_eq!(demands(&board), []);
 
-        let _led = Board::hold(board.dir()).expect("замок очереди");
+        let _led = lead(&board);
         perform(&home, &project, Act::Call { accept: false }).expect("выбор на ходу");
         assert_eq!(called(), Some(false));
         assert_eq!(demands(&board), [Demand::Call { accept: false }]);

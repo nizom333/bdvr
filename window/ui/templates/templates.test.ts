@@ -35,6 +35,7 @@ const core: Core = {
   look: async () => {},
   act: async () => {},
   copy: async () => {},
+  terminal: async () => ({ input: async () => {}, close: async () => {} }),
 }
 
 const open = async (template: (typeof templates)[keyof typeof templates], program: Core) => {

@@ -1,0 +1,37 @@
+/* Цвет кубика по тому, что с задачей и чья это коробка. */
+.far {
+  --c: color-mix(in oklab, var(--text) 40%, var(--page));
+  --ct: #14161c;
+}
+
+/* Коробка у покупателей белая и в тёмной теме: стоит на тёмном этаже. */
+.live {
+  --c: #fff;
+  --ct: #14161c;
+}
+
+.agent {
+  --c: var(--agent);
+  --ct: var(--agent-on);
+}
+
+.program {
+  --c: var(--program);
+  --ct: var(--program-on);
+}
+
+.you {
+  --c: var(--you);
+  --ct: var(--you-on);
+}
+
+.mine { --c: color-mix(in oklab, var(--you) 34%, var(--page)); }
+
+.hold {
+  --c: color-mix(in oklab, var(--agent) 36%, var(--page));
+}
+
+.done {
+  --c: color-mix(in oklab, var(--text) 74%, var(--page));
+  --ct: var(--page);
+}

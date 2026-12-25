@@ -125,17 +125,6 @@ i {
   height: 20px;
 }
 
-.far {
-  --c: color-mix(in oklab, var(--text) 40%, var(--page));
-  --ct: #14161c;
-}
-
-/* Коробка у покупателей белая и в тёмной теме: стоит на тёмном этаже. */
-.live {
-  --c: #fff;
-  --ct: #14161c;
-}
-
 .side {
   background: color-mix(in oklab, var(--c), #000 24%);
 }
@@ -147,30 +136,6 @@ i {
   box-shadow: inset 0 0 0 3px var(--ct);
   }
 }
-
-.agent {
-  --c: var(--agent);
-  --ct: var(--agent-on);
-}
-
-.program {
-  --c: var(--program);
-  --ct: var(--program-on);
-}
-
-.you {
-  --c: var(--you);
-  --ct: var(--you-on);
-}
-
-.mine { --c: color-mix(in oklab, var(--you) 34%, var(--page)); }
-
-.hold {
-  --c: color-mix(in oklab, var(--agent) 36%, var(--page));
-}
-
-.done {
-  --c: color-mix(in oklab, var(--text) 74%, var(--page));
-  --ct: var(--page);
-}
 </style>
+
+<style scoped src="./tones.css"></style>

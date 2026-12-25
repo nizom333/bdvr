@@ -47,6 +47,9 @@ export const ru = {
   tokens: 'Токены',
   time: 'Время',
   feed: 'Лента',
+  minimize: 'Свернуть',
+  maximize: 'Развернуть',
+  close: 'Закрыть',
   pause: 'Пауза',
   resume: 'Продолжить',
   refusals: {
@@ -113,6 +116,9 @@ export const en: Words = {
   tokens: 'Tokens',
   time: 'Time',
   feed: 'Feed',
+  minimize: 'Minimize',
+  maximize: 'Maximize',
+  close: 'Close',
   pause: 'Pause',
   resume: 'Continue',
   refusals: {

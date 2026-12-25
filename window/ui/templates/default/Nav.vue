@@ -14,7 +14,7 @@ defineEmits<{ show: [tab: Tab] }>()
 const items = computed(() => {
   const open = view.sections.reduce((sum, s) => sum + s.rows.length, 0)
   return [
-    { tab: 'queue', icon: 'route', label: words.queue, count: 0 },
+    { tab: 'queue', icon: 'queue', label: words.queue, count: 0 },
     { tab: 'tasks', icon: 'list', label: words.tasks, count: open },
   ] as const
 })
@@ -52,11 +52,11 @@ button {
 }
 
 button:hover {
-  background: var(--hover);
+  background: var(--wash);
 }
 
 button[aria-current='true'] {
-  background: var(--panel-strong);
+  background: var(--select);
 }
 
 .label {

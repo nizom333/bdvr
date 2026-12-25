@@ -5,7 +5,15 @@
   --page: light-dark(#ffffff, #15181e);
   --panel: light-dark(#f2f3f6, #1d2128);
   --panel-strong: light-dark(#e7e9ee, #2a2f39);
-  --hover: light-dark(rgb(20 22 28 / 0.075), rgb(242 243 246 / 0.09));
+  /* Едва заметная подложка и наведение; выбранное; пустая часть полосы. */
+  --wash: light-dark(rgb(20 22 28 / 0.045), rgb(242 243 246 / 0.045));
+  --select: light-dark(rgb(20 22 28 / 0.13), rgb(242 243 246 / 0.16));
+  --track: light-dark(rgb(20 22 28 / 0.13), rgb(242 243 246 / 0.13));
+  /* Выбранное в ряду вариантов, метки и плитки: приподнято над подложкой. */
+  --raised: light-dark(#ffffff, #3a414e);
+  /* Тёмного меню в макете нет: берётся сильный цвет панели. */
+  --menu: light-dark(#fbfbfd, #2a2f39);
+  --line: light-dark(#e2e4e9, #3a414e);
 
   --text: light-dark(#14161c, #f2f3f6);
   --text-dim: light-dark(#585f6c, #a7aebc);

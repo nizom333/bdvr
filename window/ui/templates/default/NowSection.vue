@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { View } from '../../core'
 import type { Words } from '../../words'
-import Bar, { type Part } from './Bar.vue'
+import Bar, { type Part } from './parts/Bar.vue'
 import TaskItem from './TaskItem.vue'
 
 /** Пока задач не больше, у каждой своя доля полоски; дальше доли слились бы в рябь. */

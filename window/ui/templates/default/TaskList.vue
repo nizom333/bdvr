@@ -56,9 +56,8 @@ function move(step: 1 | -1) {
 
 function key(e: KeyboardEvent) {
   if (e.key === 'Escape') query.value = ''
-  // В выборе проекта стрелки выбирают проект.
   // В своих словах ответа стрелки двигают курсор.
-  if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.altKey || e.ctrlKey) return
+  if (e.target instanceof HTMLTextAreaElement || e.metaKey || e.altKey || e.ctrlKey) return
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
   e.preventDefault()
   move(e.key === 'ArrowDown' ? 1 : -1)

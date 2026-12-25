@@ -27,7 +27,7 @@ section {
   margin: 8px;
   padding: 8px 12px;
   border-radius: var(--radius);
-  background: var(--hover);
+  background: var(--wash);
 }
 
 h2 {

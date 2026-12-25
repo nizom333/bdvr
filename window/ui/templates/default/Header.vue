@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { Demand, View } from '../../core'
 import type { Words } from '../../words'
-import Button from './Button.vue'
+import Button from './parts/Button.vue'
 import type { Tab } from './Nav.vue'
 
 const { view, words, tab } = defineProps<{ view: View; words: Words; tab: Tab }>()
@@ -23,7 +23,7 @@ const state = computed(() => {
 </script>
 
 <template>
-  <header>
+  <header data-tauri-drag-region="deep">
     <div class="named">
       <h1>{{ title }}</h1>
       <p>{{ state }}</p>

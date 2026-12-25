@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Limit } from '../../core'
-import Bar from './Bar.vue'
+import Bar from './parts/Bar.vue'
 
 defineProps<{ label: string; limit: Limit }>()
 </script>

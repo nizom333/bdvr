@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import type { Ask } from '../../core'
 import { refused, type Words } from '../../words'
-import Button from './Button.vue'
+import Button from './parts/Button.vue'
 
 const props = defineProps<{ ask: Ask; words: Words; send: (text: string) => Promise<void> }>()
 const own = ref('')
@@ -40,7 +40,7 @@ function enter(e: KeyboardEvent) {
   </ul>
   <form v-if="ask.answers" @submit.prevent="answer(own)">
     <textarea v-model="own" rows="2" :placeholder="words.ownWords" :aria-label="words.ownWords" @keydown.enter="enter"></textarea>
-    <Button strong type="submit" :disabled="busy || !own.trim()" @click.prevent="answer(own)">{{ words.send }}</Button>
+    <Button kind="black" type="submit" :disabled="busy || !own.trim()" @click.prevent="answer(own)">{{ words.send }}</Button>
   </form>
   <p v-if="trouble" role="alert">{{ trouble }}</p>
 </template>

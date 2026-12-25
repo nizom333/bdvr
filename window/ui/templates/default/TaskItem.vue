@@ -2,8 +2,8 @@
 import { computed } from 'vue'
 import { minutes, type Now } from '../../core'
 import type { Words } from '../../words'
-import Icon from './Icon.vue'
 import { now } from './now'
+import Tile from './parts/Tile.vue'
 import { sign } from './sign'
 
 const { task, words } = defineProps<{ task: Now; words: Words }>()
@@ -13,7 +13,7 @@ const look = computed(() => sign(task))
 
 <template>
   <li :class="look.tone" :title="`${task.id} ${task.title}`">
-    <span class="chip"><Icon :name="look.icon" /></span>
+    <Tile :tone="look.tone" :name="look.icon" />
     <div>
       <p class="title">{{ task.title }}</p>
       <p class="said">{{ task.words }}, {{ words.minutes(minutes(task.time, now)) }}</p>
@@ -28,30 +28,6 @@ li {
   gap: 8px;
   min-height: 44px;
   padding: 4px 8px;
-}
-
-.chip {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius);
-}
-
-.you .chip {
-  background: var(--you);
-  color: var(--you-on);
-}
-
-.agent .chip {
-  background: var(--agent);
-  color: var(--agent-on);
-}
-
-.program .chip {
-  background: var(--program);
-  color: var(--program-on);
 }
 
 div {

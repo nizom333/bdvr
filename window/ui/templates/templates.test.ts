@@ -15,7 +15,7 @@ const view: View = {
   card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
-  now: [{ id: 'a', title: evil, mark: 'yours', words: evil, program: false, time: { secs: 840, since: null } }],
+  now: [{ id: 'a', title: evil, mark: 'yours', words: evil, program: false, time: { secs: 840, since: null }, session: null }],
   queue: [],
   sections: [],
   five_hours: { used: 42, resets: '2026-12-25T11:40:00Z' },
@@ -25,6 +25,7 @@ const view: View = {
   asked: [],
   forecast: null,
   next: [],
+  chain: false,
 }
 const core: Core = {
   system: 'mac',

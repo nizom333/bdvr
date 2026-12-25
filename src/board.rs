@@ -39,6 +39,8 @@ const TABLES: &str = "
     CREATE TABLE demand (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;";
 
 const QUEUE: &str = "queue";
+/// Выключатель «сама»: кончив, очередь берёт следующий эпик или группу. `clear` его не трогает.
+const CHAIN: &str = "chain";
 const DELAYS: &str = "delays";
 const STOOD: &str = "stood";
 const SEEN: &str = "seen";
@@ -719,16 +721,20 @@ impl Board {
     }
 
     /// Забывает очередь и невыполненные поручения; история, нестабильные проверки и подъёмы
-    /// остаются.
-    pub fn clear(&self) -> Result<()> {
+    /// остаются. `true` — среди стёртых поручений были пауза или остановка: тогда «сама» следующее не берёт.
+    pub fn clear(&self) -> Result<bool> {
         // Из записанной очереди, а не из памяти: так подъём не теряет и `stop` стоящей очереди.
         if let Some(queue) = self.queue()? {
             self.put(RAISED, &queue.raised)?;
         }
         let gone = [QUEUE, DELAYS, STOOD, SEEN, spans::PAUSES];
         self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4, ?5)", gone)?;
-        self.db.execute("DELETE FROM demand", [])?;
-        self.forget_proofs()
+        // Одним запросом: просьба, пришедшая между чтением и удалением, пропала бы молча.
+        let mut gone = self.db.prepare("DELETE FROM demand RETURNING body")?;
+        let gone = gone.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        self.forget_proofs()?;
+        let halts = |body: &String| matches!(serde_json::from_str(body), Ok(Demand::Pause | Demand::Stop));
+        Ok(gone.iter().any(halts))
     }
 
     /// Запись `key`: одно последнее значение.
@@ -888,6 +894,14 @@ impl Board {
     /// Сколько стоили сессии, начатые с `since`, вместе с оценкой и ревью.
     pub fn spent(&self, since: Timestamp) -> Result<u64> {
         Ok(self.runs(since)?.iter().map(|r| r.total.spend.micros + r.total.spend.guessed).sum())
+    }
+
+    pub fn chain(&self) -> Result<bool> {
+        Ok(self.note(CHAIN)?.unwrap_or(false))
+    }
+
+    pub fn set_chain(&self, on: bool) -> Result<()> {
+        self.put(CHAIN, &on)
     }
 
     pub fn demand(&self, what: &Demand) -> Result<()> {

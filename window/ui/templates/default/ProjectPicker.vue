@@ -78,14 +78,13 @@ const names = computed(() => {
   color: var(--text-dim);
 }
 
-@media (max-width: 900px) {
-  .picker :deep(button) {
-    padding: 0;
-  }
+.compact .picker :deep(button) {
+  justify-content: center;
+  padding: 0;
+}
 
-  .name,
-  .more {
-    display: none;
-  }
+.compact .name,
+.compact .more {
+  display: none;
 }
 </style>

@@ -16,7 +16,7 @@ const row = (id: string, more: Partial<Row> = {}): Row => ({
 })
 
 const view = (more: Partial<View> = {}): View => ({
-  project: 'p', running: true, paused: false, resume: null, accept: false,
+  project: 'p', running: true, paused: false, resume: null, accept: false, chain: false,
   road: { epic: true, base: 'develop', live: null, stops: [], branch: null },
   card: null, reading: false, progress: { title: null, parts: [0, 0, 0, 1, 2] }, now: [],
   queue: [row('1', { mark: 'works', words: 'пишет код', step: 0 }), row('2'), row('3', { mark: 'yours', step: 0 })],

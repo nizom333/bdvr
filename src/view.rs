@@ -69,6 +69,8 @@ pub struct View {
     pub forecast: Option<Forecast>,
     /// Эпики и группы после идущей очереди.
     pub next: Vec<Next>,
+    /// Кончив, очередь сама возьмёт первый из них.
+    pub chain: bool,
     /// Что не прочиталось и почему.
     pub troubles: Vec<String>,
 }
@@ -91,6 +93,8 @@ pub struct Now {
     pub program: bool,
     /// Сколько задача в нынешнем шаге.
     pub time: Clock,
+    /// Живая сессия задачи, как у [`Card::session`].
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -493,6 +497,7 @@ impl View {
                 words: line(&l.words),
                 program: l.mark == Mark::Works && shot.checking(&l.id),
                 time: time(&l.id, since(&l.id)?),
+                session: shot.known().agent(&l.id).map(|a| line(&a.id)),
             })
         });
         let going = going.collect();
@@ -520,6 +525,8 @@ impl View {
             Progress { title, parts: shot.progress() }
         });
         let places = past::places(shot);
+        let forecast = past::forecast(shot, &places, now);
+        let next = shot.forest.as_ref().map(|forest| past::next(shot, forest, forecast.as_ref())).unwrap_or_default();
         Self {
             project: line(&shot.project),
             running,
@@ -536,10 +543,11 @@ impl View {
             five_hours: limit(Span::Session),
             week: limit(Span::Week),
             events: events.collect(),
-            forecast: past::forecast(shot, &places, now),
+            forecast,
             places,
             asked: past::asked(shot),
-            next: shot.forest.as_ref().map(|forest| past::next(shot, forest)).unwrap_or_default(),
+            next,
+            chain: shot.chain,
             troubles: shot.troubles.values().map(|why| line(why)).collect(),
         }
     }

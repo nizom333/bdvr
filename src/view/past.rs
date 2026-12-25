@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::engine::{Pause, Queue};
 use crate::flow::Land;
-use crate::forecast::{self, Forecast, Given, Spent};
+use crate::forecast::{self, Forecast, Given, Moment, Spent};
 use crate::forest::{Forest, Target};
 use crate::how::How;
 use crate::rules;
@@ -380,34 +380,24 @@ pub struct Next {
     /// ID эпика или имя группы.
     pub id: String,
     pub title: String,
-    /// Сколько в нём незакрытых задач.
+    /// Сколько в нём задач, что ещё взять.
     pub left: usize,
+    /// Когда до него дойдёт очередь, если брать их подряд; `None` — срока не назвать.
+    pub start: Option<Moment>,
 }
 
-/// Эпики по приоритету, за ними группы по именам. Очередь по всему проекту берёт всё сама.
-pub(super) fn next(shot: &Shot, forest: &Forest) -> Vec<Next> {
-    let taken = shot.queue.as_ref().map(|q| &q.target);
-    if taken == Some(&Target::Project) {
-        return Vec::new();
-    }
-    let left = |target: &Target| forest.set(target).map_or(0, |set| set.0.iter().filter(|r| !r.closed).count());
-    let mut epics: Vec<_> = forest
-        .roots_and_epics()
+pub(super) fn next(shot: &Shot, forest: &Forest, ahead: Option<&Forecast>) -> Vec<Next> {
+    let queue = shot.queue.as_ref();
+    let how = shot.how.as_ref().unwrap_or(&shot.settled);
+    let mut start = ahead.and_then(|f| f.end);
+    forest
+        .upcoming(queue.map(|q| &q.target))
         .into_iter()
-        .filter_map(|id| forest.get(id))
-        .filter(|is| is.issue_type == "epic" && !is.closed() && !forest.in_epic(&is.id))
-        .collect();
-    epics.sort_by_key(|is| (is.priority, is.id.as_str()));
-    let epics = epics.into_iter().map(|is| (Target::Epic(is.id.clone()), is.title.as_str()));
-    let groups = forest.groups();
-    let groups = groups.iter().filter(|g| !g.0.is_empty()).map(|g| (Target::Group(g.0.to_owned()), g.0));
-    epics
-        .chain(groups)
-        .filter(|(target, _)| Some(target) != taken)
-        .filter_map(|(target, title)| {
-            let left = left(&target);
+        .map(|(target, title, left)| {
             let epic = matches!(target, Target::Epic(_));
-            (left > 0).then(|| Next { epic, id: target.name().to_owned(), title: title.to_owned(), left })
+            let at = start;
+            start = start.map(|at| at.plus(forecast::lasts(&shot.usual, forest, &target, how)));
+            Next { epic, id: target.name().to_owned(), title: title.to_owned(), left, start: at }
         })
         .collect()
 }

@@ -58,6 +58,7 @@ const act = (what: Demand) => attempt(() => core.act(path.value, what))
 // Отказ поручению и копированию показывает сам инспектор.
 const tell = (what: Demand) => core.act(path.value, what)
 const copy = (session: string | null) => core.copy(path.value, session)
+const take = (session: string) => attempt(() => copy(session))
 const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
 const { hidden, width, arrive, toggle } = useInspector(card)
 const reveal = (id: string) => (select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
@@ -77,7 +78,7 @@ onMounted(() =>
     <Caption v-if="core.system === 'windows'" :words="words" :act="core.window" />
     <Empty v-if="projects && !projects.length" :words="words" />
     <div v-else class="window" data-tauri-drag-region>
-      <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" @pick="open" @show="history.visit(() => (chosen = $event))" />
+      <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" :selected="selected" :act="act" :copy="take" @pick="open" @show="history.visit(() => (chosen = $event))" @select="select" />
       <main data-tauri-drag-region>
         <Header
           v-if="view"

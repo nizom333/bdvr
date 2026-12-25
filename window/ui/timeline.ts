@@ -187,7 +187,7 @@ export function foreseen(view: View, now: number, at: number, says: Says): View 
   })
   const running = queue.flatMap((r) => {
     const time = r.mark === 'works' && r.step !== null ? r.steps[r.step]?.time : undefined
-    return time ? [{ id: r.id, title: r.title, mark: 'works' as const, words: r.words, program: r.program, time }] : []
+    return time ? [{ id: r.id, title: r.title, mark: 'works' as const, words: r.words, program: r.program, session: r.session, time }] : []
   })
   const asked = forecast.person
     .filter((n) => 'task' in n.what && moment(n.from, now) <= at && at < moment(n.to, now))

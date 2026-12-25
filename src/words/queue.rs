@@ -20,6 +20,7 @@ use crate::summary::Reason;
 use crate::work::{Carrier, Stray};
 
 use super::*;
+use crate::forest::Target;
 
 /// Заголовок и строки `status --sessions`.
 pub fn sessions(all: &Overview) -> String {
@@ -512,6 +513,15 @@ pub const LEFT_FOR_NEW: &str = "программу заменили, очере�
 
 /// Последнее слово очереди, которая сделала всё: по нему `bdvr wait` отличает конец от `bdvr stop`.
 pub const ALL_DONE: &str = "всё сделано";
+
+/// «Сама» берёт следующий эпик или группу.
+pub fn chain_next(target: &Target) -> String {
+    let what = match target {
+        Target::Epic(_) => "эпик",
+        _ => "группу",
+    };
+    format!("очередь сама берёт следующее: {what} {}", target.name())
+}
 
 /// Сколько строк выводит `bdvr wait`: его читает сессия, и это остаётся в её контексте.
 pub const WAIT_LINES: usize = 20;

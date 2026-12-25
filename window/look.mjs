@@ -113,6 +113,9 @@ async function shoot(browser, url, { width, height, dark }) {
       { name: 'prefers-reduced-motion', value: 'reduce' },
     ],
   })
+  // Часы макета: иначе прогноз и черта темпа на снимке зависели бы от дня, когда его сняли.
+  await page.ask('Page.enable')
+  await page.ask('Page.addScriptToEvaluateOnNewDocument', { source: `Date.now = () => Date.parse('2026-12-24T14:21:00+05:00')` })
   browser.errors.length = 0
   await page.ask('Page.navigate', { url })
   // Готово, когда нарисована карточка выбранной задачи и шрифты на месте.

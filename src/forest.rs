@@ -183,6 +183,35 @@ impl Forest {
     }
 
     /// Верхние задачи и все эпики, по ID: среди них и спеки.
+    /// Эпики и группы, что ещё не у очереди `taken`: эпики по приоритету, за ними группы по именам,
+    /// у каждого — сколько задач в нём взять. В этом порядке их берёт «сама».
+    pub fn upcoming<'a>(&'a self, taken: Option<&Target>) -> Vec<(Target, &'a str, usize)> {
+        // Очередь по всему проекту берёт всё сама.
+        if taken == Some(&Target::Project) {
+            return Vec::new();
+        }
+        let deferred = |id: &str| matches!(self.hold(id), Some(Hold::Deferred(_)));
+        let mut epics: Vec<_> = self
+            .roots_and_epics()
+            .into_iter()
+            .filter_map(|id| self.get(id))
+            .filter(|is| is.issue_type == "epic" && !is.closed() && !self.in_epic(&is.id))
+            .collect();
+        epics.sort_by_key(|is| (is.priority, is.id.as_str()));
+        let epics = epics.into_iter().map(|is| (Target::Epic(is.id.clone()), is.title.as_str()));
+        let groups =
+            self.groups().into_iter().filter(|g| !g.0.is_empty()).map(|g| (Target::Group(g.0.to_owned()), g.0));
+        epics
+            .chain(groups)
+            .filter(|(target, _)| Some(target) != taken)
+            .filter_map(|(target, title)| {
+                let rows = self.set(&target).map(|set| set.0).unwrap_or_default();
+                let left = rows.iter().filter(|r| !r.closed && !deferred(&r.id)).count();
+                (left > 0).then_some((target, title, left))
+            })
+            .collect()
+    }
+
     pub fn roots_and_epics(&self) -> Vec<&str> {
         let top = |&i: &usize| self.shown(i) && (!self.parent.contains_key(&i) || self.issues[i].issue_type == "epic");
         self.sorted((0..self.issues.len()).filter(top).collect())

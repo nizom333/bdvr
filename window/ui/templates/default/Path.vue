@@ -17,7 +17,7 @@ const groups = computed(() => {
   const out: (ReturnType<typeof branch> & { here: boolean; cells: { step: Step; i: number }[] })[] = []
   steps.forEach((step, i) => {
     const key = branchOf(step.name, !!view.road.branch)
-    if (out.at(-1)?.key !== key) out.push({ ...branch(words, view.road, key), here: false, cells: [] })
+    if (out.at(-1)?.key !== key) out.push({ ...branch(words, view, key), here: false, cells: [] })
     out.at(-1)!.cells.push({ step, i })
     if (i === at) out.at(-1)!.here = true
   })

@@ -24,8 +24,12 @@ test('очередь открывается схемой: этажи веток,
   expect(page.findAll('.floor')).toHaveLength(5)
   expect(page.findAll('button.cube')).toHaveLength(7)
   expect(page.findAll('.sign.label').map((l) => l.get('b').text()).sort()).toEqual(['3', '4', '5'])
-  expect(page.findAll('.sign.name strong').map((n) => n.text()).slice(1)).toEqual(['Ветка эпика', 'develop', 'release', 'main'])
-  expect(page.findAll('.sign.step').map((s) => s.text())).toContain('Слияние 2 из 7')
+  expect(page.findAll('.sign.name strong').map((n) => n.text()).slice(1)).toEqual(['Ветка эпика', 'develop', 'release/1.9', 'main'])
+  const steps = page.findAll('.sign.step').map((s) => s.text())
+  expect(steps).toContain('Слияние 2 из 7')
+  // На нижних этажах шаги не подписаны: там ветка и что на ней.
+  expect(steps).toEqual(['Ждут 2', 'Код', 'Проверка', 'Приёмка', 'Слияние 2 из 7', 'Ревью', 'Прогон'])
+  expect(page.findAll('.sign.name span').map((n) => n.text()).slice(2)).toEqual(['ждут выпуска: 1\u00a0эпик, 4\u00a0бага', 'выпускаете вы', 'v1.8.0, это видят покупатели'])
 })
 
 test('щелчок по кубику выбирает задачу', async () => {

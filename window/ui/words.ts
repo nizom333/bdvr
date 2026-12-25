@@ -34,7 +34,9 @@ export const ru = {
   scheme: {
     label: 'Схема веток',
     floor: 'Этаж',
-    captions: { task: 'своя у каждой', epic: 'готовые задачи вместе', base: 'готовое собирается здесь', ready: 'готовое ждёт выпуска', release: 'перед выпуском', live: 'это видят покупатели' },
+    captions: { task: 'своя у каждой', epic: 'готовые задачи вместе', base: 'готовое собирается здесь', ready: 'готовое ждёт выпуска', release: 'выпускаете вы', live: 'это видят покупатели' },
+    waiting: 'ждут выпуска',
+    epics: (n: number) => `${n}\u00a0${n % 10 === 1 && n % 100 !== 11 ? 'эпик' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'эпика' : 'эпиков'}`,
     waits: 'Ждут',
     merged: (done: number, total: number) => `${done} из ${total}`,
     left: 'Повернуть влево',
@@ -237,7 +239,9 @@ export const en: Words = {
   scheme: {
     label: 'Branch scheme',
     floor: 'Floor',
-    captions: { task: 'one per task', epic: 'finished tasks together', base: 'finished work gathers here', ready: 'finished work waits for release', release: 'before the release', live: 'what users see' },
+    captions: { task: 'one per task', epic: 'finished tasks together', base: 'finished work gathers here', ready: 'finished work waits for release', release: 'you release it', live: 'what users see' },
+    waiting: 'waiting for a release',
+    epics: (n) => (n === 1 ? '1 epic' : `${n} epics`),
     waits: 'Waiting',
     merged: (done, total) => `${done} of ${total}`,
     left: 'Turn left',

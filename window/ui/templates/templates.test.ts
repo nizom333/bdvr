@@ -12,7 +12,7 @@ const view: View = {
   resume: null,
   accept: false,
   road: { epic: true, base: 'develop', live: null, stops: [], branch: null },
-  unreleased: [],
+  unreleased: [], version: null,
   card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import type { View } from '../../../core'
 import { turn } from '../../../motion'
-import { camera, CUBE, type FloorKey, place, route, stopsAt, YAW } from '../../../scheme'
+import { camera, CUBE, type FloorKey, place, route, stopsAt, stored, YAW } from '../../../scheme'
 import type { Words } from '../../../words'
 import { walk } from '../walk'
 import Controls from './Controls.vue'
@@ -22,6 +22,8 @@ const offset = ref(0)
 
 const names = computed(() => view.queue[0]?.steps.map((s) => s.name) ?? [])
 const scene = computed(() => place(names.value, view.queue, !!view.road.branch))
+/** Коробка всей очереди занимает этаж одна. */
+const stock = computed(() => stored(scene.value.floors, view.unreleased, view.version).filter((s) => s.id !== 'version' || scene.value.box?.floor !== 'live'))
 const eye = computed(() => camera(scene.value.floors, size.value.width, size.value.height, YAW + offset.value))
 const at = computed(() => walk(view, selected))
 const here = computed(() => (at.value?.tone === 'done' || at.value?.tone === 'idle' ? undefined : at.value?.steps[at.value.at]?.name))
@@ -36,15 +38,18 @@ const empty = computed(() => {
 const RAILS = [-66, -22, 22, 66]
 const gates = computed(() => {
   const row = view.queue.find((r) => r.id === selected)
-  const passed = new Set(row?.steps.filter((s) => s.state === 'done').map((s) => s.name))
-  return stopsAt(scene.value.floors, [...new Set([...(row?.stops ?? []), ...view.road.stops])].filter((s) => !passed.has(s)))
+  // Перед шагом, у которого задача ждёт человека, стоит её кубик: черта закрыла бы его.
+  const passed = new Set(row?.steps.filter((s) => s.state === 'done' || s.state === 'you').map((s) => s.name))
+  // В ветке задачи забор стоит на дорожке выбранной задачи.
+  const lane = scene.value.cubes.find((c) => c.id === selected)?.y ?? 0
+  return stopsAt(scene.value.floors, [...new Set([...(row?.stops ?? []), ...view.road.stops])].filter((s) => !passed.has(s))).map((g) => (g.floor === 'task' ? { ...g, y: lane } : g))
 })
 const way = computed(() => {
   const from = scene.value.cubes.find((c) => c.id === selected)
   return from ? route(eye.value, scene.value.floors, from) : ''
 })
 const { signs, labels, solid } = useSigns(
-  () => ({ view, words, selected, floor, names: names.value, scene: scene.value, at: at.value, here: here.value }),
+  () => ({ view, words, selected, floor, names: names.value, stock: stock.value, scene: scene.value, at: at.value, here: here.value }),
 )
 
 /** Поворот на десять градусов; дальше правая грань кубика пропадает или камера смотрит вдоль этажей. */
@@ -86,7 +91,7 @@ onBeforeUnmount(() => observer?.disconnect())
         @pick="emit('floor', f.key)"
       />
       <svg class="route" aria-hidden="true"><path v-if="way" :d="way" /></svg>
-      <Cube v-for="g in gates" :key="g.pad" :camera="eye" :spot="g" :size="[8, 30, 42]" tone="you" still />
+      <Cube v-for="g in gates" :key="g.pad" :camera="eye" :spot="g" :size="[8, 42, 30]" tone="you" still />
       <Cube
         v-for="c in scene.cubes"
         :key="c.id"
@@ -99,7 +104,8 @@ onBeforeUnmount(() => observer?.disconnect())
         :name="`${words.cardTask(c.number)}: ${c.title}`"
         @pick="emit('select', c.id)"
       />
-      <Cube v-if="scene.box" :camera="eye" :spot="scene.box" :size="scene.box.floor === 'release' ? [74, 74, 46] : [54, 54, 40]" tone="program" still />
+      <Cube v-for="s in stock" :key="s.id" :camera="eye" :spot="s" :size="s.size" :tone="s.tone" :number="s.number" :icon="s.icon" still />
+      <Cube v-if="scene.box" :camera="eye" :spot="scene.box" :size="scene.box.floor === 'release' ? [74, 74, 46] : [54, 54, 40]" tone="program" icon="epic" still />
       <Signs ref="signsRef" :camera="eye" :size="size" :signs="signs" :labels="labels" :cubes="solid" @floor="(key) => emit('floor', key)" @select="(id) => emit('select', id)" />
       <Controls :words="words" @turn="rotate" />
     </template>
@@ -112,7 +118,7 @@ onBeforeUnmount(() => observer?.disconnect())
   isolation: isolate;
   flex: 1 1 380px;
   min-height: 330px;
-  margin: 0 14px 8px;
+  margin: 4px 14px 2px;
   border-radius: 14px;
   background: radial-gradient(120% 90% at 30% 0%, color-mix(in oklab, var(--stage) 40%, var(--page)), var(--stage) 70%);
   overflow: hidden;

@@ -39,7 +39,7 @@ const row = (
   waits_for: [], risky: false, session: null, retry: null, defer: false, stops: [], asks: false, paused: null, ...more })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
-const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0, false, { risky: true, stops: ['merge'] })
+const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0, false, { risky: true, stops: ['merge'], asks: true })
 const history = row(5, 'История платежей', 'works', 'идут тесты', 'medium', 1, true, { session: 'ef56' })
 const receipt = row(4, 'Письмо с чеком', 'works', 'пишет код', 'medium', 0, false, { session: 'cd34' })
 const retry = row(6, 'Повтор платежа', 'ready', 'ждёт свободного места', 'simple', null, false, { stops: ['merge'], risky: true })
@@ -95,6 +95,7 @@ const view: View = {
     { epic: 'Личный кабинет', bugs: 0, since: '2026-12-24T01:38:00+05:00' },
     { epic: null, bugs: 4, since: '2026-12-23T11:00:00+05:00' },
   ],
+  version: { current: '1.8.0', next: '1.9.0' },
   card: null,
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },

@@ -5,6 +5,8 @@ export interface Screen {
   view: View
   /** Карточки задач, которые можно открыть. */
   cards: Record<string, Card>
+  /** Под каким из трёх видов очереди снят образец. */
+  start?: 'list' | 'board'
 }
 
 const NAMES = ['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'] as const
@@ -27,7 +29,8 @@ const row = (
   complexity: Row['complexity'],
   step: Row['step'] = null,
   program = false,
-): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark) })
+): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark),
+  session: null, retry: false, defer: false, stops: [], asks: false, paused: null })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
 const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0)
@@ -95,7 +98,36 @@ const view: View = {
   next: [],
 }
 
+// «Список»: те же задачи по номерам, со временем влитых, вопросом и остановками перед слиянием.
+const at = (time: string) => `2026-12-24T${time}:00+05:00`
+const merged = (r: Row, to: string, took: number): Row => ({
+  ...r,
+  words: 'сделана',
+  steps: r.steps.map((s, i) => (i < 4 ? { ...s, to: i === 3 ? at(to) : null, time: { secs: i ? 0 : took * 60, since: null } } : s)),
+})
+const stops = (r: Row, over: Partial<Row> = {}): Row => ({ ...r, stops: ['merge'], defer: true, ...over })
+// Срок впереди настоящих часов: на экране остаётся только время.
+const soon = (time: string) => ({ at: `2099-12-24T${time}:00+05:00`, after: 0 })
+const stage = (name: 'review' | 'run', to: string) => ({ kind: 'agent' as const, what: { stage: name }, from: soon(to), to: soon(to), rough: false })
+
+const list: View = {
+  ...view,
+  now: view.now.map((t) => ({ ...t, time: { secs: t.id === receipt.id ? 720 : t.id === history.id ? 180 : t.time.secs, since: null } })),
+  queue: [
+    merged(paid[0]!, '13:14', 14),
+    merged(paid[1]!, '13:47', 31),
+    stops(refund, { session: 'ab12', asks: true, defer: false }),
+    { ...receipt, words: 'пишет тест без почты', session: 'cd34' },
+    { ...history, session: 'ef56' },
+    stops(retry),
+    stops(report, { words: 'после задачи 5' }),
+  ],
+  asked: [{ task: refund.id, from: at('14:07'), to: null }],
+  forecast: { places: [[stage('review', '15:02'), stage('run', '15:39')]], person: [], end: soon('16:25'), rough: false },
+}
+
 /** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
   Kanban: { view, cards: { [card.id]: card } },
+  Line: { view: list, cards: { [card.id]: card }, start: 'list' },
 }

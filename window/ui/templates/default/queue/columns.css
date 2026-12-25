@@ -1,0 +1,15 @@
+/* Столбцы списка: одни у строки и у названий над ней. */
+.table {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  /* Столбцы: одни у строки и у названий над ней. */
+  --columns: minmax(96px, 1fr) 114px repeat(3, 76px) 66px;
+}
+
+@container (max-width: 760px) {
+  .table {
+    --columns: minmax(96px, 1fr) 32px repeat(3, 56px) 52px;
+  }
+
+}

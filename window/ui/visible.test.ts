@@ -7,6 +7,7 @@ const row = (number: string, title: string): Row => ({
   number,
   title,
   mark: 'ready',
+  session: null, retry: false, defer: false, stops: [], asks: false, paused: null,
   words: '',
   complexity: null,
   depth: 0,

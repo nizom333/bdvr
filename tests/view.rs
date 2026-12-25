@@ -601,3 +601,33 @@ fn a_queue_nobody_leads_names_the_command_to_go_on() {
     assert_eq!(stopped.resume.as_deref(), Some("bdvr -C '/work/shop' resume"));
     assert_eq!(View::of(&Shot { queue: None, ..shot() }, t(30)).at(project).resume, None);
 }
+
+/// Что вид «Список» берёт из строки очереди сверх шагов.
+#[test]
+fn a_queue_row_says_what_can_be_done_with_the_task_and_where_it_stops() {
+    let mut shot = shot();
+    let free = View::of(&shot, t(30)).queue.into_iter().find(|r| r.id == "c").unwrap();
+    assert_eq!((free.defer, free.retry, free.session), (true, false, None));
+    let q = shot.queue.as_mut().unwrap();
+    q.parked.push(Parked { issue: "c".into(), session: None, since: t(17), why: Why::Limit { until: t(90) }, words: Words::GoOn });
+    shot.agents.push(Agent { id: "sb".into(), state: "blocked".into(), ..Agent::default() });
+    let mut how = How::default();
+    how.ask = true;
+    shot.how = Some(how);
+    shot.queue.as_mut().unwrap().done.push("g".into());
+    let view = View::of(&shot, t(30));
+    let row = |id: &str| view.queue.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("{id}"));
+
+    // a делают: вернуть нечего и отложить нельзя, пока задачу держит очередь.
+    assert_eq!((row("a").session.as_deref(), row("a").retry, row("a").defer), (Some("sa"), false, false));
+    // b спрашивает: вернуть без ответа нельзя.
+    assert_eq!((row("b").session.as_deref(), row("b").retry, row("b").asks), (Some("sb"), false, true));
+    assert_eq!(row("b").stops, [StepName::Merge]);
+    assert_eq!((row("c").paused, row("a").paused), (Some(t(90)), None));
+    // Сделанной останавливаться негде.
+    assert_eq!(row("g").stops, []);
+    assert!(!row("g").defer);
+    // Отложенную очередью по беде вернуть можно.
+    shot.queue.as_mut().unwrap().parked.last_mut().unwrap().why = Why::Ended;
+    assert!(View::of(&shot, t(30)).queue.iter().any(|r| r.id == "c" && r.retry && r.defer && !r.asks));
+}

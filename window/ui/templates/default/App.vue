@@ -7,6 +7,7 @@ import Caption from './Caption.vue'
 import Card from './Card.vue'
 import Empty from './Empty.vue'
 import Header from './Header.vue'
+import ListView from './queue/ListView.vue'
 import type { Tab } from './Nav.vue'
 import Page from './Page.vue'
 import Path from './Path.vue'
@@ -46,8 +47,9 @@ function receive(fresh: View) {
   if (!selected.value && first) look(first.id)
 }
 
-async function inspect() {
-  inspector.value = !inspector.value
+async function inspect(on = !inspector.value) {
+  if (on === inspector.value) return
+  inspector.value = on
   await nextTick()
   if (card.value) slide(card.value.$el)
 }
@@ -65,6 +67,8 @@ const act = (what: Demand) => attempt(() => core.act(path.value, what))
 // Отказ ответу и копированию показывает сама карточка.
 const send = (issue: string, text: string) => core.act(path.value, { do: 'answer', issue, text })
 const copy = (session: string | null) => core.copy(path.value, session)
+// Enter открывает карточку, даже если инспектор спрятан.
+const reveal = (id: string) => (select(id), inspect(true))
 
 onMounted(() =>
   attempt(async () => {
@@ -95,7 +99,7 @@ onMounted(() =>
           @back="history.back"
           @forward="history.forward"
           @search="list?.find()"
-          @inspect="inspect"
+          @inspect="inspect()"
         />
         <template v-if="view && tab === 'queue'">
           <Views :show="show" :words="words" @pick="history.visit(() => (show = $event))" />
@@ -104,7 +108,8 @@ onMounted(() =>
         </template>
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
         <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
-          <TaskList ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+          <ListView v-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ view, words, selected }" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
+          <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
         </Page>
       </main>
       <Card v-if="inspector && view?.card && view.card.id === selected" ref="card" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />

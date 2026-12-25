@@ -1,11 +1,14 @@
 //! То, на чём стоит главный экран окна: шаги задач, прошлое мест очереди и что пойдёт после неё.
 //! Всё — моменты и накопленные секунды: «сейчас» двигает страница, и снимок от одного времени не меняется.
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::engine::{Pause, Queue};
 use crate::flow::Land;
+use crate::forecast::{self, Forecast, Given, Spent};
 use crate::forest::{Forest, Target};
 use crate::how::How;
 use crate::screen::{self, Shot};
@@ -288,6 +291,55 @@ pub(super) fn places(shot: &Shot) -> Vec<Vec<Segment>> {
         place.sort_by_key(|s| s.from);
     }
     places
+}
+
+/// Прогноз идущей очереди по её прошлому на доске.
+pub(super) fn forecast(shot: &Shot, places: &[Vec<Segment>], now: Timestamp) -> Option<Forecast> {
+    let (queue, forest) = (shot.queue.as_ref().filter(|_| shot.running)?, shot.forest.as_ref()?);
+    let mut spent: HashMap<String, Spent> =
+        queue.parked.iter().map(|p| (p.issue.clone(), begun(shot, &p.issue))).collect();
+    for job in &queue.jobs {
+        let mut own = begun(shot, &job.issue);
+        own.place = places
+            .iter()
+            .position(|place| place.iter().any(|s| s.to.is_none() && s.task.as_deref() == Some(job.issue.as_str())));
+        let marks = shot.marks(&job.issue);
+        own.asks = marks.last().filter(|m| m.phase == Phase::Human).map(|m| m.at);
+        if marks.is_empty() {
+            own.code = Clock::of(&shot.sleeps, job.since, None);
+        }
+        spent.insert(job.issue.clone(), own);
+    }
+    let until = shot.delays.iter().filter_map(|d| Some((d.why.until()?, &d.tasks)));
+    let until = until.flat_map(|(until, tasks)| tasks.iter().map(move |id| (id.clone(), until))).collect();
+    forecast::of(&Given {
+        queue,
+        forest,
+        how: shot.how.as_ref().unwrap_or(&shot.settled),
+        usual: &shot.usual,
+        spent,
+        until,
+        ending: whole(shot, queue),
+        places: places.len(),
+        stood: shot.stood,
+        now,
+    })
+}
+
+/// Сколько задача уже заняла агента и программу и сдан ли её код.
+fn begun(shot: &Shot, id: &str) -> Spent {
+    let marks: Vec<_> = shot.marks(id).iter().map(|m| (m.at, m.phase)).collect();
+    let mut out = Spent::default();
+    for (phase, from, to) in between(&marks) {
+        match phase {
+            Phase::Works | Phase::Silent => out.code.add(&shot.sleeps, from, to),
+            Phase::Checks | Phase::Accept | Phase::Merge => out.program.add(&shot.sleeps, from, to),
+            Phase::Limit | Phase::Human | Phase::Closed => continue,
+        }
+        // Молчит агент и до сдачи, и после возврата с проверки.
+        out.handed = !matches!(phase, Phase::Works | Phase::Silent);
+    }
+    out
 }
 
 /// Когда был нужен человек.

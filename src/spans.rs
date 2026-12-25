@@ -44,6 +44,9 @@ pub fn stages(name: &str) -> String {
     format!("stages {name}")
 }
 
+/// С какого времени какой этап; `None` — никакой не идёт.
+pub type StageMark = (Timestamp, Option<Stage>);
+
 /// Компьютер спал с первого времени по второе.
 pub type Sleep = (Timestamp, Timestamp);
 

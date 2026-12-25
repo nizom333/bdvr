@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::board::{Board, Event, Run};
 use crate::engine::Queue;
 use crate::flaky;
+use crate::forecast::{Took, Usual};
 use crate::journal::Spend;
 use crate::rate::{self, Level};
 use crate::spans;
@@ -255,7 +256,9 @@ pub struct Typical {
 /// Меньше стольких влитых задач одной сложности — разброс ничего не говорит.
 const ENOUGH: usize = 5;
 
-pub fn typical(board: &Board) -> Result<Vec<Typical>> {
+/// Сколько обычно стоят задачи и на что уходило их время: для подсказки в карточке и для прогноза.
+/// Вместе — потому что обход всей истории доски дорогой.
+pub fn typical(board: &Board) -> Result<(Vec<Typical>, Usual)> {
     let tasks = merged(board)?;
     let typical = |level| {
         let own: Vec<&Task> = tasks.iter().filter(|t| t.level == Some(level) && t.time > 0).collect();
@@ -273,7 +276,37 @@ pub fn typical(board: &Board) -> Result<Vec<Typical>> {
         let tokens = Spread::of(own.iter().map(|t| t.tokens).filter(|n| *n > 0).collect()).map(|s| s.median);
         Some(Typical { level, secs: (quarter(1), quarter(3)), tokens })
     };
-    Ok([Level::Simple, Level::Medium, Level::Hard].into_iter().filter_map(typical).collect())
+    let like = [Level::Simple, Level::Medium, Level::Hard].into_iter().filter_map(typical).collect();
+    Ok((like, usual(board, &tasks)?))
+}
+
+/// Медианы прошлого для прогноза. Хватает и одной задачи: свой срок ближе, чем срок по умолчанию.
+fn usual(board: &Board, tasks: &[Task]) -> Result<Usual> {
+    let median = |all: Vec<SignedDuration>| {
+        let secs = all.iter().map(|d| d.as_secs()).filter(|s| *s > 0).map(|s| s as u64).collect();
+        Spread::of(secs).map(|s| s.median as i64)
+    };
+    let sleeps: Vec<spans::Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
+    let mut times: BTreeMap<Option<Level>, (Vec<SignedDuration>, Vec<SignedDuration>)> = BTreeMap::new();
+    for task in tasks {
+        let marks: Vec<spans::Mark> = board.note(&spans::note(&task.issue))?.unwrap_or_default();
+        let Some(first) = marks.first() else { continue };
+        let split = spans::split(&marks, &sleeps, first.at, task.merged);
+        let (code, program) = times.entry(task.level).or_default();
+        code.push(split.works + split.silent);
+        program.push(split.checks + split.merge);
+    }
+    let took = |(level, (code, program))| Some((level, Took { code: median(code)?, program: median(program)? }));
+    let stages = board.stages()?;
+    let stage = |stage| {
+        let past = stages.iter().flat_map(|marks| marks.iter().zip(marks.iter().skip(1)));
+        let past = past.filter(|(mark, _)| mark.1 == Some(stage));
+        median(
+            past.map(|(mark, next)| next.0.duration_since(mark.0) - spans::asleep(&sleeps, mark.0, next.0)).collect(),
+        )
+    };
+    let tasks = times.into_iter().filter_map(took).collect();
+    Ok(Usual { tasks, review: stage(spans::Stage::Review), run: stage(spans::Stage::Run) })
 }
 
 /// Задача вдвое дороже обычной своей сложности.

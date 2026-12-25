@@ -23,6 +23,7 @@ const view: View = {
   troubles: [evil],
   places: [],
   asked: [],
+  forecast: null,
   next: [],
 }
 const core: Core = {

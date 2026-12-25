@@ -311,6 +311,12 @@ impl How {
         self.accept_changes && self.review.enabled && !self.no_review
     }
 
+    /// Только называет ли очередь рискованные места. Выбор «в беде» из окна обещан лишь с ревью всей
+    /// работы: он переживает запуск, а следующий может идти без ревью.
+    pub fn passes_risky(&self) -> bool {
+        self.accept_changes && (self.called != Some(true) || self.accepts())
+    }
+
     /// Не запускают ли сессии тесты: только у эпика с общей веткой — у остальных нет прогона в конце.
     pub fn tests_later(&self, target: &Target) -> bool {
         self.session.tests_later && !self.no_branch && matches!(target, Target::Epic(_))

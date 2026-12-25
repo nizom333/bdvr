@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::board::{self, Demand};
 use crate::engine::{Engine, Why};
+use crate::forecast::Forecast;
 use crate::forest::{Forest, Target};
 use crate::journal::{Journal, Paid, Spend};
 use crate::list::{self, Known, Line, Mark};
@@ -61,6 +62,8 @@ pub struct View {
     pub places: Vec<Vec<Segment>>,
     /// Где и когда был нужен человек.
     pub asked: Vec<Asked>,
+    /// Что будет дальше; `None` — очередь никто не ведёт или задачи не прочитаны.
+    pub forecast: Option<Forecast>,
     /// Эпики и группы после идущей очереди.
     pub next: Vec<Next>,
     /// Что не прочиталось и почему.
@@ -393,6 +396,7 @@ impl View {
             };
             Progress { title, parts: shot.progress() }
         });
+        let places = past::places(shot);
         Self {
             project: line(&shot.project),
             running,
@@ -409,7 +413,8 @@ impl View {
             five_hours: limit(Span::Session),
             week: limit(Span::Week),
             events: events.collect(),
-            places: past::places(shot),
+            forecast: past::forecast(shot, &places, now),
+            places,
             asked: past::asked(shot),
             next: shot.forest.as_ref().map(|forest| past::next(shot, forest)).unwrap_or_default(),
             troubles: shot.troubles.values().map(|why| line(why)).collect(),

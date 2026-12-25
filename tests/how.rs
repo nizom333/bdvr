@@ -319,3 +319,24 @@ fn resume_takes_the_call_command_the_person_has_now() {
     how.revise(None, &[]);
     assert_eq!(how.call_command, None);
 }
+
+#[test]
+fn a_remembered_choice_does_not_pass_risky_places_without_the_review() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let board = Board::open(dir.path(), dir.path()).unwrap();
+    assert_eq!(how::call(&board, &[], true).unwrap(), None);
+
+    // Следующий `run --no-review` берёт выбор с доски: окно говорит «на важном», и слияние ждёт.
+    let mut how = How::new(flags(&[]), vec![]);
+    how.called = board.note::<Option<bool>>(how::CALL).unwrap().flatten();
+    how.no_review = true;
+    how.follow(&[]);
+    assert!(!how.accepts());
+    assert!(!how.passes_risky());
+    how.no_review = false;
+    assert!(how.passes_risky());
+
+    // Флаг запуска называет рискованные места и без ревью, как и раньше.
+    (how.called, how.no_review) = (None, true);
+    assert!(how.passes_risky());
+}

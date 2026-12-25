@@ -4,6 +4,7 @@ use bdvr::board::{Board, Delay, Demand, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::flow::Flow;
+use bdvr::forecast::{Ahead, Took, What};
 use bdvr::forest::{Forest, Target};
 use bdvr::how::{self, How};
 use bdvr::pace::{Limits, Span, Window};
@@ -400,6 +401,34 @@ fn the_past_of_each_place_has_work_checks_limits_and_sleep_that_never_overlap() 
     );
     let asked: Vec<_> = view.asked.iter().map(|a| (a.task.as_str(), a.from, a.to)).collect();
     assert_eq!(asked, [("b", t(12), None)]);
+}
+
+#[test]
+fn the_forecast_goes_on_from_the_place_and_the_time_the_board_has() {
+    let mut shot = shot();
+    let all = json!([
+        {"id": "a", "title": "a", "status": "in_progress", "created_at": t(0), "description": "- [ ] да"},
+        {"id": "c", "title": "c", "status": "open", "created_at": t(0), "description": "- [ ] да"},
+    ]);
+    shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    shot.queue.as_mut().unwrap().parked.clear();
+    shot.usual.tasks = [(None, Took { code: 6 * 60, program: 17 * 60 })].into();
+
+    let forecast = View::of(&shot, t(30)).forecast.unwrap();
+
+    let said = |s: &Ahead| (s.kind, s.what.clone(), s.from.on(t(30)), s.to.on(t(30)));
+    let what = |id: &str| What::Task(id.into());
+    // Проверка a идёт с 10-й минуты, пять из них компьютер спал; c ждёт лимита до 90-й.
+    assert_eq!(
+        forecast.places.iter().map(|place| place.iter().map(said).collect()).collect::<Vec<Vec<_>>>(),
+        [vec![
+            (Who::Program, what("a"), t(30), t(32)),
+            (Who::Agent, what("c"), t(90), t(96)),
+            (Who::Program, what("c"), t(96), t(113)),
+        ]]
+    );
+    assert_eq!(forecast.end.map(|end| end.on(t(30))), Some(t(113)));
+    assert_eq!(View::of(&Shot { running: false, ..shot }, t(30)).forecast, None);
 }
 
 #[test]

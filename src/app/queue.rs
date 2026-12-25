@@ -1115,8 +1115,8 @@ impl Real {
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
         let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
         let also = also(&work, &how.flow)?;
+        let accept_changes = how.passes_risky();
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
-        let accept_changes = how.accept_changes;
         let full = spec.is_some() || matches!(self.target, Target::Group(_)) && how.land_groups;
         let accept_limit = bdvr::finish::minutes(how.checks.accept_minutes);
         let logs = self.board.checks(&name);

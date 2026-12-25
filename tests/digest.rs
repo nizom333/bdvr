@@ -7,13 +7,14 @@ use bdvr::board::{Board, Total};
 use bdvr::bug::Secret;
 use bdvr::digest::{self, Landed, Look, State};
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
+use bdvr::forecast::{Took, Usual};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
 use bdvr::leak::{self, Leak};
 use bdvr::rate::{self, Level};
 use bdvr::revert::{self, Span};
 use bdvr::review::Place;
-use bdvr::spans::{self, Mark, Phase};
+use bdvr::spans::{self, Mark, Phase, Stage};
 use bdvr::{summary, words};
 use jiff::{Timestamp, ZonedDateTime};
 use tempfile::TempDir;
@@ -275,15 +276,43 @@ fn like_tasks_are_counted_from_five() {
     let dir = TempDir::new().unwrap();
     let board = open(&dir);
     for n in 1..=5 {
-        assert!(summary::typical(&board).unwrap().is_empty(), "похожих меньше пяти");
+        assert!(summary::typical(&board).unwrap().0.is_empty(), "похожих меньше пяти");
         let id = format!("shop-{n}");
         let to = format!("2026-12-21T10:{:02}:00Z", n * 10);
         board.put(&rate::level_note(&id), &Some(Level::Medium)).unwrap();
         done(&board, &id, "Задача", "2026-12-21T10:00:00Z", &to, n * 1_000);
     }
-    let like = summary::typical(&board).unwrap();
+    let (like, _) = summary::typical(&board).unwrap();
     assert_eq!(like.len(), 1);
     assert_eq!((like[0].level, like[0].secs, like[0].tokens), (Level::Medium, (1200, 2400), Some(3_000)));
+}
+
+#[test]
+fn the_usual_time_is_the_median_of_code_and_checks_without_sleep_and_waiting() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    assert_eq!(summary::typical(&board).unwrap().1, Usual::default());
+    board.put(spans::SLEEPS, &[(t("2026-12-21T10:02:00Z"), t("2026-12-21T10:05:00Z"))]).unwrap();
+    // Простая: 7 минут кода, из них 3 проспали, 10 ждали человека, 4 проверок и 1 слияния.
+    let marks = [("10:00", Phase::Works), ("10:07", Phase::Human), ("10:17", Phase::Checks), ("10:21", Phase::Merge)];
+    let marks = marks.map(|(at, phase)| (format!("2026-12-21T{at}:00Z"), phase));
+    let marks: Vec<_> = marks.iter().map(|(at, phase)| (at.as_str(), *phase)).collect();
+    board.put(&rate::level_note("shop-1"), &Some(Level::Simple)).unwrap();
+    done(&board, "shop-1", "Задача", "2026-12-21T10:00:00Z", "2026-12-21T10:22:00Z", 1);
+    mark(&board, "shop-1", &marks);
+    let stages = |name: &str, all: &[(&str, Option<Stage>)]| {
+        let all: Vec<_> = all.iter().map(|&(at, stage)| (t(&format!("2026-12-21T{at}:00Z")), stage)).collect();
+        board.put(&spans::stages(name), &all).unwrap();
+    };
+    stages("a", &[("11:00", Some(Stage::Review)), ("11:02", Some(Stage::Run)), ("11:07", None)]);
+    // Идущий этап ещё ничего не говорит.
+    stages("b", &[("12:00", Some(Stage::Review)), ("12:06", Some(Stage::Run))]);
+
+    let (_, usual) = summary::typical(&board).unwrap();
+
+    let took = Took { code: 4 * 60, program: 5 * 60 };
+    let tasks = [(Some(Level::Simple), took)].into();
+    assert_eq!(usual, Usual { tasks, review: Some(4 * 60), run: Some(5 * 60) });
 }
 
 #[test]

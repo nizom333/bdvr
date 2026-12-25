@@ -35,6 +35,8 @@ export interface View {
   /** Прошлое мест очереди: отрезки внутри места не пересекаются. */
   places: Segment[][]
   asked: Asked[]
+  /** `null` — очередь никто не ведёт или задачи не прочитаны. */
+  forecast: Forecast | null
   /** Открытые эпики и группы, что не у этой очереди. */
   next: Next[]
 }
@@ -48,6 +50,46 @@ export interface Clock {
 export function minutes(clock: Clock, now: number): number {
   const running = clock.since === null ? 0 : Math.max(0, now - Date.parse(clock.since)) / 1000
   return Math.floor((clock.secs + running) / 60)
+}
+
+/** Момент впереди: не раньше `at` и не раньше, чем через `after` секунд от «сейчас». */
+export interface Moment {
+  at: string
+  after: number
+}
+
+/** Когда он наступит, в миллисекундах: опоздавшая задача сдвигает всё, что за ней. */
+export function moment(ahead: Moment, now: number): number {
+  return Math.max(Date.parse(ahead.at), now + ahead.after * 1000)
+}
+
+/** Задача или этап эпика целиком. */
+export type What = { task: string } | { stage: 'review' | 'run' | 'merge' }
+
+export interface Ahead {
+  kind: 'agent' | 'program'
+  what: What
+  from: Moment
+  to: Moment
+  /** Похожих в прошлом не было: срок примерный. */
+  rough: boolean
+}
+
+/** Когда понадобится человек; сколько он будет отвечать — предположение. */
+export interface Need {
+  what: What
+  stop: 'answer' | 'start' | 'criteria' | 'own' | 'read' | 'land'
+  from: Moment
+  to: Moment
+}
+
+export interface Forecast {
+  /** Места — в том же порядке, что в `View.places`. */
+  places: Ahead[][]
+  person: Need[]
+  /** Когда всё окажется в основной ветке; `null` — срока не назвать. */
+  end: Moment | null
+  rough: boolean
 }
 
 export interface Step {

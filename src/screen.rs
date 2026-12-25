@@ -30,6 +30,7 @@ use crate::config;
 use crate::digest::Past;
 use crate::engine::{Parked, Pause, Queue, Raise, State, Why};
 use crate::finish::Flaw;
+use crate::forecast::Usual;
 use crate::forest::{Forest, Hold, Set, Target};
 use crate::found::{Entry, Finding, Image};
 use crate::group;
@@ -131,6 +132,8 @@ pub struct Shot {
     pub past: Option<Past>,
     /// Сколько обычно стоят влитые задачи каждой сложности.
     pub typical: Vec<Typical>,
+    /// Сколько занимало прошлое: из этого считается прогноз.
+    pub usual: Usual,
     /// Комментарии задачи, выбранной в списке.
     pub comments: Option<(String, Vec<String>)>,
     /// Какую задачу смотрят в списке: её комментарии и читать.

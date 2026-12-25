@@ -1494,6 +1494,20 @@ impl Work {
         Ok(done)
     }
 
+    /// Команда git с вводом и ответом в байтах: содержимое файлов — не всегда текст. Объекты она видит настоящие: на
+    /// сервер уходят они, а не подмены из `refs/replace`.
+    pub(crate) fn feed(&self, args: &[&str], input: String) -> Result<Vec<u8>> {
+        let mut own = self.muted(&self.project, args)?;
+        own.insert("GIT_NO_REPLACE_OBJECTS".to_owned(), "1".to_owned());
+        let mut raw = proc::raw(&git(&self.project, &[&INERT, args].concat(), own), input)?;
+        let out = std::mem::take(&mut raw.out);
+        // `git grep` отвечает так, когда ничего не нашёл.
+        let fine = raw.code == Some(0) || (args[0] == "grep" && raw.code == Some(1));
+        // Содержимое файлов в сообщение не попадает: в нём может быть и ключ.
+        ensure!(fine, "git {}: {}", args[0], reason(&raw.into()));
+        Ok(out)
+    }
+
     /// Команда git, которая говорит с сервером. Спросить пароль или фразу ключа ей не у кого: очередь идёт без
     /// человека, а вопрос в терминале или окно входа, как у редактора кода, держали бы каждый вызов весь срок `exec`.
     pub(crate) fn far(&self, args: &[&str]) -> Result<Done> {
@@ -1607,19 +1621,23 @@ impl Work {
 
     /// git как есть: с хуками и настройками человека.
     fn exec(&self, at: &Path, args: &[&str], own: BTreeMap<String, String>) -> Result<Done> {
-        let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
-        proc::output(&Cmd {
-            program: "git".into(),
-            args: args.iter().map(ToString::to_string).collect(),
-            only: None,
-            env: quiet
-                .iter()
-                .map(|(k, v)| ((*k).into(), Some((*v).into())))
-                .chain(own.into_iter().map(|(k, v)| (k, Some(v.into()))))
-                .collect(),
-            dir: at.to_owned(),
-            timeout: Duration::from_secs(300),
-        })
+        proc::output(&git(at, args, own))
+    }
+}
+
+fn git(at: &Path, args: &[&str], own: BTreeMap<String, String>) -> Cmd {
+    let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
+    Cmd {
+        program: "git".into(),
+        args: args.iter().map(ToString::to_string).collect(),
+        only: None,
+        env: quiet
+            .iter()
+            .map(|(k, v)| ((*k).into(), Some((*v).into())))
+            .chain(own.into_iter().map(|(k, v)| (k, Some(v.into()))))
+            .collect(),
+        dir: at.to_owned(),
+        timeout: Duration::from_secs(300),
     }
 }
 

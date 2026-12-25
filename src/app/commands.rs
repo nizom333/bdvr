@@ -13,7 +13,7 @@ use crate::app::queue::Past;
 use crate::app::write;
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
-    retro_evidence, retro_up, reviews, show_queue, spent, tidy_up,
+    retro_evidence, retro_up, reviews, show_queue, spent, tidy_up, told,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -670,7 +670,7 @@ pub(crate) fn undo(
         let same = finish::compare_git(None, &agreed, &work::git_prints(project)?, &|_| false, &[]);
         if let Err(flaw) = same {
             println!("{}", plain(&words::unsent(base, &words::flaw(&flaw))));
-        } else if remote::deliver(&work, &commit, base, &|text| println!("{}", plain(text)))? == Sent::Behind {
+        } else if remote::deliver(&work, &flow, &commit, base, &|text| told(&board, text))? == Sent::Behind {
             println!("{}", words::behind(base));
         }
     }
@@ -1791,7 +1791,10 @@ pub(crate) fn digest(root: &Path, project: &Path, since: Option<String>, json: b
     let now = ZonedDateTime::now();
     let from = digest::since(since.as_deref(), &now)?;
     let board = Board::open(root, project)?;
-    let all = digest::collect(&board, from, now.timestamp(), board.running())?;
+    let mut all = digest::collect(&board, from, now.timestamp(), board.running())?;
+    let work = Work { project: project.to_owned(), into: String::new(), base: None, agreed: None, build: vec![] };
+    // Отправленного человеком на доске нет. Не вышло посмотреть — лучше напомнить лишний раз.
+    all.held.retain(|held| remote::waits(&work, &held.server, &held.branch).unwrap_or(true));
     println!("{}", if json { all.json()? } else { words::digest(&all) });
 
     Ok(())

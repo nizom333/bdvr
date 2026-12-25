@@ -11,6 +11,8 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::finish::Flaw;
+use crate::flow::Flow;
+use crate::leak::{self, Leak};
 use crate::proc::{self, Cmd, Done};
 use crate::words;
 use crate::work::{Range, Work, reason};
@@ -33,6 +35,9 @@ pub enum Sent {
     Rewritten,
     /// Нет связи, доступа или ветка защищена: словами git или самого сервера.
     Refused(String),
+    /// Не отправлялось: внутри похоже на ключ или пароль, и где. Отправить может только человек, своим `git push`:
+    /// после него это на сервере уже есть, и второй раз его не спросят.
+    Held(Vec<Leak>),
 }
 
 /// Что вышло с pull request.
@@ -76,6 +81,8 @@ pub enum Beside {
 pub struct Remote<'a> {
     work: &'a Work,
     pub name: String,
+    /// `Flow::trusting`: отправлять, не ища ключей и паролей.
+    trusting: bool,
 }
 
 impl<'a> Remote<'a> {
@@ -87,7 +94,12 @@ impl<'a> Remote<'a> {
             [only] => Some(only),
             _ => names.into_iter().find(|name| *name == "origin"),
         };
-        Ok(name.map(|name| Self { work, name: name.to_owned() }))
+        Ok(name.map(|name| Self { work, name: name.to_owned(), trusting: false }))
+    }
+
+    /// С этим порядком веток: искать ли ключи и пароли, решает он.
+    pub fn under(self, flow: &Flow) -> Self {
+        Self { trusting: flow.trusting, ..self }
     }
 
     /// Вершины этих веток на сервере, уже вместе с кодом; чего там нет, того нет и в ответе.
@@ -202,8 +214,49 @@ impl<'a> Remote<'a> {
         Ok(sent.into_iter().chain(accepted).collect())
     }
 
+    /// Почему `what` отправлять нельзя; `None` — можно. Не вышло посмотреть — тоже нельзя: уйдёт в другой раз, а ушедшее
+    /// назад не забрать.
+    fn barred(&self, what: &str, branch: Option<&str>) -> Result<Option<Sent>> {
+        if self.trusting {
+            return Ok(None);
+        }
+        let mut all: Vec<Leak> = Vec::new();
+        for to in self.targets()? {
+            // Что там уже есть, говорит только сервер: `refs/remotes` мог подвинуть и агент, и новое показалось бы
+            // отправленным.
+            let there = match self.listed_at(&to, &["refs/heads/*".to_owned(), "refs/tags/*".to_owned()]) {
+                Ok(there) => there,
+                Err(e) => return Ok(Some(Sent::Refused(format!("{e:#}")))),
+            };
+            // Чужое забирают раньше: иначе человека просили бы отправить ветку, которую сервер всё равно не примет.
+            if let Some(tip) = branch.and_then(|branch| there.get(&format!("refs/heads/{branch}")))
+                && !self.work.holds(tip, what)?
+            {
+                return Ok(Some(Sent::Behind));
+            }
+            match leak::unsent(self.work, what, &there.into_values().collect::<Vec<_>>()) {
+                Ok(found) => all.extend(found.into_iter().filter(|leak| !all.contains(leak)).collect::<Vec<_>>()),
+                Err(e) => return Ok(Some(Sent::Refused(words::not_looked(&format!("{e:#}"))))),
+            }
+        }
+        Ok((!all.is_empty()).then_some(Sent::Held(all)))
+    }
+
+    /// Куда уйдёт отправка. Адрес для неё бывает отдельным (`pushurl`), и их бывает несколько, а по имени сервера git
+    /// спрашивает тот, откуда забирают: ключ, давно лежащий на своём сервере, для открытого — новый.
+    fn targets(&self) -> Result<Vec<String>> {
+        let ask = |more: &[&str]| {
+            self.work.git(&self.work.project, &[&["remote", "get-url"], more, &["--", &self.name]].concat())
+        };
+        let (from, to) = (ask(&[])?, ask(&["--push", "--all"])?);
+        Ok(if from == to { vec![self.name.clone()] } else { to.lines().map(str::to_owned).collect() })
+    }
+
     /// `true` — ветки на сервере не было, её завела эта отправка.
     fn extend(&self, commit: &str, branch: &str) -> Result<(Sent, bool)> {
+        if let Some(sent) = self.barred(commit, Some(branch))? {
+            return Ok((sent, false));
+        }
         let unknown = self.known(branch)?.is_none();
         let why = match self.send(&format!("{commit}:refs/heads/{branch}"), None) {
             Ok(done) => {
@@ -228,6 +281,10 @@ impl<'a> Remote<'a> {
 
     pub fn push_tag(&self, tag: &str) -> Result<Sent> {
         let name = format!("refs/tags/{tag}");
+        // В его тексте — названия задач.
+        if let Some(sent) = self.barred(&name, None)? {
+            return Ok(sent);
+        }
         let Err(sent) = self.send(&name, None) else { return Ok(Sent::Done(None)) };
         let there = self.listed(std::slice::from_ref(&name)).unwrap_or_default().remove(&name);
         Ok(match there {
@@ -308,7 +365,10 @@ impl<'a> Remote<'a> {
     ) -> Result<Request> {
         let address = self.work.git(&self.work.project, &["remote", "get-url", "--push", &self.name])?;
         let mut left = words::NO_GH.to_owned();
-        if address.contains("github") {
+        // Названия задач пишут люди, и в ветке их нет: её проверка о них ничего не говорит.
+        if !self.trusting && !leak::find("", &format!("{title}\n{text}")).is_empty() {
+            words::REQUEST_LOOKS_SECRET.clone_into(&mut left);
+        } else if address.contains("github") {
             let mut args = vec!["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", text];
             let repo = slug(address.trim());
             args.extend(repo.iter().flat_map(|repo| ["--repo", repo]));
@@ -356,7 +416,12 @@ impl<'a> Remote<'a> {
 
     /// Что на сервере подходит под эти имена, как есть.
     fn listed(&self, names: &[String]) -> Result<BTreeMap<String, String>> {
-        let mut args = vec!["ls-remote", "--refs", "--", &self.name];
+        self.listed_at(&self.name, names)
+    }
+
+    /// То же по адресу или имени сервера `at`.
+    fn listed_at(&self, at: &str, names: &[String]) -> Result<BTreeMap<String, String>> {
+        let mut args = vec!["ls-remote", "--refs", "--", at];
         args.extend(names.iter().map(String::as_str));
         let done = self.work.far(&args)?;
         ensure!(done.code == Some(0), "{}", why(&done));
@@ -384,8 +449,8 @@ impl<'a> Remote<'a> {
 
 /// Отправляет основную ветку или ветку выпусков и говорит, что вышло. `Behind` — на сервере в ней есть чужое, и его
 /// нужно сначала забрать. Любой другой отказ слиянию не мешает: здесь работа уже есть и уйдёт со следующей отправкой.
-pub fn deliver(work: &Work, commit: &str, branch: &str, say: &dyn Fn(&str)) -> Result<Sent> {
-    let Some(remote) = Remote::of(work)? else {
+pub fn deliver(work: &Work, flow: &Flow, commit: &str, branch: &str, say: &dyn Fn(&str)) -> Result<Sent> {
+    let Some(remote) = Remote::of(work)?.map(|remote| remote.under(flow)) else {
         say(words::NO_SERVER);
         return Ok(Sent::Refused(words::NO_SERVER.to_owned()));
     };
@@ -398,6 +463,7 @@ pub fn deliver(work: &Work, commit: &str, branch: &str, say: &dyn Fn(&str)) -> R
     match &sent {
         Sent::Done(_) => say(&words::sent(branch, &remote.name)),
         Sent::Refused(why) => say(&words::not_sent(branch, &remote.name, why)),
+        Sent::Held(found) => say(&words::held(branch, &remote.name, found)),
         Sent::Behind | Sent::Rewritten => {}
     }
     Ok(sent)
@@ -405,21 +471,31 @@ pub fn deliver(work: &Work, commit: &str, branch: &str, say: &dyn Fn(&str)) -> R
 
 /// Отправляет общую ветку посреди работы и говорит, что вышло. Чужое в ней заберёт конец спецификации: там слитое и
 /// проверят.
-pub fn share(work: &Work, say: &dyn Fn(&str)) -> Result<()> {
-    let Some(remote) = Remote::of(work)? else {
+pub fn share(work: &Work, flow: &Flow, say: &dyn Fn(&str)) -> Result<Sent> {
+    let Some(remote) = Remote::of(work)?.map(|remote| remote.under(flow)) else {
         say(words::NO_SERVER);
-        return Ok(());
+        return Ok(Sent::Refused(words::NO_SERVER.to_owned()));
     };
     let (branch, server) = (work.into.as_str(), remote.name.as_str());
-    say(&match remote.share(&work.tip()?, branch)? {
+    let sent = remote.share(&work.tip()?, branch)?;
+    say(&match &sent {
         Sent::Done(_) => words::sent(branch, server),
         // Ветку, которую никуда не вливают, заканчивает человек: слитое с чужим там никто не проверил бы.
         Sent::Behind if work.base.is_none() => words::behind(branch),
         Sent::Behind => words::strangers(branch),
         Sent::Rewritten => words::rewritten_here(branch, server),
-        Sent::Refused(why) => words::not_sent(branch, server, &why),
+        Sent::Refused(why) => words::not_sent(branch, server, why),
+        Sent::Held(found) => words::held(branch, server, found),
     });
-    Ok(())
+    Ok(sent)
+}
+
+/// Ждёт ли ещё эта ветка отправки: человек мог отправить её сам или убрать. К серверу не ходит: вершину там после
+/// отправки помнит git.
+pub fn waits(work: &Work, server: &str, branch: &str) -> Result<bool> {
+    let remote = Remote { work, name: server.to_owned(), trusting: false };
+    let Some(here) = remote.at(&format!("refs/heads/{branch}"))? else { return Ok(false) };
+    Ok(!remote.known(branch)?.is_some_and(|there| work.holds(&here, &there).unwrap_or(false)))
 }
 
 /// Подтягивает ветку к тому, что в ней на сервере: имя сервера и что пришло. `None` — нового нет или здесь есть своё, и

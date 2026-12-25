@@ -151,6 +151,16 @@ pub(crate) fn plain(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
 }
 
+/// Говорит человеку в терминале. О ветке с похожим на ключ — ещё и в ленту: терминал закроют, а напомнит о ней сводка.
+pub(crate) fn told(board: &Board, text: &str) {
+    println!("{}", plain(text));
+    if words::held_branch(text).is_some()
+        && let Err(e) = board.tell(Timestamp::now(), None, text)
+    {
+        eprintln!("{e:#}");
+    }
+}
+
 /// Сессии задачи или всех задач. Итог обновляется из журнала, если сессия не закончена или разбора
 /// у неё ещё нет.
 pub(crate) fn spent(board: &Board, claude: &Claude, issue: Option<&str>) -> Result<Vec<Run>> {

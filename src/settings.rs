@@ -304,6 +304,9 @@ pub struct Entry {
     pub only_stronger: bool,
 }
 
+/// Искать ли перед отправкой на сервер ключи и пароли.
+pub const SECRETS: &str = "git.secrets";
+
 /// Все настройки, по разделам.
 pub const TABLE: &[Entry] = &[
     Entry {
@@ -508,6 +511,14 @@ pub const TABLE: &[Entry] = &[
         kind: Kind::Branch,
         default: Value::Unset,
         only_stronger: false,
+    },
+    Entry {
+        key: SECRETS,
+        section: Section::Git,
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        // Отправленное назад не забрать, а файл проекта может изменить и сессия задачи.
+        only_stronger: true,
     },
     Entry {
         key: tasks::KEY,
@@ -1085,7 +1096,7 @@ pub fn resolve_raw(entry: &Entry, layers: &[Layer]) -> Value {
 /// ослаблением.
 pub fn weakens(layers: &[Layer], origin: Origin, entry: &Entry, value: Option<Value>) -> bool {
     // Подтверждения ждут только проверки: свой предел расходов человек меняет без вопросов.
-    if !entry.only_stronger || entry.section != Section::Review {
+    if !entry.only_stronger || !(entry.section == Section::Review || entry.key == SECRETS) {
         return false;
     }
     let mut seen: Vec<Layer> = layers.to_vec();

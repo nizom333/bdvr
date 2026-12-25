@@ -33,7 +33,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         "security_stop",
     ]
     .map(|name| format!("review.{name}"));
-    let git = ["land", "push", "release"].map(|name| format!("git.{name}"));
+    let git = ["land", "push", "release", "secrets"].map(|name| format!("git.{name}"));
     let tasks = ["store", "backup_days", "backup_months"].map(|name| format!("tasks.{name}"));
     let other = ["rate.enabled".into(), "rate.model".into()].into_iter().chain(review);
     let checks = ["task_minutes", "final_minutes", "accept_minutes"].map(|name| format!("checks.{name}"));
@@ -168,6 +168,21 @@ fn only_the_person_can_drop_the_security_check_at_the_end_of_a_turn() {
     assert!(checked(&[said(Origin::Project, true), said(Origin::Person, false)]), "проект вправе вернуть");
     let entry = settings::find("review.security_stop").unwrap();
     assert!(settings::weakens(&[], Origin::Person, entry, Some(Value::Bool(false))), "нужно подтверждение");
+}
+
+/// Файл проекта может изменить и сессия задачи, а отправленный ключ назад не забрать.
+#[test]
+fn only_the_person_can_drop_the_search_for_keys_before_a_push() {
+    let trusting = |layers: &[Layer]| Flow::of(layers).trusting;
+    let said = |origin, on: bool| layer(origin, &format!(r#"{{"git":{{"secrets":{on}}}}}"#));
+    assert!(!trusting(&[]) && !trusting(&[said(Origin::Project, false)]));
+    assert!(trusting(&[said(Origin::Person, false)]));
+    assert!(!trusting(&[said(Origin::Project, true), said(Origin::Person, false)]), "проект вправе вернуть");
+    let entry = settings::find("git.secrets").unwrap();
+    assert!(settings::weakens(&[], Origin::Person, entry, Some(Value::Bool(false))), "нужно подтверждение");
+    // Очередь, начатая прежней программой, о настройке не знает: ключи в ней ищутся.
+    let old: Flow = serde_json::from_str(r#"{"land":"Auto","push":"Base","release":null,"base":"develop"}"#).unwrap();
+    assert!(!old.trusting);
 }
 
 #[test]

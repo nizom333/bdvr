@@ -86,6 +86,7 @@ pub fn run(
     }
     let here = tagged(work, &tag)?;
     let remote = if plain.flow.push == Push::None { None } else { Remote::of(work)? };
+    let remote = remote.map(|remote| remote.under(&plain.flow));
     // Версию могли выпустить и с другого компьютера.
     let there = remote.as_ref().and_then(|remote| match remote.tags() {
         Ok(tags) => Some(tags.contains(&tag)),
@@ -101,7 +102,7 @@ pub fn run(
             let held = work.holds(&commit, &work.commit(to)?)?;
             ensure!(held && checked(&commit), words::tag_unproven(&tag, &commit, (!held).then_some(to), &remote.name));
             remote.fetch(&[to])?;
-            send(work, remote, (to, &commit), &tag, out)?;
+            send(plain, remote, (to, &commit), &tag, out)?;
             return Ok(Released::Done { tag, commit });
         }
         (Some(commit), ..) => bail!("{tag} уже выпущена: {commit}"),
@@ -124,7 +125,7 @@ pub fn run(
     // Рабочая ветка теперь вся в ветке выпусков и проверена вместе с ней: на сервере они нужны обе.
     if !fix
         && plain.flow.push != Push::None
-        && remote::deliver(work, &work.commit(from)?, from, &|text| out.say(text))? == Sent::Behind
+        && remote::deliver(work, &plain.flow, &work.commit(from)?, from, &|text| out.say(text))? == Sent::Behind
     {
         out.say(&words::behind(from));
     }
@@ -134,16 +135,16 @@ pub fn run(
     // Подпись спросила бы пароль ключа; подписать тег можно и потом.
     work.git(&work.project, &["tag", "-a", "--no-sign", "-m", &text, &tag, &commit])?;
     if let Some(remote) = &remote {
-        send(work, remote, (to, &commit), &tag, out)?;
+        send(plain, remote, (to, &commit), &tag, out)?;
     }
     Ok(Released::Done { tag, commit })
 }
 
 /// Отправляет ветку выпусков и тег: один без другой показал бы на сервере выпуск, которого там нет.
-fn send(work: &Work, remote: &Remote, (to, commit): (&str, &str), tag: &str, out: &dyn Outside) -> Result<()> {
-    match remote::deliver(work, commit, to, &|text| out.say(text))? {
+fn send(plain: &Ending, remote: &Remote, (to, commit): (&str, &str), tag: &str, out: &dyn Outside) -> Result<()> {
+    match remote::deliver(&plain.work, &plain.flow, commit, to, &|text| out.say(text))? {
         Sent::Done(_) => {}
-        // Об отказе сервера уже сказано, а о чужих коммитах — нет.
+        // Об отказе и о похожем на ключ уже сказано, а о чужих коммитах — нет.
         sent => {
             if sent == Sent::Behind {
                 out.say(&words::behind(to));
@@ -156,6 +157,7 @@ fn send(work: &Work, remote: &Remote, (to, commit): (&str, &str), tag: &str, out
         Sent::Done(_) => words::tag_sent(tag, &remote.name),
         Sent::Behind | Sent::Rewritten => words::tag_not_sent(tag, &remote.name, "там уже есть другой"),
         Sent::Refused(why) => words::tag_not_sent(tag, &remote.name, &why),
+        Sent::Held(found) => words::tag_held(tag, &remote.name, &found),
     });
     Ok(())
 }

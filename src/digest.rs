@@ -14,6 +14,7 @@ use crate::engine::Queue;
 use crate::forest::Target;
 use crate::revert::{self, Span};
 use crate::review::Place;
+use crate::rules;
 use crate::spans::{self, Phase, Sleep};
 use crate::work::Range;
 use crate::{rate, study, summary, words};
@@ -122,6 +123,7 @@ pub struct Digest {
     pub queue: State,
     pub merged: Vec<Merged>,
     pub landed: Vec<Whole>,
+    pub held: Vec<Held>,
     pub stuck: Vec<Stuck>,
     pub spent: Spent,
     pub read: Vec<Read>,
@@ -161,6 +163,17 @@ pub struct Whole {
     pub title: String,
     pub at: Timestamp,
     pub base: String,
+}
+
+/// Ветка, которую очередь не отправила: похоже, в ней есть ключ или пароль.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Held {
+    pub branch: String,
+    pub server: String,
+    /// Где он нашёлся.
+    pub places: Vec<String>,
+    /// Отправляет её: это решает человек. Запускать в папке проекта.
+    pub command: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -368,6 +381,20 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
         landed.push(Whole { title: title(&l.name)?, name: l.name, at: l.at, base: l.base });
     }
 
+    let mut held: Vec<Held> = Vec::new();
+    for e in events.iter().filter(|e| fresh(e.at)) {
+        // Ушла потом сама — уже никого не ждёт.
+        held.retain(|h| e.text != words::sent(&h.branch, &h.server));
+        if let Some((branch, server, places)) = words::held_branch(&e.text) {
+            held.retain(|h| h.branch != branch);
+            let command = words::push_yourself(branch, server);
+            let places = places.into_iter().map(clean).collect();
+            held.push(Held { branch: branch.to_owned(), server: server.to_owned(), places, command });
+        }
+    }
+    // Общей ветки влитой спецификации уже нет: её коммиты ждут в основной.
+    held.retain(|h| !landed.iter().any(|l| h.branch == rules::integration_branch(&l.name)));
+
     let queue = board.queue()?;
     let stuck = stuck(board, queue.as_ref(), running)?;
     let spent = spent(board, queue.as_ref(), &runs, since, until)?;
@@ -377,7 +404,7 @@ pub fn collect(board: &Board, since: Timestamp, until: Timestamp, running: bool)
         Some(_) if running => State::Running,
         Some(_) => State::Standing,
     };
-    Ok(Digest { since, until, queue: state, merged, landed, stuck, spent, read, accepted })
+    Ok(Digest { since, until, queue: state, merged, landed, held, stuck, spent, read, accepted })
 }
 
 /// Просьба прочесть эти места работы `name`.
@@ -463,6 +490,7 @@ impl Digest {
     pub fn quiet(&self) -> bool {
         self.merged.is_empty()
             && self.landed.is_empty()
+            && self.held.is_empty()
             && self.stuck.is_empty()
             && self.read.is_empty()
             && self.accepted.is_empty()

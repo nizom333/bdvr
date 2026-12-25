@@ -146,6 +146,10 @@ pub trait World: Memory {
     /// Проверки, которые закончились с прошлого раза: работа влита, а задача закрыта — или что
     /// помешало.
     fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)>;
+    /// Из-за чего ещё позвать человека: само это не решится, а очередь идёт дальше и о нём не знает.
+    fn calls(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Все задачи сделаны: проверить целое и закрыть эпик, не дожидаясь конца проверки.
     fn end(&mut self) -> End;
     /// У задачи появилась сессия `session` или продолжена прежняя.
@@ -282,7 +286,10 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         let mut ending = stale;
         if !stale && eyes.advance(engine, world, opt)? {
             match world.end() {
-                End::Done => return Ok(Outcome::Finished),
+                End::Done => {
+                    eyes.call(engine, world)?;
+                    return Ok(Outcome::Finished);
+                }
                 End::Running => ending = true,
                 End::More => (stale, ending) = (true, true),
                 End::Stuck(error) => {
@@ -1000,6 +1007,7 @@ impl Eyes {
             // Встала снова, сделав что-то ещё, — это новая остановка.
             calls.push((None, format!("{} {why}", queue.done.len()), why));
         }
+        calls.extend(world.calls().into_iter().map(|why| (None, why.clone(), why)));
         calls.retain(|(_, key, _)| engine.call(key.clone()));
         if calls.is_empty() {
             return Ok(());

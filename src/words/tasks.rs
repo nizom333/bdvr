@@ -1546,15 +1546,20 @@ pub fn task_closed_defer(id: &str) -> String {
 
 /// Отказ записать строку, похожую на секрет: называет вид, саму строку не повторяет.
 pub fn task_secret(field: &str, line: usize, kind: Secret) -> String {
-    let kind = match kind {
+    let kind = secret(kind);
+    format!("{field}, строка {line}: похоже на {kind}. Ничего не записано: уберите значение из текста")
+}
+
+/// «Похоже на…»
+pub(super) fn secret(kind: Secret) -> &'static str {
+    match kind {
         Secret::PrivateKey => "закрытый ключ",
         Secret::Webhook => "адрес вебхука",
         Secret::Url => "пароль или токен в адресе",
         Secret::Token => "ключ известного вида",
         Secret::Assigned => "пароль, ключ или токен",
         Secret::Random => "случайную строку, похожую на ключ",
-    };
-    format!("{field}, строка {line}: похоже на {kind}. Ничего не записано: уберите значение из текста")
+    }
 }
 
 pub const IMPORT_QUEUE_RUNS: &str = "идёт очередь этого проекта: перенос задач — после неё или после bdvr stop";

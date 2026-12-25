@@ -39,6 +39,8 @@ type When = (&'static str, Box<dyn Fn()>);
 struct Project {
     dir: TempDir,
     said: RefCell<Vec<String>>,
+    /// Из-за чего позвали человека.
+    called: RefCell<Vec<String>>,
     closed: RefCell<Vec<String>>,
     bd_fails: bool,
     /// Ответы ревью по порядку; кончились — замечаний нет.
@@ -95,6 +97,9 @@ impl Outside for Project {
     fn say(&self, text: &str) {
         self.said.borrow_mut().push(text.to_owned());
         self.reached(text);
+    }
+    fn call(&self, why: &str) {
+        self.called.borrow_mut().push(why.to_owned());
     }
     fn close(&self, issue: &str) -> Result<()> {
         if self.bd_fails {
@@ -233,6 +238,7 @@ impl Project {
         let p = Self {
             dir: TempDir::new().unwrap(),
             said: RefCell::default(),
+            called: RefCell::default(),
             closed: RefCell::default(),
             bd_fails: false,
             looks: RefCell::default(),
@@ -371,7 +377,7 @@ impl Project {
             git: self.git_sealed.borrow().clone(),
             person: self.person.borrow().clone(),
             times: self.times.get(),
-            send: false,
+            flow: Flow::default(),
             gate: Arc::new(gate),
         }
     }
@@ -1162,7 +1168,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         git: None,
         person: None,
         times: Times::default(),
-        send: false,
+        flow: Flow::default(),
         gate: Arc::default(),
     };
     assert_eq!(finish.run(None, &p), Ok(()));
@@ -4202,7 +4208,7 @@ impl Project {
 
     /// Очередь отправила общую ветку, как после каждой задачи.
     fn share(&self) {
-        remote::share(&self.work(), &|_| {}).unwrap();
+        remote::share(&self.work(), &sending(), &|_| {}).unwrap();
     }
 
     /// Сервер принял `rel` в `develop` одним общим коммитом, а человек поправил при этом файл.
@@ -4243,7 +4249,7 @@ impl Project {
 
     /// Готовая спецификация, которая вливается в `develop` этим порядком веток.
     fn flowing(&self, land: Land, push: Push) -> Ending {
-        let flow = Flow { land, push, release: Some("main".into()), base: Some("develop".into()) };
+        let flow = Flow { land, push, release: Some("main".into()), base: Some("develop".into()), trusting: false };
         Ending { flow, merged: vec!["1".into()], ..self.landing(&["t-1"]) }
     }
 
@@ -4261,11 +4267,16 @@ impl Project {
     }
 }
 
+/// Общая ветка уходит на сервер после каждой задачи.
+fn sending() -> Flow {
+    Flow { push: Push::All, ..Flow::default() }
+}
+
 #[test]
 fn a_landed_task_goes_to_the_server_in_the_shared_branch() {
     let p = Project::online();
     p.task(&[("a.txt", "2\n")]);
-    let job = Finish { send: true, ..p.job(&[], Gate::default()) };
+    let job = Finish { flow: sending(), ..p.job(&[], Gate::default()) };
     assert_eq!(job.run(None, &p), Ok(()));
     assert_eq!(p.there("rel"), Some(p.here("rel")));
     assert_eq!(p.there("t-1"), None, "ветке задачи на сервере делать нечего");
@@ -4278,7 +4289,7 @@ fn a_landed_task_goes_to_the_server_in_the_shared_branch() {
     {
         p.task(&[("a.txt", &format!("{base:?}\n"))]);
         let work = Work { base: base.map(str::to_owned), ..p.work() };
-        let job = Finish { send: true, work: Some(work), ..p.job(&[], Gate::default()) };
+        let job = Finish { flow: sending(), work: Some(work), ..p.job(&[], Gate::default()) };
         assert_eq!(job.run(None, &p), Ok(()));
         assert_eq!(p.there("rel"), theirs);
         assert!(p.told_of(line), "{base:?}: {:?}", p.said);
@@ -4300,6 +4311,46 @@ fn ready_work_is_landed_here_and_on_the_server() {
     assert_eq!(p.runs(), 1, "проверено вместе с чужим и один раз");
     ending.tidy().unwrap();
     assert!(!p.work().has("rel").unwrap());
+}
+
+/// Файл с ключом, какой выдаёт GitHub. Складывается при выполнении: целиком в файле его остановила бы эта же проверка.
+fn with_key() -> (&'static str, String) {
+    ("pay.js", ["const key = '", "gh", "p_", "q7Zt2Lm9Xc4Vb8Nk1Js6Hd3Gf5Rw0Ye2Ua7T'\n"].concat())
+}
+
+/// Очередь из-за него не стоит: работа готова, не хватает только слова человека, и сказать его можно потом.
+#[test]
+fn work_with_a_key_is_done_here_and_goes_to_the_server_only_from_the_person() {
+    let p = Project::online();
+    let (file, body) = with_key();
+    p.task(&[(file, &body)]);
+    let job = Finish { flow: sending(), ..p.job(&[], Gate::default()) };
+    assert_eq!(job.run(None, &p), Ok(()));
+    assert_eq!(p.there("rel"), None, "{:?}", p.said);
+
+    let before = p.there("develop");
+    let ending = p.flowing(Land::Auto, Push::All);
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed, "{:?}", p.said);
+    assert!(p.files("develop").contains(file) && p.there("develop") == before, "{:?}", p.said);
+    assert!(p.told_of("git push origin rel") && p.told_of("git push origin develop"), "{:?}", p.said);
+    let called = p.called.borrow().join("\n");
+    assert_eq!(called.matches("ключ или пароль — pay.js").count(), 2, "по разу о каждой ветке: {called}");
+    assert!(!called.contains("q7Zt") && !p.told_of("q7Zt"), "сам ключ не показывают: {called}");
+}
+
+#[test]
+fn a_request_with_a_key_waits_until_the_person_sends_the_branch() {
+    let p = Project::online();
+    let (file, body) = with_key();
+    p.shared(&[(file, &body)]);
+    let ending = p.flowing(Land::Pr, Push::All);
+    let what = p.handed(&ending);
+    assert!(what.contains("pay.js:1") && what.contains("git push origin rel"), "{what}");
+    assert!(what.ends_with("bdvr resume") && p.there("rel").is_none(), "{what}");
+
+    git(&p.main(), &["push", "-q", "origin", "rel"]);
+    let what = p.handed(&ending);
+    assert!(what.contains("из rel в develop") && !what.contains("pay.js"), "{what}");
 }
 
 /// Её завёл человек: может быть, на ней держится что-то ещё.
@@ -4911,7 +4962,8 @@ fn a_personal_file_changed_after_the_first_landing_stops_the_second_one() {
 
 impl Project {
     fn release(&self, version: &str, fix: bool, push: Push) -> Result<Released> {
-        let flow = Flow { land: Land::Ask, push, release: Some("main".into()), base: Some("develop".into()) };
+        let (release, base) = (Some("main".into()), Some("develop".into()));
+        let flow = Flow { land: Land::Ask, push, release, base, trusting: false };
         let agreed = Some(bdvr::work::git_prints(&self.main()).unwrap().into());
         let work = Work { into: "develop".into(), base: Some("main".into()), agreed, ..self.work() };
         let bare = Ending::bare("release".into(), work, flow, 120, self.dir.path().join("release"));
@@ -4985,6 +5037,24 @@ fn a_release_the_server_did_not_take_is_finished_by_the_same_command() {
     assert_eq!(p.release("1.0.0", false, Push::All).unwrap(), Released::Done { tag: "v1.0.0".into(), commit });
     assert_eq!((p.there("main"), tags()), (Some(p.here("main")), "v1.0.0".into()));
     assert_eq!(p.runs(), runs, "осталась только отправка");
+}
+
+#[test]
+fn a_release_with_a_key_is_put_here_and_not_sent() {
+    let p = Project::online();
+    let (file, body) = with_key();
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[(file, &body)]);
+    let there = || (p.there("main"), p.there("develop"), git(&p.dir.path().join("server"), &["tag"]));
+    let before = there();
+    p.release("1.0.0", false, Push::All).unwrap();
+    assert_eq!((there(), p.here("v1.0.0^{commit}")), (before, p.here("main")));
+    assert!(p.told_of("pay.js:1") && p.told_of("тег v1.0.0 не отправлен"), "{:?}", p.said);
+
+    // Человек отправил ветку сам — остальное доделывает та же команда.
+    git(&p.main(), &["push", "-q", "origin", "develop"]);
+    p.release("1.0.0", false, Push::All).unwrap();
+    assert_eq!(there(), (Some(p.here("main")), Some(p.here("develop")), "v1.0.0".into()));
 }
 
 /// Повтор команды только отправляет, а такой тег никто не проверял.

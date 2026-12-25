@@ -1596,6 +1596,40 @@ fn an_earlier_release_is_only_sent_and_a_strange_tag_is_not() {
     assert!(!there().contains("v0.3.0"), "{}", there());
 }
 
+/// Ветку выпусков отправляют и слияние, и выпуск, а прочесть об одном и том же дважды — искать разницу.
+#[test]
+fn a_key_found_by_a_release_is_told_once() {
+    let s = Stand::new("release_key");
+    let main = s.git(&["branch", "--show-current"]).trim().to_owned();
+    s.git(&["init", "-q", "--bare", "../server"]);
+    s.git(&["remote", "add", "origin", "../server"]);
+    s.git(&["push", "-q", "origin", &main]);
+    assert!(s.run(&["flow", "git-flow", "--push"]).status.success());
+    s.git(&["checkout", "-q", "develop"]);
+    // Складывается при выполнении: целиком в файле его остановила бы эта же проверка.
+    let key = ["gh", "p_", "q7Zt2Lm9Xc4Vb8Nk1Js6Hd3Gf5Rw0Ye2Ua7T"].concat();
+    s.file("project/pay.js", &format!("const key = '{key}'\n"));
+    s.git(&["add", "pay.js"]);
+    s.git(&["commit", "-qm", "оплата"]);
+
+    let out = s.run(&["release", "0.1.0"]);
+    let said = text(&out);
+    assert!(out.status.success() && said.contains("выпущена v0.1.0"), "{said}");
+    for branch in [main.as_str(), "develop"] {
+        assert_eq!(said.matches(&format!("ветка {branch} не отправлена на origin: похоже")).count(), 1, "{said}");
+    }
+    assert!(said.contains("pay.js:1") && !said.contains(&key), "{said}");
+    assert!(!s.git(&["ls-remote", "origin"]).contains("v0.1.0"));
+
+    // Терминал закроют, а ветки всё ещё здесь: о них напоминает сводка, пока человек их не отправит.
+    let digest = || text(&s.run(&["digest"]));
+    let told = digest();
+    assert!(told.contains("отправьте сами: git push origin develop") && told.contains("pay.js:1"), "{told}");
+    s.git(&["push", "-q", "origin", "develop"]);
+    let told = digest();
+    assert!(!told.contains("git push origin develop") && told.contains(&format!("git push origin {main}")), "{told}");
+}
+
 /// Проверку выпуска выполняет git с настройками проекта, и отправка идёт по адресу из них.
 #[test]
 fn release_stops_at_git_settings_the_person_did_not_agree_to() {

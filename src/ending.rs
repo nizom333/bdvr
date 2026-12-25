@@ -343,12 +343,20 @@ impl Ending {
         if let Err(why) = plain.verify(&now, plain.workbench(), out)? {
             return Ok(Err(why));
         }
-        if self.flow.push != Push::None
-            && remote::deliver(&plain.work, &now, to, &|text| out.say(text))? == Sent::Behind
-        {
+        if self.flow.push != Push::None && plain.deliver(&now, to, out)? == Sent::Behind {
             out.say(&words::behind(to));
         }
         Ok(Ok(()))
+    }
+
+    /// Отправляет ветку, куда вливается готовое, и говорит, что вышло. Нашёлся ключ — зовёт человека: работа вольётся
+    /// здесь и без отправки, но сама уже не уйдёт.
+    fn deliver(&self, commit: &str, branch: &str, out: &dyn Outside) -> Result<Sent> {
+        let sent = remote::deliver(&self.work, &self.flow, commit, branch, &|text| out.say(text))?;
+        if let Sent::Held(found) = &sent {
+            out.call(&words::held_call(branch, found));
+        }
+        Ok(sent)
     }
 
     /// Полный прогон на вершине основной ветки, ничего не вливая. Ошибка внутри — почему он не прошёл; `mend` — ветка,
@@ -625,7 +633,7 @@ impl Ending {
         match remote.drop(into, &at)? {
             Sent::Done(_) => out.say(&words::dropped_there(into, &remote.name)),
             Sent::Refused(why) => left(&why),
-            Sent::Behind | Sent::Rewritten => left(words::NEW_THERE),
+            Sent::Behind | Sent::Rewritten | Sent::Held(_) => left(words::NEW_THERE),
         }
         Ok(())
     }
@@ -661,7 +669,7 @@ impl Ending {
             return self.all_committed().map(|()| None);
         }
         let known = old.as_ref().and_then(|old| old.request.clone());
-        let Some(remote) = Remote::of(&self.work)? else {
+        let Some(remote) = Remote::of(&self.work)?.map(|remote| remote.under(&self.flow)) else {
             return own(words::not_requested(into, words::NO_SERVER), tip, known);
         };
         // Ветка здесь и на сервере — одна и та же, вместе со свежей основной. Адрес сервера — тоже настройка git:
@@ -673,7 +681,7 @@ impl Ending {
         }
         // Без основной ветки на сервере принимать готовое некуда.
         if !remote.has(base).unwrap_or(true) {
-            remote::deliver(&self.work, &tips.into, base, &|text| out.say(text))?;
+            remote::deliver(&self.work, &self.flow, &tips.into, base, &|text| out.say(text))?;
         }
         let new = remote.seen(into)?.as_ref() != Some(&tips.task);
         let offered = match remote.share(&tips.task, into)? {
@@ -681,6 +689,7 @@ impl Ending {
             Sent::Behind => return own(words::not_requested(into, words::OTHERS_THERE), &tips.task, known),
             Sent::Rewritten => return own(words::rewritten_apart(into, &remote.name), &tips.task, known),
             Sent::Refused(why) => return own(words::not_requested(into, &why), &tips.task, known),
+            Sent::Held(found) => return own(words::held_request(into, &remote.name, &found), &tips.task, known),
         };
         if new {
             out.say(&words::sent(into, &remote.name));
@@ -1241,7 +1250,7 @@ impl Ending {
                 Err(flaw) => bail!(words::flaw(&flaw)),
             }
             // Сначала сервер: чужое там найдётся раньше, чем своя ветка уйдёт вперёд.
-            if remote::deliver(&self.work, &tips.task, base, &|text| out.say(text))? == Sent::Behind {
+            if self.deliver(&tips.task, base, out)? == Sent::Behind {
                 return Ok(Ok(false));
             }
         }

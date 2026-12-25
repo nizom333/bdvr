@@ -229,6 +229,7 @@ Shift+Enter как перевод строки и мышь работают, п�
 | `queue` | `none` — очереди нет, `running` — идёт, `standing` — стоит |
 | `merged[]` | сделанные задачи: `issue`, `title`, `at`, `seconds` (работа без ожидания человека), `reverted` — потом откачена |
 | `landed[]` | спецификации, дошедшие до основной ветки: `name`, `title`, `at`, `base` |
+| `held[]` | ветки, не отправленные из-за [похожего на ключ](branches.md#ключи-и-пароли): `branch`, `server`, `places[]` — где он нашёлся, `command` — отправит её; решаете вы |
 | `stuck[]` | `issue` (`null` — вся очередь), `title`, `why`, `command` (`null` — вернётся сама) |
 | `spent` | `tokens` всего, из них `review` и `rating` (оценка), `micros` — миллионные доли доллара по прайсу API, `tasks[]`: `issue`, `title`, `tokens`, `micros` |
 | `read[]` | что прочесть: `issue`, `title`, `why`, `files[]`, `command` — показывает изменения, запускать в папке проекта |

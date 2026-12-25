@@ -36,4 +36,5 @@ Each request pays for the whole chat: after reporting advise `/clear`. A new ses
 
 - `bdvr run` spends the user's limit: only when asked.
 - `bdvr resume` and `bdvr retry` can mean "I have read the risky code, merge it" or "I accept the removed test"; `--no-review` skips review. When the queue waits, show why; run them only after the user answers.
+- A branch the queue kept back because of a possible key or password: name the places; only the user pushes it.
 - `bdvr answer` passes the user's words, not yours.

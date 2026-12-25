@@ -19,7 +19,7 @@ use bdvr::work::{self, Range, Work};
 use bdvr::{digest, dock, remote, words};
 use jiff::Timestamp;
 
-use crate::app::{GIT, plain};
+use crate::app::{GIT, plain, told};
 
 /// Запись доски: какие изменения в хуках и настройках git назвал прошлый `release`. Согласие — на них и ни на какие
 /// другие.
@@ -126,7 +126,7 @@ pub(crate) fn release(
     let minutes = Checks::of(&files).final_minutes;
     let bare = Ending::bare("release".into(), agreed, flow.clone(), minutes, board.checks("release"));
     let checked = |commit: &str| board.is_fit(commit).unwrap_or(false);
-    let console = Console { project, board: &board, passed: RefCell::default() };
+    let console = Console { project, board: &board, passed: RefCell::default(), held: RefCell::default() };
     match release::run(&bare, (&from, &to), version, fix, &checked, &done, &console)? {
         Released::Done { tag, commit } => {
             let said = words::released(&tag, &to, &commit);
@@ -151,11 +151,20 @@ struct Console<'a> {
     board: &'a Board,
     /// Что прошло в этом выпуске: оба его шага часто кончаются одним и тем же кодом.
     passed: RefCell<Vec<Proof>>,
+    /// Что уже сказано о неотправленном: ветку выпусков отправляют оба шага, и человек прочёл бы одно и то же дважды.
+    held: RefCell<Vec<String>>,
 }
 
 impl Outside for Console<'_> {
     fn say(&self, text: &str) {
-        println!("{}", plain(text));
+        if words::held_branch(text).is_some() {
+            let mut held = self.held.borrow_mut();
+            if held.iter().any(|said| said == text) {
+                return;
+            }
+            held.push(text.to_owned());
+        }
+        told(self.board, text);
     }
     fn undock(&self, copy: &Path) -> Result<Vec<String>> {
         dock::clean(copy, self.project)

@@ -677,6 +677,14 @@ pub fn digest(d: &Digest) -> String {
             out.push(format!("  {who} — {}\n    {how}", s.why));
         }
     }
+    if !d.held.is_empty() {
+        out.push("\nНе отправлено на сервер: похоже на ключ или пароль".into());
+        for h in &d.held {
+            out.push(format!("  ветка {}:", h.branch));
+            out.extend(h.places.iter().map(|place| format!("    {place}")));
+            out.push(format!("    не настоящий — отправьте сами: {}; настоящий сначала замените новым", h.command));
+        }
+    }
     if !d.read.is_empty() {
         out.push("\nПрочтите сами:".into());
         for r in &d.read {

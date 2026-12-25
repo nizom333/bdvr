@@ -4,9 +4,15 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
+use bdvr::bug::Secret;
+use bdvr::flow::Flow;
+use bdvr::leak::{Leak, Place};
 use bdvr::remote::{self, Remote, Request, Sent};
+use bdvr::words;
 use bdvr::work::Work;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 fn git(at: &Path, args: &[&str]) -> String {
@@ -286,7 +292,7 @@ fn a_refusal_is_told_and_nothing_is_lost() {
     let ours = s.commit(&s.shop(), "b.txt", "1\n");
     let said = std::cell::RefCell::new(Vec::new());
     let say = |text: &str| said.borrow_mut().push(text.to_owned());
-    let deliver = || remote::deliver(&work, &ours, "develop", &say).unwrap();
+    let deliver = || remote::deliver(&work, &Flow::default(), &ours, "develop", &say).unwrap();
     assert!(matches!(deliver(), Sent::Refused(_)));
     assert!(said.borrow()[0].contains("develop is protected"), "{said:?}");
     assert!(said.borrow()[0].contains("git push origin develop"), "{said:?}");
@@ -376,4 +382,368 @@ fn a_branch_that_is_only_on_the_server_starts_from_there() {
     assert_eq!(remote::adopt(&work, "develop").unwrap().as_deref(), Some("origin/develop"));
     assert_eq!(git(&s.shop(), &["rev-parse", "develop"]), theirs);
     assert_eq!(remote::adopt(&work, "rel").unwrap(), None, "о ней не знает и сервер");
+}
+
+/// Ключ, какой выдаёт GitHub. Складывается при выполнении: целиком в файле его остановила бы эта же проверка.
+fn key() -> String {
+    ["gh", "p_", "q7Zt2Lm9Xc4Vb8Nk1Js6Hd3Gf5Rw0Ye2Ua7T"].concat()
+}
+
+/// Отправка не состоялась из-за похожего на ключ: где он нашёлся.
+fn held(sent: Sent) -> Vec<String> {
+    let Sent::Held(found) = sent else { panic!("{sent:?}") };
+    let places: Vec<String> = found.iter().map(words::leak).collect();
+    assert!(!places.concat().contains(&key()), "сам ключ не показывают: {places:?}");
+    places
+}
+
+#[test]
+fn a_branch_with_a_key_waits_for_the_person() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    git(&s.shop(), &["checkout", "-q", "develop"]);
+    let before = s.there("develop");
+    let tip = s.commit(&s.shop(), "pay.js", &format!("// оплата\nconst key = \"{}\"\n", key()));
+    assert_eq!(held(remote.push(&tip, "develop").unwrap()), ["pay.js:2 (ключ известного вида)"]);
+    assert_eq!(held(remote.share(&tip, "rel").unwrap()), ["pay.js:2 (ключ известного вида)"]);
+    assert_eq!((s.there("develop"), s.there("rel")), (before, None));
+
+    let said = std::cell::RefCell::new(Vec::new());
+    let deliver = |flow: &Flow| {
+        remote::deliver(&work, flow, &tip, "develop", &|text| said.borrow_mut().push(text.to_owned())).unwrap()
+    };
+    held(deliver(&Flow::default()));
+    assert!(said.borrow()[0].contains("git push origin develop") && !said.borrow()[0].contains(&key()), "{said:?}");
+    // Человек выключил проверку: решать ему.
+    assert_eq!(deliver(&Flow { trusting: true, ..Flow::default() }), Sent::Done(None));
+    assert_eq!(s.there("develop"), Some(tip));
+}
+
+/// На сервер уходит и история. Открыв файл, где ключа уже нет, человек решил бы, что тревога ложная.
+#[test]
+fn a_key_removed_by_a_later_commit_is_named_with_the_way_to_see_it() {
+    let s = Stand::new();
+    let work = s.work();
+    let shop = s.shop();
+    let line = |from: &str| format!("const key = \"{}\"\n", key().replace("q7Zt", from));
+    fs::create_dir(shop.join("tests")).unwrap();
+    s.commit(&shop, "old.js", &line("w5Hn"));
+    let old = git(&shop, &["rev-parse", "HEAD:old.js"]);
+    s.commit(&shop, "old.js", "// ключа больше нет\n");
+    s.commit(&shop, "tests/a.js", &line("e8Jm"));
+    // Ключ переехал: он есть и сейчас, а прежнее место уже ни о чём не говорит.
+    s.commit(&shop, "was.js", &line("q7Zt"));
+    fs::remove_file(shop.join("was.js")).unwrap();
+    let tip = s.commit(&shop, "pay.js", &line("q7Zt"));
+    let places = held(Remote::of(&work).unwrap().unwrap().push(&tip, "rel").unwrap());
+    let gone = format!("потом убран, но остался в истории: git show {}", &old[..8]);
+    // Придуманные ключи чаще всего лежат в тестах, поэтому они последние.
+    let kind = "ключ известного вида";
+    let want = [format!("pay.js:1 ({kind})"), format!("old.js:1 ({kind}; {gone})"), format!("tests/a.js:1 ({kind})")];
+    assert_eq!(places, want);
+    assert_eq!(git(&shop, &["show", &old[..8]]), line("w5Hn").trim(), "по этой команде ключ видно");
+}
+
+/// По этим словам очередь помнит, о чём уже звала: правка выше по файлу — не новость, а ещё один ключ — новость.
+#[test]
+fn a_call_about_a_key_changes_only_with_what_was_found() {
+    let at = |path: &str, line| {
+        let place = Place::File { path: path.into(), line, past: None };
+        Leak { place, kind: Secret::Token }
+    };
+    let call = |found: &[Leak]| words::held_call("develop", found);
+    let one = call(&[at("a.js", 1)]);
+    assert_eq!(one, "ветка develop не отправлена на сервер: похоже, в ней есть ключ или пароль — a.js");
+    assert_eq!(one, call(&[at("a.js", 7)]));
+    assert_ne!(one, call(&[at("a.js", 1), at("a.js", 2)]));
+    let many = ["a.js", "a.js", "b.js", "c.js", "d.js"].map(|path| at(path, 1));
+    let said = call(&many);
+    assert!(said.ends_with("ключ или пароль, мест: 5 — a.js, b.js, c.js и другие"), "{said}");
+}
+
+/// Ненастоящий ключ человек отправит сам, поэтому видеть он должен все места, а не первые.
+#[test]
+fn every_place_of_a_key_has_its_own_line() {
+    let at = |n| Leak { place: Place::File { path: format!("{n}.js"), line: n, past: None }, kind: Secret::Token };
+    let all: Vec<Leak> = (1..=25).map(at).collect();
+    let said = words::held("rel", "origin", &all[..12]);
+    assert_eq!(said.lines().filter(|line| line.starts_with("- ")).count(), 12, "{said}");
+    let (branch, server, places) = words::held_branch(&said).unwrap();
+    assert_eq!((branch, server, places.len(), places[11]), ("rel", "origin", 12, "12.js:12 (ключ известного вида)"));
+    let long = words::held("rel", "origin", &all);
+    assert!(long.contains("- 20.js:20 (ключ известного вида)\n- и ещё 5\nЕсли"), "{long}");
+}
+
+/// Иначе проект с таким ключом спрашивал бы о нём после каждой правки того же файла.
+#[test]
+fn a_key_the_server_already_has_holds_nothing() {
+    let s = Stand::new();
+    let (work, shop) = (s.work(), s.shop());
+    let remote = Remote::of(&work).unwrap().unwrap();
+    git(&shop, &["checkout", "-q", "develop"]);
+    // Черту внутри ключа PHP пишет в JSON как `\/`, а хранилище ключей узнают по имени.
+    let split = format!("{}\\/{}", &key()[4..20], &key()[20..]);
+    fs::write(shop.join("app.json"), format!("{{\"client_secret\":\"{split}\"}}\n")).unwrap();
+    fs::write(shop.join("cert.p12"), "\0\u{1}").unwrap();
+    let first = s.commit(&shop, "pay.js", &format!("const key = \"{}\"\n", key()));
+    assert_eq!(held(remote.push(&first, "develop").unwrap()).len(), 3);
+    // Согласие человека — его собственная отправка.
+    git(&shop, &["push", "-q", "origin", "develop"]);
+    // Личные настройки человека меняют вид ответа `git grep`.
+    for (name, value) in [("grep.lineNumber", "true"), ("grep.column", "true"), ("color.grep", "always")] {
+        git(&shop, &["config", name, value]);
+    }
+    // Правка рядом и перенос в другой файл.
+    fs::remove_file(shop.join("app.json")).unwrap();
+    fs::write(shop.join("new.json"), format!("{{\"on\":1,\"client_secret\":\"{split}\"}}\n")).unwrap();
+    let second = s.commit(&shop, "pay.js", &format!("const two = 2\nconst key = \"{}\"\n", key()));
+    assert_eq!(remote.push(&second, "develop").unwrap(), Sent::Done(None));
+    assert_eq!(remote.push(&second, "rel").unwrap(), Sent::Done(None));
+    // Другой ключ рядом с прежним — новый.
+    let other = key().replace("q7Zt", "w5Hn");
+    let third = s.commit(&shop, "pay.js", &format!("const keys = [\"{}\", \"{other}\"]\n", key()));
+    assert_eq!(held(remote.push(&third, "develop").unwrap()), ["pay.js:1 (ключ известного вида)"]);
+}
+
+/// В нынешних файлах сервера его нет, а в их прежних видах — есть: возврат удалённого и та же работа на другой ветке
+/// ничего нового не выдают.
+#[test]
+fn a_key_from_the_history_of_the_server_holds_nothing() {
+    let s = Stand::new();
+    let (work, shop) = (s.work(), s.shop());
+    let remote = Remote::of(&work).unwrap().unwrap();
+    // Появился и убран внутри ветки задачи: в общей ветке его не было никогда.
+    git(&shop, &["checkout", "-q", "-b", "task", "develop"]);
+    fs::write(shop.join("cert.p12"), "\0\u{1}").unwrap();
+    let with = s.commit(&shop, "pay.js", &format!("const key = \"{}\"\n", key()));
+    fs::remove_file(shop.join("cert.p12")).unwrap();
+    fs::remove_file(shop.join("pay.js")).unwrap();
+    s.commit(&shop, "b.txt", "1\n");
+    git(&shop, &["checkout", "-q", "develop"]);
+    git(&shop, &["merge", "-q", "--no-ff", "-m", "слияние", "task"]);
+    git(&shop, &["push", "-q", "origin", "develop"]);
+    git(&shop, &["revert", "--no-edit", "task"]);
+    let back = git(&shop, &["rev-parse", "HEAD"]);
+    assert_eq!(remote.push(&back, "develop").unwrap(), Sent::Done(None));
+    git(&shop, &["checkout", "-q", "main"]);
+    git(&shop, &["cherry-pick", &with]);
+    let picked = s.commit(&shop, "c.txt", "2\n");
+    assert_eq!(remote.push(&picked, "main").unwrap(), Sent::Done(None));
+}
+
+/// Файл с данными: ключей в нём тысячи, а правка — одна строка.
+#[test]
+fn a_file_full_of_known_keys_is_compared_at_once() {
+    let s = Stand::new();
+    let (work, shop) = (s.work(), s.shop());
+    let remote = Remote::of(&work).unwrap().unwrap();
+    let rows: String =
+        (0..20_000).map(|n| format!("{{\"token\":\"{:x}\"}}\n", Sha256::digest(n.to_string()))).collect();
+    let first = s.commit(&shop, "data.json", &rows);
+    assert!(held(remote.push(&first, "main").unwrap()).len() > 19_000);
+    git(&shop, &["push", "-q", "origin", "main"]);
+    let second = s.commit(&shop, "data.json", &format!("{rows}{{}}\n"));
+    let started = Instant::now();
+    assert_eq!(remote.push(&second, "main").unwrap(), Sent::Done(None));
+    // То же через историю: файл убран и возвращён.
+    fs::remove_file(shop.join("data.json")).unwrap();
+    s.commit(&shop, "b.txt", "2\n");
+    git(&shop, &["push", "-q", "origin", "main"]);
+    let back = s.commit(&shop, "data.json", &rows);
+    assert_eq!(remote.push(&back, "main").unwrap(), Sent::Done(None));
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+}
+
+/// О вершинах сервера здесь могут и не знать: ветку там начал другой человек, и её ещё не забирали.
+#[test]
+fn a_server_with_only_unknown_branches_does_not_stop_the_search() {
+    let s = Stand::new();
+    let (work, shop) = (s.work(), s.shop());
+    git(s.dir.path(), &["init", "-q", "--bare", "-b", "main", "new"]);
+    git(&s.other(), &["checkout", "-q", "--orphan", "theirs"]);
+    s.commit(&s.other(), "c.txt", "чужое\n");
+    git(&s.other(), &["push", "-q", "../new", "theirs"]);
+    git(&shop, &["remote", "set-url", "origin", "../new"]);
+    let tip = s.commit(&shop, "pay.js", &format!("const key = \"{}\"\n", key()));
+    let remote = Remote::of(&work).unwrap().unwrap();
+    assert_eq!(held(remote.push(&tip, "main").unwrap()), ["pay.js:1 (ключ известного вида)"]);
+}
+
+/// Подмодуль — другой репозиторий, и бывает закрытым: лежащее в нём на этом сервере ещё не показано.
+#[test]
+fn a_key_from_a_submodule_is_new_for_this_server() {
+    let s = Stand::new();
+    let (work, shop) = (s.work(), s.shop());
+    let line = format!("const key = \"{}\"\n", key());
+    git(s.dir.path(), &["init", "-q", "-b", "main", "closed"]);
+    s.named(&s.at("closed"));
+    s.commit(&s.at("closed"), "pay.js", &line);
+    git(&shop, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "../closed", "sub"]);
+    git(&shop, &["config", "submodule.recurse", "true"]);
+    let first = s.commit(&shop, "b.txt", "2\n");
+    let remote = Remote::of(&work).unwrap().unwrap();
+    assert_eq!(remote.push(&first, "main").unwrap(), Sent::Done(None));
+    let second = s.commit(&shop, "pay.js", &line);
+    assert_eq!(held(remote.push(&second, "main").unwrap()), ["pay.js:1 (ключ известного вида)"]);
+}
+
+/// Папка проекта бывает частью репозитория, а отправляется он целиком.
+#[test]
+fn a_project_in_a_folder_of_the_repository_looks_at_all_of_it() {
+    let s = Stand::new();
+    let shop = s.shop();
+    let line = format!("const key = \"{}\"\n", key());
+    fs::create_dir(shop.join("api")).unwrap();
+    s.commit(&shop, "api/a.txt", "1\n");
+    let first = s.commit(&shop, "pay.js", &line);
+    let work = Work { project: shop.join("api"), ..s.work() };
+    let remote = Remote::of(&work).unwrap().unwrap();
+    assert_eq!(held(remote.push(&first, "main").unwrap()), ["pay.js:1 (ключ известного вида)"]);
+    git(&shop, &["push", "-q", "origin", "main"]);
+    let second = s.commit(&shop, "pay.js", &format!("\n{line}"));
+    assert_eq!(remote.push(&second, "main").unwrap(), Sent::Done(None));
+    let moved = s.commit(&shop, "pay2.js", &format!("\n\n{line}"));
+    assert_eq!(remote.push(&moved, "main").unwrap(), Sent::Done(None));
+    // Убранное из файла в корне, а не в папке проекта.
+    s.commit(&shop, "pay.js", "");
+    let gone = s.commit(&shop, "pay2.js", "");
+    assert_eq!(remote.push(&gone, "main").unwrap(), Sent::Done(None));
+    let back = s.commit(&shop, "pay.js", &line);
+    assert_eq!(remote.push(&back, "main").unwrap(), Sent::Done(None));
+}
+
+/// Забирать можно с одного сервера, а отправлять на другой, и на несколько сразу: ключ, давно лежащий на первом, для
+/// остальных новый.
+#[test]
+fn every_address_the_branch_goes_to_is_asked() {
+    for more in [&[][..], &["../server"]] {
+        let s = Stand::new();
+        let (work, shop) = (s.work(), s.shop());
+        git(s.dir.path(), &["init", "-q", "--bare", "-b", "main", "public"]);
+        let first = s.commit(&shop, "pay.js", &format!("const key = \"{}\"\n", key()));
+        git(&shop, &["push", "-q", "origin", "main"]);
+        for to in [more, &["../public"]].concat() {
+            git(&shop, &["config", "--add", "remote.origin.pushurl", to]);
+        }
+        let remote = Remote::of(&work).unwrap().unwrap();
+        let second = s.commit(&shop, "b.txt", "2\n");
+        assert_eq!(held(remote.push(&second, "main").unwrap()), ["pay.js:1 (ключ известного вида)"]);
+        assert_eq!(s.there("main"), Some(first), "ни на один");
+        git(&shop, &["push", "-q", "origin", "main"]);
+        let third = s.commit(&shop, "b.txt", "3\n");
+        assert_eq!(remote.push(&third, "main").unwrap(), Sent::Done(None));
+        assert_eq!(git(&s.at("public"), &["rev-parse", "main"]), third);
+    }
+}
+
+#[test]
+fn nothing_in_the_repository_hides_a_key() {
+    let line = format!("const key = \"{}\"\n", key());
+    let commit = |s: &Stand| s.commit(&s.shop(), "pay.js", &line);
+    type Hide<'a> = (&'a str, &'a dyn Fn(&Stand) -> String, &'a str);
+    let ways: [Hide; 6] = [
+        (
+            "атрибуты",
+            &|s| {
+                s.commit(&s.shop(), ".gitattributes", "* -diff -text export-ignore\n");
+                commit(s)
+            },
+            "pay.js:1",
+        ),
+        (
+            "подмена объекта",
+            &|s| {
+                let tip = commit(s);
+                let clean = git(&s.shop(), &["rev-parse", "main:a.txt"]);
+                git(&s.shop(), &["replace", &git(&s.shop(), &["rev-parse", "HEAD:pay.js"]), &clean]);
+                tip
+            },
+            "pay.js:1",
+        ),
+        // Память git о сервере правит любой, у кого есть папка проекта.
+        (
+            "прежняя вершина",
+            &|s| {
+                let tip = commit(s);
+                git(&s.shop(), &["update-ref", "refs/remotes/origin/main", &tip]);
+                tip
+            },
+            "pay.js:1",
+        ),
+        (
+            "правка внутри слияния",
+            &|s| {
+                git(&s.shop(), &["checkout", "-q", "-b", "side"]);
+                s.commit(&s.shop(), "b.txt", "сбоку\n");
+                git(&s.shop(), &["checkout", "-q", "main"]);
+                s.commit(&s.shop(), "c.txt", "прямо\n");
+                git(&s.shop(), &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+                commit(s)
+            },
+            "pay.js:1",
+        ),
+        ("двоичный файл", &|s| s.commit(&s.shop(), "app.bin", &format!("\0\u{1}\n\0{}\0", key())), "app.bin:2"),
+        (
+            "текст коммита",
+            &|s| {
+                git(&s.shop(), &["commit", "-q", "--allow-empty", "-m", &format!("Оплата\n\nпроверено с {}", key())]);
+                git(&s.shop(), &["rev-parse", "HEAD"])
+            },
+            "текст коммита ",
+        ),
+    ];
+    for (way, hide, place) in ways {
+        let s = Stand::new();
+        let tip = hide(&s);
+        let work = s.work();
+        let found = held(Remote::of(&work).unwrap().unwrap().push(&tip, "rel").unwrap());
+        assert!(found.len() == 1 && found[0].starts_with(place), "{way}: {found:?}");
+        assert_eq!(s.there("rel"), None, "{way}");
+    }
+}
+
+/// Имена и содержимое бывают любыми: сбейся чтение на одном файле, следующие остались бы непрочитанными.
+#[test]
+fn odd_files_do_not_stop_the_reading() {
+    let s = Stand::new();
+    let shop = s.shop();
+    for (name, body) in [("empty", ""), ("no end", "a"), ("two\nlines", "\n\n"), ("\"q\".txt", "blob 5\0ghp_\r\n")] {
+        fs::write(shop.join(name), body).unwrap();
+    }
+    std::os::unix::fs::symlink("../нет/такого", shop.join("link")).unwrap();
+    // Подмодуль: его коммита здесь нет.
+    fs::create_dir(shop.join("sub")).unwrap();
+    git(&shop, &["update-index", "--add", "--cacheinfo", &format!("160000,{},sub", "1".repeat(40))]);
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    let odd = s.commit(&shop, "z.txt", "чисто\n");
+    assert!(git(&shop, &["ls-tree", "HEAD"]).contains("commit 1111"), "подмодуль в коммите");
+    assert_eq!(remote.push(&odd, "odd").unwrap(), Sent::Done(None));
+
+    fs::write(shop.join("two\nlines"), "ещё\n").unwrap();
+    let tip = s.commit(&shop, "я и пробел.js", &format!("\n\n{}\n", key()));
+    assert_eq!(held(remote.push(&tip, "rel").unwrap()), ["я и пробел.js:3 (ключ известного вида)"]);
+}
+
+/// Иначе человека попросили бы отправить ветку, которую сервер всё равно не примет.
+#[test]
+fn commits_of_others_are_named_before_a_key() {
+    let s = Stand::new();
+    let work = s.work();
+    s.others("develop", "c.txt");
+    git(&s.shop(), &["checkout", "-q", "develop"]);
+    let ours = s.commit(&s.shop(), "pay.js", &format!("const key = \"{}\"\n", key()));
+    assert_eq!(Remote::of(&work).unwrap().unwrap().push(&ours, "develop").unwrap(), Sent::Behind);
+}
+
+/// В тексте тега — названия задач, а их пишут люди.
+#[test]
+fn a_tag_with_a_key_in_its_text_stays_here() {
+    let s = Stand::new();
+    let work = s.work();
+    let remote = Remote::of(&work).unwrap().unwrap();
+    git(&s.shop(), &["tag", "-a", "-m", &format!("- 1: убрать {} из кода", key()), "v1.0.0", "main"]);
+    assert_eq!(held(remote.push_tag("v1.0.0").unwrap()), ["текст тега (ключ известного вида)"]);
+    assert!(!git(&s.at("server"), &["tag"]).contains("v1.0.0"));
 }

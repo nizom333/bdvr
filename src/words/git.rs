@@ -1,7 +1,8 @@
 //! Слова о ветках, сервере и выпусках.
 
-use super::shown;
+use super::{shown, tasks};
 use crate::flow::{Flow, Land, Push, TEMPLATES, Template};
+use crate::leak::{Leak, Place};
 use crate::model::Issue;
 use crate::release::Pending;
 use crate::remote::Request;
@@ -23,6 +24,92 @@ pub fn not_sent(branch: &str, server: &str, why: &str) -> String {
     format!(
         "ветка {branch} не отправлена на {server}: {why}. Уйдёт со следующей готовой работой или сейчас: git push {server} {branch}"
     )
+}
+
+/// Где нашлось похожее на ключ или пароль. Самого значения нет: эти слова уходят в ленту.
+pub fn leak(leak: &Leak) -> String {
+    let kind = tasks::secret(leak.kind);
+    let at = place(&leak.place);
+    match &leak.place {
+        Place::File { line, past, .. } => {
+            let at = if *line == 0 { at } else { format!("{at}:{line}") };
+            let past = past.as_ref().map(|id| format!("; потом убран, но остался в истории: git show {id}"));
+            format!("{at} ({kind}{})", past.unwrap_or_default())
+        }
+        Place::Commit(_) | Place::Tag => format!("{at} ({kind})"),
+    }
+}
+
+fn place(place: &Place) -> String {
+    match place {
+        Place::File { path, .. } => path.clone(),
+        Place::Commit(id) => format!("текст коммита {id}"),
+        Place::Tag => "текст тега".to_owned(),
+    }
+}
+
+/// Места по одному в строке. Без них человек решал бы вслепую, а сотню за раз не прочтёт.
+fn places(found: &[Leak]) -> String {
+    const MOST: usize = 20;
+    let mut lines: Vec<String> = found.iter().take(MOST).map(|one| format!("- {}\n", leak(one))).collect();
+    lines.extend((found.len() > MOST).then(|| format!("- и ещё {}\n", found.len() - MOST)));
+    lines.concat()
+}
+
+/// Перед местами, где он нашёлся.
+const LOOKS_SECRET: &str = "похоже, в ней есть ключ или пароль";
+
+pub fn push_yourself(branch: &str, server: &str) -> String {
+    format!("git push {server} {branch}")
+}
+
+/// Работа уже влита здесь, а на сервер уйдёт только по слову человека: его слово — собственный `git push`.
+pub fn held(branch: &str, server: &str, found: &[Leak]) -> String {
+    let (fake, them, real) = match found {
+        [_] => ("это не настоящий ключ", "нём", "настоящий"),
+        _ => ("настоящих тут нет", "них", "есть настоящий"),
+    };
+    format!(
+        "ветка {branch} не отправлена на {server}: {LOOKS_SECRET}:\n{}\
+         Если {fake}, отправьте сами: {} — и больше я о {them} не спрошу.\n\
+         Если {real}, сначала получите вместо него новый там, где он выдан, и только потом отправляйте: убрать его из \
+         файла мало, он останется в истории ветки",
+        places(found),
+        push_yourself(branch, server)
+    )
+}
+
+/// Ветка, сервер и места находки из строки ленты, которую написала [`held`].
+pub fn held_branch(event: &str) -> Option<(&str, &str, Vec<&str>)> {
+    let (first, places) = event.split_once('\n')?;
+    let (branch, rest) = first.strip_prefix("ветка ")?.split_once(" не отправлена на ")?;
+    let (server, _) = rest.split_once(&format!(": {LOOKS_SECRET}:"))?;
+    Some((branch, server, places.lines().map_while(|line| line.strip_prefix("- ")).collect()))
+}
+
+/// То же, когда отправка — последний шаг: дальше работу принимают на сервере.
+pub fn held_request(branch: &str, server: &str, found: &[Leak]) -> String {
+    format!("всё проверено, но {}\nПотом — bdvr resume", held(branch, server, found))
+}
+
+/// Уведомление о том же: что делать, сказано в ленте. Номеров строк нет: они меняются от любой правки выше по файлу, а
+/// звать о том же ключе второй раз незачем. Число мест есть: от нового ключа в том же файле оно растёт.
+pub fn held_call(branch: &str, found: &[Leak]) -> String {
+    const SHOWN: usize = 3;
+    let mut files: Vec<String> = Vec::new();
+    for file in found.iter().map(|leak| place(&leak.place)) {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    let rest = if files.len() > SHOWN { " и другие" } else { "" };
+    files.truncate(SHOWN);
+    let count = if found.len() == 1 { String::new() } else { format!(", мест: {}", found.len()) };
+    format!("ветка {branch} не отправлена на сервер: {LOOKS_SECRET}{count} — {}{rest}", files.join(", "))
+}
+
+pub fn not_looked(why: &str) -> String {
+    format!("не вышло проверить, нет ли там ключей и паролей: {why}")
 }
 
 /// До сервера дело не дошло: назвать его и команду отправки здесь нечем.
@@ -155,6 +242,8 @@ pub fn own_dirty(branch: &str, at: &str, files: &str) -> String {
 }
 
 pub const NO_GH: &str = "программа gh не знает этого сервера";
+
+pub const REQUEST_LOOKS_SECRET: &str = "похоже, в его тексте есть ключ или пароль, а текст — это названия задач";
 
 pub fn not_requested(branch: &str, why: &str) -> String {
     format!("всё проверено, но ветка {branch} не отправлена на сервер: {why}\nПовторить — bdvr resume")
@@ -330,6 +419,14 @@ pub fn tag_not_sent(tag: &str, server: &str, why: &str) -> String {
     format!("тег {tag} не отправлен на {server}: {why}. Отправить: git push {server} {tag}")
 }
 
+pub fn tag_held(tag: &str, server: &str, found: &[Leak]) -> String {
+    format!(
+        "тег {tag} не отправлен на {server}: похоже, в нём есть ключ или пароль:\n{}Если это не так, отправьте сами: git push \
+         {server} {tag}",
+        places(found)
+    )
+}
+
 /// Тег без ветки показал бы на сервере выпуск, которого в ветке выпусков нет.
 pub fn tag_waits(tag: &str, to: &str, server: &str) -> String {
     format!("тег {tag} не отправлен: сначала нужна ветка {to}. Отправить вместе: git push --atomic {server} {to} {tag}")
@@ -409,13 +506,18 @@ fn lands(land: Land, base: &str) -> String {
 
 /// `also` — куда ещё вливается готовое: на сервер уходит и эта ветка.
 fn sends(flow: &Flow, base: &str, also: Option<&str>) -> String {
-    match (flow.push, also) {
+    let sends = match (flow.push, also) {
         _ if flow.land == Land::Pr => "на сервер уходит ветка спецификации".to_owned(),
         (Push::None, _) => "на сервер ничего не уходит".to_owned(),
         (Push::Base, None) => format!("на сервер уходит {base}"),
         (Push::Base, Some(also)) => format!("на сервер уходят {base} и {also}"),
         (Push::All, None) => format!("на сервер уходят {base} и ветка спецификации"),
         (Push::All, Some(also)) => format!("на сервер уходят {base}, {also} и ветка спецификации"),
+    };
+    if flow.trusting && flow.online() {
+        sends + ", ключи и пароли в них не ищутся"
+    } else {
+        sends
     }
 }
 

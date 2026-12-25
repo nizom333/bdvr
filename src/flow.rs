@@ -56,6 +56,8 @@ pub struct Flow {
     pub release: Option<String>,
     /// `queue.base` из файлов: флаг `--base` запуска основную ветку проекта не меняет.
     pub base: Option<String>,
+    /// `git.secrets` выключен: ключей и паролей перед отправкой не искать.
+    pub trusting: bool,
 }
 
 impl Flow {
@@ -70,6 +72,7 @@ impl Flow {
             push: push.unwrap_or_default(),
             release: text("git.release"),
             base: text("queue.base"),
+            trusting: settings::find(settings::SECRETS).is_ok_and(|e| !settings::resolve(e, files).0.on()),
         }
     }
 

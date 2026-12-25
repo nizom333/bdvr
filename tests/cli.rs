@@ -3510,6 +3510,89 @@ fn ready_work_goes_to_the_server_and_extra_branches_leave_it() {
     assert!(!left.contains("shop-6.txt") && !left.contains("shop-7.txt"), "{left}");
 }
 
+/// Очередь из-за ключа не стоит, поэтому человек узнаёт о нём уведомлением сразу и сводкой утром.
+#[test]
+fn work_with_a_key_is_done_and_the_person_is_asked_to_send_it() {
+    let s = Stand::new("held_key");
+    s.git(&["branch", "develop"]);
+    let there = server(&s, "server");
+    let before = heads(&there);
+    let key = pay_key(&s);
+    s.file("project/.bdv/config.json", r#"{"git":{"push":"base"}}"#);
+    s.file("looked", "");
+    s.file("tasks.json", EPIC);
+
+    let out = s.run(&["run", "--epic", "shop-5"]);
+    let said = text(&out);
+    assert!(out.status.success() && said.contains("shop-5: проверен целиком и закрыт"), "{said}");
+    assert!(said.contains("- pay.js:1 (ключ известного вида)") && said.contains("git push origin develop"), "{said}");
+    assert_eq!(heads(&there), before, "{said}");
+    let called = fs::read_to_string(s.root.join("called")).unwrap();
+    assert_eq!(called.matches("ветка develop не отправлена на сервер: похоже, в ней есть ключ").count(), 1, "{called}");
+    let digest = text(&s.run(&["digest"]));
+    assert!(digest.contains("Не отправлено на сервер") && digest.contains("git push origin develop"), "{digest}");
+    assert!(digest.contains("    pay.js:1 (ключ известного вида)"), "{digest}");
+    assert!(!(said + &called + &digest).contains(&key), "сам ключ не показывают");
+    // Человек решил, что ключ не настоящий. Очередь об этом не знает: она уже кончилась.
+    s.git(&["push", "-q", "origin", "develop"]);
+    let digest = text(&s.run(&["digest"]));
+    assert!(!digest.contains("Не отправлено на сервер"), "{digest}");
+
+    // Ещё один он добавил сам, а нашёл его откат: в терминале об этом скажут один раз, а напомнит сводка.
+    s.git(&["checkout", "-q", "develop"]);
+    s.file("project/two.js", &format!("const key = '{}'\n", key.replace("q7Zt", "w5Hn")));
+    s.git(&["add", "two.js"]);
+    s.git(&["commit", "-qm", "ещё"]);
+    let out = text(&s.run(&["revert", "shop-6"]));
+    assert!(out.contains("убрана из develop") && out.contains("- two.js:1 (ключ известного вида)"), "{out}");
+    let digest = text(&s.run(&["digest"]));
+    assert!(digest.contains("    two.js:1 (ключ известного вида)"), "{digest}");
+}
+
+/// Ключ в неотправленном коммите `develop`: складывается при выполнении, иначе этот файл остановила бы та же проверка.
+fn pay_key(s: &Stand) -> String {
+    let key = ["gh", "p_", "q7Zt2Lm9Xc4Vb8Nk1Js6Hd3Gf5Rw0Ye2Ua7T"].concat();
+    s.git(&["switch", "-q", "develop"]);
+    s.file("project/pay.js", &format!("const key = '{key}'\n"));
+    s.git(&["add", "pay.js"]);
+    s.git(&["commit", "-qm", "оплата"]);
+    s.git(&["switch", "-q", "-"]);
+    key
+}
+
+/// Второе уведомление о том же ничего не добавит, даже если работа влилась, когда очередь уже останавливали.
+#[test]
+fn a_person_is_called_about_a_key_once_even_by_a_queue_that_stops() {
+    let s = Stand::new("held_key_stop");
+    s.git(&["branch", "develop"]);
+    server(&s, "server");
+    pay_key(&s);
+    s.git(&["switch", "-q", "develop"]);
+    // Первая проверка проходит сразу, а вторая ждёт файл `go`.
+    let (ran, go) = (s.root.join("ran"), s.root.join("go"));
+    let wait = waits(&go, HANG.as_secs());
+    s.file("project/.bdv/check", &format!("[ -e '{0}' ] && {{ {wait}; }}; touch '{0}'\n", ran.display()));
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    s.git(&["switch", "-q", "-"]);
+    s.file("project/.bdv/config.json", r#"{"git":{"push":"all"}}"#);
+    s.file("looked", "");
+    s.file("tasks.json", &EPIC.replace(']', r#",{"id":"shop-7","status":"open","title":"Отчёт","parent":"shop-5"}]"#));
+
+    let mut queue = s.command(&["run", "--epic", "shop-5", "--parallel", "1"]).spawn().unwrap();
+    s.until(&["log"], "shop-7: агент закончил: проверяю и вливаю");
+    let stop = s.command(&["stop"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    s.until(&["log"], "жду конца проверки shop-7");
+    s.file("go", "");
+    let stop = stop.wait_with_output().unwrap();
+    assert!(stop.status.success() && queue.wait().unwrap().success(), "{}", text(&stop));
+    let log = text(&s.run(&["log"]));
+    let held = "ветка shop-5-integration не отправлена на origin: похоже, в ней есть ключ";
+    assert!(log.contains("shop-7: влита") && log.matches(held).count() == 2, "{log}");
+    let called = fs::read_to_string(s.root.join("called")).unwrap();
+    assert_eq!(called.matches("ветка shop-5-integration не отправлена на сервер").count(), 1, "{called}");
+}
+
 /// Проект на GitHub с готовой спецификацией: сервер стенда и программа `gh`, которая отвечает из файла `pr-state`.
 fn github(s: &Stand) -> PathBuf {
     s.git(&["branch", "develop"]);
@@ -3545,6 +3628,23 @@ fn other(s: &Stand, there: &Path) -> (PathBuf, impl Fn(&[&str]) -> String) {
     s.git(&["clone", "-q", "-b", "develop", there.to_str().unwrap(), at.to_str().unwrap()]);
     let dir = at.to_str().unwrap().to_owned();
     (at, move |args: &[&str]| s.git(&[&["-C", &dir, "-c", "user.name=o", "-c", "user.email=o@o"], args].concat()))
+}
+
+/// Заголовок и текст пишут из названий задач, а их — люди и агенты: в ветке этого ключа нет, и она уходит.
+#[test]
+fn a_request_with_a_key_in_a_title_is_left_to_the_person() {
+    let s = Stand::new("request_key");
+    let there = github(&s);
+    s.file("gh-in", "");
+    let key = ["gh", "p_", "q7Zt2Lm9Xc4Vb8Nk1Js6Hd3Gf5Rw0Ye2Ua7T"].concat();
+    s.file("tasks.json", &EPIC.replace("Скидки", &format!("Скидки, убрать {key}")));
+    stands(&s, &["run", "--epic", "shop-5"], "pull request не открыт: похоже, в его тексте есть ключ или пароль");
+    let asked = || fs::read_to_string(s.root.join("gh-called")).unwrap_or_default();
+    assert!(!asked().contains("pr create"), "{}", asked());
+    assert!(heads(&there).contains_key("shop-5-integration"));
+    s.file("tasks.json", EPIC);
+    stands(&s, &["resume"], "открыт pull request: https://github.com/x/shop/pull/7");
+    assert!(asked().contains("--title shop-5: Скидки") && !asked().contains(&key), "{}", asked());
 }
 
 /// Сервер принял работу одним коммитом вместе с правкой человека и сам удалил ветку: по коду это конфликт.

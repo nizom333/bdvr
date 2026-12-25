@@ -38,6 +38,7 @@ pub mod how;
 pub mod import;
 pub mod journal;
 pub mod keys;
+pub mod leak;
 pub mod leftovers;
 pub mod lesson;
 pub mod light;

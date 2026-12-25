@@ -4,10 +4,12 @@ use std::fs;
 use std::path::Path;
 
 use bdvr::board::{Board, Total};
+use bdvr::bug::Secret;
 use bdvr::digest::{self, Landed, Look, State};
 use bdvr::engine::{Parked, Pause, Queue, Why, Words};
 use bdvr::forest::Target;
 use bdvr::journal::Spend;
+use bdvr::leak::{self, Leak};
 use bdvr::rate::{self, Level};
 use bdvr::revert::{self, Span};
 use bdvr::review::Place;
@@ -76,6 +78,35 @@ fn the_night_is_told_after_the_queue_is_forgotten() {
     let said = words::digest(&d);
     assert!(said.contains("shop-pay «Оплата» → develop") && said.contains("«Схема», 30 мин"), "{said}");
     assert!(said.contains("Потрачено 12 тыс. токенов, из них ревью 300, оценка задач 40; по прайсу API $"), "{said}");
+}
+
+/// Уведомление могли и пропустить, а очередь из-за этого не стоит.
+#[test]
+fn a_branch_with_a_key_is_told_until_it_goes_to_the_server() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let tell = |at: &str, text: &str| board.tell(t(at), None, text).unwrap();
+    let at = |path: &str| leak::Place::File { path: path.into(), line: 1, past: None };
+    let found = ["pay.js", ".env"].map(|path| Leak { place: at(path), kind: Secret::Token });
+    let held = |branch: &str| words::held(branch, "origin", &found);
+    tell("2026-12-21T12:00:00Z", &held("вчерашняя"));
+    tell("2026-12-21T20:00:00Z", &held("shop-pay-integration"));
+    tell("2026-12-21T21:00:00Z", &held("rel"));
+    tell("2026-12-21T21:30:00Z", &held("rel"));
+    tell("2026-12-21T22:00:00Z", &held("develop"));
+    // Общей ветки влитой спецификации уже нет: отправить её нельзя.
+    let (at, range) = (t("2026-12-21T22:01:00Z"), ("a".repeat(40), "c".repeat(40)));
+    digest::landed(&board, Landed { at, name: "shop-pay".into(), base: "develop".into(), range }).unwrap();
+    let left = |d: &digest::Digest| d.held.iter().map(|h| h.command.clone()).collect::<Vec<_>>();
+    let d = night(&board, false);
+    assert_eq!(left(&d), ["git push origin rel", "git push origin develop"]);
+    assert_eq!(d.held[1].branch, "develop");
+    assert_eq!(d.held[1].places, ["pay.js:1 (ключ известного вида)", ".env:1 (ключ известного вида)"]);
+    let said = words::digest(&d);
+    assert!(said.contains("Не отправлено на сервер") && said.contains("git push origin develop"), "{said}");
+
+    tell("2026-12-22T02:00:00Z", &words::sent("develop", "origin"));
+    assert_eq!(left(&night(&board, false)), ["git push origin rel"]);
 }
 
 #[test]

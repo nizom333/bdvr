@@ -154,6 +154,11 @@ fn resume_takes_the_order_of_branches_anew() {
         ]
     );
 
+    let trusting = file(r#"{"git":{"land":"ask","push":"all","release":"master","secrets":false}}"#);
+    assert_eq!(how.reflow(&trusting, Some("develop")), ["настройка git.secrets: было да, стало нет"]);
+    assert!(how.flow.trusting);
+    how.reflow(&ask, Some("develop"));
+
     // Файл проекта читают из открытой ветки: на чужой он другой, и остановка перед слиянием пропала бы молча.
     for open in [Some("master"), None] {
         let said = how.reflow(&[], open);

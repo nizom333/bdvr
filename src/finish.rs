@@ -17,11 +17,12 @@ use crate::config::{Personal, Stamp};
 use crate::dotdir;
 use crate::ending::SCRIPT;
 use crate::environ;
+use crate::flow::{Flow, Push};
 use crate::gate::Gate;
 use crate::guard;
 use crate::places;
 use crate::proc::{self, Cmd};
-use crate::remote;
+use crate::remote::{self, Sent};
 use crate::review::{Blind, Finding, Look, Place, Seen};
 use crate::rules;
 use crate::settings::{self, Checks};
@@ -278,6 +279,8 @@ pub(crate) fn again(what: &str, at: &str) -> String {
 pub trait Outside {
     /// Сказать человеку, чем закончился шаг.
     fn say(&self, text: &str);
+    /// Позвать его уведомлением: сказанное само не решится, хотя работа идёт дальше.
+    fn call(&self, _why: &str) {}
     fn close(&self, issue: &str) -> Result<()>;
     /// Убрать Docker рабочей копии; возвращает имена убранного.
     fn undock(&self, copy: &Path) -> Result<Vec<String>>;
@@ -385,8 +388,8 @@ pub struct Finish {
     /// Личный файл настроек, с которым согласился человек; `None` — не сверять.
     pub person: Option<Personal>,
     pub times: Times,
-    /// `git.push: all`: общая ветка уходит на сервер вместе с каждой задачей.
-    pub send: bool,
+    /// Порядок веток: при `git.push: all` общая уходит на сервер вместе с каждой задачей.
+    pub flow: Flow,
     /// Закрыта — проверить проект сейчас, а остальное, когда разрешат.
     pub gate: Arc<Gate>,
 }
@@ -431,7 +434,7 @@ impl Finish {
         if let Err(e) = work.tidy(&self.issue, &|text| out.say(text)) {
             out.say(&format!("рабочая копия осталась: {e:#}"));
         }
-        if self.send
+        if self.flow.push == Push::All
             && let Err(e) = self.deliver(work, out)
         {
             out.say(&words::unsent(&work.into, &format!("{e:#}")));
@@ -443,7 +446,10 @@ impl Finish {
     fn deliver(&self, work: &Work, out: &dyn Outside) -> Result<()> {
         // Проверки выполняли код задачи, а адрес сервера — тоже настройка git.
         self.untouched(out).map_err(|flaw| anyhow!(words::flaw(&flaw)))?;
-        remote::share(work, &|text| out.say(text))
+        if let Sent::Held(found) = remote::share(work, &self.flow, &|text| out.say(text))? {
+            out.call(&words::held_call(&work.into, &found));
+        }
+        Ok(())
     }
 
     fn logs_ready(&self) -> Result<()> {

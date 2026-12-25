@@ -171,6 +171,9 @@ struct Fake {
     reports: HashMap<String, Report>,
     /// О чём позвали уведомлением.
     called: Vec<String>,
+    /// Влитое не уходит на сервер, и отправить его может только человек.
+    unsent: bool,
+    calls: Vec<String>,
     /// Уведомления не показываются.
     mute: bool,
     /// Журнал каждой сессии вместо того, что даёт её план.
@@ -219,6 +222,8 @@ impl Fake {
             pulses: HashMap::new(),
             reports: HashMap::new(),
             called: Vec::new(),
+            unsent: false,
+            calls: Vec::new(),
             mute: false,
             questions: HashMap::new(),
             answers: Vec::new(),
@@ -558,13 +563,18 @@ impl World for Fake {
             let flaw = if self.flaws.is_empty() { None } else { Some(self.flaws.remove(0)) };
             if flaw.is_none() {
                 self.issues.iter_mut().filter(|i| i.id == issue).for_each(|i| i.status = Status::Closed);
+                self.calls.extend(self.unsent.then(|| "ветка rel не отправлена".into()));
             }
             done.push((issue, flaw.map_or(Ok(()), Err)));
         }
         done
     }
+    fn calls(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.calls)
+    }
     fn end(&mut self) -> End {
         assert!(self.issues.iter().all(Issue::closed), "целое проверяют, когда всё сделано");
+        self.calls.extend(self.unsent.then(|| "ветка develop не отправлена".into()));
         let end = if self.ends.is_empty() { End::Done } else { self.ends.remove(0) };
         if end == End::More && self.reopens {
             self.issues[0].status = Status::Open;
@@ -2041,6 +2051,15 @@ fn nobody_is_called_about_what_passes_by_itself_or_what_they_did() {
     paused.demands = vec![(4, Demand::Pause)];
     assert_eq!(paused.run(1).0, Outcome::Paused);
     assert_eq!((w.called, paused.called), (vec![], vec![]));
+}
+
+/// Очередь из-за этого не стоит, поэтому иначе человек узнал бы об этом только из ленты.
+#[test]
+fn a_person_is_called_about_what_the_queue_goes_on_without() {
+    let mut w = Fake::new(&[Plan::Ready; 3]);
+    w.unsent = true;
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    assert_eq!(w.called, ["- ветка rel не отправлена", "- ветка develop не отправлена"], "о каждой ветке один раз");
 }
 
 #[test]

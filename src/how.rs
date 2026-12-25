@@ -402,6 +402,7 @@ impl How {
             ("git.land", text(was.land.word()), text(now.land.word())),
             ("git.push", text(was.push.word()), text(now.push.word())),
             ("git.release", named(&was.release), named(&now.release)),
+            (settings::SECRETS, Value::Bool(!was.trusting), Value::Bool(!now.trusting)),
         ];
         let changes = changes.into_iter().filter(|(_, was, now)| was != now);
         changes.map(|(key, was, now)| words::changed(key, &was, &now)).collect()

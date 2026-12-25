@@ -35,7 +35,7 @@ use bdvr::engine::{Cost, Engine, Queue, Raise, Why, Words};
 use bdvr::environ;
 use bdvr::finish::{self, Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
-use bdvr::flow::{Flow, Land, Push};
+use bdvr::flow::{Flow, Land};
 use bdvr::forest::{Forest, Hold, Target};
 use bdvr::gate::Gate;
 use bdvr::handoff;
@@ -405,6 +405,14 @@ fn land(engine: &mut Engine, world: &mut Real) {
         engine.checked(&issue, result);
     }
     world.beat();
+    // Следующего взгляда, чтобы позвать, уже не будет, а о чём звали раньше, помнит только очередь.
+    let calls: Vec<String> = world.calls().into_iter().filter(|why| engine.call(why.clone())).collect();
+    if !calls.is_empty() {
+        let saved = world.save(engine.queue());
+        if let Err(e) = calls.iter().map(|why| world.call(None, why)).fold(saved, Result::and) {
+            world.say(None, &words::not_called(&format!("{e:#}")));
+        }
+    }
     let landed = engine.settle();
     if landed.is_empty() {
         return;
@@ -530,6 +538,8 @@ pub(crate) enum News {
         issue: Option<String>,
         text: String,
     },
+    /// Из-за чего позвать человека, хотя очередь идёт дальше.
+    Call(String),
     /// Во что обошлось ревью.
     Reviewed {
         name: String,
@@ -645,6 +655,10 @@ impl Outside for Hands {
     fn say(&self, text: &str) {
         // Очередь уже закрылась — сказать некому.
         let _ = self.news.send(News::Said { issue: self.issue.clone(), text: text.to_owned() });
+    }
+
+    fn call(&self, why: &str) {
+        let _ = self.news.send(News::Call(why.to_owned()));
     }
 
     fn merging(&self, on: bool) {
@@ -942,6 +956,8 @@ pub(crate) struct Real {
     pub(crate) told_git: Option<String>,
     /// То же о личном файле настроек.
     pub(crate) told_person: Option<String>,
+    /// Из-за чего ещё не позвали человека.
+    calls: Vec<String>,
     /// Папка приёмочных проверок.
     pub(crate) accept: PathBuf,
     /// Чьи проверки сейчас идут.
@@ -1026,6 +1042,7 @@ impl Real {
             flow: Flow::default(),
             told_git: None,
             told_person: None,
+            calls: Vec::new(),
             accept: accept::root(home),
             checking: HashSet::new(),
             gates: HashMap::new(),
@@ -1230,6 +1247,7 @@ impl Real {
                     answers.push((issue, result));
                 }
                 Ok(News::Said { issue, text }) => self.say(issue.as_deref(), &text),
+                Ok(News::Call(why)) => self.calls.push(why),
                 Ok(News::Phase { issue, at, phase }) => self.phase(&issue, at, phase),
                 Ok(News::Reviewed { name, spend }) => {
                     let _ = self.board.reviewed(&name, spend, Timestamp::now());
@@ -2065,10 +2083,10 @@ impl World for Real {
         let prints = self.sealed(&is.id).and_then(|sealed| {
             let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
             let untested = self.board.note::<bool>(&untested_note(&is.id))?.unwrap_or(false);
-            let send = how.flow.push == Push::All;
-            Ok((sealed, how.checks.into(), how.accepts(), (untested, how.tests_later(&self.target), send)))
+            let later = how.tests_later(&self.target);
+            Ok((sealed, how.checks.into(), how.accepts(), (untested, later, how.flow)))
         });
-        let (sealed, times, accept_changes, (tests_later, accept_later, send)) = match prints {
+        let (sealed, times, accept_changes, (tests_later, accept_later, flow)) = match prints {
             Ok(prints) => prints,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
@@ -2090,7 +2108,7 @@ impl World for Real {
             git: None,
             person: None,
             times,
-            send,
+            flow,
             gate,
         };
         let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
@@ -2155,6 +2173,7 @@ impl World for Real {
         while let Ok(news) = self.news.1.try_recv() {
             match news {
                 News::Said { issue, text } => self.say(issue.as_deref(), &text),
+                News::Call(why) => self.calls.push(why),
                 News::Phase { issue, at, phase } => self.phase(&issue, at, phase),
                 News::Reviewed { name, spend } => {
                     if let Err(e) = self.board.reviewed(&name, spend, Timestamp::now()) {
@@ -2174,6 +2193,10 @@ impl World for Real {
             }
         }
         done
+    }
+
+    fn calls(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.calls)
     }
 
     fn end(&mut self) -> End {
@@ -2479,8 +2502,6 @@ fn base_branch(how: &How, target: &Target) -> Option<String> {
     }
 }
 
-/// Заводит ветки, куда вливается готовое, если они есть только на сервере, как в свежей копии репозитория: иначе оно
-/// осталось бы в общей. Отдаёт строки о них.
 /// Задачи, которые закрывали после того, как очередь о них записала: среди тех, чей расход ещё
 /// в счёт, и названных в `more`. Сделанных очередью среди них нет, и bd о них не спрашивают.
 fn reclosed<'a>(tasks: &Door, board: &Board, more: impl IntoIterator<Item = &'a String>) -> Result<BTreeSet<String>> {

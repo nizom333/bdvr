@@ -15,7 +15,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::environ;
 
-/// Сколько ждать вывода после выхода программы: её потомок может держать трубу открытой.
+/// Сколько ждать вывода после выхода программы: её потомок может держать трубу открытой. Там, где вывод нужен весь, его
+/// ждут до срока самой программы.
 const DRAIN: Duration = Duration::from_millis(500);
 
 /// Как часто смотреть, не пора ли прервать программу, пока она молчит.
@@ -60,6 +61,22 @@ pub struct Done {
     pub code: Option<i32>,
     pub out: String,
     pub err: String,
+}
+
+/// То же, но вывод как есть: содержимое файлов — не всегда текст.
+pub struct Raw {
+    pub code: Option<i32>,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    /// Дочитан ли `out` до конца.
+    whole: bool,
+}
+
+impl From<Raw> for Done {
+    fn from(raw: Raw) -> Self {
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        Self { code: raw.code, out: text(&raw.out), err: text(&raw.err) }
+    }
 }
 
 /// Идёт ли процесс.
@@ -212,19 +229,27 @@ pub fn output(c: &Cmd) -> Result<Done> {
 
 /// То же, но с вводом: длинный текст аргументом не передать.
 pub fn fed(c: &Cmd, input: Option<String>) -> Result<Done> {
-    held(c, input, &AtomicBool::new(false))
+    held(c, input, &AtomicBool::new(false), DRAIN).map(Done::from)
+}
+
+/// То же с выводом в байтах, и только со всем: по части списка судить нельзя.
+pub fn raw(c: &Cmd, input: String) -> Result<Raw> {
+    let raw = held(c, Some(input), &AtomicBool::new(false), c.timeout)?;
+    ensure!(raw.whole, "{}: вывод не дочитан", c.program);
+    Ok(raw)
 }
 
 /// То же, что `run`, но команду можно прервать флагом `stop`: тогда ошибка.
 pub fn run_unless(c: &Cmd, stop: &AtomicBool) -> Result<String> {
-    let done = held(c, None, stop)?;
+    let done = Done::from(held(c, None, stop, DRAIN)?);
     if done.code != Some(0) {
         return Err(failed(c, &done));
     }
     Ok(done.out)
 }
 
-fn held(c: &Cmd, input: Option<String>, stop: &AtomicBool) -> Result<Done> {
+/// `drain` — сколько ждать вывода после выхода программы.
+fn held(c: &Cmd, input: Option<String>, stop: &AtomicBool, drain: Duration) -> Result<Raw> {
     ensure!(!stop.load(Ordering::SeqCst), "{} остановлен", c.program);
     let mut cmd = c.command();
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
@@ -238,8 +263,8 @@ fn held(c: &Cmd, input: Option<String>, stop: &AtomicBool) -> Result<Done> {
     // Оба вывода закрыты — программа кончилась или вот-вот кончится. Ждём этого, а не следующего взгляда: git
     // отвечает за 8 мс [`docs/RESEARCH.md`, 24.12.2026], и сон по 10 мс растягивал каждый из сотен его вызовов.
     let (open, closed) = mpsc::channel();
-    let out = drain(child.stdout.take(), open.clone());
-    let err = drain(child.stderr.take(), open);
+    let out = reader(child.stdout.take(), open.clone());
+    let err = reader(child.stderr.take(), open);
     let deadline = Instant::now() + c.timeout;
     let mut nap = Duration::from_micros(200);
     let status: ExitStatus = loop {
@@ -259,11 +284,12 @@ fn held(c: &Cmd, input: Option<String>, stop: &AtomicBool) -> Result<Done> {
             nap = LOOK.min(nap * 2);
         }
     };
-    Ok(Done { code: status.code(), out: collect(&out), err: collect(&err) })
+    let (out, whole) = collect(&out, drain);
+    Ok(Raw { code: status.code(), out, err: collect(&err, DRAIN).0, whole })
 }
 
 /// Собирает вывод; `open` держит, пока он не закрыт.
-fn drain(pipe: Option<impl Read + Send + 'static>, open: Sender<()>) -> Receiver<Vec<u8>> {
+fn reader(pipe: Option<impl Read + Send + 'static>, open: Sender<()>) -> Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     if let Some(mut pipe) = pipe {
         thread::spawn(move || {
@@ -279,14 +305,17 @@ fn drain(pipe: Option<impl Read + Send + 'static>, open: Sender<()>) -> Receiver
     rx
 }
 
-fn collect(rx: &Receiver<Vec<u8>>) -> String {
+/// Прочитанное и `true`, если это весь вывод.
+fn collect(rx: &Receiver<Vec<u8>>, drain: Duration) -> (Vec<u8>, bool) {
     let mut all = Vec::new();
     // Срок общий: потомок, который всё время пишет, иначе держал бы нас вечно.
-    let until = Instant::now() + DRAIN;
-    while let Ok(part) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-        all.extend(part);
+    let until = Instant::now() + drain;
+    loop {
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(part) => all.extend(part),
+            Err(ended) => return (all, ended == RecvTimeoutError::Disconnected),
+        }
     }
-    String::from_utf8_lossy(&all).into_owned()
 }
 
 pub fn first_line(s: &str) -> Option<&str> {
@@ -372,6 +401,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let done = fed(&sh(dir.path(), "cat; echo беда >&2; exit 3", 30), Some("ответ\n".into())).unwrap();
         assert_eq!((done.code, done.out.as_str(), done.err.as_str()), (Some(3), "ответ\n", "беда\n"));
+    }
+
+    /// По неполному списку файлов ключ в неотправленном не нашёлся бы.
+    #[test]
+    fn output_in_bytes_is_whole_or_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // Программа выходит сразу, а её потомок пишет дальше.
+        let late = |secs, timeout| sh(dir.path(), &format!("echo начало; (sleep {secs}; echo конец) &"), timeout);
+        assert_eq!(output(&late(2, 30)).unwrap().out, "начало\n", "конца обычной команды не ждут");
+        assert_eq!(raw(&late(1, 30), String::new()).unwrap().out, "начало\nконец\n".as_bytes());
+        let error = raw(&late(5, 1), String::new()).err().expect("вывод не кончился в срок");
+        assert_eq!(error.to_string(), "sh: вывод не дочитан");
     }
 
     #[test]

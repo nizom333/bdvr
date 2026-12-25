@@ -209,8 +209,9 @@ impl BoardWatch {
         heard(shot, "доска", read);
         // Перебирает всю историю доски: чаще, чем задачи, незачем.
         if self.counted.is_none_or(|at| at.elapsed() >= TASKS_EVERY) {
-            if let Some(typical) = heard(shot, "доска", summary::typical(&self.board)) {
-                see(shot).typical = typical;
+            if let Some((typical, usual)) = heard(shot, "доска", summary::typical(&self.board)) {
+                let mut shot = see(shot);
+                (shot.typical, shot.usual) = (typical, usual);
             }
             let gone = Door::of(&claude.home, &claude.project)
                 .and_then(|door| door.reclosed(&self.board, self.board.raised()?.keys()));

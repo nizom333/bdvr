@@ -77,6 +77,7 @@ const view: View = {
   troubles: [],
   places: [],
   asked: [],
+  forecast: null,
   next: [],
 }
 

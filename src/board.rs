@@ -340,6 +340,16 @@ pub enum Reason {
     },
 }
 
+impl Reason {
+    /// Когда причина пройдёт сама; `None` — срока у неё нет.
+    pub fn until(&self) -> Option<Timestamp> {
+        match self {
+            Self::Spent { until, .. } | Self::WeekLimit { until, .. } | Self::Pace { until, .. } => Some(*until),
+            Self::Disk { .. } | Self::File { .. } | Self::Session { .. } | Self::Machine { .. } => None,
+        }
+    }
+}
+
 /// Что видно на доске, которую только читают.
 pub struct Peek {
     pub projects: Vec<PathBuf>,
@@ -634,6 +644,13 @@ impl Board {
         let mut q = self.db.prepare_cached("SELECT body FROM note WHERE key LIKE ?1 || '%' ORDER BY key")?;
         let rows: Vec<String> = q.query_map([FLAKY], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         rows.iter().map(|b| serde_json::from_str(b).context("на доске испорчена запись о проверке")).collect()
+    }
+
+    /// Этапы конца всех эпиков и групп, см. [`spans::stages`].
+    pub fn stages(&self) -> Result<Vec<Vec<spans::StageMark>>> {
+        let mut q = self.db.prepare_cached("SELECT body FROM note WHERE key LIKE ?1 || '%' ORDER BY key")?;
+        let rows: Vec<String> = q.query_map([spans::stages("")], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        rows.iter().map(|b| serde_json::from_str(b).context("на доске испорчена запись об этапах")).collect()
     }
 
     pub fn clear_flaky(&self) -> Result<()> {

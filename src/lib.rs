@@ -28,6 +28,7 @@ pub mod environ;
 pub mod finish;
 pub mod flaky;
 pub mod flow;
+pub mod forecast;
 pub mod forest;
 pub mod found;
 pub mod gate;

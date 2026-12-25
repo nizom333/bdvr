@@ -662,7 +662,7 @@ impl Forest {
 }
 
 /// Список «менять» из раздела «Where to look»; в разделе без списков — все его файлы.
-fn changing(description: &str) -> BTreeSet<String> {
+pub(crate) fn changing(description: &str) -> BTreeSet<String> {
     places(description).into_iter().filter(|p| !p.read).map(|p| p.path).collect()
 }
 

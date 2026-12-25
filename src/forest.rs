@@ -678,6 +678,32 @@ pub struct Place {
     pub read: bool,
 }
 
+/// Открытый список «менять» или «прочитать».
+struct Label {
+    read: bool,
+    /// Отступ его строки.
+    at: usize,
+    /// В самой строке метки файлов нет: весь список под ней.
+    header: bool,
+}
+
+impl Label {
+    /// Того же ли списка непустая строка без метки; `blank` — перед ней пустая. Сомнение — в пользу
+    /// списка: потерянный из «менять» файл двум задачам дали бы править разом.
+    fn holds(&self, line: &str, blank: bool) -> bool {
+        let text = line.trim_start();
+        let item = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        let item = item.strip_prefix(['.', ')']).filter(|_| item.len() < text.len()).unwrap_or(text);
+        let bare = item.trim_start_matches(['-', '*', '•']).trim_start();
+        let listed = bare.len() < text.len();
+        indent(line) > self.at || bare.starts_with('`') || self.header && (listed || !blank)
+    }
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
 /// Начало строки списка «менять» или «прочитать»; `true` — «прочитать».
 fn listed(line: &str) -> Option<bool> {
     let text = line.trim_start().trim_start_matches(['-', '*', '•']).trim_start();
@@ -708,16 +734,19 @@ pub fn places(description: &str) -> Vec<Place> {
 
 fn section_places(lines: &[&str]) -> Vec<Place> {
     let split = lines.iter().any(|l| listed(l) == Some(false));
-    // Метка и отступ её строки: вложенные строки — того же списка.
-    let mut label: Option<(bool, usize)> = None;
+    let mut label: Option<Label> = None;
+    let mut blank = false;
     let mut out = Vec::new();
     for line in lines {
-        let indent = line.len() - line.trim_start().len();
-        match listed(line) {
-            Some(read) => label = Some((read, indent)),
-            None => label = label.filter(|&(_, at)| indent > at),
+        if let Some(read) = listed(line) {
+            let mut quoted = line.split('`').skip(1).step_by(2);
+            let header = !quoted.any(|q| file(q.strip_prefix("new:").unwrap_or(q)).is_some());
+            label = Some(Label { read, at: indent(line), header });
+        } else if !line.trim().is_empty() {
+            label = label.filter(|label| label.holds(line, blank));
         }
-        let said = label.map(|(read, _)| read);
+        blank = line.trim().is_empty();
+        let said = label.as_ref().map(|label| label.read);
         // Нечётные части — текст в обратных кавычках, чётные — между ними.
         let parts: Vec<&str> = line.split('`').collect();
         let mut i = 1;

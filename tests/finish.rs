@@ -399,6 +399,9 @@ fn a_landing_cut_before_its_record_is_recorded_by_the_repeat() {
     p.bd_fails = true;
     assert!(p.finish().is_err());
     assert_eq!((p.here("rel"), p.ranges.borrow().len()), (range.1.clone(), 0), "влито, но не записано");
+    // Обрыв мог случиться и до записи файлов для отчёта: повтор берёт их из того же слияния.
+    let touched = p.dir.path().join("logs/touched");
+    let _ = fs::remove_file(&touched);
     for _ in 0..2 {
         assert!(p.finish().is_err());
         assert_eq!(p.ranges.borrow().as_slice(), std::slice::from_ref(&range), "записано, и только один раз");
@@ -406,6 +409,7 @@ fn a_landing_cut_before_its_record_is_recorded_by_the_repeat() {
     p.bd_fails = false;
     assert_eq!(p.finish(), Ok(()));
     assert_eq!(p.ranges.borrow().len(), 1);
+    assert_eq!(fs::read_to_string(&touched).unwrap(), "a.txt");
 }
 
 /// По записанным слияниям очередь решает, о каких хуках не спрашивать. Общую ветку может сдвинуть и агент, а с ней — журнал
@@ -538,6 +542,24 @@ fn dropped_check_stops_and_merges_nothing() {
     let job = Finish { work: None, ..p.job(&[], Gate::shut()) };
     job.gate.drop_check();
     assert!(job.run(None, &p).is_err() && p.closed.borrow().is_empty());
+}
+
+#[test]
+fn without_a_shared_branch_files_and_commits_of_the_task_are_recorded_too() {
+    let p = Project::new();
+    let logs = p.dir.path().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("commits"), "прежней работы").unwrap();
+    bdvr::finish::anew(&logs, Some(&p.main())).unwrap();
+    assert!(!logs.join("commits").exists());
+
+    p.commit(&p.main(), &[("новый файл.txt", "1\n2\n"), ("a.txt", "2\n")]);
+    let job = Finish { work: None, ..p.job(&[], Gate::default()) };
+    assert_eq!(job.run(None, &p), Ok(()));
+    let read = |name: &str| fs::read_to_string(logs.join(name)).unwrap();
+    assert_eq!(read("touched"), "a.txt\nновый файл.txt");
+    let head = git(&p.main(), &["log", "-1", "--oneline", "--no-decorate"]);
+    assert_eq!(read("commits"), head);
 }
 
 #[test]

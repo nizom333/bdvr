@@ -837,23 +837,7 @@ impl Work {
     pub fn by_size(&self, tips: &Tips) -> Result<Vec<String>> {
         let list =
             self.git(&self.project, &["diff", "-z", "-M", "--numstat", &format!("{}..{}", tips.into, tips.task)])?;
-        let mut all = Vec::new();
-        let mut parts = list.split('\0');
-        while let Some(head) = parts.next().filter(|p| !p.is_empty()) {
-            let mut cols = head.splitn(3, '\t');
-            let lines: u64 = cols.by_ref().take(2).map(|n| n.parse().unwrap_or(0)).sum();
-            // Переименованный: путь пуст, за ним старое и новое имя.
-            let path = match cols.next() {
-                Some(p) if !p.is_empty() => p.to_owned(),
-                _ => {
-                    parts.next();
-                    parts.next().unwrap_or_default().to_owned()
-                }
-            };
-            all.push((lines, path));
-        }
-        all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        Ok(all.into_iter().map(|(_, p)| p).collect())
+        largest(&list)
     }
 
     /// Изменения задачи текстом, а с `since` — только новые после этого коммита. Файл, который не
@@ -2076,6 +2060,27 @@ pub fn main_folder(project: &Path) -> PathBuf {
         }
         _ => project.to_owned(),
     }
+}
+
+/// Файлы из вывода `git diff -z -M --numstat` по убыванию изменённых строк.
+pub(crate) fn largest(list: &str) -> Result<Vec<String>> {
+    let mut all = Vec::new();
+    let mut parts = list.split('\0');
+    while let Some(head) = parts.next().filter(|p| !p.is_empty()) {
+        let mut cols = head.splitn(3, '\t');
+        let lines: u64 = cols.by_ref().take(2).map(|n| n.parse().unwrap_or(0)).sum();
+        // Переименованный: путь пуст, за ним старое и новое имя.
+        let path = match cols.next() {
+            Some(p) if !p.is_empty() => p.to_owned(),
+            _ => {
+                parts.next();
+                parts.next().unwrap_or_default().to_owned()
+            }
+        };
+        all.push((lines, path));
+    }
+    all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(all.into_iter().map(|(_, p)| p).collect())
 }
 
 #[cfg(test)]

@@ -217,7 +217,9 @@ impl<'a> Bench<'a> {
             told.display()
         );
         let is = Issue { id: task.id.clone(), title: task.title.clone(), ..Issue::default() };
-        let claude = Claude { project: copy.clone(), in_place: true, marks: None, ..self.claude.clone() };
+        // Отметки — вне копии: без папки для них не ставятся хуки, и `session.reread_note` не мерился бы.
+        let marks = Some(place.0.join("marks"));
+        let claude = Claude { project: copy.clone(), in_place: true, marks, ..self.claude.clone() };
         let since = Instant::now();
         let tried = claude.attempt(&Trial {
             is: &is,

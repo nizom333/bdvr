@@ -1,6 +1,6 @@
 //! Порядок задач: кто готов, кто ждёт, что входит в цель.
 
-use bdvr::forest::{Forest, Hold, Set, Stuck, Target, Why};
+use bdvr::forest::{self, Forest, Hold, Set, Stuck, Target, Why};
 use serde_json::{Value, json};
 
 fn forest(v: Value) -> Forest {
@@ -394,4 +394,26 @@ fn an_empty_container_in_progress_is_closed_not_reopened() {
     let found = f.stuck(&Target::Project, &|_| false);
     let said: Vec<String> = found.iter().map(|s| bdvr::words::run_stuck(s, &Target::Project, &[])).collect();
     assert_eq!(said, ["s застряла: внутри всё закрыто, а сама открыта; ждут: t. Двинуть: bd close s"]);
+}
+
+/// Что из раздела задача будет менять: по этому очередь разводит параллельные.
+#[test]
+fn a_change_list_is_not_lost_by_its_layout() {
+    let changed = |lines: &str| {
+        let all = forest::places(&format!("## Where to look\n{lines}"));
+        all.into_iter().filter(|p| !p.read).map(|p| p.path).collect::<Vec<_>>()
+    };
+    for (lines, want) in [
+        ("Change:\n- `src/a.rs`\n- `src/b.rs`\nRead:\n- `src/x.rs`", &["src/a.rs", "src/b.rs"][..]),
+        ("Change:\n\n  - `src/a.rs`\n\nRead: `src/x.rs`", &["src/a.rs"]),
+        ("- Change:\n- the parser: `src/a.rs`\n- Read: `src/x.rs`", &["src/a.rs"]),
+        ("Change:\n\n1. `src/a.rs`\n2. `src/b.rs`", &["src/a.rs", "src/b.rs"]),
+        ("Change:\n`src/a.rs`, `src/b.rs`", &["src/a.rs", "src/b.rs"]),
+        ("- Change: `src/a.rs`\n\n  - `src/b.rs`\n- `src/c.rs`", &["src/a.rs", "src/b.rs", "src/c.rs"]),
+        // Прежнее: соседний пункт словами и абзац после списка в «менять» не входят.
+        ("- Change: `src/a.rs`\n- Example: `src/x.rs`", &["src/a.rs"]),
+        ("Change:\n- `src/a.rs`\n\nСверьте с `src/x.rs`.", &["src/a.rs"]),
+    ] {
+        assert_eq!(changed(lines), want, "{lines}");
+    }
 }

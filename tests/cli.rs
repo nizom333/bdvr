@@ -587,6 +587,38 @@ fn a_task_closed_and_reopened_without_a_queue_starts_over() {
     }
 }
 
+/// Файлы, коммиты и итог проверок прежней работы не должны попасть в отчёт новой: та могла не влить
+/// ничего, а то и быть закрытой человеком без проверок.
+#[test]
+fn a_reopened_task_does_not_report_what_the_earlier_work_left() {
+    for alone in [false, true] {
+        let s = Stand::new(if alone { "anew_alone" } else { "anew" });
+        let task = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#;
+        s.file("tasks.json", task);
+        s.file("looked", "");
+        if alone {
+            s.file("alone", "");
+        }
+        let run: &[&str] = if alone { &["run", "--group", "rel", "--no-branch"] } else { &["run", "--group", "rel"] };
+        let out = text(&s.run(run));
+        let boards = fs::read_dir(s.root.join("home/.config/bdvr")).unwrap();
+        let checks: Vec<_> = boards.map(|e| e.unwrap().path().join("checks/shop-1")).collect();
+        let kept = |name: &str| checks.iter().any(|dir| dir.join(name).exists());
+        if alone {
+            assert!(kept("from"), "без общей ветки коммиты считаются от начала работы: {out}");
+            continue;
+        }
+        assert!(kept("touched") && kept("commits") && kept("checks"), "{out}");
+
+        s.file("tasks.json", task);
+        s.file("events.json", r#"[{"id":"1"}]"#);
+        s.file("lazy", "");
+        let out = text(&s.run(run));
+        assert!(out.contains("сессия sshop-1 запущена"), "{out}");
+        assert!(!kept("touched") && !kept("commits") && !kept("checks"), "{out}");
+    }
+}
+
 /// Закрытую и открытую снова, пока очередь никто не вёл, начинают заново: и `run`, и `resume`.
 #[test]
 fn a_task_closed_and_reopened_without_a_queue_loses_its_raise() {
@@ -2676,6 +2708,8 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     let written = || fs::read_to_string(s.root.join("written")).unwrap_or_default();
     let noted = written();
 
+    // Хуки из настроек пробная сессия получает те же: иначе bench не сравнил бы, что даёт ключ.
+    assert!(s.run(&["config", "set", "session.reread_note", "да"]).status.success());
     let base = ["bench", "small", "--model", "haiku", "--effort", "low"];
     let ask = s.run(&base);
     assert!(text(&ask).contains("сессий: 3") && text(&ask).contains("--agree 6"), "{}", text(&ask));
@@ -2701,6 +2735,7 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
     for part in ["--max-budget-usd\n2\n", "--model\nhaiku\n", "--effort\nlow\n", "Bash(bd *)", "/bench/small/**)"] {
         assert!(args.contains(part), "нет {part}: {args}");
     }
+    assert!(args.contains(" hook seen "), "{args}");
     // Пробная сессия настоящую базу задач не видит.
     assert!(args.contains(r#""BEADS_DIR":""#), "{args}");
     let base = format!(r#""BEADS_DIR":"{}""#, s.root.join("project/.beads").display());

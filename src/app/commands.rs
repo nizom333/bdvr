@@ -255,8 +255,11 @@ pub(crate) fn config_cmd(
         let (value, origin) = settings::resolve(entry, &layers);
         let line = words::setting(entry, &value, origin);
         match entry.section {
-            // Готовая сборка и длинные ответы на начало разговора не влияют.
-            Section::Session if !["session.build", "session.long_output"].contains(&entry.key) => {
+            // Только те, что мерит `measure`, и потолок сжатия: хуки и сборка на начало разговора не влияют.
+            Section::Session
+                if entry.key == "session.compact"
+                    || on_start(&Session::default()).iter().any(|(key, _)| *key == entry.key) =>
+            {
                 format!("{line}\n{}", start_cost(&measured, entry, &value))
             }
             _ => line,

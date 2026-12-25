@@ -1781,6 +1781,11 @@ impl Real {
             let lines = work.start(&is.id).context("рабочая копия задачи не создана")?;
             lines.iter().for_each(|line| self.say(Some(&is.id), line));
         }
+        // Первая сессия новой работы: записанное о прежней не должно попасть в её отчёт.
+        if !self.board.costs()?.contains_key(&is.id) {
+            let alone = self.work.is_none().then_some(self.claude.project.as_path());
+            bdvr::finish::anew(&self.board.checks(&is.id), alone)?;
+        }
         digest::titled(&self.board, &is.id, &is.title)?;
         let known = || self.tasks.list().and_then(|all| self.brief(&is.id, &Forest::new(all)));
         // Без справки сессия прочтёт задачу сама: останавливать её из-за этого незачем.

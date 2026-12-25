@@ -110,3 +110,12 @@ fn a_store_switch_is_told_for_one_project_only() {
     }
     assert!(seen > 0, "команду пишут иначе: проверять нечего");
 }
+
+/// Сессии этого проекта берут скиллы из `.claude/skills`, а не из `skills/`.
+#[test]
+fn the_skills_of_this_project_are_the_ones_the_program_ships() {
+    for path in tracked(&["skills"]) {
+        let copy = format!(".claude/{path}");
+        assert!(read(&path) == read(&copy), "{copy} отстала: `cp {path} {copy}` и закоммитьте");
+    }
+}

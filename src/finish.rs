@@ -19,6 +19,7 @@ use crate::ending::SCRIPT;
 use crate::environ;
 use crate::gate::Gate;
 use crate::guard;
+use crate::places;
 use crate::proc::{self, Cmd};
 use crate::remote;
 use crate::review::{Blind, Finding, Look, Place, Seen};
@@ -199,12 +200,32 @@ const OVERLAP: &str = "overlap";
 /// Коммиты влитой задачи и итог её проверок — в папке проверок, для отчёта.
 pub const COMMITS: &str = "commits";
 pub const CHECKS: &str = "checks";
+const TOUCHED: &str = "touched";
+/// Где стояла папка проекта до первой сессии: без общей ветки коммиты задачи считаются отсюда.
+const FROM: &str = "from";
 
 /// Задача закрыта. Откроют снова — это будет другая работа: согласия на настройки
 /// спрашиваются заново. `logs` — папка проверок задачи.
 pub fn forget(logs: &Path) {
     let _ = fs::remove_file(logs.join(SHOWN));
     let _ = fs::remove_file(logs.join(OVERLAP));
+}
+
+/// Перед первой сессией новой работы: записанное о прежней — не о ней. Не в `forget`: после закрытия
+/// это ещё читают отчёт и записка. `alone` — папка проекта, когда общей ветки нет.
+pub fn anew(logs: &Path, alone: Option<&Path>) -> Result<()> {
+    for name in [TOUCHED, COMMITS, CHECKS, FROM] {
+        let _ = fs::remove_file(logs.join(name));
+    }
+    let Some(project) = alone else { return Ok(()) };
+    // В репозитории без коммитов отсчитывать не от чего.
+    let head = places::git(project, &["rev-parse", "-q", "--verify", "HEAD"]);
+    if let Some(head) = head.first() {
+        fs::create_dir_all(logs)
+            .and_then(|()| fs::write(logs.join(FROM), head))
+            .context("не записать начало работы")?;
+    }
+    Ok(())
 }
 
 /// Что именно проверяли: дерево кода и содержимое файла команды. Прошедшее второй раз не запускают.
@@ -347,6 +368,7 @@ impl Finish {
         let now = self.untouched(out)?;
         let Some(work) = &self.work else {
             let accepted = self.accept(&self.project, None, out)?;
+            self.record_alone();
             self.sum_up(None, accepted);
             return Ok(out.close(&self.issue)?);
         };
@@ -509,7 +531,7 @@ impl Finish {
             if work.forward(&tips, &sure)? {
                 // Общая ветка уже стояла на этой работе — это может быть повтор после обрыва.
                 let landed = if moves { Some(range.clone()) } else { out.unrecorded(&tips.task) };
-                if let Some(landed) = landed {
+                if let Some(landed) = landed.clone() {
                     out.forwarded(landed);
                 }
                 if moves {
@@ -520,13 +542,10 @@ impl Finish {
                 }
                 // Для отчёта и записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
                 // Повтор после обрыва разницы уже не видит: записанное в тот раз остаётся.
-                if moves {
-                    if let Ok(files) = work.by_size(&tips) {
-                        let _ = fs::write(self.touched(), files.join("\n"));
-                    }
-                    if let Ok(commits) = work.commits(&tips) {
-                        let _ = fs::write(self.logs.join(COMMITS), commits);
-                    }
+                if let Some((into, task)) = landed {
+                    let tips = Tips { into, task };
+                    let files = work.by_size(&tips).ok();
+                    self.record(files, work.commits(&tips).ok());
                 }
                 self.sum_up(checked, acceptance);
                 return Ok(());
@@ -579,6 +598,24 @@ impl Finish {
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
     /// Итог проверок прошедшей задачи — в отчёт. Не записался — отчёт обойдётся без него.
+    fn record(&self, files: Option<Vec<String>>, commits: Option<String>) {
+        if let Some(files) = files {
+            let _ = fs::write(self.touched(), files.join("\n"));
+        }
+        if let Some(commits) = commits {
+            let _ = fs::write(self.logs.join(COMMITS), commits);
+        }
+    }
+
+    /// Без общей ветки сделанное задачей — всё, что легло в папку проекта с начала её первой сессии.
+    fn record_alone(&self) {
+        let Ok(from) = fs::read_to_string(self.logs.join(FROM)) else { return };
+        let git = |args: &[&str]| places::git(&self.project, args).join("\n");
+        let range = format!("{from}..HEAD");
+        let files = work::largest(&git(&["diff", "-z", "-M", "--numstat", &range])).ok();
+        self.record(files, Some(git(&["log", "--oneline", "--no-decorate", "--no-merges", &range])));
+    }
+
     fn sum_up(&self, checked: Option<String>, acceptance: Option<String>) {
         let lines: Vec<String> = checked.into_iter().chain(acceptance).collect();
         let text = if lines.is_empty() { words::NO_CHECKS.to_owned() } else { lines.join("\n") };
@@ -714,7 +751,7 @@ impl Finish {
 
     /// Файлы влитой работы, самые изменённые первыми.
     pub fn touched(&self) -> PathBuf {
-        self.logs.join("touched")
+        self.logs.join(TOUCHED)
     }
 
     fn shown(&self) -> PathBuf {

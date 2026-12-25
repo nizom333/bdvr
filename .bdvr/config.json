@@ -4,7 +4,7 @@
   },
   "git": {
     "land": "auto",
-    "push": "none",
+    "push": "base",
     "release": "master"
   },
   "tasks": {

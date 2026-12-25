@@ -310,6 +310,14 @@ pub fn last_error(log: &str) -> String {
     shown.collect::<Vec<_>>().join("\n").trim().to_owned()
 }
 
+/// Строка последней ошибки лога без секретов; ошибки не видно — `None`.
+pub fn error_line(log: &str) -> Option<String> {
+    let text = clean(log);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().rposition(|l| failed(l))?;
+    Some(if hidden(&lines)[at] { HIDDEN.to_owned() } else { short(lines[at].trim(), LINE) })
+}
+
 fn failed(line: &str) -> bool {
     // Итог прошедшего прогона называет ошибки, которых не было.
     let lower = line.to_lowercase().replace("0 failed", "").replace("0 errors", "");

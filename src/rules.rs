@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use crate::forest::Target;
+use crate::how::How;
 use crate::tasks::Kind;
 
 /// Правило сессий очереди проекта `project`. `into` — общая ветка; `None` — ветки нет.
@@ -52,6 +54,16 @@ pub fn integration_branch(owner: &str) -> String {
 pub fn task_branch(issue: &str) -> String {
     let allowed = |c: char| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' };
     issue.replace("..", "-").chars().map(allowed).collect()
+}
+
+/// Общая ветка очереди; `None` — задачи делаются прямо в папке проекта.
+pub fn into_branch(how: &How, target: &Target) -> Option<String> {
+    match (how.no_branch, &how.branch, target) {
+        (true, ..) => None,
+        (_, Some(branch), _) => Some(branch.clone()),
+        (_, _, Target::Epic(name) | Target::Group(name)) => Some(integration_branch(name)),
+        (_, _, Target::Project) => None,
+    }
 }
 
 pub(crate) fn quote(path: &Path) -> String {

@@ -217,7 +217,8 @@ impl Why {
                 flaw: Flaw::TestsCut { .. }
                     | Flaw::ChecksChanged { .. }
                     | Flaw::GitChanged { .. }
-                    | Flaw::PersonChanged { .. },
+                    | Flaw::PersonChanged { .. }
+                    | Flaw::Held { .. },
                 ..
             } | Self::Cost { .. }
         )
@@ -312,6 +313,9 @@ pub struct Queue {
     /// Задачи, убранные из очереди.
     #[serde(default)]
     pub dropped: BTreeSet<String>,
+    /// Порядок запуска, что выбрал человек: см. [`Set::ordered`].
+    #[serde(default)]
+    pub order: Vec<String>,
     /// Сколько раз запускали каждую задачу.
     #[serde(default)]
     pub launches: BTreeMap<String, u32>,
@@ -410,6 +414,7 @@ impl Queue {
             parked: Vec::new(),
             done: Vec::new(),
             dropped: BTreeSet::new(),
+            order: Vec::new(),
             launches: BTreeMap::new(),
             nudges: BTreeMap::new(),
             halts: BTreeMap::new(),
@@ -799,7 +804,8 @@ impl Engine {
                 flaw:
                     Flaw::ChecksChanged { ref mark, .. }
                     | Flaw::GitChanged { ref mark, .. }
-                    | Flaw::PersonChanged { ref mark, .. },
+                    | Flaw::PersonChanged { ref mark, .. }
+                    | Flaw::Held { ref mark },
                 ..
             } => {
                 q.agreed.entry(issue.to_owned()).or_default().push(mark.clone());
@@ -898,6 +904,11 @@ impl Engine {
             self.queue.done.push(issue.clone());
         }
         landed
+    }
+
+    /// Задачи `issues` пойдут в этом порядке; того, что они ждут, это не отменяет.
+    pub fn reorder(&mut self, issues: Vec<String>) {
+        self.queue.order = issues;
     }
 
     /// Убирает задачу из очереди, а убранную возвращает. `false` — её делает живой агент.
@@ -1132,9 +1143,9 @@ impl Engine {
         self.limited(v.now) && !session.is_some_and(|s| v.away.contains(s))
     }
 
-    /// Набор без убранных задач.
+    /// Набор без убранных задач, в порядке человека.
     fn left(&self, set: &Set) -> Set {
-        set.without(|id| self.queue.dropped.contains(id))
+        set.without(|id| self.queue.dropped.contains(id)).ordered(&self.queue.order)
     }
 
     /// Шаг задачи, которая уже в работе.
@@ -1321,12 +1332,18 @@ impl Engine {
         };
         // Не прошла: дальше работу сдаёт сама сессия.
         self.queue.handed.remove(&job.issue);
+        // Остановка по просьбе человека — не провал: ни попыток, ни модели сильнее.
+        if matches!(flaw, Flaw::Held { .. }) {
+            self.queue.handed.remove(&job.issue);
+            let why = Why::Check { flaw, repeated: false };
+            return self.park(&job.issue, job.session.clone(), why, v.now);
+        }
         let repeated = self.repeats(&job.issue, &flaw);
         self.queue.flaws.insert(job.issue.clone(), flaw.clone());
         self.queue.halts.remove(&job.issue);
         let n = self.queue.fixes.entry(job.issue.clone()).or_default();
         // Чужой новый код — не ошибка агента.
-        *n += u32::from(!matches!(flaw, Flaw::NewCode { .. }));
+        *n += u32::from(!matches!(flaw, Flaw::NewCode { .. } | Flaw::Held { .. }));
         if repeated || !flaw.for_agent() || *n > v.patience.fixes {
             let Some((level, from)) = self.stronger(job, &flaw, v) else {
                 return self.park(&job.issue, job.session.clone(), Why::Check { flaw, repeated }, v.now);

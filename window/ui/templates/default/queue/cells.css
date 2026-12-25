@@ -1,0 +1,64 @@
+/* Линии и точки пройденных шагов: StepCells.vue. */
+.line {
+  position: absolute;
+  border: 0 dotted var(--text-dim);
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.line.solid {
+  border-style: solid;
+  border-color: var(--text);
+  opacity: 1;
+}
+
+.across {
+  top: 24px;
+  right: 0;
+  left: -3px;
+  border-top-width: 2px;
+}
+
+.code .across {
+  left: 0;
+}
+
+/* Слияние: линия приходит слева, сворачивает вверх к влитым и идёт дальше вниз. */
+.out {
+  top: 24px;
+  right: -9px;
+  left: -3px;
+  border-top-width: 2px;
+}
+
+.elbow {
+  top: -3px;
+  right: calc(50% - 1px);
+  left: -3px;
+  height: 29px;
+  border-width: 0 2px 2px 0;
+  border-bottom-right-radius: 8px;
+}
+
+.down {
+  top: 25px;
+  bottom: -3px;
+  left: calc(50% - 1px);
+  border-left-width: 2px;
+}
+
+.dot {
+  position: absolute;
+  top: 20.5px;
+  left: calc(50% - 4.5px);
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--text-dim);
+  border-radius: 50%;
+  background: var(--panel);
+}
+
+.dot.solid {
+  border-color: var(--text);
+  background: var(--text);
+}

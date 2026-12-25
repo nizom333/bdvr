@@ -108,6 +108,8 @@ export interface Road {
   base: string
   live: string | null
   stops: Step['name'][]
+  /** Общая ветка очереди; `null` — задачи вливаются прямо в основную. */
+  branch: string | null
 }
 
 export interface Segment {
@@ -166,6 +168,20 @@ export interface Row {
   step: number | null
   /** Весь путь задачи очереди; у остальных пуст. */
   steps: Step[]
+  /** Номера открытых задач, после которых эта может начаться. */
+  waits_for: string[]
+  risky: boolean
+  /** Дальше — тоже только у строк очереди. Живая сессия задачи. */
+  session: string | null
+  /** Остановленная, которую можно вернуть: с какого времени она стоит. */
+  retry: string | null
+  defer: boolean
+  /** Перед какими своими шагами задача ждёт человека. */
+  stops: Step['name'][]
+  /** Ждущая спрашивает, а не стоит с бедой. */
+  asks: boolean
+  /** Ждёт лимита или сервера: до этого времени. */
+  paused: string | null
 }
 
 export interface Card {
@@ -184,12 +200,30 @@ export interface Card {
   sent: boolean
   session: string | null
   model: string | null
-  tokens: string | null
+  /** Модель и усилие, с которыми задачу возьмут; `null` — по настройкам сессии. */
+  planned: { model: string | null; effort: string | null }
+  /** Очередь за задачу уже бралась: модель ей не меняют. */
+  started: boolean
+  /** «С остановкой»: перед слиянием ждёт человека. */
+  stop: boolean
+  tokens: { spent: number; cap: number } | null
+  /** Что сессия сказала напоследок. */
+  report: string | null
+  changes: Changes | null
   time: Clock | null
   events: { at: string; text: string }[]
 }
 
+export interface Changes {
+  branch: string
+  files: { path: string; added: number; removed: number }[]
+}
+
 export interface Ask {
+  /** `held` — всё прошло, ждёт разрешения влить; `check` — не прошла проверку. */
+  kind: 'question' | 'dialog' | 'held' | 'check' | 'consent' | 'other'
+  /** Задачу можно вернуть без ответа словами. */
+  retry: boolean
   /** Когда задан вопрос: тот же заголовок в другое время — новый вопрос. */
   since: string | null
   title: string
@@ -207,12 +241,18 @@ export type Demand =
   | { do: 'answer'; issue: string; text: string }
   | { do: 'chain'; on: boolean }
   | { do: 'new'; title: string }
+  | { do: 'retry'; issue: string; since: string }
+  | { do: 'mode'; issue: string; stop: boolean }
+  | { do: 'model'; issue: string; model: string; effort: string }
+  | { do: 'order'; issues: string[] }
+  | { do: 'defer'; issue: string }
+  | { do: 'open'; session: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'project_calls' | 'no_review' }
   | { why: 'not_led'; command: string }
-  | { why: 'foreign_task' | 'not_asked' | 'already_told'; issue: string }
+  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started'; issue: string }
   | { why: 'not_session'; session: string }
   | { why: 'other'; text: string }
 

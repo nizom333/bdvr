@@ -467,6 +467,7 @@ pub fn returned_for(event: &str) -> Option<Reason> {
 /// Что очередь сделает с задачей, которую вернул человек.
 pub fn retried(why: &Why) -> &'static str {
     match why {
+        Why::Check { flaw: Flaw::Held { .. }, .. } => "разрешение принято: волью",
         Why::Check {
             flaw:
                 Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. } | Flaw::PersonChanged { .. },
@@ -739,6 +740,7 @@ pub fn parked(p: &Parked) -> String {
                 | Flaw::ChecksChanged { .. }
                 | Flaw::GitChanged { .. }
                 | Flaw::PersonChanged { .. } => "согласиться",
+                Flaw::Held { .. } => "влить",
                 _ => "проверить ещё раз",
             };
             format!("{what}\n  {again}: bdvr retry {id}, сказать агенту, что делать: bdvr answer {id} \"…\"")

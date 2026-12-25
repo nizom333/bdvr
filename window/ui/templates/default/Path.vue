@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Step, View } from '../../core'
+import { branchOf } from '../../scheme'
 import type { Words } from '../../words'
 import Icon from './Icon.vue'
 import PathCell from './PathCell.vue'
-import { stepName, walk } from './walk'
+import { branch, stepName, walk } from './walk'
 
 /** Путь задачи по веткам: чего нет в настройках, того нет в шагах, и блока ветки тоже. */
 const { view, words, selected } = defineProps<{ view: View; words: Words; selected: string }>()
@@ -15,23 +16,10 @@ const groups = computed(() => {
   const { steps, at } = path.value
   // Без общей ветки задача вливается сразу в основную.
   const shared = steps.some((s) => s.name === 'run')
-  const { epic, base, live } = view.road
-  const kinds = {
-    task: { icon: 'branch', label: words.branches.task },
-    epic: { icon: 'epic', label: epic ? words.branches.epic : words.branches.shared },
-    base: { icon: 'branch', label: base },
-    release: { icon: 'release', label: words.branches.release },
-    live: { icon: 'store', label: live },
-  } as const
-  const kind = (name: Step['name']) => {
-    if (name === 'code' || name === 'check' || name === 'accept') return 'task'
-    if (name === 'merge') return shared ? 'epic' : 'base'
-    return name === 'review' || name === 'run' ? 'epic' : name
-  }
-  const out: { key: keyof typeof kinds; icon: (typeof kinds)[keyof typeof kinds]['icon']; label: string | null; here: boolean; cells: { step: Step; i: number }[] }[] = []
+  const out: (ReturnType<typeof branch> & { here: boolean; cells: { step: Step; i: number }[] })[] = []
   steps.forEach((step, i) => {
-    const key = kind(step.name)
-    if (out.at(-1)?.key !== key) out.push({ key, ...kinds[key], here: false, cells: [] })
+    const key = branchOf(step.name, shared)
+    if (out.at(-1)?.key !== key) out.push({ ...branch(words, view.road, key), here: false, cells: [] })
     out.at(-1)!.cells.push({ step, i })
     if (i === at) out.at(-1)!.here = true
   })

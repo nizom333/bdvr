@@ -7,12 +7,13 @@ const row = (number: string, title: string): Row => ({
   number,
   title,
   mark: 'ready',
+  session: null, retry: null, defer: false, stops: [], asks: false, paused: null,
   words: '',
   complexity: null,
   depth: 0,
   program: false,
   step: null,
-  steps: [],
+  steps: [], waits_for: [], risky: false,
 })
 const sections: Section[] = [
   { mark: 'ready', name: 'Можно начать', count: 2, rows: [row('41', 'Возврат денег'), row('52', 'Чек')] },

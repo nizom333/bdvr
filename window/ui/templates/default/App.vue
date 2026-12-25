@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, onMounted, ref, shallowRef, useTemplateRef } from 'vue'
 import type { Core, Demand, Project, View } from '../../core'
-import { slide } from '../../motion'
 import { refused, type Words } from '../../words'
 import Caption from './Caption.vue'
-import Card from './Card.vue'
 import Empty from './Empty.vue'
 import Header from './Header.vue'
+import ListView from './queue/ListView.vue'
+import Scheme from './queue/Scheme.vue'
+import Branch from './inspector/Branch.vue'
+import Inspector from './inspector/Inspector.vue'
+import { useInspector } from './inspector/shown'
 import type { Tab } from './Nav.vue'
 import Page from './Page.vue'
 import Path from './Path.vue'
 import { usePlace } from './place'
+import Kanban from './queue/Kanban.vue'
 import Side from './Side.vue'
 import StatusLine from './StatusLine.vue'
 import TaskList from './TaskList.vue'
@@ -36,22 +40,14 @@ async function attempt(what: () => Promise<void>) {
   }
 }
 
-const { chosen, tab, show, selected, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
-const inspector = ref(true)
+const { chosen, tab, show, board, toList, selected, floor, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
 const list = useTemplateRef('list')
-const card = useTemplateRef('card')
 
 function receive(fresh: View) {
   view.value = fresh
   // Пока человек не выбрал сам: первая ждущая его, а без неё идущая. Дальше выбор не прыгает.
   const first = fresh.now.find((t) => t.mark === 'yours') ?? fresh.now[0]
   if (!selected.value && first) look(first.id)
-}
-
-async function inspect() {
-  inspector.value = !inspector.value
-  await nextTick()
-  if (card.value) slide(card.value.$el)
 }
 
 const open = (next: string) =>
@@ -64,10 +60,13 @@ const open = (next: string) =>
   })
 
 const act = (what: Demand) => attempt(() => core.act(path.value, what))
-// Отказ ответу и копированию показывает сама карточка.
-const send = (issue: string, text: string) => core.act(path.value, { do: 'answer', issue, text })
+// Отказ поручению и копированию показывает сам инспектор.
+const tell = (what: Demand) => core.act(path.value, what)
 const copy = (session: string | null) => core.copy(path.value, session)
 const take = (session: string) => attempt(() => copy(session))
+const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
+const { hidden, width, arrive, toggle } = useInspector(card)
+const reveal = (id: string) => (select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
 
 onMounted(() =>
   attempt(async () => {
@@ -93,12 +92,12 @@ onMounted(() =>
           :tab="tab"
           :back="history.canBack.value"
           :forward="history.canForward.value"
-          :inspector="inspector"
+          :inspector="!hidden"
           @act="act"
           @back="history.back"
           @forward="history.forward"
-          @search="list?.find()"
-          @inspect="inspect"
+          @search="toList().then(() => list?.find())"
+          @inspect="toggle"
         />
         <template v-if="view && tab === 'queue'">
           <Views :show="show" :words="words" @pick="history.visit(() => (show = $event))" />
@@ -107,10 +106,21 @@ onMounted(() =>
         </template>
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
         <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
-          <TaskList ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+          <Kanban v-if="board" :view="view" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
+          <Scheme v-else-if="tab === 'queue' && show === 'scheme'" v-bind="{ view, words, selected, floor }" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
+          <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ view, words, selected }" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
+          <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
         </Page>
       </main>
-      <Card v-if="inspector && view?.card && view.card.id === selected" ref="card" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />
+      <Branch v-if="view && floor && !hidden" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
+      <Inspector
+        v-else-if="view && card && !hidden"
+        :key="`${path} ${selected}`"
+        v-model:width="width"
+        v-bind="{ card, view, words, arrive, tell, copy }"
+        :system="core.system"
+        @hide="toggle"
+      />
     </div>
   </div>
 </template>

@@ -28,4 +28,11 @@
   --you: light-dark(#ff6b1f, #ff7a35);
   --you-on: #14161c;
   --you-text: light-dark(#a63c00, #ffac80);
+
+  /* Схема: фон, этаж, его торец и тень. Нижний этаж — то, что у покупателей, — цвета программы. */
+  --stage: light-dark(#eceef3, #1b1f26);
+  --floor: light-dark(#ffffff, #2c323d);
+  --edge: light-dark(#d3d7df, #0c0e12);
+  --live-edge: light-dark(#000000, #7c828e);
+  --deep: light-dark(rgb(38 44 60 / 0.2), rgb(0 0 0 / 0.5));
 }

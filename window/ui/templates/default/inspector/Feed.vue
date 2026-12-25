@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Card } from '../../core'
-import type { Words } from '../../words'
+import type { Card } from '../../../core'
+import type { Words } from '../../../words'
 
 const { events, words } = defineProps<{ events: Card['events']; words: Words }>()
 
@@ -14,13 +14,20 @@ const clock = computed(() => new Intl.DateTimeFormat(words.locale, { hour: '2-di
     <ul>
       <li v-for="(event, i) in events" :key="events.length - i">
         <time :datetime="event.at">{{ clock.format(new Date(event.at)) }}</time>
-        <span :title="event.text">{{ event.text }}</span>
+        <i aria-hidden="true"></i>
+        <span>{{ event.text }}</span>
       </li>
     </ul>
   </section>
 </template>
 
 <style scoped>
+section {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
 h3 {
   margin: 0 0 4px;
   color: var(--text-dim);
@@ -29,13 +36,22 @@ h3 {
 
 li {
   display: flex;
-  gap: 8px;
-  font-size: var(--small);
+  align-items: baseline;
+  gap: 9px;
+  padding: 2.5px 0;
 }
 
 time {
   flex: none;
   color: var(--text-dim);
+}
+
+i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+  background: var(--program);
 }
 
 span {

@@ -12,6 +12,21 @@ use crate::review;
 
 const LABEL: &str = "complexity:";
 
+/// Метка задачи, которую очередь не вливает без человека («С остановкой» в окне).
+pub const STOP: &str = "stop:merge";
+/// Начала меток своей модели и своего усилия задачи.
+pub const MODEL_PIN: &str = "model:";
+pub const EFFORT_PIN: &str = "effort:";
+
+pub fn stops(is: &Issue) -> bool {
+    is.labels.iter().any(|l| l == STOP)
+}
+
+/// Что человек выбрал этой задаче меткой с началом `pin`.
+pub fn pinned<'a>(is: &'a Issue, pin: &str) -> Option<&'a str> {
+    is.labels.iter().find_map(|l| l.strip_prefix(pin))
+}
+
 /// Метка задачи, ошибка в которой дорого стоит: её код перед слиянием читает человек.
 pub const RISK: &str = "risk:high";
 

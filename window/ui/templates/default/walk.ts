@@ -1,6 +1,7 @@
 /** Какую задачу показывает путь и на каком она шаге: одно для пути и строки под ним. */
 import type { Step, View } from '../../core'
 import type { Words } from '../../words'
+import type { FloorKey } from '../../scheme'
 import type { IconName } from './Icon.vue'
 
 const ICONS: Record<Step['name'], IconName> = {
@@ -16,6 +17,14 @@ const ICONS: Record<Step['name'], IconName> = {
 }
 
 export const icon = (name: Step['name']) => ICONS[name]
+
+const FLOOR_ICONS = { task: 'branch', epic: 'epic', base: 'branch', release: 'release', live: 'store' } as const satisfies Record<FloorKey, IconName>
+
+/** Ветка пути или этажа схемы: значок и как она называется. */
+export function branch(words: Words, road: View['road'], key: FloorKey) {
+  const names = { task: words.branches.task, epic: road.epic ? words.branches.epic : words.branches.shared, base: road.base, release: words.branches.release, live: road.live }
+  return { key, icon: FLOOR_ICONS[key], label: names[key] }
+}
 
 /** Выбранная задача очереди, а выбрана не из очереди — та, что идёт. `at` — первый непройденный шаг. */
 export function walk(view: View, selected: string) {

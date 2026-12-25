@@ -11,7 +11,7 @@ const view: View = {
   paused: false,
   resume: null,
   accept: false,
-  road: { epic: true, base: 'develop', live: null, stops: [] },
+  road: { epic: true, base: 'develop', live: null, stops: [], branch: null },
   card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
@@ -100,7 +100,7 @@ const tasks = Array.from({ length: 2000 }, (_, i) => ({
   depth: 0,
   program: false,
   step: null,
-  steps: [],
+  steps: [], waits_for: [], risky: false, session: null, retry: null, defer: false, stops: [], asks: false, paused: null,
 }))
 const many: View = { ...view, progress: null, sections: [{ mark: 'ready', name: 'Можно начать', count: 2000, rows: tasks }] }
 
@@ -161,11 +161,16 @@ const card: Card = {
   words: 'ждёт вашего ответа',
   step: 0,
   time_here: { secs: 840, since: null },
-  ask: { since: '2026-12-25T10:53:00Z', title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
+  ask: { kind: 'question', retry: false, since: '2026-12-25T10:53:00Z', title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
   sent: false,
   session: 'ab12',
   model: 'opus-5-5',
+  planned: { model: null, effort: null },
+  started: true,
+  stop: false,
   tokens: null,
+  report: null,
+  changes: null,
   time: { secs: 1200, since: null },
   events: [{ at: '2026-12-25T11:07:00Z', text: 'спрашивает' }],
 }
@@ -309,7 +314,7 @@ const steps = (at: number, names: View['road']['stops']): View['queue'][number][
 const stepping = (names: View['road']['stops'], road: View['road']): View => ({
   ...view,
   progress: { title: 'Оплата', parts: [1, 0, 0, 1, 0] },
-  queue: [{ ...tasks[0]!, id: 'a', number: '3', mark: 'yours', words: 'нужен ответ', step: 0, steps: steps(1, names) }],
+  queue: [{ ...tasks[0]!, id: 'a', number: '3', mark: 'yours', words: 'нужен ответ', step: 0, steps: steps(1, names), session: null, retry: null, defer: false, stops: [], asks: false, paused: null }],
   troubles: [],
   road,
 })
@@ -334,7 +339,7 @@ async function driven(shot: View, act: Core['act'] = async () => {}) {
 }
 
 test('путь строится из веток проекта: без выпусков нет блоков release и основной ветки', async () => {
-  const road = { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] as const }
+  const road = { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] as const, branch: null }
   const full = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'], { ...road, stops: [...road.stops] }))
   expect(full.branches()).toEqual([ru.branches.task, ru.branches.epic, 'develop', 'release', 'main'])
   expect(full.stops()).toEqual([ru.pathSteps.merge, ru.pathSteps.base, ru.pathSteps.live])
@@ -342,7 +347,7 @@ test('путь строится из веток проекта: без выпу�
   expect(full.page.text()).toContain(`${ru.taskStep('3', 2, 9)}.`)
   expect(full.page.text()).toContain('Нужен ответ.')
 
-  const short = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base'], { epic: true, base: 'develop', live: null, stops: [] }))
+  const short = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base'], { epic: true, base: 'develop', live: null, stops: [], branch: null }))
   expect(short.branches()).toEqual([ru.branches.task, ru.branches.epic, 'develop'])
   expect(short.page.text()).toContain(ru.landed)
   expect(short.stops()).toEqual([])
@@ -367,7 +372,7 @@ test('«Звать меня» уходит поручением, а отказ �
 
 test('назад и вперёд возвращают раздел, а инспектор убирается кнопкой', async () => {
   const shot = stepping(['code', 'merge'], view.road)
-  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, tokens: null, time: null, events: [] }
+  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [] }
   const { page, press } = await driven({ ...shot, card })
   const title = () => page.find('h1').text()
   const nav = (label: string) => `button[aria-label="${label}"]`

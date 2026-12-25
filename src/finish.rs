@@ -153,6 +153,11 @@ pub enum Flaw {
     AcceptBroken {
         what: String,
     },
+    /// Всё прошло, но задача помечена «с остановкой»: вливать разрешает человек. `mark` — коммит,
+    /// на который это разрешение: новый коммит спросит снова.
+    Held {
+        mark: String,
+    },
     /// Не смог git, bd или диск.
     Failed {
         error: String,
@@ -183,6 +188,7 @@ impl Flaw {
                 | Self::GitChanged { .. }
                 | Self::PersonChanged { .. }
                 | Self::AcceptBroken { .. }
+                | Self::Held { .. }
                 | Self::Failed { .. }
         )
     }
@@ -283,6 +289,10 @@ pub trait Outside {
     /// Позвать его уведомлением: сказанное само не решится, хотя работа идёт дальше.
     fn call(&self, _why: &str) {}
     fn close(&self, issue: &str) -> Result<()>;
+    /// Помечена ли задача «с остановкой» сейчас: метку меняют и у идущей очереди.
+    fn stops(&self, _issue: &str) -> Result<bool> {
+        Ok(false)
+    }
     /// Убрать Docker рабочей копии; возвращает имена убранного.
     fn undock(&self, copy: &Path) -> Result<Vec<String>>;
     /// Показать всё сделанное тому, кто этого не писал.
@@ -408,6 +418,8 @@ impl Finish {
         let now = self.untouched(out)?;
         let Some(work) = &self.work else {
             let accepted = self.accept(&self.project, None, out)?;
+            let head = places::git(&self.project, &["rev-parse", "HEAD"]).join("");
+            self.hold(&head, out)?;
             self.record_alone();
             self.sum_up(&summary(None, accepted));
             return Ok(out.close(&self.issue)?);
@@ -552,6 +564,9 @@ impl Finish {
             if !files.is_empty() || work.tips(&self.issue)?.task != tips.task {
                 return Err(Flaw::Moved { files });
             }
+            if tips.task != tips.into {
+                self.hold(&tips.task, out)?;
+            }
             // До слияния: после обрыва сразу за ним этих строк было бы уже не узнать.
             let fresh: Vec<String> = accepted.into_iter().filter(|line| !told.contains(line)).collect();
             if !fresh.is_empty() {
@@ -600,6 +615,14 @@ impl Finish {
             }
         }
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
+    }
+
+    /// Встаёт перед слиянием, если задача «с остановкой» и на этот коммит согласия нет.
+    fn hold(&self, mark: &str, out: &dyn Outside) -> Result<(), Flaw> {
+        if out.stops(&self.issue)? && !self.agreed.iter().any(|a| a == mark) {
+            return Err(Flaw::Held { mark: mark.to_owned() });
+        }
+        Ok(())
     }
 
     /// Все файлы этой задачи, совпавшие с общей веткой; `both` — из слияния, что прошло сейчас.

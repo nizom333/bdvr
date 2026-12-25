@@ -103,6 +103,17 @@ impl Set {
         Self(self.0.iter().filter(|r| !drop(&r.id)).cloned().collect())
     }
 
+    /// Названные в `order` меняются местами между собой и встают в его порядке; остальные на месте.
+    pub fn ordered(mut self, order: &[String]) -> Self {
+        let slots: Vec<usize> = (0..self.0.len()).filter(|&i| order.contains(&self.0[i].id)).collect();
+        let mut named: Vec<Row> = slots.iter().map(|&i| self.0[i].clone()).collect();
+        named.sort_by_key(|r| order.iter().position(|id| *id == r.id));
+        for (slot, row) in slots.into_iter().zip(named) {
+            self.0[slot] = row;
+        }
+        self
+    }
+
     pub fn next(&self) -> Option<&str> {
         self.0.iter().find(|r| r.ready).map(|r| r.id.as_str())
     }

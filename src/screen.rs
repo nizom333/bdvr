@@ -389,7 +389,8 @@ impl Shot {
     /// Задачи очереди, а без неё — всего проекта.
     pub(crate) fn set(&self) -> Option<Set> {
         let target = self.queue.as_ref().map_or(&Target::Project, |q| &q.target);
-        self.forest.as_ref()?.set(target)
+        let order = self.queue.as_ref().map_or(&[][..], |q| &q.order);
+        Some(self.forest.as_ref()?.set(target)?.ordered(order))
     }
 
     /// Строки списка; пока задачи не прочитаны, их нет.
@@ -2583,7 +2584,7 @@ fn facts(shot: &Shot, id: &str, handed: bool) -> Vec<String> {
 }
 
 /// Чем сессия закончила: по журналу, а без него — итог на доске.
-fn last_words(shot: &Shot, id: &str) -> Option<(Timestamp, String)> {
+pub(crate) fn last_words(shot: &Shot, id: &str) -> Option<(Timestamp, String)> {
     // Отчёт прежней работы у открытой заново задачи — уже не о ней.
     let began = shot.runs.iter().rfind(|r| r.issue == id && !r.side()).map(|r| r.started);
     if let Some(report) = shot.reports.get(id).filter(|r| began.is_none_or(|at| r.at >= at)) {

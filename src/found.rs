@@ -2,10 +2,11 @@
 //! списке задач и в очереди их нет, лежат на доске проекта.
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,6 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::board::Board;
+use crate::forest::Forest;
 use crate::model::{Issue, Status};
 use crate::proc::{self, Cmd};
 use crate::rate::Level;
@@ -251,11 +253,37 @@ pub struct Entry {
     pub picked: Option<bool>,
 }
 
+/// Замок идущего разбора.
+const SORTING: &str = "found-sort";
+
+/// Идёт ли разбор, чей бы он ни был: команды, этого экрана или прежнего.
+pub fn sorting(board: &Board) -> bool {
+    board.claimed(SORTING)
+}
+
+/// Замок разбора на всё время сессии: вторая платная рядом не начинается.
+pub fn claim_sort(board: &Board) -> Result<File> {
+    // Экран в этот миг мог спрашивать, идёт ли разбор: его общий замок на мгновение мешает взять свой.
+    for _ in 0..10 {
+        if let Some(file) = board.claim(SORTING)? {
+            return Ok(file);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    bail!(words::SORT_RUNNING)
+}
+
+/// Куда можно дописать находку: незакрытые задачи, которые очередь берёт сама. Заметку в эпике или в
+/// задаче с подзадачами никто не исправит.
+fn fileable(issues: &[Issue]) -> Vec<&Issue> {
+    let forest = Forest::new(issues.to_vec());
+    issues.iter().filter(|i| !i.closed() && forest.takes(&i.id)).collect()
+}
+
 /// Задание модели. `mark` — случайное слово в метках чужого текста: закрыть их он не сможет.
 pub fn prompt(found: &[Finding], issues: &[Issue], project: &Path, mark: &str) -> String {
-    let open: Vec<String> = issues
-        .iter()
-        .filter(|i| !i.closed())
+    let open: Vec<String> = fileable(issues)
+        .into_iter()
         .map(|i| format!("- {} [{}] {}", i.id, i.issue_type, words::title(&i.title)))
         .collect();
     let findings: Vec<String> = found
@@ -282,7 +310,7 @@ pub fn choose(answer: Value, found: &[Finding], issues: &[Issue], tracked: &[Str
     }
     let answer: Answer = serde_json::from_value(answer).context("разбор находок: непонятный ответ")?;
     let known: BTreeSet<u64> = found.iter().map(|f| f.id).collect();
-    let open: BTreeSet<&str> = issues.iter().filter(|i| !i.closed()).map(|i| i.id.as_str()).collect();
+    let open: BTreeSet<&str> = fileable(issues).into_iter().map(|i| i.id.as_str()).collect();
     let tracked: BTreeSet<&str> = tracked.iter().map(String::as_str).collect();
     let alone = |one: &Finding| words::found_title(one);
     let mut all = answer.items;
@@ -355,8 +383,8 @@ pub fn take(board: &Board, tasks: &Door, numbers: Option<&[usize]>, say: &dyn Fn
             continue;
         }
         let issues = tasks.list()?;
-        // Закрытой после разбора дописывать бесполезно: её никто не откроет.
-        let filed = entry.task.as_ref().filter(|id| issues.iter().any(|i| i.id == **id && !i.closed()));
+        // Проверяется заново: после разбора задачу могли закрыть или разделить на подзадачи.
+        let filed = entry.task.as_ref().filter(|id| fileable(&issues).iter().any(|i| i.id == **id));
         let id = match filed {
             Some(id) => {
                 tasks.append_notes(id, &words::found_again(&mine))?;

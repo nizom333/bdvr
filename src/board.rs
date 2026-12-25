@@ -350,7 +350,12 @@ pub struct Peek {
 
 /// Ведёт ли кто-нибудь очередь доски в папке `dir`. Файл замка не создаёт.
 fn led(dir: &Path) -> bool {
-    File::open(dir.join("lock")).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    held(&dir.join("lock"))
+}
+
+/// Держит ли кто-нибудь исключительный замок на файле `path`. Файл не создаёт.
+fn held(path: &Path) -> bool {
+    File::open(path).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 #[derive(Debug)]
@@ -505,6 +510,11 @@ impl Board {
             Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(e)) => Err(e.into()),
         }
+    }
+
+    /// Держит ли кто-нибудь замок с этим именем (см. [`Self::claim`]).
+    pub fn claimed(&self, name: &str) -> bool {
+        held(&self.dir.join(name))
     }
 
     /// Ведёт ли кто-нибудь очередь сейчас. Спрашивают общим замком: с исключительным два вопроса сразу

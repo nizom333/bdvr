@@ -1227,6 +1227,7 @@ pub(crate) fn found_sort(root: &Path, home: &Path, project: PathBuf, tasks: &Doo
         println!("{}", words::found_cost());
         return Ok(());
     }
+    let _sorting = found::claim_sort(&board)?;
     println!("{}", words::found_cost());
     let claude = asker(home, project);
     let shots = board.dir().join(found::SHOTS);

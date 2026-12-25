@@ -262,6 +262,12 @@ impl Forest {
         self.sorted(waiting.filter_map(|x| self.index.get(&x.id).copied()).collect())
     }
 
+    /// Эту запись очередь берёт сама, когда ничто не держит: не эпик, не событие, не шаблон и без
+    /// подзадач.
+    pub fn takes(&self, id: &str) -> bool {
+        self.index.get(id).is_some_and(|&i| self.is_work(i))
+    }
+
     /// Почему очередь не возьмёт задачу; `None` — возьмёт: открыта и ничего не ждёт.
     pub fn hold(&self, id: &str) -> Option<Hold> {
         let &i = self.index.get(id)?;

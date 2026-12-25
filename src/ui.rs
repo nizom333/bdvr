@@ -219,6 +219,8 @@ fn read_board(
     let sleeps = board.note(bdvr::spans::SLEEPS)?.unwrap_or_default();
     let pauses = board.note(bdvr::spans::PAUSES)?.unwrap_or_default();
     let past = digest::past(board);
+    // Замок до черновика: отпустивший его черновик уже записал.
+    let sorting = found::sorting(board);
     let (notes, draft) = (board.found()?, found::draft(board)?);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
     let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
@@ -241,6 +243,7 @@ fn read_board(
     (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);
     (s.files, s.skipped) = (files, skipped);
     (s.found, s.notes, s.draft) = (notes.len(), notes, draft);
+    s.sorting = sorting || s.sent;
     Ok(())
 }
 
@@ -609,6 +612,11 @@ impl App {
 
     /// Разбор — отдельной командой в своей группе: экран не ждёт, а выход из него оплаченное не обрывает.
     fn sort(&self) -> Result<String> {
+        // Снимок экрана мог ещё не увидеть чужой разбор.
+        if found::sorting(&self.board) {
+            see(&self.shot).sorting = true;
+            return Ok(words::SORTING.into());
+        }
         let child = std::process::Command::new(std::env::current_exe()?)
             .arg("-C")
             .arg(&self.project)
@@ -624,7 +632,7 @@ impl App {
         let shot = Arc::clone(&self.shot);
         {
             let mut s = see(&shot);
-            s.sorting = true;
+            (s.sorting, s.sent) = (true, true);
             s.troubles.remove(SORTING);
         }
         thread::spawn(move || {
@@ -645,7 +653,7 @@ impl App {
             if let Some(why) = failed {
                 s.troubles.insert(SORTING, format!("{SORTING}: {why}"));
             }
-            s.sorting = false;
+            (s.sorting, s.sent) = (false, false);
         });
         Ok(String::new())
     }

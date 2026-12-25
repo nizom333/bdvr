@@ -2750,6 +2750,8 @@ fn bench_redoes_a_closed_task_in_copies_and_acceptance_decides() {
         assert!(args.contains(part), "нет {part}: {args}");
     }
     assert!(args.contains(" hook output 10000"), "{args}");
+    // Хук `Stop` ставится только с папкой отметок: без него пробная сессия шла бы не так, как в очереди.
+    assert!(args.contains(" hook stop "), "{args}");
     // Пробная сессия настоящую базу задач не видит.
     assert!(args.contains(r#""BEADS_DIR":""#), "{args}");
     let base = format!(r#""BEADS_DIR":"{}""#, s.root.join("project/.beads").display());

@@ -137,3 +137,18 @@ fn dragged_files_are_told_from_typed_text() {
         assert_eq!(found::dropped(pasted), None, "{pasted}");
     }
 }
+
+#[test]
+fn a_running_sort_is_seen_by_others_and_a_second_one_is_refused() {
+    let s = Stand::new("found_lock");
+    let project = s.root.join("project");
+    let board = Board::open(&s.root.join("boards"), &project).unwrap();
+    assert!(!found::sorting(&board));
+    let held = found::claim_sort(&board).unwrap();
+    let other = Board::open(&s.root.join("boards"), &project).unwrap();
+    assert!(found::sorting(&other));
+    assert!(found::claim_sort(&other).unwrap_err().to_string().contains("уже идёт"));
+    drop(held);
+    assert!(!found::sorting(&other));
+    found::claim_sort(&other).unwrap();
+}

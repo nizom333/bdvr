@@ -2501,7 +2501,12 @@ fn findings_are_sorted_into_a_draft_and_taken_only_when_asked() {
     let refused = s.run(&["found", "--take", "all"]);
     assert!(!refused.status.success() && text(&refused).contains("черновика нет"), "{}", text(&refused));
 
-    let during = format!("'{}' found 'записана во время разбора' >/dev/null\n", env!("CARGO_BIN_EXE_bdvr"));
+    // Второй разбор рядом с идущим не начинается; сценарий убирает себя, чтобы тот не позвал его снова.
+    let during = format!(
+        "rm \"$STAND/during\"; bdvr='{}'; \"$bdvr\" found 'записана во время разбора' >/dev/null\n\
+         \"$bdvr\" found --sort >\"$STAND/second\" 2>&1; echo \"exit $?\" >>\"$STAND/second\"\n",
+        env!("CARGO_BIN_EXE_bdvr")
+    );
     s.file("during", &during);
     let sorted = said(&["found", "--sort"]);
     assert!(sorted.contains("1. [баг, простая] Оплата молчит — находки 1, 2\n   файлы: cart.rs\n2."), "{sorted}");
@@ -2513,7 +2518,8 @@ fn findings_are_sorted_into_a_draft_and_taken_only_when_asked() {
         assert!(args.contains(part), "{part}: {args}");
     }
     assert!(args.contains("--add-dir\n") && args.contains("/shots\n"), "снимки открывает сама: {args}");
-    fs::remove_file(s.root.join("during")).unwrap();
+    let second = fs::read_to_string(s.root.join("second")).unwrap();
+    assert!(second.contains("уже идёт") && second.ends_with("exit 1\n"), "{second}");
 
     // Оборванная сессия прежний черновик не трогает.
     s.file("cut", "");
@@ -2544,4 +2550,51 @@ fn findings_are_sorted_into_a_draft_and_taken_only_when_asked() {
     assert!(said(&["found", "--take", "4"]).contains("пункт 4 пропущен"));
     let checked = said(&["check", "--all"]);
     assert!(!checked.contains("ошибка:"), "{checked}");
+}
+
+#[test]
+fn a_finding_is_never_appended_to_a_record_the_queue_does_not_take() {
+    let s = Stand::new("found_epic");
+    s.own();
+    let said = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+    let new = |args: &[&str]| {
+        let out = said(&[&["task", "new"], args, &["--description=- [ ] готово"]].concat());
+        out.split_whitespace().find(|w| w.contains('-')).unwrap().trim_end_matches(':').to_owned()
+    };
+    let epic = new(&["Находки проверки", "--type", "epic"]);
+    let parent = new(&["Оплата"]);
+    new(&["Кнопка оплаты", "--parent", &parent]);
+    let later = new(&["Отчёт"]);
+    said(&["found", "кнопка молчит"]);
+    said(&["found", "оплата молчит"]);
+    said(&["found", "в отчёте мало цифр"]);
+    let item = |finding: u64, task: &str| {
+        format!(
+            r#"{{"kind":"bug","title":"Баг {finding}","findings":[{finding}],"files":[],"complexity":"simple","task":"{task}"}}"#
+        )
+    };
+    let items = [item(1, &epic), item(2, &parent), item(3, &later)].join(",");
+    s.file("sorted.json", &format!(r#"{{"structured_output":{{"items":[{items}]}},"total_cost_usd":0.5}}"#));
+
+    let dry = said(&["found", "--sort", "--dry-run"]);
+    assert!(dry.contains(&later) && !dry.contains(&format!("- {epic} [")), "{dry}");
+    assert!(!dry.contains(&format!("- {parent} [")), "{dry}");
+    let sorted = said(&["found", "--sort"]);
+    assert_eq!(sorted.matches("уже заведено").count(), 1, "{sorted}");
+    assert!(sorted.contains(&format!("уже заведено: {later}")), "{sorted}");
+
+    // Задачу разделили после разбора: дописывать в неё уже нельзя.
+    new(&["Цифры", "--parent", &later]);
+    let taken = said(&["found", "--take", "all"]);
+    assert!(!taken.contains("дописан"), "{taken}");
+    for number in 1..=3 {
+        assert!(taken.contains(&format!("пункт {number} — задача ")), "{taken}");
+    }
+    for id in [&epic, &parent, &later] {
+        assert!(!said(&["task", "show", id]).contains("Замечено ещё раз"), "{id}");
+    }
 }

@@ -881,6 +881,7 @@ pub fn found_sorted(count: usize, key: char) -> String {
 }
 
 pub const SORTING: &str = "разбираю находки";
+pub const SORT_RUNNING: &str = "разбор находок уже идёт: второй не начат";
 
 pub fn sort_ask(count: usize, key: char) -> String {
     format!("Разобрать находки: {count}? {}. {key} — да, другая клавиша — нет", found_cost())

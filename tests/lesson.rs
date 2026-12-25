@@ -96,3 +96,16 @@ fn a_reformatting_commit_does_not_take_the_blame() {
     let lesson = found(&work, &from, &[("цена.rs", "\tlet price = base * 2;\n")]);
     assert_eq!(lesson.tasks, ["shop-2", "shop-2.1"], "{lesson:?}");
 }
+
+/// Команду `textconv` из настроек репозитория может вписать агент, а `blame` запускает её сам.
+#[test]
+fn the_search_runs_no_command_from_the_git_settings() {
+    let dir = TempDir::new().unwrap();
+    let (work, _) = project(&dir);
+    let ran = work.project.join(".git/ran");
+    git(&work.project, &["config", "diff.evil.textconv", &format!("touch '{}'; cat", ran.display())]);
+    let from = commit(&work.project, "настройки", &[(".gitattributes", "*.rs diff=evil\n")]);
+    let lesson = found(&work, &from, &[("c.rs", "let lost = 2;\n")]);
+    assert_eq!(lesson.commits.len(), 1, "{lesson:?}");
+    assert!(!ran.exists(), "выполнена чужая команда");
+}

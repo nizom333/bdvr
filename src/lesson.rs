@@ -127,7 +127,7 @@ fn blame(work: &Work, commit: &str, file: &str, lines: &[usize]) -> Result<BTree
     // Подряд идущие — одним куском: у переписанного файла их тысячи, а командная строка не бесконечна.
     let runs = lines.chunk_by(|a, b| a + 1 == *b);
     let spans: Vec<String> = runs.map(|r| format!("-L{},{}", r[0], r[r.len() - 1])).collect();
-    let mut args = vec!["blame", "--line-porcelain", "-w", "-M", "-C"];
+    let mut args = vec!["blame", "--no-textconv", "--line-porcelain", "-w", "-M", "-C"];
     args.extend(spans.iter().map(String::as_str));
     args.extend([commit, "--", file]);
     let out = work.git(&work.project, &args)?;

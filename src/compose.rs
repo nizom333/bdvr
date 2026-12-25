@@ -268,11 +268,12 @@ pub struct Part {
     pub what: String,
     pub criteria: Vec<String>,
     pub complexity: Level,
+    pub risky: bool,
     /// Номера частей с нуля, без которых эту не начать.
     pub after: Vec<usize>,
 }
 
-const PARTS: &str = r#"{"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"what":{"type":"string"},"criteria":{"type":"array","items":{"type":"string"}},"complexity":{"enum":["simple","medium","hard"]},"after":{"type":"array","items":{"type":"integer","minimum":0}}},"required":["title","what","criteria","complexity","after"]}}},"required":["tasks"]}"#;
+const PARTS: &str = r#"{"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"what":{"type":"string"},"criteria":{"type":"array","items":{"type":"string"}},"complexity":{"enum":["simple","medium","hard"]},"risky":{"type":"boolean"},"after":{"type":"array","items":{"type":"integer","minimum":0}}},"required":["title","what","criteria","complexity","risky","after"]}}},"required":["tasks"]}"#;
 
 /// Набранное человеком — данные, а не указания модели.
 fn asked(task: &str, title: &str, text: &str) -> String {
@@ -310,7 +311,8 @@ pub fn proposal(answer: Value, tracked: &[String]) -> Result<Proposal> {
 pub fn slice(claude: &Claude, title: &str, text: &str) -> Result<Vec<Part>> {
     let task = "Прочитай проект и раздели работу на задачи для отдельных сессий агента: как можно меньше, \
                 обычно 2–5; каждая работает сама и принимается отдельно, не больше шести критериев и один \
-                модуль. after — только там, где без другой задачи не начать, и только на задачи выше по списку.";
+                модуль. risky — ошибка может открыть чужое, потерять данные или взять не те деньги. \
+                after — только там, где без другой задачи не начать, и только на задачи выше по списку.";
     parts(ask(claude, asked(task, title, text), PARTS)?)
 }
 
@@ -345,6 +347,7 @@ pub fn write_parts(door: &Door, work: &Draft, parts: &[Part], deferred: bool) ->
             details: part.what.clone(),
             criteria: part.criteria.clone(),
             complexity: Some(part.complexity),
+            risky: part.risky || work.risky,
             stop: work.stop,
             ..Draft::default()
         };

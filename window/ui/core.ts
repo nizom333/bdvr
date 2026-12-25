@@ -348,6 +348,7 @@ export interface Part {
   what: string
   criteria: string[]
   complexity: Level
+  risky: boolean
   after: number[]
 }
 

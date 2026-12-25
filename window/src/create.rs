@@ -174,6 +174,7 @@ mod tests {
             what: String::new(),
             criteria: vec![],
             complexity: bdvr::rate::Level::Medium,
+            risky: false,
             after: vec![],
         };
         let parts = [part("Таблица"), part("Экран")];

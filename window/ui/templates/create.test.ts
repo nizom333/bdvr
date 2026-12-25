@@ -17,8 +17,8 @@ function program(more: Partial<Composer> = {}) {
     check: async () => ({ alike: null, soon: null }),
     propose: async () => ({ criteria: ['Корзина видна с телефона'], files: ['app/Cart.php'], complexity: 'hard', risky: true }),
     slice: async (): Promise<Part[]> => [
-      { title: 'Таблица', what: 'Завести таблицу', criteria: ['Есть миграция'], complexity: 'simple', after: [] },
-      { title: 'Экран', what: 'Показать', criteria: ['Виден список'], complexity: 'medium', after: [0] },
+      { title: 'Таблица', what: 'Завести таблицу', criteria: ['Есть миграция'], complexity: 'simple', risky: false, after: [] },
+      { title: 'Экран', what: 'Показать', criteria: ['Виден список'], complexity: 'medium', risky: true, after: [0] },
     ],
     write: async (_, draft, parts, keep) => (written.push({ draft, parts, keep }), 'shop-9'),
     picture: async () => '/work/shop/shots/1.png',

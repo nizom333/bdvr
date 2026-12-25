@@ -152,7 +152,7 @@ fn a_proposal_keeps_only_real_files_and_writes_nothing() {
 #[test]
 fn big_work_becomes_an_epic_with_linked_tasks() {
     let (_, door) = stand("parts");
-    let part = |title: &str, after: Vec<usize>| json!({"title": title, "what": "что сделать", "criteria": ["работает"], "complexity": "simple", "after": after});
+    let part = |title: &str, after: Vec<usize>| json!({"title": title, "what": "что сделать", "criteria": ["работает"], "complexity": "simple", "risky": title == "Экран", "after": after});
     // Связь на себя и вперёд дала бы круг.
     let parts =
         compose::parts(json!({"tasks": [part("Схема", vec![0, 1]), part("Экран", vec![0])]})).expect("разобраны");
@@ -168,6 +168,9 @@ fn big_work_becomes_an_epic_with_linked_tasks() {
     let waits = |is: &Issue| is.dependencies.iter().filter(|d| d.depends_on_id == ids[0]).count();
     assert_eq!((waits(&first), waits(&second)), (0, 1));
     assert_eq!(first.acceptance_criteria, "- [ ] работает");
+    // Оценщик не берёт задачу со сложностью, так что риск записывает нарезка.
+    let risky = |is: &Issue| is.labels.iter().any(|l| l == "risk:high");
+    assert_eq!((risky(&first), risky(&second)), (false, true));
 }
 
 #[test]

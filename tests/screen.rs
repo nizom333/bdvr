@@ -3991,3 +3991,137 @@ fn pictures_join_a_finding_from_the_clipboard_and_by_dragging() {
     ui.saved();
     assert!(ui.jot.shots.is_empty() && ui.jot.text.is_empty());
 }
+
+fn drafted() -> Shot {
+    let finding = |id: u64, text: &str| bdvr::found::Finding {
+        id,
+        at: t(0),
+        text: text.into(),
+        branch: None,
+        commit: None,
+        shots: vec![],
+    };
+    let entry = |kind, title: &str, findings: &[u64]| bdvr::found::Entry {
+        kind,
+        title: title.into(),
+        findings: findings.to_vec(),
+        files: vec![],
+        complexity: Level::Simple,
+        task: None,
+        taken: None,
+        picked: None,
+    };
+    use bdvr::found::Kind;
+    let mut shot = shot();
+    shot.notes = vec![finding(1, "кнопка молчит"), finding(2, "опять молчит"), finding(3, "а так и надо?")];
+    shot.found = 3;
+    shot.draft = vec![entry(Kind::Bug, "Оплата молчит", &[1, 2]), entry(Kind::Question, "Так и надо", &[3])];
+    shot
+}
+
+#[test]
+fn findings_are_sorted_from_the_screen_on_the_second_press() {
+    let mut shot = shot();
+    shot.found = 3;
+    let mut ui = Ui::default();
+    assert_eq!(press(&mut ui, &shot, 'N'), None);
+    assert!(seen(&shot, &mut ui).contains("Разобрать находки: 3?"));
+    assert_eq!(press(&mut ui, &shot, 'Т'), Some(Action::Sort), "русская раскладка");
+    assert_eq!(press(&mut ui, &shot, 'N'), None);
+    press(&mut ui, &shot, 'j');
+    assert_eq!(press(&mut ui, &shot, 'N'), None, "другая клавиша отменила вопрос");
+
+    shot.sorting = true;
+    assert!(line(&seen(&shot, &mut ui), 0).contains("разбираю находки"));
+    assert_eq!((press(&mut ui, &shot, 'N'), press(&mut ui, &shot, 'N')), (None, None), "второй разбор не начинается");
+
+    shot.sorting = false;
+    shot.found = 0;
+    assert_eq!(press(&mut ui, &shot, 'N'), None);
+    assert!(seen(&shot, &mut ui).contains("находок нет"));
+}
+
+#[test]
+fn a_draft_is_reviewed_edited_and_taken_on_the_second_press() {
+    let mut shot = drafted();
+    let mut ui = Ui::default();
+    assert!(line(&seen(&shot, &mut ui), 0).contains("Разобрано: 2 · N посмотреть"));
+    press(&mut ui, &shot, 'N');
+    let screen = seen(&shot, &mut ui);
+    assert!(screen.contains("[x] 1. [баг, простая] Оплата молчит") && screen.contains("[ ] 2. [вопрос"), "{screen}");
+    assert!(screen.contains("опять молчит"), "пункт рядом: {screen}");
+
+    let Some(Action::Draft { number: 1, entry }) = press(&mut ui, &shot, ' ') else {
+        panic!("пробел снимает")
+    };
+    assert_eq!(entry.picked, Some(false));
+    let Some(Action::Draft { entry, .. }) = press(&mut ui, &shot, 'd') else { panic!("вид") };
+    assert_eq!(entry.kind, bdvr::found::Kind::Improvement);
+
+    press(&mut ui, &shot, 'e');
+    for _ in 0..6 {
+        pushed(&mut ui, &shot, KeyCode::Backspace);
+    }
+    press(&mut ui, &shot, 'q');
+    ui.paste("и s");
+    assert!(seen(&shot, &mut ui).contains("Название › Оплата qи s"));
+    let Some(Action::Draft { entry, .. }) = pushed(&mut ui, &shot, KeyCode::Enter) else { panic!("название") };
+    assert_eq!(entry.title, "Оплата qи s");
+
+    pushed(&mut ui, &shot, KeyCode::Enter);
+    let screen = seen(&shot, &mut ui);
+    assert!(screen.contains("Пункт 1") && !screen.contains("Черновик:"), "пункт целиком: {screen}");
+    pushed(&mut ui, &shot, KeyCode::Esc);
+
+    assert_eq!(press(&mut ui, &shot, 's'), None);
+    assert!(seen(&shot, &mut ui).contains("Завести задачи: 1"));
+    assert_eq!(press(&mut ui, &shot, 's'), Some(Action::Take { numbers: vec![1] }));
+
+    // Снятое всё — брать нечего.
+    shot.draft[0].picked = Some(false);
+    assert_eq!((press(&mut ui, &shot, 's'), press(&mut ui, &shot, 's')), (None, None));
+    assert!(seen(&shot, &mut ui).contains("ничего не отмечено"));
+
+    // Записанное после разбора разбирается из черновика.
+    shot.notes.push(bdvr::found::Finding { id: 4, ..shot.notes[0].clone() });
+    shot.found = 4;
+    pushed(&mut ui, &shot, KeyCode::Down);
+    assert!(seen(&shot, &mut ui).contains("После разбора записано: 1"));
+    press(&mut ui, &shot, 'N');
+    assert_eq!(press(&mut ui, &shot, 'N'), Some(Action::Sort));
+
+    // Всё взято или убрано — черновика на экране нет.
+    shot.draft[0].taken = Some("x-1".into());
+    shot.notes.retain(|f| f.id != 3);
+    let screen = seen(&shot, &mut ui);
+    assert!(ui.review.is_none() && screen.contains("Находок 4 · N разобрать"), "{screen}");
+}
+
+#[test]
+fn a_narrow_window_shows_the_draft_or_one_entry_and_a_low_one_a_line() {
+    let shot = drafted();
+    let mut ui = Ui::default();
+    press(&mut ui, &shot, 'N');
+    let list = seen_at(&shot, &mut ui, 109, 30);
+    assert!(list.contains("Черновик:") && !list.contains("Пункт 1"), "{list}");
+    assert!(seen_at(&shot, &mut ui, 110, 30).contains("Пункт 1"));
+    pushed(&mut ui, &shot, KeyCode::Enter);
+    let one = seen_at(&shot, &mut ui, 80, 30);
+    assert!(one.contains("Пункт 1") && !one.contains("Черновик:"), "{one}");
+    let low = seen_at(&shot, &mut ui, 140, 9);
+    assert_eq!(low.lines().filter(|l| !l.trim().is_empty()).count(), 1, "{low}");
+}
+
+#[test]
+fn ctrl_s_in_the_finding_field_fixes_it_now() {
+    let shot = shot();
+    let mut ui = Ui::default();
+    let save = |ui: &mut Ui, c: char| ui.press(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL), &shot);
+    assert_eq!(save(&mut ui, 's'), None, "вне поля ничего");
+    press(&mut ui, &shot, 'n');
+    assert_eq!(save(&mut ui, 's'), None, "пустое не заводится");
+    ui.paste("кнопка молчит");
+    let fix = Some(Action::Fix { text: "кнопка молчит".into(), shots: vec![] });
+    assert_eq!(save(&mut ui, 's'), fix);
+    assert_eq!(save(&mut ui, 'ы'), fix);
+}

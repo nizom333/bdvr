@@ -1336,14 +1336,18 @@ fn advise(root: &Path, tasks: &Door, project: &Path, mark: bool, mut all: Vec<Is
         return Ok(());
     }
     let board = Board::open(root, &work::main_folder(project))?;
+    println!("{}", plain(&urgent_said(&board, &Forest::new(all), &id, deferred)?));
+    Ok(())
+}
+
+/// Возьмёт ли очередь срочный баг `id`, а нет — что сделать.
+pub(crate) fn urgent_said(board: &Board, forest: &Forest, id: &str, deferred: bool) -> Result<String> {
     let queue = board.queue()?;
-    let forest = Forest::new(all);
     let taken = queue.as_ref().map(|q| {
         let inside = forest.set(&q.target).is_some_and(|s| s.0.iter().any(|r| r.id == id));
-        (&q.target, inside.then(|| obstacle(q, &forest, &id)), board.running())
+        (&q.target, inside.then(|| obstacle(q, forest, id)), board.running())
     });
-    println!("{}", plain(&words::bug_urgent(&id, deferred, taken)));
-    Ok(())
+    Ok(words::bug_urgent(id, deferred, taken))
 }
 
 /// Почему очередь не возьмёт задачу своей цели; `None` — возьмёт.

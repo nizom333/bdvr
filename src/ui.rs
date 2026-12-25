@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{IsTerminal, stdin, stdout};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,7 +25,7 @@ use bdvr::settings::{self, Value};
 use bdvr::store::Store;
 use bdvr::tab;
 use bdvr::tasks::{self, Door};
-use bdvr::{accept, clip, config, proc, summary, words, work};
+use bdvr::{accept, clip, config, proc, rules, summary, words, work};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::DefaultTerminal;
@@ -33,7 +35,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 
-use crate::app::commands::drop_task;
+use crate::app::commands::{drop_task, urgent_said};
 use crate::app::queue::start_in_background;
 use crate::app::{LIMITS, plain, queue_claude};
 
@@ -50,6 +52,7 @@ const ECHO: Duration = Duration::from_millis(15);
 /// Имя задач в строке о том, что не прочиталось.
 const TASKS: &str = "задачи";
 const BACKUPS: &str = "копии задач";
+const SORTING: &str = "разбор находок";
 
 type Shared = Arc<Mutex<Shot>>;
 
@@ -72,7 +75,8 @@ pub fn run(project: &Path, launched: &Path, home: &Path, root: &Path) -> Result<
     let ui = Ui::at_launch(&mut see(&shot), home, project);
     let project = project.to_owned();
     let launched = launched.to_owned();
-    let mut app = App { project, launched, board, claude, shot, ui, pane: None, captured: false };
+    let root = root.to_owned();
+    let mut app = App { root, project, launched, board, claude, shot, ui, pane: None, captured: false };
     ratatui::run(|terminal| app.run(terminal))
 }
 
@@ -215,7 +219,7 @@ fn read_board(
     let sleeps = board.note(bdvr::spans::SLEEPS)?.unwrap_or_default();
     let pauses = board.note(bdvr::spans::PAUSES)?.unwrap_or_default();
     let past = digest::past(board);
-    let found = board.found()?.len();
+    let (notes, draft) = (board.found()?, found::draft(board)?);
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
     let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
     let (mut reports, mut marks) = (HashMap::new(), HashMap::new());
@@ -236,11 +240,12 @@ fn read_board(
     (s.reports, s.settled, s.marks) = (reports, settled, marks);
     (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);
     (s.files, s.skipped) = (files, skipped);
-    s.found = found;
+    (s.found, s.notes, s.draft) = (notes.len(), notes, draft);
     Ok(())
 }
 
 struct App {
+    root: PathBuf,
     project: PathBuf,
     launched: PathBuf,
     board: Board,
@@ -470,11 +475,23 @@ impl App {
                 Ok(String::new())
             }
             Action::Found { text, shots } => {
-                // Ветка и коммит — той папки, где человек проверяет.
-                found::add(&self.board, &self.launched, &text, &shots, Path::new("sips"), Timestamp::now())?;
-                see(&self.shot).found = self.board.found()?.len();
+                self.jot(&text, &shots)?;
                 Ok(String::new())
             }
+            Action::Fix { text, shots } => self.fix(&text, &shots),
+            Action::Sort => self.sort(),
+            Action::Draft { number, entry } => {
+                let mut draft = found::draft(&self.board)?;
+                let old = number.checked_sub(1).and_then(|i| draft.get_mut(i));
+                let Some(old) = old.filter(|old| old.findings == entry.findings && old.taken.is_none()) else {
+                    bail!(words::DRAFT_CHANGED);
+                };
+                *old = entry;
+                found::keep_draft(&self.board, &draft)?;
+                see(&self.shot).draft = draft;
+                Ok(String::new())
+            }
+            Action::Take { numbers } => self.take_draft(&numbers),
             Action::Copy { issue } => {
                 clip::copy(std::process::Command::new("pbcopy"), &issue, &mut stdout())?;
                 Ok(words::copied(&issue))
@@ -509,6 +526,128 @@ impl App {
                 Ok(String::new())
             }
         }
+    }
+
+    /// Записывает находку и отдаёт её номер. Ветка и коммит — той папки, где человек проверяет.
+    fn jot(&self, text: &str, shots: &[found::Image]) -> Result<Option<u64>> {
+        let id = found::add(&self.board, &self.launched, text, shots, Path::new("sips"), Timestamp::now())?;
+        self.reread_found()?;
+        Ok(id)
+    }
+
+    fn reread_found(&self) -> Result<()> {
+        let (notes, draft) = (self.board.found()?, found::draft(&self.board)?);
+        let mut s = see(&self.shot);
+        (s.found, s.notes, s.draft) = (notes.len(), notes, draft);
+        Ok(())
+    }
+
+    /// Находка сразу срочным багом. Поле очищается, как только она записана: повтор завёл бы вторую.
+    fn fix(&mut self, text: &str, shots: &[found::Image]) -> Result<String> {
+        let Some(number) = self.jot(text, shots)? else { bail!(words::FOUND_EMPTY) };
+        self.ui.saved();
+        let tasks = self.tasks()?.at(&work::main_tree(&self.project));
+        let id = found::fix(&self.board, &tasks, &self.launched, number)?;
+        self.reread_found()?;
+        self.reread();
+        if self.board.queue()?.is_none() {
+            let said =
+                self.run_found(&["--epic", &id]).unwrap_or_else(|e| words::not_started("записан", &e.to_string()));
+            return Ok(words::fixed_started(&id, &said));
+        }
+        urgent_said(&self.board, &Forest::new(tasks.list()?), &id, false)
+    }
+
+    /// Очередь на том, что пришло из находок; из рабочей копии, как и сама команда, не начинается.
+    fn run_found(&self, target: &[&str]) -> Result<String> {
+        let mut args: Vec<String> = ["run"].iter().chain(target).map(|a| (*a).to_owned()).collect();
+        args.extend(["--ask".into(), "--detach".into()]);
+        ensure!(
+            self.launched == self.project,
+            words::run_from_copy(&words::at_project(&format!("bdvr {}", args.join(" ")), &self.project))
+        );
+        self.bdvr(&args)
+    }
+
+    fn take_draft(&self, numbers: &[usize]) -> Result<String> {
+        let tasks = self.tasks()?.at(&work::main_tree(&self.project));
+        let taken = found::take(&self.board, &tasks, Some(numbers), &|_| {});
+        self.reread_found()?;
+        // Заведённое до сбоя тоже идёт в группу: второй раз его уже не возьмут.
+        let draft = see(&self.shot).draft.clone();
+        let mut ids: Vec<String> = Vec::new();
+        for id in numbers.iter().filter_map(|n| draft.get(n.checked_sub(1)?)?.taken.clone()) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if !ids.is_empty() {
+            let mut args: Vec<String> = ["group", "add", "--", words::FOUND_GROUP].map(str::to_owned).to_vec();
+            args.extend(ids.clone());
+            self.bdvr(&args)?;
+        }
+        self.reread();
+        taken?;
+        if ids.is_empty() {
+            return Ok(words::NOTHING_TO_TAKE.into());
+        }
+        if let Some(queue) = self.board.queue()? {
+            return Ok(words::taken_beside(&ids, &queue.target));
+        }
+        let branch = {
+            let s = see(&self.shot);
+            let how = &s.settled;
+            let named = || how.branch.clone().unwrap_or_else(|| rules::integration_branch(words::FOUND_GROUP));
+            (!how.land_groups && !how.no_branch).then(named)
+        };
+        let count = ids.len();
+        Ok(match self.run_found(&["--group", words::FOUND_GROUP]) {
+            Ok(_) => words::taken_started(count, branch.as_deref()),
+            Err(e) => words::not_started(&format!("в группе found задач: {count}"), &e.to_string()),
+        })
+    }
+
+    /// Разбор — отдельной командой в своей группе: экран не ждёт, а выход из него оплаченное не обрывает.
+    fn sort(&self) -> Result<String> {
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .arg("-C")
+            .arg(&self.project)
+            .args(["found", "--sort"])
+            .stdin(Stdio::null())
+            // Не в трубу: после выхода из экрана печать в неё убила бы разбор до записи черновика.
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .context("команда не запустилась")?;
+        let board = Board::open(&self.root, &self.project)?;
+        let shot = Arc::clone(&self.shot);
+        {
+            let mut s = see(&shot);
+            s.sorting = true;
+            s.troubles.remove(SORTING);
+        }
+        thread::spawn(move || {
+            let failed = match child.wait_with_output() {
+                Ok(out) if out.status.success() => None,
+                Ok(out) => {
+                    let said = String::from_utf8_lossy(&out.stderr);
+                    Some(said.lines().rfind(|l| !l.trim().is_empty()).map_or_else(|| "не вышел".into(), plain))
+                }
+                Err(e) => Some(e.to_string()),
+            };
+            // Черновик до снятия отметки: иначе верх на миг снова звал бы разбирать.
+            let draft = found::draft(&board);
+            let mut s = see(&shot);
+            if let Ok(draft) = draft {
+                s.draft = draft;
+            }
+            if let Some(why) = failed {
+                s.troubles.insert(SORTING, format!("{SORTING}: {why}"));
+            }
+            s.sorting = false;
+        });
+        Ok(String::new())
     }
 
     /// Пишет настройку, как `bdvr config set`, и сразу перечитывает файлы: экран не ждёт доску.

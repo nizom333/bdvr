@@ -518,3 +518,5 @@
 - [x] Снимки к находке: `Ctrl+V`, перетаскивание и `bdvr found --shot`; копия в папке данных, `bdvr clean` убирает их по `found.keep_days` (bdvr-3po.2, `src/found.rs`, `src/clip.rs`, `src/screen.rs`, `src/clean.rs`).
   Проверено `tests/found.rs`, `tests/clip.rs`, `tests/screen.rs`, `tests/clean.rs`, `tests/cli_short.rs` и запуском в tmux с настоящим `sips` и поддельным `osascript`.
 - [x] Разбор находок: `bdvr found --sort` пишет черновик одной читающей сессией, `--take` заводит задачи из его пунктов (bdvr-3po.3, `src/found.rs`, `src/found.md`, `src/app/commands.rs`). Проверено `tests/cli_short.rs` на стенде с поддельным `claude`; с настоящей моделью не запускали.
+- [x] Черновик разбора на экране: `N` разбирает в фоне, черновик правят и заводят в группу `found`, `Ctrl+S` в поле находки — «исправить сейчас» (bdvr-3po.4, `src/screen/found.rs`, `src/screen.rs`, `src/ui.rs`, `src/found.rs`).
+  Проверено `tests/screen.rs` и запуском экрана в tmux с настоящим `bd` и поддельным `claude`; настоящую сессию разбора и очередь на ней не запускали.

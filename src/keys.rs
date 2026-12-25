@@ -65,7 +65,11 @@ pub fn pressed(layers: &[Layer], code: KeyCode) -> KeyCode {
     if c.is_ascii_uppercase() && c.to_ascii_lowercase() == of(layers, "open") {
         return KeyCode::Char('O');
     }
-    if c == 'F' || actions().any(|e| only(&e.default) == Some(c)) {
+    // С Shift клавиша записи находки разбирает записанное.
+    if c.is_ascii_uppercase() && c.to_ascii_lowercase() == of(layers, "found") {
+        return KeyCode::Char('N');
+    }
+    if matches!(c, 'F' | 'N') || actions().any(|e| only(&e.default) == Some(c)) {
         return KeyCode::Null;
     }
     KeyCode::Char(c)

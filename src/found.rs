@@ -246,6 +246,9 @@ pub struct Entry {
     /// Задача, которой пункт стал по `--take`.
     #[serde(default)]
     pub taken: Option<String>,
+    /// Отметил ли человек пункт на экране; пока нет, берётся всё, кроме вопросов.
+    #[serde(default)]
+    pub picked: Option<bool>,
 }
 
 /// Задание модели. `mark` — случайное слово в метках чужого текста: закрыть их он не сможет.
@@ -293,7 +296,7 @@ pub fn choose(answer: Value, found: &[Finding], issues: &[Issue], tracked: &[Str
             .filter(|f| tracked.contains(f.as_str()) && once.insert(f.clone()))
             .collect();
         entry.task = entry.task.take().filter(|id| open.contains(id.as_str()));
-        entry.taken = None;
+        (entry.taken, entry.picked) = (None, None);
         entry.title = words::title(&bug::redact(&entry.title));
     }
     all.retain(|e| !e.findings.is_empty());
@@ -309,6 +312,7 @@ pub fn choose(answer: Value, found: &[Finding], issues: &[Issue], tracked: &[Str
         complexity: Level::Medium,
         task: None,
         taken: None,
+        picked: None,
     }));
     Ok(all)
 }
@@ -385,4 +389,23 @@ pub fn take(board: &Board, tasks: &Door, numbers: Option<&[usize]>, say: &dyn Fn
         }
     }
     Ok(())
+}
+
+/// Находка `id` сразу становится срочным багом, без разбора, и уходит с доски. Не завёлся — остаётся.
+pub fn fix(board: &Board, tasks: &Door, project: &Path, id: u64) -> Result<String> {
+    let one = board.found()?.into_iter().find(|f| f.id == id).with_context(|| words::no_found(id))?;
+    let entry = Entry {
+        kind: Kind::Bug,
+        title: words::found_title(&one),
+        findings: vec![id],
+        files: bug::find(project, &one.text).into_iter().map(|f| f.path).collect(),
+        complexity: Level::Medium,
+        task: None,
+        taken: None,
+        picked: None,
+    };
+    let text = words::found_task(&entry, &[one]);
+    let task = tasks.bug(&entry.title, &text, true)?;
+    board.drop_found(id)?;
+    Ok(task)
 }

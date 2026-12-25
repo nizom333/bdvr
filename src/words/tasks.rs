@@ -842,6 +842,9 @@ pub fn week_old(age: &str) -> String {
 }
 
 /// Подпись поля находки на нижней строке.
+/// Группа задач из находок.
+pub const FOUND_GROUP: &str = "found";
+
 pub const FOUND_FIELD: &str = " Находка › ";
 
 pub const SHOT_NOT_PICTURE: &str = "это не картинка: берутся png, jpg, gif и webp";
@@ -863,13 +866,83 @@ pub fn shots_refused(id: u64, why: &[String]) -> String {
 }
 
 pub fn found_hint(saved: usize) -> String {
-    let said = "Enter — записать, Ctrl+V — снимок из буфера, Esc — закрыть";
+    let said = "Enter — записать, Ctrl+S — исправить сейчас, Ctrl+V — снимок из буфера, Esc — закрыть";
     if saved == 0 { said.to_owned() } else { format!("{said} · записано: {saved}") }
 }
 
 /// Верх экрана; `key` — клавиша разбора.
 pub fn found_waiting(count: usize, key: char) -> String {
     format!("Находок {count} · {key} разобрать")
+}
+
+/// Верх экрана при готовом черновике.
+pub fn found_sorted(count: usize, key: char) -> String {
+    format!("Разобрано: {count} · {key} посмотреть")
+}
+
+pub const SORTING: &str = "разбираю находки";
+
+pub fn sort_ask(count: usize, key: char) -> String {
+    format!("Разобрать находки: {count}? {}. {key} — да, другая клавиша — нет", found_cost())
+}
+
+pub fn found_late_again(count: usize, key: char) -> String {
+    format!("После разбора записано: {count} · {key} — разобрать всё заново")
+}
+
+pub fn draft_title(all: usize, picked: usize) -> String {
+    format!(" Черновик: {all}, отмечено {picked} ")
+}
+
+pub fn entry_title(number: usize) -> String {
+    format!(" Пункт {number} ")
+}
+
+pub fn finding_head(id: u64) -> String {
+    format!("Находка {id}")
+}
+
+pub fn finding_shot(path: &Path) -> String {
+    format!("снимок: {}", path.display())
+}
+
+pub const TITLE_FIELD: &str = " Название › ";
+pub const TITLE_HINT: &str = "Enter — сохранить, Esc — оставить прежнее";
+pub const NOTHING_PICKED: &str = "ничего не отмечено: Пробел отмечает пункт";
+pub const DRAFT_CHANGED: &str = "черновик уже другой: посмотрите его заново";
+
+pub fn take_ask(count: usize, key: char) -> String {
+    format!("Завести задачи: {count} и начать очередь на группе found? {key} — да, другая клавиша — нет")
+}
+
+/// Что стало с заведённым из черновика, когда очередь начата; `branch` — где останется готовое.
+pub fn taken_started(count: usize, branch: Option<&str>) -> String {
+    let kept = branch.map(|b| format!("; готовое останется в ветке {b}")).unwrap_or_default();
+    format!("в группе found задач: {count}, очередь начата{kept}")
+}
+
+/// Очередь уже есть: как добавить в неё заведённое.
+pub fn taken_beside(ids: &[String], target: &Target) -> String {
+    let count = ids.len();
+    let how = match target {
+        Target::Group(name) if name == FOUND_GROUP => "очередь на этой группе возьмёт их".to_owned(),
+        Target::Group(name) => format!("добавить в очередь: bdvr group add {name} {}", ids.join(" ")),
+        Target::Epic(epic) => {
+            let edit = said("bd update", "bdvr task edit");
+            let first = ids.first().map_or("<ID>", String::as_str);
+            format!("добавить в очередь, по одной: {edit} {first} --parent {epic}")
+        }
+        Target::Project => "очередь идёт по всему проекту и возьмёт их".to_owned(),
+    };
+    format!("в группе found задач: {count}; {how}")
+}
+
+pub fn not_started(said: &str, why: &str) -> String {
+    format!("{said}; очередь не началась: {why}")
+}
+
+pub fn fixed_started(id: &str, said: &str) -> String {
+    format!("срочный баг {id}: {said}")
 }
 
 pub fn found_added(id: u64) -> String {

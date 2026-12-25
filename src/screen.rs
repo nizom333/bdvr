@@ -6,6 +6,7 @@
 //! его `ui` — поручением на доске.
 
 mod attached;
+mod found;
 mod kanban;
 mod road;
 
@@ -29,7 +30,7 @@ use crate::digest::Past;
 use crate::engine::{Parked, Pause, Queue, Raise, State, Why};
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Set, Target};
-use crate::found;
+use crate::found::{Entry, Finding, Image};
 use crate::group;
 use crate::how::How;
 use crate::journal::{Call, Journal, Paid, Spend};
@@ -49,6 +50,7 @@ use crate::theme::{self, BAD, HEAD, INK, OK, PALE, PAPER, WARN, WORK};
 use crate::words;
 
 pub use attached::Attached;
+pub use found::Review;
 
 /// Сколько строк слов агента показывать в ленте. Последние слова видны почти целиком.
 const TEXT_LINES: usize = 6;
@@ -132,6 +134,12 @@ pub struct Shot {
     pub looking: Option<String>,
     /// Сколько находок ждёт разбора.
     pub found: usize,
+    /// Сами находки: черновик показывает их текст.
+    pub notes: Vec<Finding>,
+    /// Черновик последнего разбора.
+    pub draft: Vec<Entry>,
+    /// Разбор идёт в фоне.
+    pub sorting: bool,
 }
 
 /// Поле находки. Набранное переживает `Esc`: `n` показывает его снова.
@@ -142,7 +150,7 @@ pub struct Jot {
     /// Сколько записано с этого экрана.
     pub saved: usize,
     /// Приложенные снимки; в тексте это `[снимок 1]`, `[снимок 2]`.
-    pub shots: Vec<found::Image>,
+    pub shots: Vec<Image>,
 }
 
 /// Что с задачей для клавиш и карточки.
@@ -203,7 +211,23 @@ pub enum Action {
     /// Записать находку, как `bdvr found`.
     Found {
         text: String,
-        shots: Vec<found::Image>,
+        shots: Vec<Image>,
+    },
+    /// Сделать набранное срочным багом сразу, без разбора.
+    Fix {
+        text: String,
+        shots: Vec<Image>,
+    },
+    /// Разобрать находки в фоне, как `bdvr found --sort`.
+    Sort,
+    /// Записать правку пункта черновика.
+    Draft {
+        number: usize,
+        entry: Entry,
+    },
+    /// Завести задачи из пунктов черновика в группу `found` и начать на ней очередь.
+    Take {
+        numbers: Vec<usize>,
     },
     /// Приложить к находке картинку из буфера обмена.
     Picture,
@@ -508,6 +532,8 @@ pub struct Ui {
     /// Имя группы, которое набирают, и для каких задач.
     pub naming: Option<(Vec<String>, String)>,
     pub jot: Jot,
+    /// Открытый черновик разбора.
+    pub review: Option<Review>,
     /// Открыт полный список клавиш.
     pub help: bool,
     /// С какой строки виден список клавиш, не уместившийся в окне.
@@ -643,7 +669,7 @@ impl Ui {
         self.jot.saved += 1;
     }
 
-    pub fn add_shot(&mut self, image: found::Image) {
+    pub fn add_shot(&mut self, image: Image) {
         self.jot.shots.push(image);
         if self.jot.text.chars().last().is_some_and(|c| !c.is_whitespace()) {
             self.jot.text.push(' ');
@@ -655,9 +681,9 @@ impl Ui {
     pub fn paste(&mut self, pasted: &str) {
         if self.jot.open {
             self.flash = None;
-            if let Some(files) = found::dropped(pasted) {
+            if let Some(files) = crate::found::dropped(pasted) {
                 for file in files {
-                    match found::open(&file) {
+                    match crate::found::open(&file) {
                         Ok(image) => self.add_shot(image),
                         Err(e) => self.flash = Some(format!("{e:#}")),
                     }
@@ -670,6 +696,8 @@ impl Ui {
             text.push_str(&pasted.split_whitespace().collect::<Vec<_>>().join(" "));
         } else if let Some((_, name)) = self.naming.as_mut() {
             name.push_str(pasted.trim());
+        } else if let Some(text) = self.review.as_mut().and_then(|r| r.title.as_mut()) {
+            text.push_str(&pasted.split_whitespace().collect::<Vec<_>>().join(" "));
         } else if let Some(text) = self.prefs.typing() {
             text.push_str(pasted.trim());
         }
@@ -683,6 +711,12 @@ impl Ui {
             if self.jot.open && matches!(key.code, KeyCode::Char('v' | 'м')) {
                 self.flash = None;
                 return Some(Action::Picture);
+            }
+            if self.jot.open && matches!(key.code, KeyCode::Char('s' | 'ы')) {
+                self.flash = None;
+                let jot = &self.jot;
+                let written = !jot.text.trim().is_empty() || !jot.shots.is_empty();
+                return written.then(|| Action::Fix { text: jot.text.clone(), shots: jot.shots.clone() });
             }
             return matches!(key.code, KeyCode::Char('c' | 'с')).then_some(Action::Quit);
         }
@@ -706,6 +740,7 @@ impl Ui {
             || self.naming.is_some()
             || self.jot.open
             || self.finding
+            || self.review.as_ref().is_some_and(|r| r.title.is_some())
             || self.prefs.typing().is_some()
             || self.prefs.capturing();
         if key.code == KeyCode::Tab && !busy {
@@ -719,6 +754,9 @@ impl Ui {
         }
         if self.tab == Tab::Settings {
             return self.prefs.press(key.code, shot, &mut self.flash);
+        }
+        if self.review.is_some() {
+            return self.reviewing(key, shot);
         }
         if self.finding {
             match key.code {
@@ -815,6 +853,7 @@ impl Ui {
             }
             KeyCode::Char('p') => return self.asked(pause(shot)),
             KeyCode::Char('n') => self.jot.open = true,
+            KeyCode::Char('N') => return self.sort_or_review(shot, confirm),
             KeyCode::Enter if task.is_some() => return self.main(shot, task?, confirm),
             KeyCode::Right | KeyCode::Char('l') if self.board() && !self.whole => self.across(&rows, at, true),
             KeyCode::Left | KeyCode::Char('h') if self.board() && !self.whole => self.across(&rows, at, false),
@@ -1384,7 +1423,10 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
     let said = ui.tab == Tab::Settings || news.is_some();
     let top_lines = header(shot, width, f.area().height, ui.tab == Tab::Tasks && ui.on_queue());
     // Строка фильтров видна всегда, пока виден список задач.
-    let chips = u16::from(ui.tab == Tab::Tasks && !ui.help);
+    if found::live(shot).is_empty() {
+        ui.review = None;
+    }
+    let chips = u16::from(ui.tab == Tab::Tasks && !ui.help && ui.review.is_none());
     let [top, chips_at, main, news_at, keys] = Layout::vertical([
         Constraint::Length(u16::try_from(top_lines.len()).unwrap_or(1)),
         Constraint::Length(chips),
@@ -1405,6 +1447,14 @@ fn paint(f: &mut Frame, shot: &Shot, ui: &mut Ui) {
             closes = words::HELP_CLOSES_SHORT.to_owned() + if scrolls { words::HELP_SCROLLS } else { "" };
         }
         f.render_widget(Line::from(closes).dim(), keys);
+        return;
+    }
+    if ui.review.is_some() {
+        found::draw(f, main, shot, ui);
+        if let Some(news) = news {
+            f.render_widget(news, news_at);
+        }
+        f.render_widget(keys_line(shot, ui, None, width), keys);
         return;
     }
     f.render_widget(filter_line(shot, ui.view.filter, width), chips_at);
@@ -1495,12 +1545,17 @@ fn header(shot: &Shot, width: usize, height: u16, chosen: bool) -> Vec<Line<'sta
     let (done, all) = (parts[0], parts.iter().sum());
     let mut first = Line::from(" ");
     first.extend(badge(shot, done, all));
-    if shot.found > 0 {
-        let said = words::found_waiting(shot.found, shot.key("found").to_ascii_uppercase());
-        if first.width() + GAP.len() + said.chars().count() < width {
-            first.push_span(GAP);
-            first.push_span(said.fg(WARN));
-        }
+    let (key, drafted) = (shot.key("found").to_ascii_uppercase(), found::live(shot).len());
+    let waiting = if shot.sorting {
+        Some(words::SORTING.to_owned())
+    } else if drafted > 0 {
+        Some(words::found_sorted(drafted, key))
+    } else {
+        (shot.found > 0).then(|| words::found_waiting(shot.found, key))
+    };
+    if let Some(said) = waiting.filter(|said| first.width() + GAP.len() + said.chars().count() < width) {
+        first.push_span(GAP);
+        first.push_span(said.fg(WARN));
     }
     let room = width.saturating_sub(first.width() + GAP.len() + 1);
     push_right(&mut first, Line::from(cut_words(&cut(&shot.project, 30), room).bold()), width);
@@ -2685,6 +2740,15 @@ fn news(shot: &Shot, ui: &Ui, width: usize) -> Option<Line<'static>> {
     if ui.jot.open {
         return hint(ui.flash.clone().unwrap_or_else(|| words::found_hint(ui.jot.saved)));
     }
+    if let Some(review) = &ui.review {
+        if review.title.is_some() {
+            return hint(words::TITLE_HINT.into());
+        }
+        let late = found::late(shot);
+        let late = (late > 0).then(|| words::found_late_again(late, shot.key("found").to_ascii_uppercase()));
+        let text = ui.flash.clone().or_else(|| shot.troubles.values().next().cloned()).or(late)?;
+        return Some(Line::from(format!(" {}", cut_words(&text, width.saturating_sub(2)))).fg(WARN));
+    }
     let stands = shot.queue.as_ref().and_then(|q| match &q.pause {
         _ if !shot.running && q.moving() => Some("Очередь никто не ведёт".to_owned()),
         Some(why) if q.moving() => Some(format!("Новых задач не берёт, начатые доводит: {}", words::stands(why))),
@@ -2734,6 +2798,9 @@ fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Lin
     if let Some(text) = answer.or(ui.naming.as_ref().map(|(_, name)| name)) {
         return typed(" › ", text);
     }
+    if let Some(title) = ui.review.as_ref().and_then(|r| r.title.as_ref()) {
+        return typed(words::TITLE_FIELD, title);
+    }
     if ui.jot.open {
         return typed(words::FOUND_FIELD, &ui.jot.text.replace('\n', "⏎"));
     }
@@ -2755,9 +2822,11 @@ fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Lin
     all.sort_by_key(|(_, (weight, ..))| *weight);
     let mut room = width.saturating_sub(1 + last.width());
     let mut taken = Vec::new();
+    // Клавиши черновика нигде больше не подсказаны: берутся все, что уместились.
+    let most = if ui.review.is_some() { usize::MAX } else { KEYS };
     for (place, (_, key, what)) in all {
         let one = part(&key, &what);
-        if taken.len() + 1 < KEYS && one.width() + 2 <= room {
+        if taken.len() + 1 < most && one.width() + 2 <= room {
             room -= one.width() + 2;
             taken.push((place, one));
         }
@@ -2804,6 +2873,9 @@ fn week(shot: &Shot, room: usize) -> Option<Line<'static>> {
 fn hints(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Vec<(u8, String, String)> {
     let hint = |weight, key: &str, what: &str| (weight, key.to_owned(), what.to_owned());
     let own = |weight, name: &str, what: &str| hint(weight, &shot.key(name).to_string(), what);
+    if ui.review.is_some() {
+        return ui.review_hints(shot);
+    }
     if !ui.marked.is_empty() {
         let start = shot.queue.is_none().then(|| own(1, "start", "начать очередь на них"));
         let mut out = vec![hint(0, "", &words::marked(ui.marked.len()))];

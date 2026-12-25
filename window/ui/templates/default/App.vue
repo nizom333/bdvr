@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import type { Core, Project, View } from '../../core'
 import type { Words } from '../../words'
 import Header from './Header.vue'
+import type { Tab } from './Nav.vue'
 import Side from './Side.vue'
+import TaskList from './TaskList.vue'
 import './colors.css'
 import './base.css'
 
@@ -12,6 +14,9 @@ const projects = shallowRef<Project[]>()
 const path = ref('')
 const view = shallowRef<View>()
 const trouble = ref('')
+const chosen = ref<Tab>()
+// Пока человек не выбрал сам: очередь, а без неё задачи.
+const tab = computed<Tab>(() => chosen.value ?? (view.value?.progress ? 'queue' : 'tasks'))
 
 async function attempt(what: () => Promise<void>) {
   trouble.value = ''
@@ -45,10 +50,11 @@ onMounted(() =>
     <code>bdvr run</code>
   </div>
   <div v-else class="window">
-    <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" @pick="open" />
+    <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" @pick="open" @show="chosen = $event" />
     <main>
-      <Header v-if="view" :view="view" :words="words" />
+      <Header v-if="view" :view="view" :words="words" :tab="tab" />
       <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
+      <TaskList v-if="view" :key="`${path} ${tab}`" :view="view" :words="words" :tab="tab" />
     </main>
   </div>
 </template>
@@ -60,9 +66,10 @@ onMounted(() =>
 }
 
 main {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
-  overflow: auto;
 }
 
 .trouble {

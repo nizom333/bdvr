@@ -3,19 +3,16 @@ import { computed } from 'vue'
 import type { Now } from '../../core'
 import type { Words } from '../../words'
 import Icon from './Icon.vue'
+import { sign } from './sign'
 
 const { task, words } = defineProps<{ task: Now; words: Words }>()
 
-const sign = computed(() => {
-  if (task.mark === 'yours') return { tone: 'you', icon: 'question' } as const
-  if (task.program) return { tone: 'program', icon: 'checks' } as const
-  return { tone: 'agent', icon: 'code' } as const
-})
+const look = computed(() => sign(task))
 </script>
 
 <template>
-  <li :class="sign.tone" :title="`${task.id} ${task.title}`">
-    <span class="chip"><Icon :name="sign.icon" /></span>
+  <li :class="look.tone" :title="`${task.id} ${task.title}`">
+    <span class="chip"><Icon :name="look.icon" /></span>
     <div>
       <p class="title">{{ task.title }}</p>
       <p class="said">{{ task.words }}, {{ words.minutes(task.minutes) }}</p>
@@ -82,5 +79,16 @@ div {
 .you .said {
   color: var(--you-text);
   font-weight: 500;
+}
+
+@media (max-width: 900px) {
+  li {
+    justify-content: center;
+    padding: 4px 0;
+  }
+
+  div {
+    display: none;
+  }
 }
 </style>

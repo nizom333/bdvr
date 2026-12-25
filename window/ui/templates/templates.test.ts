@@ -11,6 +11,8 @@ const view: View = {
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
   now: [{ id: 'a', title: evil, mark: 'yours', words: evil, program: false, minutes: 14 }],
+  queue: [],
+  sections: [],
   five_hours: { used: 42, resets: '2026-12-25T11:40:00Z' },
   week: null,
   troubles: [evil],
@@ -52,4 +54,64 @@ test('шаблоны не знают о Tauri и не вставляют раз�
   const files = import.meta.glob<string>(['./**/*.{vue,ts}', '!./**/*.test.ts'], { query: '?raw', import: 'default', eager: true })
   expect(Object.keys(files)).toContain('./default/App.vue')
   for (const [name, text] of Object.entries(files)) expect(text, name).not.toMatch(/@tauri-apps|invoke|v-html|innerHTML/)
+})
+
+const tasks = Array.from({ length: 2000 }, (_, i) => ({
+  id: `shop-${i + 1}`,
+  number: `${i + 1}`,
+  title: `задача ${i + 1}`,
+  mark: 'ready' as const,
+  words: '',
+  complexity: 'hard' as const,
+  depth: 0,
+  program: false,
+  step: null,
+}))
+const many: View = { ...view, progress: null, sections: [{ mark: 'ready', name: 'Можно начать', count: 2000, rows: tasks }] }
+
+async function listed(template: (typeof templates)[keyof typeof templates]) {
+  let send: (view: View) => void = () => {}
+  const page = await open(template, {
+    ...core,
+    watch: async (_, on) => {
+      send = on
+      on(many)
+    },
+  })
+  const press = async (key: string) => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key }))
+    await flushPromises()
+  }
+  const rows = () => page.findAll('[role="option"]')
+  const selected = () => rows().filter((r) => r.attributes('aria-selected') === 'true').map((r) => r.text())
+  return { page, send: (view: View) => send(view), press, rows, selected }
+}
+
+test.each(Object.entries(templates))('шаблон %s рисует часть длинного списка и ищет в нём', async (_, template) => {
+  const { page, press, rows } = await listed(template)
+  expect(rows().length).toBeGreaterThan(0)
+  expect(rows().length).toBeLessThanOrEqual(100)
+
+  await page.find('input[type="search"]').setValue('1999')
+  expect(rows().map((r) => r.text())).toEqual(['1999задача 1999'])
+  await page.find('input[type="search"]').setValue('такой нет')
+  expect(page.text()).toContain(ru.nothingFound)
+  await press('Escape')
+  expect(rows().length).toBeGreaterThan(1)
+  page.unmount()
+})
+
+test.each(Object.entries(templates))('шаблон %s держит выбор и прокрутку при новом снимке', async (_, template) => {
+  const { page, send, press, selected } = await listed(template)
+  for (let i = 0; i < 30; i++) await press('ArrowDown')
+  await press('ArrowUp')
+  expect(selected()).toEqual(['29задача 29'])
+  const scroller = page.find('.scroller').element
+  const scrolled = scroller.scrollTop
+
+  send({ ...many, troubles: [] })
+  await flushPromises()
+  expect(selected()).toEqual(['29задача 29'])
+  expect(scroller.scrollTop).toBe(scrolled)
+  page.unmount()
 })

@@ -16,6 +16,10 @@ export interface View {
   /** `parts` — задачи очереди: готово, не прошло, ждёт человека, идёт, впереди. */
   progress: { title: string | null; parts: [number, number, number, number, number] } | null
   now: Now[]
+  /** Задачи идущего эпика или группы по порядку выполнения. */
+  queue: Row[]
+  /** Незакрытые задачи по разделам. */
+  sections: Section[]
   five_hours: Limit | null
   week: Limit | null
   troubles: string[]
@@ -28,6 +32,28 @@ export interface Now {
   words: string
   program: boolean
   minutes: number
+}
+
+export type Mark = 'yours' | 'works' | 'ready' | 'waits' | 'own' | 'later' | 'done'
+
+export interface Section {
+  mark: Mark
+  name: string
+  count: number
+  rows: Row[]
+}
+
+export interface Row {
+  id: string
+  number: string
+  title: string
+  mark: Mark
+  words: string
+  complexity: 'simple' | 'medium' | 'hard' | null
+  depth: number
+  program: boolean
+  /** Код, проверка, приёмка, слияние — 0–3, сделана — 4. */
+  step: number | null
 }
 
 export interface Limit {

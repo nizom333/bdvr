@@ -4,7 +4,6 @@ use bdvr::board::{Board, Delay, Event, Reason};
 use bdvr::claude::Agent;
 use bdvr::engine::{Job, Parked, Queue, Why, Words};
 use bdvr::forest::{Forest, Target};
-use bdvr::list::{self, Known};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
 use bdvr::spans::{Mark, Phase};
@@ -90,25 +89,95 @@ fn a_view_is_json_with_the_queue_its_tasks_limits_and_last_events() {
     assert_eq!(events[19]["text"], "событие 24");
 }
 
+fn rows(view: &View) -> Vec<&bdvr::view::Row> {
+    view.sections.iter().flat_map(|s| &s.rows).collect()
+}
+
 #[test]
-fn marks_words_and_order_are_those_of_the_list() {
-    let shot = shot();
-    let known = Known {
-        queue: shot.queue.as_ref(),
-        agents: &shot.agents,
-        journals: &shot.journals,
-        delays: &shot.delays,
-        sleeps: &shot.sleeps,
-        now: t(30),
-    };
-    let listed = list::flat(shot.forest.as_ref().unwrap(), &known);
-    let listed: Vec<_> = listed.iter().map(|l| (l.id.clone(), l.mark, l.words.clone())).collect();
+fn tasks_stand_in_the_sections_of_the_list_with_its_words() {
+    let view = View::of(&shot(), t(30));
 
-    let view = View::of(&shot, t(30));
-    let rows: Vec<_> = view.tasks.iter().map(|r| (r.id.clone(), r.mark, r.words.clone())).collect();
+    let said: Vec<_> = view
+        .sections
+        .iter()
+        .map(|s| (s.name, s.count, s.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("Нужно от вас", 1, vec!["b"]),
+            ("Идёт", 1, vec!["a"]),
+            ("Можно начать", 1, vec!["c"]),
+            ("Отложены", 1, vec!["d"])
+        ]
+    );
+    // Название раздела уже всё сказало об убранной, а о лимите — нет.
+    assert!(rows(&view)[2].words.contains("лимит"), "{}", rows(&view)[2].words);
+}
 
-    assert_eq!(rows, listed);
-    assert_eq!(rows.len(), 4);
+#[test]
+fn a_held_task_stands_under_its_holder_and_the_row_has_number_title_and_complexity() {
+    let mut held = shot();
+    let all = json!([
+        {"id": "shop-1", "title": "1. Банк", "status": "open", "created_at": t(0), "labels": ["complexity:hard"]},
+        {"id": "shop-2", "title": "Форма", "status": "open", "created_at": t(0),
+         "dependencies": [{"issue_id": "shop-2", "depends_on_id": "shop-1", "type": "blocks"}]},
+    ]);
+    held.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    held.queue = None;
+
+    let view = View::of(&held, t(30));
+
+    assert_eq!(view.sections.len(), 1);
+    assert_eq!(view.sections[0].count, 1);
+    let said = serde_json::to_value(&view.sections[0].rows).unwrap();
+    assert_eq!(
+        (&said[0]["number"], &said[0]["title"], &said[0]["complexity"]),
+        (&json!("1"), &json!("Банк"), &json!("hard"))
+    );
+    assert_eq!((&said[1]["number"], &said[1]["depth"], &said[1]["complexity"]), (&json!("2"), &json!(1), &json!(null)));
+    assert!(view.queue.is_empty());
+}
+
+#[test]
+fn the_queue_lists_its_tasks_in_order_with_their_steps() {
+    let mut epic = shot();
+    let waits = |id: &str, on: &str| json!([{"issue_id": id, "depends_on_id": on, "type": "blocks"}]);
+    let all = json!([
+        {"id": "s-e", "title": "Оплата", "status": "open", "issue_type": "epic", "created_at": t(0)},
+        {"id": "s-e.1", "title": "Банк", "status": "closed", "created_at": t(0), "parent": "s-e"},
+        {"id": "s-e.2", "title": "Форма", "status": "in_progress", "created_at": t(0), "parent": "s-e"},
+        {"id": "s-e.3", "title": "Чек", "status": "open", "created_at": t(0), "parent": "s-e",
+         "dependencies": waits("s-e.3", "s-e.2")},
+        {"id": "s-9", "title": "Чужая", "status": "open", "created_at": t(0)},
+    ]);
+    epic.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    let mut q = Queue::new(Target::Epic("s-e".into()), t(0));
+    q.jobs.push(Job {
+        issue: "s-e.2".into(),
+        session: Some("sa".into()),
+        since: t(1),
+        stopped: false,
+        words: Words::GoOn,
+    });
+    epic.queue = Some(q);
+    epic.marks = [("s-e.2".into(), vec![Mark { at: t(10), phase: Phase::Accept }])].into();
+
+    let view = View::of(&epic, t(30));
+
+    let said: Vec<_> = view.queue.iter().map(|r| (r.number.as_str(), r.step, r.words.as_str())).collect();
+    assert_eq!(said[0], ("e.1", Some(4), "сделана"));
+    assert_eq!((said[1].0, said[1].1), ("e.2", Some(2)));
+    assert_eq!(said[2], ("e.3", None, "ждёт e.2"));
+    assert_eq!(said.len(), 3);
+}
+
+#[test]
+fn a_queue_over_the_project_leaves_out_what_was_closed_before_it_and_the_dropped() {
+    let view = View::of(&shot(), t(30));
+
+    let said: Vec<_> = view.queue.iter().map(|r| (r.id.as_str(), r.step, r.program)).collect();
+    assert_eq!(said, [("a", Some(1), true), ("b", Some(0), false), ("c", None, false)]);
 }
 
 #[test]
@@ -117,7 +186,8 @@ fn without_a_queue_the_tasks_are_listed() {
 
     assert!(!view.running);
     assert!(view.now.is_empty());
-    assert_eq!(view.tasks.len(), 4);
+    assert!(view.queue.is_empty());
+    assert_eq!(rows(&view).len(), 4);
 }
 
 #[test]
@@ -129,7 +199,7 @@ fn unread_tasks_are_said_in_words_and_the_rest_stays() {
     let view = View::of(&broken, t(30));
 
     assert_eq!(view.troubles, ["задачи: bd не отвечает"]);
-    assert!(view.tasks.is_empty());
+    assert!(view.sections.is_empty() && view.queue.is_empty());
     assert!(view.running);
     assert_eq!((view.events.len(), view.week.map(|w| w.used)), (20, Some(30)));
 }
@@ -162,7 +232,7 @@ fn control_characters_do_not_reach_the_view() {
     let view = View::of(&dirty, t(30));
 
     assert_eq!(view.project, "shop");
-    assert_eq!(view.tasks[0].title, "Красная[31m строка дальше");
+    assert_eq!(view.sections[0].rows[0].title, "Красная[31m строка дальше");
     assert_eq!(view.events[0].text, "звонок");
     assert_eq!(view.troubles, ["задачи:]0;x нет"]);
 }

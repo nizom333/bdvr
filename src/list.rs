@@ -756,7 +756,7 @@ pub fn mark(forest: &Forest, queue: Option<&Queue>, agents: &[Agent], is: &Issue
 }
 
 /// Начало номеров, одинаковое у всех: имя проекта занимало бы место названия задачи.
-fn prefix<'a>(ids: &[&'a str]) -> &'a str {
+pub(crate) fn prefix<'a>(ids: &[&'a str]) -> &'a str {
     let Some(first) = ids.first() else { return "" };
     let starts = first.rmatch_indices('-').map(|(i, _)| &first[..=i]);
     starts.into_iter().find(|start| ids.iter().all(|id| id.starts_with(start))).unwrap_or_default()

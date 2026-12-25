@@ -75,4 +75,12 @@ h2 {
   padding: 4px 8px;
   color: var(--text-dim);
 }
+
+@media (max-width: 900px) {
+  h2,
+  .epic,
+  .none {
+    display: none;
+  }
+}
 </style>

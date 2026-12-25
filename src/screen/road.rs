@@ -14,11 +14,14 @@ use crate::words;
 /// Ширина пути `●──◉──○──○`.
 pub(super) const WIDE: usize = 10;
 
-/// Четыре шага: код, проверка, приёмка, слияние. `None` — очередь задачу не брала.
-pub(super) fn path(shot: &Shot, id: &str) -> Option<Vec<Span<'static>>> {
+/// Шаг задачи из четырёх: код, проверка, приёмка, слияние — 0–3, сделана — 4. `None` — очередь
+/// задачу не брала.
+pub(super) fn step(shot: &Shot, id: &str) -> Option<u8> {
     let q = shot.queue.as_ref()?;
-    let done = q.done.iter().any(|d| d == id);
-    if !done && q.job(id).is_none() && q.parked(id).is_none() {
+    if q.done.iter().any(|d| d == id) {
+        return Some(4);
+    }
+    if q.job(id).is_none() && q.parked(id).is_none() {
         return None;
     }
     let step = |m: &crate::spans::Mark| match m.phase {
@@ -28,11 +31,14 @@ pub(super) fn path(shot: &Shot, id: &str) -> Option<Vec<Span<'static>>> {
         Phase::Merge => Some(3),
         _ => None,
     };
-    let mut now = shot.marks(id).iter().rev().find_map(step).unwrap_or(0);
+    let now = shot.marks(id).iter().rev().find_map(step).unwrap_or(0);
     // Отчёт сдан, а отметки проверки ещё нет.
-    if now == 0 && shot.known().handed(id) {
-        now = 1;
-    }
+    Some(if now == 0 && shot.known().handed(id) { 1 } else { now })
+}
+
+pub(super) fn path(shot: &Shot, id: &str) -> Option<Vec<Span<'static>>> {
+    let now = step(shot, id)?;
+    let done = now == 4;
     let waits = !done && shot.group(id) == Group::Waits;
     let mut out = Vec::new();
     for i in 0..4 {

@@ -31,3 +31,33 @@ body {
   user-select: none;
   -webkit-user-select: none;
 }
+
+/* Столбцы списка: одни у строки и у заголовка над ней. */
+.columns-tasks,
+.columns-queue {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px;
+  padding: 0 8px;
+}
+
+.columns-tasks {
+  grid-template-columns: 16px 72px minmax(0, 2fr) minmax(0, 1fr) 72px;
+}
+
+.columns-queue {
+  --step: 72px;
+  grid-template-columns: 16px 72px minmax(0, 1fr) repeat(4, var(--step));
+}
+
+@media (max-width: 900px) {
+  .columns-tasks {
+    grid-template-columns: 16px 56px minmax(0, 2fr) minmax(0, 1fr) 16px;
+  }
+
+  .columns-queue {
+    --step: 24px;
+    grid-template-columns: 16px 56px minmax(0, 1fr) repeat(4, var(--step));
+  }
+}

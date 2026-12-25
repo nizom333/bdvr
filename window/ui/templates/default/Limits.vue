@@ -41,4 +41,10 @@ h2 {
   color: var(--text-dim);
   font-size: var(--small);
 }
+
+@media (max-width: 900px) {
+  section {
+    display: none;
+  }
+}
 </style>

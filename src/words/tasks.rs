@@ -539,6 +539,23 @@ pub fn not_open() -> &'static str {
     said("очередь её не берёт: статус в bd не «open»", "очередь её не берёт: статус не «open»")
 }
 
+/// Слова о задаче в разделе `bdvr list`; пустые — всё сказали раздел и место. `parent` — та, под
+/// которой она стоит; `name` — как назвать ту, что держит. Так же говорит и окно.
+pub fn listed<'a>(l: &'a Line, parent: Option<&str>, name: impl Fn(&'a str) -> &'a str) -> String {
+    let held = l.waits_for.iter().map(String::as_str);
+    match (parent, l.mark) {
+        (Some(parent), _) => also_waits(&held.filter(|id| *id != parent).map(name).collect::<Vec<_>>()),
+        (None, Mark::Waits) if !l.waits_for.is_empty() => {
+            format!("ждёт {}", held.map(name).collect::<Vec<_>>().join(", "))
+        }
+        // Раздел уже сказал это.
+        (None, Mark::Ready | Mark::Later) if l.words == state(l.mark) => String::new(),
+        (None, Mark::Own) if l.words == DO_IT => String::new(),
+        (None, Mark::Works) if l.words == at_work(WORKS_ELSEWHERE) => WORKS_ELSEWHERE.to_owned(),
+        _ => l.words.clone(),
+    }
+}
+
 /// Вывод `bdvr list`: те же разделы и слова, что на экране; отложенные — только по просьбе.
 pub fn listing(lines: &[Line], deferred: bool) -> String {
     if lines.is_empty() {
@@ -552,18 +569,7 @@ pub fn listing(lines: &[Line], deferred: bool) -> String {
     let places = list::arrange(&keys);
     let row = |p: &Place| {
         let l = shown[p.at];
-        let said = match (p.under, l.mark) {
-            (Some(parent), _) => {
-                let others = l.waits_for.iter().filter(|id| **id != shown[parent].id);
-                also_waits(&others.map(String::as_str).collect::<Vec<_>>())
-            }
-            (None, Mark::Waits) if !l.waits_for.is_empty() => format!("ждёт {}", l.waits_for.join(", ")),
-            // Раздел уже сказал это.
-            (None, Mark::Ready | Mark::Later) if l.words == state(l.mark) => String::new(),
-            (None, Mark::Own) if l.words == DO_IT => String::new(),
-            (None, Mark::Works) if l.words == at_work(WORKS_ELSEWHERE) => WORKS_ELSEWHERE.to_owned(),
-            _ => l.words.clone(),
-        };
+        let said = listed(l, p.under.map(|i| shown[i].id.as_str()), |id| id);
         let said = if said.is_empty() { said } else { format!(" — {said}") };
         let step = p.depth.checked_sub(1).map(|d| format!("{}╰─ ", "   ".repeat(d))).unwrap_or_default();
         format!("\n  {step}{:wide$}  P{}  {}{said}", l.id, l.priority, l.title)

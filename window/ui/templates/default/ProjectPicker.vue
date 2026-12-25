@@ -27,7 +27,7 @@ const current = computed(() => names.value.find((p) => p.path === path)?.name)
   <div class="picker">
     <span class="dot" :class="tone"></span>
     <span class="name">{{ current }}</span>
-    <Icon name="chevrons" />
+    <Icon class="more" name="chevrons" />
     <select :value="path" :aria-label="label" @change="$emit('pick', ($event.target as HTMLSelectElement).value)">
       <option v-for="p in names" :key="p.path" :value="p.path">{{ p.name }}</option>
     </select>
@@ -83,5 +83,17 @@ select {
   inset: 0;
   width: 100%;
   opacity: 0;
+}
+
+@media (max-width: 900px) {
+  .picker {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .name,
+  .more {
+    display: none;
+  }
 }
 </style>

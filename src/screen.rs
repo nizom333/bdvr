@@ -379,7 +379,7 @@ impl Shot {
     }
 
     /// Задачи очереди, а без неё — всего проекта.
-    fn set(&self) -> Option<Set> {
+    pub(crate) fn set(&self) -> Option<Set> {
         let target = self.queue.as_ref().map_or(&Target::Project, |q| &q.target);
         self.forest.as_ref()?.set(target)
     }
@@ -415,6 +415,11 @@ impl Shot {
     }
 
     /// Задачу ведёт уже не агент: идут проверки или слияние.
+    /// См. [`road::step`].
+    pub(crate) fn step(&self, id: &str) -> Option<u8> {
+        road::step(self, id)
+    }
+
     pub(crate) fn checking(&self, id: &str) -> bool {
         let phase = self.marks(id).last().map(|m| m.phase);
         let checks = |p| matches!(p, spans::Phase::Checks | spans::Phase::Accept | spans::Phase::Merge);

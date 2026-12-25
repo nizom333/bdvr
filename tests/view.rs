@@ -631,7 +631,7 @@ fn a_queue_nobody_leads_names_the_command_to_go_on() {
 }
 
 #[test]
-fn a_row_says_its_risk_stop_and_session_and_stands_in_the_order_the_person_chose() {
+fn a_row_says_its_risk_and_session_and_stands_in_the_order_the_person_chose() {
     let mut s = shot();
     let all = json!([
         {"id": "a", "title": "Первая", "status": "in_progress", "created_at": t(0), "labels": ["risk:high", "stop:merge"]},
@@ -643,8 +643,8 @@ fn a_row_says_its_risk_stop_and_session_and_stands_in_the_order_the_person_chose
 
     let view = View::of(&s, t(30));
 
-    let said: Vec<_> = view.queue.iter().map(|r| (r.id.as_str(), r.risky, r.stop, r.session.as_deref())).collect();
-    assert_eq!(said, [("a", true, true, Some("sa")), ("f", false, false, None), ("e", false, false, None)]);
+    let said: Vec<_> = view.queue.iter().map(|r| (r.id.as_str(), r.risky, r.session.as_deref())).collect();
+    assert_eq!(said, [("a", true, Some("sa")), ("f", false, None), ("e", false, None)]);
 }
 
 #[test]
@@ -658,4 +658,62 @@ fn the_road_names_the_shared_branch_of_the_epic() {
     );
 
     assert_eq!(view.road.branch.as_deref(), Some("e-integration"));
+}
+
+/// Что вид «Список» берёт из строки очереди сверх шагов.
+#[test]
+fn a_queue_row_says_what_can_be_done_with_the_task_and_where_it_stops() {
+    let mut shot = shot();
+    let free = View::of(&shot, t(30)).queue.into_iter().find(|r| r.id == "c").unwrap();
+    assert_eq!((free.defer, free.retry, free.session), (true, None, None));
+    let q = shot.queue.as_mut().unwrap();
+    q.parked.push(Parked {
+        issue: "c".into(),
+        session: None,
+        since: t(17),
+        why: Why::Limit { until: t(90) },
+        words: Words::GoOn,
+    });
+    shot.agents.push(Agent { id: "sb".into(), state: "blocked".into(), ..Agent::default() });
+    let mut how = How::default();
+    how.ask = true;
+    shot.how = Some(how);
+    shot.queue.as_mut().unwrap().done.push("g".into());
+    let view = View::of(&shot, t(30));
+    let row = |id: &str| view.queue.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("{id}"));
+
+    // a делают: вернуть нечего и отложить нельзя, пока задачу держит очередь.
+    assert_eq!((row("a").session.as_deref(), row("a").retry, row("a").defer), (Some("sa"), None, false));
+    // b спрашивает: вернуть без ответа нельзя.
+    assert_eq!((row("b").session.as_deref(), row("b").retry, row("b").asks), (Some("sb"), None, true));
+    assert_eq!(row("b").stops, [StepName::Merge]);
+    assert_eq!((row("c").paused, row("a").paused), (Some(t(90)), None));
+    // Сделанной останавливаться негде.
+    assert_eq!(row("g").stops, []);
+    assert!(!row("g").defer);
+    // Отложенную очередью по беде вернуть можно.
+    shot.queue.as_mut().unwrap().parked.last_mut().unwrap().why = Why::Ended;
+    assert!(View::of(&shot, t(30)).queue.iter().any(|r| r.id == "c" && r.retry.is_some() && r.defer && !r.asks));
+}
+
+#[test]
+fn a_task_labelled_to_stop_shows_it_in_its_row() {
+    let mut s = shot();
+    let all = json!([
+        {"id": "b", "title": "Вторая", "status": "in_progress", "created_at": t(0), "labels": ["stop:merge"]},
+        {"id": "c", "title": "Третья", "status": "open", "created_at": t(0)},
+    ]);
+    s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    // Очередь принимает сама и вливает в общую ветку: перед слиянием задачи никто не ждёт.
+    let mut how = How::default();
+    how.base = Some("develop".into());
+    how.accept_changes = true;
+    how.review.enabled = true;
+    s.how = Some(how);
+
+    let view = View::of(&s, t(30));
+    let stops = |id: &str| view.queue.iter().find(|r| r.id == id).map(|r| r.stops.clone());
+
+    assert_eq!(stops("b"), Some(vec![StepName::Merge]));
+    assert_eq!(stops("c"), Some(vec![]));
 }

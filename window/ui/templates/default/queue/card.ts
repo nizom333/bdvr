@@ -28,8 +28,8 @@ export function useCard(row: () => Row, view: () => View, words: Words) {
   })
 
   const spoken = computed(() => {
-    const { number, title, words: said, complexity, risky, stop } = row()
-    return [words.cardTask(number), title, said, time.value, complexity && words.levels[complexity], risky && words.risky, words.modes[stop ? 'stop' : 'auto']]
+    const { number, title, words: said, complexity, risky, stops } = row()
+    return [words.cardTask(number), title, said, time.value, complexity && words.levels[complexity], risky && words.risky, words.modes[stops.length ? 'stop' : 'auto']]
       .filter(Boolean)
       .join(', ')
   })

@@ -215,40 +215,50 @@ export function press(e: Event) {
   window.addEventListener('pointercancel', release)
 }
 
-/** Кольца занятого шага: единственное, что движется долго. */
-const rings = new Map<Element, Animation | undefined>()
+/** Долгое движение занятого: кольцо шага и полоска хода. Остальное кончается само. */
+const rings = new Map<Element, { make: () => Animation | undefined; animation?: Animation }>()
 
-function spin(el: Element) {
+function endless(el: Element, frames: Keyframe[], duration: number, easing: string) {
   if (!el.animate || !watched()) return
-  return el.animate(
-    [
-      { opacity: 0.75, transform: 'scale(1)' },
-      { opacity: 0, transform: 'scale(1.34)', offset: 0.8 },
-      { opacity: 0, transform: 'scale(1.34)' },
-    ],
-    // Кольцо — не ответ на клавишу, а состояние: после неё оно не пропадает, а начинает позже.
-    { duration: 1900, easing: O, iterations: Infinity, delay: Math.max(keyAt + AFTER_KEY - performance.now(), 0) },
-  )
+  // Это не ответ на клавишу, а состояние: после неё оно не пропадает, а начинает позже.
+  return el.animate(frames, { duration, easing, iterations: Infinity, delay: Math.max(keyAt + AFTER_KEY - performance.now(), 0) })
 }
 
-/** Кольцо вокруг занятого; вернувшееся его останавливает. */
-export function ring(el: Element) {
-  rings.set(el, spin(el))
+function keep(el: Element, make: () => Animation | undefined) {
+  rings.set(el, { make, animation: make() })
   return () => {
-    rings.get(el)?.cancel()
+    rings.get(el)?.animation?.cancel()
     rings.delete(el)
   }
 }
+
+/** Кольцо вокруг занятого; вернувшееся его останавливает. */
+export const ring = (el: Element) =>
+  keep(el, () =>
+    endless(
+      el,
+      [
+        { opacity: 0.75, transform: 'scale(1)' },
+        { opacity: 0, transform: 'scale(1.34)', offset: 0.8 },
+        { opacity: 0, transform: 'scale(1.34)' },
+      ],
+      1900,
+      O,
+    ),
+  )
+
+/** Полоска хода ходит по плитке идущего шага; доли она не называет: сколько осталось, неизвестно. */
+const run = (el: Element) => keep(el, () => endless(el, [{ transform: 'none' }, { transform: 'translateX(400%)' }], 1900, E))
 
 /** Окно ушло из вида или движение выключили — всё стоит; вернулось — кольца снова идут. */
 function sync() {
   const on = watched()
   if (!on) for (const animation of short) animation.finish()
-  for (const [el, animation] of rings) {
-    if (on && !animation) rings.set(el, spin(el))
-    if (!on && animation) {
-      animation.cancel()
-      rings.set(el, undefined)
+  for (const state of rings.values()) {
+    if (on && !state.animation) state.animation = state.make()
+    if (!on && state.animation) {
+      state.animation.cancel()
+      state.animation = undefined
     }
   }
 }
@@ -261,6 +271,11 @@ reduced?.addEventListener('change', sync)
 const stops = new WeakMap<Element, () => void>()
 export const vRing: Directive<Element> = {
   mounted: (el) => void stops.set(el, ring(el)),
+  unmounted: (el) => stops.get(el)?.(),
+}
+
+export const vRun: Directive<Element> = {
+  mounted: (el) => void stops.set(el, run(el)),
   unmounted: (el) => stops.get(el)?.(),
 }
 

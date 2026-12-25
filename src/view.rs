@@ -115,10 +115,6 @@ pub struct Row {
     pub complexity: Option<Level>,
     /// Помечена рискованной: ошибка в ней пускает чужих, портит данные или деньги.
     pub risky: bool,
-    /// Помечена «с остановкой».
-    pub stop: bool,
-    /// Живая сессия задачи.
-    pub session: Option<String>,
     /// На сколько ступеней она под той, что её держит; 0 — стоит сама.
     pub depth: usize,
     /// Задачу ведёт уже не агент: идут проверки или слияние.
@@ -128,6 +124,18 @@ pub struct Row {
     pub step: Option<u8>,
     /// Весь путь задачи очереди по порядку; у строк вне очереди пусто.
     pub steps: Vec<Step>,
+    /// Дальше — тоже только у строк очереди. Живая сессия задачи.
+    pub session: Option<String>,
+    /// Задачу можно вернуть в очередь без ответа словами.
+    pub retry: Option<Timestamp>,
+    /// Задачу можно отложить: очередь её не держит.
+    pub defer: bool,
+    /// Перед какими своими шагами задача ждёт человека.
+    pub stops: Vec<StepName>,
+    /// Ждущая спрашивает, а не стоит с бедой.
+    pub asks: bool,
+    /// Ждёт лимита или сервера: до этого времени.
+    pub paused: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -357,12 +365,16 @@ impl Rows<'_> {
             waits_for: Vec::new(),
             complexity: Level::of(is),
             risky: rate::risky(is),
-            stop: rate::stops(is),
-            session: self.shot.known().agent(&is.id).map(|a| line(&a.id)),
             depth: 0,
             program: mark == Mark::Works && self.shot.checking(&is.id),
             step: None,
             steps: Vec::new(),
+            session: None,
+            retry: None,
+            defer: false,
+            stops: Vec::new(),
+            asks: false,
+            paused: None,
         }
     }
 
@@ -393,7 +405,42 @@ impl Rows<'_> {
     fn walked(&self, row: Row, step: Option<u8>, whole: &[Step]) -> Row {
         let mut steps = past::own(self.shot, &row.id, step, row.mark == Mark::Yours);
         steps.extend_from_slice(whole);
-        Row { step, steps, ..row }
+        let id = row.id.as_str();
+        let open = row.mark != Mark::Done;
+        let queue = self.shot.queue.as_ref();
+        let parked = queue.and_then(|q| q.parked(id));
+        let held =
+            queue.is_some_and(|q| q.job(id).is_some()) || parked.is_some_and(|p| p.why.returns() || p.why.open());
+        let how = self.shot.how.as_ref().unwrap_or(&self.shot.settled);
+        let road = past::road(how, queue);
+        let mut stops = Vec::new();
+        // Спрашивают перед тем, как взять задачу; взятую уже не спросят.
+        if open && how.ask && step.is_none() {
+            stops.push(StepName::Code);
+        }
+        if open && (road.stops.contains(&StepName::Merge) || self.forest.get(id).is_some_and(rate::stops)) {
+            stops.push(StepName::Merge);
+        }
+        let asks =
+            row.mark == Mark::Yours && parked.is_none_or(|p| matches!(p.why, Why::Question { .. } | Why::Dialog));
+        let paused = parked.and_then(|p| match p.why {
+            Why::Limit { until } | Why::Server { until } => Some(until),
+            _ => None,
+        });
+        Row {
+            step,
+            steps,
+            session: self.shot.known().agent(id).filter(|_| open).map(|a| line(&a.id)),
+            retry: queue
+                .filter(|q| Engine::new((*q).clone()).takes_retry(id))
+                .and_then(|q| q.parked(id))
+                .map(|p| p.since),
+            defer: open && !held,
+            stops,
+            asks,
+            paused,
+            ..row
+        }
     }
 
     /// Задачи набора очереди без убранных. У очереди по всему проекту закрытое до неё — не её.

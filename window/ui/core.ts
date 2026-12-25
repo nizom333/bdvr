@@ -165,10 +165,17 @@ export interface Row {
   /** Номера открытых задач, после которых эта может начаться. */
   waits_for: string[]
   risky: boolean
-  /** «С остановкой»: перед слиянием ждёт человека. */
-  stop: boolean
-  /** Живая сессия задачи. */
+  /** Дальше — тоже только у строк очереди. Живая сессия задачи. */
   session: string | null
+  /** Остановленная, которую можно вернуть: с какого времени она стоит. */
+  retry: string | null
+  defer: boolean
+  /** Перед какими своими шагами задача ждёт человека. */
+  stops: Step['name'][]
+  /** Ждущая спрашивает, а не стоит с бедой. */
+  asks: boolean
+  /** Ждёт лимита или сервера: до этого времени. */
+  paused: string | null
 }
 
 export interface Card {
@@ -230,13 +237,14 @@ export type Demand =
   | { do: 'mode'; issue: string; stop: boolean }
   | { do: 'model'; issue: string; model: string; effort: string }
   | { do: 'order'; issues: string[] }
+  | { do: 'defer'; issue: string }
   | { do: 'open'; session: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'no_clipboard' | 'project_calls' | 'no_review' }
   | { why: 'not_led'; command: string }
-  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'changed' | 'started'; issue: string }
+  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started'; issue: string }
   | { why: 'not_session'; session: string }
   | { why: 'other'; text: string }
 

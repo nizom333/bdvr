@@ -45,6 +45,10 @@ pub enum Act {
     Order {
         issues: Vec<String>,
     },
+    /// Убрать из готовых: очередь отложенную не берёт.
+    Defer {
+        issue: String,
+    },
     /// Открыть сессию в терминале; кнопка есть только на Mac.
     Open {
         session: String,
@@ -81,6 +85,10 @@ pub enum Refusal {
     },
     /// Очередь за задачу уже бралась: модель ей не меняют.
     Started {
+        issue: String,
+    },
+    /// Задачу держит очередь или чужое слияние: откладывать нельзя.
+    Held {
         issue: String,
     },
     NotSession {
@@ -120,13 +128,18 @@ fn board(home: &Path, project: &Path) -> Result<Board> {
     Ok(Board::open(&root, project)?)
 }
 
-/// Режим и модель — метки задачи: их пишут в хранилище задач, очередь прочтёт их сама, даже идущая.
-fn mark(home: &Path, project: &Path, board: &Board, issue: &str, set: &[(&str, Option<&str>)]) -> Result<()> {
+/// Хранилище задач то же, что у идущей очереди.
+fn tasks(home: &Path, project: &Path, board: &Board) -> Result<Door> {
     let how = match board.note::<How>(how::KEY)? {
         Some(how) => how,
         None => How::new(settings::Layer::flags([]), config::layers(home, project).0),
     };
-    let tasks = Door::named(how.store, home, project);
+    Ok(Door::named(how.store, home, project))
+}
+
+/// Режим и модель — метки задачи: их пишут в хранилище задач, очередь прочтёт их сама, даже идущая.
+fn mark(home: &Path, project: &Path, board: &Board, issue: &str, set: &[(&str, Option<&str>)]) -> Result<()> {
+    let tasks = tasks(home, project, board)?;
     let all = tasks.list()?;
     let is = all.iter().find(|is| is.id == issue).ok_or_else(|| Refusal::ForeignTask { issue: issue.to_owned() })?;
     for &(pin, value) in set {
@@ -150,6 +163,19 @@ fn script(dir: &Path, session: &str, line: &str) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Отложить — статус задачи, а не поручение: пишется в хранилище задач сразу.
+fn defer(home: &Path, project: &Path, board: &Board, issue: &str) -> Result<()> {
+    let held = board
+        .queue()?
+        .is_some_and(|q| q.job(issue).is_some() || q.parked(issue).is_some_and(|p| p.why.returns() || p.why.open()));
+    let tasks = tasks(home, project, board)?;
+    let all = tasks.list()?;
+    let is = all.iter().find(|is| is.id == issue).ok_or_else(|| Refusal::ForeignTask { issue: issue.to_owned() })?;
+    let merging = all.iter().any(|main| !main.closed() && main.merging().any(|of| of == issue));
+    ensure(!held && !is.closed() && !is.held() && !merging, || Refusal::Held { issue: issue.to_owned() })?;
+    Ok(tasks.defer(issue)?)
+}
+
 pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     if let Act::Open { session } = &act {
         let line = command(home, project, Some(session))?;
@@ -159,6 +185,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     }
     let board = board(home, project)?;
     match &act {
+        Act::Defer { issue } => return defer(home, project, &board, issue),
         Act::Mode { issue, stop } => {
             // Метка без значения: «начало» — она вся.
             let (pin, value) = rate::STOP.split_at(rate::STOP.len() - "merge".len());
@@ -238,7 +265,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
             Demand::Retry { issue }
         }
-        Act::Mode { .. } | Act::Model { .. } | Act::Open { .. } => return Ok(()),
+        Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } | Act::Open { .. } => return Ok(()),
     };
     Ok(board.demand(&demand)?)
 }
@@ -259,6 +286,7 @@ mod tests {
 
     use bdvr::engine::{Parked, Queue, Why, Words};
     use bdvr::forest::Target;
+    use bdvr::model::Status;
     use bdvr::store::Store;
 
     use super::*;
@@ -405,6 +433,34 @@ mod tests {
         assert!(!labels(&one).contains(&"stop:merge".to_owned()));
         assert_eq!(refusal(&home, &project, model("a", "opus")), Refusal::Started { issue: "a".into() });
         assert!(matches!(refusal(&home, &project, model(&two, "gpt")), Refusal::Other { .. }));
+    }
+
+    #[test]
+    fn a_free_task_is_deferred_and_a_held_or_closed_one_is_not() {
+        let (home, project, board) = stand("defer");
+        std::fs::create_dir_all(project.join(".bdvr")).expect("папка");
+        // Своё хранилище узнаёт проект по папке git.
+        assert!(Command::new("git").arg("init").arg("-q").arg(&project).status().expect("git").success());
+        std::fs::write(project.join(".bdvr/config.json"), r#"{"tasks":{"store":"own"}}"#).expect("настройки");
+        Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна").expect("хранилище");
+        let tasks = Door::named(bdvr::tasks::Kind::Own, &home, &project);
+        let new = |title: &str| tasks.add(&Target::Project, title, "").expect("задача");
+        let (free, held) = (new("Свободная"), new("Ждёт лимита"));
+        let mut queue = board.queue().expect("доска").expect("очередь");
+        queue.parked[0].issue = held.clone();
+        // Ждущую лимита очередь вернёт сама: откладывать её нечем.
+        queue.parked[0].why = Why::Limit { until: Timestamp::UNIX_EPOCH };
+        board.save(&queue).expect("очередь");
+        let defer = |issue: &str| Act::Defer { issue: issue.into() };
+        let status = |id: &str| tasks.list().expect("задачи").into_iter().find(|is| is.id == id).expect(id).status;
+
+        perform(&home, &project, defer(&free)).expect("отложить");
+
+        assert_eq!(status(&free), Status::Deferred);
+        assert_eq!(refusal(&home, &project, defer(&held)), Refusal::Held { issue: held.clone() });
+        assert_eq!(status(&held), Status::Open);
+        let foreign = Refusal::ForeignTask { issue: "чужая".into() };
+        assert_eq!(refusal(&home, &project, defer("чужая")), foreign);
     }
 
     #[test]

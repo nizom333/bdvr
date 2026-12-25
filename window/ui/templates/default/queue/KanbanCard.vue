@@ -32,7 +32,7 @@ const { time, parts, spoken } = useCard(() => row, () => view, words)
       <Icon name="session" />
     </button>
     <Bar v-if="parts" class="progress" :parts="parts" />
-    <span v-if="row.stop && look.tone !== 'you'" class="tick" />
+    <span v-if="row.stops.length && look.tone !== 'you'" class="tick" />
   </li>
 </template>
 

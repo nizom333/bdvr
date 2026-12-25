@@ -5,6 +5,7 @@ import { refused, type Words } from '../../words'
 import Caption from './Caption.vue'
 import Empty from './Empty.vue'
 import Header from './Header.vue'
+import ListView from './queue/ListView.vue'
 import Inspector from './inspector/Inspector.vue'
 import { useInspector } from './inspector/shown'
 import type { Tab } from './Nav.vue'
@@ -60,6 +61,7 @@ const tell = (what: Demand) => core.act(path.value, what)
 const copy = (session: string | null) => core.copy(path.value, session)
 const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
 const { hidden, width, arrive, toggle } = useInspector(card)
+const reveal = (id: string) => (select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
 
 onMounted(() =>
   attempt(async () => {
@@ -100,6 +102,7 @@ onMounted(() =>
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
         <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
           <Kanban v-if="board" :view="view" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
+          <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ view, words, selected }" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
           <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
         </Page>
       </main>

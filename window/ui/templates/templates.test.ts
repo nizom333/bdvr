@@ -99,7 +99,7 @@ const tasks = Array.from({ length: 2000 }, (_, i) => ({
   depth: 0,
   program: false,
   step: null,
-  steps: [], waits_for: [], risky: false, stop: false, session: null,
+  steps: [], waits_for: [], risky: false, session: null, retry: null, defer: false, stops: [], asks: false, paused: null,
 }))
 const many: View = { ...view, progress: null, sections: [{ mark: 'ready', name: 'Можно начать', count: 2000, rows: tasks }] }
 
@@ -313,7 +313,7 @@ const steps = (at: number, names: View['road']['stops']): View['queue'][number][
 const stepping = (names: View['road']['stops'], road: View['road']): View => ({
   ...view,
   progress: { title: 'Оплата', parts: [1, 0, 0, 1, 0] },
-  queue: [{ ...tasks[0]!, id: 'a', number: '3', mark: 'yours', words: 'нужен ответ', step: 0, steps: steps(1, names) }],
+  queue: [{ ...tasks[0]!, id: 'a', number: '3', mark: 'yours', words: 'нужен ответ', step: 0, steps: steps(1, names), session: null, retry: null, defer: false, stops: [], asks: false, paused: null }],
   troubles: [],
   road,
 })

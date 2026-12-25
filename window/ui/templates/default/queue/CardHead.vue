@@ -16,7 +16,7 @@ const look = computed(() => sign(row))
     <span class="marks">
       <Icon v-if="row.risky" name="money" />
       <Icon v-if="row.complexity" :name="row.complexity" />
-      <Icon :name="row.stop ? 'stop' : 'auto'" />
+      <Icon :name="row.stops.length ? 'stop' : 'auto'" />
     </span>
   </span>
 </template>

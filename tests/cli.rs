@@ -16,6 +16,7 @@ use bdvr::board::Board;
 use bdvr::digest;
 use bdvr::engine::Queue;
 use bdvr::forest::Target;
+use bdvr::lesson::{self, Lesson};
 use bdvr::revert::{self, Span};
 use bdvr::spans::{Mark, Phase};
 use bdvr::store::Store;
@@ -3816,4 +3817,19 @@ fn the_brief_names_files_that_similar_closed_tasks_changed() {
     let brief = fs::read_to_string(s.root.join("handed-briefs-sshop-2")).unwrap();
     assert!(brief.contains("# Files that closed tasks like this one changed"), "{brief}");
     assert!(brief.contains("- cart.rs: shop-1 (alike title)"), "{brief}");
+}
+
+#[test]
+fn a_merged_bug_gets_its_lesson_in_the_log() {
+    let s = Stand::new("bug_lesson");
+    s.file("looked", "");
+    let task = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"],"issue_type":"bug"}]"#;
+    s.file("tasks.json", task);
+    let out = s.run(&["run", "--group", "rel"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let log = text(&s.run(&["log", "shop-1"]));
+    assert!(log.contains("кто внёс, не видно по истории"), "{log}");
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    let lesson = board.note::<Lesson>(&lesson::note("shop-1")).unwrap().unwrap();
+    assert!(!lesson.files.is_empty(), "границы слияния найдены: {lesson:?}");
 }

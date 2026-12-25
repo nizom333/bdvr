@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::arch::{Hot, Item, Strength as ArchStrength};
 use crate::dolt::Lost;
+use crate::lesson::Lesson;
 use crate::rate::Level;
 use crate::retro::{self, Evidence, Sign, Strength};
 use crate::summary::Dear;
@@ -213,6 +214,29 @@ pub fn retro_dear(d: &Dear) -> String {
     format!("{} токенов, а медиана {level} задач — {}", d.tokens, d.median)
 }
 
+/// Кто внёс исправленный баг: событие задачи, его видно в `bdvr log` и на карточке.
+pub fn bug_by(tasks: &[String]) -> String {
+    if tasks.is_empty() {
+        "кто внёс, не видно по истории".to_owned()
+    } else {
+        format!("внесла {}", tasks.join(", "))
+    }
+}
+
+/// Больше файлов свидетельству не нужно: остальное видно в задаче.
+const BUG_FILES: usize = 3;
+
+/// Исправленный баг одной строкой. Причина — последней: обрезают конец.
+pub fn retro_bug(l: &Lesson) -> String {
+    let mut files = l.files[..l.files.len().min(BUG_FILES)].join(", ");
+    if l.files.len() > BUG_FILES {
+        files += &format!(" и ещё {}", l.files.len() - BUG_FILES);
+    }
+    let files = if files.is_empty() { String::new() } else { format!("; файлы: {files}") };
+    let why = if l.why.is_empty() { "не записана".to_owned() } else { l.why.join(" ") };
+    format!("{}{files}; причина: {why}", bug_by(&l.tasks))
+}
+
 /// Свидетельства по разделам: это печатает --dry-run и читает модель.
 pub fn retro_list(evidence: &[Evidence]) -> String {
     let mut out = Vec::new();
@@ -230,6 +254,7 @@ pub fn retro_list(evidence: &[Evidence]) -> String {
                     Sign::Reread => "Повторное чтение",
                     Sign::Long => "Ответы длиннее 10 тыс. знаков",
                     Sign::Dear => "Задачи дороже похожих",
+                    Sign::Bug => "Исправленные баги",
                 }
             ));
         }
@@ -259,8 +284,13 @@ fn retro_strength(strength: Strength) -> &'static str {
 
 /// Предложение, как его читает человек.
 pub fn retro_item(number: usize, item: &retro::Item) -> String {
+    let why = if item.why_no_check.is_empty() {
+        String::new()
+    } else {
+        format!("\n   почему не проверкой: {}", item.why_no_check)
+    };
     format!(
-        "{number}. [{}, {}] {}\n   что сделать: {}\n   где: {}\n   свидетели: {}",
+        "{number}. [{}, {}] {}\n   что сделать: {}{why}\n   где: {}\n   свидетели: {}",
         retro_kind(item.kind),
         retro_strength(item.strength),
         item.title,
@@ -272,8 +302,13 @@ pub fn retro_item(number: usize, item: &retro::Item) -> String {
 
 /// Описание задачи из предложения.
 pub fn retro_task(item: &retro::Item) -> String {
+    let why = if item.why_no_check.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nПочему не проверкой: {}", item.why_no_check)
+    };
     format!(
-        "Предложение bdvr retro ({}).\n\n## Что сделать\n\n{}\n\n## Где\n\n{}\n\n## Свидетели\n\n{}\n\n\
+        "Предложение bdvr retro ({}).\n\n## Что сделать\n\n{}{why}\n\n## Где\n\n{}\n\n## Свидетели\n\n{}\n\n\
          ## Acceptance criteria\n\n\
          - [ ] {}\n\
          - [ ] Поведение прежнее: проверка проекта проходит, а тесты не удалены, не пропущены и не ослаблены\n",

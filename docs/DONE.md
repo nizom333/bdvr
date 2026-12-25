@@ -239,6 +239,8 @@
 - [x] **Уроки после очереди** (bdvr-prz.1, 25.12.2026, `src/retro.rs`, `src/journal.rs`, `src/summary.rs`): `bdvr retro` собирает трудности без модели, одна читающая сессия даёт до пяти предложений со свидетелями, `--take` заводит задачу, `retro.every` запускает разбор из очереди.
   Проверено `tests/retro.rs`, `tests/journal.rs`, `tests/settings.rs`, `tests/cli_short.rs` (`retro_lists_troubles_*`), `tests/cli.rs` (`a_merged_spec_runs_the_retro_when_turned_on`) и `--dry-run` на доске самого bdvr; с настоящей моделью не запускали.
 - [x] Замечания ревью (bdvr-6m0, `src/app/queue.rs`, `src/board.rs`, `src/retro.rs`, `src/settings.rs`): открытая снова задача начинается без прежних сессий и их расхода, предложения `retro` не пропадают и заводятся с критериями, `retro.every` не пишется в файл проекта. Проверено `tests/cli.rs` (`a_reopened_task_stops_its_old_session_*`), `tests/retro.rs`, `tests/settings.rs`, `tests/screen.rs` и `tests/cli_short.rs` (`retro_lists_*`).
+- [x] **Урок исправленного бага** (bdvr-3po.5, `src/lesson.rs`, `src/retro.rs`, `src/app/queue.rs`): очередь называет задачи, писавшие исправленные строки, а `bdvr retro` получает баги с причиной и файлами; правило бага изменилось с 895 до 905 знаков (`wc -m src/rules-bug.md`, 25.12.2026).
+  Проверено `tests/lesson.rs`, `tests/retro.rs` и `tests/cli.rs` (`a_merged_bug_gets_its_lesson_in_the_log`); старт сессии в токенах и настоящую модель не замеряли.
 
 ## 3. Шаги делает supervisor
 

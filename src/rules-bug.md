@@ -4,4 +4,4 @@ This task is a bug.
 3. Write down 3–5 hypotheses, each with its prediction ("if X is the cause, changing Y stops the failure"). Test the likeliest first, changing one thing at a time.
 4. Start every temporary debug line with one tag, such as `[DEBUG-a4f2]`; before the commit remove them all and `grep` for the tag.
 5. Keep the shrunk example as a test, then fix and run the first command again. No place where a test can catch the real bug: that is itself a finding for `noticed`; a shallower test proves nothing.
-In the report `why` names the cause, why the checks missed it and the test that failed without the fix.
+`why` opens with one sentence: the cause and why the checks missed it; then the test that failed without the fix.

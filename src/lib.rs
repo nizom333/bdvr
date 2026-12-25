@@ -25,6 +25,7 @@ pub mod driver;
 pub mod ending;
 pub mod engine;
 pub mod environ;
+pub mod exits;
 pub mod finish;
 pub mod flaky;
 pub mod flow;

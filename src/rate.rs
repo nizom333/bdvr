@@ -133,6 +133,15 @@ pub fn stronger(model: &str) -> Option<Level> {
     Level::ALL.get(at + 1).copied()
 }
 
+/// Уровень, на который человек может поднять задачу: следующий за `model` и за уже взятым подъёмом.
+pub fn next(model: &str, raised: Option<Level>) -> Option<Level> {
+    let own = stronger(model)?;
+    match raised {
+        None => Some(own),
+        Some(raised) => stronger(raised.model()).map(|next| next.max(own)),
+    }
+}
+
 /// Модель, с которой подняли на `level`: [`stronger`] поднимает ровно на ступень.
 pub fn weaker(level: Level) -> &'static str {
     Level::ALL[(level as usize).saturating_sub(1)].model()

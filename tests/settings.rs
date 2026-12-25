@@ -40,7 +40,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let session =
         ["compact", "mcp", "keep_plugins", "tests", "build", "long_output"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open", "view"].map(|name| format!("ui.{name}"));
-    let own = "pause answer open retry check drop search filter closed ready groups group start defer copy copy_command found";
+    let own = "pause answer open retry check stronger unmet drop search filter closed ready groups group start defer copy copy_command found";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
     let keys: Vec<_> = keys
         .into_iter()
@@ -97,10 +97,10 @@ fn an_untouched_setting_keeps_todays_behaviour() {
 #[test]
 fn a_project_file_can_only_turn_the_stronger_model_off() {
     let set = |origin, on: bool| layer(origin, &format!(r#"{{"queue":{{"stronger":{on}}}}}"#));
-    assert_eq!(value("queue.stronger", &[]), (Value::Bool(true), Origin::Default));
-    let off = [set(Origin::Project, false)];
+    assert_eq!(value("queue.stronger", &[]), (Value::Bool(false), Origin::Default));
+    let off = [set(Origin::Project, false), set(Origin::Person, true)];
     assert_eq!(value("queue.stronger", &off), (Value::Bool(false), Origin::Project));
-    let on = [set(Origin::Person, false), set(Origin::Project, true)];
+    let on = [set(Origin::Project, true), set(Origin::Person, false)];
     assert_eq!(value("queue.stronger", &on), (Value::Bool(false), Origin::Person));
 }
 

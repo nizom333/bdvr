@@ -33,9 +33,16 @@ pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Need
     let told: HashSet<&str> = demands
         .iter()
         .filter_map(|d| match d {
-            Demand::Retry { issue } | Demand::Check { issue } | Demand::Drop { issue } => Some(issue.as_str()),
+            Demand::Retry { issue } | Demand::Check { issue } | Demand::Stronger { issue } | Demand::Drop { issue } => {
+                Some(issue.as_str())
+            }
             Demand::Answer { issue, .. } => Some(issue.as_str()),
-            Demand::Pause | Demand::Resume { .. } | Demand::Stop | Demand::Call { .. } | Demand::Order { .. } => None,
+            Demand::Pause
+            | Demand::Resume { .. }
+            | Demand::Stop
+            | Demand::Call { .. }
+            | Demand::Auto { .. }
+            | Demand::Order { .. } => None,
         })
         .collect();
     let mut needs = queue.needs(led, &told);
@@ -46,10 +53,7 @@ pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Need
     needs
 }
 
-/// Запись доски: отпечатки приёмочных проверок задачи на момент запуска её первой сессии.
-pub(crate) fn sealed_note(issue: &str) -> String {
-    format!("sealed {issue}")
-}
+pub(crate) use bdvr::accept::sealed_note;
 
 /// Запись доски: отпечатки приёмочных проверок задачи, отложенных до конца эпика. `sealed_note`
 /// стирается с закрытием задачи, а эта живёт, пока эпик не пройдёт целиком.

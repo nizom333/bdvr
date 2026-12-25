@@ -233,6 +233,9 @@ pub(crate) fn pass(board: &Board, demand: &Demand) -> Result<()> {
         Demand::Check { issue } => {
             ensure!(engine.takes_recheck(issue), "{issue} не ждёт ни ответа, ни решения: проверять нечего")
         }
+        Demand::Stronger { issue } => {
+            ensure!(engine.takes_raise(issue), "{issue} не стоит на непройденной проверке: отдавать нечего")
+        }
         _ => {}
     }
     board.demand(demand)?;
@@ -2890,13 +2893,20 @@ pub(crate) fn resume(
     let adopted = adopt(project, &how, &engine.queue().target)?;
     let mut world = Real::new(project, home, board, &how, &engine.queue().target)?;
     let drift = skill_check(&world)?;
+    // Первое слово в ленте: по нему `--detach` видит, что очередь взята. Продолженная очередь
+    // с уже идущей задачей иначе молчала бы, и запуск ждал бы весь DETACH_WAIT.
+    world.say(None, "очередь продолжена");
+    // До `resume`: он вернёт отложенную на проверку, и отдавать сильнее будет уже нечего.
+    for (id, demand) in world.demands()? {
+        if let Demand::Stronger { issue } = demand {
+            driver::stronger(&mut engine, &mut world, &Forest::new(tasks.list()?), &issue);
+            world.settle(id)?;
+        }
+    }
     engine.resume();
     if how.accepts() {
         engine.accept_cuts();
     }
-    // Первое слово в ленте: по нему `--detach` видит, что очередь взята. Продолженная очередь
-    // с уже идущей задачей иначе молчала бы, и запуск ждал бы весь DETACH_WAIT.
-    world.say(None, "очередь продолжена");
     adopted.iter().for_each(|line| world.say(None, line));
     if let Some(line) = &drift {
         world.say(None, line);
@@ -2944,10 +2954,22 @@ fn chosen(board: &Board, issue: &str, text: String) -> Result<String> {
     found.cloned().with_context(said)
 }
 
-pub(crate) fn retry(root: &Path, project: &Path, tasks: &Door, issue: &str, checks: bool) -> Result<()> {
+pub(crate) fn retry(
+    root: &Path,
+    project: &Path,
+    tasks: &Door,
+    issue: &str,
+    checks: bool,
+    stronger: bool,
+) -> Result<()> {
     let board = Board::open(root, project)?;
     let issue = find(tasks, issue)?;
-    pass(&board, &if checks { Demand::Check { issue } } else { Demand::Retry { issue } })?;
+    let demand = match (stronger, checks) {
+        (true, _) => Demand::Stronger { issue },
+        (_, true) => Demand::Check { issue },
+        _ => Demand::Retry { issue },
+    };
+    pass(&board, &demand)?;
 
     Ok(())
 }

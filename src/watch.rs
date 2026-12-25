@@ -20,7 +20,7 @@ use crate::journal::Journal;
 use crate::screen::Shot;
 use crate::store::Store;
 use crate::tasks::Door;
-use crate::{accept, config, digest, found, report, settings, spans, summary, words, work};
+use crate::{accept, config, digest, exits, found, report, settings, spans, summary, words, work};
 
 const BOARD_EVERY: Duration = Duration::from_secs(1);
 const AGENTS_EVERY: Duration = Duration::from_secs(5);
@@ -165,6 +165,13 @@ impl WorldWatch {
                 see(shot).forest = Some(Forest::new(all));
             }
             let checks = accept::counts(&self.checks, &self.at);
+            let parked = self.queue.iter().flat_map(|q| &q.parked);
+            let unmet = parked.filter_map(|p| {
+                let crate::engine::Why::Check { flaw, .. } = &p.why else { return None };
+                let all = accept::list(&self.checks, &self.at, &p.issue).ok()?;
+                Some((p.issue.clone(), exits::unmet(&all, flaw)?.what.clone()))
+            });
+            let unmet = unmet.collect();
             let failed = Store::backup_trouble(&home.join(".config/bdvr"), &project);
             let mut s = see(shot);
             match failed {
@@ -172,6 +179,7 @@ impl WorldWatch {
                 None => s.troubles.remove(BACKUPS),
             };
             s.checks = checks;
+            s.unmet = unmet;
             // Комментарии могли прибавиться: перечитать их со следующим кругом.
             s.comments = None;
             drop(s);

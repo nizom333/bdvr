@@ -146,6 +146,14 @@ pub enum Demand {
         issue: String,
         text: String,
     },
+    /// Отдать не прошедшую проверку задачу модели сильнее.
+    Stronger {
+        issue: String,
+    },
+    /// `queue.stronger` поменяли с карточки задачи: идущая очередь берёт это сразу.
+    Auto {
+        stronger: bool,
+    },
     /// Порядок запуска ждущих задач.
     Order {
         issues: Vec<String>,

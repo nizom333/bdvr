@@ -62,7 +62,7 @@ use bdvr::tidy;
 use bdvr::words;
 use bdvr::words::{Project, Standing};
 use bdvr::work::{self, Work};
-use bdvr::{accept, check, dock};
+use bdvr::{accept, check, dock, exits};
 use bdvr::{group, stop, summary};
 use jiff::civil::Time;
 use jiff::tz::TimeZone;
@@ -388,6 +388,13 @@ pub(crate) fn accept_cmd(op: AcceptOp, home: &Path, project: &Path, tasks: &Door
                 let mark = if c.changed() { words::ACCEPT_CHANGED_MARK } else { "" };
                 println!("{}  {}{mark}\n    {}", c.name, c.what, c.path.display());
             }
+        }
+        AcceptOp::Drop { issue, why } => {
+            let board = Board::open(&home.join(".config/bdvr"), project)?;
+            let issue = find(tasks, &issue)?;
+            let what = exits::drop_criterion(&root, project, &board, tasks, &issue, why.as_deref())?;
+            println!("критерий убран из {issue}: {what}");
+            crate::app::queue::pass(&board, &Demand::Retry { issue })?;
         }
         AcceptOp::Rm { issue, name } => {
             let n = accept::remove(&root, project, &find(tasks, &issue)?, name.as_deref())?;

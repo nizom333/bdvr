@@ -136,6 +136,8 @@ pub struct Shot {
     pub reports: HashMap<String, Report>,
     /// Итог последней очереди с доски.
     pub past: Option<Past>,
+    /// Критерий, по которому не проходит задача, — там, где он один: его можно убрать.
+    pub unmet: BTreeMap<String, String>,
     /// Сколько обычно стоят влитые задачи каждой сложности.
     pub typical: Vec<Typical>,
     /// Сколько занимало прошлое: из этого считается прогноз.
@@ -201,6 +203,14 @@ pub enum Action {
     },
     /// Проверить работу как есть, не будя сессию.
     Check {
+        issue: String,
+    },
+    /// Отдать не прошедшую проверку задачу модели сильнее.
+    Stronger {
+        issue: String,
+    },
+    /// Убрать критерий, по которому задача не проходит.
+    Unmet {
         issue: String,
     },
     Drop {
@@ -894,6 +904,7 @@ impl Ui {
             KeyCode::Char('s') if !self.marked.is_empty() => return self.start_marked(shot, confirm),
             KeyCode::Char('s') => return self.start(shot, row?, confirm),
             KeyCode::Char('b') => return self.defer(shot, &row?, confirm),
+            KeyCode::Char('U') => return self.unmet(shot, task?, confirm),
             KeyCode::Char('y') => return self.copy(&row?),
             KeyCode::Char('O') if shot.opens_inside() => self.expand(),
             KeyCode::Char(c) => {
@@ -910,6 +921,10 @@ impl Ui {
                     },
                     'r' => retry(shot, id),
                     'c' => check(shot, id),
+                    'E' => match stronger(shot, id) {
+                        Some(_) => Ok(Action::Stronger { issue: id.to_owned() }),
+                        None => Err(words::NO_STRONGER.into()),
+                    },
                     'x' => drop_or_return(shot, id),
                     '1'..='4' => {
                         let option = options(shot, id).get(c as usize - '1' as usize)?;
@@ -1161,6 +1176,21 @@ impl Ui {
         None
     }
 
+    /// Убранный критерий назад не вернуть: только вторым нажатием.
+    fn unmet(&mut self, shot: &Shot, id: &str, confirm: Option<String>) -> Option<Action> {
+        let Some(what) = shot.unmet.get(id) else {
+            self.flash = Some(words::NO_CRITERION.into());
+            return None;
+        };
+        let asked = format!("unmet {id}");
+        if confirm.as_ref() == Some(&asked) {
+            return Some(Action::Unmet { issue: id.to_owned() });
+        }
+        self.flash = Some(words::key_again(shot.key("unmet"), &words::unmet_ask(id, what)));
+        self.confirm = Some(asked);
+        None
+    }
+
     fn copy(&mut self, row: &list::Row) -> Option<Action> {
         match named_task(row) {
             Some(id) if plain_id(id) => return Some(Action::Copy { issue: id.to_owned() }),
@@ -1239,6 +1269,26 @@ fn check(shot: &Shot, id: &str) -> Asked {
         Some(Why::Question { .. } | Why::Ended | Why::Cost { .. }) => Ok(Action::Check { issue: id.to_owned() }),
         _ => Err("проверять нечего: задача не ждёт ни ответа, ни решения".into()),
     }
+}
+
+/// На какую модель человек может поднять задачу, что не прошла проверку. `None` — нечего отдавать,
+/// сильнее нет или модель он назвал сам.
+pub(crate) fn stronger(shot: &Shot, id: &str) -> Option<Level> {
+    let parked = shot.parked(id)?;
+    let Why::Check { flaw, .. } = &parked.why else { return None };
+    let is = shot.forest.as_ref()?.get(id)?;
+    let raised = shot.queue.as_ref()?.raised(id);
+    let how = shot.how.as_ref().unwrap_or(&shot.settled);
+    let asked = rate::pinned(is, rate::MODEL_PIN).filter(|_| raised.is_none()).or(how.model.as_deref());
+    let model = how.picks.chosen(asked, Level::of(is).max(raised), ran(shot, id).unwrap_or(""))?;
+    let may = flaw.for_agent() && parked.session.is_some();
+    rate::next(model, raised).filter(|_| may)
+}
+
+/// Сколько токенов обычно уходит на задачу такой сложности.
+pub(crate) fn usual_tokens(shot: &Shot, id: &str) -> Option<u64> {
+    let level = shot.forest.as_ref().and_then(|f| f.get(id)).and_then(Level::of)?;
+    shot.typical.iter().find(|t| t.level == level)?.tokens
 }
 
 fn drop_or_return(shot: &Shot, id: &str) -> Asked {
@@ -1774,6 +1824,12 @@ fn deeds(shot: &Shot, id: &str, task: bool) -> Vec<(String, String)> {
         if check(shot, id).is_ok() {
             own("check", words::DEED_CHECK);
         }
+    }
+    if let Some(level) = stronger(shot, id) {
+        own("stronger", &words::deed_stronger(level.model(), usual_tokens(shot, id)));
+    }
+    if let Some(what) = shot.unmet.get(id) {
+        own("unmet", &words::deed_unmet(what));
     }
     if shot.group(id) == Group::Dropped {
         own("drop", words::DEED_UNDROP);
@@ -3011,6 +3067,11 @@ fn draw_keys(f: &mut Frame, area: Rect, shot: &Shot, from: &mut u16) -> bool {
     let (mut left, mut right) = (lines(&service), lines(&own));
     if !two {
         left.append(&mut right);
+    } else {
+        // Не вместившееся справа занимает пустые строки слева.
+        let rows = usize::from(inside.height);
+        let over = right.len().saturating_sub(rows).min(rows.saturating_sub(left.len()));
+        left.extend(right.split_off(right.len() - over));
     }
     let most = u16::try_from(left.len().max(right.len())).unwrap_or(u16::MAX).saturating_sub(inside.height);
     *from = (*from).min(most);

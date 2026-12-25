@@ -867,6 +867,8 @@ fn risky_code_waits_for_a_person_before_develop() {
     assert!(said.contains("рискованные: shop-6"), "{said}");
     assert!(said.contains("shop-6.txt — рискованная задача shop-6 «Вход»"), "{said}");
     assert!(said.contains("git diff develop...shop-5-integration") && said.contains("bdvr resume"), "{said}");
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    assert_eq!(board.base().unwrap(), Some(Some("develop".into())), "окно узнаёт ветку с доски");
     assert!(!s.git(&["ls-tree", "--name-only", "develop"]).contains("shop-6.txt"));
     let more = s.run(&["resume"]);
     assert!(more.status.success(), "{}", text(&more));

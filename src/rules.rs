@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::forest::Target;
 use crate::how::How;
+use crate::setup;
 use crate::tasks::Kind;
 
 /// Правило сессий очереди проекта `project`. `into` — общая ветка; `None` — ветки нет.
@@ -64,6 +65,22 @@ pub fn into_branch(how: &How, target: &Target) -> Option<String> {
         (_, _, Target::Epic(name) | Target::Group(name)) => Some(integration_branch(name)),
         (_, _, Target::Project) => None,
     }
+}
+
+/// Основная ветка этой цели; `None` — готовое остаётся в общей. Без `queue.land_groups` ветка группы
+/// остаётся человеку, а без общей ветки вливать нечего.
+pub fn base_branch(how: &How, target: &Target) -> Option<String> {
+    whole(how, target).then(|| how.base.clone().unwrap_or_else(|| setup::BASE.to_owned()))
+}
+
+/// Смотрит ли очередь сделанное целиком: ревью, полный прогон и слияние в основную ветку.
+pub fn whole(how: &How, target: &Target) -> bool {
+    let ends = match target {
+        Target::Epic(_) => true,
+        Target::Group(_) => how.land_groups,
+        Target::Project => false,
+    };
+    ends && into_branch(how, target).is_some()
 }
 
 pub(crate) fn quote(path: &Path) -> String {

@@ -347,12 +347,64 @@ fn the_road_names_the_branches_and_where_the_queue_waits_for_a_person() {
         assert_eq!(view.accept, accept);
         (view.road.base, view.road.live, view.road.stops)
     };
-    use StepName::{Base, Live, Merge};
+    use StepName::{Base, Live};
 
     let flow = road("develop", Some("master"), false);
-    assert_eq!(flow, ("develop".into(), Some("master".into()), vec![Merge, Base, Live]));
+    assert_eq!(flow, ("develop".into(), Some("master".into()), vec![Base, Live]));
     assert_eq!(road("develop", Some("master"), true).2, [Live]);
     assert_eq!(road("main", None, true), ("main".into(), None, vec![]));
+}
+
+/// Последние шаги пути, ветка, куда приходит готовое, и остановки. `lands` — что записала очередь.
+fn lands(target: Target, how: How, lands: Option<Option<&str>>) -> (Vec<String>, String, Vec<StepName>) {
+    let view = read(
+        |board| {
+            board.save(&Queue::new(target, t(0))).unwrap();
+            board.put(how::KEY, &how).unwrap();
+            if let Some(base) = lands {
+                board.set_base(base).unwrap();
+            }
+        },
+        Forest::new(serde_json::from_value(json!([
+            {"id": "e", "title": "Оплата", "status": "open", "issue_type": "epic", "created_at": t(0)},
+            {"id": "e.1", "title": "Первая", "status": "open", "created_at": t(0), "parent": "e", "labels": ["group:g"]},
+        ]))
+        .unwrap()),
+    );
+    (said(&view.queue[0].steps[4..]), view.road.base, view.road.stops)
+}
+
+#[test]
+fn the_last_merge_is_shown_exactly_when_the_queue_will_make_it() {
+    let epic = || Target::Epic("e".into());
+    let group = || Target::Group("g".into());
+    let plain = || {
+        let mut how = How::default();
+        how.review.enabled = false;
+        how
+    };
+    let whole = (vec!["Run Ahead".to_owned(), "Base Ahead".into()], "develop".to_owned(), vec![StepName::Base]);
+
+    // Ветка в настройках не названа: очередь вольёт в `develop`.
+    assert_eq!(lands(epic(), plain(), None), whole);
+    // А в проекте её нет: готовое останется в общей.
+    let stays = (vec!["Run Ahead".to_owned()], "e-integration".to_owned(), vec![]);
+    assert_eq!(lands(epic(), plain(), Some(None)), stays);
+    assert_eq!(lands(epic(), plain(), Some(Some("develop"))), whole);
+
+    // Группу очередь в основную не вливает, пока об этом не сказано, даже когда ветка названа.
+    let named = |land_groups: bool| {
+        let mut how = plain();
+        (how.base, how.land_groups) = (Some("develop".into()), land_groups);
+        how
+    };
+    assert_eq!(lands(group(), named(false), None), (vec![], "g-integration".into(), vec![]));
+    assert_eq!(lands(group(), named(true), None), whole);
+
+    // Без общей ветки вливать нечего.
+    let mut alone = named(true);
+    alone.no_branch = true;
+    assert_eq!(lands(epic(), alone, None), (vec![], "develop".into(), vec![]));
 }
 
 /// Эпик, все задачи которого влиты: очередь смотрит его целиком.
@@ -720,10 +772,8 @@ fn a_queue_row_says_what_can_be_done_with_the_task_and_where_it_stops() {
     assert_eq!((row("a").session.as_deref(), row("a").retry, row("a").defer), (Some("sa"), None, false));
     // b спрашивает: вернуть без ответа нельзя.
     assert_eq!((row("b").session.as_deref(), row("b").retry, row("b").asks), (Some("sb"), None, true));
-    assert_eq!(row("b").stops, [StepName::Merge]);
+    assert_eq!(row("b").stops, []);
     assert_eq!((row("c").paused, row("a").paused), (Some(t(90)), None));
-    // Сделанной останавливаться негде.
-    assert_eq!(row("g").stops, []);
     assert!(!row("g").defer);
     // Отложенную очередью по беде вернуть можно.
     shot.queue.as_mut().unwrap().parked.last_mut().unwrap().why = Why::Ended;
@@ -736,18 +786,24 @@ fn a_task_labelled_to_stop_shows_it_in_its_row() {
     let all = json!([
         {"id": "b", "title": "Вторая", "status": "in_progress", "created_at": t(0), "labels": ["stop:merge"]},
         {"id": "c", "title": "Третья", "status": "open", "created_at": t(0)},
+        {"id": "g", "title": "Влитая", "status": "closed", "created_at": t(0), "labels": ["stop:merge"]},
     ]);
     s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
-    // Очередь принимает сама и вливает в общую ветку: перед слиянием задачи никто не ждёт.
-    let mut how = How::default();
-    how.base = Some("develop".into());
-    how.accept_changes = true;
-    how.review.enabled = true;
-    s.how = Some(how);
+    s.queue.as_mut().unwrap().done.push("g".into());
+    // Сама ли очередь принимает рискованное, на слияние задачи не влияет: его читают в конце.
+    for accept in [true, false] {
+        let mut how = How::default();
+        how.base = Some("develop".into());
+        how.accept_changes = accept;
+        how.review.enabled = true;
+        s.how = Some(how);
 
-    let view = View::of(&s, t(30));
-    let stops = |id: &str| view.queue.iter().find(|r| r.id == id).map(|r| r.stops.clone());
+        let view = View::of(&s, t(30));
+        let stops = |id: &str| view.queue.iter().find(|r| r.id == id).map(|r| r.stops.clone());
 
-    assert_eq!(stops("b"), Some(vec![StepName::Merge]));
-    assert_eq!(stops("c"), Some(vec![]));
+        assert_eq!(stops("b"), Some(vec![StepName::Merge]));
+        assert_eq!(stops("c"), Some(vec![]), "{accept}");
+        assert_eq!(stops("g"), Some(vec![]), "сделанной останавливаться негде");
+        assert!(!view.road.stops.contains(&StepName::Merge));
+    }
 }

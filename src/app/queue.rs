@@ -328,6 +328,8 @@ pub(crate) struct Ended {
 pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<Ended> {
     // Очередь могла стоять дни: за это время сменились стенд и зависимости.
     world.board.forget_proofs()?;
+    // Ветки `develop` в проекте может и не быть: окно узнаёт это отсюда, а не гадает по настройкам.
+    world.board.set_base(world.work.as_ref().and_then(|w| w.base.as_deref()))?;
     world.save(engine.queue())?;
     if let Err(e) = world.close_landed(engine.queue()) {
         world.say(None, &format!("влитые, но не закрытые задачи не проверены: {e:#}"));
@@ -1044,7 +1046,7 @@ impl Real {
         let tasks = Door::named(how.store, home, project);
         let into = rules::into_branch(how, target);
         ensure!(into.is_some() || how.no_branch, "для всех задач проекта назовите ветку: --branch ИМЯ или --no-branch");
-        let base = base_branch(how, target);
+        let base = rules::base_branch(how, target);
         let build = how.session.build.clone();
         let mut work = into.clone().map(|into| Work { project: project.to_owned(), into, base, agreed: None, build });
         if let Some(w) = &mut work
@@ -2581,16 +2583,6 @@ impl Real {
     }
 }
 
-/// Основная ветка этой цели; `None` — готовое остаётся в общей. Без `queue.land_groups` ветка группы остаётся человеку.
-fn base_branch(how: &How, target: &Target) -> Option<String> {
-    match (&how.base, target) {
-        (_, Target::Project) => None,
-        (_, Target::Group(_)) if !how.land_groups => None,
-        (Some(named), _) => Some(named.clone()),
-        (None, _) => Some(setup::BASE.to_owned()),
-    }
-}
-
 /// Задачи, которые закрывали после того, как очередь о них записала: среди тех, чей расход ещё
 /// в счёт, и названных в `more`. Сделанных очередью среди них нет, и bd о них не спрашивают.
 fn reclosed<'a>(tasks: &Door, board: &Board, more: impl IntoIterator<Item = &'a String>) -> Result<BTreeSet<String>> {
@@ -2637,7 +2629,7 @@ impl Memory for Past<'_> {
 }
 
 fn adopt(project: &Path, how: &How, target: &Target) -> Result<Vec<String>> {
-    let Some(base) = base_branch(how, target).filter(|_| !how.no_branch) else { return Ok(Vec::new()) };
+    let Some(base) = rules::base_branch(how, target) else { return Ok(Vec::new()) };
     let mut names = vec![base.as_str()];
     names.extend(urgent(Some(&base), &how.flow));
     let work = Work::at(project);

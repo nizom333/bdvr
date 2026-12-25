@@ -416,13 +416,12 @@ impl Rows<'_> {
         let held =
             queue.is_some_and(|q| q.job(id).is_some()) || parked.is_some_and(|p| p.why.returns() || p.why.open());
         let how = self.shot.how.as_ref().unwrap_or(&self.shot.settled);
-        let road = past::road(how, queue);
         let mut stops = Vec::new();
         // Спрашивают перед тем, как взять задачу; взятую уже не спросят.
         if open && how.ask && step.is_none() {
             stops.push(StepName::Code);
         }
-        if open && (road.stops.contains(&StepName::Merge) || self.forest.get(id).is_some_and(rate::stops)) {
+        if open && self.forest.get(id).is_some_and(rate::stops) {
             stops.push(StepName::Merge);
         }
         let asks =
@@ -533,7 +532,7 @@ impl View {
             paused: shot.queue.as_ref().is_some_and(|q| q.pause.is_some()),
             resume: None,
             accept: how.accepts(),
-            road: past::road(how, shot.queue.as_ref()),
+            road: past::road(shot, how),
             card: None,
             reading: shot.forest.is_none(),
             progress,

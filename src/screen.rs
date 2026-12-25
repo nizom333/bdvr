@@ -93,6 +93,8 @@ pub struct Shot {
     pub dropped: BTreeSet<String>,
     /// [`crate::board::Board::chain`].
     pub chain: bool,
+    /// [`crate::board::Board::base`].
+    pub base: Option<Option<String>>,
     /// С чем запущена очередь.
     pub how: Option<How>,
     /// С чем пошла бы очередь, запущенная сейчас без флагов.

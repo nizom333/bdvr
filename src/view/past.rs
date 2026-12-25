@@ -137,11 +137,6 @@ pub(super) fn own(shot: &Shot, id: &str, current: Option<u8>, yours: bool) -> Ve
 /// Шаги после слияния задачи — одни на всю очередь: чего нет в настройках, того нет и в пути.
 pub(super) fn whole(shot: &Shot, q: &Queue) -> Vec<Step> {
     let how = shot.how.as_ref().unwrap_or(&shot.settled);
-    let ends = match q.target {
-        Target::Epic(_) => true,
-        Target::Group(_) => how.land_groups,
-        Target::Project => false,
-    };
     let mut marks: Vec<_> = shot.stages.iter().filter(|s| s.0 >= q.started).copied().collect();
     // Очередь, что никто не ведёт, ничего не смотрит и не гоняет.
     if let Some(seen) = shot.seen.filter(|_| !shot.running && marks.last().is_some_and(|m| m.1.is_some())) {
@@ -164,12 +159,12 @@ pub(super) fn whole(shot: &Shot, q: &Queue) -> Vec<Step> {
         Step::new(name, state).timed(&shot.sleeps, mine)
     };
     let mut out = Vec::new();
-    if ends {
+    if rules::whole(how, &q.target) {
         if how.review.enabled && !how.no_review {
             out.push(step(StepName::Review, Stage::Review));
         }
         out.push(step(StepName::Run, Stage::Run));
-        if how.base.is_some() {
+        if lands(shot, how).is_some() {
             out.push(step(StepName::Base, Stage::Merge));
         }
     }
@@ -184,7 +179,7 @@ pub(super) fn whole(shot: &Shot, q: &Queue) -> Vec<Step> {
 pub struct Road {
     /// Очередь идёт по эпику, а не по группе или проекту.
     pub epic: bool,
-    /// Куда вливается готовое.
+    /// Куда в конце приходит готовое: основная ветка, а когда её нет — общая.
     pub base: String,
     /// Ветка выпусков; без неё выпусков в пути нет.
     pub live: Option<String>,
@@ -194,24 +189,29 @@ pub struct Road {
     pub branch: Option<String>,
 }
 
-pub(super) fn road(how: &How, queue: Option<&Queue>) -> Road {
-    let waits = !how.accepts();
-    let asks = how.flow.land != Land::Auto;
+/// Основная ветка, в которую вольётся очередь: как решила она сама, а пока не записала — по настройкам.
+fn lands(shot: &Shot, how: &How) -> Option<String> {
+    let queue = shot.queue.as_ref()?;
+    shot.base.clone().unwrap_or_else(|| rules::base_branch(how, &queue.target))
+}
+
+pub(super) fn road(shot: &Shot, how: &How) -> Road {
+    let queue = shot.queue.as_ref();
+    let lands = lands(shot, how);
     let mut stops = Vec::new();
-    // Без общей ветки слияние задачи и есть слияние в основную.
-    if waits || (how.base.is_none() && asks) {
-        stops.push(StepName::Merge);
-    }
-    if how.base.is_some() && (waits || asks) {
+    // Остановка перед слиянием одной задачи — в её строке. Рискованное читают один раз, в конце: так же
+    // решает `Ending::unread`.
+    if lands.is_some() && (how.flow.land != Land::Auto || !how.passes_risky()) {
         stops.push(StepName::Base);
     }
     // Выпуск начинает только человек.
     if how.flow.release.is_some() {
         stops.push(StepName::Live);
     }
-    let base = how.base.clone().unwrap_or_else(|| how.flow.main().to_owned());
     let epic = queue.is_some_and(|q| matches!(q.target, Target::Epic(_)));
     let branch = queue.and_then(|q| rules::into_branch(how, &q.target)).map(|b| super::line(&b));
+    let main = || how.base.clone().unwrap_or_else(|| how.flow.main().to_owned());
+    let base = lands.or_else(|| branch.clone()).unwrap_or_else(main);
     Road { epic, branch, base, live: how.flow.release.clone(), stops }
 }
 

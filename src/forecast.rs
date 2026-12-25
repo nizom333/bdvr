@@ -14,6 +14,7 @@ use crate::forest::{Forest, Hold, Target, changing};
 use crate::how::How;
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::rate::{self, Level};
+use crate::rules;
 use crate::spans::Stage;
 use crate::view::{Clock, State, Step, StepName, Who};
 
@@ -97,8 +98,7 @@ pub fn lasts(usual: &Usual, forest: &Forest, target: &Target, how: &How, dropped
         .map(|took| took.code + took.program)
         .sum();
     let review = if how.review.enabled && !how.no_review { usual.review.unwrap_or(REVIEW) } else { 0 };
-    let ends = matches!(target, Target::Epic(_)) || how.land_groups;
-    let ending = if ends { review + usual.run.unwrap_or(RUN) } else { 0 };
+    let ending = if rules::whole(how, target) { review + usual.run.unwrap_or(RUN) } else { 0 };
     tasks / i64::from(how.parallel.max(1)) + ending
 }
 
@@ -505,7 +505,7 @@ impl<'a> Plan<'a> {
                     Some(Stop::Land)
                 } else {
                     // Так же решает `Ending::unread`.
-                    (risky && !how.passes_risky() && !how.no_branch).then_some(Stop::Read)
+                    (risky && !how.passes_risky()).then_some(Stop::Read)
                 };
                 if let Some(stop) = stop.filter(|_| state == State::Ahead) {
                     at = self.person(what, stop, at, ANSWER);

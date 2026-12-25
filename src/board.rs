@@ -43,6 +43,8 @@ const QUEUE: &str = "queue";
 const CHAIN: &str = "chain";
 /// Что человек убрал из очередей, которых уже нет; см. [`Board::dropped`].
 const DROPPED: &str = "dropped";
+/// Куда вольётся готовое этой очереди; см. [`Board::base`].
+const BASE: &str = "base";
 const DELAYS: &str = "delays";
 const STOOD: &str = "stood";
 const SEEN: &str = "seen";
@@ -744,8 +746,8 @@ impl Board {
             self.put(RAISED, &queue.raised)?;
             self.put(DROPPED, &self.dropped()?)?;
         }
-        let gone = [QUEUE, DELAYS, STOOD, SEEN, spans::PAUSES];
-        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4, ?5)", gone)?;
+        let gone = [QUEUE, BASE, DELAYS, STOOD, SEEN, spans::PAUSES];
+        self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6)", gone)?;
         // Одним запросом: просьба, пришедшая между чтением и удалением, пропала бы молча.
         let mut gone = self.db.prepare("DELETE FROM demand RETURNING body")?;
         let gone = gone.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
@@ -919,6 +921,16 @@ impl Board {
 
     pub fn set_chain(&self, on: bool) -> Result<()> {
         self.put(CHAIN, &on)
+    }
+
+    /// Основная ветка идущей очереди. `None` — очередь этого ещё не записала, `Some(None)` — готовое
+    /// остаётся в общей ветке.
+    pub fn base(&self) -> Result<Option<Option<String>>> {
+        self.note(BASE)
+    }
+
+    pub fn set_base(&self, base: Option<&str>) -> Result<()> {
+        self.put(BASE, &base)
     }
 
     pub fn demand(&self, what: &Demand) -> Result<()> {

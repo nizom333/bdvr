@@ -28,6 +28,51 @@ export interface View {
   five_hours: Limit | null
   week: Limit | null
   troubles: string[]
+  /** Прошлое мест очереди: отрезки внутри места не пересекаются. */
+  places: Segment[][]
+  asked: Asked[]
+  /** Открытые эпики и группы, что не у этой очереди. */
+  next: Next[]
+}
+
+/** Сколько прошло: `secs` секунд и, если время ещё идёт, всё после `since`. */
+export interface Clock {
+  secs: number
+  since: string | null
+}
+
+export function minutes(clock: Clock, now: number): number {
+  const running = clock.since === null ? 0 : Math.max(0, now - Date.parse(clock.since)) / 1000
+  return Math.floor((clock.secs + running) / 60)
+}
+
+export interface Step {
+  name: 'code' | 'check' | 'accept' | 'merge' | 'review' | 'run' | 'base' | 'release' | 'live'
+  state: 'done' | 'now' | 'you' | 'ahead'
+  from: string | null
+  to: string | null
+  time: Clock
+}
+
+export interface Segment {
+  kind: 'agent' | 'program' | 'limit' | 'sleep'
+  task: string | null
+  from: string
+  /** `null` — ещё идёт. */
+  to: string | null
+}
+
+export interface Asked {
+  task: string
+  from: string
+  to: string | null
+}
+
+export interface Next {
+  epic: boolean
+  id: string
+  title: string
+  left: number
 }
 
 export interface Now {
@@ -36,7 +81,7 @@ export interface Now {
   mark: 'works' | 'yours'
   words: string
   program: boolean
-  minutes: number
+  time: Clock
 }
 
 export type Mark = 'yours' | 'works' | 'ready' | 'waits' | 'own' | 'later' | 'done'
@@ -59,6 +104,8 @@ export interface Row {
   program: boolean
   /** Код, проверка, приёмка, слияние — 0–3, сделана — 4. */
   step: number | null
+  /** Весь путь задачи очереди; у остальных пуст. */
+  steps: Step[]
 }
 
 export interface Card {
@@ -70,7 +117,7 @@ export interface Card {
   complexity: 'simple' | 'medium' | 'hard' | null
   words: string
   step: number | null
-  minutes_here: number | null
+  time_here: Clock | null
   /** Чего задача ждёт от человека. */
   ask: Ask | null
   /** Ответ на доске, очередь его ещё не прочла. */
@@ -78,7 +125,7 @@ export interface Card {
   session: string | null
   model: string | null
   tokens: string | null
-  minutes: number | null
+  time: Clock | null
   events: { at: string; text: string }[]
 }
 

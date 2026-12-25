@@ -262,13 +262,17 @@ fn read_board(
             reports.insert(id.clone(), report);
         }
     }
+    let stages = match &queue {
+        Some(q) => board.note(&spans::stages(q.target.name()))?.unwrap_or_default(),
+        None => Vec::new(),
+    };
     let seen = claude.journals(queue.as_ref(), journals);
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);
     s.raised = raised;
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
-    (s.reports, s.settled, s.marks) = (reports, settled, marks);
+    (s.reports, s.settled, s.marks, s.stages) = (reports, settled, marks, stages);
     (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);
     (s.files, s.skipped) = (files, skipped);
     (s.found, s.notes, s.draft) = (notes.len(), notes, draft);

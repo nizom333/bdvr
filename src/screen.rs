@@ -9,6 +9,7 @@ mod attached;
 mod found;
 mod kanban;
 mod road;
+pub(crate) use road::{Kind, lanes};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -118,6 +119,8 @@ pub struct Shot {
     pub pauses: Vec<Sleep>,
     /// Отметки задач очереди: что с задачей было и с какого времени.
     pub marks: HashMap<String, Vec<spans::Mark>>,
+    /// Этапы конца идущего эпика или группы, см. [`spans::stages`].
+    pub stages: Vec<(Timestamp, Option<spans::Stage>)>,
     /// Что не прочиталось: откуда и почему.
     pub troubles: BTreeMap<&'static str, String>,
     /// Сколько приёмочных проверок у задачи.

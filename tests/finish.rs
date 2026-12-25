@@ -24,6 +24,7 @@ use bdvr::release::{self, Released};
 use bdvr::remote;
 use bdvr::revert::{Revert, Span, Undo};
 use bdvr::review::{Blind, Finding, Found, Kind, Look, Place, Rules, Seen};
+use bdvr::spans::Stage;
 use bdvr::words;
 use bdvr::work::{Work, is_risky};
 use tempfile::TempDir;
@@ -93,6 +94,9 @@ impl Outside for Project {
     }
     fn accepting(&self) {
         self.said.borrow_mut().push("accepting".into());
+    }
+    fn stage(&self, stage: Option<Stage>) {
+        self.said.borrow_mut().push(format!("stage {stage:?}"));
     }
     fn say(&self, text: &str) {
         self.said.borrow_mut().push(text.to_owned());
@@ -2270,6 +2274,19 @@ impl Project {
     fn told(&self, line: &str) -> bool {
         self.said.borrow().iter().any(|s| s == line)
     }
+}
+
+#[test]
+fn the_ending_says_which_stage_of_the_whole_work_goes_on() {
+    let p = Project::counted("true", "true && true");
+    p.task(&[("a.txt", "2\n")]);
+    assert_eq!(p.finish(), Ok(()));
+
+    assert_eq!(p.landing(&["t-1"]).run(&p).unwrap(), Whole::Passed);
+
+    let said = p.said.borrow();
+    let stages: Vec<&str> = said.iter().filter_map(|s| s.strip_prefix("stage ")).collect();
+    assert_eq!(stages, ["Some(Review)", "Some(Run)", "Some(Merge)", "None"]);
 }
 
 #[test]

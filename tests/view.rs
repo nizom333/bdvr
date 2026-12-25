@@ -2,12 +2,15 @@
 
 use bdvr::board::{Board, Delay, Demand, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
-use bdvr::engine::{Job, Parked, Queue, Why, Words};
+use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
+use bdvr::flow::Flow;
 use bdvr::forest::{Forest, Target};
+use bdvr::how::{self, How};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
-use bdvr::spans::{Mark, Phase};
-use bdvr::view::View;
+use bdvr::spans;
+use bdvr::spans::{Mark, Phase, Stage};
+use bdvr::view::{Clock, Step, View, Who};
 use bdvr::watch::{self, BoardWatch};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -18,10 +21,6 @@ fn t(mins: i64) -> Timestamp {
 
 fn run(issue: &str, started: Timestamp) -> Run {
     Run { session: format!("s{issue}"), issue: issue.into(), started, ended: None, total: Total::default() }
-}
-
-fn after(mins: i64, secs: i64) -> Timestamp {
-    t(mins) + SignedDuration::from_secs(secs)
 }
 
 fn forest(titles: &[(&str, &str, &str)]) -> Forest {
@@ -81,9 +80,9 @@ fn a_view_is_json_with_the_queue_its_tasks_limits_and_last_events() {
     assert_eq!(said["running"], true);
     let now: Vec<_> = said["now"].as_array().unwrap().iter().map(|n| (n["id"].clone(), n["mark"].clone())).collect();
     assert_eq!(now, [(json!("a"), json!("works")), (json!("b"), json!("yours"))]);
-    // b ждёт с 16-й минуты, a проверяют с 10-й; пять минут из них компьютер спал.
-    assert_eq!(said["now"][0]["minutes"], 15);
-    assert_eq!(said["now"][1]["minutes"], 9);
+    // b ждёт с 16-й минуты, a проверяют с 10-й; пять минут из них компьютер спал, их страница не считает.
+    assert_eq!(said["now"][0]["time"], json!({"secs": 600, "since": t(25)}));
+    assert_eq!(said["now"][1]["time"], json!({"secs": 4 * 60, "since": t(25)}));
     assert_eq!(said["now"][0]["title"], "Первая");
     assert_eq!(said["five_hours"], json!({"used": 42, "resets": t(200)}));
     assert_eq!(said["week"], json!({"used": 30, "resets": t(6000)}));
@@ -210,23 +209,9 @@ fn unread_tasks_are_said_in_words_and_the_rest_stays() {
     assert_eq!((view.events.len(), view.week.map(|w| w.used)), (20, Some(30)));
 }
 
-#[test]
-fn a_view_changes_with_time_once_a_minute_at_most() {
-    let mut shot = shot();
-    shot.marks.insert("a".into(), vec![Mark { at: after(10, 30), phase: Phase::Checks }]);
-
-    assert_eq!(View::of(&shot, after(30, 1)), View::of(&shot, after(30, 59)));
-    assert_ne!(View::of(&shot, after(30, 59)), View::of(&shot, after(31, 0)));
-}
-
-#[test]
-fn the_card_changes_with_time_once_a_minute_at_most() {
-    let mut shot = shot();
-    shot.runs = vec![run("a", after(0, 30))];
-    let card = |now| View::of(&shot, now).about(&shot, "a", &[], now);
-
-    assert_eq!(card(after(7, 1)), card(after(7, 59)));
-    assert_ne!(card(after(7, 59)), card(after(8, 0)));
+/// Сколько минут насчитает страница в `now`.
+fn minutes(clock: &Clock, now: Timestamp) -> i64 {
+    (clock.secs + clock.since.map_or(0, |at| now.duration_since(at).as_secs())) / 60
 }
 
 #[test]
@@ -234,17 +219,220 @@ fn an_unled_queue_stops_the_work_but_not_the_wait_for_a_person() {
     let mut left = Shot { running: false, seen: Some(t(19)), ..shot() };
     left.runs = vec![run("a", t(1)), run("b", t(1))];
     left.marks.insert("b".into(), vec![Mark { at: t(16), phase: Phase::Human }]);
-    let minutes = |shot: &Shot, now| View::of(shot, now).now.iter().map(|n| n.minutes).collect::<Vec<_>>();
-    let card = |id, now| View::of(&left, now).about(&left, id, &[], now).card.unwrap();
+    let said = |shot: &Shot, now| View::of(shot, t(30)).now.iter().map(|n| minutes(&n.time, now)).collect::<Vec<_>>();
+    let card = |id| View::of(&left, t(30)).about(&left, id, &[]).card.unwrap();
 
     // a проверяли до 19-й минуты, когда очередь видели в последний раз; b всё ещё ждёт ответа.
-    assert_eq!(minutes(&left, t(30)), [9, 9]);
-    assert_eq!(minutes(&left, t(300)), [9, 279]);
-    assert_eq!((card("b", t(300)).minutes_here, card("b", t(300)).minutes), (Some(279), Some(294)));
-    assert_eq!((card("a", t(300)).minutes_here, card("a", t(300)).minutes), (Some(9), card("a", t(30)).minutes));
+    assert_eq!(said(&left, t(30)), [9, 9]);
+    assert_eq!(said(&left, t(300)), [9, 279]);
+    let (b, a) = (card("b"), card("a"));
+    let at = |clock: Option<Clock>| minutes(&clock.unwrap(), t(300));
+    assert_eq!((at(b.time_here), at(b.time)), (279, 294));
+    assert_eq!((at(a.time_here), at(a.time)), (9, 18));
     // Доска без отметок: кого ждут, видно по причине, по которой задача отложена.
     left.marks.remove("b");
-    assert_eq!(minutes(&left, t(300)), [9, 279]);
+    assert_eq!(said(&left, t(300)), [9, 279]);
+}
+
+fn epic(tasks: &[(&str, &str)]) -> Forest {
+    let mut all =
+        vec![json!({"id": "e", "title": "Оплата", "status": "open", "issue_type": "epic", "created_at": t(0)})];
+    all.extend(tasks.iter().map(|(id, status)| {
+        json!({"id": id, "title": id, "status": status, "created_at": t(0), "parent": "e", "closed_at": t(9)})
+    }));
+    Forest::new(serde_json::from_value(json!(all)).unwrap())
+}
+
+fn said(steps: &[Step]) -> Vec<String> {
+    steps.iter().map(|s| format!("{:?} {:?}", s.name, s.state)).collect()
+}
+
+/// Снимок из записей настоящей доски: задачи подставлены, а Claude не нужен.
+fn read(write: impl FnOnce(&Board), forest: Forest) -> View {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, project, root) = (dir.path().join("home"), dir.path().join("shop"), dir.path().join("boards"));
+    std::fs::create_dir_all(&project).unwrap();
+    let board = Board::open(&root, &project).unwrap();
+    write(&board);
+    let shot = watch::shot(&project);
+    BoardWatch::new(&home, &project, &root).unwrap().step(&shot);
+    let mut shot = watch::see(&shot);
+    shot.forest = Some(forest);
+    shot.running = true;
+    View::of(&shot, t(60))
+}
+
+fn how(base: &str, release: Option<&str>) -> How {
+    let flow = Flow { release: release.map(Into::into), ..Flow::default() };
+    let mut how = How::default();
+    (how.base, how.flow, how.review.enabled) = (Some(base.into()), flow, true);
+    how
+}
+
+#[test]
+fn every_task_of_the_queue_has_its_steps_with_states_and_times_from_the_board() {
+    let view = read(
+        |board| {
+            let mut q = Queue::new(Target::Epic("e".into()), t(0));
+            q.done.push("e.1".into());
+            let why = Why::Question { text: "Сразу?".into() };
+            q.parked.push(Parked { issue: "e.2".into(), session: None, since: t(20), why, words: Words::GoOn });
+            board.save(&q).unwrap();
+            board.put(how::KEY, &how("develop", Some("master"))).unwrap();
+            let marks =
+                |all: &[(i64, Phase)]| all.iter().map(|&(m, phase)| Mark { at: t(m), phase }).collect::<Vec<_>>();
+            let first =
+                [(0, Phase::Works), (4, Phase::Checks), (6, Phase::Accept), (7, Phase::Merge), (9, Phase::Closed)];
+            board.put(&spans::note("e.1"), &marks(&first)).unwrap();
+            board.put(&spans::note("e.2"), &marks(&[(10, Phase::Works), (20, Phase::Human)])).unwrap();
+        },
+        epic(&[("e.1", "closed"), ("e.2", "in_progress"), ("e.3", "open")]),
+    );
+
+    let of = |id: &str| &view.queue.iter().find(|r| r.id == id).unwrap().steps;
+    let ahead = ["Review Ahead", "Run Ahead", "Base Ahead", "Release Ahead", "Live Ahead"];
+    let path = |four: [&str; 4]| four.iter().chain(&ahead).map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(said(of("e.1")), path(["Code Done", "Check Done", "Accept Done", "Merge Done"]));
+    assert_eq!(said(of("e.2")), path(["Code You", "Check Ahead", "Accept Ahead", "Merge Ahead"]));
+    assert_eq!(said(of("e.3")), path(["Code Ahead", "Check Ahead", "Accept Ahead", "Merge Ahead"]));
+    let check = &of("e.1")[1];
+    assert_eq!((check.from, check.to, check.time), (Some(t(4)), Some(t(6)), Clock { secs: 120, since: None }));
+    // Код второй задачи всё ещё идёт: ждёт ответа.
+    let code = &of("e.2")[0];
+    assert_eq!((code.from, code.to, code.time), (Some(t(10)), None, Clock { secs: 600, since: Some(t(20)) }));
+    assert_eq!(of("e.3")[0].from, None);
+}
+
+/// Эпик, все задачи которого влиты: очередь смотрит его целиком.
+fn ending(stages: &[(i64, Option<Stage>)], pause: Option<Pause>) -> Vec<String> {
+    let view = read(
+        |board| {
+            let mut q = Queue::new(Target::Epic("e".into()), t(0));
+            q.done.push("e.1".into());
+            q.pause = pause;
+            board.save(&q).unwrap();
+            board.put(how::KEY, &how("develop", None)).unwrap();
+            let marks: Vec<_> = stages.iter().map(|&(m, s)| (t(m), s)).collect();
+            board.put(&spans::stages("e"), &marks).unwrap();
+        },
+        epic(&[("e.1", "closed")]),
+    );
+    said(&view.queue[0].steps[4..])
+}
+
+#[test]
+fn the_steps_of_the_whole_epic_follow_what_the_queue_marked() {
+    assert_eq!(ending(&[], None), ["Review Ahead", "Run Ahead", "Base Ahead"]);
+    assert_eq!(ending(&[(10, Some(Stage::Review))], None), ["Review Now", "Run Ahead", "Base Ahead"]);
+    let running = [(10, Some(Stage::Review)), (15, Some(Stage::Run))];
+    assert_eq!(ending(&running, None), ["Review Done", "Run Now", "Base Ahead"]);
+    let asked = [(10, Some(Stage::Review)), (15, Some(Stage::Run)), (20, Some(Stage::Merge)), (21, None)];
+    let stuck = Some(Pause::Whole { error: "прочтите".into() });
+    assert_eq!(ending(&asked, stuck), ["Review Done", "Run Done", "Base You"]);
+}
+
+#[test]
+fn the_past_of_each_place_has_work_checks_limits_and_sleep_that_never_overlap() {
+    let mut shot = shot();
+    let q = shot.queue.as_mut().unwrap();
+    q.done.push("g".into());
+    let mut two = How::default();
+    two.parallel = 2;
+    shot.how = Some(two);
+    let marks = |all: &[(i64, Phase)]| all.iter().map(|&(m, phase)| Mark { at: t(m), phase }).collect::<Vec<_>>();
+    shot.marks = [
+        ("a".into(), marks(&[(0, Phase::Works), (10, Phase::Checks)])),
+        ("b".into(), marks(&[(2, Phase::Works), (12, Phase::Human)])),
+        ("g".into(), marks(&[(12, Phase::Works), (14, Phase::Limit), (30, Phase::Works), (32, Phase::Closed)])),
+    ]
+    .into();
+    shot.forest = Some(forest(&[("a", "in_progress", "a"), ("b", "in_progress", "b"), ("g", "open", "g")]));
+
+    let view = View::of(&shot, t(40));
+
+    let said: Vec<Vec<_>> = view
+        .places
+        .iter()
+        .map(|place| place.iter().map(|s| (s.kind, s.task.as_deref().unwrap_or(""), s.from, s.to)).collect())
+        .collect();
+    let (sleep, limit) = ((Who::Sleep, "", t(20), Some(t(25))), |from, to| (Who::Limit, "", t(from), Some(t(to))));
+    assert_eq!(
+        said,
+        [
+            vec![
+                (Who::Agent, "a", t(0), Some(t(10))),
+                (Who::Program, "a", t(10), Some(t(20))),
+                sleep,
+                (Who::Program, "a", t(25), None),
+            ],
+            vec![
+                (Who::Agent, "b", t(2), Some(t(12))),
+                (Who::Agent, "g", t(12), Some(t(14))),
+                limit(14, 20),
+                sleep,
+                limit(25, 30),
+                (Who::Agent, "g", t(30), Some(t(32))),
+            ],
+        ]
+    );
+    let asked: Vec<_> = view.asked.iter().map(|a| (a.task.as_str(), a.from, a.to)).collect();
+    assert_eq!(asked, [("b", t(12), None)]);
+}
+
+#[test]
+fn the_next_epics_and_groups_are_those_the_queue_does_not_take() {
+    let all = json!([
+        {"id": "e", "title": "Оплата", "status": "open", "issue_type": "epic", "created_at": t(0)},
+        {"id": "e.1", "title": "Банк", "status": "open", "created_at": t(0), "parent": "e"},
+        {"id": "f", "title": "Поиск", "status": "open", "issue_type": "epic", "created_at": t(0), "priority": 1},
+        {"id": "f.1", "title": "Индекс", "status": "open", "created_at": t(0), "parent": "f"},
+        {"id": "f.2", "title": "Старое", "status": "closed", "created_at": t(0), "parent": "f"},
+        {"id": "z", "title": "Пустой", "status": "open", "issue_type": "epic", "created_at": t(0)},
+        {"id": "t", "title": "Мелочь", "status": "open", "created_at": t(0), "labels": ["group:tidy"]},
+    ]);
+    let mut shot = shot();
+    shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    shot.queue = Some(Queue::new(Target::Epic("e".into()), t(0)));
+    let next = |shot: &Shot| {
+        let view = View::of(shot, t(30));
+        view.next.into_iter().map(|n| (n.epic, n.id, n.title, n.left)).collect::<Vec<_>>()
+    };
+
+    assert_eq!(next(&shot), [(true, "f".into(), "Поиск".into(), 1), (false, "tidy".into(), "tidy".into(), 1)]);
+    // Очередь по всему проекту берёт всё сама.
+    shot.queue = Some(Queue::new(Target::Project, t(0)));
+    assert!(next(&shot).is_empty());
+}
+
+#[test]
+fn a_view_of_120_tasks_is_quick_and_does_not_change_with_time_alone() {
+    let ids: Vec<String> = (0..120).map(|i| format!("e.{i}")).collect();
+    let status = |i: usize| if i < 60 { "closed" } else { "open" };
+    let mut shot = shot();
+    shot.how = Some(how("develop", Some("master")));
+    shot.forest = Some(epic(&ids.iter().enumerate().map(|(i, id)| (id.as_str(), status(i))).collect::<Vec<_>>()));
+    let mut q = Queue::new(Target::Epic("e".into()), t(0));
+    q.done = ids[..60].to_vec();
+    q.jobs.push(Job { issue: ids[60].clone(), session: None, since: t(1), stopped: false, words: Words::GoOn });
+    let marks = [Phase::Works, Phase::Checks, Phase::Accept, Phase::Merge, Phase::Closed];
+    let marks: Vec<_> = marks.iter().zip(0..).map(|(&phase, m)| Mark { at: t(m), phase }).collect();
+    shot.marks = ids[..60].iter().map(|id| (id.clone(), marks.clone())).collect();
+    shot.marks.insert(ids[60].clone(), vec![Mark { at: t(1), phase: Phase::Works }]);
+    shot.queue = Some(q);
+    shot.runs = vec![run(&ids[60], t(1))];
+
+    let card = |now| View::of(&shot, now).about(&shot, &ids[60], &[]);
+    let quickest = (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            card(t(30));
+            start.elapsed()
+        })
+        .min()
+        .unwrap();
+
+    assert!(quickest.as_millis() < 50, "{quickest:?}");
+    assert_eq!(card(t(30)), card(t(150)));
 }
 
 #[test]
@@ -327,10 +515,10 @@ fn the_card_of_a_waiting_task_has_its_question_and_only_its_events() {
         at: t(26), issue: Some("b".into()), text: "спрашивает: Синий или зелёный?".into()
     });
 
-    let card = View::of(&asked, t(30)).about(&asked, "b", &[], t(30)).card.unwrap();
+    let card = View::of(&asked, t(30)).about(&asked, "b", &[]).card.unwrap();
 
     assert_eq!((card.number.as_str(), card.title.as_str(), card.step), ("b", "Вторая", Some(0)));
-    assert_eq!(card.minutes_here, Some(9));
+    assert_eq!(card.time_here, Some(Clock { secs: 4 * 60, since: Some(t(25)) }));
     let ask = card.ask.unwrap();
     // По нему страница отличает тот же вопрос, заданный заново.
     assert_eq!(ask.since, Some(t(16)));
@@ -343,12 +531,12 @@ fn the_card_says_an_answer_waits_on_the_board_and_a_working_task_asks_nothing() 
     let answer = [Demand::Answer { issue: "b".into(), text: "синий".into() }];
     let view = View::of(&shot(), t(30));
 
-    assert!(view.clone().about(&shot(), "b", &answer, t(30)).card.unwrap().sent);
-    let working = view.clone().about(&shot(), "a", &answer, t(30)).card.unwrap();
+    assert!(view.clone().about(&shot(), "b", &answer).card.unwrap().sent);
+    let working = view.clone().about(&shot(), "a", &answer).card.unwrap();
     assert_eq!((working.ask, working.sent, working.session.as_deref()), (None, false, Some("sa")));
     assert_eq!(working.events.len(), 8);
     assert_eq!(working.events[0].text, "событие 24");
-    assert_eq!(view.about(&shot(), "нет такой", &[], t(30)).card, None);
+    assert_eq!(view.about(&shot(), "нет такой", &[]).card, None);
 }
 
 #[test]

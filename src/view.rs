@@ -1,10 +1,12 @@
 //! Снимок очереди для окна: готовые к показу строки. Отметки, слова и порядок — те же, что у
 //! `bdvr list`; своих расчётов о задачах здесь нет.
 
+mod past;
+
 use std::collections::HashMap;
 use std::path::Path;
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::board::{self, Demand};
@@ -16,9 +18,10 @@ use crate::model::Issue;
 use crate::pace::Span;
 use crate::rate::Level;
 use crate::screen::{self, Shot, headline};
-use crate::spans::{self, Phase};
+use crate::spans::Phase;
 use crate::watch::plain;
 use crate::words;
+pub use past::{Asked, Clock, Next, Segment, State, Step, StepName, Who};
 
 /// Сколько последних событий в снимке.
 const EVENTS: usize = 20;
@@ -51,6 +54,12 @@ pub struct View {
     pub week: Option<Limit>,
     /// Последние события, старые сверху.
     pub events: Vec<Event>,
+    /// Прошлое мест очереди: по списку отрезков на место.
+    pub places: Vec<Vec<Segment>>,
+    /// Где и когда был нужен человек.
+    pub asked: Vec<Asked>,
+    /// Эпики и группы после идущей очереди.
+    pub next: Vec<Next>,
     /// Что не прочиталось и почему.
     pub troubles: Vec<String>,
 }
@@ -71,8 +80,8 @@ pub struct Now {
     pub words: String,
     /// Задачу ведёт уже не агент: идут проверки или слияние.
     pub program: bool,
-    /// Сколько задача в нынешнем шаге; сон компьютера не в счёт.
-    pub minutes: i64,
+    /// Сколько задача в нынешнем шаге.
+    pub time: Clock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -102,6 +111,8 @@ pub struct Row {
     /// Шаг очереди: код, проверка, приёмка, слияние — 0–3, сделана — 4. `None` — очередь её не брала
     /// или строка не из очереди.
     pub step: Option<u8>,
+    /// Весь путь задачи очереди по порядку; у строк вне очереди пусто.
+    pub steps: Vec<Step>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -132,7 +143,7 @@ pub struct Card {
     /// Как [`Row::step`].
     pub step: Option<u8>,
     /// Сколько задача в нынешнем шаге, если идёт или ждёт человека.
-    pub minutes_here: Option<i64>,
+    pub time_here: Option<Clock>,
     /// Чего задача ждёт от человека.
     pub ask: Option<Ask>,
     /// Ответ лежит на доске, очередь его ещё не прочла.
@@ -143,8 +154,8 @@ pub struct Card {
     pub model: Option<String>,
     /// Токены по журналу сессии или по итогам на доске.
     pub tokens: Option<String>,
-    /// Сколько задача идёт с первой сессии; сон компьютера не в счёт.
-    pub minutes: Option<i64>,
+    /// Сколько задача идёт с первой сессии.
+    pub time: Option<Clock>,
     /// Последние события задачи, новые сверху.
     pub events: Vec<Event>,
 }
@@ -188,8 +199,8 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
     }
 }
 
-/// Токены и минуты всех сессий задачи, что очередь вела.
-fn cost(shot: &Shot, id: &str, now: Timestamp) -> (Option<String>, Option<i64>) {
+/// Токены и время всех сессий задачи, что очередь вела.
+fn cost(shot: &Shot, id: &str) -> (Option<String>, Option<Clock>) {
     let runs: Vec<_> = shot.runs.iter().filter(|r| r.issue == id && !r.side()).collect();
     let mut spend = Spend::default();
     for r in &runs {
@@ -197,17 +208,30 @@ fn cost(shot: &Shot, id: &str, now: Timestamp) -> (Option<String>, Option<i64>) 
     }
     // Деньги показывает `bdvr spend`: здесь, как в терминале у идущей задачи, только токены.
     let tokens = (spend.tokens() > 0).then(|| words::volume(&Spend { paid: Paid::default(), ..spend }));
-    let minutes = runs.iter().map(|r| r.started).min().map(|from| {
+    let time = runs.iter().map(|r| r.started).min().map(|from| {
+        let marks = shot.marks(id);
         let going = shot.queue.as_ref().is_some_and(|q| q.job(id).is_some() || q.parked(id).is_some());
         let ended = runs.iter().filter_map(|r| r.ended).max().filter(|_| !going);
-        let to = ended.unwrap_or(now).max(from);
-        let closed = spans::split(&shot.marks(id), &shot.sleeps, from, to).closed;
-        (to.duration_since(from) - spans::asleep(&shot.sleeps, from, to) - closed).max(SignedDuration::ZERO).as_mins()
+        // У очереди, что никто не ведёт, последняя отметка — о том, что дальше время не идёт.
+        let left = marks.last().filter(|m| m.phase == Phase::Closed).map(|m| m.at).filter(|_| going);
+        let to = ended.or(left).map(|to| to.max(from));
+        // Пока задача была закрыта, время не шло.
+        let mut at = from;
+        let mut clock = Clock::default();
+        for (mark, next) in marks.iter().zip(marks.iter().skip(1).map(Some).chain([None])) {
+            if mark.phase != Phase::Closed || to.is_some_and(|to| mark.at >= to) {
+                continue;
+            }
+            clock.secs += Clock::of(&shot.sleeps, at, Some(mark.at.max(at))).secs;
+            at = next.map_or_else(|| to.unwrap_or(mark.at), |n| n.at).max(at);
+        }
+        let rest = Clock::of(&shot.sleeps, at, to.map(|to| to.max(at)));
+        Clock { secs: clock.secs + rest.secs, since: rest.since }
     });
-    (tokens, minutes)
+    (tokens, time)
 }
 
-/// Начало минуты. Всё, что зависит от времени, считается от него: снимок меняется не чаще раза в неё.
+/// Начало минуты. Слова задач зависят от времени и считаются от него: они меняются не чаще раза в неё.
 fn minute(now: Timestamp) -> Timestamp {
     Timestamp::from_second(now.as_second().div_euclid(60) * 60).unwrap_or(now)
 }
@@ -256,6 +280,7 @@ impl Rows<'_> {
             depth: 0,
             program: mark == Mark::Works && self.shot.checking(&is.id),
             step: None,
+            steps: Vec::new(),
         }
     }
 
@@ -282,11 +307,19 @@ impl Rows<'_> {
         Mark::ALL.map(section).into_iter().filter(|s| !s.rows.is_empty()).collect()
     }
 
+    /// Строка очереди с её шагом и путём.
+    fn walked(&self, row: Row, step: Option<u8>, whole: &[Step]) -> Row {
+        let mut steps = past::own(self.shot, &row.id, step, row.mark == Mark::Yours);
+        steps.extend_from_slice(whole);
+        Row { step, steps, ..row }
+    }
+
     /// Задачи набора очереди без убранных. У очереди по всему проекту закрытое до неё — не её.
     fn queue(&self, lines: &[Line]) -> Vec<Row> {
         let (Some(queue), Some(set)) = (&self.shot.queue, self.shot.set()) else { return Vec::new() };
         let lines: HashMap<&str, &Line> = lines.iter().map(|l| (l.id.as_str(), l)).collect();
         let whole = queue.target == Target::Project;
+        let whole_steps = past::whole(self.shot, queue);
         let row = |id: &str, closed: bool| {
             let is = self.forest.get(id)?;
             let mine = queue.done.iter().any(|d| d == id);
@@ -294,13 +327,13 @@ impl Rows<'_> {
                 return None;
             }
             if closed || mine {
-                return Some(Row { step: Some(4), ..self.row(is, Mark::Done, words::state(Mark::Done)) });
+                return Some(self.walked(self.row(is, Mark::Done, words::state(Mark::Done)), Some(4), &whole_steps));
             }
             let l = lines.get(id)?;
             let row = self.listed(l, None)?;
             // Раздела рядом нет: состояние называет сама строка. У ждущей — те, кого она ждёт.
             let words = if l.mark == Mark::Waits && !row.words.is_empty() { row.words.clone() } else { line(&l.words) };
-            Some(Row { words, step: self.shot.step(id), ..row })
+            Some(self.walked(Row { words, ..row }, self.shot.step(id), &whole_steps))
         };
         let kept = set.0.iter().filter(|r| !queue.dropped.contains(&r.id));
         kept.filter_map(|r| row(&r.id, r.closed)).collect()
@@ -314,17 +347,13 @@ impl View {
         let known = Known { now, ..shot.known() };
         let lines = shot.forest.as_ref().map(|forest| list::flat(forest, &known)).unwrap_or_default();
         // Работа и проверки очереди, что никто не ведёт, стоят там, где её вели в последний раз.
-        let end = |id: &str| if running || waits_for_person(shot, id) { now } else { shot.seen.unwrap_or(now) };
+        let end = |id: &str| (!running && !waits_for_person(shot, id)).then_some(shot.seen).flatten();
         let since = |id: &str| {
             let queue = shot.queue.as_ref()?;
             let started = queue.job(id).map(|j| j.since).or_else(|| queue.parked(id).map(|p| p.since))?;
             Some(shot.marks.get(id).and_then(|m| m.last()).map_or(started, |m| m.at))
         };
-        let minutes = |id: &str, from: Timestamp| {
-            let end = end(id);
-            let passed = end.duration_since(from) - spans::asleep(&shot.sleeps, from, end);
-            passed.max(SignedDuration::ZERO).as_mins()
-        };
+        let time = |id: &str, from: Timestamp| Clock::of(&shot.sleeps, from, end(id).map(|end| end.max(from)));
         let going = lines.iter().filter(|l| matches!(l.mark, Mark::Works | Mark::Yours));
         let going = going.filter_map(|l| {
             Some(Now {
@@ -333,7 +362,7 @@ impl View {
                 mark: l.mark,
                 words: line(&l.words),
                 program: l.mark == Mark::Works && shot.checking(&l.id),
-                minutes: minutes(&l.id, since(&l.id)?),
+                time: time(&l.id, since(&l.id)?),
             })
         });
         let going = going.collect();
@@ -374,6 +403,9 @@ impl View {
             five_hours: limit(Span::Session),
             week: limit(Span::Week),
             events: events.collect(),
+            places: past::places(shot),
+            asked: past::asked(shot),
+            next: shot.forest.as_ref().map(|forest| past::next(shot, forest)).unwrap_or_default(),
             troubles: shot.troubles.values().map(|why| line(why)).collect(),
         }
     }
@@ -386,7 +418,7 @@ impl View {
     }
 
     /// Добавляет карточку задачи `id`; `demands` — поручения, которые очередь ещё не прочла.
-    pub fn about(mut self, shot: &Shot, id: &str, demands: &[Demand], now: Timestamp) -> Self {
+    pub fn about(mut self, shot: &Shot, id: &str, demands: &[Demand]) -> Self {
         let listed = self.sections.iter().flat_map(|s| s.rows.iter().map(move |r| (r, s.name)));
         let queued = self.queue.iter().find(|r| r.id == id);
         let found = queued.map(|r| (r, "")).or_else(|| listed.clone().find(|(r, _)| r.id == id));
@@ -394,7 +426,7 @@ impl View {
             let words = if row.words.is_empty() { section.to_owned() } else { row.words.clone() };
             let ask = (row.mark == Mark::Yours).then(|| ask(shot, id, &words));
             let answered = |d: &Demand| matches!(d, Demand::Answer { issue, .. } if issue == id);
-            let (tokens, minutes) = cost(shot, id, minute(now));
+            let (tokens, time) = cost(shot, id);
             let events = shot.events.iter().rev().filter(|e| e.issue.as_deref() == Some(id)).take(CARD_EVENTS);
             Card {
                 id: row.id.clone(),
@@ -404,14 +436,14 @@ impl View {
                 program: row.program,
                 complexity: row.complexity,
                 step: shot.step(id).or(row.step),
-                minutes_here: self.now.iter().find(|n| n.id == id).map(|n| n.minutes),
+                time_here: self.now.iter().find(|n| n.id == id).map(|n| n.time),
                 sent: ask.is_some() && demands.iter().any(answered),
                 ask,
                 words,
                 session: shot.known().agent(id).map(|a| line(&a.id)),
                 model: screen::ran(shot, id).map(line),
                 tokens,
-                minutes,
+                time,
                 events: events.map(event).collect(),
             }
         });

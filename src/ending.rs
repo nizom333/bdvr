@@ -26,6 +26,7 @@ use crate::proc::{self, Cmd};
 use crate::remote::{self, Beside, Fate, Remote, Request, Sent};
 use crate::review::{self, Blind, Finding, Look, Place, Rules};
 use crate::rules;
+use crate::spans::Stage;
 use crate::words;
 use crate::work::{Range, Tips, Work};
 
@@ -262,7 +263,9 @@ impl Ending {
         let person = self.person.as_ref().zip(now.person);
         let person = person.map(|(p, sealed)| Personal { path: p.path.clone(), sealed, loaded: Vec::new() });
         let this = Self { work, person, ..self.clone() };
-        let whole = this.whole(out)?;
+        let whole = this.whole(out);
+        out.stage(None);
+        let whole = whole?;
         if whole != Whole::Passed {
             return Ok(whole);
         }
@@ -774,6 +777,7 @@ impl Ending {
             if self.tip()? != tip {
                 continue;
             }
+            out.stage(Some(Stage::Merge));
             if let Some(whole) = self.unread(&tips, out)? {
                 return Ok(whole);
             }
@@ -914,6 +918,7 @@ impl Ending {
         // Из самого коммита и вне папки прогона: там файл могли бы подменить.
         let script = self.script();
         fs::write(&script, &proof.script).context("не записать полный прогон")?;
+        out.stage(Some(Stage::Run));
         out.say(if self.is_bare() {
             "запускаю полный прогон"
         } else {
@@ -980,6 +985,7 @@ impl Ending {
     /// Приёмочные проверки всех задач на готовом целом. Проходят все: каждая не прошедшая
     /// открывает свою задачу, и узнать о них лучше за один прогон.
     fn accept(&self, proof: &Proof, at: &Path, tips: &Tips, out: &dyn Outside) -> Result<Option<Whole>> {
+        out.stage(Some(Stage::Run));
         // Ещё раз: полный прогон выполнял код задач, а он мог дотянуться и до проверок.
         let later = match self.postponed(out)? {
             Ok(later) => later,
@@ -1114,6 +1120,7 @@ impl Ending {
             accepted: &accepted,
             overlapped: &overlapped,
         };
+        out.stage(Some(Stage::Review));
         let seen = match out.review(&look) {
             Ok(seen) => seen,
             Err(blind) => return Ok(Some(Whole::Blind(blind))),

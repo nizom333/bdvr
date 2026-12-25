@@ -18,7 +18,7 @@ use bdvr::engine::Queue;
 use bdvr::forest::Target;
 use bdvr::lesson::{self, Lesson};
 use bdvr::revert::{self, Span};
-use bdvr::spans::{Mark, Phase};
+use bdvr::spans::{self, Mark, Phase, Stage};
 use bdvr::store::Store;
 use jiff::{SignedDuration, Timestamp};
 
@@ -3137,6 +3137,13 @@ fn wait_is_silent_until_the_queue_ends_and_tells_the_time_it_ran_out() {
     let past = digest::past(&Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap()).unwrap();
     assert_eq!((past.name.as_str(), past.tasks, past.first_try), ("rel", 2, 2), "{past:?}");
     assert!(past.into.as_deref() == Some("rel-integration") && past.tokens > 0, "{past:?}");
+    // Этапы всей группы остались на доске: по ним снимок окна покажет её путь.
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let stages: Vec<(Timestamp, Option<Stage>)> = board.note(&spans::stages("rel")).unwrap().unwrap_or_default();
+    assert!(
+        stages.iter().any(|m| m.1 == Some(Stage::Merge)) && stages.last().is_some_and(|m| m.1.is_none()),
+        "{stages:?}"
+    );
 }
 
 #[test]

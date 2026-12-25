@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { Card, Core, View } from '../core'
 import { ru } from '../words'
 import { templates } from '.'
@@ -13,12 +13,15 @@ const view: View = {
   card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
-  now: [{ id: 'a', title: evil, mark: 'yours', words: evil, program: false, minutes: 14 }],
+  now: [{ id: 'a', title: evil, mark: 'yours', words: evil, program: false, time: { secs: 840, since: null } }],
   queue: [],
   sections: [],
   five_hours: { used: 42, resets: '2026-12-25T11:40:00Z' },
   week: null,
   troubles: [evil],
+  places: [],
+  asked: [],
+  next: [],
 }
 const core: Core = {
   projects: async () => [{ path: `/work/${evil}`, running: true, chosen: true }],
@@ -56,6 +59,25 @@ test.each(Object.entries(templates))('шаблон %s открывает про�
   expect(asked).toEqual(['/work/shop'])
 })
 
+test.each(Object.entries(templates))('шаблон %s сам считает идущие минуты', async (_, template) => {
+  const since = '2026-12-25T11:00:00Z'
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(since))
+  const tick = async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+  }
+  await tick()
+  const running = { ...view.now[0]!, time: { secs: 840, since } }
+  const page = await open(template, { ...core, watch: async (_, on) => on({ ...view, now: [running] }) })
+  expect(page.text()).toContain(ru.minutes(14))
+
+  clock.mockReturnValue(Date.parse(since) + 5 * 60_000)
+  await tick()
+
+  expect(page.text()).toContain(ru.minutes(19))
+  clock.mockRestore()
+})
+
 test('шаблоны не знают о Tauri и не вставляют разметку из данных', () => {
   const files = import.meta.glob<string>(['./**/*.{vue,ts}', '!./**/*.test.ts'], { query: '?raw', import: 'default', eager: true })
   expect(Object.keys(files)).toContain('./default/App.vue')
@@ -72,6 +94,7 @@ const tasks = Array.from({ length: 2000 }, (_, i) => ({
   depth: 0,
   program: false,
   step: null,
+  steps: [],
 }))
 const many: View = { ...view, progress: null, sections: [{ mark: 'ready', name: 'Можно начать', count: 2000, rows: tasks }] }
 
@@ -131,13 +154,13 @@ const card: Card = {
   complexity: 'hard',
   words: 'ждёт вашего ответа',
   step: 0,
-  minutes_here: 14,
+  time_here: { secs: 840, since: null },
   ask: { since: '2026-12-25T10:53:00Z', title: 'Сразу или после проверки?', details: '', options: ['Сразу', 'После проверки'], answers: true },
   sent: false,
   session: 'ab12',
   model: 'opus-5-5',
   tokens: null,
-  minutes: 20,
+  time: { secs: 1200, since: null },
   events: [{ at: '2026-12-25T11:07:00Z', text: 'спрашивает' }],
 }
 

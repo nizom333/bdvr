@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Now } from '../../core'
+import { minutes, type Now } from '../../core'
 import type { Words } from '../../words'
 import Icon from './Icon.vue'
+import { now } from './now'
 import { sign } from './sign'
 
 const { task, words } = defineProps<{ task: Now; words: Words }>()
@@ -15,7 +16,7 @@ const look = computed(() => sign(task))
     <span class="chip"><Icon :name="look.icon" /></span>
     <div>
       <p class="title">{{ task.title }}</p>
-      <p class="said">{{ task.words }}, {{ words.minutes(task.minutes) }}</p>
+      <p class="said">{{ task.words }}, {{ words.minutes(minutes(task.time, now)) }}</p>
     </div>
   </li>
 </template>

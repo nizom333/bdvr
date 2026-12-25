@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Card, View } from '../../core'
+import { minutes, type Card, type View } from '../../core'
 import type { Words } from '../../words'
 import Ask from './Ask.vue'
 import Command from './Command.vue'
 import Icon from './Icon.vue'
+import { now } from './now'
 
 const props = defineProps<{
   card: Card
@@ -36,7 +37,7 @@ async function send(text: string) {
       <span class="chip"><Icon name="question" /></span>
       <p>
         <strong>{{ card.ask.answers ? words.asks : words.needsYou }}</strong>
-        <span v-if="card.minutes_here !== null">{{ words.waitsFor(words.minutes(card.minutes_here)) }}</span>
+        <span v-if="card.time_here">{{ words.waitsFor(words.minutes(minutes(card.time_here, now))) }}</span>
       </p>
     </div>
     <h3>{{ card.ask.title }}</h3>

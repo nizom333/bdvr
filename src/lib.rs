@@ -16,6 +16,7 @@ pub mod check;
 pub mod claude;
 pub mod clean;
 pub mod clip;
+pub mod compose;
 pub mod config;
 pub mod digest;
 pub mod dock;

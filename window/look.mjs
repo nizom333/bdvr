@@ -119,7 +119,7 @@ async function shoot(browser, url, { width, height, dark }) {
   browser.errors.length = 0
   await page.ask('Page.navigate', { url })
   // Готово, когда нарисована карточка выбранной задачи и шрифты на месте; где инспектор спрятан образцом — без неё.
-  const ready = `!!document.querySelector('#app aside.card section') || (!!document.querySelector('#app main h1') && !!JSON.parse(localStorage.getItem('inspector') ?? '{}').hidden)`
+  const ready = `!!document.querySelector('#app aside.card section') || (!!document.querySelector('#app main h1') && !!JSON.parse(localStorage.getItem('inspector') ?? '{}').hidden) || !!document.querySelector('#app .create .facts b')`
   while (!(await page.run(ready).catch(() => false))) {
     if (browser.errors.length) throw new Error(`страница упала: ${browser.errors[0]}`)
     await sleep(50)

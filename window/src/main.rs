@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod act;
+mod create;
 mod feed;
 mod session;
 
@@ -14,7 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use act::Refusal;
 use bdvr::board::Board;
 use bdvr::clip;
+use bdvr::compose::{Draft, Part, Proposal};
 use bdvr::view::View;
+use bdvr::watch;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::webview::PageLoadEvent;
@@ -37,12 +40,18 @@ struct Project {
 struct Watch {
     alive: Arc<()>,
     wake: Option<Sender<feed::Wake>>,
+    /// Что слежка прочитала о проекте: по этому форма новой задачи ищет похожую и берёт прогноз.
+    shot: Option<watch::Shared>,
 }
 
 #[derive(Default)]
 struct Watching(Mutex<Watch>);
 
 impl Watching {
+    fn shot(&self) -> Result<watch::Shared, Refusal> {
+        self.lock().shot.clone().ok_or(Refusal::NoBoard)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Watch> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -117,7 +126,7 @@ fn watch(
     channel: Channel<View>,
 ) -> Result<(), Refusal> {
     let alive = Arc::new(());
-    *watching.lock() = Watch { alive: Arc::clone(&alive), wake: None };
+    *watching.lock() = Watch { alive: Arc::clone(&alive), wake: None, shot: None };
     let memory = memory(&app)?;
     let kept = memory.parent().map_or(Ok(()), std::fs::create_dir_all);
     if let Err(e) = kept.and_then(|()| std::fs::write(&memory, path.display().to_string())) {
@@ -130,11 +139,12 @@ fn watch(
             eprintln!("снимок не ушёл на страницу: {e}");
         }
     };
-    let wake = feed::follow(&home()?, &path, &alive, visible, send).map_err(other)?;
+    let (wake, shot) = feed::follow(&home()?, &path, &alive, visible, send).map_err(other)?;
     let mut now = watching.lock();
     // Пока начинали, могли выбрать другой проект.
     if Arc::ptr_eq(&now.alive, &alive) {
         now.wake = Some(wake);
+        now.shot = Some(shot);
     }
     Ok(())
 }
@@ -150,6 +160,47 @@ fn act(watching: State<'_, Watching>, path: PathBuf, what: act::Act) -> Result<(
     act::perform(&home()?, &path, what)?;
     watching.wake(feed::Wake::Reread);
     Ok(())
+}
+
+/// Что форма новой задачи знает до того, как в ней набрали хоть слово.
+#[tauri::command(async)]
+fn new_form(watching: State<'_, Watching>, path: PathBuf) -> Result<create::Form, Refusal> {
+    Ok(create::form(&path, &watching.shot()?))
+}
+
+/// Похожая задача и время по прогнозу для набранного.
+#[tauri::command(async)]
+fn new_check(watching: State<'_, Watching>, draft: Draft) -> Result<create::Check, Refusal> {
+    Ok(create::check(&watching.shot()?, &draft))
+}
+
+#[tauri::command(async)]
+fn new_propose(path: PathBuf, draft: Draft) -> Result<Proposal, Refusal> {
+    create::propose(&home()?, &path, &draft)
+}
+
+#[tauri::command(async)]
+fn new_slice(path: PathBuf, draft: Draft) -> Result<Vec<Part>, Refusal> {
+    create::slice(&home()?, &path, &draft)
+}
+
+#[tauri::command(async)]
+fn new_write(
+    watching: State<'_, Watching>,
+    path: PathBuf,
+    draft: Draft,
+    parts: Vec<Part>,
+    keep: create::Keep,
+) -> Result<String, Refusal> {
+    let id = create::write(&home()?, &path, &draft, &parts, keep)?;
+    watching.wake(feed::Wake::Reread);
+    Ok(id)
+}
+
+/// Снимок из буфера обмена — файлом, который можно приложить.
+#[tauri::command(async)]
+fn new_picture(path: PathBuf) -> Result<PathBuf, Refusal> {
+    create::picture(&home()?, &path, "osascript")
 }
 
 /// Терминала у окна нет: не взял `pbcopy` — это отказ, а не строка OSC 52.
@@ -217,6 +268,12 @@ fn main() {
             look,
             act,
             copy,
+            new_form,
+            new_check,
+            new_propose,
+            new_slice,
+            new_write,
+            new_picture,
             terminal_open,
             terminal_input,
             terminal_drawn,
@@ -255,8 +312,13 @@ mod tests {
     /// Страница двуязычна: текст отсюда человек с английской системой увидел бы по-русски.
     #[test]
     fn the_program_writes_no_texts_for_a_person() {
-        let sources =
-            [include_str!("main.rs"), include_str!("act.rs"), include_str!("feed.rs"), include_str!("session.rs")];
+        let sources = [
+            include_str!("main.rs"),
+            include_str!("act.rs"),
+            include_str!("create.rs"),
+            include_str!("feed.rs"),
+            include_str!("session.rs"),
+        ];
         let russian = |line: &str| {
             let code = line.split("//").next().unwrap_or_default();
             // Вывод в stderr окно не показывает.

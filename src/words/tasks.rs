@@ -1199,7 +1199,7 @@ pub fn title(text: &str) -> String {
 }
 
 /// Чужие строки стоят с отступом: так они не станут ни разделом, ни критерием.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let lines = text.lines().map(|l| format!("    {}", l.replace("- [ ]", "- [_]")));
     lines.collect::<Vec<_>>().join("\n")
 }

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Read as _, Seek as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -26,6 +26,7 @@ use bdvr::board::{Board, Delay, Demand, Run, Sum};
 use bdvr::bug;
 use bdvr::claude::{self, Claude, Question, Reply};
 use bdvr::clean::Clean;
+use bdvr::compose;
 use bdvr::config;
 use bdvr::digest;
 use bdvr::dolt;
@@ -1274,7 +1275,7 @@ pub(crate) fn found_take(root: &Path, main: &Path, tasks: &Door, which: &str) ->
 
 /// `project` — где баг замечен: это может быть рабочая копия, а задачи — в основной папке.
 pub(crate) fn bug(root: &Path, project: &Path, tasks: &Door, ask: &BugAsk) -> Result<ExitCode> {
-    let found = gather(project, ask)?;
+    let found = compose::gather(project, &ask.text, ask.log.as_deref(), ask.shot.as_deref())?;
     let title = found.text.lines().find(|l| *l != bug::HIDDEN).unwrap_or(&found.text);
     let title = words::title(title);
     let report = words::bug_report(&found);
@@ -1391,65 +1392,6 @@ fn again(id: &str, text: &str, ask: &BugAsk) -> String {
         }
     }
     format!("{out} -- {}", quoted(text))
-}
-
-/// Всё о баге, что узнаётся без модели. Ничего не пишет.
-fn gather(project: &Path, ask: &BugAsk) -> Result<bug::Report> {
-    let text = bug::said(&ask.text);
-    ensure!(!text.is_empty(), words::BUG_EMPTY);
-    let named = |path: &Path| -> Result<String> {
-        let full = path.canonicalize().ok().filter(|p| p.is_file()).with_context(|| words::bug_file(path))?;
-        Ok(bug::clean(&full.to_string_lossy()).replace('\n', " "))
-    };
-    let log = match &ask.log {
-        Some(path) => Some((named(path)?, bug::last_error(&end_of(path)?))),
-        None => None,
-    };
-    let shot = ask.shot.as_deref().map(named).transpose()?;
-    let error = log.as_ref().map_or("", |(_, error)| error.as_str());
-    let files = bug::find(project, &format!("{text}\n{error}"));
-    let git = |args: &[&str]| -> Vec<String> {
-        places::git(project, args).iter().map(|l| bug::redact(&bug::clean(l))).collect()
-    };
-    let history = |f: &bug::Found| {
-        let commits = git(&["log", "-3", "--format=%h %ad %s", "--date=short", "--", &f.path]);
-        (!commits.is_empty()).then(|| (f.path.clone(), commits))
-    };
-    let version = ["Cargo.toml", "package.json", "pyproject.toml", "VERSION"]
-        .into_iter()
-        .find_map(|name| bug::version(name, &manifest(&project.join(name))?));
-    Ok(bug::Report {
-        history: files.iter().filter_map(history).collect(),
-        branch: git(&["symbolic-ref", "--short", "-q", "HEAD"]).pop(),
-        commit: git(&["rev-parse", "--short", "-q", "--verify", "HEAD"]).pop(),
-        version,
-        files,
-        text,
-        log,
-        shot,
-    })
-}
-
-/// Манифест, если это обычный небольшой файл: ссылка могла бы увести к чужим секретам.
-fn manifest(path: &Path) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    (meta.is_file() && meta.len() <= 1024 * 1024).then(|| fs::read_to_string(path).ok())?
-}
-
-/// Конец лога: последняя ошибка там, а целиком лог бывает в гигабайты.
-fn end_of(path: &Path) -> Result<String> {
-    const END: u64 = 1024 * 1024;
-    let mut file = fs::File::open(path).with_context(|| words::bug_file(path))?;
-    let skip = file.metadata()?.len().saturating_sub(END);
-    file.seek(io::SeekFrom::Start(skip))?;
-    let mut bytes = Vec::new();
-    file.take(END).read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    // Обрезанная первая строка могла потерять слово, по которому узнаётся секрет.
-    Ok(match skip {
-        0 => text,
-        _ => text.split_once('\n').map_or_else(String::new, |(_, rest)| rest.to_owned()),
-    })
 }
 
 /// Незакрытые задачи проекта по разделам экрана: печатает раз и выходит. Очередь не нужна.

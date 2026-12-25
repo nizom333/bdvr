@@ -56,12 +56,13 @@ pub fn follow(
     alive: &Arc<()>,
     visible: impl Fn() -> bool + Clone + Send + 'static,
     send: impl Fn(View) + Send + 'static,
-) -> Result<Sender<Wake>> {
+) -> Result<(Sender<Wake>, watch::Shared)> {
     let root = home.join(".config/bdvr");
     let mut board = BoardWatch::new(home, project, &root)?;
     let mut world = WorldWatch::new(home, project, &root)?;
     let shot = watch::shot(project);
     let (seen, alive, shown) = (Arc::clone(&shot), Arc::downgrade(alive), visible.clone());
+    let kept = Arc::clone(&shot);
     let same = Weak::clone(&alive);
     let (wake, woken) = mpsc::channel();
     let dir = Board::place(&root, project);
@@ -118,7 +119,7 @@ pub fn follow(
             thread::sleep(WORLD_EVERY);
         }
     });
-    Ok(wake)
+    Ok((wake, kept))
 }
 
 #[cfg(test)]

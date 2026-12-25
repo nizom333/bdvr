@@ -1,5 +1,6 @@
 /** Всё, что страница умеет просить у программы. О Tauri знает только этот файл. */
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export interface Project {
@@ -304,7 +305,72 @@ export interface Terminal {
   close(): Promise<void>
 }
 
+export type Level = 'simple' | 'medium' | 'hard'
+
+/** Набранное в форме новой задачи — `Draft` в `src/compose.rs`. */
+export interface Draft {
+  bug: boolean
+  title: string
+  details: string
+  criteria: string[]
+  files: string[]
+  /** `null` — оценит оценщик очереди. */
+  complexity: Level | null
+  risky: boolean
+  stop: boolean
+  urgent: boolean
+  epic: string | null
+  shot: string | null
+  log: string | null
+}
+
+export interface NewForm {
+  log: { path: string; name: string; error: string; at: string } | null
+  epics: { id: string; title: string }[]
+}
+
+export interface Check {
+  alike: { id: string; title: string; done: boolean } | null
+  /** Начнётся и будет готова; `null` — прогноза нет. */
+  soon: [Moment, Moment] | null
+}
+
+export interface Proposal {
+  criteria: string[]
+  files: string[]
+  complexity: Level
+  risky: boolean
+}
+
+/** Часть большой работы — будущая задача; `after` — номера частей, без которых её не начать. */
+export interface Part {
+  title: string
+  what: string
+  criteria: string[]
+  complexity: Level
+  risky: boolean
+  after: number[]
+}
+
+/** Кнопки «Записать в очередь», «Просто записать» и «Отложить». */
+export type Keep = 'queue' | 'aside' | 'later'
+
+/** Форма новой задачи — команды `new_*` в `src/main.rs`. */
+export interface Composer {
+  form(path: string): Promise<NewForm>
+  check(draft: Draft): Promise<Check>
+  propose(path: string, draft: Draft): Promise<Proposal>
+  slice(path: string, draft: Draft): Promise<Part[]>
+  /** Без частей — одна задача, с частями — эпик из них. */
+  write(path: string, draft: Draft, parts: Part[], keep: Keep): Promise<string>
+  /** Снимок из буфера обмена файлом. */
+  picture(path: string): Promise<string>
+  /** Файлы, что перетащили в окно; вернувшееся отписывает. */
+  dropped(on: (paths: string[]) => void): Promise<() => void>
+}
+
 export interface Core {
+  compose: Composer
   /** От него зависит рамка окна: на Mac кнопки рисует система, на Windows — страница. */
   system: 'mac' | 'windows' | 'other'
   window(what: 'minimize' | 'maximize' | 'close'): Promise<void>
@@ -338,6 +404,18 @@ export const core: Core = {
   look: (id) => invoke('look', { id }),
   act: (path, what) => invoke('act', { path, what }),
   copy: (path, session) => invoke('copy', { path, session }),
+  compose: {
+    form: (path) => invoke('new_form', { path }),
+    check: (draft) => invoke('new_check', { draft }),
+    propose: (path, draft) => invoke('new_propose', { path, draft }),
+    slice: (path, draft) => invoke('new_slice', { path, draft }),
+    write: (path, draft, parts, keep) => invoke('new_write', { path, draft, parts, keep }),
+    picture: (path) => invoke('new_picture', { path }),
+    dropped: (on) =>
+      getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (payload.type === 'drop') on(payload.paths)
+      }),
+  },
   terminal: async (path, session, size, on) => {
     const channel = new Channel<Frame>()
     let closed = false

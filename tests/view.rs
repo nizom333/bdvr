@@ -8,11 +8,14 @@ use bdvr::flow::Flow;
 use bdvr::forecast::{Ahead, Took, What};
 use bdvr::forest::{Forest, Target};
 use bdvr::how::{self, How};
+use bdvr::model::Issue;
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
 use bdvr::spans;
 use bdvr::spans::{Mark, Phase, Stage};
-use bdvr::view::{AskKind, By, Clock, Step, StepName, Unreleased, Version, View, Who, released_at, released_version};
+use bdvr::view::{
+    AskKind, By, Clock, Step, StepName, Unreleased, Version, View, Who, released_at, released_version, soon,
+};
 use bdvr::watch::{self, BoardWatch};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -515,6 +518,25 @@ fn the_forecast_goes_on_from_the_place_and_the_time_the_board_has() {
     );
     assert_eq!(forecast.end.map(|end| end.on(t(30))), Some(t(113)));
     assert_eq!(View::of(&Shot { running: false, ..shot }, t(30)).forecast, None);
+}
+
+#[test]
+fn a_task_not_written_yet_gets_its_time_from_the_same_forecast() {
+    let new = |parent: &str| Issue {
+        id: "new".into(),
+        parent: parent.into(),
+        acceptance_criteria: "- [ ] да".into(),
+        issue_type: "task".into(),
+        created_at: t(30),
+        ..Issue::default()
+    };
+    let (from, to) = soon(&shot(), new(""), t(30)).expect("очередь по проекту её возьмёт");
+
+    assert!(t(30) <= from.on(t(30)) && from.on(t(30)) < to.on(t(30)));
+    assert_eq!(soon(&Shot { running: false, ..shot() }, new(""), t(30)), None);
+    let mut other = shot();
+    other.queue.as_mut().unwrap().target = Target::Epic("a".into());
+    assert_eq!(soon(&other, new("g"), t(30)), None);
 }
 
 #[test]

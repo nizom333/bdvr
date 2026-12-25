@@ -1119,8 +1119,8 @@ impl Real {
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
         let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
         let also = also(&work, &how.flow)?;
+        let accept_changes = how.passes_risky();
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
-        let accept_changes = how.accept_changes;
         let full = spec.is_some() || matches!(self.target, Target::Group(_)) && how.land_groups;
         let accept_limit = bdvr::finish::minutes(how.checks.accept_minutes);
         let logs = self.board.checks(&name);
@@ -2641,6 +2641,7 @@ pub(crate) fn start(
         held = run.held;
         target
     };
+    let flagged = how.accept_changes.is_some();
     let (mut how, budget, settings, read) = how.settle(home, project, budget)?;
     // Файл настроек могли поменять, пока читались задачи: очередь пойдёт туда, откуда они прочитаны.
     how.store = tasks.kind();
@@ -2715,6 +2716,13 @@ pub(crate) fn start(
     if let Some(work) = world.work.clone().filter(|_| how.flow.online() || how.flow.land != Land::Auto) {
         let line = branches(&work, &how.flow)?;
         world.say(None, &line);
+    }
+    // Флаг — более новое слово, чем выбор в окне.
+    if flagged {
+        world.board.put(how::CALL, &None::<bool>)?;
+    } else {
+        how.called = world.board.note::<Option<bool>>(how::CALL)?.flatten();
+        how.follow(&config::applied(home, project).0);
     }
     world.board.put(how::KEY, &how)?;
     how::keep_loaded(&world.board, &read, true)?;

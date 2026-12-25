@@ -7,6 +7,18 @@ export interface Screen {
   cards: Record<string, Card>
 }
 
+const NAMES = ['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'] as const
+
+/** `step` — как у `Row`: шаги до него пройдены, на нём задача стоит. */
+const path = (step: number | null, mark: Row['mark']): Step[] =>
+  NAMES.map((name, i) => ({
+    name,
+    state: step === null || i > step || (step === 4 && i === 4) ? 'ahead' : i < step ? 'done' : mark === 'yours' ? 'you' : 'now',
+    from: null,
+    to: null,
+    time: { secs: 0, since: null },
+  }))
+
 const row = (
   n: number,
   title: string,
@@ -15,7 +27,7 @@ const row = (
   complexity: Row['complexity'],
   step: Row['step'] = null,
   program = false,
-): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: [] })
+): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark) })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
 const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0)
@@ -65,6 +77,8 @@ const view: View = {
   running: true,
   paused: false,
   resume: null,
+  accept: false,
+  road: { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] },
   card: null,
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },
@@ -91,7 +105,7 @@ const view: View = {
 const minutes = (count: number) => ({ secs: count * 60, since: null })
 const step = (name: Step['name'], state: Step['state'], spent = 0): Step => ({ name, state, from: null, to: null, time: minutes(spent) })
 const LATER: Step['name'][] = ['review', 'run', 'base', 'release', 'live']
-const path = (now: Step['state'], name: 'code' | 'check' = 'code'): Step[] => [
+const track = (now: Step['state'], name: 'code' | 'check' = 'code'): Step[] => [
   step('code', name === 'code' ? now : 'done', name === 'code' ? (now === 'now' ? 19 : 14) : 15),
   step('check', name === 'check' ? now : 'ahead', 3),
   step('accept', 'ahead'),
@@ -147,8 +161,8 @@ const stopped: Partial<Card> = {
 
 /** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
-  Kanban: screen(path('you'), {}),
-  Main: screen(path('you'), {}),
-  Calm: screen(path('now'), calm),
-  Stopped: screen(path('you', 'check'), stopped),
+  Kanban: screen(track('you'), {}),
+  Main: screen(track('you'), {}),
+  Calm: screen(track('now'), calm),
+  Stopped: screen(track('you', 'check'), stopped),
 }

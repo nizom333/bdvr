@@ -50,11 +50,17 @@ div {
   display: none;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .step svg {
     display: block;
   }
 
+  .step .label {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
   .label,
   .level {
     display: none;

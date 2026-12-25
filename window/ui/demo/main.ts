@@ -5,4 +5,4 @@ import { demo } from './core'
 
 const core = demo(new URLSearchParams(location.search).get('screen') ?? 'Kanban')
 document.documentElement.lang = ru.locale
-createApp(templates.default, { core, words: ru }).mount('#app')
+createApp(templates.default, { core, words: ru, start: 'board' }).mount('#app')

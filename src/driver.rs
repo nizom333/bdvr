@@ -683,6 +683,11 @@ impl Eyes {
                     world.say(None, "очередь идёт дальше");
                 }
                 Demand::Stop => return Ok(true),
+                Demand::Call { accept } => {
+                    if accept {
+                        engine.accept_cuts();
+                    }
+                }
                 Demand::Retry { issue } => {
                     let why = engine.queue().parked(&issue).map(|p| p.why.clone());
                     let away = world.away();

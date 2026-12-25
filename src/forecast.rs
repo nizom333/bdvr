@@ -483,7 +483,7 @@ impl<'a> Plan<'a> {
                     Some(Stop::Land)
                 } else {
                     // Так же решает `Ending::unread`.
-                    (risky && !how.accept_changes && !how.no_branch).then_some(Stop::Read)
+                    (risky && !how.passes_risky() && !how.no_branch).then_some(Stop::Read)
                 };
                 if let Some(stop) = stop.filter(|_| state == State::Ahead) {
                     at = self.person(what, stop, at, ANSWER);

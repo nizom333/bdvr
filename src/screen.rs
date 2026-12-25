@@ -129,6 +129,17 @@ pub struct Shot {
     pub comments: Option<(String, Vec<String>)>,
     /// Какую задачу смотрят в списке: её комментарии и читать.
     pub looking: Option<String>,
+    /// Сколько находок ждёт разбора.
+    pub found: usize,
+}
+
+/// Поле находки. Набранное переживает `Esc`: `n` показывает его снова.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Jot {
+    pub open: bool,
+    pub text: String,
+    /// Сколько записано с этого экрана.
+    pub saved: usize,
 }
 
 /// Что с задачей для клавиш и карточки.
@@ -185,6 +196,10 @@ pub enum Action {
     /// Закрыть сделанное человеком дело, как `bd close`.
     Close {
         issue: String,
+    },
+    /// Записать находку, как `bdvr found`.
+    Found {
+        text: String,
     },
     /// Положить ID в буфер обмена.
     Copy {
@@ -486,6 +501,7 @@ pub struct Ui {
     pub marked: Vec<String>,
     /// Имя группы, которое набирают, и для каких задач.
     pub naming: Option<(Vec<String>, String)>,
+    pub jot: Jot,
     /// Открыт полный список клавиш.
     pub help: bool,
     /// С какой строки виден список клавиш, не уместившийся в окне.
@@ -614,9 +630,18 @@ impl Ui {
         self.back = 0;
     }
 
-    /// Вставка из буфера: в поле ответа — целиком, одной строкой; вне его — ничего.
+    /// Находка записана: поле пустое и ждёт следующую.
+    pub fn saved(&mut self) {
+        self.jot.text.clear();
+        self.jot.saved += 1;
+    }
+
+    /// Вставка из буфера: в поле ответа — целиком, одной строкой; вне полей — ничего.
     pub fn paste(&mut self, pasted: &str) {
-        if let Some((_, text)) = self.input.as_mut() {
+        if self.jot.open {
+            // Переводы строк остаются: секрет вырезается построчно, и склеенная находка пропала бы вся.
+            self.jot.text.push_str(&pasted.replace("\r\n", "\n").replace('\r', "\n"));
+        } else if let Some((_, text)) = self.input.as_mut() {
             text.push_str(&pasted.split_whitespace().collect::<Vec<_>>().join(" "));
         } else if let Some((_, name)) = self.naming.as_mut() {
             name.push_str(pasted.trim());
@@ -650,6 +675,7 @@ impl Ui {
         self.prune(shot);
         let busy = self.input.is_some()
             || self.naming.is_some()
+            || self.jot.open
             || self.finding
             || self.prefs.typing().is_some()
             || self.prefs.capturing();
@@ -691,6 +717,7 @@ impl Ui {
             }
             _ if self.input.is_some() => return self.typed(key),
             _ if self.naming.is_some() => return self.named(key),
+            _ if self.jot.open => return self.jotted(key),
             _ => {}
         }
         // Клавиша могла прийти раньше перерисовки: человек ещё читает карточку, а под курсором уже другая
@@ -758,6 +785,7 @@ impl Ui {
                 return Some(Action::View { by });
             }
             KeyCode::Char('p') => return self.asked(pause(shot)),
+            KeyCode::Char('n') => self.jot.open = true,
             KeyCode::Enter if task.is_some() => return self.main(shot, task?, confirm),
             KeyCode::Right | KeyCode::Char('l') if self.board() && !self.whole => self.across(&rows, at, true),
             KeyCode::Left | KeyCode::Char('h') if self.board() && !self.whole => self.across(&rows, at, false),
@@ -920,6 +948,21 @@ impl Ui {
                     let (issues, _) = self.naming.take()?;
                     return Some(Action::Group { name: said, issues });
                 }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Текст остаётся в поле, пока не записан: отказ доски его не теряет.
+    fn jotted(&mut self, key: KeyEvent) -> Option<Action> {
+        self.flash = None;
+        match key.code {
+            KeyCode::Esc => self.jot.open = false,
+            KeyCode::Backspace => drop(self.jot.text.pop()),
+            KeyCode::Char(c) => self.jot.text.push(c),
+            KeyCode::Enter if !self.jot.text.trim().is_empty() => {
+                return Some(Action::Found { text: self.jot.text.clone() });
             }
             _ => {}
         }
@@ -1413,6 +1456,13 @@ fn header(shot: &Shot, width: usize, height: u16, chosen: bool) -> Vec<Line<'sta
     let (done, all) = (parts[0], parts.iter().sum());
     let mut first = Line::from(" ");
     first.extend(badge(shot, done, all));
+    if shot.found > 0 {
+        let said = words::found_waiting(shot.found, shot.key("found").to_ascii_uppercase());
+        if first.width() + GAP.len() + said.chars().count() < width {
+            first.push_span(GAP);
+            first.push_span(said.fg(WARN));
+        }
+    }
     let room = width.saturating_sub(first.width() + GAP.len() + 1);
     push_right(&mut first, Line::from(cut_words(&cut(&shot.project, 30), room).bold()), width);
     let mut out = vec![first];
@@ -2593,6 +2643,9 @@ fn news(shot: &Shot, ui: &Ui, width: usize) -> Option<Line<'static>> {
     if let Some((issues, _)) = &ui.naming {
         return hint(ui.flash.clone().unwrap_or_else(|| words::group_ask(issues)));
     }
+    if ui.jot.open {
+        return hint(ui.flash.clone().unwrap_or_else(|| words::found_hint(ui.jot.saved)));
+    }
     let stands = shot.queue.as_ref().and_then(|q| match &q.pause {
         _ if !shot.running && q.moving() => Some("Очередь никто не ведёт".to_owned()),
         Some(why) if q.moving() => Some(format!("Новых задач не берёт, начатые доводит: {}", words::stands(why))),
@@ -2631,7 +2684,8 @@ const OLD: SignedDuration = SignedDuration::from_hours(1);
 fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Line<'static> {
     let typed = |sign: &'static str, text: &str| {
         // Видно конец набранного: там курсор.
-        let tail: String = text.chars().skip(text.chars().count().saturating_sub(width.saturating_sub(4))).collect();
+        let room = width.saturating_sub(sign.chars().count() + 1);
+        let tail: String = text.chars().skip(text.chars().count().saturating_sub(room)).collect();
         Line::from(vec![sign.fg(WARN), tail.into(), "▏".fg(WARN)])
     };
     if ui.finding {
@@ -2640,6 +2694,9 @@ fn keys_line(shot: &Shot, ui: &Ui, row: Option<&list::Row>, width: usize) -> Lin
     let answer = ui.input.as_ref().map(|(_, text)| text);
     if let Some(text) = answer.or(ui.naming.as_ref().map(|(_, name)| name)) {
         return typed(" › ", text);
+    }
+    if ui.jot.open {
+        return typed(words::FOUND_FIELD, &ui.jot.text.replace('\n', "⏎"));
     }
     if ui.typing() {
         return Line::from(format!(" {}", words::TYPING_AGENT)).fg(WARN);

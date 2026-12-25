@@ -1907,7 +1907,7 @@ fn a_new_key_is_awaited_on_enter_and_reset_by_u() {
 fn reassigned_keys_act_and_are_shown_and_the_old_ones_do_nothing() {
     let mut shot = shot();
     shot.files = set_up(
-        r#"{"keys":{"drop":"d","pause":"x","answer":"e","search":"i","start":"n","closed":"s","ready":"m","groups":"w"}}"#,
+        r#"{"keys":{"drop":"d","pause":"x","answer":"e","search":"i","start":"u","closed":"s","ready":"m","groups":"w"}}"#,
     );
     let mut ui = on("b");
     let screen = seen(&shot, &mut ui);
@@ -1939,9 +1939,9 @@ fn reassigned_keys_act_and_are_shown_and_the_old_ones_do_nothing() {
     press(&mut ui, &shot, 's');
     assert!(ui.view.filter == Filter::Done && ui.confirm.is_none(), "s теперь показывает закрытые");
     (ui.view.filter, ui.selected, ui.under) = (Filter::All, Some("c".into()), String::new());
-    press(&mut ui, &shot, 'n');
-    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("n — да")), "{:?}", ui.flash);
-    assert_eq!(press(&mut ui, &shot, 'т'), Some(Action::Run { epic: "c".into() }));
+    press(&mut ui, &shot, 'u');
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("u — да")), "{:?}", ui.flash);
+    assert_eq!(press(&mut ui, &shot, 'г'), Some(Action::Run { epic: "c".into() }));
     press(&mut ui, &shot, 'i');
     assert!(ui.finding);
 }
@@ -3902,4 +3902,59 @@ fn a_short_window_with_typing_still_shows_the_window() {
         press(&mut ui, &shot, 'q'),
         Some(Action::Type { key: KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE) })
     );
+}
+
+fn type_in(ui: &mut Ui, shot: &Shot, text: &str) {
+    text.chars().for_each(|c| assert_eq!(press(ui, shot, c), None, "набор ничего не делает"));
+}
+
+fn pushed(ui: &mut Ui, shot: &Shot, code: KeyCode) -> Option<Action> {
+    ui.press(KeyEvent::new(code, KeyModifiers::NONE), shot)
+}
+
+#[test]
+fn findings_are_typed_one_after_another() {
+    let shot = shot();
+    let mut ui = Ui::default();
+    assert_eq!(press(&mut ui, &shot, 'n'), None);
+    for text in ["q молчит", "б", "v"] {
+        type_in(&mut ui, &shot, text);
+        assert_eq!(pushed(&mut ui, &shot, KeyCode::Enter), Some(Action::Found { text: text.into() }));
+        ui.saved();
+    }
+    let screen = seen(&shot, &mut ui);
+    assert!(screen.contains("Находка ›") && screen.contains("записано: 3"), "{screen}");
+    type_in(&mut ui, &shot, "  ");
+    assert_eq!(pushed(&mut ui, &shot, KeyCode::Enter), None, "пустая не сохраняется");
+}
+
+#[test]
+fn an_unsaved_finding_waits_for_the_field_to_be_opened_again() {
+    let shot = shot();
+    let mut ui = Ui::default();
+    press(&mut ui, &shot, 'n');
+    type_in(&mut ui, &shot, "не до");
+    ui.paste("писано\r\nи вторая строка");
+    assert_eq!(pushed(&mut ui, &shot, KeyCode::Esc), None, "Esc закрывает поле, а не экран");
+    assert!(!seen(&shot, &mut ui).contains("Находка ›"));
+    // Русская раскладка: та же клавиша — «т».
+    press(&mut ui, &shot, 'т');
+    assert!(seen(&shot, &mut ui).contains("не дописано⏎и вторая строка"));
+    let text = "не дописано\nи вторая строка".into();
+    assert_eq!(pushed(&mut ui, &shot, KeyCode::Enter), Some(Action::Found { text }));
+}
+
+#[test]
+fn the_top_says_how_many_findings_wait() {
+    let mut shot = shot();
+    assert!(!seen(&shot, &mut Ui::default()).contains("Находок"));
+    shot.found = 3;
+    assert!(line(&seen(&shot, &mut Ui::default()), 0).contains("Находок 3 · N разобрать"));
+    shot.files = set_up(r#"{"keys":{"found":"m"}}"#);
+    assert!(line(&seen(&shot, &mut Ui::default()), 0).contains("Находок 3 · M разобрать"));
+    let mut ui = Ui::default();
+    press(&mut ui, &shot, 'n');
+    assert!(!ui.jot.open, "прежняя клавиша поле не открывает");
+    press(&mut ui, &shot, 'm');
+    assert!(ui.jot.open);
 }

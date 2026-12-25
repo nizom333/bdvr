@@ -578,6 +578,16 @@ enum Command {
         #[arg(long)]
         urgent: bool,
     },
+    /// Записать находку ручной проверки; без текста — показать неразобранные
+    ///
+    /// Находка — не задача: в списке и очереди её нет. Время, ветку и коммит программа записывает сама.
+    Found {
+        /// Что заметили, словами
+        text: Option<String>,
+        /// Убрать находку с этим номером
+        #[arg(long, value_name = "НОМЕР", conflicts_with = "text")]
+        drop: Option<u64>,
+    },
     /// Зовёт Claude Code из настроек сессии задачи
     #[command(subcommand, hide = true)]
     Hook(HookOp),
@@ -827,7 +837,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Release { version, fix, agree } => {
             return branches::release(&root, &home, &main, version.as_deref(), fix, agree);
         }
-        Command::Ui => ui::run(&main, &home, &root, main != project)?,
+        Command::Ui => ui::run(&main, &project, &home, &root)?,
         Command::Hook(_) => unreachable!("разобрано выше"),
         Command::Accept(op) => {
             let main = work::main_tree(&project);
@@ -840,6 +850,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let ask = commands::BugAsk { text, log, shot, dry_run, new, to, urgent };
             return commands::bug(&root, &project, &tasks()?.at(&work::main_tree(&project)), &ask);
         }
+        Command::Found { text, drop } => commands::found(&root, &main, &project, text.as_deref(), drop)?,
         Command::List { deferred } => commands::list(&root, &home, &main, &tasks()?, deferred)?,
         Command::Task(op) => commands::task_cmd(&home, &root, &project, *op)?,
         Command::Next(target) => commands::next(&root, &main, &tasks()?, target)?,

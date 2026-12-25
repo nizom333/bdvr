@@ -2414,3 +2414,31 @@ fn retro_lists_troubles_proposes_checks_and_makes_a_task_only_when_asked() {
     let refused = s.run(&["retro", "shop-404"]);
     assert!(!refused.status.success() && text(&refused).contains("нет задачи shop-404"), "{}", text(&refused));
 }
+
+#[test]
+fn findings_are_written_listed_and_dropped_from_the_terminal() {
+    let s = Stand::new("found_cli");
+    let said = |args: &[&str]| {
+        let out = s.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        text(&out)
+    };
+    assert_eq!(said(&["found"]), "находок нет\n");
+    assert_eq!(said(&["found", "кнопка молчит"]), "записана находка 1\n");
+    assert_eq!(said(&["found", "token=abcdef123"]), "записана находка 2\n");
+    let branch = s.git(&["symbolic-ref", "--short", "HEAD"]);
+    let all = said(&["found"]);
+    assert!(all.starts_with("1  ") && all.contains(&format!("  {}  кнопка молчит", branch.trim())), "{all}");
+    assert!(all.contains(bdvr::bug::HIDDEN) && !all.contains("abcdef123"), "{all}");
+    assert!(!said(&["list"]).contains("кнопка молчит"), "находка — не задача");
+    said(&["stop"]);
+    assert_eq!(said(&["found", "--drop", "1"]), "находка 1 убрана\n");
+    assert!(!said(&["found"]).contains("кнопка"));
+    let missing = s.run(&["found", "--drop", "9"]);
+    assert!(!missing.status.success() && text(&missing).contains("нет находки 9"), "{}", text(&missing));
+    let empty = s.run(&["found", "  "]);
+    assert!(!empty.status.success() && text(&empty).contains("пустую"), "{}", text(&empty));
+    // Своё хранилище вместо beads: находки на той же доске.
+    s.own();
+    assert!(said(&["found"]).contains("2  "));
+}

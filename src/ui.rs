@@ -12,6 +12,7 @@ use bdvr::board::{Board, Demand};
 use bdvr::claude::Claude;
 use bdvr::digest;
 use bdvr::forest::Forest;
+use bdvr::found;
 use bdvr::how;
 use bdvr::journal::Journal;
 use bdvr::pane::Pane;
@@ -52,8 +53,8 @@ const BACKUPS: &str = "копии задач";
 
 type Shared = Arc<Mutex<Shot>>;
 
-/// `project` — основная папка; `from_copy` — экран открыли из рабочей копии.
-pub fn run(project: &Path, home: &Path, root: &Path, from_copy: bool) -> Result<()> {
+/// `project` — основная папка; `launched` — откуда экран открыли: это может быть рабочая копия.
+pub fn run(project: &Path, launched: &Path, home: &Path, root: &Path) -> Result<()> {
     ensure!(stdin().is_terminal() && stdout().is_terminal(), "экрану нужен терминал; без него — bdvr status");
     let claude = queue_claude(&Board::open(root, project)?, home, project);
     let shot = Shared::default();
@@ -70,7 +71,8 @@ pub fn run(project: &Path, home: &Path, root: &Path, from_copy: bool) -> Result<
     let board = Board::open(root, project)?;
     let ui = Ui::at_launch(&mut see(&shot), home, project);
     let project = project.to_owned();
-    let mut app = App { project, from_copy, board, claude, shot, ui, pane: None, captured: false };
+    let launched = launched.to_owned();
+    let mut app = App { project, launched, board, claude, shot, ui, pane: None, captured: false };
     ratatui::run(|terminal| app.run(terminal))
 }
 
@@ -213,6 +215,7 @@ fn read_board(
     let sleeps = board.note(bdvr::spans::SLEEPS)?.unwrap_or_default();
     let pauses = board.note(bdvr::spans::PAUSES)?.unwrap_or_default();
     let past = digest::past(board);
+    let found = board.found()?.len();
     let ids = queue.iter().flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
     let ids = ids.chain(queue.iter().flat_map(|q| &q.done));
     let (mut reports, mut marks) = (HashMap::new(), HashMap::new());
@@ -233,12 +236,13 @@ fn read_board(
     (s.reports, s.settled, s.marks) = (reports, settled, marks);
     (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);
     (s.files, s.skipped) = (files, skipped);
+    s.found = found;
     Ok(())
 }
 
 struct App {
     project: PathBuf,
-    from_copy: bool,
+    launched: PathBuf,
     board: Board,
     claude: Claude,
     shot: Shared,
@@ -379,9 +383,13 @@ impl App {
                 // Запомненный вид говорит только об отказе: прежнее сообщение остаётся.
                 let quiet = matches!(act, Action::View { .. });
                 let viewed = matches!(act, Action::Set { key: "ui.view", .. });
+                let jotted = matches!(act, Action::Found { .. });
                 let done = self.perform(act, terminal);
                 if viewed && done.is_ok() {
                     self.ui.view.by = Ui::opened(&see(&self.shot)).view.by;
+                }
+                if jotted && done.is_ok() {
+                    self.ui.saved();
                 }
                 if on_marked && done.is_ok() {
                     self.ui.marked.clear();
@@ -405,7 +413,7 @@ impl App {
             _ => None,
         };
         // Как сами команды: из рабочей копии очередь не начинают и не продолжают.
-        if let Some(command) = queued.filter(|_| self.from_copy) {
+        if let Some(command) = queued.filter(|_| self.launched != self.project) {
             bail!(words::run_from_copy(&words::at_project(command, &self.project)));
         }
         match act {
@@ -456,6 +464,12 @@ impl App {
                 self.tasks()?.close_own(&issue)?;
                 self.reread();
                 Ok(words::closed_by_you(&issue))
+            }
+            Action::Found { text } => {
+                // Ветка и коммит — той папки, где человек проверяет.
+                found::add(&self.board, &self.launched, &text, Timestamp::now())?;
+                see(&self.shot).found = self.board.found()?.len();
+                Ok(String::new())
             }
             Action::Copy { issue } => {
                 clip::copy(std::process::Command::new("pbcopy"), &issue, &mut stdout())?;

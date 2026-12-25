@@ -40,8 +40,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let session =
         ["compact", "mcp", "keep_plugins", "tests", "build", "long_output"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open", "view"].map(|name| format!("ui.{name}"));
-    let own =
-        "pause answer open retry check drop search filter closed ready groups group start defer copy copy_command";
+    let own = "pause answer open retry check drop search filter closed ready groups group start defer copy copy_command found";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
     let keys: Vec<_> = keys
         .into_iter()

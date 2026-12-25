@@ -886,6 +886,13 @@ pub const TABLE: &[Entry] = &[
         default: Value::Text(Cow::Borrowed("Y")),
         only_stronger: false,
     },
+    Entry {
+        key: "keys.found",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("n")),
+        only_stronger: false,
+    },
 ];
 
 /// Настройка по ключу; отказ называет все ключи.

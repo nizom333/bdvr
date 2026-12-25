@@ -90,54 +90,16 @@ onMounted(() => {
   </aside>
 </template>
 
+<style scoped src="./panel.css"></style>
+
 <style scoped>
-aside {
-  position: relative;
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: 11px;
-  margin: 8px 8px 8px 0;
-  padding: 11px 9px 9px;
-  border-radius: 13px;
-  background: var(--panel);
-  overflow: hidden auto;
-  overflow-wrap: anywhere;
-}
-
-/* Дети не сжимаются: не поместившееся уходит в прокрутку. */
-aside > :deep(*) {
-  flex-shrink: 0;
-}
-
-header {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  padding: 0 5px;
+.status {
+  color: var(--text-dim);
 }
 
 .number,
 .status {
   color: var(--text-dim);
-}
-
-.hide {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--text-dim);
-}
-
-h2 {
-  grid-column: 1 / -1;
-  margin: 0;
-  font-size: 17px;
-  line-height: 22px;
 }
 
 .status {
@@ -163,21 +125,5 @@ h2 {
 
 .mode strong {
   flex: 1;
-}
-
-.hide:focus-visible {
-  outline: 2px solid var(--text-dim);
-}
-
-/* Узкому окну инспектор не отнимает место, а ложится поверх списка. */
-@media (max-width: 1184px) {
-  aside {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 2;
-    box-shadow: var(--shadow);
-  }
 }
 </style>

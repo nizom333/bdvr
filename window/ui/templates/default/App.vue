@@ -6,6 +6,8 @@ import Caption from './Caption.vue'
 import Empty from './Empty.vue'
 import Header from './Header.vue'
 import ListView from './queue/ListView.vue'
+import Scheme from './queue/Scheme.vue'
+import Branch from './inspector/Branch.vue'
 import Inspector from './inspector/Inspector.vue'
 import { useInspector } from './inspector/shown'
 import type { Tab } from './Nav.vue'
@@ -35,7 +37,7 @@ async function attempt(what: () => Promise<void>) {
   }
 }
 
-const { chosen, tab, show, selected, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
+const { chosen, tab, show, selected, floor, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
 const list = useTemplateRef('list')
 
 function receive(fresh: View) {
@@ -101,21 +103,18 @@ onMounted(() =>
         </template>
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
         <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
-          <ListView v-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ view, words, selected }" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
+          <Scheme v-if="tab === 'queue' && show === 'scheme'" v-bind="{ view, words, selected, floor }" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
+          <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ view, words, selected }" :system="core.system" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
           <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
         </Page>
       </main>
+      <Branch v-if="view && floor && !hidden" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
       <Inspector
-        v-if="view && card && !hidden"
+        v-else-if="view && card && !hidden"
         :key="`${path} ${selected}`"
         v-model:width="width"
-        :card="card"
-        :view="view"
-        :words="words"
+        v-bind="{ card, view, words, arrive, tell, copy }"
         :system="core.system"
-        :arrive="arrive"
-        :tell="tell"
-        :copy="copy"
         @hide="toggle"
       />
     </div>

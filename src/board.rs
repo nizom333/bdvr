@@ -140,6 +140,10 @@ pub enum Demand {
         issue: String,
         text: String,
     },
+    /// Порядок запуска ждущих задач.
+    Order {
+        issues: Vec<String>,
+    },
     /// Убрать задачу из очереди или вернуть убранную.
     Drop {
         issue: String,

@@ -11,6 +11,7 @@ import type { Tab } from './Nav.vue'
 import Page from './Page.vue'
 import Path from './Path.vue'
 import { usePlace } from './place'
+import Kanban from './queue/Kanban.vue'
 import Side from './Side.vue'
 import StatusLine from './StatusLine.vue'
 import TaskList from './TaskList.vue'
@@ -34,7 +35,7 @@ async function attempt(what: () => Promise<void>) {
   }
 }
 
-const { chosen, tab, show, selected, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
+const { chosen, tab, show, board, toList, selected, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
 const list = useTemplateRef('list')
 
 function receive(fresh: View) {
@@ -88,7 +89,7 @@ onMounted(() =>
           @act="act"
           @back="history.back"
           @forward="history.forward"
-          @search="list?.find()"
+          @search="toList().then(() => list?.find())"
           @inspect="toggle"
         />
         <template v-if="view && tab === 'queue'">
@@ -98,7 +99,8 @@ onMounted(() =>
         </template>
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
         <Page v-if="view" :key="path" :at="TABS.indexOf(tab)">
-          <TaskList ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+          <Kanban v-if="board" :view="view" :words="words" :selected="selected" :system="core.system" :tell="tell" :copy="copy" @select="select" />
+          <TaskList v-else ref="list" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
         </Page>
       </main>
       <Inspector

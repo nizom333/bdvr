@@ -27,14 +27,15 @@ const row = (
   complexity: Row['complexity'],
   step: Row['step'] = null,
   program = false,
-): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark) })
+  more: Partial<Row> = {},
+): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark), waits_for: [], risky: false, stop: false, session: null, ...more })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
-const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0)
-const history = row(5, 'История платежей', 'works', 'идут тесты', 'medium', 1, true)
-const receipt = row(4, 'Письмо с чеком', 'works', 'пишет код', 'medium', 0)
-const retry = row(6, 'Повтор платежа', 'waits', 'ждёт свободного места', 'simple')
-const report = row(7, 'Отчёт бухгалтеру', 'waits', 'ждёт задачу 5', 'medium')
+const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0, false, { risky: true, stop: true })
+const history = row(5, 'История платежей', 'works', 'идут тесты', 'medium', 1, true, { session: 'ef56' })
+const receipt = row(4, 'Письмо с чеком', 'works', 'пишет код', 'medium', 0, false, { session: 'cd34' })
+const retry = row(6, 'Повтор платежа', 'ready', 'ждёт свободного места', 'simple', null, false, { stop: true, risky: true })
+const report = row(7, 'Отчёт бухгалтеру', 'waits', 'ждёт задачу 5', 'medium', null, false, { waits_for: [history.id], stop: true, risky: true })
 
 const card: Card = {
   id: refund.id,
@@ -78,7 +79,7 @@ const view: View = {
   paused: false,
   resume: null,
   accept: false,
-  road: { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] },
+  road: { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'], branch: 'shop-pay-integration' },
   card: null,
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },
@@ -159,9 +160,33 @@ const stopped: Partial<Card> = {
   },
 }
 
+/** У доски сверх общего макета есть прогноз и время вопроса. */
+function kanban(): Screen {
+  const base = screen(track('you'), {})
+  // Сроки считаются от «сейчас»: макет не должен стареть.
+  const soon = (task: string, kind: 'agent' | 'program', secs: number) => [
+    { kind, what: { task }, from: { at: new Date().toISOString(), after: 0 }, to: { at: new Date().toISOString(), after: secs }, rough: false },
+  ]
+  const words: Record<string, string> = { [receipt.id]: 'пишет тест без почты' }
+  const times: Record<string, number> = { [receipt.id]: 660, [history.id]: 120 }
+  return {
+    ...base,
+    view: {
+      ...base.view,
+      queue: base.view.queue.map((r) => {
+        const spent = times[r.id]
+        const steps = spent ? r.steps.map((s, i) => (i === r.step ? { ...s, time: { secs: spent, since: null } } : s)) : r.steps
+        return { ...r, words: words[r.id] ?? r.words, steps }
+      }),
+      asked: [{ task: refund.id, from: '2026-12-24T14:07:00+05:00', to: null }],
+      forecast: { places: [soon(receipt.id, 'agent', 170), soon(history.id, 'program', 110)], person: [], end: null, rough: false },
+    },
+  }
+}
+
 /** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
-  Kanban: screen(track('you'), {}),
+  Kanban: kanban(),
   Main: screen(track('you'), {}),
   Calm: screen(track('now'), calm),
   Stopped: screen(track('you', 'check'), stopped),

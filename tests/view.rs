@@ -629,3 +629,33 @@ fn a_queue_nobody_leads_names_the_command_to_go_on() {
     assert_eq!(stopped.resume.as_deref(), Some("bdvr -C '/work/shop' resume"));
     assert_eq!(View::of(&Shot { queue: None, ..shot() }, t(30)).at(project).resume, None);
 }
+
+#[test]
+fn a_row_says_its_risk_stop_and_session_and_stands_in_the_order_the_person_chose() {
+    let mut s = shot();
+    let all = json!([
+        {"id": "a", "title": "Первая", "status": "in_progress", "created_at": t(0), "labels": ["risk:high", "stop:merge"]},
+        {"id": "e", "title": "Пятая", "status": "open", "created_at": t(1)},
+        {"id": "f", "title": "Шестая", "status": "open", "created_at": t(2)},
+    ]);
+    s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    s.queue.as_mut().unwrap().order = vec!["f".into(), "e".into()];
+
+    let view = View::of(&s, t(30));
+
+    let said: Vec<_> = view.queue.iter().map(|r| (r.id.as_str(), r.risky, r.stop, r.session.as_deref())).collect();
+    assert_eq!(said, [("a", true, true, Some("sa")), ("f", false, false, None), ("e", false, false, None)]);
+}
+
+#[test]
+fn the_road_names_the_shared_branch_of_the_epic() {
+    let view = read(
+        |board| {
+            board.save(&Queue::new(Target::Epic("e".into()), t(0))).unwrap();
+            board.put(how::KEY, &how("develop", None)).unwrap();
+        },
+        epic(&[("e.1", "open")]),
+    );
+
+    assert_eq!(view.road.branch.as_deref(), Some("e-integration"));
+}

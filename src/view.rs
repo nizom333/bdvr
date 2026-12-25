@@ -113,6 +113,12 @@ pub struct Row {
     pub words: String,
     pub waits_for: Vec<String>,
     pub complexity: Option<Level>,
+    /// Помечена рискованной: ошибка в ней пускает чужих, портит данные или деньги.
+    pub risky: bool,
+    /// Помечена «с остановкой».
+    pub stop: bool,
+    /// Живая сессия задачи.
+    pub session: Option<String>,
     /// На сколько ступеней она под той, что её держит; 0 — стоит сама.
     pub depth: usize,
     /// Задачу ведёт уже не агент: идут проверки или слияние.
@@ -350,6 +356,9 @@ impl Rows<'_> {
             words: line(words),
             waits_for: Vec::new(),
             complexity: Level::of(is),
+            risky: rate::risky(is),
+            stop: rate::stops(is),
+            session: self.shot.known().agent(&is.id).map(|a| line(&a.id)),
             depth: 0,
             program: mark == Mark::Works && self.shot.checking(&is.id),
             step: None,

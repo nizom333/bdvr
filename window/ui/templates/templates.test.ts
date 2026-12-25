@@ -11,7 +11,7 @@ const view: View = {
   paused: false,
   resume: null,
   accept: false,
-  road: { epic: true, base: 'develop', live: null, stops: [] },
+  road: { epic: true, base: 'develop', live: null, stops: [], branch: null },
   card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
@@ -99,7 +99,7 @@ const tasks = Array.from({ length: 2000 }, (_, i) => ({
   depth: 0,
   program: false,
   step: null,
-  steps: [],
+  steps: [], waits_for: [], risky: false, stop: false, session: null,
 }))
 const many: View = { ...view, progress: null, sections: [{ mark: 'ready', name: 'Можно начать', count: 2000, rows: tasks }] }
 
@@ -338,7 +338,7 @@ async function driven(shot: View, act: Core['act'] = async () => {}) {
 }
 
 test('путь строится из веток проекта: без выпусков нет блоков release и основной ветки', async () => {
-  const road = { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] as const }
+  const road = { epic: true, base: 'develop', live: 'main', stops: ['merge', 'base', 'live'] as const, branch: null }
   const full = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'], { ...road, stops: [...road.stops] }))
   expect(full.branches()).toEqual([ru.branches.task, ru.branches.epic, 'develop', 'release', 'main'])
   expect(full.stops()).toEqual([ru.pathSteps.merge, ru.pathSteps.base, ru.pathSteps.live])
@@ -346,7 +346,7 @@ test('путь строится из веток проекта: без выпу�
   expect(full.page.text()).toContain(`${ru.taskStep('3', 2, 9)}.`)
   expect(full.page.text()).toContain('Нужен ответ.')
 
-  const short = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base'], { epic: true, base: 'develop', live: null, stops: [] }))
+  const short = await driven(stepping(['code', 'check', 'accept', 'merge', 'review', 'run', 'base'], { epic: true, base: 'develop', live: null, stops: [], branch: null }))
   expect(short.branches()).toEqual([ru.branches.task, ru.branches.epic, 'develop'])
   expect(short.page.text()).toContain(ru.landed)
   expect(short.stops()).toEqual([])

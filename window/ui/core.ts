@@ -106,6 +106,8 @@ export interface Road {
   base: string
   live: string | null
   stops: Step['name'][]
+  /** Общая ветка очереди; `null` — задачи вливаются прямо в основную. */
+  branch: string | null
 }
 
 export interface Segment {
@@ -160,6 +162,13 @@ export interface Row {
   step: number | null
   /** Весь путь задачи очереди; у остальных пуст. */
   steps: Step[]
+  /** Номера открытых задач, после которых эта может начаться. */
+  waits_for: string[]
+  risky: boolean
+  /** «С остановкой»: перед слиянием ждёт человека. */
+  stop: boolean
+  /** Живая сессия задачи. */
+  session: string | null
 }
 
 export interface Card {
@@ -220,6 +229,7 @@ export type Demand =
   | { do: 'retry'; issue: string; since: string }
   | { do: 'mode'; issue: string; stop: boolean }
   | { do: 'model'; issue: string; model: string; effort: string }
+  | { do: 'order'; issues: string[] }
   | { do: 'open'; session: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */

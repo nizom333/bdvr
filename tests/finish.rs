@@ -581,6 +581,56 @@ fn a_task_with_a_stop_is_merged_only_after_the_person_agrees_to_this_very_commit
     assert_eq!(p.rel("a.txt"), "3");
 }
 
+/// Пока человек читал, общая ветка ушла вперёд: очередь вливает её в задачу, и коммит уже другой.
+#[test]
+fn consent_to_merge_outlives_what_others_brought_but_not_a_new_edit_of_the_task() {
+    let held = |p: &Project, agreed: &[String]| match p.finish_with(agreed) {
+        Err(Flaw::Held { mark }) => mark,
+        other => panic!("должна встать перед слиянием: {other:?}"),
+    };
+    let (p, _) = early("true");
+    p.task(&[("a.txt", "2\n")]);
+    p.held.set(true);
+    let mark = held(&p, &[]);
+    p.shared(&[("b.txt", "чужое\n")]);
+    // Дважды: остановка после первого слияния и ещё одно чужое.
+    held(&p, &[]);
+    p.shared(&[("c.txt", "ещё чужое\n")]);
+    p.finish_with(&[mark]).unwrap();
+    assert_eq!((p.rel("a.txt"), p.rel("c.txt")), ("2".into(), "ещё чужое".into()));
+
+    // Правка, спрятанная в самом слиянии, — уже не та работа, что видел человек.
+    let (p, _) = early("true");
+    let at = p.task(&[("a.txt", "2\n")]);
+    p.held.set(true);
+    let mark = held(&p, &[]);
+    p.shared(&[("b.txt", "чужое\n")]);
+    held(&p, &[]);
+    fs::write(at.join("a.txt"), "3\n").unwrap();
+    git(&at, &["commit", "-qa", "--amend", "--no-edit"]);
+    assert_ne!(held(&p, std::slice::from_ref(&mark)), mark);
+}
+
+#[test]
+fn without_a_shared_branch_consent_outlives_the_commits_of_others() {
+    let p = Project::new();
+    p.held.set(true);
+    let run = |agreed: &[String]| Finish { work: None, ..p.job(agreed, Gate::default()) }.run(None, &p);
+    let named = |text: &str| git(&p.main(), &["commit", "-q", "--allow-empty", "-m", text]);
+    named("t-1: работа");
+    let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
+    named("t-1: ещё правка");
+    assert!(matches!(run(std::slice::from_ref(&mark)), Err(Flaw::Held { .. })), "своё новое спрашивают снова");
+    let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
+    named("t-10, t-1.2: чужое");
+    assert_eq!(run(&[mark]), Ok(()));
+
+    // Историю переписали: виденного в ней больше нет.
+    let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
+    git(&p.main(), &["commit", "-q", "--amend", "--allow-empty", "-m", "переписано"]);
+    assert!(matches!(run(&[mark]), Err(Flaw::Held { .. })));
+}
+
 #[test]
 fn dropped_check_stops_and_merges_nothing() {
     let (p, _) = early("sleep 600");

@@ -430,6 +430,21 @@ impl Work {
         Ok(self.tips(issue)?.task != seen || !self.dirty(&self.dir(issue))?.is_empty())
     }
 
+    /// Нет ли в работе после коммита `seen` ничего, кроме общей ветки, которую вливала сама очередь:
+    /// каждое слияние там — ровно то, что вышло бы у git без чужих правок.
+    pub fn only_caught_up(&self, seen: &str, tips: &Tips) -> Result<bool> {
+        let mut at = tips.task.clone();
+        while at != seen {
+            let line = self.git(&self.project, &["rev-list", "--parents", "-n1", &at])?;
+            let [_, own, other] = line.split_whitespace().collect::<Vec<_>>()[..] else { return Ok(false) };
+            if !self.within(other, &tips.into)? || self.melt(own, other)?.ok() != Some(self.tree(&at)?) {
+                return Ok(false);
+            }
+            at = own.to_owned();
+        }
+        Ok(true)
+    }
+
     /// Незакоммиченное в папке; пусто — чисто.
     pub fn dirty(&self, at: &Path) -> Result<String> {
         Ok(self.git(at, &["status", "--porcelain"])?.trim_end().to_owned())

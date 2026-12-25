@@ -154,7 +154,7 @@ pub enum Flaw {
         what: String,
     },
     /// Всё прошло, но задача помечена «с остановкой»: вливать разрешает человек. `mark` — коммит,
-    /// на который это разрешение: новый коммит спросит снова.
+    /// на который это разрешение: новый коммит задачи спросит снова, а чужие — нет.
     Held {
         mark: String,
     },
@@ -251,6 +251,19 @@ fn summary(checked: Option<String>, acceptance: Option<String>) -> String {
 pub fn forget(logs: &Path) {
     let _ = fs::remove_file(logs.join(SHOWN));
     let _ = fs::remove_file(logs.join(OVERLAP));
+}
+
+/// Назван ли в строке этот номер задачи, а не более длинный: `shop-1` — не `shop-10` и не `shop-1.2`.
+fn names_task(line: &str, issue: &str) -> bool {
+    let own = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    line.match_indices(issue).any(|(i, _)| {
+        let mut after = line[i + issue.len()..].chars();
+        let longer = match after.next() {
+            Some('.') => after.next().is_some_and(own),
+            next => next.is_some_and(own),
+        };
+        !longer && !line[..i].chars().next_back().is_some_and(|c| own(c) || c == '.')
+    })
 }
 
 /// Перед первой сессией новой работы: записанное о прежней — не о ней. Не в `forget`: после закрытия
@@ -419,7 +432,7 @@ impl Finish {
         let Some(work) = &self.work else {
             let accepted = self.accept(&self.project, None, out)?;
             let head = places::git(&self.project, &["rev-parse", "HEAD"]).join("");
-            self.hold(&head, out)?;
+            self.hold(&head, &|seen| Ok(self.only_others(seen, &head)), out)?;
             self.record_alone();
             self.sum_up(&summary(None, accepted));
             return Ok(out.close(&self.issue)?);
@@ -565,7 +578,7 @@ impl Finish {
                 return Err(Flaw::Moved { files });
             }
             if tips.task != tips.into {
-                self.hold(&tips.task, out)?;
+                self.hold(&tips.task, &|seen| work.only_caught_up(seen, &tips), out)?;
             }
             // До слияния: после обрыва сразу за ним этих строк было бы уже не узнать.
             let fresh: Vec<String> = accepted.into_iter().filter(|line| !told.contains(line)).collect();
@@ -617,12 +630,32 @@ impl Finish {
         Err(Flaw::Failed { error: format!("ветку {} всё время кто-то двигает", work.into) })
     }
 
-    /// Встаёт перед слиянием, если задача «с остановкой» и на этот коммит согласия нет.
-    fn hold(&self, mark: &str, out: &dyn Outside) -> Result<(), Flaw> {
-        if out.stops(&self.issue)? && !self.agreed.iter().any(|a| a == mark) {
-            return Err(Flaw::Held { mark: mark.to_owned() });
+    /// Встаёт перед слиянием, если задача «с остановкой» и согласия на эту работу нет. `same` — та же
+    /// ли работа, что в коммите, на который согласились: его номер меняют и чужие коммиты.
+    fn hold(&self, mark: &str, same: &dyn Fn(&str) -> Result<bool>, out: &dyn Outside) -> Result<(), Flaw> {
+        if !out.stops(&self.issue)? {
+            return Ok(());
         }
-        Ok(())
+        // Среди согласий есть и не коммиты: названия тестов, отпечатки настроек.
+        let commits = self.agreed.iter().filter(|a| a.len() == mark.len() && a.bytes().all(|b| b.is_ascii_hexdigit()));
+        for seen in commits {
+            if seen == mark || same(seen)? {
+                return Ok(());
+            }
+        }
+        Err(Flaw::Held { mark: mark.to_owned() })
+    }
+
+    /// Нет ли в папке проекта после коммита `seen` новых коммитов этой задачи: без общей ветки туда
+    /// коммитят и соседи, а свой коммит сессия подписывает номером задачи.
+    fn only_others(&self, seen: &str, head: &str) -> bool {
+        let git = |args: &[&str]| places::git(&self.project, args);
+        if git(&["merge-base", seen, head]) != [seen] {
+            return false;
+        }
+        let said = git(&["log", "--format=%H%n%B", &format!("{seen}..{head}")]);
+        // Git не ответил — спросим снова.
+        !said.is_empty() && !said.iter().any(|line| names_task(line, &self.issue))
     }
 
     /// Все файлы этой задачи, совпавшие с общей веткой; `both` — из слияния, что прошло сейчас.

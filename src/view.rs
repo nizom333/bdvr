@@ -122,7 +122,7 @@ pub struct Row {
     /// Дальше — тоже только у строк очереди. Живая сессия задачи.
     pub session: Option<String>,
     /// Задачу можно вернуть в очередь без ответа словами.
-    pub retry: bool,
+    pub retry: Option<Timestamp>,
     /// Задачу можно отложить: очередь её не держит.
     pub defer: bool,
     /// Перед какими своими шагами задача ждёт человека.
@@ -300,7 +300,7 @@ impl Rows<'_> {
             step: None,
             steps: Vec::new(),
             session: None,
-            retry: false,
+            retry: None,
             defer: false,
             stops: Vec::new(),
             asks: false,
@@ -339,7 +339,8 @@ impl Rows<'_> {
         let open = row.mark != Mark::Done;
         let queue = self.shot.queue.as_ref();
         let parked = queue.and_then(|q| q.parked(id));
-        let held = queue.is_some_and(|q| q.job(id).is_some()) || parked.is_some_and(|p| p.why.returns() || p.why.open());
+        let held =
+            queue.is_some_and(|q| q.job(id).is_some()) || parked.is_some_and(|p| p.why.returns() || p.why.open());
         let how = self.shot.how.as_ref().unwrap_or(&self.shot.settled);
         let road = past::road(how, queue);
         let mut stops = Vec::new();
@@ -350,7 +351,8 @@ impl Rows<'_> {
         if open && road.stops.contains(&StepName::Merge) {
             stops.push(StepName::Merge);
         }
-        let asks = row.mark == Mark::Yours && parked.is_none_or(|p| matches!(p.why, Why::Question { .. } | Why::Dialog));
+        let asks =
+            row.mark == Mark::Yours && parked.is_none_or(|p| matches!(p.why, Why::Question { .. } | Why::Dialog));
         let paused = parked.and_then(|p| match p.why {
             Why::Limit { until } | Why::Server { until } => Some(until),
             _ => None,
@@ -359,7 +361,10 @@ impl Rows<'_> {
             step,
             steps,
             session: self.shot.known().agent(id).filter(|_| open).map(|a| line(&a.id)),
-            retry: queue.is_some_and(|q| Engine::new(q.clone()).takes_retry(id)),
+            retry: queue
+                .filter(|q| Engine::new((*q).clone()).takes_retry(id))
+                .and_then(|q| q.parked(id))
+                .map(|p| p.since),
             defer: open && !held,
             stops,
             asks,

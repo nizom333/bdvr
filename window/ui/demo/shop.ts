@@ -30,7 +30,7 @@ const row = (
   step: Row['step'] = null,
   program = false,
 ): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark),
-  session: null, retry: false, defer: false, stops: [], asks: false, paused: null })
+  session: null, retry: null, defer: false, stops: [], asks: false, paused: null })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
 const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0)

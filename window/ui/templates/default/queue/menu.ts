@@ -24,7 +24,8 @@ export function useRowMenu(words: () => Words, system: () => Core['system'], act
   function pick(what: string) {
     const row = target.value
     if (!row) return
-    if (what === 'retry' || what === 'defer') act({ do: what, issue: row.id })
+    if (what === 'retry' && row.retry) act({ do: what, issue: row.id, since: row.retry })
+    else if (what === 'defer') act({ do: what, issue: row.id })
     else if (row.session && what === 'open') act({ do: 'open', session: row.session })
     else if (row.session) copy(row.session)
   }

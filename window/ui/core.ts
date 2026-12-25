@@ -162,7 +162,8 @@ export interface Row {
   steps: Step[]
   /** Дальше — тоже только у строк очереди. Живая сессия задачи. */
   session: string | null
-  retry: boolean
+  /** Остановленная, которую можно вернуть: с какого времени она стоит. */
+  retry: string | null
   defer: boolean
   /** Перед какими своими шагами задача ждёт человека. */
   stops: Step['name'][]
@@ -204,13 +205,13 @@ export interface Ask {
 }
 
 /** Поручения очереди — `Act` в `src/act.rs`. */
-export type Demand = { do: 'pause' } | { do: 'resume' } | { do: 'call'; accept: boolean } | { do: 'answer'; issue: string; text: string } | { do: 'retry' | 'defer'; issue: string } | { do: 'open'; session: string }
+export type Demand = { do: 'pause' } | { do: 'resume' } | { do: 'call'; accept: boolean } | { do: 'answer'; issue: string; text: string } | { do: 'retry'; issue: string; since: string } | { do: 'defer'; issue: string } | { do: 'open'; session: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'no_clipboard' | 'project_calls' | 'no_review' }
   | { why: 'not_led'; command: string }
-  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held'; issue: string }
+  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed'; issue: string }
   | { why: 'not_session'; session: string }
   | { why: 'other'; text: string }
 

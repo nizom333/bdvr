@@ -1,10 +1,15 @@
 //! Поручения страницы очереди: те же и теми же значениями, что с экрана терминала.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use bdvr::board::{Board, Demand};
 use bdvr::engine::Engine;
-use bdvr::{config, how, tab, watch, words};
+use bdvr::how::{self, How};
+use bdvr::tasks::Door;
+use bdvr::{config, settings, tab, watch, words};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Что странице позволено просить: остального очередь от окна не услышит.
@@ -20,6 +25,19 @@ pub enum Act {
     Answer {
         issue: String,
         text: String,
+    },
+    /// Вернуть остановленную: то же, что клавиша экрана.
+    Retry {
+        issue: String,
+        since: Timestamp,
+    },
+    /// Убрать из готовых: очередь отложенную не берёт.
+    Defer {
+        issue: String,
+    },
+    /// Открыть сессию в терминале; кнопка есть только на Mac.
+    Open {
+        session: String,
     },
 }
 
@@ -42,6 +60,14 @@ pub enum Refusal {
         issue: String,
     },
     AlreadyTold {
+        issue: String,
+    },
+    /// Задача ждёт уже не того, что видел человек.
+    Changed {
+        issue: String,
+    },
+    /// Задачу держит очередь или чужое слияние: откладывать нельзя.
+    Held {
         issue: String,
     },
     NotSession {
@@ -70,6 +96,10 @@ fn ensure(holds: bool, or: impl FnOnce() -> Refusal) -> Result<()> {
     if holds { Ok(()) } else { Err(or()) }
 }
 
+fn other(text: String) -> Refusal {
+    Refusal::Other { text }
+}
+
 fn board(home: &Path, project: &Path) -> Result<Board> {
     let root = home.join(".config/bdvr");
     // `open` завёл бы доску и там, где её не было.
@@ -77,8 +107,43 @@ fn board(home: &Path, project: &Path) -> Result<Board> {
     Ok(Board::open(&root, project)?)
 }
 
+/// Файл `.command` открывает терминал по умолчанию: разрешения управлять чужой программой это не просит.
+fn script(dir: &Path, session: &str, line: &str) -> std::io::Result<PathBuf> {
+    let path = dir.join(format!("bdvr-session-{session}.command"));
+    fs::write(&path, format!("#!/bin/sh\n{line}\n"))?;
+    #[cfg(unix)]
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(path)
+}
+
+/// Отложить — статус задачи, а не поручение: пишется в хранилище задач сразу.
+fn defer(home: &Path, project: &Path, board: &Board, issue: &str) -> Result<()> {
+    let held = board
+        .queue()?
+        .is_some_and(|q| q.job(issue).is_some() || q.parked(issue).is_some_and(|p| p.why.returns() || p.why.open()));
+    let how = match board.note::<How>(how::KEY)? {
+        Some(how) => how,
+        None => How::new(settings::Layer::flags([]), config::layers(home, project).0),
+    };
+    let tasks = Door::named(how.store, home, project);
+    let all = tasks.list()?;
+    let is = all.iter().find(|is| is.id == issue).ok_or_else(|| Refusal::ForeignTask { issue: issue.to_owned() })?;
+    let merging = all.iter().any(|main| !main.closed() && main.merging().any(|of| of == issue));
+    ensure(!held && !is.closed() && !is.held() && !merging, || Refusal::Held { issue: issue.to_owned() })?;
+    Ok(tasks.defer(issue)?)
+}
+
 pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
+    if let Act::Open { session } = &act {
+        let line = command(home, project, Some(session))?;
+        let path = script(&std::env::temp_dir(), session, &line).map_err(anyhow::Error::from)?;
+        let opened = Command::new("open").arg(&path).status().map_err(anyhow::Error::from)?;
+        return ensure(opened.success(), || other(opened.to_string()));
+    }
     let board = board(home, project)?;
+    if let Act::Defer { issue } = &act {
+        return defer(home, project, &board, issue);
+    }
     let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
     let resume = || words::at_project("bdvr resume", project);
     let demand = match act {
@@ -120,6 +185,16 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
             Demand::Answer { issue, text }
         }
+        Act::Retry { issue, since } => {
+            // Согласие даётся на то, что человек видел в строке.
+            let other = queue.parked(&issue).is_some_and(|p| p.since != since);
+            ensure(!other, || Refusal::Changed { issue: issue.clone() })?;
+            ensure(Engine::new(queue).takes_retry(&issue), || Refusal::NotAsked { issue: issue.clone() })?;
+            let told = board.demands()?.iter().any(|(_, d)| matches!(d, Demand::Retry { issue: of } if *of == issue));
+            ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
+            Demand::Retry { issue }
+        }
+        Act::Defer { .. } | Act::Open { .. } => return Ok(()),
     };
     Ok(board.demand(&demand)?)
 }
@@ -140,7 +215,8 @@ mod tests {
 
     use bdvr::engine::{Parked, Queue, Why, Words};
     use bdvr::forest::Target;
-    use jiff::Timestamp;
+    use bdvr::model::Status;
+    use bdvr::store::Store;
 
     use super::*;
 
@@ -218,6 +294,59 @@ mod tests {
             accept: false,
         };
         assert_eq!(demands(&board), [Demand::Pause, resume]);
+    }
+
+    #[test]
+    fn the_session_opens_as_a_script_with_the_line_the_person_would_type() {
+        let (home, _, _) = stand("script");
+        let path = script(&home, "ab12", "cd /shop && claude attach ab12").expect("файл");
+        assert_eq!(std::fs::read_to_string(&path).expect("текст"), "#!/bin/sh\ncd /shop && claude attach ab12\n");
+        assert!(path.to_string_lossy().ends_with(".command"));
+    }
+
+    #[test]
+    fn a_retry_is_told_once_and_not_to_a_question() {
+        let (home, project, board) = stand("retry");
+        let retry = || Act::Retry { issue: "a".into(), since: Timestamp::UNIX_EPOCH };
+        assert_eq!(refusal(&home, &project, retry()), Refusal::NotAsked { issue: "a".into() });
+        let mut queue = board.queue().expect("доска").expect("очередь");
+        queue.parked[0].why = Why::Ended;
+        board.save(&queue).expect("очередь");
+
+        let stale = Act::Retry { issue: "a".into(), since: Timestamp::from_second(1).expect("время") };
+        assert_eq!(refusal(&home, &project, stale), Refusal::Changed { issue: "a".into() });
+        perform(&home, &project, retry()).expect("вернуть");
+
+        assert_eq!(refusal(&home, &project, retry()), Refusal::AlreadyTold { issue: "a".into() });
+        assert_eq!(demands(&board), [Demand::Retry { issue: "a".into() }]);
+    }
+
+    #[test]
+    fn a_free_task_is_deferred_and_a_held_or_closed_one_is_not() {
+        let (home, project, board) = stand("defer");
+        std::fs::create_dir_all(project.join(".bdvr")).expect("папка");
+        // Своё хранилище узнаёт проект по папке git.
+        assert!(Command::new("git").arg("init").arg("-q").arg(&project).status().expect("git").success());
+        std::fs::write(project.join(".bdvr/config.json"), r#"{"tasks":{"store":"own"}}"#).expect("настройки");
+        Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна").expect("хранилище");
+        let tasks = Door::named(bdvr::tasks::Kind::Own, &home, &project);
+        let new = |title: &str| tasks.add(&Target::Project, title, "").expect("задача");
+        let (free, held) = (new("Свободная"), new("Ждёт лимита"));
+        let mut queue = board.queue().expect("доска").expect("очередь");
+        queue.parked[0].issue = held.clone();
+        // Ждущую лимита очередь вернёт сама: откладывать её нечем.
+        queue.parked[0].why = Why::Limit { until: Timestamp::UNIX_EPOCH };
+        board.save(&queue).expect("очередь");
+        let defer = |issue: &str| Act::Defer { issue: issue.into() };
+        let status = |id: &str| tasks.list().expect("задачи").into_iter().find(|is| is.id == id).expect(id).status;
+
+        perform(&home, &project, defer(&free)).expect("отложить");
+
+        assert_eq!(status(&free), Status::Deferred);
+        assert_eq!(refusal(&home, &project, defer(&held)), Refusal::Held { issue: held.clone() });
+        assert_eq!(status(&held), Status::Open);
+        let foreign = Refusal::ForeignTask { issue: "чужая".into() };
+        assert_eq!(refusal(&home, &project, defer("чужая")), foreign);
     }
 
     #[test]

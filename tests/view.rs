@@ -12,7 +12,7 @@ use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
 use bdvr::spans;
 use bdvr::spans::{Mark, Phase, Stage};
-use bdvr::view::{AskKind, Clock, Step, StepName, View, Who};
+use bdvr::view::{AskKind, By, Clock, Step, StepName, Unreleased, View, Who, released_at};
 use bdvr::watch::{self, BoardWatch};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -90,7 +90,7 @@ fn a_view_is_json_with_the_queue_its_tasks_limits_and_last_events() {
     assert_eq!(said["week"], json!({"used": 30, "resets": t(6000)}));
     let events = said["events"].as_array().unwrap();
     assert_eq!(events.len(), 20);
-    assert_eq!(events[0], json!({"at": t(5), "issue": "a", "text": "событие 5"}));
+    assert_eq!(events[0], json!({"at": t(5), "issue": "a", "text": "событие 5", "by": "program"}));
     assert_eq!(events[19]["text"], "событие 24");
 }
 
@@ -812,4 +812,60 @@ fn a_task_labelled_to_stop_shows_it_in_its_row() {
         assert_eq!(stops("g"), Some(vec![]), "сделанной останавливаться негде");
         assert!(!view.road.stops.contains(&StepName::Merge));
     }
+}
+
+#[test]
+fn closed_epics_and_bugs_wait_for_the_release_with_their_dates() {
+    let issue = |id: &str, kind: &str, closed: Option<i64>, parent: &str| {
+        let status = if closed.is_some() { "closed" } else { "open" };
+        json!({"id": id, "title": id, "status": status, "issue_type": kind, "parent": parent,
+               "created_at": t(0), "closed_at": closed.map(t)})
+    };
+    let all = json!([
+        issue("old", "epic", Some(5), ""),
+        issue("cabinet", "epic", Some(40), ""),
+        issue("cabinet.1", "bug", Some(30), "cabinet"),
+        issue("b1", "bug", Some(50), ""),
+        issue("b2", "bug", Some(20), ""),
+        issue("b3", "bug", None, ""),
+        issue("chore", "task", Some(60), ""),
+    ]);
+    let mut s = shot();
+    s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    s.settled = how("main", Some("release"));
+
+    let waits = |since| View::of(&s, t(90)).unreleased(&s, since).unreleased;
+    let said = |all: Vec<Unreleased>| all.into_iter().map(|u| (u.epic, u.bugs, u.since)).collect::<Vec<_>>();
+    assert_eq!(said(waits(Some(t(10)))), [(Some("cabinet".to_owned()), 0, t(40)), (None, 2, t(20))]);
+    assert_eq!(said(waits(None)), [], "ветки выпусков ещё нет");
+    s.settled = how("main", None);
+    assert_eq!(View::of(&s, t(90)).unreleased(&s, Some(t(10))).unreleased, [], "выпусков в проекте нет");
+}
+
+#[test]
+fn every_event_of_the_card_says_who_it_came_from() {
+    let mut s = shot();
+    let mark = |m, phase| Mark { at: t(m), phase };
+    s.marks = [("a".into(), vec![mark(1, Phase::Works), mark(10, Phase::Checks), mark(20, Phase::Human)])].into();
+    s.events = [5, 10, 20].map(|m| Event { at: t(m), issue: Some("a".into()), text: format!("в {m}") }).into();
+
+    let card = View::of(&s, t(30)).about(&s, "a", &[]).card.unwrap();
+    assert_eq!(card.events.iter().map(|e| e.by).collect::<Vec<_>>(), [By::You, By::Program, By::Agent]);
+}
+
+#[test]
+fn the_release_branch_says_when_it_was_moved_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let mut run = std::process::Command::new("git");
+        run.arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args);
+        run.env("GIT_COMMITTER_DATE", "2026-12-20T09:00:00Z");
+        assert!(run.output().unwrap().status.success(), "{args:?}");
+    };
+    git(&["init", "-q", "-b", "release"]);
+    assert_eq!(released_at(dir.path(), "release"), None, "коммитов ещё нет");
+    git(&["commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "выпуск"]);
+
+    assert_eq!(released_at(dir.path(), "release"), Some(t(0)));
+    assert_eq!(released_at(dir.path(), "live"), None);
 }

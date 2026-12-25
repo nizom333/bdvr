@@ -12,6 +12,7 @@ const view: View = {
   resume: null,
   accept: false,
   road: { epic: true, base: 'develop', live: null, stops: [], branch: null },
+  unreleased: [],
   card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
@@ -154,6 +155,7 @@ test.each(Object.entries(templates))('шаблон %s держит выбор и
 const card: Card = {
   id: 'a',
   number: '3',
+  risky: false,
   title: 'Возврат денег',
   mark: 'yours',
   program: false,
@@ -172,7 +174,7 @@ const card: Card = {
   report: null,
   changes: null,
   time: { secs: 1200, since: null },
-  events: [{ at: '2026-12-25T11:07:00Z', text: 'спрашивает' }],
+  events: [{ at: '2026-12-25T11:07:00Z', text: 'спрашивает', by: 'you' }],
 }
 
 /** Окно с карточкой ждущей задачи и тем, что оно попросило у программы. */
@@ -380,7 +382,7 @@ test('«Звать меня» уходит поручением, а отказ �
 
 test('назад и вперёд возвращают раздел, а инспектор убирается кнопкой', async () => {
   const shot = stepping(['code', 'merge'], view.road)
-  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [] }
+  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, risky: false, words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [] }
   const { page, press } = await driven({ ...shot, card })
   const title = () => page.find('h1').text()
   const nav = (label: string) => `button[aria-label="${label}"]`

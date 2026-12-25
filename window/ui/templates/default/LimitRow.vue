@@ -3,7 +3,7 @@ import type { Limit } from '../../core'
 import Bar from './parts/Bar.vue'
 
 /** `elapsed` — доля окна лимита, что уже прошла: черта темпа. */
-defineProps<{ label: string; limit: Limit; elapsed: number }>()
+defineProps<{ label: string; limit: Limit; elapsed?: number }>()
 </script>
 
 <template>
@@ -11,7 +11,7 @@ defineProps<{ label: string; limit: Limit; elapsed: number }>()
     <span class="label">{{ label }}</span>
     <span class="meter">
       <Bar :parts="[{ tone: 'agent', size: Math.min(limit.used, 100) }, { tone: 'track', size: Math.max(100 - limit.used, 0) }]" />
-      <svg class="pace" aria-hidden="true"><rect :x="`${elapsed}%`" width="2" height="100%" /></svg>
+      <svg v-if="elapsed !== undefined" class="pace" aria-hidden="true"><rect :x="`${elapsed}%`" width="2" height="100%" /></svg>
     </span>
     <b>{{ limit.used }}%</b>
   </p>
@@ -20,7 +20,7 @@ defineProps<{ label: string; limit: Limit; elapsed: number }>()
 <style scoped>
 p {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 34px;
+  grid-template-columns: 52px minmax(0, 1fr) minmax(34px, max-content);
   align-items: center;
   gap: 8px;
 }

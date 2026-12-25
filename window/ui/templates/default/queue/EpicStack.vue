@@ -5,6 +5,7 @@ import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
 import { icon, wholeSteps } from '../walk'
 import DoneNumbers from './DoneNumbers.vue'
+import Waiting from './Waiting.vue'
 
 /** Куда уходит сделанное: общая ветка с номерами влитых задач, под ней ветки выпуска. */
 const { view, words } = defineProps<{ view: View; words: Words }>()
@@ -30,6 +31,7 @@ const stops = (name: Step['name']) => view.road.stops.includes(name)
     <div v-if="steps.includes('base')" class="block" :class="{ stop: stops('base') }">
       <h3><Icon name="branch" />{{ view.road.base }}</h3>
       <p v-if="view.road.live" class="sub">{{ words.waitsRelease }}</p>
+      <Waiting v-if="view.unreleased.length" :unreleased="view.unreleased" :words="words" />
     </div>
     <template v-if="view.road.live">
       <div class="block">

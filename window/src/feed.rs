@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bdvr::board::Board;
-use bdvr::view::{Changes, View, changes};
+use bdvr::view::{Changes, View, changes, released_at};
 use bdvr::watch::{self, BoardWatch, WorldWatch};
 use jiff::Timestamp;
 
@@ -71,6 +71,7 @@ pub fn follow(
         let (mut looked, mut reread) = (String::new(), true);
         // Ветку и изменения читает git: о той же задаче — не чаще раза в `CHANGES_EVERY`.
         let mut known: Option<(String, Instant, Option<Changes>)> = None;
+        let mut released: Option<(Instant, Option<Timestamp>)> = None;
         while alive.strong_count() > 0 {
             let read = || {
                 if reread {
@@ -80,6 +81,12 @@ pub fn follow(
                 let demands = Board::peek(&dir).map(|p| p.demands).unwrap_or_default();
                 let (shot, now) = (watch::see(&shot), Timestamp::now());
                 let mut view = View::of(&shot, now).at(&project).about(&shot, &looked, &demands);
+                if let Some(live) = &view.road.live {
+                    if released.is_none_or(|(at, _)| at.elapsed() >= CHANGES_EVERY) {
+                        released = Some((Instant::now(), released_at(&project, live)));
+                    }
+                    view = view.unreleased(&shot, released.and_then(|(_, at)| at));
+                }
                 if let Some(card) = &mut view.card {
                     let fresh =
                         known.as_ref().is_some_and(|(id, at, _)| *id == card.id && at.elapsed() < CHANGES_EVERY);

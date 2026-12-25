@@ -8,4 +8,6 @@ import { screens } from './shop'
 const screen = new URLSearchParams(location.search).get('screen') ?? 'Kanban'
 const core = demo(screen)
 document.documentElement.lang = ru.locale
-createApp(templates.default, { core, words: ru, start: screens[screen]?.start ?? 'scheme' }).mount('#app')
+const { start = 'scheme', first, hidden } = screens[screen] ?? {}
+localStorage.setItem('inspector', JSON.stringify({ hidden }))
+createApp(templates.default, { core, words: ru, start, first }).mount('#app')

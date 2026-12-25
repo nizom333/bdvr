@@ -50,6 +50,7 @@ const empty = computed(() => (view.queue.length ? '' : view.reading ? words.read
             @session="session"
             @drag="drag"
             @step="step"
+            :add="column === 'wait' ? (title) => attempt(() => tell({ do: 'new', title })) : undefined"
           />
         </div>
       </section>
@@ -65,7 +66,7 @@ const empty = computed(() => (view.queue.length ? '' : view.reading ? words.read
   flex-direction: column;
   min-height: 0;
   overflow: auto;
-  padding: 0 12px 14px 14px;
+  padding: 0 12px 5px 14px;
   container-type: inline-size;
 }
 

@@ -8,6 +8,10 @@ export interface Screen {
   cards: Record<string, Card>
   /** Под каким из трёх видов очереди снят образец. */
   start?: 'scheme' | 'board' | 'list'
+  /** Задача, открытая на образце, если это не первая ждущая. */
+  first?: string
+  /** На образце инспектор спрятан. */
+  hidden?: boolean
 }
 
 const NAMES = ['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'] as const
@@ -50,6 +54,7 @@ const card: Card = {
   mark: 'yours',
   program: false,
   complexity: 'hard',
+  risky: true,
   words: refund.words,
   step: 0,
   time_here: { secs: 840, since: null },
@@ -73,9 +78,9 @@ const card: Card = {
   changes: { branch: 'shop-pay.3', files: [{ path: 'app/Services/Refund.php', added: 46, removed: 2 }] },
   time: null,
   events: [
-    { at: '2026-12-24T14:18:00+05:00', text: 'Задача 5 сдана, идёт проверка' },
-    { at: '2026-12-24T14:09:00+05:00', text: 'Задача 4 началась: sonnet' },
-    { at: '2026-12-24T14:07:00+05:00', text: 'Задача 3 спрашивает вас' },
+    { at: '2026-12-24T14:18:00+05:00', text: 'Задача 5 сдана, идёт проверка', by: 'program' },
+    { at: '2026-12-24T14:09:00+05:00', text: 'Задача 4 началась: sonnet', by: 'agent' },
+    { at: '2026-12-24T14:07:00+05:00', text: 'Задача 3 спрашивает вас', by: 'you' },
   ],
 }
 
@@ -86,6 +91,10 @@ const view: View = {
   resume: null,
   accept: false,
   road: { epic: true, base: 'develop', live: 'main', stops: ['base', 'live'], branch: 'shop-pay-integration' },
+  unreleased: [
+    { epic: 'Личный кабинет', bugs: 0, since: '2026-12-24T01:38:00+05:00' },
+    { epic: null, bugs: 4, since: '2026-12-23T11:00:00+05:00' },
+  ],
   card: null,
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },
@@ -146,39 +155,6 @@ function screen(steps: Step[], change: Partial<Card>): Screen {
   }
 }
 
-const calm: Partial<Card> = {
-  mark: 'waits',
-  program: true,
-  words: 'ждёт свободного места',
-  ask: null,
-  stop: false,
-  tokens: { spent: 4_200_000, cap: 20_000_000 },
-  events: [{ at: '2026-12-24T14:21:00+05:00', text: 'Задача 3 решила сама: после проверки' }, ...card.events],
-}
-
-const stopped: Partial<Card> = {
-  step: 1,
-  id: receipt.id,
-  number: receipt.number,
-  title: receipt.title,
-  complexity: 'medium',
-  stop: false,
-  report: 'Письмо отправляется, осталась задержка при недоступной почте.',
-  changes: { branch: 'shop-pay.4', files: [{ path: 'app/Mail/Receipt.php', added: 82, removed: 0 }] },
-  program: true,
-  words: 'не проходит проверку',
-  time_here: minutes(3),
-  ask: {
-    kind: 'check',
-    retry: true,
-    since: '2026-12-24T14:07:00+05:00',
-    title: 'Тест «почта недоступна» не проходит. Как быть?',
-    details: 'Агент чинил три раза: письмо всё равно уходит сразу, а не через 5 минут.',
-    options: [],
-    answers: true,
-  },
-}
-
 /** У доски сверх общего макета есть прогноз и время вопроса. */
 function kanban(): Screen {
   const base = screen(track('you'), {})
@@ -212,7 +188,7 @@ const list: View = {
   queue: [
     merged(paid[0]!, '13:14', 14),
     merged(paid[1]!, '13:47', 31),
-    stops(refund, { session: 'ab12', asks: true, defer: false }),
+    stops(refund, { session: 'ab12', asks: true, defer: false, steps: track('you') }),
     { ...receipt, words: 'пишет тест без почты', session: 'cd34' },
     { ...history, session: 'ef56' },
     stops(retry),
@@ -223,19 +199,150 @@ const list: View = {
 
 const timed = (shown: Screen, line: typeof busy): Screen => ({ ...shown, view: { ...shown.view, ...line } })
 
-const waiting: View = {
-  ...list,
-  ...limited,
-  queue: list.queue.map((r) => (r.id === receipt.id ? { ...r, words: 'ждёт лимита', paused: at('16:40') } : r)),
+const now = (r: Row, words: string, secs: number): View['now'][number] => ({
+  id: r.id, title: r.title, mark: r.mark === 'yours' ? 'yours' : 'works', words, program: r.program, time: { secs, since: null }, session: r.session,
+})
+const from = (next: View['next'], times: string[]) => next.map((n, i) => ({ ...n, start: ahead(times[i]!) }))
+
+/** Задача `shop-pay.3` ответ получила и ждёт места: человек не нужен, «Звать меня» — «в беде». */
+function calm(): Screen {
+  const waits: Row = { ...list.queue[2]!, mark: 'waits', words: 'ждёт свободного места', program: true, stops: [], asks: false, steps: track('now') }
+  const queue = list.queue.map((r) => (r.id === waits.id ? waits : { ...r, stops: [] }))
+  const [, , , writes, tests] = queue
+  const shown: Card = {
+    ...card,
+    mark: 'waits',
+    program: true,
+    words: waits.words,
+    ask: null,
+    stop: false,
+    model: 'opus',
+    tokens: { spent: 4_200_000, cap: 20_000_000 },
+    events: [{ at: at('14:21'), text: 'Задача 3 решила сама: после проверки', by: 'agent' }, ...card.events],
+  }
+  return {
+    view: {
+      ...list,
+      ...quiet,
+      accept: true,
+      road: { ...list.road, stops: ['live'] },
+      progress: { title: 'Оплата картой', parts: [2, 0, 0, 2, 3] },
+      // Ждущую свободного места программа в «Сейчас» не ставит: открыта она по `first`.
+      now: [now(writes!, 'пишет код', 180), now(tests!, 'идут тесты', 120)],
+      queue,
+      sections: [
+        { mark: 'works', name: 'Идут', count: 2, rows: [writes!, tests!] },
+        { mark: 'waits', name: 'Ждут других', count: 3, rows: [waits, queue[5]!, queue[6]!] },
+      ],
+      next: from(view.next, ['16:13', '17:51', '18:31']),
+    },
+    cards: { [shown.id]: shown },
+    start: 'list',
+    first: shown.id,
+  }
 }
 
-/** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
+/** 14:30: проверка задачи 4 не прошла три раза, 3 и 6 пишут код, 5 влита. */
+function stopped(): Screen {
+  const check: Row = { ...receipt, mark: 'yours', words: 'три попытки не помогли', program: true, step: 1, steps: track('you', 'check') }
+  const writes: Row = { ...refund, mark: 'works', words: 'переносит возврат за проверку', asks: false, session: 'ab12', steps: path(0, 'works') }
+  const again: Row = { ...retry, mark: 'works', words: 'пишет ключ повтора', step: 0, session: 'gh78', steps: path(0, 'works') }
+  const queue = [...list.queue.slice(0, 2), writes, check, merged({ ...history, mark: 'done', program: false, step: 4, session: null, steps: path(4, 'done') }, '14:24', 29), again, { ...report, words: 'после задачи 4' }]
+  const shown: Card = {
+    ...card,
+    id: check.id,
+    number: check.number,
+    title: check.title,
+    complexity: 'medium',
+    risky: false,
+    program: true,
+    words: 'не проходит проверку',
+    step: 1,
+    time_here: { secs: 180, since: null },
+    stop: false,
+    session: 'cd34',
+    report: 'Письмо отправляется, осталась задержка при недоступной почте.',
+    changes: { branch: 'shop-pay.4', files: [{ path: 'app/Mail/Receipt.php', added: 82, removed: 0 }] },
+    ask: {
+      kind: 'check',
+      retry: true,
+      since: at('14:27'),
+      title: 'Тест «почта недоступна» не проходит. Как быть?',
+      details: 'Агент чинил три раза: письмо всё равно уходит сразу, а не через 5 минут.',
+      options: [],
+      answers: true,
+    },
+    events: [{ at: at('14:27'), text: 'Задача 4 не прошла проверку', by: 'program' }, ...card.events],
+  }
+  return {
+    view: {
+      ...view,
+      ...busy,
+      asked: [...busy.asked.map((a) => ({ ...a, to: at('14:21') })), { task: check.id, from: at('14:27'), to: null }],
+      forecast: { ...busy.forecast!, end: ahead('16:32') },
+      progress: { title: 'Оплата картой', parts: [3, 0, 1, 2, 1] },
+      now: [now(check, 'проверка упала', 180), now(writes, 'пишет код', 120), now(again, 'пишет код', 300)],
+      queue,
+      sections: [
+        { mark: 'yours', name: 'Ждут вас', count: 1, rows: [check] },
+        { mark: 'works', name: 'Идут', count: 2, rows: [writes, again] },
+        { mark: 'waits', name: 'Ждут других', count: 1, rows: [queue[6]!] },
+      ],
+      five_hours: { used: 43, resets: at('16:40') },
+      next: from(view.next, ['16:32', '18:10', '18:50']),
+    },
+    cards: { [shown.id]: shown },
+    start: 'board',
+  }
+}
+
+/** Лимит «5 часов» кончился на задаче 4: она открыта и ждёт до 16:40. */
+function limit(): Screen {
+  const words: Record<string, string> = { [receipt.id]: 'лимит, пауза до 16:40', [retry.id]: 'начнётся после 16:40' }
+  const queue = list.queue.map((r) => ({ ...r, words: words[r.id] ?? r.words, paused: r.id === receipt.id ? at('16:40') : null }))
+  const [, , asks, paused, tests] = queue
+  const shown: Card = {
+    ...card,
+    id: receipt.id,
+    number: receipt.number,
+    title: receipt.title,
+    mark: 'works',
+    complexity: 'medium',
+    risky: false,
+    words: paused!.words,
+    time_here: null,
+    ask: null,
+    stop: false,
+    session: 'cd34',
+    model: 'sonnet',
+    planned: { model: 'sonnet', effort: 'medium' },
+    tokens: { spent: 1_200_000, cap: 20_000_000 },
+    report: null,
+    changes: { branch: 'shop-pay.4', files: [{ path: 'app/Mail/Receipt.php', added: 82, removed: 0 }] },
+    events: [{ at: at('14:19'), text: 'Задача 4 на паузе до 16:40: кончился лимит', by: 'program' }, ...card.events],
+  }
+  return {
+    view: {
+      ...list,
+      ...limited,
+      now: [now(asks!, 'спрашивает', 840), now(paused!, 'пауза до 16:40', 0), now(tests!, 'идут тесты', 180)],
+      queue,
+      five_hours: { used: 100, resets: at('16:40') },
+      next: from(view.next, ['18:49', '20:27', '21:07']),
+    },
+    cards: { [shown.id]: shown, [card.id]: card },
+    start: 'list',
+    first: shown.id,
+  }
+}
+
+/** Экраны макета; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
   Kanban: { ...kanban(), start: 'board' },
   Main: timed(screen(track('you'), {}), busy),
-  Compact: timed(screen(track('you'), {}), busy),
-  Calm: timed(screen(track('now'), calm), quiet),
-  Stopped: timed(screen(track('you', 'check'), stopped), busy),
+  Compact: { ...timed(screen(track('you'), {}), busy), hidden: true },
+  Calm: calm(),
+  Stopped: stopped(),
   Line: { view: list, cards: { [card.id]: card }, start: 'list' },
-  Limit: { view: waiting, cards: { [card.id]: card }, start: 'list' },
+  Limit: limit(),
 }

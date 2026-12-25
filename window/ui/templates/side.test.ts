@@ -3,6 +3,7 @@ import { beforeEach, expect, test } from 'vitest'
 import type { Core, Demand, View } from '../core'
 import { ru } from '../words'
 import { templates } from '.'
+import StopMark from './default/inspector/StopMark.vue'
 
 const view: View = {
   project: 'shop',
@@ -28,6 +29,7 @@ const view: View = {
   chain: false,
   accept: false,
   road: { epic: true, base: 'develop', live: null, branch: null, stops: [] },
+  unreleased: [],
 }
 
 function program(shown: View = view) {
@@ -168,4 +170,11 @@ test('без данных о лимите его блока нет', async () =>
   expect(panel(known).text()).toContain(ru.week)
   expect(panel(known).text()).not.toContain(ru.fiveHours)
   known.unmount()
+})
+
+test('остановка без кнопки — только отметка, с кнопкой ставится и снимается', () => {
+  expect(mount(StopMark, { props: { words: ru } }).element.tagName).toBe('SPAN')
+  const button = mount(StopMark, { props: { words: ru, pressed: false } })
+  expect(button.element.tagName).toBe('BUTTON')
+  expect(button.attributes('aria-pressed')).toBe('false')
 })

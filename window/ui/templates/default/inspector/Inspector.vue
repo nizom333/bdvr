@@ -4,11 +4,11 @@ import type { Card, Core, Demand, View } from '../../../core'
 import { slide } from '../../../motion'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
-import Choice from '../parts/Choice.vue'
 import Edge from './Edge.vue'
 import Facts from './Facts.vue'
 import Feed from './Feed.vue'
 import Files from './Files.vue'
+import Mode from './Mode.vue'
 import Question from './Question.vue'
 import Session from './Session.vue'
 import Steps from './Steps.vue'
@@ -41,15 +41,18 @@ watch(question, (now) => {
   if (now && now !== answered.value) answered.value = undefined
 })
 
-const steps = computed(() => props.view.queue.find((r) => r.id === props.card.id)?.steps ?? [])
+const row = computed(() => props.view.queue.find((r) => r.id === props.card.id))
+const steps = computed(() => row.value?.steps ?? [])
+/** Где задача и эпик после неё встанут: у каждого такого шага свой знак. */
+const stops = computed(() => [...(row.value?.stops ?? []), ...props.view.road.stops])
+const rule = computed(() => (props.card.stop ? 'chosen' : props.card.risky && props.view.road.stops.includes('base') ? 'risky' : 'auto'))
 const at = computed(() => steps.value.findIndex((s) => s.state === 'now' || s.state === 'you'))
 // Очередь есть, а вести её некому: карточка задачи из этой очереди говорит, чем продолжить.
 // С вопросом наверху остальное сжимается: ответ и лента должны быть на виду.
 const asking = computed(() => !!props.card.ask && !sent.value)
 const resume = computed(() => (props.card.step !== null || props.card.ask ? props.view.resume : null))
-const modes = computed(() => (['auto', 'stop'] as const).map((value) => ({ value, label: props.words.modes[value] })))
 
-const mode = (value: string) => run(() => props.tell({ do: 'mode', issue: props.card.id, stop: value === 'stop' }))
+const mode = (stop: boolean) => run(() => props.tell({ do: 'mode', issue: props.card.id, stop }))
 
 onMounted(() => {
   opened.value = true
@@ -64,6 +67,10 @@ onMounted(() => {
       <p class="number">
         {{ words.cardTask(card.number) }}<template v-if="card.complexity">, {{ words.levels[card.complexity] }}</template>
       </p>
+      <span class="signs">
+        <span v-if="card.risky" role="img" :aria-label="words.risk"><Icon name="money" /></span>
+        <span v-if="card.complexity" role="img" :aria-label="words.levels[card.complexity]"><Icon :name="card.complexity" /></span>
+      </span>
       <button type="button" class="hide" :aria-label="words.hide" @click="emit('hide')"><Icon name="inspector" /></button>
       <h2>{{ card.title }}</h2>
     </header>
@@ -75,15 +82,8 @@ onMounted(() => {
     <p v-if="sent" class="note" role="status"><Icon name="done" />{{ words.sent }}</p>
     <p v-if="resume && card.sent" class="note">{{ words.keptAnswer }}</p>
     <Session :session="card.session" :resume="resume" :system="system" :words="words" :tell="tell" :copy="copy" />
-    <template v-if="card.mark !== 'done'">
-      <p class="mode">
-        <Icon :name="card.stop ? 'stop' : 'auto'" />
-        <strong>{{ words.mode }}</strong>
-        <Choice :value="card.stop ? 'stop' : 'auto'" :options="modes" :label="words.mode" @pick="mode" />
-      </p>
-      <p v-if="trouble" role="alert">{{ trouble }}</p>
-    </template>
-    <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :words="words" :busy="busy" :short="asking" @toggle="mode(card.stop ? 'auto' : 'stop')" />
+    <Mode v-if="card.mark !== 'done'" :stop="card.stop" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
+    <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="asking" @toggle="mode(!card.stop)" />
     <Facts v-if="!asking" :card="card" :words="words" :tell="tell" />
     <Files v-if="card.changes?.files.length" :changes="card.changes" :words="words" :open="files" @toggle="files = !files" />
     <Feed v-if="card.events.length" :events="card.events" :words="words" />
@@ -93,8 +93,25 @@ onMounted(() => {
 <style scoped src="./panel.css"></style>
 
 <style scoped>
-.status {
+.card > :deep(:not(.you, .edge, header, .status)) {
+  margin-inline: 5px;
+}
+
+/* Высоты образца: название на y 68, карточка вопроса на y 97 и шире остального. */
+.card > header {
+  margin-bottom: -4px;
+}
+
+.signs {
+  display: flex;
+  gap: 5px;
   color: var(--text-dim);
+}
+
+.signs svg {
+  display: block;
+  width: 14px;
+  height: 14px;
 }
 
 .number,
@@ -109,8 +126,7 @@ onMounted(() => {
   padding: 0 5px;
 }
 
-.note,
-.mode {
+.note {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -121,9 +137,5 @@ onMounted(() => {
   border-radius: var(--radius);
   background: var(--panel-strong);
   font-weight: 500;
-}
-
-.mode strong {
-  flex: 1;
 }
 </style>

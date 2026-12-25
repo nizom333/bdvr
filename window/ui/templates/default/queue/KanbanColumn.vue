@@ -2,10 +2,12 @@
 import type { Row, View } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
+import NewTask from '../NewTask.vue'
 import type { Column } from './columns'
 import KanbanCard from './KanbanCard.vue'
 
-defineProps<{ column: Column; rows: Row[]; view: View; words: Words; selected: string; mac: boolean }>()
+/** `add` — под колонкой кнопка новой задачи. */
+defineProps<{ column: Column; rows: Row[]; view: View; words: Words; selected: string; mac: boolean; add?: (title: string) => Promise<boolean> }>()
 defineEmits<{ select: [id: string]; session: [row: Row]; drag: [event: PointerEvent, id: string]; step: [event: KeyboardEvent, id: string, by: number] }>()
 
 const ICONS = { wait: 'wait', code: 'code', check: 'test', accept: 'accept' } as const
@@ -36,6 +38,7 @@ const draggable = (column: Column, row: Row) => column === 'wait' && row.mark !=
       />
     </ul>
     <p v-else class="nothing">{{ words.nothing }}</p>
+    <NewTask v-if="add" quiet :words="words" :mac="mac" :add="add" />
   </section>
 </template>
 

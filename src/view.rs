@@ -3,6 +3,7 @@
 
 mod changes;
 mod past;
+mod waiting;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,6 +27,7 @@ use crate::watch::plain;
 use crate::words;
 pub use changes::{Changes, File, changes};
 pub use past::{Asked, Clock, Next, Road, Segment, State, Step, StepName, Who};
+pub use waiting::{Unreleased, released_at};
 
 /// Сколько последних событий в снимке.
 const EVENTS: usize = 20;
@@ -45,6 +47,8 @@ pub struct View {
     /// Очередь принимает убранные тесты и рискованные места сама: «Звать меня» — «в беде».
     pub accept: bool,
     pub road: past::Road,
+    /// Что ждёт выпуска. См. [`View::unreleased`].
+    pub unreleased: Vec<Unreleased>,
     /// Задача, которую смотрят. См. [`View::about`].
     pub card: Option<Card>,
     /// Задачи ещё ни разу не прочитаны: пустота ниже пока ничего не значит.
@@ -154,6 +158,16 @@ pub struct Event {
     pub at: Timestamp,
     pub issue: Option<String>,
     pub text: String,
+    pub by: By,
+}
+
+/// От кого событие: цвет его точки в ленте.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    Agent,
+    Program,
+    You,
 }
 
 /// Всё о выбранной задаче.
@@ -165,6 +179,8 @@ pub struct Card {
     pub mark: Mark,
     pub program: bool,
     pub complexity: Option<Level>,
+    /// Как [`Row::risky`].
+    pub risky: bool,
     /// Что с задачей сейчас.
     pub words: String,
     /// Как [`Row::step`].
@@ -341,8 +357,15 @@ fn line(text: &str) -> String {
     plain(&text.replace(['\n', '\t'], " "))
 }
 
-fn event(e: &board::Event) -> Event {
-    Event { at: e.at, issue: e.issue.as_deref().map(line), text: line(headline(&e.text)) }
+/// Кто вёл задачу, когда событие случилось: по отметкам её этапов. Событие обо всей очереди — от программы.
+fn event(shot: &Shot, e: &board::Event) -> Event {
+    let marks = e.issue.as_deref().map(|id| shot.marks(id)).unwrap_or_default();
+    let by = match marks.iter().rev().find(|m| m.at <= e.at).map(|m| m.phase) {
+        Some(Phase::Works) => By::Agent,
+        Some(Phase::Human) => By::You,
+        _ => By::Program,
+    };
+    Event { at: e.at, issue: e.issue.as_deref().map(line), text: line(headline(&e.text)), by }
 }
 
 /// Из чего делаются строки списков.
@@ -514,7 +537,7 @@ impl View {
             let window = limits.0.iter().find(|w| w.span == span && w.model.is_none() && w.resets > now)?;
             Some(Limit { used: window.used.round() as u32, resets: window.resets })
         };
-        let events = shot.events[shot.events.len().saturating_sub(EVENTS)..].iter().map(event);
+        let events = shot.events[shot.events.len().saturating_sub(EVENTS)..].iter().map(|e| event(shot, e));
         let progress = shot.queue.as_ref().zip(shot.forest.as_ref()).map(|(queue, forest)| {
             let title = match &queue.target {
                 Target::Epic(id) => Some(line(forest.get(id).map_or(id, |epic| &epic.title))),
@@ -533,6 +556,7 @@ impl View {
             resume: None,
             accept: how.accepts(),
             road: past::road(shot, how),
+            unreleased: Vec::new(),
             card: None,
             reading: shot.forest.is_none(),
             progress,
@@ -583,6 +607,7 @@ impl View {
                 mark: row.mark,
                 program: row.program,
                 complexity: row.complexity,
+                risky: row.risky,
                 step: shot.step(id).or(row.step),
                 time_here: self.now.iter().find(|n| n.id == id).map(|n| n.time),
                 sent: ask.is_some() && demands.iter().any(answered),
@@ -597,7 +622,7 @@ impl View {
                 report: screen::last_words(shot, id).map(|(_, said)| text(&said)).filter(|said| !said.is_empty()),
                 changes: None,
                 time,
-                events: events.map(event).collect(),
+                events: events.map(|e| event(shot, e)).collect(),
             }
         });
         self

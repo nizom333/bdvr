@@ -14,7 +14,7 @@ const clock = computed(() => new Intl.DateTimeFormat(words.locale, { hour: '2-di
     <ul>
       <li v-for="(event, i) in events" :key="events.length - i">
         <time :datetime="event.at">{{ clock.format(new Date(event.at)) }}</time>
-        <i aria-hidden="true"></i>
+        <i :class="event.by" aria-hidden="true"></i>
         <span>{{ event.text }}</span>
       </li>
     </ul>
@@ -52,6 +52,14 @@ i {
   height: 8px;
   border-radius: 2.5px;
   background: var(--program);
+}
+
+i.agent {
+  background: var(--agent);
+}
+
+i.you {
+  background: var(--you);
 }
 
 span {

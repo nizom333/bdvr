@@ -60,10 +60,9 @@ li {
   min-width: 24px;
   height: 22px;
   padding: 0 3px;
-  border: 1px solid var(--track);
+  border: 1px solid var(--text-dim);
   border-radius: 5px;
   font-size: 12px;
-  color: var(--text-dim);
 }
 
 .landed {

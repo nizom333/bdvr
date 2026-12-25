@@ -19,6 +19,8 @@ export interface View {
   /** Очередь принимает убранные тесты и рискованные места сама — «в беде». */
   accept: boolean
   road: Road
+  /** Что уже в основной ветке и ждёт выпуска: эпики по одному, баги одной строкой. */
+  unreleased: { epic: string | null; bugs: number; since: string }[]
   /** Задача, которую попросили смотреть. */
   card: Card | null
   reading: boolean
@@ -192,6 +194,7 @@ export interface Card {
   mark: Mark
   program: boolean
   complexity: 'simple' | 'medium' | 'hard' | null
+  risky: boolean
   words: string
   step: number | null
   time_here: Clock | null
@@ -212,7 +215,7 @@ export interface Card {
   report: string | null
   changes: Changes | null
   time: Clock | null
-  events: { at: string; text: string }[]
+  events: { at: string; text: string; by: 'agent' | 'program' | 'you' }[]
 }
 
 export interface Changes {

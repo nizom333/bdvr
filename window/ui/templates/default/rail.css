@@ -1,0 +1,36 @@
+/* Точки пути идут сквозь блоки: заходят и в промежуток между ними. */
+.rail::before {
+  content: '';
+  position: absolute;
+  top: 13.5px;
+  left: -2px;
+  right: -2px;
+  border-top: 2px dotted var(--text-dim);
+  opacity: 0.45;
+}
+
+.first .rail::before {
+  left: 50%;
+}
+
+.last .rail::before {
+  right: 50%;
+}
+
+/* Пройденный путь — сплошной: до нынешнего шага включительно. */
+.passed .rail::after {
+  content: '';
+  position: absolute;
+  top: 13.5px;
+  left: -2px;
+  right: 50%;
+  border-top: 2px solid var(--text);
+}
+
+.behind:not(.last) .rail::after {
+  right: -2px;
+}
+
+.passed.first .rail::after {
+  left: 50%;
+}

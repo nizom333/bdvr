@@ -12,13 +12,15 @@ const vStop: Directive<HTMLElement> = { mounted: stop }
 </script>
 
 <template>
-  <div class="cell" :class="{ first, last }" role="listitem" :aria-label="spoken" :aria-current="current ? 'step' : undefined">
+  <div class="cell" :class="{ first, last, passed: step.state !== 'ahead', behind: step.state === 'done' }" role="listitem" :aria-label="spoken" :aria-current="current ? 'step' : undefined">
     <i v-if="stopped" v-stop class="stop" aria-hidden="true"></i>
     <span class="rail"><span class="tile" :class="tone"><Icon :name="icon(step.name)" /></span></span>
     <span class="name full">{{ name }}</span>
     <span class="name short">{{ short }}</span>
   </div>
 </template>
+
+<style scoped src="./rail.css"></style>
 
 <style scoped>
 .cell {
@@ -39,26 +41,8 @@ const vStop: Directive<HTMLElement> = { mounted: stop }
   height: 29px;
 }
 
-/* Точки пути идут сквозь блоки: заходят и в промежуток между ними. */
-.rail::before {
-  content: '';
-  position: absolute;
-  top: 13.5px;
-  left: -2px;
-  right: -2px;
-  border-top: 2px dotted var(--text-dim);
-  opacity: 0.45;
-}
-
-.first .rail::before {
-  left: 50%;
-}
-
-.last .rail::before {
-  right: 50%;
-}
-
 .tile {
+  z-index: 1;
   position: relative;
   display: grid;
   place-items: center;

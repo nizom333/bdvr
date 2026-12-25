@@ -63,7 +63,7 @@ test('режим, «пусть решит сама» и переключател
 })
 
 test('начатой задаче модель не выбирают, а «+46 −2» раскрывает файлы', async () => {
-  const page = mount(templates.default, { props: { core: demo('Calm'), words: ru } })
+  const page = mount(templates.default, { props: { core: demo('Calm'), words: ru, first: screens.Calm!.first } })
   await flushPromises()
   const card = page.find('aside.card')
   expect(card.find(`button[aria-label^="${ru.model}:"]`).exists()).toBe(false)

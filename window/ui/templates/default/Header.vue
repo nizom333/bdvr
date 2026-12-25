@@ -75,7 +75,9 @@ header {
 .named {
   flex: 0 1 auto;
   min-width: 80px;
-  height: 28px;
+  /* Две строки выше кнопок ряда: выступают на 2 и 4 точки, а ряд остаётся в 28. */
+  height: 34px;
+  margin-block: -2px -4px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -91,6 +93,7 @@ p {
 h1 {
   font-size: 15px;
   font-weight: 600;
+  line-height: 19px;
 }
 
 p {

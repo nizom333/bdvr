@@ -46,7 +46,13 @@ const { busy, trouble, tell } = useTell(props.words)
 .buttons {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
+}
+
+/* Поля уже обычных: обе кнопки должны встать в одну строку панели в 328. */
+.buttons button {
+  gap: 6px;
+  padding-inline: 7px;
 }
 
 svg {

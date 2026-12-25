@@ -8,7 +8,7 @@ import { now } from './now'
 const { fiveHours, week, words } = defineProps<{ fiveHours: Limit | null; week: Limit | null; words: Words }>()
 
 const HOUR = 3_600_000
-/** Сколько процентов окна длиной `hours` прошло к этой минуте. */
+/** Сколько процентов окна длиной `hours` прошло к этой минуте: черта темпа — только у недели. */
 const elapsed = (limit: Limit, hours: number) =>
   Math.round(Math.min(Math.max(1 - (Date.parse(limit.resets) - now.value) / (hours * HOUR), 0), 1) * 100)
 
@@ -22,7 +22,7 @@ const resets = computed(() => {
 <template>
   <section>
     <h2>{{ words.limit }}</h2>
-    <LimitRow v-if="fiveHours" :label="words.fiveHours" :limit="fiveHours" :elapsed="elapsed(fiveHours, 5)" />
+    <LimitRow v-if="fiveHours" :label="words.fiveHours" :limit="fiveHours" />
     <LimitRow v-if="week" :label="words.week" :limit="week" :elapsed="elapsed(week, 7 * 24)" />
     <p v-if="resets" class="resets">{{ resets }}</p>
   </section>

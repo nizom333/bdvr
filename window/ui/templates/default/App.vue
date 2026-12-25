@@ -28,7 +28,8 @@ import './base.css'
 
 /** Разделы в том порядке, в каком стоят слева. */
 const TABS: Tab[] = ['queue', 'tasks']
-const { core, words, start } = defineProps<{ core: Core; words: Words; start?: Show }>()
+/** `start` и `first` — с какого вида и какой задачи открыть: так снимают образцы. */
+const { core, words, start, first: opens } = defineProps<{ core: Core; words: Words; start?: Show; first?: string }>()
 const projects = shallowRef<Project[]>()
 const path = ref('')
 const view = shallowRef<View>()
@@ -42,7 +43,7 @@ function receive(fresh: View) {
   view.value = fresh
   // Пока человек не выбрал сам: первая ждущая его, а без неё идущая. Дальше выбор не прыгает.
   const first = fresh.now.find((t) => t.mark === 'yours') ?? fresh.now[0]
-  if (!selected.value && first) look(first.id)
+  if (!selected.value && first) look(opens ?? first.id)
 }
 
 const open = (next: string) =>

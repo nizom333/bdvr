@@ -118,8 +118,9 @@ async function shoot(browser, url, { width, height, dark }) {
   await page.ask('Page.addScriptToEvaluateOnNewDocument', { source: `Date.now = () => Date.parse('2026-12-24T14:21:00+05:00')` })
   browser.errors.length = 0
   await page.ask('Page.navigate', { url })
-  // Готово, когда нарисована карточка выбранной задачи и шрифты на месте.
-  while (!(await page.run(`!!document.querySelector('#app aside.card section')`).catch(() => false))) {
+  // Готово, когда нарисована карточка выбранной задачи и шрифты на месте; где инспектор спрятан образцом — без неё.
+  const ready = `!!document.querySelector('#app aside.card section') || (!!document.querySelector('#app main h1') && !!JSON.parse(localStorage.getItem('inspector') ?? '{}').hidden)`
+  while (!(await page.run(ready).catch(() => false))) {
     if (browser.errors.length) throw new Error(`страница упала: ${browser.errors[0]}`)
     await sleep(50)
   }

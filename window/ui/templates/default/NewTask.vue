@@ -3,9 +3,11 @@ import { nextTick, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
 import type { Words } from '../../words'
 import Icon from './Icon.vue'
 
-const { words, mac, add } = defineProps<{
+/** `quiet` — вторая такая кнопка, под колонкой доски: клавиша остаётся за первой. */
+const { words, mac, add, quiet } = defineProps<{
   words: Words
   mac: boolean
+  quiet?: boolean
   /** `false` — не записано: набранное остаётся. */
   add: (title: string) => Promise<boolean>
 }>()
@@ -38,12 +40,12 @@ function key(e: KeyboardEvent) {
   open()
 }
 
-onMounted(() => window.addEventListener('keydown', key))
+onMounted(() => quiet || window.addEventListener('keydown', key))
 onUnmounted(() => window.removeEventListener('keydown', key))
 </script>
 
 <template>
-  <div class="new">
+  <div class="new" :class="{ quiet }">
     <input
       v-if="writing"
       ref="field"
@@ -56,8 +58,8 @@ onUnmounted(() => window.removeEventListener('keydown', key))
     />
     <button v-else type="button" :aria-label="words.newTask" @click="open">
       <Icon name="plus" />
-      <span>{{ words.newTask }}</span>
-      <kbd>{{ mac ? '⌘N' : 'Ctrl N' }}</kbd>
+      <span>{{ quiet ? words.addTask : words.newTask }}</span>
+      <kbd v-if="!quiet">{{ mac ? '⌘N' : 'Ctrl N' }}</kbd>
     </button>
   </div>
 </template>
@@ -114,6 +116,26 @@ input {
   box-shadow: var(--shadow-small);
   color: var(--text);
   font-weight: 400;
+}
+
+.quiet {
+  padding: 0;
+}
+
+.quiet button {
+  justify-content: center;
+  background: none;
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+.quiet button span {
+  flex: none;
+}
+
+.quiet button svg {
+  width: 14px;
+  height: 14px;
 }
 
 .compact button {

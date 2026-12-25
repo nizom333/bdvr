@@ -5,10 +5,11 @@ import { vRing } from '../../../motion'
 import type { Words } from '../../../words'
 import Icon, { type IconName } from '../Icon.vue'
 import Tile from '../parts/Tile.vue'
+import StopMark from './StopMark.vue'
 import { now } from '../now'
 
-/** `program` — нынешний шаг делает программа; `stop` — задача встаёт перед слиянием. */
-const { steps, program, stop } = defineProps<{ steps: Step[]; program: boolean; stop: boolean; words: Words; busy: boolean; short: boolean }>()
+/** `program` — нынешний шаг делает программа; `stop` — задача встаёт перед слиянием; `stops` — перед какими шагами встанет очередь. */
+const { steps, program, stop, stops } = defineProps<{ steps: Step[]; program: boolean; stop: boolean; stops: Step['name'][]; words: Words; busy: boolean; short: boolean }>()
 defineEmits<{ toggle: [] }>()
 
 const ICONS: Record<Step['name'], IconName> = {
@@ -32,14 +33,13 @@ const tone = (step: Step) => (step.state === 'now' ? (program ? 'program' : 'age
       </span>
       <span class="name">{{ words.stepNames[step.name] }}</span>
       <span v-if="step.state !== 'ahead'" class="time">{{ words.minutes(minutes(step.time, now)) }}</span>
-      <button v-if="step.name === 'merge' && step.state !== 'done'" type="button" class="stop" :aria-pressed="stop" :disabled="busy" @click="$emit('toggle')">
-        {{ words.stopMark }}<i aria-hidden="true"></i>
-      </button>
+      <StopMark v-if="step.name === 'merge' && step.state !== 'done'" :words="words" :pressed="stop" :disabled="busy" @toggle="$emit('toggle')" />
+      <StopMark v-else-if="stops.includes(step.name) && step.state === 'ahead'" :words="words" />
     </li>
     <li v-if="later.length && !short" class="later">
       <span class="mark">⋮</span>
       <span class="name">{{ words.withEpic }}</span>
-      <span v-for="step in later" :key="step.name" class="time" role="img" :aria-label="words.stepNames[step.name]"><Icon :name="ICONS[step.name]" /></span>
+      <span v-for="step in later" :key="step.name" class="time" :class="{ held: stops.includes(step.name) }" role="img" :aria-label="stops.includes(step.name) ? `${words.stepNames[step.name]}: ${words.stopMark}` : words.stepNames[step.name]"><Icon :name="ICONS[step.name]" /></span>
     </li>
   </ol>
 </template>
@@ -79,6 +79,11 @@ li + li .mark::before {
   content: '';
 }
 
+/* Пройденный отрезок пути — сплошной и тёмный. */
+li:not(.ahead) + li:not(.ahead) .mark::before {
+  border-color: var(--text);
+}
+
 .ring {
   position: absolute;
   inset: 0;
@@ -96,8 +101,7 @@ li + li .mark::before {
 
 .ahead .name,
 .time,
-.later,
-.stop {
+.later {
   color: var(--text-dim);
 }
 
@@ -114,34 +118,8 @@ li[aria-current] .name {
   height: 13px;
 }
 
-.stop {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 4px;
-  border: 0;
-  background: none;
-  font: inherit;
-  font-size: 12px;
-}
-
-.stop i {
-  width: 4px;
-  height: 14px;
-  border-radius: 2px;
-  background: var(--track);
-}
-
-.stop[aria-pressed='true'] {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.stop[aria-pressed='true'] i {
-  background: var(--you);
-}
-
-.stop:focus-visible {
-  outline: 2px solid var(--text-dim);
+.later .held {
+  border-left: 3px solid var(--you);
+  padding-left: 3px;
 }
 </style>

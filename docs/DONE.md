@@ -516,4 +516,5 @@
 - [x] Находки ручной проверки записываются подряд клавишей `n` и `bdvr found`, не задачами (bdvr-3po.1, `src/found.rs`, `src/screen.rs`, `src/board.rs`).
   Проверено `tests/found.rs`, `tests/screen.rs`, `tests/cli_short.rs` и запуском настоящего экрана в tmux.
 - [x] Снимки к находке: `Ctrl+V`, перетаскивание и `bdvr found --shot`; копия в папке данных, `bdvr clean` убирает их по `found.keep_days` (bdvr-3po.2, `src/found.rs`, `src/clip.rs`, `src/screen.rs`, `src/clean.rs`).
+- [x] Разбор находок: `bdvr found --sort` пишет черновик одной читающей сессией, `--take` заводит задачи из его пунктов (bdvr-3po.3, `src/found.rs`, `src/found.md`, `src/app/commands.rs`). Проверено `tests/cli_short.rs` на стенде с поддельным `claude`; с настоящей моделью не запускали.
   Проверено `tests/found.rs`, `tests/clip.rs`, `tests/screen.rs`, `tests/clean.rs`, `tests/cli_short.rs` и запуском в tmux с настоящим `sips` и поддельным `osascript`.

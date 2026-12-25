@@ -178,7 +178,12 @@ case "$*" in *--max-turns*)
   n=1000; case "$*" in *--mcp-config*) n=1500;; esac
   echo "{\"is_error\":true,\"subtype\":\"error_max_turns\",\"total_cost_usd\":0.03,\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":$n}}"; exit 1;;
 esac
-case "$*" in *witnesses*)
+case "$*" in *'"complexity":{"enum"'*)
+  cat > "$STAND/sort-prompt"; printf '%s\n' "$@" > "$STAND/sort-args"
+  [ -e "$STAND/during" ] && sh "$STAND/during"
+  [ -e "$STAND/cut" ] && { rm "$STAND/cut"; exit 1; }
+  cat "$STAND/sorted.json"; exit;;
+*witnesses*)
   echo retro >> "$STAND/retroed"; cat > "$STAND/retro-prompt"; printf '%s\n' "$@" > "$STAND/retro-args"
   item() { echo "{\"title\":\"$1\",\"kind\":\"rule\",\"mechanical\":true,\"place\":\"$1.sh\",\"change\":\"$1 поправить\",\"witnesses\":[$2],\"strength\":\"strong\"}"; }
   echo "{\"structured_output\":{\"items\":[$(item Сеть '"shop-1"'),$(item Пустой '')]},\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":1000}}"; exit;;

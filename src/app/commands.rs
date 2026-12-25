@@ -1195,8 +1195,69 @@ pub(crate) fn found(
         for one in all {
             println!("{}", plain(&words::found_line(&one)));
         }
+        let draft = found::draft(&board)?;
+        if draft.iter().any(|e| e.taken.is_none()) {
+            println!();
+            show_draft(&draft);
+        }
     }
     Ok(())
+}
+
+fn show_draft(draft: &[found::Entry]) {
+    for (i, entry) in draft.iter().enumerate() {
+        println!("{}", plain(&words::found_entry(i + 1, entry)));
+    }
+    println!("{}", words::DRAFT_HOW);
+}
+
+/// Разбор находок: программа даёт их и открытые задачи, модель только читает, решает человек.
+pub(crate) fn found_sort(root: &Path, home: &Path, project: PathBuf, tasks: &Door, dry_run: bool) -> Result<()> {
+    let board = Board::open(root, &project)?;
+    let findings = board.found()?;
+    if findings.is_empty() {
+        println!("{}", words::NOTHING_FOUND);
+        return Ok(());
+    }
+    let issues = tasks.list()?;
+    let mark = format!("{:x}", Timestamp::now().as_nanosecond());
+    let prompt = found::prompt(&findings, &issues, &project, &mark);
+    if dry_run {
+        println!("{}", plain(&prompt));
+        println!("{}", words::found_cost());
+        return Ok(());
+    }
+    println!("{}", words::found_cost());
+    let claude = asker(home, project);
+    let shots = board.dir().join(found::SHOTS);
+    let question = Question {
+        prompt,
+        schema: found::SCHEMA,
+        model: retro::MODEL,
+        effort: retro::EFFORT,
+        stranger: Some((&claude.project, retro::BUDGET)),
+    };
+    let pictured = findings.iter().any(|f| !f.shots.is_empty());
+    let Reply { answer, spend, .. } = claude.ask_seeing(&question, pictured.then_some(shots.as_path()))?;
+    board.reviewed("находки", spend, Timestamp::now())?;
+    println!("разбор: {}", words::amount(&spend));
+    let answer = answer.map_err(|e| anyhow!("{e}"))?;
+    let draft = found::choose(answer, &findings, &tasks.list()?, &places::tracked(&claude.project))?;
+    found::keep_draft(&board, &draft)?;
+    show_draft(&draft);
+    let late = board.found()?.iter().filter(|now| findings.iter().all(|f| f.id != now.id)).count();
+    if late > 0 {
+        println!("{}", words::found_late(late));
+    }
+    Ok(())
+}
+
+pub(crate) fn found_take(root: &Path, main: &Path, tasks: &Door, which: &str) -> Result<()> {
+    let numbers = (which != "all")
+        .then(|| which.split(',').map(|n| n.trim().parse()).collect::<Result<Vec<usize>, _>>())
+        .transpose()
+        .map_err(|_| anyhow!(words::bad_take(which)))?;
+    found::take(&Board::open(root, main)?, tasks, numbers.as_deref(), &|line| println!("{}", plain(line)))
 }
 
 /// `project` — где баг замечен: это может быть рабочая копия, а задачи — в основной папке.

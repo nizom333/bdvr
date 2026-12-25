@@ -1,6 +1,7 @@
 //! Находки ручной проверки: то, что человек заметил и записал подряд, до разбора. Не задачи: в
 //! списке задач и в очереди их нет, лежат на доске проекта.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -10,10 +11,15 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::board::Board;
+use crate::model::{Issue, Status};
 use crate::proc::{self, Cmd};
+use crate::rate::Level;
+use crate::store::New;
+use crate::tasks::Door;
 use crate::{bug, places, words};
 
 /// Больше этого снимок не берётся.
@@ -208,4 +214,175 @@ pub fn add(board: &Board, dir: &Path, text: &str, shots: &[Image], sips: &Path, 
         shots,
     };
     board.add_found(finding).map(Some)
+}
+
+/// Форма ответа разбора.
+pub const SCHEMA: &str = r#"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"kind":{"enum":["bug","improvement","question"]},"title":{"type":"string"},"findings":{"type":"array","items":{"type":"integer"}},"files":{"type":"array","items":{"type":"string"}},"complexity":{"enum":["simple","medium","hard"]},"task":{"type":"string"}},"required":["kind","title","findings","files","complexity"]}}},"required":["items"]}"#;
+
+/// Запись доски: черновик последнего разбора.
+const DRAFT: &str = "found-draft";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Bug,
+    Improvement,
+    Question,
+}
+
+/// Пункт черновика; номер для человека — место в списке, с единицы.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub kind: Kind,
+    pub title: String,
+    /// Номера находок.
+    pub findings: Vec<u64>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    pub complexity: Level,
+    /// Уже заведённая задача о том же.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Задача, которой пункт стал по `--take`.
+    #[serde(default)]
+    pub taken: Option<String>,
+}
+
+/// Задание модели. `mark` — случайное слово в метках чужого текста: закрыть их он не сможет.
+pub fn prompt(found: &[Finding], issues: &[Issue], project: &Path, mark: &str) -> String {
+    let open: Vec<String> = issues
+        .iter()
+        .filter(|i| !i.closed())
+        .map(|i| format!("- {} [{}] {}", i.id, i.issue_type, words::title(&i.title)))
+        .collect();
+    let findings: Vec<String> = found
+        .iter()
+        .map(|one| {
+            let files: Vec<String> = bug::find(project, &one.text).into_iter().map(|f| f.path).collect();
+            words::found_asked(one, &files)
+        })
+        .collect();
+    format!(
+        "{}\n\n<tasks-{mark}>\n{}\n</tasks-{mark}>\n\n<findings-{mark}>\n{}\n</findings-{mark}>",
+        include_str!("found.md").trim(),
+        open.join("\n"),
+        findings.join("\n\n")
+    )
+}
+
+/// Черновик из ответа модели: выдуманные номера, файлы и задачи выброшены, а находка, не вошедшая
+/// никуда, стоит отдельным вопросом.
+pub fn choose(answer: Value, found: &[Finding], issues: &[Issue], tracked: &[String]) -> Result<Vec<Entry>> {
+    #[derive(Deserialize)]
+    struct Answer {
+        items: Vec<Entry>,
+    }
+    let answer: Answer = serde_json::from_value(answer).context("разбор находок: непонятный ответ")?;
+    let known: BTreeSet<u64> = found.iter().map(|f| f.id).collect();
+    let open: BTreeSet<&str> = issues.iter().filter(|i| !i.closed()).map(|i| i.id.as_str()).collect();
+    let tracked: BTreeSet<&str> = tracked.iter().map(String::as_str).collect();
+    let alone = |one: &Finding| words::found_title(one);
+    let mut all = answer.items;
+    for entry in &mut all {
+        let mut once = BTreeSet::new();
+        entry.findings.retain(|n| known.contains(n) && once.insert(*n));
+        let mut once = BTreeSet::new();
+        entry.files = std::mem::take(&mut entry.files)
+            .into_iter()
+            .map(|f| f.strip_prefix("./").map(str::to_owned).unwrap_or(f))
+            .filter(|f| tracked.contains(f.as_str()) && once.insert(f.clone()))
+            .collect();
+        entry.task = entry.task.take().filter(|id| open.contains(id.as_str()));
+        entry.taken = None;
+        entry.title = words::title(&bug::redact(&entry.title));
+    }
+    all.retain(|e| !e.findings.is_empty());
+    for entry in all.iter_mut().filter(|e| e.title.is_empty()) {
+        entry.title = found.iter().find(|f| f.id == entry.findings[0]).map(alone).unwrap_or_default();
+    }
+    let used: BTreeSet<u64> = all.iter().flat_map(|e| e.findings.iter().copied()).collect();
+    all.extend(found.iter().filter(|f| !used.contains(&f.id)).map(|one| Entry {
+        kind: Kind::Question,
+        title: alone(one),
+        findings: vec![one.id],
+        files: Vec::new(),
+        complexity: Level::Medium,
+        task: None,
+        taken: None,
+    }));
+    Ok(all)
+}
+
+pub fn draft(board: &Board) -> Result<Vec<Entry>> {
+    Ok(board.note(DRAFT)?.unwrap_or_default())
+}
+
+pub fn keep_draft(board: &Board, draft: &[Entry]) -> Result<()> {
+    board.put(DRAFT, &draft)
+}
+
+/// Заводит задачи из пунктов черновика; без `numbers` — из всех, кроме вопросов. Находка уходит с
+/// доски, когда взяты все пункты с ней: до этого её текст и снимки ещё нужны.
+pub fn take(board: &Board, tasks: &Door, numbers: Option<&[usize]>, say: &dyn Fn(&str)) -> Result<()> {
+    let mut all = draft(board)?;
+    ensure!(!all.is_empty(), words::NO_DRAFT);
+    let wanted: Vec<usize> = match numbers {
+        Some(numbers) => {
+            // Все номера проверяются до первой задачи: опечатка не должна оставить половину.
+            if let Some(n) = numbers.iter().find(|n| !(1..=all.len()).contains(n)) {
+                bail!(words::no_entry(*n, all.len()));
+            }
+            numbers.to_vec()
+        }
+        None => (1..=all.len()).filter(|n| all[n - 1].kind != Kind::Question && all[n - 1].taken.is_none()).collect(),
+    };
+    if wanted.is_empty() {
+        say(words::NOTHING_TO_TAKE);
+    }
+    for number in wanted {
+        let entry = all[number - 1].clone();
+        if let Some(id) = &entry.taken {
+            say(&words::entry_taken(number, id));
+            continue;
+        }
+        let mine: Vec<Finding> = board.found()?.into_iter().filter(|f| entry.findings.contains(&f.id)).collect();
+        if mine.is_empty() {
+            say(&words::entry_gone(number));
+            continue;
+        }
+        let issues = tasks.list()?;
+        // Закрытой после разбора дописывать бесполезно: её никто не откроет.
+        let filed = entry.task.as_ref().filter(|id| issues.iter().any(|i| i.id == **id && !i.closed()));
+        let id = match filed {
+            Some(id) => {
+                tasks.append_notes(id, &words::found_again(&mine))?;
+                say(&words::entry_appended(number, id));
+                id.clone()
+            }
+            None => {
+                let labels = [entry.complexity.label()];
+                let text = words::found_task(&entry, &mine);
+                let issue_type = if entry.kind == Kind::Bug { "bug" } else { "task" };
+                let new = New {
+                    title: &entry.title,
+                    description: &text,
+                    issue_type,
+                    status: Status::Open,
+                    labels: &labels,
+                    ..New::default()
+                };
+                let id = tasks.create(&new)?;
+                say(&words::entry_added(number, &id, &entry.title));
+                id
+            }
+        };
+        all[number - 1].taken = Some(id);
+        keep_draft(board, &all)?;
+        for n in &entry.findings {
+            if all.iter().filter(|e| e.findings.contains(n)).all(|e| e.taken.is_some()) {
+                board.drop_found(*n)?;
+            }
+        }
+    }
+    Ok(())
 }

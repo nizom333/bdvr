@@ -528,10 +528,18 @@ impl Claude {
 
     /// Спрашивает модель о проекте, давая только читать.
     pub fn ask(&self, q: &Question) -> Result<Reply> {
+        self.ask_seeing(q, None)
+    }
+
+    /// То же, но читать можно и папку `beside` вне проекта.
+    pub fn ask_seeing(&self, q: &Question, beside: Option<&Path>) -> Result<Reply> {
         let mut cmd = self.quick(&["--effort", q.effort, "--tools", "Read,Grep,Glob", "--json-schema", q.schema]);
         cmd.timeout = ASK_TIME;
         if q.model != rate::ACCOUNT {
             cmd.args.extend(["--model".to_owned(), q.model.to_owned()]);
+        }
+        if let Some(dir) = beside {
+            cmd.args.extend(["--add-dir".to_owned(), dir.display().to_string()]);
         }
         if let Some((copy, budget)) = q.stranger {
             // Настройки копии мог поменять агент, а они запускают программы: берём только личные.

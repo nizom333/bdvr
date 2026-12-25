@@ -9,12 +9,12 @@ use crate::bug::{self, Secret};
 use crate::check;
 use crate::engine::{Parked, Why};
 use crate::forest::{Hold, Stuck, Target, Why as StuckWhy};
-use crate::found::Finding;
+use crate::found::{self, Entry, Finding};
 use crate::list::{self, By, Column, Counts, Filter, Line, Mark, Place, Shelf};
 use crate::merge;
 use crate::migrate::Moved;
 use crate::model::Issue;
-use crate::rate::{self};
+use crate::rate::{self, Level};
 use crate::store::{Backup, Restored};
 
 use super::clean::space;
@@ -895,6 +895,139 @@ pub fn no_found(id: u64) -> String {
     format!("нет находки {id}; номера покажет bdvr found")
 }
 
+/// Название пункта, которому модель его не дала.
+pub fn found_title(one: &Finding) -> String {
+    match one.text.lines().find(|l| *l != bug::HIDDEN) {
+        Some(line) => title(line),
+        None => format!("Находка {} без текста", one.id),
+    }
+}
+
+/// Находка в задании сессии разбора.
+pub fn found_asked(one: &Finding, files: &[String]) -> String {
+    let mut out = format!("finding {}:", one.id);
+    if !one.text.is_empty() {
+        out += &format!("\n{}", quoted(&one.text));
+    }
+    for shot in &one.shots {
+        out += &format!("\npicture: {}", shot.path.display());
+    }
+    if !files.is_empty() {
+        out += &format!("\nfiles by text: {}", files.join(", "));
+    }
+    out
+}
+
+/// Тексты, места и снимки находок. Путь снимка полный и в тексте задачи: по нему `bdvr clean` его бережёт.
+fn found_said(mine: &[Finding]) -> String {
+    let one = |f: &Finding| {
+        let seen = match (&f.branch, &f.commit) {
+            (Some(branch), Some(commit)) => format!(" (ветка {branch}, коммит {commit})"),
+            (Some(one), None) => format!(" (ветка {one})"),
+            (None, Some(one)) => format!(" (коммит {one})"),
+            (None, None) => String::new(),
+        };
+        let mut out = format!("Находка {}{seen}:", f.id);
+        if !f.text.is_empty() {
+            out += &format!("\n\n{}", quoted(&f.text));
+        }
+        if !f.shots.is_empty() {
+            out += "\n\nСнимки откройте инструментом Read.\n";
+            for shot in &f.shots {
+                out += &format!("\nImage: {}", shot.path.display());
+            }
+        }
+        out
+    };
+    mine.iter().map(one).collect::<Vec<_>>().join("\n\n")
+}
+
+/// Критерии задачи из находки, которая не баг.
+const FOUND_CRITERIA: &str = "## Acceptance criteria\n\n\
+    - [ ] Сделано то, что сказано в находках\n\
+    - [ ] Новое поведение проверено тестом, остальные тесты не сломаны";
+
+/// Описание задачи из пункта черновика.
+pub fn found_task(entry: &Entry, mine: &[Finding]) -> String {
+    let criteria = if entry.kind == found::Kind::Bug { BUG_CRITERIA } else { FOUND_CRITERIA };
+    let files: Vec<String> = entry.files.iter().map(|f| format!("- `{f}`")).collect();
+    let files = match files.is_empty() {
+        true => "Файл по находке не нашёлся: искать должна сессия.".to_owned(),
+        false => files.join("\n"),
+    };
+    format!("## Что заметили\n\n{}\n\n{criteria}\n\n## Where to look\n\n{files}", found_said(mine))
+}
+
+/// Заметка в уже заведённую задачу.
+pub fn found_again(mine: &[Finding]) -> String {
+    format!("Замечено ещё раз при ручной проверке.\n\n{}", found_said(mine))
+}
+
+fn entry_kind(kind: found::Kind) -> &'static str {
+    match kind {
+        found::Kind::Bug => "баг",
+        found::Kind::Improvement => "улучшение",
+        found::Kind::Question => "вопрос",
+    }
+}
+
+/// Пункт черновика.
+pub fn found_entry(number: usize, entry: &Entry) -> String {
+    let level = match entry.complexity {
+        Level::Simple => "простая",
+        Level::Medium => "средняя",
+        Level::Hard => "сложная",
+    };
+    let numbers: Vec<String> = entry.findings.iter().map(u64::to_string).collect();
+    let kind = entry_kind(entry.kind);
+    let mut out = format!("{number}. [{kind}, {level}] {} — находки {}", entry.title, numbers.join(", "));
+    if !entry.files.is_empty() {
+        out += &format!("\n   файлы: {}", entry.files.join(", "));
+    }
+    match (&entry.taken, &entry.task) {
+        (Some(id), _) => out += &format!("\n   взят: {id}"),
+        (None, Some(id)) => out += &format!("\n   уже заведено: {id}, --take допишет в неё"),
+        (None, None) => {}
+    }
+    out
+}
+
+pub const DRAFT_HOW: &str = "Завести задачи: bdvr found --take 1,3 или --take all (все, кроме вопросов)";
+pub const NO_DRAFT: &str = "черновика нет: сначала bdvr found --sort";
+pub const NOTHING_TO_TAKE: &str = "брать нечего: всё, кроме вопросов, уже взято";
+
+pub fn found_cost() -> String {
+    format!("разбор находок — одна сессия {}, только читает; потолок — ${}", crate::retro::MODEL, crate::retro::BUDGET)
+}
+
+pub fn found_late(count: usize) -> String {
+    format!("записано во время разбора и в черновик не вошло: {count}")
+}
+
+pub fn no_entry(number: usize, count: usize) -> String {
+    format!("пункта {number} нет: в черновике пунктов {count}")
+}
+
+pub fn bad_take(text: &str) -> String {
+    format!("--take {text}: нужны номера пунктов через запятую или all")
+}
+
+pub fn entry_taken(number: usize, id: &str) -> String {
+    format!("пункт {number} уже взят: {id}")
+}
+
+pub fn entry_gone(number: usize) -> String {
+    format!("пункт {number} пропущен: его находки убраны")
+}
+
+pub fn entry_appended(number: usize, id: &str) -> String {
+    format!("пункт {number} дописан в {id}")
+}
+
+pub fn entry_added(number: usize, id: &str, title: &str) -> String {
+    format!("пункт {number} — задача {id}: {title}")
+}
+
 pub const FOUND_EMPTY: &str = "пустую находку не записываю";
 pub const NOTHING_FOUND: &str = "находок нет";
 
@@ -985,12 +1118,14 @@ pub fn title(text: &str) -> String {
     one_line(text).chars().take(100).collect()
 }
 
-/// Описание задачи о баге. Чужие строки стоят с отступом: так они не станут ни разделом, ни критерием.
+/// Чужие строки стоят с отступом: так они не станут ни разделом, ни критерием.
+fn quoted(text: &str) -> String {
+    let lines = text.lines().map(|l| format!("    {}", l.replace("- [ ]", "- [_]")));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Описание задачи о баге.
 pub fn bug_report(bug: &bug::Report) -> String {
-    let quoted = |text: &str| {
-        let lines = text.lines().map(|l| format!("    {}", l.replace("- [ ]", "- [_]")));
-        lines.collect::<Vec<_>>().join("\n")
-    };
     let mut out = format!("## Что случилось\n\n{}", quoted(&bug.text));
     if let Some((path, error)) = &bug.log {
         out += &format!("\n\n## Ошибка из лога\n\nЛог: {path}\n\n");

@@ -2,11 +2,12 @@
 import { computed } from 'vue'
 import type { Demand, View } from '../../core'
 import type { Words } from '../../words'
-import Button from './parts/Button.vue'
 import type { Tab } from './Nav.vue'
+import Buttons, { type Button } from './parts/Buttons.vue'
+import Segments from './parts/Segments.vue'
 
-const { view, words, tab } = defineProps<{ view: View; words: Words; tab: Tab }>()
-defineEmits<{ act: [what: Demand] }>()
+const { view, words, tab, back, forward, inspector } = defineProps<{ view: View; words: Words; tab: Tab; back: boolean; forward: boolean; inspector: boolean }>()
+const emit = defineEmits<{ act: [what: Demand]; back: []; forward: []; search: []; inspect: [] }>()
 
 const title = computed(() => {
   if (tab === 'tasks') return words.tasks
@@ -20,41 +21,93 @@ const state = computed(() => {
   const done = words.done(parts[0], parts.reduce((sum, n) => sum + n, 0))
   return view.running ? done : `${done} · ${words.stopped}`
 })
+
+const calls = computed(() => [
+  { value: 'trouble', label: words.calls.trouble, bars: 0 },
+  { value: 'important', label: words.calls.important, bars: 1 },
+])
+const called = computed(() => (view.accept ? 'trouble' : 'important'))
+function call(value: string) {
+  if (value !== called.value) emit('act', { do: 'call', accept: value === 'trouble' })
+}
+
+const trail = computed<Button[]>(() => [
+  { label: words.back, icon: 'chevron', turned: true, disabled: !back, run: () => emit('back') },
+  { label: words.forward, icon: 'chevron', disabled: !forward, run: () => emit('forward') },
+])
+const tools = computed(() => {
+  const pause: Button = { label: view.paused ? words.resume : words.pause, icon: view.paused ? 'play' : 'pause', run: () => emit('act', { do: view.paused ? 'resume' : 'pause' }) }
+  const rest: Button[] = [
+    { label: words.find, icon: 'search', run: () => emit('search') },
+    { label: words.inspector, icon: 'panel', pressed: inspector, run: () => emit('inspect') },
+  ]
+  // Паузу ставят только идущей очереди.
+  return view.running ? [pause, ...rest] : rest
+})
 </script>
 
 <template>
   <header data-tauri-drag-region="deep">
+    <Buttons :items="trail" />
     <div class="named">
       <h1>{{ title }}</h1>
       <p>{{ state }}</p>
     </div>
-    <template v-if="view.running">
-      <Button v-if="view.paused" @click="$emit('act', { do: 'resume' })">{{ words.resume }}</Button>
-      <Button v-else @click="$emit('act', { do: 'pause' })">{{ words.pause }}</Button>
-    </template>
+    <div v-if="tab === 'queue' && view.progress" class="call">
+      <span aria-hidden="true">{{ words.callMe }}</span>
+      <Segments :value="called" :options="calls" :label="words.callMe" @pick="call" />
+    </div>
+    <Buttons class="tools" :items="tools" />
   </header>
 </template>
 
 <style scoped>
 header {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
-  padding: 12px 16px;
+  gap: 8px 10px;
+  margin: 12px 14px 0;
 }
 
+/* Название занимает сколько нужно, а при нехватке места сокращается первым. */
 .named {
-  flex: 1;
-  min-width: 0;
+  flex: 0 1 auto;
+  min-width: 80px;
+  height: 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+h1,
+p {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 h1 {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 
 p {
   color: var(--text-dim);
   font-size: var(--small);
+  line-height: 15px;
+}
+
+.call {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--text-dim);
+}
+
+.tools {
+  margin-left: auto;
 }
 </style>

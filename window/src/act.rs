@@ -6,7 +6,7 @@ use bdvr::board::{Board, Demand};
 use bdvr::engine::Engine;
 use bdvr::store::New;
 use bdvr::tasks::Door;
-use bdvr::{how, tab, watch, words};
+use bdvr::{config, how, tab, watch, words};
 use serde::{Deserialize, Serialize};
 
 /// Что странице позволено просить: остального очередь от окна не услышит.
@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 pub enum Act {
     Pause,
     Resume,
+    /// «Звать меня»: `accept` — очередь принимает сама.
+    Call {
+        accept: bool,
+    },
     Answer {
         issue: String,
         text: String,
@@ -55,6 +59,10 @@ pub enum Refusal {
         session: String,
     },
     NoClipboard,
+    /// Проект велит ждать человека (`queue.accept_changes`).
+    ProjectCalls,
+    /// Без ревью всей работы очередь сама не принимает.
+    NoReview,
     /// Что сказала библиотека или система: показывается как есть.
     Other {
         text: String,
@@ -105,6 +113,18 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             let accept = how.as_ref().is_some_and(|h| h.accepts());
             let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
             Demand::Resume { parallel, ask, week_limit, patience, budget: None, day_budget: None, accept }
+        }
+        Act::Call { accept } => {
+            match how::call(&board, &config::applied(home, project).0, accept)? {
+                Some(how::Uncalled::Project) => return Err(Refusal::ProjectCalls),
+                Some(how::Uncalled::NoReview) => return Err(Refusal::NoReview),
+                None => {}
+            }
+            // Стоящая очередь прочтёт выбор с доски, когда продолжится.
+            if !board.running() {
+                return Ok(());
+            }
+            Demand::Call { accept }
         }
         Act::Answer { issue, text } => {
             let text = text.trim().to_owned();
@@ -255,6 +275,32 @@ mod tests {
         let tasks = Door::of(&home, &project).expect("дверь").list().expect("задачи");
         assert_eq!(tasks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Чек на почту"]);
         assert_eq!(refusal(&home, &project, Act::New { title: " \n ".into() }), Refusal::EmptyTitle);
+    }
+
+    #[test]
+    fn calling_is_remembered_on_the_board_and_told_to_a_led_queue_without_unpausing_it() {
+        let (home, project, board) = stand("call");
+        let called = || board.note::<Option<bool>>(how::CALL).expect("запись").flatten();
+
+        perform(&home, &project, Act::Call { accept: true }).expect("выбор при стоящей очереди");
+        assert_eq!(called(), Some(true));
+        assert_eq!(demands(&board), []);
+
+        let _led = Board::hold(board.dir()).expect("замок очереди");
+        perform(&home, &project, Act::Call { accept: false }).expect("выбор на ходу");
+        assert_eq!(called(), Some(false));
+        assert_eq!(demands(&board), [Demand::Call { accept: false }]);
+    }
+
+    #[test]
+    fn a_project_that_waits_for_a_person_refuses_to_accept_by_itself() {
+        let (home, project, board) = stand("forbidden");
+        std::fs::create_dir_all(project.join(".bdvr")).expect("папка");
+        std::fs::write(project.join(".bdvr/config.json"), r#"{"queue":{"accept_changes":false}}"#).expect("файл");
+
+        assert_eq!(refusal(&home, &project, Act::Call { accept: true }), Refusal::ProjectCalls);
+        assert_eq!(board.note::<Option<bool>>(how::CALL).expect("запись"), None);
+        perform(&home, &project, Act::Call { accept: false }).expect("звать можно всегда");
     }
 
     #[test]

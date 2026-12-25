@@ -380,11 +380,14 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
     let code = match outcome {
         Outcome::Finished => {
             world.say(None, words::ALL_DONE);
-            forget_queue(&world.board, engine.queue())?;
-            match follow(&mut world, engine.queue()) {
-                Ok(next) => again = next,
-                // Сделанное сделано: из-за следующей очереди эта не падает.
-                Err(e) => world.say(None, &format!("следующая очередь не начата: {e:#}")),
+            let halted = forget_queue(&world.board, engine.queue())?;
+            // Пауза обещает не брать новых задач, и следующая очередь — тоже они.
+            if !halted && engine.queue().pause.is_none() {
+                match follow(&mut world, engine.queue()) {
+                    Ok(next) => again = next,
+                    // Сделанное сделано: из-за следующей очереди эта не падает.
+                    Err(e) => world.say(None, &format!("следующая очередь не начата: {e:#}")),
+                }
             }
             ExitCode::SUCCESS
         }
@@ -1152,8 +1155,8 @@ impl Real {
         // Из записи доски: `resume --no-review` мог сказать это уже идущей очереди.
         let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
         let also = also(&work, &how.flow)?;
+        let accept_changes = how.passes_risky();
         let (unseen, review, minutes) = (how.no_review, how.review, how.checks.final_minutes);
-        let accept_changes = how.accept_changes;
         let full = spec.is_some() || matches!(self.target, Target::Group(_)) && how.land_groups;
         let accept_limit = bdvr::finish::minutes(how.checks.accept_minutes);
         let logs = self.board.checks(&name);
@@ -2668,6 +2671,7 @@ pub(crate) fn start(
         held = run.held;
         target
     };
+    let flagged = how.accept_changes.is_some();
     let (mut how, budget, settings, read) = how.settle(home, project, budget)?;
     // Файл настроек могли поменять, пока читались задачи: очередь пойдёт туда, откуда они прочитаны.
     how.store = tasks.kind();
@@ -2743,6 +2747,13 @@ pub(crate) fn start(
         let line = branches(&work, &how.flow)?;
         world.say(None, &line);
     }
+    // Флаг — более новое слово, чем выбор в окне.
+    if flagged {
+        world.board.put(how::CALL, &None::<bool>)?;
+    } else {
+        how.called = world.board.note::<Option<bool>>(how::CALL)?.flatten();
+        how.follow(&config::applied(home, project).0);
+    }
     world.board.put(how::KEY, &how)?;
     how::keep_loaded(&world.board, &read, true)?;
     let big = oversized(&forest, &target);
@@ -2780,7 +2791,14 @@ pub(crate) fn start(
 /// Следующую очередь ведёт новый процесс: замок этого уже отпущен.
 fn go_on(root: &Path, project: &Path, ended: Ended) -> Result<ExitCode> {
     if ended.again {
-        return in_background(project, &Board::open(root, project)?);
+        let board = Board::open(root, project)?;
+        // Просьбы, пришедшие, пока записывали следующую: замок отпущен, и новых на доску уже не кладут.
+        if board.demands()?.iter().any(|(_, d)| matches!(d, Demand::Pause | Demand::Stop)) {
+            board.clear()?;
+            println!("следующее очередь не берёт: вы просили остановиться");
+        } else {
+            return in_background(project, &board);
+        }
     }
     Ok(ended.code)
 }
@@ -2913,7 +2931,7 @@ pub(crate) fn retry(root: &Path, project: &Path, tasks: &Door, issue: &str, chec
 }
 
 /// Очереди конец: сначала итог для экрана, потом доска её забывает.
-fn forget_queue(board: &Board, queue: &Queue) -> Result<()> {
+fn forget_queue(board: &Board, queue: &Queue) -> Result<bool> {
     let into = into_branch(&board.note::<How>(how::KEY)?.unwrap_or_default(), &queue.target);
     // Без итога экран обойдётся, а незабытая очередь мешала бы следующей.
     if let Err(e) = digest::finished(board, queue, into, Timestamp::now()) {
@@ -2954,7 +2972,9 @@ pub(crate) fn stop(root: &Path, project: &Path) -> Result<ExitCode> {
             summary::left(&board, &queue)?;
             forget_queue(&board, &queue)?;
         }
-        None => board.clear()?,
+        None => {
+            board.clear()?;
+        }
     }
     println!("очередь забыта");
 

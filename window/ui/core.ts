@@ -16,6 +16,9 @@ export interface View {
   paused: boolean
   /** Команда, что продолжит очередь, которую никто не ведёт. */
   resume: string | null
+  /** Очередь принимает убранные тесты и рискованные места сама — «в беде». */
+  accept: boolean
+  road: Road
   /** Задача, которую попросили смотреть. */
   card: Card | null
   reading: boolean
@@ -97,6 +100,14 @@ export interface Step {
   from: string | null
   to: string | null
   time: Clock
+}
+
+/** Ветки проекта на пути; `stops` — перед какими шагами очередь ждёт человека. */
+export interface Road {
+  epic: boolean
+  base: string
+  live: string | null
+  stops: Step['name'][]
 }
 
 export interface Segment {
@@ -189,11 +200,17 @@ export interface Ask {
 }
 
 /** Поручения очереди — `Act` в `src/act.rs`. */
-export type Demand = { do: 'pause' } | { do: 'resume' } | { do: 'answer'; issue: string; text: string } | { do: 'chain'; on: boolean } | { do: 'new'; title: string }
+export type Demand =
+  | { do: 'pause' }
+  | { do: 'resume' }
+  | { do: 'call'; accept: boolean }
+  | { do: 'answer'; issue: string; text: string }
+  | { do: 'chain'; on: boolean }
+  | { do: 'new'; title: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
-  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' }
+  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'project_calls' | 'no_review' }
   | { why: 'not_led'; command: string }
   | { why: 'foreign_task' | 'not_asked' | 'already_told'; issue: string }
   | { why: 'not_session'; session: string }

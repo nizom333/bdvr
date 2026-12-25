@@ -7,8 +7,10 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::engine::{Pause, Queue};
+use crate::flow::Land;
 use crate::forecast::{self, Forecast, Given, Moment, Spent};
 use crate::forest::{Forest, Target};
+use crate::how::How;
 use crate::screen::{self, Shot};
 use crate::spans::{self, Phase, Sleep, Stage};
 
@@ -174,6 +176,39 @@ pub(super) fn whole(shot: &Shot, q: &Queue) -> Vec<Step> {
         out.extend([StepName::Release, StepName::Live].map(|name| Step::new(name, State::Ahead)));
     }
     out
+}
+
+/// Ветки проекта на пути и где очередь ждёт человека.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Road {
+    /// Очередь идёт по эпику, а не по группе или проекту.
+    pub epic: bool,
+    /// Куда вливается готовое.
+    pub base: String,
+    /// Ветка выпусков; без неё выпусков в пути нет.
+    pub live: Option<String>,
+    /// Перед какими шагами остановка.
+    pub stops: Vec<StepName>,
+}
+
+pub(super) fn road(how: &How, queue: Option<&Queue>) -> Road {
+    let waits = !how.accepts();
+    let asks = how.flow.land != Land::Auto;
+    let mut stops = Vec::new();
+    // Без общей ветки слияние задачи и есть слияние в основную.
+    if waits || (how.base.is_none() && asks) {
+        stops.push(StepName::Merge);
+    }
+    if how.base.is_some() && (waits || asks) {
+        stops.push(StepName::Base);
+    }
+    // Выпуск начинает только человек.
+    if how.flow.release.is_some() {
+        stops.push(StepName::Live);
+    }
+    let base = how.base.clone().unwrap_or_else(|| how.flow.main().to_owned());
+    let epic = queue.is_some_and(|q| matches!(q.target, Target::Epic(_)));
+    Road { epic, base, live: how.flow.release.clone(), stops }
 }
 
 /// Чем было занято место.

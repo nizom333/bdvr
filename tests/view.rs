@@ -11,7 +11,7 @@ use bdvr::pace::{Limits, Span, Window};
 use bdvr::screen::Shot;
 use bdvr::spans;
 use bdvr::spans::{Mark, Phase, Stage};
-use bdvr::view::{Clock, Step, View, Who};
+use bdvr::view::{Clock, Step, StepName, View, Who};
 use bdvr::watch::{self, BoardWatch};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -302,6 +302,29 @@ fn every_task_of_the_queue_has_its_steps_with_states_and_times_from_the_board() 
     let code = &of("e.2")[0];
     assert_eq!((code.from, code.to, code.time), (Some(t(10)), None, Clock { secs: 600, since: Some(t(20)) }));
     assert_eq!(of("e.3")[0].from, None);
+}
+
+#[test]
+fn the_road_names_the_branches_and_where_the_queue_waits_for_a_person() {
+    let road = |base: &str, release: Option<&str>, accept: bool| {
+        let view = read(
+            |board| {
+                board.save(&Queue::new(Target::Epic("e".into()), t(0))).unwrap();
+                let mut how = how(base, release);
+                how.accept_changes = accept;
+                board.put(how::KEY, &how).unwrap();
+            },
+            epic(&[("e.1", "open")]),
+        );
+        assert_eq!(view.accept, accept);
+        (view.road.base, view.road.live, view.road.stops)
+    };
+    use StepName::{Base, Live, Merge};
+
+    let flow = road("develop", Some("master"), false);
+    assert_eq!(flow, ("develop".into(), Some("master".into()), vec![Merge, Base, Live]));
+    assert_eq!(road("develop", Some("master"), true).2, [Live]);
+    assert_eq!(road("main", None, true), ("main".into(), None, vec![]));
 }
 
 /// Эпик, все задачи которого влиты: очередь смотрит его целиком.

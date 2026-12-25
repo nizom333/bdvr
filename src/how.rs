@@ -63,6 +63,9 @@ pub struct How {
     /// `queue.accept_changes`.
     #[serde(default)]
     pub accept_changes: bool,
+    /// «Звать меня» из окна: сильнее файла человека и живёт, пока проект не запретил (`call`).
+    #[serde(default)]
+    pub called: Option<bool>,
     /// `queue.land_groups`. Со значением запуска: `resume` ветку посреди работы не перенаправляет.
     #[serde(default)]
     pub land_groups: bool,
@@ -163,6 +166,43 @@ fn accepting(files: &[Layer]) -> (bool, Option<bool>) {
     (value("queue.accept_changes", files).on(), own.map(|v| v.on()))
 }
 
+/// Проект сам выключил `queue.accept_changes`.
+fn forbidden(files: &[Layer]) -> bool {
+    let entry = settings::find("queue.accept_changes").ok();
+    entry.and_then(|e| settings::written(files, Origin::Project, e)).is_some_and(|v| !v.on())
+}
+
+/// Запись доски: «Звать меня» этого проекта. Переживает очередь: следующий `run` без флага берёт её.
+pub const CALL: &str = "call";
+
+/// Почему очередь не станет принимать сама.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uncalled {
+    /// Файл проекта велит ждать человека.
+    Project,
+    /// Без ревью всей работы убранный тест никто не увидит.
+    NoReview,
+}
+
+/// Человек выбрал, звать ли его (`accept` — не звать). Очередь на доске берёт это сразу: ворота
+/// читают её запись перед каждой задачей.
+pub fn call(board: &Board, files: &[Layer], accept: bool) -> Result<Option<Uncalled>> {
+    let how = board.note::<How>(KEY)?;
+    if accept && forbidden(files) {
+        return Ok(Some(Uncalled::Project));
+    }
+    if accept && how.as_ref().is_some_and(|how| !how.review.enabled || how.no_review) {
+        return Ok(Some(Uncalled::NoReview));
+    }
+    board.put(CALL, &Some(accept))?;
+    if let Some(mut how) = how {
+        (how.called, how.accept_changes) = (Some(accept), accept);
+        board.put(KEY, &how)?;
+    }
+    board.tell(Timestamp::now(), None, words::called(accept))?;
+    Ok(None)
+}
+
 /// Попытки и тишина по настройкам `queue.*`.
 fn patience(layers: &[Layer]) -> Patience {
     let number = |key, otherwise| value(key, layers).int().unwrap_or(otherwise);
@@ -254,9 +294,27 @@ impl How {
         }
     }
 
+    /// Выбор из окна поверх настроек. Запрет проекта сильнее: выбор тогда забыт.
+    pub fn follow(&mut self, files: &[Layer]) {
+        // Запрет проекта совпадает с умолчанием, и перемены настроек по нему не видно.
+        if forbidden(files) {
+            if self.called.take().is_some() {
+                self.accept_changes = false;
+            }
+        } else if let Some(called) = self.called {
+            self.accept_changes = called;
+        }
+    }
+
     /// Принимает ли очередь убранные тесты и скиллы сама: только то, что потом увидит ревью всей работы.
     pub fn accepts(&self) -> bool {
         self.accept_changes && self.review.enabled && !self.no_review
+    }
+
+    /// Только называет ли очередь рискованные места. Выбор «в беде» из окна обещан лишь с ревью всей
+    /// работы: он переживает запуск, а следующий может идти без ревью.
+    pub fn passes_risky(&self) -> bool {
+        self.accept_changes && (self.called != Some(true) || self.accepts())
     }
 
     /// Не запускают ли сессии тесты: только у эпика с общей веткой — у остальных нет прогона в конце.
@@ -290,6 +348,7 @@ impl How {
             self.accept_changes = accept.0;
         }
         self.set_accept = Some(accept);
+        self.follow(files);
         let was_limit = self.week_limit;
         let now_limit = limit_of_week(files);
         let old_limit = self.set_week_limit.map_or_else(|| seen("queue.week_limit").int(), Some);

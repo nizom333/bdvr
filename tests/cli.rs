@@ -3972,3 +3972,38 @@ fn a_finished_queue_takes_the_next_group_only_when_asked_to() {
         }
     }
 }
+
+#[test]
+fn a_paused_queue_finishes_its_work_and_takes_nothing_more() {
+    let s = Stand::new("chain_paused");
+    s.file("looked", ""); // ревью дефектов не найдёт
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"Поиск","labels":["group:search"]}]"#,
+    );
+    s.file("wordless", "");
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    board.set_chain(true).unwrap();
+    assert!(s.run(&["run", "--group", "rel", "--detach"]).status.success());
+    s.until(&["log"], "сессия sshop-1 запущена");
+    s.until(&["pause"], "новых задач очередь не возьмёт");
+    s.until(&["status"], "вы поставили её на паузу");
+
+    fs::remove_file(s.root.join("wordless")).unwrap();
+    thread::sleep(Duration::from_secs(1)); // отчёт старше последних слов подделки не в счёт
+    s.file("report.json", r#"{"status":"ready","why":[],"not_verified":[]}"#);
+    let report = fs::File::open(s.root.join("report.json")).unwrap();
+    let mut hand = s.command(&["report", "shop-1"]);
+    hand.current_dir(s.root.join("project/.claude/worktrees/shop-1"));
+    assert!(hand.stdin(report).output().unwrap().status.success());
+    s.file("agents.json", "[]");
+
+    let since = Instant::now();
+    while board.queue().unwrap().is_some() || board.running() {
+        assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_millis(200));
+    }
+    let log = text(&s.run(&["log"]));
+    assert!(!log.contains("shop-2"), "{log}");
+}

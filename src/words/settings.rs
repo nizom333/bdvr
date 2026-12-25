@@ -470,3 +470,12 @@ pub fn measured(what: &str, tokens: u64, dollars: f64) -> String {
 pub fn changed(key: &str, was: &Value, now: &Value) -> String {
     format!("настройка {key}: было {}, стало {}", shown(was), shown(now))
 }
+
+/// Строка ленты: в окне поменяли «Звать меня».
+pub fn called(accept: bool) -> &'static str {
+    if accept {
+        "«Звать меня»: только в беде"
+    } else {
+        "«Звать меня»: на важном"
+    }
+}

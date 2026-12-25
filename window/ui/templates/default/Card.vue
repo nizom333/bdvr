@@ -55,7 +55,7 @@ const facts = computed(() =>
   flex-direction: column;
   flex: none;
   gap: 16px;
-  width: 320px;
+  width: 328px;
   margin: 8px 8px 8px 0;
   padding: 12px;
   overflow: hidden auto;

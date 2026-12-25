@@ -3,7 +3,7 @@ import { vRing } from '../../motion'
 import type { Words } from '../../words'
 import Tile from './parts/Tile.vue'
 
-/** `step` — как в `Path`; `tone` — цвет нынешнего шага. */
+/** `step` — как в `Dots`; `tone` — цвет нынешнего шага. */
 defineProps<{ step: number; minutes: number | null; tone: 'you' | 'agent' | 'program' | 'idle'; words: Words }>()
 
 const ICONS = ['code', 'test', 'accept', 'merge'] as const

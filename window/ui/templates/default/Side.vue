@@ -38,7 +38,7 @@ const tone = computed(() => {
     <!-- Место под три кнопки системы: их положение задано в tauri.conf.json. -->
     <div class="top-row" data-tauri-drag-region>
       <button type="button" class="fold" :aria-label="words.collapse" :aria-pressed="compact" @click="toggle">
-        <Icon name="panel" />
+        <Icon name="sidebar" />
       </button>
     </div>
     <ProjectPicker class="top" :projects="projects" :path="path" :label="words.project" :tone="tone" @pick="$emit('pick', $event)" />

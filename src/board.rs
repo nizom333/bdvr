@@ -124,6 +124,11 @@ pub enum Demand {
     },
     /// Забыть очередь.
     Stop,
+    /// «Звать меня» поменяли (`how::call`). `accept` — проверить заново отложенное из-за одних убранных тестов;
+    /// паузу не снимает.
+    Call {
+        accept: bool,
+    },
     /// Вернуть отложенную задачу.
     Retry {
         issue: String,
@@ -712,16 +717,20 @@ impl Board {
     }
 
     /// Забывает очередь и невыполненные поручения; история, нестабильные проверки и подъёмы
-    /// остаются.
-    pub fn clear(&self) -> Result<()> {
+    /// остаются. `true` — среди стёртых поручений были пауза или остановка: тогда «сама» следующее не берёт.
+    pub fn clear(&self) -> Result<bool> {
         // Из записанной очереди, а не из памяти: так подъём не теряет и `stop` стоящей очереди.
         if let Some(queue) = self.queue()? {
             self.put(RAISED, &queue.raised)?;
         }
         let gone = [QUEUE, DELAYS, STOOD, SEEN, spans::PAUSES];
         self.db.execute("DELETE FROM note WHERE key IN (?1, ?2, ?3, ?4, ?5)", gone)?;
-        self.db.execute("DELETE FROM demand", [])?;
-        self.forget_proofs()
+        // Одним запросом: просьба, пришедшая между чтением и удалением, пропала бы молча.
+        let mut gone = self.db.prepare("DELETE FROM demand RETURNING body")?;
+        let gone = gone.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        self.forget_proofs()?;
+        let halts = |body: &String| matches!(serde_json::from_str(body), Ok(Demand::Pause | Demand::Stop));
+        Ok(gone.iter().any(halts))
     }
 
     /// Запись `key`: одно последнее значение.

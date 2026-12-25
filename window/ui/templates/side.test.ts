@@ -26,6 +26,8 @@ const view: View = {
   forecast: null,
   next: [{ epic: true, id: 'e', title: 'Поиск', left: 5, start: { at: '2030-01-01T16:25:00', after: 0 } }],
   chain: false,
+  accept: false,
+  road: { epic: true, base: 'develop', live: null, stops: [] },
 }
 
 function program(shown: View = view) {

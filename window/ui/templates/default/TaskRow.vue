@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { Row } from '../../core'
 import type { Words } from '../../words'
 import Icon from './Icon.vue'
-import Path from './Path.vue'
+import Dots from './Dots.vue'
 import { sign } from './sign'
 
 const { row, words, tab } = defineProps<{ row: Row; words: Words; tab: 'queue' | 'tasks'; selected: boolean }>()
@@ -21,7 +21,7 @@ const depth = computed(() => `depth-${Math.min(row.depth, 3)}`)
       <span class="one title" :title="row.title">{{ row.title }}</span>
       <span v-if="tab === 'queue'" class="one said" :title="row.words">{{ row.words }}</span>
     </span>
-    <Path v-if="tab === 'queue'" :step="row.step" :tone="look.tone" :words="words" />
+    <Dots v-if="tab === 'queue'" :step="row.step" :tone="look.tone" :words="words" />
     <template v-else>
       <span class="one said" :title="row.words">{{ row.words }}</span>
       <span class="level" :title="row.complexity ? `${words.level}: ${words.levels[row.complexity]}` : undefined">

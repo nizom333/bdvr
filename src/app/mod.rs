@@ -35,7 +35,7 @@ pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Need
         .filter_map(|d| match d {
             Demand::Retry { issue } | Demand::Check { issue } | Demand::Drop { issue } => Some(issue.as_str()),
             Demand::Answer { issue, .. } => Some(issue.as_str()),
-            Demand::Pause | Demand::Resume { .. } | Demand::Stop => None,
+            Demand::Pause | Demand::Resume { .. } | Demand::Stop | Demand::Call { .. } => None,
         })
         .collect();
     let mut needs = queue.needs(led, &told);

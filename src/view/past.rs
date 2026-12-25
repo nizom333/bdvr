@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::engine::{Pause, Queue};
 use crate::flow::Land;
-use crate::forecast::{self, Forecast, Given, Moment, Spent};
+use crate::forecast::{self, Forecast, Given, Moment, Spent, What};
+use crate::model::Issue;
 use crate::forest::{Forest, Target};
 use crate::how::How;
 use crate::rules;
@@ -299,7 +300,24 @@ pub(super) fn places(shot: &Shot) -> Vec<Vec<Segment>> {
 
 /// Прогноз идущей очереди по её прошлому на доске.
 pub(super) fn forecast(shot: &Shot, places: &[Vec<Segment>], now: Timestamp) -> Option<Forecast> {
-    let (queue, forest) = (shot.queue.as_ref().filter(|_| shot.running)?, shot.forest.as_ref()?);
+    of(shot, shot.forest.as_ref()?, places, now)
+}
+
+/// Когда идущая очередь начнёт и кончит задачу, которой ещё нет: прогноз по тем же задачам вместе с
+/// ней. `None` — прогноза нет или очередь такую не берёт.
+pub fn soon(shot: &Shot, issue: Issue, now: Timestamp) -> Option<(Moment, Moment)> {
+    let id = issue.id.clone();
+    let all = shot.forest.as_ref()?.issues().cloned().chain([issue]).collect();
+    let forecast = of(shot, &Forest::new(all), &places(shot), now)?;
+    let task = What::Task(id);
+    let own = forecast.places.iter().flatten().filter(|a| a.what == task);
+    let from = own.clone().map(|a| a.from).min_by_key(|m| m.on(now))?;
+    let to = own.map(|a| a.to).max_by_key(|m| m.on(now))?;
+    Some((from, to))
+}
+
+fn of(shot: &Shot, forest: &Forest, places: &[Vec<Segment>], now: Timestamp) -> Option<Forecast> {
+    let queue = shot.queue.as_ref().filter(|_| shot.running)?;
     let mut spent: HashMap<String, Spent> =
         queue.parked.iter().map(|p| (p.issue.clone(), begun(shot, &p.issue))).collect();
     for job in &queue.jobs {

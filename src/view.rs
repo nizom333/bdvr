@@ -26,7 +26,7 @@ use crate::spans::Phase;
 use crate::watch::plain;
 use crate::words;
 pub use changes::{Changes, File, changes};
-pub use past::{Asked, Clock, Next, Road, Segment, State, Step, StepName, Who};
+pub use past::{Asked, Clock, Next, Road, Segment, State, Step, StepName, Who, soon};
 pub use waiting::{Unreleased, released_at};
 
 /// Сколько последних событий в снимке.

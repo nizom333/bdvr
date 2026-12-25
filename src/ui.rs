@@ -465,9 +465,13 @@ impl App {
                 self.reread();
                 Ok(words::closed_by_you(&issue))
             }
-            Action::Found { text } => {
+            Action::Picture => {
+                self.ui.add_shot(found::image(clip::picture("osascript")?)?);
+                Ok(String::new())
+            }
+            Action::Found { text, shots } => {
                 // Ветка и коммит — той папки, где человек проверяет.
-                found::add(&self.board, &self.launched, &text, Timestamp::now())?;
+                found::add(&self.board, &self.launched, &text, &shots, Path::new("sips"), Timestamp::now())?;
                 see(&self.shot).found = self.board.found()?.len();
                 Ok(String::new())
             }

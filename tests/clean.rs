@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use bdvr::board::Board;
 use bdvr::clean::{Clean, Found, Junk, Removed, vanished};
 use bdvr::dolt::Lost;
+use bdvr::found;
 use bdvr::model::{Issue, Status};
 use bdvr::store::{New, Store};
 use bdvr::work::Work;
@@ -66,7 +67,14 @@ impl Project {
             agreed: None,
             build: vec![],
         };
-        Clean { work, root: self.boards.clone(), log_days: 30, now: Timestamp::now(), servers: Vec::new() }
+        Clean {
+            work,
+            root: self.boards.clone(),
+            log_days: 30,
+            keep_days: 30,
+            now: Timestamp::now(),
+            servers: Vec::new(),
+        }
     }
 
     fn copy(&self, id: &str) -> PathBuf {
@@ -104,6 +112,7 @@ fn names(found: &Found) -> Vec<String> {
         Junk::Board { dir, .. } => format!("доска {}", dir.file_name().unwrap().to_string_lossy()),
         Junk::Blank(dirs) => format!("пустых досок {}", dirs.len()),
         Junk::Log(file) => file.file_name().unwrap().to_string_lossy().into_owned(),
+        Junk::Shot(file) => file.file_name().unwrap().to_string_lossy().into_owned(),
         Junk::Server(server) => format!("сервер {}", server.pid),
     };
     found.items.iter().map(|i| name(&i.junk)).collect()
@@ -409,4 +418,38 @@ fn the_task_store_and_its_copies_stay() {
     assert_eq!((names(&found), removed.count), (Vec::new(), 0));
     assert!(file.exists());
     assert_eq!(Store::backups(&p.boards, &p.main).unwrap().len(), copies);
+}
+
+#[test]
+fn shots_of_dropped_findings_go_at_once_and_of_closed_tasks_after_the_term() {
+    let p = Project::new();
+    let board = Board::open(&p.boards, &p.main).unwrap();
+    let add = |seed: u8| {
+        let shot = found::image(vec![0xff, 0xd8, 0xff, seed]).unwrap();
+        let no_sips = Path::new("no-such-sips");
+        let id = found::add(&board, &p.main, "x", &[shot], no_sips, Timestamp::now()).unwrap().unwrap();
+        (id, board.found().unwrap().pop().unwrap().shots.remove(0).path)
+    };
+    let (_, waiting) = add(1);
+    let [dropped, open, fresh, old] = [2, 3, 4, 5].map(|seed| {
+        let (id, file) = add(seed);
+        board.drop_found(id).unwrap();
+        file
+    });
+    let named = |id: &str, file: &Path, closed_days: Option<i64>| {
+        let mut issue = task(id, closed_days.is_some());
+        issue.notes = format!("до: {}", file.display());
+        issue.closed_at =
+            closed_days.map(|d| Timestamp::from_second(Timestamp::now().as_second() - d * 86400).unwrap());
+        issue
+    };
+    let tasks = [named("t-1", &open, None), named("t-2", &fresh, Some(29)), named("t-3", &old, Some(31))];
+
+    let (found, removed) = p.run(&tasks);
+    let mut gone = [&dropped, &old].map(|f| f.file_name().unwrap().to_string_lossy().into_owned());
+    gone.sort();
+    assert_eq!(names(&found), gone);
+    assert_eq!(removed.count, 2);
+    assert!(!dropped.exists() && !old.exists());
+    assert!(waiting.exists() && open.exists() && fresh.exists());
 }

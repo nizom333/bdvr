@@ -513,3 +513,5 @@
 - [x] Очередь убили после сдвига общей ветки, но до записи итога проверок: он отложен в `checks.going` вместе с вершиной задачи и попадает в отчёт только о ней (bdvr-3c4, `src/finish.rs`). Проверено `tests/finish.rs` и `tests/cli.rs` с настоящим `kill`.
 - [x] Находки ручной проверки записываются подряд клавишей `n` и `bdvr found`, не задачами (bdvr-3po.1, `src/found.rs`, `src/screen.rs`, `src/board.rs`).
   Проверено `tests/found.rs`, `tests/screen.rs`, `tests/cli_short.rs` и запуском настоящего экрана в tmux.
+- [x] Снимки к находке: `Ctrl+V`, перетаскивание и `bdvr found --shot`; копия в папке данных, `bdvr clean` убирает их по `found.keep_days` (bdvr-3po.2, `src/found.rs`, `src/clip.rs`, `src/screen.rs`, `src/clean.rs`).
+  Проверено `tests/found.rs`, `tests/clip.rs`, `tests/screen.rs`, `tests/clean.rs`, `tests/cli_short.rs` и запуском в tmux с настоящим `sips` и поддельным `osascript`.

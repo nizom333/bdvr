@@ -192,6 +192,7 @@ pub fn section(section: Section) -> &'static str {
         Section::Rate => "Оценка",
         Section::Review => "Ревью",
         Section::Checks => "Проверки",
+        Section::Found => "Находки",
         Section::Session => "Сессии",
         Section::Ui => "Экран",
         Section::Keys => "Клавиши",
@@ -239,6 +240,7 @@ pub fn setting_help(key: &str) -> &'static str {
         "queue.launches" => "сколько раз запускать одну задачу, потом она ждёт вас, 1–10",
         "retro.every" => "после каждого N-го закрытого эпика запускать bdvr retro (платная сессия); 0 — нет",
         "queue.log_days" => "журналы очереди старше стольких дней убирает bdvr clean",
+        "found.keep_days" => "столько дней после закрытия задачи bdvr clean хранит её снимки",
         "queue.fixes" => {
             "сколько раз агент исправляет не прошедшее проверку; потом один раз модель сильнее, за ней — вы, 0–10"
         }
@@ -349,6 +351,7 @@ pub fn setting_title(key: &str) -> &'static str {
         "queue.stronger" => "Модель сильнее",
         "retro.every" => "Уроки: каждые N эпиков",
         "queue.log_days" => "Хранить журналы, дней",
+        "found.keep_days" => "Хранить снимки, дней",
         "queue.silence" => "Тишина сессии, мин",
         "checks.task_minutes" => "Срок проверки, мин",
         "checks.final_minutes" => "Срок прогона, мин",

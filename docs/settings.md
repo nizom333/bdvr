@@ -66,6 +66,7 @@
 | `checks.task_minutes` | минуты, от 1: срок `.bdvr/check`, в том числе у `bdvr revert` | 20 |
 | `checks.final_minutes` | минуты, от 1: срок `.bdvr/final` | 120 |
 | `checks.accept_minutes` | минуты, от 1: срок одной приёмочной проверки | 5 |
+| `found.keep_days` | дни, от 1: сколько после закрытия задачи `bdvr clean` хранит её [снимки](clean.md) | 30 |
 | `session.compact` | `150000`, `200000`, `300000`, `auto` (размер выбирает сам Claude Code): на скольких токенах сессия сжимает контекст | `200000` |
 | `session.mcp` | да, нет: давать ли сессии MCP-серверы из `.mcp.json` проекта | нет |
 | `session.keep_plugins` | имена плагинов через запятую, что остаются в сессии сверх `security-guidance`; `@…` можно не писать | нет |

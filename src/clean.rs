@@ -16,7 +16,7 @@ use crate::dolt::{self, Lost};
 use crate::forest::GROUP_PREFIX;
 use crate::model::Issue;
 use crate::work::{BUILT, DEPS, Work};
-use crate::{rules, words};
+use crate::{found, rules, words};
 
 /// Проект и то, что в нём считать мусором.
 pub struct Clean {
@@ -25,6 +25,8 @@ pub struct Clean {
     /// Где лежат доски.
     pub root: PathBuf,
     pub log_days: u32,
+    /// Сколько дней после закрытия задачи живут её снимки.
+    pub keep_days: u32,
     pub now: Timestamp,
     /// Осиротевшие серверы базы: `dolt::lost`.
     pub servers: Vec<Lost>,
@@ -45,6 +47,8 @@ pub enum Junk {
     /// Доски, на которых нет ни одной записи.
     Blank(Vec<PathBuf>),
     Log(PathBuf),
+    /// Снимок, который не нужен ни находке, ни задаче.
+    Shot(PathBuf),
     Server(Lost),
 }
 
@@ -62,6 +66,7 @@ impl Item {
             Junk::Board { dir, project } => words::clean_board(dir, project, self.size),
             Junk::Blank(dirs) => words::clean_blank(dirs.len(), self.size),
             Junk::Log(file) => words::clean_log(file, self.size),
+            Junk::Shot(file) => words::clean_shot(file, self.size),
             Junk::Server(server) => words::clean_server(server),
         }
     }
@@ -106,6 +111,7 @@ impl Clean {
             }
             found.items.extend(logs(&own).iter().filter_map(|file| self.old(file)));
         }
+        found.items.extend(self.shots(&own, tasks)?);
         let mut boards: Vec<PathBuf> = entries(&self.root);
         boards.sort();
         let idle = boards.iter().filter(|dir| **dir != own).filter_map(|dir| gone(dir).map(|item| (dir, item)));
@@ -174,6 +180,10 @@ impl Clean {
                     let removed = fs::remove_file(file).with_context(|| file.display().to_string());
                     (now, removed)
                 }),
+                Junk::Shot(file) => {
+                    let now = self.shots(&own, tasks)?.into_iter().find(|i| i.junk == item.junk);
+                    now.map(|now| (now, fs::remove_file(file).with_context(|| file.display().to_string())))
+                }
                 Junk::Server(server) => dolt::stop_lost(server).map(|stopped| {
                     (item.clone(), if stopped { Ok(()) } else { Err(anyhow!(words::CLEAN_SERVER_STAYS)) })
                 }),
@@ -189,6 +199,32 @@ impl Clean {
             }
         }
         Ok(done)
+    }
+
+    /// Снимки доски, которые пора убрать: не записаны ни в одной находке, а задачи, в тексте которых
+    /// названы, закрыты давно.
+    fn shots(&self, board: &Path, tasks: &[Issue]) -> Result<Vec<Item>> {
+        let dir = board.join(found::SHOTS);
+        // По ссылке ушли бы в чужую папку.
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Ok(Vec::new());
+        }
+        let waiting = Board::ready(board)?.found()?;
+        let edge = self.now.as_second() - i64::from(self.keep_days) * 24 * 60 * 60;
+        let mut files = entries(&dir);
+        files.sort();
+        let unused = |file: PathBuf| {
+            let meta = fs::symlink_metadata(&file).ok().filter(fs::Metadata::is_file)?;
+            let name = file.file_name()?.to_str()?;
+            let recorded = waiting.iter().flat_map(|f| &f.shots).any(|shot| shot.path.file_name() == file.file_name());
+            let needed = tasks.iter().any(|t| {
+                let texts = [&t.description, &t.design, &t.acceptance_criteria, &t.notes];
+                let fresh = !t.closed() || t.closed_at.is_none_or(|at| at.as_second() >= edge);
+                fresh && texts.iter().any(|text| text.contains(name))
+            });
+            (!recorded && !needed).then(|| Item { junk: Junk::Shot(file.clone()), size: meta.blocks() * 512 })
+        };
+        Ok(files.into_iter().filter_map(unused).collect())
     }
 
     /// Ветка очереди, влитая в основную, копия которой ничего не потеряет.

@@ -1420,8 +1420,8 @@ fn what_was_written_but_does_not_act_is_said() {
 }
 
 fn frame(shot: &Shot, ui: &mut Ui, width: u16) -> ratatui::buffer::Buffer {
-    // Все настройки и открытый список тем: на 80 строках образцы последних уже не видны.
-    let mut terminal = Terminal::new(TestBackend::new(width, 96)).unwrap();
+    // Все настройки и открытый список тем: на меньшей высоте образцы последних уже не видны.
+    let mut terminal = Terminal::new(TestBackend::new(width, 100)).unwrap();
     terminal.draw(|f| draw(f, shot, ui)).unwrap();
     terminal.backend().buffer().clone()
 }
@@ -3919,7 +3919,7 @@ fn findings_are_typed_one_after_another() {
     assert_eq!(press(&mut ui, &shot, 'n'), None);
     for text in ["q молчит", "б", "v"] {
         type_in(&mut ui, &shot, text);
-        assert_eq!(pushed(&mut ui, &shot, KeyCode::Enter), Some(Action::Found { text: text.into() }));
+        assert_eq!(pushed(&mut ui, &shot, KeyCode::Enter), Some(Action::Found { text: text.into(), shots: vec![] }));
         ui.saved();
     }
     let screen = seen(&shot, &mut ui);
@@ -3941,7 +3941,7 @@ fn an_unsaved_finding_waits_for_the_field_to_be_opened_again() {
     press(&mut ui, &shot, 'т');
     assert!(seen(&shot, &mut ui).contains("не дописано⏎и вторая строка"));
     let text = "не дописано\nи вторая строка".into();
-    assert_eq!(pushed(&mut ui, &shot, KeyCode::Enter), Some(Action::Found { text }));
+    assert_eq!(pushed(&mut ui, &shot, KeyCode::Enter), Some(Action::Found { text, shots: vec![] }));
 }
 
 #[test]
@@ -3957,4 +3957,37 @@ fn the_top_says_how_many_findings_wait() {
     assert!(!ui.jot.open, "прежняя клавиша поле не открывает");
     press(&mut ui, &shot, 'm');
     assert!(ui.jot.open);
+}
+
+#[test]
+fn pictures_join_a_finding_from_the_clipboard_and_by_dragging() {
+    let shot = shot();
+    let mut ui = Ui::default();
+    let paste_key = |ui: &mut Ui, c: char| ui.press(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL), &shot);
+    assert_eq!(paste_key(&mut ui, 'v'), None, "вне поля Ctrl+V ничего не делает");
+    press(&mut ui, &shot, 'n');
+    assert_eq!(paste_key(&mut ui, 'v'), Some(Action::Picture));
+    assert_eq!(paste_key(&mut ui, 'м'), Some(Action::Picture));
+    let image = |tail: u8| bdvr::found::image(vec![0xff, 0xd8, 0xff, tail]).unwrap();
+    ui.add_shot(image(1));
+    assert_eq!(ui.jot.text, "[снимок 1]");
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("два слова.jpg");
+    std::fs::write(&file, [0xff, 0xd8, 0xff, 2]).unwrap();
+    ui.paste(&format!("{} ", file.display().to_string().replace(' ', "\\ ")));
+    assert_eq!(ui.jot.text, "[снимок 1] [снимок 2]");
+    std::fs::write(&file, "не картинка").unwrap();
+    ui.paste(&file.display().to_string());
+    let screen = seen(&shot, &mut ui);
+    assert!(screen.contains("не картинка"), "{screen}");
+    assert_eq!((ui.jot.text.as_str(), ui.jot.shots.len()), ("[снимок 1] [снимок 2]", 2), "поле цело");
+
+    // Пометка стирается целиком вместе со снимком.
+    pushed(&mut ui, &shot, KeyCode::Backspace);
+    assert_eq!((ui.jot.text.as_str(), ui.jot.shots.len()), ("[снимок 1] ", 1));
+    let sent = Some(Action::Found { text: "[снимок 1] ".into(), shots: vec![image(1)] });
+    assert_eq!(pushed(&mut ui, &shot, KeyCode::Enter), sent);
+    ui.saved();
+    assert!(ui.jot.shots.is_empty() && ui.jot.text.is_empty());
 }

@@ -2416,6 +2416,25 @@ fn retro_lists_troubles_proposes_checks_and_makes_a_task_only_when_asked() {
 }
 
 #[test]
+fn shots_are_attached_to_a_finding_from_the_terminal() {
+    let s = Stand::new("found_shot");
+    let [one, two, bad] = ["1.jpg", "2.jpg", "bad.png"].map(|name| s.root.join(name).display().to_string());
+    std::fs::write(&one, [0xff, 0xd8, 0xff, 1]).unwrap();
+    std::fs::write(&two, [0xff, 0xd8, 0xff, 2]).unwrap();
+    std::fs::write(&bad, "текст").unwrap();
+    let out = s.run(&["found", "--shot", &one, "--shot", &two]);
+    assert!(out.status.success(), "{}", text(&out));
+    let out = s.run(&["found", "кнопка съехала", "--shot", &bad]);
+    let said = text(&out);
+    assert!(!out.status.success() && said.contains("находка 2 записана") && said.contains("не картинка"), "{said}");
+    let all = text(&s.run(&["found"]));
+    assert!(all.contains("[снимок 1] /") && all.contains("[снимок 2] /") && all.contains("кнопка съехала"), "{all}");
+    let out = s.run(&["found", "--shot", &bad]);
+    assert!(!out.status.success() && text(&out).contains("не картинка"), "{}", text(&out));
+    assert!(!text(&s.run(&["found"])).contains("\n3  "), "из одного негодного файла находки нет");
+}
+
+#[test]
 fn findings_are_written_listed_and_dropped_from_the_terminal() {
     let s = Stand::new("found_cli");
     let said = |args: &[&str]| {

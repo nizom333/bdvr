@@ -57,7 +57,14 @@ impl Project {
             agreed: None,
             build: vec![],
         };
-        Clean { work, root: self.boards.clone(), log_days: 30, now: Timestamp::now(), servers: Vec::new() }
+        Clean {
+            work,
+            root: self.boards.clone(),
+            log_days: 30,
+            keep_days: 30,
+            now: Timestamp::now(),
+            servers: Vec::new(),
+        }
     }
 
     fn report(&self, tasks: &[Issue]) -> Report {

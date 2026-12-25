@@ -50,6 +50,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         .chain(by_level)
         .chain(other)
         .chain(checks)
+        .chain(["found.keep_days".into()])
         .chain(session)
         .chain(ui)
         .chain(own)

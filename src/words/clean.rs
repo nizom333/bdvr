@@ -336,6 +336,10 @@ pub fn clean_log(file: &Path, size: u64) -> String {
     format!("журнал {} — {}", file.display(), space(size))
 }
 
+pub fn clean_shot(file: &Path, size: u64) -> String {
+    format!("снимок {} — {}", file.display(), space(size))
+}
+
 pub fn clean_server(server: &Lost) -> String {
     let Lost { pid, project, memory } = server;
     format!("сервер базы, процесс {pid} (проекта {} нет) — {} памяти", project.display(), space(*memory))

@@ -1159,14 +1159,34 @@ pub(crate) struct BugAsk {
 }
 
 /// `main` — чья доска, `project` — где находка замечена: это может быть рабочая копия.
-pub(crate) fn found(root: &Path, main: &Path, project: &Path, text: Option<&str>, drop: Option<u64>) -> Result<()> {
+pub(crate) fn found(
+    root: &Path,
+    main: &Path,
+    project: &Path,
+    text: Option<&str>,
+    files: &[PathBuf],
+    drop: Option<u64>,
+) -> Result<()> {
     let board = Board::open(root, main)?;
     if let Some(id) = drop {
         ensure!(board.drop_found(id)?, words::no_found(id));
         println!("{}", words::found_dropped(id));
-    } else if let Some(text) = text {
-        let id = found::add(&board, project, text, Timestamp::now())?.context(words::FOUND_EMPTY)?;
+    } else if text.is_some() || !files.is_empty() {
+        // Негодный файл не теряет набранное: находка пишется без него.
+        let (mut shots, mut refused) = (Vec::new(), Vec::new());
+        for file in files {
+            match found::open(file) {
+                Ok(image) => shots.push(image),
+                Err(e) => refused.push(format!("{e:#}")),
+            }
+        }
+        let text = text.unwrap_or_default();
+        let id = found::add(&board, project, text, &shots, Path::new("sips"), Timestamp::now())?;
+        let Some(id) = id else {
+            bail!(if refused.is_empty() { words::FOUND_EMPTY.to_owned() } else { refused.join("; ") });
+        };
         println!("{}", words::found_added(id));
+        ensure!(refused.is_empty(), words::shots_refused(id, &refused));
     } else {
         let all = board.found()?;
         if all.is_empty() {
@@ -1912,6 +1932,7 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes:
     let value = |key| settings::find(key).ok().map(|e| settings::resolve(e, &layers).0);
     let named = value("queue.base").and_then(|v| v.text().map(str::to_owned));
     let log_days = value("queue.log_days").and_then(|v| v.int()).unwrap_or(settings::LOG_DAYS);
+    let keep_days = value("found.keep_days").and_then(|v| v.int()).unwrap_or(settings::KEEP_DAYS);
     // Как в `undo`: фильтры, подложенные после согласия, `git status` не выполнит.
     let dir = Board::place(root, project);
     let agreed = match dir.join("board.db").is_file() {
@@ -1937,7 +1958,7 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes:
     if tasks.kind() == tasks::Kind::Own {
         servers.retain(|s| !s.project.starts_with(project));
     }
-    let clean = Clean { work, root: root.to_owned(), log_days, now: Timestamp::now(), servers };
+    let clean = Clean { work, root: root.to_owned(), log_days, keep_days, now: Timestamp::now(), servers };
     let found = clean.scan(&tasks.list()?)?;
     if clean.work.base.is_none() {
         println!("{}", plain(&words::clean_no_base(named.as_deref())));

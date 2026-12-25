@@ -29,6 +29,7 @@ use crate::digest::Past;
 use crate::engine::{Parked, Pause, Queue, Raise, State, Why};
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Set, Target};
+use crate::found;
 use crate::group;
 use crate::how::How;
 use crate::journal::{Call, Journal, Paid, Spend};
@@ -140,6 +141,8 @@ pub struct Jot {
     pub text: String,
     /// Сколько записано с этого экрана.
     pub saved: usize,
+    /// Приложенные снимки; в тексте это `[снимок 1]`, `[снимок 2]`.
+    pub shots: Vec<found::Image>,
 }
 
 /// Что с задачей для клавиш и карточки.
@@ -200,7 +203,10 @@ pub enum Action {
     /// Записать находку, как `bdvr found`.
     Found {
         text: String,
+        shots: Vec<found::Image>,
     },
+    /// Приложить к находке картинку из буфера обмена.
+    Picture,
     /// Положить ID в буфер обмена.
     Copy {
         issue: String,
@@ -633,12 +639,31 @@ impl Ui {
     /// Находка записана: поле пустое и ждёт следующую.
     pub fn saved(&mut self) {
         self.jot.text.clear();
+        self.jot.shots.clear();
         self.jot.saved += 1;
+    }
+
+    pub fn add_shot(&mut self, image: found::Image) {
+        self.jot.shots.push(image);
+        if self.jot.text.chars().last().is_some_and(|c| !c.is_whitespace()) {
+            self.jot.text.push(' ');
+        }
+        self.jot.text.push_str(&words::shot_mark(self.jot.shots.len()));
     }
 
     /// Вставка из буфера: в поле ответа — целиком, одной строкой; вне полей — ничего.
     pub fn paste(&mut self, pasted: &str) {
         if self.jot.open {
+            self.flash = None;
+            if let Some(files) = found::dropped(pasted) {
+                for file in files {
+                    match found::open(&file) {
+                        Ok(image) => self.add_shot(image),
+                        Err(e) => self.flash = Some(format!("{e:#}")),
+                    }
+                }
+                return;
+            }
             // Переводы строк остаются: секрет вырезается построчно, и склеенная находка пропала бы вся.
             self.jot.text.push_str(&pasted.replace("\r\n", "\n").replace('\r', "\n"));
         } else if let Some((_, text)) = self.input.as_mut() {
@@ -655,6 +680,10 @@ impl Ui {
         self.queued = shot.queue.is_some();
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control {
+            if self.jot.open && matches!(key.code, KeyCode::Char('v' | 'м')) {
+                self.flash = None;
+                return Some(Action::Picture);
+            }
             return matches!(key.code, KeyCode::Char('c' | 'с')).then_some(Action::Quit);
         }
         if self.help {
@@ -959,10 +988,20 @@ impl Ui {
         self.flash = None;
         match key.code {
             KeyCode::Esc => self.jot.open = false,
-            KeyCode::Backspace => drop(self.jot.text.pop()),
+            KeyCode::Backspace => {
+                // Пометка снимка стирается целиком и уносит снимок: иначе он остался бы приложен незаметно.
+                let mark = words::shot_mark(self.jot.shots.len());
+                match self.jot.text.strip_suffix(&mark).filter(|_| !self.jot.shots.is_empty()) {
+                    Some(before) => {
+                        self.jot.text.truncate(before.len());
+                        self.jot.shots.pop();
+                    }
+                    None => drop(self.jot.text.pop()),
+                }
+            }
             KeyCode::Char(c) => self.jot.text.push(c),
-            KeyCode::Enter if !self.jot.text.trim().is_empty() => {
-                return Some(Action::Found { text: self.jot.text.clone() });
+            KeyCode::Enter if !self.jot.text.trim().is_empty() || !self.jot.shots.is_empty() => {
+                return Some(Action::Found { text: self.jot.text.clone(), shots: self.jot.shots.clone() });
             }
             _ => {}
         }

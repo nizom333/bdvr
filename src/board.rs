@@ -393,7 +393,7 @@ impl Board {
     }
 
     /// Готовая доска в папке `dir`, только на чтение: в отличие от `open`, ничего не создаёт и не меняет.
-    fn ready(dir: &Path) -> Result<Self> {
+    pub(crate) fn ready(dir: &Path) -> Result<Self> {
         let path = dir.join("board.db");
         // Без журнала WAL и обычное чтение создало бы `-wal` и `-shm`. `immutable` читает один файл базы,
         // а журнала нет только у доски, в которую всё уже перенесено.

@@ -24,6 +24,7 @@ pub enum Section {
     Rate,
     Review,
     Checks,
+    Found,
     Session,
     Ui,
     Keys,
@@ -166,6 +167,9 @@ pub const CAP_TOKENS_BUG: u32 = 3;
 
 /// Сколько дней `bdvr clean` не трогает журналы очереди. Число выбрано, не измерено.
 pub const LOG_DAYS: u32 = 30;
+
+/// Сколько дней после закрытия задачи `bdvr clean` не трогает её снимки: решение из эпика bdvr-3po.
+pub const KEEP_DAYS: u32 = 30;
 
 /// Свободное место для рабочей копии задачи, ГБ.
 pub const MIN_FREE: u32 = 5;
@@ -687,6 +691,13 @@ pub const TABLE: &[Entry] = &[
         section: Section::Checks,
         kind: Kind::Int { min: 1, max: u32::MAX },
         default: Value::Int(ACCEPT_MINUTES),
+        only_stronger: false,
+    },
+    Entry {
+        key: "found.keep_days",
+        section: Section::Found,
+        kind: Kind::Int { min: 1, max: u32::MAX },
+        default: Value::Int(KEEP_DAYS),
         only_stronger: false,
     },
     Entry {

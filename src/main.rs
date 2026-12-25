@@ -584,8 +584,11 @@ enum Command {
     Found {
         /// Что заметили, словами
         text: Option<String>,
+        /// Приложить снимок (png, jpg, gif, webp до 20 МБ); можно повторять
+        #[arg(long, value_name = "ФАЙЛ")]
+        shot: Vec<PathBuf>,
         /// Убрать находку с этим номером
-        #[arg(long, value_name = "НОМЕР", conflicts_with = "text")]
+        #[arg(long, value_name = "НОМЕР", conflicts_with_all = ["text", "shot"])]
         drop: Option<u64>,
     },
     /// Зовёт Claude Code из настроек сессии задачи
@@ -850,7 +853,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let ask = commands::BugAsk { text, log, shot, dry_run, new, to, urgent };
             return commands::bug(&root, &project, &tasks()?.at(&work::main_tree(&project)), &ask);
         }
-        Command::Found { text, drop } => commands::found(&root, &main, &project, text.as_deref(), drop)?,
+        Command::Found { text, shot, drop } => commands::found(&root, &main, &project, text.as_deref(), &shot, drop)?,
         Command::List { deferred } => commands::list(&root, &home, &main, &tasks()?, deferred)?,
         Command::Task(op) => commands::task_cmd(&home, &root, &project, *op)?,
         Command::Next(target) => commands::next(&root, &main, &tasks()?, target)?,

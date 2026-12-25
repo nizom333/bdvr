@@ -202,7 +202,7 @@ fn clean_stops_what_is_lost_and_names_what_stays() {
     }
     let work = Work { project: project.clone(), into: String::new(), base: None, agreed: None, build: vec![] };
     let root = dir.path().join("доски");
-    let clean = Clean { work, root, log_days: 30, now: Timestamp::now(), servers: lost(&dir) };
+    let clean = Clean { work, root, log_days: 30, keep_days: 30, now: Timestamp::now(), servers: lost(&dir) };
     let found = clean.scan(&[]).unwrap();
     let said = RefCell::new(Vec::new());
     let done = clean.remove(&found.items, &[], &|t| said.borrow_mut().push(t.to_owned())).unwrap();

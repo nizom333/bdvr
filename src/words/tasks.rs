@@ -844,8 +844,26 @@ pub fn week_old(age: &str) -> String {
 /// Подпись поля находки на нижней строке.
 pub const FOUND_FIELD: &str = " Находка › ";
 
+pub const SHOT_NOT_PICTURE: &str = "это не картинка: берутся png, jpg, gif и webp";
+pub const SHOT_BIG: &str = "снимок больше 20 МБ";
+pub const NO_PICTURE: &str = "в буфере нет картинки; текст вставляется как обычно";
+pub const SHOT_NOT_TAKEN: &str = "не вышло взять картинку из буфера";
+
+pub fn shot_refused(file: &Path) -> String {
+    format!("{} не приложен", file.display())
+}
+
+/// Как снимок виден в тексте находки.
+pub fn shot_mark(number: usize) -> String {
+    format!("[снимок {number}]")
+}
+
+pub fn shots_refused(id: u64, why: &[String]) -> String {
+    format!("находка {id} записана, но не все снимки: {}", why.join("; "))
+}
+
 pub fn found_hint(saved: usize) -> String {
-    let said = "Enter — записать, Esc — закрыть";
+    let said = "Enter — записать, Ctrl+V — снимок из буфера, Esc — закрыть";
     if saved == 0 { said.to_owned() } else { format!("{said} · записано: {saved}") }
 }
 
@@ -866,7 +884,11 @@ pub fn found_dropped(id: u64) -> String {
 pub fn found_line(one: &Finding) -> String {
     let at = one.at.to_zoned_datetime(TimeZone::system()).strftime("%d.%m %H:%M");
     let branch = one.branch.as_deref().unwrap_or("без ветки");
-    format!("{}  {at}  {branch}  {}", one.id, one.text.replace('\n', "\n    "))
+    let mut line = format!("{}  {at}  {branch}  {}", one.id, one.text.replace('\n', "\n    "));
+    for (number, shot) in one.shots.iter().enumerate() {
+        line += &format!("\n    {} {}", shot_mark(number + 1), shot.path.display());
+    }
+    line
 }
 
 pub fn no_found(id: u64) -> String {

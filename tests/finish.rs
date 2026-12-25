@@ -94,6 +94,9 @@ impl Outside for Project {
     fn stops(&self, _: &str) -> anyhow::Result<bool> {
         Ok(self.held.get())
     }
+    fn neighbours(&self, _: &str) -> anyhow::Result<Vec<String>> {
+        Ok(vec!["t-10".into(), "t-1.2".into()])
+    }
     fn merging(&self, on: bool) {
         self.said.borrow_mut().push(format!("merging {on}"));
     }
@@ -609,6 +612,21 @@ fn consent_to_merge_outlives_what_others_brought_but_not_a_new_edit_of_the_task(
     fs::write(at.join("a.txt"), "3\n").unwrap();
     git(&at, &["commit", "-qa", "--amend", "--no-edit"]);
     assert_ne!(held(&p, std::slice::from_ref(&mark)), mark);
+
+    // Подмена объекта выдаёт новую правку за слияние общей ветки: очередь смотрит на сам коммит.
+    let (p, _) = early("true");
+    let at = p.task(&[("a.txt", "2\n")]);
+    p.held.set(true);
+    let mark = held(&p, &[]);
+    p.shared(&[("b.txt", "чужое\n")]);
+    held(&p, &[]);
+    let clean = git(&at, &["rev-parse", "HEAD"]);
+    git(&at, &["reset", "-q", "--hard", &mark]);
+    p.commit(&at, &[("a.txt", "3\n")]);
+    let edit = git(&at, &["rev-parse", "HEAD"]);
+    git(&at, &["replace", &edit, &clean]);
+    git(&at, &["reset", "-q", "--hard"]);
+    assert!(p.finish_with(&[mark]).is_err() && p.rel("a.txt") == "1");
 }
 
 #[test]
@@ -624,6 +642,13 @@ fn without_a_shared_branch_consent_outlives_the_commits_of_others() {
     let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
     named("t-10, t-1.2: чужое");
     assert_eq!(run(&[mark]), Ok(()));
+
+    // Чей это коммит, из него не видно: он может быть и этой задачи.
+    for text in ["без номера", "t-99: такой задачи нет", "правка\n\nкак в t-10"] {
+        let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };
+        named(text);
+        assert!(matches!(run(&[mark]), Err(Flaw::Held { .. })), "{text}");
+    }
 
     // Историю переписали: виденного в ней больше нет.
     let Err(Flaw::Held { mark }) = run(&[]) else { panic!("должна встать") };

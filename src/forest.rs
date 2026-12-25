@@ -197,11 +197,7 @@ impl Forest {
 
     /// Эпики и группы, что ещё не у очереди `taken`: эпики по приоритету, за ними группы по именам,
     /// у каждого — сколько задач в нём взять. В этом порядке их берёт «сама».
-    pub fn upcoming<'a>(
-        &'a self,
-        taken: Option<&Target>,
-        dropped: &BTreeSet<String>,
-    ) -> Vec<(Target, &'a str, usize)> {
+    pub fn upcoming<'a>(&'a self, taken: Option<&Target>, dropped: &BTreeSet<String>) -> Vec<(Target, &'a str, usize)> {
         // Очередь по всему проекту берёт всё сама.
         if taken == Some(&Target::Project) {
             return Vec::new();

@@ -1509,11 +1509,9 @@ impl Work {
         Ok(done)
     }
 
-    /// Команда git с вводом и ответом в байтах: содержимое файлов — не всегда текст. Объекты она видит настоящие: на
-    /// сервер уходят они, а не подмены из `refs/replace`.
+    /// Команда git с вводом и ответом в байтах: содержимое файлов — не всегда текст.
     pub(crate) fn feed(&self, args: &[&str], input: String) -> Result<Vec<u8>> {
-        let mut own = self.muted(&self.project, args)?;
-        own.insert("GIT_NO_REPLACE_OBJECTS".to_owned(), "1".to_owned());
+        let own = self.muted(&self.project, args)?;
         let mut raw = proc::raw(&git(&self.project, &[&INERT, args].concat(), own), input)?;
         let out = std::mem::take(&mut raw.out);
         // `git grep` отвечает так, когда ничего не нашёл.
@@ -1641,7 +1639,9 @@ impl Work {
 }
 
 fn git(at: &Path, args: &[&str], own: BTreeMap<String, String>) -> Cmd {
-    let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C")];
+    // Объекты видны настоящие: вливаются и уходят на сервер они, а не подмены из `refs/replace`.
+    let real = (REAL, "1");
+    let quiet = [("GIT_TERMINAL_PROMPT", "0"), ("GIT_EDITOR", "true"), ("LC_ALL", "C"), real];
     Cmd {
         program: "git".into(),
         args: args.iter().map(ToString::to_string).collect(),
@@ -1702,6 +1702,9 @@ fn settled(args: &[&str]) -> bool {
         _ => false,
     }
 }
+
+/// С нею git не верит подменам объектов из `refs/replace`.
+pub(crate) const REAL: &str = "GIT_NO_REPLACE_OBJECTS";
 
 /// Флаги для каждого вызова git самой программой. Папка `.git/hooks` общая для всех копий и не
 /// попадает ни в один diff: положенное туда сессией выполнила бы сама очередь. `core.fsmonitor` из

@@ -306,6 +306,10 @@ pub trait Outside {
     fn stops(&self, _issue: &str) -> Result<bool> {
         Ok(false)
     }
+    /// Номера остальных задач: по ним узнают чужие коммиты.
+    fn neighbours(&self, _issue: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     /// Убрать Docker рабочей копии; возвращает имена убранного.
     fn undock(&self, copy: &Path) -> Result<Vec<String>>;
     /// Показать всё сделанное тому, кто этого не писал.
@@ -432,7 +436,7 @@ impl Finish {
         let Some(work) = &self.work else {
             let accepted = self.accept(&self.project, None, out)?;
             let head = places::git(&self.project, &["rev-parse", "HEAD"]).join("");
-            self.hold(&head, &|seen| Ok(self.only_others(seen, &head)), out)?;
+            self.hold(&head, &|seen| self.only_others(seen, &head, out), out)?;
             self.record_alone();
             self.sum_up(&summary(None, accepted));
             return Ok(out.close(&self.issue)?);
@@ -646,16 +650,21 @@ impl Finish {
         Err(Flaw::Held { mark: mark.to_owned() })
     }
 
-    /// Нет ли в папке проекта после коммита `seen` новых коммитов этой задачи: без общей ветки туда
-    /// коммитят и соседи, а свой коммит сессия подписывает номером задачи.
-    fn only_others(&self, seen: &str, head: &str) -> bool {
+    /// Все ли коммиты в папке проекта после `seen` — чужие: без общей ветки туда коммитят и соседи. Чужой
+    /// называет в заголовке другую задачу; неподписанный может быть и своим, о нём спросим снова.
+    fn only_others(&self, seen: &str, head: &str, out: &dyn Outside) -> Result<bool> {
         let git = |args: &[&str]| places::git(&self.project, args);
         if git(&["merge-base", seen, head]) != [seen] {
-            return false;
+            return Ok(false);
         }
-        let said = git(&["log", "--format=%H%n%B", &format!("{seen}..{head}")]);
+        let said = git(&["log", "--format=%x1e%B", &format!("{seen}..{head}")]).join("\n");
+        let others = out.neighbours(&self.issue)?;
+        let foreign = |text: &str| {
+            let title = text.lines().next().unwrap_or_default();
+            !names_task(text, &self.issue) && others.iter().any(|id| names_task(title, id))
+        };
         // Git не ответил — спросим снова.
-        !said.is_empty() && !said.iter().any(|line| names_task(line, &self.issue))
+        Ok(!said.is_empty() && said.split('\x1e').skip(1).all(foreign))
     }
 
     /// Все файлы этой задачи, совпавшие с общей веткой; `both` — из слияния, что прошло сейчас.

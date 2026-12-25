@@ -732,6 +732,10 @@ impl Outside for Hands {
         Ok(self.tasks.list()?.iter().any(|is| is.id == issue && rate::stops(is)))
     }
 
+    fn neighbours(&self, issue: &str) -> Result<Vec<String>> {
+        Ok(self.tasks.list()?.into_iter().map(|is| is.id).filter(|id| id != issue).collect())
+    }
+
     fn undock(&self, copy: &Path) -> Result<Vec<String>> {
         dock::clean(copy, &self.claude.project)
     }

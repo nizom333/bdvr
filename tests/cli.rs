@@ -3942,3 +3942,33 @@ fn a_merged_bug_gets_its_lesson_in_the_log() {
     let lesson = board.note::<Lesson>(&lesson::note("shop-1")).unwrap().unwrap();
     assert!(!lesson.files.is_empty(), "границы слияния найдены: {lesson:?}");
 }
+
+/// Выключатель окна «сама»: кончив группу, очередь берёт следующую и проводит её с теми же
+/// настройками; без него — только названную.
+#[test]
+fn a_finished_queue_takes_the_next_group_only_when_asked_to() {
+    for (name, on) in [("chain_on", true), ("chain_off", false)] {
+        let s = Stand::new(name);
+        let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"Поиск","labels":["group:search"]}]"#;
+        s.file("tasks.json", tasks);
+        let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+        board.set_chain(on).unwrap();
+
+        let out = s.run(&["run", "--group", "rel"]);
+
+        assert!(out.status.success(), "{}", text(&out));
+        if on {
+            s.until(&["log"], "готовое — в ветке search-integration");
+            let since = Instant::now();
+            while board.queue().unwrap().is_some() || board.running() {
+                assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
+                thread::sleep(Duration::from_millis(200));
+            }
+            assert!(board.chain().unwrap(), "выключатель пережил конец очереди");
+        } else {
+            assert!(board.queue().unwrap().is_none() && !board.running());
+            assert!(!s.git(&["branch", "--list", "search*"]).contains("search"));
+        }
+    }
+}

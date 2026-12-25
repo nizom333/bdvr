@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::engine::{Pause, Queue, Why};
 use crate::flow::Land;
-use crate::forest::{Forest, Hold, changing};
+use crate::forest::{Forest, Hold, Target, changing};
 use crate::how::How;
 use crate::model::{HUMAN_LABEL, Issue};
 use crate::rate::{self, Level};
@@ -42,7 +42,7 @@ impl Moment {
         self.at.max(now + SignedDuration::from_secs(self.after))
     }
 
-    fn plus(self, secs: i64) -> Self {
+    pub(crate) fn plus(self, secs: i64) -> Self {
         Self { at: self.at + SignedDuration::from_secs(secs), after: self.after + secs }
     }
 
@@ -77,6 +77,31 @@ pub struct Usual {
     pub tasks: BTreeMap<Option<Level>, Took>,
     pub review: Option<i64>,
     pub run: Option<i64>,
+}
+
+impl Usual {
+    /// Сколько займёт задача такой сложности и взято ли это по умолчанию.
+    fn took(&self, level: Option<Level>) -> (Took, bool) {
+        let known = self.tasks.get(&level);
+        (known.copied().unwrap_or_else(|| Took::by_default(level)), known.is_none())
+    }
+}
+
+/// Грубая оценка эпика или группы, до которых очередь ещё не дошла: их задачи поровну по местам и
+/// ревью с прогоном. Связей и общих файлов здесь нет — их посчитает прогноз, когда очередь начнётся.
+pub fn lasts(usual: &Usual, forest: &Forest, target: &Target, how: &How) -> i64 {
+    let rows = forest.set(target).map(|set| set.0).unwrap_or_default();
+    let tasks: i64 = rows
+        .iter()
+        .filter(|r| !r.closed)
+        .filter_map(|r| forest.get(&r.id))
+        .map(|is| usual.took(Level::of(is)).0)
+        .map(|took| took.code + took.program)
+        .sum();
+    let review = if how.review.enabled && !how.no_review { usual.review.unwrap_or(REVIEW) } else { 0 };
+    let ends = matches!(target, Target::Epic(_)) || how.land_groups;
+    let ending = if ends { review + usual.run.unwrap_or(RUN) } else { 0 };
+    tasks / i64::from(how.parallel.max(1)) + ending
 }
 
 /// Что уже было с начатой задачей.
@@ -233,8 +258,7 @@ impl<'a> Plan<'a> {
 
     fn took(&self, is: &Issue) -> (Took, bool) {
         let level = Level::of(is).max(self.given.queue.raised(&is.id));
-        let known = self.given.usual.tasks.get(&level);
-        (known.copied().unwrap_or_else(|| Took::by_default(level)), known.is_none())
+        self.given.usual.took(level)
     }
 
     /// Когда кончится то, что обычно занимает `usual` секунд, а шло уже `clock`.

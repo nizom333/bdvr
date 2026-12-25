@@ -319,7 +319,13 @@ pub(crate) fn start_in_background(project: &Path, board: &Board) -> Result<Optio
     Ok(None)
 }
 
-pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<ExitCode> {
+/// Чем кончилось ведение: код выхода и записана ли на доску следующая очередь («сама»).
+pub(crate) struct Ended {
+    code: ExitCode,
+    again: bool,
+}
+
+pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) -> Result<Ended> {
     // Очередь могла стоять дни: за это время сменились стенд и зависимости.
     world.board.forget_proofs()?;
     world.save(engine.queue())?;
@@ -370,10 +376,16 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
         }
     };
     show_queue(engine.queue(), true, &HashMap::new(), &HashMap::new());
-    Ok(match outcome {
+    let mut again = false;
+    let code = match outcome {
         Outcome::Finished => {
             world.say(None, words::ALL_DONE);
             forget_queue(&world.board, engine.queue())?;
+            match follow(&mut world, engine.queue()) {
+                Ok(next) => again = next,
+                // Сделанное сделано: из-за следующей очереди эта не падает.
+                Err(e) => world.say(None, &format!("следующая очередь не начата: {e:#}")),
+            }
             ExitCode::SUCCESS
         }
         Outcome::Stopped => {
@@ -395,7 +407,32 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
             world.say(None, &why);
             ExitCode::from(INTERRUPTED)
         }
-    })
+    };
+    Ok(Ended { code, again })
+}
+
+/// Записывает на доску очередь следующего эпика или группы, если выключатель «сама» включён: с теми же
+/// настройками и пределами, что у законченной. `false` — брать нечего или не просили.
+fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
+    // Очередь, что не сделала ни одной задачи, следующую не начинает: иначе эпики, где всё за
+    // человеком, сменяли бы друг друга без конца.
+    if !world.board.chain()? || done.done.is_empty() {
+        return Ok(false);
+    }
+    let forest = Forest::new(world.tasks.list()?);
+    let Some((target, ..)) = forest.upcoming(Some(&done.target)).into_iter().next() else { return Ok(false) };
+    let mut how: How = world.board.note(how::KEY)?.context("неизвестно, как вели прошлую очередь")?;
+    // Общую ветку, названную флагом, уже влили: у следующей она своя.
+    how.branch = None;
+    world.board.put(how::KEY, &how)?;
+    let said = words::chain_next(&target);
+    let mut queue = Queue::new(target, Timestamp::now());
+    queue.inherit(world.board.raised()?, &forest);
+    queue.budget = done.budget;
+    queue.day_budget = done.day_budget;
+    world.board.save(&queue)?;
+    world.say(None, &said);
+    Ok(true)
 }
 
 /// Конец ведения без конца очереди: доводит начатые проверки и записывает влитое сделанным, иначе
@@ -2735,7 +2772,17 @@ pub(crate) fn start(
         drop(lock);
         return in_background(project, &world.board);
     }
-    drive(engine, world, &how, false)
+    let ended = drive(engine, world, &how, false)?;
+    drop(lock);
+    go_on(root, project, ended)
+}
+
+/// Следующую очередь ведёт новый процесс: замок этого уже отпущен.
+fn go_on(root: &Path, project: &Path, ended: Ended) -> Result<ExitCode> {
+    if ended.again {
+        return in_background(project, &Board::open(root, project)?);
+    }
+    Ok(ended.code)
 }
 
 #[expect(clippy::too_many_arguments, reason = "поля команды, как их разобрал clap")]
@@ -2814,7 +2861,9 @@ pub(crate) fn resume(
     if let Some(line) = &drift {
         world.say(None, line);
     }
-    drive(engine, world, &how, stay)
+    let ended = drive(engine, world, &how, stay)?;
+    drop(lock);
+    go_on(root, project, ended)
 }
 
 pub(crate) fn pause(root: &Path, project: &Path) -> Result<()> {

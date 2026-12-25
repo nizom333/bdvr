@@ -24,6 +24,8 @@ const receipt = row(4, 'Письмо с чеком', 'works', 'пишет код
 const retry = row(6, 'Повтор платежа', 'waits', 'ждёт свободного места', 'simple')
 const report = row(7, 'Отчёт бухгалтеру', 'waits', 'ждёт задачу 5', 'medium')
 
+const ahead = (time: string) => ({ at: `2026-12-24T${time}:00+05:00`, after: 0 })
+
 const card: Card = {
   id: refund.id,
   number: refund.number,
@@ -62,26 +64,41 @@ const view: View = {
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },
   now: [
-    { id: refund.id, title: refund.title, mark: 'yours', words: 'спрашивает', program: false, time: { secs: 840, since: null } },
-    { id: receipt.id, title: receipt.title, mark: 'works', words: 'пишет код', program: false, time: { secs: 180, since: null } },
-    { id: history.id, title: history.title, mark: 'works', words: 'идут тесты', program: true, time: { secs: 120, since: null } },
+    { id: refund.id, title: refund.title, mark: 'yours', words: 'спрашивает', program: false, time: { secs: 840, since: null }, session: 'ab12' },
+    { id: receipt.id, title: receipt.title, mark: 'works', words: 'пишет код', program: false, time: { secs: 180, since: null }, session: 'cd34' },
+    { id: history.id, title: history.title, mark: 'works', words: 'идут тесты', program: true, time: { secs: 120, since: null }, session: 'ef56' },
   ],
-  queue: [...paid, refund, history, receipt, retry, report],
+  queue: [...paid, refund, receipt, history, retry, report],
   sections: [
     { mark: 'yours', name: 'Ждут вас', count: 1, rows: [refund] },
     { mark: 'works', name: 'Идут', count: 2, rows: [receipt, history] },
     { mark: 'waits', name: 'Ждут других', count: 2, rows: [retry, report] },
   ],
   five_hours: { used: 42, resets: '2026-12-24T16:40:00+05:00' },
-  week: { used: 61, resets: '2026-12-28T09:00:00+05:00' },
+  week: { used: 61, resets: '2026-12-25T15:20:00+05:00' },
   troubles: [],
   places: [],
   asked: [],
-  forecast: null,
-  next: [],
+  forecast: {
+    places: [
+      [{ kind: 'agent', what: { task: receipt.id }, from: ahead('14:21'), to: ahead('14:24'), rough: false }],
+      [{ kind: 'program', what: { task: history.id }, from: ahead('14:21'), to: ahead('14:23'), rough: false }],
+    ],
+    person: [],
+    end: ahead('16:25'),
+    rough: false,
+  },
+  next: [
+    { epic: true, id: 'shop-search', title: 'Поиск по каталогу', left: 5, start: ahead('16:25') },
+    { epic: false, id: 'rel', title: 'rel', left: 3, start: ahead('18:03') },
+    { epic: false, id: 'tidy', title: 'tidy', left: 4, start: ahead('18:43') },
+  ],
+  chain: true,
 }
 
 /** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
+  Main: { view, cards: { [card.id]: card } },
+  Compact: { view, cards: { [card.id]: card } },
   Kanban: { view, cards: { [card.id]: card } },
 }

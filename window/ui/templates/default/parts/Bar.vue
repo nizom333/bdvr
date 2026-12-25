@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 
 export interface Part {
-  tone: 'done' | 'you' | 'agent' | 'track'
+  tone: 'done' | 'you' | 'agent' | 'program' | 'track'
   size: number
 }
 
@@ -47,6 +47,11 @@ svg {
 
 .agent {
   fill: var(--agent);
+}
+
+/* Занята программа: серее сделанного, чтобы не путать. */
+.program {
+  fill: color-mix(in srgb, var(--program) 70%, var(--panel));
 }
 
 .track {

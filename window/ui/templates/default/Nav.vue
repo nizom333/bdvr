@@ -15,14 +15,14 @@ const items = computed(() => {
   const open = view.sections.reduce((sum, s) => sum + s.rows.length, 0)
   return [
     { tab: 'queue', icon: 'queue', label: words.queue, count: 0 },
-    { tab: 'tasks', icon: 'list', label: words.tasks, count: open },
+    { tab: 'tasks', icon: 'todo', label: words.tasks, count: open },
   ] as const
 })
 </script>
 
 <template>
   <nav>
-    <button v-for="item in items" :key="item.tab" type="button" :title="item.label" :aria-current="item.tab === tab" @click="$emit('show', item.tab)">
+    <button v-for="item in items" :key="item.tab" type="button" :aria-label="item.count ? `${item.label}, ${item.count}` : item.label" :aria-current="item.tab === tab" @click="$emit('show', item.tab)">
       <Icon :name="item.icon" />
       <span class="label">{{ item.label }}</span>
       <span v-if="item.count" class="count">{{ item.count }}</span>
@@ -33,7 +33,6 @@ const items = computed(() => {
 <style scoped>
 nav {
   display: grid;
-  gap: 4px;
   margin-bottom: 12px;
 }
 
@@ -42,13 +41,19 @@ button {
   align-items: center;
   gap: 8px;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 9px;
   border: 0;
   border-radius: var(--radius);
   background: none;
   color: inherit;
   font: inherit;
+  font-weight: 500;
   text-align: left;
+  transition: transform 120ms;
+}
+
+button:active {
+  transform: scale(0.97);
 }
 
 button:hover {
@@ -68,15 +73,13 @@ button[aria-current='true'] {
   font-size: var(--small);
 }
 
-@media (max-width: 900px) {
-  button {
-    justify-content: center;
-    padding: 0;
-  }
+.compact nav button {
+  justify-content: center;
+  padding: 0;
+}
 
-  .label,
-  .count {
-    display: none;
-  }
+.compact nav .label,
+.compact nav .count {
+  display: none;
 }
 </style>

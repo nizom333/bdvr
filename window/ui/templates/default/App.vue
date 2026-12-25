@@ -28,8 +28,10 @@ async function attempt(what: () => Promise<void>) {
   trouble.value = ''
   try {
     await what()
+    return true
   } catch (e) {
     trouble.value = refused(words, e)
+    return false
   }
 }
 
@@ -57,6 +59,7 @@ const act = (what: Demand) => attempt(() => core.act(path.value, what))
 // Отказ ответу и копированию показывает сама карточка.
 const send = (issue: string, text: string) => core.act(path.value, { do: 'answer', issue, text })
 const copy = (session: string | null) => core.copy(path.value, session)
+const take = (session: string) => attempt(() => copy(session))
 
 onMounted(() =>
   attempt(async () => {
@@ -77,7 +80,7 @@ onMounted(() =>
       <code>bdvr run</code>
     </div>
     <div v-else class="window" data-tauri-drag-region>
-      <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" @pick="open" @show="chosen = $event" />
+      <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" :selected="selected" :act="act" :copy="take" @pick="open" @show="chosen = $event" @select="select" />
       <main data-tauri-drag-region>
         <Header v-if="view" :view="view" :words="words" :tab="tab" @act="act" />
         <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>

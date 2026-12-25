@@ -39,6 +39,8 @@ const TABLES: &str = "
     CREATE TABLE demand (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;";
 
 const QUEUE: &str = "queue";
+/// Выключатель «сама»: кончив, очередь берёт следующий эпик или группу. `clear` его не трогает.
+const CHAIN: &str = "chain";
 const DELAYS: &str = "delays";
 const STOOD: &str = "stood";
 const SEEN: &str = "seen";
@@ -879,6 +881,14 @@ impl Board {
     /// Сколько стоили сессии, начатые с `since`, вместе с оценкой и ревью.
     pub fn spent(&self, since: Timestamp) -> Result<u64> {
         Ok(self.runs(since)?.iter().map(|r| r.total.spend.micros + r.total.spend.guessed).sum())
+    }
+
+    pub fn chain(&self) -> Result<bool> {
+        Ok(self.note(CHAIN)?.unwrap_or(false))
+    }
+
+    pub fn set_chain(&self, on: bool) -> Result<()> {
+        self.put(CHAIN, &on)
     }
 
     pub fn demand(&self, what: &Demand) -> Result<()> {

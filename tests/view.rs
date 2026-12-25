@@ -578,3 +578,33 @@ fn a_queue_nobody_leads_names_the_command_to_go_on() {
     assert_eq!(stopped.resume.as_deref(), Some("bdvr -C '/work/shop' resume"));
     assert_eq!(View::of(&Shot { queue: None, ..shot() }, t(30)).at(project).resume, None);
 }
+
+#[test]
+fn the_next_ones_are_timed_one_after_another_and_say_whether_the_queue_takes_them() {
+    let all = json!([
+        {"id": "e", "title": "Оплата", "status": "open", "issue_type": "epic", "created_at": t(0)},
+        {"id": "e.1", "title": "Банк", "status": "open", "created_at": t(0), "parent": "e",
+            "description": "- [ ] готово"},
+        {"id": "f", "title": "Поиск", "status": "open", "issue_type": "epic", "created_at": t(0)},
+        {"id": "f.1", "title": "Индекс", "status": "open", "created_at": t(0), "parent": "f"},
+        {"id": "t", "title": "Мелочь", "status": "open", "created_at": t(0), "labels": ["group:tidy"]},
+    ]);
+    let mut shot = shot();
+    shot.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    shot.queue = Some(Queue::new(Target::Epic("e".into()), t(0)));
+    (shot.settled.parallel, shot.settled.review.enabled) = (1, true);
+    shot.usual.tasks = [(None, Took { code: 600, program: 300 })].into();
+    (shot.usual.review, shot.usual.run) = (Some(120), Some(240));
+    shot.chain = true;
+
+    let view = View::of(&shot, t(30));
+    let end = view.forecast.as_ref().and_then(|f| f.end).expect("срок очереди").on(t(30));
+    let starts: Vec<_> = view.next.iter().map(|n| n.start.map(|at| at.on(t(30)))).collect();
+
+    // Эпик «Поиск»: задача 10 + 5 минут, ревью 2 и прогон 4 — за ним группа.
+    assert_eq!(starts, [Some(end), Some(end + SignedDuration::from_mins(21))]);
+    assert!(view.chain);
+    // Очередь не ведут — и срока не назвать.
+    let still = View::of(&Shot { running: false, ..shot }, t(30));
+    assert_eq!(still.next.iter().map(|n| n.start).collect::<Vec<_>>(), [None, None]);
+}

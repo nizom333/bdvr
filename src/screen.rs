@@ -89,6 +89,8 @@ pub struct Shot {
     pub queue: Option<Queue>,
     /// Подъёмы забытой очереди: следующая их унаследует.
     pub raised: BTreeMap<String, Raise>,
+    /// [`crate::board::Board::chain`].
+    pub chain: bool,
     /// С чем запущена очередь.
     pub how: Option<How>,
     /// С чем пошла бы очередь, запущенная сейчас без флагов.

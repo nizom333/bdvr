@@ -4,6 +4,8 @@ use std::path::Path;
 
 use bdvr::board::{Board, Demand};
 use bdvr::engine::Engine;
+use bdvr::store::New;
+use bdvr::tasks::Door;
 use bdvr::{how, tab, watch, words};
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +15,18 @@ use serde::{Deserialize, Serialize};
 pub enum Act {
     Pause,
     Resume,
-    Answer { issue: String, text: String },
+    Answer {
+        issue: String,
+        text: String,
+    },
+    /// Выключатель «сама».
+    Chain {
+        on: bool,
+    },
+    /// «Новая задача»: запись одной строкой.
+    New {
+        title: String,
+    },
 }
 
 /// Почему отказано. Слова на обоих языках — в `window/ui/words.ts`.
@@ -28,6 +41,7 @@ pub enum Refusal {
         command: String,
     },
     EmptyAnswer,
+    EmptyTitle,
     ForeignTask {
         issue: String,
     },
@@ -68,6 +82,12 @@ fn board(home: &Path, project: &Path) -> Result<Board> {
 
 pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     let board = board(home, project)?;
+    // Этим двум идущая очередь не нужна.
+    match &act {
+        Act::Chain { on } => return Ok(board.set_chain(*on)?),
+        Act::New { title } => return add(home, project, title),
+        _ => {}
+    }
     let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
     let resume = || words::at_project("bdvr resume", project);
     let demand = match act {
@@ -97,8 +117,17 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
             Demand::Answer { issue, text }
         }
+        Act::Chain { .. } | Act::New { .. } => unreachable!(),
     };
     Ok(board.demand(&demand)?)
+}
+
+/// Заводит задачу с одним названием в хранилище проекта.
+fn add(home: &Path, project: &Path, title: &str) -> Result<()> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    ensure(!title.is_empty(), || Refusal::EmptyTitle)?;
+    Door::of(home, project)?.create(&New { title: &title, ..New::default() })?;
+    Ok(())
 }
 
 /// Строка для буфера: сессия — как клавиша `Y` на экране терминала, без неё — продолжить очередь.
@@ -195,6 +224,37 @@ mod tests {
             accept: false,
         };
         assert_eq!(demands(&board), [Demand::Pause, resume]);
+    }
+
+    #[test]
+    fn the_chain_switch_stays_on_the_board_without_any_queue() {
+        let (home, project, board) = stand("chain");
+        board.clear().expect("очереди нет");
+
+        perform(&home, &project, Act::Chain { on: true }).expect("включить");
+        assert!(board.chain().expect("выключатель"));
+        perform(&home, &project, Act::Chain { on: false }).expect("выключить");
+        assert!(!board.chain().expect("выключатель"));
+    }
+
+    #[test]
+    fn a_new_task_is_one_line_in_the_project_store() {
+        let (home, project, board) = stand("new");
+        // Начатая очередь без своих настроек значит beads, а его видно и из временной папки.
+        board.clear().expect("очереди нет");
+        std::fs::create_dir_all(home.join(".config/bdvr")).expect("настройки");
+        std::fs::write(home.join(".config/bdvr/config.json"), r#"{"tasks":{"store":"own"}}"#).expect("настройки");
+        let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status();
+        assert!(git.expect("git").success());
+        bdvr::store::Store::create(&home.join(".config/bdvr"), &project, "shop", "t").expect("хранилище");
+        // Иначе запись уйдёт в настоящий beads по `BEADS_DIR`.
+        assert_eq!(Door::of(&home, &project).expect("дверь").kind(), bdvr::tasks::Kind::Own);
+
+        perform(&home, &project, Act::New { title: "  Чек\n на почту ".into() }).expect("запись");
+
+        let tasks = Door::of(&home, &project).expect("дверь").list().expect("задачи");
+        assert_eq!(tasks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Чек на почту"]);
+        assert_eq!(refusal(&home, &project, Act::New { title: " \n ".into() }), Refusal::EmptyTitle);
     }
 
     #[test]

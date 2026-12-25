@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { View } from '../../core'
+import type { Ahead, Row, View } from '../../core'
 import type { Words } from '../../words'
 import Bar, { type Part } from './parts/Bar.vue'
 import TaskItem from './TaskItem.vue'
@@ -9,16 +9,30 @@ import TaskItem from './TaskItem.vue'
 const APART = 24
 const TONES: Part['tone'][] = ['done', 'you', 'you', 'agent', 'track']
 
-const { view, words } = defineProps<{ view: View; words: Words }>()
+const { view, words } = defineProps<{
+  view: View
+  words: Words
+  selected: string
+  copy: (session: string) => Promise<boolean>
+}>()
+defineEmits<{ select: [id: string] }>()
+
+const tone = ({ mark, program }: Row): Part['tone'] =>
+  mark === 'done' ? 'done' : mark === 'yours' ? 'you' : mark !== 'works' ? 'track' : program ? 'program' : 'agent'
+
+const number = (id: string) => [...view.queue, ...view.sections.flatMap((s) => s.rows)].find((r) => r.id === id)?.number ?? id
+const ahead = (id: string, program: boolean): Ahead | undefined =>
+  view.forecast?.places.flat().find((a) => 'task' in a.what && a.what.task === id && a.kind === (program ? 'program' : 'agent'))
 
 const count = computed(() => {
   const parts = view.progress?.parts
   if (!parts) return
   const total = parts.reduce((sum, n) => sum + n, 0)
-  const bar = TONES.flatMap((tone, i) => {
-    const size = parts[i] ?? 0
-    return total <= APART ? Array.from({ length: size }, () => ({ tone, size: 1 })) : [{ tone, size }]
-  })
+  // По отрезку на задачу в порядке очереди; большую очередь — долями по состояниям.
+  const bar: Part[] =
+    total <= APART && view.queue.length === total
+      ? view.queue.map((row) => ({ tone: tone(row), size: 1 }))
+      : TONES.map((tone, i) => ({ tone, size: parts[i] ?? 0 })).filter((p) => p.size)
   return { done: parts[0], total, bar }
 })
 </script>
@@ -36,7 +50,17 @@ const count = computed(() => {
         <Bar :parts="count.bar" split />
       </div>
       <ul v-if="view.now.length">
-        <TaskItem v-for="task in view.now" :key="task.id" :task="task" :words="words" />
+        <TaskItem
+          v-for="task in view.now"
+          :key="task.id"
+          :task="task"
+          :words="words"
+          :number="number(task.id)"
+          :ahead="ahead(task.id, task.program)"
+          :selected="task.id === selected"
+          :copy="copy"
+          @select="$emit('select', task.id)"
+        />
       </ul>
       <p v-else class="none">{{ words.idle }}</p>
     </template>
@@ -54,14 +78,18 @@ h2 {
 }
 
 .epic {
-  padding: 4px 8px 8px;
+  padding: 7px 8px 10px;
+}
+
+.epic svg {
+  height: 5px;
 }
 
 .name {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 5px;
   font-weight: 600;
 }
 
@@ -76,11 +104,20 @@ h2 {
   color: var(--text-dim);
 }
 
-@media (max-width: 900px) {
-  h2,
-  .epic,
-  .none {
-    display: none;
-  }
+ul {
+  display: grid;
+  gap: 1px;
+}
+
+.compact section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.compact h2,
+.compact .epic,
+.compact .none {
+  display: none;
 }
 </style>

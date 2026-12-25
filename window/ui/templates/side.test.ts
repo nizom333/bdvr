@@ -1,0 +1,169 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, expect, test } from 'vitest'
+import type { Core, Demand, View } from '../core'
+import { ru } from '../words'
+import { templates } from '.'
+
+const view: View = {
+  project: 'shop',
+  running: true,
+  paused: false,
+  resume: null,
+  card: null,
+  reading: false,
+  progress: { title: 'Оплата', parts: [0, 0, 1, 1, 0] },
+  now: [
+    { id: 'a', title: 'Возврат', mark: 'yours', words: 'спрашивает', program: false, time: { secs: 840, since: null }, session: null },
+    { id: 'b', title: 'Чек', mark: 'works', words: 'пишет код', program: false, time: { secs: 180, since: null }, session: 'cd34' },
+  ],
+  queue: [],
+  sections: [],
+  five_hours: null,
+  week: null,
+  troubles: [],
+  places: [],
+  asked: [],
+  forecast: null,
+  next: [{ epic: true, id: 'e', title: 'Поиск', left: 5, start: { at: '2030-01-01T16:25:00', after: 0 } }],
+  chain: false,
+}
+
+function program(shown: View = view) {
+  const asked: Demand[] = []
+  const copied: (string | null)[] = []
+  const core: Core = {
+    system: 'mac',
+    window: async () => {},
+    projects: async () => [{ path: '/work/shop', running: true, chosen: true }],
+    watch: async (_, on) => on(shown),
+    look: async () => {},
+    act: async (_, what) => void asked.push(what),
+    copy: async (_, session) => void copied.push(session),
+  }
+  return { core, asked, copied }
+}
+
+async function open(core: Core) {
+  const page = mount(templates.default, { props: { core, words: ru }, attachTo: document.body })
+  await flushPromises()
+  return page
+}
+
+const panel = (page: Awaited<ReturnType<typeof open>>) => page.get('aside.side')
+const resize = (width: number) => {
+  window.innerWidth = width
+  window.dispatchEvent(new Event('resize'))
+}
+const press = (init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent('keydown', init))
+
+beforeEach(() => {
+  localStorage.clear()
+  window.innerWidth = 1440
+  document.body.innerHTML = ''
+})
+
+test('панель сжимают кнопка и ⌃⌘S, и это переживает перезапуск', async () => {
+  const page = await open(program().core)
+  expect(panel(page).classes()).not.toContain('compact')
+
+  await page.get(`button[aria-label="${ru.collapse}"]`).trigger('click')
+  expect(panel(page).classes()).toContain('compact')
+  page.unmount()
+
+  const again = await open(program().core)
+  expect(panel(again).classes()).toContain('compact')
+  press({ ctrlKey: true, metaKey: true, code: 'KeyS' })
+  await flushPromises()
+  expect(panel(again).classes()).not.toContain('compact')
+  again.unmount()
+})
+
+test('уже 1100 панель сжата сама, шире — снова полная', async () => {
+  const page = await open(program().core)
+
+  resize(1099)
+  await flushPromises()
+  expect(panel(page).classes()).toContain('compact')
+  resize(1100)
+  await flushPromises()
+  expect(panel(page).classes()).not.toContain('compact')
+  page.unmount()
+})
+
+test('двойной щелчок по краю возвращает ширину', async () => {
+  localStorage.setItem('panel', JSON.stringify({ width: 320, folded: false }))
+  const page = await open(program().core)
+  expect(panel(page).attributes('style')).toContain('320px')
+
+  await page.get('.edge').trigger('dblclick')
+
+  expect(panel(page).attributes('style') ?? '').not.toContain('width')
+  page.unmount()
+})
+
+test('«сама» просит включить, а без неё у следующих сколько задач, а не время', async () => {
+  const off = program()
+  const page = await open(off.core)
+  expect(panel(page).text()).toContain(`Поиск${ru.tasksLeft(5)}`)
+
+  await page.get('[role="switch"]').trigger('click')
+  expect(off.asked).toEqual([{ do: 'chain', on: true }])
+  page.unmount()
+
+  const on = await open(program({ ...view, chain: true }).core)
+  expect(panel(on).text()).toContain('Поискв 16:25')
+  on.unmount()
+})
+
+test('«Новая задача» записывает строку, пустую не шлёт, при отказе не теряет', async () => {
+  const fine = program()
+  const page = await open(fine.core)
+  press({ metaKey: true, code: 'KeyN' })
+  await flushPromises()
+  const field = page.get(`input[aria-label="${ru.newTask}"]`)
+
+  await field.setValue('   ')
+  await field.trigger('keydown.enter')
+  await field.setValue('Чек на почту')
+  await field.trigger('keydown.enter')
+  await flushPromises()
+
+  expect(fine.asked).toEqual([{ do: 'new', title: 'Чек на почту' }])
+  expect(page.find('input[aria-label="Новая задача"]').exists()).toBe(false)
+  page.unmount()
+
+  const refusing = { ...program().core, act: async () => Promise.reject({ why: 'no_board' }) }
+  const again = await open(refusing)
+  await again.get(`button[aria-label="${ru.newTask}"]`).trigger('click')
+  const kept = again.get(`input[aria-label="${ru.newTask}"]`)
+  await kept.setValue('Чек')
+  await kept.trigger('keydown.enter')
+  await flushPromises()
+  expect((kept.element as HTMLInputElement).value).toBe('Чек')
+  again.unmount()
+})
+
+test('кнопка терминала есть у задачи с сессией и копирует её команду', async () => {
+  const one = program()
+  const page = await open(one.core)
+  const buttons = panel(page).findAll(`button[aria-label="${ru.terminal}"]`)
+  expect(buttons).toHaveLength(1)
+
+  await buttons[0]!.trigger('click')
+  await flushPromises()
+
+  expect(one.copied).toEqual(['cd34'])
+  expect(panel(page).find(`button[aria-label="${ru.copied}"]`).exists()).toBe(true)
+  page.unmount()
+})
+
+test('без данных о лимите его блока нет', async () => {
+  const page = await open(program().core)
+  expect(panel(page).text()).not.toContain(ru.limit)
+  page.unmount()
+
+  const known = await open(program({ ...view, week: { used: 61, resets: '2030-01-01T00:00:00Z' } }).core)
+  expect(panel(known).text()).toContain(ru.week)
+  expect(panel(known).text()).not.toContain(ru.fiveHours)
+  known.unmount()
+})

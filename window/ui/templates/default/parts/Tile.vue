@@ -2,11 +2,11 @@
 import Icon, { type IconName } from '../Icon.vue'
 
 /** Значок на плитке: цвет говорит, кто сейчас занят. `ink` — на оранжевой карточке. */
-defineProps<{ name: IconName; tone?: 'plain' | 'you' | 'agent' | 'program' | 'ink' | 'idle'; size?: 'small' | 'medium' | 'large' }>()
+defineProps<{ name: IconName; tone?: 'plain' | 'you' | 'agent' | 'program' | 'ink' | 'idle'; size?: 'small' | 'medium' | 'large'; number?: string }>()
 </script>
 
 <template>
-  <span :class="[tone ?? 'plain', size ?? 'medium']"><Icon :name="name" /></span>
+  <span :class="[tone ?? 'plain', size ?? 'medium']"><Icon :name="name" /><b v-if="number">{{ number }}</b></span>
 </template>
 
 <style scoped>
@@ -14,6 +14,21 @@ span {
   display: grid;
   place-items: center;
   flex: none;
+}
+
+b {
+  display: none;
+  font-size: 12px;
+}
+
+/* В сжатой панели задачу узнают по номеру, а не по значку. */
+.compact b {
+  display: block;
+}
+
+.compact b:not(:empty) + i,
+.compact svg:has(+ b) {
+  display: none;
 }
 
 .small {

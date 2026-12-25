@@ -36,6 +36,8 @@ export interface View {
   forecast: Forecast | null
   /** Открытые эпики и группы, что не у этой очереди. */
   next: Next[]
+  /** Кончив, очередь сама возьмёт первый из `next`. */
+  chain: boolean
 }
 
 /** Сколько прошло: `secs` секунд и, если время ещё идёт, всё после `since`. */
@@ -112,6 +114,8 @@ export interface Asked {
 }
 
 export interface Next {
+  /** Когда до него дойдёт очередь. */
+  start: Moment | null
   epic: boolean
   id: string
   title: string
@@ -119,6 +123,8 @@ export interface Next {
 }
 
 export interface Now {
+  /** Живая сессия задачи. */
+  session: string | null
   id: string
   title: string
   mark: 'works' | 'yours'
@@ -183,11 +189,11 @@ export interface Ask {
 }
 
 /** Поручения очереди — `Act` в `src/act.rs`. */
-export type Demand = { do: 'pause' } | { do: 'resume' } | { do: 'answer'; issue: string; text: string }
+export type Demand = { do: 'pause' } | { do: 'resume' } | { do: 'answer'; issue: string; text: string } | { do: 'chain'; on: boolean } | { do: 'new'; title: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
-  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'no_clipboard' }
+  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' }
   | { why: 'not_led'; command: string }
   | { why: 'foreign_task' | 'not_asked' | 'already_told'; issue: string }
   | { why: 'not_session'; session: string }

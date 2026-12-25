@@ -69,7 +69,7 @@ while IFS= read -r file || [ -n "$file" ]; do
     add "--test=$(basename "$file" .rs)" ;;
   scripts/stand.sh) add --test=stand ;;
   # Окно проверяет make window: .bdvr/check зовёт его сам.
-  window/* | scripts/window-cost.sh) ;;
+  window/* | scripts/window-cost.sh | scripts/window-look.sh) ;;
   # Ссылки между документами и длина обзора: одна дешёвая часть.
   docs/* | README.md | CLAUDE.md) add --test=docs ;;
   AGENTS.md | .claude/skills/*) ;;

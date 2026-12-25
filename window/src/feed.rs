@@ -1,0 +1,106 @@
+//! Следит за выбранным проектом и отдаёт странице снимок, только когда есть что сказать.
+
+use std::path::Path;
+use std::sync::{Arc, Weak};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::Result;
+use bdvr::view::View;
+use bdvr::watch::{self, BoardWatch, WorldWatch};
+use jiff::Timestamp;
+
+/// Экран в терминале читает доску каждую секунду, а окну это стоит 3% ядра в покое вместо 2%
+/// (замер `window-cost.sh` 25.12.2026).
+const BOARD_EVERY: Duration = Duration::from_secs(2);
+/// Задачи и сессии `WorldWatch` читает по своим срокам, это шаг проверки этих сроков.
+const WORLD_EVERY: Duration = Duration::from_millis(500);
+
+/// Что страница уже знает.
+#[derive(Default)]
+struct Feed {
+    sent: Option<View>,
+}
+
+impl Feed {
+    /// Невидимое окно ничего не читает; тот же снимок второй раз не уходит.
+    fn turn(&mut self, visible: bool, read: impl FnOnce() -> View) -> Option<View> {
+        if !visible {
+            return None;
+        }
+        let view = read();
+        if self.sent.as_ref() == Some(&view) {
+            return None;
+        }
+        self.sent = Some(view.clone());
+        Some(view)
+    }
+}
+
+/// Читает проект в двух потоках, пока жив `alive`.
+pub fn follow(
+    home: &Path,
+    project: &Path,
+    alive: &Arc<()>,
+    visible: impl Fn() -> bool + Clone + Send + 'static,
+    send: impl Fn(View) + Send + 'static,
+) -> Result<()> {
+    let root = home.join(".config/bdvr");
+    let mut board = BoardWatch::new(home, project, &root)?;
+    let mut world = WorldWatch::new(home, project, &root)?;
+    let shot = watch::shot(project);
+    let (seen, alive, shown) = (Arc::clone(&shot), Arc::downgrade(alive), visible.clone());
+    let same = Weak::clone(&alive);
+    thread::spawn(move || {
+        let mut feed = Feed::default();
+        while alive.strong_count() > 0 {
+            let read = || {
+                board.step(&shot);
+                View::of(&watch::see(&shot), Timestamp::now())
+            };
+            if let Some(view) = feed.turn(visible(), read) {
+                send(view);
+            }
+            thread::sleep(BOARD_EVERY);
+        }
+    });
+    // Свой поток: ответы `claude` и задач ждут секунды.
+    thread::spawn(move || {
+        while same.strong_count() > 0 {
+            if shown() {
+                world.step(&seen);
+            }
+            thread::sleep(WORLD_EVERY);
+        }
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use bdvr::screen::Shot;
+
+    use super::*;
+
+    fn view(project: &str) -> View {
+        View::of(&Shot { project: project.into(), ..Shot::default() }, Timestamp::UNIX_EPOCH)
+    }
+
+    #[test]
+    fn an_unchanged_board_sends_nothing() {
+        let mut feed = Feed::default();
+
+        assert_eq!(feed.turn(true, || view("shop")), Some(view("shop")));
+        assert_eq!(feed.turn(true, || view("shop")), None);
+        assert_eq!(feed.turn(true, || view("bank")), Some(view("bank")));
+    }
+
+    #[test]
+    fn a_hidden_window_reads_nothing_and_is_fresh_on_return() {
+        let mut feed = Feed::default();
+        feed.turn(true, || view("shop"));
+
+        assert_eq!(feed.turn(false, || panic!("доску перечитали")), None);
+        assert_eq!(feed.turn(true, || view("bank")), Some(view("bank")));
+    }
+}

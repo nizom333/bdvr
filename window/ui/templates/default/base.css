@@ -1,6 +1,33 @@
+:root {
+  --small: 11.5px;
+  --radius: 8px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+h1,
+p,
+ul {
+  margin: 0;
+  padding: 0;
+}
+
+ul {
+  list-style: none;
+}
+
 body {
   margin: 0;
   background: var(--page);
   color: var(--text);
   font: 13px/18px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
 }

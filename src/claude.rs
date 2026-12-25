@@ -604,7 +604,7 @@ impl Claude {
                 cache.insert(id.clone(), (full, Journal::default()));
             }
             if let Some((full, journal)) = cache.get_mut(id) {
-                journal.read(&self.of(id).account_dir(), full);
+                journal.poll(&self.of(id).account_dir(), full);
             }
         }
         cache.iter().map(|(id, (_, j))| (id.clone(), j.clone())).collect()

@@ -9,6 +9,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::ops::AddAssign;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,10 @@ const READERS: [&str; 8] = ["cat", "sed", "head", "tail", "ls", "find", "wc", "n
 
 /// Сколько знаков команды показывать.
 const COMMAND: usize = 100;
+
+/// Поиск обходит все папки проектов Claude: 25.12.2026 их 1791, и раз в секунду это стоило окну
+/// половины предела процессора в покое.
+const SEARCH_EVERY: Duration = Duration::from_secs(15);
 
 /// Токены: вход, выход, запись в кеш и чтение из него.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +213,8 @@ struct Began {
 #[derive(Debug, Clone, Default)]
 pub struct Journal {
     files: HashMap<PathBuf, u64>,
+    /// Когда последний раз искали файлы.
+    searched: Option<Instant>,
     /// Ответ модели записан несколькими строками с одним расходом: считается раз, по id.
     spend: HashMap<String, Spend>,
     steps: Vec<Step>,
@@ -289,12 +296,29 @@ fn report(text: &str) -> &str {
 impl Journal {
     /// Дочитывает журнал сессии `session` (полный id) аккаунта `account`.
     pub fn read(&mut self, account: &Path, session: &str) {
+        self.search(account, session);
+        self.read_on();
+    }
+
+    /// Как `read`, но для того, кто зовёт каждую секунду: новые файлы ищутся раз в `SEARCH_EVERY`.
+    pub fn poll(&mut self, account: &Path, session: &str) {
+        if self.files.is_empty() || self.searched.is_none_or(|at| at.elapsed() >= SEARCH_EVERY) {
+            self.search(account, session);
+        }
+        self.read_on();
+    }
+
+    fn search(&mut self, account: &Path, session: &str) {
         let known: HashSet<PathBuf> = self.files.keys().cloned().collect();
         for path in find(account, session) {
             if !known.contains(&path) {
                 self.files.insert(path, 0);
             }
         }
+        self.searched = Some(Instant::now());
+    }
+
+    fn read_on(&mut self) {
         let mut paths: Vec<_> = self.files.keys().cloned().collect();
         paths.sort_by_key(|p| fs::metadata(p).and_then(|m| m.created()).ok());
         for path in paths {

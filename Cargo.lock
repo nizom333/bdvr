@@ -192,7 +192,9 @@ dependencies = [
 name = "bdvr-window"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bdvr",
+ "jiff",
  "serde",
  "serde_json",
  "tauri",

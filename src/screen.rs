@@ -346,7 +346,7 @@ impl Shot {
 
     /// Сколько задач очереди в каждой доле полоски, в порядке `PARTS`: готово, не прошло, ждёт вас,
     /// идёт, впереди. Убранных из очереди и личных дел, что ещё открыты, среди них нет.
-    fn progress(&self) -> [usize; 5] {
+    pub(crate) fn progress(&self) -> [usize; 5] {
         let mut out = [0; 5];
         let (Some(q), Some(forest), Some(set)) = (&self.queue, &self.forest, self.set()) else { return out };
         for row in set.0.iter().filter(|r| !q.dropped.contains(&r.id)) {
@@ -408,14 +408,17 @@ impl Shot {
                 q.done.contains(&is.id) || (queued(&is.id) && is.closed_at.is_some_and(|at| at >= q.started))
             })
         };
-        let checking = |id: &str| {
-            let phase = self.marks(id).last().map(|m| m.phase);
-            let checks = |p| matches!(p, spans::Phase::Checks | spans::Phase::Accept | spans::Phase::Merge);
-            phase.is_some_and(checks) || known.handed(id)
-        };
+        let checking = |id: &str| self.checking(id);
         let stages = list::Stages { queued: &queued, finished: &finished, checking: &checking };
         let closer = |id: &str, mark, said: &str| known.closer(id, mark, said);
         list::board(forest, known.queue, known.agents, view, closer, stages)
+    }
+
+    /// Задачу ведёт уже не агент: идут проверки или слияние.
+    pub(crate) fn checking(&self, id: &str) -> bool {
+        let phase = self.marks(id).last().map(|m| m.phase);
+        let checks = |p| matches!(p, spans::Phase::Checks | spans::Phase::Accept | spans::Phase::Merge);
+        phase.is_some_and(checks) || self.known().handed(id)
     }
 
     fn sign(&self, id: &str) -> Span<'static> {

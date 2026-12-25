@@ -4,6 +4,7 @@
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
+use crate::forest::Target;
 use crate::list::{self, Known, Mark};
 use crate::pace::Span;
 use crate::screen::{Shot, headline};
@@ -19,6 +20,10 @@ pub struct View {
     pub project: String,
     /// Очередь есть, и её кто-то ведёт.
     pub running: bool,
+    /// Задачи ещё ни разу не прочитаны: пустота ниже пока ничего не значит.
+    pub reading: bool,
+    /// `None` — очереди нет или задачи не прочитаны.
+    pub progress: Option<Progress>,
     /// Задачи очереди, что идут или ждут человека.
     pub now: Vec<Now>,
     /// Незакрытые задачи в порядке `bdvr next`.
@@ -32,11 +37,21 @@ pub struct View {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    /// Название эпика или имя группы; `None` — очередь по всему проекту.
+    pub title: Option<String>,
+    /// Сколько задач очереди: готово, не прошло, ждёт человека, идёт, впереди.
+    pub parts: [usize; 5],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Now {
     pub id: String,
     pub title: String,
     pub mark: Mark,
     pub words: String,
+    /// Задачу ведёт уже не агент: идут проверки или слияние.
+    pub program: bool,
     /// Сколько задача в нынешнем шаге; сон компьютера не в счёт.
     pub minutes: i64,
 }
@@ -95,6 +110,7 @@ impl View {
                 title: line(&l.title),
                 mark: l.mark,
                 words: line(&l.words),
+                program: l.mark == Mark::Works && shot.checking(&l.id),
                 minutes: minutes(since(&l.id)?),
             })
         });
@@ -116,9 +132,19 @@ impl View {
         let last = &shot.events[shot.events.len().saturating_sub(EVENTS)..];
         let events =
             last.iter().map(|e| Event { at: e.at, issue: e.issue.as_deref().map(line), text: line(headline(&e.text)) });
+        let progress = shot.queue.as_ref().zip(shot.forest.as_ref()).map(|(queue, forest)| {
+            let title = match &queue.target {
+                Target::Epic(id) => Some(line(forest.get(id).map_or(id, |epic| &epic.title))),
+                Target::Group(name) => Some(line(name)),
+                Target::Project => None,
+            };
+            Progress { title, parts: shot.progress() }
+        });
         Self {
             project: line(&shot.project),
             running,
+            reading: shot.forest.is_none() && shot.troubles.is_empty(),
+            progress,
             now: going,
             tasks: tasks.collect(),
             five_hours: limit(Span::Session),

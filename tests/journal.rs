@@ -859,3 +859,25 @@ fn different_commands_are_not_one_reading_and_only_paths_are_kept() {
     ]);
     assert_eq!(total.study.rereads.into_iter().collect::<Vec<_>>(), [("src/a.rs".to_owned(), 1)]);
 }
+
+/// Того, кто читает каждую секунду, обход всех папок проектов не должен занимать каждый раз.
+#[test]
+fn polling_reads_on_at_once_and_looks_for_new_files_now_and_then() {
+    let dir = TempDir::new().unwrap();
+    let text = |sec, id| says(sec, id, &json!({"type": "text", "text": id}), 1);
+    let said = |j: &Journal| j.steps().iter().map(|s| s.text.clone()).collect::<Vec<_>>();
+    let mut j = Journal::default();
+    j.poll(dir.path(), ID);
+
+    add(&file(&dir, "p"), &text(1, "m1"));
+    j.poll(dir.path(), ID);
+    assert_eq!(said(&j), ["m1"], "пока не найдено ничего, ищет каждый раз");
+
+    add(&file(&dir, "p"), &text(2, "m2"));
+    add(&file(&dir, "p-worktree"), &text(3, "m3"));
+    j.poll(dir.path(), ID);
+    assert_eq!(said(&j), ["m1", "m2"], "известный файл дочитан, новый ещё не искали");
+
+    j.read(dir.path(), ID);
+    assert_eq!(said(&j), ["m1", "m2", "m3"]);
+}

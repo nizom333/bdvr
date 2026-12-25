@@ -1,25 +1,91 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import type { Core, Project } from '../../core'
+import { onMounted, ref, shallowRef } from 'vue'
+import type { Core, Project, View } from '../../core'
+import type { Words } from '../../words'
+import Header from './Header.vue'
+import Side from './Side.vue'
 import './colors.css'
 import './base.css'
 
-const { core } = defineProps<{ core: Core }>()
-const projects = ref<Project[]>([])
+const { core, words } = defineProps<{ core: Core; words: Words }>()
+const projects = shallowRef<Project[]>()
+const path = ref('')
+const view = shallowRef<View>()
 const trouble = ref('')
 
-onMounted(async () => {
+async function attempt(what: () => Promise<void>) {
+  trouble.value = ''
   try {
-    projects.value = await core.projects()
+    await what()
   } catch (e) {
     trouble.value = String(e)
   }
-})
+}
+
+const open = (next: string) =>
+  attempt(() => {
+    path.value = next
+    view.value = undefined
+    return core.watch(next, (fresh) => (view.value = fresh))
+  })
+
+onMounted(() =>
+  attempt(async () => {
+    const all = await core.projects()
+    projects.value = all
+    const first = all.find((p) => p.chosen) ?? all.find((p) => p.running) ?? all[0]
+    if (first) await open(first.path)
+  }),
+)
 </script>
 
 <template>
-  <p v-if="trouble">{{ trouble }}</p>
-  <ul v-else>
-    <li v-for="p in projects" :key="p.path">{{ p.running ? '●' : '○' }} {{ p.path }}</li>
-  </ul>
+  <div v-if="projects && !projects.length" class="empty">
+    <p>{{ words.noProjects }}</p>
+    <code>bdvr run</code>
+  </div>
+  <div v-else class="window">
+    <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" @pick="open" />
+    <main>
+      <Header v-if="view" :view="view" :words="words" />
+      <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
+    </main>
+  </div>
 </template>
+
+<style scoped>
+.window {
+  display: flex;
+  height: 100vh;
+}
+
+main {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+
+.trouble {
+  padding: 4px 16px;
+  color: var(--you-text);
+}
+
+.empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  height: 100vh;
+  padding: 24px;
+  text-align: center;
+}
+
+code {
+  padding: 4px 12px;
+  border-radius: var(--radius);
+  background: var(--panel-strong);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  user-select: text;
+  -webkit-user-select: text;
+}
+</style>

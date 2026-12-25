@@ -184,3 +184,42 @@ fn a_board_read_by_the_library_becomes_a_view() {
     assert_eq!(view.events.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["очередь начата"]);
     assert!(view.troubles.is_empty(), "{:?}", view.troubles);
 }
+
+#[test]
+fn the_view_says_how_much_of_the_queue_is_done_and_who_works() {
+    let view = View::of(&shot(), t(30));
+
+    let progress = view.progress.unwrap();
+    // Из пяти задач одна убрана из очереди: сделана g, спрашивает b, идёт a, впереди c.
+    assert_eq!(progress.title, None);
+    assert_eq!(progress.parts, [1, 0, 1, 1, 1]);
+    // a проверяют, а b ждёт человека: агент не занят проверками.
+    assert_eq!(view.now.iter().map(|n| n.program).collect::<Vec<_>>(), [true, false]);
+    assert!(!view.reading);
+}
+
+#[test]
+fn a_queue_over_an_epic_is_named_by_it() {
+    let mut epic = shot();
+    let all = json!([
+        {"id": "e", "title": "Оплата\nкартой", "status": "open", "issue_type": "epic", "created_at": t(0)},
+        {"id": "e.1", "title": "Банк", "status": "closed", "created_at": t(0), "parent": "e"},
+        {"id": "e.2", "title": "Форма", "status": "open", "created_at": t(0), "parent": "e"},
+    ]);
+    epic.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    epic.queue = Some(Queue::new(Target::Epic("e".into()), t(0)));
+
+    let progress = View::of(&epic, t(30)).progress.unwrap();
+
+    assert_eq!(progress.title.as_deref(), Some("Оплата картой"));
+    assert_eq!(progress.parts, [1, 0, 0, 0, 1]);
+}
+
+#[test]
+fn without_a_queue_or_tasks_there_is_nothing_to_count() {
+    assert_eq!(View::of(&Shot { queue: None, ..shot() }, t(30)).progress, None);
+
+    let unread = View::of(&Shot { forest: None, ..shot() }, t(30));
+    assert_eq!(unread.progress, None);
+    assert!(unread.reading);
+}

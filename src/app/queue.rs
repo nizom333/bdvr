@@ -1329,6 +1329,7 @@ impl Real {
     fn recorded(&mut self, work: &Work, issue: &str) -> Result<()> {
         let tip = work.commit(&rules::task_branch(issue))?;
         if let Some(range) = unrecorded(&self.board, issue, &tip)? {
+            bdvr::finish::record_work(work, &self.board.checks(issue), &range);
             let left = record_landing(&self.board, &work.into, Some(issue), range);
             left.iter().for_each(|text| self.say(Some(issue), text));
         }

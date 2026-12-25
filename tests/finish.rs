@@ -174,6 +174,10 @@ impl Outside for Project {
         self.fit.borrow_mut().push(commit.to_owned());
     }
     fn forwarded(&self, range: (String, String)) {
+        // Обрыв после этой записи повтор уже не доделает: всё для отчёта должно лежать раньше.
+        for name in ["touched", "commits", "checks"] {
+            assert!(self.dir.path().join("logs").join(name).exists(), "{name} пишется после записи слияния");
+        }
         if !self.killed.take() {
             self.ranges.borrow_mut().push(range);
         }

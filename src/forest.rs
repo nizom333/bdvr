@@ -683,20 +683,30 @@ struct Label {
     read: bool,
     /// Отступ его строки.
     at: usize,
-    /// В самой строке метки файлов нет: весь список под ней.
+    /// В самой строке метки файлов нет: весь список под ней. У «прочитать» — нет и папок.
     header: bool,
+    /// Метка — сама пункт списка: соседние пункты не под ней.
+    item: bool,
+    /// Под меткой ещё ни одной строки.
+    empty: bool,
 }
 
 impl Label {
     /// Того же ли списка непустая строка без метки; `blank` — перед ней пустая. Сомнение — в пользу
-    /// списка: потерянный из «менять» файл двум задачам дали бы править разом.
+    /// «менять»: потерянный оттуда файл двум задачам дали бы править разом. Поэтому этот список
+    /// тянется дальше, а «прочитать» берёт без отступа только то, что стоит прямо под своим заголовком.
     fn holds(&self, line: &str, blank: bool) -> bool {
         let text = line.trim_start();
         let item = text.trim_start_matches(|c: char| c.is_ascii_digit());
         let item = item.strip_prefix(['.', ')']).filter(|_| item.len() < text.len()).unwrap_or(text);
         let bare = item.trim_start_matches(['-', '*', '•']).trim_start();
         let listed = bare.len() < text.len();
-        indent(line) > self.at || bare.starts_with('`') || self.header && (listed || !blank)
+        indent(line) > self.at
+            || if self.read {
+                self.header && !self.item && (!blank || self.empty) && (listed || bare.starts_with('`'))
+            } else {
+                bare.starts_with('`') || self.header && (listed || !blank)
+            }
     }
 }
 
@@ -740,10 +750,12 @@ fn section_places(lines: &[&str]) -> Vec<Place> {
     for line in lines {
         if let Some(read) = listed(line) {
             let mut quoted = line.split('`').skip(1).step_by(2);
-            let header = !quoted.any(|q| file(q.strip_prefix("new:").unwrap_or(q)).is_some());
-            label = Some(Label { read, at: indent(line), header });
+            let header = !quoted.any(|q| read || file(q.strip_prefix("new:").unwrap_or(q)).is_some());
+            let item = line.trim_start().starts_with(['-', '*', '•']);
+            label = Some(Label { read, at: indent(line), header, item, empty: true });
         } else if !line.trim().is_empty() {
             label = label.filter(|label| label.holds(line, blank));
+            label.iter_mut().for_each(|label| label.empty = false);
         }
         blank = line.trim().is_empty();
         let said = label.as_ref().map(|label| label.read);
@@ -769,7 +781,8 @@ fn section_places(lines: &[&str]) -> Vec<Place> {
                 before = ",";
                 i += 2;
             }
-            let read = if split { !new && said != Some(false) } else { said == Some(true) };
+            // Создаваемый файл задача пишет, где бы он ни стоял.
+            let read = !new && if split { said != Some(false) } else { said == Some(true) };
             out.push(Place { path, names, new, read });
             i += 2;
         }

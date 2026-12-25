@@ -417,3 +417,30 @@ fn a_change_list_is_not_lost_by_its_layout() {
         assert_eq!(changed(lines), want, "{lines}");
     }
 }
+
+/// Сомнение — в пользу «менять»: под меткой «Read:» соседний пункт списка читать не велит.
+#[test]
+fn a_read_label_does_not_take_its_neighbours() {
+    let changed = |lines: &str| {
+        let all = forest::places(&format!("## Where to look\n{lines}"));
+        all.into_iter().filter(|p| !p.read).map(|p| p.path).collect::<Vec<_>>()
+    };
+    for (lines, want) in [
+        ("- Read: `src/x.rs`\n- `src/a.rs`: `foo`", &["src/a.rs"][..]),
+        ("- Read: `docs/`\n- Start with: `src/a.rs`", &["src/a.rs"]),
+        ("- Read:\n- Start with: `src/a.rs`", &["src/a.rs"]),
+        ("Read: `src/x.rs`\n`src/a.rs`", &["src/a.rs"]),
+        ("- Read: `src/x.rs`\n\n- `src/a.rs`", &["src/a.rs"]),
+        // Свой список под меткой остаётся «прочитать».
+        ("Change:\n- `src/a.rs`\nRead:\n- `src/x.rs`\n- `src/y.rs`", &["src/a.rs"]),
+        ("Read:\n\n1. `src/x.rs`\n2. `src/y.rs`", &[]),
+        ("Read:\n`src/x.rs`, `src/y.rs`", &[]),
+        ("- Read: `src/x.rs`\n  - `src/y.rs`\n  `src/z.rs`", &[]),
+        ("- Read:\n  - the parser: `src/x.rs`", &[]),
+        ("Read:\n- `src/x.rs`\n\n- `src/a.rs`", &["src/a.rs"]),
+        ("Read: `docs/`\n- Start with: `src/a.rs`", &["src/a.rs"]),
+        ("Read:\n- `new:src/a.rs`", &["src/a.rs"]),
+    ] {
+        assert_eq!(changed(lines), want, "{lines}");
+    }
+}

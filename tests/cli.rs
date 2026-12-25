@@ -1541,6 +1541,9 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
         } else {
             // Убитая ещё раньше записать слияние не успела бы.
             board().put(&key, &Vec::<Span>::new()).unwrap();
+            for name in ["touched", "commits"] {
+                fs::remove_file(board().checks("shop-1").join(name)).unwrap();
+            }
         }
 
         let args: &[&str] = if again == "run" { &["run", "--group", "rel"] } else { &["resume"] };
@@ -1561,6 +1564,9 @@ fn a_task_merged_but_not_closed_is_closed_without_a_session() {
             assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
         }
         assert_eq!(board().note::<Vec<Span>>(&key).unwrap(), Some(spans), "{again}: без записи её не откатить");
+        assert_eq!(board().touched("shop-1"), ["shop-1.txt"], "{again}");
+        let commits = board().landed_lines("shop-1", "commits");
+        assert!(commits.len() == 1 && commits[0].ends_with(" shop-1"), "{again}: {commits:?}");
     }
 }
 

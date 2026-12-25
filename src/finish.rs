@@ -204,6 +204,24 @@ const TOUCHED: &str = "touched";
 /// Где стояла папка проекта до первой сессии: без общей ветки коммиты задачи считаются отсюда.
 const FROM: &str = "from";
 
+/// Файлы и коммиты влитой работы — для отчёта и записки следующей задаче: рабочая копия и ветка
+/// уйдут. `logs` — папка проверок задачи.
+pub fn record_work(work: &Work, logs: &Path, range: &Range) {
+    let tips = Tips { into: range.0.clone(), task: range.1.clone() };
+    let files = work.by_size(&tips).ok();
+    record(logs, files, work.commits(&tips).ok());
+}
+
+/// Не записалось — отчёт обойдётся без этого.
+fn record(logs: &Path, files: Option<Vec<String>>, commits: Option<String>) {
+    if let Some(files) = files {
+        let _ = fs::write(logs.join(TOUCHED), files.join("\n"));
+    }
+    if let Some(commits) = commits {
+        let _ = fs::write(logs.join(COMMITS), commits);
+    }
+}
+
 /// Задача закрыта. Откроют снова — это будет другая работа: согласия на настройки
 /// спрашиваются заново. `logs` — папка проверок задачи.
 pub fn forget(logs: &Path) {
@@ -530,8 +548,14 @@ impl Finish {
             }
             if work.forward(&tips, &sure)? {
                 // Общая ветка уже стояла на этой работе — это может быть повтор после обрыва.
+                // Повтор после обрыва разницы уже не видит: её помнит незаконченная запись.
                 let landed = if moves { Some(range.clone()) } else { out.unrecorded(&tips.task) };
-                if let Some(landed) = landed.clone() {
+                // Отчёт — раньше `forwarded`: по той записи после обрыва судят, что записано всё.
+                if let Some(landed) = &landed {
+                    record_work(work, &self.logs, landed);
+                }
+                self.sum_up(checked, acceptance);
+                if let Some(landed) = landed {
                     out.forwarded(landed);
                 }
                 if moves {
@@ -540,14 +564,6 @@ impl Finish {
                 if let Some(seen) = seen.take() {
                     absorb(work, seen, &out.ranges(), out);
                 }
-                // Для отчёта и записки следующей задаче: рабочая копия сейчас уйдёт, а с ней и ветка.
-                // Повтор после обрыва разницы уже не видит: записанное в тот раз остаётся.
-                if let Some((into, task)) = landed {
-                    let tips = Tips { into, task };
-                    let files = work.by_size(&tips).ok();
-                    self.record(files, work.commits(&tips).ok());
-                }
-                self.sum_up(checked, acceptance);
                 return Ok(());
             }
             // Назад к проверке — только перед новой попыткой: после последней задача встала на слиянии.
@@ -598,22 +614,13 @@ impl Finish {
 
     /// Проверка проекта, взятая из общей ветки: в своей агент мог бы её ослабить.
     /// Итог проверок прошедшей задачи — в отчёт. Не записался — отчёт обойдётся без него.
-    fn record(&self, files: Option<Vec<String>>, commits: Option<String>) {
-        if let Some(files) = files {
-            let _ = fs::write(self.touched(), files.join("\n"));
-        }
-        if let Some(commits) = commits {
-            let _ = fs::write(self.logs.join(COMMITS), commits);
-        }
-    }
-
     /// Без общей ветки сделанное задачей — всё, что легло в папку проекта с начала её первой сессии.
     fn record_alone(&self) {
         let Ok(from) = fs::read_to_string(self.logs.join(FROM)) else { return };
         let git = |args: &[&str]| places::git(&self.project, args).join("\n");
         let range = format!("{from}..HEAD");
         let files = work::largest(&git(&["diff", "-z", "-M", "--numstat", &range])).ok();
-        self.record(files, Some(git(&["log", "--oneline", "--no-decorate", "--no-merges", &range])));
+        record(&self.logs, files, Some(git(&["log", "--oneline", "--no-decorate", "--no-merges", &range])));
     }
 
     fn sum_up(&self, checked: Option<String>, acceptance: Option<String>) {

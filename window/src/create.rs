@@ -128,8 +128,9 @@ pub fn picture(home: &Path, project: &Path, program: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use bdvr::engine::Queue;
-    use bdvr::forest::Target;
+    use std::collections::BTreeSet;
+
+    use bdvr::board::Demand;
     use bdvr::model::Status;
     use bdvr::store::Store;
 
@@ -139,9 +140,9 @@ mod tests {
         let home = std::env::temp_dir().join(format!("bdvr-create-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let project = home.join("shop");
-        fs::create_dir_all(home.join(".config/bdvr")).expect("настройки");
-        fs::create_dir_all(&project).expect("проект");
-        fs::write(home.join(".config/bdvr/config.json"), r#"{"tasks":{"store":"own"}}"#).expect("настройки");
+        // Настройка в самом проекте: файл человека увёл бы `XDG_CONFIG_HOME`, а без неё задачи ушли бы в beads.
+        fs::create_dir_all(project.join(".bdvr")).expect("проект");
+        fs::write(project.join(".bdvr/config.json"), r#"{"tasks":{"store":"own"}}"#).expect("настройки");
         let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status();
         assert!(git.expect("git").success());
         Store::create(&home.join(".config/bdvr"), &project, "shop", "t").expect("задачи");
@@ -152,18 +153,28 @@ mod tests {
         Draft { title: title.into(), criteria: vec!["Готово".into()], ..Draft::default() }
     }
 
+    /// Что очередь не возьмёт. Соседний тест, запуская программу, на миг держит замок, и доска кажется
+    /// ведомой: тогда вместо записи лежит поручение.
+    fn kept(board: &Board) -> BTreeSet<String> {
+        let mut all = board.dropped().expect("вне очереди");
+        all.extend(board.demands().expect("поручения").into_iter().filter_map(|(_, d)| match d {
+            Demand::Drop { issue } => Some(issue),
+            _ => None,
+        }));
+        all
+    }
+
     #[test]
     fn the_three_buttons_write_an_open_a_kept_out_and_a_deferred_task() {
         let (home, project) = stand("keep");
         let board = board(&home, &project).expect("доска");
-        board.save(&Queue::new(Target::Project, Timestamp::UNIX_EPOCH)).expect("очередь");
         let ids = [Keep::Queue, Keep::Aside, Keep::Later]
             .map(|keep| write(&home, &project, &draft("Чек"), &[], keep).expect("записано"));
 
         let issues = Door::of(&home, &project).expect("задачи").list().expect("список");
         let status = |id: &str| issues.iter().find(|i| i.id == *id).expect("задача").status;
         assert_eq!([status(&ids[0]), status(&ids[1]), status(&ids[2])], [Status::Open, Status::Open, Status::Deferred]);
-        assert_eq!(board.dropped().expect("вне очереди").into_iter().collect::<Vec<_>>(), [ids[1].clone()]);
+        assert_eq!(kept(&board).into_iter().collect::<Vec<_>>(), [ids[1].clone()]);
     }
 
     #[test]
@@ -182,7 +193,7 @@ mod tests {
 
         let issues = Door::of(&home, &project).expect("задачи").list().expect("список");
         assert!(issues.iter().all(|i| i.status == Status::Open), "эпик снова открыт");
-        let kept = board(&home, &project).expect("доска").dropped().expect("вне очереди");
+        let kept = kept(&board(&home, &project).expect("доска"));
         assert_eq!((kept.len(), kept.contains(&epic)), (2, false));
     }
 

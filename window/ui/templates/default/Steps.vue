@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Words } from '../../words'
-import Icon from './Icon.vue'
+import Tile from './parts/Tile.vue'
 
 /** `step` — как в `Path`; `tone` — цвет нынешнего шага. */
 defineProps<{ step: number; minutes: number | null; tone: 'you' | 'agent' | 'program' | 'idle'; words: Words }>()
@@ -11,7 +11,7 @@ const ICONS = ['code', 'test', 'accept', 'merge'] as const
 <template>
   <ol>
     <li v-for="(icon, i) in ICONS" :key="icon" :class="{ ahead: i > step }" :aria-current="i === step ? 'step' : undefined">
-      <span class="chip" :class="i === step ? tone : ''"><Icon :name="i < step ? 'check' : icon" /></span>
+      <Tile size="small" :tone="i === step ? tone : 'plain'" :name="i < step ? 'done' : icon" />
       <span class="name">{{ words.steps[i] }}</span>
       <span v-if="i === step && minutes !== null" class="time">{{ words.minutes(minutes) }}</span>
     </li>
@@ -33,16 +33,6 @@ li {
   gap: 8px;
 }
 
-.chip {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius);
-  background: var(--panel-strong);
-}
-
 .name {
   flex: 1;
 }
@@ -54,20 +44,5 @@ li {
 
 li[aria-current] .name {
   font-weight: 600;
-}
-
-.you {
-  background: var(--you);
-  color: var(--you-on);
-}
-
-.agent {
-  background: var(--agent);
-  color: var(--agent-on);
-}
-
-.program {
-  background: var(--program);
-  color: var(--program-on);
 }
 </style>

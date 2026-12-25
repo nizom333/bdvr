@@ -21,6 +21,8 @@ const view: View = {
   troubles: [evil],
 }
 const core: Core = {
+  system: 'mac',
+  window: async () => {},
   projects: async () => [{ path: `/work/${evil}`, running: true, chosen: true }],
   watch: async (_, on) => on(view),
   look: async () => {},
@@ -237,4 +239,36 @@ test.each(Object.entries(templates))('шаблон %s ставит очеред�
   await click(ru.resume)
   expect(told.slice(1)).toEqual([{ do: 'pause' }, { do: 'resume' }])
   page.unmount()
+})
+
+test.each(Object.entries(templates))('шаблон %s выбирает проект своим списком, системного на странице нет', async (_, template) => {
+  const watched: string[] = []
+  const two = [
+    { path: '/work/bank', running: true, chosen: false },
+    { path: '/work/shop', running: false, chosen: true },
+  ]
+  const page = await open(template, { ...core, projects: async () => two, watch: async (path) => void watched.push(path) })
+  expect(page.find('select').exists()).toBe(false)
+  await page.find('button[aria-haspopup="listbox"]').trigger('click')
+  await flushPromises()
+  const bank = [...document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')].find((o) => o.textContent?.trim() === 'bank')!
+  bank.click()
+  await flushPromises()
+  expect(watched).toEqual(['/work/shop', '/work/bank'])
+  page.unmount()
+
+  const files = import.meta.glob<string>('./**/*.vue', { query: '?raw', import: 'default', eager: true })
+  for (const [name, text] of Object.entries(files)) expect(text, name).not.toMatch(/<select[\s>]|\b(alert|confirm)\(/)
+})
+
+test.each(Object.entries(templates))('шаблон %s рисует свои кнопки окна только на Windows', async (_, template) => {
+  const asked: string[] = []
+  const windows = await open(template, { ...core, system: 'windows', window: async (what) => void asked.push(what) })
+  for (const label of [ru.minimize, ru.maximize, ru.close]) await windows.find(`button[aria-label="${label}"]`).trigger('click')
+  expect(asked).toEqual(['minimize', 'maximize', 'close'])
+  windows.unmount()
+
+  const mac = await open(template, core)
+  expect(mac.find(`button[aria-label="${ru.close}"]`).exists()).toBe(false)
+  mac.unmount()
 })

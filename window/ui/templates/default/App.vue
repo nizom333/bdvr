@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import type { Core, Demand, Project, View } from '../../core'
 import { refused, type Words } from '../../words'
+import Caption from './Caption.vue'
 import Card from './Card.vue'
 import Header from './Header.vue'
 import type { Tab } from './Nav.vue'
@@ -65,25 +66,36 @@ onMounted(() =>
 </script>
 
 <template>
-  <div v-if="projects && !projects.length" class="empty">
-    <p>{{ words.noProjects }}</p>
-    <code>bdvr run</code>
-  </div>
-  <div v-else class="window">
-    <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" @pick="open" @show="chosen = $event" />
-    <main>
-      <Header v-if="view" :view="view" :words="words" :tab="tab" @act="act" />
-      <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
-      <TaskList v-if="view" :key="`${path} ${tab}`" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
-    </main>
-    <Card v-if="view?.card && view.card.id === selected" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />
+  <div class="frame">
+    <Caption v-if="core.system === 'windows'" :words="words" :act="core.window" />
+    <div v-if="projects && !projects.length" class="empty">
+      <div class="grip" data-tauri-drag-region></div>
+      <p>{{ words.noProjects }}</p>
+      <code>bdvr run</code>
+    </div>
+    <div v-else class="window" data-tauri-drag-region>
+      <Side v-if="projects" :projects="projects" :path="path" :view="view" :words="words" :tab="tab" :mac="core.system === 'mac'" @pick="open" @show="chosen = $event" />
+      <main data-tauri-drag-region>
+        <Header v-if="view" :view="view" :words="words" :tab="tab" @act="act" />
+        <p v-for="why in trouble ? [trouble] : (view?.troubles ?? [])" :key="why" class="trouble">{{ why }}</p>
+        <TaskList v-if="view" :key="`${path} ${tab}`" :view="view" :words="words" :tab="tab" :selected="selected" @select="select" />
+      </main>
+      <Card v-if="view?.card && view.card.id === selected" :key="`${path} ${selected}`" :card="view.card" :view="view" :words="words" :send="send" :copy="copy" />
+    </div>
   </div>
 </template>
 
 <style scoped>
+.frame {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
 .window {
   display: flex;
-  height: 100vh;
+  flex: 1;
+  min-height: 0;
 }
 
 main {
@@ -103,9 +115,16 @@ main {
   place-content: center;
   justify-items: center;
   gap: 12px;
-  height: 100vh;
+  flex: 1;
   padding: 24px;
   text-align: center;
+}
+
+/* Без проектов шапки нет, а окно всё равно таскают за верх. */
+.grip {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 40px;
 }
 
 code {

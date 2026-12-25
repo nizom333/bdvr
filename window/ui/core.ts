@@ -1,5 +1,6 @@
 /** Всё, что страница умеет просить у программы. О Tauri знает только этот файл. */
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export interface Project {
   path: string
@@ -109,6 +110,9 @@ export interface Limit {
 }
 
 export interface Core {
+  /** От него зависит рамка окна: на Mac кнопки рисует система, на Windows — страница. */
+  system: 'mac' | 'windows' | 'other'
+  window(what: 'minimize' | 'maximize' | 'close'): Promise<void>
   projects(): Promise<Project[]>
   /** Снимки проекта приходят, пока не попросят следить за другим. */
   watch(path: string, on: (view: View) => void): Promise<void>
@@ -122,6 +126,8 @@ export interface Core {
 let latest: Channel<View> | undefined
 
 export const core: Core = {
+  system: navigator.userAgent.includes('Windows') ? 'windows' : navigator.userAgent.includes('Mac') ? 'mac' : 'other',
+  window: (what) => getCurrentWindow()[what === 'maximize' ? 'toggleMaximize' : what](),
   projects: () => invoke('projects'),
   watch: (path, on) => {
     const channel = new Channel<View>()

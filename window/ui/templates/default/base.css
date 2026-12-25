@@ -1,6 +1,8 @@
 :root {
   --small: 11.5px;
   --radius: 8px;
+  --shadow: 0 8px 28px rgb(0 0 0 / 0.22), 0 0 0 0.5px rgb(0 0 0 / 0.14);
+  --shadow-small: 0 1px 2px rgb(0 0 0 / 0.14);
 }
 
 *,

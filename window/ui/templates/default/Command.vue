@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { refused, type Words } from '../../words'
-import Button from './Button.vue'
+import Button from './parts/Button.vue'
 import Icon from './Icon.vue'
 
 /** Команду видно целиком; без неё — одна кнопка с подписью `label`. */
@@ -28,7 +28,7 @@ async function take() {
   <div class="command">
     <code v-if="command">{{ command }}</code>
     <Button :title="words.copy" :aria-label="copied ? words.copied : (label ?? words.copy)" @click="take">
-      <Icon :name="copied ? 'check' : 'copy'" />
+      <Icon :name="copied ? 'done' : 'copy'" />
       <template v-if="label">{{ copied ? words.copied : label }}</template>
     </Button>
     <p v-if="trouble">{{ trouble }}</p>

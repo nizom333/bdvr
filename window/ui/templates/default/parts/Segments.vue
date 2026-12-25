@@ -1,0 +1,77 @@
+<script setup lang="ts">
+import Icon, { type IconName } from '../Icon.vue'
+
+/** Ряд вариантов, где выбран один. */
+const { value, options } = defineProps<{ value: string; options: { value: string; label: string; icon?: IconName }[]; label: string }>()
+const emit = defineEmits<{ pick: [value: string] }>()
+
+const STEPS: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }
+
+function key(e: KeyboardEvent) {
+  const step = STEPS[e.key]
+  if (!step) return
+  e.preventDefault()
+  e.stopPropagation()
+  const at = (options.findIndex((o) => o.value === value) + step + options.length) % options.length
+  emit('pick', options[at]!.value)
+  const buttons = (e.currentTarget as HTMLElement).querySelectorAll('button')
+  buttons[at]?.focus()
+}
+</script>
+
+<template>
+  <div class="segments" role="radiogroup" :aria-label="label" @keydown="key">
+    <button
+      v-for="o in options"
+      :key="o.value"
+      type="button"
+      role="radio"
+      :aria-checked="o.value === value"
+      :tabindex="o.value === value ? 0 : -1"
+      @click="$emit('pick', o.value)"
+    >
+      <Icon v-if="o.icon" :name="o.icon" />
+      {{ o.label }}
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.segments {
+  display: inline-flex;
+  flex: none;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--panel-strong);
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-weight: 500;
+}
+
+button[aria-checked='true'] {
+  background: var(--raised);
+  box-shadow: var(--shadow-small);
+  color: var(--text);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--text-dim);
+}
+
+svg {
+  width: 14px;
+  height: 14px;
+}
+</style>

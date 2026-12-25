@@ -50,7 +50,7 @@ svg {
 }
 
 .track {
-  fill: var(--panel-strong);
+  fill: var(--track);
 }
 
 line {

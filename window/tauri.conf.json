@@ -5,7 +5,7 @@
   "identifier": "uz.bdvr.window",
   "build": { "frontendDist": "./dist" },
   "app": {
-    "windows": [{ "label": "main", "title": "bdvr", "width": 1440, "height": 900, "minWidth": 720, "minHeight": 520 }],
+    "windows": [{ "label": "main", "title": "bdvr", "width": 1440, "height": 900, "minWidth": 720, "minHeight": 520, "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": { "x": 21, "y": 29 } }],
     "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data:" }
   },
   "bundle": { "active": true, "targets": ["app"], "icon": ["icons/icon.png"] }

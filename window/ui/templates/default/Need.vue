@@ -5,6 +5,7 @@ import type { Words } from '../../words'
 import Ask from './Ask.vue'
 import Command from './Command.vue'
 import Icon from './Icon.vue'
+import Tile from './parts/Tile.vue'
 
 const props = defineProps<{
   card: Card
@@ -33,7 +34,7 @@ async function send(text: string) {
 <template>
   <section v-if="card.ask && !sent" class="you">
     <div class="head">
-      <span class="chip"><Icon name="question" /></span>
+      <Tile size="large" tone="ink" name="ask" />
       <p>
         <strong>{{ card.ask.answers ? words.asks : words.needsYou }}</strong>
         <span v-if="card.minutes_here !== null">{{ words.waitsFor(words.minutes(card.minutes_here)) }}</span>
@@ -44,7 +45,7 @@ async function send(text: string) {
     <Ask :key="question ?? ''" :ask="card.ask" :words="words" :send="send" />
     <p v-if="view.running" class="foot">{{ words.others }}</p>
   </section>
-  <p v-if="sent" class="note" role="status"><Icon name="check" />{{ words.sent }}</p>
+  <p v-if="sent" class="note" role="status"><Icon name="done" />{{ words.sent }}</p>
   <section v-if="stopped" class="note stopped">
     <p>{{ words.notLed }}</p>
     <Command :command="stopped" :words="words" :copy="() => copy(null)" />
@@ -71,17 +72,6 @@ async function send(text: string) {
 
 .head p {
   display: grid;
-}
-
-.chip {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius);
-  background: var(--you-on);
-  color: var(--you);
 }
 
 h3 {

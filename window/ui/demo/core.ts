@@ -7,6 +7,9 @@ export function demo(name: string): Core {
   if (!screen) throw new Error(`экран ${name} не описан в demo/shop.ts`)
   let send: (view: View) => void = () => {}
   return {
+    // Макет — окно Mac.
+    system: 'mac',
+    window: async () => {},
     projects: async () => [{ path: `/work/${screen.view.project}`, running: screen.view.running, chosen: true }],
     watch: async (_, on) => {
       send = on

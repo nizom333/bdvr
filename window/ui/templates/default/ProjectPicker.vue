@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { Project } from '../../core'
 import Icon from './Icon.vue'
+import Choice from './parts/Choice.vue'
 
 const { projects, path, label, tone } = defineProps<{
   projects: Project[]
@@ -18,47 +19,41 @@ const names = computed(() => {
     return { path: p.path, name, parent }
   })
   const twice = (name: string) => all.filter((p) => p.name === name).length > 1
-  return all.map((p) => ({ path: p.path, name: twice(p.name) ? `${p.name} — ${p.parent}` : p.name }))
+  return all.map((p) => ({ value: p.path, label: twice(p.name) ? `${p.name} — ${p.parent}` : p.name }))
 })
-const current = computed(() => names.value.find((p) => p.path === path)?.name)
 </script>
 
 <template>
   <div class="picker">
-    <span class="dot" :class="tone"></span>
-    <span class="name">{{ current }}</span>
-    <Icon class="more" name="chevrons" />
-    <select :value="path" :aria-label="label" @change="$emit('pick', ($event.target as HTMLSelectElement).value)">
-      <option v-for="p in names" :key="p.path" :value="p.path">{{ p.name }}</option>
-    </select>
+    <Choice kind="clear" :value="path" :options="names" :label="label" @pick="$emit('pick', $event)">
+      <template #default="{ current }">
+        <span class="dot" :class="tone"></span>
+        <span class="name">{{ current }}</span>
+        <Icon class="more" name="chevrons" />
+      </template>
+    </Choice>
   </div>
 </template>
 
 <style scoped>
 .picker {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
+  display: grid;
+}
+
+.picker :deep(button) {
+  height: 30px;
   padding: 0 8px;
   border-radius: var(--radius);
+  font-size: 13px;
   font-weight: 600;
-}
-
-.picker:hover {
-  background: var(--hover);
-}
-
-.picker:focus-within {
-  outline: 2px solid var(--text-dim);
+  text-align: left;
 }
 
 .dot {
   flex: none;
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: 2.5px;
   background: var(--text-dim);
 }
 
@@ -77,17 +72,14 @@ const current = computed(() => names.value.find((p) => p.path === path)?.name)
   text-overflow: ellipsis;
 }
 
-/* Список открывает сама система, а выглядит строка как в макете. */
-select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  opacity: 0;
+.more {
+  width: 13px;
+  height: 13px;
+  color: var(--text-dim);
 }
 
 @media (max-width: 900px) {
-  .picker {
-    justify-content: center;
+  .picker :deep(button) {
     padding: 0;
   }
 

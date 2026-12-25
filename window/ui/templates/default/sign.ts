@@ -2,15 +2,15 @@
 import type { Mark } from '../../core'
 
 const SIGNS = {
-  yours: { tone: 'you', icon: 'question' },
+  yours: { tone: 'you', icon: 'ask' },
   works: { tone: 'agent', icon: 'code' },
-  ready: { tone: 'idle', icon: 'hourglass' },
-  waits: { tone: 'idle', icon: 'link' },
-  own: { tone: 'idle', icon: 'person' },
-  later: { tone: 'idle', icon: 'clock' },
-  done: { tone: 'idle', icon: 'check' },
+  ready: { tone: 'idle', icon: 'wait' },
+  waits: { tone: 'idle', icon: 'blocked' },
+  own: { tone: 'idle', icon: 'self' },
+  later: { tone: 'idle', icon: 'later' },
+  done: { tone: 'idle', icon: 'done' },
 } as const
 
 export function sign({ mark, program }: { mark: Mark; program: boolean }) {
-  return mark === 'works' && program ? ({ tone: 'program', icon: 'checks' } as const) : SIGNS[mark]
+  return mark === 'works' && program ? ({ tone: 'program', icon: 'test' } as const) : SIGNS[mark]
 }

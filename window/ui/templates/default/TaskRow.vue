@@ -45,7 +45,7 @@ li {
 }
 
 li:hover {
-  background: var(--hover);
+  background: var(--wash);
 }
 
 li[aria-selected='true'] {

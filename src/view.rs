@@ -198,6 +198,8 @@ pub enum AskKind {
     Held,
     /// Работа не прошла проверку.
     Check,
+    /// Вернуть задачу — значит согласиться с тем, что сделала сессия.
+    Consent,
     Other,
 }
 
@@ -238,6 +240,7 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
     let kind = match why {
         Some(Why::Question { .. }) => AskKind::Question,
         Some(Why::Check { flaw: Flaw::Held { .. }, .. }) => AskKind::Held,
+        Some(why @ Why::Check { .. }) if why.consent() => AskKind::Consent,
         Some(Why::Check { .. }) => AskKind::Check,
         Some(Why::Dialog) | None => AskKind::Dialog,
         Some(_) => AskKind::Other,

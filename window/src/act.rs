@@ -9,6 +9,7 @@ use bdvr::engine::Engine;
 use bdvr::how::{self, How};
 use bdvr::tasks::Door;
 use bdvr::{config, rate, settings, tab, watch, words};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Что странице позволено просить: остального очередь от окна не услышит.
@@ -24,6 +25,7 @@ pub enum Act {
     /// Вернуть отложенную: у остановки перед слиянием это «Влить».
     Retry {
         issue: String,
+        since: Timestamp,
     },
     /// «С остановкой» (`stop`) или «Сама» — одной задаче.
     Mode {
@@ -63,6 +65,10 @@ pub enum Refusal {
         issue: String,
     },
     AlreadyTold {
+        issue: String,
+    },
+    /// Задача ждёт уже не того, что на карточке.
+    Changed {
         issue: String,
     },
     /// Очередь за задачу уже бралась: модель ей не меняют.
@@ -188,7 +194,10 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
             Demand::Answer { issue, text }
         }
-        Act::Retry { issue } => {
+        Act::Retry { issue, since } => {
+            // Согласие даётся на то, что человек видел на карточке.
+            let other = queue.parked(&issue).is_some_and(|p| p.since != since);
+            ensure(!other, || Refusal::Changed { issue: issue.clone() })?;
             ensure(Engine::new(queue).takes_retry(&issue), || Refusal::NotAsked { issue: issue.clone() })?;
             let told = board.demands()?.iter().any(|(_, d)| matches!(d, Demand::Retry { issue: of } if *of == issue));
             ensure(!told, || Refusal::AlreadyTold { issue: issue.clone() })?;
@@ -216,7 +225,6 @@ mod tests {
     use bdvr::engine::{Parked, Queue, Why, Words};
     use bdvr::forest::Target;
     use bdvr::store::Store;
-    use jiff::Timestamp;
 
     use super::*;
 
@@ -307,12 +315,14 @@ mod tests {
     #[test]
     fn a_retry_is_told_once_and_not_to_a_question() {
         let (home, project, board) = stand("retry");
-        let retry = || Act::Retry { issue: "a".into() };
+        let retry = || Act::Retry { issue: "a".into(), since: Timestamp::UNIX_EPOCH };
         assert_eq!(refusal(&home, &project, retry()), Refusal::NotAsked { issue: "a".into() });
         let mut queue = board.queue().expect("доска").expect("очередь");
         queue.parked[0].why = Why::Ended;
         board.save(&queue).expect("очередь");
 
+        let stale = Act::Retry { issue: "a".into(), since: Timestamp::from_second(1).expect("время") };
+        assert_eq!(refusal(&home, &project, stale), Refusal::Changed { issue: "a".into() });
         perform(&home, &project, retry()).expect("вернуть");
 
         assert_eq!(refusal(&home, &project, retry()), Refusal::AlreadyTold { issue: "a".into() });

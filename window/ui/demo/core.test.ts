@@ -106,6 +106,22 @@ test('карточка раскрывается только у вопроса, 
   page.unmount()
 })
 
+test('где повтор значит согласие, кнопка так и называется', async () => {
+  const core = demo('Stopped')
+  const shown = screens.Stopped!.cards['shop-pay.4']!
+  const card = { ...shown, ask: { ...shown.ask!, kind: 'consent' as const } }
+  core.look = async () => {}
+  core.watch = async (_, on) => on({ ...screens.Stopped!.view, card })
+  const act = vi.spyOn(core, 'act')
+  const page = mount(templates.default, { props: { core, words: ru } })
+  await flushPromises()
+  const buttons = page.findAll('aside.card button')
+  expect(buttons.some((b) => b.text() === ru.again)).toBe(false)
+  await buttons.find((b) => b.text() === ru.agree)!.trigger('click')
+  expect(act).toHaveBeenCalledWith('/work/shop', { do: 'retry', issue: 'shop-pay.4', since: card.ask.since })
+  page.unmount()
+})
+
 test('незнакомый экран не открывается пустым', () => {
   expect(() => demo('Nope')).toThrow('Nope')
 })

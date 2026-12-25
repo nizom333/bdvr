@@ -188,7 +188,7 @@ export interface Changes {
 
 export interface Ask {
   /** `held` — всё прошло, ждёт разрешения влить; `check` — не прошла проверку. */
-  kind: 'question' | 'dialog' | 'held' | 'check' | 'other'
+  kind: 'question' | 'dialog' | 'held' | 'check' | 'consent' | 'other'
   /** Задачу можно вернуть без ответа словами. */
   retry: boolean
   /** Когда задан вопрос: тот же заголовок в другое время — новый вопрос. */
@@ -205,7 +205,7 @@ export type Demand =
   | { do: 'pause' }
   | { do: 'resume' }
   | { do: 'answer'; issue: string; text: string }
-  | { do: 'retry'; issue: string }
+  | { do: 'retry'; issue: string; since: string }
   | { do: 'mode'; issue: string; stop: boolean }
   | { do: 'model'; issue: string; model: string; effort: string }
   | { do: 'open'; session: string }
@@ -214,7 +214,7 @@ export type Demand =
 export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'no_clipboard' }
   | { why: 'not_led'; command: string }
-  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'started'; issue: string }
+  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'changed' | 'started'; issue: string }
   | { why: 'not_session'; session: string }
   | { why: 'other'; text: string }
 

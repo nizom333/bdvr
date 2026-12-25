@@ -118,6 +118,11 @@ fn the_card_says_the_mode_the_model_and_the_stop_the_task_waits_at() {
 
     let other = View::of(&s, t(30)).about(&s, "c", &[]).card.unwrap();
     assert!(!other.stop && !other.started);
+
+    let cut = Flaw::TestsCut { tests: vec!["tests/a.rs".into()], free: true };
+    s.queue.as_mut().unwrap().parked[0].why = Why::Check { flaw: cut, repeated: false };
+    let card = View::of(&s, t(30)).about(&s, "b", &[]).card.unwrap();
+    assert_eq!(card.ask.unwrap().kind, AskKind::Consent);
 }
 
 #[test]

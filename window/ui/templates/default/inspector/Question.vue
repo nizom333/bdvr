@@ -18,6 +18,7 @@ const root = useTemplateRef('root')
 const title = computed(() => {
   if (props.ask.kind === 'held') return props.words.held
   if (props.ask.kind === 'check') return props.words.checkFails
+  if (props.ask.kind === 'consent') return props.words.needsConsent
   return props.ask.answers ? props.words.asks : props.words.needsYou
 })
 
@@ -32,7 +33,9 @@ async function send(what: Demand) {
   emit('sent')
 }
 const answer = (text: string) => send({ do: 'answer', issue: props.card.id, text })
-const retry = () => send({ do: 'retry', issue: props.card.id })
+const retry = () => send({ do: 'retry', issue: props.card.id, since: props.ask.since! })
+// Обе неудачи проверки выглядят одинаково, а кнопки у них разные: «ещё раз» не должно значить «согласен».
+const failed = computed(() => props.ask.kind === 'check' || props.ask.kind === 'consent')
 
 /** Цифра выбирает вариант, пока человек не пишет свой ответ. */
 function digit(e: KeyboardEvent) {
@@ -58,7 +61,7 @@ watch(key, () => {
 <template>
   <section ref="root" class="you">
     <div class="head">
-      <Tile size="large" tone="ink" :name="ask.kind === 'check' ? 'fail' : ask.kind === 'held' ? 'stop' : 'ask'" />
+      <Tile size="large" tone="ink" :name="failed ? 'fail' : ask.kind === 'held' ? 'stop' : 'ask'" />
       <p>
         <strong>{{ title }}</strong>
         <span v-if="card.time_here">{{ words.waitsFor(words.minutes(minutes(card.time_here, now))) }}</span>
@@ -75,10 +78,12 @@ watch(key, () => {
       <button type="button" class="land" :disabled="busy || !ask.retry" @click="retry">{{ busy ? words.sending : words.land }}</button>
     </p>
     <Reply :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :answer="answer" />
-    <button v-if="ask.kind === 'check' && ask.retry" type="button" class="see" :disabled="busy" @click="retry">{{ busy ? words.sending : words.again }}</button>
+    <button v-if="failed && ask.retry" type="button" class="see" :disabled="busy" @click="retry">
+      {{ busy ? words.sending : ask.kind === 'consent' ? words.agree : words.again }}
+    </button>
     <p v-if="trouble" role="alert">{{ trouble }}</p>
     <p v-if="running" class="foot">
-      {{ ask.kind === 'check' ? words.othersGo : words.others }}
+      {{ failed ? words.othersGo : words.others }}
       <button v-if="ask.kind === 'question' && ask.answers" type="button" class="link" :disabled="busy" @click="answer(words.decideText)">{{ words.decide }}</button>
     </p>
   </section>

@@ -1,0 +1,6 @@
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 13px/18px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}

@@ -3,11 +3,10 @@
   "productName": "bdvr",
   "version": "0.1.0",
   "identifier": "uz.bdvr.window",
-  "build": { "frontendDist": "./ui" },
+  "build": { "frontendDist": "./dist" },
   "app": {
-    "withGlobalTauri": true,
     "windows": [{ "label": "main", "title": "bdvr", "width": 1440, "height": 900, "minWidth": 720, "minHeight": 520 }],
-    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
+    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data:" }
   },
   "bundle": { "active": true, "targets": ["app"], "icon": ["icons/icon.png"] }
 }

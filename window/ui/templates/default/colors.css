@@ -1,0 +1,22 @@
+/* Цвета названы по смыслу. Тема — как в системе. */
+:root {
+  color-scheme: light dark;
+
+  --page: light-dark(#ffffff, #15181e);
+  --panel: light-dark(#f2f3f6, #1d2128);
+  --panel-strong: light-dark(#e7e9ee, #2a2f39);
+  --line: light-dark(#e2e4e9, #2b303a);
+  --hover: light-dark(rgb(20 22 28 / 0.075), rgb(242 243 246 / 0.09));
+
+  --text: light-dark(#14161c, #f2f3f6);
+  --text-dim: light-dark(#585f6c, #a7aebc);
+
+  /* Агент работает и тратит токены. */
+  --agent: light-dark(#2347f5, #4666ff);
+  --agent-text: light-dark(#1d3cd9, #9fb1ff);
+  /* Работает программа: проверки, слияние. */
+  --program: light-dark(#14161c, #f2f3f6);
+  /* Нужен человек. */
+  --you: light-dark(#ff6b1f, #ff7a35);
+  --you-text: light-dark(#a63c00, #ffac80);
+}

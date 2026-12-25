@@ -4,7 +4,7 @@
 PREFIX ?= $(HOME)/.local
 LOG := target/check.log
 
-.PHONY: help check test fmt install start window window-memory
+.PHONY: help check test fmt install start window window-cost
 
 help: ## Показать команды
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -55,14 +55,15 @@ install: ## Собрать и поставить bdvr в $(PREFIX)/bin
 
 window: ## Собрать окно и проверить его: формат, линтер, тесты
 	@mkdir -p target
-	@{ cargo fmt -p bdvr-window --check && cargo clippy --offline -p bdvr-window --all-targets -- -D warnings \
-		&& cargo test --offline -p bdvr-window $(if $(wildcard window/ui/*.test.js),&& node --test window/ui/) \
-		&& cargo build --offline -p bdvr-window; } > target/window.log 2>&1 \
-		|| { echo "провал, лог: target/window.log"; grep -n -E '^(error|warning)|FAILED|panicked|^Diff in' target/window.log | head -20; exit 1; }
+	@[ -d window/node_modules ] || { echo "нет window/node_modules: один раз с интернетом выполните npm --prefix window ci --ignore-scripts"; exit 1; }
+	@{ npm --prefix window run check && npm --prefix window test && npm --prefix window run build \
+		&& cargo fmt -p bdvr-window --check && cargo clippy --offline -p bdvr-window --all-targets -- -D warnings \
+		&& cargo test --offline -p bdvr-window && cargo build --offline -p bdvr-window; } > target/window.log 2>&1 \
+		|| { echo "провал, лог: target/window.log"; grep -n -E '^(error|warning)|error TS|FAIL|panicked|^Diff in' target/window.log | head -20; exit 1; }
 	@echo "ok: окно"
 
-window-memory: window ## Открыть окно и измерить его память (предел в scripts/window-memory.sh)
-	@sh scripts/window-memory.sh
+window-cost: window ## Открыть окно и измерить его память и процессор в покое
+	@sh scripts/window-cost.sh
 
 start: ## Измерить в токенах старт обычной сессии в проекте: make start P=папка-проекта
 	@test -n "$(P)" || { echo "назовите проект: make start P=~/проект"; exit 2; }

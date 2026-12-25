@@ -86,7 +86,7 @@ bdvr setup --skills                    # поставить в .claude/skills п
 | [Настройки](docs/settings.md) | все ключи, модели и усилие, аккаунты |
 | [Расход и пределы](docs/spend.md) | `spend`, потолки, `bench` |
 | [Экран, списки и сводка](docs/screen.md) | `bdvr ui`, `status`, `list`, `digest` |
-| [Окно](docs/window.md) | приложение для Mac: устройство, предел памяти |
+| [Окно](docs/window.md) | приложение для Mac: устройство, предел памяти и нагрузки |
 | [Уборка](docs/clean.md) | `clean`, `tidy`, `arch`, `retro` |
 | [Вместо bdv](docs/from-bdv.md) | чем заменить прежние команды |
 | [Устройство программы](docs/code.md) | какой файл что знает |

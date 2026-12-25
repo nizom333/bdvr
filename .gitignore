@@ -6,3 +6,5 @@
 .dolt/
 *.db
 /window/gen
+/window/dist
+node_modules

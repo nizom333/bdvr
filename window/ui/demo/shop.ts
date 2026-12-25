@@ -1,0 +1,83 @@
+/** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
+import type { Card, Row, View } from '../core'
+
+export interface Screen {
+  view: View
+  /** Карточки задач, которые можно открыть. */
+  cards: Record<string, Card>
+}
+
+const row = (
+  n: number,
+  title: string,
+  mark: Row['mark'],
+  words: string,
+  complexity: Row['complexity'],
+  step: Row['step'] = null,
+  program = false,
+): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step })
+
+const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
+const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0)
+const history = row(5, 'История платежей', 'works', 'идут тесты', 'medium', 1, true)
+const receipt = row(4, 'Письмо с чеком', 'works', 'пишет код', 'medium', 0)
+const retry = row(6, 'Повтор платежа', 'waits', 'ждёт свободного места', 'simple')
+const report = row(7, 'Отчёт бухгалтеру', 'waits', 'ждёт задачу 5', 'medium')
+
+const card: Card = {
+  id: refund.id,
+  number: refund.number,
+  title: refund.title,
+  mark: 'yours',
+  program: false,
+  complexity: 'hard',
+  words: refund.words,
+  step: 0,
+  minutes_here: 14,
+  ask: {
+    since: '2026-12-24T14:07:00+05:00',
+    title: 'Возвращать деньги сразу или после проверки менеджером?',
+    details: 'Возврат уже работает, осталось решить, кто его подтверждает.',
+    options: ['Сразу', 'После проверки'],
+    answers: true,
+  },
+  sent: false,
+  session: 'ab12',
+  model: null,
+  tokens: null,
+  minutes: null,
+  events: [
+    { at: '2026-12-24T14:18:00+05:00', text: 'Задача 5 сдана, идёт проверка' },
+    { at: '2026-12-24T14:09:00+05:00', text: 'Задача 4 началась: sonnet' },
+    { at: '2026-12-24T14:07:00+05:00', text: 'Задача 3 спрашивает вас' },
+  ],
+}
+
+const view: View = {
+  project: 'shop',
+  running: true,
+  paused: false,
+  resume: null,
+  card: null,
+  reading: false,
+  progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },
+  now: [
+    { id: refund.id, title: refund.title, mark: 'yours', words: 'спрашивает', program: false, minutes: 14 },
+    { id: receipt.id, title: receipt.title, mark: 'works', words: 'пишет код', program: false, minutes: 3 },
+    { id: history.id, title: history.title, mark: 'works', words: 'идут тесты', program: true, minutes: 2 },
+  ],
+  queue: [...paid, refund, history, receipt, retry, report],
+  sections: [
+    { mark: 'yours', name: 'Ждут вас', count: 1, rows: [refund] },
+    { mark: 'works', name: 'Идут', count: 2, rows: [receipt, history] },
+    { mark: 'waits', name: 'Ждут других', count: 2, rows: [retry, report] },
+  ],
+  five_hours: { used: 42, resets: '2026-12-24T16:40:00+05:00' },
+  week: { used: 61, resets: '2026-12-28T09:00:00+05:00' },
+  troubles: [],
+}
+
+/** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */
+export const screens: Record<string, Screen> = {
+  Kanban: { view, cards: { [card.id]: card } },
+}

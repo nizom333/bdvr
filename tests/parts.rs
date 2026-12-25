@@ -21,6 +21,11 @@ fn parts(files: &[&str]) -> String {
 const BOTH: &str = "--test=cli --test=cli_short";
 
 #[test]
+fn window_scripts_need_no_rust_tests() {
+    assert_eq!(parts(&["scripts/window-look.sh", "window/look.mjs"]), "none");
+}
+
+#[test]
 fn a_change_runs_the_parts_that_name_it() {
     assert_eq!(parts(&["src/page.rs", "docs/PLAN.md"]), "--lib --test=page --test=docs");
     // Строки списка рисует экран, и его тесты называют этот модуль тоже.

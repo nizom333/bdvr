@@ -60,6 +60,8 @@ window: ## Собрать окно и проверить его: формат, �
 		&& cargo fmt -p bdvr-window --check && cargo clippy --offline -p bdvr-window --all-targets -- -D warnings \
 		&& cargo test --offline -p bdvr-window && cargo build --offline -p bdvr-window; } > target/window.log 2>&1 \
 		|| { echo "провал, лог: target/window.log"; grep -n -E '^(error|warning)|error TS|FAIL|panicked|^Diff in' target/window.log | head -20; exit 1; }
+	@# Данные макета живут в window/ui/demo и открываются только из scripts/window-look.sh.
+	@! grep -rqE 'shop|Оплата картой' window/dist || { echo "провал: в window/dist попали данные макета из window/ui/demo"; exit 1; }
 	@echo "ok: окно"
 
 window-cost: window ## Открыть окно и измерить его память и процессор в покое

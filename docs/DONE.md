@@ -543,3 +543,6 @@
 - [x] Карточка задачи и ответ агенту в окне, пауза и продолжение очереди (bdvr-window.4, `src/view.rs`, `window/src/act.rs`, `window/ui/`). Проверено `tests/view.rs`, тестами `act.rs` и `templates.test.ts`, снимками страницы в WKWebView.
 
 - [x] Замечания ревью окна (bdvr-window.6, `src/view.rs`, `window/`): повторный вопрос снова принимает ответ, без ведущего ожидание человека идёт, непрочитанные задачи не выдаются за пустые, отказы окна двуязычны. Проверено `tests/view.rs`, `tests/docs.rs`, тестами окна и `templates.test.ts`.
+
+- [x] Сходство окна с макетом проверяет скрипт: страница открывается без Tauri на данных shop, Chrome без окна снимает её и сравнивает с образцом по областям (bdvr-look.1, `scripts/window-look.sh`, `window/look.mjs`, `window/ui/demo/`).
+  Проверено `demo/core.test.ts`, `tests/parts.rs`, запуском на `Kanban` (4 с, 20,8% отличающихся точек до переделки вида) и `make window`, что падает на данных макета в `window/dist`.

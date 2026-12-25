@@ -15,7 +15,7 @@ const row = (
   complexity: Row['complexity'],
   step: Row['step'] = null,
   program = false,
-): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step })
+): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: [] })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
 const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0)
@@ -33,7 +33,7 @@ const card: Card = {
   complexity: 'hard',
   words: refund.words,
   step: 0,
-  minutes_here: 14,
+  time_here: { secs: 840, since: null },
   ask: {
     since: '2026-12-24T14:07:00+05:00',
     title: 'Возвращать деньги сразу или после проверки менеджером?',
@@ -45,7 +45,7 @@ const card: Card = {
   session: 'ab12',
   model: null,
   tokens: null,
-  minutes: null,
+  time: null,
   events: [
     { at: '2026-12-24T14:18:00+05:00', text: 'Задача 5 сдана, идёт проверка' },
     { at: '2026-12-24T14:09:00+05:00', text: 'Задача 4 началась: sonnet' },
@@ -62,9 +62,9 @@ const view: View = {
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },
   now: [
-    { id: refund.id, title: refund.title, mark: 'yours', words: 'спрашивает', program: false, minutes: 14 },
-    { id: receipt.id, title: receipt.title, mark: 'works', words: 'пишет код', program: false, minutes: 3 },
-    { id: history.id, title: history.title, mark: 'works', words: 'идут тесты', program: true, minutes: 2 },
+    { id: refund.id, title: refund.title, mark: 'yours', words: 'спрашивает', program: false, time: { secs: 840, since: null } },
+    { id: receipt.id, title: receipt.title, mark: 'works', words: 'пишет код', program: false, time: { secs: 180, since: null } },
+    { id: history.id, title: history.title, mark: 'works', words: 'идут тесты', program: true, time: { secs: 120, since: null } },
   ],
   queue: [...paid, refund, history, receipt, retry, report],
   sections: [
@@ -75,6 +75,9 @@ const view: View = {
   five_hours: { used: 42, resets: '2026-12-24T16:40:00+05:00' },
   week: { used: 61, resets: '2026-12-28T09:00:00+05:00' },
   troubles: [],
+  places: [],
+  asked: [],
+  next: [],
 }
 
 /** Экраны макета, состояние которых описано; имя — как у образца в `shots/`. */

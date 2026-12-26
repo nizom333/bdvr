@@ -1,5 +1,5 @@
 /** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
-import type { Card, Moment, NewForm, Row, Step, Fix, View, Start, Target } from '../core'
+import type { Card, DiffLine, Moment, Review, ReviewFile, NewForm, Row, Step, Fix, View, Start, Target } from '../core'
 import { starting } from './start'
 import { busy, limited, quiet } from './schedule'
 
@@ -10,6 +10,11 @@ export interface Screen {
   view: View
   /** Карточки задач, которые можно открыть. */
   cards: Record<string, Card>
+  /** Разница перед слиянием и строки её файлов. */
+  review?: Review
+  lines?: Record<string, DiffLine[]>
+  /** На образце лист изменений уже открыт. */
+  reading?: boolean
   /** Под каким из трёх видов очереди снят образец. */
   start?: 'scheme' | 'board' | 'list'
   /** Задача, открытая на образце, если это не первая ждущая. */
@@ -120,6 +125,7 @@ const view: View = {
     { epic: null, bugs: 4, since: '2026-12-23T11:00:00+05:00' },
   ],
   version: { current: '1.8.0', next: '1.9.0' },
+  land: null,
   card: null,
   reading: false,
   progress: { title: 'Оплата картой', parts: [2, 0, 1, 2, 2] },
@@ -424,9 +430,81 @@ function writes(): Screen {
   return { view: list, cards: { [shown.id]: shown }, start: 'list', first: shown.id }
 }
 
+// Остановка перед слиянием: разница задачи 6 и эпика целиком.
+const file = (path: string, added: number, removed: number, more: Partial<ReviewFile> = {}): ReviewFile => ({ path, kind: 'changed', added, removed, place: null, read: false, key: path, ...more })
+const place = (why: string, lines: string): ReviewFile['place'] => ({ rule: 'advised', why, lines })
+const PAYMENT = `final class RetryPayment implements ShouldQueue
+{
+    public array $backoff = [60, 600, 3600];
+    public int $tries = 3;
+
+    public function __construct(private int $orderId) {}
+
+    public function handle(Bank $bank): void
+    {
+        $order = Order::findOrFail($this->orderId);
+
+        if ($order->isPaid()) {
+            return;
+        }
+
+        // один ключ на заказ: банк не спишет деньги дважды
+        $bank->charge($order, idempotencyKey: "order-{$order->id}");
+    }
+
+    public function failed(): void
+    {
+        Mail::to($this->order()->email)->queue(new PaymentFailed($this->orderId));
+    }
+}`
+const added = (text: string): DiffLine[] => text.split('\n').map((text, i) => ({ old: null, new: i + 1, sign: '+', text }))
+
+function held(): Screen {
+  const base = screen(track('you'), {})
+  const row = { ...retry, mark: 'yours' as const, words: 'готова, ждёт вас перед слиянием' }
+  const shown: Card = {
+    ...card,
+    id: retry.id,
+    number: retry.number,
+    complexity: 'simple',
+    title: retry.title,
+    words: row.words,
+    ask: { ...card.ask!, kind: 'held', title: 'Всё проверено. Влить?', details: '', options: [], answers: false },
+  }
+  const path = 'app/Jobs/RetryPayment.php'
+  return {
+    view: { ...base.view, now: [now(row, row.words, 780), ...base.view.now.slice(1)] },
+    cards: { [shown.id]: shown },
+    first: shown.id,
+    reading: true,
+    review: { tip: 'demo', editor: 'PhpStorm', files: [file(path, 24, 0, { kind: 'new', place: place('один ключ на заказ, второго списания нет', '1–24') }), file('app/Exceptions/PaymentDeclined.php', 1, 1)] },
+    lines: { [path]: added(PAYMENT) },
+  }
+}
+
+function land(): Screen {
+  const base = screen(track('you'), {})
+  return {
+    view: { ...base.view, now: [], land: { id: 'shop-pay', title: 'Оплата картой', base: 'develop', rule: 'ask', since: at('14:08') } },
+    cards: {},
+    first: 'shop-pay',
+    review: {
+      tip: 'demo',
+      editor: 'PhpStorm',
+      files: [
+        file('app/Services/Refund.php', 46, 2, { place: place('больше оплаченного не вернуть', '12–18'), read: true }),
+        file('app/Jobs/RetryPayment.php', 24, 0, { place: place('один ключ на заказ, второго списания нет', '15–29'), read: true }),
+        file('database/migrations/add_payout_report.php', 13, 0, { place: place('только новая таблица, старые не тронуты', '10–22'), read: true }),
+      ],
+    },
+  }
+}
+
 /** Экраны макета; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
   Start: starting(timed(screen(track('you'), {}), busy)),
+  Read: held(),
+  Land: land(),
   Kanban: { ...kanban(), start: 'board' },
   Main: timed(screen(track('you'), {}), busy),
   Compact: { ...timed(screen(track('you'), {}), busy), hidden: true },

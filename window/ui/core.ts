@@ -54,6 +54,8 @@ export interface View {
   unreleased: { epic: string | null; bugs: number; since: string }[]
   /** Номер, что у покупателей, и следующий; `null` — выпусков нет или ещё не было. */
   version: { current: string; next: string | null } | null
+  /** Эпик или группа, что ждут «Влить». */
+  land: Land | null
   /** Задача, которую попросили смотреть. */
   card: Card | null
   reading: boolean
@@ -291,6 +293,46 @@ export interface Ask {
   auto: boolean | null
 }
 
+/** Эпик или группа проверены и ждут «Влить» — `Land` в `src/view.rs`. */
+export interface Land {
+  id: string
+  title: string
+  base: string
+  rule: 'ask' | 'risky'
+  since: string | null
+}
+
+/** Разница перед слиянием — `src/diff.rs`. */
+export interface Review {
+  /** Сначала те, что читать самому. */
+  files: ReviewFile[]
+  tip: string
+  editor: string | null
+}
+
+export interface ReviewFile {
+  path: string
+  kind: 'changed' | 'new' | 'deleted' | 'binary'
+  added: number
+  removed: number
+  /** Почему читать самому; `why` — словами ревью. */
+  place: { rule: 'advised' | 'risky' | 'high'; why: string | null; lines: string | null } | null
+  read: boolean
+  key: string
+}
+
+export interface DiffLine {
+  old: number | null
+  new: number | null
+  /** `@` — начало куска. */
+  sign: '@' | '+' | '-' | ' '
+  /** Код из файлов: только текстом, не разметкой. */
+  text: string
+}
+
+/** Что изменило «Больше не останавливать здесь». */
+export type Dropped = { rule: 'label' } | { rule: 'call' } | { rule: 'land'; project: boolean; person: boolean }
+
 /** Поручения очереди — `Act` в `src/act.rs`. */
 export type Demand =
   | { do: 'start'; target: Target; at: string | null; parallel: number; accept: boolean }
@@ -302,6 +344,9 @@ export type Demand =
   | { do: 'chain'; on: boolean }
   | { do: 'new'; title: string }
   | { do: 'retry'; issue: string; since: string }
+  | { do: 'read'; key: string }
+  | { do: 'land'; issue: string; tip: string; since: string | null }
+  | { do: 'return'; issue: string; tip: string; text: string }
   | { do: 'stronger'; issue: string; since: string }
   | { do: 'unmet'; issue: string; since: string; what: string }
   | { do: 'auto'; on: boolean }
@@ -317,9 +362,9 @@ export type Demand =
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
-  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'denied' | 'project_calls' | 'no_review' | 'project_forbids' }
+  | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'denied' | 'project_calls' | 'no_review' | 'project_forbids' | 'no_editor' | 'no_file' }
   | { why: 'not_led'; command: string }
-  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started'; issue: string }
+  | { why: 'foreign_task' | 'not_asked' | 'already_told' | 'held' | 'changed' | 'started' | 'unread'; issue: string }
   | { why: 'not_session' | 'foreign_session'; session: string }
   | { why: 'other'; text: string }
 
@@ -457,6 +502,10 @@ export interface Core {
   /** Критерии от дешёвой модели; записывает их только `criteria`. */
   propose(path: string, issue: string): Promise<string[]>
   act(path: string, what: Demand): Promise<void>
+  review(path: string, issue: string): Promise<Review>
+  diffLines(path: string, issue: string, file: string): Promise<{ lines: DiffLine[]; cut: boolean }>
+  openFile(path: string, issue: string, file: string, line: number): Promise<void>
+  neverHere(path: string, issue: string): Promise<Dropped>
   /** В буфер: команда сессии, а без неё — продолжить очередь. */
   copy(path: string, session: string | null): Promise<void>
   /** Кадры идут, пока окно видно и страница успевает их рисовать. */
@@ -488,6 +537,10 @@ export const core: Core = {
   fixes: (path) => invoke('fixes', { path }),
   propose: (path, issue) => invoke('fixes_propose', { path, issue }),
   act: (path, what) => invoke('act', { path, what }),
+  review: (path, issue) => invoke('diff_review', { project: path, issue }),
+  diffLines: (path, issue, file) => invoke('diff_lines', { project: path, issue, path: file }),
+  openFile: (path, issue, file, line) => invoke('open_file', { project: path, issue, path: file, line }),
+  neverHere: (path, issue) => invoke('drop_stop', { project: path, issue }),
   copy: (path, session) => invoke('copy', { path, session }),
   popout: (what, title) => invoke('popout', { what, title }),
   popin: (what) => invoke('popin', { what }),

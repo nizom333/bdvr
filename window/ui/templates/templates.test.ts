@@ -13,7 +13,7 @@ const view: View = {
   resume: null,
   accept: false,
   road: { epic: true, base: 'develop', live: null, stops: [], branch: null },
-  unreleased: [], version: null,
+  unreleased: [], version: null, land: null,
   card: null,
   reading: false,
   progress: { title: evil, parts: [2, 0, 1, 1, 3] },
@@ -36,6 +36,7 @@ const core: Core = {
   window: async () => {},
   projects: async () => [{ path: `/work/${evil}`, running: true, chosen: true }],
   watch: async (_, on) => on(view),
+  review: async () => ({ files: [], tip: '', editor: null }), diffLines: async () => ({ lines: [], cut: false }), openFile: async () => {}, neverHere: async () => ({ rule: 'label' }),
   fixes: async () => [],
   propose: async () => [],
   look: async () => {},
@@ -200,6 +201,7 @@ async function asked(template: (typeof templates)[keyof typeof templates], shown
       send = on
       on({ ...view, card, ...shown })
     },
+    review: async () => ({ files: [], tip: '', editor: null }), diffLines: async () => ({ lines: [], cut: false }), openFile: async () => {}, neverHere: async () => ({ rule: 'label' }),
     fixes: async () => [],
     propose: async () => [],
     look: async (id) => void asked.push(['look', id]),

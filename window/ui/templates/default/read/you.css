@@ -1,0 +1,105 @@
+/* Оранжевая карточка «нужен человек» — для остановки эпика; у задачи те же стили в Question.vue. */
+.you {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--you);
+  color: var(--you-on);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.head p {
+  display: grid;
+  line-height: 16px;
+}
+
+.head span {
+  font-size: var(--small);
+  line-height: 15px;
+}
+
+h3 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 22px;
+}
+
+form {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 10px;
+  background: var(--page);
+}
+
+textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 96px;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  resize: none;
+  field-sizing: content;
+}
+
+.send {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--program);
+  color: var(--program-on);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.row {
+  display: flex;
+  gap: 4px;
+}
+
+.see,
+.land {
+  flex: 1;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius);
+  font: inherit;
+  font-weight: 500;
+}
+
+.see {
+  background: var(--page);
+  color: var(--text);
+}
+
+.land {
+  background: var(--you-on);
+  color: #ffffff;
+}
+
+button:disabled {
+  opacity: 0.6;
+}
+
+button:focus-visible,
+form:focus-within {
+  outline: 2px solid var(--you-on);
+}

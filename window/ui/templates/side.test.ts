@@ -32,7 +32,7 @@ const view: View = {
   chain: false,
   accept: false,
   road: { epic: true, base: 'develop', live: null, branch: null, stops: [] },
-  unreleased: [], version: null,
+  unreleased: [], version: null, land: null,
 }
 
 function program(shown: View = view) {
@@ -44,6 +44,7 @@ function program(shown: View = view) {
     window: async () => {},
     projects: async () => [{ path: '/work/shop', running: true, chosen: true }],
     watch: async (_, on) => on(shown),
+    review: async () => ({ files: [], tip: '', editor: null }), diffLines: async () => ({ lines: [], cut: false }), openFile: async () => {}, neverHere: async () => ({ rule: 'label' }),
     fixes: async () => [],
     propose: async () => [],
     look: async () => {},

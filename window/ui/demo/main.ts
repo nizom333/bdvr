@@ -9,7 +9,7 @@ import { screens } from './shop'
 const screen = new URLSearchParams(location.search).get('screen') ?? 'Kanban'
 const core = demo(screen)
 document.documentElement.lang = ru.locale
-const { start = 'scheme', first, hidden, session, popped, create, tasks, kanban, starts } = screens[screen] ?? {}
+const { start = 'scheme', first, hidden, session, popped, create, tasks, kanban, starts, reading } = screens[screen] ?? {}
 localStorage.setItem('inspector', JSON.stringify({ hidden }))
 createApp(templates.default, { core, words: ru, start, first, session, kind: create?.kind, chosen: tasks, cards: kanban, starts }).mount('#app')
 
@@ -38,3 +38,11 @@ function type() {
   if (create!.urgent) form.querySelector<HTMLElement>(`[role="switch"][aria-label="${ru.create.urgent}"]`)?.click()
 }
 if (create) type()
+
+/** Лист изменений открывается той же кнопкой, что и у человека. */
+function open() {
+  const button = [...document.querySelectorAll<HTMLButtonElement>('#app aside.card button')].find((b) => b.textContent?.trim() === ru.seeChanges)
+  if (!button) return requestAnimationFrame(open)
+  button.click()
+}
+if (reading) open()

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { Ahead, Row, View } from '../../core'
 import type { Words } from '../../words'
 import Bar, { type Part } from './parts/Bar.vue'
+import LandRow from './read/LandRow.vue'
 import TaskItem from './TaskItem.vue'
 
 /** Пока задач не больше, у каждой своя доля полоски; дальше доли слились бы в рябь. */
@@ -48,6 +49,7 @@ const count = computed(() => {
         </p>
         <Bar :parts="count.bar" split />
       </div>
+      <LandRow v-if="view.land" :land="view.land" :words="words" :selected="selected === view.land.id" @select="$emit('select', view.land.id)" />
       <ul v-if="view.now.length">
         <TaskItem
           v-for="task in view.now"
@@ -60,7 +62,7 @@ const count = computed(() => {
           @select="$emit('select', task.id)"
         />
       </ul>
-      <p v-else class="none">{{ words.idle }}</p>
+      <p v-else-if="!view.land" class="none">{{ words.idle }}</p>
     </template>
   </section>
 </template>

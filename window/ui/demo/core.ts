@@ -23,6 +23,10 @@ export function demo(name: string): Core {
     look: async (id) => send({ ...screen.view, card: screen.cards[id] ?? null }),
     act: async () => {},
     fixes: async () => screen.fixes ?? [],
+    review: async () => screen.review ?? { files: [], tip: '', editor: null },
+    diffLines: async (_, __, file) => ({ lines: screen.lines?.[file] ?? [], cut: false }),
+    openFile: async () => {},
+    neverHere: async () => ({ rule: 'label' }),
     propose: async () => ['подсказки появляются после второй буквы', 'стрелками можно выбрать подсказку'],
     copy: async () => {},
     compose: {

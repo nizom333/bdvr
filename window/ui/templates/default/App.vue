@@ -27,6 +27,9 @@ import Start from './start/Start.vue'
 import StatusLine from './StatusLine.vue'
 import Criteria from './session/Criteria.vue'
 import Session from './session/Session.vue'
+import Changes from './read/Changes.vue'
+import LandPanel from './read/LandPanel.vue'
+import { useReview } from './read/review'
 import Tasks from './session/Tasks.vue'
 import { useSession, type Mode } from './session/useSession'
 import type { By } from './tasks/arrange'
@@ -88,7 +91,9 @@ function receive(fresh: View) {
   seen = true
   // Пока человек не выбрал сам: первая ждущая его, а без неё идущая. Дальше выбор не прыгает.
   const first = fresh.now.find((t) => t.mark === 'yours') ?? fresh.now[0]
-  if (!selected.value && (popped || first)) look(popped?.issue ?? opens ?? first!.id)
+  const waits = first?.mark === 'yours' || popped || opens ? undefined : fresh.land?.id
+  const next = popped?.issue ?? opens ?? waits ?? first?.id
+  if (!selected.value && next) look(next)
 }
 
 const open = (next: string) =>
@@ -126,13 +131,26 @@ watch(path, (_, old) => old && (starting.value = undefined))
 // Форма новой задачи и сессия занимают одно место: открытая последней убирает другую.
 watch(creating, (from) => from && close())
 watch(mode, (now) => now && (creating.value = undefined))
-const changes = ref(false)
-const seeChanges = () => {
-  close()
-  changes.value = true
-  if (hidden.value) toggle()
+/** Что ждёт «Влить» у выбранного: эпик или задача на остановке. */
+const landing = computed(() => (view.value?.land && selected.value === view.value.land.id ? view.value.land : null))
+const sheet = shallowRef<{ issue: string; from: DOMRect; first?: string }>()
+const reviewed = computed(() => sheet.value?.issue ?? landing.value?.id ?? (card.value?.ask?.kind === 'held' ? card.value.id : undefined))
+const stamp = () => `${card.value?.ask?.since} ${landing.value?.since}`
+const changed = useReview(core, words, () => path.value, () => reviewed.value, stamp)
+const openSheet = (from: DOMRect, first?: string) => {
+  const issue = landing.value?.id ?? card.value?.id
+  if (issue) sheet.value = { issue, from, first }
 }
-watch(selected, () => (changes.value = false))
+const sheetTitle = computed(() => {
+  if (landing.value) return words.read.epic(landing.value.title)
+  return card.value ? words.read.task(card.value.number, card.value.title) : ''
+})
+/** Чем согласие на листе подтверждается; `null` — вливать отсюда нечего. */
+const sheetLand = computed(() => {
+  if (landing.value) return { since: landing.value.since }
+  return card.value?.ask?.kind === 'held' ? { since: card.value.ask.since } : null
+})
+watch([path, selected], () => (sheet.value = undefined))
 
 onMounted(() =>
   attempt(async () => {
@@ -187,7 +205,7 @@ onMounted(() =>
         <div v-if="view && mode" class="agent-view" :class="mode">
           <div v-show="mode === 'split'" class="column">
             <Tasks :rows="view.queue" :words="words" :selected="selected" @select="select" />
-            <Criteria v-if="card" :card="card" :words="words" @changes="seeChanges" />
+            <Criteria v-if="card" :card="card" :words="words" @changes="openSheet" />
           </div>
           <Session v-bind="{ card, view, words, core, path, mode }" @popout="popout" @full="full" @close="close" />
         </div>
@@ -213,15 +231,39 @@ onMounted(() =>
       <Chosen v-if="view && many && !mode && !creating" v-model:width="width" v-bind="{ words, tell }" :key="`${hidden || narrow}`" :rows="chosenRows" :bar="hidden || narrow" @done="picked = []" @start="startOf" />
       <Branch v-else-if="view && floor && !hidden && !mode && !creating" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
       <Fixes v-else-if="view && boarded && !opened && !hidden && !mode && !creating" v-model:width="width" v-bind="{ view, words, fixing }" @hide="toggle" />
+      <LandPanel
+        v-else-if="view && landing && !hidden && !mode && !creating"
+        :key="`${path} ${landing.id}`"
+        v-model:width="width"
+        v-bind="{ words, core, path, tell, arrive }"
+        :land="landing"
+        :road="view.road"
+        :shown="changed"
+        @hide="toggle"
+        @changes="openSheet"
+      />
       <Inspector
         v-else-if="view && card && !hidden && !mode && !creating"
         :key="`${path} ${selected}`"
         v-model:width="width"
-        v-bind="{ card, view, words, arrive, tell, copy, changes }"
+        v-bind="{ card, view, words, arrive, tell, copy, core, path }"
+        :shown="changed"
+        @changes="openSheet"
         :system="core.system"
         @hide="boarded ? (opened = false) : toggle()"
       />
     </div>
+    <Changes
+      v-if="sheet"
+      :key="`${path} ${sheet.issue}`"
+      v-bind="{ core, words, path }"
+      :shown="changed"
+      :title="sheetTitle"
+      :land="sheetLand"
+      :first="sheet.first"
+      :from="sheet.from"
+      @close="sheet = undefined"
+    />
   </div>
 </template>
 

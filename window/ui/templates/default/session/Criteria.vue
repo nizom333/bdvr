@@ -6,7 +6,7 @@ import Icon from '../Icon.vue'
 import Button from '../parts/Button.vue'
 
 const props = defineProps<{ card: Card; words: Words }>()
-defineEmits<{ changes: [] }>()
+defineEmits<{ changes: [from: DOMRect] }>()
 
 const sum = computed(() => {
   const files = props.card.changes?.files ?? []
@@ -22,7 +22,7 @@ const sum = computed(() => {
         <li v-for="(one, i) in card.criteria" :key="i">{{ one }}</li>
       </ul>
     </template>
-    <Button v-if="sum" @click="$emit('changes')">
+    <Button v-if="sum" @click="$emit('changes', ($event.currentTarget as HTMLElement).getBoundingClientRect())">
       <Icon name="diff" />{{ words.session.changes }} <span>+{{ sum.added }} −{{ sum.removed }}</span>
     </Button>
   </section>

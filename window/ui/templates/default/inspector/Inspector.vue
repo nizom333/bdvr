@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
-import type { Card, Demand, View } from '../../../core'
+import type { Card, Core, Demand, View } from '../../../core'
+import type { Shown } from '../read/review'
 import { slide } from '../../../motion'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
@@ -20,18 +21,19 @@ const props = defineProps<{
   card: Card
   view: View
   words: Words
-  /** Открыть сразу с изменениями: так ведёт кнопка из сессии. */
-  changes?: boolean
+  shown: Shown
+  core: Core
+  path: string
   arrive: boolean
   tell: (what: Demand) => Promise<void>
   copy: (session: string | null) => Promise<void>
 }>()
 const width = defineModel<number>('width', { required: true })
-const emit = defineEmits<{ hide: [] }>()
+const emit = defineEmits<{ hide: []; changes: [from: DOMRect, file?: string] }>()
 
 const root = useTemplateRef('root')
 const opened = ref(false)
-const files = ref(props.changes ?? false)
+const files = ref(false)
 const { busy, trouble, tell: run } = useTell(props.words)
 
 /** Тот же заголовок, спрошенный заново, — уже другой вопрос. */
@@ -80,7 +82,7 @@ onMounted(() => {
       <span>{{ card.words }}</span>
       <span v-if="at >= 0">{{ words.stepN(at + 1, steps.length) }}</span>
     </p>
-    <Question v-if="card.ask && asking" :card="card" :ask="card.ask" :words="words" :running="view.running" :fresh="opened" :tell="tell" @sent="answered = question ?? undefined" @changes="files = true" />
+    <Question v-if="card.ask && asking" :card="card" :ask="card.ask" :words="words" :running="view.running" :fresh="opened" :tell="tell" @sent="answered = question ?? undefined" v-bind="{ shown, core, path }" @changes="(from, file) => emit('changes', from, file)" />
     <p v-if="sent" class="note" role="status"><Icon name="done" />{{ words.sent }}</p>
     <p v-if="resume && card.sent" class="note">{{ words.keptAnswer }}</p>
     <Session :issue="card.id" :session="card.session" :resume="resume" :words="words" :copy="copy" />

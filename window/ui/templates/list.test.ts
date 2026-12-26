@@ -22,6 +22,7 @@ async function list(view: View = shot) {
       send = on
       on(view)
     },
+    review: async () => ({ files: [], tip: '', editor: null }), diffLines: async () => ({ lines: [], cut: false }), openFile: async () => {}, neverHere: async () => ({ rule: 'label' }),
     fixes: async () => [],
     propose: async () => [],
     look: async (id) => void looked.push(id),

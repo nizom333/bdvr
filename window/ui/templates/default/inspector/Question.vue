@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
-import { minutes, type Ask, type Card, type Demand } from '../../../core'
+import { minutes, type Ask, type Card, type Core, type Demand } from '../../../core'
 import { unfold } from '../../../motion'
 import type { Words } from '../../../words'
 import Tile from '../parts/Tile.vue'
+import Held from '../read/Held.vue'
+import type { Shown } from '../read/review'
 import { now } from '../now'
 import { Answered } from '../session/inject'
 import { choicesOf } from './choices'
@@ -11,8 +13,8 @@ import Reply from './Reply.vue'
 import { useTell } from './tell'
 
 /** `fresh` — вопрос появился при открытом окне: только тогда карточка раскрывается движением. */
-const props = defineProps<{ card: Card; ask: Ask; words: Words; running: boolean; fresh: boolean; tell: (what: Demand) => Promise<void> }>()
-const emit = defineEmits<{ sent: []; changes: [] }>()
+const props = defineProps<{ card: Card; ask: Ask; words: Words; running: boolean; fresh: boolean; tell: (what: Demand) => Promise<void>; shown: Shown; core: Core; path: string }>()
+const emit = defineEmits<{ sent: []; changes: [from: DOMRect, file?: string] }>()
 
 const { busy, trouble, tell } = useTell(props.words)
 const report = ref(false)
@@ -36,6 +38,7 @@ async function send(what: Demand) {
 }
 const answer = (text: string) => send({ do: 'answer', issue: props.card.id, text })
 const retry = () => send({ do: 'retry', issue: props.card.id, since: props.ask.since! })
+const land = () => send({ do: 'land', issue: props.card.id, tip: props.shown.review!.tip, since: props.ask.since })
 // Обе неудачи проверки выглядят одинаково, а кнопки у них разные: «ещё раз» не должно значить «согласен».
 const failed = computed(() => props.ask.kind === 'check' || props.ask.kind === 'consent')
 const choices = computed(() => choicesOf(props.ask, props.card.id, props.words, send))
@@ -76,11 +79,10 @@ watch(key, () => {
       <button v-if="card.report" type="button" class="link" :aria-expanded="report" @click="report = !report">{{ words.done_ }}</button>
     </p>
     <p v-if="report && card.report" class="details">{{ card.report }}</p>
-    <p v-if="ask.kind === 'held'" class="row">
-      <button type="button" class="see" @click="emit('changes')">{{ words.seeChanges }}</button>
-      <button type="button" class="land" :disabled="busy || !ask.retry" @click="retry">{{ busy ? words.sending : words.land }}</button>
-    </p>
-    <Reply :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :choices="choices" :answer="answer" />
+    <Held v-if="ask.kind === 'held'" :issue="card.id" :allowed="ask.retry" v-bind="{ path, busy, shown, words, core }" @land="land" @changes="(from, file) => emit('changes', from, file)">
+      <Reply :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :choices="choices" :answer="answer" />
+    </Held>
+    <Reply v-else :key="`${ask.since} ${ask.title}`" :ask="ask" :words="words" :busy="busy" :choices="choices" :answer="answer" />
     <button v-if="failed && ask.retry" type="button" class="see" :disabled="busy" @click="retry">
       {{ busy ? words.sending : ask.kind === 'consent' ? words.agree : words.again }}
     </button>
@@ -145,29 +147,14 @@ h3 {
   overflow: auto;
 }
 
-.row {
-  display: flex;
-  gap: 4px;
-}
-
-.see,
-.land {
-  flex: 1;
+.see {
   min-height: 32px;
   border: 0;
   border-radius: var(--radius);
-  font: inherit;
-  font-weight: 500;
-}
-
-.see {
   background: var(--page);
   color: var(--text);
-}
-
-.land {
-  background: var(--you-on);
-  color: #ffffff;
+  font: inherit;
+  font-weight: 500;
 }
 
 .link {

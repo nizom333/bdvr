@@ -607,7 +607,13 @@ impl Desk {
             })
         })?;
         // Прогноз спрашивают, когда набор затих.
-        self.wait(400)
+        self.wait(400)?;
+        if typed["urgent"].as_bool() == Some(true) {
+            let (x, y) = self.spot("urgent")?.context("у бага нет «Срочно»")?;
+            self.click(x, y)?;
+            self.wait(400)?;
+        }
+        Ok(())
     }
 
     /// Черновик «Новой задачи».

@@ -87,7 +87,9 @@ impl Create {
                 .disabled(seen || !create.draft.can(&keep(), cx))
                 .on_click(create.act(cx, move |create, cx| create.write(keep(), cx)))
         };
-        let queue = button(self, "write", words::QUEUE, Icon::Queue, || Keep::Queue, cx).primary();
+        let hot = self.draft.kind == Kind::Bug && self.draft.urgent;
+        let glyph = if hot { Icon::Hot } else { Icon::Queue };
+        let queue = button(self, "write", words::QUEUE, glyph, || Keep::Queue, cx).primary();
         let aside = button(self, "write-aside", words::ASIDE, Icon::Ok, || Keep::Aside, cx);
         let later = button(self, "write-later", words::LATER, Icon::Later, || Keep::Later, cx);
         let pair = div().flex().gap(px(8.)).child(div().flex_1().flex().flex_col().child(aside));

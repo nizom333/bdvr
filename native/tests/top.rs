@@ -190,3 +190,20 @@ fn the_planned_start_stands_under_the_title_and_opens_it() -> Result<()> {
 
 /// Подпись под названием очереди.
 const BEGINS: (f32, f32) = (370., 37.);
+
+#[test]
+fn a_long_first_read_says_what_it_waits_for() -> Result<()> {
+    let mut desk = main_screen()?;
+    let read = Screen::read("Main")?.view;
+    let mut unread = read.clone();
+    (unread.reading, unread.queue, unread.land) = (true, Vec::new(), None);
+    desk.show(unread)?;
+    // Быстрое чтение объяснять незачем.
+    desk.wait(300)?;
+    assert!(desk.spot("access")?.is_none());
+    desk.wait(300)?;
+    assert!(desk.spot("access")?.is_some());
+    desk.show(read)?;
+    assert!(desk.spot("access")?.is_none());
+    Ok(())
+}

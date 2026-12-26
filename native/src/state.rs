@@ -352,7 +352,11 @@ impl State {
     /// Новый снимок. Выбор остаётся; пропала задача — выбирается та, что ждёт человека, идёт или готова.
     pub fn show(&mut self, view: View) {
         // Выбранную на «Начать» снимок идущей очереди не сбивает.
-        let lost = !self.pinned && self.picked.as_ref().is_none_or(|id| !there(&view, id) && !self.previewed(id) && !self.browsed(&view, id));
+        let lost = !self.pinned
+            && self
+                .picked
+                .as_ref()
+                .is_none_or(|id| !there(&view, id) && !self.previewed(id) && !self.browsed(&view, id));
         if let Some(id) = lost.then(|| first(&view)).flatten() {
             self.look(id);
         }

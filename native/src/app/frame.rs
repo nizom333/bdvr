@@ -120,7 +120,8 @@ impl Render for Root {
         // У очереди отказ стоит в шапке.
         let refused = state.refused().filter(|_| !queue).map(str::to_owned);
         let refused = refused.map(|why| crate::top::refusal(&why, &self.shared, c).flex_none().px(px(14.)).pb_2());
-        let middle = self.rooms.of(at).unwrap_or_else(|| match state.pane() {
+        let access = self.access.read(cx).due().then(|| AnyView::from(self.access.clone()));
+        let middle = self.rooms.of(at).or(access).unwrap_or_else(|| match state.pane() {
             _ if empty => AnyView::from(self.empty.clone()),
             Pane::Scheme => AnyView::from(self.scheme.clone()),
             Pane::Kanban => AnyView::from(self.kanban.clone()),

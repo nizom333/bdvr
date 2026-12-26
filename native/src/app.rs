@@ -15,6 +15,7 @@ use bdvr::view::{Card, Row, View};
 use gpui::prelude::*;
 use gpui::{Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Subscription, Window};
 
+use crate::access::Access;
 use crate::empty::Empty;
 use crate::inspector::{self, Inspector};
 use crate::kanban::Kanban;
@@ -34,6 +35,7 @@ pub struct Root {
     kanban: Entity<Kanban>,
     list: Entity<List>,
     empty: Entity<Empty>,
+    access: Entity<Access>,
     rooms: rooms::Rooms,
     timeline: Entity<Timeline>,
     inspector: Entity<Inspector>,
@@ -86,6 +88,8 @@ impl Root {
         })
         .detach();
         let empty = cx.new(|cx| Empty::new(part.clone(), cx));
+        let access = cx.new(|cx| Access::new(part.clone(), cx));
+        cx.observe(&access, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&empty, |root: &mut Self, _, _: &NewTask, cx| {
             root.side.update(cx, |side, cx| side.write(cx));
         })
@@ -99,6 +103,7 @@ impl Root {
             kanban: cx.new(|cx| Kanban::new(part.clone(), cx)),
             list,
             empty,
+            access,
             rooms: rooms::Rooms::new(&shared, cx),
             timeline: cx.new(|cx| Timeline::new(part.clone(), cx)),
             inspector,

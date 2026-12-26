@@ -164,6 +164,15 @@ impl Tasks {
                 .child(icon(Icon::Warn, 14., c.youtx))
                 .child(div().min_w_0().child(why))
         });
-        div().flex().flex_col().flex_none().gap(px(6.)).mx(px(14.)).mt(px(8.)).child(row).children(self.alike_note(c, cx)).children(refused)
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(6.))
+            .mx(px(14.))
+            .mt(px(8.))
+            .child(row)
+            .children(self.alike_note(c, cx))
+            .children(refused)
     }
 }

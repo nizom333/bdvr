@@ -102,11 +102,9 @@ impl Tasks {
         let write = field(words::WRITE_NAME, words::WRITE, cx);
         let group = field(words::GROUP_NAME, words::GROUP_NAME, cx);
         cx.subscribe(&find, |_, _, _: &Typed, cx| cx.notify()).detach();
-        cx.subscribe(&write, |this: &mut Self, _, typed: &Typed, cx| {
-            match typed {
-                Typed::Submit => this.add(cx),
-                Typed::Changed => this.look_alike(false, cx),
-            }
+        cx.subscribe(&write, |this: &mut Self, _, typed: &Typed, cx| match typed {
+            Typed::Submit => this.add(cx),
+            Typed::Changed => this.look_alike(false, cx),
         })
         .detach();
         cx.subscribe(&group, |this: &mut Self, _, typed: &Typed, cx| {

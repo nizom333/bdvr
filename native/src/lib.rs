@@ -1,5 +1,6 @@
 //! Окно bdvr на GPUI. Берёт снимок `bdvr::view` и рисует его; ядро про окно не знает.
 
+mod access;
 pub mod app;
 mod bar;
 pub mod create;

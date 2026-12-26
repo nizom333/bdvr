@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use bdvr::board::{Board, Demand};
+use bdvr::board::{Board, Demand, Plan};
 use bdvr::engine::{Engine, Queue, Why};
-use bdvr::forest::Forest;
+use bdvr::forest::{Forest, Target};
 use bdvr::how::{self, How};
 use bdvr::settings::Value;
 use bdvr::store::New;
@@ -43,6 +43,17 @@ pub enum Act {
     /// «Впредь сразу отдавать модели сильнее».
     Auto {
         on: bool,
+    },
+    /// «Начать»: назначить запуск эпика или группы на `at`, а без него — следом за идущей.
+    Start {
+        target: Target,
+        at: Option<Timestamp>,
+        parallel: u8,
+        accept: bool,
+    },
+    /// Отменить назначенный запуск.
+    Unstart {
+        target: Target,
     },
     /// Выключатель «сама».
     Chain {
@@ -246,6 +257,15 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     // Этим поручениям идущая очередь не нужна.
     match &act {
         Act::Chain { on } => return Ok(board.set_chain(*on)?),
+        Act::Start { target, at, parallel, accept } => {
+            return start(
+                home,
+                project,
+                &board,
+                Plan { target: target.clone(), at: *at, parallel: (*parallel).clamp(1, 3), accept: *accept },
+            );
+        }
+        Act::Unstart { target } => return unstart(&board, target),
         Act::Auto { on } => return auto(home, project, &board, *on),
         Act::New { title } => return add(home, project, title),
         Act::Defer { issues } => return defer(home, project, &board, issues),
@@ -361,8 +381,56 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Group { .. } | Act::Merge { .. } => return Ok(()),
         Act::Criteria { .. } | Act::Path { .. } => return Ok(()),
         Act::Chain { .. } | Act::New { .. } | Act::Auto { .. } | Act::First { .. } => unreachable!(),
+        Act::Start { .. } | Act::Unstart { .. } => unreachable!(),
     };
     Ok(board.demand(&demand)?)
+}
+
+/// Очередь этой цели, что ещё не начинала и ждёт своего часа.
+fn waiting(board: &Board, target: &Target) -> Result<Option<Queue>> {
+    let fresh = |q: &Queue| q.jobs.is_empty() && q.parked.is_empty() && q.done.is_empty();
+    Ok(board.queue()?.filter(|q| q.target == *target && fresh(q) && q.begin.is_some_and(|at| at > Timestamp::now())))
+}
+
+/// Вторую очередь в проекте окно не заводит: либо меняет ту, что ждёт, либо записывает назначение — его
+/// возьмёт ведущий или следующий запуск.
+fn start(home: &Path, project: &Path, board: &Board, plan: Plan) -> Result<()> {
+    let files = config::applied(home, project).0;
+    let how = board.note::<How>(how::KEY)?;
+    match how::uncalled(how.as_ref(), &files, plan.accept) {
+        Some(how::Uncalled::Project) => return Err(Refusal::ProjectCalls),
+        Some(how::Uncalled::NoReview) => return Err(Refusal::NoReview),
+        None => {}
+    }
+    let Some(mut queue) = waiting(board, &plan.target)? else {
+        let started = board.queue()?.is_some_and(|q| q.target == plan.target);
+        ensure(!started, || Refusal::Started { issue: plan.target.name().to_owned() })?;
+        return Ok(board.set_plan(Some(&plan))?);
+    };
+    how::call(board, &files, plan.accept)?;
+    if let Some(_led) = Board::hold(board.dir()) {
+        queue.begin = plan.at;
+        if let Some(mut how) = board.note::<How>(how::KEY)? {
+            how.parallel = plan.parallel;
+            board.put(how::KEY, &how)?;
+        }
+        return Ok(board.save(&queue)?);
+    }
+    Ok(board.demand(&Demand::Begin { at: plan.at, parallel: plan.parallel })?)
+}
+
+fn unstart(board: &Board, target: &Target) -> Result<()> {
+    if board.plan()?.is_some_and(|p| p.target == *target) {
+        board.set_plan(None)?;
+    } else if waiting(board, target)?.is_some() {
+        match Board::hold(board.dir()) {
+            Some(_led) => {
+                board.clear()?;
+            }
+            None => board.demand(&Demand::Stop)?,
+        }
+    }
+    Ok(())
 }
 
 /// Карточка не устарела, и об этой задаче очереди ещё ничего не передано.
@@ -457,6 +525,37 @@ mod tests {
             assert!(std::time::Instant::now() < until, "замок очереди");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn starting_another_target_plans_it_and_never_makes_a_second_queue() {
+        let (home, project, board) = stand("start");
+        let target = Target::Group("search".into());
+        let start = |at, parallel| Act::Start { target: target.clone(), at, parallel, accept: false };
+        let at = Timestamp::now() + std::time::Duration::from_secs(3600);
+
+        perform(&home, &project, start(Some(at), 2)).expect("назначить");
+        perform(&home, &project, start(None, 7)).expect("передумать");
+
+        let plan = Plan { target: target.clone(), at: None, parallel: 3, accept: false };
+        assert_eq!(board.plan().expect("назначение"), Some(plan));
+        assert_eq!(board.queue().expect("очередь").map(|q| q.target), Some(Target::Project), "прежняя на месте");
+        assert_eq!(demands(&board), []);
+        perform(&home, &project, Act::Unstart { target: target.clone() }).expect("отменить");
+        assert_eq!(board.plan().expect("назначение"), None);
+
+        // Очередь этой цели ещё ждёт своего часа: меняется она сама, а идущей о сроке говорят поручением.
+        let mut queue = Queue::new(target.clone(), Timestamp::now());
+        queue.begin = Some(at);
+        board.save(&queue).expect("очередь");
+        perform(&home, &project, start(None, 2)).expect("начать сейчас");
+        assert_eq!(board.queue().expect("очередь").and_then(|q| q.begin), None);
+        board.save(&queue).expect("очередь");
+        let led = lead(&board);
+        perform(&home, &project, start(None, 2)).expect("начать сейчас");
+        assert_eq!(demands(&board), [Demand::Begin { at: None, parallel: 2 }]);
+        drop(led);
+        assert_eq!(board.plan().expect("назначение"), None);
     }
 
     #[test]

@@ -85,6 +85,10 @@ pub struct View {
     pub next: Vec<Next>,
     /// Кончив, очередь сама возьмёт первый из них.
     pub chain: bool,
+    /// Очередь на доске начнёт не раньше этого часа.
+    pub begins: Option<Timestamp>,
+    /// Назначенный на потом запуск.
+    pub planned: Option<board::Plan>,
     /// Что не прочиталось и почему.
     pub troubles: Vec<String>,
 }
@@ -674,6 +678,8 @@ impl View {
             asked: past::asked(shot),
             next,
             chain: shot.chain,
+            begins: shot.queue.as_ref().and_then(|q| q.begin).filter(|at| *at > now),
+            planned: shot.plan.clone(),
             troubles: shot.troubles.values().map(|why| line(why)).collect(),
         }
     }

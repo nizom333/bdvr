@@ -188,11 +188,8 @@ pub enum Uncalled {
 /// читают её запись перед каждой задачей.
 pub fn call(board: &Board, files: &[Layer], accept: bool) -> Result<Option<Uncalled>> {
     let how = board.note::<How>(KEY)?;
-    if accept && forbidden(files) {
-        return Ok(Some(Uncalled::Project));
-    }
-    if accept && how.as_ref().is_some_and(|how| !how.review.enabled || how.no_review) {
-        return Ok(Some(Uncalled::NoReview));
+    if let Some(why) = uncalled(how.as_ref(), files, accept) {
+        return Ok(Some(why));
     }
     board.put(CALL, &Some(accept))?;
     if let Some(mut how) = how {
@@ -201,6 +198,15 @@ pub fn call(board: &Board, files: &[Layer], accept: bool) -> Result<Option<Uncal
     }
     board.tell(Timestamp::now(), None, words::called(accept))?;
     Ok(None)
+}
+
+/// Почему «не звать» выбрать нельзя; `how` — с чем ведут очередь.
+pub fn uncalled(how: Option<&How>, files: &[Layer], accept: bool) -> Option<Uncalled> {
+    if accept && forbidden(files) {
+        return Some(Uncalled::Project);
+    }
+    let unread = accept && how.is_some_and(|how| !how.review.enabled || how.no_review);
+    unread.then_some(Uncalled::NoReview)
 }
 
 /// Попытки и тишина по настройкам `queue.*`.

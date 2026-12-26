@@ -249,6 +249,7 @@ fn read_board(
         raised.retain(|id, _| !reclosed.contains(id));
     }
     let (chain, dropped) = (board.chain()?, board.dropped()?);
+    let plan = board.plan()?;
     let base = board.base()?;
     let delays = if running { board.delays()? } else { Vec::new() };
     let (stood, beat) = (board.stood()?, board.seen()?);
@@ -282,7 +283,7 @@ fn read_board(
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);
     s.raised = raised;
-    (s.chain, s.dropped, s.base) = (chain, dropped, base);
+    (s.chain, s.dropped, s.base, s.plan) = (chain, dropped, base, plan);
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled, s.marks, s.stages) = (reports, settled, marks, stages);
     (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);

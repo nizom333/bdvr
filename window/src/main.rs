@@ -19,8 +19,10 @@ use act::Refusal;
 use bdvr::board::Board;
 use bdvr::clip;
 use bdvr::compose::{Draft, Part, Proposal};
-use bdvr::view::View;
+use bdvr::forest::Target;
+use bdvr::view::{self, View};
 use bdvr::watch;
+use jiff::Timestamp;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::webview::PageLoadEvent;
@@ -178,6 +180,20 @@ fn act(watching: State<'_, Watching>, path: PathBuf, what: act::Act) -> Result<(
     Ok(())
 }
 
+/// Экран «Начать»: считается, только пока он открыт.
+#[tauri::command(async)]
+fn start(
+    window: WebviewWindow,
+    watching: State<'_, Watching>,
+    path: PathBuf,
+    target: Target,
+    at: Option<Timestamp>,
+) -> Result<view::Start, Refusal> {
+    let shot = watching.shot(window.label())?;
+    let start = view::start(&mut watch::see(&shot), &target, at, Timestamp::now());
+    start.map(|s| s.at(&path)).ok_or(Refusal::NoBoard)
+}
+
 /// Что форма новой задачи знает до того, как в ней набрали хоть слово.
 /// Отдельно от снимка: читает задачи и git, поэтому зовётся, только когда страница просит.
 #[tauri::command(async)]
@@ -294,6 +310,7 @@ fn main() {
             watch,
             look,
             act,
+            start,
             copy,
             fixes,
             fixes_propose,

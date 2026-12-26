@@ -46,7 +46,7 @@ fn a_group_not_yet_started_is_shown_as_it_will_run_and_the_board_stays_as_it_was
     let mut shot = Shot { forest: Some(Forest::new(serde_json::from_value(all).unwrap())), ..Shot::default() };
     let target = Target::Group("rel".into());
 
-    let start = view::start(&mut shot, &target, Some(t(600)), None, t(30)).unwrap();
+    let start = view::start(&mut shot, &target, Some(t(600)), t(30)).unwrap();
 
     assert_eq!(start.view.queue.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
     assert_eq!(start.unclear, ["c"]);
@@ -59,7 +59,21 @@ fn a_group_not_yet_started_is_shown_as_it_will_run_and_the_board_stays_as_it_was
     let end = |parallel| forecast(parallel).end.unwrap().on(t(30));
     assert!(end(2) < end(1), "по две кончают раньше, чем по одной");
     assert!(shot.queue.is_none() && shot.how.is_none() && !shot.running, "снимок вернулся как был");
-    assert!(view::start(&mut shot, &Target::Group("нет".into()), None, None, t(30)).is_none());
+    assert!(view::start(&mut shot, &Target::Group("нет".into()), None, t(30)).is_none());
+}
+
+#[test]
+fn a_group_name_with_control_characters_gets_no_command_to_paste() {
+    for bad in ["\u{3}", "\u{1b}[201~", "\n"] {
+        let name = format!("rel{bad}rm");
+        let all = json!([{"id": "a", "title": "a", "status": "open", "created_at": t(0),
+            "labels": [format!("group:{name}")]}]);
+        let mut shot = Shot { forest: Some(Forest::new(serde_json::from_value(all).unwrap())), ..Shot::default() };
+
+        let start = view::start(&mut shot, &Target::Group(name), None, t(30)).unwrap();
+
+        assert_eq!(start.command, None, "{bad:?}");
+    }
 }
 
 /// a делает агент, b спрашивает, c отложена лимитом, d убрана, g сделана.

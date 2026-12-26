@@ -24,7 +24,7 @@ use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, Wrap};
 
-use crate::board::{Delay, Event, Reason, Run};
+use crate::board::{Delay, Event, Plan, Reason, Run};
 use crate::claude::{self, Agent};
 use crate::config;
 use crate::digest::Past;
@@ -93,6 +93,8 @@ pub struct Shot {
     pub dropped: BTreeSet<String>,
     /// [`crate::board::Board::chain`].
     pub chain: bool,
+    /// [`crate::board::Board::plan`].
+    pub plan: Option<Plan>,
     /// [`crate::board::Board::base`].
     pub base: Option<Option<String>>,
     /// С чем запущена очередь.

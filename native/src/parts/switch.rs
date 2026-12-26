@@ -76,29 +76,59 @@ impl RenderOnce for Switch {
 
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
+#[derive(Default)]
+struct Choice {
+    words: SharedString,
+    glyph: Option<Icon>,
+    bars: Option<usize>,
+    note: Option<SharedString>,
+    name: Option<SharedString>,
+}
+
 #[derive(IntoElement)]
 pub struct Segmented {
     id: ElementId,
     shared: Shared,
-    choices: Vec<(SharedString, Option<Icon>, Option<usize>)>,
+    choices: Vec<Choice>,
     chosen: usize,
+    tight: bool,
     pick: Option<Pick>,
 }
 
 impl Segmented {
     pub fn new(id: impl Into<ElementId>, shared: &Shared, chosen: usize) -> Self {
-        Self { id: id.into(), shared: shared.clone(), choices: Vec::new(), chosen, pick: None }
+        Self { id: id.into(), shared: shared.clone(), choices: Vec::new(), chosen, tight: false, pick: None }
     }
 
     pub fn choice(mut self, words: impl Into<SharedString>, glyph: Option<Icon>) -> Self {
-        self.choices.push((words.into(), glyph, None));
+        self.choices.push(Choice { words: words.into(), glyph, ..Choice::default() });
+        self
+    }
+
+    /// Вариант одним значком: слова слышит только VoiceOver.
+    pub fn glyph(mut self, name: impl Into<SharedString>, glyph: Icon) -> Self {
+        self.choices.push(Choice { glyph: Some(glyph), name: Some(name.into()), ..Choice::default() });
+        self
+    }
+
+    /// Узкие поля: когда в ряду тесно.
+    pub fn tight(mut self) -> Self {
+        self.tight = true;
         self
     }
 
     /// Черты после последнего варианта: сколько раз он позовёт; 0 — прочерк.
     pub fn bars(mut self, bars: usize) -> Self {
         if let Some(last) = self.choices.last_mut() {
-            last.2 = Some(bars);
+            last.bars = Some(bars);
+        }
+        self
+    }
+
+    /// Приглушённое после слов последнего варианта: во сколько это будет.
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        if let Some(last) = self.choices.last_mut() {
+            last.note = Some(note.into());
         }
         self
     }
@@ -112,18 +142,22 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let c = self.shared.theme(window);
-        let choices = self.choices.into_iter().enumerate().map(|(i, (words, glyph, bars))| {
+        let choices = self.choices.into_iter().enumerate().map(|(i, Choice { words, glyph, bars, note, name })| {
             let on = i == self.chosen;
             let ink = if on { c.ink } else { c.dim };
             let pick = self.pick.clone();
             div()
                 .id(i)
-                .aria_label(words.clone())
+                .aria_label(name.clone().unwrap_or_else(|| words.clone()))
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .h(px(size::BUTTON_SMALL))
-                .px(px(10.))
+                .px(px(match (self.tight, name.is_some()) {
+                    (_, true) => 5.,
+                    (true, false) => 6.,
+                    _ => 10.,
+                }))
                 .rounded(px(radius::BUTTON_SMALL))
                 .text_color(ink)
                 .font_weight(FontWeight::MEDIUM)
@@ -131,7 +165,8 @@ impl RenderOnce for Segmented {
                 .when(on, |d| d.bg(c.seg).shadow(c.shs()))
                 .when(!on, |d| d.hover(move |d| d.text_color(c.ink)))
                 .children(glyph.map(|g| icon(g, 14., ink)))
-                .child(words)
+                .when(!words.is_empty(), |d| d.child(words))
+                .children(note.map(|note| div().font_weight(FontWeight::NORMAL).text_color(c.dim).child(note)))
                 .children(bars.map(|bars| {
                     let bar = move || match bars {
                         0 => div().w(px(9.)).h(px(2.)).bg(c.faint),

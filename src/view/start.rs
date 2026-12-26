@@ -4,7 +4,7 @@ use std::mem;
 use std::path::Path;
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::View;
 use crate::board::Plan;
@@ -15,7 +15,7 @@ use crate::rate;
 use crate::screen::Shot;
 use crate::words;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Start {
     /// Снимок, каким он станет после запуска: строки очереди и путь в основную ветку.
     pub view: View,
@@ -37,7 +37,7 @@ pub struct Start {
     pub always: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Variant {
     pub parallel: u8,
     pub accept: bool,

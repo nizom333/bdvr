@@ -1,5 +1,5 @@
 //! Какой экран открыт посередине окна. Отдельно от вида очереди: тот помнится и между запусками.
-use super::State;
+use super::{State, first, there};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Room {
@@ -14,7 +14,7 @@ pub enum Room {
 
 impl Room {
     /// Что уже нарисовано: остальных нет ни в панели, ни в меню. Новый экран добавляет себя сюда.
-    pub(super) const DRAWN: &[Room] = &[Room::Queue, Room::Tasks];
+    pub(super) const DRAWN: &[Room] = &[Room::Queue, Room::Tasks, Room::Start];
 }
 
 impl State {
@@ -31,9 +31,25 @@ impl State {
         self.rooms = rooms;
     }
 
+    /// «Начать» без цели открывает ближайшее из «Дальше».
     pub fn go_to(&mut self, room: Room) {
-        if self.rooms.contains(&room) {
+        if room == Room::Start {
+            if let Some(target) = self.nearest() {
+                self.start_of(target);
+            }
+        } else if self.rooms.contains(&room) {
             self.visit(|state| state.room = room);
+            self.repick();
+        }
+    }
+
+    /// Выбранного на «Начать» в идущей очереди нет: там выбирается своё.
+    pub(super) fn repick(&mut self) {
+        let Some(view) = self.view.as_ref().filter(|_| self.room == Room::Queue) else { return };
+        if self.picked.as_ref().is_some_and(|id| !there(view, id))
+            && let Some(id) = first(view)
+        {
+            self.look(id);
         }
     }
 

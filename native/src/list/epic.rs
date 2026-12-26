@@ -132,11 +132,19 @@ fn item(c: &Theme, view: &View, step: &Step, first: bool, last: bool, compact: b
 }
 
 /// Нет шагов после задач — нет и колонки.
-pub(super) fn column(c: &Theme, view: &View, compact: bool, now: Timestamp) -> Option<impl IntoElement + use<>> {
+/// `fill` — плитки делят всю высоту строк рядом, а не стоят своим ростом.
+pub(crate) fn column(
+    c: &Theme,
+    view: &View,
+    compact: bool,
+    fill: bool,
+    now: Timestamp,
+) -> Option<impl IntoElement + use<>> {
     let steps = view.queue.first()?.steps.get(4..).filter(|s| !s.is_empty())?;
     let head = if view.road.epic { words::WHOLE } else { words::ALL };
-    let items =
-        steps.iter().enumerate().map(|(i, step)| item(c, view, step, i == 0, i + 1 == steps.len(), compact, now));
+    let items = steps.iter().enumerate().map(move |(i, step)| {
+        item(c, view, step, i == 0, i + 1 == steps.len(), compact, now).when(fill, |d| d.flex_1())
+    });
     Some(
         div()
             .flex()
@@ -156,6 +164,16 @@ pub(super) fn column(c: &Theme, view: &View, compact: bool, now: Timestamp) -> O
                     .when(compact, |d| d.invisible())
                     .child(head),
             )
-            .child(div().id("epic-steps").flex().flex_col().min_h_0().gap(px(3.)).overflow_y_scroll().children(items)),
+            .child(
+                div()
+                    .id("epic-steps")
+                    .flex()
+                    .flex_col()
+                    .when(fill, |d| d.flex_1())
+                    .min_h_0()
+                    .gap(px(3.))
+                    .overflow_y_scroll()
+                    .children(items),
+            ),
     )
 }

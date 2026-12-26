@@ -22,9 +22,18 @@ impl Rooms {
         Self {
             tasks: cx.new(|cx| Tasks::new(shared.clone(), cx)),
             create: cx.new(|_| Create),
-            start: cx.new(|_| Start),
+            start: cx.new(|cx| Start::new(shared.clone(), cx)),
             session: cx.new(|_| Session),
         }
+    }
+
+    /// Ширина середины окна.
+    pub(super) fn fit(&self, room: f32, cx: &mut Context<Root>) {
+        self.start.update(cx, |start, _| start.fit(room));
+    }
+
+    pub(super) fn start(&self) -> &Entity<Start> {
+        &self.start
     }
 
     /// `None` — это очередь: её середину выбирает кадр по виду.

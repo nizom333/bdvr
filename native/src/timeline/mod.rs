@@ -5,6 +5,7 @@ mod line;
 mod model;
 mod playback;
 mod pointer;
+mod still;
 mod words;
 
 use std::cell::Cell;
@@ -18,6 +19,8 @@ use gpui::{
 use jiff::Timestamp;
 
 use self::line::{AXIS, Line, NAMES};
+pub(crate) use self::still::still;
+pub(crate) use self::words::times;
 use crate::parts::{Part, Shared};
 use crate::scheme::{Point, extent};
 
@@ -259,6 +262,7 @@ impl Render for Timeline {
                     now: state.real_now().as_second(),
                     at: state.seeing().map(|t| t.as_second()),
                     forecast: state.real().is_some_and(|v| v.forecast.is_some()),
+                    quiet: false,
                 };
                 line.paint(extent(area), &c, shown, window, cx);
             },

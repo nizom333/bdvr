@@ -88,6 +88,7 @@ impl Render for Root {
         self.layout = Layout { side, middle: free + 28., inspector: room, over, bar: strip.is_some() };
         self.top.update(cx, |top, _| top.fit(free));
         self.list.update(cx, |list, _| list.fit(free));
+        self.rooms.fit(free, cx);
         let taken = if strip.is_some() { bar::HIGH } else { 0. };
         let below = self.timeline.update(cx, |part, _| part.fit(tall - taken));
         let below = if queue && !empty { below } else { 0. };

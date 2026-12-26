@@ -148,6 +148,8 @@ fn the_button_in_the_middle_starts_a_new_task() -> Result<()> {
 #[test]
 fn an_epic_is_put_from_the_middle_once_there_is_a_screen_for_it() -> Result<()> {
     let mut desk = open("Empty")?;
+    // Как было, пока экрана не было: кнопка погашена.
+    change(&mut desk, |s| s.furnish(&[Room::Queue]))?;
     desk.click(EPIC.0, EPIC.1)?;
     assert_eq!(at(&mut desk)?.0, Room::Queue);
     change(&mut desk, |s| s.furnish(ALL))?;

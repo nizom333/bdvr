@@ -32,31 +32,30 @@ impl List {
             )
             .into_any_element()
     }
+}
 
-    pub(super) fn heads(&self, c: &Theme) -> Div {
-        let w = Widths::of(self.room);
-        let cell = |wide: f32| div().flex().flex_none().items_center().gap(px(5.)).w(px(wide)).overflow_hidden();
-        let steps = words::STEPS.iter().enumerate().map(|(i, (step, name))| {
-            let ink = if i == 0 { c.blue } else { c.ink };
-            cell(if i == 3 { w.merge } else { w.step })
-                .when(w.narrow, |d| d.justify_center())
-                .child(icon(step_icon(*step), 12., ink))
-                .when(!w.narrow, |d| d.child(*name))
-        });
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(GAP))
-            .h(px(18.))
-            .mt(px(6.))
-            .mb(px(4.))
-            .mr(px(9.))
-            .text_size(px(size::SMALL))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(c.dim)
-            .whitespace_nowrap()
-            .child(div().flex_1().min_w_0().pl(px(12.)).child(words::TASK))
-            .children((!w.tight).then(|| cell(w.mode).when(!w.narrow, |d| d.pl(px(12.)).child(words::MODE))))
-            .children(steps)
-    }
+pub(crate) fn heads(c: &Theme, w: Widths) -> Div {
+    let cell = |wide: f32| div().flex().flex_none().items_center().gap(px(5.)).w(px(wide)).overflow_hidden();
+    let steps = words::STEPS.iter().enumerate().map(|(i, (step, name))| {
+        let ink = if i == 0 { c.blue } else { c.ink };
+        cell(if i == 3 { w.merge } else { w.step })
+            .when(w.narrow, |d| d.justify_center())
+            .child(icon(step_icon(*step), 12., ink))
+            .when(!w.narrow, |d| d.child(*name))
+    });
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(GAP))
+        .h(px(18.))
+        .mt(px(6.))
+        .mb(px(4.))
+        .mr(px(9.))
+        .text_size(px(size::SMALL))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c.dim)
+        .whitespace_nowrap()
+        .child(div().flex_1().min_w_0().pl(px(12.)).child(words::TASK))
+        .children((!w.tight).then(|| cell(w.mode).when(!w.narrow, |d| d.pl(px(12.)).child(words::MODE))))
+        .children(steps)
 }

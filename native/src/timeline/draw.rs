@@ -16,6 +16,8 @@ pub struct Shown {
     pub now: i64,
     pub at: Option<i64>,
     pub forecast: bool,
+    /// Черта без слова: она не «сейчас».
+    pub quiet: bool,
 }
 
 fn frame(window: &mut Window, (x, y): Point, (w, h): Point, back: Hsla, edge: Hsla) {
@@ -181,6 +183,9 @@ impl Line {
         let bottom = low + if self.compact { 0. } else { AXIS };
         let dash = shown.at.map(|_| [4., 3.]);
         line(window, &[(x, origin.1 - 4.), (x, bottom)], 2., c.ink, dash);
+        if shown.quiet {
+            return;
+        }
         let words = match shown.at {
             Some(at) => words::seen(&say::clock(at), at > shown.now),
             None => words::NOW.into(),

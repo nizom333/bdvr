@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use bdvr::view::View;
 use bdvr_native::app::{Live, Options, Root};
 use bdvr_native::feed;
-use bdvr_native::state::{Place, Switch};
+use bdvr_native::state::{Foretell, Place, Switch, Watched};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, QuitMode, Task, TaskExt, TitlebarOptions, WeakEntity, WindowBounds, WindowOptions, point, px, size,
@@ -39,7 +39,7 @@ fn main() -> anyhow::Result<()> {
 fn follow(sources: &feed::Sources, home: PathBuf, project: PathBuf) -> anyhow::Result<(Live, mpsc::Receiver<View>)> {
     let (send, views) = mpsc::channel::<View>();
     let alive = Arc::new(());
-    let (wake, _) = feed::follow(
+    let (wake, shot) = feed::follow(
         sources,
         &home,
         &project,
@@ -49,7 +49,9 @@ fn follow(sources: &feed::Sources, home: PathBuf, project: PathBuf) -> anyhow::R
             let _ = send.send(view);
         },
     )?;
-    Ok((Live { wake, alive, place: Place { home, project } }, views))
+    let place = Place { home, project };
+    let source: Arc<dyn Foretell> = Arc::new(Watched { shot, place: place.clone() });
+    Ok((Live { wake, alive, place, source: Some(source) }, views))
 }
 
 /// Отдаёт окну снимки, пока задача жива.

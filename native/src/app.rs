@@ -1,28 +1,27 @@
 //! Окно целиком: только раскладывает части по местам и отдаёт им клавиши.
 
 mod frame;
+mod live;
 mod rooms;
 
+pub use live::{Live, Options};
+
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
 
 use bdvr::view::{Card, Row, View};
 use gpui::prelude::*;
 use gpui::{Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Subscription, Window};
-use jiff::Timestamp;
 
 use crate::empty::Empty;
-use crate::feed;
 use crate::inspector::{self, Inspector};
 use crate::kanban::Kanban;
 use crate::list::{List, NewTask};
 use crate::parts::{Part, Shared};
 use crate::scheme::Scheme;
 use crate::side::{Resized, Side};
-use crate::state::{Pane, Place, Room, State};
+use crate::state::{Pane, Room, State};
 use crate::timeline::Timeline;
 use crate::top::Top;
 
@@ -62,34 +61,17 @@ pub struct Layout {
     pub bar: bool,
 }
 
-/// Откуда окно берёт живые данные.
-pub struct Live {
-    pub wake: Sender<feed::Wake>,
-    pub alive: Arc<()>,
-    pub place: Place,
-}
-
-/// Чем окно отличается от обычного.
-#[derive(Default)]
-pub struct Options {
-    /// Сколько кадров измерить и выйти.
-    pub bench: Option<u32>,
-    /// Во сколько раз размножить задачи очереди.
-    pub copies: usize,
-    pub clock: Option<Timestamp>,
-    pub dark: Option<bool>,
-    /// Где помнить ширину панели.
-    pub memory: Option<PathBuf>,
-}
-
 impl Root {
     pub fn new(live: Option<Live>, options: Options, cx: &mut Context<Self>) -> Self {
-        let (wake, alive, place) = match live {
-            Some(live) => (Some(live.wake), Some(live.alive), Some(live.place)),
-            None => (None, None, None),
+        let (wake, alive, place, source) = match live {
+            Some(live) => (Some(live.wake), Some(live.alive), Some(live.place), live.source),
+            None => (None, None, None, None),
         };
         let shared = Shared::new(State::new(wake, place, options.clock), options.dark, cx);
         cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
+        if let Some(source) = source {
+            shared.state.update(cx, |state, _| state.foresee_by(source));
+        }
         let part = shared.clone();
         let side = cx.new(|cx| Side::new(part.clone(), options.memory.clone(), cx));
         cx.subscribe(&side, |_, _, _: &Resized, cx| cx.notify()).detach();
@@ -130,6 +112,9 @@ impl Root {
         self._alive = Some(live.alive);
         self.shared.state.update(cx, |state, cx| {
             state.moved(live.wake, live.place);
+            if let Some(source) = live.source {
+                state.foresee_by(source);
+            }
             cx.notify();
         });
     }
@@ -175,6 +160,11 @@ impl Root {
     /// Карточка, прочитанная раньше, чем её попросили.
     pub fn know(&mut self, card: Card, cx: &mut Context<Self>) {
         self.shared.state.update(cx, |state, _| state.know(card));
+    }
+
+    /// Экран «Начать» — для тестов.
+    pub fn start(&self) -> &Entity<crate::start::Start> {
+        self.rooms.start()
     }
 
     pub fn show(&mut self, mut view: View, cx: &mut Context<Self>) {

@@ -1,8 +1,9 @@
 //! Выбранные задачи: колонка справа, а в тесном окне — полоса снизу. Режим и действия — сразу всем.
+use crate::parts::reach;
 use bdvr::view::{Mode, Row};
 use bdvr_desk::act::{Act, Way};
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, KeyDownEvent, SharedString, Stateful, div, px};
+use gpui::{Context, Div, FontWeight, KeyDownEvent, Role, Stateful, div, px};
 
 use super::row::mode_icon;
 use super::{Doing, Tasks, words};
@@ -138,9 +139,8 @@ impl Tasks {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let glyph = if self.busy == Some(Doing::Mode(n)) { Icon::Update } else { glyph };
-        div()
-            .id(("mode", n))
-            .aria_label(SharedString::from(name))
+        reach(div().id(("mode", n)), Role::RadioButton, name, c.blue.opacity(0.7))
+            .aria_selected(on)
             .flex()
             .items_center()
             .gap(px(9.))

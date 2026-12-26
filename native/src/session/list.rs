@@ -1,15 +1,16 @@
 //! Слева от терминала: задачи очереди и то, по чему выбранную считают готовой.
+use crate::parts::reach;
 use bdvr::list::Mark;
 use bdvr::view::{Card, Row};
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, div, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Role, SharedString, div, px};
 
 use super::{Asked, Session, words};
 use crate::list::said;
 use crate::parts::{Button, Icon, icon};
 use crate::theme::{Theme, radius, size};
 
-const WIDE: f32 = 272.;
+pub(super) const WIDE: f32 = 272.;
 
 /// Плитка задачи: подложка и значок на ней; без подложки — только рамка.
 pub(super) fn tile(c: &Theme, row: &Row) -> Div {
@@ -67,9 +68,8 @@ impl Session {
                     .text_color(if chosen { c.btnt.opacity(0.7) } else { c.dim })
                     .child(under),
             );
-        div()
-            .id(("task", at))
-            .aria_label(name)
+        reach(div().id(("task", at)), Role::Button, name, c.blue.opacity(0.7))
+            .aria_selected(chosen)
             .flex()
             .flex_none()
             .items_center()

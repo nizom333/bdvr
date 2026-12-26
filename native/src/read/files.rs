@@ -1,7 +1,8 @@
 //! Слева в листе: что прочитать самому, с причиной, и что проверила программа.
+use crate::parts::reach;
 use bdvr_desk::diff::File;
 use gpui::prelude::*;
-use gpui::{Context, Div, ElementId, FontWeight, Stateful, div, px};
+use gpui::{Context, Div, ElementId, FontWeight, Role, Stateful, div, px};
 
 use super::{Sheet, words};
 use crate::parts::{Icon, icon};
@@ -72,9 +73,9 @@ impl Sheet {
             ),
             None => div().flex().gap(px(8.)).child(div().flex_1().min_w_0().child(title)).child(sum),
         };
-        div()
-            .id(ElementId::from(("file", i)))
-            .aria_label(file.path.clone())
+        let row = div().id(ElementId::from(("file", i)));
+        reach(row, Role::Button, file.path.clone(), c.blue.opacity(0.7))
+            .aria_selected(picked)
             .flex_none()
             .px(px(9.))
             .py(px(6.))

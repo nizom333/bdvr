@@ -10,6 +10,9 @@ use crate::popped::Kind;
 use crate::state::Room;
 use crate::theme::{Theme, radius, size};
 
+/// Ширина панели, начиная с которой у кнопок шапки есть слова.
+const BARE: f32 = 760.;
+
 impl Session {
     pub(super) fn head(&self, card: &Card, c: Theme, cx: &mut Context<Self>) -> Div {
         let state = self.shared.state.read(cx);
@@ -38,13 +41,20 @@ impl Session {
                     .text_color(c.dim)
                     .child(about),
             );
+        // Уже этого три кнопки со словами не встают рядом с названием: остаются значки с подсказкой.
+        let bare = !self.windowed && self.width() < BARE;
+        let button = |id: &'static str, said: &'static str| {
+            let words = if bare { "" } else { said };
+            let button = Button::new(id, &self.shared, words);
+            if bare { button.name(said) } else { button }
+        };
         let copy = card.session.clone().map(|session| {
             let said = if self.copied { words::COPIED } else { words::COPY };
-            Button::new("copy-command", &self.shared, said)
+            button("copy-command", said)
                 .icon(Icon::Copy)
                 .on_click(cx.listener(move |this, _, _, cx| this.copy(session.clone(), cx)))
         });
-        let full = Button::new("full", &self.shared, if self.full { words::LIST } else { words::FULL })
+        let full = button("full", if self.full { words::LIST } else { words::FULL })
             .icon(if self.full { Icon::Side } else { Icon::Full })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_full(cx)));
         let to = self.shared.state.clone();
@@ -75,16 +85,14 @@ impl Session {
         }
         let id = card.id.clone();
         let popout = card.session.is_some().then(|| {
-            Button::new("popout", &self.shared, crate::words::POPOUT).icon(Icon::Win).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.shared.state.update(cx, |state, cx| {
-                        state.popout(&id, Kind::Session, cx);
-                        // Терминал уехал в своё окно: здесь его место занимает очередь.
-                        state.go_to(Room::Queue);
-                        cx.notify();
-                    });
-                },
-            ))
+            button("popout", crate::words::POPOUT).icon(Icon::Win).on_click(cx.listener(move |this, _, _, cx| {
+                this.shared.state.update(cx, |state, cx| {
+                    state.popout(&id, Kind::Session, cx);
+                    // Терминал уехал в своё окно: здесь его место занимает очередь.
+                    state.go_to(Room::Queue);
+                    cx.notify();
+                });
+            }))
         });
         div()
             .flex()

@@ -83,8 +83,7 @@ impl Input {
             }
             "z" if command => self.back_or_again(shift, window, cx),
             "space" if m.control && m.platform => window.show_character_palette(),
-            // `Tab` в тексте не нужен, а остальное — набор букв или клавиши окна.
-            "tab" => {}
+            // Остальное — набор букв или клавиши окна, `Tab` тоже: он уводит к соседнему полю.
             _ => return,
         }
         cx.stop_propagation();

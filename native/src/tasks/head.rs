@@ -118,7 +118,10 @@ impl Tasks {
     }
 
     pub(super) fn names(&self, c: Theme, window: &Window) -> Div {
-        let names = [words::NUMBER, words::TASK, words::SAID, words::PATH, words::MODE, words::LEVEL];
+        // В узком окне от режима и сложности остаются значки: слову в их столбце не поместиться.
+        let narrow = super::row::narrow(window);
+        let [mode, level] = [words::MODE, words::LEVEL].map(|n| if narrow { "" } else { n });
+        let names = [words::NUMBER, words::TASK, words::SAID, words::PATH, mode, level];
         let [number, task, said, path, mode, level] = names.map(|n| div().child(n).into_any_element());
         cells(window, [div().into_any_element(), number, task, said, path, mode, level])
             .flex_none()

@@ -1,6 +1,7 @@
 //! Задачи будущей очереди — теми же строками, что и «Список» идущей.
+use crate::parts::reach;
 use gpui::prelude::*;
-use gpui::{Context, Div, SharedString, Window, div, px};
+use gpui::{Context, Div, Role, SharedString, Window, div, px};
 
 use super::Start;
 use crate::list::{GAP, HIGH, Line, Widths, column, heads};
@@ -32,9 +33,9 @@ impl Start {
                     warn: unclear.contains(&row.id),
                 };
                 let (id, state) = (row.id.clone(), self.shared.state.clone());
-                div()
-                    .id(SharedString::from(format!("start-{}", row.id)))
-                    .aria_label(SharedString::from(format!("{} {}, {}", row.number, row.title, row.words)))
+                let said = format!("{} {}, {}", row.number, row.title, row.words);
+                let pressed = div().id(SharedString::from(format!("start-{}", row.id)));
+                reach(pressed, Role::Button, said, c.blue.opacity(0.7))
                     .h(px(HIGH + GAP))
                     .on_click(move |_, _, cx| {
                         state.update(cx, |state, cx| {

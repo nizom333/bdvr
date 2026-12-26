@@ -1,5 +1,6 @@
 //! Окно целиком: только раскладывает части по местам и отдаёт им клавиши.
 
+mod entry;
 mod frame;
 mod live;
 mod rooms;
@@ -41,6 +42,7 @@ pub struct Root {
     layout: Layout,
     /// Где середина нарисована на деле.
     middle: Rc<Cell<Bounds<Pixels>>>,
+    entry: entry::Entry,
     /// Следит, не ушло ли окно из активных.
     watch: Option<Subscription>,
     /// Пока оно живо, поток чтения не кончается.
@@ -103,6 +105,7 @@ impl Root {
             copies: options.copies,
             layout: Layout::default(),
             middle: Rc::default(),
+            entry: Default::default(),
             watch: None,
             _alive: alive,
         }
@@ -226,7 +229,16 @@ impl Root {
             return;
         }
         // Клавиши поля ввода и панели — не клавиши окна.
-        if !self.focus.is_focused(window) {
+        // Tab ходит по всему, что нажимают и куда пишут; с кнопки клавиши окна идут как обычно.
+        if key.key == "tab" && !key.modifiers.platform {
+            match key.modifiers.shift {
+                true => window.focus_prev(cx),
+                false => window.focus_next(cx),
+            }
+            return cx.stop_propagation();
+        }
+        let pressable = window.context_stack().iter().any(|context| context.contains(crate::parts::PRESSABLE));
+        if !self.focus.is_focused(window) && !pressable {
             return;
         }
         if time {

@@ -260,6 +260,10 @@ impl Terminal {
         if self.full && stroke.key == "escape" {
             return;
         }
+        // Tab и Shift+Tab — агенту, поэтому из терминала уводит Ctrl+Tab: его берёт окно.
+        if stroke.key == "tab" && stroke.modifiers.control {
+            return;
+        }
         if let Some(input) = keys::input(stroke) {
             self.selected = None;
             self.input(input, cx);
@@ -278,6 +282,7 @@ impl Render for Terminal {
         );
         div()
             .id("terminal")
+            .role(gpui::Role::Terminal)
             .aria_label(words::SCREEN)
             .track_focus(&self.focus)
             .size_full()

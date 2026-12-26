@@ -64,7 +64,7 @@ impl Input {
     pub fn new(shared: &Shared, name: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
             shared: shared.clone(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
             placeholder: SharedString::default(),
             name: name.into(),
@@ -224,7 +224,12 @@ impl Render for Input {
         };
         div()
             .id(("input", cx.entity_id()))
+            .role(gpui::Role::TextInput)
             .aria_label(self.name.clone())
+            .debug_selector({
+                let name = self.name.clone();
+                move || name.to_string()
+            })
             .track_focus(&self.focus)
             .w_full()
             .min_w_0()

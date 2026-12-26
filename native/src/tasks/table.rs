@@ -1,8 +1,9 @@
 //! Прокручиваемая часть: рисуются только строки, что видны, — задач бывают тысячи.
+use crate::parts::{named, reach};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, Svg, Transformation, Window, div,
-    percentage, point, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, Role, Svg, Transformation, Window,
+    div, percentage, point, px,
 };
 
 use super::arrange::Line;
@@ -61,7 +62,8 @@ impl Tasks {
                         let fold = cx.listener(move |tasks, _: &ClickEvent, _, cx| tasks.fold(&key, cx));
                         let glyph = mark.map_or(Icon::Group, |mark| sign(mark, c).0);
                         let head = head(glyph, name, *count, *open, c);
-                        shown.push(head.id(("head", n)).on_click(fold).into_any_element());
+                        let head = reach(head.id(("head", n)), Role::Button, name.clone(), c.blue.opacity(0.7));
+                        shown.push(head.on_click(fold).into_any_element());
                     }
                     Line::Row(task) => {
                         let on = is(Some(line));
@@ -77,10 +79,9 @@ impl Tasks {
                             menu::open(tasks, &menued, e.position, window, cx);
                         });
                         drawn.push(task.number.clone());
+                        let said = format!("{} {}", task.number, task.title);
                         shown.push(
-                            row(task, on, up, down, c, window)
-                                .id(("task", n))
-                                .aria_label(gpui::SharedString::from(format!("{} {}", task.number, task.title)))
+                            named(row(task, on, up, down, c, window).id(("task", n)), Role::Row, said)
                                 .on_click(click)
                                 .on_mouse_down(MouseButton::Right, open)
                                 .into_any_element(),

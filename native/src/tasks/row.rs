@@ -15,9 +15,13 @@ pub(super) const ROW: f32 = 28.;
 /// Уже этого пути и слову режима не по месту: значок режима остаётся. Как в старом окне.
 const NARROW: f32 = 1100.;
 
+pub(super) fn narrow(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) <= NARROW
+}
+
 /// Столбцы: значок, номер, задача, что сейчас, путь, режим, сложность. Одни у строки и названий над ней.
 pub(super) fn cells(window: &Window, cells: [AnyElement; 7]) -> Div {
-    let narrow = f32::from(window.viewport_size().width) <= NARROW;
+    let narrow = self::narrow(window);
     let [sign, number, title, said, path, shown, signs] = cells;
     let fixed = |width: f32, child: AnyElement| div().flex_none().w(px(width)).overflow_hidden().child(child);
     let wide = |grow: f32, child: AnyElement| {

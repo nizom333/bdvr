@@ -1,11 +1,12 @@
 //! Отрисовка досок: колонки, узкие полосы, «+ Задача» и то, что видно во время переноса.
+use crate::parts::{named, reach};
 use std::rc::Rc;
 
 use bdvr::view::{Row, View};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window,
-    canvas, div, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString,
+    Window, canvas, div, px,
 };
 
 use super::board::Column;
@@ -104,9 +105,13 @@ impl Tasks {
             let key = column.key.clone();
             cx.listener(move |tasks: &mut Self, _: &ClickEvent, _, cx| tasks.unfold(&key, cx))
         });
-        let head = div()
-            .id(("board-head", n))
-            .aria_label(SharedString::from(format!("{}, {}", column.name, column.rows.len())))
+        let said = format!("{}, {}", column.name, column.rows.len());
+        let head = div().id(("board-head", n));
+        let head = match fold {
+            Some(_) => reach(head, Role::Button, said, c.blue.opacity(0.7)),
+            None => named(head, Role::Heading, said),
+        };
+        let head = head
             .flex()
             .flex_none()
             .items_center()
@@ -189,7 +194,8 @@ impl Tasks {
             (tasks.drag, tasks.at) = (None, of.clone());
             menu::open(tasks, &menued, e.position, window, cx);
         });
-        let card = card(row, &slot, marked, c)
+        let said = format!("{} {}", row.number, row.title);
+        let card = named(card(row, &slot, marked, c), Role::ListItem, said)
             .on_click(click)
             .on_mouse_down(MouseButton::Left, press)
             .on_mouse_down(MouseButton::Right, right);
@@ -222,9 +228,7 @@ impl Tasks {
             let refused = self.unwritten.clone().map(|why| div().px(px(4.)).text_color(c.youtx).child(why));
             return slot.child(input.on_key_down(escape).child(self.write.clone())).children(refused);
         }
-        let button = div()
-            .id("board-add")
-            .aria_label(words::WRITE_NAME)
+        let button = reach(div().id("board-add"), Role::Button, words::WRITE_NAME, c.blue.opacity(0.7))
             .flex()
             .items_center()
             .gap(px(6.))

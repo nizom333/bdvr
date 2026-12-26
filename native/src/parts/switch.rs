@@ -2,9 +2,10 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ElementId, FontWeight, SharedString, Window, accesskit, div, px};
+use gpui::{App, ElementId, FontWeight, Role, SharedString, Toggled, Window, div, px};
 
 use super::motion::{E, SWITCH, Tween};
+use super::reach;
 use super::{Icon, Shared, icon};
 use crate::theme::{radius, size};
 
@@ -59,10 +60,8 @@ impl RenderOnce for Switch {
             .rounded_full()
             .bg(if on { c.btnt } else { gpui::white() })
             .shadow(c.shs());
-        div()
-            .id(self.id)
-            .role(accesskit::Role::Switch)
-            .aria_label(self.name)
+        reach(div().id(self.id), Role::Switch, self.name, c.blue.opacity(0.7))
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .relative()
             .flex_none()
             .w(px(width))
@@ -146,9 +145,9 @@ impl RenderOnce for Segmented {
             let on = i == self.chosen;
             let ink = if on { c.ink } else { c.dim };
             let pick = self.pick.clone();
-            div()
-                .id(i)
-                .aria_label(name.clone().unwrap_or_else(|| words.clone()))
+            let said = name.clone().unwrap_or_else(|| words.clone());
+            reach(div().id(i), Role::RadioButton, said, c.blue.opacity(0.7))
+                .aria_selected(on)
                 .flex()
                 .items_center()
                 .gap(px(6.))

@@ -101,6 +101,8 @@ impl Render for Start {
             div().text_color(c.dim).child(if gone { words::NOTHING } else { words::READING })
         });
         let body = div().flex().flex_col().gap(px(9.)).pt(px(16.)).pb(px(8.)).children(missing);
+        // В узкой середине полоса прокрутки ложилась бы на содержимое; в широкой раскладка — по образцу.
+        let body = body.when(self.room < 760., |body| body.pr(px(12.)));
         let body = if ready {
             let alert = |said: String| div().text_color(c.youtx).child(said);
             body.child(self.when(&c, cx))

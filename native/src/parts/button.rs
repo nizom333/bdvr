@@ -1,9 +1,9 @@
 //! Кнопка: обычная, главная, занятая и недоступная. Нажатая сразу чуть меньше.
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, ElementId, FontWeight, MouseButton, SharedString, Window, div, px};
+use gpui::{App, ClickEvent, ElementId, FontWeight, MouseButton, Role, SharedString, Window, div, px};
 
 use super::motion::{self, O, PRESS, Tween};
-use super::{Icon, Shared, icon, tip};
+use super::{Icon, Shared, icon, reach, tip};
 use crate::theme::{radius, size};
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -190,7 +190,7 @@ impl RenderOnce for Button {
         let button = div()
             .id(self.id)
             .group("button")
-            .aria_label(name)
+            .rounded(px(corner))
             .relative()
             .flex()
             .flex_none()
@@ -229,6 +229,11 @@ impl RenderOnce for Button {
                     .on_mouse_up_out(MouseButton::Left, move |_, window, cx| release(&up, 0., window, cx))
             })
             .when_some(self.click.filter(|_| live), |d, click| d.on_click(click));
+        // Занятая и недоступная не останавливает Tab, но названа.
+        let button = match live {
+            true => reach(button, Role::Button, name, c.blue.opacity(0.7)),
+            false => super::named(button, Role::Button, name),
+        };
         match self.name {
             Some(name) => tip::hint(button, &self.shared.tip, vec![name]),
             None => button,

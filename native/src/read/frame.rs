@@ -1,7 +1,8 @@
 //! Верх и низ листа: название с «Открыть в редакторе» и «Осталось прочитать» с «Влить».
+use crate::parts::reach;
 use bdvr_desk::diff::{Kind, Mark, Review};
 use gpui::prelude::*;
-use gpui::{Context, FontWeight, div, px};
+use gpui::{Context, FontWeight, Role, div, px};
 
 use super::{Sheet, words};
 use crate::inspector::Subject;
@@ -11,9 +12,8 @@ use crate::theme::Theme;
 impl Sheet {
     pub(super) fn header(&self, c: Theme, title: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dot = |color| div().size(px(12.)).rounded_full().bg(color);
-        let close = dot(gpui::rgb(0xff5f57).into())
-            .id("close")
-            .aria_label(words::CLOSE)
+        let close = dot(gpui::rgb(0xff5f57).into()).id("close");
+        let close = reach(close, Role::Button, words::CLOSE, c.blue.opacity(0.7))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         let file = self

@@ -107,6 +107,12 @@ impl Session {
         self.room = room;
     }
 
+    /// Ширина панели терминала: середина окна без списка слева и полей.
+    fn width(&self) -> f32 {
+        let beside = if self.full { 0. } else { list::WIDE + 26. };
+        self.room + 28. - beside
+    }
+
     pub fn toggle_full(&mut self, cx: &mut Context<Self>) {
         self.full = !self.full;
         if let Some(terminal) = self.terminal() {

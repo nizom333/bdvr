@@ -3,7 +3,8 @@
 mod common;
 
 use anyhow::Result;
-use bdvr_native::state::Pane;
+use bdvr_native::state::{Pane, Room};
+use common::reader::Reader;
 use common::{Desk, Screen};
 
 fn open(extent: (u32, u32)) -> Result<Desk> {
@@ -101,5 +102,89 @@ fn the_merge_of_an_epic_has_its_strip_and_the_arrows_go_on_from_it() -> Result<(
     desk.key("down")?;
 
     assert_eq!(desk.picked()?.as_deref(), Some("shop-pay.1"));
+    Ok(())
+}
+
+/// Что в листе изменений своё.
+const SHEET: [&str; 5] = ["Закрыть", "Открыть в ", "app/", "Прочитал", "Влить"];
+const HEADS: [&str; 5] = ["Нужны вы", "В работе", "Делаете вы", "Можно начать", "Ждут других"];
+
+#[test]
+fn the_new_screens_keep_every_control_inside_the_window_and_apart() -> Result<()> {
+    let mut wrong = Vec::new();
+    for name in ["Tasks", "TasksKanban", "NewTask", "NewHot", "Start", "Read", "SessionAsk", "SessionFull"] {
+        for extent @ (width, height) in [(720, 520), (1000, 700), (1440, 900), (2560, 1440)] {
+            let mut reader = Reader::open(name, extent)?;
+            let controls: Vec<_> = reader
+                .nodes()?
+                .into_iter()
+                .filter(|n| matches!(n.role.as_str(), "Button" | "RadioButton" | "TextInput" | "Switch"))
+                .filter_map(|n| {
+                    let b = n.bounds?;
+                    let [x, y, w, h] = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
+                    Some((n.name, [x, y, x + w, y + h]))
+                })
+                // Лист лежит поверх окна: под ним всё накрыто нарочно, сверяется только он.
+                .filter(|(said, _)| name != "Read" || SHEET.iter().any(|own| said.starts_with(own)))
+                .collect();
+            assert!(!controls.is_empty(), "{name}: на экране ничего не названо");
+            for (at, (said, one)) in controls.iter().enumerate() {
+                // Доски прокручиваются вбок, а всё остальное обязано помещаться по ширине.
+                if name != "TasksKanban" && (one[0] < 0. || one[2] > width as f32 + 0.5 || one[2] - one[0] < 12.) {
+                    wrong.push(format!("{name} {width}×{height}: «{said}» не помещается: {one:?}"));
+                }
+                for (other, two) in &controls[at + 1..] {
+                    let wide = one[2].min(two[2]) - one[0].max(two[0]);
+                    let tall = one[3].min(two[3]) - one[1].max(two[1]);
+                    // Панель выбранных лежит поверх прокрученной таблицы: заголовок группы из-под неё выезжает.
+                    let under = HEADS.contains(&said.as_str()) && name == "Tasks";
+                    if wide > 1. && tall > 1. && said != other && !under {
+                        wrong.push(format!("{name} {width}×{height}: «{said}» налезает на «{other}»"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn another_screen_fades_in_for_the_mouse_and_at_once_for_a_key() -> Result<()> {
+    let mut desk = open((1440, 900))?;
+    let state = desk.shared()?.state;
+    let go = |desk: &mut Desk, room| {
+        desk.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.go_to(room);
+                cx.notify();
+            })
+        });
+        desk.settle()
+    };
+    let covered = |desk: &mut Desk| -> Result<f32> {
+        let window = desk.window();
+        desk.update(|cx| window.update(cx, |root, _, cx| root.covered(cx)))
+    };
+
+    go(&mut desk, Room::Tasks)?;
+    assert_eq!(covered(&mut desk)?, 0., "окно не активно — движения нет");
+
+    desk.activate()?;
+    go(&mut desk, Room::Queue)?;
+    assert!(covered(&mut desk)? > 0.9, "новый экран проявляется");
+    desk.wait(100)?;
+    let half = covered(&mut desk)?;
+    assert!(half > 0. && half < 0.9, "{half}");
+    // Переход в пределах 250–350 мс: в 250 ещё идёт, после 350 кончен.
+    desk.wait(150)?;
+    assert!(covered(&mut desk)? > 0.);
+    desk.wait(100)?;
+    assert_eq!(covered(&mut desk)?, 0.);
+
+    // ⌘N — на «Новую задачу» с клавиатуры.
+    desk.key("cmd-n")?;
+    assert_eq!(desk.update(|cx| state.read(cx).room()), Room::Create);
+    assert_eq!(covered(&mut desk)?, 0., "клавишей — сразу");
     Ok(())
 }

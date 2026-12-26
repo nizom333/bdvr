@@ -71,6 +71,9 @@ impl Render for Root {
             cx.notify();
         }
         self.turn(window, cx);
+        let still = self.shared.motion.still(window, cx);
+        let at = self.shared.state.read(cx).room();
+        let veil = self.entry.cover(at, still, &c, window, cx);
         let state = self.shared.state.read(cx);
         let (at, empty, subject, over) = (state.room(), state.empty(), state.inspectable(), state.inspector_over());
         let queue = at == Room::Queue;
@@ -150,7 +153,7 @@ impl Render for Root {
                     .h_full()
                     // Другой экран рисует свой верх сам.
                     .when(queue, |d| d.child(self.top.clone()))
-                    .child(self.framed(middle).when(bare, |d| d.mx_0()).opacity(alpha))
+                    .child(self.framed(middle).when(bare, |d| d.mx_0()).opacity(alpha).children(veil))
                     .when(below > 0., |d| d.child(line))
                     .children(strip),
             )

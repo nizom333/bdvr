@@ -213,6 +213,37 @@ impl Screen {
     }
 }
 
+/// Окно с данными макета: общее для снимков и для чтения с экрана.
+fn root(screen: Screen, dark: bool, live: Option<Live>, memory: Option<PathBuf>, cx: &mut gpui::Context<Root>) -> Root {
+    // Часы макета — 14:21, у «Остановилась» 14:30.
+    let clock = if screen.name == "Stopped" { "2026-12-24T14:30:00+05" } else { "2026-12-24T14:21:00+05" };
+    let clock: Timestamp = clock.parse().expect("часы макета");
+    // Вид в снимке очереди не пишется: образцы доски и списка названы по виду.
+    let pane = match screen.name.as_str() {
+        "Kanban" => Pane::Kanban,
+        "Line" => Pane::List,
+        _ => Pane::Scheme,
+    };
+    let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
+    let own = live.as_ref().is_some_and(|live| live.source.is_some());
+    // У проекта с git изменения настоящие.
+    let drawn = live.is_none();
+    let mut root = Root::new(live, options, cx);
+    if !own && (screen.ahead.is_some() || screen.create.is_some() || !screen.fixes.is_empty()) {
+        let ready = Ready(screen.ahead.unwrap_or_default(), screen.fixes, screen.create.unwrap_or_default());
+        root.shared().state.clone().update(cx, |state, _| state.foresee_by(Arc::new(ready)));
+    }
+    if let Some(review) = screen.review.filter(|_| drawn) {
+        let changes = Changes { review, lines: screen.lines.unwrap_or_default() };
+        root.shared().state.clone().update(cx, |state, _| state.read_by(Arc::new(changes)));
+    }
+    screen.cards.into_values().for_each(|card| root.know(card, cx));
+    root.show(screen.view, cx);
+    root.shared().state.clone().update(cx, |state, _| state.open(pane));
+    root
+}
+
+pub mod reader;
 pub mod tty;
 
 /// Открытое окно, которого на экране нет.
@@ -248,36 +279,8 @@ impl Desk {
             Arc::new(()),
             gpui_platform::current_headless_renderer,
         );
-        // Часы макета — 14:21, у «Остановилась» 14:30.
-        let clock = if screen.name == "Stopped" { "2026-12-24T14:30:00+05" } else { "2026-12-24T14:21:00+05" };
-        let clock: Timestamp = clock.parse()?;
-        // Вид в снимке очереди не пишется: образцы доски и списка названы по виду.
-        let pane = match screen.name.as_str() {
-            "Kanban" => Pane::Kanban,
-            "Line" => Pane::List,
-            _ => Pane::Scheme,
-        };
         let window = cx.open_window(size(px(extent.0 as f32), px(extent.1 as f32)), |window, cx| {
-            let root = cx.new(|cx| {
-                let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
-                let own = live.as_ref().is_some_and(|live| live.source.is_some());
-                // У проекта с git изменения настоящие.
-                let drawn = live.is_none();
-                let mut root = Root::new(live, options, cx);
-                if !own && (screen.ahead.is_some() || screen.create.is_some() || !screen.fixes.is_empty()) {
-                    let ready =
-                        Ready(screen.ahead.unwrap_or_default(), screen.fixes, screen.create.unwrap_or_default());
-                    root.shared().state.clone().update(cx, |state, _| state.foresee_by(Arc::new(ready)));
-                }
-                if let Some(review) = screen.review.filter(|_| drawn) {
-                    let changes = Changes { review, lines: screen.lines.unwrap_or_default() };
-                    root.shared().state.clone().update(cx, |state, _| state.read_by(Arc::new(changes)));
-                }
-                screen.cards.into_values().for_each(|card| root.know(card, cx));
-                root.show(screen.view, cx);
-                root.shared().state.clone().update(cx, |state, _| state.open(pane));
-                root
-            });
+            let root = cx.new(|cx| root(screen, dark, live, memory, cx));
             let focus = root.read(cx).focus().clone();
             window.focus(&focus, cx);
             root

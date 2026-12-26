@@ -1,0 +1,155 @@
+//! Окно глазами программы чтения с экрана: что на нём названо, где это стоит и куда доводит Tab.
+//! Свой контекст, не `Desk`: у окна без экрана со снимками чтение с экрана не включить.
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use bdvr_native::app::Root;
+use bdvr_native::state::Room;
+use gpui::{
+    Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, PlatformInput, TestAppContext, TestDispatcher,
+    VisualTestContext, WindowHandle, px, size,
+};
+
+use super::{Screen, root};
+
+pub struct Reader {
+    cx: VisualTestContext,
+    window: WindowHandle<Root>,
+}
+
+/// Узел дерева доступности: кто это, как назван и где нарисован.
+#[derive(Debug)]
+pub struct Node {
+    pub role: String,
+    pub name: String,
+    /// Отмечен как выбранный; `None` — выбирать здесь нечего.
+    pub selected: Option<bool>,
+    pub bounds: Option<Bounds<Pixels>>,
+}
+
+impl Reader {
+    /// Образец `name` в окне `extent`, на том экране, который он показывает.
+    pub fn open(name: &str, extent: (u32, u32)) -> Result<Self> {
+        let screen = Screen::read(name)?;
+        let tasks = screen.tasks.clone();
+        let (kanban, reading, starts) = (screen.kanban, screen.reading, screen.starts.is_some());
+        let (create, session) = (screen.create.is_some(), screen.session.clone());
+        let picked = screen.first.clone().filter(|_| screen.review.is_some());
+        let picked = picked.or_else(|| screen.cards.keys().next().cloned()).filter(|_| !starts);
+        let mut cx = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+        );
+        let extent = size(px(extent.0 as f32), px(extent.1 as f32));
+        let window = cx.open_window(extent, |window, cx| {
+            let root = root(screen, false, None, None, cx);
+            window.focus(root.focus(), cx);
+            root
+        });
+        let cx = VisualTestContext::from_window(window.into(), &cx);
+        let mut reader = Self { cx, window };
+        reader.cx.simulate_accessibility_activation();
+        reader.settle()?;
+        let room = [
+            (create, Room::Create),
+            (starts, Room::Start),
+            (session.is_some(), Room::Session),
+            (!tasks.is_empty() || kanban, Room::Tasks),
+        ];
+        let room = room.into_iter().find_map(|(on, room)| on.then_some(room));
+        reader.update(|root, _, cx| {
+            root.shared().state.clone().update(cx, |state, cx| {
+                if let Some(id) = picked {
+                    state.pick(id);
+                }
+                if let Some(room) = room {
+                    state.go_to(room);
+                }
+                cx.notify();
+            });
+        })?;
+        reader.settle()?;
+        reader.update(|root, window, cx| {
+            if session.as_deref() == Some("full") {
+                root.session().update(cx, |session, cx| session.toggle_full(cx));
+            }
+            if !tasks.is_empty() {
+                root.tasks().clone().update(cx, |part, cx| part.choose(&tasks, cx));
+            }
+            if kanban {
+                root.tasks().clone().update(cx, |part, cx| part.lay(true, cx));
+            }
+            if reading {
+                root.read(window, cx);
+            }
+        })?;
+        reader.settle()?;
+        Ok(reader)
+    }
+
+    fn update<R>(
+        &mut self,
+        change: impl FnOnce(&mut Root, &mut gpui::Window, &mut gpui::Context<Root>) -> R,
+    ) -> Result<R> {
+        self.window.update(&mut self.cx.cx, change)
+    }
+
+    fn settle(&mut self) -> Result<()> {
+        for _ in 0..4 {
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            // Лист изменений растёт по часам.
+            self.cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        }
+        Ok(())
+    }
+
+    fn tree(&mut self) -> Result<serde_json::Value> {
+        let json = self.cx.update(|window, _| window.debug_a11y_tree_json()).context("чтение с экрана не включено")?;
+        Ok(serde_json::from_str(&json)?)
+    }
+
+    /// Всё названное на экране.
+    pub fn nodes(&mut self) -> Result<Vec<Node>> {
+        let tree = self.tree()?;
+        let nodes = tree["nodes"].as_object().context("нет узлов")?.values().filter_map(|node| {
+            let name = node["aria"]["label"].as_str()?.to_owned();
+            Some((node["aria"]["role"].as_str()?.to_owned(), name, node["aria"]["selected"].as_bool()))
+        });
+        let nodes: Vec<_> = nodes.collect();
+        let at = |(role, name, selected): (String, String, Option<bool>)| {
+            let bounds = self.cx.debug_bounds(name.clone().leak());
+            Node { role, name, selected, bounds }
+        };
+        Ok(nodes.into_iter().map(at).collect())
+    }
+
+    /// Нажимает клавишу и отпускает: кнопка под клавиатурой срабатывает на отпускании.
+    pub fn press(&mut self, stroke: &'static str) -> Result<()> {
+        let stroke = Keystroke::parse(stroke)?;
+        self.cx.update(|window, cx| {
+            let down = KeyDownEvent { keystroke: stroke.clone(), is_held: false, prefer_character_input: false };
+            window.dispatch_event(PlatformInput::KeyDown(down), cx);
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: stroke }), cx);
+        });
+        self.settle()
+    }
+
+    /// Жмёт Tab и называет то, куда он привёл.
+    pub fn tab(&mut self) -> Result<Option<String>> {
+        self.keys("tab")
+    }
+
+    /// То же с другим нажатием.
+    pub fn keys(&mut self, stroke: &str) -> Result<Option<String>> {
+        self.cx.simulate_keystrokes(stroke);
+        self.settle()?;
+        let tree = self.tree()?;
+        let focused = tree["gpui_focus"].as_str().map(str::to_owned);
+        Ok(focused.and_then(|id| tree["nodes"][&id]["aria"]["label"].as_str().map(str::to_owned)))
+    }
+}

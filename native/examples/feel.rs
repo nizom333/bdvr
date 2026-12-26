@@ -1,5 +1,5 @@
-//! Плавность без окна на экране: на данных макета нажимает задачи, меняет виды и размеры и печатает, самое долгое
-//! рисование кадра, исчезал ли инспектор и прыгала ли середина. Зовёт scripts/native-feel.sh.
+//! Плавность без окна на экране: на данных макета нажимает задачи, меняет виды и размеры, проходит новые экраны и
+//! печатает самое долгое рисование кадра, исчезал ли инспектор и прыгала ли середина. Зовёт scripts/native-feel.sh.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -7,7 +7,7 @@ mod common;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use bdvr_native::state::Pane;
+use bdvr_native::state::{Pane, Room};
 use common::{Desk, Frame, Screen};
 
 /// Норма кадра в сборке `--release`.
@@ -43,6 +43,86 @@ impl Seen {
     }
 }
 
+/// Новые экраны: на каждом — то, что на нём делают, а в «Сессии» ещё и поток вывода.
+fn rooms(extent: (u32, u32), seen: &mut Seen) -> Result<()> {
+    for name in ["Tasks", "NewTask", "Start", "Read", "SessionAsk"] {
+        let screen = Screen::read(name)?;
+        let picked = screen.cards.keys().next().cloned().filter(|_| screen.starts.is_none());
+        let room = match name {
+            "Tasks" => Some(Room::Tasks),
+            "NewTask" => Some(Room::Create),
+            "Start" => Some(Room::Start),
+            _ => None,
+        };
+        let mut desk = Desk::open(screen, false, extent)?;
+        desk.activate()?;
+        let state = desk.shared()?.state;
+        desk.update(|cx| {
+            state.update(cx, |state, cx| {
+                if let Some(id) = picked {
+                    state.pick(id);
+                }
+                if let Some(room) = room {
+                    state.go_to(room);
+                }
+                cx.notify();
+            })
+        });
+        desk.settle()?;
+        match name {
+            "Read" => desk.read()?,
+            "SessionAsk" => {
+                let stream = "i=0; while :; do i=$((i+1)); printf 'строка %s: тесты идут, всё по плану\\n' $i; sleep 0.004; done";
+                desk.sit(common::tty::Script::new(stream), false)?;
+                desk.until("поток в терминале", |desk| Ok(desk.screen()?.contains("по плану")))?;
+            }
+            _ => {}
+        }
+        // Дальше переход на экран кончен: место середины меняться не должно.
+        desk.wait(600)?;
+        desk.frames.clear();
+        desk.wait(16)?;
+        let first = *desk.frames.last().ok_or_else(|| anyhow::anyhow!("кадров нет"))?;
+        for step in 0..60 {
+            match name {
+                "Tasks" | "Start" => {
+                    desk.scroll((extent.0 as f32 / 2., extent.1 as f32 * 0.7), (0., -24.), false)?;
+                    desk.key("down")?;
+                }
+                "NewTask" => desk.type_text("а")?,
+                "Read" => desk.scroll((extent.0 as f32 * 0.6, extent.1 as f32 / 2.), (0., -24.), false)?,
+                // Терминал пишет сам: ждём настоящие часы, чтобы вывод успел прийти.
+                _ => std::thread::sleep(Duration::from_millis(8)),
+            }
+            // «Задачи» досками и обратно.
+            if name == "Tasks" && step == 30 {
+                desk.boards()?;
+            }
+            desk.wait(16)?;
+        }
+        seen.take(&std::mem::take(&mut desk.frames), first, &format!("{extent:?}, {name}"));
+        // Уход на очередь и обратно — кадры перехода тоже считаются.
+        for room in [Room::Queue, room.unwrap_or(Room::Queue)] {
+            desk.update(|cx| {
+                state.update(cx, |state, cx| {
+                    state.go_to(room);
+                    cx.notify();
+                })
+            });
+            for _ in 0..24 {
+                desk.wait(16)?;
+            }
+        }
+        for frame in std::mem::take(&mut desk.frames) {
+            seen.frames += 1;
+            if frame.took > seen.longest {
+                (seen.longest, seen.place) = (frame.took, format!("{extent:?}, переход с {name}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let screen = Screen::read("Main")?;
     let ids: Vec<String> = screen.view.queue.iter().map(|r| r.id.clone()).collect();
@@ -76,6 +156,9 @@ fn main() -> Result<()> {
             }
             seen.take(&std::mem::take(&mut desk.frames), first, &place);
         }
+    }
+    for extent in SIZES {
+        rooms(extent, &mut seen)?;
     }
     ensure!(seen.clicks > 0, "ни одна задача не нажалась");
     let yes = |found: &[String]| found.first().map_or_else(|| "нет".to_owned(), |f| format!("да, {f}"));

@@ -1,8 +1,9 @@
 //! Режимы задачи и путь, которым она дойдёт до веток.
+use crate::parts::reach;
 use bdvr::view::StepName;
 use bdvr_desk::act::Way;
 use gpui::prelude::*;
-use gpui::{Context, Div, div, px};
+use gpui::{Context, Div, Role, div, px};
 
 use super::{Create, aside::head, words};
 use crate::inspector::MODES;
@@ -67,10 +68,8 @@ impl Create {
                 let (size, color) = if own { (8., c.you) } else { (4., ink.opacity(0.45)) };
                 dots = dots.child(div().size(px(size)).rounded_full().bg(color));
             }
-            let row = div()
-                .id(("mode", i))
-                .role(gpui::accesskit::Role::RadioButton)
-                .aria_label(name)
+            let row = reach(div().id(("mode", i)), Role::RadioButton, name, c.blue.opacity(0.7))
+                .aria_selected(chosen)
                 .flex()
                 .items_center()
                 .gap(px(9.))

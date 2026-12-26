@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use act::Refusal;
 use bdvr::board::Board;
@@ -50,7 +51,7 @@ struct Watch {
     shot: Option<watch::Shared>,
 }
 
-/// Слежка своя у каждого окна, по его имени.
+/// Слежка своя у каждого окна, по его имени; прочитанное о проекте у них общее ([`feed::Sources`]).
 #[derive(Default)]
 struct Watching(Mutex<HashMap<String, Watch>>);
 
@@ -72,8 +73,9 @@ impl Watching {
 
     /// Поручение меняет доску для всех окон.
     fn reread(&self) {
+        let changed = Instant::now();
         for wake in self.lock().values().filter_map(|w| w.wake.as_ref()) {
-            let _ = wake.send(feed::Wake::Reread);
+            let _ = wake.send(feed::Wake::Reread(changed));
         }
     }
 
@@ -140,6 +142,7 @@ fn watch(
     app: AppHandle,
     window: WebviewWindow,
     watching: State<'_, Watching>,
+    sources: State<'_, feed::Sources>,
     path: PathBuf,
     channel: Channel<View>,
 ) -> Result<(), Refusal> {
@@ -158,7 +161,7 @@ fn watch(
             eprintln!("снимок не ушёл на страницу: {e}");
         }
     };
-    let (wake, shot) = feed::follow(&home()?, &path, &alive, visible, send).map_err(other)?;
+    let (wake, shot) = feed::follow(&sources, &home()?, &path, &alive, visible, send).map_err(other)?;
     let mut all = watching.lock();
     // Пока начинали, могли выбрать другой проект.
     if let Some(now) = all.get_mut(&label).filter(|now| Arc::ptr_eq(&now.alive, &alive)) {
@@ -305,6 +308,7 @@ fn terminal_close(terminals: State<'_, session::Terminals>, id: u32) {
 fn main() {
     let app = tauri::Builder::default()
         .manage(Watching::default())
+        .manage(feed::Sources::default())
         .manage(session::Terminals::default())
         .invoke_handler(tauri::generate_handler![
             projects,

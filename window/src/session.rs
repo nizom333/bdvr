@@ -31,7 +31,7 @@ const LED: Duration = Duration::from_secs(2);
 const READY: Duration = Duration::from_secs(10);
 /// Между включённой вставкой, текстом и Enter: иначе Enter попадает в саму вставку.
 const SETTLE: Duration = Duration::from_millis(300);
-/// Сколько ждать, пока вставленное появится на экране.
+/// Сколько ждать, пока вставленное появится в поле ввода.
 const ECHO: Duration = Duration::from_secs(3);
 /// Самый большой терминал и его история: знак занимает 32 байта, вместе это до 12 МБ из 20, на которые окну можно
 /// вырасти.
@@ -105,7 +105,7 @@ fn foreign(session: &str) -> Refusal {
 }
 
 /// Пишет строку работающей сессии: подключается к ней на время, вставляет и жмёт Enter. Enter — только когда
-/// вставленное появилось на экране: в открытом вопросе о разрешении он выбрал бы ответ за человека.
+/// вставленное стоит в поле ввода: в открытом вопросе о разрешении он выбрал бы ответ за человека.
 pub fn say(command: &Cmd, text: &str) -> Result<()> {
     let text = text.trim();
     if text.is_empty() {
@@ -120,33 +120,45 @@ pub fn say(command: &Cmd, text: &str) -> Result<()> {
         thread::sleep(EVERY);
     }
     thread::sleep(SETTLE);
-    let start: String = text.lines().next().unwrap_or_default().split_whitespace().collect();
-    let start: String = start.chars().take(16).collect();
-    // Длинную вставку Claude Code заменяет пометкой. Такие же строки могли быть на экране и раньше.
-    let shown = |pane: &Pane| {
-        let screen = pane.read(written);
-        screen.matches(&start).count() + screen.matches("[Pasted").count()
+    let first: String = text.lines().next().unwrap_or_default().chars().filter(|c| !c.is_whitespace()).collect();
+    let start: String = first.chars().take(16).collect();
+    // Короткую строку сравниваем целиком: с «1» начинается и пункт «1. Yes». Длинную вставку Claude Code заменяет
+    // пометкой.
+    let whole = start == first;
+    let typed = |pane: &Pane| {
+        let line = pane.read(prompt).unwrap_or_default();
+        line.starts_with("[Pasted") || if whole { line == start } else { line.starts_with(&start) }
     };
-    let before = shown(&pane);
+    // Уже стоит такая же строка — это история над открытым вопросом, а не пустое поле ввода.
+    if typed(&pane) {
+        return Err(Refusal::Unsent);
+    }
     pane.paste(text);
     let until = Instant::now() + ECHO;
-    while shown(&pane) <= before {
+    while !typed(&pane) {
         if pane.ended().is_some() || Instant::now() > until {
             return Err(Refusal::Unsent);
         }
         thread::sleep(EVERY);
     }
     thread::sleep(SETTLE);
+    // За паузу мог открыться вопрос.
+    if !typed(&pane) {
+        return Err(Refusal::Unsent);
+    }
     pane.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     thread::sleep(SETTLE);
     Ok(())
 }
 
-/// Всё на экране одной строкой без пробелов: перенос в поле ввода тогда не мешает искать.
-fn written(picture: &Picture) -> String {
-    let lines = picture.lines();
-    let text = lines.iter().flatten().flat_map(|run| run.text.chars());
-    text.filter(|c| !c.is_whitespace()).collect()
+/// Последняя строка с приглашением, без него и без пробелов: поле ввода стоит ниже истории, а в открытом
+/// вопросе это выбранный ответ.
+fn prompt(picture: &Picture) -> Option<String> {
+    picture.lines().iter().rev().find_map(|runs| {
+        let line: String = runs.iter().map(|run| run.text.as_str()).collect();
+        let typed = line.trim_start_matches(|c: char| c.is_whitespace() || c == '│').strip_prefix(['❯', '>'])?;
+        Some(typed.chars().filter(|c| !c.is_whitespace() && *c != '│').collect())
+    })
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -666,7 +678,7 @@ mod tests {
     fn a_line_written_to_the_agent_arrives_as_a_paste_and_enter() {
         let dir = folder("say");
         // Как настоящая сессия: сначала включает вставку, потом читает строку.
-        let script = "sleep 0.3; printf '\\033[?2004h> '; IFS= read -r line; printf '%s' \"$line\" > said; sleep 5";
+        let script = "stty -echoctl; sleep 0.3; printf '\\033[?2004h> '; IFS= read -r line; printf '%s' \"$line\" > said; sleep 5";
         say(&sh(&dir, script), "проверь и письмо без почты").expect("дошло");
         let said = std::fs::read_to_string(dir.join("said")).expect("строка");
         assert_eq!(said, "\x1b[200~проверь и письмо без почты\x1b[201~");
@@ -679,11 +691,22 @@ mod tests {
     }
 
     #[test]
-    fn enter_is_not_pressed_when_the_line_does_not_show_up_as_typed() {
-        let dir = folder("dialog");
-        // Как вопрос о разрешении: вставку не показывает, а Enter принял бы за согласие.
-        let script = "stty -echo; printf '\\033[?2004hDo you want to proceed?'; IFS= read -r line; printf x > said";
-        assert_eq!(say(&sh(&dir, script), "привет"), Err(Refusal::Unsent));
-        assert!(!dir.join("said").exists(), "Enter нажат");
+    fn enter_is_not_pressed_when_the_line_is_not_in_the_input_box() {
+        // Как вопрос о разрешении: вставку поле не показывает, а Enter принял бы выбранный ответ.
+        let asks = "Do you want to proceed?\\n❯ 1. Yes\\n  2. No\\n";
+        // Тот же текст в истории над вопросом, и тот же текст, выведенный после вставки не в поле.
+        for (name, screen, after) in [
+            ("short", asks.to_owned(), ""),
+            ("old", format!("❯ 1\\n{asks}"), ""),
+            ("echo", asks.to_owned(), "1 passed"),
+        ] {
+            let dir = folder(name);
+            let script = format!(
+                "stty -echo -icanon min 1; printf '\\033[?2004h{screen}'; dd bs=1 count=1 >/dev/null 2>&1; \
+                 printf '{after}'; IFS= read -r line; printf x > said"
+            );
+            assert_eq!(say(&sh(&dir, &script), "1"), Err(Refusal::Unsent), "{name}");
+            assert!(!dir.join("said").exists(), "{name}: Enter нажат");
+        }
     }
 }

@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bdvr::view::{Card, View};
-use bdvr_native::app::{Options, Root};
+use bdvr_native::app::{Live, Options, Root};
 use bdvr_native::parts::Shared;
 use gpui::prelude::*;
 use gpui::{
-    HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    HeadlessAppContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, WindowHandle, point, px, size,
 };
 use image::RgbaImage;
@@ -46,6 +46,17 @@ pub struct Desk {
 
 impl Desk {
     pub fn open(screen: Screen, dark: bool, extent: (u32, u32)) -> Result<Self> {
+        Self::open_with(screen, dark, extent, None, None)
+    }
+
+    /// То же с очередью проекта и с файлом, где помнится ширина панели.
+    pub fn open_with(
+        screen: Screen,
+        dark: bool,
+        extent: (u32, u32),
+        live: Option<Live>,
+        memory: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(gpui_platform_apple::AppleTextSystem::new()),
             Arc::new(()),
@@ -56,8 +67,8 @@ impl Desk {
         let clock: Timestamp = clock.parse()?;
         let window = cx.open_window(size(px(extent.0 as f32), px(extent.1 as f32)), |window, cx| {
             let root = cx.new(|cx| {
-                let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), ..Default::default() };
-                let mut root = Root::new(None, options, cx);
+                let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
+                let mut root = Root::new(live, options, cx);
                 screen.cards.into_values().for_each(|card| root.know(card, cx));
                 root.show(screen.view, cx);
                 root
@@ -137,8 +148,40 @@ impl Desk {
         self.send(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }))
     }
 
+    /// Тянет мышью с зажатой кнопкой.
+    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) -> Result<()> {
+        let at = |(x, y): (f32, f32)| point(px(x), px(y));
+        let button = MouseButton::Left;
+        self.point_at(from.0, from.1)?;
+        let down = MouseDownEvent { button, position: at(from), click_count: 1, ..Default::default() };
+        self.send(PlatformInput::MouseDown(down))?;
+        let moved = MouseMoveEvent { position: at(to), pressed_button: Some(button), ..Default::default() };
+        self.send(PlatformInput::MouseMove(moved))?;
+        let up = MouseUpEvent { button, position: at(to), click_count: 1, ..Default::default() };
+        self.send(PlatformInput::MouseUp(up))
+    }
+
+    /// Ширина, что панель слева заняла у окна, с полем.
+    pub fn panel(&mut self, wide: f32) -> Result<f32> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| root.panel(wide, cx)))
+    }
+
+    /// Набирает в поле с фокусом.
+    pub fn type_text(&mut self, text: &str) -> Result<()> {
+        for letter in text.chars() {
+            let keystroke = Keystroke { key: letter.into(), key_char: Some(letter.into()), ..Default::default() };
+            self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(keystroke, cx);
+            })?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    /// `name` — как в настройках клавиш: `cmd-n`, `escape`.
     pub fn key(&mut self, name: &str) -> Result<()> {
-        let keystroke = Keystroke { key: name.into(), modifiers: Modifiers::default(), ..Default::default() };
+        let keystroke = Keystroke::parse(name.to_owned().leak())?;
         self.send(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }))
     }
 }

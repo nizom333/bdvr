@@ -5,17 +5,25 @@ use gpui::{Div, Hsla, div, px, relative};
 use crate::theme::{radius, size};
 
 pub fn segments(colors: impl IntoIterator<Item = Hsla>) -> Div {
-    let all: Vec<Hsla> = colors.into_iter().collect();
+    shares(colors.into_iter().map(|color| (color, 1.)))
+}
+
+/// Отрезки разной длины: у каждого своя доля.
+pub fn shares(parts: impl IntoIterator<Item = (Hsla, f32)>) -> Div {
+    let all: Vec<(Hsla, f32)> = parts.into_iter().collect();
     let last = all.len().saturating_sub(1);
-    div().flex().w_full().gap(px(2.)).h(px(size::SEGMENT)).children(all.into_iter().enumerate().map(|(i, color)| {
-        div()
-            .flex_1()
-            .h_full()
-            .rounded(px(radius::BAR))
-            .when(i == 0, |d| d.rounded_l(px(radius::END)))
-            .when(i == last, |d| d.rounded_r(px(radius::END)))
-            .bg(color)
-    }))
+    div().flex().w_full().gap(px(2.)).h(px(size::SEGMENT)).children(all.into_iter().enumerate().map(
+        |(i, (color, share))| {
+            let mut part = div();
+            part.style().flex_grow = Some(share);
+            part.flex_basis(px(0.))
+                .h_full()
+                .rounded(px(radius::BAR))
+                .when(i == 0, |d| d.rounded_l(px(radius::END)))
+                .when(i == last, |d| d.rounded_r(px(radius::END)))
+                .bg(color)
+        },
+    ))
 }
 
 /// `share` — сколько пройдено, от 0 до 1.

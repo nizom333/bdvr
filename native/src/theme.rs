@@ -123,6 +123,8 @@ pub mod size {
     pub const BUTTON_LARGE: f32 = 32.;
     pub const SWITCH: (f32, f32) = (32., 19.);
     pub const KNOB: f32 = 15.;
+    pub const SWITCH_SMALL: (f32, f32) = (26., 15.);
+    pub const KNOB_SMALL: f32 = 11.;
     pub const STEP: f32 = 24.;
     pub const STEP_NOW: f32 = 27.;
     pub const BADGE: f32 = 18.;

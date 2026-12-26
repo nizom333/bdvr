@@ -16,12 +16,19 @@ pub struct Switch {
     shared: Shared,
     name: SharedString,
     on: bool,
+    small: bool,
     change: Option<Toggle>,
 }
 
 impl Switch {
     pub fn new(id: impl Into<ElementId>, shared: &Shared, name: impl Into<SharedString>, on: bool) -> Self {
-        Self { id: id.into(), shared: shared.clone(), name: name.into(), on, change: None }
+        Self { id: id.into(), shared: shared.clone(), name: name.into(), on, small: false, change: None }
+    }
+
+    /// Как в заголовке раздела.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
     }
 
     pub fn on_change(mut self, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -42,12 +49,13 @@ impl RenderOnce for Switch {
             *slide
         });
         let at = tween.frame(window, cx);
-        let (width, height) = size::SWITCH;
+        let ((width, height), round) =
+            if self.small { (size::SWITCH_SMALL, size::KNOB_SMALL) } else { (size::SWITCH, size::KNOB) };
         let knob = div()
             .absolute()
-            .top(px((height - size::KNOB) / 2.))
-            .left(px(2. + at * (width - size::KNOB - 4.)))
-            .size(px(size::KNOB))
+            .top(px((height - round) / 2.))
+            .left(px(2. + at * (width - round - 4.)))
+            .size(px(round))
             .rounded_full()
             .bg(if on { c.btnt } else { gpui::white() })
             .shadow(c.shs());

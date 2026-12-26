@@ -77,6 +77,9 @@ impl Render for Root {
         let state = self.shared.state.read(cx);
         let (at, empty, subject, over) = (state.room(), state.empty(), state.inspectable(), state.inspector_over());
         let queue = at == Room::Queue;
+        // У очереди отказ стоит в шапке.
+        let refused = state.refused().filter(|_| !queue).map(str::to_owned);
+        let refused = refused.map(|why| crate::top::refusal(&why, &self.shared, c).flex_none().px(px(14.)).pb_2());
         let middle = self.rooms.of(at).unwrap_or_else(|| match state.pane() {
             _ if empty => AnyView::from(self.empty.clone()),
             Pane::Scheme => AnyView::from(self.scheme.clone()),
@@ -153,6 +156,7 @@ impl Render for Root {
                     .h_full()
                     // Другой экран рисует свой верх сам.
                     .when(queue, |d| d.child(self.top.clone()))
+                    .children(refused)
                     .child(self.framed(middle).when(bare, |d| d.mx_0()).opacity(alpha).children(veil))
                     .when(below > 0., |d| d.child(line))
                     .children(strip),

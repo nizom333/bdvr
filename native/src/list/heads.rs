@@ -1,4 +1,6 @@
 //! Что стоит над строками и под ними: названия колонок и «+ Задача».
+use crate::parts::reach;
+use gpui::Role;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, FontWeight, div, px};
 
@@ -12,9 +14,7 @@ impl List {
         div()
             .h(px(HIGH + GAP))
             .child(
-                div()
-                    .id("list-add")
-                    .aria_label(words::ADD)
+                reach(div().id("list-add"), Role::Button, words::ADD, c.blue.opacity(0.7))
                     .flex()
                     .items_center()
                     .gap(px(6.))

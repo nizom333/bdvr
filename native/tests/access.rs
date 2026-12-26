@@ -59,3 +59,38 @@ fn enter_and_space_press_the_focused_control_and_shift_tab_goes_back() -> Result
     assert_eq!(reader.keys("shift-tab")?.as_deref(), Some("По одной"));
     Ok(())
 }
+
+/// Строки и ссылки, а не только кнопки: всё, что нажимают мышью, нажимается и без неё.
+#[test]
+fn tab_reaches_the_rows_and_links_that_are_clicked() -> Result<()> {
+    let screens: [(&str, &[&str]); 7] = [
+        (
+            "Main",
+            &[
+                "Сжать панель",
+                "Проект: shop",
+                "Очередь",
+                "Задачи",
+                "Поиск по каталогу",
+                "Открыть сессию",
+                "Сразу",
+                "+46 −2",
+            ],
+        ),
+        ("Stopped", &["Впредь сразу отдавать модели сильнее", "+82 −0"]),
+        ("Steps", &["Больше не останавливать здесь"]),
+        ("Read", &["app/Jobs/RetryPayment.php", "Что\u{a0}уже\u{a0}сделано"]),
+        ("Kanban", &["Новая задача"]),
+        ("Line", &["Задача"]),
+        ("Start", &["Поиск по каталогу"]),
+    ];
+    for (name, wanted) in screens {
+        let mut reader = Reader::open(name, (1400, 900))?;
+        let path = round(&mut reader, "tab")?;
+        ensure!(!path.iter().any(|at| at == "?"), "{name}: остановка без имени: {path:?}");
+        for wanted in wanted {
+            ensure!(path.iter().any(|at| at == wanted), "{name}: не дойти до «{wanted}»: {path:?}");
+        }
+    }
+    Ok(())
+}

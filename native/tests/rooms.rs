@@ -159,3 +159,27 @@ fn an_epic_is_put_from_the_middle_once_there_is_a_screen_for_it() -> Result<()> 
     assert_eq!(at(&mut desk)?.0, Room::Start);
     Ok(())
 }
+
+/// Отказ поручения виден на том экране, где нажали, а не только под шапкой очереди.
+#[test]
+fn a_refused_errand_is_said_on_every_screen() -> Result<()> {
+    for (name, room) in
+        [("Tasks", Room::Tasks), ("NewTask", Room::Create), ("Start", Room::Start), ("SessionAsk", Room::Session)]
+    {
+        let mut desk = Desk::open(Screen::read(name)?, false, (1440, 900))?;
+        let state = desk.shared()?.state;
+        desk.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.go_to(room);
+                cx.notify();
+            })
+        });
+        desk.settle()?;
+        assert_eq!(desk.update(|cx| state.read(cx).room()), room, "{name}");
+        assert_eq!(desk.spot("refused")?, None, "{name}");
+        desk.update(|cx| state.update(cx, |state, cx| state.refuse(Some("Нельзя".into()), cx)));
+        desk.settle()?;
+        assert!(desk.spot("refused")?.is_some(), "{name}: отказ не нарисован");
+    }
+    Ok(())
+}

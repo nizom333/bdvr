@@ -14,6 +14,8 @@ pub const ENOUGH_BIG: &str = "Sonnet прочитает проект и разд
 pub const FILL: &str = "Дописать";
 pub const FILLING: &str = "Читает проект…";
 pub const SLICE: &str = "Разделить на задачи";
+/// Записано, но поправленное после нажатия осталось только в форме.
+pub const WRITTEN_BEFORE: &str = "Задача записана без того, что вы поправили после нажатия.";
 pub const STALE: &str = "Название изменилось, пока модель читала проект: спросите ещё раз";
 pub const PROPOSED: &str = "Предлагает модель";
 pub const TAKE_ALL: &str = "Взять всё";

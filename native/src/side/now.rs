@@ -1,7 +1,9 @@
 //! «Сейчас»: полоса эпика и строки того, что идёт или ждёт человека.
+use crate::parts::reach;
 use bdvr::forecast::{Ahead, What};
 use bdvr::list::Mark;
 use bdvr::view::{Now, Row, View, Who};
+use gpui::Role;
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, FontWeight, SharedString, Window, div, px};
 use jiff::Timestamp;
@@ -229,9 +231,7 @@ fn item(at: usize, line: Line, compact: bool, shared: &Shared, window: &mut Wind
     let state = shared.state.clone();
     let session = (!compact && line.session).then(|| {
         let (to, id) = (shared.state.clone(), id.clone());
-        div()
-            .id(("now-session", at))
-            .aria_label(words::SESSION)
+        reach(div().id(("now-session", at)), Role::Button, words::SESSION, c.blue.opacity(0.7))
             .flex()
             .flex_none()
             .items_center()
@@ -250,9 +250,7 @@ fn item(at: usize, line: Line, compact: bool, shared: &Shared, window: &mut Wind
                 })
             })
     });
-    let row = div()
-        .id(("now", at))
-        .aria_label(SharedString::from(name.clone()))
+    let row = reach(div().id(("now", at)), Role::Button, name.clone(), c.blue.opacity(0.7))
         .flex()
         .flex_none()
         .items_center()

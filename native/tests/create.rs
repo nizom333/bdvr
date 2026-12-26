@@ -371,3 +371,60 @@ fn nothing_is_written_while_time_is_moved() -> Result<()> {
     assert_eq!(shop.titles()?, ["Чек"]);
     Ok(())
 }
+
+#[test]
+fn what_is_typed_while_the_task_is_written_is_not_lost() -> Result<()> {
+    let (shop, mut desk) = desk("typed-on", json!({}))?;
+    filled(&mut desk, "Чек")?;
+    unanswered(&mut desk, "cmd-enter")?;
+    let window = desk.window();
+    desk.update(|cx| {
+        window.update(cx, |root, _, cx| {
+            let field = root.create().read(cx).draft().criteria[0].clone();
+            field.update(cx, |field, cx| field.set_text("Чек приходит за минуту", cx));
+        })
+    })?;
+    desk.settle()?;
+    assert_eq!(shop.titles()?, ["Чек"]);
+    assert_eq!(room(&mut desk)?, Room::Create);
+    assert_eq!(
+        (title(&mut desk)?, criteria(&mut desk)?),
+        ("Чек".to_owned(), vec!["Чек приходит за минуту".to_owned()])
+    );
+    assert!(desk.draft(|d, _| d.trouble.is_some())?, "не сказано, что правка в задачу не попала");
+    Ok(())
+}
+
+/// Отказ хранилища оставляет набранное и говорится только тому проекту, в котором писали.
+#[test]
+fn a_refused_write_stays_in_the_form_and_is_not_said_to_another_project() -> Result<()> {
+    for (name, away) in [("refused-here", false), ("refused-away", true)] {
+        let (shop, mut desk) = desk(name, json!({}))?;
+        let state = desk.shared()?.state;
+        let place = |name: &str| Place { home: shop.home.clone(), project: shop.home.join(name) };
+        // Задач проекта `blog` нет: записывать некуда.
+        let (blog, back) = (place("blog"), place("shop"));
+        desk.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.moved(mpsc::channel().0, blog);
+                cx.notify();
+            })
+        });
+        desk.settle()?;
+        filled(&mut desk, "Чек")?;
+        unanswered(&mut desk, "cmd-enter")?;
+        if away {
+            desk.update(|cx| {
+                state.update(cx, |state, cx| {
+                    state.moved(mpsc::channel().0, back);
+                    cx.notify();
+                })
+            });
+        }
+        desk.settle()?;
+        assert_eq!((title(&mut desk)?, criteria(&mut desk)?), ("Чек".to_owned(), vec!["Чек приходит".to_owned()]));
+        assert_eq!(desk.draft(|d, _| d.trouble.is_some())?, !away, "{name}");
+        assert_eq!(shop.titles()?, Vec::<String>::new());
+    }
+    Ok(())
+}

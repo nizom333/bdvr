@@ -1,8 +1,12 @@
 //! Вопрос агента, остановка перед слиянием, проваленная проверка и план — одной оранжевой карточкой.
+use crate::parts::reach;
 use bdvr::view::{Ask, AskKind, Card};
 use bdvr_desk::act::Act;
+use gpui::Role;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, HighlightStyle, InteractiveText, StyledText, UnderlineStyle, div, px};
+use gpui::{
+    ClickEvent, Context, Div, FontWeight, HighlightStyle, InteractiveText, StyledText, UnderlineStyle, div, px,
+};
 use jiff::Timestamp;
 
 use super::{Inspector, Seen, white, words};
@@ -67,8 +71,8 @@ pub(super) fn title(words: impl Into<gpui::SharedString>) -> Div {
 }
 
 /// Подчёркнутая ссылка.
-pub(super) fn link(id: &'static str, words: &'static str) -> gpui::Stateful<Div> {
-    div().id(id).aria_label(words).underline().cursor_pointer().child(words)
+pub(super) fn link(id: &'static str, words: &'static str, c: &crate::theme::Theme) -> gpui::Stateful<Div> {
+    reach(div().id(id), Role::Link, words, c.blue.opacity(0.7)).underline().cursor_pointer().child(words)
 }
 
 impl Inspector {
@@ -173,6 +177,8 @@ impl Inspector {
             let links: Vec<_> = report.map(|_| at.clone()).into_iter().collect();
             let marks = links.iter().map(|at| (at.clone(), underline)).collect::<Vec<_>>();
             let (this, toggle) = (cx.entity(), key.clone());
+            // Ссылку в тексте клавиатурой не взять: под Tab встаёт весь текст с ней.
+            let keys = report.map(|_| toggle.clone());
             let text = InteractiveText::new("done-already", StyledText::new(details).with_highlights(marks)).on_click(
                 links,
                 move |_, _, cx| {
@@ -182,7 +188,18 @@ impl Inspector {
                     });
                 },
             );
-            body = body.child(div().id("details").max_h(px(160.)).overflow_y_scroll().child(text));
+            let shown = div().id("details").max_h(px(160.)).overflow_y_scroll().child(text);
+            body = body.child(shown.when_some(keys, |d, key| {
+                reach(d, Role::Button, words::DONE_ALREADY, c.blue.opacity(0.7)).on_click(cx.listener(
+                    move |this, e: &ClickEvent, _, cx| {
+                        // Щелчок мышью уже взяла ссылка.
+                        if matches!(e, ClickEvent::Keyboard(_)) {
+                            this.report = (this.report.as_ref() != Some(&key)).then(|| key.clone());
+                            cx.notify();
+                        }
+                    },
+                ))
+            }));
         }
         if let Some(report) = report.filter(|_| self.report.as_ref() == Some(&key)) {
             let text = div().id("report").max_h(px(200.)).overflow_y_scroll().p(px(10.)).child(report.clone());
@@ -205,7 +222,8 @@ impl Inspector {
                 .py(px(10.))
                 .when(!ask.answers || (!idle && !busy), |d| d.opacity(0.42))
                 .when(ask.answers && idle, |d| {
-                    d.cursor_pointer()
+                    reach(d, Role::Button, choice.name.clone(), c.blue.opacity(0.7))
+                        .cursor_pointer()
                         .hover(|d| d.bg(c.hovered(c.pop, 0.06)))
                         .on_click(cx.listener(move |this, _, _, cx| this.choose(i, cx)))
                 })
@@ -248,13 +266,13 @@ impl Inspector {
         let mut links = small(div().flex().flex_wrap().gap(px(12.)).font_weight(FontWeight::MEDIUM));
         if ask.kind == AskKind::Question && ask.answers {
             links = links.child(
-                link("decide", words::DECIDE)
+                link("decide", words::DECIDE, &c)
                     .on_click(cx.listener(|this, _, _, cx| this.say("decide", words::DECIDE_TEXT.to_owned(), cx))),
             );
         }
         if let Some(auto) = ask.auto {
             let words = if auto { words::AUTO_OFF } else { words::AUTO_ON };
-            links = links.child(link("auto", words).on_click(cx.listener(move |this, _, _, cx| {
+            links = links.child(link("auto", words, &c).on_click(cx.listener(move |this, _, _, cx| {
                 this.tell("auto", false, |_| Act::Auto { on: !auto }, cx);
             })));
         }

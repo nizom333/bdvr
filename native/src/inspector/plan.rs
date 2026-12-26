@@ -53,7 +53,7 @@ impl Inspector {
                     })),
             );
         }
-        let never = link("never", words::PLAN_NEVER).on_click(cx.listener(|this, _, _, cx| {
+        let never = link("never", words::PLAN_NEVER, &c).on_click(cx.listener(|this, _, _, cx| {
             this.tell("never", false, |issue| Act::Mode { issues: vec![issue], mode: Way::Auto }, cx);
         }));
         let mine = card.mode != Mode::Mine;

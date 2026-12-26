@@ -145,26 +145,23 @@ impl Tasks {
         let (this, asked) = (cx.entity(), self.project.clone());
         let went = self.shared.state.update(cx, |state, cx| {
             state.perform(act, cx, move |_, refusal, cx| {
-                this.update(cx, |this, cx| {
-                    if this.project != asked {
-                        return;
-                    }
-                    if refusal.is_none() {
-                        if let Some(Fix::Criteria { id }) =
-                            this.fixing.found.iter().flatten().find(|f| key_of(f) == key)
-                        {
-                            this.fixing.proposed.remove(id);
+                // После `cx.defer`: следующая находка и проверка читают состояние окна, а оно занято этим ответом.
+                cx.defer(move |cx| {
+                    this.update(cx, |this, cx| {
+                        if this.project != asked {
+                            return;
                         }
-                        this.fixing.found.iter_mut().for_each(|found| found.retain(|f| key_of(f) != key));
-                    }
-                    this.fixed(refusal, cx);
-                    // После `cx.defer`: проверка читает состояние окна, а оно сейчас занято этим ответом.
-                    let this_again = cx.entity();
-                    cx.defer(move |cx| {
-                        this_again.update(cx, |this, cx| {
-                            this.fixing.checked = None;
-                            this.check(cx);
-                        });
+                        if refusal.is_none() {
+                            if let Some(Fix::Criteria { id }) =
+                                this.fixing.found.iter().flatten().find(|f| key_of(f) == key)
+                            {
+                                this.fixing.proposed.remove(id);
+                            }
+                            this.fixing.found.iter_mut().for_each(|found| found.retain(|f| key_of(f) != key));
+                        }
+                        this.fixed(refusal, cx);
+                        this.fixing.checked = None;
+                        this.check(cx);
                     });
                 });
             })

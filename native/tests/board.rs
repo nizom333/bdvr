@@ -317,10 +317,9 @@ fn fix_all_proposes_and_taking_writes_the_criteria() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn similar_tasks_are_merged_and_a_lost_file_is_repaired() -> Result<()> {
-    let mut desk = open()?;
-    let (real, view) = real(&mut desk, "merge")?;
+/// Настоящий проект с парой похожих задач и задачей, чей файл пропал.
+fn two_findings(desk: &mut Desk, name: &str) -> Result<(Real, String)> {
+    let (real, view) = real(desk, name)?;
     let project = real.home.join("shop");
     std::fs::write(project.join("images.js"), "")?;
     std::process::Command::new("git").args(["add", "images.js"]).current_dir(&project).status()?;
@@ -331,7 +330,32 @@ fn similar_tasks_are_merged_and_a_lost_file_is_repaired() -> Result<()> {
     }
     let lost = real.door.add(&Target::Project, "Страница", "## Where to look\n\n- `gone/search.php`")?;
     real.door.edit(&lost, &Edit { acceptance: Some(ready), ..Default::default() })?;
-    checked(&mut desk, &real, View { edited: 1, ..view })?;
+    checked(desk, &real, View { edited: 1, ..view })?;
+    Ok((real, lost))
+}
+
+#[test]
+fn fix_all_writes_one_finding_after_another() -> Result<()> {
+    let mut desk = open()?;
+    let (real, lost) = two_findings(&mut desk, "all")?;
+    let written = |f: &Fix| matches!(f, Fix::Merge { .. } | Fix::Path { .. });
+    let left = |desk: &mut Desk| desk.tasks(|t, _| t.fixing().0.unwrap_or_default().to_vec());
+    assert_eq!(left(&mut desk)?.iter().filter(|f| written(f)).count(), 2);
+    let window = desk.window();
+    desk.update(|cx| window.update(cx, |root, _, cx| root.tasks().clone().update(cx, |tasks, cx| tasks.fix_all(cx))))?;
+    desk.settle()?;
+    let why = desk.tasks(|t, _| t.fixing().2.map(str::to_owned))?;
+    assert!(!left(&mut desk)?.iter().any(written), "{:?} {why:?}", left(&mut desk)?);
+    assert_eq!(desk.tasks(|t, _| t.fixing().1.map(str::to_owned))?, None);
+    let after = real.door.list()?.into_iter().find(|t| t.id == lost).context("задача пропала")?;
+    assert!(!after.description.contains("gone/search.php"), "{}", after.description);
+    Ok(())
+}
+
+#[test]
+fn similar_tasks_are_merged_and_a_lost_file_is_repaired() -> Result<()> {
+    let mut desk = open()?;
+    let (real, lost) = two_findings(&mut desk, "merge")?;
     let kinds = |desk: &mut Desk| -> Result<Vec<Fix>> { desk.tasks(|t, _| t.fixing().0.unwrap_or_default().to_vec()) };
     let found = kinds(&mut desk)?;
     let merge = found.iter().find(|f| matches!(f, Fix::Merge { .. })).with_context(|| format!("{found:?}"))?.clone();

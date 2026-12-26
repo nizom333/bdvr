@@ -83,7 +83,7 @@ impl Inspector {
             .child(places)
             .child(field)
             .child(buttons)
-            .child(self.rule(&land.id, rule, cx))
+            .child(self.rule(c, &land.id, rule, cx))
     }
 
     /// Что у эпика позади и что после «Влить».

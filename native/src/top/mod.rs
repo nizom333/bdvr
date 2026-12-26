@@ -76,8 +76,13 @@ impl Top {
 
 impl Part for Top {}
 
-fn refusal(why: &str, c: Theme) -> gpui::Div {
+/// Отказ поручения из `State`: очередь говорит его под шапкой, остальные экраны — над собой.
+pub(crate) fn refusal(why: &str, shared: &Shared, c: Theme) -> gpui::Div {
+    let flow = shared.flow.clone();
+    let watch = gpui::canvas(move |bounds, _, _| flow.mark("refused", bounds), |_, _, _, _| {});
     div()
+        .relative()
+        .child(watch.absolute().top_0().left_0().size_full())
         .flex()
         .items_center()
         .gap_2()
@@ -95,7 +100,7 @@ impl Render for Top {
         let header = header::row(&self.shared, c, room, true, cx);
         let state = self.shared.state.read(cx);
         let empty = state.empty();
-        let refused = state.refused().map(|why| refusal(why, c));
+        let refused = state.refused().map(|why| refusal(why, &self.shared, c));
         let banner = state.view().and_then(status::limit).map(|at| status::banner(at, c).mt_3());
         let shown = state.view().zip(state.path_row()).filter(|(_, row)| !empty && !row.steps.is_empty());
         let path = shown.map(|(view, row)| {

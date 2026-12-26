@@ -1,4 +1,6 @@
 //! Верх панели: кнопка сжатия, выбор проекта, «Новая задача» и разделы.
+use crate::parts::reach;
+use gpui::Role;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -36,9 +38,7 @@ impl Side {
         // Рядом с кнопками системы места нет: развернуть — ⌃⌘S или двойной щелчок по краю.
         let button = (!(compact && cfg!(target_os = "macos"))).then(|| {
             let c = self.shared.theme(window);
-            let fold = div()
-                .id("fold")
-                .aria_label(words::FOLD)
+            let fold = reach(div().id("fold"), Role::Button, words::FOLD, c.blue.opacity(0.7))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -67,9 +67,8 @@ impl Side {
         };
         let at = Rc::clone(&self.picker_at);
         let watch = canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {});
-        let row = div()
-            .id("project")
-            .aria_label(SharedString::from(format!("{}: {name}", words::PROJECT)))
+        let said = format!("{}: {name}", words::PROJECT);
+        let row = reach(div().id("project"), Role::Button, said, c.blue.opacity(0.7))
             .relative()
             .flex()
             .flex_none()
@@ -162,9 +161,7 @@ impl Side {
         let count = count
             .filter(|_| !compact)
             .map(|count| div().ml_auto().font_weight(FontWeight::NORMAL).text_color(c.dim).child(count.to_string()));
-        div()
-            .id(id)
-            .aria_label(name)
+        reach(div().id(id), Role::Button, name, c.blue.opacity(0.7))
             .flex()
             .flex_none()
             .items_center()

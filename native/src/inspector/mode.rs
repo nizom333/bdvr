@@ -1,7 +1,9 @@
 //! Сессия, режим задачи и её шаги.
+use crate::parts::reach;
 use bdvr::list::Mark;
 use bdvr::view::{Mode, Row, State as Step, Step as Line, StepName};
 use bdvr_desk::act::{self, Act, Way};
+use gpui::Role;
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, FontWeight, div, px};
 
@@ -231,15 +233,18 @@ impl Inspector {
         let is = chosen(seen);
         let (stop, own, always) = (is.stop, is.own, seen.always);
         let idle = seen.busy.is_none();
+        let ring = seen.c.blue.opacity(0.7);
         mark_of(&seen.c, stop)
             .id("stop-mark")
             .aria_label(words::STOP_MARK)
             .when(seen.busy.as_deref() == Some("stop"), |d| d.opacity(0.5))
             .when(idle, |d| {
-                d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                    let mode = toggled(stop, always, own);
-                    this.tell("stop", false, |issue| Act::Mode { issues: vec![issue], mode }, cx);
-                }))
+                reach(d, Role::Button, words::STOP_MARK, ring).cursor_pointer().on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let mode = toggled(stop, always, own);
+                        this.tell("stop", false, |issue| Act::Mode { issues: vec![issue], mode }, cx);
+                    },
+                ))
             })
     }
 }

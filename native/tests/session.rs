@@ -6,10 +6,11 @@ use std::sync::atomic::Ordering;
 
 use anyhow::{Context as _, Result};
 use bdvr::proc::alive;
+use bdvr_native::app::Live;
 use bdvr_native::state::{Place, Room};
 use common::tty::Script;
 use common::{Desk, Screen};
-use gpui::{ClipboardItem, MouseButton};
+use gpui::{AppContext as _, ClipboardItem, MouseButton};
 
 const SIZE: (u32, u32) = (1440, 900);
 /// Отзывается на каждую набранную строку.
@@ -277,5 +278,41 @@ fn enter_is_not_pressed_on_a_question_about_permission() -> Result<()> {
     desk.until("отказ", |d| d.session(|s, _| s.refused().is_some()))?;
     assert!(!desk.screen()?.contains("pressed"), "Enter нажат");
     assert_eq!(desk.update(|cx| line.read(cx).text().to_owned()), "привет");
+    Ok(())
+}
+
+/// Отказ ответа прежней задаче не пишется под той, что выбрали после.
+#[test]
+fn a_late_refusal_of_an_answer_is_not_said_under_another_task() -> Result<()> {
+    let home = std::env::temp_dir().join(format!("bdvr-native-session-late-{}", std::process::id()));
+    std::fs::create_dir_all(home.join("shop"))?;
+    let (wake, _) = std::sync::mpsc::channel();
+    let place = Place { home: home.clone(), project: home.join("shop") };
+    let live = Live { wake, alive: std::sync::Arc::new(()), place, source: None };
+    let screen = Screen::read("SessionAsk")?;
+    let mut other = screen.cards["shop-pay.3"].clone();
+    (other.id, other.ask, other.session) = ("shop-pay.4".into(), None, Some("ab34".into()));
+    let mut desk = Desk::open_with(screen, false, SIZE, Some(live), None)?;
+    desk.sit(Script::new("exec sleep 600"), false)?;
+    desk.know(other)?;
+    let line = desk.session(|s, _| s.line().clone())?;
+    let window = desk.window();
+    desk.update(|cx| {
+        window.update(cx, |_, window, cx| window.focus(&gpui::Focusable::focus_handle(line.read(cx), cx), cx))
+    })?;
+    desk.settle()?;
+    desk.type_text("да")?;
+    let state = desk.shared()?.state;
+    let enter = gpui::Keystroke::parse("enter")?;
+    desk.update(|cx| cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(enter, cx)))?;
+    desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.pick("shop-pay.4".into());
+            cx.notify();
+        })
+    });
+    desk.settle()?;
+    assert_eq!(desk.session(|s, _| s.refused().map(str::to_owned))?, None);
+    std::fs::remove_dir_all(&home)?;
     Ok(())
 }

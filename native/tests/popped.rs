@@ -67,6 +67,26 @@ fn pids(file: &PathBuf) -> Vec<u32> {
 }
 
 #[test]
+fn a_refused_errand_is_said_in_the_session_window_that_has_no_header() -> Result<()> {
+    let mut desk = open("exec sleep 600")?;
+    pop(&mut desk, ID, Kind::Session)?;
+    let window = only(&mut desk)?;
+    // Состояние у отдельного окна своё: копирование команды из него отказывает ему же.
+    desk.update(|cx| {
+        window.update(cx, |popped, _, cx| {
+            popped.shared().state.update(cx, |state, cx| state.refuse(Some("Нельзя".into()), cx))
+        })
+    })?;
+    desk.settle()?;
+    let said = desk.update(|cx| {
+        let session = window.read(cx)?.session().context("в окне нет сессии")?.clone();
+        anyhow::Ok(session.read(cx).said(cx).map(str::to_owned))
+    })?;
+    assert_eq!(said.as_deref(), Some("Нельзя"));
+    Ok(())
+}
+
+#[test]
 fn the_same_window_is_brought_forward_not_opened_twice() -> Result<()> {
     let mut desk = open("exec sleep 600")?;
     pop(&mut desk, ID, Kind::Task)?;

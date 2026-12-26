@@ -141,7 +141,7 @@ impl Session {
             }
             None => {}
         }
-        all.extend(self.refused.clone().map(|why| banner(Icon::Warn, why)));
+        all.extend(self.said(cx).map(|why| banner(Icon::Warn, why.to_owned())));
         all
     }
 

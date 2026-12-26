@@ -1,4 +1,6 @@
 //! Остановка перед слиянием: что прочитать самому, «Изменения», «Влить» и правило, что остановило.
+use crate::parts::reach;
+use gpui::Role;
 use std::rc::Rc;
 
 use bdvr::view::{Ask, Card};
@@ -45,7 +47,7 @@ impl Inspector {
             .child(self.places(c, &found, cx))
             .child(field)
             .child(self.buttons(c, words::LAND.into(), tip, busy, ask.since, cx))
-            .child(self.rule(&card.id, words::RULE_LABEL, cx))
+            .child(self.rule(c, &card.id, words::RULE_LABEL, cx))
     }
 
     /// Места, что читать самому: щелчок открывает лист на этом файле.
@@ -67,9 +69,7 @@ impl Inspector {
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().truncate().font_family("Menlo").text_size(px(12.)).child(name))
                     .children(read::range(mark).map(|range| div().flex_none().text_color(c.dim).child(range)));
-                div()
-                    .id(ElementId::from(("place", i)))
-                    .aria_label(file.path.clone())
+                reach(div().id(ElementId::from(("place", i))), Role::Button, file.path.clone(), c.blue.opacity(0.7))
                     .flex()
                     .flex_none()
                     .gap(px(10.))
@@ -137,13 +137,13 @@ impl Inspector {
     }
 
     /// Какое правило остановило и как больше здесь не останавливать; после — что изменилось.
-    pub(super) fn rule(&mut self, issue: &str, rule: &'static str, cx: &mut Context<Self>) -> Div {
+    pub(super) fn rule(&mut self, c: Theme, issue: &str, rule: &'static str, cx: &mut Context<Self>) -> Div {
         let text = div().text_size(px(size::SMALL)).line_height(px(size::SMALL_LINE));
         if let Some((_, said)) = self.said.as_ref().filter(|s| s.0 == issue) {
             return text.child(said.clone());
         }
         let id = issue.to_owned();
-        let never = link("never", words::PLAN_NEVER)
+        let never = link("never", words::PLAN_NEVER, &c)
             .font_weight(gpui::FontWeight::MEDIUM)
             .on_click(cx.listener(move |this, _, _, cx| this.never(id.clone(), cx)));
         text.child(words::rule(rule)).child(div().flex().child(never))

@@ -16,7 +16,7 @@ use std::time::Duration;
 use bdvr::view::Card;
 use bdvr_desk::act::Act;
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, EventEmitter, Keystroke, Pixels, Point, Window, div, px, rgb, white};
+use gpui::{App, Context, Div, Entity, EventEmitter, Keystroke, Pixels, Point, Window, div, px, rgb, white};
 
 pub use source::{Opened, Source};
 pub use terminal::Terminal;
@@ -164,6 +164,12 @@ impl Session {
         self.refused.as_deref()
     }
 
+    /// Что сказано над терминалом. У отдельного окна нет шапки: отказ поручения говорится здесь же.
+    pub fn said<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        let errand = self.shared.state.read(cx).refused().filter(|_| self.windowed);
+        self.refused.as_deref().or(errand)
+    }
+
     fn answered(&self, card: &Card) -> bool {
         card.sent || self.told.contains(&asked(card))
     }
@@ -190,6 +196,7 @@ impl Session {
         self.refused = None;
         let said = terminal.update(cx, |t, cx| t.say(text.clone(), cx));
         let to = terminal.entity_id();
+        let shown = terminal.clone();
         cx.spawn(async move |this, cx| {
             let said = said.await;
             let _ = this.update(cx, |this, cx| {
@@ -203,7 +210,8 @@ impl Session {
                         this.line.update(cx, |line, cx| line.set_text("", cx));
                     }
                     Ok(()) => {}
-                    Err(why) => this.refused = Some(why),
+                    Err(why) if this.open.as_ref().is_some_and(|open| open.1 == shown) => this.refused = Some(why),
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -219,15 +227,19 @@ impl Session {
         let key = asked(card);
         let act = Act::Answer { issue: card.id.clone(), text };
         let this = cx.weak_entity();
-        let sent_as = key.clone();
+        let (sent_as, about) = (key.clone(), card.id.clone());
         let sent = self.shared.state.update(cx, |state, cx| {
-            state.perform(act, cx, move |_, refused, cx| {
+            state.perform(act, cx, move |state, refused, cx| {
+                let here = state.picked() == Some(about.as_str());
                 // Экран могли закрыть вместе с окном.
                 let _ = this.update(cx, |this, cx| {
                     if refused.is_some() {
                         this.told.remove(&sent_as);
                     }
-                    this.refused = refused;
+                    // Отказ прежней задаче под выбранной после был бы о ней.
+                    if here {
+                        this.refused = refused;
+                    }
                     cx.notify();
                 });
             })

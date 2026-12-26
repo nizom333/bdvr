@@ -40,8 +40,7 @@ impl Tasks {
         for (n, column) in columns.iter().enumerate() {
             all = all.child(self.column(&view, column, &columns, (n, count), still, window, cx));
         }
-        let why = self.trouble.clone().or_else(|| self.shared.state.read(cx).refused().map(str::to_owned));
-        let why = why.map(|why| {
+        let why = self.trouble.clone().map(|why| {
             let row = div().flex().items_center().gap_2().px(px(4.)).pb(px(4.)).text_color(c.youtx);
             let said = div().id("boards-refused").aria_label(SharedString::from(why.clone())).min_w_0().child(why);
             row.child(icon(Icon::Warn, 14., c.youtx)).child(said)

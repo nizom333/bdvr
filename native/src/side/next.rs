@@ -1,6 +1,8 @@
 //! «Дальше»: что очередь возьмёт следом, и переключатель «сама».
+use crate::parts::reach;
 use bdvr::forest::Target;
 use bdvr::view::{Next, View};
+use gpui::Role;
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, SharedString, Window, div, px};
 use jiff::Timestamp;
@@ -55,9 +57,8 @@ impl Side {
             .map(|next| {
                 let (target, to) = (target(next), self.shared.state.clone());
                 let here = opened == Some(&target);
-                item(view, next, chain, now, &c)
-                    .id(SharedString::from(format!("next-{}", next.id)))
-                    .aria_label(SharedString::from(next.title.clone()))
+                let row = item(view, next, chain, now, &c).id(SharedString::from(format!("next-{}", next.id)));
+                reach(row, Role::Button, next.title.clone(), c.blue.opacity(0.7))
                     .cursor_pointer()
                     .when(here, |d| d.bg(c.hl2))
                     .when(!here, |d| d.hover(|d| d.bg(c.hl)))

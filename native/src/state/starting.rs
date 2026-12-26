@@ -88,6 +88,8 @@ pub struct Starting {
     /// Задача и предложенные ей критерии: в задачу их пишут, только когда человек их увидел.
     offered: Option<(String, Vec<String>)>,
     proposing: bool,
+    /// Свой у каждой открытой цели: ответ на поручение прежней не берётся, даже если её открыли снова.
+    opened: Arc<()>,
 }
 
 impl Starting {
@@ -284,9 +286,12 @@ impl State {
 
     fn order_start(&mut self, act: Act, cx: &mut Context<Self>) {
         self.starting.refused = None;
-        self.starting.sending = self.perform(act, cx, |state, refusal, _| {
+        let opened = self.starting.opened.clone();
+        self.starting.sending = self.perform(act, cx, move |state, refusal, _| {
             let starting = &mut state.starting;
-            (starting.sending, starting.refused) = (false, refusal);
+            if Arc::ptr_eq(&starting.opened, &opened) {
+                (starting.sending, starting.refused) = (false, refusal);
+            }
             // Назначенное и критерии видно только в новом расчёте.
             starting.asked = None;
         });

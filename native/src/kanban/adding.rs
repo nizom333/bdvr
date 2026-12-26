@@ -1,5 +1,7 @@
 //! «+ Задача» под ждущими: кнопка, а после нажатия — строка для названия.
+use crate::parts::reach;
 use bdvr_desk::act::Act;
+use gpui::Role;
 use gpui::prelude::*;
 use gpui::{Context, Div, Focusable, FontWeight, KeyDownEvent, Window, div, px};
 
@@ -67,9 +69,7 @@ impl Kanban {
             });
             return slot.child(div().on_key_down(escape).child(self.title.clone()));
         }
-        let button = div()
-            .id("kanban-add")
-            .aria_label(words::NEW_TASK)
+        let button = reach(div().id("kanban-add"), Role::Button, words::NEW_TASK, c.blue.opacity(0.7))
             .flex()
             .items_center()
             .gap(px(6.))

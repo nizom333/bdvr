@@ -1,6 +1,8 @@
 //! Ветка, модель, токены, изменённые файлы и лента задачи.
+use crate::parts::reach;
 use bdvr::view::{AskKind, By, Card};
 use bdvr_desk::act::Act;
+use gpui::Role;
 use gpui::prelude::*;
 use gpui::{ClickEvent, ClipboardItem, Context, Div, FontWeight, div, px};
 
@@ -117,9 +119,7 @@ impl Inspector {
         let id = seen.row.id.clone();
         let name = if open { words::files(changes.files.len()) } else { first.path.clone() };
         let sum = format!("+{added} −{removed}");
-        let head = div()
-            .id("files")
-            .aria_label(sum.clone())
+        let head = reach(div().id("files"), Role::Button, sum.clone(), c.blue.opacity(0.7))
             .flex()
             .gap(px(8.))
             .cursor_pointer()
@@ -140,9 +140,7 @@ impl Inspector {
             div().id("files-list").flex().flex_col().max_h(px(200.)).overflow_y_scroll().children(
                 changes.files.iter().enumerate().map(|(i, f)| {
                     let path = f.path.clone();
-                    div()
-                        .id(("changed", i))
-                        .aria_label(f.path.clone())
+                    reach(div().id(("changed", i)), Role::Button, f.path.clone(), c.blue.opacity(0.7))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                             this.open_read(Some(path.clone()), e.position(), window, cx);

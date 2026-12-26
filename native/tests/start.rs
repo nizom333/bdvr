@@ -266,3 +266,28 @@ fn an_empty_queue_puts_the_nearest_epic_from_its_middle() -> Result<()> {
     assert_eq!(where_now(&mut desk)?, (Room::Start, Some(epic())));
     Ok(())
 }
+
+/// Ответ на «Начать» по прежней цели не пишется под новой и не снимает её ожидание.
+#[test]
+fn a_late_refusal_is_not_said_under_another_target() -> Result<()> {
+    let (home, live) = project("late")?;
+    std::fs::create_dir_all(live.place.project.join(".bdvr"))?;
+    let keep = r#"{"queue": {"accept_changes": false}}"#;
+    std::fs::write(live.place.project.join(".bdvr/config.json"), keep)?;
+    let mut desk = Desk::open_with(Screen::read("Start")?, false, SIZE, Some(live), None)?;
+    open(&mut desk)?;
+    click(&mut desk, TROUBLE)?;
+    let state = desk.shared()?.state;
+    desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.begin(cx);
+            state.start_of(Target::Group("tidy".into()));
+            cx.notify();
+        })
+    });
+    desk.settle()?;
+    let said = desk.update(|cx| state.read(cx).starting().refused().map(str::to_owned));
+    assert_eq!(said, None);
+    std::fs::remove_dir_all(&home)?;
+    Ok(())
+}

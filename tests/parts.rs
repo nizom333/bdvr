@@ -233,3 +233,48 @@ until [ -e $other ] || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done
     let alone = sh("rm -f said cli; make check PARTS=--test=cli; tail -1 said").1;
     assert!(alone.ends_with(&format!("{queue}\n")), "{alone}");
 }
+
+/// `.bdvr/final` на коммитах, которые ему дают конец эпика и `bdvr release`: `make` только печатает, с чем
+/// его позвали.
+#[test]
+fn a_release_measures_the_old_window_changed_since_the_last_one() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("final-window");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let script = format!("{}/.bdvr/final", env!("CARGO_MANIFEST_DIR"));
+    let sh = |script: &str| {
+        let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap());
+        let mut cmd = Command::new("sh");
+        cmd.args(["-ec", script]).current_dir(&root).env("PATH", path);
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    sh("printf '#!/bin/sh\necho \"$1\"\n' > bin/make; chmod +x bin/make; mkdir window
+        git init -q -b master; git config user.name t; git config user.email t@t
+        echo 1 > window/a; git add window; git commit -qm a; git branch develop");
+    let window = |head: &str| {
+        let said = sh(&format!("git checkout -q {head}; sh '{script}'"));
+        said.lines().find(|line| line.starts_with("window")).unwrap().to_owned()
+    };
+    assert_eq!(window("develop"), "window-cost", "выпусков ещё не было");
+    sh("git tag v1.0.0");
+    assert_eq!(window("develop"), "window", "с выпуска не менялось");
+
+    sh("git checkout -q develop; echo 2 > window/a; git commit -qam window
+        git checkout -qb epic; echo x > b; git add b; git commit -qm epic");
+    assert_eq!(window("epic"), "window", "конец эпика, который окно не менял");
+    assert_eq!(window("develop"), "window-cost", "вершина develop при выпуске");
+    sh("git checkout -q master; git merge -q --ff-only develop");
+    assert_eq!(window("master"), "window-cost", "develop перемотали в master руками");
+    sh("git reset -q --hard v1.0.0; git merge -q --no-ff -m by-hand develop");
+    assert_eq!(window("master"), "window-cost", "develop влили в master руками");
+
+    sh("git reset -q --hard v1.0.0; echo fix > fix; git add fix; git commit -qm fix
+        git checkout -qb carry develop; git merge -q -m carry master");
+    assert_eq!(window("carry"), "window-cost", "первый шаг выпуска: master вливают в develop");
+    sh("git checkout -qb picked develop; git cherry-pick master >/dev/null
+        git checkout -qb knot picked; git merge -q -m knot master");
+    sh("git branch -f develop picked");
+    assert_eq!(window("knot"), "window-cost", "исправление перенесли в develop своим коммитом");
+}

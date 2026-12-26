@@ -4,8 +4,12 @@ make native-cost || exit 1
 # Старое окно заморожено и в покое тратит 2,6–3,6% процессора и без новых правок (bdvr-rooms.18, 26.12.2026):
 # меряем его, только когда меняли его самого, а собираем и проверяем тестами всегда.
 base=$(git merge-base HEAD develop) || exit 1
-# Выпуск проверяет саму вершину develop: сравнивать надо с тем, что уже выпущено.
-[ "$base" != "$(git rev-parse HEAD)" ] || base=$(git merge-base HEAD master) || exit 1
+# Выпуск проверяет коммит, который уже весь в develop, или несёт из master то, чего в develop ещё нет
+# (первый шаг bdvr release, влитое руками). Его сравнивают с прошлым выпуском, а пока их не было — с пустым деревом.
+if [ "$base" = "$(git rev-parse HEAD)" ] ||
+  { git merge-base --is-ancestor master HEAD && ! git merge-base --is-ancestor master develop; }; then
+  base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null) || base=$(git hash-object -t tree /dev/null) || exit 1
+fi
 if git diff --quiet "$base" HEAD -- window; then
   make window || exit 1
 else

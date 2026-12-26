@@ -180,20 +180,24 @@ impl Tasks {
             .icon(Icon::First)
             .primary()
             .on_click(act(Doing::First, |issues| Act::First { issues }));
-        let tasks = cx.entity();
-        let group = button("group", words::GROUP, Doing::Group).on_click(move |_, _, cx| {
-            tasks.update(cx, |tasks, cx| {
-                tasks.naming = true;
-                tasks.grab = Some(gpui::Focusable::focus_handle(&tasks.group, cx));
-                cx.notify();
-            });
-        });
+        let ask_name = |doing: Doing| {
+            let tasks = cx.entity();
+            move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                tasks.update(cx, |tasks, cx| {
+                    tasks.naming = Some(doing);
+                    tasks.grab = Some(gpui::Focusable::focus_handle(&tasks.group, cx));
+                    cx.notify();
+                });
+            }
+        };
+        let group = button("group", words::GROUP, Doing::Group).on_click(ask_name(Doing::Group));
+        let start = button("start", words::START, Doing::Start).on_click(ask_name(Doing::Start));
         let merge =
             button("merge", words::MERGE, Doing::Merge).on_click(act(Doing::Merge, |issues| Act::Merge { issues }));
         let defer =
             button("defer", words::DEFER, Doing::Defer).on_click(act(Doing::Defer, |issues| Act::Defer { issues }));
-        let rest = div().flex().flex_wrap().gap(px(6.)).child(group).child(merge).child(defer);
-        let name = self.naming.then(|| {
+        let rest = div().flex().flex_wrap().gap(px(6.)).child(group).child(start).child(merge).child(defer);
+        let name = self.naming.map(|_| {
             let escape = cx.listener(|tasks, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
                     tasks.leave(window, cx);

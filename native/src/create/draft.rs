@@ -47,6 +47,8 @@ pub struct Draft {
     /// Приложенный перетаскиванием журнал.
     pub dropped: Option<PathBuf>,
     pub with_log: bool,
+    /// Срочным бывает только баг: у задачи и большой работы не действует.
+    pub urgent: bool,
     pub parts: Vec<Part>,
     pub form: Form,
     /// Что модель предложила и ещё не взято.
@@ -101,6 +103,7 @@ impl Draft {
             shot: None,
             dropped: None,
             with_log: true,
+            urgent: false,
             parts: Vec::new(),
             form: Form { log: None, epics: Vec::new() },
             proposal: None,
@@ -142,7 +145,7 @@ impl Draft {
                 Way::Mine => compose::Mode::Mine,
                 Way::Auto | Way::Stop => compose::Mode::Auto,
             },
-            urgent: false,
+            urgent: bug && self.urgent,
             epic: self.epic.clone().filter(|_| !big),
             shot: self.shot.clone(),
             log: self.dropped.clone().or(log),

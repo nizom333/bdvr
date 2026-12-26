@@ -44,6 +44,8 @@ pub fn logged(error: &str, time: &str) -> String {
 pub const LOG_FILE: &str = "Лог";
 pub const SHOT: &str = "Снимок из буфера";
 pub const SHOT_HINT: &str = "Можно перетащить файл прямо сюда";
+pub const URGENT: &str = "Срочно";
+pub const URGENT_HINT: &str = "Очередь возьмёт раньше остальных";
 
 pub const MODE: &str = "Режим";
 pub const HINT_AUTO: &str = "Дойдёт до конца без вас, если агент ни о чём не спросит.";

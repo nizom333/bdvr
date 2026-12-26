@@ -3,6 +3,10 @@ use bdvr::rate::Level;
 use bdvr::view::{Mode, StepName};
 
 pub const NAME: &str = "Инспектор";
+pub const CRITERIA: &str = "Критерии";
+pub const NO_CRITERIA: &str = "Критериев нет";
+pub const AFTER: &str = "Начнётся после";
+pub const BEFORE: &str = "Её ждут";
 pub const HIDE: &str = "Скрыть инспектор";
 pub const RESIZE: &str = "Ширина инспектора";
 pub const MONEY: &str = "Рискованная";

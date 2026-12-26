@@ -310,7 +310,10 @@ impl State {
     }
 
     pub fn row(&self) -> Option<&Row> {
-        self.shown()?.queue.iter().find(|r| Some(&r.id) == self.picked.as_ref())
+        let view = self.shown()?;
+        let picked = |r: &&Row| Some(&r.id) == self.picked.as_ref();
+        // В «Задачах» выбирают и то, чего нет в очереди.
+        view.queue.iter().find(picked).or_else(|| (self.room == Room::Tasks).then(|| listed(view).find(picked))?)
     }
 
     /// Выбрано влитие эпика или группы: в очереди такой задачи нет.
@@ -342,10 +345,18 @@ impl State {
         self.room == Room::Start && self.row().is_some_and(|r| r.id == id)
     }
 
+    fn browsed(&self, view: &View, id: &str) -> bool {
+        self.room == Room::Tasks && listed(view).any(|r| r.id == id)
+    }
+
     /// Новый снимок. Выбор остаётся; пропала задача — выбирается та, что ждёт человека, идёт или готова.
     pub fn show(&mut self, view: View) {
         // Выбранную на «Начать» снимок идущей очереди не сбивает.
-        let lost = !self.pinned && self.picked.as_ref().is_none_or(|id| !there(&view, id) && !self.previewed(id));
+        let lost = !self.pinned
+            && self
+                .picked
+                .as_ref()
+                .is_none_or(|id| !there(&view, id) && !self.previewed(id) && !self.browsed(&view, id));
         if let Some(id) = lost.then(|| first(&view)).flatten() {
             self.look(id);
         }
@@ -385,6 +396,11 @@ impl State {
             self.pick(id);
         }
     }
+}
+
+/// Строки таблицы «Задач»: разделы и сделанное.
+fn listed(view: &View) -> impl Iterator<Item = &Row> {
+    view.sections.iter().flat_map(|s| &s.rows).chain(&view.done)
 }
 
 /// Есть ли что выбрать под этим именем: задача очереди или влитие эпика.

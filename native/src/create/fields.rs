@@ -239,6 +239,20 @@ impl Create {
             let sub = shot.unwrap_or_else(|| words::SHOT_HINT.into());
             list = list.child(self.attachment(c, Icon::Image, words::SHOT.into(), sub, toggle));
         }
+        if bug {
+            let create = cx.weak_entity();
+            let toggle = Switch::new("urgent", &self.shared, words::URGENT, self.draft.urgent);
+            let toggle = toggle.on_change(move |on, _, cx| {
+                // Формы уже нет — помечать нечего.
+                let _ = create.update(cx, |create, cx| {
+                    create.draft.urgent = on;
+                    create.recheck(cx);
+                    cx.notify();
+                });
+            });
+            let toggle = self.spot("urgent", toggle);
+            list = list.child(self.attachment(c, Icon::Hot, words::URGENT.into(), words::URGENT_HINT.into(), toggle));
+        }
         list
     }
 }

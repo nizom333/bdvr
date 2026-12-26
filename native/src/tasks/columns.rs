@@ -225,7 +225,8 @@ impl Tasks {
             });
             let input = div().px(px(9.)).py(px(7.)).rounded(px(9.)).bg(c.pop).border_1().border_color(c.line);
             let refused = self.unwritten.clone().map(|why| div().px(px(4.)).text_color(c.youtx).child(why));
-            return slot.child(input.on_key_down(escape).child(self.write.clone())).children(refused);
+            let slot = slot.child(input.on_key_down(escape).child(self.write.clone()));
+            return slot.children(self.alike_note(c, cx)).children(refused);
         }
         let button = reach(div().id("board-add"), Role::Button, words::WRITE_NAME, c.blue.opacity(0.7))
             .flex()

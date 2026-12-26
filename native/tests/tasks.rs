@@ -3,7 +3,8 @@
 mod common;
 
 use anyhow::{Context as _, Result};
-use bdvr::view::Row;
+use bdvr::forest::Target;
+use bdvr::view::{Row, View};
 use bdvr_native::state::Room;
 use common::{Desk, Real, Screen, real};
 use gpui::{Modifiers, MouseButton};
@@ -24,6 +25,11 @@ fn open() -> Result<Desk> {
     let mut desk = Desk::open(Screen::read("Tasks")?, false, (1440, 900))?;
     desk.click(SIDE.0, SIDE.1)?;
     Ok(desk)
+}
+
+fn where_now(desk: &mut Desk) -> Result<(Room, Option<Target>)> {
+    let state = desk.shared()?.state;
+    Ok(desk.update(|cx| (state.read(cx).room(), state.read(cx).starting().target().cloned())))
 }
 
 fn shown(desk: &mut Desk) -> Result<Vec<String>> {
@@ -213,7 +219,7 @@ fn a_refused_task_keeps_what_was_typed_and_says_why() -> Result<()> {
 /// Кнопки правой колонки.
 const STOP: (f32, f32) = (1270., 199.);
 const GROUP: (f32, f32) = (1155., 342.);
-const DEFER: (f32, f32) = (1330., 342.);
+const DEFER: (f32, f32) = (1160., 376.);
 
 fn choose_both(desk: &mut Desk) -> Result<()> {
     desk.click(AT, PAY3)?;
@@ -298,5 +304,97 @@ fn the_field_of_the_boards_keeps_the_cursor_while_they_are_read() -> Result<()> 
     desk.show(view)?;
     desk.type_text(" 2")?;
     assert_eq!(written(&mut desk)?.0, "Чек 2");
+    Ok(())
+}
+
+/// «Начать» в ряду действий правой колонки.
+const START: (f32, f32) = (1232., 342.);
+
+#[test]
+fn the_chosen_become_a_group_and_its_start_screen_opens() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "start")?;
+    choose_both(&mut desk)?;
+    desk.click(START.0, START.1)?;
+    // Без имени начинать нечего.
+    desk.key("enter")?;
+    assert_eq!(where_now(&mut desk)?.0, Room::Tasks);
+    desk.type_text("speed")?;
+    desk.key("enter")?;
+    let labels: Vec<_> = real.door.list()?.into_iter().map(|t| t.labels).collect();
+    assert!(labels.iter().all(|l| l.contains(&"group:speed".into())), "{labels:?}");
+    assert_eq!(where_now(&mut desk)?, (Room::Start, Some(Target::Group("speed".into()))));
+    assert!(chosen(&mut desk)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_refused_group_does_not_open_the_start_screen() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "nostart")?;
+    choose_both(&mut desk)?;
+    desk.click(START.0, START.1)?;
+    desk.type_text("a b")?;
+    desk.key("enter")?;
+    assert_eq!(where_now(&mut desk)?.0, Room::Tasks);
+    assert_eq!(chosen(&mut desk)?, real.ids);
+    Ok(())
+}
+
+#[test]
+fn a_similar_task_is_named_before_the_second_enter_writes() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "alike")?;
+    let alike = serde_json::json!({ "alike": { "id": "shop-1", "title": "Чек на почту", "done": false } });
+    let source = std::sync::Arc::new(common::Ready(serde_json::Value::Null, Vec::new(), alike));
+    let state = desk.shared()?.state;
+    desk.update(|cx| state.update(cx, |state, _| state.foresee_by(source)));
+    desk.click(WRITE.0, WRITE.1)?;
+    desk.type_text("Чек на почту")?;
+    desk.key("enter")?;
+    assert_eq!(titles(&real)?.len(), 2);
+    assert_eq!(desk.tasks(|t, cx| t.alike(cx).map(|a| a.id.clone()))?.as_deref(), Some("shop-1"));
+    assert_eq!(written(&mut desk)?.0, "Чек на почту");
+    desk.key("enter")?;
+    assert_eq!(titles(&real)?, ["Первая", "Вторая", "Чек на почту"]);
+    assert!(desk.tasks(|t, cx| t.alike(cx).is_none())?);
+    Ok(())
+}
+
+/// Строка «Индекс товаров» в «Можно начать».
+const BACKLOG: f32 = 455.;
+
+fn state_view(desk: &mut Desk) -> Result<View> {
+    let state = desk.shared()?.state;
+    desk.update(|cx| state.read(cx).view().cloned()).context("снимок")
+}
+
+#[test]
+fn one_chosen_task_opens_in_the_inspector() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "inspect")?;
+    desk.click(AT, PAY3)?;
+    let state = desk.shared()?.state;
+    let shown = |desk: &mut Desk| desk.update(|cx| state.read(cx).row().map(|r| r.id.clone()));
+    assert_eq!(shown(&mut desk).as_ref(), Some(&real.ids[0]));
+    assert!(desk.layout().inspector > 0.);
+    // Карточку читает слежка: здесь её кладут в снимок сами.
+    let mut card = Screen::read("Task")?.cards.into_values().next().context("карточка образца")?;
+    card.id.clone_from(&real.ids[0]);
+    (card.started, card.ask) = (false, None);
+    card.criteria = vec!["Чек приходит на почту".into()];
+    desk.know(card)?;
+    assert!(desk.spot("about")?.is_some(), "критерии не нарисованы");
+    // Задачи не из очереди тоже открываются, и новый снимок выбор не сбивает.
+    desk.click(AT, BACKLOG)?;
+    let view = state_view(&mut desk)?;
+    let one = shown(&mut desk).context("задача не из очереди не открылась")?;
+    assert!(view.queue.iter().all(|r| r.id != one), "{one} стоит в очереди");
+    desk.show(view)?;
+    assert_eq!(shown(&mut desk), Some(one));
+    assert!(desk.layout().inspector > 0.);
+    // Выбрали вторую: на месте инспектора действия над обеими.
+    desk.click_with(command(), AT, FIND4)?;
+    assert_eq!(desk.layout().inspector, 0.);
     Ok(())
 }

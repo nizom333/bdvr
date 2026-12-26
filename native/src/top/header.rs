@@ -88,7 +88,7 @@ fn trail(shared: &Shared, c: Theme, state: &State) -> Div {
         .child(tool("forward", shared, Icon::Right, words::FORWARD, |s, _| s.forward()).disabled(!state.can_forward()))
 }
 
-fn name_box(c: Theme, title: String, said: String) -> Div {
+fn name_box(c: Theme, title: String, said: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -148,13 +148,30 @@ pub(super) fn screen(shared: &Shared, c: Theme, title: String, said: String, mid
         .child(group(c).ml_auto().children(pause(shared, state)).child(find(shared)))
 }
 
+/// Назначенный запуск вместо подписи; щелчок открывает его экран начала.
+fn begins(shared: &Shared, c: Theme, view: &View) -> Option<impl IntoElement> {
+    let plan = view.begins.as_ref()?;
+    let (target, at) = (plan.target.clone(), plan.at?);
+    let state = shared.state.clone();
+    let said = div().id("begins").cursor_pointer().hover(|s| s.text_color(c.ink)).child(words::begins(at.as_second()));
+    Some(said.on_click(move |_, _, cx| {
+        state.update(cx, |state, cx| {
+            state.start_of(target.clone());
+            cx.notify();
+        });
+    }))
+}
+
 /// `room` — ширина середины окна; `panel` — есть ли на экране инспектор, который кнопка прячет.
 pub(super) fn row(shared: &Shared, c: Theme, room: f32, panel: bool, cx: &App) -> Div {
     let state = shared.state.read(cx);
     let view = state.view();
     let (title, said) = named(view);
     let trail = trail(shared, c, state);
-    let name = name_box(c, title, said);
+    let name = match view.and_then(|v| begins(shared, c, v)) {
+        Some(begins) => name_box(c, title, begins.into_any_element()),
+        None => name_box(c, title, said.into_any_element()),
+    };
     let asked = view
         .filter(|v| v.progress.is_some())
         .map(|_| words::CALLS.iter().position(|(call, ..)| *call == state.called()).unwrap_or(1));

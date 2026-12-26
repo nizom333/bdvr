@@ -1,4 +1,5 @@
 //! «Задачи»: все задачи проекта таблицей или досками, по состояниям, эпикам или группам, с выбором нескольких.
+mod alike;
 mod arrange;
 mod board;
 mod card;
@@ -7,6 +8,7 @@ mod columns;
 mod errand;
 mod fixes;
 mod head;
+mod inspect;
 mod keys;
 mod menu;
 mod moving;
@@ -46,13 +48,14 @@ pub struct Tasks {
     find: Entity<Input>,
     write: Entity<Input>,
     group: Entity<Input>,
-    /// Открыта строка для имени группы.
-    naming: bool,
+    /// Открыта строка для имени группы: что с ней сделать.
+    naming: Option<Doing>,
     /// Куда поставить курсор набора при следующей отрисовке.
     grab: Option<FocusHandle>,
     /// Откуда забрали курсор набора: туда он вернётся.
     back: Option<FocusHandle>,
     adding: Writing,
+    similar: alike::Similar,
     /// Почему не записалась задача.
     unwritten: Option<String>,
     busy: Option<Doing>,
@@ -99,10 +102,9 @@ impl Tasks {
         let write = field(words::WRITE_NAME, words::WRITE, cx);
         let group = field(words::GROUP_NAME, words::GROUP_NAME, cx);
         cx.subscribe(&find, |_, _, _: &Typed, cx| cx.notify()).detach();
-        cx.subscribe(&write, |this: &mut Self, _, typed: &Typed, cx| {
-            if *typed == Typed::Submit {
-                this.add(cx);
-            }
+        cx.subscribe(&write, |this: &mut Self, _, typed: &Typed, cx| match typed {
+            Typed::Submit => this.add(cx),
+            Typed::Changed => this.look_alike(false, cx),
         })
         .detach();
         cx.subscribe(&group, |this: &mut Self, _, typed: &Typed, cx| {
@@ -119,11 +121,12 @@ impl Tasks {
             find,
             write,
             group,
-            naming: false,
+            naming: None,
             grab: None,
             back: None,
             adding: Writing::default(),
             unwritten: None,
+            similar: Default::default(),
             busy: None,
             trouble: None,
             scroll: Scroll::default(),
@@ -221,10 +224,11 @@ impl Tasks {
         if project != self.project {
             self.project = project;
             (self.picked, self.folded) = (Picked::default(), arrange::folded());
-            (self.busy, self.trouble, self.unwritten, self.naming) = (None, None, None, false);
+            (self.busy, self.trouble, self.unwritten, self.naming) = (None, None, None, None);
             self.scroll = Scroll::default();
             (self.unfolded, self.lists, self.drag, self.writing) = Default::default();
             self.fixing.anew();
+            self.similar = Default::default();
         } else if let Some(view) = state.view().filter(|v| !v.reading) {
             let all = || view.sections.iter().flat_map(|s| &s.rows).chain(&view.done);
             self.picked.keep(|id| all().any(|r| r.id == id));
@@ -243,12 +247,6 @@ impl Tasks {
             self.picked = Picked::only(id);
         }
         self.picked_anew(cx);
-    }
-
-    /// Выбор сменился: прежний отказ и имя группы — не о нём.
-    fn picked_anew(&mut self, cx: &mut Context<Self>) {
-        (self.trouble, self.naming) = (None, false);
-        cx.notify();
     }
 
     fn walk(&mut self, step: isize, extend: bool, cx: &mut Context<Self>) {
@@ -285,7 +283,7 @@ impl Tasks {
     /// `Esc` в поле: набранное стирается, клавиши снова у окна.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.update(cx, |find, cx| find.set_text("", cx));
-        self.naming = false;
+        self.naming = None;
         if let Some(back) = self.back.take() {
             window.focus(&back, cx);
         }

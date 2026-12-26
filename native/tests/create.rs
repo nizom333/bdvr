@@ -697,3 +697,16 @@ fn a_written_task_is_not_left_in_the_form_whatever_comes_next() -> Result<()> {
     assert_eq!(shop.titles()?, ["Чек"]);
     Ok(())
 }
+
+#[test]
+fn an_urgent_bug_is_written_with_the_urgent_mark() -> Result<()> {
+    let (shop, mut desk) = desk("urgent", json!({}))?;
+    desk.key("cmd-n")?;
+    kind(&mut desk, Kind::Bug)?;
+    desk.type_text("Заказ не оформляется")?;
+    click_spot(&mut desk, "urgent")?;
+    desk.key("cmd-enter")?;
+    assert_eq!(labels(&shop, "Заказ не оформляется")?, ["urgent"]);
+    assert_eq!(shop.door.list()?[0].priority, 0);
+    Ok(())
+}

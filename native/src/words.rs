@@ -5,6 +5,11 @@ use bdvr_desk::act::Refusal;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+pub const READING: &str = "Читаю задачи…";
+pub const ACCESS_ASK: &str = "Если Mac спрашивает доступ к папке («Документы», «Рабочий стол» или другой), нажмите «Разрешить»: в ней лежит проект, без неё показать нечего.";
+pub const ACCESS_LATER: &str =
+    "Отказали — разрешить позже: Системные настройки → Конфиденциальность и безопасность → Файлы и папки → bdvr.";
+
 pub fn step(step: Option<StepName>) -> &'static str {
     match step {
         None => "Ждут",

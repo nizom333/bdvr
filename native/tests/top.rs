@@ -58,6 +58,13 @@ fn a_press_shows_at_once_and_a_refusal_brings_the_old_back(cx: &mut TestAppConte
         assert!(!state.paused());
         assert!(state.refused().is_some_and(|why| !why.is_empty()));
     });
+    // Другой проект: нажатое и отказ прежнего остаются там.
+    state.update(cx, |state, cx| {
+        state.call(Call::Trouble, cx);
+        state.moved(std::sync::mpsc::channel().0, place.clone());
+        assert_eq!((state.called(), state.refused()), (Call::Important, None));
+    });
+    cx.run_until_parked();
     std::fs::remove_dir_all(&place.home).expect("уборка");
 }
 
@@ -82,13 +89,13 @@ fn the_chosen_view_is_remembered(cx: &mut TestAppContext) {
 #[test]
 fn command_digits_switch_only_the_views_that_exist() -> Result<()> {
     let mut desk = main_screen()?;
-    desk.chord("2")?;
+    desk.key("cmd-2")?;
     assert_eq!(pane(&mut desk)?, Pane::Scheme);
 
     let state = desk.shared()?.state;
     desk.update(|cx| state.update(cx, |state, _| state.draw(ALL)));
     for (key, want) in [("2", Pane::Kanban), ("3", Pane::List), ("1", Pane::Scheme)] {
-        desk.chord(key)?;
+        desk.key(&format!("cmd-{key}"))?;
         assert_eq!(pane(&mut desk)?, want);
     }
     Ok(())
@@ -106,9 +113,9 @@ fn back_and_forward_walk_the_picked_tasks() -> Result<()> {
     });
     desk.settle()?;
 
-    desk.chord("[")?;
+    desk.key("cmd-[")?;
     assert_eq!(desk.picked()?.as_deref(), Some("shop-pay.3"));
-    desk.chord("]")?;
+    desk.key("cmd-]")?;
     assert_eq!(desk.picked()?.as_deref(), Some("shop-pay.4"));
     // Те же кнопки в заголовке.
     desk.click(281., 26.)?;

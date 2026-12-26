@@ -1,72 +1,292 @@
-//! Панель слева: задачи очереди, по нажатию — выбор.
+//! Панель слева: проект, новая задача, разделы, что идёт сейчас и что дальше, лимит подписки.
+mod head;
+mod limits;
+mod next;
+mod now;
+mod panel;
 mod words;
 
-use gpui::prelude::*;
-use gpui::{Context, FontWeight, SharedString, Window, div, px};
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
 
-use crate::parts::{Part, Scroll, Shared, tone_of};
+use bdvr_desk::act::Act;
+use bdvr_desk::projects;
+use gpui::prelude::*;
+use gpui::{
+    Bounds, Context, DispatchPhase, Div, Entity, EventEmitter, FocusHandle, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Subscription, Task, Window, canvas, div, px,
+};
+
+pub use head::names;
+pub use limits::elapsed;
+pub use next::when;
+pub use now::{Part as BarPart, bar, said};
+pub use panel::{MAX, MIN, WIDTH};
+
+use self::panel::{MARGIN, Panel};
+use crate::parts::{Input, Part, Scroll, Shared, Typed};
+use crate::state::Errand;
 use crate::theme::{radius, size};
 
-pub const WIDTH: f32 = size::SIDE;
+/// Как часто смотреть, не сменились ли минуты: в снимке они сами не идут.
+const TICK: Duration = Duration::from_secs(5);
+
+/// Ширина панели изменилась: окну пора расставить части заново.
+pub struct Resized;
 
 pub struct Side {
     shared: Shared,
     scroll: Scroll,
+    panel: Panel,
+    /// Край тянут.
+    dragging: bool,
+    picker_at: Rc<Cell<Bounds<Pixels>>>,
+    title: Entity<Input>,
+    /// Вместо кнопки «Новая задача» стоит поле.
+    writing: bool,
+    grab_focus: bool,
+    /// Кому вернуть клавиши, когда поле закроется.
+    back: Option<FocusHandle>,
+    /// Название отправлено и ждёт ответа.
+    adding: bool,
+    /// «сама», пока очередь не ответила: нажатое видно сразу.
+    asked_chain: Option<bool>,
+    /// Что строки «Сейчас» сказали в последний раз.
+    said: Vec<String>,
+    _tick: Task<()>,
+    _typed: Subscription,
 }
 
+impl EventEmitter<Resized> for Side {}
+
 impl Side {
-    pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
-        cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
-        Self { shared, scroll: Scroll::default() }
+    pub fn new(shared: Shared, memory: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&shared.state, |side, _, cx| {
+            side.answered(cx);
+            cx.notify();
+        })
+        .detach();
+        let title = cx.new(|cx| Input::new(&shared, words::NEW_TASK, cx).placeholder(words::NEW_TITLE));
+        let typed = cx.subscribe(&title, |side, _, event: &Typed, cx| {
+            if *event == Typed::Submit {
+                side.add(cx);
+            }
+        });
+        let tick = cx.spawn(async move |side, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let gone = side.update(cx, |side, cx| {
+                    let said = side.saying(cx);
+                    if said != side.said {
+                        side.said = said;
+                        cx.notify();
+                    }
+                });
+                if gone.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut side = Self {
+            shared,
+            scroll: Scroll::default(),
+            panel: Panel::load(memory),
+            dragging: false,
+            picker_at: Rc::default(),
+            title,
+            writing: false,
+            grab_focus: false,
+            back: None,
+            adding: false,
+            asked_chain: None,
+            said: Vec::new(),
+            _tick: tick,
+            _typed: typed,
+        };
+        side.browse(cx);
+        side
+    }
+
+    /// Подгоняет под окно шириной `wide` и говорит, сколько места занять.
+    pub fn fit(&mut self, wide: f32) -> f32 {
+        self.panel.fit(wide);
+        self.panel.width() + MARGIN
+    }
+
+    fn saying(&self, cx: &gpui::App) -> Vec<String> {
+        let state = self.shared.state.read(cx);
+        let Some(view) = state.view() else { return Vec::new() };
+        view.now.iter().map(|t| said(t, now::ahead(view, t), false, state.now()).0).collect()
+    }
+
+    /// Читает список проектов в фоне: в нём доски всех папок.
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        let Some(place) = self.shared.state.read(cx).place().cloned() else { return };
+        let found = cx.background_spawn(async move { projects::list(&place.home, Some(&place.project)) });
+        let state = self.shared.state.clone();
+        cx.spawn(async move |_, cx| match found.await {
+            Ok(found) => state.update(cx, |state, cx| {
+                state.list(found);
+                cx.notify();
+            }),
+            Err(e) => eprintln!("проекты не прочитаны: {e}"),
+        })
+        .detach();
+    }
+
+    fn resized(&mut self, cx: &mut Context<Self>) {
+        cx.emit(Resized);
+        cx.notify();
+    }
+
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.panel.toggle();
+        self.resized(cx);
+    }
+
+    fn write(&mut self, cx: &mut Context<Self>) {
+        if self.panel.compact() {
+            self.toggle(cx);
+        }
+        (self.writing, self.grab_focus) = (true, true);
+        cx.notify();
+    }
+
+    fn stop_writing(&mut self, cx: &mut Context<Self>) {
+        self.title.update(cx, |title, cx| title.set_text("", cx));
+        self.writing = false;
+        cx.notify();
+    }
+
+    fn add(&mut self, cx: &mut Context<Self>) {
+        let title = self.title.read(cx).text().trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        self.adding = self.shared.state.update(cx, |state, cx| state.send(Act::New { title }, cx));
+    }
+
+    fn chain(&mut self, on: bool, cx: &mut Context<Self>) {
+        let sent = self.shared.state.update(cx, |state, cx| state.send(Act::Chain { on }, cx));
+        // Без очереди (снимки макета) переключатель всё равно отвечает на нажатие.
+        if sent || self.shared.state.read(cx).place().is_none() {
+            self.asked_chain = Some(on);
+            cx.notify();
+        }
+    }
+
+    /// Пришёл ответ очереди или новый снимок.
+    fn answered(&mut self, cx: &mut Context<Self>) {
+        let state = self.shared.state.read(cx);
+        let errand = state.errand().cloned();
+        let chain = state.view().map(|v| v.chain);
+        if chain.is_none() || chain == self.asked_chain || matches!(errand, Some(Errand::Refused(_))) {
+            self.asked_chain = None;
+        }
+        if self.adding && errand != Some(Errand::Waiting) {
+            self.adding = false;
+            // Не записано — набранное остаётся.
+            if errand == Some(Errand::Accepted) {
+                self.stop_writing(cx);
+            }
+        }
+    }
+
+    /// Край панели: тянуть — ширина, дважды щёлкнуть — как было.
+    fn edge(&self, cx: &mut Context<Self>) -> Div {
+        let side = cx.entity();
+        let follow = canvas(
+            |_, _, _| {},
+            move |area, _, window, cx| {
+                if !side.read(cx).dragging {
+                    return;
+                }
+                let (moved, left) = (side.clone(), f32::from(area.origin.x));
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Bubble || e.pressed_button != Some(MouseButton::Left) {
+                        return;
+                    }
+                    moved.update(cx, |side, cx| {
+                        side.panel.drag(f32::from(e.position.x) - left);
+                        side.resized(cx);
+                    });
+                });
+                let done = side.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                    done.update(cx, |side, cx| {
+                        side.dragging = false;
+                        side.panel.save();
+                        cx.notify();
+                    });
+                });
+            },
+        );
+        let grip =
+            div().id("edge").absolute().top_0().bottom_0().right_0().w(px(5.)).cursor_col_resize().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|side, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if e.click_count > 1 {
+                        side.panel.reset();
+                        side.resized(cx);
+                    } else {
+                        side.dragging = true;
+                        cx.notify();
+                    }
+                }),
+            );
+        // Полотно во всю панель: от её левого края считается ширина.
+        div().absolute().top_0().left_0().size_full().child(follow.absolute().size_full()).child(grip)
     }
 }
 
-impl Part for Side {}
+impl Part for Side {
+    fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
+        let m = &key.modifiers;
+        match key.key.as_str() {
+            "n" if m.secondary(cx) && !m.shift && !m.alt => self.write(cx),
+            "s" if m.control && m.platform => self.toggle(cx),
+            _ => {}
+        }
+    }
+}
 
 impl Render for Side {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
+        let compact = self.panel.compact();
+        self.said = self.saying(cx);
+        let refused = match self.shared.state.read(cx).errand() {
+            Some(Errand::Refused(why)) if !compact => Some(why.clone()),
+            _ => None,
+        };
+        let fold = self.fold(compact, window, cx);
+        let picker = self.picker(compact, window, cx);
+        let new_task = self.new_task(compact, window, cx);
+        let nav = self.nav(compact, window);
+        let current = now::section(&self.shared, compact, window, cx);
+        let next = if compact { None } else { self.next(window, cx) };
+        let why = refused.map(|why| div().px(px(9.)).py(px(4.)).text_color(c.youtx).child(why));
+        let middle = div().flex().flex_col().px(px(8.)).pb(px(16.)).child(nav).child(current).children(next);
         let state = self.shared.state.read(cx);
-        let rows = state.view().into_iter().flat_map(|v| &v.queue).enumerate().map(|(i, row)| {
-            let id = row.id.clone();
-            let (back, ink) = c.cube(tone_of(row));
-            let chosen = state.picked() == Some(row.id.as_str());
-            let picked = self.shared.state.clone();
-            div()
-                .id(("row", i))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .h(px(32.))
-                .px_2()
-                .rounded(px(radius::BUTTON_SMALL))
-                .when(chosen, |d| d.bg(c.hl2))
-                .when(!chosen, |d| d.hover(move |d| d.bg(c.hl)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .justify_center()
-                        .items_center()
-                        .size(px(21.))
-                        .rounded(px(radius::BADGE))
-                        .bg(back)
-                        .text_color(ink)
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(row.number.clone()),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(row.title.clone())))
-                .on_click(move |_, _, cx| {
-                    picked.update(cx, |state, cx| {
-                        state.pick(id.clone());
-                        cx.notify();
-                    })
-                })
-        });
-        let rows: Vec<_> = rows.collect();
-        let list = div().flex().flex_col().gap(px(1.)).px_2().pb_2().id("tasks").aria_label(words::NAME).children(rows);
-        div().size_full().flex().flex_col().pt(px(44.)).bg(c.side).child(self.scroll.area("side", &c, list))
+        let limit = state.view().and_then(|v| limits::block(v, state.now(), compact, &c));
+        let panel = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(radius::PANEL))
+            .bg(c.side)
+            .line_height(px(size::LINE))
+            .child(fold)
+            .child(picker)
+            .child(new_task)
+            .child(div().flex_1().min_h_0().child(self.scroll.area("side", &c, middle.children(why))))
+            .children(limit)
+            .child(self.edge(cx));
+        div().size_full().pl(px(MARGIN)).py(px(MARGIN)).child(panel)
     }
 }

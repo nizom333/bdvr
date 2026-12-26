@@ -11,31 +11,18 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use bdvr::board::Board;
 use bdvr::clip;
 use bdvr::compose::{Draft, Part, Proposal};
 use bdvr::forest::Target;
 use bdvr::view::{self, View};
 use bdvr::watch;
 use bdvr_desk::act::{self, Refusal};
+use bdvr_desk::projects::{self, Project};
 use bdvr_desk::{create, diff, feed, fixes, session};
 use jiff::Timestamp;
-use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent};
-
-/// Сюда система складывает временное: учебные и тестовые проекты.
-const TEMPORARY: [&str; 4] = ["/private/var/folders", "/var/folders", "/private/tmp", "/tmp"];
-
-/// Проект, у которого есть доска очереди.
-#[derive(Serialize)]
-struct Project {
-    path: PathBuf,
-    running: bool,
-    /// Его смотрели в прошлый раз.
-    chosen: bool,
-}
 
 /// Идущая слежка: новый жетон останавливает прежнюю.
 #[derive(Default)]
@@ -79,11 +66,6 @@ impl Watching {
     }
 }
 
-/// Из всех папок доски — последняя, что есть на диске и не временная.
-fn lasting(paths: Vec<PathBuf>, there: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    paths.into_iter().rev().find(|p| !TEMPORARY.iter().any(|t| p.starts_with(t)) && there(p))
-}
-
 fn home() -> Result<PathBuf, Refusal> {
     std::env::home_dir().ok_or(Refusal::NoHome)
 }
@@ -100,22 +82,8 @@ fn memory(app: &AppHandle) -> Result<PathBuf, Refusal> {
 /// Не в главном потоке: пока Mac ждёт ответа о доступе к папке, чтение стоит, а окно рисуется.
 #[tauri::command(async)]
 fn projects(app: AppHandle) -> Result<Vec<Project>, Refusal> {
-    let boards = match std::fs::read_dir(home()?.join(".config/bdvr")) {
-        Ok(boards) => boards,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(other(e)),
-    };
     let chosen = std::fs::read_to_string(memory(&app)?).map(PathBuf::from).ok();
-    let mut all: Vec<Project> = boards
-        .flatten()
-        .filter_map(|board| Board::peek(&board.path()).ok())
-        .filter_map(|peek| {
-            let path = lasting(peek.projects, Path::is_dir)?;
-            Some(Project { chosen: chosen.as_ref() == Some(&path), path, running: peek.running })
-        })
-        .collect();
-    all.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()).then_with(|| a.path.cmp(&b.path)));
-    Ok(all)
+    projects::list(&home()?, chosen.as_deref()).map_err(other)
 }
 
 fn on_screen(window: &WebviewWindow) -> bool {
@@ -402,6 +370,7 @@ mod tests {
             include_str!("../../desk/src/feed.rs"),
             include_str!("../../desk/src/fixes.rs"),
             include_str!("../../desk/src/lib.rs"),
+            include_str!("../../desk/src/projects.rs"),
             include_str!("popout.rs"),
             include_str!("../../desk/src/session.rs"),
         ];
@@ -434,16 +403,5 @@ mod tests {
         std::fs::remove_dir(&folder).expect("уборка");
         assert!(matches!(got, Err(Refusal::Denied)));
         assert!(readable(&folder).is_ok(), "пропавшая папка — не отказ");
-    }
-
-    #[test]
-    fn temporary_and_missing_folders_are_not_projects() {
-        let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect();
-        let there = |p: &Path| p != Path::new("/work/gone");
-
-        let found = lasting(paths(&["/work/shop", "/private/tmp/stand", "/work/gone"]), there);
-        assert_eq!(found, Some("/work/shop".into()));
-        let temporary = ["/private/var/folders/ab/T/x", "/var/folders/ab/T/x", "/tmp/stand"];
-        assert_eq!(lasting(paths(&temporary), there), None);
     }
 }

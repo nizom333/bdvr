@@ -24,7 +24,7 @@ pub use input::{Input, Typed};
 pub use menu::{Choice, Item, Menu, menu};
 pub use motion::Motion;
 pub use popup::{Place, Popups};
-pub use progress::{progress, segments};
+pub use progress::{progress, segments, shares};
 pub use scroll::Scroll;
 pub use step::{StepTile, step_icon};
 pub use switch::{Segmented, Switch};

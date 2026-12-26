@@ -8,18 +8,23 @@ use gpui::prelude::*;
 use gpui::{Context, Window, div, px};
 
 use crate::parts::{Icon, Part, Segmented, Shared, icon};
-use crate::side;
 use crate::state::Pane;
 use crate::theme::Theme;
 
 pub struct Top {
     shared: Shared,
+    /// Ширина середины окна без полей.
+    room: f32,
 }
 
 impl Top {
     pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
         cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
-        Self { shared }
+        Self { shared, room: 0. }
+    }
+
+    pub fn fit(&mut self, room: f32) {
+        self.room = room;
     }
 
     /// Только те виды, что уже нарисованы.
@@ -64,11 +69,7 @@ impl Render for Top {
         let c = self.shared.theme(window);
         let wide = f32::from(window.viewport_size().width);
         let views = self.views(cx);
-        // Колонки по бокам окна; у середины ещё по 14 точек полей.
-        let hidden = self.shared.state.read(cx).inspector_hidden();
-        let columns = if wide >= 1000. { side::WIDTH + 8. } else { 0. }
-            + if wide >= 760. && !hidden { crate::inspector::WIDTH + 6. } else { 0. };
-        let room = wide - columns - 28.;
+        let room = self.room;
         let header = header::row(&self.shared, c, wide, room, cx);
         let state = self.shared.state.read(cx);
         let refused = state.refused().map(|why| refusal(why, c));

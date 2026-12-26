@@ -1,5 +1,6 @@
 //! Окно целиком: только раскладывает части по местам и отдаёт им клавиши.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -14,14 +15,14 @@ use crate::kanban::Kanban;
 use crate::list::List;
 use crate::parts::{Part, Shared};
 use crate::scheme::Scheme;
-use crate::side::{self, Side};
+use crate::side::{Resized, Side};
 use crate::state::{Pane, Place, State};
 use crate::theme::size;
 use crate::timeline::Timeline;
 use crate::top::Top;
 
-/// Колонка боковой панели шире самой панели на зазор до края окна; у инспектора он по замеру на 2 точки меньше (`Main`).
-const GUTTER: f32 = 8.;
+/// Колонка инспектора шире его самого на зазор до края окна (замер по `Main`).
+const GUTTER: f32 = 6.;
 
 pub struct Root {
     shared: Shared,
@@ -54,6 +55,8 @@ pub struct Options {
     pub copies: usize,
     pub clock: Option<Timestamp>,
     pub dark: Option<bool>,
+    /// Где помнить ширину панели.
+    pub memory: Option<PathBuf>,
 }
 
 impl Root {
@@ -65,8 +68,10 @@ impl Root {
         let shared = Shared::new(State::new(wake, place, options.clock), options.dark, cx);
         cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
         let part = shared.clone();
+        let side = cx.new(|cx| Side::new(part.clone(), options.memory, cx));
+        cx.subscribe(&side, |_, _, _: &Resized, cx| cx.notify()).detach();
         Self {
-            side: cx.new(|cx| Side::new(part.clone(), cx)),
+            side,
             top: cx.new(|cx| Top::new(part.clone(), cx)),
             scheme: cx.new(|cx| Scheme::new(part.clone(), options.bench, cx)),
             kanban: cx.new(|cx| Kanban::new(part.clone(), cx)),
@@ -78,6 +83,20 @@ impl Root {
             copies: options.copies,
             _alive: alive,
         }
+    }
+
+    /// Окно начинает читать другой проект; прежний читать перестают.
+    pub fn follow(&mut self, live: Live, cx: &mut Context<Self>) {
+        self._alive = Some(live.alive);
+        self.shared.state.update(cx, |state, cx| {
+            state.moved(live.wake, live.place);
+            cx.notify();
+        });
+    }
+
+    /// Сколько места слева занимает панель.
+    pub fn panel(&self, wide: f32, cx: &mut Context<Self>) -> f32 {
+        self.side.update(cx, |side, _| side.fit(wide))
     }
 
     pub fn focus(&self) -> &FocusHandle {
@@ -117,8 +136,8 @@ impl Root {
             return;
         }
         let key = &event.keystroke;
-        if key.modifiers.secondary(cx) {
-            self.command(&key.key, cx);
+        // Остальные сочетания с ⌘ достаются частям: у панели слева свои.
+        if key.modifiers.secondary(cx) && self.command(&key.key, cx) {
             return;
         }
         let by = match key.key.as_str() {
@@ -147,7 +166,7 @@ impl Root {
     }
 
     /// Сочетания с ⌘ (на Windows с Ctrl): назад, вперёд и виды.
-    fn command(&mut self, key: &str, cx: &mut Context<Self>) {
+    fn command(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         self.shared.state.update(cx, |state, cx| {
             match key {
                 "[" => state.back(),
@@ -155,10 +174,11 @@ impl Root {
                 "1" => state.open(Pane::Scheme),
                 "2" => state.open(Pane::Kanban),
                 "3" => state.open(Pane::List),
-                _ => return,
+                _ => return false,
             }
             cx.notify();
-        });
+            true
+        })
     }
 }
 
@@ -174,6 +194,11 @@ impl Render for Root {
             Pane::Kanban => AnyView::from(self.kanban.clone()),
             Pane::List => AnyView::from(self.list.clone()),
         };
+        let side = self.panel(wide, cx);
+        let shows = wide >= 760. && !hidden;
+        let right = if shows { inspector::WIDTH + GUTTER } else { 0. };
+        // У середины по 14 точек полей с каждой стороны.
+        self.top.update(cx, |top, _| top.fit(wide - side - right - 28.));
         let line = div()
             .flex_none()
             .h(px(self.timeline.read(cx).height()))
@@ -197,7 +222,7 @@ impl Render for Root {
                 window.focus(&r.focus, cx);
                 r.shared.tip.update(cx, |tip, cx| tip.dismiss(cx));
             }))
-            .when(wide >= 1000., |d| d.child(AnyView::from(self.side.clone()).cached(fixed(side::WIDTH + GUTTER))))
+            .child(AnyView::from(self.side.clone()).cached(fixed(side)))
             .child(
                 div()
                     .flex()
@@ -205,14 +230,11 @@ impl Render for Root {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .when(wide < 1000., |d| d.pt(px(28.)))
                     .child(self.top.clone())
                     .child(div().flex_1().min_h_0().mx(px(14.)).child(middle))
                     .when(tall >= 560., |d| d.child(line)),
             )
-            .when(wide >= 760. && !hidden, |d| {
-                d.child(AnyView::from(self.inspector.clone()).cached(fixed(inspector::WIDTH + GUTTER - 2.)))
-            })
+            .when(shows, |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(inspector::WIDTH + GUTTER))))
             .child(self.shared.popups.clone())
             .child(self.shared.tip.clone())
     }

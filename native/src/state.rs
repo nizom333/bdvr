@@ -7,7 +7,8 @@ use std::time::Instant;
 use bdvr::list::Mark;
 use bdvr::view::{Card, Row, View};
 use bdvr_desk::act::{self, Act};
-use gpui::{AppContext, Context};
+use bdvr_desk::projects::Project;
+use gpui::{AppContext, Context, EventEmitter};
 use jiff::Timestamp;
 
 use crate::{feed, words};
@@ -48,6 +49,10 @@ pub struct Place {
     pub project: PathBuf,
 }
 
+/// Человек выбрал другой проект: кто читает доску, начинает читать эту.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Switch(pub PathBuf);
+
 /// Что с последним поручением очереди.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Errand {
@@ -73,12 +78,15 @@ pub struct State {
     inspector_hidden: bool,
     wake: Option<Sender<feed::Wake>>,
     place: Option<Place>,
+    projects: Vec<Project>,
     errand: Option<Errand>,
     /// На снимках часы стоят: иначе прогноз и черта «сейчас» зависели бы от дня.
     clock: Option<Timestamp>,
     /// Растёт с каждым снимком: по нему часть окна видит, что пора пересчитать своё.
     shot: u64,
 }
+
+impl EventEmitter<Switch> for State {}
 
 impl State {
     pub fn new(wake: Option<Sender<feed::Wake>>, place: Option<Place>, clock: Option<Timestamp>) -> Self {
@@ -90,11 +98,35 @@ impl State {
         self.errand.as_ref()
     }
 
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
+    }
+
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    /// Проекты, из которых выбирают; список читает фоновый поток.
+    pub fn list(&mut self, projects: Vec<Project>) {
+        self.projects = projects;
+    }
+
+    /// Окно читает другой проект: всё виденное и выбранное — о прежнем.
+    pub fn moved(&mut self, wake: Sender<feed::Wake>, place: Place) {
+        (self.wake, self.place) = (Some(wake), Some(place));
+        (self.view, self.picked, self.errand) = (None, None, None);
+        self.cards.clear();
+        // Ответа прежней очереди не будет: нажатое в ней и пройденные задачи остаются там.
+        (self.history, self.paused, self.called, self.refused) = Default::default();
+        self.shot += 1;
+    }
+
     /// Шлёт поручение из фонового потока. Пока прежнее без ответа, новое не уходит: двойное нажатие не должно
     /// передать дважды.
-    pub fn send(&mut self, act: Act, cx: &mut Context<Self>) {
+    /// `false` — не ушло: очереди нет или ждём ответа.
+    pub fn send(&mut self, act: Act, cx: &mut Context<Self>) -> bool {
         if self.errand == Some(Errand::Waiting) {
-            return;
+            return false;
         }
         let sent = self.perform(act, cx, |state, refusal| {
             state.errand = Some(refusal.map_or(Errand::Accepted, Errand::Refused));
@@ -102,6 +134,7 @@ impl State {
         if sent {
             self.errand = Some(Errand::Waiting);
         }
+        sent
     }
 
     /// `then` получает отказ словами; `false` — посылать некуда.
@@ -114,11 +147,16 @@ impl State {
         let Some(Place { home, project }) = self.place.clone() else { return false };
         cx.notify();
         // Поручение читает доску, задачи и git: окно этого не ждёт.
+        let asked = project.clone();
         let done = cx.background_spawn(async move { act::perform(&home, &project, act) });
         cx.spawn(async move |state, cx| {
             let done = done.await;
             // Окно уже закрыто — ответ показывать некому.
             let _ = state.update(cx, |state, cx| {
+                // Пока ждали, выбрали другой проект: ответ не о нём.
+                if state.place.as_ref().is_none_or(|p| p.project != asked) {
+                    return;
+                }
                 then(state, done.err().map(|refusal| words::refusal(&refusal)));
                 if let Some(wake) = &state.wake {
                     let _ = wake.send(feed::Wake::Reread(Instant::now()));
@@ -194,7 +232,9 @@ impl State {
 
     /// Новый снимок. Выбор остаётся; пропала задача — выбирается та, что ждёт человека, идёт или готова.
     pub fn show(&mut self, view: View) {
-        if self.picked.as_ref().is_none_or(|id| !view.queue.iter().any(|r| r.id == *id)) {
+        let there =
+            |id: &String| view.queue.iter().any(|r| r.id == *id) || view.land.as_ref().is_some_and(|l| l.id == *id);
+        if self.picked.as_ref().is_none_or(|id| !there(id)) {
             let first =
                 [Mark::Yours, Mark::Works, Mark::Ready].iter().find_map(|m| view.queue.iter().find(|r| r.mark == *m));
             if let Some(id) = first.or(view.queue.first()).map(|r| r.id.clone()) {

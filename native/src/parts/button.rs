@@ -17,6 +17,8 @@ pub struct Button {
     glyph: Option<Icon>,
     primary: bool,
     quiet: bool,
+    /// Строка во всю ширину с пояснением справа.
+    row: Option<SharedString>,
     busy: bool,
     disabled: bool,
     height: f32,
@@ -33,6 +35,7 @@ impl Button {
             glyph: None,
             primary: false,
             quiet: false,
+            row: None,
             busy: false,
             disabled: false,
             height: size::BUTTON,
@@ -48,6 +51,12 @@ impl Button {
     /// Имя для VoiceOver и подсказка — нужно кнопке из одного значка.
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// Во всю ширину: значок и слова слева, `hint` — справа.
+    pub fn row(mut self, hint: impl Into<SharedString>) -> Self {
+        self.row = Some(hint.into());
         self
     }
 
@@ -108,7 +117,7 @@ impl RenderOnce for Button {
         };
         let alone = self.words.is_empty();
         let glyph = if self.busy { Some(Icon::Update) } else { self.glyph }.map(|g| {
-            let mark = icon(g, 14., ink);
+            let mark = icon(g, if self.row.is_some() { 16. } else { 14. }, ink);
             if self.busy { motion::spin((self.id.clone(), "spin"), mark, window) } else { mark.into_any_element() }
         });
         // Сжимается только фон: соседи и надпись с места не сходят.
@@ -152,7 +161,16 @@ impl RenderOnce for Button {
             .when(self.disabled, |d| d.opacity(0.42))
             .child(plate)
             .children(glyph)
-            .when(!alone, |d| d.child(div().relative().child(self.words)))
+            .when(!alone, |d| {
+                d.child(
+                    div().relative().when(self.row.is_some(), |d| d.flex_1().min_w_0().truncate()).child(self.words),
+                )
+            })
+            .when_some(self.row, |d, hint| {
+                let hint_box =
+                    div().relative().text_size(px(size::SMALL)).font_weight(FontWeight::NORMAL).opacity(0.72);
+                d.w_full().px(px(9.)).gap(px(8.)).child(hint_box.child(hint))
+            })
             .when(live, |d| {
                 d.on_mouse_down(MouseButton::Left, move |_, window, cx| aim(&down, 1., window, cx))
                     .on_mouse_up(MouseButton::Left, {

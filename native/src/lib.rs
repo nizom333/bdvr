@@ -7,7 +7,7 @@ mod kanban;
 mod list;
 pub mod parts;
 pub mod scheme;
-mod side;
+pub mod side;
 pub mod state;
 pub mod theme;
 mod timeline;

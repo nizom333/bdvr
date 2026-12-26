@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bdvr::view::{Card, View};
-use bdvr_native::app::{Options, Root};
+use bdvr_native::app::{Live, Options, Root};
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
 use gpui::prelude::*;
@@ -48,6 +48,17 @@ pub struct Desk {
 
 impl Desk {
     pub fn open(screen: Screen, dark: bool, extent: (u32, u32)) -> Result<Self> {
+        Self::open_with(screen, dark, extent, None, None)
+    }
+
+    /// То же с очередью проекта и с файлом, где помнится ширина панели.
+    pub fn open_with(
+        screen: Screen,
+        dark: bool,
+        extent: (u32, u32),
+        live: Option<Live>,
+        memory: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
         let mut cx = HeadlessAppContext::with_platform(
             Arc::new(gpui_platform_apple::AppleTextSystem::new()),
             Arc::new(()),
@@ -58,8 +69,8 @@ impl Desk {
         let clock: Timestamp = clock.parse()?;
         let window = cx.open_window(size(px(extent.0 as f32), px(extent.1 as f32)), |window, cx| {
             let root = cx.new(|cx| {
-                let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), ..Default::default() };
-                let mut root = Root::new(None, options, cx);
+                let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
+                let mut root = Root::new(live, options, cx);
                 screen.cards.into_values().for_each(|card| root.know(card, cx));
                 root.show(screen.view, cx);
                 root
@@ -139,17 +150,27 @@ impl Desk {
         self.send(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }))
     }
 
-    /// Клавиша с ⌘.
-    pub fn chord(&mut self, name: &str) -> Result<()> {
-        let modifiers = Modifiers { platform: true, ..Default::default() };
-        self.press(Keystroke { key: name.into(), modifiers, ..Default::default() })
+    /// Ширина, что панель слева заняла у окна, с полем.
+    pub fn panel(&mut self, wide: f32) -> Result<f32> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| root.panel(wide, cx)))
     }
 
+    /// Набирает в поле с фокусом.
+    pub fn type_text(&mut self, text: &str) -> Result<()> {
+        for letter in text.chars() {
+            let keystroke = Keystroke { key: letter.into(), key_char: Some(letter.into()), ..Default::default() };
+            self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(keystroke, cx);
+            })?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    /// `name` — как в настройках клавиш: `cmd-n`, `escape`.
     pub fn key(&mut self, name: &str) -> Result<()> {
-        self.press(Keystroke { key: name.into(), modifiers: Modifiers::default(), ..Default::default() })
-    }
-
-    fn press(&mut self, keystroke: Keystroke) -> Result<()> {
+        let keystroke = Keystroke::parse(name.to_owned().leak())?;
         self.send(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }))
     }
 }

@@ -1,4 +1,5 @@
 //! Инспектор: всё о выбранной задаче и ответ агенту.
+mod about;
 mod aside;
 mod ask;
 mod facts;
@@ -280,6 +281,7 @@ impl Render for Inspector {
             .children(self.session(&seen, cx))
             // Свою задачу ведёт человек: карточка «Делаю сам» говорит всё сама.
             .children(seen.row.mine.is_none().then(|| self.run(&seen, cx)))
+            .children(self.about(&seen))
             .children(self.changed(&seen, cx))
             .children(self.feed(&seen));
         self.framed(id, c, slide, body, cx)

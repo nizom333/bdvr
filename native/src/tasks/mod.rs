@@ -8,6 +8,7 @@ mod columns;
 mod errand;
 mod fixes;
 mod head;
+mod inspect;
 mod keys;
 mod menu;
 mod moving;
@@ -248,12 +249,6 @@ impl Tasks {
             self.picked = Picked::only(id);
         }
         self.picked_anew(cx);
-    }
-
-    /// Выбор сменился: прежний отказ и имя группы — не о нём.
-    fn picked_anew(&mut self, cx: &mut Context<Self>) {
-        (self.trouble, self.naming) = (None, None);
-        cx.notify();
     }
 
     fn walk(&mut self, step: isize, extend: bool, cx: &mut Context<Self>) {

@@ -4,7 +4,7 @@ mod common;
 
 use anyhow::{Context as _, Result};
 use bdvr::forest::Target;
-use bdvr::view::Row;
+use bdvr::view::{Row, View};
 use bdvr_native::state::Room;
 use common::{Desk, Real, Screen, real};
 use gpui::{Modifiers, MouseButton};
@@ -358,5 +358,43 @@ fn a_similar_task_is_named_before_the_second_enter_writes() -> Result<()> {
     desk.key("enter")?;
     assert_eq!(titles(&real)?, ["Первая", "Вторая", "Чек на почту"]);
     assert!(desk.tasks(|t, cx| t.alike(cx).is_none())?);
+    Ok(())
+}
+
+/// Строка «Индекс товаров» в «Можно начать».
+const BACKLOG: f32 = 455.;
+
+fn state_view(desk: &mut Desk) -> Result<View> {
+    let state = desk.shared()?.state;
+    desk.update(|cx| state.read(cx).view().cloned()).context("снимок")
+}
+
+#[test]
+fn one_chosen_task_opens_in_the_inspector() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "inspect")?;
+    desk.click(AT, PAY3)?;
+    let state = desk.shared()?.state;
+    let shown = |desk: &mut Desk| desk.update(|cx| state.read(cx).row().map(|r| r.id.clone()));
+    assert_eq!(shown(&mut desk).as_ref(), Some(&real.ids[0]));
+    assert!(desk.layout().inspector > 0.);
+    // Карточку читает слежка: здесь её кладут в снимок сами.
+    let mut card = Screen::read("Task")?.cards.into_values().next().context("карточка образца")?;
+    card.id.clone_from(&real.ids[0]);
+    (card.started, card.ask) = (false, None);
+    card.criteria = vec!["Чек приходит на почту".into()];
+    desk.know(card)?;
+    assert!(desk.spot("about")?.is_some(), "критерии не нарисованы");
+    // Задачи не из очереди тоже открываются, и новый снимок выбор не сбивает.
+    desk.click(AT, BACKLOG)?;
+    let view = state_view(&mut desk)?;
+    let one = shown(&mut desk).context("задача не из очереди не открылась")?;
+    assert!(view.queue.iter().all(|r| r.id != one), "{one} стоит в очереди");
+    desk.show(view)?;
+    assert_eq!(shown(&mut desk), Some(one));
+    assert!(desk.layout().inspector > 0.);
+    // Выбрали вторую: на месте инспектора действия над обеими.
+    desk.click_with(command(), AT, FIND4)?;
+    assert_eq!(desk.layout().inspector, 0.);
     Ok(())
 }

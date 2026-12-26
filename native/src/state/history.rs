@@ -73,7 +73,7 @@ impl State {
     }
 
     fn holds(&self, id: &str) -> bool {
-        self.view.as_ref().is_some_and(|v| there(v, id))
+        self.view.as_ref().is_some_and(|v| there(v, id) || self.browsed(v, id))
     }
 
     fn take(&mut self, back: bool) -> Option<Spot> {

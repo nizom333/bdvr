@@ -133,11 +133,14 @@ impl Render for Root {
         let bare = tasks || session || at == Room::Create;
         // Терминал во весь экран убирает и панель слева.
         let side = if session && self.rooms.session().read(cx).full() { 0. } else { side };
+        // Одна выбранная в «Задачах» открывается в инспекторе.
+        let one = tasks && subject && self.rooms.tasks.read(cx).single() == state.picked();
+        let bare = bare && !one;
         let over = over && !bare;
         let room = if subject && !bare { self.inspector.read(cx).room(wide, side) } else { 0. };
         if tasks {
             let hidden = tight || self.shared.state.read(cx).inspector_hidden();
-            let column = if hidden { 0. } else { self.inspector.read(cx).width() };
+            let column = if hidden || one { 0. } else { self.inspector.read(cx).width() };
             self.rooms.tasks.update(cx, |tasks, _| tasks.fit(column));
         }
         let narrow = queue && wide < inspector::WIDE && room == 0.;

@@ -1348,18 +1348,25 @@ mod tests {
         assert!(matches!(demands(&board)[..], [Demand::Resume { .. }]));
     }
 
-    /// Строка — на чём стоит очередь, что с прогоном и что можно: вернуть и влить.
+    /// Строка — на чём стоит очередь, что с прогоном, о ком запись о готовом и что можно: вернуть и влить.
     #[test]
     fn work_is_sent_back_only_when_no_run_can_land_it() {
         let whole_pause = Some(Pause::Whole { error: "ждёт".into() });
-        for (row, (pause, run, back, merge)) in [
-            (whole_pause.clone(), WholeRun::Never, true, true),
-            (whole_pause, WholeRun::Ran, true, true),
-            (Some(Pause::Closed), WholeRun::Goes, false, true),
-            (Some(Pause::Closed), WholeRun::Ran, true, true),
-            (Some(Pause::User), WholeRun::Goes, false, false),
-            (Some(Pause::User), WholeRun::Ran, false, false),
-            (None, WholeRun::Goes, false, false),
+        for (row, (pause, run, whose, back, merge)) in [
+            (whole_pause.clone(), WholeRun::Never, Some("shop-e"), true, true),
+            (whole_pause.clone(), WholeRun::Ran, Some("shop-e"), true, true),
+            // Без своей записи разницу не показывали: вливать и возвращать нечего.
+            (whole_pause.clone(), WholeRun::Ran, None, false, false),
+            (whole_pause, WholeRun::Ran, Some("shop-x"), false, false),
+            (Some(Pause::Closed), WholeRun::Goes, Some("shop-e"), false, true),
+            (Some(Pause::Closed), WholeRun::Never, Some("shop-e"), true, true),
+            (Some(Pause::Closed), WholeRun::Ran, Some("shop-e"), true, true),
+            (Some(Pause::Closed), WholeRun::Ran, None, false, false),
+            (Some(Pause::Closed), WholeRun::Ran, Some("shop-x"), false, false),
+            (Some(Pause::User), WholeRun::Goes, Some("shop-e"), false, false),
+            (Some(Pause::User), WholeRun::Ran, Some("shop-e"), false, false),
+            (Some(Pause::User), WholeRun::Ran, None, false, false),
+            (None, WholeRun::Goes, Some("shop-e"), false, false),
         ]
         .into_iter()
         .enumerate()
@@ -1375,11 +1382,14 @@ mod tests {
             let mut queue = board.queue().expect("доска").expect("очередь");
             (queue.pause, queue.whole) = (pause.clone(), run);
             board.save(&queue).expect("очередь");
+            let kept = digest::landing(&board).expect("доска").expect("запись");
+            let landing = whose.map(|name| digest::Landing { name: name.into(), ..kept });
+            digest::set_landing(&board, landing.as_ref()).expect("запись");
 
             let text = "Нет проверки суммы".to_owned();
             let answer = perform(&home, &project, Act::Return { issue: "shop-e".into(), tip: tip.clone(), text });
-            assert_eq!(answer.is_ok(), back, "{pause:?} {run:?}: {answer:?}");
-            if pause == Some(Pause::Closed) && !back {
+            assert_eq!(answer.is_ok(), back, "{pause:?} {run:?} {whose:?}: {answer:?}");
+            if merge && !back {
                 assert_eq!(answer, Err(Refusal::Runs { issue: "shop-e".into() }));
             }
             assert_eq!(store.list().expect("список").len(), 1 + usize::from(back), "отказ задачи не заводит");
@@ -1389,7 +1399,7 @@ mod tests {
             }
 
             let answer = perform(&home, &project, Act::Land { issue: "shop-e".into(), tip, since: None });
-            assert_eq!(answer.is_ok(), merge, "{pause:?} {run:?}: {answer:?}");
+            assert_eq!(answer.is_ok(), merge, "{pause:?} {run:?} {whose:?}: {answer:?}");
             assert!(!merge || !digest::refused(&board, "shop-e").expect("доска"), "«Влить» и есть согласие");
         }
     }

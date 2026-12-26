@@ -1,0 +1,26 @@
+[package]
+name = "bdvr-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# Проба: своя сборка, чтобы Cargo.lock ядра её не видел.
+[workspace]
+
+[dependencies]
+anyhow = "1.0.105"
+bdvr = { path = ".." }
+gpui = "0.3.0"
+# Шейдеры собираются при запуске: набор Metal для Xcode тогда не нужен.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+jiff = "1.1.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = false
+
+[profile.release]
+strip = true
+lto = "thin"

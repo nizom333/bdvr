@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, onUpdated, ref, useTemplateRef, watch } from 'vue'
 import type { Card, Core, Demand, View } from '../../../core'
 import type { Shown } from '../read/review'
 import { slide } from '../../../motion'
@@ -33,7 +33,8 @@ const width = defineModel<number>('width', { required: true })
 const emit = defineEmits<{ hide: []; changes: [from: DOMRect, file?: string]; popout: [from: Element] }>()
 
 const root = useTemplateRef('root')
-const opened = ref(false)
+/** Чья карточка уже показана целиком. Не `ref`: отрисовке нужно то, что было на экране до неё. */
+let shownFull: string | undefined
 const files = ref(false)
 const { busy, trouble, tell: run } = useTell(props.words)
 
@@ -46,6 +47,17 @@ watch(question, (now) => {
   if (now && now !== answered.value) answered.value = undefined
 })
 
+// Панель одна на все задачи: набранное и открытое у прежней к новой не переходит.
+watch(
+  () => props.card.id,
+  () => {
+    files.value = false
+    answered.value = undefined
+    trouble.value = ''
+    if (root.value) root.value.scrollTop = 0
+  },
+)
+
 const { steps, stops, rule, at } = useRoad(() => props.card, () => props.view)
 // Очередь есть, а вести её некому: карточка задачи из этой очереди говорит, чем продолжить.
 // С вопросом наверху остальное сжимается: ответ и лента должны быть на виду.
@@ -54,41 +66,45 @@ const resume = computed(() => (props.card.step !== null || props.card.ask ? prop
 
 const mode = (stop: boolean) => run(() => props.tell({ do: 'mode', issues: [props.card.id], stop }))
 
+const remember = () => (shownFull = props.card.pending ? undefined : props.card.id)
 onMounted(() => {
-  opened.value = true
+  remember()
   if (props.arrive) slide(root.value!)
 })
+onUpdated(remember)
 </script>
 
 <template>
   <aside ref="root" class="card" :aria-label="words.inspector">
     <Edge v-model="width" :label="words.resize" />
-    <header>
-      <p class="number">
-        {{ words.cardTask(card.number) }}<template v-if="card.complexity">, {{ words.levels[card.complexity] }}</template>
+    <template v-for="id in [card.id]" :key="id">
+      <header>
+        <p class="number">
+          {{ words.cardTask(card.number) }}<template v-if="card.complexity">, {{ words.levels[card.complexity] }}</template>
+        </p>
+        <span class="signs">
+          <button type="button" class="popout" :aria-label="words.session.popout" @click="emit('popout', $event.currentTarget as Element)"><Icon name="window" /></button>
+          <span v-if="card.risky" role="img" :aria-label="words.risk"><Icon name="money" /></span>
+          <span v-if="card.complexity" role="img" :aria-label="words.levels[card.complexity]"><Icon :name="card.complexity" /></span>
+        </span>
+        <button type="button" class="hide" :aria-label="words.hide" @click="emit('hide')"><Icon name="inspector" /></button>
+        <h2>{{ card.title }}</h2>
+      </header>
+      <p v-if="!asking" class="status">
+        <span>{{ card.words }}</span>
+        <span v-if="at >= 0">{{ words.stepN(at + 1, steps.length) }}</span>
       </p>
-      <span class="signs">
-        <button type="button" class="popout" :aria-label="words.session.popout" @click="emit('popout', $event.currentTarget as Element)"><Icon name="window" /></button>
-        <span v-if="card.risky" role="img" :aria-label="words.risk"><Icon name="money" /></span>
-        <span v-if="card.complexity" role="img" :aria-label="words.levels[card.complexity]"><Icon :name="card.complexity" /></span>
-      </span>
-      <button type="button" class="hide" :aria-label="words.hide" @click="emit('hide')"><Icon name="inspector" /></button>
-      <h2>{{ card.title }}</h2>
-    </header>
-    <p v-if="!asking" class="status">
-      <span>{{ card.words }}</span>
-      <span v-if="at >= 0">{{ words.stepN(at + 1, steps.length) }}</span>
-    </p>
-    <Question v-if="card.ask && asking" :card="card" :ask="card.ask" :words="words" :running="view.running" :fresh="opened" :tell="tell" @sent="answered = question ?? undefined" v-bind="{ shown, core, path }" @changes="(from, file) => emit('changes', from, file)" />
-    <p v-if="sent" class="note" role="status"><Icon name="done" />{{ words.sent }}</p>
-    <p v-if="resume && card.sent" class="note">{{ words.keptAnswer }}</p>
-    <Session :issue="card.id" :session="card.session" :resume="resume" :words="words" :copy="copy" />
-    <Mode v-if="card.mark !== 'done'" :stop="card.stop" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
-    <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="asking" @toggle="mode(!card.stop)" />
-    <About v-if="!card.started" :card="card" :words="words" />
-    <Facts v-if="!asking" :card="card" :words="words" :tell="tell" />
-    <Files v-if="card.changes?.files.length" :changes="card.changes" :words="words" :open="files" @toggle="files = !files" />
-    <Feed v-if="card.events.length" :events="card.events" :words="words" />
+      <Question v-if="card.ask && asking" :card="card" :ask="card.ask" :words="words" :running="view.running" :fresh="shownFull === card.id" :tell="tell" @sent="answered = question ?? undefined" v-bind="{ shown, core, path }" @changes="(from, file) => emit('changes', from, file)" />
+      <p v-if="sent" class="note" role="status"><Icon name="done" />{{ words.sent }}</p>
+      <p v-if="resume && card.sent" class="note">{{ words.keptAnswer }}</p>
+      <Session :issue="card.id" :session="card.session" :resume="resume" :words="words" :copy="copy" />
+      <Mode v-if="card.mark !== 'done'" :stop="card.stop" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
+      <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="asking" @toggle="mode(!card.stop)" />
+      <About v-if="!card.started && !card.pending" :card="card" :words="words" />
+      <Facts v-if="!asking && !card.pending" :card="card" :words="words" :tell="tell" />
+      <Files v-if="card.changes?.files.length" :changes="card.changes" :words="words" :open="files" @toggle="files = !files" />
+      <Feed v-if="card.events.length" :events="card.events" :words="words" />
+    </template>
   </aside>
 </template>
 

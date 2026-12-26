@@ -13,6 +13,7 @@ import Header from './Header.vue'
 import ListView from './queue/ListView.vue'
 import Scheme from './queue/Scheme.vue'
 import Branch from './inspector/Branch.vue'
+import { useCard } from './inspector/card'
 import Inspector from './inspector/Inspector.vue'
 import { useInspector } from './inspector/shown'
 import type { Tab } from './Nav.vue'
@@ -112,7 +113,7 @@ const act = (what: Demand) => attempt(() => core.act(path.value, what))
 // Отказ поручению и копированию показывает сам инспектор.
 const tell = (what: Demand) => core.act(path.value, what)
 const copy = (session: string | null) => core.copy(path.value, session)
-const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
+const card = useCard(view, selected)
 const { hidden, width, arrive, toggle } = useInspector(card)
 const reveal = (id: string) => ((opened.value = true), select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
 /** Откуда растёт форма новой задачи; нет — закрыта. */
@@ -256,7 +257,7 @@ onMounted(() =>
       />
       <Inspector
         v-else-if="view && card && !hidden && !mode && !creating"
-        :key="`${path} ${selected}`"
+        :key="path"
         v-model:width="width"
         v-bind="{ card, view, words, arrive, tell, copy, core, path }"
         :shown="changed"

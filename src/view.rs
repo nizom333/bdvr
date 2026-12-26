@@ -31,7 +31,7 @@ use crate::screen::{self, Shot, headline};
 use crate::spans::Phase;
 use crate::watch::plain;
 use crate::words;
-pub use changes::{Changes, File, changes};
+pub use changes::{Changes, File, changes, into_branch};
 pub use past::{Asked, Clock, Next, Road, Segment, State, Step, StepName, Who, soon};
 pub use waiting::{Unreleased, Version, released_at, released_version};
 

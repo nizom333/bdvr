@@ -3,10 +3,10 @@
 mod common;
 
 use anyhow::Result;
-use bdvr::board::{Board, Demand};
+use bdvr::board::{Board, Demand, Plan};
 use bdvr::engine::Queue;
 use bdvr::forest::Target;
-use bdvr_native::state::{Call, Pane, Place, State};
+use bdvr_native::state::{Call, Pane, Place, Room, State};
 use common::{Desk, Screen};
 use gpui::{AppContext, TestAppContext};
 use jiff::Timestamp;
@@ -172,3 +172,21 @@ fn every_step_of_the_path_says_what_it_is() -> Result<()> {
     assert_eq!(tip(1025.)?.first().map(String::as_str), Some("У покупателей"));
     Ok(())
 }
+
+#[test]
+fn the_planned_start_stands_under_the_title_and_opens_it() -> Result<()> {
+    let mut desk = main_screen()?;
+    let mut view = Screen::read("Main")?.view;
+    let target = Target::Group("speed".into());
+    let at = Some(Timestamp::from_second(4_000_000_000)?);
+    view.begins = Some(Plan { target: target.clone(), at, parallel: 1, accept: false, always: false });
+    desk.show(view)?;
+    let state = desk.shared()?.state;
+    desk.click(BEGINS.0, BEGINS.1)?;
+    let now = desk.update(|cx| (state.read(cx).room(), state.read(cx).starting().target().cloned()));
+    assert_eq!(now, (Room::Start, Some(target)));
+    Ok(())
+}
+
+/// Подпись под названием очереди.
+const BEGINS: (f32, f32) = (370., 37.);

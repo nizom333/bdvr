@@ -33,6 +33,10 @@ pub const ASKED: &str = "Агент спросил и ждёт вас. Мест�
 pub const LAND: &str = "Остановка: прочитайте опасные места и влейте.";
 pub const LAND_SENT: &str = "Ответ передан, очередь сейчас его прочтёт.";
 
+pub fn begins(at: i64) -> String {
+    format!("начнётся в {}", say::clock(at))
+}
+
 pub fn done(done: usize, all: usize) -> String {
     format!("сделано {done} из {all}")
 }

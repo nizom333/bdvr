@@ -29,6 +29,12 @@ pub(crate) enum Do {
         value: Option<Value>,
         project: bool,
     },
+    /// Файл настроек целиком; `from` — каким он должен быть сейчас.
+    File {
+        shared: bool,
+        from: String,
+        to: String,
+    },
 }
 
 #[derive(Clone)]
@@ -67,7 +73,7 @@ pub(crate) fn done(project: &Path, step: Step, cx: &mut App) {
 }
 
 /// Что отменится (`again` — повторится) следующим.
-pub(super) fn next(project: &Path, again: bool, cx: &App) -> Option<String> {
+pub(crate) fn next(project: &Path, again: bool, cx: &App) -> Option<String> {
     let trail = cx.try_global::<Trails>()?.0.get(project).filter(|t| !t.busy)?;
     let steps = if again { &trail.redo } else { &trail.undo };
     steps.last().map(|s| s.title.clone())
@@ -113,6 +119,9 @@ type Refused = (Option<&'static str>, String);
 fn perform(home: &Path, project: &Path, one: Do) -> Result<(), Refused> {
     match one {
         Do::Act(act) => act::perform(home, project, act).map_err(|e| (None, crate::words::refusal(&e))),
+        Do::File { shared, from, to } => {
+            bdvr::prefs::put(home, project, shared, Some(&from), &to).map_err(|why| (None, format!("{why:#}")))
+        }
         // Ослабить проверки можно только с согласия, а его спрашивает окно настроек.
         Do::Set { key, value, project: shared } => match files::set(home, project, key, value, shared, false) {
             Ok(_) => Ok(()),
@@ -123,7 +132,7 @@ fn perform(home: &Path, project: &Path, one: Do) -> Result<(), Refused> {
 }
 
 /// Отменяет последнее или, с `again`, повторяет отменённое. Отказ показывает окно `asked`, где об этом просили.
-pub(super) fn step(place: Place, again: bool, asked: AnyWindowHandle, cx: &mut App) {
+pub(crate) fn step(place: Place, again: bool, asked: AnyWindowHandle, cx: &mut App) {
     let trails = &mut cx.default_global::<Trails>().0;
     let Some(trail) = trails.get_mut(&place.project).filter(|t| !t.busy) else { return };
     let Some(step) = (if again { &mut trail.redo } else { &mut trail.undo }).pop() else { return };

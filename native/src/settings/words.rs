@@ -111,8 +111,7 @@ pub const FIXING: &str = "Сессия работает: это нескольк
 pub const RUN: &str = "Запустить";
 pub const REPLACE: &str = "Заменить";
 pub const DONT: &str = "Не надо";
-pub const ASK_REPLACE: &str =
-    "Скиллы, отличающиеся от вшитых в программу, будут заменены. Ваши правки в них пропадут; закоммиченное остаётся в git.";
+pub const ASK_REPLACE: &str = "Скиллы, отличающиеся от вшитых в программу, будут заменены. Ваши правки в них пропадут; закоммиченное остаётся в git.";
 pub const SKILLS: &str = "Скиллы очереди";
 pub const LOADED: &str = "Попадает в каждую сессию";
 
@@ -197,4 +196,47 @@ pub fn lines(n: usize) -> String {
 
 pub fn total(n: usize, limit: usize) -> String {
     format!("Вместе {}. После {limit} инструкции выполняются хуже и стоят дороже.", lines(n))
+}
+
+// «Файл».
+pub const FILE_TEXT: &str = "Файл настроек";
+pub const FILE_PERSON: &str = "Ваш файл, действует во всех проектах. Доступен только вам.";
+pub const FILE_PROJECT: &str = "Файл проекта, действует только здесь. Обычно лежит в git.";
+pub const FILE_ABSENT: &str = "Файла ещё нет: всё по умолчанию.";
+pub const EDIT: &str = "Править";
+pub const SAVE: &str = "Сохранить";
+pub const SAVE_ANYWAY: &str = "Всё равно сохранить";
+pub const COPY_PATH: &str = "Скопировать путь к файлу";
+pub const RESET_ALL: &str = "Вернуть всё к умолчаниям";
+pub const RESET_YES: &str = "Вернуть всё";
+pub const NOTHING_TO_RESET: &str = "В этом файле и так всё по умолчанию.";
+pub const IMPORT_BDV: &str = "Перенести настройки из прежней bdv";
+pub const UNDO: &str = "Отменить";
+pub const FILE_EDITED: &str = "правка файла настроек";
+pub const FILE_RESET: &str = "сброс настроек";
+pub const FILE_IMPORTED: &str = "перенос настроек из bdv";
+
+pub fn ask_reset(lost: &str, shared: bool) -> String {
+    let file = if shared { "файла проекта" } else { "вашего файла" };
+    format!("Из {file} пропадут: {lost}. Аккаунты и место задач останутся. Сразу после этого можно отменить.")
+}
+
+pub fn ask_weaken(keys: &str) -> String {
+    format!("Эта запись ослабит проверки: {keys}.")
+}
+
+pub fn all_keys(count: usize) -> String {
+    format!("Все ключи: {count}")
+}
+
+pub fn changed(count: usize) -> String {
+    format!("Изменено: {count}. Нажмите на ключ, чтобы поменять")
+}
+
+/// Незаданное значение ключа, у которого в окне нет своей строки.
+pub fn unset(key: &str) -> &'static str {
+    match key {
+        "queue.base" => "develop, если есть",
+        _ => NOT_SET,
+    }
 }

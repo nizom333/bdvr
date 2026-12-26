@@ -82,6 +82,7 @@ icons! {
     Redo => "redo",
     Cut => "cut",
     Copy => "copy",
+    Braces => "braces",
     Paste => "paste",
     All => "all",
     Search => "search",

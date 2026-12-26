@@ -381,7 +381,12 @@ pub fn sample_facts() -> Result<Facts> {
         level(Level::Medium, 4, 15, 800_000),
         level(Level::Hard, 28, 36, 12_000_000),
     ];
-    Ok(Facts { measured: Measured { now: Some(now), ..Measured::default() }, levels, every: Some([3, 5]), editor: Some("phpstorm") })
+    Ok(Facts {
+        measured: Measured { now: Some(now), ..Measured::default() },
+        levels,
+        every: Some([3, 5]),
+        editor: Some("phpstorm"),
+    })
 }
 
 /// Аккаунты и расходы с образцов «Расходы» и «Аккаунты».

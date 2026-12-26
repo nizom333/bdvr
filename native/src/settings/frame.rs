@@ -35,6 +35,7 @@ pub struct Settings {
     /// Что знает доска проекта: замер и обычная цена задач.
     pub(super) facts: Facts,
     pub(super) ready: super::project::Ready,
+    pub(super) file: super::file::Open,
     /// Почему замер не вышел.
     pub(super) measure_said: Option<String>,
     /// Поля «дописать» у списков проекта.
@@ -128,6 +129,7 @@ impl Settings {
             files: None,
             facts: Facts::default(),
             ready: Default::default(),
+            file: Default::default(),
             measure_said: None,
             adding: [None, None, None],
             checking: None,

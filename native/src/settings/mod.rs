@@ -7,10 +7,13 @@ mod clean;
 mod code;
 mod controls;
 mod edit;
+mod file;
 mod find;
 mod foot;
 mod frame;
 mod hotkeys;
+mod index;
+mod json;
 mod keys;
 mod lists;
 mod money;
@@ -27,6 +30,7 @@ mod start;
 mod step;
 mod table;
 mod term;
+mod text;
 mod turn;
 mod typing;
 mod usage;
@@ -98,6 +102,7 @@ pub enum View {
     /// Расписания проекта из его доски, под ними строки.
     Schedule,
     Project,
+    File,
 }
 
 /// Название строки таблицы.
@@ -177,6 +182,7 @@ pub static SECTIONS: &[Section] = &[
     window::SECTION,
     clean::SECTION,
     project::SECTION,
+    file::SECTION,
 ];
 
 #[derive(Default)]

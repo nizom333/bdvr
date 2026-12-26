@@ -379,7 +379,7 @@ fn the_table_writes_what_each_complexity_is_done_with() -> Result<()> {
 
 #[test]
 fn the_window_section_changes_the_theme_and_the_place_of_the_session_at_once() -> Result<()> {
-    let (mut app, mut pane) = opened("window")?;
+    let (app, mut pane) = opened("window")?;
     pane.click("Окно")?;
     pane.wait(1000)?;
     ensure!(!says(&mut pane, "Значок")?, "чего нет, того не показывают");
@@ -412,5 +412,50 @@ fn the_project_section_lists_findings_places_skills_and_asks_before_a_paid_sessi
 
     pane.click("Поставить: в проекте нет скиллов потока: bdvr, bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement")?;
     ensure!(skill.is_file() && pane.has("bdvr-spec, стоит")?, "{:?}", pane.names()?);
+    Ok(())
+}
+
+/// Файл настроек человека, как он есть на диске.
+fn text_of(app: &App) -> Result<String> {
+    Ok(std::fs::read_to_string(app.home.person())?)
+}
+
+#[test]
+fn the_file_section_edits_the_text_refuses_bad_keys_and_undoes_a_reset() -> Result<()> {
+    let (app, mut pane) = opened("file")?;
+    pane.click("Файл")?;
+    pane.wait(1000)?;
+    let had = text_of(&app)?;
+    assert!(pane.has("queue.parallel: 2")? && says(&mut pane, "Изменено: ")?, "{:?}", pane.names()?);
+
+    pane.click("Править")?;
+    pane.key("cmd-a")?;
+    pane.type_text(r#"{"queue": {"paralel": 3}}"#)?;
+    pane.click("Сохранить")?;
+    assert!(says(&mut pane, "paralel")?, "{:?}", pane.names()?);
+    assert_eq!(text_of(&app)?, had);
+
+    pane.key("cmd-a")?;
+    pane.type_text(r#"{"queue": {"parallel": 3}}"#)?;
+    pane.key("cmd-enter")?;
+    assert_eq!(app.person("queue.parallel")?, 3);
+    assert!(pane.has("Править")? && pane.has("queue.parallel: 3")?);
+
+    // Сброс называет, что пропадёт, и пишет только после согласия.
+    pane.click("Вернуть всё к умолчаниям")?;
+    assert!(says(&mut pane, "queue.parallel = 3")?, "{:?}", pane.names()?);
+    pane.click("Не надо")?;
+    assert_eq!(app.person("queue.parallel")?, 3);
+    let edited = text_of(&app)?;
+    pane.click("Вернуть всё к умолчаниям")?;
+    pane.click("Вернуть всё")?;
+    assert!(!text_of(&app)?.contains("parallel"), "{}", text_of(&app)?);
+    pane.click("Отменить")?;
+    assert_eq!(text_of(&app)?, edited);
+
+    // Ключ ведёт к своей строке.
+    pane.click("queue.parallel: 3")?;
+    pane.wait(1000)?;
+    assert!(says(&mut pane, "Задач сразу")? && !pane.has("Править")?, "{:?}", pane.names()?);
     Ok(())
 }

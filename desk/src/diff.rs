@@ -306,7 +306,8 @@ fn apps(home: &Path) -> [PathBuf; 2] {
 }
 
 fn editor(apps: &[PathBuf], wanted: Option<&str>) -> Option<(&'static Editor, PathBuf)> {
-    let found = |e: &'static Editor| apps.iter().map(|dir| dir.join(e.bin)).find(|bin| bin.is_file()).map(|bin| (e, bin));
+    let found =
+        |e: &'static Editor| apps.iter().map(|dir| dir.join(e.bin)).find(|bin| bin.is_file()).map(|bin| (e, bin));
     let chosen = EDITORS.iter().find(|e| Some(e.key) == wanted).and_then(found);
     chosen.or_else(|| EDITORS.iter().find_map(found))
 }
@@ -381,7 +382,8 @@ fn start(bin: PathBuf, args: impl IntoIterator<Item = OsString>) -> Result<()> {
 
 pub fn open_file(home: &Path, project: &Path, issue: &str, path: &str, line: u32) -> Result<()> {
     let scope = scope(home, project, &act::board(home, project)?, issue)?;
-    let (bin, args) = opening(&apps(home), wanted(home, project).as_deref(), &folder(project, &scope.branch), path, line)?;
+    let (bin, args) =
+        opening(&apps(home), wanted(home, project).as_deref(), &folder(project, &scope.branch), path, line)?;
     start(bin, args)
 }
 

@@ -11,7 +11,7 @@ pub use bdvr::lists::List;
 pub use bdvr::measure::{Measured, Now, Part, runs};
 use bdvr::settings::{self, Layer, Origin, Value};
 pub use bdvr::summary::Typical;
-use bdvr::{arch, checkfile, config, lists, measure, notify, prefs, summary, tidy, work};
+use bdvr::{arch, checkfile, config, lists, measure, notify, prefs, setup, summary, tidy, work};
 
 /// Что лежит в файлах человека и проекта.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -27,6 +27,10 @@ pub struct Files {
     pub guard: Vec<String>,
     /// `.bdvr/check`; `None` — файла нет, ошибка — почему его не показать.
     pub script: Option<Result<Script, String>>,
+    /// Тексты файлов настроек: человека и проекта.
+    pub texts: [Option<String>; 2],
+    /// Есть ли файл настроек прежней bdv.
+    pub bdv: bool,
 }
 
 /// Что известно о проекте из его доски; читать дороже, чем файлы, поэтому не каждые две секунды.
@@ -60,7 +64,10 @@ pub fn read(home: &Path, project: &Path) -> Files {
     };
     let (included, env, guard) = (list(List::Worktree), list(List::Env), list(List::Guard));
     let script = checkfile::read(project).map_err(|why| format!("{why:#}")).transpose();
-    Files { layers, skipped, included, env, guard, script }
+    let shared = config::project(project).ok().and_then(|path| setup::read(&path));
+    let texts = [setup::read(&config::person(home)), shared];
+    let bdv = config::bdv(home).is_file();
+    Files { layers, skipped, included, env, guard, script, texts, bdv }
 }
 
 /// Пополняет или чистит список проекта и отдаёт перечитанные файлы.

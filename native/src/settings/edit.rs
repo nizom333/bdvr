@@ -123,7 +123,7 @@ impl Settings {
         self.fields.clear();
         (self.facts, self.measure_said, self.adding, self.list_said) = Default::default();
         (self.call, self.schedule_said, self.catching) = (self.call.fresh(), None, None);
-        (self.checking, self.money, self.ready) = Default::default();
+        (self.checking, self.money, self.ready, self.file) = Default::default();
         self.recheck(cx);
         self.reread(cx);
         self.reread_facts(cx);
@@ -164,8 +164,10 @@ impl Settings {
         // Прочитанное до отмены устарело.
         self.turn_of_write += 1;
         self.reread(cx);
-        if let Some((Some(key), why)) = refused {
-            self.refuse(key, &why, cx);
+        match refused {
+            Some((Some(key), why)) => self.refuse(key, &why, cx),
+            Some((None, why)) => self.file_refused(why),
+            None => {}
         }
     }
 

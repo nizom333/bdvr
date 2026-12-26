@@ -125,9 +125,8 @@ impl Settings {
                     cx.notify();
                 }))
         });
-        let summary = named(div().id("summary"), Role::Heading, summary.clone())
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(summary);
+        let summary =
+            named(div().id("summary"), Role::Heading, summary.clone()).font_weight(FontWeight::SEMIBOLD).child(summary);
         let head = div().flex().flex_wrap().items_center().justify_between().gap(px(8.)).pb(px(10.));
         let said = self.ready.said.clone().map(|why| {
             named(div().id("ready-said"), Role::Alert, why.clone()).pb(px(8.)).text_color(c.youtx).child(why)
@@ -219,16 +218,15 @@ impl Settings {
             Ask::Session(only) => (words::ask_session(only.as_deref(), bdvr::setup::BUDGET), words::RUN),
             Ask::Replace => (words::ASK_REPLACE.to_owned(), words::REPLACE),
         };
-        let go = Button::new("ask-yes", &self.shared, yes).small().primary().on_click(cx.listener(
-            move |this, _, _, cx| {
+        let go =
+            Button::new("ask-yes", &self.shared, yes).small().primary().on_click(cx.listener(move |this, _, _, cx| {
                 this.ready.ask = None;
                 match &ask {
                     Ask::Session(only) => this.start_session(only.clone(), cx),
                     Ask::Replace => this.cured(Cure::Replace, cx),
                 }
                 cx.notify();
-            },
-        ));
+            }));
         let no = Button::new("ask-no", &self.shared, words::DONT).small().back(c.tile2).on_click(cx.listener(
             |this, _, _, cx| {
                 this.ready.ask = None;

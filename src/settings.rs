@@ -288,7 +288,9 @@ impl Entry {
     /// Задаётся только в файле человека: файл проекта не должен запускать за него программы и платные
     /// сессии, уводить на другой аккаунт, менять клавиши и вид его окна.
     pub fn personal(&self) -> bool {
-        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program) || self.key == RETRO_EVERY || self.section == Section::Window
+        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program)
+            || self.key == RETRO_EVERY
+            || self.section == Section::Window
     }
 }
 

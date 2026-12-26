@@ -235,7 +235,6 @@ pub fn rewrite(
     let mut after: Vec<Layer> = files.iter().filter(|l| l.origin() != origin).cloned().collect();
     after.insert(if shared { 0 } else { after.len() }, new.clone());
     let mut weakened = Vec::new();
-    let mut store = false;
     for entry in TABLE {
         let had = old.as_ref().and_then(|l| settings::written(std::slice::from_ref(l), origin, entry));
         let value = settings::written(std::slice::from_ref(&new), origin, entry);
@@ -250,13 +249,25 @@ pub fn rewrite(
         if settings::weakens(&files, origin, entry, value) {
             weakened.push(entry.key);
         }
-        store |= entry.key == tasks::KEY;
-    }
-    if store && let Some(why) = tasks::locked(home, project)? {
-        bail!(why);
     }
     if !sure && !weakened.is_empty() {
         return Ok(weakened);
+    }
+    put(home, project, shared, was, now)?;
+    Ok(Vec::new())
+}
+
+/// Пишет файл настроек как есть, без проверки текста: так его возвращают после сброса и отмены.
+pub fn put(home: &Path, project: &Path, shared: bool, was: Option<&str>, now: &str) -> Result<()> {
+    let origin = if shared { Origin::Project } else { Origin::Person };
+    let entry = settings::find(tasks::KEY).map_err(|why| anyhow!(why))?;
+    let kept = |text: &str| {
+        let layer = settings::layer(origin, text).0;
+        settings::written(std::slice::from_ref(&layer), origin, entry)
+    };
+    let store = was.and_then(kept) != kept(now);
+    if store && let Some(why) = tasks::locked(home, project)? {
+        bail!(why);
     }
     let path = if shared { config::project(project)? } else { config::person(home) };
     config::change(&path, !shared, |file| match file == was {
@@ -267,7 +278,7 @@ pub fn rewrite(
         tasks::speak(tasks::Door::of(home, project)?.kind());
         setup::prime(project).context("короткая справка не записана")?;
     }
-    Ok(Vec::new())
+    Ok(())
 }
 
 /// Ключи и значения, которые убрал сброс.

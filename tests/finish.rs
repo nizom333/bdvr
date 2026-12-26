@@ -4650,6 +4650,35 @@ fn a_look_belongs_to_the_queue_that_asked_for_it() {
     assert!(p.told_of("код тот же, что вам показали"), "{:?}", p.said);
 }
 
+/// Готовое вернули или прогон его забраковал: согласие было на другое, и его показывают снова.
+#[test]
+fn work_taken_back_is_shown_again_before_it_lands() {
+    let p = Project::online();
+    let ending = p.flowing(Land::Ask, Push::None);
+    p.handed(&ending);
+    ending.take_back(false).unwrap();
+    p.handed(&ending);
+    assert_eq!(p.here("develop"), p.here("main"), "ничего не влито");
+    assert_eq!(ending.run(&p).unwrap(), Whole::Passed);
+}
+
+/// Возврат человеком снимает и согласие на рискованные места, а дефект, найденный прогоном, — нет.
+#[test]
+fn risky_places_are_shown_again_only_when_the_person_took_the_work_back() {
+    for places in [false, true] {
+        let p = Project::online();
+        let ending = Ending {
+            risky: vec![Place { place: "b.txt:1".into(), why: "оплата".into() }],
+            ..p.flowing(Land::Auto, Push::None)
+        };
+        let Whole::Read { code, .. } = ending.run(&p).unwrap() else { panic!("{:?}", p.said) };
+        ending.shown(code).unwrap();
+        ending.take_back(places).unwrap();
+        let again = ending.run(&p).unwrap();
+        assert_eq!(matches!(again, Whole::Read { .. }), places, "{again:?}");
+    }
+}
+
 /// Согласие было о том, что показали: пришедшее потом с сервера вливалось бы никем не виденным.
 #[test]
 fn commits_that_came_after_the_look_are_shown_before_they_land() {

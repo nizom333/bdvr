@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
     AFTER_SLEEP, CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES,
-    NotTaken, Parked, Patience, Pause, QUIET, Queue, Raise, SAVED, SETTLED, SILENCE, Saved, Session, State, View, Why,
-    Words,
+    NotTaken, Parked, Patience, Pause, QUIET, Queue, Raise, SAVED, SETTLED, SILENCE, Saved, Session, State, View,
+    WholeRun, Why, Words,
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
@@ -925,6 +925,54 @@ fn finishes_when_all_is_closed_even_paused() {
     assert_eq!(e.step(&view(&pair("closed", "closed"), t(0), 1)), Decision::Finished);
     e.resume();
     assert_eq!(e.step(&view(&pair("closed", "closed"), t(0), 1)), Decision::Finished);
+}
+
+/// Строка — одно сочетание условий: повтор на паузе влил бы и то, что пришло после согласия.
+#[test]
+fn a_pause_lets_only_the_very_first_final_run_start() {
+    let closed = pair("closed", "closed");
+    for (whole, ask, paused, starts) in [
+        (WholeRun::Never, false, true, true),
+        (WholeRun::Never, true, true, false),
+        (WholeRun::Goes, false, true, false),
+        (WholeRun::Goes, true, true, false),
+        (WholeRun::Ran, false, true, false),
+        (WholeRun::Ran, true, true, false),
+        (WholeRun::Goes, false, false, true),
+        (WholeRun::Ran, true, false, true),
+    ] {
+        let mut e = engine();
+        e.whole(whole);
+        if paused {
+            e.pause();
+        }
+        let finished = e.step(&View { ask, ..view(&closed, t(0), 1) }) == Decision::Finished;
+        assert_eq!(finished, starts, "{whole:?} {ask} {paused}");
+        assert_eq!(
+            pause(&e),
+            (!starts).then_some(&Pause::Closed).or(paused.then_some(&Pause::User)),
+            "{whole:?} {ask}"
+        );
+    }
+}
+
+#[test]
+fn a_new_task_ends_the_stop_on_everything_closed() {
+    for by_run in [true, false] {
+        let mut e = engine();
+        e.whole(WholeRun::Goes);
+        e.pause();
+        e.step(&view(&pair("closed", "closed"), t(0), 1));
+        assert_eq!(pause(&e), Some(&Pause::Closed));
+        if by_run {
+            e.more();
+        } else {
+            assert_eq!(e.step(&view(&pair("closed", "open"), t(1), 1)), Decision::Wait, "пауза остаётся");
+        }
+        assert_eq!(pause(&e), Some(&Pause::User), "{by_run}");
+        e.resume();
+        assert_eq!(e.step(&view(&pair("closed", "open"), t(2), 1)), launch("b"), "{by_run}");
+    }
 }
 
 #[test]

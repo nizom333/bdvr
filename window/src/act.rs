@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use bdvr::board::{Board, Demand, Plan};
-use bdvr::engine::{Engine, Pause, Queue, Why};
+use bdvr::engine::{Engine, Pause, Queue, WholeRun, Why};
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
 use bdvr::how::{self, How};
@@ -188,6 +188,10 @@ pub enum Refusal {
         issue: String,
     },
     AlreadyTold {
+        issue: String,
+    },
+    /// Прогон после «Влить» ещё не ответил: возвращать готовое рано.
+    Runs {
         issue: String,
     },
     /// Задача ждёт уже не того, что на карточке.
@@ -389,9 +393,12 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Resume => {
             ensure(board.running(), || Refusal::NotLed { command: resume() })?;
             // Согласие на слияние даёт только «Влить»: там сверяют прочитанное и показанный коммит.
-            let landing = digest::landing(&board)?;
-            let waits = landing.is_some_and(|l| l.awaits(&queue));
-            ensure(!waits, || Refusal::AwaitsLand { issue: queue.target.name().to_owned() })?;
+            let name = queue.target.name();
+            if let Some(landing) = digest::landing(&board)?.filter(|l| l.name == name) {
+                ensure(!landing.awaits(&queue), || Refusal::AwaitsLand { issue: name.to_owned() })?;
+                // Показанное раньше не вольётся и потом, когда закроют нынешние задачи: его покажут снова.
+                digest::refuse(&board, Some(name))?;
+            }
             resume_demand(home, project, &board)?
         }
         Act::Call { accept, always } => {
@@ -601,6 +608,7 @@ fn land(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str, sinc
     }
     standing(home, project, board, issue, tip)?;
     read_all(home, project, issue)?;
+    digest::refuse(board, None)?;
     Ok(board.demand(&resume_demand(home, project, board)?)?)
 }
 
@@ -608,6 +616,9 @@ fn send_back(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str,
     let text = text.trim();
     ensure(!text.is_empty(), || Refusal::EmptyAnswer)?;
     let target = standing(home, project, board, issue, tip)?;
+    // Идущий прогон вольёт готовое, не дожидаясь доделки: возвращать можно, только когда он ответил.
+    let goes = board.queue()?.is_some_and(|q| q.whole == WholeRun::Goes);
+    ensure(!goes, || Refusal::Runs { issue: issue.to_owned() })?;
     let title = line_of(text);
     let labels = match &target {
         Target::Group(name) => vec![bdvr::group::label(name)],
@@ -620,6 +631,8 @@ fn send_back(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str,
     // Без критериев очередь задачу не начнёт, а спрашивать их у вернувшего замечание незачем.
     let acceptance = words::REMARK_CRITERIA;
     let new = New { id, title: &title, description: text, acceptance, labels: &labels, ..New::default() };
+    // Раньше задачи: закроют её без кода — готовое всё равно покажут снова, а не вольют.
+    digest::refuse(board, Some(issue))?;
     let made = tasks(home, project, board)?.create(&new)?;
     // Это починка готового: тесты её сессия запускает и тогда, когда прогон отложен на конец эпика.
     board.put(&digest::repair_note(&made), &true)?;
@@ -1256,6 +1269,8 @@ mod tests {
             (Some(Pause::Closed), Some(&kept), true),
             (Some(Pause::Closed), None, false),
             (Some(Pause::Closed), Some(&other), false),
+            // Прогон завёл задачу: запись стёрта, а пауза — обычная.
+            (Some(Pause::User), None, false),
             // Запись переживает «Вернуть с замечанием»: очередь уже занята доделкой.
             (Some(Pause::User), Some(&kept), false),
             (Some(Pause::NothingReady), Some(&kept), false),
@@ -1267,6 +1282,10 @@ mod tests {
             digest::set_landing(&board, landing).expect("запись");
             let answer = perform(&home, &project, Act::Resume);
             assert_eq!(answer.is_err(), refused, "{pause:?} {landing:?}: {answer:?}");
+            // «Продолжить» — не согласие: показанное раньше покажут снова.
+            let again = !refused && landing == Some(&kept);
+            assert_eq!(digest::refused(&board, "shop-e").expect("доска"), again, "{pause:?} {landing:?}");
+            digest::refuse(&board, None).expect("доска");
         }
     }
 
@@ -1327,6 +1346,52 @@ mod tests {
         assert!(!rate::unspecified(made), "без критериев очередь задачу не начнёт");
         assert_eq!(board.note::<bool>(&digest::repair_note(&made.id)).expect("доска"), Some(true));
         assert!(matches!(demands(&board)[..], [Demand::Resume { .. }]));
+    }
+
+    /// Строка — на чём стоит очередь, что с прогоном и что можно: вернуть и влить.
+    #[test]
+    fn work_is_sent_back_only_when_no_run_can_land_it() {
+        let whole_pause = Some(Pause::Whole { error: "ждёт".into() });
+        for (row, (pause, run, back, merge)) in [
+            (whole_pause.clone(), WholeRun::Never, true, true),
+            (whole_pause, WholeRun::Ran, true, true),
+            (Some(Pause::Closed), WholeRun::Goes, false, true),
+            (Some(Pause::Closed), WholeRun::Ran, true, true),
+            (Some(Pause::User), WholeRun::Goes, false, false),
+            (Some(Pause::User), WholeRun::Ran, false, false),
+            (None, WholeRun::Goes, false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (home, project, board) = repo(&format!("back-{row}"));
+            let store = tasks(&home, &project, &board).expect("задачи");
+            store
+                .create(&New { id: Id::Named("e"), title: "Оплата", issue_type: "epic", ..New::default() })
+                .expect("эпик");
+            let tip = whole(&project, &board, &[]);
+            perform(&home, &project, Act::Read { key: key(&home, &project) }).expect("прочитал");
+            let _led = lead(&board);
+            let mut queue = board.queue().expect("доска").expect("очередь");
+            (queue.pause, queue.whole) = (pause.clone(), run);
+            board.save(&queue).expect("очередь");
+
+            let text = "Нет проверки суммы".to_owned();
+            let answer = perform(&home, &project, Act::Return { issue: "shop-e".into(), tip: tip.clone(), text });
+            assert_eq!(answer.is_ok(), back, "{pause:?} {run:?}: {answer:?}");
+            if pause == Some(Pause::Closed) && !back {
+                assert_eq!(answer, Err(Refusal::Runs { issue: "shop-e".into() }));
+            }
+            assert_eq!(store.list().expect("список").len(), 1 + usize::from(back), "отказ задачи не заводит");
+            assert_eq!(digest::refused(&board, "shop-e").expect("доска"), back, "возвращённое покажут снова");
+            for (id, _) in board.demands().expect("доска") {
+                board.settle(id).expect("снято");
+            }
+
+            let answer = perform(&home, &project, Act::Land { issue: "shop-e".into(), tip, since: None });
+            assert_eq!(answer.is_ok(), merge, "{pause:?} {run:?}: {answer:?}");
+            assert!(!merge || !digest::refused(&board, "shop-e").expect("доска"), "«Влить» и есть согласие");
+        }
     }
 
     fn key(home: &Path, project: &Path) -> String {

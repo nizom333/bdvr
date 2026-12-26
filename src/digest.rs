@@ -32,6 +32,9 @@ const BEYOND: &str = "beyond";
 /// Запись доски: эпик или группа проверены и ждут человека перед слиянием.
 const LANDING: &str = "landing";
 
+/// Запись доски: имя эпика или группы, показанного раньше, но без согласия на слияние.
+const REFUSED: &str = "land-refused";
+
 /// Запись доски: итог последней очереди, для экрана.
 const PAST: &str = "past";
 
@@ -97,8 +100,9 @@ pub struct Landing {
 }
 
 impl Landing {
-    /// Ждёт ли это готовое слова человека. `Closed` с записью — «Пауза» после «Влить», пока прогон
-    /// не ответил: заново он на паузе не начнётся, и коммиты поверх согласия покажут перед слиянием.
+    /// Ждёт ли это готовое слова человека. `Closed` с записью — «Пауза» после «Влить»: заново прогон на паузе
+    /// не начнётся, и коммиты поверх согласия покажут перед слиянием. Прогон забраковал готовое — очередь стоит
+    /// уже не на `Closed`: см. `Engine::more`.
     pub fn awaits(&self, queue: &Queue) -> bool {
         matches!(queue.pause, Some(Pause::Whole { .. } | Pause::Closed)) && self.name == queue.target.name()
     }
@@ -120,6 +124,16 @@ pub fn set_landing(board: &Board, landing: Option<&Landing>) -> Result<()> {
 
 pub fn landing(board: &Board) -> Result<Option<Landing>> {
     Ok(board.note::<Option<Landing>>(LANDING)?.flatten())
+}
+
+/// Согласия на слияние нет, хотя готовое уже показывали: его вернули с замечанием или очередь продолжили не «Влить».
+/// Следующий прогон покажет его снова. `None` — согласие дано.
+pub fn refuse(board: &Board, name: Option<&str>) -> Result<()> {
+    board.put(REFUSED, &name)
+}
+
+pub fn refused(board: &Board, name: &str) -> Result<bool> {
+    Ok(board.note::<Option<String>>(REFUSED)?.flatten().is_some_and(|one| one == name))
 }
 
 /// Что об этой работе советовали прочитать.

@@ -56,6 +56,8 @@ pub enum Whole {
     Broken { what: String },
     /// Не уложился в срок.
     Late { minutes: u32 },
+    /// Уже показанное человеку сменилось, пока шёл прогон: нужен новый.
+    Moved,
     /// Общая ветка не сливается с основной.
     Conflict { base: String, files: String },
     /// Ревью нашло дефекты; `last` — кругов больше не будет, дальше решает человек.
@@ -659,6 +661,14 @@ impl Ending {
         self.past().handed.is_some_and(|handed| handed.queue == self.queue && handed.merged == self.merged)
     }
 
+    /// Прежнее согласие больше не действует: следующий прогон покажет готовое снова. `places` — и рискованные места.
+    /// Отданное серверу ждёт его ответа и дальше.
+    pub fn take_back(&self, places: bool) -> Result<()> {
+        let past = self.past();
+        let handed = past.handed.filter(|_| self.flow.land == Land::Pr);
+        self.remember(&Past { handed, shown: past.shown.filter(|_| !places), ..past })
+    }
+
     /// Готовое человеку отдали; `handed` — из `Whole::Own`.
     pub fn hand(&self, handed: Handed) -> Result<()> {
         self.remember(&Past { handed: Some(handed), ..self.past() })
@@ -767,11 +777,18 @@ impl Ending {
             // До прогона: иначе о забытых правках сказали бы через полчаса.
             self.all_committed()?;
         }
+        // Показанное вливают по согласию, а оно было не о том, что докоммитили во время прогона.
+        let past = self.past();
+        let agreed = !self.is_bare() && self.flow.land != Land::Pr && (self.seen() || past.shown.is_some());
+        let mut first = None;
         for _ in 0..RACES {
             if let Some(whole) = self.gather(out)? {
                 return Ok(whole);
             }
             let tip = self.tip()?;
+            if agreed && first.get_or_insert_with(|| tip.clone()) != &tip {
+                return Ok(Whole::Moved);
+            }
             let tips = match self.work.joined(&tip)? {
                 Ok(tips) => tips,
                 Err(files) => {

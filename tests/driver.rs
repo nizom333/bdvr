@@ -9,7 +9,7 @@ use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
 use bdvr::dolt::Down;
 use bdvr::driver::{self, End, Memory, Options, Outcome, World};
-use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Tried, Why, Words};
+use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Tried, WholeRun, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
@@ -878,20 +878,71 @@ fn a_pause_does_not_replace_the_wait_for_a_word_about_the_whole() {
 /// ждёт «Влить», а не «Продолжить».
 #[test]
 fn a_pause_during_the_final_run_does_not_hide_its_answer() {
-    for stay in [false, true] {
+    let stuck = Pause::Whole { error: "не уложился".into() };
+    for (last, stands, stay, ask) in [
+        (End::Stuck("не уложился".into()), stuck.clone(), false, true),
+        (End::Stuck("не уложился".into()), stuck.clone(), true, true),
+        (End::Stuck("не уложился".into()), stuck.clone(), false, false),
+        (End::Stuck("не уложился".into()), stuck, true, false),
+        // Нужен новый прогон: ждут слова, а не начинают его.
+        (End::Held, Pause::Closed, true, true),
+        (End::Held, Pause::Closed, true, false),
+        // Заведена задача: закрыто уже не всё, и это обычная пауза.
+        (End::More, Pause::User, true, true),
+        (End::More, Pause::User, true, false),
+    ] {
+        let case = format!("{last:?} {stay} {ask}");
         let mut w = Fake::new(&[Plan::Ready]);
         let (_, queue) = w.run(1);
         let mut engine = Engine::new(queue);
-        w.ends = vec![End::Running, End::Running, End::Running, End::Stuck("не уложился".into())];
+        w.ends = vec![End::Running, End::Running, End::Running, last];
         w.demands = vec![(w.secs() + 1, Demand::Pause), (w.secs() + 7200, Demand::Stop)];
         w.starts.clear();
-        let out = driver::run(&mut engine, &mut w, Options { ask: true, stay, ..OPT }).unwrap();
+        let out = driver::run(&mut engine, &mut w, Options { ask, stay, ..OPT }).unwrap();
         // Первый вызов начинает прогон, а на паузе новый не начинают.
-        assert_eq!(w.starts, [true, false, false, false], "{stay}");
-        assert_eq!(out, if stay { Outcome::Stopped } else { Outcome::Paused }, "{stay}");
-        assert_eq!(engine.queue().pause, Some(Pause::Whole { error: "не уложился".into() }), "{stay}");
-        assert!(w.ends.is_empty(), "{stay}");
+        assert_eq!(w.starts, [true, false, false, false], "{case}");
+        assert_eq!(out, if stay { Outcome::Stopped } else { Outcome::Paused }, "{case}");
+        assert_eq!(engine.queue().pause, Some(stands), "{case}");
+        assert_eq!((engine.queue().whole, w.launches), (WholeRun::Ran, 1), "{case}");
     }
+}
+
+/// Пока прогон идёт, пауза — слово самого человека, и звать его не о чем (`docs/waits.md`).
+#[test]
+fn a_pause_during_the_final_run_calls_nobody_and_lets_a_replaced_program_leave() {
+    for replaced in [false, true] {
+        let mut w = Fake::new(&[Plan::Ready]);
+        let (_, queue) = w.run(1);
+        let mut engine = Engine::new(queue);
+        w.replaced = replaced;
+        w.ends = vec![End::Running; 50];
+        w.demands = vec![(w.secs() + 1, Demand::Pause), (w.secs() + 20, Demand::Stop)];
+        w.called.clear();
+        driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
+        assert_eq!((&engine.queue().pause, engine.queue().whole), (&Some(Pause::Closed), WholeRun::Goes));
+        assert!(w.called.is_empty(), "{:?}", w.called);
+
+        w.ends = vec![End::Running, End::Running, End::Running, End::Stuck("не уложился".into())];
+        engine.resume();
+        w.demands = vec![(w.secs() + 1, Demand::Pause), (w.secs() + 7200, Demand::Stop)];
+        let out = driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
+        assert_eq!(out, if replaced { Outcome::Paused } else { Outcome::Stopped });
+        assert_eq!(engine.queue().pause, Some(Pause::Whole { error: "не уложился".into() }));
+    }
+}
+
+/// Задачу прогона закрыли на паузе руками: очередь записывает, ждёт ли готовое «Влить», и сама не вливает.
+#[test]
+fn work_finished_again_on_a_pause_waits_for_a_word() {
+    let mut w = Fake::new(&[Plan::Ready]);
+    let (_, mut queue) = w.run(1);
+    (queue.pause, queue.whole) = (Some(Pause::User), WholeRun::Ran);
+    let mut engine = Engine::new(queue);
+    w.ends = vec![End::Held];
+    w.demands = vec![(w.secs() + 60, Demand::Stop)];
+    w.starts.clear();
+    driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
+    assert_eq!((&w.starts[..], &engine.queue().pause), (&[false][..], &Some(Pause::Closed)), "спрашивают один раз");
 }
 
 /// Приёмка в конце эпика открыла сделанную задачу снова: вторая её сессия тоже не нужна после сдачи.

@@ -389,7 +389,7 @@ export type Demand =
 export type Refusal =
   | { why: 'no_home' | 'no_board' | 'no_queue' | 'already_stopped' | 'empty_answer' | 'empty_title' | 'no_clipboard' | 'denied' | 'project_calls' | 'no_review' | 'project_forbids' | 'no_editor' | 'no_file' }
   | { why: 'not_led'; command: string }
-  | { why: 'foreign_task' | 'not_asked' | 'awaits_land' | 'already_told' | 'held' | 'changed' | 'started' | 'unread' | 'coded'; issue: string }
+  | { why: 'foreign_task' | 'not_asked' | 'awaits_land' | 'runs' | 'already_told' | 'held' | 'changed' | 'started' | 'unread' | 'coded'; issue: string }
   | { why: 'not_session' | 'foreign_session'; session: string }
   | { why: 'unsent' }
   | { why: 'not_taken'; reason: string }

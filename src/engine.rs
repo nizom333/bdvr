@@ -145,6 +145,19 @@ impl Pause {
     }
 }
 
+/// Полный прогон в конце набора: на паузе очередь сама начинает только самый первый.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WholeRun {
+    /// Ещё ни разу не начинали.
+    #[default]
+    Never,
+    /// Идёт, и его ответ не разобран: пройдёт — вольёт готовое сам.
+    Goes,
+    /// Начинали, сейчас не идёт.
+    Ran,
+}
+
 /// Почему задача отложена и что вернёт её в работу.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "why", rename_all = "snake_case")]
@@ -488,6 +501,8 @@ pub struct Queue {
     /// Чем кончилась проверка последнего сохранённого в каждой из них.
     #[serde(default)]
     pub trials: BTreeMap<String, Trial>,
+    #[serde(default)]
+    pub whole: WholeRun,
 }
 
 impl Queue {
@@ -558,6 +573,7 @@ impl Queue {
             always: false,
             coded: BTreeSet::new(),
             trials: BTreeMap::new(),
+            whole: WholeRun::Never,
         }
     }
 
@@ -902,6 +918,20 @@ impl Engine {
     /// Человек меняет срок отложенного запуска.
     pub fn begin(&mut self, at: Option<Timestamp>) {
         self.queue.begin = at;
+    }
+
+    /// Что стало с полным прогоном в конце набора.
+    pub fn whole(&mut self, now: WholeRun) {
+        self.queue.whole = now;
+    }
+
+    /// Прогон завёл задачу или открыл прежнюю: стоять на «все задачи закрыты» больше нельзя, иначе окно предложило бы
+    /// влить то, что прогон забраковал. Пауза человека остаётся.
+    pub fn more(&mut self) {
+        self.queue.whole = WholeRun::Ran;
+        if self.queue.pause == Some(Pause::Closed) {
+            self.pause();
+        }
     }
 
     /// Эпик целиком не проверен, и дальше решает человек.
@@ -1418,6 +1448,10 @@ impl Engine {
         if set.is_none() && !paused {
             return self.stop_at(Pause::TargetGone);
         }
+        // К набору добавили задачу: «все закрыты» — уже неправда.
+        if self.queue.pause == Some(Pause::Closed) && set.as_ref().is_some_and(|s| !self.left(s).all_closed()) {
+            self.pause();
+        }
         // Сначала освобождаются места, потом возвращаются отложенные и лишь затем берутся новые.
         for recover in [false, true] {
             if recover {
@@ -1452,9 +1486,10 @@ impl Engine {
         }
         let Some(set) = set.filter(|_| !paused) else {
             let done = self.ended(v.forest) && !self.queue.pause.as_ref().is_some_and(Pause::holds_end);
-            // Очередь стоит, а с --ask каждый шаг ждёт «да»: конец эпика — полный прогон, ему тоже.
+            // Очередь стоит, а с --ask каждый шаг ждёт «да»: конец эпика — полный прогон, ему тоже. Без --ask
+            // на паузе начинают только первый: повтор влил бы и то, что пришло после согласия.
             return match self.queue.pause {
-                Some(_) if done && v.ask => self.stop_at(Pause::Closed),
+                Some(_) if done && (v.ask || self.queue.whole != WholeRun::Never) => self.stop_at(Pause::Closed),
                 _ if done => Decision::Finished,
                 _ => Decision::Wait,
             };

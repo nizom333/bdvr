@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use bdvr::board::{Board, Plan};
 use bdvr::digest;
-use bdvr::engine::Queue;
+use bdvr::engine::{Pause, Queue, WholeRun};
 use bdvr::forest::Target;
 use bdvr::lesson::{self, Lesson};
 use bdvr::revert::{self, Span};
@@ -3828,6 +3828,96 @@ fn work_already_shown_waits_for_the_merge_button_again_after_a_failed_run() {
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(s.git(&["show", "develop:shop-6.txt"]), "поправлено\n");
     assert_eq!(held(), None, "влито");
+}
+
+/// Прогон, который ждёт файла: пока он идёт, очередь ставят на паузу, а в общую ветку коммитят.
+const HOLDS: &str = "[ -e ../../../../hold ] || exit 0\n: > ../../../../held\n\
+while [ -e ../../../../hold ]; do sleep 0.1; done\n";
+
+/// Без `--ask`: на паузе после «Влить» докоммиченное не вливается, а ждёт новой «Влить».
+#[test]
+fn a_commit_made_on_a_pause_during_the_final_run_does_not_land_by_itself() {
+    let s = Stand::new("paused_run");
+    let hold = s.root.join("hold");
+    s.file("project/.bdv/config.json", r#"{"git":{"land":"ask"}}"#);
+    s.file("project/.bdv/final", &HOLDS.replace("../../../..", s.root.to_str().unwrap()));
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "настройки"]);
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file("tasks.json", EPIC);
+    stands(&s, &["run", "--epic", "shop-5"], "Сначала посмотрите сами");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let held = || bdvr::digest::landing(&board).unwrap();
+    let commit = |name: &str| {
+        s.file(&format!("project/{name}"), "своё\n");
+        s.git(&["add", name]);
+        s.git(&["commit", "-qm", name]);
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let since = Instant::now();
+        while !done() {
+            assert!(since.elapsed() < Duration::from_secs(60), "{what}: {}", text(&s.run(&["log"])));
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    s.git(&["switch", "-q", "shop-5-integration"]);
+    commit("agreed.txt");
+    s.file("hold", "");
+    assert!(s.run(&["resume", "--detach"]).status.success());
+    wait("прогон начат", &|| s.root.join("held").exists());
+    s.run(&["pause"]);
+    wait("пауза", &|| board.queue().unwrap().unwrap().pause == Some(Pause::Closed));
+    commit("late.txt");
+    fs::remove_file(&hold).unwrap();
+    wait("ответ разобран", &|| board.queue().unwrap().unwrap().whole == WholeRun::Ran);
+
+    let queue = board.queue().unwrap().unwrap();
+    let landing = held().expect("ждёт «Влить»");
+    assert!(landing.awaits(&queue) && landing.why.is_some(), "{landing:?} {:?}", queue.pause);
+    assert_eq!(landing.range.1, s.git(&["rev-parse", "shop-5-integration"]).trim());
+    assert!(!s.git(&["ls-tree", "--name-only", "develop"]).contains("late.txt"));
+
+    // Вернули: продолжение очереди — уже не согласие, готовое показывают снова.
+    bdvr::digest::refuse(&board, Some("shop-5")).unwrap();
+    assert!(s.run(&["resume"]).status.success());
+    wait("показано снова", &|| matches!(board.queue().unwrap().unwrap().pause, Some(Pause::Whole { .. })));
+    assert_eq!(held().expect("ждёт").why, None, "показ, как первый");
+    assert!(!s.git(&["ls-tree", "--name-only", "develop"]).contains("late.txt"));
+
+    assert!(s.run(&["resume"]).status.success());
+    wait("влито", &|| board.queue().unwrap().is_none());
+    assert!(s.git(&["ls-tree", "--name-only", "develop"]).contains("late.txt"));
+    assert_eq!(held(), None);
+}
+
+/// Прогон после согласия завёл задачу: согласие было на другое, и «Влить» больше не ждёт.
+#[test]
+fn a_run_that_finds_a_fault_takes_the_consent_back() {
+    let s = Stand::new("fault_after_yes");
+    s.file("project/.bdv/config.json", r#"{"git":{"land":"ask"}}"#);
+    s.file("project/.bdv/final", "! [ -e bad.txt ]\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "-qm", "настройки"]);
+    s.git(&["branch", "develop"]);
+    s.file("looked", "");
+    s.file("tasks.json", EPIC);
+    stands(&s, &["run", "--epic", "shop-5"], "Сначала посмотрите сами");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    s.git(&["switch", "-q", "shop-5-integration"]);
+    s.file("project/bad.txt", "");
+    s.git(&["add", "bad.txt"]);
+    s.git(&["commit", "-qm", "сломано"]);
+
+    s.file("wordless", "");
+    assert!(s.run(&["resume", "--detach"]).status.success());
+    s.until(&["log"], "заведена ");
+    s.until(&["log"], "запущена");
+    assert_eq!(bdvr::digest::landing(&board).unwrap(), None);
+    assert!(s.run(&["stop"]).status.success());
 }
 
 /// Статусы задач своего хранилища по ID.

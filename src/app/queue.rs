@@ -31,7 +31,7 @@ use bdvr::config::{self, Personal, Stamp};
 use bdvr::digest;
 use bdvr::driver::{self, End, Memory, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
-use bdvr::engine::{Cost, Engine, Queue, Raise, Tried, Why, Words};
+use bdvr::engine::{Cost, Engine, Queue, Raise, Tried, WholeRun, Why, Words};
 use bdvr::environ;
 use bdvr::finish::{self, Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
@@ -656,20 +656,15 @@ pub(crate) enum Final {
 }
 
 impl Final {
-    /// Начнёт ли разбор новый прогон; `tip` — нынешняя вершина общей ветки.
-    fn starts(&self, now: Timestamp, tip: impl FnOnce() -> Option<String>) -> bool {
+    /// Нужен ли новый прогон, сейчас или в свой срок; `tip` — нынешняя вершина общей ветки.
+    fn repeats(&self, tip: impl FnOnce() -> Option<String>) -> bool {
         match self {
-            Self::Ahead => true,
+            Self::Ahead | Self::Later(_) => true,
             Self::Goes => false,
-            Self::Later(at) => now >= *at,
-            Self::Over(_, seen) => moved(seen, tip),
+            Self::Over(whole, _) if matches!(**whole, Ok(Whole::Moved)) => true,
+            Self::Over(_, seen) => seen.is_some() && tip() != *seen,
         }
     }
-}
-
-/// Сдвинули ли общую ветку после прогона, что шёл на `seen`.
-fn moved(seen: &Option<String>, tip: impl FnOnce() -> Option<String>) -> bool {
-    seen.is_some() && tip() != *seen
 }
 
 /// Срок по часам; в отладочной сборке, которую гоняют тесты, — вчетверо короче. Меньше нельзя: под
@@ -1334,6 +1329,10 @@ impl Real {
 
     pub(crate) fn start_whole(&mut self, work: Work) -> Result<End> {
         let ending = self.ending(work)?;
+        if digest::refused(&self.board, &ending.name)? {
+            ending.take_back(true)?;
+            digest::refuse(&self.board, None)?;
+        }
         // Прошлый раз оборвался, уже убрав ветку: проверять нечего, а закрыть могли не успеть.
         if ending.is_tidied()? && digest::landed_since(&self.board, &ending.name, ending.queue)? {
             return self.finish_whole(Whole::Passed);
@@ -1636,6 +1635,12 @@ impl Real {
         digest::set_landing(&self.board, held.as_ref())
     }
 
+    /// Прогон готовое забраковал: согласие было на другое, и вливать пока нечего.
+    fn drop_landing(&self) -> Result<()> {
+        digest::set_landing(&self.board, None)?;
+        self.ending(self.work.clone().context("общей ветки нет")?)?.take_back(false)
+    }
+
     /// Закрывает готовое, а о том, что исправит агент, заводит задачу: её возьмёт эта же очередь.
     pub(crate) fn finish_whole(&mut self, whole: Whole) -> Result<End> {
         let work = self.work.clone().context("общей ветки нет")?;
@@ -1701,6 +1706,8 @@ impl Real {
                 }
                 return Ok(End::Done);
             }
+            // `end` начинает заново раньше, чем разбирает ответ.
+            Whole::Moved => return self.start_whole(self.work.clone().context("общей ветки нет")?),
             Whole::Late { minutes } => {
                 let late = words::late(minutes, "checks.final_minutes");
                 return Ok(End::Stuck(format!("полный прогон {late}. Вывод: {log}")));
@@ -2509,7 +2516,10 @@ impl World for Real {
     fn end(&mut self, may_start: bool) -> End {
         // Без общей ветки целое — это папка человека: проверка и ревью в ней за ним.
         let Some(work) = self.work.clone() else { return End::Done };
-        if !may_start && self.whole.starts(Timestamp::now(), || work.tip().ok()) {
+        if !may_start && self.whole.repeats(|| work.tip().ok()) {
+            if let Err(e) = self.hold_landing(Some(words::HELD_ON_PAUSE.to_owned())) {
+                self.say(None, &words::landing_unwritten(&format!("{e:#}")));
+            }
             return End::Held;
         }
         let first = match &self.whole {
@@ -2532,7 +2542,7 @@ impl World for Real {
             }
             Final::Later(_) => self.start_whole(work),
             // Пока он шёл, влили ещё задачу: его ответ — о прежнем коде.
-            Final::Over(_, tip) if moved(&tip, || work.tip().ok()) => {
+            over if over.repeats(|| work.tip().ok()) => {
                 self.say(None, "после полного прогона общую ветку сдвинули: проверяю заново");
                 self.start_whole(work)
             }
@@ -2544,11 +2554,12 @@ impl World for Real {
         // без спроса.
         let kept = match &end {
             End::Stuck(why) => self.hold_landing((!first).then(|| why.clone())),
-            End::Done => digest::set_landing(&self.board, None),
-            End::Running | End::More | End::Held => Ok(()),
+            End::Done => digest::set_landing(&self.board, None).and_then(|()| digest::refuse(&self.board, None)),
+            End::More => self.drop_landing(),
+            End::Running | End::Held => Ok(()),
         };
         if let Err(e) = kept {
-            self.say(None, &format!("не записать, ждёт ли готовое слова человека: {e:#}"));
+            self.say(None, &words::landing_unwritten(&format!("{e:#}")));
         }
         end
     }
@@ -3179,6 +3190,11 @@ pub(crate) fn resume(
             world.settle(id)?;
         }
     }
+    // Доска прежней версии не знает, начинали ли прогон, а показанное готовое — это его ответ.
+    let shown = digest::landing(&world.board)?.is_some_and(|l| l.name == engine.queue().target.name());
+    if shown && engine.queue().whole == WholeRun::Never {
+        engine.whole(WholeRun::Ran);
+    }
     engine.resume();
     if how.accepts() {
         engine.accept_cuts();
@@ -3325,19 +3341,19 @@ mod tests {
 
     /// На паузе по этому ответу решают, трогать ли итог прогона.
     #[test]
-    fn a_new_run_starts_only_for_moved_code_or_a_due_retry() {
-        let now = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(1);
+    fn a_new_run_is_needed_for_moved_code_or_a_failed_review() {
         let tip = |of: &str| Some(of.to_owned());
-        let over = Final::Over(Box::new(Ok(Whole::Passed)), tip("a"));
-        for (of, at, starts) in [
+        let over = || Final::Over(Box::new(Ok(Whole::Passed)), tip("a"));
+        for (of, at, repeats) in [
             (Final::Ahead, "a", true),
             (Final::Goes, "b", false),
-            (Final::Later(now), "a", true),
-            (Final::Later(now + SignedDuration::from_secs(1)), "b", false),
-            (over, "a", false),
-            (Final::Over(Box::new(Ok(Whole::Passed)), tip("a")), "b", true),
+            // Срок повтора ещё не настал, но сейчас не идёт ничего: ждать на паузе нечего.
+            (Final::Later(Timestamp::MAX), "a", true),
+            (over(), "a", false),
+            (over(), "b", true),
+            (Final::Over(Box::new(Ok(Whole::Moved)), tip("a")), "a", true),
         ] {
-            assert_eq!(of.starts(now, || tip(at)), starts, "{at}");
+            assert_eq!(of.repeats(|| tip(at)), repeats, "{at}");
         }
     }
 }

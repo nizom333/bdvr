@@ -12,7 +12,7 @@ use crate::claude::{Agent, Unlisted};
 use crate::dolt::Down;
 use crate::engine::{
     AFTER_SLEEP, Cost, Decision, Engine, Job, LAUNCH_GRACE, Parked, Patience, Pause, Queue, Raise, Saved, Session,
-    State, Tried, View, Why, Words,
+    State, Tried, View, WholeRun, Why, Words,
 };
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
@@ -299,8 +299,10 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
     engine.sessions(eyes.sessions(), eyes.agents_at);
     // Появилась новая задача, а список задач ещё прежний.
     let mut stale = false;
-    // Прогон в конце набора идёт, и его ответ ещё не разобран.
-    let mut running = false;
+    // Прогон прежнего процесса кончился вместе с ним.
+    if engine.queue().whole == WholeRun::Goes {
+        engine.whole(WholeRun::Ran);
+    }
     loop {
         if world.interrupted() {
             return Ok(Outcome::Interrupted);
@@ -331,27 +333,40 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         eyes.read_saved(world, engine.queue());
         stale = stale && !eyes.read_tasks(world);
         let mut ending = stale;
+        let stood = engine.queue().pause == Some(Pause::Closed);
         let finished = !stale && eyes.advance(engine, world, opt)?;
-        // «Пауза» после согласия не должна прятать ответ прогона: иначе остановку никто не увидит.
-        let paused = running && !stale && engine.queue().pause == Some(Pause::Closed) && engine.ended(&eyes.forest);
+        // «Пауза» после согласия не должна прятать ответ прогона: иначе остановку никто не увидит. А вставшая на готовом
+        // записывает, ждёт ли оно «Влить».
+        let owes = match engine.queue().whole {
+            WholeRun::Never => false,
+            WholeRun::Goes => true,
+            WholeRun::Ran => !stood,
+        };
+        let paused = owes && !stale && engine.queue().pause == Some(Pause::Closed) && engine.ended(&eyes.forest);
         if finished || paused {
             // На паузе только разбирают ответ: повтор прогона влил бы и то, что пришло после согласия.
             let end = world.end(finished);
-            running = end == End::Running;
+            let before = engine.queue().clone();
             match end {
                 End::Done => {
                     eyes.call(engine, world)?;
                     return Ok(Outcome::Finished);
                 }
-                End::Held => {}
-                End::Running => ending = true,
-                End::More => (stale, ending) = (true, true),
+                End::Held => engine.whole(WholeRun::Ran),
+                End::Running => {
+                    engine.whole(WholeRun::Goes);
+                    ending = true;
+                }
+                End::More => {
+                    engine.more();
+                    (stale, ending) = (true, true);
+                }
                 End::Stuck(error) => {
-                    let before = engine.queue().clone();
+                    engine.whole(WholeRun::Ran);
                     engine.not_whole(error);
-                    eyes.record(engine, world, &before)?;
                 }
             }
+            eyes.record(engine, world, &before)?;
         }
         eyes.call(engine, world)?;
         let queue = engine.queue();
@@ -362,7 +377,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         }
         // Фоновая на паузе ждёт, но с заменённой программой выходит: иначе `resume` ушёл бы
         // тому же старому процессу, и на новую версию не перейти.
-        let leaves = !opt.stay || (queue.pause == Some(Pause::User) && world.replaced());
+        let leaves = !opt.stay || eyes.quits || (queue.pause == Some(Pause::User) && world.replaced());
         if queue.pause.is_some() && leaves && !moving {
             return Ok(Outcome::Paused);
         }
@@ -403,6 +418,8 @@ struct Eyes {
     tasks_at: Timestamp,
     /// `None` — список сессий не прочитался.
     agents: Option<Vec<Agent>>,
+    /// Паузу попросили у заменённой программы: доведя начатое, выйти, на чём бы очередь ни встала.
+    quits: bool,
     agents_at: Timestamp,
     pulses: HashMap<String, Pulse>,
     /// Сессии прежней очереди, которых эта ещё не вела.
@@ -474,6 +491,7 @@ impl Eyes {
             forest: Forest::new(issues),
             tasks_at: now,
             agents: None,
+            quits: false,
             agents_at: now,
             pulses: HashMap::new(),
             former: world.former(queue.started)?,
@@ -731,13 +749,16 @@ impl Eyes {
                 // Очередь уже стоит и ждёт слова: своя пауза стёрла бы это ожидание, и готовое влилось бы
                 // без него. Заменённой программе пауза нужна, чтобы выйти, — выходим, не трогая причину.
                 Demand::Pause if engine.queue().pause.as_ref().is_some_and(Pause::holds_end) => {
-                    if world.replaced() {
-                        opt.stay = false;
-                    } else {
+                    self.quits = world.replaced();
+                    if !self.quits {
                         world.say(None, words::STANDS_ALREADY);
                     }
                 }
-                Demand::Pause => engine.pause(),
+                // Идущий прогон сменит эту паузу своей остановкой, а заменённая программа всё равно должна выйти.
+                Demand::Pause => {
+                    engine.pause();
+                    self.quits = world.replaced();
+                }
                 Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget, accept } => {
                     opt.parallel = parallel.map_or(opt.parallel, usize::from);
                     opt.ask = ask.unwrap_or(opt.ask);
@@ -745,6 +766,7 @@ impl Eyes {
                     opt.patience = patience.unwrap_or(opt.patience);
                     engine.set_budget(budget.map(micros), day_budget.map(micros));
                     engine.resume();
+                    self.quits = false;
                     if accept {
                         engine.accept_cuts();
                     }
@@ -1194,7 +1216,9 @@ impl Eyes {
             };
             calls.push((Some(p.issue.clone()), format!("{}: {key}", p.issue), why));
         }
-        if let Some(pause) = queue.pause.as_ref().filter(|p| !p.by_person()) {
+        // Пока прогон идёт, `Closed` — это «Пауза» самого человека: звать не о чем.
+        let own = |p: &Pause| p.by_person() || (*p == Pause::Closed && queue.whole == WholeRun::Goes);
+        if let Some(pause) = queue.pause.as_ref().filter(|p| !own(p)) {
             let why = words::line(&format!("очередь стоит: {}", words::stands(pause)));
             // Встала снова, сделав что-то ещё, — это новая остановка.
             calls.push((None, format!("{} {why}", queue.done.len()), why));

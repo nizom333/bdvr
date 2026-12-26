@@ -121,7 +121,10 @@ fn keys_look(shots: &Path, out: &Path, dark: bool) -> Result<()> {
 
 /// Экраны окна настроек: их данные — файлы во временном доме, а не доска.
 const MARGIN: u32 = 24;
-const SETTINGS: [&str; 10] = [
+const SETTINGS: [&str; 13] = [
+    "Project",
+    "SetFile",
+    "SetWindow",
     "SetAccounts",
     "SetChecks",
     "SetClean",

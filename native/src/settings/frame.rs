@@ -172,6 +172,12 @@ impl Settings {
         cx.notify();
     }
 
+    /// Эта проверка готовности — для снимков.
+    pub fn show_project(&mut self, found: bdvr_desk::project::Project, cx: &mut Context<Self>) {
+        self.ready.show(found);
+        cx.notify();
+    }
+
     pub(super) fn asked<'a>(&self, cx: &'a gpui::App) -> &'a str {
         self.search.read(cx).text().trim()
     }

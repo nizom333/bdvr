@@ -240,3 +240,12 @@ pub fn unset(key: &str) -> &'static str {
         _ => NOT_SET,
     }
 }
+
+/// Что под находкой. Где чинит кнопка, команда терминала ни к чему.
+pub fn advice(how: bdvr_desk::project::Cure, said: &str) -> String {
+    match how {
+        bdvr_desk::project::Cure::Replace => "Если это не ваша правка, его можно заменить".into(),
+        bdvr_desk::project::Cure::Place => "Программа поставит их сама".into(),
+        _ => said.to_owned(),
+    }
+}

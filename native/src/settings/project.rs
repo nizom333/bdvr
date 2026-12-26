@@ -1,12 +1,12 @@
 //! Раздел «Проект»: что нашла проверка готовности, скиллы очереди и начало контекста сессии.
 use bdvr::setup::{Finding, Kind, Level};
-use bdvr_desk::project::{self, Cure, Project, Stands, cure};
+use bdvr_desk::project::{self, Cure, Project, cure};
 use gpui::prelude::*;
-use gpui::{AnyElement, ClipboardItem, Context, Div, FontWeight, Role, div, px};
+use gpui::{ClipboardItem, Context, Div, FontWeight, Role, div, px};
 
 use super::{Group, Section, Settings, Side, View, words};
 use crate::parts::{Button, Icon, icon, named};
-use crate::theme::{Theme, radius, size};
+use crate::theme::{Theme, radius};
 
 pub const SECTION: Section = Section {
     name: "Проект",
@@ -29,6 +29,12 @@ pub(super) struct Ready {
     found: Option<Project>,
     ask: Option<Ask>,
     said: Option<String>,
+}
+
+impl Ready {
+    pub(super) fn show(&mut self, found: Project) {
+        self.found = Some(found);
+    }
 }
 
 /// Что в проекте на месте, когда ни одна находка не говорит обратного.
@@ -113,8 +119,7 @@ impl Settings {
             return list.child(div().text_color(c.dim).child(words::CHECKING));
         };
         let findings = &found.report.findings;
-        let bad = findings.iter().filter(|f| f.level != Level::Note).count();
-        let summary = words::readiness(found.report.ready(), bad);
+        let summary = words::readiness(found.report.ready(), findings.len());
         let all = findings.iter().any(|f| cure(f) == Cure::Session).then(|| {
             Button::new("fix-all", &self.shared, words::fix_all(bdvr::setup::BUDGET))
                 .small()
@@ -138,7 +143,7 @@ impl Settings {
                 .flex()
                 .items_center()
                 .gap(px(5.))
-                .child(icon(Icon::Check, 12., c.dim))
+                .child(icon(Icon::Ok, 12., c.dim))
                 .child(words)
         });
         list.child(head.child(summary).children(all))
@@ -174,7 +179,7 @@ impl Settings {
         let button = Button::new(("cure", n), &self.shared, word)
             .name(format!("{word}: {what}"))
             .small()
-            .back(c.tile2)
+            .back(c.win)
             .disabled(how == Cure::Session && project::fixing())
             .on_click(cx.listener(move |this, _, _, cx| {
                 match how {
@@ -197,7 +202,7 @@ impl Settings {
             .flex_1()
             .min_w_0()
             .child(title)
-            .child(div().text_size(px(12.)).text_color(c.dim).child(found.how.clone()));
+            .child(div().text_size(px(12.)).text_color(c.dim).child(words::advice(how, &found.how)));
         div()
             .flex()
             .flex_none()
@@ -247,47 +252,4 @@ impl Settings {
                 .child(buttons),
         )
     }
-
-    fn skills(&self, found: &Project, c: &Theme) -> Div {
-        let rows = found.skills.iter().map(|(name, stands)| {
-            let stands = words::stands(*stands);
-            let ink = if stands == words::stands(Stands::Yes) { c.dim } else { c.ink };
-            named(div().id(*name), Role::ListItem, format!("{name}, {stands}"))
-                .flex()
-                .gap(px(10.))
-                .py(px(8.))
-                .child(div().w(px(120.)).flex_none().font_family("Menlo").text_size(px(size::SMALL)).child(*name))
-                .child(div().flex_1().min_w_0().text_color(c.dim).child(words::purpose(name)))
-                .child(div().flex_none().text_color(ink).child(stands))
-        });
-        column(words::SKILLS).children(rows)
-    }
-
-    fn loaded(&self, found: &Project, c: &Theme) -> Div {
-        let rows = found.report.loaded.iter().enumerate().map(|(n, file)| {
-            let lines = words::lines(file.lines);
-            named(div().id(("loaded", n)), Role::ListItem, format!("{}, {lines}", file.path))
-                .flex()
-                .justify_between()
-                .gap(px(10.))
-                .py(px(8.))
-                .child(
-                    div().min_w_0().truncate().font_family("Menlo").text_size(px(size::SMALL)).child(file.path.clone()),
-                )
-                .child(div().flex_none().text_color(c.dim).child(lines))
-        });
-        let total = words::total(found.report.lines, bdvr::setup::MAX_LINES);
-        let total: AnyElement = named(div().id("total"), Role::Label, total.clone())
-            .pt(px(6.))
-            .text_size(px(12.))
-            .text_color(c.dim)
-            .child(total)
-            .into_any_element();
-        column(words::LOADED).children(rows).child(total)
-    }
-}
-
-fn column(title: &'static str) -> Div {
-    let title = named(div().id(title), Role::Heading, title).pb(px(6.)).font_weight(FontWeight::SEMIBOLD).child(title);
-    div().flex().flex_col().flex_1().min_w(px(260.)).child(title)
 }

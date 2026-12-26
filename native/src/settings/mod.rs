@@ -16,6 +16,7 @@ mod index;
 mod json;
 mod keys;
 mod lists;
+mod loaded;
 mod money;
 mod nav;
 mod notify;

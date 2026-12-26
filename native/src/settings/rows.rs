@@ -107,7 +107,9 @@ impl Settings {
         };
         let low = hint.is_empty();
         // В расписании строки без значков: они в одном ряду с расписаниями из доски.
-        let plain = cards.is_some() || matches!(row.control, Control::Every) && !found;
+        // В разделе «Окно» на образце значков нет.
+        let bare = matches!(row.control, Control::Every) || row.key.starts_with("window.");
+        let plain = cards.is_some() || bare && !found;
         // Расход рядом с потолком — только в самом разделе: в найденном ему нет места.
         let meter = (!found).then(|| self.meter(row.key, c)).flatten();
         let metered = meter.is_some();

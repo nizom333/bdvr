@@ -180,7 +180,7 @@ impl Settings {
             self.file = Open::default();
         }
         let Some(files) = self.files.as_ref() else { return div() };
-        let list = div().flex().flex_col().pt(px(18.));
+        let list = div().flex().flex_col().px(px(10.));
         list.child(self.text_block(files, c, cx))
             .children(self.file.said.clone().map(|said| {
                 named(div().id("file-said"), Role::Alert, said.clone()).pt(px(10.)).text_color(c.youtx).child(said)

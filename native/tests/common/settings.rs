@@ -7,6 +7,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, ensure};
 use bdvr::pace::{Limits, Span, Window};
 use bdvr::rate::Level;
+use bdvr::setup::{Finding, Kind, Level as Weight, Loaded, Report, SKILLS};
+use bdvr_desk::project::{Project, Stands};
 use bdvr_desk::settings::{Facts, Measured, Now, Part, Typical};
 use bdvr_desk::usage::{Account, Spent, Task, Usage};
 use bdvr_native::app::Root;
@@ -248,9 +250,19 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
         "SetNotify" => r#"{"queue": {"call_command": "~/bin/bdvr-telegram"}}"#,
         "SetTerm" => r#"{"ui": {"theme": "nord"}}"#,
         "SetAccounts" => r#"{"queue": {"parallel": 2}, "accounts": [{"name": "work", "dir": "~/.claude-work"}]}"#,
+        "SetFile" => {
+            r#"{"accounts": [{"name": "work", "dir": "~/.claude-work"}], "queue": {"call_command": "~/bin/bdvr-telegram", "day_budget": 100, "parallel": 2}, "ui": {"theme": "nord"}}"#
+        }
         _ => r#"{"queue": {"parallel": 2}}"#,
     };
     let home = Home::new(&format!("look-{sample}-{dark}-{}", extent.1), person)?;
+    if sample == "SetFile" {
+        // Как на образце: файл разложен по строкам, а рядом есть настройки прежней bdv.
+        let laid: serde_json::Value = serde_json::from_str(person)?;
+        std::fs::write(home.person(), format!("{laid:#}\n"))?;
+        std::fs::create_dir_all(home.0.join(".config/bdv"))?;
+        std::fs::write(home.0.join(".config/bdv/config.json"), "{}")?;
+    }
     if sample == "SetSession" {
         std::fs::write(home.0.join("shop/.worktreeinclude"), ".env.testing\n")?;
         std::fs::write(home.0.join("shop/.bdvr/env"), "APP_KEY\nDB_PORT\nMAIL_MAILER\n")?;
@@ -279,6 +291,9 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
         "SetTerm" => Some(("Терминал", "ui.theme")),
         "SetClean" => Some(("Уборка", "")),
         "SetAccounts" => Some(("Аккаунты", "")),
+        "SetWindow" => Some(("Окно", "")),
+        "Project" => Some(("Проект", "")),
+        "SetFile" => Some(("Файл", "")),
         _ => None,
     };
     if let Some((name, key)) = shown {
@@ -295,7 +310,12 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
         let usage = sample_usage(&home)?;
         desk.cx.update_window(window.into(), |view, window, cx| {
             if let Ok(view) = view.downcast::<Settings>() {
-                view.update(cx, |this, cx| this.show_usage(usage, cx));
+                view.update(cx, |this, cx| {
+                    this.show_usage(usage, cx);
+                    if sample == "Project" {
+                        this.show_project(sample_project(), cx);
+                    }
+                });
             }
             window.refresh();
             window.draw(cx).clear(cx);
@@ -366,6 +386,42 @@ pub fn commit(shop: &Path) -> Result<()> {
         ensure!(done.success(), "git {args:?}");
     }
     Ok(())
+}
+
+/// Проверка готовности с образца «Проект».
+fn sample_project() -> Project {
+    let finding =
+        |kind, level: Weight, what: &str, how: &str| Finding { kind, level, what: what.into(), how: how.into() };
+    let findings = vec![
+        finding(
+            Kind::NoVerify,
+            Weight::Fix,
+            "Сессии не сказано, как проверить работу запуском проекта",
+            "Нет скилла verify с командами запуска и проверки",
+        ),
+        finding(
+            Kind::Loose,
+            Weight::Fix,
+            "Папка storage/pail не закрыта .gitignore",
+            "Очередь вернёт задачу как «не всё закоммичено»",
+        ),
+        finding(
+            Kind::OldSkills,
+            Weight::Note,
+            "Скилл bdvr-tickets отличается от вшитого в программу",
+            "bdvr setup --skills --force",
+        ),
+    ];
+    let loaded = [("CLAUDE.md", 62), (".claude/rules/tests.md", 22)];
+    let loaded = loaded.map(|(path, lines)| Loaded { path: path.into(), lines, chars: lines * 40 }).to_vec();
+    let skills =
+        SKILLS.iter().map(|(name, _)| (*name, if *name == "bdvr-tickets" { Stands::Differs } else { Stands::Yes }));
+    Project {
+        report: Report { loaded, lines: 84, chars: 3360, findings },
+        skills: skills.collect(),
+        own_tasks: false,
+        base: Some("develop".into()),
+    }
 }
 
 /// Данные доски с образцов «Сессия» и «Код».

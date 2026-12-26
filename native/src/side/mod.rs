@@ -312,7 +312,7 @@ impl Render for Side {
         let fold = self.fold(compact, window, cx);
         let picker = self.picker(compact, window, cx);
         let new_task = self.new_task(compact, window, cx);
-        let nav = self.nav(compact, window);
+        let nav = self.nav(compact, window, cx);
         let current = now::section(&self.shared, compact, window, cx);
         let next = if compact { None } else { self.next(window, cx) };
         let why = refused.map(|why| div().px(px(9.)).py(px(4.)).text_color(c.youtx).child(why));

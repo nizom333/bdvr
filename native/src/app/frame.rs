@@ -9,7 +9,7 @@ use super::{Layout, Root};
 use crate::bar;
 use crate::inspector;
 use crate::parts::{Card as Ghost, Part, tone_of};
-use crate::state::Pane;
+use crate::state::{Pane, Room};
 use crate::theme::size;
 
 impl Root {
@@ -64,14 +64,18 @@ impl Render for Root {
             cx.notify();
         }
         self.turn(window, cx);
-        let middle = match self.shared.state.read(cx).pane() {
+        let state = self.shared.state.read(cx);
+        let (at, empty, subject, over) = (state.room(), state.empty(), state.inspectable(), state.inspector_over());
+        let queue = at == Room::Queue;
+        let middle = self.rooms.of(at).unwrap_or_else(|| match state.pane() {
+            _ if empty => AnyView::from(self.empty.clone()),
             Pane::Scheme => AnyView::from(self.scheme.clone()),
             Pane::Kanban => AnyView::from(self.kanban.clone()),
             Pane::List => AnyView::from(self.list.clone()),
-        };
-        let room = self.inspector.read(cx).room(wide, side);
-        let over = self.shared.state.read(cx).inspector_over();
-        let strip = (wide < inspector::WIDE && room == 0.).then(|| bar::bar(&self.shared, c, cx)).flatten();
+        });
+        let room = if subject { self.inspector.read(cx).room(wide, side) } else { 0. };
+        let narrow = queue && wide < inspector::WIDE && room == 0.;
+        let strip = narrow.then(|| bar::bar(&self.shared, c, cx)).flatten();
         // У середины по 14 точек полей с каждой стороны.
         let free = wide - side - room - 28.;
         self.layout = Layout { side, middle: free + 28., inspector: room, over, bar: strip.is_some() };
@@ -79,6 +83,7 @@ impl Render for Root {
         self.list.update(cx, |list, _| list.fit(free));
         let taken = if strip.is_some() { bar::HIGH } else { 0. };
         let below = self.timeline.update(cx, |part, _| part.fit(tall - taken));
+        let below = if queue && !empty { below } else { 0. };
         let line = div().flex_none().h(px(below)).mx(px(14.)).child(self.timeline.clone());
         let alpha = self.shared.flow.view_alpha(cx.background_executor().now());
         let over = over.then(|| {
@@ -118,7 +123,8 @@ impl Render for Root {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.top.clone())
+                    // Другой экран рисует свой верх сам.
+                    .when(queue, |d| d.child(self.top.clone()))
                     .child(self.framed(middle).opacity(alpha))
                     .when(below > 0., |d| d.child(line))
                     .children(strip),

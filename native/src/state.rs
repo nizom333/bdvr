@@ -15,15 +15,17 @@ use crate::{feed, words};
 
 mod history;
 mod queue;
+mod room;
 mod seen;
 mod writing;
 
 use history::History;
 pub use queue::Call;
 use queue::Wish;
+pub use room::Room;
 pub(crate) use writing::Writing;
 
-/// Что открыто посередине окна.
+/// Каким видом показана очередь.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Pane {
     #[default]
@@ -76,6 +78,8 @@ pub struct State {
     picked: Option<String>,
     /// Виденные карточки: открытая раньше видна сразу.
     cards: HashMap<String, Card>,
+    room: Room,
+    rooms: &'static [Room],
     pane: Pane,
     panes: &'static [Pane],
     history: History,
@@ -106,7 +110,7 @@ impl EventEmitter<Switch> for State {}
 impl State {
     pub fn new(wake: Option<Sender<feed::Wake>>, place: Option<Place>, clock: Option<Timestamp>) -> Self {
         let pane = place.as_ref().and_then(|p| remembered(&p.home)).unwrap_or_default();
-        Self { wake, place, clock, pane, panes: Pane::DRAWN, ..Self::default() }
+        Self { wake, place, clock, pane, panes: Pane::DRAWN, rooms: Room::DRAWN, ..Self::default() }
     }
 
     pub fn errand(&self) -> Option<&Errand> {
@@ -135,6 +139,7 @@ impl State {
         // Ответа прежней очереди не будет: нажатое в ней и пройденные задачи остаются там.
         (self.history, self.paused, self.called, self.refused) = Default::default();
         self.order = None;
+        self.room = Room::Queue;
         self.shot += 1;
     }
 
@@ -229,7 +234,7 @@ impl State {
         if !self.panes.contains(&pane) {
             return;
         }
-        self.visit(|state| state.pane = pane);
+        self.visit(|state| (state.room, state.pane) = (Room::Queue, pane));
         if let Some(Place { home, .. }) = &self.place {
             remember(home, pane);
         }
@@ -239,7 +244,16 @@ impl State {
         self.inspector_hidden
     }
 
+    /// Запомненное с прошлого раза: ставится до первого снимка.
+    pub(crate) fn keep_inspector_hidden(&mut self) {
+        self.inspector_hidden = true;
+    }
+
     pub fn toggle_inspector(&mut self) {
+        // Без задачи его нет в окне: невидимое переключение всплыло бы потом.
+        if !self.inspectable() {
+            return;
+        }
         if self.tight {
             self.over = !self.over;
         } else {
@@ -258,8 +272,9 @@ impl State {
     /// `true` — в окне стало иначе и его пора нарисовать заново.
     pub fn squeeze(&mut self, tight: bool) -> bool {
         self.tight = tight;
-        let closed = !tight && self.over;
-        self.over &= tight;
+        let stays = tight && self.inspectable();
+        let closed = !stays && self.over;
+        self.over &= stays;
         closed
     }
 

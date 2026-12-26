@@ -9,7 +9,7 @@ use gpui::{AnyElement, Context, Div, Focusable, FontWeight, KeyDownEvent, Shared
 
 use super::{Side, words};
 use crate::parts::{Button, Icon, Item, Place, icon, menu, tip};
-use crate::state::Switch;
+use crate::state::{Room, Switch};
 use crate::theme::{radius, size};
 
 const NEW_HINT: &str = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl N" };
@@ -156,8 +156,8 @@ impl Side {
         }))
     }
 
-    /// Разделы, у которых есть экран. Пока это только очередь: она и открыта.
-    pub(super) fn nav(&self, compact: bool, window: &mut Window) -> Div {
+    /// Разделы, у которых есть экран. Пока это только очередь.
+    pub(super) fn nav(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = self.shared.theme(window);
         let queue = div()
             .id("queue")
@@ -168,7 +168,13 @@ impl Side {
             .gap(px(9.))
             .h(px(28.))
             .rounded(px(radius::BUTTON_SMALL))
-            .bg(c.hl2)
+            .when(self.shared.state.read(cx).room() == Room::Queue, |d| d.bg(c.hl2))
+            .on_click(cx.listener(|side, _, _, cx| {
+                side.shared.state.update(cx, |state, cx| {
+                    state.go_to(Room::Queue);
+                    cx.notify();
+                });
+            }))
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(size::FONT))
             .child(icon(Icon::Queue, 16., c.ink))

@@ -118,6 +118,9 @@ pub mod size {
     pub const SMALL_LINE: f32 = 15.;
     pub const TITLE: f32 = 15.;
     pub const HEAD: f32 = 16.;
+    /// Заголовок посреди пустого окна.
+    pub const HERO: f32 = 23.;
+    pub const HERO_LINE: f32 = 28.;
 
     pub const BUTTON: f32 = 28.;
     pub const BUTTON_SMALL: f32 = 24.;

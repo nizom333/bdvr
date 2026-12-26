@@ -1,11 +1,12 @@
-//! Где человек уже был: назад и вперёд по видам и выбранным задачам.
-use super::{Pane, State, there};
+//! Где человек уже был: назад и вперёд по экранам, видам и выбранным задачам.
+use super::{Pane, Room, State, there};
 
 /// Дальше этого назад не помнится, как в старом окне.
 const KEPT: usize = 100;
 
 #[derive(Clone, PartialEq, Default)]
 struct Spot {
+    room: Room,
     pane: Pane,
     picked: Option<String>,
 }
@@ -18,14 +19,15 @@ pub(super) struct History {
 
 impl State {
     fn spot(&self) -> Spot {
-        Spot { pane: self.pane(), picked: self.picked.clone() }
+        Spot { room: self.room, pane: self.pane(), picked: self.picked.clone() }
     }
 
     /// Переход по воле человека: `change` меняет место, прежнее остаётся позади.
     pub(super) fn visit(&mut self, change: impl FnOnce(&mut Self)) {
         let was = self.spot();
         change(self);
-        if was.picked.is_none() || was == self.spot() {
+        // Первый выбор задачи — не переход, а переход между экранами — он и без задачи.
+        if (was.picked.is_none() && was.room == self.room) || was == self.spot() {
             return;
         }
         self.history.back.push(was);
@@ -61,7 +63,12 @@ impl State {
 
     /// Задача ушла из очереди или эпик влит — возвращаться некуда.
     fn alive(&self, spot: &Spot) -> bool {
-        spot.picked.as_ref().is_none_or(|id| self.view.as_ref().is_some_and(|v| there(v, id)))
+        // Другой экран задачу очереди не показывает: он жив и без неё.
+        spot.room != Room::Queue || spot.picked.as_ref().is_none_or(|id| self.holds(id))
+    }
+
+    fn holds(&self, id: &str) -> bool {
+        self.view.as_ref().is_some_and(|v| there(v, id))
     }
 
     fn take(&mut self, back: bool) -> Option<Spot> {
@@ -75,8 +82,8 @@ impl State {
     }
 
     fn go(&mut self, spot: Spot) {
-        self.pane = spot.pane;
-        if let Some(id) = spot.picked {
+        (self.room, self.pane) = (spot.room, spot.pane);
+        if let Some(id) = spot.picked.filter(|id| self.holds(id)) {
             self.look(id);
         }
     }
@@ -91,7 +98,8 @@ impl State {
 
     /// Поиск живёт в «Списке»: со «Схемы» и «Канбана» открывается он.
     pub fn find(&mut self) {
-        if self.panes.contains(&Pane::List) {
+        // В пустой очереди искать нечего: поле открылось бы потом само.
+        if self.panes.contains(&Pane::List) && !self.empty() {
             self.open(Pane::List);
             self.finding += 1;
         }

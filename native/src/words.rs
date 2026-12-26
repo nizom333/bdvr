@@ -96,6 +96,20 @@ pub fn refusal(why: &Refusal) -> String {
     }
 }
 
+/// Середина окна без очереди.
+pub const EMPTY: &str = "Очередь пуста";
+pub const NEW_TASK: &str = "Новая задача";
+pub const PUT_EPIC: &str = "Поставить эпик";
+
+/// `epic` — ближайший эпик и сколько в нём задач.
+pub fn empty_hint(epic: Option<(&str, usize)>) -> String {
+    let start = "Запишите задачу, и агент начнёт сразу.";
+    match epic {
+        Some((title, left)) => format!("{start} Готов и эпик «{title}», в нём {}.", tasks(left)),
+        None => start.into(),
+    }
+}
+
 /// Полоса выбранной задачи, когда инспектору нет места.
 pub const ANSWER: &str = "Ответить";
 pub const OPEN: &str = "Подробнее";

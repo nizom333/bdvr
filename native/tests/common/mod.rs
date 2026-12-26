@@ -36,10 +36,27 @@ pub struct Screen {
 
 impl Screen {
     pub fn read(name: &str) -> Result<Self> {
+        // Своих данных у образца окна без очереди нет: это «Main», где очередь кончилась.
+        if name == "Empty" {
+            return Ok(Self::read("Main")?.idle(name));
+        }
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("demo").join(format!("{name}.json"));
         let text = std::fs::read_to_string(&file).with_context(|| format!("нет данных экрана {name}"))?;
         let screen: Self = serde_json::from_str(&text).with_context(|| format!("данные экрана {name}"))?;
         Ok(Self { name: name.into(), ..screen })
+    }
+
+    /// То же без очереди: задачи и эпики впереди остаются, начинать их некому.
+    fn idle(mut self, name: &str) -> Self {
+        let view = &mut self.view;
+        (view.running, view.progress, view.land, view.forecast, view.card) = (false, None, None, None, None);
+        view.queue.clear();
+        view.now.clear();
+        view.places.clear();
+        view.asked.clear();
+        view.next.iter_mut().for_each(|next| next.start = None);
+        self.cards.clear();
+        Self { name: name.into(), ..self }
     }
 }
 

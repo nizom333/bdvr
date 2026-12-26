@@ -1,6 +1,7 @@
 //! Окно целиком: только раскладывает части по местам и отдаёт им клавиши.
 
 mod frame;
+mod rooms;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -13,6 +14,7 @@ use gpui::prelude::*;
 use gpui::{Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Subscription, Window};
 use jiff::Timestamp;
 
+use crate::empty::Empty;
 use crate::feed;
 use crate::inspector::{self, Inspector};
 use crate::kanban::Kanban;
@@ -20,7 +22,7 @@ use crate::list::{List, NewTask};
 use crate::parts::{Part, Shared};
 use crate::scheme::Scheme;
 use crate::side::{Resized, Side};
-use crate::state::{Pane, Place, State};
+use crate::state::{Pane, Place, Room, State};
 use crate::timeline::Timeline;
 use crate::top::Top;
 
@@ -31,6 +33,8 @@ pub struct Root {
     scheme: Entity<Scheme>,
     kanban: Entity<Kanban>,
     list: Entity<List>,
+    empty: Entity<Empty>,
+    rooms: rooms::Rooms,
     timeline: Entity<Timeline>,
     inspector: Entity<Inspector>,
     focus: FocusHandle,
@@ -94,6 +98,11 @@ impl Root {
             root.side.update(cx, |side, cx| side.write(cx));
         })
         .detach();
+        let empty = cx.new(|cx| Empty::new(part.clone(), cx));
+        cx.subscribe(&empty, |root: &mut Self, _, _: &NewTask, cx| {
+            root.side.update(cx, |side, cx| side.write(cx));
+        })
+        .detach();
         let inspector = cx.new(|cx| Inspector::new(part.clone(), options.memory, cx));
         cx.subscribe(&inspector, |_, _, _: &inspector::Resized, cx| cx.notify()).detach();
         Self {
@@ -102,6 +111,8 @@ impl Root {
             scheme: cx.new(|cx| Scheme::new(part.clone(), options.bench, cx)),
             kanban: cx.new(|cx| Kanban::new(part.clone(), cx)),
             list,
+            empty,
+            rooms: rooms::Rooms::new(cx),
             timeline: cx.new(|cx| Timeline::new(part.clone(), cx)),
             inspector,
             shared,
@@ -186,13 +197,16 @@ impl Root {
             return;
         }
         let key = &event.keystroke;
-        let pane = self.shared.state.read(cx).pane();
-        let over = self.timeline.read(cx).under_pointer();
+        let state = self.shared.state.read(cx);
+        // Вид очереди на экране: не другой экран и не пустая очередь.
+        let pane = (state.room() == Room::Queue && !state.empty()).then(|| state.pane());
+        // Спрятанная шкала помнит указатель над собой с прошлого раза.
+        let over = pane.is_some() && self.timeline.read(cx).under_pointer();
         // ← → ходят по доске, «+» «−» — камера «Схемы»; над шкалой все они её. «0» ставит на место обе.
         let time = match key.key.as_str() {
-            _ if key.modifiers.secondary(cx) || key.modifiers.alt => false,
-            "left" | "right" => over || pane != Pane::Kanban,
-            "=" | "+" | "-" => over || pane != Pane::Scheme,
+            _ if pane.is_none() || key.modifiers.secondary(cx) || key.modifiers.alt => false,
+            "left" | "right" => over || pane != Some(Pane::Kanban),
+            "=" | "+" | "-" => over || pane != Some(Pane::Scheme),
             "0" => true,
             _ => false,
         };
@@ -230,7 +244,7 @@ impl Root {
             _ => 0,
         };
         // По доске и по списку стрелки ходят сами: там колонки и поиск, а не вся очередь.
-        if by != 0 && self.shared.state.read(cx).pane() == Pane::Scheme {
+        if by != 0 && pane == Some(Pane::Scheme) {
             self.shared.state.update(cx, |state, cx| {
                 state.step(by);
                 cx.notify();
@@ -246,9 +260,10 @@ impl Root {
             give(&self.inspector, key, cx);
         }
         match pane {
-            Pane::Scheme => give(&self.scheme, key, cx),
-            Pane::Kanban => give(&self.kanban, key, cx),
-            Pane::List => give(&self.list, key, cx),
+            Some(Pane::Scheme) => give(&self.scheme, key, cx),
+            Some(Pane::Kanban) => give(&self.kanban, key, cx),
+            Some(Pane::List) => give(&self.list, key, cx),
+            None => {}
         }
     }
 

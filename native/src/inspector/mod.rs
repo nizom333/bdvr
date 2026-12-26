@@ -90,7 +90,7 @@ impl Inspector {
     pub fn new(shared: Shared, memory: Option<std::path::PathBuf>, cx: &mut Context<Self>) -> Self {
         let panel = Panel::load(memory.map(|f| f.with_file_name("native-inspector")));
         if panel.hidden() {
-            shared.state.update(cx, |state, _| state.toggle_inspector());
+            shared.state.update(cx, |state, _| state.keep_inspector_hidden());
         }
         cx.observe(&shared.state, |this: &mut Self, _, cx| {
             this.follow(cx);

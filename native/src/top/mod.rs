@@ -71,9 +71,10 @@ impl Render for Top {
         let room = self.room;
         let header = header::row(&self.shared, c, room, cx);
         let state = self.shared.state.read(cx);
+        let empty = state.empty();
         let refused = state.refused().map(|why| refusal(why, c));
         let banner = state.view().and_then(status::limit).map(|at| status::banner(at, c).mt_3());
-        let shown = state.view().zip(state.path_row()).filter(|(_, row)| !row.steps.is_empty());
+        let shown = state.view().zip(state.path_row()).filter(|(_, row)| !empty && !row.steps.is_empty());
         let path = shown.map(|(view, row)| {
             let path = road::Path { view, row, shared: &self.shared, width: room };
             div()
@@ -97,9 +98,10 @@ impl Render for Top {
             .child(header.mr(px(-4.)))
             .children(refused)
             .children(banner)
-            .child(
-                div().flex().mt(px(if state.view().and_then(status::limit).is_some() { 8. } else { 12. })).child(views),
-            )
+            .when(!empty, |d| {
+                let above = if state.view().and_then(status::limit).is_some() { 8. } else { 12. };
+                d.child(div().flex().mt(px(above)).child(views))
+            })
             .children(path)
             .children(hole)
     }

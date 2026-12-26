@@ -15,8 +15,8 @@ use bdvr_desk::act::Act;
 use bdvr_desk::projects;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, DispatchPhase, Div, EventEmitter, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Task, Window, canvas, div, px,
+    Bounds, Context, DispatchPhase, Div, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Task, Window, canvas, div, px,
 };
 
 pub use head::names;
@@ -27,8 +27,9 @@ pub use panel::{MAX, MIN, WIDTH};
 pub use words::LAND;
 
 use self::panel::{MARGIN, Panel};
-use crate::parts::{Part, Scroll, Shared};
+use crate::parts::{Scroll, Shared};
 use crate::theme::{radius, size};
+use bdvr::view::View;
 
 /// Как часто смотреть, не сменились ли минуты: в снимке они сами не идут.
 const TICK: Duration = Duration::from_secs(5);
@@ -123,7 +124,7 @@ impl Side {
         cx.notify();
     }
 
-    fn toggle(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle(&mut self, cx: &mut Context<Self>) {
         self.panel.toggle();
         self.resized(cx);
     }
@@ -140,7 +141,16 @@ impl Side {
         self.shared.state.read(cx).place().map(|p| p.project.clone())
     }
 
-    fn chain(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn compact(&self) -> bool {
+        self.panel.compact()
+    }
+
+    /// Начинать ли следующий эпик самой: нажатое видно раньше снимка.
+    pub(crate) fn chained(&self, view: &View) -> bool {
+        self.asked_chain.unwrap_or(view.chain)
+    }
+
+    pub(crate) fn chain(&mut self, on: bool, cx: &mut Context<Self>) {
         let sent = self.ask(Act::Chain { on }, cx, |side, refused, cx| {
             if refused {
                 side.asked_chain = None;
@@ -232,17 +242,6 @@ impl Side {
             );
         // Полотно во всю панель: от её левого края считается ширина.
         div().absolute().top_0().left_0().size_full().child(follow.absolute().size_full()).child(grip)
-    }
-}
-
-impl Part for Side {
-    fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
-        let m = &key.modifiers;
-        match key.key.as_str() {
-            "n" if m.secondary(cx) && !m.shift && !m.alt => self.write(cx),
-            "s" if m.control && m.platform => self.toggle(cx),
-            _ => {}
-        }
     }
 }
 

@@ -111,6 +111,14 @@ impl Create {
         cx.notify();
     }
 
+    /// «Срочный баг»: та же форма, уже с этим выбором.
+    pub(crate) fn urgent(&mut self, cx: &mut Context<Self>) {
+        if self.sent().is_none() {
+            self.draft.urgent = true;
+            self.kind(Kind::Bug, cx);
+        }
+    }
+
     /// Уйти туда, откуда пришли.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.shared.state.update(cx, |state, cx| {

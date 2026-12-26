@@ -237,6 +237,7 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refill(window, cx);
+        crate::commands::watch(window, cx);
         let c = self.shared.theme(window);
         let title = match self.asked(cx) {
             "" => self.sections[self.at].name.to_owned(),

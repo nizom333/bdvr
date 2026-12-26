@@ -11,6 +11,7 @@ use bdvr_desk::projects::Project;
 use gpui::{AppContext, Context, EventEmitter};
 use jiff::Timestamp;
 
+use crate::commands::undo;
 use crate::{feed, words};
 
 mod diffs;
@@ -199,6 +200,8 @@ impl State {
         // Под пущенным временем на экране не настоящее: поручать по нему нечего.
         let Some(Place { home, project }) = self.place.clone().filter(|_| self.seen.is_none()) else { return false };
         cx.notify();
+        // Чем его вернуть, видно только сейчас: в следующем снимке прежнего уже нет.
+        let undo = undo::inverse(&act, self);
         // Поручение читает доску, задачи и git: окно этого не ждёт.
         let asked = project.clone();
         let done = cx.background_spawn(async move { act::perform(&home, &project, act) });
@@ -207,6 +210,9 @@ impl State {
             // Окно уже закрыто — ответ показывать некому.
             let _ = state.update(cx, |state, cx| {
                 heard(done.is_ok(), cx);
+                if let Some(step) = undo.filter(|_| done.is_ok()) {
+                    undo::done(&asked, step, cx);
+                }
                 // Пока ждали, выбрали другой проект: ответ не о нём.
                 if state.place.as_ref().is_none_or(|p| p.project != asked) {
                     return;

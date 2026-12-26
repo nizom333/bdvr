@@ -231,6 +231,7 @@ impl Render for Input {
                 move || name.to_string()
             })
             .track_focus(&self.focus)
+            .key_context(super::FIELD)
             .w_full()
             .min_w_0()
             .when(!self.bare, |d| {

@@ -14,9 +14,7 @@ mod turn;
 mod words;
 
 use gpui::prelude::*;
-use gpui::{
-    App, Bounds, Entity, Global, Keystroke, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
-};
+use gpui::{App, Bounds, Entity, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 
 pub use frame::Settings;
 
@@ -104,11 +102,6 @@ struct Opened {
 }
 
 impl Global for Opened {}
-
-/// `⌘,`, на Windows `Ctrl ,`.
-pub(crate) fn asked(key: &Keystroke, cx: &App) -> bool {
-    key.key == "," && key.modifiers.secondary(cx) && !key.modifiers.alt && !key.modifiers.shift
-}
 
 /// Открывает окно настроек проекта, на который смотрит `from`; открытое выводит вперёд.
 pub fn open(from: &Entity<State>, dark: Option<bool>, cx: &mut App) {

@@ -46,6 +46,11 @@ pub(super) struct Wish<T> {
 }
 
 impl State {
+    /// Паузу ставят только идущей очереди, а ждущую «Влить» продолжает только согласие влить: как в старом окне.
+    pub(crate) fn pausable(&self) -> bool {
+        self.view().is_some_and(|v| v.running && v.land.is_none())
+    }
+
     pub fn paused(&self) -> bool {
         self.paused.map_or_else(|| self.view.as_ref().is_some_and(|v| v.paused), |w| w.value)
     }

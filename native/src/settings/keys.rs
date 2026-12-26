@@ -3,9 +3,10 @@ use bdvr::settings::Value;
 use gpui::{Context, Focusable, KeyDownEvent, Window};
 
 use super::{Control, Settings};
+use crate::commands::{self, Now};
 
 impl Settings {
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_all(cx);
         window.remove_window();
     }
@@ -45,6 +46,8 @@ impl Settings {
             if tab {
                 popups.update(cx, |popups, cx| popups.tab(key.modifiers.shift, window, cx));
                 cx.stop_propagation();
+            } else if let Some(command) = commands::pressed(key, &Now::settings(self, window, cx)) {
+                commands::start(command, window, cx);
             }
             return;
         }
@@ -56,7 +59,12 @@ impl Settings {
             "tab" if tab => window.focus_next(cx),
             "up" if !command => self.walk(-1, cx),
             "down" if !command => self.walk(1, cx),
-            _ => return,
+            _ => {
+                if let Some(command) = commands::pressed(key, &Now::settings(self, window, cx)) {
+                    commands::start(command, window, cx);
+                }
+                return;
+            }
         }
         cx.stop_propagation();
     }

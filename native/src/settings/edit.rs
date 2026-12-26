@@ -9,6 +9,8 @@ use gpui::{Context, Entity, Focusable, Subscription, Task, Window};
 
 use super::seen::{Seen, seen};
 use super::{Control, Row, Settings, words};
+use crate::commands::undo::{self, Do, Step};
+use crate::commands::words::setting;
 use crate::parts::{Input, Typed};
 use crate::state::{Place, State};
 
@@ -127,6 +129,24 @@ impl Settings {
         cx.notify();
     }
 
+    /// Отменили сделанное в окне: файлы могли стать другими, а отказ — о строке, что вернуть не вышло.
+    pub(crate) fn undone(&mut self, refused: Option<(Option<&'static str>, String)>, cx: &mut Context<Self>) {
+        // Прочитанное до отмены устарело.
+        self.turn_of_write += 1;
+        self.reread(cx);
+        if let Some((Some(key), why)) = refused {
+            self.refuse(key, &why, cx);
+        }
+    }
+
+    pub(crate) fn place(&self) -> &Place {
+        &self.place
+    }
+
+    pub(crate) fn covered(&self, cx: &gpui::App) -> bool {
+        self.shared.popups.read(cx).is_open()
+    }
+
     /// Записывает в выбранный файл; без значения — убирает. `sure` — ослабить проверки согласились.
     pub(super) fn set(&mut self, row: &'static Row, value: Option<Value>, sure: bool, cx: &mut Context<Self>) {
         let key = row.key;
@@ -136,6 +156,7 @@ impl Settings {
             return;
         }
         self.turn_of_write += 1;
+        let was = self.seen(row).and_then(|now| now.here);
         let (turn, project, place) = (self.turn_of_write, self.project, self.place.clone());
         self.hopes.push(Hope { turn, key, project, value: value.clone() });
         let before = self.writing.take();
@@ -147,6 +168,12 @@ impl Settings {
             let (at, asked) = (place.clone(), value.clone());
             let done =
                 cx.background_spawn(async move { files::set(&at.home, &at.project, key, asked, project, sure) }).await;
+            if done.is_ok() {
+                let set = |value| vec![Do::Set { key, value, project }];
+                let step = Step { title: setting(row.title), back: set(was), again: set(value.clone()) };
+                // И когда окно уже закрыли: набранное записывается последним.
+                cx.update(|cx| undo::done(&place.project, step, cx));
+            }
             let _ = this.update(cx, |this, cx| {
                 this.hopes.retain(|h| h.turn != turn);
                 this.turn_of_write += 1;

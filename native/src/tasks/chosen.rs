@@ -11,7 +11,7 @@ use crate::list::words::mode;
 use crate::parts::{Button, Icon, icon};
 use crate::theme::{Theme, radius, size};
 
-pub(super) const WAYS: [Way; 5] = [Way::Rule, Way::Auto, Way::Stop, Way::Step, Way::Mine];
+pub(crate) const WAYS: [Way; 5] = [Way::Rule, Way::Auto, Way::Stop, Way::Step, Way::Mine];
 
 /// Значки и названия режимов в порядке [`WAYS`].
 pub(super) fn ways() -> [(Icon, &'static str); 5] {
@@ -20,7 +20,7 @@ pub(super) fn ways() -> [(Icon, &'static str); 5] {
 }
 
 /// Какой из [`WAYS`] выбран у задачи самой: без своей метки — «По правилу».
-pub(super) fn way_of(row: &Row) -> usize {
+pub(crate) fn way_of(row: &Row) -> usize {
     match row.mode {
         _ if !row.own => 0,
         Mode::Auto => 1,

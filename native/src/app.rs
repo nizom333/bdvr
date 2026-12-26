@@ -1,5 +1,6 @@
 //! Окно целиком: только раскладывает части по местам и отдаёт им клавиши.
 
+mod does;
 mod entry;
 mod frame;
 mod live;
@@ -16,6 +17,7 @@ use gpui::prelude::*;
 use gpui::{Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Subscription, Window};
 
 use crate::access::Access;
+use crate::commands::{self, Now};
 use crate::empty::Empty;
 use crate::inspector::{self, Inspector};
 use crate::kanban::Kanban;
@@ -179,13 +181,6 @@ impl Root {
         self.rooms.start()
     }
 
-    /// «Изменения» выбранного — для снимка образца.
-    pub fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let from = window.viewport_size();
-        let from = gpui::point(from.width / 2., from.height / 2.);
-        self.inspector.update(cx, |inspector, cx| inspector.open_read(None, from, window, cx));
-    }
-
     pub fn show(&mut self, mut view: View, cx: &mut Context<Self>) {
         for i in 1..self.copies {
             let more: Vec<Row> = view.queue.iter().filter(|r| !r.id.contains('#')).cloned().collect();
@@ -199,10 +194,9 @@ impl Root {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
-        // Настройки — другое окно: открываются и из поля, и из-под листа.
-        if crate::settings::asked(&event.keystroke, cx) {
-            crate::settings::open(&self.shared.state, self.shared.dark, cx);
-            return cx.stop_propagation();
+        // Команды — первыми: из поля, из-под терминала и с кнопки они те же, что в меню.
+        if let Some(command) = commands::pressed(&event.keystroke, &Now::main(self, window, cx)) {
+            return commands::start(command, window, cx);
         }
         // Пока поверх окна открыты лист или меню, клавиши их: ни команд окна, ни смены экрана.
         let popups = self.shared.popups.clone();
@@ -212,12 +206,6 @@ impl Root {
                 popups.update(cx, |popups, cx| popups.tab(key.modifiers.shift, window, cx));
                 cx.stop_propagation();
             }
-            return;
-        }
-        // ⌥⌘I прячет и показывает инспектор, где бы ни был фокус.
-        let mods = event.keystroke.modifiers;
-        if event.keystroke.key == "i" && mods.alt && (mods.platform || mods.control) {
-            self.inspector.update(cx, |part, cx| part.toggle(cx));
             return;
         }
         let key = &event.keystroke;
@@ -270,10 +258,6 @@ impl Root {
                 return;
             }
         }
-        // Остальные сочетания с ⌘ достаются частям: у панели слева свои.
-        if key.modifiers.secondary(cx) && self.command(&key.key, cx) {
-            return;
-        }
         let by = match key.key.as_str() {
             "up" if !key.modifiers.alt => -1,
             "down" if !key.modifiers.alt => 1,
@@ -292,7 +276,6 @@ impl Root {
         if self.shared.state.read(cx).room() == Room::Session {
             give(self.rooms.session(), key, cx);
         }
-        give(&self.side, key, cx);
         give(&self.top, key, cx);
         // Спрятанный инспектор цифр не берёт: ответ агенту ушёл бы вслепую.
         if self.layout.inspector > 0. || self.layout.over {
@@ -318,23 +301,5 @@ impl Root {
             state.see(None);
             cx.notify();
         });
-    }
-
-    /// Сочетания с ⌘ (на Windows с Ctrl): назад, вперёд и виды.
-    fn command(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        self.shared.state.update(cx, |state, cx| {
-            match key {
-                "[" => state.back(),
-                "]" => state.forward(),
-                "1" => state.open(Pane::Scheme),
-                "2" => state.open(Pane::Kanban),
-                "3" => state.open(Pane::List),
-                // У «Задач» поиск свой: ⌘F достаётся им.
-                "f" if state.room() != Room::Tasks => state.find(),
-                _ => return false,
-            }
-            cx.notify();
-            true
-        })
     }
 }

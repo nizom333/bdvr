@@ -87,36 +87,21 @@ impl super::Root {
         self.rooms.session()
     }
 
-    /// Клавиши терминала: ⌘T открывает и закрывает, ⌘⇧Enter и `Esc` — весь экран и обратно. `true` — взята.
+    /// `Esc` у терминала: с весь экран — обратно к списку, рядом со списком — к очереди. `true` — взята.
     pub(super) fn session_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let state = self.shared.state.read(cx);
-        let here = state.room() == Room::Session;
-        let task = state.card().filter(|c| c.session.is_some() && state.picked() == Some(c.id.as_str()));
-        let id = task.map(|c| c.id.clone());
-        let command = key.modifiers.secondary(cx);
-        let full = self.rooms.session.read(cx).full();
-        // `Esc` из терминала сюда доходит только во весь экран: рядом со списком он прерывает агента.
-        let close = here && !command && key.key == "escape" && !full && self.focus.is_focused(window);
-        let widen = here && ((command && key.modifiers.shift && key.key == "enter") || (full && key.key == "escape"));
-        if widen {
-            self.rooms.session.update(cx, |session, cx| session.toggle_full(cx));
-            return true;
-        }
-        let toggle = command && !key.modifiers.shift && key.key == "t";
-        if !close && !(toggle && (here || id.is_some())) {
+        let here = self.shared.state.read(cx).room() == Room::Session;
+        if !here || key.key != "escape" || key.modifiers.secondary(cx) {
             return false;
         }
-        self.shared.state.update(cx, |state, cx| {
-            match id.filter(|_| !here) {
-                Some(id) => state.open_session(id),
-                None => state.go_to(Room::Queue),
-            }
-            cx.notify();
-        });
-        // Терминала на экране больше нет: клавиши — снова окну.
-        if here {
-            window.focus(&self.focus, cx);
+        if self.rooms.session.read(cx).full() {
+            self.widen_session(window, cx);
+            return true;
         }
-        true
+        // Из терминала сюда доходит только во весь экран: рядом со списком он прерывает агента.
+        let ours = self.focus.is_focused(window);
+        if ours {
+            self.toggle_session(window, cx);
+        }
+        ours
     }
 }

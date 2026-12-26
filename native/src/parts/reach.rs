@@ -5,6 +5,9 @@ use gpui::{BoxShadow, Div, Hsla, KeyDownEvent, Role, SharedString, Stateful, px}
 /// Имя контекста клавиш у того, что нажимают: по нему окно отличает его от поля.
 pub const PRESSABLE: &str = "Pressable";
 
+/// Имя контекста клавиш у поля ввода: отменить в нём — это о тексте.
+pub const FIELD: &str = "Field";
+
 /// Строка, до которой доходят стрелками: ей хватает имени.
 pub fn named(element: Stateful<Div>, role: Role, name: impl Into<SharedString>) -> Stateful<Div> {
     let name = name.into();

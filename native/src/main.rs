@@ -7,7 +7,7 @@ use std::sync::{Arc, mpsc};
 use bdvr::view::View;
 use bdvr_native::app::{Live, Options, Root, follow, pump};
 use bdvr_native::state::Switch;
-use bdvr_native::{feed, popped};
+use bdvr_native::{commands, feed, popped};
 use gpui::prelude::*;
 use gpui::{App, Bounds, QuitMode, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 
@@ -40,6 +40,7 @@ fn main() -> anyhow::Result<()> {
             Err(e) => Task::ready(Err(e)),
         });
         popped::share(Arc::clone(&sources), reopen, cx);
+        commands::install(cx);
         open(extent, sources, live, options, views, cx).detach_and_log_err(cx);
     });
     Ok(())

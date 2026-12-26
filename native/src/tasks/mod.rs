@@ -30,6 +30,7 @@ use gpui::{Bounds, Context, Entity, FocusHandle, Focusable, Modifiers, Pixels, S
 
 pub use self::arrange::By;
 use self::arrange::Line;
+pub(crate) use self::chosen::{WAYS, way_of};
 pub(crate) use self::errand::Doing;
 use self::fixes::Fixing;
 use self::pick::Picked;
@@ -174,6 +175,10 @@ impl Tasks {
         self.picked_anew(cx);
     }
 
+    pub(crate) fn by(&self) -> By {
+        self.by
+    }
+
     /// Выбранные задачи в порядке выбора — для тестов.
     pub fn chosen(&self) -> &[String] {
         &self.picked.chosen
@@ -268,14 +273,14 @@ impl Tasks {
         cx.notify();
     }
 
-    fn arrange(&mut self, by: By, cx: &mut Context<Self>) {
+    pub(crate) fn arrange(&mut self, by: By, cx: &mut Context<Self>) {
         self.by = by;
         self.scroll = Scroll::default();
         cx.notify();
     }
 
     /// Ставит курсор набора в поиск.
-    fn search(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn search(&mut self, cx: &mut Context<Self>) {
         self.grab = Some(self.find.focus_handle(cx));
         cx.notify();
     }

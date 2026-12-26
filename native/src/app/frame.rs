@@ -77,6 +77,7 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::commands::watch(window, cx);
         if self.watch.is_none() {
             // Курсор остался в ненарисованном (поле, кнопка, закрытый терминал): клавиши — открытому
             // листу или меню, иначе строке, что вернётся после чтения, иначе окну.

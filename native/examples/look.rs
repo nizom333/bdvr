@@ -99,6 +99,24 @@ fn popped_look(screen: Screen, sample: &RgbaImage, dark: bool, file: &Path) -> R
     shares.last().map(|s| s.1).context("нечего сравнивать")
 }
 
+/// Окно «Сочетания клавиш» на образце: слева, сверху, ширина и высота.
+const KEYS: &str = "Keys";
+const KEYS_AT: (u32, u32, u32, u32) = (280, 119, 880, 690);
+
+fn keys_look(shots: &Path, out: &Path, dark: bool) -> Result<()> {
+    let (left, top, wide, tall) = KEYS_AT;
+    let ours = common::settings::keys(dark, (wide, tall))?;
+    let file = out.join(if dark { "Keys-dark.png" } else { "Keys.png" });
+    println!("{KEYS}: {}", file.display());
+    if dark {
+        return Ok(ours.save(&file)?);
+    }
+    let sample = image::open(shots.join("Keys.png")).context("нет образца Keys")?.to_rgba8();
+    let shares = compare(&imageops::crop_imm(&sample, left, top, wide, tall).to_image(), &ours, &file)?;
+    println!("  {:<14} {:>5.1}%", "всё окно", shares.last().context("нечего сравнивать")?.1);
+    Ok(())
+}
+
 const SETTINGS: &str = "Settings";
 
 /// Окно настроек со своим размером и своими файлами.
@@ -152,10 +170,14 @@ fn main() -> Result<()> {
         let files = std::fs::read_dir(&demo)?.collect::<std::io::Result<Vec<_>>>()?;
         names = files.iter().filter_map(|f| f.path().file_stem()?.to_str().map(str::to_owned)).collect();
         // Данные этого экрана — файлы настроек, а не доска.
-        names.push(SETTINGS.into());
+        names.extend([SETTINGS.into(), KEYS.into()]);
         names.sort();
     }
     for name in names {
+        if name == KEYS {
+            keys_look(&shots, &out, args.dark)?;
+            continue;
+        }
         if name == SETTINGS {
             settings_look(&shots, &out, args.dark, (args.width, args.height))?;
             continue;

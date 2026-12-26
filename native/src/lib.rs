@@ -3,11 +3,13 @@
 mod access;
 pub mod app;
 mod bar;
+pub mod commands;
 pub mod create;
 mod empty;
 pub use bdvr_desk::feed;
 pub mod inspector;
 mod kanban;
+pub mod keys;
 pub mod list;
 pub mod parts;
 pub mod popped;

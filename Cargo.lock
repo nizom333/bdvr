@@ -560,6 +560,7 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

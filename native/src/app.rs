@@ -107,8 +107,12 @@ impl Root {
         });
     }
 
-    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
+        // Клавиши поля ввода и панели — не клавиши окна.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let key = &event.keystroke;
         let by = match key.key.as_str() {
             "up" if !key.modifiers.alt => -1,
@@ -157,7 +161,7 @@ impl Render for Root {
             .text_size(px(size::FONT))
             .font_family(".SystemUIFont")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|r, e, _, cx| r.key(e, cx)))
+            .on_key_down(cx.listener(|r, e, window, cx| r.key(e, window, cx)))
             .on_key_up(cx.listener(|r, e: &KeyUpEvent, _, cx| {
                 r.scheme.update(cx, |part, cx| part.released(&e.keystroke, cx));
             }))
@@ -179,6 +183,7 @@ impl Render for Root {
                     .when(tall >= 560., |d| d.child(line)),
             )
             .when(wide >= 760., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(inspector::WIDTH))))
+            .child(self.shared.popups.clone())
             .child(self.shared.tip.clone())
     }
 }

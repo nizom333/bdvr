@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, DispatchPhase, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
-    Window, canvas, div, point, px, quad, size,
+    Bounds, DispatchPhase, ElementId, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, ScrollHandle, Window, canvas, div, point, px, quad, size,
 };
 
 use crate::theme::{Theme, size::SCROLL};
@@ -34,7 +34,8 @@ impl Scroll {
     /// Прокручиваемая область: занимает всё место родителя.
     pub fn area(&self, id: impl Into<ElementId>, c: &Theme, content: impl IntoElement) -> gpui::Div {
         let (handle, grab, color) = (self.handle.clone(), Rc::clone(&self.grab), c.ink.opacity(0.28));
-        let bar = canvas(|_, _, _| {}, move |area, _, window, _| paint(area, &handle, &grab, color, window));
+        let hitbox = |area, window: &mut Window, _: &mut gpui::App| window.insert_hitbox(area, HitboxBehavior::Normal);
+        let bar = canvas(hitbox, move |area, hit, window, _| paint(area, hit, &handle, &grab, color, window));
         div()
             .relative()
             .size_full()
@@ -46,6 +47,7 @@ impl Scroll {
 
 fn paint(
     area: Bounds<Pixels>,
+    hit: Hitbox,
     handle: &ScrollHandle,
     grab: &Rc<Cell<Option<f32>>>,
     color: gpui::Hsla,
@@ -57,8 +59,9 @@ fn paint(
     let bar = Bounds { origin: at, size: size(px(SCROLL), px(long)) };
     window.paint_quad(quad(bar, px(SCROLL / 2.), color, px(0.), gpui::transparent_black(), Default::default()));
     let (held, origin) = (Rc::clone(grab), area.origin.y);
-    window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-        if phase == DispatchPhase::Capture && e.button == MouseButton::Left && area.contains(&e.position) {
+    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && e.button == MouseButton::Left && hit.is_hovered(window) {
+            // Под меню и панелями полоса не ловит.
             let inside = f32::from(e.position.y - origin) - top;
             // Мимо ползунка — он встаёт серединой под указатель.
             held.set(Some(if (0. ..=long).contains(&inside) { inside } else { long / 2. }));

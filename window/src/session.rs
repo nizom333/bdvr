@@ -31,6 +31,8 @@ const LED: Duration = Duration::from_secs(2);
 const READY: Duration = Duration::from_secs(10);
 /// Между включённой вставкой, текстом и Enter: иначе Enter попадает в саму вставку.
 const SETTLE: Duration = Duration::from_millis(300);
+/// Сколько ждать, пока вставленное появится на экране.
+const ECHO: Duration = Duration::from_secs(3);
 /// Самый большой терминал и его история: знак занимает 32 байта, вместе это до 12 МБ из 20, на которые окну можно
 /// вырасти.
 const MOST: (u16, u16) = (200, 320);
@@ -102,7 +104,8 @@ fn foreign(session: &str) -> Refusal {
     Refusal::ForeignSession { session: session.to_owned() }
 }
 
-/// Пишет строку работающей сессии: подключается к ней на время, вставляет и жмёт Enter.
+/// Пишет строку работающей сессии: подключается к ней на время, вставляет и жмёт Enter. Enter — только когда
+/// вставленное появилось на экране: в открытом вопросе о разрешении он выбрал бы ответ за человека.
 pub fn say(command: &Cmd, text: &str) -> Result<()> {
     let text = text.trim();
     if text.is_empty() {
@@ -117,11 +120,33 @@ pub fn say(command: &Cmd, text: &str) -> Result<()> {
         thread::sleep(EVERY);
     }
     thread::sleep(SETTLE);
+    let start: String = text.lines().next().unwrap_or_default().split_whitespace().collect();
+    let start: String = start.chars().take(16).collect();
+    // Длинную вставку Claude Code заменяет пометкой. Такие же строки могли быть на экране и раньше.
+    let shown = |pane: &Pane| {
+        let screen = pane.read(written);
+        screen.matches(&start).count() + screen.matches("[Pasted").count()
+    };
+    let before = shown(&pane);
     pane.paste(text);
+    let until = Instant::now() + ECHO;
+    while shown(&pane) <= before {
+        if pane.ended().is_some() || Instant::now() > until {
+            return Err(Refusal::Unsent);
+        }
+        thread::sleep(EVERY);
+    }
     thread::sleep(SETTLE);
     pane.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     thread::sleep(SETTLE);
     Ok(())
+}
+
+/// Всё на экране одной строкой без пробелов: перенос в поле ввода тогда не мешает искать.
+fn written(picture: &Picture) -> String {
+    let lines = picture.lines();
+    let text = lines.iter().flatten().flat_map(|run| run.text.chars());
+    text.filter(|c| !c.is_whitespace()).collect()
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -651,5 +676,14 @@ mod tests {
     fn a_session_that_never_takes_input_is_said_not_to_have_got_the_line() {
         let dir = folder("unsaid");
         assert_eq!(say(&sh(&dir, "echo конец"), "привет"), Err(Refusal::Unsent));
+    }
+
+    #[test]
+    fn enter_is_not_pressed_when_the_line_does_not_show_up_as_typed() {
+        let dir = folder("dialog");
+        // Как вопрос о разрешении: вставку не показывает, а Enter принял бы за согласие.
+        let script = "stty -echo; printf '\\033[?2004hDo you want to proceed?'; IFS= read -r line; printf x > said";
+        assert_eq!(say(&sh(&dir, script), "привет"), Err(Refusal::Unsent));
+        assert!(!dir.join("said").exists(), "Enter нажат");
     }
 }

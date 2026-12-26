@@ -575,3 +575,41 @@ fn a_project_file_can_only_keep_more_copies_of_tasks() {
     }
     assert_eq!(Keep::of(&layers(1, 20)[..1]), Keep::default());
 }
+
+#[test]
+fn an_account_folder_is_listed_and_unlisted_and_stays_as_it_was() {
+    let home = std::env::temp_dir().join(format!("bdvr-accounts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let (project, work) = (home.join("shop"), home.join(".claude-work"));
+    for dir in [&project, &work, &home.join(".claude")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(work.join("secret"), "x").unwrap();
+    let person = bdvr::config::person(&home);
+    std::fs::create_dir_all(person.parent().unwrap()).unwrap();
+    std::fs::write(&person, r#"{"mine":1,"accounts":[{"name":"bad"}]}"#).unwrap();
+    let file = || std::fs::read_to_string(&person).unwrap();
+    let names = || {
+        let layers = bdvr::config::layers(&home, &project).0;
+        settings::accounts(&layers, &home).into_iter().map(|a| a.name).collect::<Vec<_>>()
+    };
+
+    assert_eq!(bdvr::prefs::add_account(&home, &project, &work).unwrap(), "work");
+    assert_eq!(names(), ["main", "work"]);
+    assert!(file().contains("\"~/.claude-work\"") && file().contains("mine") && file().contains("bad"), "{}", file());
+    for bad in [work.clone(), home.join(".claude"), home.join("none"), "rel".into()] {
+        assert!(bdvr::prefs::add_account(&home, &project, &bad).is_err(), "{}", bad.display());
+    }
+    // Та же по имени папка в другом месте получает номер.
+    let other = home.join("x/.claude-work");
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(bdvr::prefs::add_account(&home, &project, &other).unwrap(), "work-2");
+
+    let entry = settings::find("queue.account").unwrap();
+    bdvr::prefs::write(&home, &project, entry, Some(Value::Text("work".into())), false).unwrap();
+    bdvr::prefs::remove_account(&home, &project, "work").unwrap();
+    assert_eq!(names(), ["main", "work-2"]);
+    assert!(!file().contains("queue"), "выбор убранного аккаунта не остаётся: {}", file());
+    assert_eq!(std::fs::read_to_string(work.join("secret")).unwrap(), "x");
+    std::fs::remove_dir_all(&home).unwrap();
+}

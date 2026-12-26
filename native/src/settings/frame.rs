@@ -39,6 +39,7 @@ pub struct Settings {
     /// Поля «дописать» у списков проекта.
     pub(super) adding: [Option<Adding>; 3],
     pub(super) list_said: Option<(List, String)>,
+    pub(super) money: super::usage::Money,
     /// Что с проверкой проекта, запущенной из окна.
     pub(super) checking: Option<Check>,
     pub(super) hopes: Vec<Hope>,
@@ -122,6 +123,7 @@ impl Settings {
             adding: [None, None, None],
             checking: None,
             list_said: None,
+            money: Default::default(),
             hopes: Vec::new(),
             turn_of_write: 0,
             writing: None,
@@ -176,6 +178,7 @@ impl Settings {
         self.clear_search(cx);
         (self.at, self.picked, self.said, self.naming) = (at, row, None, None);
         self.wanted.set(row);
+        self.reread_usage(cx);
         cx.notify();
     }
 

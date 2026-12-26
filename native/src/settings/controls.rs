@@ -21,6 +21,7 @@ impl Settings {
         let text = match value {
             Value::Unset => {
                 return match row.control {
+                    Control::Account => bdvr::settings::MAIN.into(),
                     Control::Step { unset, .. } if !unset.is_empty() => unset.into(),
                     _ => words::NOT_SET.into(),
                 };
@@ -33,6 +34,7 @@ impl Settings {
             }
             Control::Cards(names) => names.iter().find(|n| n.0 == text).map_or(text, |n| n.1.to_owned()),
             Control::Step { unit: "$", .. } => format!("${text}"),
+            Control::Step { unit: "%", .. } => format!("{text}%"),
             Control::Step { unit, .. } if !unit.is_empty() => format!("{text}\u{a0}{unit}"),
             _ => text,
         }
@@ -78,6 +80,7 @@ impl Settings {
             Control::Step { by, from, unset, .. } => self.step(row, now, (by, from, !unset.is_empty()), c, cx),
             Control::Text(_) => self.typing(row, 240., c, window, cx),
             Control::Words(_) => self.words(row, now, c, window, cx),
+            Control::Account => self.account_choice(row, cx).into_any_element(),
         }
     }
 

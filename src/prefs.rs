@@ -1,9 +1,10 @@
 //! Вкладка «Настройки»: что выбрано, клавиши и отрисовка. Разделы, строки и варианты берутся из
 //! таблицы `settings`; файл пишет тот, кто исполняет просьбу `Action::Set`.
 
+use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -212,6 +213,40 @@ pub fn write(home: &Path, project: &Path, entry: &Entry, value: Option<Value>, s
     }
     Ok(changed)
 }
+
+/// Дописывает папку аккаунта в список человека и называет, под каким именем. Внутрь папки не смотрит.
+pub fn add_account(home: &Path, project: &Path, dir: &Path) -> Result<String> {
+    let all = settings::accounts(&config::layers(home, project).0, home);
+    if !dir.is_absolute() || !dir.is_dir() {
+        bail!(words::not_account_dir(dir));
+    }
+    let real = |d: &Path| fs::canonicalize(d).unwrap_or_else(|_| d.to_owned());
+    if let Some(had) = all.iter().find(|a| real(&a.dir) == real(dir)) {
+        bail!(words::account_listed(&had.name));
+    }
+    let name = settings::account_name(dir, &all);
+    let text = dir.to_str().context(words::not_account_dir(dir))?;
+    let short = dir.strip_prefix(home).ok().and_then(Path::to_str).map(|rest| format!("~/{rest}"));
+    let dir = short.as_deref().unwrap_or(text);
+    config::change(&config::person(home), true, |was| settings::edit_accounts(was, &name, Some(dir)))?;
+    Ok(name)
+}
+
+/// Убирает аккаунт из списка, а его папку не трогает. Был аккаунтом очереди — выбор убирается вместе
+/// с ним: иначе очередь отказалась бы идти.
+pub fn remove_account(home: &Path, project: &Path, name: &str) -> Result<()> {
+    let entry = settings::find(QUEUE_ACCOUNT).map_err(|why| anyhow!(why))?;
+    let (layers, _) = config::layers(home, project);
+    let chosen = settings::written(&layers, Origin::Person, entry).is_some_and(|v| v.text() == Some(name));
+    let person = config::person(home);
+    config::change(&person, true, |was| settings::edit_accounts(was, name, None))?;
+    if chosen {
+        config::save(&person, entry, None, true)?;
+    }
+    Ok(())
+}
+
+const QUEUE_ACCOUNT: &str = "queue.account";
 
 /// Что сказать после записи: записано, а если здесь действует другое — почему.
 pub fn saved(entry: &Entry, value: Option<&Value>, shared: bool, files: &[Layer]) -> String {

@@ -5,15 +5,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
+use bdvr::pace::{Limits, Span, Window};
 use bdvr::rate::Level;
 use bdvr_desk::settings::{Facts, Measured, Now, Part, Typical};
+use bdvr_desk::usage::{Account, Spent, Task, Usage};
 use bdvr_native::app::Root;
 use bdvr_native::settings::{self, Section, Settings};
 use bdvr_native::state::Place;
 use gpui::{
     Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, PlatformInput, TestAppContext, TestDispatcher,
-    VisualTestContext, WindowHandle, px, size,
+    VisualTestContext, WindowHandle, point, px, size,
 };
+
+use jiff::civil::Weekday;
 
 use super::reader::Node;
 use super::{Desk, Screen, root};
@@ -110,6 +114,18 @@ impl Pane {
         self.0.simulate_mouse_move(at, None, Modifiers::default());
         self.0.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
         self.0.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        self.settle()
+    }
+
+    /// Нажать на названном в доле `from` его ширины, провести до `to` и отпустить.
+    pub fn drag(&mut self, name: &str, from: f32, to: f32) -> Result<()> {
+        let bounds = self.0.debug_bounds(name.to_owned().leak()).context("нет того, что тащить")?;
+        let at = |part: f32| point(bounds.left() + bounds.size.width * part, bounds.center().y);
+        self.0.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::default());
+        self.settle()?;
+        self.0.simulate_mouse_move(at(to), Some(MouseButton::Left), Modifiers::default());
+        self.settle()?;
+        self.0.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::default());
         self.settle()
     }
 
@@ -227,7 +243,12 @@ impl App {
 
 /// Снимок окна настроек: в доме две задачи сразу, как на образце.
 pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
-    let home = Home::new(&format!("look-{dark}-{}", extent.1), r#"{"queue": {"parallel": 2}}"#)?;
+    let person = match sample {
+        "SetMoney" => r#"{"queue": {"parallel": 2, "day_budget": 100}}"#,
+        "SetAccounts" => r#"{"queue": {"parallel": 2}, "accounts": [{"name": "work", "dir": "~/.claude-work"}]}"#,
+        _ => r#"{"queue": {"parallel": 2}}"#,
+    };
+    let home = Home::new(&format!("look-{sample}-{dark}-{}", extent.1), person)?;
     if sample == "SetSession" {
         std::fs::write(home.0.join("shop/.worktreeinclude"), ".env.testing\n")?;
         std::fs::write(home.0.join("shop/.bdvr/env"), "APP_KEY\nDB_PORT\nMAIL_MAILER\n")?;
@@ -251,6 +272,8 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
         // Без ключа строка не подсвечена, как на образце, а внизу — первая.
         "SetChecks" => Some(("Проверка", "")),
         "SetReview" => Some(("Ревью", "")),
+        "SetMoney" => Some(("Расходы", "")),
+        "SetAccounts" => Some(("Аккаунты", "")),
         _ => None,
     };
     if let Some((name, key)) = shown {
@@ -263,7 +286,12 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
             window.draw(cx).clear(cx);
         })?;
         desk.cx.run_until_parked();
-        desk.cx.update_window(window.into(), |_, window, cx| {
+        // Свои расходы и аккаунты окно уже прочитало: поверх них — те, что на образце.
+        let usage = sample_usage(&home)?;
+        desk.cx.update_window(window.into(), |view, window, cx| {
+            if let Ok(view) = view.downcast::<Settings>() {
+                view.update(cx, |this, cx| this.show_usage(usage, cx));
+            }
             window.refresh();
             window.draw(cx).clear(cx);
         })?;
@@ -349,4 +377,36 @@ pub fn sample_facts() -> Result<Facts> {
         level(Level::Hard, 28, 36, 12_000_000),
     ];
     Ok(Facts { measured: Measured { now: Some(now), ..Measured::default() }, levels })
+}
+
+/// Аккаунты и расходы с образцов «Расходы» и «Аккаунты».
+fn sample_usage(home: &Home) -> Result<Usage> {
+    let zone = jiff::tz::TimeZone::system();
+    let now = jiff::Timestamp::now();
+    let next = |day, hour| -> Result<jiff::Timestamp> {
+        let local = now.to_zoned_datetime(zone.clone());
+        let at = local.nth_weekday(1, day)?.with().hour(hour).minute(0).second(0).subsec_nanosecond(0).build()?;
+        Ok(at.timestamp())
+    };
+    let account = |name: &str, dir: &str, week, five, resets| {
+        let window = |span, used, resets| Window { span, model: None, used, resets };
+        let five_resets = now + jiff::SignedDuration::from_hours(2);
+        let limits = Limits(vec![window(Span::Week, week, resets), window(Span::Session, five, five_resets)]);
+        Account {
+            name: name.into(),
+            dir: home.0.join(dir),
+            main: name == "main",
+            exists: true,
+            reading: Some((now - jiff::SignedDuration::from_mins(4), limits)),
+            failed: false,
+        }
+    };
+    let task = Task { issue: "shop-3".into(), number: "3".into(), tokens: 4_200_000, micros: 9_400_000 };
+    Ok(Usage {
+        accounts: vec![
+            account("main", ".claude", 61., 42., next(Weekday::Monday, 9)?),
+            account("work", ".claude-work", 18., 0., next(Weekday::Thursday, 15)?),
+        ],
+        spent: Some(Spent { task: Some(task), bug: None, run: Some(21_000_000), day: 34_000_000 }),
+    })
 }

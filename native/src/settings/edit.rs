@@ -51,6 +51,7 @@ impl Settings {
                 .update(cx, |this, cx| {
                     this.reread(cx);
                     this.recheck(cx);
+                    this.reread_usage(cx);
                     // Замер мог начать и прежнее окно: конец его виден отсюда.
                     let now = files::measuring();
                     if std::mem::replace(&mut measuring, now) && !now {
@@ -120,7 +121,7 @@ impl Settings {
         self.hopes.clear();
         self.fields.clear();
         (self.facts, self.measure_said, self.adding, self.list_said) = Default::default();
-        self.checking = None;
+        (self.checking, self.money) = Default::default();
         self.recheck(cx);
         self.reread(cx);
         self.reread_facts(cx);

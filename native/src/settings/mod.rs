@@ -1,5 +1,6 @@
 //! Окно настроек. Раздел — это данные: какие ключи, чем их меняют и какими словами о них говорят (`order.rs`);
 //! строки, поиск, пояснение внизу и запись у всех разделов общие.
+mod accounts;
 mod cards;
 mod checks;
 mod code;
@@ -10,6 +11,7 @@ mod foot;
 mod frame;
 mod keys;
 mod lists;
+mod money;
 mod order;
 mod rail;
 mod review;
@@ -21,6 +23,8 @@ mod step;
 mod table;
 mod turn;
 mod typing;
+mod usage;
+mod week;
 mod words;
 
 use gpui::prelude::*;
@@ -74,6 +78,10 @@ pub enum View {
     Lists(&'static [List]),
     /// `.bdvr/check` и его запуск; строк у них нет.
     Check,
+    /// Полоса недели с чертой остановки; строка — черта.
+    Week,
+    /// Аккаунты карточками; строка — выбор аккаунта очереди.
+    Accounts,
 }
 
 /// Название строки таблицы.
@@ -120,6 +128,8 @@ pub enum Control {
     Text(&'static str),
     /// Список слов через запятую: каждое убирают отдельно.
     Words(&'static str),
+    /// Один из названных аккаунтов.
+    Account,
 }
 
 /// Когда изменённое начинает действовать.
@@ -134,7 +144,15 @@ pub enum When {
 }
 
 /// Разделы, которые уже есть: остальных в окне не видно.
-pub static SECTIONS: &[Section] = &[order::SECTION, session::SECTION, code::SECTION, checks::SECTION, review::SECTION];
+pub static SECTIONS: &[Section] = &[
+    order::SECTION,
+    session::SECTION,
+    code::SECTION,
+    checks::SECTION,
+    review::SECTION,
+    money::SECTION,
+    accounts::SECTION,
+];
 
 #[derive(Default)]
 struct Opened {

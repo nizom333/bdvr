@@ -21,6 +21,8 @@ pub const WEAKEN: &str = "Ослабить";
 pub const OWN: &str = "Своё имя…";
 pub const OWN_HINT: &str = "claude-…";
 pub const COPY: &str = "Скопировать команду";
+/// Подпись кнопки в системном окне выбора папки: папки с точкой оно прячет.
+pub const CHOOSE: &str = "Папка аккаунта (скрытые — ⇧⌘.)";
 
 /// «Только shop».
 pub fn only(project: &str) -> String {
@@ -50,6 +52,10 @@ pub fn more(title: &str) -> String {
 
 pub fn remove(word: &str) -> String {
     format!("Убрать {word}")
+}
+
+pub fn remove_account(name: &str) -> String {
+    format!("Убрать аккаунт {name} из списка")
 }
 
 pub fn add_to(title: &str) -> String {

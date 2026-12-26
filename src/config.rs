@@ -227,13 +227,22 @@ const READINGS: &str = "limits.json";
 /// Записывает настройку в файл или, без `value`, убирает; `false` — менять было нечего.
 /// `private` — файл человека: он и папка только хозяину. Файл проекта лежит в git с обычными правами.
 pub fn save(path: &Path, entry: &Entry, value: Option<Value>, private: bool) -> Result<bool> {
+    change(path, private, |was| settings::edit(was, entry, value))
+}
+
+/// Переписывает файл тем, что сделает из его текста `edit`; `false` — менять было нечего.
+pub fn change(
+    path: &Path,
+    private: bool,
+    edit: impl FnOnce(Option<&str>) -> Result<Option<String>, String>,
+) -> Result<bool> {
     let refused = |why: &str| anyhow!(words::not_saved(path, why));
     let was = match fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(refused(&e.to_string())),
     };
-    let Some(new) = settings::edit(was.as_deref(), entry, value).map_err(|why| refused(&why))? else {
+    let Some(new) = edit(was.as_deref()).map_err(|why| refused(&why))? else {
         return Ok(false);
     };
     write(path, &new, private).with_context(|| format!("не записать {}", path.display()))?;

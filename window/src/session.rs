@@ -18,6 +18,10 @@ use crate::act::{self, Refusal, Result};
 
 /// Между кадрами: не чаще 30 раз в секунду.
 const EVERY: Duration = Duration::from_millis(34);
+/// Больше строк за кадр — это не спиннер и не набор, а перерисовка экрана.
+const BULK: usize = 8;
+/// Пауза после такого кадра. Замер страницы 26.12.2026: весь экран 30 раз в секунду стоил 17% ядра, 5 раз — 4%.
+const REDRAW: Duration = Duration::from_millis(200);
 /// Невидимое окно спрашивают реже: ответ даёт его главный поток.
 const HIDDEN: Duration = Duration::from_millis(250);
 /// Сколько верить ответу доски, ведёт ли очередь эту сессию: читать её на каждую клавишу незачем.
@@ -107,6 +111,8 @@ struct Terminal {
     pane: Mutex<Option<Pane>>,
     /// Страница нарисовала прошлый кадр. Без этого у медленной или спящей страницы кадры копились бы в памяти.
     drawn: AtomicBool,
+    /// Человек только что нажал клавишу или прокрутил: ответ ему паузы после перерисовки не ждёт.
+    touched: AtomicBool,
     led: Mutex<(Led, Option<Instant>)>,
 }
 
@@ -175,10 +181,12 @@ impl Terminal {
                 Turn::Wait(pause) => thread::sleep(pause),
                 Turn::Send(frame) => {
                     let last = frame.ended.is_some();
+                    let bulk = frame.lines.len() > BULK;
                     if !send(frame) || last {
                         return;
                     }
-                    thread::sleep(EVERY);
+                    let touched = self.touched.swap(false, Ordering::SeqCst);
+                    thread::sleep(if bulk && !touched { REDRAW } else { EVERY });
                 }
             }
         }
@@ -204,6 +212,7 @@ impl Terminal {
         }
         let pane = lock(&self.pane);
         let Some(pane) = pane.as_ref() else { return Ok(()) };
+        self.touched.store(true, Ordering::SeqCst);
         match input {
             Input::Key { key, shift, ctrl, alt, meta } => {
                 if let Some(event) = pressed(&key, [shift, ctrl, alt, meta]) {
@@ -282,6 +291,7 @@ impl Terminals {
             session: command.args.last().cloned().unwrap_or_default(),
             pane: Mutex::new(Some(Pane::show(command, picture)?)),
             drawn: AtomicBool::new(true),
+            touched: AtomicBool::new(false),
             led: Mutex::new((Box::new(led), None)),
         });
         let id = self.last.fetch_add(1, Ordering::SeqCst) + 1;
@@ -452,6 +462,20 @@ mod tests {
         // История полна: дальше она не растёт, сколько бы программа ни печатала.
         let grown = megabytes().saturating_sub(before);
         assert!(grown <= 20, "память выросла на {grown} МБ");
+    }
+
+    #[test]
+    fn a_screen_redrawn_over_and_over_is_sent_five_times_a_second() {
+        let script = r#"exec awk 'BEGIN { while (1) print ++n }'"#;
+        let mut stand = Stand::new(&folder("redraw"), script, (40, 80));
+        stand.next();
+        let since = Instant::now();
+        let mut frames = 0;
+        while since.elapsed() < Duration::from_secs(2) {
+            stand.next();
+            frames += 1;
+        }
+        assert!(frames <= 11, "{frames} кадров за две секунды");
     }
 
     #[test]

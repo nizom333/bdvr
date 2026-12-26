@@ -104,15 +104,15 @@ pub fn checking(project: &Path) -> Option<Check> {
 }
 
 /// Запускает `.bdvr/check` в своём потоке; поверх идущей не запускает.
-pub fn check(home: &Path, project: &Path) {
+pub fn check(home: &Path, project: &Path, shown: &str) {
     let mut all = checks();
     if all.get(project) == Some(&Check::Going) {
         return;
     }
     all.insert(project.to_owned(), Check::Going);
-    let (home, project) = (home.to_owned(), project.to_owned());
+    let (home, project, shown) = (home.to_owned(), project.to_owned(), shown.to_owned());
     std::thread::spawn(move || {
-        let done = match checkfile::run(&home, &project) {
+        let done = match checkfile::run(&home, &project, &shown) {
             Ok(Some(done)) => Check::Done(Ok(done)),
             Ok(None) => Check::Elsewhere,
             Err(why) => Check::Done(Err(format!("{why:#}"))),

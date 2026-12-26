@@ -62,11 +62,12 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-/// Запускает то, что сейчас в файле, в папке проекта и ждёт конца. `None` — уже идёт: другое окно или
-/// другая программа держит замок.
-pub fn run(home: &Path, project: &Path) -> Result<Option<Outcome>> {
+/// Запускает файл в папке проекта и ждёт конца. `shown` — текст, который человек видел, когда нажимал:
+/// другой не запускается. `None` — уже идёт: другое окно или другая программа держит замок.
+pub fn run(home: &Path, project: &Path, shown: &str) -> Result<Option<Outcome>> {
     let root = work::main_folder(project);
     let script = read(&root)?.with_context(|| format!("нет {}", finish::CHECK))?;
+    ensure!(script.text == shown, words::CHECK_CHANGED);
     let logs = logs(home, &root);
     fs::create_dir_all(&logs).with_context(|| format!("не создать {}", logs.display()))?;
     // Замок снимается сам, когда процесс убит: тогда брошенную им проверку доводит до конца следующий.

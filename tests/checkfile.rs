@@ -31,6 +31,11 @@ fn script(project: &Path, text: &str) {
     fs::write(project.join(".bdvr/check"), text).unwrap();
 }
 
+fn run(home: &Path, project: &Path) -> anyhow::Result<Option<checkfile::Outcome>> {
+    let shown = fs::read_to_string(project.join(".bdvr/check")).unwrap_or_default();
+    checkfile::run(home, project, &shown)
+}
+
 fn committed(project: &Path) -> Committed {
     checkfile::read(project).unwrap().unwrap().committed
 }
@@ -60,7 +65,7 @@ fn a_link_is_neither_shown_nor_run() {
     fs::write(&secret, "echo KEY > leaked\n").unwrap();
     std::os::unix::fs::symlink(&secret, project.join(".bdvr/check")).unwrap();
     assert!(checkfile::read(&project).is_err());
-    assert!(checkfile::run(home.path(), &project).is_err());
+    assert!(run(home.path(), &project).is_err());
     assert!(!project.join("leaked").exists());
 }
 
@@ -68,7 +73,7 @@ fn a_link_is_neither_shown_nor_run() {
 fn it_runs_in_the_project_folder_as_the_queue_runs_it() {
     let (home, project) = stand();
     script(&project, "pwd -P\necho into=$BDV_INTO task=$BDV_TASK\necho bad >&2\nexit 3\n");
-    let done = checkfile::run(home.path(), &project).unwrap().unwrap();
+    let done = run(home.path(), &project).unwrap().unwrap();
     assert_eq!((done.code, done.minutes), (Some(3), 20));
     let folder = fs::canonicalize(&project).unwrap();
     assert_eq!(done.tail, format!("{}\ninto=develop task=develop\nbad", folder.display()));
@@ -80,12 +85,20 @@ fn a_second_run_over_a_going_one_does_not_start() {
     let (home, project) = stand();
     script(&project, "echo x >> runs\nwhile [ ! -e go ]; do sleep 0.05; done\n");
     let (at, of) = (home.path().to_owned(), project.clone());
-    let first = thread::spawn(move || checkfile::run(&at, &of).unwrap());
+    let first = thread::spawn(move || run(&at, &of).unwrap());
     while !project.join("runs").exists() {
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(checkfile::run(home.path(), &project).unwrap(), None);
+    assert_eq!(run(home.path(), &project).unwrap(), None);
     fs::write(project.join("go"), "").unwrap();
     assert_eq!(first.join().unwrap().unwrap().code, Some(0));
     assert_eq!(fs::read_to_string(project.join("runs")).unwrap(), "x\n");
+}
+
+#[test]
+fn a_file_changed_since_it_was_shown_is_not_run() {
+    let (home, project) = stand();
+    script(&project, "echo x > runs\n");
+    assert!(checkfile::run(home.path(), &project, "exit 0\n").is_err());
+    assert!(!project.join("runs").exists());
 }

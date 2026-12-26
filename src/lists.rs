@@ -82,6 +82,9 @@ pub fn add(project: &Path, list: List, new: &str) -> Result<()> {
         }
         List::Worktree | List::Guard => {
             ensure!(entry(new).is_some() && !new.chars().any(char::is_control), words::NOT_A_PATH);
+            // Сторож сравнивает пути буквально: такая строка ничего бы не сторожила, а выглядела бы так.
+            let literal = !new.starts_with('/') && !new.contains(['*', '?']) && !new.split('/').any(|p| p == "..");
+            ensure!(list != List::Guard || literal, words::NOT_PLAIN_PATH);
         }
     }
     let path = file(project, list)?;
@@ -140,6 +143,9 @@ mod tests {
         let project = dir.path();
         add(project, List::Guard, "package.json").unwrap();
         assert_eq!(fs::read_to_string(project.join(".bdvr/guard")).unwrap(), "package.json\n");
+        for idle in ["docker/*", "../x", "/etc/hosts", "a?.sh"] {
+            assert!(add(project, List::Guard, idle).is_err(), "{idle}");
+        }
         remove(project, List::Guard, "package.json").unwrap();
         assert!(read(project, List::Guard).unwrap().is_empty());
 

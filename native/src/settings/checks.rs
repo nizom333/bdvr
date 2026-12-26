@@ -110,7 +110,9 @@ impl Settings {
             None => card,
             Some(None) => card.child(said("none", Role::Label, NONE.into()).text_color(c.dim)),
             Some(Some(Err(why))) => card.child(said("why", Role::Alert, why.clone()).text_color(c.youtx)),
-            Some(Some(Ok(script))) => card.child(self.head(script, c)).child(text(script, c)).child(self.run(c, cx)),
+            Some(Some(Ok(script))) => {
+                card.child(self.head(script, c)).child(text(script, c)).child(self.run(script, c, cx))
+            }
         }
     }
 
@@ -132,15 +134,16 @@ impl Settings {
             .child(said("committed", Role::Status, mark.into()).text_size(px(12.)).text_color(c.dim))
     }
 
-    fn run(&self, c: &Theme, cx: &mut Context<Self>) -> Div {
+    fn run(&self, script: &Script, c: &Theme, cx: &mut Context<Self>) -> Div {
+        let shown = script.text.clone();
         let going = self.checking == Some(Check::Going);
         let button = Button::new("check-now", &self.shared, if going { GOING } else { RUN })
             .icon(Icon::Play)
             .small()
             .primary()
             .disabled(going)
-            .on_click(cx.listener(|this, _, _, cx| {
-                files::check(&this.place.home, &this.place.project);
+            .on_click(cx.listener(move |this, _, _, cx| {
+                files::check(&this.place.home, &this.place.project, &shown);
                 this.recheck(cx);
             }));
         let (title, tail, bad) = match &self.checking {

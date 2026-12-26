@@ -536,11 +536,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bdvr-desk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bdvr",
+ "jiff 1.1.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bdvr-native"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bdvr",
+ "bdvr-desk",
  "gpui",
  "gpui_platform",
  "gpui_platform_apple",
@@ -556,6 +568,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bdvr",
+ "bdvr-desk",
  "jiff 1.1.1",
  "serde",
  "serde_json",

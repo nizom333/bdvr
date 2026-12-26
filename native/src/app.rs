@@ -15,7 +15,7 @@ use crate::list::List;
 use crate::parts::{Part, Shared};
 use crate::scheme::Scheme;
 use crate::side::{self, Side};
-use crate::state::{Pane, State};
+use crate::state::{Pane, Place, State};
 use crate::theme::size;
 use crate::timeline::Timeline;
 use crate::top::Top;
@@ -39,6 +39,7 @@ pub struct Root {
 pub struct Live {
     pub wake: Sender<feed::Wake>,
     pub alive: Arc<()>,
+    pub place: Place,
 }
 
 /// Чем окно отличается от обычного.
@@ -54,8 +55,11 @@ pub struct Options {
 
 impl Root {
     pub fn new(live: Option<Live>, options: Options, cx: &mut Context<Self>) -> Self {
-        let (wake, alive) = live.map(|l| (l.wake, l.alive)).unzip();
-        let shared = Shared::new(State::new(wake, options.clock), options.dark, cx);
+        let (wake, alive, place) = match live {
+            Some(live) => (Some(live.wake), Some(live.alive), Some(live.place)),
+            None => (None, None, None),
+        };
+        let shared = Shared::new(State::new(wake, place, options.clock), options.dark, cx);
         cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
         let part = shared.clone();
         Self {

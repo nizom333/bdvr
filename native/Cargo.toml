@@ -7,6 +7,7 @@ license = "MIT"
 [dependencies]
 anyhow = "1.0.105"
 bdvr = { path = ".." }
+bdvr-desk = { path = "../desk" }
 gpui = "0.3.0"
 # Шейдеры собираются при запуске: набор Metal для Xcode тогда не нужен.
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }

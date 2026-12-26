@@ -1,13 +1,7 @@
 //! Окно bdvr. Данные берёт из библиотеки `bdvr`, рисует страница из `ui/`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod act;
-mod create;
-mod diff;
-mod feed;
-mod fixes;
 mod popout;
-mod session;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -17,13 +11,14 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use act::Refusal;
 use bdvr::board::Board;
 use bdvr::clip;
 use bdvr::compose::{Draft, Part, Proposal};
 use bdvr::forest::Target;
 use bdvr::view::{self, View};
 use bdvr::watch;
+use bdvr_desk::act::{self, Refusal};
+use bdvr_desk::{create, diff, feed, fixes, session};
 use jiff::Timestamp;
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -184,6 +179,28 @@ fn act(watching: State<'_, Watching>, path: PathBuf, what: act::Act) -> Result<(
     Ok(())
 }
 
+/// «Больше не останавливать здесь».
+#[tauri::command(async)]
+fn drop_stop(project: PathBuf, issue: String) -> Result<act::Dropped, Refusal> {
+    act::never_here(&home()?, &project, &issue)
+}
+
+#[tauri::command(async)]
+fn diff_review(project: PathBuf, issue: String) -> Result<diff::Review, Refusal> {
+    diff::review(&home()?, &project, &issue)
+}
+
+#[tauri::command(async)]
+fn diff_lines(project: PathBuf, issue: String, path: String) -> Result<diff::Lines, Refusal> {
+    diff::lines(&home()?, &project, &issue, &path)
+}
+
+/// «Открыть в редакторе».
+#[tauri::command(async)]
+fn open_file(project: PathBuf, issue: String, path: String, line: u32) -> Result<(), Refusal> {
+    diff::open_file(&home()?, &project, &issue, &path, line)
+}
+
 /// Экран «Начать»: считается, только пока он открыт.
 #[tauri::command(async)]
 fn start(
@@ -336,10 +353,10 @@ fn main() {
             terminal_input,
             terminal_drawn,
             terminal_close,
-            act::drop_stop,
-            diff::diff_review,
-            diff::diff_lines,
-            diff::open_file,
+            drop_stop,
+            diff_review,
+            diff_lines,
+            open_file,
             popout::popout,
             popout::popin
         ])
@@ -379,12 +396,14 @@ mod tests {
     fn the_program_writes_no_texts_for_a_person() {
         let sources = [
             include_str!("main.rs"),
-            include_str!("act.rs"),
-            include_str!("create.rs"),
-            include_str!("diff.rs"),
-            include_str!("feed.rs"),
+            include_str!("../../desk/src/act.rs"),
+            include_str!("../../desk/src/create.rs"),
+            include_str!("../../desk/src/diff.rs"),
+            include_str!("../../desk/src/feed.rs"),
+            include_str!("../../desk/src/fixes.rs"),
+            include_str!("../../desk/src/lib.rs"),
             include_str!("popout.rs"),
-            include_str!("session.rs"),
+            include_str!("../../desk/src/session.rs"),
         ];
         let russian = |line: &str| {
             let code = line.split("//").next().unwrap_or_default();

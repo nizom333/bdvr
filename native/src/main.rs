@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use bdvr::view::View;
 use bdvr_native::app::{Live, Options, Root};
 use bdvr_native::feed;
+use bdvr_native::state::Place;
 use gpui::prelude::*;
 use gpui::{App, Bounds, QuitMode, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 
@@ -31,9 +32,10 @@ fn main() -> anyhow::Result<()> {
             let _ = send.send(view);
         },
     )?;
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| open(extent, Live { wake, alive }, options, views, cx));
+    gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).run(move |cx| {
+        let place = Place { home, project };
+        open(extent, Live { wake, alive, place }, options, views, cx)
+    });
     Ok(())
 }
 

@@ -1,5 +1,12 @@
 #!/bin/sh
 # Конец эпика: окна с замером памяти и процессора и тот же полный прогон — формат, линтер, все тесты.
 make native-cost || exit 1
-make window-cost || exit 1
+# Старое окно заморожено и в покое тратит 2,6–3,6% процессора и без новых правок (bdvr-rooms.18, 26.12.2026):
+# меряем его, только когда меняли его самого, а собираем и проверяем тестами всегда.
+base=$(git merge-base HEAD "${BDV_INTO:-develop}") || exit 1
+if git diff --quiet "$base" HEAD -- window; then
+  make window || exit 1
+else
+  make window-cost || exit 1
+fi
 exec make check

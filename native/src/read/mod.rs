@@ -121,9 +121,18 @@ impl Sheet {
         if file.place.is_none() || file.read {
             return;
         }
+        // Отмечают только показанное.
+        if !self.seen(&file.path, &review.tip) {
+            return;
+        }
         let (key, path) = (file.key.clone(), file.path.clone());
         self.marked = Some(path);
         self.inspector.update(cx, |inspector, cx| inspector.mark(key, cx));
+    }
+
+    /// Строки этого файла с этого коммита уже на экране.
+    fn seen(&self, path: &str, tip: &str) -> bool {
+        self.shown.as_ref().is_some_and(|s| s.path == path && s.tip == tip && matches!(s.lines, Some(Ok(_))))
     }
 
     /// Берёт у инспектора свежее и решает, какой файл открыт.
@@ -170,6 +179,13 @@ impl Sheet {
         cx.spawn(async move |this, cx| {
             let lines = read.await.map(Rc::new);
             this.update(cx, |this, cx| {
+                // Строки не того коммита, что в ревью, не показывают: сначала ревью заново.
+                if lines.as_ref().is_ok_and(|l| l.tip != tip) {
+                    (this.review, this.shown) = (None, None);
+                    this.inspector.update(cx, |inspector, cx| inspector.stale(cx));
+                    cx.notify();
+                    return;
+                }
                 if let Some(shown) = this.shown.as_mut().filter(|s| s.path == path && s.tip == tip) {
                     shown.longest = lines.as_ref().ok().and_then(|l| longest(l));
                     shown.lines = Some(lines);

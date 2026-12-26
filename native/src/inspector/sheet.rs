@@ -69,6 +69,12 @@ impl Inspector {
         self.trouble.as_ref().filter(|t| t.0 == issue).map(|t| t.1.clone())
     }
 
+    /// Ветка ушла из-под прочитанного: читать заново.
+    pub(crate) fn stale(&mut self, cx: &mut Context<Self>) {
+        self.forget_review();
+        cx.notify();
+    }
+
     /// «Прочитал» место.
     pub(crate) fn mark(&mut self, key: String, cx: &mut Context<Self>) {
         self.tell(format!("read:{key}"), false, |_| Act::Read { key }, cx);

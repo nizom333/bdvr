@@ -106,7 +106,8 @@ impl Diffs for Changes {
             sign: l["sign"].as_str().and_then(|s| s.chars().next()).unwrap_or(' '),
             text: l["text"].as_str().unwrap_or_default().to_owned(),
         });
-        Ok(diff::Lines { lines: lines.collect(), cut: false })
+        let tip = self.review["tip"].as_str().unwrap_or_default().to_owned();
+        Ok(diff::Lines { lines: lines.collect(), cut: false, tip })
     }
 }
 

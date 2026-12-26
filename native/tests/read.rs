@@ -192,3 +192,20 @@ fn a_remark_returns_the_epic_with_the_commit_that_was_read() {
     let made = format!("{:?}", tasks.list().expect("список").iter().map(|i| &i.title).collect::<Vec<_>>());
     assert!(made.contains("fix"), "{made}");
 }
+
+#[test]
+fn lines_of_a_moved_branch_are_marked_only_after_the_changes_are_read_again() {
+    let stand = Stand::new("sheet-stale");
+    let _lead = stand.board.lock().expect("замок");
+    let mut desk = opened(&stand, two_places(&stand));
+    let second = places(&stand)[1].clone();
+    git(&stand.project, &["switch", "-q", "a"]);
+    commit(&stand.project, &second, "allow()\n");
+    git(&stand.project, &["switch", "-q", "develop"]);
+
+    // Строки второго файла придут уже с нового коммита.
+    desk.key("down").expect("вниз");
+    desk.key("space").expect("«Прочитал»");
+
+    assert_eq!(marked(&stand, "a"), [second], "отмечен тот код, что на экране");
+}

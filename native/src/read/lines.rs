@@ -57,7 +57,7 @@ impl Sheet {
                 Button::new("mark", &self.shared, words::READ)
                     .small()
                     .busy(busy.as_deref() == Some(format!("read:{}", file.key).as_str()))
-                    .disabled(busy.is_some())
+                    .disabled(busy.is_some() || !self.seen(&file.path, &review.tip))
                     .on_click(cx.listener(|this, _, _, cx| this.mark(cx)))
                     .into_any_element()
             });

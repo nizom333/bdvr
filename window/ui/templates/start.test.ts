@@ -15,7 +15,8 @@ const screen = screens.Start!
 async function opened() {
   const acts: Demand[] = []
   let plan: Plan | null = null
-  const core = { ...demo('Start'), start: async () => ({ ...screen.ahead!, plan }), propose: async () => ['есть подсказки'] }
+  const act = vi.fn(async (_: string, what: Demand) => void acts.push(what))
+  const core = { ...demo('Start'), start: async () => ({ ...screen.ahead!, plan }), propose: async () => ['есть подсказки'], act }
   const tell = vi.fn(async (what: Demand) => {
     acts.push(what)
     if (what.do === 'start') plan = { target: what.target, at: what.at, parallel: what.parallel, accept: what.accept }
@@ -46,10 +47,13 @@ test('выбранное назначается одним поручением 
   expect(acts.at(-1)).toEqual({ do: 'unstart', target: { epic: 'shop-search' } })
 })
 
-test('задача без критериев названа, и предложенные записываются в неё', async () => {
+test('задача без критериев названа, а предложенные записываются только после показа', async () => {
   const { page, acts, press } = await opened()
   expect(page.text()).toContain('У «Подсказки при вводе» нет критериев.')
   await press('Взять предложенные')
+  expect(page.text()).toContain('есть подсказки')
+  expect(acts).toEqual([])
+  await press('Записать эти')
   expect(acts).toEqual([{ do: 'criteria', issue: 'shop-find.4', criteria: ['есть подсказки'] }])
 })
 

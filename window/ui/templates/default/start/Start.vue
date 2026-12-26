@@ -73,7 +73,7 @@ const send = (what: Demand) => run(async () => (await tell(what), await load()))
       <Calls v-model:accept="accept" :words="words" :start="start" :now="now" :parallel="parallel">
         <OwnTime v-model:at="at" :words="words" :now="now" />
       </Calls>
-      <Unclear v-if="unclear.length" :core="core" :words="words" :path="path" :rows="unclear" :tell="tell" @show="$emit('select', $event)" />
+      <Unclear v-if="unclear.length" :core="core" :words="words" :path="path" :rows="unclear" @show="$emit('select', $event)" />
       <Rows :view="shown" :words="words" :selected="selected" @select="$emit('select', $event)" />
       <Timeline v-if="forecast" class="ahead" :view="shown" :words="words" :now="opens" :at="null" still @select="$emit('select', $event)" />
     </template>

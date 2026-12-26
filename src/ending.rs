@@ -63,7 +63,7 @@ pub enum Whole {
     Blind(Blind),
     /// Перед слиянием эти места читает человек; `code` — каков в них код. Показал их — запомни
     /// через `shown`: очередь продолжат, значит, человек согласен.
-    Read { places: Vec<Place>, code: String },
+    Read { places: Vec<Place>, code: String, range: Range },
     /// Хуки, настройки git, личный файл или отложенные приёмочные проверки не те, с которыми
     /// согласился человек; `mark` — каковы они теперь.
     /// Показал их — запомни через `settled`, как и места для чтения.
@@ -89,6 +89,13 @@ pub struct Handed {
     there: Option<String>,
     /// Вершина основной ветки, с которой готовое не слилось: не приняли ли его на сервере, человека уже спросили.
     asked: Option<String>,
+}
+
+impl Handed {
+    /// Основная ветка и общая, как их отдали человеку.
+    pub fn range(&self) -> &Range {
+        &self.range
+    }
 }
 
 /// Настройки, с которыми согласился человек, какие они сейчас.
@@ -1194,7 +1201,7 @@ impl Ending {
         out.look(&places, (tips.into.clone(), tips.task.clone()));
         // Двух остановок подряд не нужно: готовое человек и так посмотрит целиком.
         if self.work.base.is_some() && !self.accept_changes && self.flow.land == Land::Auto {
-            return Ok(Some(Whole::Read { places, code }));
+            return Ok(Some(Whole::Read { places, code, range: (tips.into.clone(), tips.task.clone()) }));
         }
         out.say(&words::read_places(&places));
         self.shown(code)?;

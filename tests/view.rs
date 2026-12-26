@@ -2,6 +2,7 @@
 
 use bdvr::board::{Board, Delay, Demand, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
+use bdvr::digest::{Landing, Rule};
 use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::flow::Flow;
@@ -1044,4 +1045,24 @@ fn the_tasks_revision_changes_with_the_tasks_and_not_with_time() {
 
     shot.forest = Some(forest(&[("a", "open", "Оплата картой")]));
     assert_ne!(View::of(&shot, t(0)).edited, first);
+}
+
+#[test]
+fn a_whole_waiting_for_the_word_is_offered_to_land_only_while_the_queue_stands_on_it() {
+    let mut shot = shot();
+    shot.stood = Some(t(20));
+    let queue = shot.queue.as_mut().unwrap();
+    queue.target = Target::Epic("shop".into());
+    queue.pause = Some(Pause::Whole { error: "влейте сами".into() });
+    let held = |name: &str| Some(Landing { name: name.into(), range: ("a".into(), "b".into()), rule: Rule::Ask });
+    let land = |shot: &Shot| View::of(shot, t(30)).land;
+
+    assert_eq!(land(&shot), None, "записи нет");
+    shot.landing = held("other");
+    assert_eq!(land(&shot), None, "запись о другом эпике");
+    shot.landing = held("shop");
+    let found = land(&shot).expect("эпик ждёт");
+    assert_eq!((found.id.as_str(), found.rule, found.since), ("shop", Rule::Ask, Some(t(20))));
+    shot.queue.as_mut().unwrap().pause = None;
+    assert_eq!(land(&shot), None, "очередь идёт дальше: согласие уже дано");
 }

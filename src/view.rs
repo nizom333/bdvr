@@ -15,10 +15,12 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::board::{self, Demand};
-use crate::engine::{Engine, Why};
+use crate::digest::Rule;
+use crate::engine::{Engine, Pause, Why};
 use crate::finish::Flaw;
 use crate::forecast::Forecast;
 use crate::forest::{Forest, GROUP_PREFIX, Target};
+use crate::how::How;
 use crate::journal::{Journal, Spend};
 use crate::list::{self, Known, Line, Mark};
 use crate::model::Issue;
@@ -53,6 +55,8 @@ pub struct View {
     /// Очередь принимает убранные тесты и рискованные места сама: «Звать меня» — «в беде».
     pub accept: bool,
     pub road: past::Road,
+    /// Эпик или группа проверены и ждут «Влить».
+    pub land: Option<Land>,
     /// Что ждёт выпуска. См. [`View::unreleased`].
     pub unreleased: Vec<Unreleased>,
     /// Номер выпуска; `None` — выпусков в проекте нет или ещё не было. См. [`View::version`].
@@ -91,6 +95,18 @@ pub struct View {
     pub planned: Option<board::Plan>,
     /// Что не прочиталось и почему.
     pub troubles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Land {
+    /// ID эпика или имя группы.
+    pub id: String,
+    pub title: String,
+    pub base: String,
+    pub rule: Rule,
+    pub since: Option<Timestamp>,
+    /// Вернули с замечанием или согласились, но очередь поручение ещё не прочла.
+    pub sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -298,6 +314,24 @@ pub struct Stronger {
     pub model: String,
     /// Обычный расход задачи такой сложности.
     pub tokens: Option<u64>,
+}
+
+/// Запись живёт дольше своей остановки, поэтому сверяется с тем, чем очередь занята сейчас.
+fn land(shot: &Shot, how: &How) -> Option<Land> {
+    let queue = shot.queue.as_ref()?;
+    let held = shot.landing.as_ref()?;
+    if !matches!(queue.pause, Some(Pause::Whole { .. })) || held.name != queue.target.name() {
+        return None;
+    }
+    let epic = shot.forest.as_ref().and_then(|f| f.get(&held.name));
+    Some(Land {
+        id: held.name.clone(),
+        title: line(epic.map_or(&held.name, |is| &is.title)),
+        base: line(&past::road(shot, how).base),
+        rule: held.rule,
+        since: shot.stood,
+        sent: false,
+    })
 }
 
 /// Текст в несколько строк: управляющие знаки убраны, переносы на месте.
@@ -659,6 +693,7 @@ impl View {
             paused: shot.queue.as_ref().is_some_and(|q| q.pause.is_some()),
             resume: None,
             accept: how.accepts(),
+            land: land(shot, how),
             road: past::road(shot, how),
             unreleased: Vec::new(),
             version: None,

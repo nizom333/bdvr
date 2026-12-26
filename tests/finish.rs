@@ -2849,7 +2849,7 @@ fn risky_code_waits_for_a_person_until_it_was_shown() {
     let risky = vec![Place { place: "pay.rs".into(), why: "деньги".into() }];
     let ending = Ending { risky, ..p.landing(&["t-1"]) };
     let shown = |ending: &Ending| {
-        let Whole::Read { places, code } = ending.run(&p).unwrap() else {
+        let Whole::Read { places, code, .. } = ending.run(&p).unwrap() else {
             panic!("влито без человека")
         };
         assert_eq!(git(&p.main(), &["show", "develop:a.txt"]), "1");

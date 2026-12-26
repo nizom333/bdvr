@@ -3777,6 +3777,12 @@ fn an_urgent_fix_waits_for_a_look_and_lands_in_both_branches() {
     assert!(said.contains(&format!("вливает его в {main}, потом и в develop")), "{said}");
     assert!(said.contains("Сначала посмотрите сами"), "{said}");
     assert!(!s.git(&["ls-tree", "--name-only", &main]).contains("shop-6.txt"));
+    // Окну остановка видна записью, а не по словам ошибки.
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let held = bdvr::digest::landing(&board).unwrap().expect("остановка записана");
+    assert_eq!((held.name.as_str(), held.rule), ("shop-5", bdvr::digest::Rule::Ask));
+    assert_eq!(held.range.1, s.git(&["rev-parse", "shop-5-integration"]).trim());
 
     // Чтобы посмотреть, папку проекта переключили, а в другой ветке и порядок веток другой.
     s.git(&["checkout", "-q", "-b", "look"]);

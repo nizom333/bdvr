@@ -97,6 +97,8 @@ pub struct Shot {
     pub plan: Option<Plan>,
     /// [`crate::board::Board::base`].
     pub base: Option<Option<String>>,
+    /// Что ждёт слова человека перед слиянием.
+    pub landing: Option<crate::digest::Landing>,
     /// С чем запущена очередь.
     pub how: Option<How>,
     /// С чем пошла бы очередь, запущенная сейчас без флагов.

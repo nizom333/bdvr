@@ -29,6 +29,9 @@ const LOOKS: &str = "looks";
 /// той же работы иначе стёрла бы это.
 const BEYOND: &str = "beyond";
 
+/// Запись доски: эпик или группа проверены и ждут человека перед слиянием.
+const LANDING: &str = "landing";
+
 /// Запись доски: итог последней очереди, для экрана.
 const PAST: &str = "past";
 
@@ -80,6 +83,44 @@ pub fn landed_titles(board: &Board, fresh: &dyn Fn(&str) -> bool) -> Result<Vec<
 pub fn landed_since(board: &Board, name: &str, since: Timestamp) -> Result<bool> {
     let all: Vec<Landed> = board.note(LANDED)?.unwrap_or_default();
     Ok(all.iter().any(|one| one.name == name && one.at >= since))
+}
+
+/// Эпик или группа проверены, и вливает их слово человека: очередь продолжат — значит, он согласен.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landing {
+    pub name: String,
+    /// Основная ветка и общая на тот миг, когда остановились.
+    pub range: Range,
+    pub rule: Rule,
+}
+
+/// Какое правило остановило.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    /// `git.land` = `ask`.
+    Ask,
+    /// Рискованные места читает человек (`queue.accept_changes` выключен).
+    Risky,
+}
+
+pub fn set_landing(board: &Board, landing: Option<&Landing>) -> Result<()> {
+    board.put(LANDING, &landing)
+}
+
+pub fn landing(board: &Board) -> Result<Option<Landing>> {
+    Ok(board.note::<Option<Landing>>(LANDING)?.flatten())
+}
+
+/// Что об этой работе советовали прочитать.
+pub fn advised(board: &Board, name: &str) -> Result<Vec<Place>> {
+    let all: Vec<Look> = board.note(LOOKS)?.unwrap_or_default();
+    Ok(all.into_iter().filter(|one| one.name == name).flat_map(|one| one.places).collect())
+}
+
+/// Задаче от самой очереди или окна критерии не нужны: что в ней делать, сказано текстом.
+pub fn repair_note(issue: &str) -> String {
+    format!("repair {issue}")
 }
 
 /// О той же работе просят снова — прежняя просьба устарела.

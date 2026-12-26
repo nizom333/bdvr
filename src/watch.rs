@@ -260,6 +260,7 @@ fn read_board(
     let sleeps = board.note(spans::SLEEPS)?.unwrap_or_default();
     let pauses = board.note(spans::PAUSES)?.unwrap_or_default();
     let past = digest::past(board);
+    let landing = digest::landing(board)?;
     // Замок до черновика: отпустивший его черновик уже записал.
     let sorting = found::sorting(board);
     let (notes, draft) = (board.found()?, found::draft(board)?);
@@ -284,6 +285,7 @@ fn read_board(
     (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);
     s.raised = raised;
     (s.chain, s.dropped, s.base, s.plan) = (chain, dropped, base, plan);
+    s.landing = landing;
     (s.events, s.runs, s.limits, s.journals) = (events, runs, limits, seen);
     (s.reports, s.settled, s.marks, s.stages) = (reports, settled, marks, stages);
     (s.sleeps, s.pauses, s.past) = (sleeps, pauses, past);

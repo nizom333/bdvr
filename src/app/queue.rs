@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, deferred_epic, find, handed_in, later_note, measure, needs, plain, put_off, queue_claude,
-    repair_note, retro_up, sealed_note, secured, show_queue, tidy_up, untested_note,
+    retro_up, sealed_note, secured, show_queue, tidy_up, untested_note,
 };
 use crate::{Asked, Budget, TargetArgs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -1249,6 +1249,8 @@ impl Real {
 
     pub(crate) fn start_whole(&mut self, work: Work) -> Result<End> {
         let ending = self.ending(work)?;
+        // Новый прогон — прежней остановки больше нет.
+        digest::set_landing(&self.board, None)?;
         // Прошлый раз оборвался, уже убрав ветку: проверять нечего, а закрыть могли не успеть.
         if ending.is_tidied()? && digest::landed_since(&self.board, &ending.name, ending.queue)? {
             return self.finish_whole(Whole::Passed);
@@ -1606,8 +1608,10 @@ impl Real {
                 let late = words::late(minutes, "checks.final_minutes");
                 return Ok(End::Stuck(format!("полный прогон {late}. Вывод: {log}")));
             }
-            Whole::Read { places, code } => {
+            Whole::Read { places, code, range } => {
                 ending.shown(code)?;
+                let held = digest::Landing { name: ending.name.clone(), range, rule: digest::Rule::Risky };
+                digest::set_landing(&self.board, Some(&held))?;
                 let base = ending.work.base.as_deref().unwrap_or(setup::BASE);
                 return Ok(End::Stuck(words::read_first(&places, base, &ending.work.into)));
             }
@@ -1616,7 +1620,13 @@ impl Real {
                 return Ok(End::Stuck(words::git_changed_whole(&what)));
             }
             Whole::Own { what, handed } => {
+                // С pull request вливает сервер: кнопки у человека нет.
+                let ask = (ending.flow.land == Land::Ask).then(|| handed.range().clone());
                 ending.hand(handed)?;
+                if let Some(range) = ask {
+                    let held = digest::Landing { name: ending.name.clone(), range, rule: digest::Rule::Ask };
+                    digest::set_landing(&self.board, Some(&held))?;
+                }
                 return Ok(End::Stuck(what));
             }
             Whole::Half { from, to, why } => return Ok(End::Stuck(words::half_landed(&from, &to, &why))),
@@ -1666,7 +1676,7 @@ impl Real {
 
     pub(crate) fn open_task(&mut self, title: &str, text: &str) -> Result<End> {
         let id = self.tasks.add(&self.target, title, text)?;
-        self.board.put(&repair_note(&id), &true)?;
+        self.board.put(&digest::repair_note(&id), &true)?;
         self.say(None, &format!("заведена {id}: {title}"));
         Ok(End::More)
     }
@@ -1676,7 +1686,7 @@ impl Real {
         for (id, what) in failed {
             // Сверять и дальше с теми же отпечатками: новый запуск снял бы их заново.
             self.board.put(&sealed_note(id), &self.postponed(id)?)?;
-            self.board.put(&repair_note(id), &true)?;
+            self.board.put(&digest::repair_note(id), &true)?;
             // Сначала комментарий: оборванное посередине повторит следующий прогон.
             self.tasks.comment(id, &words::later_failed(what))?;
             self.tasks.reopen(id)?;
@@ -1788,7 +1798,7 @@ impl Real {
     /// Обойдётся ли сессия задачи без запуска тестов: баг повторяют падающим тестом, а задача об
     /// упавшем прогоне, ревью или слиянии без них — догадка.
     fn untested(&self, is: &Issue) -> bool {
-        let repair = || self.board.note::<bool>(&repair_note(&is.id)).ok().flatten().unwrap_or(false);
+        let repair = || self.board.note::<bool>(&digest::repair_note(&is.id)).ok().flatten().unwrap_or(false);
         self.tests_later && is.issue_type != "bug" && !repair()
     }
 

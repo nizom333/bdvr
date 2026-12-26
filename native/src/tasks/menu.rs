@@ -4,8 +4,13 @@ use bdvr::view::Row;
 use bdvr_desk::act::Act;
 use gpui::{App, Context, Pixels, Point, Window};
 
-use super::{Picked, Tasks, chosen, words};
+use super::{By, Picked, Tasks, chosen, words};
 use crate::parts::{Icon, Item, Place, menu};
+
+enum Move {
+    By(isize),
+    Join(String),
+}
 
 pub(super) fn open(tasks: &mut Tasks, row: &Row, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Tasks>) {
     // Щелчок по невыбранной строке выбирает её, по выбранной — выбор не трогает.
@@ -25,8 +30,35 @@ pub(super) fn open(tasks: &mut Tasks, row: &Row, at: Point<Pixels>, window: &mut
         let item = Item::new(name).icon(glyph).disabled(!open).chosen(open && n == now);
         items.push(if n == 0 { item.line() } else { item });
     }
+    // На досках — то же, что делает перетаскивание: с клавиатуры его не повторить.
+    let mut moves: Vec<Move> = Vec::new();
+    if tasks.boards {
+        let led: Vec<String> = match tasks.shared.state.read(cx).view() {
+            Some(view) if tasks.by == By::State => tasks.led(view, cx).iter().map(|r| r.id.clone()).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(at) = led.iter().position(|id| *id == row.id) {
+            items.push(Item::new(words::UP).disabled(at == 0).line());
+            items.push(Item::new(words::DOWN).disabled(at + 1 == led.len()));
+            moves.extend([Move::By(-1), Move::By(1)]);
+        }
+        let mut first = moves.is_empty();
+        for name in tasks.groups(cx).into_iter().filter(|g| open && !row.groups.contains(g)) {
+            let item = Item::new(words::into_group(&name)).icon(Icon::Group);
+            items.push(if std::mem::take(&mut first) { item.line() } else { item });
+            moves.push(Move::Join(name));
+        }
+    }
+    let ways = chosen::WAYS.len();
+    let this = cx.entity();
     let (state, id, session, retry) = (tasks.shared.state.clone(), row.id.clone(), row.session.clone(), row.retry);
     let pick = move |i: usize, _: &mut Window, cx: &mut App| {
+        if let Some(moved) = i.checked_sub(4 + ways).and_then(|n| moves.get(n)) {
+            return this.update(cx, |tasks, cx| match moved {
+                Move::By(by) => tasks.step(&id, *by, cx),
+                Move::Join(name) => tasks.join(&id, name.clone(), cx),
+            });
+        }
         let issues = vec![id.clone()];
         state.update(cx, |state, cx| match (i, session.clone(), retry) {
             (0, ..) => state.ask(Act::First { issues }, cx),

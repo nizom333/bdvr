@@ -110,6 +110,7 @@ fn main() -> Result<()> {
         let picked = asked.or_else(|| screen.cards.keys().next().cloned()).filter(|_| !starts);
         let reading = screen.reading;
         let chosen = screen.tasks.clone();
+        let boards = screen.kanban;
         let mut desk = Desk::open(screen, args.dark, extent)?;
         if starts {
             let state = desk.shared()?.state;
@@ -136,6 +137,9 @@ fn main() -> Result<()> {
         }
         if !chosen.is_empty() {
             desk.choose(&chosen)?;
+        }
+        if boards {
+            desk.boards()?;
         }
         let ours = desk.picture()?;
         // Образец снят в одном виде: с другой темой или размером сравнивать нечего.

@@ -63,6 +63,25 @@ impl Scroll {
     }
 }
 
+/// Подвигает колонку и доску, чтобы карточка была на виду.
+pub(crate) fn reveal(list: &ScrollHandle, across: &ScrollHandle, card: Bounds<Pixels>) {
+    let into = |low: Pixels, high: Pixels, from: Pixels, to: Pixels| {
+        if low < from {
+            from - low
+        } else if high > to {
+            to - high
+        } else {
+            px(0.)
+        }
+    };
+    let (seen, offset) = (list.bounds(), list.offset());
+    let down = into(card.top(), card.bottom(), seen.top(), seen.bottom());
+    list.set_offset(point(offset.x, offset.y + down));
+    let (seen, offset) = (across.bounds(), across.offset());
+    let along = into(card.left(), card.right(), seen.left(), seen.right());
+    across.set_offset(point(offset.x + along, offset.y));
+}
+
 fn paint(
     area: Bounds<Pixels>,
     hit: Hitbox,

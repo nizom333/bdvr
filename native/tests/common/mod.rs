@@ -2,11 +2,15 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
+use bdvr::board::Board;
+use bdvr::check::Fix;
 use bdvr::forest::Target;
+use bdvr::store::Store;
+use bdvr::tasks::{Door, Kind};
 use bdvr::view::{Card, Start, View};
 use bdvr_desk::act::Refusal;
 use bdvr_desk::diff;
@@ -14,7 +18,7 @@ use bdvr_native::app::{Layout, Live, Options, Root};
 use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
-use bdvr_native::state::{Diffs, Foretell, Pane, Room};
+use bdvr_native::state::{Diffs, Foretell, Pane, Place, Room};
 use bdvr_native::tasks::Tasks;
 use bdvr_native::timeline::Timeline;
 use gpui::prelude::*;
@@ -55,6 +59,12 @@ pub struct Screen {
     /// Образец снят с открытым листом.
     #[serde(default)]
     pub reading: bool,
+    /// «Задачи» на образце открыты досками.
+    #[serde(default)]
+    pub kanban: bool,
+    /// Что проверка нашла в задачах макета.
+    #[serde(default)]
+    pub fixes: Vec<Fix>,
 }
 
 /// Изменения макета вместо git.
@@ -112,10 +122,13 @@ impl Diffs for Changes {
 }
 
 /// «Начать» на готовых данных макета.
-pub struct Ready(pub serde_json::Value);
+pub struct Ready(pub serde_json::Value, pub Vec<Fix>);
 
 impl Foretell for Ready {
     fn start(&self, _: &Target, _: Option<Timestamp>) -> Option<Start> {
+        if self.0.is_null() {
+            return None;
+        }
         let mut ahead = self.0.clone();
         // В выгрузке макета у будущей очереди нет ленты событий.
         if let Some(view) = ahead["view"].as_object_mut() {
@@ -126,6 +139,10 @@ impl Foretell for Ready {
 
     fn propose(&self, _: &str) -> Result<Vec<String>, Refusal> {
         Ok(vec!["Подсказки после второй буквы, не больше 8".into()])
+    }
+
+    fn fixes(&self) -> Result<Vec<Fix>, Refusal> {
+        Ok(self.1.clone())
     }
 }
 
@@ -204,8 +221,9 @@ impl Desk {
                 // У проекта с git изменения настоящие.
                 let drawn = live.is_none();
                 let mut root = Root::new(live, options, cx);
-                if let Some(ahead) = screen.ahead.filter(|_| !own) {
-                    root.shared().state.clone().update(cx, |state, _| state.foresee_by(Arc::new(Ready(ahead))));
+                if !own && (screen.ahead.is_some() || !screen.fixes.is_empty()) {
+                    let ready = Ready(screen.ahead.unwrap_or_default(), screen.fixes);
+                    root.shared().state.clone().update(cx, |state, _| state.foresee_by(Arc::new(ready)));
                 }
                 if let Some(review) = screen.review.filter(|_| drawn) {
                     let changes = Changes { review, lines: screen.lines.unwrap_or_default() };
@@ -368,6 +386,21 @@ impl Desk {
         self.settle()
     }
 
+    /// «Задачи» досками.
+    pub fn boards(&mut self) -> Result<()> {
+        let window = self.window;
+        self.cx.update(|cx| {
+            window.update(cx, |root, _, cx| {
+                root.shared().state.clone().update(cx, |state, cx| {
+                    state.go_to(Room::Tasks);
+                    cx.notify();
+                });
+                root.tasks().clone().update(cx, |tasks, cx| tasks.lay(true, cx));
+            })
+        })?;
+        self.settle()
+    }
+
     pub fn tasks<R>(&mut self, read: impl FnOnce(&Tasks, &gpui::App) -> R) -> Result<R> {
         let window = self.window;
         self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.tasks().read(cx), cx)))
@@ -504,4 +537,54 @@ impl Desk {
         let keystroke = Keystroke { key: name.into(), modifiers: Modifiers::default(), ..Default::default() };
         self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }))
     }
+}
+
+/// Настоящее хранилище задач во временной папке и тот же экран поверх него.
+pub struct Real {
+    pub home: PathBuf,
+    pub door: Door,
+    pub ids: Vec<String>,
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+/// Две задачи хранилища стоят в «Нужны вы» вместо `pay.3` и `find.4`.
+pub fn real(desk: &mut Desk, name: &str) -> Result<(Real, View)> {
+    let home = std::env::temp_dir().join(format!("bdvr-native-tasks-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let project = home.join("shop");
+    std::fs::create_dir_all(project.join(".bdvr"))?;
+    std::fs::write(project.join(".bdvr/config.json"), r#"{"tasks": {"store": "own"}}"#)?;
+    // Свои задачи узнают проект по папке git.
+    let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status()?;
+    ensure!(git.success(), "git init");
+    Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна")?;
+    // Без доски очереди поручения отказывают.
+    Board::open(&home.join(".config/bdvr"), &project)?;
+    let door = Door::of(&home, &project)?;
+    // Хранилище beads берётся по `BEADS_DIR` из окружения: тест писал бы в чужие задачи.
+    ensure!(door.kind() == Kind::Own, "хранилище не своё");
+    let ids = ["Первая", "Вторая"].map(|title| door.add(&Target::Project, title, "")).into_iter();
+    let ids = ids.collect::<Result<Vec<_>>>()?;
+    let place = Place { home: home.clone(), project };
+    let state = desk.shared()?.state;
+    desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.moved(std::sync::mpsc::channel().0, place);
+            state.go_to(Room::Tasks);
+            cx.notify();
+        })
+    });
+    let mut view = Screen::read("Tasks")?.view;
+    for (row, id) in view.sections[0].rows.iter_mut().zip(&ids) {
+        row.id.clone_from(id);
+        // В образце очередь идёт по строке без действий; настоящая свободная задача откладывается.
+        row.defer = true;
+    }
+    desk.show(view.clone())?;
+    Ok((Real { home, door, ids }, view))
 }

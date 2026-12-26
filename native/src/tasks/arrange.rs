@@ -36,7 +36,7 @@ pub fn folded() -> HashSet<String> {
     ["later", "done"].map(String::from).into()
 }
 
-fn key_of(mark: Mark) -> String {
+pub(super) fn key_of(mark: Mark) -> String {
     format!("{mark:?}").to_lowercase()
 }
 

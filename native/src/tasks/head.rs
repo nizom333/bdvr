@@ -58,6 +58,11 @@ impl Tasks {
         }
         let tasks = cx.entity();
         let by = by.on_pick(move |i, _, cx| tasks.update(cx, |tasks, cx| tasks.arrange(arrange::BY[i], cx)));
+        let tasks = cx.entity();
+        let laid = Segmented::new("as", &self.shared, usize::from(self.boards))
+            .glyph(words::AS_TABLE, Icon::Line)
+            .glyph(words::AS_BOARDS, Icon::Board)
+            .on_pick(move |i, _, cx| tasks.update(cx, |tasks, cx| tasks.lay(i == 1, cx)));
         let leave = cx.listener(|tasks, e: &KeyDownEvent, window, cx| {
             if e.keystroke.key == "escape" {
                 tasks.leave(window, cx);
@@ -87,6 +92,14 @@ impl Tasks {
             let button = Button::new("pause", &self.shared, "").icon(glyph).name(name).quiet();
             button.on_click(move |_, _, cx| to.update(cx, |s, cx| s.pause(!paused, cx)))
         });
+        let to = self.shared.state.clone();
+        let panel = Button::new("panel", &self.shared, "").icon(Icon::Insp).name(words::PANEL).quiet();
+        let panel = panel.on_click(move |_, _, cx| {
+            to.update(cx, |state, cx| {
+                state.toggle_inspector();
+                cx.notify();
+            })
+        });
         div()
             .flex()
             .flex_none()
@@ -98,9 +111,10 @@ impl Tasks {
             .px(px(14.))
             .child(trail)
             .child(name)
+            .child(laid)
             .child(by)
             .child(find)
-            .child(group().ml_auto().children(pause).child(search))
+            .child(group().ml_auto().children(pause).child(search).child(panel))
     }
 
     pub(super) fn names(&self, c: Theme, window: &Window) -> Div {

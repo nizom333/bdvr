@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::bug;
 use crate::forest::{self, Forest, Target, has_where};
@@ -137,7 +137,7 @@ pub fn check(
 }
 
 /// Что помешает очереди и чинится одним действием.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "fix", rename_all = "kebab-case")]
 pub enum Fix {
     /// Без критериев очередь задачу не возьмёт.

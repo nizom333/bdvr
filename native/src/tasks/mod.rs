@@ -1,27 +1,42 @@
-//! «Задачи»: все задачи проекта таблицей, по состояниям, эпикам или группам, с выбором нескольких.
+//! «Задачи»: все задачи проекта таблицей или досками, по состояниям, эпикам или группам, с выбором нескольких.
 mod arrange;
+mod board;
+mod card;
 mod chosen;
+mod columns;
 mod errand;
+mod fixes;
 mod head;
+mod keys;
 mod menu;
+mod moving;
+mod panel;
 mod pick;
 mod row;
+mod screen;
 mod table;
 mod words;
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use bdvr::view::{Row, View};
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, Focusable, Keystroke, Modifiers, Window, div, px};
+use gpui::{Bounds, Context, Entity, FocusHandle, Focusable, Modifiers, Pixels, ScrollHandle, Window};
 
 pub use self::arrange::By;
 use self::arrange::Line;
 pub(crate) use self::errand::Doing;
+use self::fixes::Fixing;
 use self::pick::Picked;
-use crate::parts::{Input, Part, Scroll, Shared, Typed};
+use crate::parts::drag::Drag;
+use crate::parts::slot::Memory;
+use crate::parts::{Input, Scroll, Shared, Typed};
 use crate::state::Writing;
+
+type Edges = Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>;
 
 pub struct Tasks {
     shared: Shared,
@@ -49,6 +64,28 @@ pub struct Tasks {
     /// Ширина колонки справа; 0 — ей не по месту, выбранное ведёт полоса снизу.
     column: f32,
     project: Option<PathBuf>,
+    /// Досками, а не таблицей.
+    boards: bool,
+    /// Колонка, по которой ходят.
+    at: String,
+    /// Узкие колонки, что раскрыли щелчком.
+    unfolded: HashSet<String>,
+    lists: HashMap<String, Scroll>,
+    across: ScrollHandle,
+    /// Где колонки в последнем кадре: по ним находят, куда отпустили карточку.
+    edges: Edges,
+    memory: Memory,
+    drag: Option<Drag>,
+    /// Откуда и какую задачу тащат.
+    carried: (String, String),
+    /// Щелчок после перетаскивания — не выбор карточки.
+    dragged: bool,
+    /// Открыта строка «+ Задача» на досках.
+    writing: bool,
+    /// Нажали `Enter`: меню открывают в ближайшем кадре, там есть окно.
+    menu_asked: bool,
+    fixing: Fixing,
+    fixes_scroll: Scroll,
 }
 
 impl Tasks {
@@ -93,11 +130,33 @@ impl Tasks {
             drawn: Vec::new(),
             column: 0.,
             project: None,
+            boards: false,
+            at: String::new(),
+            unfolded: HashSet::new(),
+            lists: HashMap::new(),
+            across: ScrollHandle::new(),
+            edges: Rc::default(),
+            memory: Memory::default(),
+            drag: None,
+            carried: Default::default(),
+            dragged: false,
+            writing: false,
+            menu_asked: false,
+            fixing: Fixing::default(),
+            fixes_scroll: Scroll::default(),
         }
     }
 
     pub fn fit(&mut self, column: f32) {
         self.column = column;
+    }
+
+    /// Раскладывает таблицей или досками.
+    pub fn lay(&mut self, boards: bool, cx: &mut Context<Self>) {
+        self.boards = boards;
+        self.drag = None;
+        (self.trouble, self.writing) = (None, false);
+        cx.notify();
     }
 
     /// Выбирает задачи, как на образце макета.
@@ -134,6 +193,9 @@ impl Tasks {
     /// Задачи, что сейчас в таблице, сверху вниз.
     fn ids(&self, cx: &gpui::App) -> Vec<String> {
         let Some(view) = self.shared.state.read(cx).view() else { return Vec::new() };
+        if self.boards {
+            return self.board_ids(view, cx);
+        }
         let id = |line| match line {
             Line::Row(row) => Some(row.id.clone()),
             Line::Head { .. } => None,
@@ -156,10 +218,13 @@ impl Tasks {
             (self.picked, self.folded) = (Picked::default(), arrange::folded());
             (self.busy, self.trouble, self.unwritten, self.naming) = (None, None, None, false);
             self.scroll = Scroll::default();
+            (self.unfolded, self.lists, self.drag, self.writing) = Default::default();
+            self.fixing.anew();
         } else if let Some(view) = state.view().filter(|v| !v.reading) {
             let all = || view.sections.iter().flat_map(|s| &s.rows).chain(&view.done);
             self.picked.keep(|id| all().any(|r| r.id == id));
         }
+        self.check(cx);
         cx.notify();
     }
 
@@ -220,52 +285,5 @@ impl Tasks {
             window.focus(&back, cx);
         }
         cx.notify();
-    }
-}
-
-impl Part for Tasks {
-    fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
-        let mods = key.modifiers;
-        match key.key.as_str() {
-            "up" if !mods.alt => self.walk(-1, mods.shift, cx),
-            "down" if !mods.alt => self.walk(1, mods.shift, cx),
-            "a" if mods.secondary(cx) => {
-                let ids = self.ids(cx);
-                self.picked.all(&ids);
-                self.picked_anew(cx);
-            }
-            "f" if mods.secondary(cx) => self.search(cx),
-            "escape" => {
-                self.find.update(cx, |find, cx| find.set_text("", cx));
-                self.picked.collapse();
-                self.picked_anew(cx);
-            }
-            _ => {}
-        }
-    }
-}
-
-impl Render for Tasks {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(field) = self.grab.take() {
-            self.back = window.focused(cx).filter(|f| *f != field).or(self.back.take());
-            window.focus(&field, cx);
-        }
-        let c = self.shared.theme(window);
-        let many = self.picked.chosen.len() > 1;
-        let column = (many && self.column > 0.).then(|| self.column_panel(c, cx));
-        let bar = (many && self.column == 0.).then(|| self.bar(c, cx));
-        let main = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(self.header(c, cx))
-            .child(self.names(c, window))
-            .child(self.write_row(c, cx))
-            .child(self.table(c, window, cx))
-            .children(bar);
-        div().size_full().flex().child(main).children(column.map(|column| column.w(px(self.column))))
     }
 }

@@ -21,9 +21,6 @@ use crate::theme::size;
 use crate::timeline::Timeline;
 use crate::top::Top;
 
-/// Колонка инспектора шире его самого на зазор до края окна (замер по `Main`).
-const GUTTER: f32 = 6.;
-
 pub struct Root {
     shared: Shared,
     side: Entity<Side>,
@@ -68,13 +65,15 @@ impl Root {
         let shared = Shared::new(State::new(wake, place, options.clock), options.dark, cx);
         cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
         let part = shared.clone();
-        let side = cx.new(|cx| Side::new(part.clone(), options.memory, cx));
+        let side = cx.new(|cx| Side::new(part.clone(), options.memory.clone(), cx));
         cx.subscribe(&side, |_, _, _: &Resized, cx| cx.notify()).detach();
         let list = cx.new(|cx| List::new(part.clone(), cx));
         cx.subscribe(&list, |root: &mut Self, _, _: &NewTask, cx| {
             root.side.update(cx, |side, cx| side.write(cx));
         })
         .detach();
+        let inspector = cx.new(|cx| Inspector::new(part.clone(), options.memory, cx));
+        cx.subscribe(&inspector, |_, _, _: &inspector::Resized, cx| cx.notify()).detach();
         Self {
             side,
             top: cx.new(|cx| Top::new(part.clone(), cx)),
@@ -82,7 +81,7 @@ impl Root {
             kanban: cx.new(|cx| Kanban::new(part.clone(), cx)),
             list,
             timeline: cx.new(|cx| Timeline::new(part.clone(), cx)),
-            inspector: cx.new(|cx| Inspector::new(part, cx)),
+            inspector,
             shared,
             focus: cx.focus_handle(),
             copies: options.copies,
@@ -139,8 +138,14 @@ impl Root {
         });
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
+        // ⌥⌘I прячет и показывает инспектор, где бы ни был фокус.
+        let mods = event.keystroke.modifiers;
+        if event.keystroke.key == "i" && mods.alt && (mods.platform || mods.control) {
+            self.inspector.update(cx, |part, cx| part.toggle(cx));
+            return;
+        }
         // Клавиши поля ввода и панели — не клавиши окна.
         if !self.focus.is_focused(window) {
             return;
@@ -168,7 +173,10 @@ impl Root {
         give(&self.side, key, cx);
         give(&self.top, key, cx);
         give(&self.timeline, key, cx);
-        give(&self.inspector, key, cx);
+        // Спрятанный инспектор цифр не берёт: ответ агенту ушёл бы вслепую.
+        if self.inspector.read(cx).room(f32::from(window.viewport_size().width)) > 0. {
+            give(&self.inspector, key, cx);
+        }
         match self.shared.state.read(cx).pane() {
             Pane::Scheme => give(&self.scheme, key, cx),
             Pane::Kanban => give(&self.kanban, key, cx),
@@ -200,19 +208,17 @@ impl Render for Root {
         let wide = f32::from(window.viewport_size().width);
         let tall = f32::from(window.viewport_size().height);
         let fixed = |width: f32| StyleRefinement::default().flex_none().w(px(width)).h_full();
-        let hidden = self.shared.state.read(cx).inspector_hidden();
         let middle = match self.shared.state.read(cx).pane() {
             Pane::Scheme => AnyView::from(self.scheme.clone()),
             Pane::Kanban => AnyView::from(self.kanban.clone()),
             Pane::List => AnyView::from(self.list.clone()),
         };
         let side = self.panel(wide, cx);
-        let shows = wide >= 760. && !hidden;
-        let right = if shows { inspector::WIDTH + GUTTER } else { 0. };
+        let room = self.inspector.read(cx).room(wide);
         // У середины по 14 точек полей с каждой стороны.
-        let room = wide - side - right - 28.;
-        self.top.update(cx, |top, _| top.fit(room));
-        self.list.update(cx, |list, _| list.fit(room));
+        let free = wide - side - room - 28.;
+        self.top.update(cx, |top, _| top.fit(free));
+        self.list.update(cx, |list, _| list.fit(free));
         let line = div()
             .flex_none()
             .h(px(self.timeline.read(cx).height()))
@@ -248,7 +254,7 @@ impl Render for Root {
                     .child(div().flex_1().min_h_0().mx(px(14.)).child(middle))
                     .when(tall >= 560., |d| d.child(line)),
             )
-            .when(shows, |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(inspector::WIDTH + GUTTER))))
+            .when(room > 0., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(room))))
             .child(self.shared.popups.clone())
             .child(self.shared.tip.clone())
     }

@@ -2,7 +2,7 @@
 
 pub mod app;
 pub use bdvr_desk::feed;
-mod inspector;
+pub mod inspector;
 mod kanban;
 pub mod list;
 pub mod parts;

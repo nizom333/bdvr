@@ -44,6 +44,7 @@ pub struct Input {
     scroll: Point<Pixels>,
     /// Курсор двигали: поле прокручивается за ним.
     follow: bool,
+    popped: bool,
 }
 
 impl EventEmitter<Typed> for Input {}
@@ -73,7 +74,14 @@ impl Input {
             laid: None,
             scroll: Point::default(),
             follow: true,
+            popped: false,
         }
+    }
+
+    /// Поле на цветной карточке: фон белый, а не цвета плитки.
+    pub fn popped(mut self) -> Self {
+        self.popped = true;
+        self
     }
 
     pub fn placeholder(mut self, words: impl Into<SharedString>) -> Self {
@@ -179,6 +187,7 @@ impl Render for Input {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
         let focused = self.focus.is_focused(window);
+        let back = if self.popped { c.pop } else { c.tile };
         div()
             .id(("input", cx.entity_id()))
             .aria_label(self.name.clone())
@@ -189,8 +198,8 @@ impl Render for Input {
             .py(px(5.))
             .rounded(px(radius::CARD))
             .border_1()
-            .border_color(if focused { c.blue } else { c.tile })
-            .bg(c.tile)
+            .border_color(if focused { c.blue } else { back })
+            .bg(back)
             .text_color(c.ink)
             .text_size(px(size::FONT))
             .line_height(px(size::LINE))

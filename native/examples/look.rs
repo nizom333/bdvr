@@ -103,7 +103,20 @@ fn main() -> Result<()> {
         };
         let own = theirs.dimensions();
         let extent = (args.width.unwrap_or(own.0), args.height.unwrap_or(own.1));
-        let ours = Desk::open(screen, args.dark, extent)?.picture()?;
+        // На образце выбрана задача, чью карточку принёс экран.
+        let picked = screen.cards.keys().next().cloned();
+        let mut desk = Desk::open(screen, args.dark, extent)?;
+        if let Some(id) = picked {
+            let state = desk.shared()?.state;
+            desk.update(|cx| {
+                state.update(cx, |state, cx| {
+                    state.pick(id);
+                    cx.notify();
+                })
+            });
+            desk.settle()?;
+        }
+        let ours = desk.picture()?;
         // Образец снят в одном виде: с другой темой или размером сравнивать нечего.
         if args.dark || extent != own {
             let file =

@@ -15,6 +15,8 @@ pub struct Button {
     words: SharedString,
     name: Option<SharedString>,
     glyph: Option<Icon>,
+    trail: Option<Icon>,
+    tight: bool,
     primary: bool,
     quiet: bool,
     /// Строка во всю ширину с пояснением справа.
@@ -33,6 +35,8 @@ impl Button {
             words: words.into(),
             name: None,
             glyph: None,
+            trail: None,
+            tight: false,
             primary: false,
             quiet: false,
             row: None,
@@ -45,6 +49,18 @@ impl Button {
 
     pub fn icon(mut self, glyph: Icon) -> Self {
         self.glyph = Some(glyph);
+        self
+    }
+
+    /// Значок после слов: так отмечена кнопка со списком.
+    pub fn trail(mut self, glyph: Icon) -> Self {
+        self.trail = Some(glyph);
+        self
+    }
+
+    /// Поля и буквы поменьше: две такие кнопки встают в ряд на узкой панели.
+    pub fn tight(mut self) -> Self {
+        self.tight = true;
         self
     }
 
@@ -115,6 +131,8 @@ impl RenderOnce for Button {
             h if h > size::BUTTON => (radius::GROUP, 15., size::FONT),
             _ => (radius::BUTTON, 12., size::FONT),
         };
+        let (side, text) = if self.tight { (8., 12.) } else { (side, text) };
+        let trail = self.trail.map(|g| div().relative().child(icon(g, 11., ink)));
         let alone = self.words.is_empty();
         let glyph = if self.busy { Some(Icon::Update) } else { self.glyph }.map(|g| {
             let mark = icon(g, if self.row.is_some() { 16. } else { 14. }, ink);
@@ -166,6 +184,7 @@ impl RenderOnce for Button {
                     div().relative().when(self.row.is_some(), |d| d.flex_1().min_w_0().truncate()).child(self.words),
                 )
             })
+            .children(trail)
             .when_some(self.row, |d, hint| {
                 let hint_box =
                     div().relative().text_size(px(size::SMALL)).font_weight(FontWeight::NORMAL).opacity(0.72);

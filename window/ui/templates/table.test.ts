@@ -37,6 +37,7 @@ const core: Core = {
   },
   copy: async () => {},
   start: () => Promise.reject(),
+  say: async () => {},
   popout: async () => {},
   popin: async () => {},
   returned: async () => {},
@@ -145,7 +146,7 @@ test('щелчок открывает инспектор: у неначатой 
     id: 'shop-52', number: '52', title: 'Картинки', mark: 'waits', program: false, complexity: 'medium', risky: false,
     criteria: ['Страница легче 1 МБ'], after: ['41'], before: ['53'], words: 'после задачи 41', step: null, time_here: null, ask: null,
     sent: false, session: null, model: null, planned: { model: null, effort: null }, started: false, stop: false, tokens: null,
-    report: null, changes: null, time: null, events: [],
+    report: null, changes: null, time: null, events: [], doing: [],
   }
   page.unmount()
   page = mount(templates.default, { props: { core: { ...core, watch: async (_, on) => on({ ...view, card }) }, words: ru } })

@@ -52,6 +52,7 @@ function program(shown: View = view) {
     copy: async (_, session) => void copied.push(session),
     terminal: async () => ({ input: async () => {}, close: async () => {} }),
     start: () => Promise.reject(),
+    say: async () => {},
     popout: async () => {},
     popin: async () => {},
     returned: async () => {},

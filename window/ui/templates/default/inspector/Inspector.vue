@@ -14,6 +14,7 @@ import Mode from './Mode.vue'
 import Question from './Question.vue'
 import Session from './Session.vue'
 import Steps from './Steps.vue'
+import { useRoad } from './road'
 import { useTell } from './tell'
 
 /** `arrive` — инспектора на экране не было: тогда он въезжает. */
@@ -29,7 +30,7 @@ const props = defineProps<{
   copy: (session: string | null) => Promise<void>
 }>()
 const width = defineModel<number>('width', { required: true })
-const emit = defineEmits<{ hide: []; changes: [from: DOMRect, file?: string] }>()
+const emit = defineEmits<{ hide: []; changes: [from: DOMRect, file?: string]; popout: [from: Element] }>()
 
 const root = useTemplateRef('root')
 const opened = ref(false)
@@ -45,12 +46,7 @@ watch(question, (now) => {
   if (now && now !== answered.value) answered.value = undefined
 })
 
-const row = computed(() => props.view.queue.find((r) => r.id === props.card.id))
-const steps = computed(() => row.value?.steps ?? [])
-/** Где задача и эпик после неё встанут: у каждого такого шага свой знак. */
-const stops = computed(() => [...(row.value?.stops ?? []), ...props.view.road.stops])
-const rule = computed(() => (props.card.stop ? 'chosen' : props.card.risky && props.view.road.stops.includes('base') ? 'risky' : 'auto'))
-const at = computed(() => steps.value.findIndex((s) => s.state === 'now' || s.state === 'you'))
+const { steps, stops, rule, at } = useRoad(() => props.card, () => props.view)
 // Очередь есть, а вести её некому: карточка задачи из этой очереди говорит, чем продолжить.
 // С вопросом наверху остальное сжимается: ответ и лента должны быть на виду.
 const asking = computed(() => !!props.card.ask && !sent.value)
@@ -72,6 +68,7 @@ onMounted(() => {
         {{ words.cardTask(card.number) }}<template v-if="card.complexity">, {{ words.levels[card.complexity] }}</template>
       </p>
       <span class="signs">
+        <button type="button" class="popout" :aria-label="words.session.popout" @click="emit('popout', $event.currentTarget as Element)"><Icon name="window" /></button>
         <span v-if="card.risky" role="img" :aria-label="words.risk"><Icon name="money" /></span>
         <span v-if="card.complexity" role="img" :aria-label="words.levels[card.complexity]"><Icon :name="card.complexity" /></span>
       </span>
@@ -111,6 +108,19 @@ onMounted(() => {
   display: flex;
   gap: 5px;
   color: var(--text-dim);
+}
+
+.popout {
+  display: grid;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+}
+
+.popout:focus-visible {
+  outline: 2px solid var(--text-dim);
 }
 
 .signs svg {

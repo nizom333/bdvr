@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import type { Row } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
+import { OpenTask } from '../session/inject'
 import { sign } from '../sign'
 import Path from './Path.vue'
 
 const { row, words, selected } = defineProps<{ row: Row; words: Words; selected: boolean }>()
 
+const windowed = inject(OpenTask, () => {}, true)
 const look = computed(() => sign(row))
 const mode = computed(() => (row.stop ? 'stop' : 'auto'))
 const signs = computed(() => [
@@ -18,7 +20,7 @@ const signs = computed(() => [
 </script>
 
 <template>
-  <li role="option" :aria-selected="selected" class="cells" :class="look.tone">
+  <li role="option" :aria-selected="selected" class="cells" :class="look.tone" @dblclick="windowed(row.id, $event.currentTarget as Element)">
     <Icon class="sign" :name="look.icon" />
     <span class="one number">{{ row.number }}</span>
     <span class="one title">{{ row.title }}</span>

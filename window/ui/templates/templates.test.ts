@@ -44,6 +44,7 @@ const core: Core = {
   copy: async () => {},
   terminal: async () => ({ input: async () => {}, close: async () => {} }),
   start: () => Promise.reject(),
+  say: async () => {},
   popout: async () => {},
   popin: async () => {},
   returned: async () => {},
@@ -189,6 +190,7 @@ const card: Card = {
   time: { secs: 1200, since: null },
   criteria: [],
   events: [{ at: '2026-12-25T11:07:00Z', text: 'спрашивает', by: 'you' }],
+  doing: [],
 }
 
 /** Окно с карточкой ждущей задачи и тем, что оно попросило у программы. */
@@ -418,7 +420,7 @@ test('«Звать меня» уходит поручением, а отказ �
 
 test('назад и вперёд возвращают раздел, а инспектор убирается кнопкой', async () => {
   const shot = stepping(['code', 'merge'], view.road)
-  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, risky: false, criteria: [], after: [], before: [], words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [] }
+  const card: View['card'] = { id: 'a', number: '3', title: 'x', mark: 'yours', program: false, complexity: null, risky: false, criteria: [], after: [], before: [], words: 'нужен ответ', step: 0, time_here: null, ask: null, sent: false, session: null, model: null, planned: { model: null, effort: null }, started: true, stop: false, tokens: null, report: null, changes: null, time: null, events: [], doing: [] }
   const { page, press } = await driven({ ...shot, card })
   const title = () => page.find('h1').text()
   const nav = (label: string) => `button[aria-label="${label}"]`

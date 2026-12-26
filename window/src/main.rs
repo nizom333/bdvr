@@ -263,6 +263,12 @@ impl Write for NoTerminal {
     }
 }
 
+/// «Написать агенту»: строка работающей сессии. Не в главном потоке: подключение длится секунды.
+#[tauri::command(async)]
+fn say(path: PathBuf, session: String, text: String) -> Result<(), Refusal> {
+    session::say(&session::command(&home()?, &path, &session)?, &text)
+}
+
 #[tauri::command]
 fn copy(path: PathBuf, session: Option<String>) -> Result<(), Refusal> {
     let line = act::command(&home()?, &path, session.as_deref())?;
@@ -317,6 +323,7 @@ fn main() {
             act,
             start,
             copy,
+            say,
             fixes,
             fixes_propose,
             new_form,

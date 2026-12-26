@@ -32,6 +32,8 @@ export interface Screen {
   bare?: boolean
   /** Сессия этой задачи отдельным окном поверх образца. */
   popped?: string
+  /** То окно — самой задачи, а не сессии. */
+  task?: boolean
   /** Образец снят на форме новой задачи: что в ней набрано и что ответила программа. */
   create?: { kind: 'task' | 'bug'; title: string; details?: string; urgent?: boolean; form: NewForm; soon: [Moment, Moment] }
 }
@@ -105,6 +107,7 @@ const card: Card = {
   changes: { branch: 'shop-pay.3', files: [{ path: 'app/Services/Refund.php', added: 46, removed: 2 }] },
   time: null,
   criteria: ['Возврат из карточки заказа, полный и частичный', 'Больше оплаченного вернуть нельзя', 'Повторное нажатие не отдаёт деньги второй раз'],
+  doing: [],
   events: [
     { at: '2026-12-24T14:18:00+05:00', text: 'Задача 5 сдана, идёт проверка', by: 'program' },
     { at: '2026-12-24T14:09:00+05:00', text: 'Задача 4 началась: sonnet', by: 'agent' },
@@ -430,6 +433,28 @@ function writes(): Screen {
   return { view: list, cards: { [shown.id]: shown }, start: 'list', first: shown.id }
 }
 
+// Окно задачи поверх списка: те же данные, что в очереди с идущей задачей.
+function task(): Screen {
+  const base = writes()
+  const own = base.cards[receipt.id]!
+  const did = (time: string, text: string) => ({ at: `2026-12-24T${time}:00+05:00`, text })
+  const shown: Card = {
+    ...own,
+    criteria: ['Письмо уходит, когда платёж записан', 'В письме номер, сумма и ссылка на заказ', 'Почта недоступна: повтор через 5 минут'],
+    doing: [
+      did('14:20', 'Пишет тест: почта недоступна'),
+      did('14:17', 'Записал Receipt.php, 15 строк'),
+      did('14:14', 'Поставил письмо в очередь после записи платежа'),
+      did('14:11', 'Прочитал 6 файлов: Order, Payment, шаблоны писем'),
+    ],
+    planned: { model: 'sonnet', effort: 'medium' },
+    changes: { branch: 'shop-pay.4', files: [{ path: 'app/Mail/Receipt.php', added: 82, removed: 0 }] },
+    events: [{ at: '2026-12-24T14:09:00+05:00', text: 'Началась: sonnet', by: 'agent' }],
+  }
+  const cards = { [card.id]: card, [shown.id]: shown }
+  return { ...base, first: card.id, cards, popped: receipt.id, task: true }
+}
+
 // Остановка перед слиянием: разница задачи 6 и эпика целиком.
 const file = (path: string, added: number, removed: number, more: Partial<ReviewFile> = {}): ReviewFile => ({ path, kind: 'changed', added, removed, place: null, read: false, key: path, ...more })
 const place = (why: string, lines: string): ReviewFile['place'] => ({ rule: 'advised', why, lines })
@@ -526,6 +551,7 @@ export const screens: Record<string, Screen> = {
   SessionAsk: asks(),
   SessionFull: { ...writes(), session: 'full', bare: true },
   SessionWin: { ...writes(), popped: receipt.id },
+  Task: task(),
   NewTask: {
     ...timed(screen(track('you'), {}), busy),
     create: {

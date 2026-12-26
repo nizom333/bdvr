@@ -266,6 +266,8 @@ export interface Card {
   events: { at: string; text: string; by: 'agent' | 'program' | 'you' }[]
   /** Когда задача готова: по пункту. */
   criteria: string[]
+  /** Последние действия агента из журнала сессии, новые сверху. */
+  doing: { at: string; text: string }[]
 }
 
 export interface Changes {
@@ -411,10 +413,14 @@ export interface Terminal {
   close(): Promise<void>
 }
 
-/** Чью сессию показывает отдельное окно — `Popped` в `src/popout.rs`. */
+/** Что показывает отдельное окно — `Popped` в `src/popout.rs`. */
 export interface Popped {
   path: string
   issue: string
+  /** Окно самой задачи, а не её сессии. */
+  task?: boolean
+  /** Откуда на экране окно задачи растёт: левый верхний угол и размеры. */
+  from?: [number, number, number, number]
 }
 
 export type Level = 'simple' | 'medium' | 'hard'
@@ -511,7 +517,9 @@ export interface Core {
   copy(path: string, session: string | null): Promise<void>
   /** Кадры идут, пока окно видно и страница успевает их рисовать. */
   terminal(path: string, session: string, size: { rows: number; cols: number }, on: (frame: Frame) => void): Promise<Terminal>
-  /** Сессия отдельным окном с этим названием; открытое выходит вперёд. */
+  /** Строка работающей сессии задачи: вставить и нажать Enter. */
+  say(path: string, session: string, text: string): Promise<void>
+  /** Задача или её сессия отдельным окном с этим названием; открытое выходит вперёд. */
   popout(what: Popped, title: string): Promise<void>
   /** Из отдельного окна: вернуть сессию в главное и закрыть это. */
   popin(what: Popped): Promise<void>
@@ -543,6 +551,7 @@ export const core: Core = {
   openFile: (path, issue, file, line) => invoke('open_file', { project: path, issue, path: file, line }),
   neverHere: (path, issue) => invoke('drop_stop', { project: path, issue }),
   copy: (path, session) => invoke('copy', { path, session }),
+  say: (path, session, text) => invoke('say', { path, session, text }),
   popout: (what, title) => invoke('popout', { what, title }),
   popin: (what) => invoke('popin', { what }),
   returned: async (on) => void (await listen<Popped>('session-return', (e) => on(e.payload))),

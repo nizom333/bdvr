@@ -43,6 +43,7 @@ export function demo(name: string): Core {
       on({ rows: said.length, cols: size.cols, lines: said.map((runs, row) => [row, runs]), cursor: null, ended: null })
       return { input: async () => {}, close: async () => {} }
     },
+    say: async () => {},
     popout: async () => {},
     popin: async () => {},
     returned: async () => {},

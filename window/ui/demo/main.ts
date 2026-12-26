@@ -9,7 +9,7 @@ import { screens } from './shop'
 const screen = new URLSearchParams(location.search).get('screen') ?? 'Kanban'
 const core = demo(screen)
 document.documentElement.lang = ru.locale
-const { start = 'scheme', first, hidden, session, popped, create, tasks, kanban, starts, reading } = screens[screen] ?? {}
+const { start = 'scheme', first, hidden, session, popped, task, create, tasks, kanban, starts, reading } = screens[screen] ?? {}
 localStorage.setItem('inspector', JSON.stringify({ hidden }))
 createApp(templates.default, { core, words: ru, start, first, session, kind: create?.kind, chosen: tasks, cards: kanban, starts }).mount('#app')
 
@@ -17,8 +17,9 @@ createApp(templates.default, { core, words: ru, start, first, session, kind: cre
 if (popped) {
   const frame = document.body.appendChild(document.createElement('div'))
   frame.id = 'popped'
+  if (task) frame.className = 'task'
   const path = `/work/${screens[screen]!.view.project}`
-  createApp(templates.default, { core: demo(screen), words: ru, popped: { path, issue: popped } }).mount(frame.appendChild(document.createElement('div')))
+  createApp(templates.default, { core: demo(screen), words: ru, popped: { path, issue: popped, task } }).mount(frame.appendChild(document.createElement('div')))
   for (let i = 0; i < 3; i++) frame.appendChild(document.createElement('i'))
 }
 

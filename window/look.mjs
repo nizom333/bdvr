@@ -120,7 +120,7 @@ async function shoot(browser, url, { width, height, dark }) {
   await page.ask('Page.navigate', { url })
   // Готово, когда нарисована карточка выбранной задачи и шрифты на месте; где инспектор спрятан образцом — без неё.
   // Экран с сессией готов, когда терминал нарисовал строки.
-  const ready = `new URLSearchParams(location.search).get('screen')?.startsWith('Session') ? !!document.querySelector('section.agent [data-row]') : new URLSearchParams(location.search).get('screen') === 'Read' ? !!document.querySelector('#app dialog [data-code]') : (!!document.querySelector('#app aside.card section') || (!!document.querySelector('#app main h1') && !!JSON.parse(localStorage.getItem('inspector') ?? '{}').hidden) || !!document.querySelector('#app .create .facts b') || !!document.querySelector('#app aside.fixes li'))`
+  const ready = `new URLSearchParams(location.search).get('screen')?.startsWith('Session') ? !!document.querySelector('section.agent [data-row]') : new URLSearchParams(location.search).get('screen') === 'Read' ? !!document.querySelector('#app dialog [data-code]') : new URLSearchParams(location.search).get('screen') === 'Task' ? !!document.querySelector('#popped .task aside section') && !!document.querySelector('#app aside.card section') : (!!document.querySelector('#app aside.card section') || (!!document.querySelector('#app main h1') && !!JSON.parse(localStorage.getItem('inspector') ?? '{}').hidden) || !!document.querySelector('#app .create .facts b') || !!document.querySelector('#app aside.fixes li'))`
   while (!(await page.run(ready).catch(() => false))) {
     if (browser.errors.length) throw new Error(`страница упала: ${browser.errors[0]}`)
     await sleep(50)

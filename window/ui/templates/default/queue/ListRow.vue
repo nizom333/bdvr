@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import { minutes, type Row, type View } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
 import { useNow } from '../now'
+import { OpenTask } from '../session/inject'
 import { clock } from './clock'
 import ModeCell from './ModeCell.vue'
 import StepCells from './StepCells.vue'
@@ -12,6 +13,7 @@ import StepCells from './StepCells.vue'
 const { row, words } = defineProps<{ row: Row; view: View; words: Words; selected: boolean; first: boolean; last: boolean; spine: number }>()
 const now = useNow()
 defineEmits<{ session: [] }>()
+const windowed = inject(OpenTask, () => {}, true)
 
 const merged = computed(() => {
   const at = row.step === 4 ? row.steps[3]?.to : null
@@ -22,14 +24,14 @@ const merged = computed(() => {
 </script>
 
 <template>
-  <div :id="row.id" role="option" class="row columns" :aria-selected="selected" :class="{ first }">
+  <div :id="row.id" role="option" class="row columns" :aria-selected="selected" :class="{ first }" @dblclick="windowed(row.id, $event.currentTarget as Element)">
     <div class="name">
       <span class="number">{{ row.number }}</span>
       <span class="text">
         <span class="title">{{ row.title }}</span>
         <span class="said" :class="{ you: row.mark === 'yours' || row.warn }">{{ merged || row.words }}</span>
       </span>
-      <button v-if="row.session" type="button" :aria-label="`${words.list.open}: ${row.title}`" @click.stop="$emit('session')">
+      <button v-if="row.session" type="button" :aria-label="`${words.list.open}: ${row.title}`" @click.stop="$emit('session')" @dblclick.stop>
         <Icon name="session" />
       </button>
     </div>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import Access from './Access.vue'
 import type { Core, Demand, Popped, Project, Target, View } from '../../core'
 import type { Words } from '../../words'
@@ -27,6 +27,8 @@ import Start from './start/Start.vue'
 import StatusLine from './StatusLine.vue'
 import Criteria from './session/Criteria.vue'
 import Session from './session/Session.vue'
+import { OpenTask } from './session/inject'
+import Task from './task/Task.vue'
 import Changes from './read/Changes.vue'
 import LandPanel from './read/LandPanel.vue'
 import { useReview } from './read/review'
@@ -44,7 +46,7 @@ import './base.css'
 
 /** Разделы в том порядке, в каком стоят слева. */
 const TABS: Tab[] = ['queue', 'tasks']
-/** `start`, `first`, `session`, `kind`, `chosen` и `cards` (задачи досками) — с чего открыть: так снимают образцы. `popped` — это отдельное окно сессии. */
+/** `start`, `first`, `session`, `kind`, `chosen` и `cards` (задачи досками) — с чего открыть: так снимают образцы. `popped` — это отдельное окно задачи или её сессии. */
 const { core, words, start, first: opens, session, popped, kind, chosen: preset, cards: asBoard, starts } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; session?: Mode; popped?: Popped; kind?: Kind; chosen?: string[]; cards?: boolean; starts?: Target }>()
 const projects = shallowRef<Project[]>()
 const path = ref('')
@@ -117,6 +119,15 @@ const reveal = (id: string) => ((opened.value = true), select(id), hidden.value 
 const creating = shallowRef<DOMRect>()
 const openTask = (id: string) => ((creating.value = undefined), history.visit(() => (chosen.value = 'tasks')), reveal(id))
 
+async function windowed(issue: string, from?: Element) {
+  const row = view.value?.queue.find((r) => r.id === issue) ?? rows.value.get(issue)
+  if (!row) return
+  const box = from?.getBoundingClientRect()
+  const at = box && ([window.screenX + box.x, window.screenY + box.y, box.width, box.height] as [number, number, number, number])
+  await attempt(() => core.popout({ path: path.value, issue, task: true, from: at }, words.taskWindow.title(row.number, row.title)))
+}
+provide(OpenTask, windowed)
+
 const popout = () =>
   attempt(async () => {
     const at = card.value
@@ -170,9 +181,10 @@ onMounted(() =>
 
 <template>
   <div v-if="popped" class="frame popped">
-    <p v-if="core.system === 'mac'" class="titlebar" data-tauri-drag-region>{{ card ? words.session.title(card.number, card.title) : '' }}</p>
+    <p v-if="core.system === 'mac'" class="titlebar" data-tauri-drag-region>{{ card ? (popped.task ? words.taskWindow : words.session).title(card.number, card.title) : '' }}</p>
     <p v-if="trouble" class="trouble">{{ trouble }}</p>
-    <Session v-if="view" v-bind="{ card, view, words, core, path }" mode="window" @popin="attempt(() => core.popin({ path, issue: popped!.issue }))" />
+    <Task v-if="popped.task && view && card" v-bind="{ card, view, words, core, popped }" />
+    <Session v-else-if="!popped.task && view" v-bind="{ card, view, words, core, path }" mode="window" @popin="attempt(() => core.popin({ path, issue: popped!.issue }))" />
   </div>
   <div v-else class="frame">
     <Caption v-if="core.system === 'windows'" :words="words" :act="core.window" />
@@ -249,6 +261,7 @@ onMounted(() =>
         v-bind="{ card, view, words, arrive, tell, copy, core, path }"
         :shown="changed"
         @changes="openSheet"
+        @popout="(from) => windowed(card!.id, from)"
         :system="core.system"
         @hide="boarded ? (opened = false) : toggle()"
       />

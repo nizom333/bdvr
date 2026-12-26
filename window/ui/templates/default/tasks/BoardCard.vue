@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import type { Row } from '../../../core'
 import type { Words } from '../../../words'
 import CardHead from '../queue/CardHead.vue'
+import { OpenTask } from '../session/inject'
 
 const { row, words } = defineProps<{ row: Row; words: Words; marked: boolean }>()
 defineEmits<{ click: [event: MouseEvent]; open: [] }>()
@@ -10,11 +11,12 @@ defineEmits<{ click: [event: MouseEvent]; open: [] }>()
 const spoken = computed(() =>
   [words.cardTask(row.number), row.title, row.words, row.complexity && words.levels[row.complexity], row.risky && words.risky, words.modes[row.stops.length ? 'stop' : 'auto']].filter(Boolean).join(', '),
 )
+const windowed = inject(OpenTask, () => {}, true)
 </script>
 
 <template>
   <li :data-id="row.id" :class="[row.mark, { marked }]">
-    <button type="button" :aria-label="spoken" :aria-pressed="marked" @click="$emit('click', $event)" @dblclick="$emit('open')" @keydown.enter.prevent="$emit('open')">
+    <button type="button" :aria-label="spoken" :aria-pressed="marked" @click="$emit('click', $event)" @dblclick="windowed(row.id, $event.currentTarget as Element)" @keydown.enter.prevent="$emit('open')">
       <CardHead :row="row" />
       <span class="title">{{ row.title }}</span>
       <span v-if="row.words" class="said">{{ row.words }}</span>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import type { Row, View } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
@@ -7,9 +7,11 @@ import Bar from '../parts/Bar.vue'
 import { sign } from '../sign'
 import CardHead from './CardHead.vue'
 import { useCard } from './card'
+import { OpenTask } from '../session/inject'
 
 const { row, view, words } = defineProps<{ row: Row; view: View; words: Words; selected: boolean }>()
 defineEmits<{ select: []; session: [] }>()
+const windowed = inject(OpenTask, () => {}, true)
 
 const look = computed(() => sign(row))
 /** Ждущая запуска: только номер и название, и её можно перетащить. */
@@ -20,7 +22,7 @@ const { time, parts, spoken } = useCard(() => row, () => view, words)
 
 <template>
   <li :data-id="row.id" :class="[look.tone, { selected, waiting, session: row.session }]">
-    <button type="button" class="open" :aria-label="spoken" :aria-current="selected || undefined" @click="$emit('select')">
+    <button type="button" class="open" :aria-label="spoken" :aria-current="selected || undefined" @click="$emit('select')" @dblclick="windowed(row.id, $event.currentTarget as Element)">
       <CardHead :row="row" />
       <span class="title">{{ row.title }}</span>
       <template v-if="!waiting">

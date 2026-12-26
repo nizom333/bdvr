@@ -54,7 +54,7 @@ const card: Card = {
   id: rows[3]!.id, number: '4', title: rows[3]!.title, mark: 'ready', program: false, complexity: 'medium', risky: false,
   after: [], before: [], words: 'нет критериев, пропустит', step: null, time_here: null, ask: null, sent: false, session: null,
   model: null, planned: { model: 'sonnet', effort: 'medium' }, started: false, stop: false, tokens: null, report: null, changes: null,
-  time: null, criteria: [], events: [],
+  time: null, criteria: [], events: [], doing: [],
 }
 
 export function starting(base: Screen): Screen {

@@ -1,4 +1,4 @@
-//! Сессия отдельным окном: та же страница, но при запуске ей сказано, чью сессию показать.
+//! Задача и её сессия отдельными окнами: та же страница, но при запуске ей сказано, что показать.
 
 use std::path::PathBuf;
 
@@ -12,6 +12,12 @@ use crate::act::{Refusal, Result};
 pub struct Popped {
     path: PathBuf,
     issue: String,
+    /// Окно самой задачи, а не её сессии.
+    #[serde(default)]
+    task: bool,
+    /// Откуда на экране окно задачи растёт: левый верхний угол и размеры. `None` — открыли не мышью.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<[f64; 4]>,
 }
 
 /// Скрипт до кода страницы: CSP на него не действует, а строка JSON — готовое значение JavaScript.
@@ -19,13 +25,17 @@ fn told(what: &Popped) -> serde_json::Result<String> {
     Ok(format!("window.__BDVR_SESSION__ = {}", serde_json::to_string(what)?))
 }
 
-/// Имя окна: у каждой задачи каждого проекта своё. В имени окна годятся не все знаки, а замена их одним склеила бы `a.1` и `a-1`.
+/// Имя окна: у задачи и у сессии каждой задачи каждого проекта своё. В имени окна годятся не все знаки, а замена их одним склеила бы `a.1` и `a-1`.
 fn label(what: &Popped) -> String {
     let whole = [what.path.as_os_str().as_encoded_bytes(), b"\0", what.issue.as_bytes()].concat();
-    format!("session-{}", whole.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!(
+        "{}-{}",
+        if what.task { "task" } else { "session" },
+        whole.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    )
 }
 
-/// Открывает окно сессии задачи; уже открытое выходит вперёд.
+/// Открывает окно задачи или её сессии; уже открытое выходит вперёд.
 #[tauri::command(async)]
 pub fn popout(app: AppHandle, what: Popped, title: String) -> Result<()> {
     let name = label(&what);
@@ -35,7 +45,7 @@ pub fn popout(app: AppHandle, what: Popped, title: String) -> Result<()> {
     let script = told(&what).map_err(failed)?;
     let window = WebviewWindowBuilder::new(&app, name, WebviewUrl::default())
         .title(title)
-        .inner_size(820.0, 560.0)
+        .inner_size(820.0, if what.task { 620.0 } else { 560.0 })
         .min_inner_size(560.0, 360.0)
         .initialization_script(script);
     // Заголовок страница рисует сама, как в макете; кнопки системы стоят в нём.
@@ -67,13 +77,19 @@ mod tests {
 
     #[test]
     fn a_window_is_told_whose_session_to_show() {
-        let what = Popped { path: "/work/a\"b".into(), issue: "shop-pay.3".into() };
-        assert_eq!(told(&what).unwrap(), r#"window.__BDVR_SESSION__ = {"path":"/work/a\"b","issue":"shop-pay.3"}"#);
+        let what = Popped { path: "/work/a\"b".into(), issue: "shop-pay.3".into(), task: false, from: None };
+        let said = r#"window.__BDVR_SESSION__ = {"path":"/work/a\"b","issue":"shop-pay.3","task":false}"#;
+        assert_eq!(told(&what).unwrap(), said);
     }
 
     #[test]
     fn every_task_of_every_project_gets_its_own_window() {
-        let name = |path: &str, issue: &str| label(&Popped { path: path.into(), issue: issue.into() });
+        let named =
+            |path: &str, issue: &str, task, from| label(&Popped { path: path.into(), issue: issue.into(), task, from });
+        let name = |path: &str, issue: &str| named(path, issue, false, None);
+        // Второе нажатие по другому месту той же задачи не заводит второго окна.
+        assert_eq!(named("/work/shop", "a.1", true, None), named("/work/shop", "a.1", true, Some([1.0; 4])));
+        assert_ne!(named("/work/shop", "a.1", true, None), name("/work/shop", "a.1"));
         assert_eq!(name("/work/shop", "a.1"), name("/work/shop", "a.1"));
         assert_ne!(name("/work/shop", "a.1"), name("/work/shop", "a-1"));
         assert_ne!(name("/work/shop", "a.1"), name("/work/bank", "a.1"));

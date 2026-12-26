@@ -1927,9 +1927,11 @@ fn a_new_queue_remembers_the_raise_of_a_task_still_open() {
 
     let next = |f: &Forest| {
         let mut q = Queue::new(Target::Project, t(0));
-        q.inherit(former.clone(), f);
+        q.inherit(former.clone(), ["a".to_owned()].into(), f);
         q
     };
+    assert!(next(&f).unreviewed.contains("a"));
+    assert!(next(&pair("closed", "open")).unreviewed.is_empty());
     assert_eq!(next(&f).raised("a"), Some(Level::Medium));
     assert_eq!(next(&pair("closed", "open")).raised("a"), None, "закрытая начнёт заново");
     assert_eq!(next(&Forest::new(Vec::new())).raised("a"), None, "удалённая — тоже");

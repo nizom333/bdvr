@@ -617,10 +617,13 @@ impl Queue {
     }
 
     /// Берёт подъёмы прежней очереди: второго не будет и после `stop`. Закрытую задачу, открытую
-    /// снова, начинают заново.
-    pub fn inherit(&mut self, raised: BTreeMap<String, Raise>, forest: &Forest) {
+    /// снова, начинают заново. Так же переходят и непроверенные на безопасность.
+    pub fn inherit(&mut self, raised: BTreeMap<String, Raise>, unreviewed: BTreeSet<String>, forest: &Forest) {
+        let open = |id: &String| forest.get(id).is_some_and(|is| !is.closed());
         self.raised = raised;
-        self.raised.retain(|id, _| forest.get(id).is_some_and(|is| !is.closed()));
+        self.raised.retain(|id, _| open(id));
+        self.unreviewed = unreviewed;
+        self.unreviewed.retain(open);
     }
 
     /// Задачи, о прежней работе которых очередь что-то помнит, и их сессии.

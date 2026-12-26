@@ -186,6 +186,25 @@ fn the_raised_models_outlive_the_forgotten_queue() {
     assert!(board.raised().unwrap().is_empty());
 }
 
+/// Иначе `bdvr stop` и новый запуск вливали бы такой коммит молча.
+#[test]
+fn what_was_not_reviewed_outlives_the_forgotten_queue() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    let mut queue = Queue::new(Target::Project, t("2026-01-01T00:00:00Z"));
+    queue.unreviewed.insert("shop-1".into());
+    board.save(&queue).unwrap();
+    assert!(board.unreviewed().unwrap().contains("shop-1"));
+    board.clear().unwrap();
+    board.clear().unwrap();
+    assert!(board.unreviewed().unwrap().contains("shop-1"));
+    // Согласие снимает отметку и для следующих очередей.
+    queue.unreviewed.clear();
+    board.save(&queue).unwrap();
+    board.clear().unwrap();
+    assert!(board.unreviewed().unwrap().is_empty());
+}
+
 /// «Сама» дойдёт до того же эпика через несколько очередей.
 #[test]
 fn what_the_person_dropped_is_remembered_after_the_queue_until_the_next_one_has_it() {

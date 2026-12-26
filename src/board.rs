@@ -55,6 +55,7 @@ const SEEN: &str = "seen";
 const OVER: &str = "over ";
 /// Подъёмы забытой очереди; см. [`Board::raised`].
 const RAISED: &str = "raised";
+const UNREVIEWED: &str = "unreviewed";
 /// Отпечаток файла программы, которая ведёт очередь.
 const PROGRAM: &str = "program";
 /// Папки проектов, чьи очереди писали на эту доску. Старое имя папки у `/w/app.rs` и `/w/app-rs`
@@ -762,6 +763,14 @@ impl Board {
         self.put(DELAYS, &delays)
     }
 
+    /// Задачи с непроверенными на безопасность коммитами: идущей очереди, а забытой — те, что были у неё.
+    pub fn unreviewed(&self) -> Result<BTreeSet<String>> {
+        match self.queue()? {
+            Some(queue) => Ok(queue.unreviewed),
+            None => Ok(self.note(UNREVIEWED)?.unwrap_or_default()),
+        }
+    }
+
     /// Подъёмы на модель сильнее: идущей очереди, а забытой — те, что были у неё в конце.
     pub fn raised(&self) -> Result<BTreeMap<String, Raise>> {
         match self.queue()? {
@@ -806,6 +815,7 @@ impl Board {
         // Из записанной очереди, а не из памяти: так подъём не теряет и `stop` стоящей очереди.
         if let Some(queue) = self.queue()? {
             self.put(RAISED, &queue.raised)?;
+            self.put(UNREVIEWED, &queue.unreviewed)?;
             // Задачу, что эта очередь вела, прежняя память убранной больше не называет.
             let mut dropped: BTreeSet<String> = self.note(DROPPED)?.unwrap_or_default();
             dropped.retain(|id| !queue.has(id));

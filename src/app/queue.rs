@@ -457,7 +457,7 @@ fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
     let inside = forest.ids(&target);
     let mut queue = Queue::new(target, Timestamp::now());
     queue.always = how.always;
-    queue.inherit(world.board.raised()?, &forest);
+    queue.inherit(world.board.raised()?, world.board.unreviewed()?, &forest);
     queue.dropped = dropped.intersection(&inside).cloned().collect();
     queue.budget = done.budget;
     queue.day_budget = done.day_budget;
@@ -3072,7 +3072,7 @@ pub(crate) fn start(
         let own = forest.get(id).and_then(Level::of);
         world.picks.lifted(world.model.as_deref(), own, Some(r.level)).0 == Some(r.level.model())
     });
-    queue.inherit(raised, &forest);
+    queue.inherit(raised, world.board.unreviewed()?, &forest);
     queue.always = how.always;
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);

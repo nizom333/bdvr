@@ -639,6 +639,7 @@ fn start(home: &Path, project: &Path, board: &Board, plan: Plan) -> Result<()> {
     };
     how::call(board, &files, plan.accept, plan.always)?;
     if let Some(_led) = Board::hold(board.dir()) {
+        queue.always = plan.always;
         queue.begin = plan.at;
         if let Some(mut how) = board.note::<How>(how::KEY)? {
             how.parallel = plan.parallel;
@@ -646,6 +647,8 @@ fn start(home: &Path, project: &Path, board: &Board, plan: Plan) -> Result<()> {
         }
         return Ok(board.save(&queue)?);
     }
+    // Идущая держит «Звать меня» в памяти: запись на доске до неё не доходит.
+    board.demand(&Demand::Call { accept: plan.accept && !plan.always, always: plan.always })?;
     Ok(board.demand(&Demand::Begin { at: plan.at, parallel: plan.parallel })?)
 }
 
@@ -759,6 +762,25 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_waiting_for_its_hour_learns_that_the_person_is_always_called() {
+        let (home, project, board) = stand("start_always");
+        let target = Target::Group("search".into());
+        let mut queue = Queue::new(target.clone(), Timestamp::now());
+        queue.begin = Some(Timestamp::now() + std::time::Duration::from_secs(3600));
+        let start = || Act::Start { target: target.clone(), at: None, parallel: 2, accept: false, always: true };
+
+        board.save(&queue).expect("очередь");
+        perform(&home, &project, start()).expect("начать без ведущего");
+        assert_eq!(board.queue().expect("очередь").map(|q| q.always), Some(true));
+
+        board.save(&queue).expect("очередь");
+        let _led = lead(&board);
+        perform(&home, &project, start()).expect("начать у идущей");
+        let call = Demand::Call { accept: false, always: true };
+        assert_eq!(demands(&board).first(), Some(&call));
+    }
+
+    #[test]
     fn starting_another_target_plans_it_and_never_makes_a_second_queue() {
         let (home, project, board) = stand("start");
         let target = Target::Group("search".into());
@@ -784,7 +806,8 @@ mod tests {
         board.save(&queue).expect("очередь");
         let led = lead(&board);
         perform(&home, &project, start(None, 2)).expect("начать сейчас");
-        assert_eq!(demands(&board), [Demand::Begin { at: None, parallel: 2 }]);
+        let call = Demand::Call { accept: false, always: false };
+        assert_eq!(demands(&board), [call, Demand::Begin { at: None, parallel: 2 }]);
         drop(led);
         assert_eq!(board.plan().expect("назначение"), None);
     }

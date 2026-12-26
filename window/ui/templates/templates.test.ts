@@ -7,6 +7,7 @@ import { templates } from '.'
 const evil = '<img src=x onerror=alert(1)>'
 const view: View = {
   project: evil,
+  edited: 0,
   running: true,
   paused: false,
   resume: null,
@@ -35,6 +36,8 @@ const core: Core = {
   window: async () => {},
   projects: async () => [{ path: `/work/${evil}`, running: true, chosen: true }],
   watch: async (_, on) => on(view),
+  fixes: async () => [],
+  propose: async () => [],
   look: async () => {},
   act: async () => {},
   copy: async () => {},
@@ -196,6 +199,8 @@ async function asked(template: (typeof templates)[keyof typeof templates], shown
       send = on
       on({ ...view, card, ...shown })
     },
+    fixes: async () => [],
+    propose: async () => [],
     look: async (id) => void asked.push(['look', id]),
     act: async (_, what) => void asked.push(what),
     copy: async (_, session) => void asked.push(['copy', session]),

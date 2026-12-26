@@ -1,0 +1,75 @@
+/* Панель «Поправить до очереди» поверх `panel.css`. */
+aside.fixes {
+  /* Кнопка «спрятать» стоит в строке названия. */
+  header {
+    display: flex;
+    justify-content: space-between;
+  }
+
+  h2 {
+    order: -1;
+    padding: 0 5px;
+    font-size: 15px;
+    line-height: 19px;
+  }
+
+  & > ul {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .offered {
+    padding-left: 14px;
+    line-height: 18px;
+    list-style: disc;
+  }
+
+  .pair {
+    display: flex;
+    gap: 6px;
+  }
+
+  .pair button {
+    height: 24px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 7px;
+    background: var(--panel-strong);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .all {
+    height: 32px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--program);
+    color: var(--program-on);
+    font: inherit;
+    font-weight: 500;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+  }
+
+  .trouble {
+    padding: 0 5px;
+    color: var(--you-text);
+  }
+
+  .none,
+  .hint {
+    padding: 0 5px;
+    color: var(--text-dim);
+  }
+
+  .hint {
+    margin-top: auto;
+    font-size: 11.5px;
+    line-height: 15px;
+  }
+}

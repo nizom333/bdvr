@@ -14,6 +14,8 @@ export interface Project {
 /** Снимок очереди: поля — как в `src/view.rs`, здесь только те, что страница показывает. */
 export interface View {
   project: string
+  /** Меняется вместе с задачами: по нему их проверяют заново. */
+  edited: number
   running: boolean
   paused: boolean
   /** Команда, что продолжит очередь, которую никто не ведёт. */
@@ -276,6 +278,8 @@ export type Demand =
   | { do: 'model'; issue: string; model: string; effort: string }
   | { do: 'order'; issues: string[] }
   | { do: 'defer'; issues: string[] }
+  | { do: 'criteria'; issue: string; criteria: string[] }
+  | { do: 'path'; issue: string; from: string }
   | { do: 'first'; issues: string[] }
   | { do: 'group'; issues: string[]; name: string }
   | { do: 'merge'; issues: string[] }
@@ -337,6 +341,12 @@ export interface Popped {
 }
 
 export type Level = 'simple' | 'medium' | 'hard'
+
+/** Что помешает очереди — `Fix` в `src/check.rs`. */
+export type Fix =
+  | { fix: 'criteria'; id: string }
+  | { fix: 'merge'; keep: string; other: string; path: string }
+  | { fix: 'path'; id: string; from: string; to: string | null }
 
 /** Набранное в форме новой задачи — `Draft` в `src/compose.rs`. */
 export interface Draft {
@@ -410,6 +420,10 @@ export interface Core {
   watch(path: string, on: (view: View) => void): Promise<void>
   /** Следующие снимки — с карточкой этой задачи. */
   look(id: string): Promise<void>
+  /** Что помешает очереди: считается по просьбе, не со снимком. */
+  fixes(path: string): Promise<Fix[]>
+  /** Критерии от дешёвой модели; записывает их только `criteria`. */
+  propose(path: string, issue: string): Promise<string[]>
   act(path: string, what: Demand): Promise<void>
   /** В буфер: команда сессии, а без неё — продолжить очередь. */
   copy(path: string, session: string | null): Promise<void>
@@ -438,6 +452,8 @@ export const core: Core = {
     return invoke('watch', { path, channel })
   },
   look: (id) => invoke('look', { id }),
+  fixes: (path) => invoke('fixes', { path }),
+  propose: (path, issue) => invoke('fixes_propose', { path, issue }),
   act: (path, what) => invoke('act', { path, what }),
   copy: (path, session) => invoke('copy', { path, session }),
   popout: (what, title) => invoke('popout', { what, title }),

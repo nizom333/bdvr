@@ -4,6 +4,7 @@
 mod act;
 mod create;
 mod feed;
+mod fixes;
 mod popout;
 mod session;
 
@@ -178,6 +179,17 @@ fn act(watching: State<'_, Watching>, path: PathBuf, what: act::Act) -> Result<(
 }
 
 /// Что форма новой задачи знает до того, как в ней набрали хоть слово.
+/// Отдельно от снимка: читает задачи и git, поэтому зовётся, только когда страница просит.
+#[tauri::command(async)]
+fn fixes(path: PathBuf) -> Result<Vec<bdvr::check::Fix>, Refusal> {
+    fixes::check(&home()?, &path)
+}
+
+#[tauri::command(async)]
+fn fixes_propose(path: PathBuf, issue: String) -> Result<Vec<String>, Refusal> {
+    fixes::propose(&home()?, &path, &issue)
+}
+
 #[tauri::command(async)]
 fn new_form(window: WebviewWindow, watching: State<'_, Watching>, path: PathBuf) -> Result<create::Form, Refusal> {
     Ok(create::form(&path, &watching.shot(window.label())?))
@@ -283,6 +295,8 @@ fn main() {
             look,
             act,
             copy,
+            fixes,
+            fixes_propose,
             new_form,
             new_check,
             new_propose,

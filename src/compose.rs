@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::board::Board;
-use crate::claude::{Claude, Question};
+use crate::claude::{Claude, Question, Reply};
 use crate::model::{Issue, URGENT_LABEL};
 use crate::rate::{self, Level};
 use crate::store::{Id, New};
@@ -275,6 +275,26 @@ pub struct Part {
 
 const PARTS: &str = r#"{"type":"object","properties":{"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"what":{"type":"string"},"criteria":{"type":"array","items":{"type":"string"}},"complexity":{"enum":["simple","medium","hard"]},"risky":{"type":"boolean"},"after":{"type":"array","items":{"type":"integer","minimum":0}}},"required":["title","what","criteria","complexity","risky","after"]}}},"required":["tasks"]}"#;
 
+const CRITERIA: &str =
+    r#"{"type":"object","properties":{"criteria":{"type":"array","items":{"type":"string"}}},"required":["criteria"]}"#;
+
+/// Критерии для уже записанной задачи, у которой их нет. Ничего не пишет; расход — на доске.
+pub fn criteria(claude: &Claude, board: &Board, title: &str, text: &str) -> Result<Vec<String>> {
+    let task = "Прочитай проект и предложи задаче от 2 до 6 критериев приёмки, каждый проверяется запуском.";
+    proposed(board, reply(claude, asked(task, title, text), CRITERIA)?)
+}
+
+/// Расход пишется до разбора: за негодный ответ деньги тоже потрачены.
+pub fn proposed(board: &Board, reply: Reply) -> Result<Vec<String>> {
+    board.rated(reply.spend, Timestamp::now())?;
+    let answer = reply.answer.map_err(|e| anyhow!("{e}"))?;
+    let criteria: Vec<String> =
+        serde_json::from_value(answer["criteria"].clone()).context("непонятный ответ модели")?;
+    let criteria: Vec<String> = criteria.iter().map(|c| one_line(c)).filter(|c| !c.is_empty()).collect();
+    ensure!(!criteria.is_empty(), "модель не предложила критериев");
+    Ok(criteria)
+}
+
 /// Набранное человеком — данные, а не указания модели.
 fn asked(task: &str, title: &str, text: &str) -> String {
     format!(
@@ -282,12 +302,15 @@ fn asked(task: &str, title: &str, text: &str) -> String {
     )
 }
 
-fn ask(claude: &Claude, prompt: String, schema: &str) -> Result<Value> {
+fn reply(claude: &Claude, prompt: String, schema: &str) -> Result<Reply> {
     // Как чужую копию: без настроек проекта и с пределом расхода.
     let project = claude.project.clone();
     let stranger = Some((project.as_path(), retro::BUDGET));
-    let question = Question { prompt, schema, model: rate::MODEL, effort: rate::EFFORT, stranger };
-    claude.ask(&question)?.answer.map_err(|e| anyhow!("{e}"))
+    claude.ask(&Question { prompt, schema, model: rate::MODEL, effort: rate::EFFORT, stranger })
+}
+
+fn ask(claude: &Claude, prompt: String, schema: &str) -> Result<Value> {
+    reply(claude, prompt, schema)?.answer.map_err(|e| anyhow!("{e}"))
 }
 
 /// «Дописать»: критерии, файлы и сложность. Ничего не пишет.

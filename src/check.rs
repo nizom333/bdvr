@@ -136,6 +136,50 @@ pub fn check(
     Some(out)
 }
 
+/// Что помешает очереди и чинится одним действием.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "fix", rename_all = "kebab-case")]
+pub enum Fix {
+    /// Без критериев очередь задачу не возьмёт.
+    Criteria {
+        id: String,
+    },
+    Merge {
+        keep: String,
+        other: String,
+        path: String,
+    },
+    /// `to` — где файл теперь; нет — из истории git это не узнать.
+    Path {
+        id: String,
+        from: String,
+        to: Option<String>,
+    },
+}
+
+/// Всё это без модели. `moved` — переименования из git; взятое очередью не предлагается: его
+/// описание сессия уже прочитала.
+pub fn fixes(
+    forest: &Forest,
+    taken: &HashSet<String>,
+    tracked: &[String],
+    moved: &HashMap<String, String>,
+    now: Timestamp,
+) -> Vec<Fix> {
+    let problems = check(forest, &Target::Project, taken, tracked, &|_| 0, now).unwrap_or_default();
+    let free = |id: &&String| !taken.contains(*id);
+    let mut out: Vec<Fix> = Vec::new();
+    let bare = problems.iter().filter(|p| p.kind == Kind::NoCriteria).flat_map(|p| &p.ids);
+    out.extend(bare.filter(free).map(|id| Fix::Criteria { id: id.clone() }));
+    out.extend(merge::sharing(forest, taken).into_iter().map(|(keep, other, path)| Fix::Merge { keep, other, path }));
+    for p in problems.iter().filter(|p| p.kind == Kind::NoFile) {
+        let (Some(id), Some(from)) = (p.ids.first().filter(free), &p.path) else { continue };
+        let to = moved.get(from).cloned();
+        out.push(Fix::Path { id: id.clone(), from: from.clone(), to });
+    }
+    out
+}
+
 /// Имена в обратных кавычках из строк названия и описания, где сказано о переименовании или замене.
 fn renamed(task: &Issue) -> BTreeSet<String> {
     let mut out = BTreeSet::new();

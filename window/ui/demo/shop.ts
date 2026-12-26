@@ -1,5 +1,5 @@
 /** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
-import type { Card, Moment, NewForm, Row, Step, View } from '../core'
+import type { Card, Moment, NewForm, Row, Step, Fix, View } from '../core'
 import { busy, limited, quiet } from './schedule'
 
 export interface Screen {
@@ -14,6 +14,9 @@ export interface Screen {
   hidden?: boolean
   /** Образец снят в разделе задач с этими выбранными. */
   tasks?: string[]
+  /** Образец задач досками и то, что в них мешает очереди. */
+  kanban?: boolean
+  fixes?: Fix[]
   /** Образец с открытой сессией этой задачи: рядом со списком или на весь экран. */
   session?: 'split' | 'full'
   /** Образец без меню и рабочего стола вокруг: на весь экран их не видно. */
@@ -102,6 +105,7 @@ const card: Card = {
 
 const view: View = {
   project: 'shop',
+  edited: 0,
   running: true,
   paused: false,
   resume: null,
@@ -424,6 +428,16 @@ export const screens: Record<string, Screen> = {
   Calm: calm(),
   Stopped: stopped(),
   Tasks: tasks(),
+  TasksKanban: {
+    ...tasks(),
+    tasks: undefined,
+    kanban: true,
+    fixes: [
+      { fix: 'criteria', id: 'shop-find.4' },
+      { fix: 'merge', keep: 'shop-52', other: 'shop-53', path: 'resources/js/images.js' },
+      { fix: 'path', id: 'shop-find.5', from: 'resources/views/Search.blade.php', to: 'resources/js/pages/Search.vue' },
+    ],
+  },
   Line: { view: list, cards: { [card.id]: card }, start: 'list' },
   Limit: limit(),
   SessionAsk: asks(),

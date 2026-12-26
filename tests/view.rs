@@ -995,3 +995,13 @@ fn inside_the_running_epic_numbers_lose_its_prefix_and_beside_other_epics_keep_i
     let other = View::of(&epic, t(30)).about(&epic, "s-core.1", &[]);
     assert_eq!(other.card.unwrap().number, "core.1");
 }
+
+#[test]
+fn the_tasks_revision_changes_with_the_tasks_and_not_with_time() {
+    let mut shot = Shot { forest: Some(forest(&[("a", "open", "Оплата")])), ..Shot::default() };
+    let first = View::of(&shot, t(0)).edited;
+    assert_eq!(View::of(&shot, t(90)).edited, first);
+
+    shot.forest = Some(forest(&[("a", "open", "Оплата картой")]));
+    assert_ne!(View::of(&shot, t(0)).edited, first);
+}

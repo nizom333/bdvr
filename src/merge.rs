@@ -55,20 +55,56 @@ pub struct Plan {
     pub remove_blocks: Vec<(String, String)>,
 }
 
-/// Пары задач одного эпика: сначала цепочки, за ними баги с общим файлом. `taken` — задачи, взятые очередью.
-pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
-    let pool: Vec<&Issue> = forest
+/// Кого вообще можно объединять: открытые посильные задачи, не взятые очередью.
+fn pool<'a>(forest: &'a Forest, taken: &HashSet<String>) -> Vec<&'a Issue> {
+    forest
         .issues()
         .filter(|x| x.status == Status::Open && x.issue_type != "epic" && x.issue_type != "event" && !x.is_template)
         .filter(|x| Level::of(x) != Some(Level::Hard) && !taken.contains(&x.id))
-        .collect();
-    let human = |x: &Issue| x.labels.iter().any(|l| l == HUMAN_LABEL);
-    let fits = |a: &Issue, b: &Issue| {
-        a.parent == b.parent
-            && human(a) == human(b)
-            && rate::criteria(a) + rate::criteria(b) <= rate::CRITERIA
-            && plan(forest, &a.id, std::slice::from_ref(&b.id), taken).is_ok()
-    };
+        .collect()
+}
+
+fn human(x: &Issue) -> bool {
+    x.labels.iter().any(|l| l == HUMAN_LABEL)
+}
+
+fn fits(forest: &Forest, a: &Issue, b: &Issue, taken: &HashSet<String>) -> bool {
+    a.parent == b.parent
+        && human(a) == human(b)
+        && rate::criteria(a) + rate::criteria(b) <= rate::CRITERIA
+        && plan(forest, &a.id, std::slice::from_ref(&b.id), taken).is_ok()
+}
+
+/// Пары задач, что меняют один файл: главная, вливаемая, файл. Задача входит только в одну пару —
+/// так все пары можно объединить подряд.
+pub fn sharing(forest: &Forest, taken: &HashSet<String>) -> Vec<(String, String, String)> {
+    let mut pool = pool(forest, taken);
+    pool.retain(|x| !human(x));
+    pool.sort_by(|a, b| order(a).cmp(&order(b)));
+    let mut used = HashSet::new();
+    let mut out = Vec::new();
+    for (i, &a) in pool.iter().enumerate() {
+        let ours = forest::changing(&a.description);
+        for &b in &pool[i + 1..] {
+            if used.contains(a.id.as_str()) || used.contains(b.id.as_str()) {
+                continue;
+            }
+            let theirs = forest::changing(&b.description);
+            if let Some(path) = ours.intersection(&theirs).next()
+                && fits(forest, a, b, taken)
+            {
+                used.extend([a.id.as_str(), b.id.as_str()]);
+                out.push((a.id.clone(), b.id.clone(), path.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Пары задач одного эпика: сначала цепочки, за ними баги с общим файлом. `taken` — задачи, взятые очередью.
+pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
+    let pool = pool(forest, taken);
+    let fits = |a: &Issue, b: &Issue| fits(forest, a, b, taken);
     let pair = |a: &Issue, b: &Issue, reason| Pair { keep: a.id.clone(), other: b.id.clone(), reason };
 
     let mut out = Vec::new();

@@ -12,6 +12,11 @@ const { view, words, tab, back, forward, inspector } = defineProps<{ view: View;
 const emit = defineEmits<{ act: [what: Demand]; back: []; forward: []; search: []; inspect: [] }>()
 const query = defineModel<string>('query', { required: true })
 const by = defineModel<By>('by', { required: true })
+const kanban = defineModel<boolean>('kanban', { required: true })
+const layouts = computed<Button[]>(() => [
+  { label: words.board.table, icon: 'rows', pressed: !kanban.value, run: () => (kanban.value = false) },
+  { label: words.board.kanban, icon: 'board', pressed: kanban.value, run: () => (kanban.value = true) },
+])
 const field = useTemplateRef('field')
 defineExpose({ find: () => field.value?.focus() })
 const arranged = computed(() => [
@@ -19,6 +24,11 @@ const arranged = computed(() => [
   { value: 'epic', label: words.table.epics },
   { value: 'group', label: words.table.groups },
 ])
+
+function arrangeBy(value: string) {
+  by.value = value as By
+  if (value !== 'state') kanban.value = false
+}
 
 const title = computed(() => {
   if (tab === 'tasks') return words.tasks
@@ -70,7 +80,9 @@ const tools = computed(() => {
       <Segments :value="called" :options="calls" :label="words.callMe" @pick="call" />
     </div>
     <template v-if="tab === 'tasks'">
-      <Segments :value="by" :options="arranged" :label="words.table.by" @pick="by = $event as By" />
+      <Buttons :items="layouts" :aria-label="words.board.layout" />
+      <!-- Доска раскладывает только по состояниям: эпики и группы открывают таблицу. -->
+      <Segments :value="kanban ? 'state' : by" :options="arranged" :label="words.table.by" @pick="arrangeBy" />
       <label class="find">
         <Icon name="search" />
         <input ref="field" v-model="query" type="search" :placeholder="words.table.find" :aria-label="words.table.findLabel" @keydown.esc="query = ''" />

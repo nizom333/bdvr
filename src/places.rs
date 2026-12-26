@@ -1,7 +1,7 @@
 //! Файлы, с которых начать задачу, если в ней не сказано, где смотреть. Без модели: имена из текста
 //! задачи ищет git, иначе каждая сессия тратит на тот же поиск свои токены.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -212,6 +212,32 @@ pub fn attach(dir: &Path, is: &Issue, closed: &[PathBuf]) -> Attached {
 /// Файлы проекта `dir` из git.
 pub fn tracked(dir: &Path) -> Vec<String> {
     git(dir, &["-c", "core.quotePath=false", "ls-files"])
+}
+
+/// Куда переехали переименованные файлы `dir`: старый путь — нынешний. Удалённых здесь нет.
+pub fn renames(dir: &Path) -> HashMap<String, String> {
+    let log = ["-c", "core.quotePath=false", "log", "--diff-filter=R", "-M", "--name-status", "--format="];
+    // Сначала новые коммиты: у пути, названного дважды, верен последний переезд.
+    let mut next: HashMap<String, String> = HashMap::new();
+    for line in git(dir, &log) {
+        let mut fields = line.split('\t').skip(1);
+        if let (Some(old), Some(new)) = (fields.next(), fields.next()) {
+            next.entry(old.to_owned()).or_insert_with(|| new.to_owned());
+        }
+    }
+    let tracked: HashSet<String> = tracked(dir).into_iter().collect();
+    let now = |old: &String| {
+        let mut at = old;
+        // Имя могли вернуть на место: цепочка не длиннее числа переездов.
+        for _ in 0..next.len() {
+            at = next.get(at)?;
+            if tracked.contains(at) {
+                return Some(at.clone());
+            }
+        }
+        None
+    };
+    next.keys().filter_map(|old| Some((old.clone(), now(old)?))).collect()
 }
 
 /// В скольких файлах `dir` из git есть `name` целым словом.

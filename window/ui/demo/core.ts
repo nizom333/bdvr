@@ -18,6 +18,8 @@ export function demo(name: string): Core {
     },
     look: async (id) => send({ ...screen.view, card: screen.cards[id] ?? null }),
     act: async () => {},
+    fixes: async () => screen.fixes ?? [],
+    propose: async () => ['подсказки появляются после второй буквы', 'стрелками можно выбрать подсказку'],
     copy: async () => {},
     compose: {
       form: async () => screen.create?.form ?? { log: null, epics: [] },

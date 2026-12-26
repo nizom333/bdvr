@@ -14,18 +14,26 @@ const look = computed(() => sign(row))
     <Icon class="state" :name="look.icon" />
     <b>{{ row.number }}</b>
     <span class="marks">
+      <Icon v-if="row.bug" name="bug" />
       <Icon v-if="row.risky" name="money" />
       <Icon v-if="row.complexity" :name="row.complexity" />
-      <Icon :name="row.stops.length ? 'stop' : 'auto'" />
+      <!-- У задачи вне очереди остановок по шагам нет, только пометка. -->
+      <Icon :name="row.mark === 'own' ? 'self' : row.stop || row.stops.length ? 'stop' : 'auto'" />
     </span>
   </span>
 </template>
 
 <style scoped>
+/* В узкой карточке значки уходят на свою строку, а не ломают номер. */
 .head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 2px 5px;
+}
+
+b {
+  white-space: nowrap;
 }
 
 svg {

@@ -9,9 +9,9 @@ import { screens } from './shop'
 const screen = new URLSearchParams(location.search).get('screen') ?? 'Kanban'
 const core = demo(screen)
 document.documentElement.lang = ru.locale
-const { start = 'scheme', first, hidden, session, popped, create, tasks } = screens[screen] ?? {}
+const { start = 'scheme', first, hidden, session, popped, create, tasks, kanban } = screens[screen] ?? {}
 localStorage.setItem('inspector', JSON.stringify({ hidden }))
-createApp(templates.default, { core, words: ru, start, first, session, kind: create?.kind, chosen: tasks }).mount('#app')
+createApp(templates.default, { core, words: ru, start, first, session, kind: create?.kind, chosen: tasks, cards: kanban }).mount('#app')
 
 // Отдельное окно — та же страница поверх: рамку и кнопки системы рисует этот файл.
 if (popped) {

@@ -22,6 +22,8 @@ async function list(view: View = shot) {
       send = on
       on(view)
     },
+    fixes: async () => [],
+    propose: async () => [],
     look: async (id) => void looked.push(id),
     act: async (_, what) => void asked.push(what),
     copy: async (_, session) => void copied.push(session),

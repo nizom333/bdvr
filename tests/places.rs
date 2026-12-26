@@ -299,3 +299,28 @@ fn a_task_is_alike_by_its_title_or_a_shared_file_and_without_likeness_nothing_is
     let lone = issue("shop-4", "", false, "Совсем другое", "");
     assert_eq!(places::past(at, &forest, &lone), None);
 }
+
+fn save(dir: &Path) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]);
+}
+
+#[test]
+fn a_renamed_file_is_followed_to_where_it_is_now() {
+    let dir = project();
+    save(dir.path());
+    git(dir.path(), &["mv", "src/price.rs", "src/money.rs"]);
+    git(dir.path(), &["mv", "docs/note.md", "docs/n2.md"]);
+    save(dir.path());
+    fs::create_dir_all(dir.path().join("lib")).unwrap();
+    git(dir.path(), &["mv", "src/money.rs", "lib/money.rs"]);
+    git(dir.path(), &["rm", "-q", "docs/n2.md"]);
+    save(dir.path());
+
+    let moved = places::renames(dir.path());
+
+    assert_eq!(moved.get("src/price.rs").map(String::as_str), Some("lib/money.rs"));
+    assert_eq!(moved.get("src/money.rs").map(String::as_str), Some("lib/money.rs"));
+    // Потом удалённый переехавшим не считается.
+    assert_eq!(moved.get("docs/note.md"), None);
+}

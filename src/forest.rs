@@ -847,6 +847,51 @@ fn section_places(lines: &[&str]) -> Vec<Place> {
     out
 }
 
+/// Описание, где в «Where to look» вместо `from` стоит `to`; без `to` упоминание убрано вместе с
+/// именами из него, а строка, где кроме него файлов не было, — целиком.
+pub fn repoint(description: &str, from: &str, to: Option<&str>) -> String {
+    let mut inside = false;
+    let lines = description.split_inclusive('\n').filter_map(|line| {
+        if line.starts_with('#') {
+            inside = where_heading(line.trim_end());
+        }
+        let parts: Vec<&str> = line.split('`').collect();
+        // `new:путь` — файл, которого ещё и не должно быть.
+        let ours = |i: usize| i % 2 == 1 && file(parts[i]).as_deref() == Some(from);
+        if !inside || !(0..parts.len()).any(ours) {
+            return Some(line.to_owned());
+        }
+        let Some(to) = to else { return dropped(&parts, ours) };
+        let swapped = parts.iter().enumerate().map(|(i, &part)| match ours(i) {
+            true => part.replacen(from, to, 1),
+            false => part.to_owned(),
+        });
+        Some(swapped.collect::<Vec<_>>().join("`"))
+    });
+    lines.collect()
+}
+
+/// Строка из частей `parts` без упоминаний `ours`; `None` — других файлов в ней нет.
+fn dropped(parts: &[&str], ours: impl Fn(usize) -> bool) -> Option<String> {
+    let other = |i: usize| i % 2 == 1 && !ours(i) && file(parts[i].trim_start_matches("new:")).is_some();
+    if !(0..parts.len()).any(other) {
+        return None;
+    }
+    let mut out = parts[0].to_owned();
+    let mut skipping = false;
+    for i in (1..parts.len()).step_by(2) {
+        // Имена за путём («: `имя`, `имя`») уходят вместе с ним.
+        let name = skipping && [":", ","].contains(&parts[i - 1].trim()) && !parts[i].contains('/');
+        skipping = ours(i) || name;
+        if !skipping {
+            out.push_str(&format!("`{}`{}", parts[i], parts.get(i + 1).unwrap_or(&"")));
+        } else if parts.get(i + 1).is_some_and(|tail| tail.ends_with('\n')) {
+            out = format!("{}\n", out.trim_end_matches([' ', ',', ':']));
+        }
+    }
+    Some(out)
+}
+
 /// Сказано ли, с чего начинать.
 pub fn has_where(description: &str) -> bool {
     description.lines().any(where_heading)

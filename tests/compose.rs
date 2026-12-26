@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use bdvr::board::Board;
+use bdvr::claude::Reply;
 use bdvr::compose::{self, Draft};
+use bdvr::journal::Spend;
 use bdvr::model::{Issue, Status};
 use bdvr::rate::Level;
 use bdvr::tasks::{Door, Kind};
@@ -210,4 +212,21 @@ fn a_task_just_written_stays_out_of_the_queue() {
 
     assert_eq!(only(&door, &id).status, Status::Open);
     assert!(board.dropped().expect("убранные").contains(&id));
+}
+
+#[test]
+fn proposed_criteria_are_cleaned_and_paid_for_even_when_the_answer_is_useless() {
+    let (project, _) = stand("criteria");
+    let board = Board::open(&project.with_file_name(".config/bdvr"), &project).expect("доска");
+    let reply = |answer| Reply { answer, lasting: false, spend: Spend { micros: 7_000, ..Spend::default() } };
+    let spent =
+        || board.runs(jiff::Timestamp::UNIX_EPOCH).expect("расход").iter().map(|r| r.total.spend.micros).sum::<u64>();
+
+    let said = compose::proposed(&board, reply(Ok(json!({"criteria": [" письмо\nуходит ", "  "]}))));
+    assert_eq!(said.expect("критерии"), ["письмо уходит"]);
+    assert_eq!(spent(), 7_000);
+
+    assert!(compose::proposed(&board, reply(Err("отказ".into()))).is_err());
+    assert!(compose::proposed(&board, reply(Ok(json!({"criteria": []})))).is_err());
+    assert_eq!(spent(), 21_000);
 }

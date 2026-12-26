@@ -29,6 +29,9 @@ import Session from './session/Session.vue'
 import Tasks from './session/Tasks.vue'
 import { useSession, type Mode } from './session/useSession'
 import type { By } from './tasks/arrange'
+import Board from './tasks/Board.vue'
+import Fixes from './tasks/Fixes.vue'
+import { useFixes } from './tasks/fixes'
 import Chosen from './tasks/Chosen.vue'
 import Table from './tasks/Table.vue'
 import Views, { type Show } from './Views.vue'
@@ -37,8 +40,8 @@ import './base.css'
 
 /** Разделы в том порядке, в каком стоят слева. */
 const TABS: Tab[] = ['queue', 'tasks']
-/** `start`, `first`, `session`, `kind` и `chosen` — с чего открыть: так снимают образцы. `popped` — это отдельное окно сессии. */
-const { core, words, start, first: opens, session, popped, kind, chosen: preset } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; session?: Mode; popped?: Popped; kind?: Kind; chosen?: string[] }>()
+/** `start`, `first`, `session`, `kind`, `chosen` и `cards` (задачи досками) — с чего открыть: так снимают образцы. `popped` — это отдельное окно сессии. */
+const { core, words, start, first: opens, session, popped, kind, chosen: preset, cards: asBoard } = defineProps<{ core: Core; words: Words; start?: Show; first?: string; session?: Mode; popped?: Popped; kind?: Kind; chosen?: string[]; cards?: boolean }>()
 const projects = shallowRef<Project[]>()
 const path = ref('')
 const view = shallowRef<View>()
@@ -46,12 +49,15 @@ const { trouble, attempt } = useAttempt(words)
 
 const { chosen, tab, show, board, toList, selected, floor, history, look, select } = usePlace(view, (id) => attempt(() => core.look(id)), start)
 // Набор на образце есть только в разделе задач: с него и начинают.
-if (preset) chosen.value = 'tasks'
+if (preset || asBoard) chosen.value = 'tasks'
 const list = useTemplateRef('list')
 const header = useTemplateRef('header')
 /** Поиск, раскладка и набор выбранных таблицы задач переживают переход в другой раздел. */
 const query = ref('')
 const by = ref<By>('state')
+const kanban = ref(!!asBoard)
+/** На доске справа «Поправить до очереди»; карточку задачи открывают Enter или двойным щелчком. */
+const opened = ref(false)
 const picked = ref<string[]>(preset ?? [])
 const rows = computed(() => new Map([...(view.value?.sections ?? []).flatMap((s) => s.rows), ...(view.value?.done ?? [])].map((r) => [r.id, r])))
 const chosenRows = computed(() => (tab.value === 'tasks' ? picked.value.flatMap((id) => rows.value.get(id) ?? []) : []))
@@ -63,6 +69,9 @@ onMounted(() => window.addEventListener('resize', resized))
 onBeforeUnmount(() => window.removeEventListener('resize', resized))
 watch(path, () => ((picked.value = preset ?? []), (query.value = '')))
 const check = (title: string) => core.compose.check({ bug: false, title, details: '', criteria: [], files: [], complexity: null, risky: false, stop: false, urgent: false, epic: null, shot: null, log: null })
+const boarded = computed(() => tab.value === 'tasks' && kanban.value)
+const fixing = useFixes(core, words, () => path.value, () => view.value, () => boarded.value)
+watch([path, tab, kanban], () => (opened.value = false))
 const find = () => toList().then(() => (tab.value === 'tasks' ? header.value?.find() : list.value?.find()))
 const { clock, at, shown, play, stop } = usePlayback(view, words)
 
@@ -92,7 +101,7 @@ const tell = (what: Demand) => core.act(path.value, what)
 const copy = (session: string | null) => core.copy(path.value, session)
 const card = computed(() => (view.value?.card?.id === selected.value ? view.value.card : null))
 const { hidden, width, arrive, toggle } = useInspector(card)
-const reveal = (id: string) => (select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
+const reveal = (id: string) => ((opened.value = true), select(id), hidden.value && toggle()) // Enter открывает карточку, даже у спрятанного инспектора.
 /** Откуда растёт форма новой задачи; нет — закрыта. */
 const creating = shallowRef<DOMRect>()
 const openTask = (id: string) => ((creating.value = undefined), history.visit(() => (chosen.value = 'tasks')), reveal(id))
@@ -152,6 +161,7 @@ onMounted(() =>
           ref="header"
           v-model:query="query"
           v-model:by="by"
+          v-model:kanban="kanban"
           v-show="mode !== 'full'"
           :view="view"
           :words="words"
@@ -184,6 +194,7 @@ onMounted(() =>
             <Kanban v-if="board" :view="shown!" :words="words" :selected="selected" :system="core.system" :tell="tell" @select="select" />
             <Scheme v-else-if="tab === 'queue' && show === 'scheme'" v-bind="{ words, selected, floor }" :view="shown!" @select="select" @floor="(key) => ((floor = key), hidden && toggle())" />
             <ListView v-else-if="tab === 'queue' && show === 'list'" ref="list" v-bind="{ words, selected }" :view="shown!" @select="select" @open="reveal" @act="act" @copy="(s) => attempt(() => copy(s))" />
+            <Board v-else-if="boarded" v-model:picked="picked" v-bind="{ view, words, selected, query, tell }" :mac="core.system === 'mac'" @select="select" @open="reveal" />
             <Table v-else v-model:query="query" :barred="many && (hidden || narrow)" v-model:picked="picked" v-bind="{ view, words, by, selected, check, tell }" @select="select" @open="reveal" />
             <Timeline v-if="tab === 'queue' && (view.places.length || view.forecast)" :view="view" :words="words" :now="clock" :at="at" @select="select" @play="play" @stop="stop" />
           </Page>
@@ -191,13 +202,14 @@ onMounted(() =>
       </main>
       <Chosen v-if="view && many && !mode && !creating" v-model:width="width" v-bind="{ words, tell }" :key="`${hidden || narrow}`" :rows="chosenRows" :bar="hidden || narrow" @done="picked = []" />
       <Branch v-else-if="view && floor && !hidden && !mode && !creating" v-model:width="width" v-bind="{ view, words, selected }" :floor="floor" @select="select" @hide="floor = undefined" />
+      <Fixes v-else-if="view && boarded && !opened && !hidden && !mode && !creating" v-model:width="width" v-bind="{ view, words, fixing }" @hide="toggle" />
       <Inspector
         v-else-if="view && card && !hidden && !mode && !creating"
         :key="`${path} ${selected}`"
         v-model:width="width"
         v-bind="{ card, view, words, arrive, tell, copy, changes }"
         :system="core.system"
-        @hide="toggle"
+        @hide="boarded ? (opened = false) : toggle()"
       />
     </div>
   </div>

@@ -6,6 +6,7 @@ mod past;
 mod waiting;
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -38,6 +39,9 @@ const CARD_EVENTS: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
     pub project: String,
+    /// Меняется вместе с задачами и тем, что из них взято очередью: по нему страница решает, когда
+    /// проверить задачи заново.
+    pub edited: u32,
     /// Очередь есть, и её кто-то ведёт.
     pub running: bool,
     /// Новых задач очередь не берёт.
@@ -346,6 +350,19 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
     }
 }
 
+fn edited(shot: &Shot) -> u32 {
+    let mut hash = DefaultHasher::new();
+    for is in shot.forest.iter().flat_map(Forest::issues) {
+        (&is.id, &is.title, &is.description, &is.acceptance_criteria, &is.labels, &is.parent).hash(&mut hash);
+        std::mem::discriminant(&is.status).hash(&mut hash);
+    }
+    let queue = shot.queue.iter();
+    let taken = queue.flat_map(|q| q.jobs.iter().map(|j| &j.issue).chain(q.parked.iter().map(|p| &p.issue)));
+    taken.for_each(|id| id.hash(&mut hash));
+    // Половины хеша хватает, а число побольше страница прочтёт неточно.
+    hash.finish() as u32
+}
+
 /// Номер задачи так, как его показывают строки.
 fn short(shot: &Shot, id: &str) -> String {
     let ids = shot.forest.as_ref().map(Forest::listed).unwrap_or_default();
@@ -641,6 +658,7 @@ impl View {
             version: None,
             card: None,
             reading: shot.forest.is_none(),
+            edited: edited(shot),
             progress,
             now: going,
             queue,

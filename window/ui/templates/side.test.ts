@@ -8,6 +8,7 @@ import StopMark from './default/inspector/StopMark.vue'
 
 const view: View = {
   project: 'shop',
+  edited: 0,
   running: true,
   paused: false,
   resume: null,
@@ -43,6 +44,8 @@ function program(shown: View = view) {
     window: async () => {},
     projects: async () => [{ path: '/work/shop', running: true, chosen: true }],
     watch: async (_, on) => on(shown),
+    fixes: async () => [],
+    propose: async () => [],
     look: async () => {},
     act: async (_, what) => void asked.push(what),
     copy: async (_, session) => void copied.push(session),

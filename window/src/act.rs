@@ -13,6 +13,8 @@ use bdvr::{accept, config, exits, merge, rate, settings, tab, watch, words, work
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::fixes;
+
 /// Что странице позволено просить: остального очередь от окна не услышит.
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -85,6 +87,16 @@ pub enum Act {
     /// Убрать из готовых: очередь отложенную не берёт.
     Defer {
         issues: Vec<String>,
+    },
+    /// «Записать»: предложенные критерии, что человек уже видел.
+    Criteria {
+        issue: String,
+        criteria: Vec<String>,
+    },
+    /// «Исправить»: пропавший файл `from` в описании заменяется нынешним путём или убирается.
+    Path {
+        issue: String,
+        from: String,
     },
 }
 
@@ -171,7 +183,7 @@ pub fn board(home: &Path, project: &Path) -> Result<Board> {
 }
 
 /// Хранилище задач то же, что у идущей очереди.
-fn tasks(home: &Path, project: &Path, board: &Board) -> Result<Door> {
+pub(crate) fn tasks(home: &Path, project: &Path, board: &Board) -> Result<Door> {
     let how = match board.note::<How>(how::KEY)? {
         Some(how) => how,
         None => How::new(settings::Layer::flags([]), config::layers(home, project).0),
@@ -239,6 +251,8 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Defer { issues } => return defer(home, project, &board, issues),
         Act::Group { issues, name } => return group(home, project, &board, name.trim(), issues),
         Act::Merge { issues } => return merge(home, project, &board, issues),
+        Act::Criteria { issue, criteria } => return fixes::write(home, project, &board, issue, criteria),
+        Act::Path { issue, from } => return fixes::repath(home, project, &board, issue, from),
         Act::Mode { issues, stop } => {
             // Метка без значения: «начало» — она вся.
             let (pin, value) = rate::STOP.split_at(rate::STOP.len() - "merge".len());
@@ -345,6 +359,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         }
         Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } => return Ok(()),
         Act::Group { .. } | Act::Merge { .. } => return Ok(()),
+        Act::Criteria { .. } | Act::Path { .. } => return Ok(()),
         Act::Chain { .. } | Act::New { .. } | Act::Auto { .. } | Act::First { .. } => unreachable!(),
     };
     Ok(board.demand(&demand)?)

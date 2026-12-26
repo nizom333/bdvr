@@ -10,6 +10,7 @@ const row = (n: string, title: string, more: Partial<Row> = {}): Row => ({
 })
 const view: View = {
   project: 'shop', running: false, paused: false, resume: null, accept: false, road: { epic: false, base: 'develop', live: null, stops: [], branch: null },
+  edited: 0,
   unreleased: [], version: null, card: null, reading: false, progress: null, now: [], queue: [], five_hours: null, week: null, troubles: [], places: [],
   asked: [], forecast: null, next: [], chain: false,
   sections: [{ mark: 'ready', name: 'Можно начать', count: 3, rows: [row('41', 'Сбой', { epic: { id: 'shop-pay', title: 'Оплата' }, groups: ['rel'] }), row('52', 'Картинки'), row('53', 'Загрузка')] }],
@@ -26,6 +27,8 @@ const core: Core = {
   window: async () => {},
   projects: async () => [{ path: '/work/shop', running: false, chosen: true }],
   watch: async (_, on) => on(view),
+  fixes: async () => [],
+  propose: async () => [],
   look: async () => {},
   act: async (_, what) => {
     if (refuses) throw { why: 'other', text: 'задача 52: уже в работе' }

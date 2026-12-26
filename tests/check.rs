@@ -1,9 +1,9 @@
 //! Готовы ли задачи к очереди: чего в них не хватает.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use bdvr::check::{Kind, check};
-use bdvr::forest::{Forest, Target};
+use bdvr::check::{Fix, Kind, check, fixes};
+use bdvr::forest::{Forest, Target, repoint};
 use bdvr::merge::Reason;
 use serde_json::{Value, json};
 
@@ -234,4 +234,61 @@ fn a_rename_of_one_name_in_more_than_twenty_files_is_a_warning() {
     assert_eq!(warned("Показать `Issue`", "Поле `Issue` видно."), []);
     assert_eq!(warned("Переименовать кнопку", "Where: `Queue.step`, `src/a.rs`, `replace_all`."), []);
     assert_eq!(warned("Флаг", "`replace` пишет в `Issue`."), []);
+}
+
+/// Задача с местом работы `files` в эпике `e`.
+fn at(id: &str, files: &str) -> Value {
+    good(id, json!({"description": format!("- [ ] x\n\n## Where to look\n{files}\n")}))
+}
+
+fn before_queue(tasks: Vec<Value>, taken: &[&str], tracked: &[&str]) -> Vec<Fix> {
+    let mut all = vec![json!({"id": "e", "title": "e", "status": "open", "issue_type": "epic"})];
+    all.extend(tasks);
+    let forest = Forest::new(serde_json::from_value(Value::Array(all)).unwrap());
+    let taken: HashSet<String> = taken.iter().map(|&id| id.to_owned()).collect();
+    let tracked: Vec<String> = tracked.iter().map(|&f| f.to_owned()).collect();
+    let moved = HashMap::from([("old.rs".to_owned(), "new.rs".to_owned())]);
+    fixes(&forest, &taken, &tracked, &moved, now())
+}
+
+#[test]
+fn before_the_queue_each_hindrance_has_one_fix() {
+    let tasks = vec![
+        good("bare", json!({"description": "## Where to look\n- Read: `a.rs`\n"})),
+        at("one", "- Change: `b.rs`\n- Read: `a.rs`"),
+        at("two", "- Change: `b.rs`"),
+        at("three", "- Change: `b.rs`"),
+        at("gone", "- `old.rs`, `lost.rs`, `new:later.rs`"),
+    ];
+    let id = |id: &str| id.to_owned();
+    assert_eq!(
+        before_queue(tasks, &[], &["a.rs", "b.rs", "new.rs"]),
+        [
+            Fix::Criteria { id: id("bare") },
+            // Третья в том же файле пары уже не получает: после объединения проверка идёт заново.
+            Fix::Merge { keep: id("one"), other: id("three"), path: id("b.rs") },
+            Fix::Path { id: id("gone"), from: id("lost.rs"), to: None },
+            Fix::Path { id: id("gone"), from: id("old.rs"), to: Some(id("new.rs")) },
+        ]
+    );
+}
+
+#[test]
+fn what_the_queue_already_holds_is_not_offered() {
+    let tasks = vec![good("bare", json!({"description": ""})), at("one", "- `b.rs`, `old.rs`"), at("two", "- `b.rs`")];
+    assert_eq!(before_queue(tasks, &["bare", "one"], &["b.rs"]), []);
+}
+
+#[test]
+fn a_lost_path_is_replaced_or_dropped_only_where_places_are_listed() {
+    let text = "Было `old.rs`.\n\n## Where to look\n- Change: `old.rs:12`, `a.rs`\n- `lost.rs`\n- Read: `lost.rs`: `f`; `b.rs`\n";
+
+    assert_eq!(
+        repoint(text, "old.rs", Some("new.rs")),
+        "Было `old.rs`.\n\n## Where to look\n- Change: `new.rs:12`, `a.rs`\n- `lost.rs`\n- Read: `lost.rs`: `f`; `b.rs`\n"
+    );
+    assert_eq!(
+        repoint(text, "lost.rs", None),
+        "Было `old.rs`.\n\n## Where to look\n- Change: `old.rs:12`, `a.rs`\n- Read: `b.rs`\n"
+    );
 }

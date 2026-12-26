@@ -392,6 +392,7 @@ impl Project {
             times: self.times.get(),
             flow: Flow::default(),
             gate: Arc::new(gate),
+            by_person: None,
         }
     }
 
@@ -1309,6 +1310,7 @@ fn acceptance_in_the_users_folder_deletes_nothing() {
         times: Times::default(),
         flow: Flow::default(),
         gate: Arc::default(),
+        by_person: None,
     };
     assert_eq!(finish.run(None, &p), Ok(()));
     assert!(p.main().join("mine.txt").exists(), "папка человека: новый файл может быть его");
@@ -5268,4 +5270,72 @@ fn what_was_merged_by_hand_is_checked_before_the_tag() {
         assert!(why.contains("ветка main не прошла полный прогон, код 1"), "{why}");
         assert_eq!((p.there("main"), git(&p.main(), &["tag"])), (was, String::new()));
     }
+}
+
+/// Сдаёт работу, которую писал человек.
+fn hand_in(p: &Project) -> Result<(), Flaw> {
+    Finish { by_person: Some("Скидка в корзине".into()), ..p.job(&[], Gate::default()) }.run(None, p)
+}
+
+#[test]
+fn what_the_person_left_uncommitted_is_committed_with_the_title_of_the_task() {
+    let p = Project::new();
+    let at = p.task(&[("a.txt", "2\n")]);
+    fs::write(at.join("a.txt"), "3\n").unwrap();
+    fs::write(at.join("new.txt"), "новый\n").unwrap();
+
+    assert_eq!(hand_in(&p), Ok(()));
+
+    assert_eq!((p.rel("a.txt"), p.rel("new.txt")), ("3".into(), "новый".into()));
+    let log = git(&p.main(), &["log", "--format=%s", "rel"]);
+    assert!(log.lines().any(|line| line == "t-1: Скидка в корзине"), "{log}");
+}
+
+#[test]
+fn a_conflict_is_committed_only_after_the_person_resolves_it() {
+    let p = Project::new();
+    let at = p.task(&[("c.txt", "")]);
+    fs::write(at.join("a.txt"), "2\n").unwrap();
+    p.shared(&[("a.txt", "3\n")]);
+    let conflict = Err(Flaw::Conflict { files: "a.txt".into() });
+    assert_eq!(hand_in(&p), conflict);
+    assert_eq!(hand_in(&p), conflict, "отметки конфликта не коммитят");
+    assert_eq!(p.work().saved("t-1").unwrap(), None, "и не проверяют");
+
+    fs::write(at.join("a.txt"), "2 и 3\n").unwrap();
+
+    assert_eq!(hand_in(&p), Ok(()));
+    assert_eq!(p.rel("a.txt"), "2 и 3");
+}
+
+#[test]
+fn saved_work_is_tried_as_it_lies_and_stays_as_it_was() {
+    let p = Project::new();
+    p.shared(&[(".bdv/check", "grep -q 2 a.txt || { echo мало; exit 4; }\n")]);
+    let at = p.task(&[("c.txt", "")]);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let tried = || p.job(&[], Gate::default()).trial(&stop, &p).unwrap();
+    let saved = || p.work().saved("t-1").unwrap().unwrap();
+    let before = saved();
+    assert_eq!(tried(), (Some(false), "мало".into()));
+
+    fs::write(at.join("a.txt"), "2\n").unwrap();
+
+    let after = saved();
+    assert!(before.0 != after.0 && before.1 && !after.1);
+    assert_eq!(tried(), (Some(true), String::new()));
+    assert_eq!(git(&at, &["status", "--porcelain"]), "M a.txt", "не закоммичено");
+    // Проверка, что переписала файл тем же, новым сохранением не считается.
+    fs::write(at.join("a.txt"), "2\n").unwrap();
+    assert_eq!(saved(), after);
+    fs::write(at.join("новый файл.txt"), "1").unwrap();
+    let new = saved();
+    fs::write(at.join("новый файл.txt"), "2").unwrap();
+    assert_ne!(saved(), new, "содержимое нового файла тоже видно");
+    fs::remove_file(at.join("новый файл.txt")).unwrap();
+    // Свою проверку задача не подменит и здесь.
+    fs::write(at.join("a.txt"), "1\n").unwrap();
+    fs::write(at.join(".bdv/check"), "exit 0\n").unwrap();
+    assert_eq!(tried().0, Some(false));
+    assert_eq!(p.work().saved("нет такой").unwrap(), None);
 }

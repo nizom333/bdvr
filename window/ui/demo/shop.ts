@@ -60,7 +60,7 @@ const row = (
   program = false,
   more: Partial<Row> = {},
 ): Row => ({ id: `shop-pay.${n}`, number: `${n}`, title, mark, words, complexity, depth: 0, program, step, steps: path(step, mark),
-  waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, ...more })
+  waits_for: [], risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more })
 
 const paid = [row(1, 'Подключить банк', 'done', 'готово', 'medium', 4), row(2, 'Форма оплаты', 'done', 'готово', 'hard', 4)]
 const refund = row(3, 'Возврат денег', 'yours', 'ждёт вашего ответа', 'hard', 0, false, { risky: true, stops: ['merge'], asks: true })

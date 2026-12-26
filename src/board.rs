@@ -183,6 +183,14 @@ pub enum Demand {
     Drop {
         issue: String,
     },
+    /// «Делаю сам»: код задачи пишет человек. Сдаёт он её поручением `Check`.
+    Take {
+        issue: String,
+    },
+    /// «Дальше пусть пишет агент» — в той же рабочей копии.
+    Give {
+        issue: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

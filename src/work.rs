@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -443,6 +444,63 @@ impl Work {
             at = own.to_owned();
         }
         Ok(true)
+    }
+
+    /// Коммитит всё, что человек оставил в копии задачи, с её названием; начатое слияние доводит, если он
+    /// разобрал конфликты.
+    pub fn commit_all(&self, issue: &str, title: &str) -> Result<(), Flaw> {
+        let at = self.dir(issue);
+        // Папки нет — об этом скажет `settle`.
+        if !at.exists() {
+            return Ok(());
+        }
+        let merging = self.merging(&at)?;
+        if merging {
+            let files = self.unmerged(&at)?;
+            if files.lines().any(|file| conflicted(&at.join(file))) {
+                return Err(Flaw::Conflict { files });
+            }
+        }
+        if merging || !self.dirty(&at)?.is_empty() {
+            self.git(&at, &["add", "-A"])?;
+            self.git(&at, &["commit", "-q", "-m", &format!("{issue}: {title}")])?;
+        }
+        Ok(())
+    }
+
+    /// Отпечаток того, что сохранено в копии задачи, и всё ли закоммичено; `None` — копии нет или в ней
+    /// неразобранный конфликт.
+    pub fn saved(&self, issue: &str) -> Result<Option<(u64, bool)>> {
+        let at = self.dir(issue);
+        if !at.exists() {
+            return Ok(None);
+        }
+        let head = self.git(&at, &["rev-parse", "HEAD"])?;
+        let args = ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"];
+        let mut own = self.muted(&at, &args)?;
+        // Смотрят каждые две секунды, а замок индекса помешал бы git самого человека.
+        own.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
+        let done = self.exec(&at, &[&INERT[..], &args].concat(), own)?;
+        ensure!(done.code == Some(0), "git status: {}", reason(&done));
+        let mut hash = DefaultHasher::new();
+        head.hash(&mut hash);
+        for line in done.out.split('\0').filter(|line| line.len() > 3) {
+            line.hash(&mut hash);
+            let file = at.join(&line[3..]);
+            // Обе стороны конфликта помечены `U`, `AA` или `DD`.
+            let sides = &line[..2];
+            if (sides.contains('U') || sides == "AA" || sides == "DD") && conflicted(&file) {
+                return Ok(None);
+            }
+            let Ok(about) = fs::symlink_metadata(&file) else { continue };
+            // По содержимому: проверка могла переписать файл тем же, и время изменения гоняло бы её по кругу.
+            if about.is_file() && about.len() <= READ_WHOLE {
+                fs::read(&file).unwrap_or_default().hash(&mut hash);
+            } else {
+                (about.len(), about.modified().ok()).hash(&mut hash);
+            }
+        }
+        Ok(Some((hash.finish(), done.out.is_empty())))
     }
 
     /// Незакоммиченное в папке; пусто — чисто.
@@ -1721,6 +1779,15 @@ pub(crate) const INERT: [&str; 8] = [
     "-c",
     "core.commitGraph=false",
 ];
+
+/// Файл больше этого узнают по размеру и времени изменения: читать его каждые две секунды дорого.
+const READ_WHOLE: u64 = 1 << 20;
+
+/// Остались ли в файле отметки конфликта.
+fn conflicted(file: &Path) -> bool {
+    let text = fs::read(file).unwrap_or_default();
+    text.split(|b| *b == b'\n').any(|line| line.starts_with(b"<<<<<<< ") || line.starts_with(b">>>>>>> "))
+}
 
 /// Команды, которые только читают репозиторий: ни хуков, ни фильтров они не запускают, и узнавать
 /// о них перед каждой незачем. `branch` и `update-ref` запускают `reference-transaction`.

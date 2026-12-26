@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -230,6 +230,7 @@ pub(crate) fn pass(board: &Board, demand: &Demand) -> Result<()> {
             ensure!(!last, "{}", words::no_more_plans(issue));
             ensure!(engine.takes_answer(issue), "{issue} ни о чём не спрашивает: ответ не передан")
         }
+        Demand::Give { issue } => ensure!(engine.gives(issue), "{issue}: {}", words::NOT_YOURS),
         Demand::Retry { issue } => {
             ensure!(engine.takes_retry(issue), "{issue} не отложена или ждёт ответа: вернуть нечего")
         }
@@ -621,6 +622,11 @@ pub(crate) enum News {
         name: String,
         spend: Spend,
     },
+    /// Кончилась проверка того, что человек сохранил.
+    Tried {
+        issue: String,
+        result: Tried,
+    },
     /// План задачи составлен или не вышел.
     Planned {
         issue: String,
@@ -971,6 +977,21 @@ impl Outside for Hands {
     }
 }
 
+impl Hands {
+    /// Настройки git, на которые согласился человек.
+    fn prints(&self) -> Result<Option<Prints>> {
+        self.board.lock().unwrap_or_else(PoisonError::into_inner).note(GIT)
+    }
+
+    /// Личный файл настроек. Записи нет — сверяют с пустым: есть файл, значит спросить.
+    fn person(&self, path: &Path) -> Result<Personal> {
+        let board = self.board.lock().unwrap_or_else(PoisonError::into_inner);
+        let sealed = board.note(PERSON)?.unwrap_or_default();
+        let loaded = board.note::<Vec<Stamp>>(LOADED)?.unwrap_or_default();
+        Ok(Personal { path: path.to_owned(), sealed, loaded })
+    }
+}
+
 /// Начало сессии задачи.
 #[derive(Default)]
 pub(crate) struct Opening {
@@ -1003,6 +1024,29 @@ impl Drop for Usage {
         }
         for other in self.others.drain(..) {
             let _ = other.join();
+        }
+    }
+}
+
+/// Чем кончилась проверка сохранённого; `None` — её прервали.
+type Tried = Option<(Option<bool>, String)>;
+
+/// Как часто проверка сохранённого смотрит, не освободилась ли очередь проверок.
+const TURN_EVERY: Duration = Duration::from_millis(100);
+
+/// Идущая проверка того, что человек сохранил.
+struct Trial {
+    issue: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Иначе её команда осталась бы работать в копии, где уже пишет агент.
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -1054,6 +1098,10 @@ pub(crate) struct Real {
     calls: Vec<String>,
     /// Составленные планы, которые очередь ещё не взяла.
     planned: Vec<(String, Result<Vec<String>, String>)>,
+    /// Проверка сохранённого человеком: идёт одна.
+    trial: Option<Trial>,
+    /// Законченные такие проверки, которых очередь ещё не взяла.
+    tried: Vec<(String, Tried)>,
     /// Папка приёмочных проверок.
     pub(crate) accept: PathBuf,
     /// Чьи проверки сейчас идут.
@@ -1140,6 +1188,8 @@ impl Real {
             told_person: None,
             calls: Vec::new(),
             planned: Vec::new(),
+            trial: None,
+            tried: Vec::new(),
             accept: accept::root(home),
             checking: HashSet::new(),
             gates: HashMap::new(),
@@ -1152,6 +1202,11 @@ impl Real {
         };
         world.heed(how);
         Ok(world)
+    }
+
+    /// Прерывает проверку сохранённого; с `issue` — только если она этой задачи.
+    fn end_trial(&mut self, issue: Option<&str>) {
+        self.trial.take_if(|t| issue.is_none_or(|id| t.issue == id));
     }
 
     /// Берёт `session.*` и `git.*`: с ними запускаются следующие сессии.
@@ -1310,6 +1365,7 @@ impl Real {
     /// Возвращает ответы этих проверок: движку они ещё не отданы.
     pub(crate) fn wind_down(&mut self) -> Vec<(String, Result<(), Flaw>)> {
         let mut answers = Vec::new();
+        self.end_trial(None);
         if matches!(self.whole, Final::Goes) {
             self.halt.store(true, Ordering::SeqCst);
             self.say(None, "останавливаю полный прогон");
@@ -1355,6 +1411,8 @@ impl Real {
                 Ok(News::Planned { issue, spend, .. }) => {
                     let _ = self.board.planned(&issue, spend, Timestamp::now());
                 }
+                // Не записанную проверку сохранённого начнёт заново следующая очередь.
+                Ok(News::Tried { .. }) => {}
                 Err(_) => break,
             }
         }
@@ -1931,20 +1989,12 @@ impl Real {
         }
     }
 
-    /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
-    pub(crate) fn start(
-        &mut self,
-        is: &Issue,
-        level: Option<Level>,
-        why: Option<&str>,
-        raised: Option<Level>,
-    ) -> Result<String> {
+    /// Готовит рабочую копию задачи и её записи; начатую копию берёт как есть.
+    fn copy(&mut self, is: &Issue) -> Result<()> {
         // С доски: `resume` мог поменять настройки у идущей очереди.
         if let Some(how) = self.board.note::<How>(how::KEY)? {
             self.heed(&how);
         }
-        let (named, level) = self.picks.lifted(self.asked_for(is, raised), level, raised);
-        let model = self.picks.model(named, level).map(str::to_owned);
         // До подготовки копии: создавая её, git уже запускает фильтры.
         self.seal_git(&is.id)?;
         self.seal_person(&is.id)?;
@@ -1959,6 +2009,68 @@ impl Real {
             bdvr::finish::anew(&self.board.checks(&is.id), alone)?;
         }
         digest::titled(&self.board, &is.id, &is.title)?;
+        Ok(())
+    }
+
+    /// Запоминает приёмочные проверки до того, как начнут писать код.
+    fn seal_checks(&self, id: &str) -> Result<()> {
+        // Повторный запуск запомненного не заменяет — проверки могла поправить прежняя сессия.
+        if self.sealed(id)?.is_none() {
+            let checks = accept::list(&self.accept, &self.claude.project, id)?;
+            self.board.put(&sealed_note(id), &Some(accept::prints(&checks)))?;
+        }
+        Ok(())
+    }
+
+    /// Проверка и слияние задачи с настройками, какие они сейчас.
+    fn finish(&self, is: &Issue, agreed: Vec<String>, gate: Arc<Gate>) -> Result<Finish> {
+        // Сроки — из записи доски: `resume` мог поменять их у идущей очереди.
+        let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
+        Ok(Finish {
+            project: self.claude.project.clone(),
+            work: self.work.clone(),
+            issue: is.id.clone(),
+            accept: self.accept.clone(),
+            logs: self.board.checks(&is.id),
+            agreed,
+            accept_changes: how.accepts(),
+            tests_later: self.board.note::<bool>(&untested_note(&is.id))?.unwrap_or(false),
+            accept_later: how.tests_later(&self.target),
+            sealed: self.sealed(&is.id)?,
+            git: None,
+            person: None,
+            times: how.checks.into(),
+            flow: how.flow,
+            gate,
+            by_person: None,
+        })
+    }
+
+    fn hands(&self, is: &Issue) -> Hands {
+        Hands {
+            claude: self.claude.clone(),
+            tasks: self.tasks.clone(),
+            issue: Some(is.id.clone()),
+            name: is.id.clone(),
+            news: self.news.0.clone(),
+            board: Arc::clone(&self.proofs),
+            epic: if is.parent.is_empty() { &is.id } else { &is.parent }.clone(),
+            into: self.work.as_ref().map(|w| w.into.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// Запускает сессию задачи в её рабочей копии; начатую копию берёт как есть.
+    pub(crate) fn start(
+        &mut self,
+        is: &Issue,
+        level: Option<Level>,
+        why: Option<&str>,
+        raised: Option<Level>,
+    ) -> Result<String> {
+        // До выбора модели: он берётся из настроек, а `resume` мог поменять их у идущей очереди.
+        self.copy(is)?;
+        let (named, level) = self.picks.lifted(self.asked_for(is, raised), level, raised);
+        let model = self.picks.model(named, level).map(str::to_owned);
         let known = || self.tasks.list().and_then(|all| self.brief(&is.id, &Forest::new(all)));
         // Без справки сессия прочтёт задачу сама: останавливать её из-за этого незачем.
         let brief = light::own_skill(&self.prompt).map(|_| known()).transpose().unwrap_or_else(|e| {
@@ -1974,12 +2086,7 @@ impl Real {
         let prompt = why.map_or(prompt.clone(), |why| format!("{prompt}\n\n{why}"));
         let effort = rate::pinned(is, rate::EFFORT_PIN).or(self.effort.as_deref());
         let effort = self.picks.effort(effort, level).map(str::to_owned);
-        // До запуска: сессия ещё не дотянулась. Повторный запуск запомненного не заменяет — проверки
-        // могла поправить прежняя сессия.
-        if self.sealed(&is.id)?.is_none() {
-            let checks = accept::list(&self.accept, &self.claude.project, &is.id)?;
-            self.board.put(&sealed_note(&is.id), &Some(accept::prints(&checks)))?;
-        }
+        self.seal_checks(&is.id)?;
         let mut advisor = self.picks.advisor(self.advisor.as_deref(), level, model.as_deref()).map(str::to_owned);
         if let Some(asked) = advisor.clone() {
             let taken = match self.advisors.get(&asked) {
@@ -2117,6 +2224,7 @@ impl World for Real {
     }
 
     fn launch(&mut self, is: &Issue, raised: Option<Level>) -> Result<String> {
+        self.end_trial(Some(&is.id));
         let (mut level, mut risky) = (Level::of(is), rate::risky(is));
         self.size(is);
         if let Some(rated) = self.rated.remove(&is.id) {
@@ -2143,6 +2251,7 @@ impl World for Real {
         flaw: Option<&Flaw>,
         raised: Option<&Raise>,
     ) -> Result<String> {
+        self.end_trial(Some(&is.id));
         let tips = self.work.as_ref().map(|w| w.tips(&is.id)).transpose()?;
         let range = tips.as_ref().map(|t| (t.into.as_str(), t.task.as_str()));
         // Журнал мог ещё не читаться; после `retire` его уже не будет.
@@ -2193,10 +2302,65 @@ impl World for Real {
         Work { agreed, ..work.clone() }.moved(issue, &seen)
     }
 
-    fn check(&mut self, is: &Issue, agreed: Vec<String>, hold: bool) {
+    fn prepare(&mut self, is: &Issue) -> Result<()> {
+        self.copy(is)?;
+        self.seal_checks(&is.id)?;
+        self.board.put(&untested_note(&is.id), &self.untested(is))?;
+        if let Some(work) = &self.work {
+            self.say(Some(&is.id), &words::yours(&work.dir(&is.id).display().to_string()));
+        }
+        Ok(())
+    }
+
+    fn saved(&mut self, issue: &str) -> Option<(u64, bool)> {
+        // Не прочиталось сейчас — прочтётся через шаг: человек мог как раз коммитить.
+        self.work.as_ref()?.saved(issue).ok().flatten()
+    }
+
+    fn trial(&mut self, is: &Issue) {
+        self.end_trial(None);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (turn, news, hands, halt) =
+            (Arc::clone(&self.turn), self.news.0.clone(), self.hands(is), Arc::clone(&stop));
+        let (finish, issue) = (self.finish(is, Vec::new(), Arc::default()), is.id.clone());
+        let path = config::person(&self.claude.home);
+        let thread = thread::spawn(move || {
+            let run = || -> Result<Option<(Option<bool>, String)>> {
+                let mut finish = finish?;
+                // Не `lock`: пока соседняя проверка держит очередь, этот поток не прервать.
+                let _turn = loop {
+                    if halt.load(Ordering::SeqCst) {
+                        return Ok(None);
+                    }
+                    match turn.try_lock() {
+                        Ok(turn) => break turn,
+                        Err(TryLockError::Poisoned(turn)) => break turn.into_inner(),
+                        Err(TryLockError::WouldBlock) => thread::sleep(TURN_EVERY),
+                    }
+                };
+                finish.git = hands.prints()?.or_else(|| Some(Prints::new()));
+                finish.person = Some(hands.person(&path)?);
+                finish.trial(&halt, &hands).map(Some)
+            };
+            let result = panic::catch_unwind(AssertUnwindSafe(run))
+                .unwrap_or_else(|_| Ok(Some((None, "проверка упала сама".into()))))
+                .unwrap_or_else(|e| Some((None, format!("{e:#}"))));
+            let result = result.filter(|_| !halt.load(Ordering::SeqCst));
+            let _ = news.send(News::Tried { issue, result });
+        });
+        self.trial = Some(Trial { issue: is.id.clone(), stop, thread: Some(thread) });
+    }
+
+    fn tried(&mut self) -> Vec<(String, Tried)> {
+        std::mem::take(&mut self.tried)
+    }
+
+    fn check(&mut self, is: &Issue, agreed: Vec<String>, hold: bool, mine: bool) {
         if !self.checking.insert(is.id.clone()) {
             return;
         }
+        // Сданное важнее сохранённого: проверки идут по одной.
+        self.end_trial(None);
         let gate = Arc::new(if hold { Gate::shut() } else { Gate::default() });
         self.gates.insert(is.id.clone(), Arc::clone(&gate));
         // Журнал проверок безопасности переписывается по кругу и конца долгой задачи может не дождаться.
@@ -2204,66 +2368,24 @@ impl World for Real {
         if let Some(run) = runs.iter().rfind(|r| r.issue == is.id && !r.side()) {
             let _ = secured(&self.board, &self.claude, &run.session);
         }
-        // Не прочиталось — не вливать: иначе сверять было бы не с чем. Сроки — из записи доски:
-        // `resume` мог поменять их у идущей очереди.
-        let prints = self.sealed(&is.id).and_then(|sealed| {
-            let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
-            let untested = self.board.note::<bool>(&untested_note(&is.id))?.unwrap_or(false);
-            let later = how.tests_later(&self.target);
-            Ok((sealed, how.checks.into(), how.accepts(), (untested, later, how.flow)))
-        });
-        let (sealed, times, accept_changes, (tests_later, accept_later, flow)) = match prints {
-            Ok(prints) => prints,
+        // Не прочиталось — не вливать: иначе сверять было бы не с чем.
+        let mut finish = match self.finish(is, agreed, gate) {
+            Ok(finish) => finish,
             Err(e) => {
                 let flaw = Flaw::Failed { error: format!("{e:#}") };
                 let _ = self.news.0.send(News::Done { issue: is.id.clone(), result: Err(flaw) });
                 return;
             }
         };
-        let mut finish = Finish {
-            project: self.claude.project.clone(),
-            work: self.work.clone(),
-            issue: is.id.clone(),
-            accept: self.accept.clone(),
-            logs: self.board.checks(&is.id),
-            agreed,
-            accept_changes,
-            tests_later,
-            accept_later,
-            sealed,
-            git: None,
-            person: None,
-            times,
-            flow,
-            gate,
-        };
-        let (turn, news) = (Arc::clone(&self.turn), self.news.0.clone());
-        let epic = if is.parent.is_empty() { &is.id } else { &is.parent }.clone();
-        let proofs = Arc::clone(&self.proofs);
-        let into = self.work.as_ref().map(|w| w.into.clone()).unwrap_or_default();
-        let hands = Hands {
-            claude: self.claude.clone(),
-            tasks: self.tasks.clone(),
-            issue: Some(is.id.clone()),
-            name: is.id.clone(),
-            news: news.clone(),
-            board: proofs,
-            epic,
-            into,
-        };
+        finish.by_person = mine.then(|| is.title.clone());
+        let (turn, news, hands) = (Arc::clone(&self.turn), self.news.0.clone(), self.hands(is));
         let path = config::person(&self.claude.home);
         thread::spawn(move || {
             // Поток другой проверки мог упасть: её беда — не наша.
             let wait_turn = || turn.lock().unwrap_or_else(PoisonError::into_inner);
             // Только со своей очередью: пока её ждали, человек мог согласиться на новые в соседней задаче.
-            let prints = || hands.board.lock().unwrap_or_else(PoisonError::into_inner).note::<Prints>(GIT);
-            // Записи нет — сверяют с пустым: есть файл, значит спросить.
-            let person = || -> Result<Personal> {
-                let board = hands.board.lock().unwrap_or_else(PoisonError::into_inner);
-                let sealed = board.note(PERSON)?.unwrap_or_default();
-                let loaded = board.note::<Vec<Stamp>>(LOADED)?.unwrap_or_default();
-                Ok(Personal { path: path.clone(), sealed, loaded })
-            };
+            let prints = || hands.prints();
+            let person = || hands.person(&path);
             let mut ahead = None;
             if finish.gate.is_shut() && finish.starts_early() {
                 let _turn = wait_turn();
@@ -2313,6 +2435,7 @@ impl World for Real {
                     }
                     self.planned.push((issue, result));
                 }
+                News::Tried { issue, result } => self.tried.push((issue, result)),
                 News::Whole(result) => {
                     // Прогон отвечает о вершине на свой конец, а она та же, что сейчас.
                     let tip = self.work.as_ref().and_then(|w| w.tip().ok());
@@ -2390,6 +2513,7 @@ impl World for Real {
     }
 
     fn wake(&mut self, issue: &str, session: &str, words: &Words) -> Result<String> {
+        self.end_trial(Some(issue));
         self.claude.wake(session, &words::wake(issue, words))
     }
 
@@ -3064,6 +3188,29 @@ pub(crate) fn retry(
     };
     pass(&board, &demand)?;
 
+    Ok(())
+}
+
+/// «Делаю сам»: взять задачу себе, сдать её или отдать агенту.
+pub(crate) fn mine(root: &Path, project: &Path, tasks: &Door, issue: &str, check: bool, agent: bool) -> Result<()> {
+    let board = Board::open(root, project)?;
+    let forest = Forest::new(tasks.list()?);
+    let issue = forest.resolve(issue).with_context(|| format!("нет задачи {issue}"))?.to_owned();
+    if check {
+        let mine = board.queue()?.is_some_and(|q| q.mine.contains(&issue));
+        ensure!(mine, "{issue}: код пишете не вы, сдавать нечего");
+        return pass(&board, &Demand::Check { issue });
+    }
+    if agent {
+        return pass(&board, &Demand::Give { issue });
+    }
+    let how = board.note::<How>(how::KEY)?.unwrap_or_default();
+    let engine = Engine::new(board.queue()?.context("очереди нет")?);
+    if let Err(why) = engine.takes_over(&issue, &forest, how.no_branch) {
+        bail!("{issue}: {}", words::not_taken(&why));
+    }
+    pass(&board, &Demand::Take { issue: issue.clone() })?;
+    println!("  {}", words::hand_over(&issue));
     Ok(())
 }
 

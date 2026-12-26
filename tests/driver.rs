@@ -187,6 +187,15 @@ struct Fake {
     hidden: Option<&'static str>,
     /// Задачи, чью сложность спросили.
     sized: Vec<String>,
+    /// Копии, приготовленные человеку, и сколько сессий к тому времени закрыли.
+    prepared: Vec<(String, usize)>,
+    /// Отпечаток сохранённого и секунда, с которой он такой.
+    saves: Vec<(i64, u64)>,
+    trying: Vec<String>,
+    /// Ответы проверок сохранённого по порядку.
+    trials: Vec<(Option<bool>, String)>,
+    /// Чью работу сдали проверять как написанную человеком.
+    by_person: Vec<String>,
 }
 
 const OPT: Options = Options {
@@ -292,6 +301,11 @@ impl Fake {
             started_over: Vec::new(),
             hidden: None,
             sized: Vec::new(),
+            prepared: Vec::new(),
+            saves: Vec::new(),
+            trying: Vec::new(),
+            trials: Vec::new(),
+            by_person: Vec::new(),
         }
     }
 
@@ -539,7 +553,24 @@ impl World for Fake {
     fn landed(&mut self, _: &str) -> Result<bool> {
         Ok(!self.lost)
     }
-    fn check(&mut self, is: &Issue, _: Vec<String>, hold: bool) {
+    fn prepare(&mut self, issue: &Issue) -> Result<()> {
+        self.prepared.push((issue.id.clone(), self.retired.len()));
+        Ok(())
+    }
+    fn saved(&mut self, _: &str) -> Option<(u64, bool)> {
+        let secs = self.secs();
+        let mark = self.saves.iter().rfind(|(at, _)| *at <= secs).map_or(0, |(_, mark)| *mark);
+        Some((mark, mark < 2))
+    }
+    fn trial(&mut self, issue: &Issue) {
+        self.trying.push(issue.id.clone());
+    }
+    fn tried(&mut self) -> Vec<(String, Option<(Option<bool>, String)>)> {
+        let ids = std::mem::take(&mut self.trying);
+        ids.into_iter().map(|id| (id, Some(self.trials.remove(0)))).collect()
+    }
+    fn check(&mut self, is: &Issue, _: Vec<String>, hold: bool, mine: bool) {
+        self.by_person.extend(mine.then(|| is.id.clone()));
         if hold {
             self.held.push(is.id.clone());
         } else {
@@ -2194,4 +2225,54 @@ fn a_task_by_steps_shows_its_plan_twice_and_the_code_starts_after_the_yes() {
     let order = ["составляет план", "3. три", "замечание принято", "3. четыре", "согласие с планом принято"];
     let at: Vec<_> = order.iter().map(|x| said.find(x).unwrap_or_else(|| panic!("нет «{x}»: {said}"))).collect();
     assert!(at.is_sorted(), "{said}");
+}
+
+fn take(issue: &str) -> Demand {
+    Demand::Take { issue: issue.into() }
+}
+
+fn hand_in(issue: &str) -> Demand {
+    Demand::Check { issue: issue.into() }
+}
+
+#[test]
+fn the_person_writes_the_code_and_the_queue_checks_and_merges_it() {
+    let mut w = Fake::new(&[Plan::Hangs, Plan::Closes]);
+    let flaw = Flaw::Check { code: Some(1), tail: "упал тест".into(), minutes: 20, both: String::new() };
+    w.flaws = vec![flaw];
+    w.demands = vec![(100, take("t-0")), (9000, hand_in("t-0")), (12000, hand_in("t-0"))];
+
+    let (out, q) = w.run(1);
+
+    assert_eq!((out, &q.done[..]), (Outcome::Finished, &["t-1".to_owned(), "t-0".into()][..]), "соседняя не ждала");
+    assert_eq!(w.prepared, [("t-0".to_owned(), 1)], "сессию остановили раньше, чем человеку дали копию");
+    assert_eq!((w.launches, w.wakes, w.renewed.len()), (2, 0, 0), "ошибку в работе человека агенту не отдают");
+    assert_eq!(w.by_person, ["t-0", "t-0"]);
+    let about: Vec<_> = w.called.iter().filter(|c| c.starts_with("t-0")).collect();
+    assert_eq!(about.len(), 1, "зовут, только когда не прошло: {about:?}");
+    let said = w.said.join("\n");
+    assert!(said.contains("ваша работа не влита: ") && !said.contains("возвращаю агенту"), "{said}");
+}
+
+#[test]
+fn what_the_person_saves_is_told_only_when_the_answer_changes() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.saves = vec![(0, 1), (100, 2), (200, 3), (300, 4)];
+    w.trials = vec![(Some(false), "упал тест".into()), (Some(false), "упал тест".into()), (Some(true), String::new())];
+    w.demands = vec![(0, take("t-0")), (1000, hand_in("t-0"))];
+
+    let (out, _) = w.run(1);
+
+    assert_eq!((out, w.trials.len(), w.launches), (Outcome::Finished, 0, 0));
+    assert_eq!((told(&w, "сохранённое не проходит"), told(&w, "сохранённое проходит")), (1, 1), "{:?}", w.said);
+}
+
+#[test]
+fn a_task_given_back_goes_on_with_an_agent() {
+    let mut w = Fake::new(&[Plan::Closes]);
+    w.demands = vec![(0, take("t-0")), (500, Demand::Give { issue: "t-0".into() })];
+
+    let (out, _) = w.run(1);
+
+    assert_eq!((out, w.launches, w.by_person.len()), (Outcome::Finished, 1, 0));
 }

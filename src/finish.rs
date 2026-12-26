@@ -422,6 +422,8 @@ pub struct Finish {
     pub flow: Flow,
     /// Закрыта — проверить проект сейчас, а остальное, когда разрешат.
     pub gate: Arc<Gate>,
+    /// Код писал человек, и здесь название задачи: незакоммиченное очередь коммитит с ним сама.
+    pub by_person: Option<String>,
 }
 
 impl Finish {
@@ -442,6 +444,9 @@ impl Finish {
             return Ok(out.close(&self.issue)?);
         };
         let work = &Work { agreed: now.map(Arc::new), ..work.clone() };
+        if let Some(title) = &self.by_person {
+            work.commit_all(&self.issue, title)?;
+        }
         let early = ahead.map_or(Ok(None), |a| self.still(work, a, stirred, out))?;
         self.merge(work, early, out)?;
         out.close(&self.issue)?;
@@ -504,6 +509,28 @@ impl Finish {
             self.judge(&Work { agreed: now.map(Arc::new), ..work.clone() }, out)
         };
         Some(Ahead(judge()))
+    }
+
+    /// Проверяет проект на том, что человек сохранил в рабочей копии, не коммитя и не вливая: прошёл ли он и
+    /// конец вывода. `None` вместо ответа — проверять нечем. Приёмочных здесь нет: они убирают из копии
+    /// незакоммиченное.
+    pub fn trial(&self, stop: &std::sync::atomic::AtomicBool, out: &dyn Outside) -> Result<(Option<bool>, String)> {
+        let Some(work) = &self.work else { return Ok((None, String::new())) };
+        self.logs_ready()?;
+        // Проверка выполняет код из копии, а настройки git решают, что запустит он сам.
+        let now = self.untouched(out).map_err(|flaw| anyhow!(words::flaw(&flaw)))?;
+        let work = Work { agreed: now.map(Arc::new), ..work.clone() };
+        let Some((_, script)) = work.project_file(&work.tip()?, CHECK)? else { return Ok((None, String::new())) };
+        let (file, log) = (self.logs.join("try.sh"), self.logs.join("try.log"));
+        // От очереди, которую убили посреди такой проверки.
+        proc::end_orphan(&log, &file.display().to_string())?;
+        fs::write(&file, script).context("не записать проверку проекта")?;
+        let code = proc::stoppable(&self.check_cmd(&work, &file, &work.dir(&self.issue)), &log, stop)?;
+        Ok(match code {
+            Some(0) => (Some(true), String::new()),
+            Some(_) => (Some(false), tail(&log, CHECK_TAIL)),
+            None => (Some(false), words::late(whole_minutes(self.times.check), "checks.task_minutes")),
+        })
     }
 
     /// Годится ли проверенное заранее. `None` — проверять с начала: агент за это время изменил
@@ -766,6 +793,17 @@ impl Finish {
         }
     }
 
+    fn check_cmd(&self, work: &Work, file: &Path, at: &Path) -> Cmd {
+        Cmd {
+            program: "sh".into(),
+            args: vec![file.display().to_string()],
+            only: Some(environ::added(&self.project)),
+            env: self.env(Some(&work.into)).into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
+            dir: at.to_owned(),
+            timeout: self.times.check,
+        }
+    }
+
     fn check_once(
         &self,
         work: &Work,
@@ -774,16 +812,8 @@ impl Finish {
         at: &Path,
         out: &dyn Outside,
     ) -> Result<(Option<i32>, String), Flaw> {
-        let cmd = Cmd {
-            program: "sh".into(),
-            args: vec![file.display().to_string()],
-            only: Some(environ::added(&self.project)),
-            env: self.env(Some(&work.into)).into_iter().map(|(k, v)| (k, Some(v.into()))).collect(),
-            dir: at.to_owned(),
-            timeout: self.times.check,
-        };
         let since = Instant::now();
-        let code = proc::stoppable(&cmd, log, self.gate.stop())?;
+        let code = proc::stoppable(&self.check_cmd(work, file, at), log, self.gate.stop())?;
         let how = code.map_or_else(
             || words::late(whole_minutes(self.times.check), "checks.task_minutes"),
             |code| verdict(Some(code)),

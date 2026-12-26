@@ -4213,3 +4213,60 @@ fn a_task_by_steps_shows_its_plan_and_the_code_starts_only_after_the_yes() {
     let spend = text(&s.run(&["spend", "shop-1"]));
     assert!(spend.contains("планы: 2, "), "{spend}");
 }
+
+/// Очередь жива, пока план `shop-1` ждёт согласия, и человек берёт задачу себе. Возвращает очередь и рабочую копию.
+fn taken_by_the_person(s: &Stand) -> (std::process::Child, std::path::PathBuf) {
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || grep -q всё shop-1.txt || { echo 'мало строк'; exit 1; }\n");
+    s.git(&["add", ".bdv/check"]);
+    s.git(&["commit", "-qm", "проверка"]);
+    s.run(&["mode", "steps", "shop-1"]);
+    let run = s.command(&["run", "--group", "rel"]).stdout(Stdio::piped()).spawn().unwrap();
+    s.until(&["status"], "показывает план");
+    let mine = s.run(&["mine", "shop-1"]);
+    assert!(mine.status.success() && text(&mine).contains("bdvr mine shop-1 --check"), "{}", text(&mine));
+    s.until(&["log"], "пишите код здесь");
+    (run, s.root.join("project/.claude/worktrees/shop-1"))
+}
+
+#[test]
+fn a_task_written_by_the_person_is_checked_as_saved_then_merged_without_an_agent() {
+    let s = Stand::new("mine");
+    let (run, at) = taken_by_the_person(&s);
+    assert!(text(&s.run(&["status"])).contains("код пишете вы"));
+    assert!(!s.run(&["mine", "shop-1"]).status.success(), "она уже у человека");
+
+    fs::write(at.join("shop-1.txt"), "половина\n").unwrap();
+    s.until(&["log"], "сохранённое не проходит проверку проекта");
+    assert!(s.run(&["mine", "shop-1", "--check"]).status.success());
+    s.until(&["log"], "ваша работа не влита");
+    fs::write(at.join("shop-1.txt"), "всё\n").unwrap();
+    s.until(&["log"], "сохранённое проходит");
+    s.run(&["mine", "shop-1", "--check"]);
+    // «По шагам» останавливает перед слиянием и работу человека.
+    let out = text(&run.wait_with_output().unwrap());
+    assert!(out.contains("влить разрешаете вы") && !out.contains("shop-1: влита"), "{out}");
+    s.run(&["retry", "shop-1"]);
+    let out = text(&s.run(&["resume"]));
+
+    assert!(out.contains("shop-1: влита"), "{out}");
+    assert!(!s.calls().iter().flatten().any(|a| a.starts_with("shop-1 ")), "сессии у задачи не было");
+    let log = s.git(&["log", "--all", "--format=%s"]);
+    assert!(log.lines().any(|line| line == "shop-1: Схема"), "{log}");
+}
+
+#[test]
+fn an_agent_goes_on_in_the_copy_where_the_person_wrote() {
+    let s = Stand::new("mine_given");
+    let (run, at) = taken_by_the_person(&s);
+    fs::write(at.join("shop-1.txt"), "всё моё\n").unwrap();
+
+    assert!(s.run(&["mine", "shop-1", "--agent"]).status.success());
+
+    s.until(&["status"], "показывает план");
+    s.run(&["retry", "shop-1"]);
+    let out = text(&run.wait_with_output().unwrap());
+    assert!(out.contains("запущена") && out.contains("влить разрешаете вы"), "{out}");
+    assert_eq!(fs::read_to_string(at.join("shop-1.txt")).unwrap(), "всё моё\nshop-1\n");
+    assert!(!s.run(&["mine", "shop-1", "--agent"]).status.success(), "код писал уже агент");
+}

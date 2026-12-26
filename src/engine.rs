@@ -70,6 +70,9 @@ pub const QUIET: SignedDuration = SignedDuration::from_mins(1);
 /// 23–24.12.2026]: начатая раньше проверка приняла бы их за проснувшуюся сессию.
 pub const SETTLED: SignedDuration = SignedDuration::from_secs(6);
 
+/// Сколько не меняется сохранённое человеком, прежде чем его проверять: «сохранить всё» пишет файлы по одному.
+pub const SAVED: SignedDuration = SignedDuration::from_secs(3);
+
 /// Сколько занятая сессия не пишет в журнал, прежде чем её место отдают: дольше молчит
 /// только зависшая или очень долгая команда.
 pub const SILENCE_MINUTES: u32 = 60;
@@ -198,12 +201,28 @@ pub enum Why {
     NoPlan {
         error: String,
     },
+    /// Человек берёт задачу себе: остановить её сессию и подготовить рабочую копию.
+    Taking,
+    /// Код пишет человек.
+    Mine {
+        /// Что не дало влить сданную им работу.
+        #[serde(default)]
+        flaw: Option<Flaw>,
+    },
 }
 
 impl Why {
     /// Вернётся в работу без человека.
     pub fn returns(&self) -> bool {
-        matches!(self, Self::Limit { .. } | Self::Server { .. } | Self::Ready | Self::Recheck | Self::Planning)
+        matches!(
+            self,
+            Self::Limit { .. } | Self::Server { .. } | Self::Ready | Self::Recheck | Self::Planning | Self::Taking
+        )
+    }
+
+    /// Человек пишет код и ничего от очереди не ждёт: звать его незачем.
+    pub fn writes(&self) -> bool {
+        matches!(self, Self::Mine { flaw: None })
     }
 
     /// Ждёт плана или согласия с ним: кода ещё нет.
@@ -225,6 +244,8 @@ impl Why {
                 | Self::NoCriteria
                 | Self::Planning
                 | Self::Plan { .. }
+                | Self::Taking
+                | Self::Mine { .. }
         )
     }
 
@@ -267,6 +288,46 @@ pub enum Words {
     Slept,
     /// Работа не прошла проверку.
     Fix(Flaw),
+    /// Код писал человек и отдал его агенту; внутри — на чём остановилась проверка его работы.
+    Given(Option<Flaw>),
+}
+
+/// Проверка проекта на том, что человек сохранил в рабочей копии.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trial {
+    /// Отпечаток проверенного: изменится он — проверять снова.
+    pub mark: u64,
+    pub at: Timestamp,
+    /// `None` — ещё не проверяли или у проекта нет своей проверки.
+    #[serde(default)]
+    pub passed: Option<bool>,
+    /// Конец вывода непрошедшей.
+    #[serde(default)]
+    pub tail: String,
+}
+
+/// Сохранённое в рабочей копии.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Saved {
+    pub mark: u64,
+    /// Всё закоммичено.
+    pub clean: bool,
+    /// С какого времени оно такое.
+    pub since: Timestamp,
+}
+
+/// Почему задачу нельзя взять себе.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotTaken {
+    /// Без общей ветки у задачи нет своей копии.
+    Alone,
+    /// Её работу уже проверяют и вливают.
+    Checked,
+    /// Она уже у человека.
+    Yours,
+    /// Такой задачи нет.
+    Unknown,
+    Held(Hold),
 }
 
 /// Отложенная задача: места в очереди не занимает.
@@ -401,19 +462,27 @@ pub struct Queue {
     /// Планы задач «По шагам».
     #[serde(default)]
     pub plans: BTreeMap<String, Plan>,
+    /// Задачи, код которых пишет человек: их работу сдаёт он, и непрошедшая возвращается ему.
+    #[serde(default)]
+    pub mine: BTreeSet<String>,
+    /// Чем кончилась проверка последнего сохранённого в каждой из них.
+    #[serde(default)]
+    pub trials: BTreeMap<String, Trial>,
 }
 
 impl Queue {
     /// Есть ли что вести: агент занят или задача вернётся сама. На паузе — только начатое.
     pub fn moving(&self) -> bool {
         self.jobs.iter().any(|j| self.leads(j))
-            || self.parked.iter().any(|p| p.why.returns() && (self.pause.is_none() || p.session.is_some()))
+            || self.parked.iter().any(|p| {
+                p.why.returns() && (self.pause.is_none() || p.session.is_some() || self.mine.contains(&p.issue))
+            })
     }
 
     /// `led` — ведёт ли кто-нибудь очередь; `told` — задачи, о которых есть ещё не прочитанное
     /// поручение: ответ уже дан, и ждать человека незачем.
     pub fn needs(&self, led: bool, told: &HashSet<&str>) -> Needs<'_> {
-        let asks = |p: &&Parked| !p.why.returns() && !told.contains(p.issue.as_str());
+        let asks = |p: &&Parked| !p.why.returns() && !p.why.writes() && !told.contains(p.issue.as_str());
         Needs {
             tasks: self.parked.iter().filter(asks).collect(),
             // Непрочитанное поручение может снять паузу: о ней скажет следующий взгляд.
@@ -422,8 +491,11 @@ impl Queue {
     }
 
     /// Ведёт ли очередь эту задачу сейчас. Пауза не начинает сессий и не будит ту, что остановил
-    /// человек.
+    /// человек. Сданное самим человеком проверяют и на паузе: сессия для этого не нужна.
     fn leads(&self, job: &Job) -> bool {
+        if self.mine.contains(&job.issue) {
+            return true;
+        }
         match self.pause {
             None => true,
             Some(Pause::Stopped) => job.session.is_some() && !job.stopped,
@@ -462,7 +534,14 @@ impl Queue {
             day_budget: None,
             begin: None,
             plans: BTreeMap::new(),
+            mine: BTreeSet::new(),
+            trials: BTreeMap::new(),
         }
+    }
+
+    /// Запускалась, а ответ не пришёл. Сданной человеком сессия и не нужна.
+    fn lost(&self, job: &Job) -> bool {
+        job.session.is_none() && !job.stopped && !self.mine.contains(&job.issue)
     }
 
     pub fn job(&self, issue: &str) -> Option<&Job> {
@@ -522,6 +601,15 @@ impl Queue {
         self.tried.remove(issue);
         self.raised.remove(issue);
         self.plans.remove(issue);
+        self.mine.remove(issue);
+        self.trials.remove(issue);
+    }
+
+    /// Человек сделал то, без чего очередь дальше не шла.
+    fn unstick(&mut self) {
+        if matches!(self.pause, Some(Pause::NothingReady | Pause::Stuck { .. })) {
+            self.pause = None;
+        }
     }
 
     fn job_mut(&mut self, issue: &str) -> Option<&mut Job> {
@@ -616,6 +704,8 @@ pub struct View<'a> {
     pub cap: Cost,
     /// Потолок токенов бага: действует меньший из двух.
     pub cap_bug_tokens: u64,
+    /// Что сейчас сохранено в копиях задач человека.
+    pub saved: HashMap<String, Saved>,
     /// Чего стоили прежние сессии каждой задачи — все, кроме той, что записана за ней в очереди.
     pub past: HashMap<String, Cost>,
     /// Потрачено с начала этой очереди и за сегодня; считается, только когда есть такой предел.
@@ -673,6 +763,16 @@ pub enum Decision {
     },
     /// Составить план задачи, не задерживая остальных; ответ — `planned`.
     Plan {
+        issue: String,
+    },
+    /// Человек берёт задачу себе: остановить сессию, если она есть, и подготовить рабочую копию; ответ —
+    /// `prepared` или `kept`.
+    Prepare {
+        issue: String,
+        session: Option<String>,
+    },
+    /// Проверить сохранённое человеком, не задерживая остальных; ответ — `tried`.
+    Try {
         issue: String,
     },
     /// Узнать, нет ли у задачи вопроса без ответа; ответ — `talk`.
@@ -737,13 +837,15 @@ pub struct Engine {
     held: BTreeMap<String, Held>,
     /// Чьи планы сейчас составляют. На диск не пишется: ответ прежней программы уже не придёт.
     drafting: BTreeSet<String>,
+    /// Что из сохранённого человеком сейчас проверяют: задача и отпечаток.
+    trying: Option<(String, u64)>,
 }
 
 impl Engine {
     /// Движок очереди — новой или прочитанной с диска после перезапуска.
     pub fn new(mut queue: Queue) -> Self {
         if queue.pause.is_none()
-            && let Some(lost) = queue.jobs.iter().find(|j| j.session.is_none() && !j.stopped)
+            && let Some(lost) = queue.jobs.iter().find(|j| queue.lost(j))
         {
             queue.pause = Some(Pause::LaunchLost { issue: lost.issue.clone() });
         }
@@ -756,6 +858,7 @@ impl Engine {
             renewing: HashSet::new(),
             held: BTreeMap::new(),
             drafting: BTreeSet::new(),
+            trying: None,
         }
     }
 
@@ -797,7 +900,8 @@ impl Engine {
         };
         self.queue.pause = None;
         // Запуск, чей ответ потерян: задача снова ждёт в очереди.
-        self.queue.jobs.retain(|j| j.session.is_some() || j.stopped);
+        let lost: Vec<_> = self.queue.jobs.iter().filter(|j| self.queue.lost(j)).map(|j| j.issue.clone()).collect();
+        self.queue.jobs.retain(|j| !lost.contains(&j.issue));
         let stuck: Vec<_> =
             self.queue.parked.iter().filter(|p| !p.why.waits() && !p.why.consent()).map(|p| p.issue.clone()).collect();
         // Застрявшие не бывают `Limit` (см. `returns`), поэтому аккаунт тут не важен.
@@ -877,17 +981,17 @@ impl Engine {
         q.fixes.remove(issue);
         q.failed.remove(issue);
         q.stuck.remove(issue);
-        if matches!(q.pause, Some(Pause::NothingReady | Pause::Stuck { .. })) {
-            q.pause = None;
-        }
+        q.unstick();
         true
     }
 
     /// Можно ли по слову человека отдать задачу модели сильнее: работа не прошла то, что чинит агент.
     pub fn takes_raise(&self, issue: &str) -> bool {
-        self.queue
-            .parked(issue)
-            .is_some_and(|p| p.session.is_some() && matches!(&p.why, Why::Check { flaw, .. } if flaw.for_agent()))
+        !self.queue.mine.contains(issue)
+            && self
+                .queue
+                .parked(issue)
+                .is_some_and(|p| p.session.is_some() && matches!(&p.why, Why::Check { flaw, .. } if flaw.for_agent()))
     }
 
     /// Человек отдал задачу модели уровня `level`: та же ветка, новая сессия, всё пробованное — в её
@@ -908,29 +1012,167 @@ impl Engine {
         q.fixes.remove(issue);
         q.failed.remove(issue);
         q.stuck.remove(issue);
-        if matches!(q.pause, Some(Pause::NothingReady | Pause::Stuck { .. })) {
-            q.pause = None;
-        }
+        q.unstick();
         true
     }
 
     /// Ждёт ли задача ответа человека: вопрос агента, работа, не прошедшая проверку, или план.
     pub fn takes_answer(&self, issue: &str) -> bool {
-        self.queue.parked(issue).is_some_and(|p| match p.why {
-            Why::Question { .. } | Why::Check { .. } => true,
-            Why::Plan { left, .. } => left > 0,
-            _ => false,
+        !self.queue.mine.contains(issue)
+            && self.queue.parked(issue).is_some_and(|p| match p.why {
+                Why::Question { .. } | Why::Check { .. } => true,
+                Why::Plan { left, .. } => left > 0,
+                _ => false,
+            })
+    }
+
+    /// Можно ли вернуть задачу: отложена, а не ждёт ответа. Ту, что пишет человек, сдают или отдают агенту.
+    pub fn takes_retry(&self, issue: &str) -> bool {
+        self.queue.parked(issue).is_some_and(|p| {
+            !matches!(p.why, Why::Question { .. } | Why::Dialog | Why::Planning | Why::Taking | Why::Mine { .. })
         })
     }
 
-    /// Можно ли вернуть задачу: отложена, а не ждёт ответа.
-    pub fn takes_retry(&self, issue: &str) -> bool {
-        self.queue.parked(issue).is_some_and(|p| !matches!(p.why, Why::Question { .. } | Why::Dialog | Why::Planning))
+    /// Можно ли проверить работу задачи как есть: сессия остановилась, не сдав её словом READY, или код
+    /// писал человек.
+    pub fn takes_recheck(&self, issue: &str) -> bool {
+        self.queue
+            .parked(issue)
+            .is_some_and(|p| matches!(p.why, Why::Question { .. } | Why::Ended | Why::Cost { .. } | Why::Mine { .. }))
     }
 
-    /// Можно ли проверить работу задачи как есть: сессия остановилась, не сдав её словом READY.
-    pub fn takes_recheck(&self, issue: &str) -> bool {
-        self.queue.parked(issue).is_some_and(|p| matches!(p.why, Why::Question { .. } | Why::Ended | Why::Cost { .. }))
+    /// Можно ли человеку взять задачу себе — новую, отложенную или забрать у работающей сессии. `alone` —
+    /// общей ветки нет.
+    pub fn takes_over(&self, issue: &str, forest: &Forest, alone: bool) -> Result<(), NotTaken> {
+        if alone {
+            return Err(NotTaken::Alone);
+        }
+        if forest.get(issue).is_none() {
+            return Err(NotTaken::Unknown);
+        }
+        if let Some(hold) = forest.hold(issue).filter(|h| !matches!(h, Hold::Working | Hold::Human)) {
+            return Err(NotTaken::Held(hold));
+        }
+        // Не подготовленную копию готовят ещё раз тем же поручением.
+        let ready = |p: &Parked| !matches!(p.why, Why::Mine { flaw: Some(Flaw::Failed { .. }) });
+        if self.queue.mine.contains(issue) && self.queue.parked(issue).is_none_or(ready) {
+            return Err(NotTaken::Yours);
+        }
+        // Начатую с `hold` ещё можно отбросить, а эта уже вливает.
+        let check = self.seen.get(issue).and_then(|s| s.check.as_ref());
+        let going = matches!(check, Some(Check::Running)) && !matches!(self.held.get(issue), Some(Held::Waits(_)));
+        if going || self.queue.job(issue).is_some() && self.queue.merged.contains(issue) {
+            return Err(NotTaken::Checked);
+        }
+        Ok(())
+    }
+
+    /// Человек берёт задачу себе. Сессию остановит и копию подготовит ближайший шаг.
+    pub fn take_over(&mut self, issue: &str, forest: &Forest, alone: bool, now: Timestamp) -> Result<(), NotTaken> {
+        self.takes_over(issue, forest, alone)?;
+        let q = &self.queue;
+        let session = q.job(issue).map(|j| &j.session).or_else(|| q.parked(issue).map(|p| &p.session));
+        let session = session.cloned().flatten();
+        self.queue.mine.insert(issue.to_owned());
+        self.queue.trials.remove(issue);
+        // Согласия и находки были о работе агента. Убранная из очереди возвращается тем, что её взяли.
+        self.queue.agreed.remove(issue);
+        self.queue.flaws.remove(issue);
+        self.queue.merged.remove(issue);
+        self.queue.dropped.remove(issue);
+        self.queue.done.retain(|d| d != issue);
+        self.queue.stuck.remove(issue);
+        self.queue.unstick();
+        self.park(issue, session, Why::Taking, now);
+        Ok(())
+    }
+
+    /// Задача, которую берёт человек: её готовят раньше всего и на паузе тоже.
+    fn prepare(&self, v: &View) -> Option<Decision> {
+        let open = |id: &str| v.forest.get(id).is_some_and(|is| !is.closed());
+        let p = self.queue.parked.iter().find(|p| p.why == Why::Taking && open(&p.issue))?;
+        Some(Decision::Prepare { issue: p.issue.clone(), session: p.session.clone() })
+    }
+
+    /// Ответ на `Prepare`: копия готова, писать код может человек — или почему её нет.
+    pub fn prepared(&mut self, issue: &str, session: Option<String>, result: Result<(), String>, now: Timestamp) {
+        if let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue && p.why == Why::Taking) {
+            p.since = now;
+            p.session = session;
+            p.why = Why::Mine { flaw: result.err().map(|error| Flaw::Failed { error }) };
+        }
+    }
+
+    /// Ответ на `Prepare`: сессию остановить не вышло, и задача остаётся за ней.
+    pub fn kept(&mut self, issue: &str, session: String, now: Timestamp) {
+        let Some(p) = self.queue.parked.iter().find(|p| p.issue == issue && p.why == Why::Taking).cloned() else {
+            return;
+        };
+        self.queue.mine.remove(issue);
+        self.unpark(&Parked { session: Some(session), ..p }, now, false);
+    }
+
+    /// Можно ли отдать задачу агенту: код писал человек, и сейчас её не проверяют.
+    pub fn gives(&self, issue: &str) -> bool {
+        let waits = |p: &Parked| matches!(p.why, Why::Mine { .. } | Why::Check { .. });
+        self.queue.mine.contains(issue) && self.queue.parked(issue).is_some_and(waits)
+    }
+
+    /// Дальше пишет агент — в той же копии, как только будет место. `false` — отдавать нечего.
+    pub fn give(&mut self, issue: &str) -> bool {
+        if !self.gives(issue) {
+            return false;
+        }
+        let q = &mut self.queue;
+        let Some(p) = q.parked.iter_mut().find(|p| p.issue == issue) else { return false };
+        let flaw = match std::mem::replace(&mut p.why, Why::Ready) {
+            Why::Mine { flaw } => flaw,
+            Why::Check { flaw, .. } => Some(flaw),
+            _ => None,
+        };
+        p.words = Words::Given(flaw);
+        q.mine.remove(issue);
+        q.trials.remove(issue);
+        q.launches.remove(issue);
+        q.nudges.remove(issue);
+        q.halts.remove(issue);
+        q.fixes.remove(issue);
+        q.failed.remove(issue);
+        q.unstick();
+        true
+    }
+
+    /// Сохранённое человеком, которое пора проверить: новое и уже не меняется.
+    fn attempt(&mut self, v: &View) -> Option<Decision> {
+        // Проверка сданной работы важнее, а двум сразу компьютер не потянуть.
+        let checks = self.seen.values().any(|s| matches!(s.check, Some(Check::Running)));
+        let mut found = None;
+        for p in self.queue.parked.iter().filter(|p| matches!(p.why, Why::Mine { .. })) {
+            let Some(&Saved { mark, clean, since }) = v.saved.get(&p.issue) else { continue };
+            match self.queue.trials.get(&p.issue) {
+                // Чистая копия — та, с которой человек начал или которую только что сдал.
+                None if clean => {
+                    let first = Trial { mark, at: v.now, passed: None, tail: String::new() };
+                    self.queue.trials.insert(p.issue.clone(), first);
+                }
+                known if known.is_some_and(|t| t.mark == mark) || v.now.duration_since(since) < SAVED => {}
+                _ => found = found.or(Some((p.issue.clone(), mark))),
+            }
+        }
+        let (issue, mark) = found.filter(|_| self.trying.is_none() && !checks && v.strain.is_none())?;
+        self.trying = Some((issue.clone(), mark));
+        Some(Decision::Try { issue })
+    }
+
+    /// Ответ на `Try`: прошла ли проверка и конец её вывода. `None` — её оборвали, и сохранённое
+    /// проверят снова.
+    pub fn tried(&mut self, issue: &str, result: Option<(Option<bool>, String)>, now: Timestamp) {
+        let Some((_, mark)) = self.trying.take_if(|(id, _)| id == issue) else { return };
+        let Some((passed, tail)) = result else { return };
+        // Пока шла проверка, задачу могли сдать или отдать.
+        if self.queue.parked(issue).is_some_and(|p| matches!(p.why, Why::Mine { .. })) {
+            self.queue.trials.insert(issue.to_owned(), Trial { mark, at: now, passed, tail });
+        }
     }
 
     /// Человек сдаёт работу задачи за сессию: её проверят и вольют, не будя сессию. Ответ разбудил
@@ -947,6 +1189,8 @@ impl Engine {
         q.fixes.remove(issue);
         q.failed.remove(issue);
         q.stuck.remove(issue);
+        // Очередь закоммитит сданное сама: это не новое сохранение.
+        q.trials.remove(issue);
         true
     }
 
@@ -1118,6 +1362,9 @@ impl Engine {
         if let Some(d) = self.outdated(v) {
             return d;
         }
+        if let Some(d) = self.prepare(v).or_else(|| self.attempt(v)) {
+            return d;
+        }
         let set = v.forest.set(&self.queue.target);
         let paused = self.queue.pause.is_some();
         if set.is_none() && !paused {
@@ -1135,7 +1382,8 @@ impl Engine {
                 for parked in self.queue.parked.clone() {
                     // Закрытую отмечаем и на паузе: новой сессии ей не нужно.
                     let closed = || v.forest.get(&parked.issue).is_some_and(Issue::closed);
-                    if !paused || parked.session.is_some() || closed() {
+                    let mine = self.queue.mine.contains(&parked.issue);
+                    if !paused || parked.session.is_some() || mine || closed() {
                         self.recover(&parked, v);
                     }
                 }
@@ -1220,6 +1468,7 @@ impl Engine {
     fn recover(&mut self, p: &Parked, v: &View) {
         let Some(is) = v.forest.get(&p.issue) else {
             self.queue.parked.retain(|x| x.issue != p.issue); // задачу удалили
+            self.queue.mine.remove(&p.issue);
             return;
         };
         // Закрытую без критериев доводят, как любую: иначе она не стала бы сделанной.
@@ -1264,7 +1513,8 @@ impl Engine {
             Why::Recheck => true,
             _ => false,
         };
-        if due && self.vacant(v) {
+        // Сданное человеком места сессии не ждёт.
+        if due && (self.vacant(v) || self.queue.mine.contains(&p.issue)) {
             self.unpark(p, v.now, !matches!(p.why, Why::Recheck));
         }
     }
@@ -1278,7 +1528,9 @@ impl Engine {
     /// Откладывает задачу: её место свободно, остальные идут дальше.
     fn park(&mut self, issue: &str, session: Option<String>, why: Why, now: Timestamp) -> Decision {
         self.forget(issue);
-        if !why.waits() && why != Why::HasSession || why == Why::Silent {
+        // Работа человека не прошла — это не очередь застряла.
+        let stuck = !why.waits() && why != Why::HasSession || why == Why::Silent;
+        if stuck && !self.queue.mine.contains(issue) {
             self.queue.stuck.insert(issue.to_owned());
         }
         let words = match why {
@@ -1346,6 +1598,10 @@ impl Engine {
 
     /// Задача открыта: что с её сессией?
     fn check_alive(&mut self, job: &Job, v: &View) -> Decision {
+        // Сдал человек: что с сессией, уже не важно.
+        if self.queue.mine.contains(&job.issue) {
+            return self.check(job, v, false);
+        }
         let pulse = job.session.as_ref().and_then(|s| v.pulses.get(s));
         let handed = self.queue.handed.contains(&job.issue);
         let ready = handed || pulse.is_some_and(|p| p.ready);
@@ -1488,6 +1744,15 @@ impl Engine {
         };
         // Не прошла: дальше работу сдаёт сама сессия.
         self.queue.handed.remove(&job.issue);
+        // Работу человека чинит он сам: ни сессии, ни счёта исправлений.
+        if self.queue.mine.contains(&job.issue) {
+            let asks = Why::Check { flaw, repeated: false };
+            let why = match asks {
+                Why::Check { flaw, .. } if !asks.consent() => Why::Mine { flaw: Some(flaw) },
+                asks => asks,
+            };
+            return self.park(&job.issue, job.session.clone(), why, v.now);
+        }
         // Остановка по просьбе человека — не провал: ни попыток, ни модели сильнее.
         if matches!(flaw, Flaw::Held { .. }) {
             self.queue.handed.remove(&job.issue);
@@ -1614,7 +1879,7 @@ impl Engine {
             }
         }
         // Вопрос мог остаться и у той, чей ход оборвали лимит, потолок или человек.
-        if !matches!(job.words, Words::Answer(_) | Words::Hint)
+        if !matches!(job.words, Words::Answer(_) | Words::Hint | Words::Given(_))
             && let Some(d) = self.asks(job, v.now)
         {
             return d;
@@ -1647,7 +1912,7 @@ impl Engine {
             return Decision::Wait;
         }
         self.renewing.insert(issue.clone());
-        let flaw = self.queue.flaws.get(&issue).filter(|_| !matches!(words, Words::Fix(_))).cloned();
+        let flaw = self.queue.flaws.get(&issue).filter(|_| !matches!(words, Words::Fix(_) | Words::Given(_))).cloned();
         Decision::Renew { issue, session, words, flaw, context }
     }
 
@@ -1953,7 +2218,7 @@ fn outgrown(session: &str, words: &Words, v: &View) -> Option<u64> {
 
 /// Работу вернули с замечаниями или человек ответил: эти слова есть только у очереди.
 fn returned(words: &Words) -> bool {
-    matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint)
+    matches!(words, Words::Fix(_) | Words::Answer(_) | Words::Hint | Words::Given(_))
 }
 
 /// Что считать готовым, не записано.

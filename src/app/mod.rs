@@ -33,9 +33,12 @@ pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Need
     let told: HashSet<&str> = demands
         .iter()
         .filter_map(|d| match d {
-            Demand::Retry { issue } | Demand::Check { issue } | Demand::Stronger { issue } | Demand::Drop { issue } => {
-                Some(issue.as_str())
-            }
+            Demand::Retry { issue }
+            | Demand::Check { issue }
+            | Demand::Stronger { issue }
+            | Demand::Drop { issue }
+            | Demand::Take { issue }
+            | Demand::Give { issue } => Some(issue.as_str()),
             Demand::Answer { issue, .. } => Some(issue.as_str()),
             Demand::Pause
             | Demand::Begin { .. }

@@ -405,6 +405,16 @@ enum Command {
         #[arg(long, conflicts_with = "checks")]
         stronger: bool,
     },
+    /// Писать код задачи самому: очередь готовит ветку и рабочую копию и проверяет сохранённое
+    Mine {
+        issue: String,
+        /// Сдать написанное: проверки, приёмка и слияние, как после агента
+        #[arg(long)]
+        check: bool,
+        /// Дальше пусть пишет агент: в той же копии, с того места, где вы остановились
+        #[arg(long, conflicts_with = "check")]
+        agent: bool,
+    },
     /// Как вести задачи: `steps` — «По шагам», сначала план, код после согласия; `stop` — остановка только
     /// перед слиянием; `auto` — без остановок
     Mode {
@@ -913,6 +923,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Pause => queue::pause(&root, &main)?,
         Command::Answer { issue, text } => queue::answer(&root, &main, &tasks()?, &issue, text)?,
         Command::Retry { issue, checks, stronger } => queue::retry(&root, &main, &tasks()?, &issue, checks, stronger)?,
+        Command::Mine { issue, check, agent } => queue::mine(&root, &main, &tasks()?, &issue, check, agent)?,
         Command::Mode { mode, issues } => commands::mode(&root, &main, &tasks()?, mode, &issues)?,
         Command::Wait { timeout } => return queue::wait(&Board::open(&root, &main)?, timeout),
         Command::Status { json, all: true, .. } => commands::status_all(&root, json)?,

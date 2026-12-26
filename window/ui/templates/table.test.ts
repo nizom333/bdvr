@@ -6,7 +6,7 @@ import { templates } from '.'
 
 const row = (n: string, title: string, more: Partial<Row> = {}): Row => ({
   id: `shop-${n}`, number: n, title, mark: 'ready', words: '', complexity: null, depth: 0, program: false, step: null, steps: [], waits_for: [],
-  risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, ...more,
+  risky: false, bug: false, stop: false, epic: null, groups: [], session: null, retry: null, defer: false, stops: [], asks: false, paused: null, mine: null, take: false, ...more,
 })
 const view: View = {
   project: 'shop', running: false, paused: false, resume: null, accept: false, road: { epic: false, base: 'develop', live: null, stops: [], branch: null },

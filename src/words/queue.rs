@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::board::{Delay, Reason as Delayed};
 use crate::digest::{Digest, State};
 use crate::dolt;
-use crate::engine::{Parked, Pause, Why};
+use crate::engine::{NotTaken, Parked, Pause, Why};
 use crate::finish::Flaw;
 use crate::flaky;
 use crate::machine::Strain;
@@ -439,6 +439,74 @@ pub fn no_more_plans(id: &str) -> String {
     )
 }
 
+/// Сданное человеком не прошло; агенту о нём не говорят.
+pub const YOURS_NOT_MERGED: &str = "ваша работа не влита: ";
+
+/// Человек сдал свою работу.
+pub const CHECKS_YOURS: &str = "проверяю вашу работу и вливаю";
+
+/// Как сдать свою работу и как отдать её агенту.
+pub fn hand_over(id: &str) -> String {
+    format!("сдать на проверку: bdvr mine {id} --check, дальше пусть пишет агент: bdvr mine {id} --agent")
+}
+
+/// Копия готова, и код пишет человек.
+pub fn yours(folder: &str) -> String {
+    format!("пишите код здесь: {folder}. Сохранённое проверяется само, коммитить не обязательно")
+}
+
+/// Почему задачу нельзя взять себе.
+pub fn not_taken(why: &NotTaken) -> String {
+    match why {
+        NotTaken::Alone => "взять себе нельзя: очередь идёт без общей ветки, и своей копии у задачи нет".into(),
+        NotTaken::Checked => "взять себе поздно: её работу уже проверяют и вливают".into(),
+        NotTaken::Yours => "она уже у вас".into(),
+        NotTaken::Unknown => "такой задачи нет".into(),
+        NotTaken::Held(hold) => format!("взять себе нельзя: {}", super::hold(hold)),
+    }
+}
+
+/// Отложенная работа человека: агенту о ней сказать нечего.
+pub fn parked_yours(p: &Parked) -> String {
+    match &p.why {
+        Why::Check { flaw, .. } => {
+            let id = &p.issue;
+            format!("{YOURS_NOT_MERGED}{}\n  согласиться и влить: bdvr retry {id}, {}", self::flaw(flaw), hand_over(id))
+        }
+        _ => parked(p),
+    }
+}
+
+/// Задачу взял человек; о готовой копии скажут отдельно.
+pub const TAKEN: &str = "теперь ваша: готовлю рабочую копию";
+
+pub const HANDED_YOURS: &str = "сдана на проверку";
+
+pub const NOT_READY: &str = "сдавать пока нечего: копия ещё готовится или работу уже проверяют";
+
+/// Над задачей работает сессия, которую начала не очередь.
+pub fn session_in_the_way(session: &str) -> String {
+    format!("взять себе нельзя: над ней работает сессия {session} не из очереди. Остановить: claude stop {session}")
+}
+
+/// Сессию не остановить, и задача осталась за ней.
+pub fn not_stopped(session: &str, error: &str) -> String {
+    format!("сессию {session} остановить не вышло, задача осталась за агентом: {error}")
+}
+
+pub const NOT_YOURS: &str = "отдавать нечего: код пишете не вы или работу сейчас проверяют";
+
+pub const GIVEN: &str = "дальше пишет агент: начнёт с вашего места, как освободится место";
+
+/// Чем кончилась проверка сохранённого; `None` — сказать нечего.
+pub fn trial(passed: Option<bool>, tail: &str) -> Option<String> {
+    match passed {
+        Some(true) => Some("сохранённое проходит проверку проекта".into()),
+        Some(false) => Some(format!("сохранённое не проходит проверку проекта\n{tail}")),
+        None => (!tail.is_empty()).then(|| format!("сохранённое не проверено: {tail}")),
+    }
+}
+
 /// Почему задача отложена.
 pub fn trouble(why: &Why) -> String {
     match why {
@@ -467,6 +535,9 @@ pub fn trouble(why: &Why) -> String {
         Why::Planning => PLANNING.into(),
         Why::Plan { steps, .. } => format!("{SHOWS_PLAN}\n{}", plan::numbered(steps)),
         Why::NoPlan { error } => format!("план не составлен: {error}"),
+        Why::Taking => "готовлю вам рабочую копию".into(),
+        Why::Mine { flaw: None } => "код пишете вы".into(),
+        Why::Mine { flaw: Some(flaw) } => format!("{YOURS_NOT_MERGED}{}", self::flaw(flaw)),
     }
 }
 
@@ -569,6 +640,7 @@ pub fn back(p: &Parked) -> Option<String> {
     match (&p.why, &p.session) {
         (why, _) if why.returns() => None,
         (Why::Question { .. }, _) => Some(format!("bdvr answer {id} \"…\"")),
+        (Why::Mine { .. }, _) => Some(format!("bdvr mine {id} --check")),
         (Why::Dialog | Why::Silent, Some(session)) => Some(format!("claude attach {session}")),
         _ => Some(format!("bdvr retry {id}")),
     }
@@ -762,7 +834,8 @@ pub fn parked(p: &Parked) -> String {
     let session = p.session.as_deref().unwrap_or("—");
     let what = trouble(&p.why);
     match &p.why {
-        Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck | Why::Planning => what,
+        Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck | Why::Planning | Why::Taking => what,
+        Why::Mine { .. } => format!("{what}\n  {}", hand_over(id)),
         Why::Plan { left, .. } => {
             let change = match left {
                 0 => "менять план больше нельзя".to_owned(),

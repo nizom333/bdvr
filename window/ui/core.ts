@@ -230,6 +230,10 @@ export interface Row {
   asks: boolean
   /** Ждёт лимита или сервера: до этого времени. */
   paused: string | null
+  /** «Делаю сам»: код пишет человек. Без `folder` копия ещё готовится; `passed` — прошло ли сохранённое проверку проекта. */
+  mine: { since: string; folder: string | null; passed: boolean | null; tail: string; flaw: string | null } | null
+  /** Задачу можно взять себе. */
+  take: boolean
 }
 
 export interface Card {

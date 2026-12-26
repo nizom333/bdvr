@@ -356,6 +356,14 @@ pub fn code_ask(id: &str) -> String {
     format!("писать код {id} по этому плану")
 }
 
+pub const DEED_HAND_IN: &str = "Сдать вашу работу на проверку";
+
+pub const RETRY_MINE: &str = "код пишете вы: сдайте его или отдайте задачу агенту командой bdvr mine";
+
+pub fn hand_in_ask(id: &str) -> String {
+    format!("сдать {id}: проверю и волью")
+}
+
 pub fn close_ask(id: &str, title: &str) -> String {
     format!("закрыть {id}: {title}")
 }
@@ -1202,7 +1210,7 @@ pub fn parked_task(why: &Why) -> String {
     let first = said.lines().next().unwrap_or_default();
     match why {
         Why::Question { text } => format!("ответьте на вопрос: {}", text.lines().next().unwrap_or_default()),
-        _ if why.returns() => first.to_owned(),
+        _ if why.returns() || why.writes() => first.to_owned(),
         _ => format!("нужны вы: {first}"),
     }
 }

@@ -3,7 +3,7 @@
 use bdvr::board::{Board, Delay, Demand, Event, Reason, Run, Total};
 use bdvr::claude::Agent;
 use bdvr::digest::{Landing, Rule};
-use bdvr::engine::{Job, Parked, Pause, Queue, Why, Words};
+use bdvr::engine::{Job, Parked, Pause, Queue, Trial, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::flow::Flow;
 use bdvr::forecast::{Ahead, Took, What};
@@ -1098,4 +1098,29 @@ fn the_card_tells_what_the_agent_did_from_the_session_journal_newest_first() {
 
     let did: Vec<(Timestamp, &str)> = card.doing.iter().map(|d| (d.at, d.text.as_str())).collect();
     assert_eq!(did, [(t(3), "Гоняю тесты"), (t(2), "Прочитал Order.php")]);
+}
+
+#[test]
+fn a_task_the_person_writes_shows_its_copy_and_checks_instead_of_a_question() {
+    let mut s = shot();
+    s.how = Some(How::default());
+    let row = |s: &Shot, id: &str| View::of(s, t(30)).queue.into_iter().find(|r| r.id == id).unwrap();
+    assert!(row(&s, "c").take && row(&s, "a").take, "забрать можно и у работающей сессии");
+    let queue = s.queue.as_mut().unwrap();
+    queue.mine.insert("b".into());
+    queue.parked[0].why = Why::Mine { flaw: Some(Flaw::Uncommitted { files: "a.rs".into() }) };
+    queue.trials.insert("b".into(), Trial { mark: 1, at: t(20), passed: Some(false), tail: "упал тест".into() });
+
+    let shown = row(&s, "b");
+
+    let mine = shown.mine.unwrap();
+    assert_eq!((mine.since, mine.folder.as_deref()), (t(16), Some(".claude/worktrees/b")));
+    assert_eq!((mine.passed, mine.tail.as_str(), mine.flaw.is_some()), (Some(false), "упал тест", true));
+    assert!(!shown.take && !shown.asks && shown.retry.is_none());
+    assert!(View::of(&s, t(30)).about(&s, "b", &[]).card.unwrap().ask.is_none(), "человек ни о чём не спрошен");
+
+    s.queue.as_mut().unwrap().parked[0].why = Why::Taking;
+    assert_eq!(row(&s, "b").mine.unwrap().folder, None, "копия ещё готовится");
+    s.how.as_mut().unwrap().no_branch = true;
+    assert!(!row(&s, "c").take, "без общей ветки своей копии нет");
 }

@@ -1265,6 +1265,7 @@ fn retry(shot: &Shot, id: &str) -> Asked {
     }
     match shot.parked(id).map(|p| &p.why) {
         Some(Why::Question { .. }) => Err(format!("задача ждёт ответа: клавиша {}", shot.key("answer")).into()),
+        Some(Why::Mine { .. }) => Err(words::RETRY_MINE.into()),
         Some(why) if !returns(why) => Ok(Action::Retry { issue: id.to_owned() }),
         _ => Err("возвращать нечего: задача не отложена".into()),
     }
@@ -1272,7 +1273,9 @@ fn retry(shot: &Shot, id: &str) -> Asked {
 
 fn check(shot: &Shot, id: &str) -> Asked {
     match shot.parked(id).map(|p| &p.why) {
-        Some(Why::Question { .. } | Why::Ended | Why::Cost { .. }) => Ok(Action::Check { issue: id.to_owned() }),
+        Some(Why::Question { .. } | Why::Ended | Why::Cost { .. } | Why::Mine { .. }) => {
+            Ok(Action::Check { issue: id.to_owned() })
+        }
         _ => Err("проверять нечего: задача не ждёт ни ответа, ни решения".into()),
     }
 }
@@ -1778,6 +1781,10 @@ fn main_deed(shot: &Shot, id: &str) -> Result<Main, Cow<'static, str>> {
     if matches!(shot.parked(id).map(|p| &p.why), Some(Why::Plan { .. })) {
         let deed = Deed::Twice(Action::Retry { issue: issue() }, words::code_ask(id));
         return Ok(Main { deed, said: words::DEED_CODE.into(), short: "писать код" });
+    }
+    if matches!(shot.parked(id).map(|p| &p.why), Some(Why::Mine { .. })) {
+        let deed = Deed::Twice(Action::Check { issue: issue() }, words::hand_in_ask(id));
+        return Ok(Main { deed, said: words::DEED_HAND_IN.into(), short: "сдать на проверку" });
     }
     match shot.group(id) {
         Group::Waits | Group::Works => {

@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use bdvr::engine::{
     AFTER_SLEEP, CLOSED_HOLD, Cost, Decision, Engine, LAUNCH_GRACE, MAX_FIXES, MAX_HALTS, MAX_LAUNCHES, MAX_NUDGES,
-    Parked, Patience, Pause, QUIET, Queue, Raise, SETTLED, SILENCE, Session, State, View, Why, Words,
+    NotTaken, Parked, Patience, Pause, QUIET, Queue, Raise, SAVED, SETTLED, SILENCE, Saved, Session, State, View, Why,
+    Words,
 };
 use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Hold, Target};
@@ -78,6 +79,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         calm: HashSet::new(),
         cap: Cost { micros: 40_000_000, tokens: 20_000_000 },
         cap_bug_tokens: 3_000_000,
+        saved: HashMap::new(),
         past: HashMap::new(),
         spent: 0,
         spent_today: 0,
@@ -2766,4 +2768,219 @@ fn a_task_taken_off_the_mode_goes_as_usual() {
     assert_eq!(e.step(&view(&v, t(2), 1)), launch("a"));
     e.planned("b", Ok(three()), t(3));
     assert!(e.queue().parked.is_empty(), "ответ о задаче, что плана не ждёт, ничего не меняет");
+}
+
+/// Человек взял задачу, и её копия готова.
+fn mine(e: &mut Engine, f: &Forest, issue: &str, session: Option<&str>, at: Timestamp) {
+    e.take_over(issue, f, false, at).unwrap();
+    let session = session.map(String::from);
+    assert_eq!(e.step(&view(f, at, 1)), Decision::Prepare { issue: issue.into(), session: session.clone() });
+    e.prepared(issue, session, Ok(()), at);
+}
+
+fn check_of(issue: &str) -> Decision {
+    Decision::Check { issue: issue.into(), agreed: Vec::new(), hold: false }
+}
+
+fn broken() -> Flaw {
+    Flaw::Check { code: Some(1), tail: "упал тест".into(), minutes: 20, both: String::new() }
+}
+
+#[test]
+fn a_task_taken_by_the_person_gets_its_copy_and_neither_a_session_nor_a_place() {
+    let mut e = engine();
+    let f = wide(&[]);
+
+    mine(&mut e, &f, "a", None, t(0));
+
+    assert_eq!(why(&e, "a"), Some(&Why::Mine { flaw: None }));
+    assert_eq!(e.step(&view(&f, t(1), 1)), launch("b"), "единственное место свободно");
+    e.launched("b", "qb".into(), t(1));
+    e.sessions(busy(&["qb"]), t(3600));
+    assert_eq!(e.step(&view(&f, t(3600), 1)), Decision::Wait);
+    assert!(!e.queue().launches.contains_key("a") && e.queue().stuck.is_empty());
+    assert!(e.queue().needs(true, &HashSet::new()).tasks.is_empty(), "человек занят делом, звать его незачем");
+    e.resume();
+    assert_eq!(why(&e, "a"), Some(&Why::Mine { flaw: None }), "«дальше» всей очереди задачу не отбирает");
+    assert!(!e.retry("a", &HashSet::new()) && !e.takes_answer("a"));
+}
+
+#[test]
+fn a_task_is_prepared_for_the_person_on_a_pause_and_after_a_restart() {
+    let mut e = engine();
+    let f = wide(&[]);
+    e.pause();
+    e.take_over("a", &f, false, t(0)).unwrap();
+    assert!(e.queue().moving(), "очередь на паузе ещё не выходит: копию надо подготовить");
+
+    let mut e = Engine::new(e.queue().clone());
+
+    assert_eq!(e.step(&view(&f, t(1), 1)), Decision::Prepare { issue: "a".into(), session: None });
+    e.prepared("a", None, Err("нет места".into()), t(2));
+    assert_eq!(why(&e, "a"), Some(&Why::Mine { flaw: Some(Flaw::Failed { error: "нет места".into() }) }));
+    assert_eq!(e.queue().needs(true, &HashSet::new()).tasks.len(), 1, "о неудаче человеку говорят");
+    assert_eq!(e.takes_over("a", &f, false), Ok(()), "подготовить можно ещё раз");
+}
+
+#[test]
+fn a_task_the_person_cannot_write_is_not_taken() {
+    let mut e = engine();
+    let f = wide(&[("b", "closed")]);
+    assert_eq!(e.takes_over("a", &f, true), Err(NotTaken::Alone));
+    assert_eq!(e.takes_over("нет", &f, false), Err(NotTaken::Unknown));
+    assert_eq!(e.takes_over("b", &f, false), Err(NotTaken::Held(Hold::Closed)));
+    assert_eq!(e.takes_over("e", &f, false), Err(NotTaken::Held(Hold::Waits("a".into()))));
+
+    mine(&mut e, &f, "a", None, t(0));
+    assert_eq!(e.takes_over("a", &f, false), Err(NotTaken::Yours));
+    assert!(e.recheck("a"));
+    assert_eq!(e.step(&view(&f, t(1), 1)), check_of("a"));
+    assert_eq!(e.takes_over("a", &f, false), Err(NotTaken::Yours));
+
+    fill(&mut e, &view(&f, t(1), 1));
+    let mut e = engine();
+    checking(&mut e, &f);
+    assert_eq!(e.takes_over("a", &f, false), Err(NotTaken::Checked), "работу агента уже вливают");
+}
+
+#[test]
+fn work_of_the_person_goes_the_way_of_the_agents_ready_without_a_session() {
+    let mut e = engine();
+    let f = wide(&[]);
+    mine(&mut e, &f, "a", None, t(0));
+    e.step(&view(&f, t(1), 1));
+    e.launched("b", "qb".into(), t(1));
+    e.sessions(busy(&["qb"]), t(2));
+    e.pause();
+
+    assert!(e.recheck("a"));
+
+    assert_eq!(e.step(&view(&f, t(2), 1)), check_of("a"), "ни места, ни конца паузы сданное не ждёт");
+    assert_eq!(e.step(&view(&f, t(3), 1)), Decision::Wait);
+    e.checked("a", Ok(()));
+    e.step(&view(&wide(&[("a", "closed")]), t(4), 1));
+    assert_eq!(e.queue().done, ["a"]);
+    assert!(e.queue().mine.is_empty());
+}
+
+#[test]
+fn a_flaw_in_the_work_of_the_person_comes_back_to_them_and_never_to_a_session() {
+    let mut e = engine();
+    let f = wide(&[]);
+    fill(&mut e, &view(&f, t(0), 1));
+    mine(&mut e, &f, "a", Some("qa"), t(10));
+    for n in 0..MAX_FIXES as i64 + 2 {
+        let at = t(20 + n * 10);
+        assert!(e.recheck("a"), "сдавать можно сколько угодно раз");
+        assert_eq!(e.step(&view(&f, at, 1)), check_of("a"));
+        e.checked("a", Err(broken()));
+        while !matches!(e.step(&view(&f, at, 1)), Decision::Wait | Decision::Launch { .. }) {}
+        assert_eq!(why(&e, "a"), Some(&Why::Mine { flaw: Some(broken()) }));
+        assert!(e.queue().stuck.is_empty() && e.queue().raised.is_empty());
+        assert!(!e.takes_answer("a") && !e.takes_raise("a"));
+    }
+    assert_eq!(e.queue().needs(true, &HashSet::new()).tasks.len(), 1, "теперь человека зовут");
+}
+
+#[test]
+fn the_person_agrees_to_what_needs_a_yes_in_their_own_work_too() {
+    let mut e = engine();
+    let f = wide(&[]);
+    mine(&mut e, &f, "a", None, t(0));
+    e.recheck("a");
+    e.step(&view(&f, t(1), 1));
+    let flaw = Flaw::Held { mark: "abc".into() };
+    e.checked("a", Err(flaw.clone()));
+    e.step(&view(&f, t(2), 1));
+    assert_eq!(why(&e, "a"), Some(&Why::Check { flaw, repeated: false }));
+
+    assert!(e.retry("a", &HashSet::new()));
+
+    assert_eq!(
+        e.step(&view(&f, t(3), 1)),
+        Decision::Check { issue: "a".into(), agreed: vec!["abc".into()], hold: false }
+    );
+}
+
+#[test]
+fn an_agent_goes_on_from_where_the_person_stopped() {
+    let mut e = engine();
+    let f = wide(&[]);
+    fill(&mut e, &view(&f, t(0), 1));
+    mine(&mut e, &f, "a", Some("qa"), t(10));
+    e.recheck("a");
+    e.step(&view(&f, t(11), 1));
+    assert!(!e.give("a"), "пока работу проверяют, писать в копии некому");
+    e.checked("a", Err(broken()));
+    e.pause();
+    e.step(&view(&f, t(12), 1));
+    e.resume();
+
+    assert!(e.give("a"));
+
+    e.sessions(state("qa", State::Done), t(13));
+    assert_eq!(e.step(&view(&f, t(13), 1)), wake("a", Words::Given(Some(broken()))));
+    assert!(e.queue().mine.is_empty() && !e.give("a"));
+
+    // Сессии не было — новая начнёт в той же копии.
+    let mut e = engine();
+    mine(&mut e, &f, "a", None, t(0));
+    assert!(e.give("a"));
+    assert_eq!(step(&mut e, &view(&f, t(1), 1)), launch("a"));
+}
+
+#[test]
+fn a_working_session_is_stopped_before_the_person_writes() {
+    let mut e = engine();
+    let f = wide(&[]);
+    fill(&mut e, &view(&f, t(0), 1));
+    e.sessions(busy(&["qa"]), t(60));
+
+    e.take_over("a", &f, false, t(60)).unwrap();
+
+    assert!(jobs(&e).is_empty());
+    assert_eq!(e.step(&view(&f, t(60), 1)), Decision::Prepare { issue: "a".into(), session: Some("qa".into()) });
+    // Не остановилась: двое в одной копии мешали бы друг другу.
+    e.kept("a", "qa".into(), t(61));
+    assert_eq!(jobs(&e), ["a"]);
+    assert!(e.queue().mine.is_empty() && e.queue().parked.is_empty());
+}
+
+#[test]
+fn what_the_person_saves_is_checked_once_when_it_settles() {
+    let mut e = engine();
+    let f = wide(&[]);
+    mine(&mut e, &f, "a", None, t(0));
+    e.pause();
+    // Отпечатки 1 и 4 — всё закоммичено.
+    let saved = |mark: u64, since: i64, now: i64| View {
+        saved: HashMap::from([("a".into(), Saved { mark, clean: [1, 4].contains(&mark), since: t(since) })]),
+        ..view(&f, t(now), 1)
+    };
+    let settled = SAVED.as_secs();
+    let tried = Decision::Try { issue: "a".into() };
+    assert_eq!(e.step(&saved(1, 1, 100)), Decision::Wait, "человек ещё ничего не сохранил");
+    assert_eq!(e.step(&saved(2, 101, 101)), Decision::Wait, "файлы ещё пишутся");
+    assert_eq!(e.step(&saved(2, 101, 101 + settled)), tried);
+    assert_eq!(e.step(&saved(3, 105, 200)), Decision::Wait, "две проверки сразу не идут");
+    e.tried("a", Some((Some(false), "упал тест".into())), t(201));
+    assert_eq!(e.queue().trials["a"].passed, Some(false));
+    assert_eq!(why(&e, "a"), Some(&Why::Mine { flaw: None }), "проверка на ходу человека не зовёт");
+    assert_eq!(e.step(&saved(3, 105, 202)), tried, "сохранённое за это время тоже проверят");
+    e.tried("a", None, t(203));
+    assert_eq!(e.step(&saved(3, 105, 204)), tried, "оборванную повторят");
+    e.tried("a", Some((Some(true), String::new())), t(205));
+    assert_eq!(e.step(&saved(3, 105, 206)), Decision::Wait);
+
+    // Сданное проверяют целиком, а коммит очереди — не новое сохранение.
+    e.recheck("a");
+    assert_eq!(e.step(&saved(4, 300, 310)), check_of("a"));
+    e.checked("a", Err(broken()));
+    e.step(&saved(4, 300, 320));
+    assert_eq!(e.step(&saved(4, 300, 330)), Decision::Wait);
+    e.recheck("a");
+    assert_eq!(e.step(&saved(4, 300, 331)), check_of("a"));
+    e.checked("a", Err(broken()));
+    e.step(&saved(5, 332, 340));
+    assert_eq!(e.step(&saved(5, 332, 341)), tried, "сохранённое, пока проверяли сданное, — новое");
 }

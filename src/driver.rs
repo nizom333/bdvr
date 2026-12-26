@@ -11,8 +11,8 @@ use crate::board::{Delay, Demand, Reason};
 use crate::claude::{Agent, Unlisted};
 use crate::dolt::Down;
 use crate::engine::{
-    AFTER_SLEEP, Cost, Decision, Engine, Job, LAUNCH_GRACE, Parked, Patience, Pause, Queue, Raise, Session, State,
-    View, Why, Words,
+    AFTER_SLEEP, Cost, Decision, Engine, Job, LAUNCH_GRACE, Parked, Patience, Pause, Queue, Raise, Saved, Session,
+    State, View, Why, Words,
 };
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
@@ -151,8 +151,17 @@ pub trait World: Memory {
         raised: Option<&Raise>,
     ) -> Result<String>;
     /// Начать проверку и слияние готовой работы, не дожидаясь их конца. Уже начатую не повторяет.
-    /// С `hold` проверяет проект сразу, а вливает только после `merge`.
-    fn check(&mut self, issue: &Issue, agreed: Vec<String>, hold: bool);
+    /// С `hold` проверяет проект сразу, а вливает только после `merge`. `mine` — код писал человек:
+    /// незакоммиченное коммитит очередь.
+    fn check(&mut self, issue: &Issue, agreed: Vec<String>, hold: bool, mine: bool);
+    /// Подготовить рабочую копию задачи человеку и сказать, где она.
+    fn prepare(&mut self, issue: &Issue) -> Result<()>;
+    /// Отпечаток сохранённого в этой копии и всё ли в ней закоммичено; `None` — не узнать.
+    fn saved(&mut self, issue: &str) -> Option<(u64, bool)>;
+    /// Начать проверку сохранённого, не дожидаясь её конца.
+    fn trial(&mut self, issue: &Issue);
+    /// Такие проверки, что закончились с прошлого раза (`Engine::tried`).
+    fn tried(&mut self) -> Vec<(String, Option<(Option<bool>, String)>)>;
     /// Разрешает вливать; `stirred` — сначала сверить, тот ли код проверен.
     fn merge(&mut self, issue: &str, stirred: bool);
     /// Останавливает проверку, которой не разрешили вливать; ответит она через `checked`.
@@ -309,6 +318,13 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             engine.planned(&issue, result, world.now());
             eyes.record(engine, world, &before)?;
         }
+        for (issue, result) in world.tried() {
+            let before = engine.queue().clone();
+            engine.tried(&issue, result, world.now());
+            eyes.tell_trial(world, &before, engine.queue(), &issue);
+            eyes.record(engine, world, &before)?;
+        }
+        eyes.read_saved(world, engine.queue());
         stale = stale && !eyes.read_tasks(world);
         let mut ending = stale;
         if !stale && eyes.advance(engine, world, opt)? {
@@ -386,6 +402,8 @@ struct Eyes {
     held: HashMap<String, Option<Timestamp>>,
     /// То же, что `View::changed`.
     changed: HashSet<String>,
+    /// То же, что `View::saved`.
+    saved: HashMap<String, Saved>,
     limits: Limits,
     /// Когда начат последний запрос лимитов и ждём ли ещё ответа на него.
     limits_at: Timestamp,
@@ -451,6 +469,7 @@ impl Eyes {
             guards: HashMap::new(),
             held: HashMap::new(),
             changed: HashSet::new(),
+            saved: HashMap::new(),
             limits: world.last_limits().unwrap_or_default(),
             limits_at: Timestamp::MIN,
             limits_asked: false,
@@ -732,6 +751,29 @@ impl Eyes {
                     let why = why.filter(|_| engine.retry(&issue, &away));
                     world.say(Some(&issue), why.as_ref().map_or("вернуть нечего", words::retried));
                 }
+                Demand::Take { issue } => {
+                    // Чужую сессию останавливает тот, кто её начал.
+                    let queue = engine.queue();
+                    let mut busy =
+                        self.agents.iter().flatten().filter(|a| a.state() != State::Done && !ours(queue, &a.id));
+                    let other = busy.find(|a| self.issues_of(a).contains(&issue.as_str())).map(|a| a.id.clone());
+                    let text = match other {
+                        Some(session) => words::session_in_the_way(&session),
+                        None => match engine.take_over(&issue, &self.forest, opt.alone, world.now()) {
+                            Ok(()) => words::TAKEN.to_owned(),
+                            Err(why) => words::not_taken(&why),
+                        },
+                    };
+                    world.say(Some(&issue), &text);
+                }
+                Demand::Give { issue } => {
+                    let said = if engine.give(&issue) { words::GIVEN } else { words::NOT_YOURS };
+                    world.say(Some(&issue), said);
+                }
+                Demand::Check { issue } if engine.queue().mine.contains(&issue) => {
+                    let said = if engine.recheck(&issue) { words::HANDED_YOURS } else { words::NOT_READY };
+                    world.say(Some(&issue), said);
+                }
                 Demand::Check { issue } => {
                     let asked = matches!(engine.queue().parked(&issue).map(|p| &p.why), Some(Why::Question { .. }));
                     if !engine.recheck(&issue) {
@@ -864,6 +906,11 @@ impl Eyes {
                         None => engine.planned(&issue, Err("задачи уже нет".into()), world.now()),
                     }
                 }
+                Decision::Prepare { issue, session } => self.prepare(engine, world, &issue, session)?,
+                Decision::Try { issue } => match self.forest.get(&issue) {
+                    Some(is) => world.trial(is),
+                    None => engine.tried(&issue, None, world.now()),
+                },
                 Decision::ReadTalk { issue } => {
                     let answer = world.question(&issue);
                     match self.heard(world, "комментарии", answer) {
@@ -882,13 +929,19 @@ impl Eyes {
                     let session = engine.queue().job(&issue).and_then(|j| j.session.as_ref());
                     // Держать могут и «занятую» в списке: проверки безопасности тогда может и не быть.
                     let guarded = session.is_some_and(|s| matches!(self.guards.get(s), Some(Guard::Runs(_))));
-                    world.say(Some(&issue), if guarded { words::CHECKS_EARLY } else { words::CHECKS });
+                    let mine = engine.queue().mine.contains(&issue);
+                    let said = match (mine, guarded) {
+                        (true, _) => words::CHECKS_YOURS,
+                        (_, true) => words::CHECKS_EARLY,
+                        _ => words::CHECKS,
+                    };
+                    world.say(Some(&issue), said);
                     self.checking.insert(issue.clone());
                     if hold {
                         let last = session.and_then(|s| self.pulses.get(s)).map(|p| p.last);
                         self.held.insert(issue.clone(), last);
                     }
-                    world.check(is, agreed, hold);
+                    world.check(is, agreed, hold, mine);
                 }
                 Decision::Merge { issue, stirred } => {
                     self.held.remove(&issue);
@@ -926,6 +979,55 @@ impl Eyes {
             }
         }
         bail!("движок очереди зациклился: {:?}", engine.queue())
+    }
+
+    /// Готовит человеку рабочую копию задачи. Сессию останавливают первой: вдвоём в одной копии не пишут.
+    fn prepare(
+        &mut self,
+        engine: &mut Engine,
+        world: &mut impl World,
+        issue: &str,
+        session: Option<String>,
+    ) -> Result<()> {
+        let before = engine.queue().clone();
+        // Сессию прежней очереди эта ещё не вела, но агент в ней мог работать над той же копией.
+        let session = session.or_else(|| self.former.remove(issue).map(|(session, _)| session));
+        if let Some(id) = &session
+            && let Err(e) = world.retire(id)
+        {
+            world.say(Some(issue), &words::not_stopped(id, &format!("{e:#}")));
+            engine.kept(issue, id.clone(), world.now());
+            return self.record(engine, world, &before);
+        }
+        let Some(is) = self.forest.get(issue).cloned() else { return Ok(()) };
+        let mark = mark(world);
+        let result = world.prepare(&is).map_err(|e| format!("{e:#}"));
+        self.woke(world, mark);
+        engine.prepared(issue, session, result, world.now());
+        self.record(engine, world, &before)
+    }
+
+    /// Смотрит, не сохранил ли человек новое в своих копиях.
+    fn read_saved(&mut self, world: &mut impl World, queue: &Queue) {
+        let mine = queue.parked.iter().filter(|p| matches!(p.why, Why::Mine { .. }));
+        let now = world.now();
+        let marks = mine.filter_map(|p| Some((p.issue.clone(), world.saved(&p.issue)?)));
+        let fresh = marks.map(|(issue, (mark, clean))| {
+            let since = self.saved.get(&issue).filter(|old| old.mark == mark).map_or(now, |old| old.since);
+            (issue, Saved { mark, clean, since })
+        });
+        self.saved = fresh.collect();
+    }
+
+    /// Говорит о проверке сохранённого, только когда её ответ сменился: сохраняют чаще, чем читают ленту.
+    fn tell_trial(&self, world: &mut impl World, before: &Queue, after: &Queue, issue: &str) {
+        let passed = |q: &Queue| q.trials.get(issue).and_then(|t| t.passed);
+        let Some(trial) = after.trials.get(issue) else { return };
+        if (passed(before) != trial.passed || trial.passed.is_none())
+            && let Some(said) = words::trial(trial.passed, &trial.tail)
+        {
+            world.say(Some(issue), &said);
+        }
     }
 
     /// Перечитывает прежние расходы, только когда у какой-то задачи сменилась сессия: доска
@@ -1061,7 +1163,7 @@ impl Eyes {
     fn call(&mut self, engine: &mut Engine, world: &mut impl World) -> Result<()> {
         let queue = engine.queue();
         let mut calls: Vec<(Option<String>, String, String)> = Vec::new();
-        for p in queue.parked.iter().filter(|p| !p.why.returns()) {
+        for p in queue.parked.iter().filter(|p| !p.why.returns() && !p.why.writes()) {
             let whole = words::trouble(&p.why);
             let why = words::line(&whole);
             // О новом плане зовут снова, а в уведомление его пункты не помещаются.
@@ -1105,9 +1207,11 @@ impl Eyes {
             if before.done.contains(issue) || !after.done.contains(issue) {
                 continue;
             }
+            // Сессию взятой человеком закрыли тогда же, и итог её уже снят.
+            let session = session.as_ref().filter(|_| !before.mine.contains(issue));
             // Без сессии тоже сделана: иначе расход прежней жизни остался бы открытой снова.
-            let ending = session.as_deref().filter(|s| over(self.state_of(s), || handed(world.pulse(s))));
-            let mut closed = world.finished(issue, session.as_deref());
+            let ending = session.filter(|s| over(self.state_of(s), || handed(world.pulse(s))));
+            let mut closed = world.finished(issue, session.map(String::as_str));
             if let Some(session) = ending {
                 closed = closed.and(world.retire(session));
             }
@@ -1118,18 +1222,20 @@ impl Eyes {
         }
         for p in &after.parked {
             // О начале плана говорит само решение: здесь о нём сказали бы второй раз.
-            if matches!(p.why, Why::Ready | Why::Planning)
+            if matches!(p.why, Why::Ready | Why::Planning | Why::Taking)
                 || before.parked(&p.issue).is_some_and(|old| old.why == p.why)
             {
                 continue;
             }
-            world.say(Some(&p.issue), &words::parked(p));
+            let mine = after.mine.contains(&p.issue);
+            world.say(Some(&p.issue), &if mine { words::parked_yours(p) } else { words::parked(p) });
             // Отказ изнутри сессии — например, нет такой модели — без его слов не понять.
             let halt = p.session.as_ref().and_then(|s| self.pulses.get(s)?.halt.as_ref());
             if let Some(halt) = halt.filter(|h| p.why == Why::NoAccess && !h.said.is_empty()) {
                 world.say(Some(&p.issue), &words::claude_said(&halt.said));
             }
-            if let Some(session) = p.session.as_ref().filter(|_| !p.why.open())
+            // У взятой человеком она уже остановлена.
+            if let Some(session) = p.session.as_ref().filter(|_| !p.why.open() && !mine)
                 && let Err(e) = world.retire(session)
             {
                 world.say(Some(&p.issue), &format!("{e:#}"));
@@ -1238,6 +1344,7 @@ impl Eyes {
             let phase = match () {
                 () if self.checking.contains(&p.issue) => Phase::Checks,
                 () if p.why == Why::Planning => Phase::Works,
+                () if p.why == Why::Taking => Phase::Human,
                 () if p.why.returns() => Phase::Limit,
                 () => Phase::Human,
             };
@@ -1439,6 +1546,7 @@ impl Eyes {
             away: world.away(),
             guarded: waits.map(|(session, _)| session.clone()).collect(),
             changed: self.changed.clone(),
+            saved: self.saved.clone(),
             awake: self.awake,
             slept: self.slept,
             calm: self.calm.clone(),

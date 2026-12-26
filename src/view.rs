@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::board::{self, Demand};
 use crate::digest::Rule;
-use crate::engine::{Engine, Pause, Why};
+use crate::engine::{Engine, Parked, Pause, Queue, Why};
 use crate::finish::Flaw;
 use crate::forecast::Forecast;
 use crate::forest::{Forest, GROUP_PREFIX, Target};
@@ -26,6 +26,7 @@ use crate::list::{self, Known, Line, Mark};
 use crate::model::Issue;
 use crate::pace::Span;
 use crate::rate::{self, Level};
+use crate::rules;
 use crate::screen::{self, Shot, headline};
 use crate::spans::Phase;
 use crate::watch::plain;
@@ -180,6 +181,24 @@ pub struct Row {
     pub asks: bool,
     /// Ждёт лимита или сервера: до этого времени.
     pub paused: Option<Timestamp>,
+    /// Код пишет человек, и очередь ждёт, что он сдаст его или отдаст агенту.
+    pub mine: Option<Mine>,
+    /// Задачу можно взять себе.
+    pub take: bool,
+}
+
+/// «Делаю сам».
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Mine {
+    pub since: Timestamp,
+    /// Рабочая копия от папки проекта; `None` — ещё готовится.
+    pub folder: Option<String>,
+    /// Прошло ли проверку проекта последнее сохранённое; `None` — ещё не проверяли.
+    pub passed: Option<bool>,
+    /// Конец вывода этой проверки или почему её не было.
+    pub tail: String,
+    /// Почему сданное не влито.
+    pub flaw: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -469,6 +488,23 @@ fn minute(now: Timestamp) -> Timestamp {
     Timestamp::from_second(now.as_second().div_euclid(60) * 60).unwrap_or(now)
 }
 
+fn mine(queue: &Queue, parked: &Parked) -> Option<Mine> {
+    let flaw = match &parked.why {
+        Why::Taking => None,
+        Why::Mine { flaw } => flaw.as_ref(),
+        _ => return None,
+    };
+    let trial = queue.trials.get(&parked.issue);
+    let ready = parked.why != Why::Taking && !matches!(flaw, Some(Flaw::Failed { .. }));
+    Some(Mine {
+        since: parked.since,
+        folder: ready.then(|| format!(".claude/worktrees/{}", rules::task_branch(&parked.issue))),
+        passed: trial.and_then(|t| t.passed),
+        tail: trial.map(|t| text(&t.tail)).unwrap_or_default(),
+        flaw: flaw.map(|f| text(&words::flaw(f))),
+    })
+}
+
 /// Задача ждёт человека: его ждут и тогда, когда очередь никто не ведёт.
 fn waits_for_person(shot: &Shot, id: &str) -> bool {
     match shot.marks(id).last() {
@@ -539,6 +575,8 @@ impl Rows<'_> {
             stops: Vec::new(),
             asks: false,
             paused: None,
+            mine: None,
+            take: false,
         }
     }
 
@@ -614,6 +652,12 @@ impl Rows<'_> {
             stops,
             asks,
             paused,
+            mine: queue.zip(parked).and_then(|(q, p)| mine(q, p)),
+            // Без записи об очереди не узнать, есть ли у задач свои копии.
+            take: open
+                && queue
+                    .zip(self.shot.how.as_ref())
+                    .is_some_and(|(q, how)| Engine::new(q.clone()).takes_over(id, self.forest, how.no_branch).is_ok()),
             ..row
         }
     }
@@ -754,7 +798,7 @@ impl View {
         let found = queued.map(|r| (r, "")).or_else(|| listed.clone().find(|(r, _)| r.id == id)).or_else(done);
         self.card = found.map(|(row, section)| {
             let words = if row.words.is_empty() { section.to_owned() } else { row.words.clone() };
-            let ask = (row.mark == Mark::Yours).then(|| ask(shot, id, &words));
+            let ask = (row.mark == Mark::Yours && row.mine.is_none()).then(|| ask(shot, id, &words));
             let answered = |d: &Demand| matches!(d, Demand::Answer { issue, .. } if issue == id);
             let (spent, time) = cost(shot, id);
             let is = shot.forest.as_ref().and_then(|f| f.get(id));

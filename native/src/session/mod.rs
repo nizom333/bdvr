@@ -289,7 +289,9 @@ impl Part for Session {
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
-        if std::mem::take(&mut self.focus_next)
+        // Под листом или меню клавиши их: курсор встанет в терминал, когда их закроют.
+        if !self.shared.popups.read(cx).is_open()
+            && std::mem::take(&mut self.focus_next)
             && let Some(terminal) = self.terminal()
         {
             let focus = terminal.read(cx).focus().clone();

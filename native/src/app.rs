@@ -194,6 +194,16 @@ impl Root {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
+        // Пока поверх окна открыты лист или меню, клавиши их: ни команд окна, ни смены экрана.
+        let popups = self.shared.popups.clone();
+        if popups.read(cx).is_open() {
+            let key = &event.keystroke;
+            if key.key == "tab" && !key.modifiers.platform {
+                popups.update(cx, |popups, cx| popups.tab(key.modifiers.shift, window, cx));
+                cx.stop_propagation();
+            }
+            return;
+        }
         // ⌥⌘I прячет и показывает инспектор, где бы ни был фокус.
         let mods = event.keystroke.modifiers;
         if event.keystroke.key == "i" && mods.alt && (mods.platform || mods.control) {

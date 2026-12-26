@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyView, Bounds, Context, FocusHandle, KeyDownEvent, Pixels, Point, Size, Window, anchored, deferred, div, point,
-    px,
+    AnyView, App, Bounds, Context, FocusHandle, KeyDownEvent, Pixels, Point, Size, Window, anchored, deferred, div,
+    point, px,
 };
 
 use super::Motion;
@@ -126,6 +126,32 @@ impl Popups {
     /// Кому клавиши у верхнего открытого; `None` — поверх окна ничего не открыто.
     pub fn keys(&self) -> Option<FocusHandle> {
         self.layers.iter().rfind(|l| l.closing.is_none()).map(|l| l.keys.clone())
+    }
+
+    /// `Tab` при открытом поверх окна ходит только по верхнему блоку: по кругу, пока не вернётся в него.
+    pub fn tab(&self, back: bool, window: &mut Window, cx: &mut App) {
+        let Some(top) = self.layers.iter().rfind(|l| l.closing.is_none()) else { return };
+        let from = window.focused(cx);
+        let mut first = None;
+        loop {
+            if back {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            let Some(at) = window.focused(cx) else { break };
+            if top.focus.contains(&at, window) {
+                return;
+            }
+            // Круг пройден: нажимать в блоке нечего.
+            if first.as_ref() == Some(&at) {
+                break;
+            }
+            first.get_or_insert(at);
+        }
+        if let Some(from) = from {
+            window.focus(&from, cx);
+        }
     }
 
     /// Подложка верхнего блока, как она нарисована сейчас.

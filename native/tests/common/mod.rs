@@ -19,7 +19,7 @@ use bdvr_desk::diff;
 use bdvr_native::app::{Layout, Live, Options, Root};
 use bdvr_native::create;
 use bdvr_native::list::List;
-use bdvr_native::parts::Shared;
+use bdvr_native::parts::{Shared, reach};
 use bdvr_native::popped::{self, Popped};
 use bdvr_native::scheme::Scheme;
 use bdvr_native::session::{Session, Source};
@@ -767,13 +767,19 @@ pub fn real(desk: &mut Desk, name: &str) -> Result<(Real, View)> {
 pub struct Over {
     pub keys: gpui::FocusHandle,
     pub button: gpui::FocusHandle,
+    pub second: gpui::FocusHandle,
     pub shown: bool,
 }
 
 impl Render for Over {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let button = self.shown.then(|| gpui::div().size(px(20.)).track_focus(&self.button));
-        gpui::div().size(px(100.)).track_focus(&self.keys).children(button)
+        let button = |name: &'static str, focus: &gpui::FocusHandle| {
+            let button = gpui::div().id(name).size(px(20.));
+            reach(button, gpui::Role::Button, name, gpui::black()).track_focus(focus)
+        };
+        let first = self.shown.then(|| button("Первая в слое", &self.button));
+        let second = self.shown.then(|| button("Вторая в слое", &self.second));
+        gpui::div().size(px(100.)).track_focus(&self.keys).children(first).children(second)
     }
 }
 
@@ -784,7 +790,11 @@ pub fn over(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> gpui::Entity<Over> {
-    let over = cx.new(|cx| Over { keys: cx.focus_handle(), button: cx.focus_handle(), shown: true });
+    let over = cx.new(|cx| {
+        let stop = |cx: &mut gpui::Context<Over>| cx.focus_handle().tab_stop(true);
+        let (keys, button, second) = (cx.focus_handle(), stop(cx), stop(cx));
+        Over { keys, button, second, shown: true }
+    });
     let (view, keys) = (over.clone(), over.read(cx).keys.clone());
     shared.popups.update(cx, |popups, cx| popups.open(place, view, Some(keys), window, cx));
     over

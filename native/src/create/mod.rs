@@ -151,7 +151,8 @@ impl Part for Create {
 impl Render for Create {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
-        if std::mem::take(&mut self.grab) {
+        // Под листом или меню клавиши их: название получит курсор, когда их закроют.
+        if !self.shared.popups.read(cx).is_open() && std::mem::take(&mut self.grab) {
             self.draft.title.focus_handle(cx).focus(window, cx);
         }
         let writing = self.writing(cx);

@@ -79,7 +79,7 @@ fn tab_reaches_the_rows_and_links_that_are_clicked() -> Result<()> {
         ),
         ("Stopped", &["Впредь сразу отдавать модели сильнее", "+82 −0"]),
         ("Steps", &["Больше не останавливать здесь"]),
-        ("Read", &["app/Jobs/RetryPayment.php", "Что\u{a0}уже\u{a0}сделано"]),
+        ("Read", &["app/Jobs/RetryPayment.php"]),
         ("Kanban", &["Новая задача"]),
         ("Line", &["Задача"]),
         ("Start", &["Поиск по каталогу"]),
@@ -92,6 +92,11 @@ fn tab_reaches_the_rows_and_links_that_are_clicked() -> Result<()> {
             ensure!(path.iter().any(|at| at == wanted), "{name}: не дойти до «{wanted}»: {path:?}");
         }
     }
+    // Под листом `Tab` не выходит за него: до ссылки карточки доходят, когда лист закрыт.
+    let mut reader = Reader::open("Read", (1400, 900))?;
+    reader.press("escape")?;
+    let path = round(&mut reader, "tab")?;
+    ensure!(path.iter().any(|at| at == "Что\u{a0}уже\u{a0}сделано"), "Read без листа: {path:?}");
     Ok(())
 }
 

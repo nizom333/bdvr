@@ -222,8 +222,6 @@ impl Render for Kanban {
             .size_full()
             .flex()
             .gap(px(9.))
-            // Столько под колонками в макете; заголовок шкалы, что встанет тут, ещё не рисуется.
-            .pb(px(32.))
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.across)

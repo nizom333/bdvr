@@ -21,18 +21,18 @@ use gpui::{
 fn a_tip_waits_and_its_neighbour_shows_at_once() -> Result<()> {
     let mut desk = Desk::open(Screen::read("Main")?, false, (1428, 866))?;
     // Кнопки камеры внизу схемы: «влево» и рядом «вправо».
-    desk.point_at(281., 684.)?;
+    desk.point_at(281., 654.)?;
     desk.wait(299)?;
     assert_eq!(desk.tip()?, None);
     desk.wait(2)?;
     assert_eq!(desk.tip()?, Some(vec!["Повернуть влево".to_owned()]));
-    desk.point_at(312., 684.)?;
+    desk.point_at(312., 654.)?;
     assert_eq!(desk.tip()?, Some(vec!["Повернуть вправо".to_owned()]));
     desk.point_at(700., 40.)?;
     assert_eq!(desk.tip()?, None);
     // Давно ушли — снова с задержкой.
     desk.wait(400)?;
-    desk.point_at(281., 684.)?;
+    desk.point_at(281., 654.)?;
     assert_eq!(desk.tip()?, None);
     Ok(())
 }

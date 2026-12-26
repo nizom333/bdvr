@@ -11,6 +11,7 @@ use bdvr_native::app::{Live, Options, Root};
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
 use bdvr_native::state::Pane;
+use bdvr_native::timeline::Timeline;
 use gpui::prelude::*;
 use gpui::{
     HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -189,6 +190,20 @@ impl Desk {
     pub fn scheme<R>(&mut self, read: impl FnOnce(&Scheme) -> R) -> Result<R> {
         let window = self.window;
         self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.scheme().read(cx))))
+    }
+
+    pub fn timeline<R>(&mut self, read: impl FnOnce(&Timeline, &gpui::App) -> R) -> Result<R> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.timeline().read(cx), cx)))
+    }
+
+    /// Сколько шкала берёт у окна такой высоты и сколько в ней дорожек.
+    pub fn fit(&mut self, tall: f32) -> Result<(f32, usize)> {
+        let window = self.window;
+        self.cx.update(|cx| {
+            window
+                .update(cx, |root, _, cx| root.timeline().clone().update(cx, |line, _| (line.fit(tall), line.lanes())))
+        })
     }
 
     pub fn show(&mut self, view: View) -> Result<()> {

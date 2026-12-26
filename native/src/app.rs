@@ -6,7 +6,9 @@ use std::sync::mpsc::Sender;
 
 use bdvr::view::{Card, Row, View};
 use gpui::prelude::*;
-use gpui::{AnyView, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, StyleRefinement, Window, div, px};
+use gpui::{
+    AnyView, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent, StyleRefinement, Window, div, px,
+};
 use jiff::Timestamp;
 
 use crate::feed;
@@ -112,6 +114,11 @@ impl Root {
         &self.scheme
     }
 
+    /// Шкала времени — для тестов: что на ней видно и где что стоит.
+    pub fn timeline(&self) -> &Entity<Timeline> {
+        &self.timeline
+    }
+
     /// Карточка, прочитанная раньше, чем её попросили.
     pub fn know(&mut self, card: Card, cx: &mut Context<Self>) {
         self.shared.state.update(cx, |state, _| state.know(card));
@@ -136,11 +143,32 @@ impl Root {
             self.inspector.update(cx, |part, cx| part.toggle(cx));
             return;
         }
+        let key = &event.keystroke;
+        let pane = self.shared.state.read(cx).pane();
+        let over = self.timeline.read(cx).under_pointer();
+        // ← → ходят по доске, «+» «−» — камера «Схемы»; над шкалой все они её. «0» ставит на место обе.
+        let time = match key.key.as_str() {
+            _ if key.modifiers.secondary(cx) || key.modifiers.alt => false,
+            "left" | "right" => over || pane != Pane::Kanban,
+            "=" | "+" | "-" => over || pane != Pane::Scheme,
+            "0" => true,
+            _ => false,
+        };
+        // Под пущенным временем любая клавиша только возвращает настоящее; сочетания системы работают.
+        if self.shared.state.read(cx).seeing().is_some() && !time && !key.modifiers.secondary(cx) {
+            self.present(cx);
+            return;
+        }
         // Клавиши поля ввода и панели — не клавиши окна.
         if !self.focus.is_focused(window) {
             return;
         }
-        let key = &event.keystroke;
+        if time {
+            self.timeline.update(cx, |part, cx| part.key(key, cx));
+            if over || key.key != "0" {
+                return;
+            }
+        }
         // Остальные сочетания с ⌘ достаются частям: у панели слева свои.
         if key.modifiers.secondary(cx) && self.command(&key.key, cx) {
             return;
@@ -162,16 +190,23 @@ impl Root {
         }
         give(&self.side, key, cx);
         give(&self.top, key, cx);
-        give(&self.timeline, key, cx);
         // Спрятанный инспектор цифр не берёт: ответ агенту ушёл бы вслепую.
         if self.inspector.read(cx).room(f32::from(window.viewport_size().width)) > 0. {
             give(&self.inspector, key, cx);
         }
-        match self.shared.state.read(cx).pane() {
+        match pane {
             Pane::Scheme => give(&self.scheme, key, cx),
             Pane::Kanban => give(&self.kanban, key, cx),
             Pane::List => give(&self.list, key, cx),
         }
+    }
+
+    /// Возвращает окно из пущенного времени к настоящему.
+    fn present(&mut self, cx: &mut Context<Self>) {
+        self.shared.state.update(cx, |state, cx| {
+            state.see(None);
+            cx.notify();
+        });
     }
 
     /// Сочетания с ⌘ (на Windows с Ctrl): назад, вперёд и виды.
@@ -206,13 +241,8 @@ impl Render for Root {
         let room = self.inspector.read(cx).room(wide);
         // У середины по 14 точек полей с каждой стороны.
         self.top.update(cx, |top, _| top.fit(wide - side - room - 28.));
-        let line = div()
-            .flex_none()
-            .h(px(self.timeline.read(cx).height()))
-            .mx(px(14.))
-            .mt_4()
-            .mb_2()
-            .child(self.timeline.clone());
+        let below = self.timeline.update(cx, |part, _| part.fit(tall));
+        let line = div().flex_none().h(px(below)).mx(px(14.)).child(self.timeline.clone());
         div()
             .size_full()
             .flex()
@@ -224,6 +254,13 @@ impl Render for Root {
             .on_key_down(cx.listener(|r, e, window, cx| r.key(e, window, cx)))
             .on_key_up(cx.listener(|r, e: &KeyUpEvent, _, cx| {
                 r.scheme.update(cx, |part, cx| part.released(&e.keystroke, cx));
+            }))
+            // Нажатое мимо шкалы под пущенным временем ничего не делает: только возвращает настоящее.
+            .capture_any_mouse_down(cx.listener(|r, e: &MouseDownEvent, _, cx| {
+                if r.shared.state.read(cx).seeing().is_some() && !r.timeline.read(cx).holds(e.position) {
+                    r.present(cx);
+                    cx.stop_propagation();
+                }
             }))
             .on_any_mouse_down(cx.listener(|r, _, window, cx| {
                 window.focus(&r.focus, cx);
@@ -239,7 +276,7 @@ impl Render for Root {
                     .h_full()
                     .child(self.top.clone())
                     .child(div().flex_1().min_h_0().mx(px(14.)).child(middle))
-                    .when(tall >= 560., |d| d.child(line)),
+                    .when(below > 0., |d| d.child(line)),
             )
             .when(room > 0., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(room))))
             .child(self.shared.popups.clone())

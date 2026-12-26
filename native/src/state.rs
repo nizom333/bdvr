@@ -15,6 +15,7 @@ use crate::{feed, words};
 
 mod history;
 mod queue;
+mod seen;
 
 use history::History;
 pub use queue::Call;
@@ -62,9 +63,14 @@ pub enum Errand {
     Refused(String),
 }
 
+pub use seen::Foresee;
+use seen::Seen;
+
 #[derive(Default)]
 pub struct State {
     view: Option<View>,
+    /// Пущенное по шкале время: каким окно было или станет.
+    seen: Option<Seen>,
     picked: Option<String>,
     /// Виденные карточки: открытая раньше видна сразу.
     cards: HashMap<String, Card>,
@@ -116,6 +122,7 @@ impl State {
     pub fn moved(&mut self, wake: Sender<feed::Wake>, place: Place) {
         (self.wake, self.place) = (Some(wake), Some(place));
         (self.view, self.picked, self.errand) = (None, None, None);
+        self.seen = None;
         self.cards.clear();
         // Ответа прежней очереди не будет: нажатое в ней и пройденные задачи остаются там.
         (self.history, self.paused, self.called, self.refused) = Default::default();
@@ -146,7 +153,8 @@ impl State {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
     ) -> bool {
-        let Some(Place { home, project }) = self.place.clone() else { return false };
+        // Под пущенным временем на экране не настоящее: поручать по нему нечего.
+        let Some(Place { home, project }) = self.place.clone().filter(|_| self.seen.is_none()) else { return false };
         cx.notify();
         // Поручение читает доску, задачи и git: окно этого не ждёт.
         let asked = project.clone();
@@ -170,8 +178,9 @@ impl State {
         true
     }
 
+    /// Что показывать: настоящий снимок или тот, до которого пущено время.
     pub fn view(&self) -> Option<&View> {
-        self.view.as_ref()
+        self.seen.as_ref().map(|s| &s.view).or(self.view.as_ref())
     }
 
     pub fn shot(&self) -> u64 {
@@ -210,16 +219,12 @@ impl State {
         self.inspector_hidden = !self.inspector_hidden;
     }
 
-    pub fn now(&self) -> Timestamp {
-        self.clock.unwrap_or_else(Timestamp::now)
-    }
-
     pub fn picked(&self) -> Option<&str> {
         self.picked.as_deref()
     }
 
     pub fn row(&self) -> Option<&Row> {
-        self.view.as_ref()?.queue.iter().find(|r| Some(&r.id) == self.picked.as_ref())
+        self.view()?.queue.iter().find(|r| Some(&r.id) == self.picked.as_ref())
     }
 
     /// Карточка выбранной задачи, если её уже читали.
@@ -247,6 +252,7 @@ impl State {
         if let Some(card) = &view.card {
             self.know(card.clone());
         }
+        self.resee(&view);
         self.view = Some(view);
         self.shot += 1;
     }

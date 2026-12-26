@@ -10,6 +10,6 @@ pub mod scheme;
 pub mod side;
 pub mod state;
 pub mod theme;
-mod timeline;
+pub mod timeline;
 mod top;
 mod words;

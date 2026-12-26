@@ -1,125 +1,120 @@
-//! Шкала времени: дорожки мест и человека, приближение к указателю и сдвиг.
+//! Камера и геометрия шкалы: какой отрезок времени виден, что где стоит и что под указателем.
+//! Точки — от левого верхнего угла дорожек.
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use bdvr::forecast::What;
-use bdvr::view::{View, Who};
-use gpui::{App, ContentMask, Hsla, Window};
+use bdvr::view::View;
+use jiff::Timestamp;
 
+use super::model::{Bar, Model};
 use super::words;
-use crate::parts::draw::{self, line, plate, put, text};
 use crate::scheme::Point;
-use crate::theme::Theme;
 use crate::words as say;
 
-const NAMES: f32 = 84.;
-const ROW: f32 = 29.;
-const TOP: f32 = 20.;
+/// Ширина подписей дорожек.
+pub const NAMES: f32 = 78.;
+pub const ROW: f32 = 29.;
+pub const BAR: f32 = 26.;
+pub const AXIS: f32 = 24.;
+/// Ближе этого черту «сейчас» считают вернувшейся на место.
+pub const SNAP: f32 = 5.;
+const CLOSEST: f64 = 600.;
 const EASE: f32 = 0.06;
-
-pub struct Bar {
-    kind: Option<Who>,
-    pub task: Option<String>,
-    name: String,
-    from: f64,
-    to: f64,
-    ahead: bool,
-}
 
 #[derive(Clone, Default)]
 pub struct Line {
-    lanes: Rc<Vec<Vec<Bar>>>,
-    whole: (f64, f64),
-    /// Показанный отрезок и тот, к которому едем; `None` — всё время очереди.
+    pub model: Rc<Model>,
+    /// Номера задач — ими подписаны отрезки.
+    numbers: Rc<HashMap<String, String>>,
+    titles: Rc<HashMap<String, String>>,
+    /// Только дорожка человека: окно низкое.
+    pub compact: bool,
+    /// Показанный отрезок и тот, к которому едем; `None` — вид без приближения.
     seen: Option<(f64, f64)>,
     goal: Option<(f64, f64)>,
     pub pointer: Option<Point>,
 }
 
-/// Что показать на шкале, кроме самих отрезков.
-pub struct Shown<'a> {
-    pub picked: Option<&'a str>,
-    pub now: f64,
-}
-
 impl Line {
-    pub fn show(&mut self, view: &View, now: jiff::Timestamp) {
-        let numbers: HashMap<&str, &str> = view.queue.iter().map(|r| (r.id.as_str(), r.number.as_str())).collect();
-        let name = |id: &Option<String>| {
-            id.as_deref().map(|id| numbers.get(id).copied().unwrap_or(id).to_owned()).unwrap_or_default()
-        };
-        let secs = |t: jiff::Timestamp| t.as_second() as f64;
-        let of = |what: &What| match what {
-            What::Task(id) => Some(id.clone()),
-            What::Stage(_) => None,
-        };
-        let ahead = view.forecast.as_ref();
-        let count = view.places.len().max(ahead.map_or(0, |f| f.places.len()));
-        let mut lanes: Vec<Vec<Bar>> = (0..count)
-            .map(|i| {
-                let past = view.places.get(i).into_iter().flatten();
-                let mut bars: Vec<Bar> = past
-                    .map(|s| Bar {
-                        kind: Some(s.kind),
-                        task: s.task.clone(),
-                        name: name(&s.task),
-                        from: secs(s.from),
-                        to: secs(s.to.unwrap_or(now)),
-                        ahead: false,
-                    })
-                    .collect();
-                bars.extend(ahead.and_then(|f| f.places.get(i)).into_iter().flatten().map(|a| {
-                    let task = of(&a.what);
-                    Bar {
-                        kind: Some(a.kind),
-                        name: name(&task),
-                        task,
-                        from: secs(a.from.on(now)),
-                        to: secs(a.to.on(now)),
-                        ahead: true,
-                    }
-                }));
-                bars
-            })
-            .collect();
-        let mut you: Vec<Bar> = view
-            .asked
+    pub fn show(&mut self, view: &View, now: Timestamp) {
+        self.model = Rc::new(Model::of(view, now));
+        self.numbers = Rc::new(view.queue.iter().map(|r| (r.id.clone(), r.number.clone())).collect());
+        self.titles = Rc::new(view.queue.iter().map(|r| (r.id.clone(), r.title.clone())).collect());
+    }
+
+    pub fn number<'a>(&'a self, id: &'a str) -> &'a str {
+        self.numbers.get(id).map_or(id, String::as_str)
+    }
+
+    /// Дорожки, что нарисованы: в низком окне — только человека.
+    pub fn lanes(&self) -> &[Vec<Bar>] {
+        let lanes = &self.model.lanes;
+        if self.compact { &lanes[lanes.len().saturating_sub(1)..] } else { lanes }
+    }
+
+    pub fn is_you(&self, lane: usize) -> bool {
+        lane + 1 == self.lanes().len()
+    }
+
+    /// Дела человека, что идут разом, встают друг под другом: под каким по счёту каждое.
+    pub fn stacked(&self) -> (Vec<usize>, usize) {
+        let mut ends: Vec<i64> = Vec::new();
+        let rows = self
+            .model
+            .you()
             .iter()
-            .map(|a| Bar {
-                kind: None,
-                task: a.task.clone(),
-                name: name(&a.task),
-                from: secs(a.from),
-                to: secs(a.to.unwrap_or(now)),
-                ahead: false,
+            .map(|bar| {
+                let row = ends.iter().position(|end| *end <= bar.from).unwrap_or(ends.len());
+                if row == ends.len() {
+                    ends.push(bar.to);
+                } else {
+                    ends[row] = bar.to;
+                }
+                row
             })
             .collect();
-        you.extend(ahead.into_iter().flat_map(|f| &f.person).map(|n| {
-            let task = of(&n.what);
-            Bar { kind: None, name: name(&task), task, from: secs(n.from.on(now)), to: secs(n.to.on(now)), ahead: true }
-        }));
-        lanes.push(you);
-        let all = || lanes.iter().flatten();
-        let start = all().map(|b| b.from).fold(secs(now) - 1800., f64::min);
-        let end = all().map(|b| b.to).fold(secs(now) + 900., f64::max);
-        self.whole = (start - (end - start) * 0.01, end + (end - start) * 0.03);
-        self.lanes = Rc::new(lanes);
+        (rows, ends.len().max(1))
     }
 
-    pub fn frame(&self) -> Self {
-        self.clone()
+    /// Высота дорожки человека, одного дела в ней и шаг между ними.
+    pub fn you_rows(&self) -> (f32, f32, f32) {
+        let rows = self.stacked().1 as f32;
+        if rows <= 1. {
+            return (BAR, BAR, BAR);
+        }
+        if self.compact {
+            let one = (BAR - 2. * (rows - 1.)) / rows;
+            return (BAR, one, one + 2.);
+        }
+        let one = if rows <= 2. { 17. } else { 14. };
+        (rows * (one + 2.) - 2., one, one + 2.)
     }
 
-    pub fn height(&self) -> f32 {
-        TOP + self.lanes.len().max(2) as f32 * ROW + 24.
+    /// Верх дорожки.
+    pub fn top(lane: usize) -> f32 {
+        lane as f32 * ROW
     }
 
-    fn span(&self) -> (f64, f64) {
-        self.seen.unwrap_or(self.whole)
+    /// Низ последней дорожки с полем под ней.
+    pub fn low(&self) -> f32 {
+        Self::top(self.lanes().len().saturating_sub(1)) + self.you_rows().0 + 3.
+    }
+
+    pub fn span(&self) -> (f64, f64) {
+        self.seen.unwrap_or_else(|| self.home())
+    }
+
+    fn home(&self) -> (f64, f64) {
+        (self.model.home.0 as f64, self.model.home.1 as f64)
+    }
+
+    /// Куда едем или где стоим.
+    pub fn goal(&self) -> (f64, f64) {
+        self.goal.unwrap_or_else(|| self.home())
     }
 
     pub fn step(&mut self, seconds: f32, still: bool) -> bool {
-        let goal = self.goal.unwrap_or(self.whole);
+        let goal = self.goal();
         let now = self.span();
         let t = if still { 1. } else { 1. - f64::from(-seconds / EASE).exp() };
         let near = (goal.1 - goal.0) / 5000.;
@@ -133,151 +128,100 @@ impl Line {
 
     /// Приближает ко времени под указателем: от всей очереди до десяти минут на ширину.
     pub fn zoom(&mut self, by: f32, x: f32, width: f32) {
-        let (from, to) = self.goal.unwrap_or(self.whole);
-        let full = self.whole.1 - self.whole.0;
-        let long = ((to - from) / f64::from(by)).clamp(600_f64.min(full), full);
+        let (from, to) = self.goal();
+        let full = (self.model.whole.1 - self.model.whole.0) as f64;
+        let long = ((to - from) / f64::from(by)).clamp(CLOSEST.min(full), full);
         let share = f64::from(((x - NAMES) / (width - NAMES)).clamp(0., 1.));
         self.aim(from + (to - from) * share - long * share, long);
     }
 
     pub fn slide(&mut self, by: f32, width: f32) {
-        let (from, to) = self.goal.unwrap_or(self.whole);
+        let (from, to) = self.goal();
         self.aim(from - f64::from(by / (width - NAMES)) * (to - from), to - from);
     }
 
+    /// Дальше половины видимого от краёв очереди не уехать.
     fn aim(&mut self, from: f64, long: f64) {
-        let from = from.clamp(self.whole.0, (self.whole.1 - long).max(self.whole.0));
-        self.goal = if long >= (self.whole.1 - self.whole.0) * 0.999 { None } else { Some((from, from + long)) };
+        let (first, last) = (self.model.whole.0 as f64, self.model.whole.1 as f64);
+        let from = from.clamp(first - long / 2., (last - long / 2.).max(first - long / 2.));
+        let home = self.home();
+        let there = (from - home.0).abs() < 1. && (from + long - home.1).abs() < 1.;
+        self.goal = (!there).then_some((from, from + long));
+    }
+
+    /// Показывает задачу целиком, с полями по бокам.
+    pub fn frame_task(&mut self, id: &str) {
+        let bars = || self.model.lanes.iter().flatten().filter(|b| b.task.as_deref() == Some(id));
+        let (Some(from), Some(to)) = (bars().map(|b| b.from).min(), bars().map(|b| b.to).max()) else { return };
+        let long = ((to - from) as f64 * 1.2).max(CLOSEST);
+        self.aim((from + to) as f64 / 2. - long / 2., long);
     }
 
     pub fn reset(&mut self) {
         self.goal = None;
     }
 
-    fn x(&self, at: f64, width: f32) -> f32 {
+    pub fn x(&self, at: f64, width: f32) -> f32 {
         let (from, to) = self.span();
         NAMES + ((at - from) / (to - from)) as f32 * (width - NAMES)
     }
 
-    pub fn find(&self, width: f32, p: Point) -> Option<&Bar> {
-        let lane = ((p.1 - TOP) / ROW).floor();
-        if lane < 0. || p.0 < NAMES {
+    pub fn time(&self, x: f32, width: f32) -> f64 {
+        let (from, to) = self.span();
+        from + f64::from((x - NAMES) / (width - NAMES)) * (to - from)
+    }
+
+    fn lane(&self, y: f32) -> Option<usize> {
+        if y < 0. || y >= self.low() {
             return None;
         }
-        self.lanes
-            .get(lane as usize)?
+        Some(((y / ROW).floor() as usize).min(self.lanes().len().saturating_sub(1)))
+    }
+
+    /// Отрезок под точкой и его дорожка.
+    pub fn find(&self, width: f32, p: Point) -> Option<(usize, &Bar)> {
+        let lane = self.lane(p.1).filter(|_| p.0 >= NAMES)?;
+        let (rows, _) = self.stacked();
+        let (_, one, pitch) = self.you_rows();
+        let here = |i: usize| {
+            let top = || Self::top(lane) + rows[i] as f32 * pitch;
+            !self.is_you(lane) || (p.1 >= top() && p.1 < top() + one)
+        };
+        self.lanes()[lane]
             .iter()
+            .enumerate()
             .rev()
-            .find(|b| p.0 >= self.x(b.from, width) && p.0 <= self.x(b.to, width).max(self.x(b.from, width) + 3.))
+            .find(|(i, b)| {
+                let left = self.x(b.from as f64, width);
+                here(*i) && p.0 >= left && p.0 <= self.x(b.to as f64, width).max(left + 3.)
+            })
+            .map(|(_, b)| (lane, b))
     }
 
-    pub fn paint(
-        &self,
-        (origin, size): (Point, Point),
-        c: &Theme,
-        Shown { picked, now }: Shown,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let width = size.0;
-        let mask = gpui::Bounds {
-            origin: draw::at((origin.0 + NAMES, origin.1)),
-            size: gpui::size(gpui::px(width - NAMES), gpui::px(size.1)),
-        };
-        for (i, lane) in self.lanes.iter().enumerate() {
-            let y = origin.1 + TOP + i as f32 * ROW;
-            let you = i + 1 == self.lanes.len();
-            let name = if you { words::YOU.to_owned() } else { words::place(i + 1) };
-            let name = text(window, name, 12., you, if you { c.ink } else { c.dim });
-            put(&name, (origin.0 + 4., y + 5.), 16., window, cx);
-            plate(window, (origin.0 + NAMES, y), (width - NAMES, ROW - 3.), 4., c.wash);
-            window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-                for bar in lane {
-                    let (l, r) = (self.x(bar.from, width), self.x(bar.to, width));
-                    if r < NAMES || l > width {
-                        continue;
-                    }
-                    let (back, ink) = colors(bar, c);
-                    let w = (r - l - 1.).max(2.);
-                    let chosen = picked.is_some() && bar.task.as_deref() == picked;
-                    if chosen {
-                        plate(window, (origin.0 + l - 2., y - 2.), (w + 4., ROW + 1.), 5., c.ink.opacity(0.35));
-                    }
-                    plate(window, (origin.0 + l, y), (w, ROW - 3.), 3., back);
-                    let word = text(window, bar.name.clone(), 11.5, true, ink);
-                    if w > f32::from(word.width()) + 8. {
-                        put(&word, (origin.0 + l.max(NAMES) + 5., y + 5.), 16., window, cx);
-                    }
-                }
-            });
-        }
-        let low = origin.1 + TOP + self.lanes.len() as f32 * ROW;
-        self.axis(origin, width, low, c, window, cx);
-        let x = self.x(now, width);
-        if (NAMES..width).contains(&x) {
-            line(window, &[(origin.0 + x, origin.1 + 16.), (origin.0 + x, low + 4.)], 2., c.ink, None);
-            let word = text(window, words::NOW, 11.5, true, c.btnt);
-            let w = f32::from(word.width()) + 12.;
-            let left = (origin.0 + x - w / 2.).min(origin.0 + width - w);
-            plate(window, (left, origin.1 - 2.), (w, 18.), 5., c.btn);
-            put(&word, (left + 6., origin.1 - 1.), 16., window, cx);
-        }
-        if let Some(p) = self.pointer.filter(|p| p.0 > NAMES) {
-            let x = origin.0 + p.0;
-            line(window, &[(x, origin.1 + TOP - 2.), (x, low)], 1., c.dim, Some([2., 3.]));
-        }
-    }
-
-    fn axis(&self, origin: Point, width: f32, y: f32, c: &Theme, window: &mut Window, cx: &mut App) {
-        let (from, to) = self.span();
-        let room = f64::from(((width - NAMES) / 70.).max(1.));
-        let every = [60., 120., 300., 600., 900., 1800., 3600., 7200., 14400., 43200., 86400.]
-            .into_iter()
-            .find(|s| (to - from) / s <= room)
-            .unwrap_or(172_800.);
-        let mut at = (from / every).ceil() * every;
-        while at < to {
-            let x = self.x(at, width);
-            if x < width - 34. {
-                line(window, &[(origin.0 + x, y + 2.), (origin.0 + x, y + 16.)], 1., c.line, None);
-                let word = text(window, say::clock(at as i64), 11., false, c.dim);
-                put(&word, (origin.0 + x + 4., y + 2.), 15., window, cx);
-            }
-            at += every;
-        }
-    }
-
-    /// Что сказать о месте под указателем: ключ и строки подсказки.
-    pub fn said(&self, width: f32, p: Point, titles: &HashMap<String, String>) -> Option<(String, Vec<String>)> {
-        if p.0 <= NAMES {
+    /// Что сказать о месте под указателем: ключ и строки подсказки. `seen` — показанный момент.
+    pub fn said(&self, width: f32, p: Point, seen: i64) -> Option<(String, Vec<String>)> {
+        if p.0 <= NAMES || p.1 < 0. {
             return None;
         }
-        let (from, to) = self.span();
-        let at = from + f64::from((p.0 - NAMES) / (width - NAMES)) * (to - from);
-        let Some(bar) = self.find(width, p) else {
-            return Some(("time".into(), vec![say::clock(at as i64)]));
+        let Some((lane, bar)) = self.find(width, p) else {
+            return Some(("time".into(), vec![say::clock(self.time(p.0, width) as i64)]));
         };
-        let who = words::who(bar.kind);
-        let title = bar.task.as_ref().and_then(|id| titles.get(id)).cloned().unwrap_or_else(|| who.to_owned());
-        let sort = if bar.ahead { words::AHEAD } else { "" };
-        let time = format!(
-            "{}–{} · {}{sort}",
-            say::clock(bar.from as i64),
-            say::clock(bar.to as i64),
-            say::lasted((bar.to - bar.from) as i64)
-        );
-        Some((format!("bar:{}:{}", bar.from, ((p.1 - TOP) / ROW) as usize), vec![title, who.to_owned(), time]))
-    }
-}
-
-fn colors(bar: &Bar, c: &Theme) -> (Hsla, Hsla) {
-    match (bar.kind, bar.ahead) {
-        (Some(Who::Agent), false) => (c.blue, c.bluet),
-        (Some(Who::Agent), true) => (c.blue_ahead, c.blue),
-        (Some(Who::Program), false) => (c.btn, c.btnt),
-        (Some(Who::Program), true) => (c.ink_ahead, c.ink),
-        (Some(_), _) => (c.hl2, c.dim),
-        (None, false) => (c.you, c.yout),
-        (None, true) => (c.yousoft, c.ink),
+        let step = match (bar.stop, bar.stage) {
+            (Some(stop), _) => words::stop(stop),
+            (None, Some(stage)) => words::stage(stage),
+            _ => words::what(bar.kind),
+        };
+        let title = match &bar.task {
+            Some(id) => Some(format!("{}  {}", self.number(id), self.titles.get(id).map_or("", String::as_str))),
+            None => (bar.stage.is_some() || bar.kind.yours()).then(|| words::WHOLE.to_owned()),
+        };
+        let mut time = format!("{}–{} · {}", say::clock(bar.from), say::clock(bar.to), say::lasted(bar.to - bar.from));
+        for (on, word) in [(bar.from >= seen, words::FORESEEN), (bar.rough, words::ROUGH)] {
+            if on {
+                time = format!("{time} · {word}");
+            }
+        }
+        let lines = title.into_iter().chain([step.to_owned(), time]).collect();
+        Some((format!("bar:{}:{lane}", bar.from), lines))
     }
 }

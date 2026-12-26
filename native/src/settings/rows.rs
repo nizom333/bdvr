@@ -8,7 +8,7 @@ use gpui::{Bounds, Context, Div, FontWeight, Pixels, Role, ScrollHandle, Window,
 
 use super::edit::{Said, entry};
 use super::find::matching;
-use super::{Row, Settings, words};
+use super::{Control, Row, Settings, View, words};
 use crate::parts::{Button, Icon, icon, named, reach, scroll, tip};
 use crate::theme::{Theme, radius, size};
 
@@ -32,9 +32,17 @@ impl Settings {
                 title.px(px(10.)).pb(px(3.)).when(i > 0, |d| d.pt(px(21.))).font_weight(FontWeight::SEMIBOLD)
             });
             list = list.children(title.map(|t| t.child(group.title)));
-            for (n, row) in group.rows.iter().enumerate() {
-                list = list.child(self.row(at, row, n > 0, false, c, window, cx));
-            }
+            list = match group.view {
+                View::Start => list.child(self.start(c, cx)),
+                View::Lists => list.child(self.lists(c, cx)),
+                View::Table(tiers) => list.child(self.table(group, tiers, c, window, cx)),
+                View::Rows => {
+                    for (n, row) in group.rows.iter().enumerate() {
+                        list = list.child(self.row(at, row, n > 0, false, c, window, cx));
+                    }
+                    list
+                }
+            };
         }
         list
     }
@@ -61,6 +69,11 @@ impl Settings {
         let now = self.seen(row);
         let value = now.as_ref().map(|n| self.told(row, &n.value)).unwrap_or_default();
         let picked = self.picked == Some(row.key);
+        // Строка с карточками — не строка, а заголовок над ними: без значка.
+        let cards = match row.control {
+            Control::Cards(all) => Some(self.cards(row, all, now.as_ref(), c, cx)),
+            _ => None,
+        };
         let glyph = div()
             .flex()
             .flex_none()
@@ -87,23 +100,11 @@ impl Settings {
             .gap(px(10.))
             .min_h(px(52.))
             .px(px(10.))
-            .child(glyph)
+            .children(cards.is_none().then_some(glyph))
             .child(text)
             .children(mark)
             // Нажатое на самой настройке — не щелчок по строке: в найденном он увёл бы в раздел.
             .child(div().flex_none().on_any_mouse_down(|_, _, cx| cx.stop_propagation()).children(control));
-        let (drawn, wanted, handle) = (Rc::clone(&self.drawn), Rc::clone(&self.wanted), self.scroll.handle.clone());
-        let watch = canvas(
-            move |bounds, window, cx| {
-                drawn.borrow_mut().insert(row.key, bounds);
-                if wanted.get() == Some(row.key) {
-                    wanted.set(None);
-                    scroll::reveal(&handle, &ScrollHandle::new(), bounds);
-                    window.defer(cx, |window, _| window.refresh());
-                }
-            },
-            |_, _, _, _| {},
-        );
         named(div().id(row.key), Role::ListItem, format!("{}, {value}", row.title))
             .aria_selected(picked)
             .relative()
@@ -112,9 +113,13 @@ impl Settings {
             .flex_none()
             .rounded(px(radius::GROUP))
             .when(picked, |d| d.bg(c.wash))
-            .child(watch.absolute().top_0().left_0().size_full())
-            .when(lined, |d| d.child(div().absolute().top_0().left(px(10.)).right(px(10.)).h(px(1.)).bg(c.line)))
+            .child(self.watched(row.key))
+            .when(cards.is_some(), |d| d.pt(px(6.)))
+            .when(lined && cards.is_none(), |d| {
+                d.child(div().absolute().top_0().left(px(10.)).right(px(10.)).h(px(1.)).bg(c.line))
+            })
             .child(line)
+            .children(cards)
             .children(self.under(row, c, cx))
             .on_click(cx.listener(move |this, _, _, cx| match found {
                 true => this.go(at, Some(row.key), cx),
@@ -122,8 +127,34 @@ impl Settings {
             }))
     }
 
+    /// Запоминает, где настройка нарисована, и прокручивает к ней, когда просили.
+    pub(super) fn watched(&self, key: &'static str) -> impl IntoElement + use<> {
+        let (drawn, wanted, handle) = (Rc::clone(&self.drawn), Rc::clone(&self.wanted), self.scroll.handle.clone());
+        canvas(
+            move |bounds, window, cx| {
+                drawn.borrow_mut().insert(key, bounds);
+                if wanted.get() == Some(key) {
+                    wanted.set(None);
+                    scroll::reveal(&handle, &ScrollHandle::new(), bounds);
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     /// Пометка, чьё это значение, и «вернуть».
-    fn mark(&self, row: &'static Row, now: &super::seen::Seen, c: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn mark(
+        &self,
+        row: &'static Row,
+        now: &super::seen::Seen,
+        c: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let words = match (&now.here, &now.locked) {
             (_, Some(_)) if entry(row).personal() => words::FOR_ALL.to_owned(),
             (None, _) => return None,
@@ -151,7 +182,7 @@ impl Settings {
     }
 
     /// Отказ, вопрос об ослаблении или причина, почему отсюда не поменять.
-    fn under(&self, row: &'static Row, c: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn under(&self, row: &'static Row, c: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let below = div().pl(px(46.)).pr(px(10.)).pb(px(9.));
         match self.said.as_ref().filter(|(key, _)| *key == row.key).map(|(_, said)| said) {
             Some(Said::Refused(why)) => {

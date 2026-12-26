@@ -1,5 +1,5 @@
 //! Раздел «Порядок»: сколько задач вести сразу, когда начинать следующую и кто ставит метки.
-use super::{Control, Group, Row, Section, Side, When};
+use super::{Control, Group, Row, Section, Side, View, When};
 use crate::parts::Icon;
 
 pub const SECTION: Section = Section {
@@ -10,6 +10,7 @@ pub const SECTION: Section = Section {
     groups: &[
         Group {
             title: "",
+            view: View::Rows,
             rows: &[
                 Row {
                     key: "queue.parallel",
@@ -45,6 +46,7 @@ pub const SECTION: Section = Section {
         },
         Group {
             title: "Сложность и риск",
+            view: View::Rows,
             rows: &[
                 Row {
                     key: "rate.enabled",

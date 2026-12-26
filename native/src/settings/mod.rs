@@ -1,15 +1,21 @@
 //! Окно настроек. Раздел — это данные: какие ключи, чем их меняют и какими словами о них говорят (`order.rs`);
 //! строки, поиск, пояснение внизу и запись у всех разделов общие.
+mod cards;
+mod code;
 mod controls;
 mod edit;
 mod find;
 mod foot;
 mod frame;
 mod keys;
+mod lists;
 mod order;
 mod rail;
 mod rows;
 mod seen;
+mod session;
+mod start;
+mod table;
 mod turn;
 mod words;
 
@@ -46,7 +52,28 @@ pub enum Side {
 pub struct Group {
     /// Пусто — без заголовка.
     pub title: &'static str,
+    pub view: View,
     pub rows: &'static [Row],
+}
+
+/// Чем нарисована часть раздела.
+#[derive(Clone, Copy, Debug)]
+pub enum View {
+    Rows,
+    /// Строки по три на сложность, в порядке столбцов таблицы.
+    Table(&'static [Tier]),
+    /// Замер начала сессии; строк у него нет.
+    Start,
+    /// Списки из файлов проекта; они не настройки, и строк у них нет.
+    Lists,
+}
+
+/// Название строки таблицы.
+#[derive(Debug)]
+pub struct Tier {
+    pub level: bdvr::rate::Level,
+    pub name: &'static str,
+    pub hint: &'static str,
 }
 
 #[derive(Debug)]
@@ -69,11 +96,17 @@ pub enum Control {
     Segments(&'static [(&'static str, &'static str)]),
     /// Выбор из списка; названия — только тем словам, что сами непонятны.
     Select(&'static [(&'static str, &'static str)]),
+    /// Тот же выбор, а рядом со значением — пять черт его силы.
+    Effort(&'static [(&'static str, &'static str)]),
+    /// Значение, название и пояснение: карточки под строкой.
+    Cards(&'static [(&'static str, &'static str, &'static str)]),
     /// Число с «−» и «+»: на сколько шаг, с чего начать незаданное и в чём считают.
     Step {
         by: u32,
         from: u32,
         unit: &'static str,
+        /// Слово незаданного; с ним «−» доходит и до него.
+        unset: &'static str,
     },
     /// Строка текста; слова — подсказка в пустом поле.
     Text(&'static str),
@@ -93,7 +126,7 @@ pub enum When {
 }
 
 /// Разделы, которые уже есть: остальных в окне не видно.
-pub static SECTIONS: &[Section] = &[order::SECTION];
+pub static SECTIONS: &[Section] = &[order::SECTION, session::SECTION, code::SECTION];
 
 #[derive(Default)]
 struct Opened {

@@ -55,7 +55,18 @@ impl Settings {
     /// Перечитывает файлы, пока окно открыто.
     pub(super) fn watch(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            while this.update(cx, |this, cx| this.reread(cx)).is_ok() {
+            let mut measuring = false;
+            while this
+                .update(cx, |this, cx| {
+                    this.reread(cx);
+                    // Замер мог начать и прежнее окно: конец его виден отсюда.
+                    let now = files::measuring();
+                    if std::mem::replace(&mut measuring, now) && !now {
+                        this.reread_facts(cx);
+                    }
+                })
+                .is_ok()
+            {
                 cx.background_executor().timer(REREAD).await;
             }
         })
@@ -79,7 +90,26 @@ impl Settings {
         .detach();
     }
 
-    fn took(&mut self, files: Files, cx: &mut Context<Self>) {
+    /// Доска проекта: замер и цена задач по сложности.
+    pub(super) fn reread_facts(&mut self, cx: &mut Context<Self>) {
+        let place = self.place.clone();
+        let read = cx.background_spawn({
+            let place = place.clone();
+            async move { files::facts(&place.home, &place.project) }
+        });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.place == place && this.facts != read {
+                    this.facts = read;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn took(&mut self, files: Files, cx: &mut Context<Self>) {
         self.files = Some(files);
         self.refill = true;
         cx.notify();
@@ -97,7 +127,9 @@ impl Settings {
         (self.files, self.said, self.naming) = (None, None, None);
         self.hopes.clear();
         self.fields.clear();
+        (self.facts, self.measure_said, self.adding, self.list_said) = Default::default();
         self.reread(cx);
+        self.reread_facts(cx);
         cx.notify();
     }
 

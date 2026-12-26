@@ -17,7 +17,6 @@ use crate::app::{
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, Mode, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use std::collections::BTreeMap;
 
 use bdvr::accept::Prints;
 use bdvr::arch;
@@ -40,6 +39,7 @@ use bdvr::found;
 use bdvr::how::{self, How};
 use bdvr::import;
 use bdvr::journal::{Journal, Spend};
+use bdvr::measure::{self, Measured};
 use bdvr::merge;
 use bdvr::migrate;
 use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
@@ -123,61 +123,12 @@ pub(crate) fn import_bdv(home: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Запись на доске о замерах старта.
-const MEASURED: &str = "measure";
-
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct Measured {
-    default: Option<u64>,
-    /// Ключ → значение, с которым мерили, и токены.
-    changed: BTreeMap<String, (String, u64)>,
-}
-
-/// Ключи, от которых зависит начало сессии, отдельно от умолчаний: потолок сжатия на него не влияет.
-fn on_start(session: &Session) -> [(&'static str, Session); 3] {
-    let usual = Session::default();
-    [
-        ("session.mcp", Session { mcp: session.mcp, ..usual.clone() }),
-        ("session.keep_plugins", Session { keep_plugins: session.keep_plugins.clone(), ..usual.clone() }),
-        ("session.tests", Session { tests_later: session.tests_later, ..usual }),
-    ]
-}
-
-fn value_of(key: &str, layers: &[settings::Layer]) -> Result<String> {
-    let entry = settings::find(key).map_err(|why| anyhow!(why))?;
-    Ok(words::shown(&settings::resolve(entry, layers).0))
-}
-
-/// `bdvr config measure`: по одной короткой сессии на умолчания и на каждый изменённый ключ.
-fn measure(home: &Path, root: &Path, project: &Path) -> Result<()> {
-    let (layers, skipped) = config::layers(home, project);
-    skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
-    let model = value_of("models.medium", &layers)?;
-    let run = |what: &str, session: Session| -> Result<u64> {
-        let account = claude::account_from_env(home);
-        let claude = Claude {
-            account,
-            home: home.to_owned(),
-            project: project.to_owned(),
-            in_place: false,
-            marks: None,
-            session,
-            away: Vec::new(),
-        };
-        let (tokens, dollars) = claude.start_size(&model)?;
+/// `bdvr config measure`.
+fn measure_start(home: &Path, root: &Path, project: &Path) -> Result<()> {
+    measure::run(home, root, project, &mut |what, tokens, dollars| {
         println!("{}", words::measured(what, tokens, dollars));
-        Ok(tokens)
-    };
-    let mut measured =
-        Measured { default: Some(run("умолчания", Session::default())?), changed: BTreeMap::new() };
-    for (key, session) in on_start(&Session::of(&layers)) {
-        if session != Session::default() {
-            let value = value_of(key, &layers)?;
-            let tokens = run(&format!("{key} {value}"), session)?;
-            measured.changed.insert(key.to_owned(), (value, tokens));
-        }
-    }
-    Board::open(root, &work::main_folder(project))?.put(MEASURED, &measured)
+    })?;
+    Ok(())
 }
 
 /// Строка о цене ключа `session.*` на старте сессии.
@@ -212,7 +163,7 @@ pub(crate) fn config_cmd(
             Some(entry)
         }
         Some(ConfigOp::Import) => return import_bdv(home),
-        Some(ConfigOp::Measure) => return measure(home, root, project),
+        Some(ConfigOp::Measure) => return measure_start(home, root, project),
         None => None,
     };
     let one = match changed {
@@ -221,12 +172,7 @@ pub(crate) fn config_cmd(
     };
     let (layers, skipped) = config::layers(home, project);
     skipped.iter().for_each(|why| eprintln!("bdvr: {why}"));
-    // Без доски замера не было, а заводить её ради показа незачем.
-    let main = work::main_folder(project);
-    let measured: Measured = match Board::place(root, &main).exists() {
-        true => Board::open(root, &main)?.note(MEASURED)?.unwrap_or_default(),
-        false => Measured::default(),
-    };
+    let measured = measure::read(root, project)?;
     let line = |entry: &settings::Entry| {
         let (value, origin) = settings::resolve(entry, &layers);
         let line = words::setting(entry, &value, origin);
@@ -234,7 +180,7 @@ pub(crate) fn config_cmd(
             // Только те, что мерит `measure`, и потолок сжатия: хуки и сборка на начало разговора не влияют.
             Section::Session
                 if entry.key == "session.compact"
-                    || on_start(&Session::default()).iter().any(|(key, _)| *key == entry.key) =>
+                    || measure::on_start(&Session::default()).iter().any(|(key, _)| *key == entry.key) =>
             {
                 format!("{line}\n{}", start_cost(&measured, entry, &value))
             }

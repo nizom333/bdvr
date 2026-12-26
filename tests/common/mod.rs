@@ -176,6 +176,9 @@ fi
 case "$*" in *--max-turns*)
   echo x >> "$STAND/measured"
   n=1000; case "$*" in *--mcp-config*) n=1500;; esac
+  case "$*" in *--append-system-prompt*) ;; *) n=$((n-100));; esac
+  case "$*" in *--tools=Bash,Read*) ;; *) n=$((n-150));; esac
+  [ "$CLAUDE_CODE_DISABLE_CLAUDE_MDS" = 1 ] && n=$((n-200))
   echo "{\"is_error\":true,\"subtype\":\"error_max_turns\",\"total_cost_usd\":0.03,\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":$n}}"; exit 1;;
 esac
 case "$*" in *'"complexity":{"enum"'*)

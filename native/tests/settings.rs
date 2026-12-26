@@ -2,7 +2,7 @@
 mod common;
 
 use anyhow::{Context as _, Result, ensure};
-use bdvr_native::parts::Icon;
+use bdvr_native::parts::{Icon, Own, own};
 use bdvr_native::settings::{Control, Group, Row, Section, Side, View, When};
 use common::settings::{App, Home, Pane};
 use serde_json::{Value, json};
@@ -374,5 +374,23 @@ fn the_table_writes_what_each_complexity_is_done_with() -> Result<()> {
         pane.click("Меньше: Свободное место на диске")?;
     }
     assert_eq!(app.person("queue.min_free")?.as_f64(), Some(0.), "0 отключает проверку");
+    Ok(())
+}
+
+#[test]
+fn the_window_section_changes_the_theme_and_the_place_of_the_session_at_once() -> Result<()> {
+    let (mut app, mut pane) = opened("window")?;
+    pane.click("Окно")?;
+    pane.wait(1000)?;
+    ensure!(!says(&mut pane, "Значок")?, "чего нет, того не показывают");
+    assert_eq!(own().dark, None);
+    pane.click("Тема: тёмная")?;
+    pane.click("Сессию агента открывать: в отдельном окне")?;
+    pane.click("Изменения и файлы открывать в: Zed")?;
+    assert_eq!(app.person("window.theme")?, "dark");
+    assert_eq!(app.person("window.editor")?, "zed");
+    assert_eq!(own(), Own { dark: Some(true), apart: true });
+    pane.click("Тема: как в Mac")?;
+    assert_eq!(own().dark, None);
     Ok(())
 }

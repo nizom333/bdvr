@@ -57,7 +57,11 @@ impl Settings {
             return line.child(icon(Icon::Lock, 13., c.dim)).child(value).into_any_element();
         }
         let this = cx.entity();
-        let shown = bdvr::words::shown(&now.value);
+        // Редактор не выбран — отмечен тот, что найдётся первым: им файл и откроется.
+        let shown = match (&now.value, row.key) {
+            (Value::Unset, "window.editor") => self.facts.editor.unwrap_or_default().to_owned(),
+            (value, _) => bdvr::words::shown(value).to_string(),
+        };
         match row.control {
             Control::Switch => Switch::new(row.key, &self.shared, row.title, now.value == Value::Bool(true))
                 .on_change(move |on, _, cx| {

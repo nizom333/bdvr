@@ -30,6 +30,7 @@ mod turn;
 mod typing;
 mod usage;
 mod week;
+mod window;
 mod words;
 
 use gpui::prelude::*;
@@ -171,6 +172,7 @@ pub static SECTIONS: &[Section] = &[
     accounts::SECTION,
     notify::SECTION,
     term::SECTION,
+    window::SECTION,
     clean::SECTION,
 ];
 

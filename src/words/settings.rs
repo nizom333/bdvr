@@ -204,6 +204,7 @@ pub fn section(section: Section) -> &'static str {
         Section::Found => "Находки",
         Section::Session => "Сессии",
         Section::Ui => "Экран",
+        Section::Window => "Окно",
         Section::Keys => "Клавиши",
     }
 }
@@ -299,6 +300,9 @@ pub fn setting_help(key: &str) -> &'static str {
         "ui.open" => {
             "где открывать сессию: inside — справа от списка, here — поверх bdvr, tab — вкладкой (tmux, Herdr)"
         }
+        "window.theme" => "тема окна для Mac: system — как в системе, light, dark",
+        "window.session" => "где окно открывает сессию задачи: inside — справа от списка, window — в отдельном окне",
+        "window.editor" => "чем окно открывает файлы и изменения; не задано — первым найденным редактором",
         "keys.pause" => "остановить или продолжить очередь, в списке задач",
         "keys.answer" => "ответить на вопрос задачи, в списке задач",
         "keys.open" => "открыть сессию задачи, в списке задач",
@@ -397,6 +401,9 @@ pub fn setting_title(key: &str) -> &'static str {
         "ui.round" => "Закругления",
         "ui.open" => "Открывать сессию",
         "ui.view" => "Вид задач",
+        "window.theme" => "Тема окна",
+        "window.session" => "Сессия в окне",
+        "window.editor" => "Редактор файлов",
         "keys.pause" => "Пауза очереди",
         "keys.answer" => "Ответить",
         "keys.open" => "Открыть сессию задачи",

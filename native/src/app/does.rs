@@ -112,9 +112,12 @@ impl Root {
     pub(crate) fn toggle_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.shared.state.read(cx).room() == Room::Session;
         let id = self.task_of_session(cx).filter(|_| !here);
-        self.change(cx, |state| match id {
-            Some(id) => state.open_session(id),
-            None => state.go_to(Room::Queue),
+        self.shared.state.update(cx, |state, cx| {
+            match id {
+                Some(id) => state.show_session(id, cx),
+                None => state.go_to(Room::Queue),
+            }
+            cx.notify();
         });
         // Терминала на экране больше нет: клавиши — снова окну.
         if here {

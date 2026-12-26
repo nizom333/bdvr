@@ -245,7 +245,7 @@ fn item(at: usize, line: Line, compact: bool, shared: &Shared, window: &mut Wind
                 // Щелчок по строке под кнопкой только выбрал бы задачу.
                 cx.stop_propagation();
                 to.update(cx, |state, cx| {
-                    state.open_session(id.clone());
+                    state.show_session(id.clone(), cx);
                     cx.notify();
                 })
             })

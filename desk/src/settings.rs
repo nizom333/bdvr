@@ -37,6 +37,8 @@ pub struct Facts {
     pub levels: Vec<Typical>,
     /// Через сколько эпиков уборка и напоминание об архитектуре; `None` — ещё не прочитано.
     pub every: Option<[u32; 2]>,
+    /// Каким редактором сейчас откроется файл, ключом `window.editor`.
+    pub editor: Option<&'static str>,
 }
 
 /// Почему значение не записано.
@@ -80,12 +82,13 @@ pub fn facts(home: &Path, project: &Path) -> Facts {
             }
             false => (Vec::new(), [0, 0]),
         };
-        Ok(Facts { measured, levels, every: Some(every) })
+        Ok(Facts { measured, levels, every: Some(every), editor: None })
     };
-    read().unwrap_or_else(|why| {
+    let facts = read().unwrap_or_else(|why| {
         eprintln!("bdvr: {why:#}");
         Facts::default()
-    })
+    });
+    Facts { editor: crate::diff::installed(home, project), ..facts }
 }
 
 /// Что очередь делает сама раз в несколько эпиков; записано в доске проекта, а не в настройках.

@@ -1,5 +1,9 @@
 //! Какой экран открыт посередине окна. Отдельно от вида очереди: тот помнится и между запусками.
+use gpui::Context;
+
 use super::{State, first, there};
+use crate::parts::own;
+use crate::popped::Kind;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Room {
@@ -47,6 +51,16 @@ impl State {
     pub fn open_session(&mut self, id: String) {
         self.pick(id);
         self.go_to(Room::Session);
+    }
+
+    /// «Открыть сессию»: там, где велит настройка `window.session`. Без очереди отдельного окна
+    /// задачи не бывает, тогда — справа.
+    pub fn show_session(&mut self, id: String, cx: &mut Context<Self>) {
+        if own().apart && self.queued(&id) {
+            self.popout(&id, Kind::Session, cx);
+        } else {
+            self.open_session(id);
+        }
     }
 
     /// «Новая задача» из панели, ⌘N, списка или пустого окна: открыть и встать в название.

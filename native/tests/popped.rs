@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use bdvr::proc::alive;
+use bdvr::settings::{self, Origin};
+use bdvr_native::parts;
 use bdvr_native::app::{Options, Root};
 use bdvr_native::popped::{self, Kind, Popped, Reopen};
 use bdvr_native::state::{Pane, Place, Room};
@@ -347,4 +349,18 @@ fn a_gone_button_in_a_layer_of_a_separate_window_leaves_keys_with_the_layer() ->
     let held = desk.update(|cx| window.update(cx, |_, window, cx| layer.read(cx).keys.is_focused(window)))?;
     anyhow::ensure!(held, "клавиши ушли из меню отдельного окна");
     Ok(())
+}
+
+#[test]
+fn a_session_chosen_to_open_apart_gets_its_own_window_and_the_main_one_stays() -> Result<()> {
+    let mut desk = Desk::open(Screen::read("Main")?, false, SIZE)?;
+    desk.serve(Script::new("exec sleep 600"))?;
+    let window = settings::layer(Origin::Person, r#"{"window":{"session":"window"}}"#).0;
+    desk.update(|cx| parts::wear(&[window], cx));
+    // «Открыть сессию» в инспекторе.
+    desk.click(1168., 486.)?;
+    let apart = only(&mut desk)?;
+    let room = desk.shared()?.state;
+    assert_eq!(desk.update(|cx| room.read(cx).room()), Room::Queue);
+    close(&mut desk, apart)
 }

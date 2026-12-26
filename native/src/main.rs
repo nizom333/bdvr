@@ -28,8 +28,10 @@ fn main() -> anyhow::Result<()> {
     // Список проектов называет полные пути: с ними сравнивается открытый.
     let project = std::path::absolute(project)?;
     let sources = Arc::new(feed::Sources::default());
+    let layers = bdvr::config::layers(&home, &project).0;
     let (live, views) = follow(&sources, home.clone(), project)?;
     gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).run(move |cx| {
+        bdvr_native::parts::wear(&layers, cx);
         // «Вернуть к списку» из отдельного окна, когда главное уже закрыто.
         let shared = Arc::clone(&sources);
         let reopen: popped::Reopen = Rc::new(move |project, cx| match follow(&shared, home.clone(), project.into()) {

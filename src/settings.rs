@@ -27,6 +27,7 @@ pub enum Section {
     Found,
     Session,
     Ui,
+    Window,
     Keys,
 }
 
@@ -285,9 +286,9 @@ const RETRO_EVERY: &str = "retro.every";
 
 impl Entry {
     /// Задаётся только в файле человека: файл проекта не должен запускать за него программы и платные
-    /// сессии, уводить на другой аккаунт и менять клавиши.
+    /// сессии, уводить на другой аккаунт, менять клавиши и вид его окна.
     pub fn personal(&self) -> bool {
-        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program) || self.key == RETRO_EVERY
+        matches!(self.kind, Kind::Key | Kind::Account | Kind::Program) || self.key == RETRO_EVERY || self.section == Section::Window
     }
 }
 
@@ -308,6 +309,10 @@ pub struct Entry {
 pub const SECRETS: &str = "git.secrets";
 
 /// Все настройки, по разделам.
+/// Редакторы, которые окно умеет открыть на строке; порядок — кого берут первым.
+pub const EDITORS: &[&str] =
+    &["phpstorm", "webstorm", "rustrover", "pycharm", "goland", "idea", "cursor", "vscode", "zed"];
+
 pub const TABLE: &[Entry] = &[
     Entry {
         key: "queue.parallel",
@@ -794,6 +799,27 @@ pub const TABLE: &[Entry] = &[
         section: Section::Ui,
         kind: Kind::Choice(&["state", "specs", "groups", "board"]),
         default: Value::Text(Cow::Borrowed("state")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "window.theme",
+        section: Section::Window,
+        kind: Kind::Choice(&["system", "light", "dark"]),
+        default: Value::Text(Cow::Borrowed("system")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "window.session",
+        section: Section::Window,
+        kind: Kind::Choice(&["inside", "window"]),
+        default: Value::Text(Cow::Borrowed("inside")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "window.editor",
+        section: Section::Window,
+        kind: Kind::Choice(EDITORS),
+        default: Value::Unset,
         only_stronger: false,
     },
     Entry {

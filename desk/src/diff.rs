@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use bdvr::board::Board;
 use bdvr::how::{self, How};
 use bdvr::review::Place;
-use bdvr::{digest, ending, places, rate, rules, work};
+use bdvr::{config, digest, ending, places, rate, rules, settings, work};
 use serde::Serialize;
 
 use crate::act::{self, Refusal, Result};
@@ -203,7 +203,7 @@ pub fn review(home: &Path, project: &Path, issue: &str) -> Result<Review> {
         }
     }
     files.sort_by_key(|f| (f.place.is_none(), std::cmp::Reverse(u64::from(f.added) + u64::from(f.removed))));
-    let editor = editor(&apps(home)).map(|(editor, _)| editor.name);
+    let editor = editor(&apps(home), wanted(home, project).as_deref()).map(|(editor, _)| editor.name);
     Ok(Review { files, tip: scope.tip, editor })
 }
 
@@ -276,35 +276,49 @@ enum Style {
 }
 
 struct Editor {
+    /// Слово настройки `window.editor`.
+    key: &'static str,
     name: &'static str,
     /// Программа внутри пакета, что открывает файл на строке.
     bin: &'static str,
     style: Style,
 }
 
-const fn app(name: &'static str, bin: &'static str, style: Style) -> Editor {
-    Editor { name, bin, style }
+const fn app(key: &'static str, name: &'static str, bin: &'static str, style: Style) -> Editor {
+    Editor { key, name, bin, style }
 }
 
-/// Берётся первый найденный.
+/// Выбранный настройкой, а без неё или когда его нет — первый найденный.
 const EDITORS: [Editor; 9] = [
-    app("PhpStorm", "PhpStorm.app/Contents/MacOS/phpstorm", Style::Jetbrains),
-    app("WebStorm", "WebStorm.app/Contents/MacOS/webstorm", Style::Jetbrains),
-    app("RustRover", "RustRover.app/Contents/MacOS/rustrover", Style::Jetbrains),
-    app("PyCharm", "PyCharm.app/Contents/MacOS/pycharm", Style::Jetbrains),
-    app("GoLand", "GoLand.app/Contents/MacOS/goland", Style::Jetbrains),
-    app("IntelliJ IDEA", "IntelliJ IDEA.app/Contents/MacOS/idea", Style::Jetbrains),
-    app("Cursor", "Cursor.app/Contents/Resources/app/bin/cursor", Style::Code),
-    app("VS Code", "Visual Studio Code.app/Contents/Resources/app/bin/code", Style::Code),
-    app("Zed", "Zed.app/Contents/MacOS/cli", Style::Zed),
+    app("phpstorm", "PhpStorm", "PhpStorm.app/Contents/MacOS/phpstorm", Style::Jetbrains),
+    app("webstorm", "WebStorm", "WebStorm.app/Contents/MacOS/webstorm", Style::Jetbrains),
+    app("rustrover", "RustRover", "RustRover.app/Contents/MacOS/rustrover", Style::Jetbrains),
+    app("pycharm", "PyCharm", "PyCharm.app/Contents/MacOS/pycharm", Style::Jetbrains),
+    app("goland", "GoLand", "GoLand.app/Contents/MacOS/goland", Style::Jetbrains),
+    app("idea", "IntelliJ IDEA", "IntelliJ IDEA.app/Contents/MacOS/idea", Style::Jetbrains),
+    app("cursor", "Cursor", "Cursor.app/Contents/Resources/app/bin/cursor", Style::Code),
+    app("vscode", "VS Code", "Visual Studio Code.app/Contents/Resources/app/bin/code", Style::Code),
+    app("zed", "Zed", "Zed.app/Contents/MacOS/cli", Style::Zed),
 ];
 
 fn apps(home: &Path) -> [PathBuf; 2] {
     [PathBuf::from("/Applications"), home.join("Applications")]
 }
 
-fn editor(apps: &[PathBuf]) -> Option<(&'static Editor, PathBuf)> {
-    EDITORS.iter().find_map(|e| apps.iter().map(|dir| dir.join(e.bin)).find(|bin| bin.is_file()).map(|bin| (e, bin)))
+fn editor(apps: &[PathBuf], wanted: Option<&str>) -> Option<(&'static Editor, PathBuf)> {
+    let found = |e: &'static Editor| apps.iter().map(|dir| dir.join(e.bin)).find(|bin| bin.is_file()).map(|bin| (e, bin));
+    let chosen = EDITORS.iter().find(|e| Some(e.key) == wanted).and_then(found);
+    chosen.or_else(|| EDITORS.iter().find_map(found))
+}
+
+fn wanted(home: &Path, project: &Path) -> Option<String> {
+    let entry = settings::find("window.editor").ok()?;
+    settings::resolve(entry, &config::layers(home, project).0).0.text().map(str::to_owned)
+}
+
+/// Каким редактором откроется файл: ключ настройки, как его показать в «Окне».
+pub fn installed(home: &Path, project: &Path) -> Option<&'static str> {
+    editor(&apps(home), wanted(home, project).as_deref()).map(|(e, _)| e.key)
 }
 
 /// Рабочая копия ветки, а без неё — папка проекта.
@@ -324,8 +338,14 @@ fn folder(project: &Path, branch: &str) -> PathBuf {
 }
 
 /// Чем и с чем открыть `path` на строке `line`. Файл обязан лежать внутри копии: имя пришло из ветки.
-fn opening(apps: &[PathBuf], folder: &Path, path: &str, line: u32) -> Result<(PathBuf, Vec<OsString>)> {
-    let (editor, bin) = editor(apps).ok_or(Refusal::NoEditor)?;
+fn opening(
+    apps: &[PathBuf],
+    wanted: Option<&str>,
+    folder: &Path,
+    path: &str,
+    line: u32,
+) -> Result<(PathBuf, Vec<OsString>)> {
+    let (editor, bin) = editor(apps, wanted).ok_or(Refusal::NoEditor)?;
     let inside = folder.canonicalize().ok().zip(folder.join(path).canonicalize().ok());
     let file = inside.filter(|(root, file)| file.starts_with(root) && file.is_file()).ok_or(Refusal::NoFile)?.1;
     let line = line.max(1);
@@ -342,7 +362,7 @@ fn opening(apps: &[PathBuf], folder: &Path, path: &str, line: u32) -> Result<(Pa
 /// Открывает копию задачи в редакторе целиком.
 pub fn open_folder(home: &Path, project: &Path, issue: &str) -> Result<()> {
     let scope = scope(home, project, &act::board(home, project)?, issue)?;
-    let (_, bin) = editor(&apps(home)).ok_or(Refusal::NoEditor)?;
+    let (_, bin) = editor(&apps(home), wanted(home, project).as_deref()).ok_or(Refusal::NoEditor)?;
     start(bin, [folder(project, &scope.branch).into_os_string()])
 }
 
@@ -361,7 +381,7 @@ fn start(bin: PathBuf, args: impl IntoIterator<Item = OsString>) -> Result<()> {
 
 pub fn open_file(home: &Path, project: &Path, issue: &str, path: &str, line: u32) -> Result<()> {
     let scope = scope(home, project, &act::board(home, project)?, issue)?;
-    let (bin, args) = opening(&apps(home), &folder(project, &scope.branch), path, line)?;
+    let (bin, args) = opening(&apps(home), wanted(home, project).as_deref(), &folder(project, &scope.branch), path, line)?;
     start(bin, args)
 }
 
@@ -527,10 +547,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_chosen_editor_beats_the_first_found_and_a_missing_one_does_not_block() {
+        let (home, _project, _board) = repo("chosen");
+        let apps = [home.join("Apps")];
+        write(&home, "Apps/PhpStorm.app/Contents/MacOS/phpstorm", "");
+        write(&home, "Apps/Zed.app/Contents/MacOS/cli", "");
+        let key = |wanted| editor(&apps, wanted).map(|(e, _)| e.key);
+        assert_eq!(key(Some("zed")), Some("zed"));
+        assert_eq!(key(Some("vscode")), Some("phpstorm"));
+        assert_eq!(key(None), Some("phpstorm"));
+    }
+
+    #[test]
     fn a_file_opens_on_its_line_in_the_editor_found_and_never_outside_the_folder() {
         let (home, project, _board) = repo("editor");
         let apps = [home.join("Apps")];
-        let open = |path: &str| opening(&apps, &folder(&project, "develop"), path, 7);
+        let open = |path: &str| opening(&apps, None, &folder(&project, "develop"), path, 7);
         assert!(matches!(open("src/total.rs"), Err(Refusal::NoEditor)));
 
         write(&home, "Apps/PhpStorm.app/Contents/MacOS/phpstorm", "");

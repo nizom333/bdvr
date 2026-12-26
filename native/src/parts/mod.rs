@@ -8,6 +8,7 @@ mod icon;
 pub mod input;
 pub mod menu;
 pub mod motion;
+mod own;
 pub mod popup;
 mod progress;
 mod reach;
@@ -28,6 +29,7 @@ pub use icon::{Icon, icon, paint_icon};
 pub use input::{Input, Typed};
 pub use menu::{Choice, Item, Menu, menu};
 pub use motion::Motion;
+pub use own::{Own, own, wear};
 pub use popup::{Place, Popups};
 pub use progress::{progress, segments, shares};
 pub use reach::{FIELD, PRESSABLE, named, reach};
@@ -74,7 +76,7 @@ impl Shared {
 }
 
 pub fn theme(dark: Option<bool>, window: &Window) -> Theme {
-    dark.map_or_else(|| Theme::of(window.appearance()), Theme::new)
+    dark.or(own().dark).map_or_else(|| Theme::of(window.appearance()), Theme::new)
 }
 
 /// Часть окна. Клавиши окна получают все части, каждая берёт свои.

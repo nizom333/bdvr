@@ -40,6 +40,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let session =
         ["compact", "mcp", "keep_plugins", "tests", "build", "long_output"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open", "view"].map(|name| format!("ui.{name}"));
+    let window = ["theme", "session", "editor"].map(|name| format!("window.{name}"));
     let own = "pause answer open retry check stronger unmet drop search filter closed ready groups group start defer copy copy_command found";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
     let keys: Vec<_> = keys
@@ -53,6 +54,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
         .chain(["found.keep_days".into()])
         .chain(session)
         .chain(ui)
+        .chain(window)
         .chain(own)
         .collect();
     assert_eq!(TABLE.iter().map(|e| e.key).collect::<Vec<_>>(), keys);
@@ -612,4 +614,17 @@ fn an_account_folder_is_listed_and_unlisted_and_stays_as_it_was() {
     assert!(!file().contains("queue"), "выбор убранного аккаунта не остаётся: {}", file());
     assert_eq!(std::fs::read_to_string(work.join("secret")).unwrap(), "x");
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn the_window_keys_are_personal_and_take_only_known_words() {
+    let theme = settings::find("window.theme").unwrap();
+    assert_eq!(value("window.theme", &[]), (Value::Text("system".into()), Origin::Default));
+    assert_eq!(value("window.session", &[]), (Value::Text("inside".into()), Origin::Default));
+    assert_eq!(value("window.editor", &[]), (Value::Unset, Origin::Default));
+    assert!(theme.parse("dark").is_ok() && theme.parse("nord").is_err());
+    // Чужой репозиторий не меняет ни цвета окна, ни программу, что открывает файлы.
+    let (file, skipped) = settings::layer(Origin::Project, r#"{"window":{"theme":"dark","editor":"zed"}}"#);
+    assert_eq!(value("window.theme", std::slice::from_ref(&file)).0, Value::Text("system".into()), "{skipped:?}");
+    assert_eq!(value("window.editor", &[file]).0, Value::Unset);
 }

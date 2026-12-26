@@ -47,7 +47,7 @@ impl Inspector {
                         if aside {
                             state.popout(&id, Kind::Session, cx);
                         } else {
-                            state.open_session(id.clone());
+                            state.show_session(id.clone(), cx);
                         }
                         cx.notify();
                     });

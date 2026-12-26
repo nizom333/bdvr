@@ -103,6 +103,7 @@ impl Settings {
     }
 
     pub(super) fn took(&mut self, files: Files, cx: &mut Context<Self>) {
+        crate::parts::wear(&files.layers, cx);
         self.files = Some(files);
         self.refill = true;
         cx.notify();

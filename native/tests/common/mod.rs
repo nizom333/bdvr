@@ -29,7 +29,7 @@ use bdvr_native::timeline::Timeline;
 use gpui::prelude::*;
 use gpui::{
     HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, WindowHandle, point, px, size,
+    PlatformInput, Window, WindowHandle, point, px, size,
 };
 use gpui::{KeyUpEvent, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase};
 use image::RgbaImage;
@@ -761,4 +761,31 @@ pub fn real(desk: &mut Desk, name: &str) -> Result<(Real, View)> {
     }
     desk.show(view.clone())?;
     Ok((Real { home, door, ids }, view))
+}
+
+/// Что угодно поверх окна: свои клавиши и внутри одна кнопка, которую можно убрать.
+pub struct Over {
+    pub keys: gpui::FocusHandle,
+    pub button: gpui::FocusHandle,
+    pub shown: bool,
+}
+
+impl Render for Over {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let button = self.shown.then(|| gpui::div().size(px(20.)).track_focus(&self.button));
+        gpui::div().size(px(100.)).track_focus(&self.keys).children(button)
+    }
+}
+
+/// Открывает такое поверх чего угодно: меню и лист для стопки отличаются только местом.
+pub fn over(
+    shared: &Shared,
+    place: bdvr_native::parts::Place,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> gpui::Entity<Over> {
+    let over = cx.new(|cx| Over { keys: cx.focus_handle(), button: cx.focus_handle(), shown: true });
+    let (view, keys) = (over.clone(), over.read(cx).keys.clone());
+    shared.popups.update(cx, |popups, cx| popups.open(place, view, Some(keys), window, cx));
+    over
 }

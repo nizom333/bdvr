@@ -322,3 +322,29 @@ fn keys_of_the_session_window_work_after_its_terminal_is_gone() -> Result<()> {
     assert!(said.is_some(), "цифра не дошла: ответ без проекта кончается отказом");
     Ok(())
 }
+
+#[test]
+fn a_gone_button_in_a_layer_of_a_separate_window_leaves_keys_with_the_layer() -> Result<()> {
+    let mut desk = open("exec sleep 600")?;
+    pop(&mut desk, ID, Kind::Task)?;
+    let window = only(&mut desk)?;
+    let at = gpui::point(gpui::px(100.), gpui::px(100.));
+    let layer = desk.update(|cx| {
+        window.update(cx, |popped, window, cx| {
+            common::over(&popped.shared().clone(), bdvr_native::parts::Place::At(at), window, cx)
+        })
+    })?;
+    desk.wait(400)?;
+    desk.update(|cx| window.update(cx, |_, window, cx| window.focus(&layer.read(cx).button.clone(), cx)))?;
+    desk.settle()?;
+    desk.update(|cx| {
+        layer.update(cx, |layer, cx| {
+            layer.shown = false;
+            cx.notify();
+        })
+    });
+    desk.settle()?;
+    let held = desk.update(|cx| window.update(cx, |_, window, cx| layer.read(cx).keys.is_focused(window)))?;
+    anyhow::ensure!(held, "клавиши ушли из меню отдельного окна");
+    Ok(())
+}

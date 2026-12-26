@@ -209,3 +209,28 @@ fn lines_of_a_moved_branch_are_marked_only_after_the_changes_are_read_again() {
 
     assert_eq!(marked(&stand, "a"), [second], "отмечен тот код, что на экране");
 }
+
+#[test]
+fn keys_stay_with_the_sheet_after_its_pressed_button_is_gone() {
+    let stand = Stand::new("sheet-keys");
+    let _lead = stand.board.lock().expect("замок");
+    let mut desk = opened(&stand, two_places(&stand));
+    let paths = places(&stand);
+
+    // Tab до «Прочитал»: «Закрыть», «Открыть в редакторе», если он найден, и две строки файлов перед ним.
+    let editor = bdvr_desk::diff::review(&stand.home, &stand.project, "a").expect("разница").editor.is_some();
+    for _ in 0..4 + usize::from(editor) {
+        desk.key("tab").expect("Tab");
+    }
+    desk.key("enter").expect("«Прочитал» с клавиатуры");
+    desk.key_up("enter").expect("нажата на отпускании");
+    assert_eq!(marked(&stand, "a"), [paths[0].clone()]);
+
+    desk.key("down").expect("к следующему файлу");
+    desk.key("space").expect("«Прочитал»");
+    assert_eq!(marked(&stand, "a"), paths);
+
+    desk.key("escape").expect("закрыть");
+    desk.wait(400).expect("лист ушёл");
+    assert!(!is_open(&mut desk));
+}

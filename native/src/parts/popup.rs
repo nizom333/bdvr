@@ -96,6 +96,8 @@ struct Layer {
     place: Place,
     view: AnyView,
     focus: FocusHandle,
+    /// Кому внутри отданы клавиши: сюда они возвращаются, когда то, где был курсор, пропало.
+    keys: FocusHandle,
     back: Option<FocusHandle>,
     opened: Instant,
     closing: Option<Instant>,
@@ -121,6 +123,11 @@ impl Popups {
         self.layers.iter().any(|l| l.closing.is_none())
     }
 
+    /// Кому клавиши у верхнего открытого; `None` — поверх окна ничего не открыто.
+    pub fn keys(&self) -> Option<FocusHandle> {
+        self.layers.iter().rfind(|l| l.closing.is_none()).map(|l| l.keys.clone())
+    }
+
     /// Подложка верхнего блока, как она нарисована сейчас.
     pub fn plate(&self) -> Option<Bounds<Pixels>> {
         self.layers.last().map(|l| l.plate.get())
@@ -137,13 +144,15 @@ impl Popups {
     ) {
         let own = cx.focus_handle();
         let back = window.focused(cx);
-        window.focus(focus.as_ref().unwrap_or(&own), cx);
+        let keys = focus.unwrap_or_else(|| own.clone());
+        window.focus(&keys, cx);
         self.opened += 1;
         self.layers.push(Layer {
             id: self.opened,
             place,
             view: view.into(),
             focus: own,
+            keys,
             back,
             opened: cx.background_executor().now(),
             closing: None,

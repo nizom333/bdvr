@@ -46,11 +46,11 @@ impl Root {
             return;
         }
         self.waiting = false;
-        let focus = self.focus.clone();
+        let (shared, focus) = (self.shared.clone(), self.focus.clone());
         // После кадра: в нём поле могло вернуться.
         window.defer(cx, move |window, cx| {
             if !focus.contains_focused(window, cx) {
-                window.focus(&focus, cx);
+                window.focus(&shared.keys_to(&focus, cx), cx);
             }
         });
     }
@@ -78,12 +78,12 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.watch.is_none() {
-            // Курсор остался в ненарисованном (поле, кнопка, закрытый терминал): клавиши — снова окну,
-            // иначе не работает ни одна.
+            // Курсор остался в ненарисованном (поле, кнопка, закрытый терминал): клавиши — открытому
+            // листу или меню, иначе строке, что вернётся после чтения, иначе окну.
             cx.on_focus_lost(window, |root, window, cx| {
-                root.waiting = root.waits(window, cx);
+                root.waiting = !root.shared.popups.read(cx).is_open() && root.waits(window, cx);
                 if !root.waiting {
-                    window.focus(&root.focus, cx);
+                    window.focus(&root.shared.keys_to(&root.focus, cx), cx);
                 }
             })
             .detach();

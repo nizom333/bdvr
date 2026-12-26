@@ -19,7 +19,7 @@ pub mod tip;
 
 use bdvr::list::Mark;
 use bdvr::view::Row;
-use gpui::{App, Context, Entity, Keystroke, Render, Window};
+use gpui::{App, Context, Entity, FocusHandle, Keystroke, Render, Window};
 
 pub use badge::badge;
 pub use button::Button;
@@ -64,6 +64,12 @@ impl Shared {
 
     pub fn theme(&self, window: &Window) -> Theme {
         theme(self.dark, window)
+    }
+
+    /// Кому клавиши, когда то, где был курсор, пропало: верхнему открытому поверх окна, а без него —
+    /// самому окну `window`. Иначе они действовали бы на закрытое листом.
+    pub fn keys_to(&self, window: &FocusHandle, cx: &App) -> FocusHandle {
+        self.popups.read(cx).keys().unwrap_or_else(|| window.clone())
     }
 }
 

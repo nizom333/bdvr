@@ -146,7 +146,7 @@ impl Side {
         self.resized(cx);
     }
 
-    fn write(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn write(&mut self, cx: &mut Context<Self>) {
         if self.panel.compact() {
             self.toggle(cx);
         }

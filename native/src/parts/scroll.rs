@@ -31,11 +31,21 @@ pub fn thumb(view: f32, hidden: f32, gone: f32) -> Option<(f32, f32)> {
 }
 
 impl Scroll {
-    /// Прокручиваемая область: занимает всё место родителя.
-    pub fn area(&self, id: impl Into<ElementId>, c: &Theme, content: impl IntoElement) -> gpui::Div {
+    /// Полоса для того, что прокручивается само (`uniform_list`).
+    pub fn of(handle: ScrollHandle) -> Self {
+        Self { handle, grab: Rc::default() }
+    }
+
+    /// Только полоса: лежит у правого края родителя с `relative`.
+    pub fn bar(&self, c: &Theme) -> impl IntoElement + use<> {
         let (handle, grab, color) = (self.handle.clone(), Rc::clone(&self.grab), c.ink.opacity(0.28));
         let hitbox = |area, window: &mut Window, _: &mut gpui::App| window.insert_hitbox(area, HitboxBehavior::Normal);
         let bar = canvas(hitbox, move |area, hit, window, _| paint(area, hit, &handle, &grab, color, window));
+        bar.absolute().top_0().bottom_0().right_0().w(px(SCROLL + 4.))
+    }
+
+    /// Прокручиваемая область: занимает всё место родителя.
+    pub fn area(&self, id: impl Into<ElementId>, c: &Theme, content: impl IntoElement) -> gpui::Div {
         div()
             .relative()
             .size_full()
@@ -49,7 +59,7 @@ impl Scroll {
                     .track_scroll(&self.handle)
                     .child(content),
             )
-            .child(bar.absolute().top_0().bottom_0().right_0().w(px(SCROLL + 4.)))
+            .child(self.bar(c))
     }
 }
 

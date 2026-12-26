@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use crate::feed;
 use crate::inspector::{self, Inspector};
 use crate::kanban::Kanban;
-use crate::list::List;
+use crate::list::{List, NewTask};
 use crate::parts::{Part, Shared};
 use crate::scheme::Scheme;
 use crate::side::{Resized, Side};
@@ -70,12 +70,17 @@ impl Root {
         let part = shared.clone();
         let side = cx.new(|cx| Side::new(part.clone(), options.memory, cx));
         cx.subscribe(&side, |_, _, _: &Resized, cx| cx.notify()).detach();
+        let list = cx.new(|cx| List::new(part.clone(), cx));
+        cx.subscribe(&list, |root: &mut Self, _, _: &NewTask, cx| {
+            root.side.update(cx, |side, cx| side.write(cx));
+        })
+        .detach();
         Self {
             side,
             top: cx.new(|cx| Top::new(part.clone(), cx)),
             scheme: cx.new(|cx| Scheme::new(part.clone(), options.bench, cx)),
             kanban: cx.new(|cx| Kanban::new(part.clone(), cx)),
-            list: cx.new(|cx| List::new(part.clone(), cx)),
+            list,
             timeline: cx.new(|cx| Timeline::new(part.clone(), cx)),
             inspector: cx.new(|cx| Inspector::new(part, cx)),
             shared,
@@ -113,6 +118,11 @@ impl Root {
         &self.scheme
     }
 
+    /// «Список» — для тестов: что в нём показано.
+    pub fn list(&self) -> &Entity<List> {
+        &self.list
+    }
+
     /// Карточка, прочитанная раньше, чем её попросили.
     pub fn know(&mut self, card: Card, cx: &mut Context<Self>) {
         self.shared.state.update(cx, |state, _| state.know(card));
@@ -145,8 +155,8 @@ impl Root {
             "down" if !key.modifiers.alt => 1,
             _ => 0,
         };
-        // По доске стрелки ходят сами: там порядок колонок, а не очереди.
-        if by != 0 && self.shared.state.read(cx).pane() != Pane::Kanban {
+        // По доске и по списку стрелки ходят сами: там колонки и поиск, а не вся очередь.
+        if by != 0 && self.shared.state.read(cx).pane() == Pane::Scheme {
             self.shared.state.update(cx, |state, cx| {
                 state.step(by);
                 cx.notify();
@@ -175,6 +185,7 @@ impl Root {
                 "1" => state.open(Pane::Scheme),
                 "2" => state.open(Pane::Kanban),
                 "3" => state.open(Pane::List),
+                "f" => state.find(),
                 _ => return false,
             }
             cx.notify();
@@ -199,7 +210,9 @@ impl Render for Root {
         let shows = wide >= 760. && !hidden;
         let right = if shows { inspector::WIDTH + GUTTER } else { 0. };
         // У середины по 14 точек полей с каждой стороны.
-        self.top.update(cx, |top, _| top.fit(wide - side - right - 28.));
+        let room = wide - side - right - 28.;
+        self.top.update(cx, |top, _| top.fit(room));
+        self.list.update(cx, |list, _| list.fit(room));
         let line = div()
             .flex_none()
             .h(px(self.timeline.read(cx).height()))

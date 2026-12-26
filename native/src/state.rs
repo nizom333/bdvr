@@ -31,7 +31,7 @@ pub enum Pane {
 
 impl Pane {
     /// Что уже нарисовано: остальных в переключателе нет. Новый вид добавляет себя сюда.
-    const DRAWN: &[Pane] = &[Pane::Scheme, Pane::Kanban];
+    const DRAWN: &[Pane] = &[Pane::Scheme, Pane::Kanban, Pane::List];
     /// Имя в файле, где помнится выбор.
     fn name(self) -> &'static str {
         match self {
@@ -77,6 +77,8 @@ pub struct State {
     refused: Option<String>,
     order: Option<queue::Order>,
     inspector_hidden: bool,
+    /// Растёт с каждой просьбой найти: «Список» по разнице открывает поле.
+    finding: u32,
     wake: Option<Sender<feed::Wake>>,
     place: Option<Place>,
     projects: Vec<Project>,

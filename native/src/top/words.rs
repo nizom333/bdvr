@@ -111,7 +111,3 @@ pub fn shared_branch(epic: bool) -> &'static str {
 pub fn release(next: Option<&str>) -> String {
     next.map_or_else(|| "release".to_owned(), |v| format!("release/{}", v.strip_suffix(".0").unwrap_or(v)))
 }
-
-pub fn found(number: &str, title: &str) -> String {
-    format!("{number}  {title}")
-}

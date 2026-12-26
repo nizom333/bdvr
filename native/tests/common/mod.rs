@@ -139,8 +139,17 @@ impl Desk {
         self.send(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }))
     }
 
+    /// Клавиша с ⌘.
+    pub fn chord(&mut self, name: &str) -> Result<()> {
+        let modifiers = Modifiers { platform: true, ..Default::default() };
+        self.press(Keystroke { key: name.into(), modifiers, ..Default::default() })
+    }
+
     pub fn key(&mut self, name: &str) -> Result<()> {
-        let keystroke = Keystroke { key: name.into(), modifiers: Modifiers::default(), ..Default::default() };
+        self.press(Keystroke { key: name.into(), modifiers: Modifiers::default(), ..Default::default() })
+    }
+
+    fn press(&mut self, keystroke: Keystroke) -> Result<()> {
         self.send(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }))
     }
 }

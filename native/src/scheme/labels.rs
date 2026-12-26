@@ -46,15 +46,25 @@ pub struct Tag {
 
 /// Подъём над кубиком и сдвиг вбок для каждой подписи; `None` — свободного места нет.
 pub fn place_labels(tags: &[Tag], walls: &[Wall], width: f32) -> Vec<Option<(f32, f32)>> {
+    let mut order: Vec<usize> = (0..tags.len()).collect();
+    order.sort_by(|&a, &b| tags[a].first.cmp(&tags[b].first).then(tags[b].head.1.total_cmp(&tags[a].head.1)));
+    let got = placed(tags, walls, width, &order);
+    if tags.iter().zip(&got).all(|(tag, at)| !tag.first || at.is_some()) {
+        return got;
+    }
+    // Над остальными ждущему не хватило высоты: в низком окне место сначала ему.
+    order.sort_by_key(|&i| !tags[i].first);
+    placed(tags, walls, width, &order)
+}
+
+fn placed(tags: &[Tag], walls: &[Wall], width: f32, order: &[usize]) -> Vec<Option<(f32, f32)>> {
     let mut got = vec![None; tags.len()];
     let mut done: Vec<Rect> = Vec::new();
     let mut stems: Vec<Rect> = Vec::new();
     let stem = |tag: &Tag, up: f32| Rect { l: tag.head.0 - 1., r: tag.head.0 + 1., t: tag.head.1 - up, b: tag.head.1 };
     // Над кубиком того, кто ждёт человека, место его подписи.
     let reserved: Vec<Rect> = tags.iter().filter(|t| t.first).map(|t| stem(t, 60.)).collect();
-    let mut order: Vec<usize> = (0..tags.len()).collect();
-    order.sort_by(|&a, &b| tags[a].first.cmp(&tags[b].first).then(tags[b].head.1.total_cmp(&tags[a].head.1)));
-    for i in order {
+    for &i in order {
         let tag = &tags[i];
         let ceiling = if tag.first { done.iter().map(|d| d.t).fold(f32::INFINITY, f32::min) } else { f32::INFINITY };
         let side = (tag.w / 2. - 11.).floor().max(0.);

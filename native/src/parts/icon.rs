@@ -143,6 +143,8 @@ icons! {
     Link => "link",
     Sun => "sun",
     Week => "week",
+    Left => "left",
+    Right => "right",
 }
 
 pub fn icon(icon: Icon, size: f32, color: Hsla) -> Svg {

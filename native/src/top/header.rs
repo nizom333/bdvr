@@ -1,0 +1,145 @@
+//! Заголовок: назад и вперёд, что делается, «Звать меня» и кнопки очереди.
+use bdvr::list::Mark;
+use bdvr::view::View;
+use gpui::prelude::*;
+use gpui::{App, ClickEvent, Div, Entity, FontWeight, Window, div, px};
+
+use super::{status, words};
+use crate::parts::{Button, Icon, Item, Place, Segmented, Shared, menu, tip};
+use crate::state::State;
+use crate::theme::{Theme, radius, size};
+
+/// Название и подпись под ним.
+pub(super) fn named(view: Option<&View>) -> (String, String) {
+    let Some(view) = view else { return (words::TITLE.into(), words::READING.into()) };
+    let title = match &view.progress {
+        Some(progress) => progress.title.clone().unwrap_or_else(|| words::WHOLE.into()),
+        None => words::QUEUE.into(),
+    };
+    let said = if view.reading {
+        words::READING.into()
+    } else if view.progress.is_none() {
+        if view.running { String::new() } else { words::NO_QUEUE.into() }
+    } else {
+        let done = view.queue.iter().filter(|r| r.mark == Mark::Done).count();
+        let mut said = words::done(done, view.queue.len());
+        if status::limit(view).is_some() {
+            said = words::limited(&said);
+        }
+        if view.running { said } else { words::stopped(&said) }
+    };
+    (title, said)
+}
+
+fn group(c: Theme) -> Div {
+    div().flex().flex_none().p(px(1.)).rounded(px(radius::GROUP)).bg(c.tile)
+}
+
+/// Кнопка из одного значка, что меняет состояние.
+fn tool(
+    id: &'static str,
+    shared: &Shared,
+    glyph: Icon,
+    name: &'static str,
+    run: impl Fn(&mut State, &mut gpui::Context<State>) + 'static,
+) -> Button {
+    let state = shared.state.clone();
+    let click = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        state.update(cx, |state, cx| {
+            run(state, cx);
+            cx.notify();
+        });
+    };
+    Button::new(id, shared, "").icon(glyph).name(name).quiet().on_click(click)
+}
+
+/// Задачи очереди меню: выбранная из него открывается. До поиска в «Списке».
+fn find(shared: &Shared) -> Button {
+    let shared = shared.clone();
+    let part = shared.clone();
+    Button::new("find", &part, "").icon(Icon::Search).name(words::FIND).quiet().on_click(move |click, window, cx| {
+        let view = shared.state.read(cx).view();
+        let (ids, items): (Vec<String>, Vec<Item>) = view
+            .into_iter()
+            .flat_map(|v| &v.queue)
+            .map(|r| (r.id.clone(), Item::new(words::found(&r.number, &r.title))))
+            .unzip();
+        if ids.is_empty() {
+            return;
+        }
+        let state: Entity<State> = shared.state.clone();
+        let pick = move |i: usize, _: &mut Window, cx: &mut App| {
+            state.update(cx, |state, cx| {
+                state.pick(ids[i].clone());
+                cx.notify();
+            });
+        };
+        menu(&shared, Place::At(click.position()), items, pick, window, cx);
+    })
+}
+
+/// `wide` — ширина окна, `room` — середины в нём.
+pub(super) fn row(shared: &Shared, c: Theme, wide: f32, room: f32, cx: &App) -> Div {
+    let state = shared.state.read(cx);
+    let view = state.view();
+    let (title, said) = named(view);
+    let trail = group(c)
+        .child(tool("back", shared, Icon::Left, words::BACK, |s, _| s.back()).disabled(!state.can_back()))
+        .child(tool("forward", shared, Icon::Right, words::FORWARD, |s, _| s.forward()).disabled(!state.can_forward()));
+    let name = div()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .flex_initial()
+        .min_w(px(80.))
+        .h(px(34.))
+        .mt(px(-2.))
+        .mb(px(-4.))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(size::TITLE))
+                .line_height(px(19.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div().truncate().text_size(px(size::SMALL)).line_height(px(size::SMALL_LINE)).text_color(c.dim).child(said),
+        );
+    let call = view.filter(|v| v.progress.is_some()).map(|_| {
+        let chosen = words::CALLS.iter().position(|(call, ..)| *call == state.called()).unwrap_or(1);
+        let to = shared.state.clone();
+        let mut segments = Segmented::new("call", shared, chosen);
+        for (_, label, bars) in words::CALLS {
+            segments = segments.choice(label, None).bars(bars);
+        }
+        let segments = segments.on_pick(move |i, _, cx| to.update(cx, |state, cx| state.call(words::CALLS[i].0, cx)));
+        // В узкой середине подпись уходит в подсказку, чтобы кнопки не занимали три ряда.
+        let label = (room >= 640.).then(|| div().text_color(c.dim).child(words::CALL_ME));
+        let call = div().id("call-me").flex().flex_none().items_center().gap_2().children(label).child(segments);
+        let call = match room >= 640. {
+            true => call.into_any_element(),
+            false => tip::hint(call, &shared.tip, vec![words::CALL_ME.into()]).into_any_element(),
+        };
+        div().flex_none().ml_auto().child(call)
+    });
+    // Паузу ставят только идущей очереди, а ждущую «Влить» продолжает только согласие влить: как в старом окне.
+    let pause = view.filter(|v| v.running && v.land.is_none()).map(|_| {
+        let paused = state.paused();
+        let (glyph, name) = if paused { (Icon::Play, words::RESUME) } else { (Icon::Pause, words::PAUSE) };
+        tool("pause", shared, glyph, name, move |s, cx| s.pause(!paused, cx))
+    });
+    // Уже 760 точек инспектора нет и кнопки к нему тоже.
+    let panel =
+        (wide >= 760.).then(|| tool("inspector", shared, Icon::Insp, words::INSPECTOR, |s, _| s.toggle_inspector()));
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(10.))
+        .gap_y_2()
+        .child(trail)
+        .child(name)
+        .children(call)
+        .child(group(c).ml_auto().children(pause).child(find(shared)).children(panel))
+}

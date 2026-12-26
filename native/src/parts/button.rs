@@ -16,6 +16,7 @@ pub struct Button {
     name: Option<SharedString>,
     glyph: Option<Icon>,
     primary: bool,
+    quiet: bool,
     busy: bool,
     disabled: bool,
     height: f32,
@@ -31,6 +32,7 @@ impl Button {
             name: None,
             glyph: None,
             primary: false,
+            quiet: false,
             busy: false,
             disabled: false,
             height: size::BUTTON,
@@ -51,6 +53,13 @@ impl Button {
 
     pub fn primary(mut self) -> Self {
         self.primary = true;
+        self
+    }
+
+    /// Без своей подложки: кнопка из одного значка в общей группе.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self.height = 26.;
         self
     }
 
@@ -89,10 +98,11 @@ impl RenderOnce for Button {
         let live = !self.disabled && !self.busy;
         let (back, over, ink) = match self.primary {
             true => (c.btn, c.btn.blend(c.win.opacity(0.16)), c.btnt),
+            false if self.quiet => (gpui::transparent_black(), c.hl, c.ink),
             false => (c.tile2, c.hovered(c.win, 0.15), c.ink),
         };
         let (corner, side, text) = match self.height {
-            h if h < size::BUTTON => (radius::BUTTON_SMALL, 9., 12.),
+            h if h < size::BUTTON && !self.quiet => (radius::BUTTON_SMALL, 9., 12.),
             h if h > size::BUTTON => (radius::GROUP, 15., size::FONT),
             _ => (radius::BUTTON, 12., size::FONT),
         };
@@ -132,7 +142,7 @@ impl RenderOnce for Button {
             .justify_center()
             .gap(px(6.))
             .h(px(self.height))
-            .min_w(px(self.height))
+            .min_w(px(if self.quiet { size::BUTTON } else { self.height }))
             .when(!alone, |d| d.px(px(side)))
             .text_size(px(text))
             .text_color(ink)

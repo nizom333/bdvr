@@ -72,7 +72,7 @@ type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub struct Segmented {
     id: ElementId,
     shared: Shared,
-    choices: Vec<(SharedString, Option<Icon>)>,
+    choices: Vec<(SharedString, Option<Icon>, Option<usize>)>,
     chosen: usize,
     pick: Option<Pick>,
 }
@@ -83,7 +83,15 @@ impl Segmented {
     }
 
     pub fn choice(mut self, words: impl Into<SharedString>, glyph: Option<Icon>) -> Self {
-        self.choices.push((words.into(), glyph));
+        self.choices.push((words.into(), glyph, None));
+        self
+    }
+
+    /// Черты после последнего варианта: сколько раз он позовёт; 0 — прочерк.
+    pub fn bars(mut self, bars: usize) -> Self {
+        if let Some(last) = self.choices.last_mut() {
+            last.2 = Some(bars);
+        }
         self
     }
 
@@ -96,7 +104,7 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let c = self.shared.theme(window);
-        let choices = self.choices.into_iter().enumerate().map(|(i, (words, glyph))| {
+        let choices = self.choices.into_iter().enumerate().map(|(i, (words, glyph, bars))| {
             let on = i == self.chosen;
             let ink = if on { c.ink } else { c.dim };
             let pick = self.pick.clone();
@@ -116,6 +124,13 @@ impl RenderOnce for Segmented {
                 .when(!on, |d| d.hover(move |d| d.text_color(c.ink)))
                 .children(glyph.map(|g| icon(g, 14., ink)))
                 .child(words)
+                .children(bars.map(|bars| {
+                    let bar = move || match bars {
+                        0 => div().w(px(9.)).h(px(2.)).bg(c.faint),
+                        _ => div().w(px(3.)).h(px(11.)).bg(c.you),
+                    };
+                    div().flex().gap(px(2.)).children((0..bars.max(1)).map(|_| bar().rounded(px(radius::BAR))))
+                }))
                 .when_some(pick, |d, pick| d.on_click(move |_, window, cx| pick(i, window, cx)))
         });
         div()

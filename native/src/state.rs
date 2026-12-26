@@ -1,6 +1,6 @@
 //! Что показано и выбрано. О рисовании не знает: части окна читают отсюда и зовут эти методы.
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -12,6 +12,13 @@ use jiff::Timestamp;
 
 use crate::{feed, words};
 
+mod history;
+mod queue;
+
+use history::History;
+pub use queue::Call;
+use queue::Wish;
+
 /// Что открыто посередине окна.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Pane {
@@ -19,6 +26,19 @@ pub enum Pane {
     Scheme,
     Kanban,
     List,
+}
+
+impl Pane {
+    /// Что уже нарисовано: остальных в переключателе нет. Новый вид добавляет себя сюда.
+    const DRAWN: &[Pane] = &[Pane::Scheme];
+    /// Имя в файле, где помнится выбор.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Scheme => "scheme",
+            Self::Kanban => "kanban",
+            Self::List => "list",
+        }
+    }
 }
 
 /// Чья очередь слушает поручения; на снимках макета такой нет.
@@ -44,6 +64,13 @@ pub struct State {
     /// Виденные карточки: открытая раньше видна сразу.
     cards: HashMap<String, Card>,
     pane: Pane,
+    panes: &'static [Pane],
+    history: History,
+    paused: Option<Wish<bool>>,
+    called: Option<Wish<Call>>,
+    /// Почему очередь отказала кнопке шапки.
+    refused: Option<String>,
+    inspector_hidden: bool,
     wake: Option<Sender<feed::Wake>>,
     place: Option<Place>,
     errand: Option<Errand>,
@@ -55,7 +82,8 @@ pub struct State {
 
 impl State {
     pub fn new(wake: Option<Sender<feed::Wake>>, place: Option<Place>, clock: Option<Timestamp>) -> Self {
-        Self { wake, place, clock, ..Self::default() }
+        let pane = place.as_ref().and_then(|p| remembered(&p.home)).unwrap_or_default();
+        Self { wake, place, clock, pane, panes: Pane::DRAWN, ..Self::default() }
     }
 
     pub fn errand(&self) -> Option<&Errand> {
@@ -65,11 +93,25 @@ impl State {
     /// Шлёт поручение из фонового потока. Пока прежнее без ответа, новое не уходит: двойное нажатие не должно
     /// передать дважды.
     pub fn send(&mut self, act: Act, cx: &mut Context<Self>) {
-        let Some(Place { home, project }) = self.place.clone() else { return };
         if self.errand == Some(Errand::Waiting) {
             return;
         }
-        self.errand = Some(Errand::Waiting);
+        let sent = self.perform(act, cx, |state, refusal| {
+            state.errand = Some(refusal.map_or(Errand::Accepted, Errand::Refused));
+        });
+        if sent {
+            self.errand = Some(Errand::Waiting);
+        }
+    }
+
+    /// `then` получает отказ словами; `false` — посылать некуда.
+    fn perform(
+        &mut self,
+        act: Act,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Option<String>) + 'static,
+    ) -> bool {
+        let Some(Place { home, project }) = self.place.clone() else { return false };
         cx.notify();
         // Поручение читает доску, задачи и git: окно этого не ждёт.
         let done = cx.background_spawn(async move { act::perform(&home, &project, act) });
@@ -77,10 +119,7 @@ impl State {
             let done = done.await;
             // Окно уже закрыто — ответ показывать некому.
             let _ = state.update(cx, |state, cx| {
-                state.errand = Some(match done {
-                    Ok(()) => Errand::Accepted,
-                    Err(refusal) => Errand::Refused(words::refusal(&refusal)),
-                });
+                then(state, done.err().map(|refusal| words::refusal(&refusal)));
                 if let Some(wake) = &state.wake {
                     let _ = wake.send(feed::Wake::Reread(Instant::now()));
                 }
@@ -88,6 +127,7 @@ impl State {
             });
         })
         .detach();
+        true
     }
 
     pub fn view(&self) -> Option<&View> {
@@ -98,12 +138,36 @@ impl State {
         self.shot
     }
 
+    /// Открытый вид; запомненный, которого ещё нет, — «Схема».
     pub fn pane(&self) -> Pane {
-        self.pane
+        if self.panes.contains(&self.pane) { self.pane } else { Pane::Scheme }
+    }
+
+    pub fn panes(&self) -> &'static [Pane] {
+        self.panes
+    }
+
+    /// Какие виды есть в окне.
+    pub fn draw(&mut self, panes: &'static [Pane]) {
+        self.panes = panes;
     }
 
     pub fn open(&mut self, pane: Pane) {
-        self.pane = pane;
+        if !self.panes.contains(&pane) {
+            return;
+        }
+        self.visit(|state| state.pane = pane);
+        if let Some(Place { home, .. }) = &self.place {
+            remember(home, pane);
+        }
+    }
+
+    pub fn inspector_hidden(&self) -> bool {
+        self.inspector_hidden
+    }
+
+    pub fn toggle_inspector(&mut self) {
+        self.inspector_hidden = !self.inspector_hidden;
     }
 
     pub fn now(&self) -> Timestamp {
@@ -134,9 +198,10 @@ impl State {
             let first =
                 [Mark::Yours, Mark::Works, Mark::Ready].iter().find_map(|m| view.queue.iter().find(|r| r.mark == *m));
             if let Some(id) = first.or(view.queue.first()).map(|r| r.id.clone()) {
-                self.pick(id);
+                self.look(id);
             }
         }
+        self.settle(&view);
         if let Some(card) = &view.card {
             self.know(card.clone());
         }
@@ -144,7 +209,12 @@ impl State {
         self.shot += 1;
     }
 
+    /// Человек выбрал задачу: прежнее место остаётся позади.
     pub fn pick(&mut self, id: String) {
+        self.visit(|state| state.look(id));
+    }
+
+    fn look(&mut self, id: String) {
         if let Some(wake) = &self.wake {
             // Слежка кончилась вместе с окном: спрашивать уже некого.
             let _ = wake.send(feed::Wake::Look(id.clone()));
@@ -161,4 +231,20 @@ impl State {
             self.pick(id);
         }
     }
+}
+
+/// Выбранный вид помнится между запусками, один на человека.
+fn pane_file(home: &Path) -> PathBuf {
+    home.join(".config/bdvr/native-view")
+}
+
+fn remembered(home: &Path) -> Option<Pane> {
+    let name = std::fs::read_to_string(pane_file(home)).ok()?;
+    [Pane::Scheme, Pane::Kanban, Pane::List].into_iter().find(|p| p.name() == name)
+}
+
+fn remember(home: &Path, pane: Pane) {
+    let file = pane_file(home);
+    // Не записалось — в следующий раз откроется прежний вид, и только.
+    let _ = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, pane.name()));
 }

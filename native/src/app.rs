@@ -20,6 +20,9 @@ use crate::theme::size;
 use crate::timeline::Timeline;
 use crate::top::Top;
 
+/// Колонка боковой панели шире самой панели на зазор до края окна; у инспектора он по замеру на 2 точки меньше (`Main`).
+const GUTTER: f32 = 8.;
+
 pub struct Root {
     shared: Shared,
     side: Entity<Side>,
@@ -114,6 +117,10 @@ impl Root {
             return;
         }
         let key = &event.keystroke;
+        if key.modifiers.secondary(cx) {
+            self.command(&key.key, cx);
+            return;
+        }
         let by = match key.key.as_str() {
             "up" if !key.modifiers.alt => -1,
             "down" if !key.modifiers.alt => 1,
@@ -138,6 +145,21 @@ impl Root {
             Pane::List => give(&self.list, key, cx),
         }
     }
+
+    /// Сочетания с ⌘ (на Windows с Ctrl): назад, вперёд и виды.
+    fn command(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.shared.state.update(cx, |state, cx| {
+            match key {
+                "[" => state.back(),
+                "]" => state.forward(),
+                "1" => state.open(Pane::Scheme),
+                "2" => state.open(Pane::Kanban),
+                "3" => state.open(Pane::List),
+                _ => return,
+            }
+            cx.notify();
+        });
+    }
 }
 
 impl Render for Root {
@@ -146,13 +168,19 @@ impl Render for Root {
         let wide = f32::from(window.viewport_size().width);
         let tall = f32::from(window.viewport_size().height);
         let fixed = |width: f32| StyleRefinement::default().flex_none().w(px(width)).h_full();
+        let hidden = self.shared.state.read(cx).inspector_hidden();
         let middle = match self.shared.state.read(cx).pane() {
             Pane::Scheme => AnyView::from(self.scheme.clone()),
             Pane::Kanban => AnyView::from(self.kanban.clone()),
             Pane::List => AnyView::from(self.list.clone()),
         };
-        let line =
-            div().flex_none().h(px(self.timeline.read(cx).height())).mx_3().mt_4().mb_2().child(self.timeline.clone());
+        let line = div()
+            .flex_none()
+            .h(px(self.timeline.read(cx).height()))
+            .mx(px(14.))
+            .mt_4()
+            .mb_2()
+            .child(self.timeline.clone());
         div()
             .size_full()
             .flex()
@@ -169,7 +197,7 @@ impl Render for Root {
                 window.focus(&r.focus, cx);
                 r.shared.tip.update(cx, |tip, cx| tip.dismiss(cx));
             }))
-            .when(wide >= 1000., |d| d.child(AnyView::from(self.side.clone()).cached(fixed(side::WIDTH))))
+            .when(wide >= 1000., |d| d.child(AnyView::from(self.side.clone()).cached(fixed(side::WIDTH + GUTTER))))
             .child(
                 div()
                     .flex()
@@ -179,10 +207,12 @@ impl Render for Root {
                     .h_full()
                     .when(wide < 1000., |d| d.pt(px(28.)))
                     .child(self.top.clone())
-                    .child(div().flex_1().min_h_0().mx_3().child(middle))
+                    .child(div().flex_1().min_h_0().mx(px(14.)).child(middle))
                     .when(tall >= 560., |d| d.child(line)),
             )
-            .when(wide >= 760., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(inspector::WIDTH))))
+            .when(wide >= 760. && !hidden, |d| {
+                d.child(AnyView::from(self.inspector.clone()).cached(fixed(inspector::WIDTH + GUTTER - 2.)))
+            })
             .child(self.shared.popups.clone())
             .child(self.shared.tip.clone())
     }

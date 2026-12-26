@@ -83,6 +83,8 @@
 | `window.theme` | тема [окна для Mac](native.md): `system` — как в системе, `light`, `dark`; все `window.*` задаются только в вашем файле | `system` |
 | `window.session` | где окно открывает сессию задачи: `inside` — справа от списка, `window` — в отдельном окне | `inside` |
 | `window.editor` | чем окно открывает файлы и изменения: `phpstorm`, `webstorm`, `rustrover`, `pycharm`, `goland`, `idea`, `cursor`, `vscode`, `zed`; выбранного нет на диске — берётся найденный | первый найденный, в этом порядке |
+| `window.icon` | значок окна в строке меню Mac; с ним программа живёт и без открытого окна ([native.md](native.md)) | да |
+| `window.login` | открывать окно при входе в Mac; работает только у собранной `bdvr.app` | нет |
 | `keys.pause`, `keys.answer`, `keys.open`, `keys.retry`, `keys.check`, `keys.drop` | один знак: клавиша действия над задачей и паузы | `p`, `a`, `o`, `r`, `c`, `x` |
 | `keys.filter` | один знак: следующий фильтр списка задач, с Shift — предыдущий; клавиша, уже назначенная на это действие вами, уступает, и об этом сказано | `f` |
 | `keys.search`, `keys.closed`, `keys.ready`, `keys.groups`, `keys.group`, `keys.start`, `keys.defer`, `keys.copy`, `keys.copy_command` | один знак: клавиша действия со списком | `/`, `z`, `g`, `v`, `t`, `s`, `b`, `y`, `Y` |

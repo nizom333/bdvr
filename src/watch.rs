@@ -2,7 +2,7 @@
 //!
 //! Один шаг — `step`; экран крутит шаги в своих потоках (`start`), окно — когда ему нужно.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -165,13 +165,7 @@ impl WorldWatch {
                 see(shot).forest = Some(Forest::new(all));
             }
             let checks = accept::counts(&self.checks, &self.at);
-            let parked = self.queue.iter().flat_map(|q| &q.parked);
-            let unmet = parked.filter_map(|p| {
-                let crate::engine::Why::Check { flaw, .. } = &p.why else { return None };
-                let all = accept::list(&self.checks, &self.at, &p.issue).ok()?;
-                Some((p.issue.clone(), exits::unmet(&all, flaw)?.what.clone()))
-            });
-            let unmet = unmet.collect();
+            let unmet = unmet(&self.checks, &self.at, self.queue.as_ref());
             let failed = Store::backup_trouble(&home.join(".config/bdvr"), &project);
             let mut s = see(shot);
             match failed {
@@ -213,7 +207,7 @@ impl BoardWatch {
 
     pub fn step(&mut self, shot: &Shared) {
         let claude = queue_claude(&self.board, &self.home, &self.project);
-        let read = read_board(shot, &self.board, &claude, &mut self.journals, &self.reclosed);
+        let read = read_board(shot, &self.board, &claude, Some(&mut self.journals), &self.reclosed);
         heard(shot, "доска", read);
         // Перебирает всю историю доски: чаще, чем задачи, незачем.
         if self.counted.is_none_or(|at| at.elapsed() >= TASKS_EVERY) {
@@ -231,12 +225,36 @@ impl BoardWatch {
     }
 }
 
-/// Читает доску и журналы. Медленное — без замка: экран не замирает.
+/// Снимок одним чтением, без сессий и их журналов: хватает там, где нужны очередь, её вопросы и ход.
+pub fn once(home: &Path, project: &Path, root: &Path) -> Result<Shot> {
+    let board = Board::open(root, project)?;
+    let claude = queue_claude(&board, home, project);
+    let shot = shot(project);
+    read_board(&shot, &board, &claude, None, &BTreeSet::new())?;
+    let queue = see(&shot).queue.clone();
+    let mut s = std::mem::take(&mut *see(&shot));
+    s.forest = Some(Forest::new(Door::of(home, project)?.list()?));
+    s.unmet = unmet(&accept::root(home), &work::main_tree(project), queue.as_ref());
+    Ok(s)
+}
+
+/// Критерии, по которым одним не проходят отложенные задачи.
+fn unmet(checks: &Path, at: &Path, queue: Option<&crate::engine::Queue>) -> BTreeMap<String, String> {
+    let parked = queue.into_iter().flat_map(|q| &q.parked);
+    let unmet = parked.filter_map(|p| {
+        let crate::engine::Why::Check { flaw, .. } = &p.why else { return None };
+        let all = accept::list(checks, at, &p.issue).ok()?;
+        Some((p.issue.clone(), exits::unmet(&all, flaw)?.what.clone()))
+    });
+    unmet.collect()
+}
+
+/// Читает доску и, если даны, журналы. Медленное — без замка: экран не замирает.
 fn read_board(
     shot: &Shared,
     board: &Board,
     claude: &Claude,
-    journals: &mut HashMap<String, (String, Journal)>,
+    journals: Option<&mut HashMap<String, (String, Journal)>>,
     reclosed: &BTreeSet<String>,
 ) -> Result<()> {
     let now = Timestamp::now();
@@ -279,7 +297,7 @@ fn read_board(
         Some(q) => board.note(&spans::stages(q.target.name()))?.unwrap_or_default(),
         None => Vec::new(),
     };
-    let seen = claude.journals(board.dir(), queue.as_ref(), journals);
+    let seen = journals.map(|known| claude.journals(board.dir(), queue.as_ref(), known)).unwrap_or_default();
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);

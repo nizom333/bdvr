@@ -41,7 +41,7 @@ fn an_untouched_setting_keeps_todays_behaviour() {
     let session =
         ["compact", "mcp", "keep_plugins", "tests", "build", "long_output"].map(|name| format!("session.{name}"));
     let ui = ["theme", "card", "list_width", "round", "open", "view"].map(|name| format!("ui.{name}"));
-    let window = ["theme", "session", "editor"].map(|name| format!("window.{name}"));
+    let window = ["theme", "session", "editor", "icon", "login"].map(|name| format!("window.{name}"));
     let own = "pause answer open retry check stronger unmet drop search filter closed ready groups group start defer copy copy_command found";
     let own = own.split(' ').map(|name| format!("keys.{name}"));
     let keys: Vec<_> = keys
@@ -623,9 +623,13 @@ fn the_window_keys_are_personal_and_take_only_known_words() {
     assert_eq!(value("window.theme", &[]), (Value::Text("system".into()), Origin::Default));
     assert_eq!(value("window.session", &[]), (Value::Text("inside".into()), Origin::Default));
     assert_eq!(value("window.editor", &[]), (Value::Unset, Origin::Default));
+    assert_eq!(value("window.icon", &[]), (Value::Bool(true), Origin::Default));
+    assert_eq!(value("window.login", &[]), (Value::Bool(false), Origin::Default));
     assert!(theme.parse("dark").is_ok() && theme.parse("nord").is_err());
     // Чужой репозиторий не меняет ни цвета окна, ни программу, что открывает файлы.
-    let (file, skipped) = settings::layer(Origin::Project, r#"{"window":{"theme":"dark","editor":"zed"}}"#);
+    let (file, skipped) =
+        settings::layer(Origin::Project, r#"{"window":{"theme":"dark","editor":"zed","login":true}}"#);
+    assert_eq!(value("window.login", std::slice::from_ref(&file)).0, Value::Bool(false), "и не ставит себя на вход");
     assert_eq!(value("window.theme", std::slice::from_ref(&file)).0, Value::Text("system".into()), "{skipped:?}");
     assert_eq!(value("window.editor", &[file]).0, Value::Unset);
 }

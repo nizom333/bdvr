@@ -421,7 +421,7 @@ pub struct Peek {
 }
 
 /// Ведёт ли кто-нибудь очередь доски в папке `dir`. Файл замка не создаёт.
-fn led(dir: &Path) -> bool {
+pub fn led(dir: &Path) -> bool {
     held(&dir.join("lock"))
 }
 

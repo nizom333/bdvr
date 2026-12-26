@@ -19,7 +19,7 @@ pub struct Project {
 }
 
 /// Из всех папок доски — последняя, что есть на диске и не временная.
-fn lasting(paths: Vec<PathBuf>, there: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+pub(crate) fn lasting(paths: Vec<PathBuf>, there: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     paths.into_iter().rev().find(|p| !TEMPORARY.iter().any(|t| p.starts_with(t)) && there(p))
 }
 

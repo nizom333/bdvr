@@ -825,6 +825,20 @@ pub const TABLE: &[Entry] = &[
         only_stronger: false,
     },
     Entry {
+        key: "window.icon",
+        section: Section::Window,
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        only_stronger: false,
+    },
+    Entry {
+        key: "window.login",
+        section: Section::Window,
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        only_stronger: false,
+    },
+    Entry {
         key: "keys.pause",
         section: Section::Keys,
         kind: Kind::Key,

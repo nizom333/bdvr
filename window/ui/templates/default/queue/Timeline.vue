@@ -10,7 +10,8 @@ import TimelineNow from './TimelineNow.vue'
 import TimelineTrack, { share, type Hover } from './TimelineTrack.vue'
 
 /** Шкала под очередью: слева прошлое, черта «сейчас», справа прогноз. `at` — докуда пущено время. */
-const { view, words, now, at } = defineProps<{ view: View; words: Words; now: number; at: number | null }>()
+/** `still` — прогноз ещё не начатого: пускать по нему время некуда. */
+const { view, words, now, at, still } = defineProps<{ view: View; words: Words; now: number; at: number | null; still?: boolean }>()
 defineEmits<{ select: [id: string]; play: []; stop: [] }>()
 
 const t = computed(() => words.timeline)
@@ -30,7 +31,11 @@ const ticks = computed(() => {
   return all.map((tick) => ({ left: share(tick, model.value), time: clock(tick, words) })).filter((tick) => tick.left < 97)
 })
 
-const head = computed(() => heading(view, model.value, at, words))
+const head = computed(() => {
+  const said = heading(view, model.value, at, words)
+  // Срок не начатого держится, только пока агент не спросит.
+  return still && model.value.end !== null ? { ...said, note: said.note.replace(/\.?$/, words.start.unless) } : said
+})
 </script>
 
 <template>
@@ -38,7 +43,7 @@ const head = computed(() => heading(view, model.value, at, words))
     <header>
       <h2>{{ head.title }}</h2>
       <p role="status">{{ head.note }}</p>
-      <Button v-if="ahead || at !== null" kind="clear" small @click="at === null ? $emit('play') : $emit('stop')">
+      <Button v-if="!still && (ahead || at !== null)" kind="clear" small @click="at === null ? $emit('play') : $emit('stop')">
         <Icon :name="at === null ? 'play' : 'pause'" />{{ at === null ? t.play : t.stop }}
       </Button>
     </header>
@@ -51,7 +56,7 @@ const head = computed(() => heading(view, model.value, at, words))
         <span class="name you"><Icon name="self" />{{ t.you }}</span>
         <TimelineTrack stacked :bars="model.you" :scale="model" :seen="seen" :rows="rows" :words="words" @pick="$emit('select', $event)" @hover="hover = $event" />
       </div>
-      <TimelineNow :left="line" :label="at === null ? t.now : t.seen(clock(at, words))" :hint="at === null && view.forecast ? t.ahead : ''" :foreseen="at !== null" />
+      <TimelineNow :left="line" :label="still ? '' : at === null ? t.now : t.seen(clock(at, words))" :hint="at === null && view.forecast ? t.ahead : ''" :foreseen="at !== null" />
       <p v-if="hover" class="tip" role="tooltip" :style="{ left: `${hover.at}%`, top: `${hover.top}px`, transform: `translate(-${hover.at}%, -100%)` }">{{ hover.text }}</p>
     </div>
     <div class="axis" aria-hidden="true">

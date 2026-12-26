@@ -12,7 +12,34 @@ export interface Project {
 }
 
 /** Снимок очереди: поля — как в `src/view.rs`, здесь только те, что страница показывает. */
+/** Эпик или группа — `Target` в `src/forest.rs`. */
+export type Target = { epic: string } | { group: string }
+
+/** Назначенный запуск — `Plan` в `src/board.rs`; `at: null` — следом за идущей очередью. */
+export interface Plan {
+  target: Target
+  at: string | null
+  parallel: number
+  accept: boolean
+}
+
+/** Что покажет экран «Начать» — `Start` в `src/view/start.rs`. */
+export interface Start {
+  view: View
+  variants: { parallel: number; accept: boolean; forecast: Forecast | null }[]
+  after: string | null
+  unclear: string[]
+  led: boolean
+  plan: Plan | null
+  command: string | null
+  parallel: number
+  accept: boolean
+}
+
 export interface View {
+  /** Очередь на доске ждёт своего часа. */
+  begins?: Plan | null
+  planned?: Plan | null
   project: string
   /** Меняется вместе с задачами: по нему их проверяют заново. */
   edited: number
@@ -167,6 +194,8 @@ export interface Section {
 }
 
 export interface Row {
+  /** Подпись строки — предупреждение; ставит только экран «Начать». */
+  warn?: boolean
   id: string
   number: string
   title: string
@@ -264,6 +293,8 @@ export interface Ask {
 
 /** Поручения очереди — `Act` в `src/act.rs`. */
 export type Demand =
+  | { do: 'start'; target: Target; at: string | null; parallel: number; accept: boolean }
+  | { do: 'unstart'; target: Target }
   | { do: 'pause' }
   | { do: 'resume' }
   | { do: 'call'; accept: boolean }
@@ -411,6 +442,7 @@ export interface Composer {
 }
 
 export interface Core {
+  start(path: string, target: Target, at: string | null): Promise<Start>
   compose: Composer
   /** От него зависит рамка окна: на Mac кнопки рисует система, на Windows — страница. */
   system: 'mac' | 'windows' | 'other'
@@ -442,6 +474,7 @@ export const core: Core = {
   system: navigator.userAgent.includes('Windows') ? 'windows' : navigator.userAgent.includes('Mac') ? 'mac' : 'other',
   window: (what) => getCurrentWindow()[what === 'maximize' ? 'toggleMaximize' : what](),
   projects: () => invoke('projects'),
+  start: (path, target, at) => invoke('start', { path, target, at }),
   watch: (path, on) => {
     const channel = new Channel<View>()
     latest = channel

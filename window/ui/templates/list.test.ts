@@ -28,6 +28,7 @@ async function list(view: View = shot) {
     act: async (_, what) => void asked.push(what),
     copy: async (_, session) => void copied.push(session),
     terminal: async () => ({ input: async () => {}, close: async () => {} }),
+    start: () => Promise.reject(),
     popout: async () => {},
     popin: async () => {},
     returned: async () => {},

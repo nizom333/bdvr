@@ -60,11 +60,12 @@ fn shell(name: &str) -> String {
 /// Снимок на время расчёта подменяется и возвращается как был.
 pub fn start(shot: &mut Shot, target: &Target, at: Option<Timestamp>, now: Timestamp) -> Option<Start> {
     shot.forest.as_ref()?.set(target)?;
-    let after = View::of(shot, now).forecast.and_then(|f| f.end).map(|end| end.on(now));
-    let plan = shot.plan.clone().filter(|p| p.target == *target);
+    let real = View::of(shot, now);
     // Очередь этой цели уже стоит на доске и ждёт своего часа: это тоже назначение.
-    let waiting = shot.queue.as_ref().filter(|q| q.target == *target && q.begin.is_some_and(|b| b > now));
-    let at = at.or_else(|| plan.as_ref().and_then(|p| p.at)).or_else(|| waiting.and_then(|q| q.begin));
+    let waiting = real.begins.filter(|p| p.target == *target);
+    let other = shot.queue.as_ref().is_some_and(|q| q.target != *target);
+    let after = real.forecast.filter(|_| other).and_then(|f| f.end).map(|end| end.on(now));
+    let plan = shot.plan.clone().filter(|p| p.target == *target).or(waiting);
     // Управляющий символ при вставке в терминал выходит и из кавычек: такую команду не предлагаем.
     let typed = !target.name().chars().any(char::is_control);
     let command = (typed && !shot.running).then(|| match (&shot.queue, target) {

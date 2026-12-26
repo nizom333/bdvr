@@ -2,7 +2,7 @@
 import Icon, { type IconName } from '../Icon.vue'
 
 /** Ряд вариантов, где выбран один. */
-const { value, options } = defineProps<{ value: string; options: { value: string; label: string; icon?: IconName; bars?: number }[]; label: string }>()
+const { value, options } = defineProps<{ value: string; options: { value: string; label: string; note?: string; icon?: IconName; bars?: number }[]; label: string }>()
 const emit = defineEmits<{ pick: [value: string] }>()
 
 const STEPS: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }
@@ -32,6 +32,7 @@ function key(e: KeyboardEvent) {
     >
       <Icon v-if="o.icon" :name="o.icon" />
       {{ o.label }}
+      <span v-if="o.note" class="note">{{ o.note }}</span>
       <!-- Сколько остановок: черта на каждую, без остановок — прочерк. -->
       <span v-if="o.bars !== undefined" class="bars" :class="{ none: !o.bars }" aria-hidden="true"><i v-for="n in Math.max(o.bars, 1)" :key="n"></i></span>
     </button>
@@ -70,6 +71,11 @@ button[aria-checked='true'] {
 
 button:focus-visible {
   outline: 2px solid var(--text-dim);
+}
+
+.note {
+  color: var(--text-dim);
+  font-weight: 400;
 }
 
 .bars {

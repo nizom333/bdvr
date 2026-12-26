@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Project, View } from '../../core'
+import type { Project, Target, View } from '../../core'
 import type { Words } from '../../words'
 import type { Demand } from '../../core'
 import Icon from './Icon.vue'
@@ -12,7 +12,8 @@ import NowSection from './NowSection.vue'
 import { usePanel, WIDTH } from './panel'
 import ProjectPicker from './ProjectPicker.vue'
 
-const { projects, path, view, words } = defineProps<{
+const { projects, path, view, words, starting } = defineProps<{
+  starting?: Target
   projects: Project[]
   path: string
   view?: View
@@ -22,7 +23,7 @@ const { projects, path, view, words } = defineProps<{
   selected: string
   act: (what: Demand) => Promise<boolean>
 }>()
-defineEmits<{ pick: [path: string]; show: [tab: Tab]; select: [id: string]; create: [from: DOMRect] }>()
+defineEmits<{ pick: [path: string]; show: [tab: Tab]; select: [id: string]; create: [from: DOMRect]; start: [target: Target] }>()
 
 const { width, compact, toggle, grab, pull, reset } = usePanel()
 
@@ -45,7 +46,7 @@ const tone = computed(() => {
     <div class="middle">
       <Nav v-if="view" :view="view" :words="words" :tab="tab" @show="$emit('show', $event)" />
       <NowSection v-if="view" :view="view" :words="words" :selected="selected" @select="$emit('select', $event)" />
-      <NextSection v-if="view" :view="view" :words="words" @chain="act({ do: 'chain', on: $event })" />
+      <NextSection v-if="view" :view="view" :words="words" :starting="starting" @chain="act({ do: 'chain', on: $event })" @start="$emit('start', $event)" />
     </div>
     <Limits v-if="view && (view.five_hours || view.week)" :five-hours="view.five_hours" :week="view.week" :words="words" />
     <div class="edge" aria-hidden="true" @pointerdown="grab" @pointermove="pull" @dblclick="reset"></div>

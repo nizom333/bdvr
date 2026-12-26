@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Demand, Row } from '../../../core'
+import type { Demand, Row, Target } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
 import Edge from '../inspector/Edge.vue'
@@ -10,12 +10,12 @@ import './chosen.css'
 /** Что сделать с выбранными разом. `bar` — полосой снизу, когда колонки справа нет. */
 const props = defineProps<{ rows: Row[]; words: Words; bar: boolean; tell: (what: Demand) => Promise<void> }>()
 const width = defineModel<number>('width', { required: true })
-const emit = defineEmits<{ done: [] }>()
+const emit = defineEmits<{ done: []; start: [target: Target] }>()
 
 const issues = computed(() => props.rows.map((r) => r.id))
 /** Общий режим; разный — не отмечен никакой. */
 const mode = computed(() => (props.rows.every((r) => r.stop) ? 'stop' : props.rows.some((r) => r.stop) ? '' : 'auto'))
-const naming = ref(false)
+const naming = ref<'group' | 'start' | false>(false)
 const name = ref('')
 const { busy, trouble, tell: run } = useTell(props.words)
 
@@ -23,8 +23,14 @@ const act = (what: Demand) => run(() => props.tell(what))
 /** После этих поручений набор уже не тот, что выбирали. */
 const spend = async (what: Demand) => (await act(what)) && emit('done')
 
+// Начать выбранное — это собрать их в группу и открыть её экран.
 async function group() {
-  if (name.value.trim() && (await spend({ do: 'group', issues: issues.value, name: name.value.trim() }))) naming.value = false
+  const called = name.value.trim()
+  const start = naming.value === 'start'
+  if (!called || !(await act({ do: 'group', issues: issues.value, name: called }))) return
+  naming.value = false
+  if (start) emit('start', { group: called })
+  emit('done')
 }
 </script>
 
@@ -50,7 +56,8 @@ async function group() {
     <section class="acts">
       <button type="button" class="first" :disabled="busy" @click="spend({ do: 'first', issues })"><Icon name="front" />{{ words.table.first }}</button>
       <div class="rest">
-        <button type="button" :disabled="busy" :aria-expanded="naming" @click="naming = !naming">{{ words.table.group }}</button>
+        <button type="button" :disabled="busy" :aria-expanded="naming === 'group'" @click="naming = naming === 'group' ? false : 'group'">{{ words.table.group }}</button>
+        <button type="button" :disabled="busy" :aria-expanded="naming === 'start'" @click="naming = naming === 'start' ? false : 'start'">{{ words.start.chosen }}</button>
         <button type="button" :disabled="busy" @click="spend({ do: 'merge', issues })">{{ words.table.merge }}</button>
         <button type="button" :disabled="busy" @click="spend({ do: 'defer', issues })">{{ words.table.defer }}</button>
       </div>

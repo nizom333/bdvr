@@ -6,10 +6,12 @@ import type { Tab } from './Nav.vue'
 import Icon from './Icon.vue'
 import Buttons, { type Button } from './parts/Buttons.vue'
 import Segments from './parts/Segments.vue'
+import { clock } from './queue/clock'
 import type { By } from './tasks/arrange'
 
-const { view, words, tab, back, forward, inspector } = defineProps<{ view: View; words: Words; tab: Tab; back: boolean; forward: boolean; inspector: boolean | null }>()
-const emit = defineEmits<{ act: [what: Demand]; back: []; forward: []; search: []; inspect: [] }>()
+/** `named` — название и подпись экрана «Начать» вместо своих. */
+const { view, words, tab, back, forward, inspector, named } = defineProps<{ view: View; words: Words; tab: Tab; back: boolean; forward: boolean; inspector: boolean | null; named?: { title: string; state: string } }>()
+const emit = defineEmits<{ act: [what: Demand]; back: []; forward: []; search: []; inspect: []; waiting: [] }>()
 const query = defineModel<string>('query', { required: true })
 const by = defineModel<By>('by', { required: true })
 const kanban = defineModel<boolean>('kanban', { required: true })
@@ -31,10 +33,13 @@ function arrangeBy(value: string) {
 }
 
 const title = computed(() => {
+  if (named) return named.title
   if (tab === 'tasks') return words.tasks
   return view.progress ? (view.progress.title ?? words.wholeQueue) : words.queue
 })
+const waits = computed(() => (!named && tab === 'queue' && view.begins?.at ? words.start.begins(clock(view.begins.at, words)) : ''))
 const state = computed(() => {
+  if (named) return named.state
   if (view.reading) return words.reading
   if (tab === 'tasks') return view.project
   const parts = view.progress?.parts
@@ -73,9 +78,10 @@ const tools = computed(() => {
     <Buttons :items="trail" />
     <div class="named">
       <h1>{{ title }}</h1>
-      <p>{{ state }}</p>
+      <button v-if="waits" type="button" class="waits" @click="emit('waiting')">{{ waits }}</button>
+      <p v-else>{{ state }}</p>
     </div>
-    <div v-if="tab === 'queue' && view.progress" class="call">
+    <div v-if="!named && tab === 'queue' && view.progress" class="call">
       <span aria-hidden="true">{{ words.callMe }}</span>
       <Segments :value="called" :options="calls" :label="words.callMe" @pick="call" />
     </div>
@@ -93,6 +99,15 @@ const tools = computed(() => {
 </template>
 
 <style scoped>
+.waits {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--you-text);
+  font: inherit;
+  font-size: var(--small);
+}
+
 header {
   display: flex;
   flex: none;

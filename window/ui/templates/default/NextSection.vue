@@ -1,18 +1,24 @@
 <script setup lang="ts">
-import { moment, type View } from '../../core'
+import { moment, type Target, type View } from '../../core'
 import type { Words } from '../../words'
 import Icon from './Icon.vue'
 import { now } from './now'
 import Switch from './parts/Switch.vue'
+import { clock } from './queue/clock'
 
-const { view, words } = defineProps<{ view: View; words: Words }>()
-defineEmits<{ chain: [on: boolean] }>()
+/** `starting` — чей экран «Начать» открыт. */
+const { view, words, starting } = defineProps<{ view: View; words: Words; starting?: Target }>()
+defineEmits<{ chain: [on: boolean]; start: [target: Target] }>()
+
+const target = (next: View['next'][number]): Target => (next.epic ? { epic: next.id } : { group: next.id })
+const same = (a: Target | undefined, b: Target) => JSON.stringify(a) === JSON.stringify(b)
 
 /** Когда начнётся — только пока очередь возьмёт его сама; иначе сколько там задач. */
 function said(next: View['next'][number]) {
+  const planned = same(view.planned?.target, target(next)) ? view.planned : null
+  if (planned) return planned.at ? words.at(clock(planned.at, words)) : words.start.next.toLowerCase()
   if (!view.chain || !next.start) return words.tasksLeft(next.left)
-  const at = new Date(moment(next.start, now.value))
-  return words.at(at.toLocaleTimeString(words.locale, { hour: '2-digit', minute: '2-digit' }))
+  return words.at(clock(moment(next.start, now.value), words))
 }
 </script>
 
@@ -25,9 +31,11 @@ function said(next: View['next'][number]) {
     </div>
     <ul>
       <li v-for="next in view.next" :key="`${next.epic} ${next.id}`">
-        <Icon :name="next.epic ? 'epic' : 'group'" />
-        <span class="name">{{ next.title }}</span>
-        <span class="when">{{ said(next) }}</span>
+        <button type="button" :aria-current="same(starting, target(next))" @click="$emit('start', target(next))">
+          <Icon :name="next.epic ? 'epic' : 'group'" />
+          <span class="name">{{ next.title }}</span>
+          <span class="when">{{ said(next) }}</span>
+        </button>
       </li>
     </ul>
   </section>
@@ -56,12 +64,23 @@ h2 {
   font-weight: 600;
 }
 
-li {
+li button {
   display: flex;
   align-items: center;
   gap: 9px;
+  width: 100%;
   height: 28px;
   padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+li button[aria-current='true'] {
+  background: var(--select);
 }
 
 svg {

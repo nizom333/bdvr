@@ -27,7 +27,7 @@ const merged = computed(() => {
       <span class="number">{{ row.number }}</span>
       <span class="text">
         <span class="title">{{ row.title }}</span>
-        <span class="said" :class="{ you: row.mark === 'yours' }">{{ merged || row.words }}</span>
+        <span class="said" :class="{ you: row.mark === 'yours' || row.warn }">{{ merged || row.words }}</span>
       </span>
       <button v-if="row.session" type="button" :aria-label="`${words.list.open}: ${row.title}`" @click.stop="$emit('session')">
         <Icon name="session" />

@@ -1,8 +1,12 @@
 /** Данные макета: проект shop, эпик «Оплата картой». Поля те же, что у настоящего снимка, и проверяет их тот же компилятор. */
-import type { Card, Moment, NewForm, Row, Step, Fix, View } from '../core'
+import type { Card, Moment, NewForm, Row, Step, Fix, View, Start, Target } from '../core'
+import { starting } from './start'
 import { busy, limited, quiet } from './schedule'
 
 export interface Screen {
+  /** Образец экрана «Начать»: чей он и что о нём ответила программа. */
+  starts?: Target
+  ahead?: Start
   view: View
   /** Карточки задач, которые можно открыть. */
   cards: Record<string, Card>
@@ -422,6 +426,7 @@ function writes(): Screen {
 
 /** Экраны макета; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
+  Start: starting(timed(screen(track('you'), {}), busy)),
   Kanban: { ...kanban(), start: 'board' },
   Main: timed(screen(track('you'), {}), busy),
   Compact: { ...timed(screen(track('you'), {}), busy), hidden: true },

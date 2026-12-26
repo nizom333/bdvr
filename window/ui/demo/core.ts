@@ -12,6 +12,10 @@ export function demo(name: string): Core {
     system: 'mac',
     window: async () => {},
     projects: async () => [{ path: `/work/${screen.view.project}`, running: screen.view.running, chosen: true }],
+    start: async () => {
+      if (!screen.ahead) throw new Error(`экран ${name} не знает, что начинать`)
+      return screen.ahead
+    },
     watch: async (_, on) => {
       send = on
       on(screen.view)

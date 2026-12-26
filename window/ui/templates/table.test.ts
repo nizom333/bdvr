@@ -35,6 +35,7 @@ const core: Core = {
     asked.push(what)
   },
   copy: async () => {},
+  start: () => Promise.reject(),
   popout: async () => {},
   popin: async () => {},
   returned: async () => {},

@@ -7,7 +7,7 @@ defineProps<{ left: number; label: string; hint: string; foreseen: boolean }>()
   <div class="over">
     <div class="slide" :style="{ transform: `translateX(${left}%)` }">
       <i class="line" :class="{ foreseen }">
-        <b :class="{ end: left > 80 }">
+        <b v-if="label" :class="{ end: left > 80 }">
           <span>{{ label }}</span>
           <em v-if="hint && left <= 80">{{ hint }}</em>
         </b>

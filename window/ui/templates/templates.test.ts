@@ -42,6 +42,7 @@ const core: Core = {
   act: async () => {},
   copy: async () => {},
   terminal: async () => ({ input: async () => {}, close: async () => {} }),
+  start: () => Promise.reject(),
   popout: async () => {},
   popin: async () => {},
   returned: async () => {},

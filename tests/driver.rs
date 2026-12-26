@@ -907,6 +907,54 @@ fn a_pause_during_the_final_run_does_not_hide_its_answer() {
     }
 }
 
+/// Человек завёл задачу и тут же пустил очередь: о конце набора судят по списку, прочитанному после его слова,
+/// а не по тому, что прочитан раньше (его обновляют раз в десять секунд).
+#[test]
+fn the_word_to_go_on_is_answered_by_a_list_read_after_it() {
+    let go = Demand::Resume {
+        parallel: None,
+        ask: None,
+        week_limit: None,
+        patience: None,
+        budget: None,
+        day_budget: None,
+        accept: false,
+    };
+    let whole = Some(Pause::Whole { error: "влейте сами".into() });
+    let begin = Demand::Begin { at: None, parallel: 1 };
+    // Пауза до слова, слово, заведена ли перед ним задача, сколько секунд после него `bd` молчит.
+    for (pause, word, filed, silent) in [
+        (whole.clone(), &go, true, 0),
+        (whole.clone(), &go, true, 60),
+        (whole.clone(), &go, false, 0),
+        (whole, &go, false, 60),
+        (Some(Pause::Closed), &go, true, 0),
+        (None, &begin, true, 0),
+        (None, &begin, false, 0),
+    ] {
+        let case = format!("{pause:?} {word:?} {filed} {silent}");
+        let mut w = Fake::new(&[Plan::Ready, Plan::Ready]);
+        let (_, mut queue) = w.run(1);
+        let start = w.secs();
+        queue.begin = pause.is_none().then(|| w.now + SignedDuration::from_hours(1));
+        queue.pause = pause;
+        let mut engine = Engine::new(queue);
+        w.demands = vec![(start + 1, word.clone())];
+        if filed {
+            // Задача появляется после того, как очередь прочла список, и до того, как прочла слово.
+            w.hand = vec![(start + 1, 1, Status::Open)];
+        }
+        w.tasks_fail = start + 1..start + 1 + silent;
+        w.ends = vec![End::Done];
+        w.starts.clear();
+        // `end` у подделки падает, если его позвали при незакрытой задаче.
+        let out = driver::run(&mut engine, &mut w, Options { stay: true, ..OPT }).unwrap();
+        assert_eq!((out, &w.starts[..]), (Outcome::Finished, &[true][..]), "{case}: {:?}", w.said);
+        assert_eq!(w.launches, 2 + usize::from(filed), "{case}");
+        assert!(w.secs() >= start + silent, "{case}: конец набора решён без списка");
+    }
+}
+
 /// Пока прогон идёт, пауза — слово самого человека, и звать его не о чем (`docs/waits.md`).
 #[test]
 fn a_pause_during_the_final_run_calls_nobody_and_lets_a_replaced_program_leave() {

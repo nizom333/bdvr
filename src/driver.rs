@@ -297,7 +297,7 @@ pub fn handed(pulse: Option<Pulse>) -> bool {
 pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Result<Outcome> {
     let mut eyes = Eyes::open(world, engine.queue())?;
     engine.sessions(eyes.sessions(), eyes.agents_at);
-    // Появилась новая задача, а список задач ещё прежний.
+    // Могла появиться новая задача, а список задач ещё прежний.
     let mut stale = false;
     // Прогон прежнего процесса кончился вместе с ним.
     if engine.queue().whole == WholeRun::Goes {
@@ -331,7 +331,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             eyes.record(engine, world, &before)?;
         }
         eyes.read_saved(world, engine.queue());
-        stale = stale && !eyes.read_tasks(world);
+        stale = (stale || std::mem::take(&mut eyes.told_to_go)) && !eyes.read_tasks(world);
         let mut ending = stale;
         let stood = engine.queue().pause == Some(Pause::Closed);
         let finished = !stale && eyes.advance(engine, world, opt)?;
@@ -420,6 +420,8 @@ struct Eyes {
     agents: Option<Vec<Agent>>,
     /// Паузу попросили у заменённой программы: доведя начатое, выйти, на чём бы очередь ни встала.
     quits: bool,
+    /// Человек пустил очередь и перед этим мог завести задачу: прежнему списку задач не верить.
+    told_to_go: bool,
     agents_at: Timestamp,
     pulses: HashMap<String, Pulse>,
     /// Сессии прежней очереди, которых эта ещё не вела.
@@ -492,6 +494,7 @@ impl Eyes {
             tasks_at: now,
             agents: None,
             quits: false,
+            told_to_go: false,
             agents_at: now,
             pulses: HashMap::new(),
             former: world.former(queue.started)?,
@@ -767,6 +770,7 @@ impl Eyes {
                     engine.set_budget(budget.map(micros), day_budget.map(micros));
                     engine.resume();
                     self.quits = false;
+                    self.told_to_go = true;
                     if accept {
                         engine.accept_cuts();
                     }
@@ -776,6 +780,7 @@ impl Eyes {
                 Demand::Begin { at, parallel } => {
                     opt.parallel = parallel.into();
                     engine.begin(at);
+                    self.told_to_go = true;
                     world.say(None, &at.map_or_else(|| "начинаю сейчас".to_owned(), words::begins));
                 }
                 Demand::Order { issues } => {

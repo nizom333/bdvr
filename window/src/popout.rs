@@ -19,16 +19,16 @@ fn told(what: &Popped) -> serde_json::Result<String> {
     Ok(format!("window.__BDVR_SESSION__ = {}", serde_json::to_string(what)?))
 }
 
-/// Имя окна задачи: в нём годятся только латиница, цифры, `-`, `/`, `:` и `_`.
-fn label(issue: &str) -> String {
-    let plain = issue.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' });
-    format!("session-{}", plain.collect::<String>())
+/// Имя окна: у каждой задачи каждого проекта своё. В имени окна годятся не все знаки, а замена их одним склеила бы `a.1` и `a-1`.
+fn label(what: &Popped) -> String {
+    let whole = [what.path.as_os_str().as_encoded_bytes(), b"\0", what.issue.as_bytes()].concat();
+    format!("session-{}", whole.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 /// Открывает окно сессии задачи; уже открытое выходит вперёд.
 #[tauri::command(async)]
 pub fn popout(app: AppHandle, what: Popped, title: String) -> Result<()> {
-    let name = label(&what.issue);
+    let name = label(&what);
     if let Some(open) = app.get_webview_window(&name) {
         return open.set_focus().map_err(failed);
     }
@@ -66,9 +66,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_window_is_told_whose_session_to_show_and_is_named_by_the_task() {
+    fn a_window_is_told_whose_session_to_show() {
         let what = Popped { path: "/work/a\"b".into(), issue: "shop-pay.3".into() };
         assert_eq!(told(&what).unwrap(), r#"window.__BDVR_SESSION__ = {"path":"/work/a\"b","issue":"shop-pay.3"}"#);
-        assert_eq!(label("shop-pay.3"), "session-shop-pay_3");
+    }
+
+    #[test]
+    fn every_task_of_every_project_gets_its_own_window() {
+        let name = |path: &str, issue: &str| label(&Popped { path: path.into(), issue: issue.into() });
+        assert_eq!(name("/work/shop", "a.1"), name("/work/shop", "a.1"));
+        assert_ne!(name("/work/shop", "a.1"), name("/work/shop", "a-1"));
+        assert_ne!(name("/work/shop", "a.1"), name("/work/bank", "a.1"));
+        assert_ne!(name("/work/a.1", "b"), name("/work/a", "1b"));
+        assert!(name("/work/a b", "ё.1").chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     }
 }

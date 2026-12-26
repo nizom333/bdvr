@@ -86,8 +86,8 @@ impl Create {
         if draft.title.is_empty() || self.draft.asking() {
             return;
         }
-        self.draft.asks += 1;
-        let (number, big, title) = (self.draft.asks, self.draft.kind == Kind::Big, draft.title.clone());
+        self.asks += 1;
+        let (number, big, title) = (self.asks, self.draft.kind == Kind::Big, draft.title.clone());
         (self.draft.asking, self.draft.trouble) = (Some(number), None);
         let done = cx.background_spawn(async move {
             match big {
@@ -171,7 +171,7 @@ impl Create {
 
     /// Перетащенный файл: картинка — снимок, остальное — журнал.
     pub(super) fn attach(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
-        if self.draft.kind == Kind::Big {
+        if self.sent().is_some() || self.draft.kind == Kind::Big {
             return;
         }
         for path in paths {
@@ -197,7 +197,7 @@ impl Create {
         cx.spawn(async move |create, cx| {
             let done = done.await;
             let _ = create.update(cx, |create, cx| {
-                if create.project.as_ref() != Some(&asked) {
+                if create.project.as_ref() != Some(&asked) || create.sent().is_some() {
                     return;
                 }
                 match done {

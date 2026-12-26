@@ -7,6 +7,7 @@ mod modes;
 mod words;
 mod write;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bdvr_desk::create::Keep;
@@ -28,6 +29,16 @@ pub struct Open(pub String);
 pub struct Create {
     pub(crate) shared: Shared,
     draft: Draft,
+    /// Набранное, отложенное, пока в форме черновик, вернувшийся своему проекту.
+    loose: Option<Box<Draft>>,
+    /// Отправленные и ещё без ответа, по проектам.
+    sent: HashMap<PathBuf, Draft>,
+    /// Не записанные, что ждут возвращения в свой проект.
+    kept: HashMap<PathBuf, Draft>,
+    /// Номер последнего вопроса модели.
+    asks: u64,
+    /// Поля ушли из формы: курсору в спрятанном поле делать нечего.
+    park: bool,
     project: Option<PathBuf>,
     /// Был ли экран перед глазами: входя, спрашиваем проект заново.
     shown: bool,
@@ -54,8 +65,8 @@ impl Create {
                 (create.composed, create.grab) = (composing, true);
             }
             if moved {
-                create.project = project;
-                create.forget(cx);
+                let from = std::mem::replace(&mut create.project, project);
+                create.moved(from, cx);
             }
             if shown && (entered || moved) {
                 create.load(cx);
@@ -66,6 +77,11 @@ impl Create {
         let project = shared.state.read(cx).place().map(|p| p.project.clone());
         Self {
             draft: Draft::new(&shared, cx),
+            loose: None,
+            sent: HashMap::new(),
+            kept: HashMap::new(),
+            asks: 0,
+            park: false,
             project,
             shown: false,
             composed: 0,
@@ -87,7 +103,15 @@ impl Create {
         self.focus.contains_focused(window, cx)
     }
 
+    /// Название задачи этого проекта, пока она пишется: форма на это время закрыта.
+    pub fn writing(&self, cx: &gpui::App) -> Option<String> {
+        self.sent().map(|sent| sent.named(cx))
+    }
+
     pub fn kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.sent().is_some() {
+            return;
+        }
         (self.draft.kind, self.draft.proposal) = (kind, None);
         let asks = if kind == Kind::Bug { words::BROKEN } else { words::NAME };
         self.draft.title.update(cx, |title, cx| title.set_placeholder(asks, cx));
@@ -135,14 +159,20 @@ impl Part for Create {
 impl Render for Create {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
+        // Без этого клавиши ушли бы вместе с полем, в котором стоял курсор.
+        if std::mem::take(&mut self.park) {
+            self.focus.focus(window, cx);
+        }
         if std::mem::take(&mut self.grab) {
             self.draft.title.focus_handle(cx).focus(window, cx);
         }
+        let writing = self.writing(cx);
         let folder = self.project.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
         let shown = self.shared.state.read(cx).view().map(|v| v.project.clone());
         let name = folder.or(shown).unwrap_or_default();
         let said = if name.is_empty() { String::new() } else { words::project(&name) };
-        let chosen = self.draft.kind as usize;
+        // Пока пишется, переключатель показывает вид отправленного.
+        let chosen = self.sent().unwrap_or(&self.draft).kind as usize;
         let create = cx.weak_entity();
         let kinds = [Kind::Task, Kind::Bug, Kind::Big];
         let icons = [crate::parts::Icon::Tasks, crate::parts::Icon::Bug, crate::parts::Icon::Spec];
@@ -155,8 +185,21 @@ impl Render for Create {
             let _ = create.update(cx, |create, cx| create.kind(kinds[i], cx));
         });
         let header = crate::top::screen(&self.shared, c, words::TITLE.into(), said, picker, cx);
-        let fields = self.fields(c, cx);
-        let aside = self.aside(c, cx);
+        let body = div().flex().flex_1().min_h_0().pt(px(12.));
+        let body = match writing {
+            Some(title) => body.px(px(28.)).text_color(c.dim).child(words::writing(&title)),
+            None => {
+                let fields = self.fields(c, cx);
+                let aside = self.aside(c, cx);
+                body.child(div().flex_1().min_w_0().child(self.scroll.area("create", &c, fields))).child(
+                    div().flex_none().w(px(size::INSPECTOR)).h_full().mr(px(8.)).child(self.side.area(
+                        "create-side",
+                        &c,
+                        aside,
+                    )),
+                )
+            }
+        };
         div()
             .size_full()
             .flex()
@@ -180,18 +223,6 @@ impl Render for Create {
                 }
             }))
             .child(div().px(px(14.)).child(header))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .pt(px(12.))
-                    .child(div().flex_1().min_w_0().child(self.scroll.area("create", &c, fields)))
-                    .child(div().flex_none().w(px(size::INSPECTOR)).h_full().mr(px(8.)).child(self.side.area(
-                        "create-side",
-                        &c,
-                        aside,
-                    ))),
-            )
+            .child(body)
     }
 }

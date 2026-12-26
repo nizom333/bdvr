@@ -1,7 +1,5 @@
 //! Черновик: что набрано и приложено, и что с этим просят у программы. О рисовании не знает.
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Weak;
 
 use bdvr::compose::{self, Proposal};
 use bdvr::rate::Level;
@@ -10,10 +8,8 @@ use bdvr_desk::create::{Check, Form, Keep};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Task};
 
-use super::write::Unanswered;
 use super::{Create, words};
 use crate::parts::{Input, Shared, Typed};
-use crate::state::Writing;
 use crate::theme::size;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -63,11 +59,6 @@ pub struct Draft {
     pub trouble: Option<String>,
     /// Номер вопроса модели, чей ответ ещё ждут: ответ на прежний черновик не берётся.
     pub(super) asking: Option<u64>,
-    pub(super) asks: u64,
-    pub(super) writing: Writing,
-    pub(super) unanswered: Vec<Weak<RefCell<Unanswered>>>,
-    /// Записанное, что осталось в форме из-за правки: проект и название.
-    pub(super) written: Option<(PathBuf, String)>,
     pub(super) checking: Option<Task<()>>,
 }
 
@@ -118,10 +109,6 @@ impl Draft {
             agreed: None,
             trouble: None,
             asking: None,
-            asks: 0,
-            writing: Writing::default(),
-            unanswered: Vec::new(),
-            written: None,
             checking: None,
         }
     }
@@ -200,13 +187,18 @@ impl Draft {
     }
 
     /// Можно ли нажать кнопку записи.
-    pub fn can(&self, keep: &Keep, project: Option<&PathBuf>, cx: &gpui::App) -> bool {
-        let named = !self.named(cx).is_empty() && self.alike(cx).is_none() && !self.writing.waits(project);
+    pub fn can(&self, keep: &Keep, cx: &gpui::App) -> bool {
+        let named = !self.named(cx).is_empty() && self.alike(cx).is_none();
         let whole = match keep {
             Keep::Later => self.kind != Kind::Big || !self.parts.is_empty(),
             _ => self.missing(cx).is_none(),
         };
         named && whole
+    }
+
+    /// Убрали с глаз: ответа модели и поиска похожей он уже не получит.
+    pub(super) fn quiet(&mut self) {
+        (self.asking, self.checking) = (None, None);
     }
 
     pub fn asking(&self) -> bool {

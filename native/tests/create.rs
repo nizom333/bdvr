@@ -408,41 +408,6 @@ fn what_leaving_the_project_erases_itself_does_not_keep_the_written_task_in_the_
     Ok(())
 }
 
-/// Поправленное после нажатия остаётся, но в чужом проекте сказано, что задача уже записана.
-#[test]
-fn another_project_is_told_where_the_edited_draft_was_already_written() -> Result<()> {
-    for (name, before_leaving) in [("told-before", true), ("told-after", false)] {
-        let (shop, mut desk) = desk(name, json!({}))?;
-        filled(&mut desk, "Чек")?;
-        unanswered(&mut desk, "cmd-enter")?;
-        if !before_leaving {
-            move_to(&mut desk, &shop, "blog")?;
-        }
-        let window = desk.window();
-        desk.update(|cx| {
-            window.update(cx, |root, _, cx| {
-                let field = root.create().read(cx).draft().criteria[0].clone();
-                field.update(cx, |field, cx| field.set_text("Чек приходит за минуту", cx));
-            })
-        })?;
-        if before_leaving {
-            move_to(&mut desk, &shop, "blog")?;
-        }
-        desk.settle()?;
-        assert_eq!(shop.titles()?, ["Чек"]);
-        assert_eq!(title(&mut desk)?, "Чек", "{name}");
-        // Пояснение держится и после следующих переходов, пока форма не записана или не пуста.
-        for project in ["blog", "news", "shop"] {
-            move_to(&mut desk, &shop, project)?;
-            desk.settle()?;
-            let said = desk.draft(|d, _| d.trouble.clone())?.unwrap_or_default();
-            assert!(said.contains("записана"), "{name} {project}: {said}");
-            assert_eq!(said.contains("shop"), project != "shop", "{name} {project}: {said}");
-        }
-    }
-    Ok(())
-}
-
 #[test]
 fn nothing_is_written_while_time_is_moved() -> Result<()> {
     let (shop, mut desk) = desk("moved", json!({}))?;
@@ -460,59 +425,235 @@ fn nothing_is_written_while_time_is_moved() -> Result<()> {
     Ok(())
 }
 
+/// Название задачи, пока она пишется: форма проекта на это время закрыта.
+fn writing(desk: &mut Desk) -> Result<Option<String>> {
+    let window = desk.window();
+    desk.update(|cx| window.update(cx, |root, _, cx| root.create().read(cx).writing(cx)))
+}
+
+/// Что в форме: название, свои критерии и причина, по которой не записано.
+fn form(desk: &mut Desk) -> Result<(String, Vec<String>, bool)> {
+    Ok((title(desk)?, criteria(desk)?, desk.draft(|d, _| d.trouble.is_some())?))
+}
+
+fn empty() -> (String, Vec<String>, bool) {
+    (String::new(), Vec::new(), false)
+}
+
+fn whole(name: &str, refused: bool) -> (String, Vec<String>, bool) {
+    (name.to_owned(), vec!["Чек приходит".to_owned()], refused)
+}
+
+/// Открывает соседний проект и ждёт всех ответов.
+fn settle_in(desk: &mut Desk, shop: &Shop, name: &str) -> Result<()> {
+    move_to(desk, shop, name)?;
+    desk.settle()
+}
+
 #[test]
-fn what_is_typed_while_the_task_is_written_is_not_lost() -> Result<()> {
-    let (shop, mut desk) = desk("typed-on", json!({}))?;
+fn the_form_is_closed_while_the_task_is_written() -> Result<()> {
+    let (shop, mut desk) = desk("closed", json!({}))?;
     filled(&mut desk, "Чек")?;
     unanswered(&mut desk, "cmd-enter")?;
     let window = desk.window();
+    let log = shop.home.join("laravel.log");
+    let mut paths = ExternalPaths::default();
+    paths.0.push(log);
+    let at = point(px(500.), px(500.));
+    // Курсор в спрятанном поле не остаётся, второе ⌘Enter, вид и брошенный файл ничего не делают.
+    for event in [FileDropEvent::Entered { position: at, paths }, FileDropEvent::Submit { position: at }] {
+        desk.update(|cx| {
+            cx.update_window(window.into(), |_, window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx))
+        })?;
+    }
     desk.update(|cx| {
         window.update(cx, |root, _, cx| {
-            let field = root.create().read(cx).draft().criteria[0].clone();
-            field.update(cx, |field, cx| field.set_text("Чек приходит за минуту", cx));
+            let create = root.create().clone();
+            create.update(cx, |create, cx| create.kind(Kind::Bug, cx));
         })
     })?;
+    assert_eq!(writing(&mut desk)?, Some("Чек".to_owned()));
+    assert_eq!(form(&mut desk)?, empty());
+    assert_eq!(desk.draft(|d, _| (d.kind, d.dropped.clone()))?, (Kind::Task, None));
+    // Уйти из закрытой формы можно.
+    unanswered(&mut desk, "escape")?;
+    assert_eq!(room(&mut desk)?, Room::Queue);
     desk.settle()?;
     assert_eq!(shop.titles()?, ["Чек"]);
-    assert_eq!(room(&mut desk)?, Room::Create);
-    assert_eq!(
-        (title(&mut desk)?, criteria(&mut desk)?),
-        ("Чек".to_owned(), vec!["Чек приходит за минуту".to_owned()])
-    );
-    assert!(desk.draft(|d, _| d.trouble.is_some())?, "не сказано, что правка в задачу не попала");
+    // Записана: отправленное забыто, окно вернулось, откуда пришли.
+    assert_eq!((writing(&mut desk)?, room(&mut desk)?), (None, Room::Queue));
+    desk.key("cmd-n")?;
+    assert_eq!(form(&mut desk)?, empty());
     Ok(())
 }
 
-/// Отказ хранилища оставляет набранное и говорится только тому проекту, в котором писали.
 #[test]
-fn a_refused_write_stays_in_the_form_and_is_not_said_to_another_project() -> Result<()> {
-    for (name, away) in [("refused-here", false), ("refused-away", true)] {
+fn another_project_gets_an_open_empty_form_and_keeps_what_is_typed_there() -> Result<()> {
+    for (name, typed_there) in [("away-empty", false), ("away-typed", true)] {
         let (shop, mut desk) = desk(name, json!({}))?;
-        let state = desk.shared()?.state;
-        let place = |name: &str| Place { home: shop.home.clone(), project: shop.home.join(name) };
-        // Задач проекта `blog` нет: записывать некуда.
-        let (blog, back) = (place("blog"), place("shop"));
-        desk.update(|cx| {
-            state.update(cx, |state, cx| {
-                state.moved(mpsc::channel().0, blog);
-                cx.notify();
-            })
-        });
+        filled(&mut desk, "Чек")?;
+        unanswered(&mut desk, "cmd-enter")?;
+        move_to(&mut desk, &shop, "blog")?;
+        assert_eq!((writing(&mut desk)?, form(&mut desk)?), (None, empty()), "{name}");
+        // Вернулись до ответа — форма снова закрыта.
+        move_to(&mut desk, &shop, "shop")?;
+        assert_eq!(writing(&mut desk)?, Some("Чек".to_owned()), "{name}");
+        move_to(&mut desk, &shop, "blog")?;
+        if typed_there {
+            let window = desk.window();
+            desk.update(|cx| {
+                window.update(cx, |root, _, cx| {
+                    let field = root.create().read(cx).draft().title.clone();
+                    field.update(cx, |field, cx| field.set_text("Корзина", cx));
+                })
+            })?;
+        }
         desk.settle()?;
+        assert_eq!(shop.titles()?, ["Чек"]);
+        let typed = if typed_there { "Корзина" } else { "" };
+        for project in ["blog", "shop", "news"] {
+            settle_in(&mut desk, &shop, project)?;
+            assert_eq!(writing(&mut desk)?, None, "{name} {project}");
+            assert_eq!(form(&mut desk)?, (typed.to_owned(), Vec::new(), false), "{name} {project}");
+        }
+    }
+    Ok(())
+}
+
+/// Отказ хранилища и похожая задача возвращают всё отправленное в форму своего проекта.
+#[test]
+fn what_was_not_written_returns_to_the_form_of_its_project_only() -> Result<()> {
+    let alike = json!({"alike": {"id": "shop-1", "title": "Чек", "done": false}});
+    for (name, refused, away) in [
+        ("refused-here", true, false),
+        ("refused-away", true, true),
+        ("alike-here", false, false),
+        ("alike-away", false, true),
+    ] {
+        let (shop, mut desk) = desk(name, if refused { json!({}) } else { alike.clone() })?;
+        // Задач проекта `blog` нет: записывать туда некуда.
+        let own = if refused { "blog" } else { "shop" };
+        // Переход отнимает у окна заготовленный ответ о похожей, поэтому в свой проект не переходят.
+        if refused {
+            settle_in(&mut desk, &shop, own)?;
+        }
         filled(&mut desk, "Чек")?;
         unanswered(&mut desk, "cmd-enter")?;
         if away {
-            desk.update(|cx| {
-                state.update(cx, |state, cx| {
-                    state.moved(mpsc::channel().0, back);
-                    cx.notify();
-                })
-            });
+            move_to(&mut desk, &shop, "news")?;
         }
         desk.settle()?;
-        assert_eq!((title(&mut desk)?, criteria(&mut desk)?), ("Чек".to_owned(), vec!["Чек приходит".to_owned()]));
-        assert_eq!(desk.draft(|d, _| d.trouble.is_some())?, !away, "{name}");
-        assert_eq!(shop.titles()?, Vec::<String>::new());
+        if away {
+            assert_eq!(form(&mut desk)?, empty(), "{name}");
+            settle_in(&mut desk, &shop, own)?;
+        }
+        assert_eq!(form(&mut desk)?, whole("Чек", refused), "{name}");
+        assert_eq!(desk.draft(|d, cx| d.alike(cx).is_some())?, !refused, "{name}");
+        // Вернувшееся остаётся за своим проектом, причина тоже.
+        settle_in(&mut desk, &shop, "news")?;
+        assert_eq!(form(&mut desk)?, empty(), "{name}");
+        settle_in(&mut desk, &shop, own)?;
+        assert_eq!(form(&mut desk)?, whole("Чек", refused), "{name}");
+        assert_eq!(shop.titles()?, Vec::<String>::new(), "{name}");
     }
+    Ok(())
+}
+
+#[test]
+fn the_returned_draft_is_written_and_what_was_typed_elsewhere_comes_back() -> Result<()> {
+    let (shop, mut desk) = desk("resend", json!({"alike": {"id": "shop-1", "title": "Чек", "done": false}}))?;
+    filled(&mut desk, "Чек")?;
+    unanswered(&mut desk, "cmd-enter")?;
+    move_to(&mut desk, &shop, "blog")?;
+    desk.settle()?;
+    desk.key("cmd-n")?;
+    desk.type_text("Корзина")?;
+    settle_in(&mut desk, &shop, "shop")?;
+    assert_eq!(form(&mut desk)?, whole("Чек", false));
+    desk.key("cmd-n")?;
+    click_spot(&mut desk, "alike-other")?;
+    desk.key("cmd-enter")?;
+    assert_eq!(shop.titles()?, ["Чек"]);
+    for project in ["shop", "blog"] {
+        settle_in(&mut desk, &shop, project)?;
+        assert_eq!(form(&mut desk)?, ("Корзина".to_owned(), Vec::new(), false), "{project}");
+    }
+    Ok(())
+}
+
+/// Отправили в двух проектах: ответ одного не говорит за другой и не трогает его.
+#[test]
+fn two_projects_waiting_at_once_each_get_their_own_answer() -> Result<()> {
+    let (shop, mut desk) = desk("both", json!({}))?;
+    filled(&mut desk, "Чек")?;
+    unanswered(&mut desk, "cmd-enter")?;
+    move_to(&mut desk, &shop, "blog")?;
+    // Переход уводит в очередь: в форму возвращаются ⌘N.
+    unanswered(&mut desk, "cmd-n")?;
+    filled_unsettled(&mut desk, "Корзина")?;
+    unanswered(&mut desk, "cmd-enter")?;
+    assert_eq!(writing(&mut desk)?, Some("Корзина".to_owned()));
+    desk.settle()?;
+    assert_eq!(shop.titles()?, ["Чек"]);
+    assert_eq!(form(&mut desk)?, whole("Корзина", true));
+    settle_in(&mut desk, &shop, "shop")?;
+    assert_eq!((writing(&mut desk)?, form(&mut desk)?), (None, empty()));
+    Ok(())
+}
+
+/// Набирает в открытой форме, не дожидаясь ответа на прежнюю запись: `key` у стола ждал бы его.
+fn filled_unsettled(desk: &mut Desk, name: &str) -> Result<()> {
+    let window = desk.window();
+    desk.update(|cx| {
+        window.update(cx, |root, _, cx| {
+            let create = root.create().read(cx);
+            let (title, own) = (create.draft().title.clone(), create.draft().own.clone());
+            title.update(cx, |field, cx| field.set_text(name, cx));
+            own.update(cx, |field, cx| field.set_text("Чек приходит", cx));
+        })
+    })?;
+    Ok(())
+}
+
+/// Правит поле критерия, взятое до нажатия: где бы этот черновик ни был после него.
+fn edit_after_send(desk: &mut Desk) -> Result<()> {
+    let field = desk.draft(|d, _| d.criteria[0].clone())?;
+    unanswered(desk, "cmd-enter")?;
+    desk.update(|cx| field.update(cx, |field, cx| field.set_text("Чек приходит за минуту", cx)));
+    Ok(())
+}
+
+/// Замечание ревью: о записанной задаче не говорят над следующей, ещё не записанной.
+#[test]
+fn a_task_typed_after_a_written_one_is_not_called_written() -> Result<()> {
+    let (shop, mut desk) = desk("next-one", json!({}))?;
+    filled(&mut desk, "Чек")?;
+    edit_after_send(&mut desk)?;
+    desk.settle()?;
+    let title = desk.draft(|d, _| d.title.clone())?;
+    for text in ["", "Корзина"] {
+        desk.update(|cx| title.update(cx, |field, cx| field.set_text(text, cx)));
+    }
+    settle_in(&mut desk, &shop, "blog")?;
+    settle_in(&mut desk, &shop, "shop")?;
+    assert_eq!(desk.draft(|d, cx| (d.named(cx), d.trouble.clone()))?, ("Корзина".to_owned(), None));
+    Ok(())
+}
+
+/// Замечание ревью: записанная задача не остаётся в форме, что бы ни нажали дальше.
+#[test]
+fn a_written_task_is_not_left_in_the_form_whatever_comes_next() -> Result<()> {
+    let (shop, mut desk) = desk("next-press", json!({}))?;
+    filled(&mut desk, "Чек")?;
+    edit_after_send(&mut desk)?;
+    move_to(&mut desk, &shop, "blog")?;
+    unanswered(&mut desk, "cmd-n")?;
+    unanswered(&mut desk, "cmd-enter")?;
+    desk.settle()?;
+    for project in ["news", "blog", "shop"] {
+        settle_in(&mut desk, &shop, project)?;
+        assert_eq!(form(&mut desk)?, empty(), "{project}");
+    }
+    assert_eq!(shop.titles()?, ["Чек"]);
     Ok(())
 }

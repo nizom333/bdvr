@@ -1,24 +1,17 @@
 //! Запись черновика в задачи проекта.
-use std::cell::RefCell;
-use std::path::Path;
-use std::rc::Rc;
+//!
+//! Отправленный черновик целиком уходит из формы, и его проект закрыт до ответа: сравнивать форму с
+//! отправленным незачем. Записан — забыт, не записан — вернулся в форму своего проекта с причиной.
+use std::path::PathBuf;
 
-use bdvr::compose;
-use bdvr_desk::act::Way;
 use bdvr_desk::create::{self, Check, Form, Keep};
 use gpui::Context;
 use gpui::prelude::*;
 
-use super::draft::Kind;
-use super::{Create, words};
+use super::Create;
+use super::draft::Draft;
 use crate::state::Place;
 use crate::words as say;
-
-/// Отправленное и ещё без ответа: с чем сравнить форму и правил ли её человек.
-pub(super) struct Unanswered {
-    typed: String,
-    edited: bool,
-}
 
 /// Чем кончилась запись.
 enum Wrote {
@@ -28,24 +21,32 @@ enum Wrote {
 }
 
 impl Create {
+    /// Черновик этого проекта, на запись которого ещё нет ответа.
+    pub(super) fn sent(&self) -> Option<&Draft> {
+        self.project.as_ref().and_then(|p| self.sent.get(p))
+    }
+
     pub(super) fn write(&mut self, keep: Keep, cx: &mut Context<Self>) {
         let place = self.place(cx);
         let state = self.shared.state.read(cx);
         // Под пущенным временем на экране не настоящее: поручать по нему нечего.
-        if state.seeing().is_some() || !self.draft.can(&keep, place.as_ref().map(|p| &p.project), cx) {
+        if state.seeing().is_some() || self.sent().is_some() || !self.draft.can(&keep, cx) {
             return;
         }
         let source = state.source();
         let Some(Place { home, project }) = place else { return };
         let (draft, parts) = (self.draft.composed(cx), self.draft.parts(cx));
-        let title = draft.title.clone();
-        let unanswered = Rc::new(RefCell::new(Unanswered { typed: self.typed(cx), edited: false }));
-        self.draft.unanswered.push(Rc::downgrade(&unanswered));
-        self.draft.written = None;
         let agreed = self.draft.agreed.clone();
-        let sent = self.draft.writing.next(project.clone(), title.clone());
-        self.draft.writing.went(project.clone());
-        self.draft.trouble = None;
+        // Вместо отправленного — набранное, отложенное ради него, иначе пустая форма.
+        let next = match self.loose.take() {
+            Some(loose) => *loose,
+            None => Draft::new(&self.shared, cx),
+        };
+        let mut sent = std::mem::replace(&mut self.draft, next);
+        sent.quiet();
+        sent.trouble = None;
+        self.sent.insert(project.clone(), sent);
+        self.park = true;
         let asked = project.clone();
         let done = cx.background_spawn(async move {
             // Похожую показывают до записи, даже если набирали быстрее, чем её искали.
@@ -61,89 +62,62 @@ impl Create {
         });
         cx.spawn(async move |create, cx| {
             let done = done.await;
-            let _ = create.update(cx, |create, cx| {
-                let written = matches!(done, Wrote::Done);
-                let field = create.draft.title.read(cx).text().to_owned();
-                let same = !unanswered.borrow().edited && unanswered.borrow().typed == create.typed(cx);
-                // Дописанное после отправки в задачу не попало: стирать его нельзя.
-                let clear = create.draft.writing.answered(&sent, written, &field) && same;
-                let here = create.project.as_ref() == Some(&asked);
-                // Записанное остаётся в форме: об этом говорят и в другом проекте, если после
-                // этой отправки не было новой.
-                if written && !clear && (here || create.draft.writing.latest(&sent)) {
-                    create.draft.written = Some((asked.clone(), title.clone()));
-                    create.draft.trouble = create.written(cx);
-                }
-                if written {
-                    create.shared.state.read(cx).reread();
-                }
-                if clear {
-                    create.clear(cx);
-                }
-                match done {
-                    Wrote::Done if here && clear => create.leave(cx),
-                    Wrote::Alike(check) if here => (create.draft.check, create.draft.checked) = (check, title),
-                    Wrote::Done if here => create.recheck(cx),
-                    Wrote::Refused(why) if here => create.draft.trouble = Some(why),
-                    _ => {}
-                }
-                cx.notify();
-            });
+            // Окно уже закрыто — говорить некому.
+            let _ = create.update(cx, |create, cx| create.answered(asked, done, cx));
         })
         .detach();
         cx.notify();
     }
 
-    /// Что в форме от человека. Последнюю ошибку проекта форма подставляет сама, поэтому вместо
-    /// неё — приложенный им файл и выключатель.
-    fn typed(&self, cx: &gpui::App) -> String {
-        let draft = compose::Draft { log: None, ..self.draft.composed(cx) };
-        format!("{:?}", (draft, self.draft.parts(cx), &self.draft.dropped, self.draft.with_log))
+    fn answered(&mut self, asked: PathBuf, done: Wrote, cx: &mut Context<Self>) {
+        let Some(mut sent) = self.sent.remove(&asked) else { return };
+        let here = self.project.as_ref() == Some(&asked);
+        cx.notify();
+        match done {
+            Wrote::Done => {
+                self.shared.state.read(cx).reread();
+                if here {
+                    self.leave(cx);
+                }
+                return;
+            }
+            Wrote::Alike(check) => (sent.checked, sent.check) = (sent.named(cx), check),
+            Wrote::Refused(why) => sent.trouble = Some(why),
+        }
+        if here {
+            self.loose = Some(Box::new(std::mem::replace(&mut self.draft, sent)));
+            self.grab = true;
+        } else {
+            self.kept.insert(asked, sent);
+        }
     }
 
-    /// Что сказать о записанном, пока оно в форме.
-    fn written(&self, cx: &gpui::App) -> Option<String> {
-        let (project, title) = self.draft.written.as_ref().filter(|_| !self.draft.named(cx).is_empty())?;
-        if self.project.as_ref() == Some(project) {
-            return Some(words::WRITTEN_BEFORE.into());
+    /// Сменили проект. Набранное и не отправленное идёт за человеком, вернувшееся с отказом остаётся
+    /// за своим проектом.
+    pub(super) fn moved(&mut self, from: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(loose) = self.loose.take() {
+            let mut own = std::mem::replace(&mut self.draft, *loose);
+            own.quiet();
+            if let Some(from) = from {
+                self.kept.insert(from, own);
+            }
         }
-        let folder = project.file_name().map(Path::new).unwrap_or(project);
-        Some(words::written_elsewhere(title, &folder.to_string_lossy()))
-    }
-
-    /// Записанное уходит из формы.
-    fn clear(&mut self, cx: &mut Context<Self>) {
-        for field in [self.draft.title.clone(), self.draft.details.clone(), self.draft.own.clone()] {
-            field.update(cx, |field, cx| field.set_text("", cx));
-        }
-        self.draft.written = None;
-        self.draft.criteria.clear();
-        (self.draft.way, self.draft.with_log) = (Way::Rule, true);
-        self.kind(Kind::Task, cx);
-        (self.draft.complexity, self.draft.risky, self.draft.shot) = (None, false, None);
         self.forget(cx);
+        if let Some(own) = self.project.as_ref().and_then(|p| self.kept.remove(p)) {
+            self.loose = Some(Box::new(std::mem::replace(&mut self.draft, own)));
+        }
     }
 
-    /// Всё, что было о прежнем проекте или прежней задаче.
-    pub(super) fn forget(&mut self, cx: &mut Context<Self>) {
-        let before = self.typed(cx);
+    /// Всё, что набранное узнало о прежнем проекте.
+    fn forget(&mut self, cx: &mut Context<Self>) {
         let draft = &mut self.draft;
-        (draft.epic, draft.dropped, draft.proposal, draft.asking) = (None, None, None, None);
-        (draft.agreed, draft.trouble, draft.checking) = (None, None, None);
+        draft.quiet();
+        (draft.epic, draft.dropped, draft.proposal) = (None, None, None);
+        (draft.agreed, draft.trouble) = (None, None);
         draft.check = Check { alike: None, soon: None };
         draft.form = Form { log: None, epics: Vec::new() };
         draft.files.clear();
         draft.parts.clear();
-        // Стёртое здесь — не правка человека: ждущие ответа сравнивают уже с тем, что осталось.
-        let after = self.typed(cx);
-        self.draft.unanswered.retain(|unanswered| {
-            let Some(unanswered) = unanswered.upgrade() else { return false };
-            let mut unanswered = unanswered.borrow_mut();
-            unanswered.edited |= unanswered.typed != before;
-            unanswered.typed.clone_from(&after);
-            true
-        });
-        self.draft.trouble = self.written(cx);
         cx.notify();
     }
 }

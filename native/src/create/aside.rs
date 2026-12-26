@@ -78,14 +78,13 @@ impl Create {
     }
 
     fn buttons(&self, cx: &mut Context<Self>) -> Div {
-        let project = self.project.as_ref();
         // Под пущенным временем на экране не настоящее: записывать по нему нечего.
         let seen = self.shared.state.read(cx).seeing().is_some();
         let button = |create: &Self, id: &'static str, words, glyph, keep: fn() -> Keep, cx: &mut Context<Self>| {
             Button::new(id, &create.shared, words)
                 .icon(glyph)
                 .large()
-                .disabled(seen || !create.draft.can(&keep(), project, cx))
+                .disabled(seen || !create.draft.can(&keep(), cx))
                 .on_click(create.act(cx, move |create, cx| create.write(keep(), cx)))
         };
         let queue = button(self, "write", words::QUEUE, Icon::Queue, || Keep::Queue, cx).primary();

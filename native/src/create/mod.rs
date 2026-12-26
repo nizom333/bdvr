@@ -37,8 +37,6 @@ pub struct Create {
     kept: HashMap<PathBuf, Draft>,
     /// Номер последнего вопроса модели.
     asks: u64,
-    /// Поля ушли из формы: курсору в спрятанном поле делать нечего.
-    park: bool,
     project: Option<PathBuf>,
     /// Был ли экран перед глазами: входя, спрашиваем проект заново.
     shown: bool,
@@ -81,7 +79,6 @@ impl Create {
             sent: HashMap::new(),
             kept: HashMap::new(),
             asks: 0,
-            park: false,
             project,
             shown: false,
             composed: 0,
@@ -159,10 +156,6 @@ impl Part for Create {
 impl Render for Create {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
-        // Без этого клавиши ушли бы вместе с полем, в котором стоял курсор.
-        if std::mem::take(&mut self.park) {
-            self.focus.focus(window, cx);
-        }
         if std::mem::take(&mut self.grab) {
             self.draft.title.focus_handle(cx).focus(window, cx);
         }

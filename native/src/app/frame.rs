@@ -48,6 +48,14 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.watch.is_none() {
+            // Курсор остался в ненарисованном (поле формы, закрытый терминал): клавиши — снова окну, иначе
+            // не работает ни одна. Не везде: в поле доски курсор ждёт, пока её читают.
+            cx.on_focus_lost(window, |root, window, cx| {
+                if matches!(root.shared.state.read(cx).room(), Room::Create | Room::Session) {
+                    window.focus(&root.focus, cx);
+                }
+            })
+            .detach();
             self.watch = Some(cx.observe_window_activation(window, |root: &mut Self, window, cx| {
                 if !window.is_window_active() {
                     root.timeline.update(cx, |part, cx| part.rest(cx));

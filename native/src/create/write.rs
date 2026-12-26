@@ -46,7 +46,6 @@ impl Create {
         sent.quiet();
         sent.trouble = None;
         self.sent.insert(project.clone(), sent);
-        self.park = true;
         let asked = project.clone();
         let done = cx.background_spawn(async move {
             // Похожую показывают до записи, даже если набирали быстрее, чем её искали.

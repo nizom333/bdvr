@@ -151,6 +151,31 @@ fn leaving_the_screen_or_closing_the_window_leaves_no_program() -> Result<()> {
     Ok(())
 }
 
+/// Терминала на экране больше нет, а курсор был в нём: клавиши не должны уйти вместе с ним.
+#[test]
+fn keys_work_after_the_terminal_with_the_cursor_is_gone() -> Result<()> {
+    let mut desk = open(ECHO)?;
+    desk.shows("готов")?;
+    let state = desk.shared()?.state;
+    let other = desk.update(|cx| {
+        let state = state.read(cx);
+        let queue = state.view().map(|v| v.queue.as_slice()).unwrap_or_default();
+        queue.iter().find(|r| state.picked() != Some(r.id.as_str())).map(|r| r.id.clone())
+    });
+    let other = other.context("вторая задача")?;
+    desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.pick(other);
+            cx.notify();
+        })
+    });
+    desk.settle()?;
+    assert!(desk.session(|s, _| s.terminal().is_none())?, "терминал остался");
+    desk.key("escape")?;
+    assert_eq!(room(&mut desk)?, Room::Queue);
+    Ok(())
+}
+
 #[test]
 fn another_project_closes_the_terminal() -> Result<()> {
     let (script, file) = counted("move");

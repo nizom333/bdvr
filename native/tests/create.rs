@@ -487,6 +487,46 @@ fn the_form_is_closed_while_the_task_is_written() -> Result<()> {
     Ok(())
 }
 
+/// Поля закрытой формы не нарисованы: курсор в них оставил бы окно без клавиш.
+#[test]
+fn keys_work_when_a_closed_form_is_asked_for_a_new_task() -> Result<()> {
+    let (shop, mut desk) = desk("asked-closed", json!({}))?;
+    filled(&mut desk, "Чек")?;
+    unanswered(&mut desk, "cmd-enter")?;
+    unanswered(&mut desk, "escape")?;
+    unanswered(&mut desk, "cmd-n")?;
+    assert_eq!((writing(&mut desk)?, room(&mut desk)?), (Some("Чек".to_owned()), Room::Create));
+    unanswered(&mut desk, "escape")?;
+    assert_eq!(room(&mut desk)?, Room::Queue);
+    unanswered(&mut desk, "cmd-n")?;
+    desk.settle()?;
+    assert_eq!(shop.titles()?, ["Чек"]);
+    assert_eq!(room(&mut desk)?, Room::Queue);
+    desk.key("cmd-n")?;
+    assert_eq!(room(&mut desk)?, Room::Create);
+    Ok(())
+}
+
+#[test]
+fn keys_work_when_the_kind_hides_the_field_with_the_cursor() -> Result<()> {
+    let (_shop, mut desk) = desk("hidden-field", json!({}))?;
+    desk.key("cmd-n")?;
+    let window = desk.window();
+    desk.update(|cx| {
+        window.update(cx, |root, window, cx| {
+            let details = root.create().read(cx).draft().details.clone();
+            window.focus(&gpui::Focusable::focus_handle(&details, cx), cx);
+        })
+    })?;
+    desk.settle()?;
+    kind(&mut desk, Kind::Bug)?;
+    desk.key("escape")?;
+    assert_eq!(room(&mut desk)?, Room::Queue);
+    desk.key("cmd-n")?;
+    assert_eq!(room(&mut desk)?, Room::Create);
+    Ok(())
+}
+
 #[test]
 fn another_project_gets_an_open_empty_form_and_keeps_what_is_typed_there() -> Result<()> {
     for (name, typed_there) in [("away-empty", false), ("away-typed", true)] {

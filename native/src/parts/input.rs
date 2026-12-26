@@ -254,7 +254,7 @@ impl Render for Input {
             .line_height(px(self.sized.1))
             .when(self.console, |d| d.font_family("Menlo"))
             .cursor(CursorStyle::IBeam)
-            .occlude()
+            .block_mouse_except_scroll()
             .on_key_down(cx.listener(|input, e: &KeyDownEvent, window, cx| input.key(&e.keystroke, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))

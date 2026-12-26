@@ -212,6 +212,7 @@ fn land(settings: &mut Settings, cx: &mut gpui::Context<Settings>) {
     let Some(key) = cx.default_global::<Opened>().row.take() else { return };
     let holds = |s: &&Section| s.groups.iter().flat_map(|g| g.rows).any(|r| r.key == key);
     if let Some(at) = settings.sections.iter().position(|s| holds(&s)) {
+        settings.keyboard.land.set(true);
         settings.go(at, Some(key), cx);
     }
 }

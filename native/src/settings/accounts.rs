@@ -119,7 +119,8 @@ impl Settings {
     }
 
     pub(super) fn accounts(&mut self, row: &'static Row, c: &Theme, cx: &mut Context<Self>) -> Div {
-        let list = div().relative().flex().flex_col().flex_none().px(px(10.)).gap(px(3.)).child(self.watched(row.key));
+        let list = div().relative().flex().flex_col().flex_none().px(px(10.)).gap(px(3.));
+        let list = self.watched(row.key, list, cx);
         let (Some(now), Some(usage)) = (self.seen(row), self.money.usage.as_ref()) else { return list };
         let chosen = self.queue_account();
         let stop = self.stop();

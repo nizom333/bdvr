@@ -205,7 +205,7 @@ impl RenderOnce for Button {
             .text_color(ink)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .occlude()
+            .block_mouse_except_scroll()
             .when(self.disabled, |d| d.opacity(0.42))
             .child(plate)
             .children(glyph)

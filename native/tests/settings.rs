@@ -467,3 +467,62 @@ fn the_file_section_edits_the_text_refuses_bad_keys_and_undoes_a_reset() -> Resu
     assert!(says(&mut pane, "Задач сразу")? && !pane.has("Править")?, "{:?}", pane.names()?);
     Ok(())
 }
+
+/// Названное под клавиатурой целиком на виду: внутри окна и выше пояснения внизу.
+fn in_view(pane: &mut Pane) -> Result<String> {
+    let focused = pane.focused()?.context("под клавиатурой ничего")?;
+    let nodes = pane.nodes()?;
+    let bounds = |found: &dyn Fn(&str, &str) -> bool| {
+        let node = nodes.iter().find(|n| found(&n.role, &n.name)).and_then(|n| n.bounds);
+        node.context("не нарисовано")
+    };
+    let control = bounds(&|_, name| name == focused)?;
+    let foot = bounds(&|_, name| name.starts_with("Умолчание, "))?;
+    ensure!(control.bottom() <= foot.top(), "«{focused}» под краем: {control:?}");
+    Ok(focused)
+}
+
+#[test]
+fn a_setting_is_found_changed_and_taken_back_without_the_mouse() -> Result<()> {
+    let mut app = App::new("keyboard", "{}")?;
+    app.main.update(bdvr_native::commands::install);
+    let before = app.main.focused()?;
+    app.main.key("cmd-,")?;
+    let mut pane = app.settings()?;
+    pane.resize(760., 480.)?;
+    // Строка ниже сгиба самого низкого окна: Enter прокручивает к ней и встаёт на её управление.
+    pane.key("cmd-f")?;
+    pane.type_text("разбирать")?;
+    pane.key("enter")?;
+    pane.wait(400)?;
+    let mut focused = in_view(&mut pane)?;
+    if focused == "Меньше: Разбирать ошибки" {
+        pane.key("tab")?;
+        pane.settle()?;
+        focused = in_view(&mut pane)?;
+    }
+    assert_eq!(focused, "Больше: Разбирать ошибки");
+    pane.key("enter")?;
+    pane.wait(100)?;
+    ensure!(app.person("retro.every")? != Value::Null, "записано");
+    pane.key("cmd-z")?;
+    pane.wait(100)?;
+    assert_eq!(app.person("retro.every")?, Value::Null);
+
+    // Дальше по Tab строки выезжают из-под края сами.
+    pane.key("cmd-f")?;
+    pane.type_text("кругов")?;
+    pane.key("enter")?;
+    pane.wait(400)?;
+    assert_eq!(in_view(&mut pane)?, "Кругов: 1");
+    for _ in 0..6 {
+        pane.key("tab")?;
+        pane.settle()?;
+        in_view(&mut pane)?;
+    }
+
+    pane.key("escape")?;
+    ensure!(app.window().is_none(), "Esc закрывает");
+    assert_eq!(app.main.focused()?, before);
+    Ok(())
+}

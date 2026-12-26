@@ -169,7 +169,7 @@ impl Settings {
             .gap(px(3.))
             .px(px(10.))
             .pb(px(20.))
-            .child(self.watched(row.key))
+            .map(|d| self.watched(row.key, d, cx))
             .child(div().flex().gap(px(3.)).children(tiles))
             .child(self.preview(&chosen))
             .children(self.under(row, c, cx))

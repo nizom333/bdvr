@@ -14,10 +14,10 @@ use bdvr_desk::settings::{Facts, Measured, Now, Part, Typical};
 use bdvr_desk::usage::{Account, Spent, Task, Usage};
 use bdvr_native::app::{Live, Root};
 use bdvr_native::settings::{self, Section, Settings};
-use bdvr_native::state::Place;
+use bdvr_native::state::{Place, State};
 use gpui::{
-    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, PlatformInput, TestAppContext, TestDispatcher,
-    VisualTestContext, WindowHandle, point, px, size,
+    AnyWindowHandle, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, PlatformInput, ScrollDelta,
+    ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, WindowHandle, point, px, size,
 };
 
 use jiff::civil::Weekday;
@@ -149,6 +149,19 @@ impl Pane {
         self.settle()
     }
 
+    /// Колесо над правой частью окна, где прокручивается; минус — вниз.
+    pub fn scroll(&mut self, by: f32) -> Result<()> {
+        let extent = self.0.update(|window, _| window.viewport_size());
+        let at = point(extent.width - px(60.), extent.height * 0.5);
+        self.0.simulate_mouse_move(at, None, Modifiers::default());
+        let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+        let event = ScrollEvent { position: at, delta, ..Default::default() };
+        self.0.update(|window, cx| {
+            window.dispatch_event(PlatformInput::Scroll(event), cx);
+        });
+        self.settle()
+    }
+
     pub fn type_text(&mut self, text: &str) -> Result<()> {
         self.0.simulate_input(text);
         self.settle()
@@ -216,7 +229,17 @@ impl App {
     pub fn settings(&mut self) -> Result<Pane> {
         self.main.0.run_until_parked();
         let window = self.window().context("окно настроек не открылось")?;
-        let mut cx = VisualTestContext::from_window(window.into(), &self.main.0.cx);
+        self.pane(window.into())
+    }
+
+    pub fn state(&mut self) -> Entity<State> {
+        let root = self.root.clone();
+        self.main.update(|cx| root.read(cx).shared().state.clone())
+    }
+
+    /// Глаза и клавиши другого окна той же программы.
+    pub fn pane(&mut self, window: AnyWindowHandle) -> Result<Pane> {
+        let mut cx = VisualTestContext::from_window(window, &self.main.0.cx);
         cx.simulate_accessibility_activation();
         // Уход из поля окно замечает, только пока оно впереди.
         cx.update(|window, _| window.activate_window());

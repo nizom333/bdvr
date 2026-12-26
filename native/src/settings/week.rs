@@ -79,7 +79,7 @@ impl Settings {
             .flex_none()
             .px(px(10.))
             .pb(px(1.))
-            .child(self.watched(row.key))
+            .map(|d| self.watched(row.key, d, cx))
             .child(head)
             .child(div().pt(px(3.)).text_color(c.dim).child(small(under)))
             .child(line)

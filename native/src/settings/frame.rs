@@ -65,6 +65,7 @@ pub struct Settings {
     pub(super) scroll: Scroll,
     pub(super) rail_scroll: Scroll,
     pub(super) drawn: Drawn,
+    pub(super) keyboard: super::nav::Keyboard,
     /// К этой строке прокрутить, как только она нарисуется.
     pub(super) wanted: Rc<Cell<Option<&'static str>>>,
     pub(super) selects: RefCell<HashMap<&'static str, Rc<Cell<Bounds<Pixels>>>>>,
@@ -150,6 +151,7 @@ impl Settings {
             scroll: Scroll::default(),
             rail_scroll: Scroll::default(),
             drawn: Rc::default(),
+            keyboard: Default::default(),
             wanted: Rc::default(),
             selects: RefCell::default(),
         }

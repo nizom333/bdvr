@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{Bounds, Context, Div, FontWeight, Pixels, Role, ScrollHandle, Window, canvas, div, px};
+use gpui::{Bounds, Context, Div, FontWeight, Pixels, Role, Window, div, px};
 
 use super::edit::{Said, entry};
 use super::find::matching;
 use super::{Control, Row, Settings, View, words};
-use crate::parts::{Button, Icon, icon, named, reach, scroll, tip};
+use crate::parts::{Button, Icon, icon, named, reach, tip};
 use crate::theme::{Theme, radius, size};
 
 /// Где строки нарисованы: по этому к выбранной прокручивают.
@@ -135,7 +135,14 @@ impl Settings {
             // Нажатое на самой настройке — не щелчок по строке: в найденном он увёл бы в раздел.
             // Без `flex_1` у названия управление к правому краю ничто не прижимает.
             .children(metered.then(|| div().flex_1()))
-            .child(div().flex_none().on_any_mouse_down(|_, _, cx| cx.stop_propagation()).children(control));
+            .child(
+                div()
+                    .flex_none()
+                    // С него Enter в поиске начинает: «Вернуть» перед ним не первое, что нажмут.
+                    .when(picked, |d| d.track_focus(&self.anchor("", cx)))
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .children(control),
+            );
         named(div().id(row.key), Role::ListItem, format!("{}, {value}", row.title))
             .aria_selected(picked)
             .relative()
@@ -144,7 +151,7 @@ impl Settings {
             .flex_none()
             .rounded(px(radius::GROUP))
             .when(picked, |d| d.bg(c.wash))
-            .child(self.watched(row.key))
+            .map(|d| self.watched(row.key, d, cx))
             .when(cards.is_some(), |d| d.pt(px(6.)))
             .when(lined && cards.is_none(), |d| {
                 d.child(div().absolute().top_0().left(px(10.)).right(px(10.)).h(px(1.)).bg(c.line))
@@ -156,26 +163,6 @@ impl Settings {
                 true => this.go(at, Some(row.key), cx),
                 false => this.pick(row.key, cx),
             }))
-    }
-
-    /// Запоминает, где настройка нарисована, и прокручивает к ней, когда просили.
-    pub(super) fn watched(&self, key: &'static str) -> impl IntoElement + use<> {
-        let (drawn, wanted, handle) = (Rc::clone(&self.drawn), Rc::clone(&self.wanted), self.scroll.handle.clone());
-        canvas(
-            move |bounds, window, cx| {
-                drawn.borrow_mut().insert(key, bounds);
-                if wanted.get() == Some(key) {
-                    wanted.set(None);
-                    scroll::reveal(&handle, &ScrollHandle::new(), bounds);
-                    window.defer(cx, |window, _| window.refresh());
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
     }
 
     /// Пометка, чьё это значение, и «вернуть».

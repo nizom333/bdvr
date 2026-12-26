@@ -47,7 +47,7 @@ impl Settings {
                     .border_t_1()
                     .border_color(c.line)
                     .when(picked, |d| d.bg(c.wash))
-                    .child(self.watched(row.key))
+                    .map(|d| self.watched(row.key, d, cx))
                     .child(top)
                     .children(under)
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(row.key, cx)));

@@ -55,7 +55,7 @@ impl Settings {
                     .children(control)
                     .children(mark)
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(row.key, cx)));
-                cells = cells.child(cell().child(self.watched(row.key)).child(inner));
+                cells = cells.child(self.watched(row.key, cell().child(inner), cx));
             }
             table = table.child(cells).children(rows.iter().filter_map(|row| self.under(row, c, cx)));
         }

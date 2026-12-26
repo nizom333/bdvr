@@ -17,6 +17,8 @@ const PAY4: f32 = 296.;
 const SIDE: (f32, f32) = (120., 168.);
 const WRITE: (f32, f32) = (500., 105.);
 const FIND: (f32, f32) = (820., 29.);
+/// «+ Задача» внизу колонки досок.
+const BOARD_ADD: (f32, f32) = (785., 665.);
 
 fn open() -> Result<Desk> {
     let mut desk = Desk::open(Screen::read("Tasks")?, false, (1440, 900))?;
@@ -279,5 +281,22 @@ fn a_right_click_opens_the_menu_of_that_task() -> Result<()> {
     desk.key("enter")?;
     let status: Vec<_> = real.door.list()?.into_iter().map(|t| format!("{:?}", t.status)).collect();
     assert_eq!(status, ["Open", "Deferred"]);
+    Ok(())
+}
+
+/// Доску перечитывают: поле набора доски на это время пропадает, и курсор обязан в него вернуться.
+#[test]
+fn the_field_of_the_boards_keeps_the_cursor_while_they_are_read() -> Result<()> {
+    let mut desk = open()?;
+    desk.boards()?;
+    desk.click(BOARD_ADD.0, BOARD_ADD.1)?;
+    desk.type_text("Чек")?;
+    let mut view = Screen::read("Tasks")?.view;
+    view.reading = true;
+    desk.show(view.clone())?;
+    view.reading = false;
+    desk.show(view)?;
+    desk.type_text(" 2")?;
+    assert_eq!(written(&mut desk)?.0, "Чек 2");
     Ok(())
 }

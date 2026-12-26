@@ -25,6 +25,36 @@ impl Root {
         self.shared.flow.turn(state.pane(), state.shot(), cards, still, cx.background_executor().now());
     }
 
+    /// Курсор в поле доски или «Задач», пропавшем, пока их читают: его оставляют там, поле вернётся.
+    fn waits(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let state = self.shared.state.read(cx);
+        let Some(focused) = window.focused(cx) else { return false };
+        if state.view().is_some_and(|v| !v.reading) {
+            return false;
+        }
+        match state.room() {
+            Room::Queue => state.pane() == Pane::Kanban && self.kanban.read(cx).waits(&focused, cx),
+            Room::Tasks => self.rooms.tasks.read(cx).waits(&focused, cx),
+            _ => false,
+        }
+    }
+
+    /// Ждать больше нечего: если поле так и не нарисовано, клавиши — окну. Потерю фокуса GPUI
+    /// называет один раз, поэтому это проверяется здесь.
+    fn end_wait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.waiting || self.waits(window, cx) {
+            return;
+        }
+        self.waiting = false;
+        let focus = self.focus.clone();
+        // После кадра: в нём поле могло вернуться.
+        window.defer(cx, move |window, cx| {
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        });
+    }
+
     /// Середина, чьё место запоминается.
     fn framed(&self, middle: AnyView) -> Div {
         let at = Rc::clone(&self.middle);
@@ -48,10 +78,11 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.watch.is_none() {
-            // Курсор остался в ненарисованном (поле формы, закрытый терминал): клавиши — снова окну, иначе
-            // не работает ни одна. Не везде: в поле доски курсор ждёт, пока её читают.
+            // Курсор остался в ненарисованном (поле, кнопка, закрытый терминал): клавиши — снова окну,
+            // иначе не работает ни одна.
             cx.on_focus_lost(window, |root, window, cx| {
-                if matches!(root.shared.state.read(cx).room(), Room::Create | Room::Session) {
+                root.waiting = root.waits(window, cx);
+                if !root.waiting {
                     window.focus(&root.focus, cx);
                 }
             })
@@ -79,6 +110,7 @@ impl Render for Root {
             cx.notify();
         }
         self.turn(window, cx);
+        self.end_wait(window, cx);
         let still = self.shared.motion.still(window, cx);
         let at = self.shared.state.read(cx).room();
         let veil = self.entry.cover(at, still, &c, window, cx);
@@ -94,10 +126,6 @@ impl Render for Root {
             Pane::Kanban => AnyView::from(self.kanban.clone()),
             Pane::List => AnyView::from(self.list.clone()),
         });
-        // Уходят с формы вместе с полем, где стоял курсор: клавиши снова у окна.
-        if at != Room::Create && self.rooms.create.read(cx).focused(window, cx) {
-            window.focus(&self.focus, cx);
-        }
         // «Задачи» сами рисуют и правую колонку, и свои поля: инспектор очереди здесь не о том.
         let tasks = at == Room::Tasks;
         let session = at == Room::Session;

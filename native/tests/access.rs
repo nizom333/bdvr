@@ -94,3 +94,24 @@ fn tab_reaches_the_rows_and_links_that_are_clicked() -> Result<()> {
     }
     Ok(())
 }
+
+/// Кнопка сама уводит с экрана: курсор был на ней, клавиши не должны уйти вместе с ней.
+#[test]
+fn keys_stay_with_the_window_after_a_pressed_control_has_left_with_its_screen() -> Result<()> {
+    let cases = [
+        ("Start", "tab", "Назад", "Начать в своё время"),
+        ("SessionAsk", "ctrl-tab", "Закрыть терминал", "Закрыть терминал"),
+    ];
+    for (screen, stroke, button, gone) in cases {
+        let mut reader = Reader::open(screen, (1000, 700))?;
+        let mut tried = 0;
+        while reader.keys(stroke)?.as_deref() != Some(button) {
+            tried += 1;
+            ensure!(tried < 80, "{screen}: не дойти до «{button}»");
+        }
+        reader.press("enter")?;
+        ensure!(!reader.nodes()?.iter().any(|n| n.name == gone), "{screen}: не ушли");
+        ensure!(reader.tab()?.is_some(), "{screen}: после «{button}» Tab молчит");
+    }
+    Ok(())
+}

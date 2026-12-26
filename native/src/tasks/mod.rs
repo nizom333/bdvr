@@ -147,6 +147,11 @@ impl Tasks {
         }
     }
 
+    /// Курсор в строке набора досок: она пропадает вместе с колонками, пока их читают.
+    pub(crate) fn waits(&self, focused: &FocusHandle, cx: &gpui::App) -> bool {
+        self.boards && *focused == self.write.focus_handle(cx)
+    }
+
     pub fn fit(&mut self, column: f32) {
         self.column = column;
     }

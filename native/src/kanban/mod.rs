@@ -175,6 +175,13 @@ impl Part for Kanban {
     }
 }
 
+impl Kanban {
+    /// Курсор в строке названия новой задачи.
+    pub(crate) fn waits(&self, focused: &FocusHandle, cx: &App) -> bool {
+        *focused == gpui::Focusable::focus_handle(self.title.read(cx), cx)
+    }
+}
+
 impl Render for Kanban {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);

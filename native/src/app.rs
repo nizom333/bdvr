@@ -38,6 +38,8 @@ pub struct Root {
     timeline: Entity<Timeline>,
     inspector: Entity<Inspector>,
     focus: FocusHandle,
+    /// Курсор оставлен в поле, что пропало на время чтения.
+    waiting: bool,
     copies: usize,
     layout: Layout,
     /// Где середина нарисована на деле.
@@ -102,6 +104,7 @@ impl Root {
             inspector,
             shared,
             focus: cx.focus_handle(),
+            waiting: false,
             copies: options.copies,
             layout: Layout::default(),
             middle: Rc::default(),

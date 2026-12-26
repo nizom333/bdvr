@@ -95,11 +95,6 @@ impl Create {
         &self.draft
     }
 
-    /// Стоит ли курсор где-то в форме.
-    pub(crate) fn focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.focus.contains_focused(window, cx)
-    }
-
     /// Название задачи этого проекта, пока она пишется: форма на это время закрыта.
     pub fn writing(&self, cx: &gpui::App) -> Option<String> {
         self.sent().map(|sent| sent.named(cx))

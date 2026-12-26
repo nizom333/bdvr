@@ -283,3 +283,42 @@ fn a_double_click_on_a_task_opens_its_window() -> Result<()> {
     }
     Ok(())
 }
+
+/// Терминал окна закрылся вместе с курсором: цифра по-прежнему отвечает на вопрос.
+#[test]
+fn keys_of_the_session_window_work_after_its_terminal_is_gone() -> Result<()> {
+    let screen = Screen::read("SessionAsk")?;
+    let id = screen.first.clone().context("выбранная задача")?;
+    let mut card = screen.cards.get(&id).context("карточка")?.clone();
+    let view = screen.view.clone();
+    let mut desk = Desk::open(screen, false, SIZE)?;
+    desk.serve(Script::new("printf 'готов\\n'; exec sleep 600"))?;
+    pop(&mut desk, &id, Kind::Session)?;
+    let window = only(&mut desk)?;
+    desk.until("терминал окна", |d| Ok(shown(d, window)?.contains("готов")))?;
+    card.session = None;
+    desk.update(|cx| {
+        window.update(cx, |popped, _, cx| {
+            popped.shared().state.update(cx, |state, cx| {
+                // Папки проекта нет: ответ кончится отказом, а не тишиной.
+                let home = std::env::temp_dir().join("bdvr-popped-nowhere");
+                state.moved(std::sync::mpsc::channel().0, Place { project: home.join("shop"), home });
+                state.show(view);
+                state.pick(id.clone());
+                state.know(card);
+                cx.notify();
+            })
+        })
+    })?;
+    desk.settle()?;
+    assert_eq!(shown(&mut desk, window)?, "", "терминал остался");
+    let one = gpui::Keystroke::parse("1")?;
+    desk.update(|cx| cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(one, cx)))?;
+    desk.settle()?;
+    let said = desk.update(|cx| {
+        let session = window.read(cx)?.session().context("в окне нет сессии")?.clone();
+        anyhow::Ok(session.read(cx).said(cx).map(str::to_owned))
+    })?;
+    assert!(said.is_some(), "цифра не дошла: ответ без проекта кончается отказом");
+    Ok(())
+}

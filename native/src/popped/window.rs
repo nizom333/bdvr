@@ -121,6 +121,8 @@ impl Popped {
 impl Render for Popped {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.watch.is_none() {
+            // Как в главном окне: курсор из закрытого терминала — снова окну, иначе цифры не отвечают.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)).detach();
             self.watch = Some(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
         }
         let c = self.shared.theme(window);

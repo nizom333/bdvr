@@ -9,7 +9,7 @@ use bdvr::forest::Target;
 use bdvr::how::{self, How};
 use bdvr::view::View;
 use bdvr::{config, settings};
-use bdvr_native::state::{Foresee, Place};
+use bdvr_native::state::{Foresee, Pane, Place};
 use common::{Desk, Screen};
 use gpui::{AppContext as _, Keystroke};
 use gpui::{ClipboardItem, MouseButton};
@@ -372,5 +372,24 @@ fn an_accepted_title_of_the_board_leaves_the_field_and_a_newer_text_stays() -> R
         let written = if more.is_empty() { vec!["Чек"] } else { vec!["Чек", newer.as_str()] };
         assert_eq!(titles(&stand)?, written, "{name}");
     }
+    Ok(())
+}
+
+/// Дочитали, а поля, что ждало курсор, на экране нет: клавиши — снова окну.
+#[test]
+fn keys_work_after_the_board_is_read_and_the_field_has_not_returned() -> Result<()> {
+    let mut stand = Stand::open("gone", (1428, 866), |_| {})?;
+    stand.desk.click(314., 389.)?;
+    stand.desk.type_text("Чек")?;
+    let state = stand.desk.shared()?.state;
+    let place = Place { home: stand.home.clone(), project: stand.home.join("blog") };
+    stand.desk.update(|cx| state.update(cx, |state, _| state.moved(std::sync::mpsc::channel().0, place)));
+    stand.desk.settle()?;
+    let mut view = stand.view.clone();
+    view.queue.clear();
+    view.reading = false;
+    stand.desk.show(view)?;
+    stand.desk.key("cmd-3")?;
+    assert_eq!(stand.desk.update(|cx| state.read(cx).pane()), Pane::List);
     Ok(())
 }

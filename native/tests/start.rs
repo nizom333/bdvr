@@ -25,6 +25,8 @@ const MAIN: (f32, f32) = (985., 69.);
 const TROUBLE: (f32, f32) = (418., 127.);
 const SHOW: (f32, f32) = (872., 204.);
 const TAKE: (f32, f32) = (993., 204.);
+/// Поле своего времени под выбором срока.
+const OWN_FIELD: (f32, f32) = (500., 105.);
 /// Та же кнопка, когда под словами уже встал список.
 const TAKE_SHOWN: (f32, f32) = (993., 213.);
 const FIRST_ROW: (f32, f32) = (341., 296.);
@@ -149,6 +151,24 @@ fn own_time_is_typed_and_nonsense_is_not_taken() -> Result<()> {
     desk.type_text("22:15")?;
     desk.key("enter")?;
     assert_eq!(button(&mut desk)?, "Начать в 22:15");
+    Ok(())
+}
+
+/// Набранный срок совпал с готовым: поле своего времени прячется вместе с курсором.
+#[test]
+fn keys_work_after_the_field_of_own_time_is_gone_with_the_cursor() -> Result<()> {
+    let mut desk = started()?;
+    click(&mut desk, CLOCK)?;
+    desk.type_text("21:30")?;
+    desk.key("enter")?;
+    click(&mut desk, CLOCK)?;
+    click(&mut desk, OWN_FIELD)?;
+    desk.key("cmd-a")?;
+    desk.type_text("23:00")?;
+    desk.key("enter")?;
+    assert_eq!(button(&mut desk)?, "Начать в 23:00");
+    desk.key("cmd-[")?;
+    assert_eq!(where_now(&mut desk)?.0, Room::Queue);
     Ok(())
 }
 

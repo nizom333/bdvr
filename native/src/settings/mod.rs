@@ -17,6 +17,7 @@ mod money;
 mod nav;
 mod notify;
 mod order;
+mod project;
 mod rail;
 mod review;
 mod rows;
@@ -96,6 +97,7 @@ pub enum View {
     Keys,
     /// Расписания проекта из его доски, под ними строки.
     Schedule,
+    Project,
 }
 
 /// Название строки таблицы.
@@ -174,6 +176,7 @@ pub static SECTIONS: &[Section] = &[
     term::SECTION,
     window::SECTION,
     clean::SECTION,
+    project::SECTION,
 ];
 
 #[derive(Default)]

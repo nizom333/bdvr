@@ -678,10 +678,10 @@ enum Command {
         #[arg(long)]
         apply: bool,
         /// Модель сессии для --apply
-        #[arg(long, default_value = "sonnet", requires = "apply")]
+        #[arg(long, default_value = bdvr::setup::MODEL, requires = "apply")]
         model: String,
         /// Потолок цены сессии для --apply, в долларах
-        #[arg(long, default_value_t = 3.0, requires = "apply")]
+        #[arg(long, default_value_t = bdvr::setup::BUDGET, requires = "apply")]
         budget: f64,
     },
 }

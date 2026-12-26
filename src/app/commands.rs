@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{self, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
 use std::sync::Arc;
@@ -1042,47 +1042,17 @@ pub(crate) fn apply_setup(
     model: &str,
     budget: f64,
 ) -> Result<ExitCode> {
-    let mut claude = process::Command::new("claude");
-    environ::limit(&mut claude, &environ::added(project));
-    if main_account {
-        // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
-        claude.env_remove("CLAUDE_CONFIG_DIR");
-    }
-    for var in bdvr::claude::SWAPS {
-        claude.env_remove(var);
-    }
-    claude.env(bdvr::claude::NO_MEMORY.0, bdvr::claude::NO_MEMORY.1);
-    let status = claude
-        .current_dir(project)
-        .args(["-p", &setup::prompt(report, budget), "--model", model])
-        .args(["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"])
-        .args(["--strict-mcp-config", "--no-session-persistence", "--max-budget-usd", &budget.to_string()])
-        // Настройки проекта могут запускать команды (хуки, apiKeyHelper): сессия настройки берёт
-        // только настройки человека и идёт без хуков.
-        .args(["--setting-sources", "user", "--settings", r#"{"disableAllHooks":true}"#])
-        .stdin(Stdio::null())
-        .status()
-        .context("не запустился claude")?;
+    let status =
+        setup::session(project, report, model, budget, main_account).status().context("не запустился claude")?;
     ensure!(status.success(), "сессия настройки закончилась ошибкой");
-    setup::runnable(project);
-    setup::prime(project).context("короткая справка не записана")?;
+    setup::tidy_after(project).context("короткая справка не записана")?;
     println!();
-    let after = setup_report(home, project, account);
+    let after = setup::report(home, project, account);
     show_setup(&after);
     println!(
         "\nправки не закоммичены: посмотрите git status и git diff и закоммитьте: сессии задач видят только коммит"
     );
     Ok(if after.ready() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
-}
-
-/// Проверка проекта и компьютера одним отчётом.
-pub(crate) fn setup_report(home: &Path, project: &Path, account: &Path) -> setup::Report {
-    let mut report = setup::check(project);
-    report.findings.extend(setup::main_branch(project, Flow::of(&config::layers(home, project).0).main()));
-    report.findings.extend(setup::environment());
-    report.findings.extend(setup::flow_skills(project, account));
-    report.findings.sort_by_key(|f| f.level);
-    report
 }
 
 pub(crate) fn spec(tasks: &Door, title: &str, name: Option<&str>, flags: &[String]) -> Result<()> {
@@ -2063,7 +2033,7 @@ pub(crate) fn setup(
         return Ok(ExitCode::SUCCESS);
     }
     adopt(home, &project, !json && !prompt)?;
-    let report = setup_report(home, &project, &account);
+    let report = setup::report(home, &project, &account);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else if prompt {

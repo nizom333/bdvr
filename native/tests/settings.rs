@@ -394,3 +394,23 @@ fn the_window_section_changes_the_theme_and_the_place_of_the_session_at_once() -
     assert_eq!(own().dark, None);
     Ok(())
 }
+
+#[test]
+fn the_project_section_lists_findings_places_skills_and_asks_before_a_paid_session() -> Result<()> {
+    let (app, mut pane) = opened("ready")?;
+    pane.click("Проект")?;
+    pane.wait(1000)?;
+    let skill = app.home.0.join("shop/.claude/skills/bdvr-spec/SKILL.md");
+    ensure!(says(&mut pane, "Начинать рано")? && pane.has("bdvr-spec, нет")?, "{:?}", pane.names()?);
+
+    let all = "Исправить всё одной сессией, до $3";
+    pane.click(all)?;
+    ensure!(says(&mut pane, "Цена — до $3")? && !says(&mut pane, "Сессия работает")?, "сперва спрашивает");
+    pane.click("Не надо")?;
+    ensure!(!says(&mut pane, "Цена — до $3")?, "{:?}", pane.names()?);
+    ensure!(!skill.exists(), "пока не нажали, в проекте ничего не меняется");
+
+    pane.click("Поставить: в проекте нет скиллов потока: bdvr, bdvr-spec, bdvr-tickets, bdvr-checks, bdvr-implement")?;
+    ensure!(skill.is_file() && pane.has("bdvr-spec, стоит")?, "{:?}", pane.names()?);
+    Ok(())
+}

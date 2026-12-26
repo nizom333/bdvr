@@ -123,10 +123,11 @@ impl Settings {
         self.fields.clear();
         (self.facts, self.measure_said, self.adding, self.list_said) = Default::default();
         (self.call, self.schedule_said, self.catching) = (self.call.fresh(), None, None);
-        (self.checking, self.money) = Default::default();
+        (self.checking, self.money, self.ready) = Default::default();
         self.recheck(cx);
         self.reread(cx);
         self.reread_facts(cx);
+        self.reread_project(cx);
         cx.notify();
     }
 

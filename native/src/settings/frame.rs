@@ -34,6 +34,7 @@ pub struct Settings {
     pub(super) files: Option<Files>,
     /// Что знает доска проекта: замер и обычная цена задач.
     pub(super) facts: Facts,
+    pub(super) ready: super::project::Ready,
     /// Почему замер не вышел.
     pub(super) measure_said: Option<String>,
     /// Поля «дописать» у списков проекта.
@@ -95,6 +96,7 @@ impl Settings {
             if window.is_window_active() {
                 this.reread(cx);
                 this.reread_facts(cx);
+                this.reread_project(cx);
             }
             cx.notify();
         })
@@ -125,6 +127,7 @@ impl Settings {
             place,
             files: None,
             facts: Facts::default(),
+            ready: Default::default(),
             measure_said: None,
             adding: [None, None, None],
             checking: None,

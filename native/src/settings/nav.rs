@@ -22,6 +22,8 @@ impl Settings {
         self.catching = None;
         self.wanted.set(row);
         self.reread_usage(cx);
+        self.ready = Default::default();
+        self.reread_project(cx);
         cx.notify();
     }
 

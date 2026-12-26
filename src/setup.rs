@@ -13,9 +13,10 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
+use crate::flow::Flow;
 use crate::light::has_command;
 use crate::work::{INERT, Work};
-use crate::{dotdir, remote, settings, tasks, words};
+use crate::{claude, config, dotdir, environ, remote, settings, tasks, words};
 
 /// Больше строк в начале контекста — инструкции выполняются хуже и стоят дороже: так в
 /// документации Claude Code.
@@ -148,7 +149,7 @@ pub enum Kind {
     Drafts,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Finding {
     pub kind: Kind,
     pub level: Level,
@@ -158,14 +159,14 @@ pub struct Finding {
 }
 
 /// Файл, который попадает в начало контекста каждой сессии.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Loaded {
     pub path: String,
     pub lines: usize,
     pub chars: usize,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Report {
     pub loaded: Vec<Loaded>,
     pub lines: usize,
@@ -519,6 +520,51 @@ pub fn flow_skills(project: &Path, account: &Path) -> Vec<Finding> {
     );
     say(Kind::SharedSkills, "скиллы потока лежат и в общей папке", shared, &how);
     out
+}
+
+/// Модель и потолок цены сессии, что исправляет находки, пока не названы другие.
+pub const MODEL: &str = "sonnet";
+pub const BUDGET: f64 = 3.0;
+
+/// Проверка проекта и компьютера одним отчётом.
+pub fn report(home: &Path, project: &Path, account: &Path) -> Report {
+    let mut report = check(project);
+    report.findings.extend(main_branch(project, Flow::of(&config::layers(home, project).0).main()));
+    report.findings.extend(environment());
+    report.findings.extend(flow_skills(project, account));
+    report.findings.sort_by_key(|f| f.level);
+    report
+}
+
+/// Одна сессия Claude Code по находкам `report`; куда идёт её ответ, решает зовущий.
+/// После неё нужен [`tidy_after`].
+pub fn session(project: &Path, report: &Report, model: &str, budget: f64, main_account: bool) -> Command {
+    let mut claude = Command::new("claude");
+    environ::limit(&mut claude, &environ::added(project));
+    if main_account {
+        // Основному аккаунту переменная мешает: с ней Claude Code ищет настройки не там.
+        claude.env_remove("CLAUDE_CONFIG_DIR");
+    }
+    for var in claude::SWAPS {
+        claude.env_remove(var);
+    }
+    claude.env(claude::NO_MEMORY.0, claude::NO_MEMORY.1);
+    claude
+        .current_dir(project)
+        .args(["-p", &prompt(report, budget), "--model", model])
+        .args(["--tools", "Read,Grep,Glob,Edit,Write", "--permission-mode", "acceptEdits"])
+        .args(["--strict-mcp-config", "--no-session-persistence", "--max-budget-usd", &budget.to_string()])
+        // Настройки проекта могут запускать команды (хуки, apiKeyHelper): сессия настройки берёт
+        // только настройки человека и идёт без хуков.
+        .args(["--setting-sources", "user", "--settings", r#"{"disableAllHooks":true}"#])
+        .stdin(Stdio::null());
+    claude
+}
+
+/// Что сессия сделать не может: права на запуск проверок и короткая справка задач.
+pub fn tidy_after(project: &Path) -> io::Result<()> {
+    runnable(project);
+    prime(project)
 }
 
 /// Другой ли это текст, чем у вшитого скилла `name`. Чужой скилл сверять не с чем.

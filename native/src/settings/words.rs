@@ -104,3 +104,97 @@ pub fn when(when: When) -> &'static str {
         When::Clean => "При следующей уборке.",
     }
 }
+
+// «Проект».
+pub const CHECKING: &str = "Проверяю проект…";
+pub const FIXING: &str = "Сессия работает: это несколько минут. Окно можно закрыть, она не остановится.";
+pub const RUN: &str = "Запустить";
+pub const REPLACE: &str = "Заменить";
+pub const DONT: &str = "Не надо";
+pub const ASK_REPLACE: &str =
+    "Скиллы, отличающиеся от вшитых в программу, будут заменены. Ваши правки в них пропадут; закоммиченное остаётся в git.";
+pub const SKILLS: &str = "Скиллы очереди";
+pub const LOADED: &str = "Попадает в каждую сессию";
+
+pub fn readiness(ready: bool, bad: usize) -> String {
+    match (ready, bad) {
+        (_, 0) => "Всё готово, можно начинать".into(),
+        (true, n) => format!("Можно начинать, но лучше исправить: {n}"),
+        (false, n) => format!("Начинать рано. Исправить: {n}"),
+    }
+}
+
+pub fn fix_all(budget: f64) -> String {
+    format!("Исправить всё одной сессией, до ${budget}")
+}
+
+pub fn ask_session(only: Option<&str>, budget: f64) -> String {
+    let what = only.map_or_else(|| "все находки, что ей по силам".to_owned(), |what| format!("«{what}»"));
+    format!("Запустить одну сессию Claude Code, она исправит {what}. Цена — до ${budget}. Правки она не коммитит.")
+}
+
+pub fn fixed(said: &str) -> String {
+    let said: String = said.chars().take(600).collect();
+    format!("Сессия закончила. Правки не закоммичены, посмотрите их. {said}")
+}
+
+pub fn cure(cure: bdvr_desk::project::Cure) -> &'static str {
+    use bdvr_desk::project::Cure;
+    match cure {
+        Cure::Place => "Поставить",
+        Cure::Replace => REPLACE,
+        Cure::Drafts => "Перенести",
+        Cure::Prime => "Положить справку",
+        Cure::Session => "Поручить сессии",
+        Cure::Copy => "Скопировать",
+    }
+}
+
+pub fn stands(stands: bdvr_desk::project::Stands) -> &'static str {
+    use bdvr_desk::project::Stands;
+    match stands {
+        Stands::Yes => "стоит",
+        Stands::Differs => "отличается",
+        Stands::No => "нет",
+    }
+}
+
+pub fn purpose(skill: &str) -> &'static str {
+    match skill {
+        "bdvr" => "вопросы об очереди",
+        "bdvr-spec" => "обсудить спеку",
+        "bdvr-tickets" => "поделить на задачи",
+        "bdvr-checks" => "проверки до кода",
+        "bdvr-implement" => "сделать задачу",
+        _ => "",
+    }
+}
+
+pub fn tasks_there(own: bool) -> String {
+    if own { "Задачи в bdvr" } else { "Задачи в .beads" }.into()
+}
+
+pub fn committed(file: &str) -> String {
+    format!("{file} в общей ветке")
+}
+
+pub fn branch_there(base: &str) -> String {
+    format!("Ветка {base}")
+}
+
+pub fn programs_there(own: bool) -> String {
+    if own { "claude найден" } else { "bd и claude найдены" }.into()
+}
+
+pub fn lines(n: usize) -> String {
+    let word = match (n % 10, n % 100) {
+        (1, t) if t != 11 => "строка",
+        (2..=4, t) if !(12..=14).contains(&t) => "строки",
+        _ => "строк",
+    };
+    format!("{n} {word}")
+}
+
+pub fn total(n: usize, limit: usize) -> String {
+    format!("Вместе {}. После {limit} инструкции выполняются хуже и стоят дороже.", lines(n))
+}

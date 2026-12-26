@@ -5,6 +5,7 @@ pub mod create;
 pub mod diff;
 pub mod feed;
 pub mod fixes;
+pub mod project;
 pub mod projects;
 pub mod session;
 pub mod settings;

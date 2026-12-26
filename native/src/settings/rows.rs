@@ -34,6 +34,7 @@ impl Settings {
             list = list.children(title.map(|t| t.child(group.title)));
             list = match group.view {
                 View::Start => list.child(self.start(c, cx)),
+                View::Project => list.child(self.readiness(c, cx)),
                 View::Lists(shown) => list.child(self.lists(shown, c, cx)),
                 View::Check => list.child(self.script(c, cx)),
                 View::Week => list.child(self.week(&group.rows[0], c, window, cx)),

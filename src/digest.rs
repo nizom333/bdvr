@@ -118,7 +118,7 @@ pub fn advised(board: &Board, name: &str) -> Result<Vec<Place>> {
     Ok(all.into_iter().filter(|one| one.name == name).flat_map(|one| one.places).collect())
 }
 
-/// Задаче от самой очереди или окна критерии не нужны: что в ней делать, сказано текстом.
+/// Задача от самой очереди или окна чинит готовое: её сессия запускает тесты и при отложенном прогоне.
 pub fn repair_note(issue: &str) -> String {
     format!("repair {issue}")
 }

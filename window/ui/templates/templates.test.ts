@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { expect, test, vi } from 'vitest'
 import type { Card, Core, View } from '../core'
 import { ru } from '../words'
+import { screens } from '../demo/shop'
 import { templates } from '.'
 
 const evil = '<img src=x onerror=alert(1)>'
@@ -314,6 +315,18 @@ test.each(Object.entries(templates))('шаблон %s ставит очеред�
   await send({ ...view, paused: true, card })
   await press(ru.resume)
   expect(told.slice(1)).toEqual([{ do: 'pause' }, { do: 'resume' }])
+  page.unmount()
+})
+
+test.each(Object.entries(templates))('шаблон %s не предлагает «Продолжить», пока готовое ждёт «Влить»', async (_, template) => {
+  const { page, send } = await asked(template)
+  const land = screens.Land!.view.land
+  const resume = () => page.find(`button[aria-label="${ru.resume}"]`).exists()
+  await send({ ...view, running: true, paused: true, land })
+  expect(resume()).toBe(false)
+  await page.get('aside.side .new button').trigger('click')
+  await flushPromises()
+  expect([page.find('.create').exists(), resume()]).toEqual([true, false])
   page.unmount()
 })
 

@@ -7,7 +7,7 @@ use bdvr::claude::Reply;
 use bdvr::compose::{self, Draft};
 use bdvr::journal::Spend;
 use bdvr::model::{Issue, Status};
-use bdvr::rate::Level;
+use bdvr::rate::{self, Level};
 use bdvr::tasks::{Door, Kind};
 use serde_json::json;
 
@@ -62,6 +62,20 @@ fn a_task_keeps_criteria_complexity_stop_and_place() {
     assert_eq!(is.labels, ["complexity:hard", "stop:merge"]);
 }
 
+/// Без метки режима «Звать меня: всегда» повело бы такую задачу по шагам.
+#[test]
+fn the_mode_chosen_in_the_form_holds_when_the_person_is_always_called() {
+    let (project, door) = stand("mode");
+    for (stop, label, merge_stops) in [(false, "mode:auto", false), (true, "stop:merge", true)] {
+        let draft = Draft { title: format!("Задача {stop}"), stop, ..Draft::default() };
+        let id = compose::write(&door, &project, &draft, false).expect("записана");
+
+        let is = only(&door, &id);
+        assert_eq!(is.labels, [label]);
+        assert_eq!((rate::steps(&is, true), rate::stops(&is, true)), (false, merge_stops), "{label}");
+    }
+}
+
 #[test]
 fn an_empty_title_writes_nothing() {
     let (project, door) = stand("empty");
@@ -96,7 +110,7 @@ fn a_bug_is_written_as_bdvr_bug_writes_it() {
 
     let is = only(&door, &id);
     assert_eq!((is.issue_type.as_str(), is.priority), ("bug", 0));
-    assert_eq!(is.labels, ["urgent"]);
+    assert_eq!(is.labels, ["mode:auto", "urgent"]);
     for part in ["## Что случилось", "Корзина падает", "DivisionByZeroError", "shot.png", "## Acceptance criteria"]
     {
         assert!(is.description.contains(part), "{part}: {}", is.description);

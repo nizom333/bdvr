@@ -69,8 +69,8 @@ const tools = computed(() => {
     // Пока открыта сессия, инспектора нет и кнопки к нему тоже.
     ...(inspector === null ? [] : [{ label: words.inspector, icon: 'panel' as const, pressed: inspector, run: () => emit('inspect') }]),
   ]
-  // Паузу ставят только идущей очереди.
-  return view.running ? [pause, ...rest] : rest
+  // Паузу ставят только идущей очереди. Готовое, что ждёт «Влить», продолжают только этой кнопкой.
+  return view.running && !view.land ? [pause, ...rest] : rest
 })
 </script>
 

@@ -183,6 +183,10 @@ pub enum Refusal {
     NotAsked {
         issue: String,
     },
+    /// Готовое ждёт «Влить»: продолжение очереди и есть согласие на слияние.
+    AwaitsLand {
+        issue: String,
+    },
     AlreadyTold {
         issue: String,
     },
@@ -384,14 +388,12 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         }
         Act::Resume => {
             ensure(board.running(), || Refusal::NotLed { command: resume() })?;
-            // Как клавиша экрана: новые настройки доходят до идущей очереди.
-            let (revised, _) = how::reload(&board, home, project, None)?;
-            let how = revised.map(|(how, _)| how);
-            let week_limit = how.as_ref().map(|h| h.week_limit);
-            let patience = how.as_ref().map(|h| h.patience);
-            let accept = how.as_ref().is_some_and(|h| h.accepts());
-            let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
-            Demand::Resume { parallel, ask, week_limit, patience, budget: None, day_budget: None, accept }
+            // Согласие на слияние даёт только «Влить»: там сверяют прочитанное и показанный коммит.
+            let landing = digest::landing(&board)?;
+            let waits = matches!(queue.pause, Some(Pause::Whole { .. }))
+                && landing.is_some_and(|l| l.name == queue.target.name());
+            ensure(!waits, || Refusal::AwaitsLand { issue: queue.target.name().to_owned() })?;
+            resume_demand(home, project, &board)?
         }
         Act::Call { accept, always } => {
             let accept = accept && !always;
@@ -457,6 +459,17 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Start { .. } | Act::Unstart { .. } => unreachable!(),
     };
     Ok(board.demand(&demand)?)
+}
+
+fn resume_demand(home: &Path, project: &Path, board: &Board) -> Result<Demand> {
+    // Как клавиша экрана: новые настройки доходят до идущей очереди.
+    let (revised, _) = how::reload(board, home, project, None)?;
+    let how = revised.map(|(how, _)| how);
+    let week_limit = how.as_ref().map(|h| h.week_limit);
+    let patience = how.as_ref().map(|h| h.patience);
+    let accept = how.as_ref().is_some_and(|h| h.accepts());
+    let (parallel, ask) = (how.as_ref().map(|h| h.parallel), how.map(|h| h.ask));
+    Ok(Demand::Resume { parallel, ask, week_limit, patience, budget: None, day_budget: None, accept })
 }
 
 /// Ставит задачам режим. Все проверяются раньше первой правки: отказ не должен оставить половину сделанной.
@@ -587,7 +600,7 @@ fn land(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str, sinc
     }
     standing(home, project, board, issue, tip)?;
     read_all(home, project, issue)?;
-    perform(home, project, Act::Resume)
+    Ok(board.demand(&resume_demand(home, project, board)?)?)
 }
 
 fn send_back(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str, text: &str) -> Result<()> {
@@ -603,11 +616,13 @@ fn send_back(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str,
         Target::Epic(name) => Id::In(name),
         _ => Id::Any,
     };
-    let new = New { id, title: &title, description: text, labels: &labels, ..New::default() };
+    // Без критериев очередь задачу не начнёт, а спрашивать их у вернувшего замечание незачем.
+    let acceptance = words::REMARK_CRITERIA;
+    let new = New { id, title: &title, description: text, acceptance, labels: &labels, ..New::default() };
     let made = tasks(home, project, board)?.create(&new)?;
-    // Что делать, сказано замечанием: критериев у такой задачи не спрашивают.
+    // Это починка готового: тесты её сессия запускает и тогда, когда прогон отложен на конец эпика.
     board.put(&digest::repair_note(&made), &true)?;
-    perform(home, project, Act::Resume)
+    Ok(board.demand(&resume_demand(home, project, board)?)?)
 }
 
 /// Название задачи — первая строка замечания.
@@ -1211,6 +1226,10 @@ mod tests {
         assert_eq!(refusal(&home, &project, land()), Refusal::NotLed { command });
         let _led = lead(&board);
 
+        let awaits = Refusal::AwaitsLand { issue: "shop-e".into() };
+        assert_eq!(refusal(&home, &project, Act::Resume), awaits, "«Продолжить» не вливает мимо «Влить»");
+        assert_eq!(demands(&board), []);
+
         perform(&home, &project, land()).expect("влить");
         assert!(matches!(demands(&board)[..], [Demand::Resume { .. }]));
         assert_eq!(refusal(&home, &project, land()), Refusal::AlreadyTold { issue: "shop-e".into() });
@@ -1238,6 +1257,7 @@ mod tests {
         let made = all.iter().find(|is| is.id != "shop-e").expect("новая задача");
         assert_eq!((made.title.as_str(), made.id.starts_with("shop-e.")), ("Нет проверки суммы", true));
         assert_eq!(made.description, "Нет проверки суммы\nв корзине");
+        assert!(!rate::unspecified(made), "без критериев очередь задачу не начнёт");
         assert_eq!(board.note::<bool>(&digest::repair_note(&made.id)).expect("доска"), Some(true));
         assert!(matches!(demands(&board)[..], [Demand::Resume { .. }]));
     }

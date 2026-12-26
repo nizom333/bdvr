@@ -26,7 +26,7 @@ const trail = computed<Button[]>(() => [
   { label: words.forward, icon: 'chevron', disabled: true, run: () => {} },
 ])
 const tools = computed<Button[]>(() => [
-  ...(view.running ? [{ label: view.paused ? words.resume : words.pause, icon: view.paused ? 'play' : 'pause', run: () => emit('act', { do: view.paused ? 'resume' : 'pause' }) } satisfies Button] : []),
+  ...(view.running && !view.land ? [{ label: view.paused ? words.resume : words.pause, icon: view.paused ? 'play' : 'pause', run: () => emit('act', { do: view.paused ? 'resume' : 'pause' }) } satisfies Button] : []),
   { label: words.find, icon: 'search', run: () => emit('search') },
 ])
 

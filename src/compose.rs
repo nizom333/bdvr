@@ -30,7 +30,7 @@ pub struct Draft {
     /// `None` — оценит оценщик очереди.
     pub complexity: Option<Level>,
     pub risky: bool,
-    /// «С остановкой».
+    /// «С остановкой», иначе «Сама».
     pub stop: bool,
     pub urgent: bool,
     pub epic: Option<String>,
@@ -51,7 +51,9 @@ fn one_line(text: &str) -> String {
 impl Draft {
     fn labels(&self) -> Vec<String> {
         let level = self.complexity.map(Level::label);
-        let marks = [(self.risky, rate::RISK), (self.stop, rate::STOP), (self.urgent, URGENT_LABEL)];
+        // Без своей метки задачу повело бы правило: при «Звать меня: всегда» — по шагам.
+        let mode = if self.stop { rate::STOP } else { rate::AUTO };
+        let marks = [(self.risky, rate::RISK), (true, mode), (self.urgent, URGENT_LABEL)];
         level.into_iter().chain(marks.into_iter().filter(|m| m.0).map(|m| m.1.to_owned())).collect()
     }
 

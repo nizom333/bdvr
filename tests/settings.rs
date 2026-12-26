@@ -2,6 +2,7 @@
 
 use bdvr::flow::{Flow, Land};
 use bdvr::import;
+use bdvr::prefs;
 use bdvr::settings::{self, Layer, Origin, TABLE, Value};
 use bdvr::store::Keep;
 
@@ -627,4 +628,67 @@ fn the_window_keys_are_personal_and_take_only_known_words() {
     let (file, skipped) = settings::layer(Origin::Project, r#"{"window":{"theme":"dark","editor":"zed"}}"#);
     assert_eq!(value("window.theme", std::slice::from_ref(&file)).0, Value::Text("system".into()), "{skipped:?}");
     assert_eq!(value("window.editor", &[file]).0, Value::Unset);
+}
+
+/// Свой дом с проектом внутри и файлом человека.
+fn stand(name: &str, person: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let home = std::env::temp_dir().join(format!("bdvr-text-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let project = home.join("shop");
+    std::fs::create_dir_all(&project).expect("папка проекта");
+    let file = bdvr::config::person(&home);
+    std::fs::create_dir_all(file.parent().expect("папка настроек")).expect("папка настроек");
+    std::fs::write(file, person).expect("файл человека");
+    (home, project)
+}
+
+#[test]
+fn a_text_with_bad_json_or_an_unknown_key_is_not_written() {
+    let had = "{\"queue\": {\"parallel\": 2}}\n";
+    let (home, project) = stand("refused", had);
+    let file = bdvr::config::person(&home);
+    for (text, said) in [
+        ("{\"queue\": ", "JSON"),
+        ("{\"queue\": {\"paralel\": 2}}", "paralel"),
+        ("{\"queue\": {\"parallel\": 9}}", "queue.parallel"),
+        ("[1]", "раздел"),
+    ] {
+        let why = prefs::rewrite(&home, &project, false, Some(had), text, true).expect_err(text).to_string();
+        assert!(why.contains(said), "{text}: {why}");
+        assert_eq!(std::fs::read_to_string(&file).expect("файл"), had);
+    }
+    let new = "{\"queue\": {\"parallel\": 3}}\n";
+    assert_eq!(prefs::rewrite(&home, &project, false, Some(had), new, false).expect("записать"), [""; 0]);
+    assert_eq!(std::fs::read_to_string(&file).expect("файл"), new);
+    // Файл успели поменять: набранное поверх чужой правки не пишется.
+    let why = prefs::rewrite(&home, &project, false, Some(had), had, true).expect_err("поверх").to_string();
+    assert!(why.contains("изменился"), "{why}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_text_that_weakens_the_checks_waits_for_consent() {
+    let had = "{\"review\": {\"enabled\": true}}\n";
+    let (home, project) = stand("weaker", had);
+    let new = "{\"review\": {\"enabled\": false}}\n";
+    assert_eq!(prefs::rewrite(&home, &project, false, Some(had), new, false).expect("спросить"), ["review.enabled"]);
+    assert_eq!(std::fs::read_to_string(bdvr::config::person(&home)).expect("файл"), had);
+    assert_eq!(prefs::rewrite(&home, &project, false, Some(had), new, true).expect("записать"), [""; 0]);
+    assert_eq!(std::fs::read_to_string(bdvr::config::person(&home)).expect("файл"), new);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_reset_names_what_is_lost_and_keeps_accounts_and_the_task_store() {
+    let had = r#"{"accounts": [{"name": "work", "dir": "~/.claude-work"}], "queue": {"parallel": 2}, "tasks": {"store": "own"}}"#;
+    let (now, lost) = prefs::reset(had).expect("сброс");
+    let lost: Vec<&str> = lost.iter().map(|(key, _)| *key).collect();
+    assert_eq!(lost, ["queue.parallel"]);
+    let (layer, skipped) = settings::layer(Origin::Person, &now);
+    assert_eq!(skipped, [""; 0]);
+    assert!(!now.contains("parallel") && now.contains("claude-work") && now.contains("\"own\""), "{now}");
+    assert!(!settings::accounts(std::slice::from_ref(&layer), std::path::Path::new("/h")).is_empty());
+    assert!(prefs::reset("{").is_err());
+    // Второй раз терять нечего.
+    assert!(prefs::reset(&now).expect("повтор").1.is_empty());
 }

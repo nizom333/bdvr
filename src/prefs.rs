@@ -16,7 +16,7 @@ use crate::page;
 use crate::screen::{Action, Shot, cut, frame};
 use crate::settings::{self, Entry, Kind, Layer, Origin, TABLE, Value};
 use crate::theme::{self, WARN, WORK};
-use crate::{config, setup, tasks, words};
+use crate::{config, import, setup, tasks, words};
 
 /// Что выбрано на вкладке.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -212,6 +212,107 @@ pub fn write(home: &Path, project: &Path, entry: &Entry, value: Option<Value>, s
         setup::prime(project).context("короткая справка не записана")?;
     }
     Ok(changed)
+}
+
+/// Пишет файл настроек целиком, набранным текстом. Не пусто в ответе — запись ослабит эти проверки
+/// и без `sure` не сделана. `was` — что было в файле, когда его читали: чужую правку не затираем.
+pub fn rewrite(
+    home: &Path,
+    project: &Path,
+    shared: bool,
+    was: Option<&str>,
+    now: &str,
+    sure: bool,
+) -> Result<Vec<&'static str>> {
+    let origin = if shared { Origin::Project } else { Origin::Person };
+    let (new, skipped) = settings::layer(origin, now);
+    if !skipped.is_empty() {
+        bail!(skipped.join("; "));
+    }
+    let (files, _) = config::layers(home, project);
+    let old = was.map(|text| settings::layer(origin, text).0);
+    // Слой проекта старше слоя человека.
+    let mut after: Vec<Layer> = files.iter().filter(|l| l.origin() != origin).cloned().collect();
+    after.insert(if shared { 0 } else { after.len() }, new.clone());
+    let mut weakened = Vec::new();
+    let mut store = false;
+    for entry in TABLE {
+        let had = old.as_ref().and_then(|l| settings::written(std::slice::from_ref(l), origin, entry));
+        let value = settings::written(std::slice::from_ref(&new), origin, entry);
+        if had == value {
+            continue;
+        }
+        if entry.kind == Kind::Account
+            && let Some(why) = settings::refusal(&after, entry, value.as_ref(), shared)
+        {
+            bail!(why);
+        }
+        if settings::weakens(&files, origin, entry, value) {
+            weakened.push(entry.key);
+        }
+        store |= entry.key == tasks::KEY;
+    }
+    if store && let Some(why) = tasks::locked(home, project)? {
+        bail!(why);
+    }
+    if !sure && !weakened.is_empty() {
+        return Ok(weakened);
+    }
+    let path = if shared { config::project(project)? } else { config::person(home) };
+    config::change(&path, !shared, |file| match file == was {
+        true => Ok(Some(now.to_owned())),
+        false => Err(words::CHANGED_MEANWHILE.into()),
+    })?;
+    if store {
+        tasks::speak(tasks::Door::of(home, project)?.kind());
+        setup::prime(project).context("короткая справка не записана")?;
+    }
+    Ok(Vec::new())
+}
+
+/// Ключи и значения, которые убрал сброс.
+pub type Lost = Vec<(&'static str, Value)>;
+
+/// Текст файла без всех заданных в нём настроек и что при этом пропало. Аккаунты — не настройка с
+/// умолчанием, а смена хранилища задач спрятала бы их: то и другое остаётся.
+pub fn reset(was: &str) -> Result<(String, Lost)> {
+    let (layer, _) = settings::layer(Origin::Person, was);
+    let (mut now, mut lost) = (was.to_owned(), Vec::new());
+    settings::sections(was).map_err(|why| anyhow!(why))?;
+    for entry in TABLE.iter().filter(|e| e.key != tasks::KEY) {
+        let Some(text) = settings::edit(Some(&now), entry, None).map_err(|why| anyhow!(why))? else { continue };
+        now = text;
+        let value = settings::written(std::slice::from_ref(&layer), Origin::Person, entry);
+        lost.push((entry.key, value.unwrap_or(Value::Unset)));
+    }
+    Ok((now, lost))
+}
+
+/// Переносит настройки прежней bdv в файл человека; заданное здесь не трогает. `None` — её файла нет,
+/// иначе по строке на каждый ключ: что взято и что пропущено.
+pub fn import_bdv(home: &Path) -> Result<Option<Vec<String>>> {
+    let from = config::bdv(home);
+    let text = match fs::read_to_string(&from) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("не прочитать {}", from.display())),
+    };
+    let found = import::bdv(&text).map_err(|why| anyhow!("{}: {why}", from.display()))?;
+    let path = config::person(home);
+    let own = fs::read_to_string(&path).ok().map(|text| settings::layer(Origin::Person, &text).0);
+    let mut lines: Vec<String> = found.skipped.iter().map(|(name, why)| words::not_imported(name, why)).collect();
+    for import::Taken { from, entry, value } in found.taken {
+        let set =
+            own.as_ref().is_some_and(|own| settings::resolve(entry, std::slice::from_ref(own)).1 == Origin::Person);
+        if set {
+            lines.push(words::not_imported(&from, &words::already_set(entry.key)));
+        } else {
+            let line = words::imported(entry.key, &value, &from);
+            config::save(&path, entry, Some(value), true)?;
+            lines.push(line);
+        }
+    }
+    Ok(Some(lines))
 }
 
 /// Дописывает папку аккаунта в список человека и называет, под каким именем. Внутрь папки не смотрит.

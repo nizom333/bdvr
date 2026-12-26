@@ -37,7 +37,6 @@ use bdvr::flow::{Flow, Push};
 use bdvr::forest::{self, Forest, Hold, Target};
 use bdvr::found;
 use bdvr::how::{self, How};
-use bdvr::import;
 use bdvr::journal::{Journal, Spend};
 use bdvr::measure::{self, Measured};
 use bdvr::merge;
@@ -94,31 +93,9 @@ pub(crate) fn shorten(limit: usize) -> ExitCode {
 /// `bdvr config import`: то, чему есть ключ, — из файла bdv в файл человека. Заданное здесь не
 /// затирается, поэтому повтор ничего не меняет.
 pub(crate) fn import_bdv(home: &Path) -> Result<()> {
-    let from = config::bdv(home);
-    let text = match std::fs::read_to_string(&from) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            println!("{}", words::no_bdv(&from));
-            return Ok(());
-        }
-        Err(e) => return Err(e).with_context(|| format!("не прочитать {}", from.display())),
-    };
-    let found = import::bdv(&text).map_err(|why| anyhow!("{}: {why}", from.display()))?;
-    let path = config::person(home);
-    let own = std::fs::read_to_string(&path).ok().map(|text| settings::layer(Origin::Person, &text).0);
-    for (name, why) in &found.skipped {
-        println!("{}", words::not_imported(name, why));
-    }
-    for import::Taken { from, entry, value } in found.taken {
-        let set =
-            own.as_ref().is_some_and(|own| settings::resolve(entry, std::slice::from_ref(own)).1 == Origin::Person);
-        if set {
-            println!("{}", words::not_imported(&from, &words::already_set(entry.key)));
-        } else {
-            let line = words::imported(entry.key, &value, &from);
-            config::save(&path, entry, Some(value), true)?;
-            println!("{line}");
-        }
+    match prefs::import_bdv(home)? {
+        Some(lines) => lines.iter().for_each(|line| println!("{line}")),
+        None => println!("{}", words::no_bdv(&config::bdv(home))),
     }
     Ok(())
 }

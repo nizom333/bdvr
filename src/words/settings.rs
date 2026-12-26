@@ -190,6 +190,8 @@ pub fn no_bdv(path: &Path) -> String {
     format!("{}: файла нет, переносить нечего", path.display())
 }
 
+pub const CHANGED_MEANWHILE: &str = "файл с тех пор изменился, прочитайте его заново";
+
 pub fn section(section: Section) -> &'static str {
     match section {
         Section::Tasks => "Задачи",

@@ -130,6 +130,23 @@ fn back_and_forward_walk_the_picked_tasks() -> Result<()> {
 }
 
 #[test]
+fn back_returns_to_the_landing_of_an_epic() -> Result<()> {
+    let mut desk = Desk::open(Screen::read("Land")?, false, (1440, 900))?;
+    let state = desk.shared()?.state;
+    // Сначала эпик, потом его задача — посмотреть перед влитием.
+    for id in ["shop-pay", "shop-pay.2"] {
+        desk.update(|cx| state.update(cx, |state, _| state.pick(id.into())));
+        desk.settle()?;
+    }
+
+    desk.key("cmd-[")?;
+    assert_eq!(desk.picked()?.as_deref(), Some("shop-pay"));
+    desk.key("cmd-]")?;
+    assert_eq!(desk.picked()?.as_deref(), Some("shop-pay.2"));
+    Ok(())
+}
+
+#[test]
 fn the_header_button_hides_the_inspector() -> Result<()> {
     let mut desk = main_screen()?;
     let state = desk.shared()?.state;

@@ -1,5 +1,5 @@
 //! Где человек уже был: назад и вперёд по видам и выбранным задачам.
-use super::{Pane, State};
+use super::{Pane, State, there};
 
 /// Дальше этого назад не помнится, как в старом окне.
 const KEPT: usize = 100;
@@ -59,10 +59,9 @@ impl State {
         }
     }
 
-    /// Задача ушла из очереди — возвращаться к ней некуда.
+    /// Задача ушла из очереди или эпик влит — возвращаться некуда.
     fn alive(&self, spot: &Spot) -> bool {
-        let queue = self.view.as_ref().map(|v| &v.queue);
-        spot.picked.as_ref().is_none_or(|id| queue.is_some_and(|q| q.iter().any(|r| r.id == *id)))
+        spot.picked.as_ref().is_none_or(|id| self.view.as_ref().is_some_and(|v| there(v, id)))
     }
 
     fn take(&mut self, back: bool) -> Option<Spot> {

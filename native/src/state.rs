@@ -16,10 +16,12 @@ use crate::{feed, words};
 mod history;
 mod queue;
 mod seen;
+mod writing;
 
 use history::History;
 pub use queue::Call;
 use queue::Wish;
+pub(crate) use writing::Writing;
 
 /// Что открыто посередине окна.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -281,9 +283,7 @@ impl State {
 
     /// Новый снимок. Выбор остаётся; пропала задача — выбирается та, что ждёт человека, идёт или готова.
     pub fn show(&mut self, view: View) {
-        let there =
-            |id: &String| view.queue.iter().any(|r| r.id == *id) || view.land.as_ref().is_some_and(|l| l.id == *id);
-        if self.picked.as_ref().is_none_or(|id| !there(id)) {
+        if self.picked.as_ref().is_none_or(|id| !there(&view, id)) {
             let first =
                 [Mark::Yours, Mark::Works, Mark::Ready].iter().find_map(|m| view.queue.iter().find(|r| r.mark == *m));
             if let Some(id) = first.or(view.queue.first()).map(|r| r.id.clone()) {
@@ -326,6 +326,11 @@ impl State {
             self.pick(id);
         }
     }
+}
+
+/// Есть ли что выбрать под этим именем: задача очереди или влитие эпика.
+fn there(view: &View, id: &str) -> bool {
+    view.queue.iter().any(|r| r.id == id) || view.land.as_ref().is_some_and(|l| l.id == id)
 }
 
 /// Выбранный вид помнится между запусками, один на человека.

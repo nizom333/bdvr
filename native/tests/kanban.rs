@@ -11,6 +11,7 @@ use bdvr::view::View;
 use bdvr::{config, settings};
 use bdvr_native::state::Place;
 use common::{Desk, Screen};
+use gpui::Keystroke;
 use gpui::{ClipboardItem, MouseButton};
 use jiff::Timestamp;
 
@@ -269,6 +270,32 @@ fn a_refused_new_task_of_the_board_is_said_under_the_header() -> Result<()> {
 
     stand.desk.click(314., 389.)?;
     stand.desk.type_text("Чек")?;
+    stand.desk.key("enter")?;
+
+    assert!(stand.refused()?.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_new_task_of_the_board_is_sent_again_after_an_answer_lost_to_another_project() -> Result<()> {
+    let mut stand = Stand::open("switched", (1428, 866), |_| {})?;
+    stand.desk.click(314., 389.)?;
+    stand.desk.type_text("Чек")?;
+
+    let window = stand.desk.window();
+    let enter = Keystroke::parse("enter")?;
+    stand.desk.update(|cx| window.update(cx, |_, window, cx| window.dispatch_keystroke(enter, cx)))?;
+    let state = stand.desk.shared()?.state;
+    let go = |desk: &mut Desk, project: std::path::PathBuf, home: std::path::PathBuf| {
+        let place = Place { home, project };
+        desk.update(|cx| state.update(cx, |state, _| state.moved(std::sync::mpsc::channel().0, place)));
+    };
+    go(&mut stand.desk, stand.home.join("blog"), stand.home.clone());
+    stand.desk.settle()?;
+    go(&mut stand.desk, stand.home.join("shop"), stand.home.clone());
+    stand.desk.show(stand.view.clone())?;
+    assert!(stand.refused()?.is_none());
+
     stand.desk.key("enter")?;
 
     assert!(stand.refused()?.is_some());

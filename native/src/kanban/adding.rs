@@ -1,4 +1,6 @@
 //! «+ Задача» под ждущими: кнопка, а после нажатия — строка для названия.
+use std::rc::Rc;
+
 use bdvr_desk::act::Act;
 use gpui::prelude::*;
 use gpui::{Context, Div, Focusable, FontWeight, KeyDownEvent, Window, div, px};
@@ -12,16 +14,18 @@ impl Kanban {
         let title = self.title.read(cx).text().trim().to_owned();
         let project = self.shared.state.read(cx).place().map(|p| p.project.clone());
         // Пока прежняя запись без ответа, второй `Enter` не заводит вторую задачу.
-        if title.is_empty() || self.adding == project {
+        if title.is_empty() || self.adding.waits(project.as_ref()) {
             return;
         }
         let board = cx.entity();
+        let mark = Rc::new(());
+        let kept = mark.clone();
         let sent = self.shared.state.update(cx, |state, cx| {
             state.perform(Act::New { title }, cx, move |state, refusal, cx| {
                 let written = refusal.is_none();
                 state.refuse(refusal, cx);
+                drop(kept);
                 board.update(cx, |board, cx| {
-                    board.adding = None;
                     // Не записано — набранное остаётся.
                     if written {
                         board.stop_writing(cx);
@@ -30,7 +34,7 @@ impl Kanban {
             })
         });
         if sent {
-            self.adding = project;
+            self.adding.sent(project, &mark);
         }
     }
 

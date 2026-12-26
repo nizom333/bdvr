@@ -16,7 +16,7 @@ use bdvr_native::app::Live;
 use bdvr_native::side::{BarPart, MAX, MIN, WIDTH, bar, elapsed, names, said, when};
 use bdvr_native::state::{Place, Switch};
 use common::{Desk, Screen};
-use gpui::MouseButton;
+use gpui::{Keystroke, MouseButton};
 use jiff::Timestamp;
 
 const SIZE: (u32, u32) = (1440, 900);
@@ -165,6 +165,52 @@ fn a_new_task_is_written_and_the_field_closes() -> Result<()> {
     desk.click(120., 102.)?;
     desk.key("enter")?;
     assert_eq!(titles()?.len(), 1);
+    std::fs::remove_dir_all(&home)?;
+    Ok(())
+}
+
+/// `Enter`, на который очередь ещё не ответила: `key` у стола ждал бы ответа.
+fn enter_unanswered(desk: &mut Desk) -> Result<()> {
+    let window = desk.window();
+    let enter = Keystroke::parse("enter")?;
+    desk.update(|cx| window.update(cx, |_, window, cx| window.dispatch_keystroke(enter, cx)))?;
+    Ok(())
+}
+
+/// Окно перешло к соседнему проекту той же домашней папки; ответы при этом не приходят.
+fn go_to(desk: &mut Desk, home: &std::path::Path, name: &str) -> Result<()> {
+    let state = desk.shared()?.state;
+    let place = Place { home: home.to_owned(), project: home.join(name) };
+    desk.update(|cx| state.update(cx, |state, _| state.moved(mpsc::channel().0, place)));
+    Ok(())
+}
+
+#[test]
+fn an_answer_that_came_to_another_project_does_not_lock_the_field() -> Result<()> {
+    let (home, live) = project("switched")?;
+    let shop = live.place.project.clone();
+    let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
+    let titles =
+        || -> Result<Vec<String>> { Ok(Door::of(&home, &shop)?.list()?.into_iter().map(|i| i.title).collect()) };
+
+    desk.key("cmd-n")?;
+    desk.type_text("Чек")?;
+    enter_unanswered(&mut desk)?;
+    // Ушли и вернулись, пока задача пишется: второй `Enter` не заводит вторую.
+    go_to(&mut desk, &home, "blog")?;
+    go_to(&mut desk, &home, "shop")?;
+    enter_unanswered(&mut desk)?;
+    // Ответ пришёл, когда открыт другой проект.
+    go_to(&mut desk, &home, "blog")?;
+    desk.settle()?;
+    assert_eq!(titles()?, ["Чек"]);
+
+    go_to(&mut desk, &home, "shop")?;
+    desk.settle()?;
+    desk.key("cmd-a")?;
+    desk.type_text("Касса")?;
+    desk.key("enter")?;
+    assert_eq!(titles()?, ["Чек", "Касса"]);
     std::fs::remove_dir_all(&home)?;
     Ok(())
 }

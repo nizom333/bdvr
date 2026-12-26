@@ -28,6 +28,7 @@ pub use words::LAND;
 
 use self::panel::{MARGIN, Panel};
 use crate::parts::{Input, Part, Scroll, Shared, Typed};
+use crate::state::Writing;
 use crate::theme::{radius, size};
 
 /// Как часто смотреть, не сменились ли минуты: в снимке они сами не идут.
@@ -49,8 +50,7 @@ pub struct Side {
     grab_focus: bool,
     /// Кому вернуть клавиши, когда поле закроется.
     back: Option<FocusHandle>,
-    /// Проект, куда отправлено название и ответа ещё нет.
-    adding: Option<PathBuf>,
+    adding: Writing,
     /// Отказ своему поручению и проект, про который он: чужие отказы панель не показывает.
     refused: Option<(PathBuf, String)>,
     /// «сама», пока очередь не ответила: нажатое видно сразу.
@@ -101,7 +101,7 @@ impl Side {
             writing: false,
             grab_focus: false,
             back: None,
-            adding: None,
+            adding: Writing::default(),
             refused: None,
             asked_chain: None,
             said: Vec::new(),
@@ -171,17 +171,19 @@ impl Side {
         let title = self.title.read(cx).text().trim().to_owned();
         let project = self.project(cx);
         // Пока прежняя запись без ответа, второй `Enter` не заводит вторую задачу.
-        if title.is_empty() || self.adding == project {
+        if title.is_empty() || self.adding.waits(project.as_ref()) {
             return;
         }
-        if self.ask(Act::New { title }, cx, |side, refused, cx| {
-            side.adding = None;
+        let mark = Rc::new(());
+        let kept = mark.clone();
+        if self.ask(Act::New { title }, cx, move |side, refused, cx| {
+            drop(kept);
             // Не записано — набранное остаётся.
             if !refused {
                 side.stop_writing(cx);
             }
         }) {
-            self.adding = project;
+            self.adding.sent(project, &mark);
         }
     }
 

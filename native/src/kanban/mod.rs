@@ -17,6 +17,7 @@ use self::drag::Drag;
 use self::order::{COLUMNS, Outrun};
 use crate::parts::slot::Memory;
 use crate::parts::{Icon, Input, Part, Scroll, Shared, Typed};
+use crate::state::Writing;
 use crate::theme::{Theme, size};
 
 /// Уже этого колонку не сжать: дальше доска листается вбок.
@@ -37,8 +38,7 @@ pub struct Kanban {
     writing: bool,
     grab_focus: bool,
     back: Option<FocusHandle>,
-    /// Проект, куда отправлено название и ответа ещё нет.
-    adding: Option<std::path::PathBuf>,
+    adding: Writing,
     _typed: Subscription,
 }
 
@@ -63,7 +63,7 @@ impl Kanban {
             writing: false,
             grab_focus: false,
             back: None,
-            adding: None,
+            adding: Writing::default(),
             _typed: typed,
         }
     }

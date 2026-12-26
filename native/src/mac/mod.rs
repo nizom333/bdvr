@@ -1,10 +1,14 @@
-//! Программа на Mac и без окна: значок в строке меню, число и меню в Dock, запуск при входе.
+//! Программа на Mac и без окна: значок в строке меню, число и меню в Dock, уведомления, общее сочетание клавиш,
+//! запуск при входе.
 //! Ставит всё это только `main.rs`: у тестов и снимков своё `Face`, строки меню человека они не трогают.
 mod dock;
-mod farewell;
+#[allow(unsafe_code)]
+mod hotkey;
 #[allow(unsafe_code)]
 mod login;
 pub mod menu;
+pub mod notice;
+pub mod notify;
 #[allow(unsafe_code)]
 mod status;
 pub(crate) mod words;
@@ -20,9 +24,7 @@ use gpui::{Action, App, AppContext as _, Global, QuitMode, Subscription, Task};
 use self::menu::{Deed, Tray};
 use crate::app::Root;
 use crate::parts::{Worn, own};
-use crate::{commands, last, popped};
-
-pub use farewell::{Farewell, window as farewell};
+use crate::{commands, last, popped, quick};
 
 /// Чаще незачем: в покое шаг — несколько `stat` на проект.
 const EVERY: Duration = Duration::from_secs(2);
@@ -36,11 +38,18 @@ struct Do(Deed);
 type Paint = Box<dyn FnMut(&Tray, bool, &mut App)>;
 /// Включает и выключает вход в Mac; отказ — словами.
 type Login = Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
+/// Разрешены ли уведомления; ждёт ответа человека, поэтому зовётся в стороне.
+type Allowed = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
+type Teller = Box<dyn FnMut(notify::Tell, &mut App)>;
 
 /// Чем программа видна вне своих окон.
 pub struct Face {
     pub paint: Paint,
     pub login: Login,
+    pub allowed: Allowed,
+    pub tell: Teller,
+    /// Берёт общее сочетание быстрой задачи; `false` — занято.
+    pub claim: fn(&App) -> bool,
 }
 
 impl Face {
@@ -57,7 +66,13 @@ impl Face {
                 status.paint(tray);
             }
         };
-        Self { paint: Box::new(paint), login: Arc::new(login::set) }
+        Self {
+            paint: Box::new(paint),
+            login: Arc::new(login::set),
+            allowed: Arc::new(notify::allowed),
+            tell: Box::new(notify::tell),
+            claim: hotkey::claim,
+        }
     }
 }
 
@@ -67,6 +82,10 @@ struct Life {
     /// `None` — рисуется в этот миг.
     face: Option<Paint>,
     login: Login,
+    allowed: Allowed,
+    /// `None` — говорит в этот миг.
+    tell: Option<Teller>,
+    calls: notify::Calls,
     /// Что системе уже сказано о входе в Mac.
     logs_in: bool,
     /// Главное окно открыто.
@@ -76,7 +95,7 @@ struct Life {
 
 impl Global for Life {}
 
-/// Заводит жизнь без окна. Зовут один раз, после `parts::wear` и до первого окна.
+/// Заводит жизнь без окна. Зовут один раз, после `parts::wear`, `quick::install` и до первого окна.
 pub fn install(home: PathBuf, face: Face, cx: &mut App) {
     cx.on_action(|Do(deed): &Do, cx| {
         let deed = deed.clone();
@@ -109,6 +128,9 @@ pub fn install(home: PathBuf, face: Face, cx: &mut App) {
         tray: Tray::default(),
         face: Some(face.paint),
         login: face.login,
+        allowed: face.allowed,
+        tell: Some(face.tell),
+        calls: notify::Calls::new(),
         logs_in,
         main: false,
         _kept: (kept, watch),
@@ -117,12 +139,23 @@ pub fn install(home: PathBuf, face: Face, cx: &mut App) {
     log_in(logs_in, false, cx);
     live_on(cx);
     paint(cx);
+    notify::listen(cx);
+    if !(face.claim)(cx) {
+        quick::keyless(cx);
+        notice::once(&notice::KEYLESS, cx.global::<Life>().home.clone(), cx);
+    }
 }
 
 /// Проекты стали другими.
 pub fn know(briefs: Vec<Brief>, cx: &mut App) {
     cx.global_mut::<Life>().tray.know(briefs);
     paint(cx);
+    notify::look(cx);
+}
+
+/// Проект главного окна, даже закрытого.
+pub(crate) fn shown(cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Life>()?.tray.shown().map(PathBuf::from)
 }
 
 /// В главном окне показан этот проект.
@@ -190,7 +223,7 @@ fn closed(cx: &mut App) {
     let life = cx.global_mut::<Life>();
     if std::mem::replace(&mut life.main, open) && !open && own().icon {
         let home = life.home.clone();
-        farewell::once(home, cx);
+        notice::once(&notice::CLOSED, home, cx);
     }
 }
 
@@ -199,6 +232,7 @@ pub fn act(deed: Deed, cx: &mut App) {
     let life = cx.global_mut::<Life>();
     match deed {
         Deed::Quit => cx.quit(),
+        Deed::Quick => quick::call(cx),
         Deed::Open => {
             let project = life.tray.shown().map_or_else(|| last::project(&life.home, None), PathBuf::from);
             popped::front(Some(project), |_| {}, cx);

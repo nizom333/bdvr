@@ -134,8 +134,13 @@ pub fn jot(home: &Path, project: &Path, draft: &Draft) -> Result<String> {
 pub fn settle(home: &Path, project: &Path, issue: &str, criteria: Result<Vec<String>>) -> Result<()> {
     let write = |criteria: Vec<String>| fixes::write(home, project, &board(home, project)?, issue, &criteria);
     let wrote = criteria.and_then(write);
-    Door::of(home, project)?.undefer(issue)?;
+    release(home, project, issue)?;
     wrote
+}
+
+/// Отдаёт задачу очереди как есть: дописывать её некому.
+pub fn release(home: &Path, project: &Path, issue: &str) -> Result<()> {
+    Ok(Door::of(home, project)?.undefer(issue)?)
 }
 
 /// Картинку из буфера кладёт файлом рядом с доской: `program` — `osascript`.

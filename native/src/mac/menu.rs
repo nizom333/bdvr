@@ -1,10 +1,14 @@
 //! Что стоит в меню значка и в Dock и что делает каждая строка. Ни AppKit, ни окон здесь нет.
+mod call;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use bdvr_desk::act::{Act, Refusal};
 use bdvr_desk::briefs::{Brief, Wait, What};
 use bdvr_desk::projects::Project;
+
+pub use call::Call;
 
 use super::words;
 use crate::inspector::{ask::choices, key_of, land::land_key};
@@ -32,6 +36,8 @@ pub enum Deed {
         project: PathBuf,
         on: bool,
     },
+    /// Строка быстрой задачи.
+    Quick,
     /// Открыть окно таким, каким его закрыли.
     Open,
     Quit,
@@ -176,6 +182,7 @@ impl Tray {
         if !all.is_empty() {
             all.push(Line::Gap);
         }
+        all.push(Line::Item(Item { name: words::QUICK.into(), deed: Some(Deed::Quick), ..Item::default() }));
         all.push(Line::Item(self.pause()));
         all
     }

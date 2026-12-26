@@ -73,6 +73,7 @@ icons! {
     Power => "power",
     Plus => "plus",
     Quick => "quick",
+    Enter => "enter",
     Open => "open",
     Recent => "recent",
     X => "x",

@@ -14,6 +14,7 @@ pub fn keys(stroke: &Keystroke, mac: bool) -> String {
     let mods = stroke.modifiers;
     let key = match stroke.key.as_str() {
         "enter" => if mac { "↩" } else { "Enter" }.to_owned(),
+        "space" => if mac { "Пробел" } else { "Space" }.to_owned(),
         "backspace" => if mac { "⌫" } else { "Backspace" }.to_owned(),
         "up" => "↑".to_owned(),
         key => key.to_uppercase(),

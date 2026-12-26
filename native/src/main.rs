@@ -37,6 +37,7 @@ fn main() -> anyhow::Result<()> {
     program.on_reopen(mac::reopen);
     program.run(move |cx| {
         bdvr_native::parts::wear(&layers, cx);
+        bdvr_native::quick::install(home.clone(), Arc::new(bdvr_desk::fixes::propose), cx);
         #[cfg(target_os = "macos")]
         mac::install(home.clone(), mac::Face::real(), cx);
         // «Вернуть к списку» из отдельного окна, когда главное уже закрыто.

@@ -99,6 +99,7 @@ pub static MENUS: &[Menu] = &[
         items: &[
             Do(new("new", "Новая задача…", "secondary-n", Main(Root::write))),
             Do(new("bug", "Срочный баг…", "secondary-shift-n", Main(Root::write_bug))),
+            Do(new("quick", "Быстрая задача…", "ctrl-alt-space", Whole(|_, cx| crate::quick::call(cx)))),
             Line,
             Projects,
             Line,

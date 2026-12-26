@@ -129,6 +129,8 @@ pub mod size {
     /// Заголовок посреди пустого окна.
     /// Название в форме новой задачи.
     pub const NAME: f32 = 21.;
+    /// Название в строке быстрой задачи.
+    pub const QUICK: f32 = 20.;
     pub const HERO: f32 = 23.;
     pub const HERO_LINE: f32 = 28.;
 
@@ -152,6 +154,8 @@ pub mod size {
 
 pub mod radius {
     pub const WINDOW: f32 = 18.;
+    /// Строка быстрой задачи.
+    pub const QUICK: f32 = 16.;
     pub const PANEL: f32 = 13.;
     pub const BLOCK: f32 = 12.;
     /// Пояснение внизу настроек.
@@ -161,6 +165,8 @@ pub mod radius {
     pub const BUTTON: f32 = 8.;
     pub const BUTTON_SMALL: f32 = 7.;
     pub const BADGE: f32 = 6.;
+    /// Угол плитки, которым она касается соседней.
+    pub const JOINT: f32 = 4.;
     pub const BAR: f32 = 1.5;
     pub const END: f32 = 3.;
 }

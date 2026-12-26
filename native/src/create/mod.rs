@@ -17,7 +17,9 @@ use gpui::{
     PlatformInput, Window, canvas, div, px,
 };
 
+pub(crate) use draft::led;
 pub use draft::{Draft, Kind};
+pub(crate) use modes::WAYS;
 
 use crate::parts::{Part, Scroll, Segmented, Shared};
 use crate::state::Room;

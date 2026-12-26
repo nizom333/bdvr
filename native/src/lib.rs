@@ -19,6 +19,7 @@ pub mod list;
 pub mod mac;
 pub mod parts;
 pub mod popped;
+pub mod quick;
 mod read;
 pub mod scheme;
 pub mod session;

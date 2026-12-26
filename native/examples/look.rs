@@ -46,6 +46,15 @@ fn args() -> Result<Args> {
 
 /// Доли отличий по областям окна: слева панель 258, справа инспектор 344, сверху заголовок и путь, снизу шкала.
 fn shares(differs: &[bool], w: u32, h: u32) -> Vec<(&'static str, f32)> {
+    let count = |x: u32, y: u32, wide: u32, tall: u32| {
+        (y..y + tall).flat_map(|row| (x..x + wide).map(move |i| row * w + i)).filter(|i| differs[*i as usize]).count()
+    };
+    let share = |(name, x, y, wide, tall)| (name, 100. * count(x, y, wide, tall) as f32 / (wide * tall) as f32);
+    let whole = ("всё окно", 0, 0, w, h);
+    // Строка поверх чужих окон на области не делится.
+    if h < 86 + 106 + 166 {
+        return vec![share(whole)];
+    }
     let (left, right) = (258, w - 344);
     let areas = [
         ("панель слева", 0, 0, left, h),
@@ -54,12 +63,9 @@ fn shares(differs: &[bool], w: u32, h: u32) -> Vec<(&'static str, f32)> {
         ("середина", left, 192, right - left, h - 192 - 166),
         ("шкала времени", left, h - 166, right - left, 166),
         ("инспектор", right, 0, w - right, h),
-        ("всё окно", 0, 0, w, h),
+        whole,
     ];
-    let count = |x: u32, y: u32, wide: u32, tall: u32| {
-        (y..y + tall).flat_map(|row| (x..x + wide).map(move |i| row * w + i)).filter(|i| differs[*i as usize]).count()
-    };
-    areas.map(|(name, x, y, wide, tall)| (name, 100. * count(x, y, wide, tall) as f32 / (wide * tall) as f32)).into()
+    areas.map(share).into()
 }
 
 /// Отдельное окно на образце: шириной 820, а где слева и сверху и какой высоты — вот.
@@ -193,6 +199,25 @@ fn first_look(shots: &Path, out: &Path, dark: bool, tall: Option<u32>) -> Result
     Ok(())
 }
 
+/// Строка быстрой задачи: на образце она лежит поверх чужого стола.
+const QUICK: &str = "Quick";
+const QUICK_AT: (u32, u32) = (170, 150);
+
+fn quick_look(shots: &Path, out: &Path, dark: bool) -> Result<()> {
+    let ours = common::settings::quick(dark)?;
+    let file = out.join(if dark { "Quick-dark.png" } else { "Quick.png" });
+    println!("{QUICK}: {}", file.display());
+    if dark {
+        return Ok(ours.save(&file)?);
+    }
+    let sample = image::open(shots.join("Quick.png")).context("нет образца Quick")?.to_rgba8();
+    let (wide, tall) = ours.dimensions();
+    let theirs = imageops::crop_imm(&sample, QUICK_AT.0, QUICK_AT.1, wide, tall).to_image();
+    let shares = compare(&theirs, &ours, &file)?;
+    println!("  {:<14} {:>5.1}%", "всё окно", shares.last().context("нечего сравнивать")?.1);
+    Ok(())
+}
+
 const fn limit(key: &'static str, title: &'static str) -> Row {
     let control = Control::Segments(&[]);
     Row { key, title, hint: "", why: "лимит", when: When::Now, glyph: Icon::Settings, control }
@@ -265,11 +290,16 @@ fn main() -> Result<()> {
         names.push("Tour".into());
         names.push(GUIDE.into());
         names.push(FIRST.into());
+        names.push(QUICK.into());
         names.sort();
     }
     for name in names {
         if name == KEYS {
             keys_look(&shots, &out, args.dark)?;
+            continue;
+        }
+        if name == QUICK {
+            quick_look(&shots, &out, args.dark)?;
             continue;
         }
         if name == FIRST {

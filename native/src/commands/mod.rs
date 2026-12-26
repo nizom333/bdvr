@@ -195,7 +195,7 @@ pub(crate) fn run(command: &'static Command, at: Option<AnyWindowHandle>, cx: &m
 }
 
 /// Чей проект и какая тема у окна, где своих нет: главного, а без него — отдельного.
-fn owner(cx: &App) -> Option<Shared> {
+pub(crate) fn owner(cx: &App) -> Option<Shared> {
     let windows = cx.windows();
     let main = windows.iter().filter_map(|w| Some(w.downcast::<Root>()?.read(cx).ok()?.shared().clone())).next();
     main.or_else(|| crate::popped::windows(cx).iter().find_map(|w| Some(w.read(cx).ok()?.shared().clone())))

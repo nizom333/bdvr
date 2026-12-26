@@ -11,7 +11,7 @@ use crate::parts::{Icon, icon, step_icon};
 use crate::theme::{Theme, radius, size};
 
 /// В том же порядке, что слова режимов в инспекторе.
-const WAYS: [(Way, Icon); 5] = [
+pub(crate) const WAYS: [(Way, Icon); 5] = [
     (Way::Rule, Icon::Rule),
     (Way::Auto, Icon::Auto),
     (Way::Stop, Icon::Stop),

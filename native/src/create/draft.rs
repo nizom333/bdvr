@@ -130,6 +130,7 @@ impl Draft {
     pub fn composed(&self, cx: &gpui::App) -> compose::Draft {
         let (bug, big) = (self.kind == Kind::Bug, self.kind == Kind::Big);
         let log = self.form.log.as_ref().filter(|_| bug && self.with_log).map(|l| l.path.clone());
+        let (stop, mode) = led(self.way);
         compose::Draft {
             bug,
             title: self.named(cx),
@@ -138,13 +139,8 @@ impl Draft {
             files: self.files.clone(),
             complexity: self.complexity,
             risky: self.risky,
-            stop: self.way == Way::Stop,
-            mode: match self.way {
-                Way::Rule => compose::Mode::Rule,
-                Way::Step => compose::Mode::Steps,
-                Way::Mine => compose::Mode::Mine,
-                Way::Auto | Way::Stop => compose::Mode::Auto,
-            },
+            stop,
+            mode,
             urgent: bug && self.urgent,
             epic: self.epic.clone().filter(|_| !big),
             shot: self.shot.clone(),
@@ -207,4 +203,15 @@ impl Draft {
     pub fn asking(&self) -> bool {
         self.asking.is_some()
     }
+}
+
+/// Как задача с этим режимом записывается: остановка перед слиянием и метка.
+pub(crate) fn led(way: Way) -> (bool, compose::Mode) {
+    let mode = match way {
+        Way::Rule => compose::Mode::Rule,
+        Way::Step => compose::Mode::Steps,
+        Way::Mine => compose::Mode::Mine,
+        Way::Auto | Way::Stop => compose::Mode::Auto,
+    };
+    (way == Way::Stop, mode)
 }

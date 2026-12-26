@@ -6,7 +6,7 @@ mod common;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::{Context as _, Result};
 use bdvr::board::{Board, Demand};
@@ -17,9 +17,10 @@ use bdvr::settings::{self, Origin};
 use bdvr::view::{Ask, AskKind, Land};
 use bdvr_desk::act::Refusal;
 use bdvr_desk::briefs::{Brief, Wait, What};
-use bdvr_native::app::{Options, Root};
-use bdvr_native::mac::menu::{Deed, Dot, Item, Line, Tray};
-use bdvr_native::mac::{self, Face};
+use bdvr_native::app::{Live, Options, Root};
+use bdvr_native::mac::menu::{Call, Deed, Dot, Item, Line, Tray};
+use bdvr_native::mac::notify::{self, Tell};
+use bdvr_native::mac::{self, Face, notice};
 use bdvr_native::parts;
 use bdvr_native::popped::{self, Reopen};
 use common::settings::Home;
@@ -70,7 +71,7 @@ fn landing() -> Wait {
 }
 
 fn brief(path: &str, progress: Option<(usize, usize)>, waits: Vec<Wait>) -> Brief {
-    Brief { path: path.into(), running: progress.is_some(), paused: false, progress, waits }
+    Brief { path: path.into(), running: progress.is_some(), paused: false, quiet: false, progress, waits }
 }
 
 /// Три проекта образца `MenuBar`.
@@ -225,6 +226,7 @@ fn the_dock_menu_marks_the_shown_project_and_offers_the_pause() {
     tray.showing("/work/shop".into());
     let ticked: Vec<_> = items(tray.dock()).into_iter().filter(|i| i.on).map(|i| i.name).collect();
     assert_eq!(ticked, ["shop"]);
+    assert!(items(tray.dock()).into_iter().any(|i| i.name == "Быстрая задача" && i.deed == Some(Deed::Quick)));
     let last = said(tray.dock()).pop();
     assert_eq!(last.as_deref(), Some("Поставить на паузу: shop"));
 }
@@ -232,9 +234,25 @@ fn the_dock_menu_marks_the_shown_project_and_offers_the_pause() {
 type Painted = Rc<RefCell<Vec<(usize, bool, Vec<String>)>>>;
 type Logins = Arc<Mutex<Vec<bool>>>;
 
+type Told = Rc<RefCell<Vec<String>>>;
+
 /// Окно с жизнью вне его: что нарисовал бы значок и что сказали бы системе о входе.
 fn alive(home: &Home, person: &str) -> Result<(Desk, Painted, Logins)> {
-    let mut desk = Desk::open(Screen::read("Main")?, false, (1440, 900))?;
+    let (desk, painted, logins, _) = heard(home, person, None, |_| true)?;
+    Ok((desk, painted, logins))
+}
+
+/// То же и показанные уведомления; `allowed` — что отвечает система о разрешении.
+fn heard(
+    home: &Home,
+    person: &str,
+    allowed: Option<bool>,
+    claim: fn(&gpui::App) -> bool,
+) -> Result<(Desk, Painted, Logins, Told)> {
+    let live = Live { wake: mpsc::channel().0, alive: Arc::new(()), place: home.place(), source: None };
+    let mut desk = Desk::open_with(Screen::read("Main")?, false, (1440, 900), Some(live), None)?;
+    let told = Told::default();
+    let telling = told.clone();
     let (painted, logins) = (Painted::default(), Logins::default());
     let (paint, login) = (painted.clone(), logins.clone());
     let face = Face {
@@ -243,6 +261,14 @@ fn alive(home: &Home, person: &str) -> Result<(Desk, Painted, Logins)> {
             login.lock().map_err(|e| e.to_string())?.push(on);
             Ok(())
         }),
+        allowed: Arc::new(move || allowed),
+        tell: Box::new(move |what, _| {
+            telling.borrow_mut().push(match what {
+                Tell::Show(call) => format!("{} | {} | {}", call.title, call.body, call.answers.join(", ")),
+                Tell::Drop(_) => "убрано".into(),
+            })
+        }),
+        claim,
     };
     let layer = settings::layer(Origin::Person, person).0;
     let (root, shop) = (home.0.clone(), home.place().project);
@@ -252,7 +278,7 @@ fn alive(home: &Home, person: &str) -> Result<(Desk, Painted, Logins)> {
         mac::showing(shop, cx);
     });
     desk.settle()?;
-    Ok((desk, painted, logins))
+    Ok((desk, painted, logins, told))
 }
 
 fn last(painted: &Painted) -> Result<(usize, bool, Vec<String>)> {
@@ -272,7 +298,7 @@ fn an_answer_from_the_menu_reaches_the_board_of_its_project_once() -> Result<()>
 
     let (mut desk, painted, _) = alive(&home, "{}")?;
     let waits = vec![wait("3", ask(&["Сразу"]))];
-    let brief = Brief { path: shop.clone(), running: true, paused: false, progress: Some((2, 7)), waits };
+    let brief = Brief { path: shop.clone(), running: true, paused: false, quiet: false, progress: Some((2, 7)), waits };
     desk.update(|cx| mac::know(vec![brief.clone()], cx));
     assert_eq!((last(&painted)?.0, last(&painted)?.1), (1, true));
 
@@ -298,7 +324,7 @@ fn mains(desk: &mut Desk) -> usize {
 }
 
 fn told(desk: &mut Desk) -> bool {
-    desk.update(|cx| mac::farewell(cx).is_some())
+    desk.update(|cx| notice::window(&notice::CLOSED, cx).is_some())
 }
 
 #[test]
@@ -318,7 +344,7 @@ fn a_closed_window_is_explained_once_and_comes_back_on_its_project() -> Result<(
     desk.close()?;
     desk.settle()?;
     assert!(told(&mut desk), "сказано, что программа осталась");
-    let window = desk.update(|cx| mac::farewell(cx)).context("окна нет")?;
+    let window = desk.update(|cx| notice::window(&notice::CLOSED, cx)).context("окна нет")?;
     desk.update(|cx| window.update(cx, |_, window, _| window.remove_window()))?;
 
     // Просят дважды подряд, открывается одно.
@@ -350,5 +376,136 @@ fn without_the_icon_nothing_is_said_and_login_changes_only_when_asked() -> Resul
     desk.close()?;
     desk.settle()?;
     assert!(!told(&mut desk));
+    Ok(())
+}
+
+/// Вопрос этого мига: спрошенное до запуска окна уже назвала очередь.
+fn fresh(options: &[&str]) -> Ask {
+    Ask { since: Some(Timestamp::now()), ..ask(options) }
+}
+
+fn asking(home: &Home, waits: Vec<Wait>) -> Brief {
+    let path = home.place().project;
+    Brief { path, running: true, paused: false, quiet: false, progress: Some((2, 7)), waits }
+}
+
+fn know(desk: &mut Desk, briefs: Vec<Brief>) -> Result<()> {
+    desk.update(|cx| mac::know(briefs, cx));
+    desk.settle()
+}
+
+#[test]
+fn a_question_is_told_once_with_its_answers_and_goes_away_with_them() -> Result<()> {
+    let home = Home::new("mac-call", "{}")?;
+    let (mut desk, _, _, told) = heard(&home, "{}", Some(true), |_| true)?;
+    assert!(!bdvr::notify::taken_over(&home.0), "проектов ещё нет, и звать не о чем");
+    let old = wait("1", ask(&[]));
+    let briefs = vec![asking(&home, vec![old.clone(), wait("3", fresh(&["Сразу", "После проверки\nНадёжнее"]))])];
+    know(&mut desk, briefs.clone())?;
+    assert!(bdvr::notify::taken_over(&home.0), "очередь о том же молчит");
+    let once = ["«Возврат 3» спрашивает | Когда возвращать? | Сразу, После проверки"];
+    assert_eq!(told.borrow().as_slice(), once, "о старом сказала очередь");
+
+    know(&mut desk, briefs)?;
+    assert_eq!(told.borrow().len(), 1, "второй раз не зовут");
+    know(&mut desk, vec![asking(&home, vec![old])])?;
+    assert_eq!(told.borrow().last().map(String::as_str), Some("убрано"));
+
+    // Тихий проект просил молчать, а «Влить» зовёт сама очередь.
+    let quiet = Brief { quiet: true, ..asking(&home, vec![wait("4", fresh(&[]))]) };
+    know(&mut desk, vec![quiet])?;
+    know(&mut desk, vec![asking(&home, vec![landing()])])?;
+    assert_eq!(told.borrow().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_question_already_before_the_eyes_is_not_told() -> Result<()> {
+    let home = Home::new("mac-seen", "{}")?;
+    let (mut desk, _, _, told) = heard(&home, "{}", Some(true), |_| true)?;
+    know(&mut desk, vec![asking(&home, Vec::new())])?;
+    let state = desk.shared()?.state;
+    let picked = desk.picked()?.context("ничего не выбрано")?;
+    let seen = Wait { issue: picked.clone(), ..wait("3", fresh(&["Сразу"])) };
+    desk.activate()?;
+    know(&mut desk, vec![asking(&home, vec![seen.clone()])])?;
+    assert!(told.borrow().is_empty(), "{:?}", told.borrow());
+
+    // Другая задача того же проекта глазам не видна.
+    know(&mut desk, vec![asking(&home, vec![seen, wait("9", fresh(&[]))])])?;
+    assert_eq!(told.borrow().as_slice(), ["«Возврат 9» спрашивает | Когда возвращать? | "]);
+
+    // Ушли на другой экран — новый вопрос той же задачи уже зовёт.
+    desk.update(|cx| state.update(cx, |state, _| state.go_to(bdvr_native::state::Room::Tasks)));
+    let next = Ask { title: "Какой цвет?".into(), ..fresh(&[]) };
+    know(&mut desk, vec![asking(&home, vec![Wait { issue: picked, ..wait("3", next) }])])?;
+    assert!(told.borrow().iter().any(|t| t.contains("Какой цвет?")), "{:?}", told.borrow());
+    Ok(())
+}
+
+#[test]
+fn a_pressed_notification_answers_or_opens_even_before_the_projects_are_read() -> Result<()> {
+    let show = Deed::Show { project: "/work/shop".into(), issue: Some("shop-pay.3".into()) };
+    let call = tray(sample()).calls().into_iter().next().context("звать не о чем")?;
+    assert_eq!(Call::pressed(&call.tag(), None), Some(show));
+    let answer = Deed::Answer { project: "/work/shop".into(), key: call.key.clone(), at: 1 };
+    assert_eq!(Call::pressed(&call.tag(), Some("1")), Some(answer));
+    assert_eq!(Call::pressed("чужое", None), None);
+
+    let home = Home::new("mac-press", "{}")?;
+    let shop = home.place().project;
+    let board = Board::open(&home.0.join(".config/bdvr"), &shop)?;
+    let mut queue = Queue::new(Target::Project, Timestamp::UNIX_EPOCH);
+    let why = Why::Question { text: "Когда возвращать?".into() };
+    let since = Timestamp::UNIX_EPOCH;
+    queue.parked.push(Parked { issue: "shop-pay.3".into(), session: None, since, why, words: Words::GoOn });
+    board.save(&queue)?;
+    let (mut desk, ..) = heard(&home, "{}", Some(true), |_| true)?;
+    let brief = asking(&home, vec![wait("3", ask(&["Сразу", "Потом"]))]);
+    let tag = tray(vec![brief.clone()]).calls().into_iter().next().context("звать не о чем")?.tag();
+    let root = home.0.clone();
+    desk.update(|cx| {
+        // Нажатие запустило программу: проекты ещё не прочитаны.
+        let face = Face {
+            paint: Box::new(|_, _, _| {}),
+            login: Arc::new(|_| Ok(())),
+            allowed: Arc::new(|| Some(true)),
+            tell: Box::new(|_, _| {}),
+            claim: |_| true,
+        };
+        mac::install(root, face, cx);
+        notify::pressed(&tag, Some("1"), cx);
+        mac::know(vec![brief], cx);
+    });
+    desk.settle()?;
+    let told: Vec<_> = board.demands()?.into_iter().map(|(_, d)| d).collect();
+    assert_eq!(told, [Demand::Answer { issue: "shop-pay.3".into(), text: "Потом".into() }]);
+    Ok(())
+}
+
+#[test]
+fn without_permission_the_queue_keeps_telling_and_the_window_says_so_once() -> Result<()> {
+    let home = Home::new("mac-muted", "{}")?;
+    let (mut desk, _, _, told) = heard(&home, "{}", Some(false), |_| true)?;
+    let muted = |desk: &mut Desk| desk.update(|cx| notice::window(&notice::MUTED, cx));
+    know(&mut desk, vec![asking(&home, Vec::new())])?;
+    assert!(muted(&mut desk).is_none(), "пока звать не о чем, и говорить не о чем");
+    know(&mut desk, vec![asking(&home, vec![wait("3", fresh(&[]))])])?;
+    let window = muted(&mut desk).context("не сказано, что уведомления выключены")?;
+    assert!(told.borrow().is_empty() && !bdvr::notify::taken_over(&home.0));
+    desk.update(|cx| window.update(cx, |_, window, _| window.remove_window()))?;
+    know(&mut desk, vec![asking(&home, vec![wait("4", fresh(&[]))])])?;
+    assert!(muted(&mut desk).is_none(), "второй раз не говорят");
+    Ok(())
+}
+
+#[test]
+fn a_taken_shortcut_is_said_once() -> Result<()> {
+    let home = Home::new("mac-keyless", "{}")?;
+    let said = |desk: &mut Desk| desk.update(|cx| notice::window(&notice::KEYLESS, cx).is_some());
+    let (mut desk, ..) = heard(&home, "{}", None, |_| false)?;
+    assert!(said(&mut desk));
+    let (mut again, ..) = heard(&home, "{}", None, |_| false)?;
+    assert!(!said(&mut again));
     Ok(())
 }

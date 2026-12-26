@@ -2,7 +2,7 @@
 //! Свой контекст, не `Desk`: имена и места на экране даёт только чтение с экрана.
 use bdvr::first::{Branches, Folder};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
@@ -12,7 +12,7 @@ use bdvr::setup::{Finding, Kind, Level as Weight, Loaded, Report, SKILLS};
 use bdvr_desk::project::{Project, Stands};
 use bdvr_desk::settings::{Facts, Measured, Now, Part, Typical};
 use bdvr_desk::usage::{Account, Spent, Task, Usage};
-use bdvr_native::app::Root;
+use bdvr_native::app::{Live, Root};
 use bdvr_native::settings::{self, Section, Settings};
 use bdvr_native::state::Place;
 use gpui::{
@@ -331,6 +331,29 @@ pub fn keys(dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
     desk.update(|cx| bdvr_native::keys::open(Some(dark), cx));
     desk.settle()?;
     let window = desk.update(bdvr_native::keys::window).context("окно сочетаний не открылось")?;
+    fit(&mut desk, window.into(), extent)?;
+    capture(&mut desk, window.into(), extent)
+}
+
+/// Снимок строки быстрой задачи с названием образца.
+pub fn quick(dark: bool) -> Result<image::RgbaImage> {
+    use bdvr_native::quick;
+    let home = Home::new("quick", "{}")?;
+    let live = Live { wake: mpsc::channel().0, alive: Arc::new(()), place: home.place(), source: None };
+    let mut desk = Desk::open_with(Screen::read("Main")?, dark, (1440, 900), Some(live), None)?;
+    let root = home.0.clone();
+    desk.update(|cx| {
+        quick::install(root, Arc::new(|_, _, _| Ok(Vec::new())), cx);
+        quick::call(cx);
+    });
+    desk.settle()?;
+    let window = desk.update(|cx| quick::window(cx)).context("строка не открылась")?;
+    desk.update(|cx| {
+        window.update(cx, |quick, _, cx| {
+            quick.title().clone().update(cx, |title, cx| title.set_text("Показывать остаток в карточке товара", cx));
+        })
+    })?;
+    let extent = (quick::EXTENT.0 as u32, quick::EXTENT.1 as u32);
     fit(&mut desk, window.into(), extent)?;
     capture(&mut desk, window.into(), extent)
 }

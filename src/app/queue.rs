@@ -31,7 +31,7 @@ use bdvr::config::{self, Personal, Stamp};
 use bdvr::digest;
 use bdvr::driver::{self, End, Memory, Options, Outcome, World};
 use bdvr::ending::{self, Ending, Whole};
-use bdvr::engine::{Cost, Engine, Queue, Raise, Why, Words};
+use bdvr::engine::{Cost, Engine, Queue, Raise, Tried, Why, Words};
 use bdvr::environ;
 use bdvr::finish::{self, Finish, Flaw, Outside, Proof};
 use bdvr::flaky;
@@ -1027,9 +1027,6 @@ impl Drop for Usage {
         }
     }
 }
-
-/// Чем кончилась проверка сохранённого; `None` — её прервали.
-type Tried = Option<(Option<bool>, String)>;
 
 /// Как часто проверка сохранённого смотрит, не освободилась ли очередь проверок.
 const TURN_EVERY: Duration = Duration::from_millis(100);
@@ -2325,7 +2322,7 @@ impl World for Real {
         let (finish, issue) = (self.finish(is, Vec::new(), Arc::default()), is.id.clone());
         let path = config::person(&self.claude.home);
         let thread = thread::spawn(move || {
-            let run = || -> Result<Option<(Option<bool>, String)>> {
+            let run = || -> Result<Tried> {
                 let mut finish = finish?;
                 // Не `lock`: пока соседняя проверка держит очередь, этот поток не прервать.
                 let _turn = loop {

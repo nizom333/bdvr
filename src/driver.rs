@@ -12,7 +12,7 @@ use crate::claude::{Agent, Unlisted};
 use crate::dolt::Down;
 use crate::engine::{
     AFTER_SLEEP, Cost, Decision, Engine, Job, LAUNCH_GRACE, Parked, Patience, Pause, Queue, Raise, Saved, Session,
-    State, View, Why, Words,
+    State, Tried, View, Why, Words,
 };
 use crate::finish::Flaw;
 use crate::forest::{Forest, Hold, Target};
@@ -161,7 +161,7 @@ pub trait World: Memory {
     /// Начать проверку сохранённого, не дожидаясь её конца.
     fn trial(&mut self, issue: &Issue);
     /// Такие проверки, что закончились с прошлого раза (`Engine::tried`).
-    fn tried(&mut self) -> Vec<(String, Option<(Option<bool>, String)>)>;
+    fn tried(&mut self) -> Vec<(String, Tried)>;
     /// Разрешает вливать; `stirred` — сначала сверить, тот ли код проверен.
     fn merge(&mut self, issue: &str, stirred: bool);
     /// Останавливает проверку, которой не разрешили вливать; ответит она через `checked`.

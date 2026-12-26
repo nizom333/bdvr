@@ -306,6 +306,10 @@ pub struct Trial {
     pub tail: String,
 }
 
+/// Прошло ли сохранённое проверку проекта и конец её вывода; `None` вместо ответа — проверять нечем, вместо
+/// всего — её прервали.
+pub type Tried = Option<(Option<bool>, String)>;
+
 /// Сохранённое в рабочей копии.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Saved {
@@ -1166,7 +1170,7 @@ impl Engine {
 
     /// Ответ на `Try`: прошла ли проверка и конец её вывода. `None` — её оборвали, и сохранённое
     /// проверят снова.
-    pub fn tried(&mut self, issue: &str, result: Option<(Option<bool>, String)>, now: Timestamp) {
+    pub fn tried(&mut self, issue: &str, result: Tried, now: Timestamp) {
         let Some((_, mark)) = self.trying.take_if(|(id, _)| id == issue) else { return };
         let Some((passed, tail)) = result else { return };
         // Пока шла проверка, задачу могли сдать или отдать.

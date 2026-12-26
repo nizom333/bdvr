@@ -9,7 +9,7 @@ use bdvr::claude::Agent;
 use bdvr::claude::Unlisted;
 use bdvr::dolt::Down;
 use bdvr::driver::{self, End, Memory, Options, Outcome, World};
-use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Why, Words};
+use bdvr::engine::{Cost, Engine, MAX_NUDGES, Patience, Pause, Queue, Raise, State, Tried, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::journal::{Halt, HaltKind, Pulse};
@@ -565,7 +565,7 @@ impl World for Fake {
     fn trial(&mut self, issue: &Issue) {
         self.trying.push(issue.id.clone());
     }
-    fn tried(&mut self) -> Vec<(String, Option<(Option<bool>, String)>)> {
+    fn tried(&mut self) -> Vec<(String, Tried)> {
         let ids = std::mem::take(&mut self.trying);
         ids.into_iter().map(|id| (id, Some(self.trials.remove(0)))).collect()
     }

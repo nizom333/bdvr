@@ -48,3 +48,4 @@ pub fn resets(clock: &str) -> String {
 pub fn spent(clock: &str) -> String {
     format!("Кончился, обновится в {clock}")
 }
+pub const TASKS: &str = "Задачи";

@@ -14,7 +14,7 @@ pub enum Room {
 
 impl Room {
     /// Что уже нарисовано: остальных нет ни в панели, ни в меню. Новый экран добавляет себя сюда.
-    pub(super) const DRAWN: &[Room] = &[Room::Queue, Room::Start];
+    pub(super) const DRAWN: &[Room] = &[Room::Queue, Room::Tasks, Room::Start];
 }
 
 impl State {

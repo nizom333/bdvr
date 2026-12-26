@@ -6,7 +6,7 @@ mod rails;
 mod row;
 mod search;
 mod tile;
-mod words;
+pub(crate) mod words;
 
 use std::collections::HashMap;
 use std::ops::Range;

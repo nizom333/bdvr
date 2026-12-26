@@ -109,6 +109,7 @@ fn main() -> Result<()> {
         let asked = screen.first.clone().filter(|_| screen.review.is_some());
         let picked = asked.or_else(|| screen.cards.keys().next().cloned()).filter(|_| !starts);
         let reading = screen.reading;
+        let chosen = screen.tasks.clone();
         let mut desk = Desk::open(screen, args.dark, extent)?;
         if starts {
             let state = desk.shared()?.state;
@@ -132,6 +133,9 @@ fn main() -> Result<()> {
         }
         if reading {
             desk.read()?;
+        }
+        if !chosen.is_empty() {
+            desk.choose(&chosen)?;
         }
         let ours = desk.picture()?;
         // Образец снят в одном виде: с другой темой или размером сравнивать нечего.

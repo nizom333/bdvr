@@ -14,7 +14,8 @@ use bdvr_native::app::{Layout, Live, Options, Root};
 use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
-use bdvr_native::state::{Diffs, Foretell, Pane};
+use bdvr_native::state::{Diffs, Foretell, Pane, Room};
+use bdvr_native::tasks::Tasks;
 use bdvr_native::timeline::Timeline;
 use gpui::prelude::*;
 use gpui::{
@@ -35,6 +36,9 @@ pub struct Screen {
     /// Образец без меню и рабочего стола вокруг.
     #[serde(default)]
     pub bare: bool,
+    /// Что на образце выбрано в «Задачах»: такой экран открывают сразу там.
+    #[serde(default)]
+    pub tasks: Vec<String>,
     /// Ответ «Начать» о будущей очереди: её считает ядро, а у макета он готовый.
     #[serde(default)]
     pub ahead: Option<serde_json::Value>,
@@ -319,6 +323,53 @@ impl Desk {
 
     pub fn point_at(&mut self, x: f32, y: f32) -> Result<()> {
         self.send(PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), ..Default::default() }))
+    }
+
+    /// Щелчок с клавишами.
+    pub fn click_with(&mut self, modifiers: Modifiers, x: f32, y: f32) -> Result<()> {
+        let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+        self.point_at(x, y)?;
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            ..Default::default()
+        }))?;
+        self.send(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }))
+    }
+
+    /// Щелчок, после которого фоновой работе ещё не дали идти: видно, что поручение в пути.
+    pub fn click_held(&mut self, x: f32, y: f32) -> Result<()> {
+        self.point_at(x, y)?;
+        let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+        let down = PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() });
+        let up = PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() });
+        self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.dispatch_event(down, cx);
+            window.dispatch_event(up, cx);
+        })?;
+        Ok(())
+    }
+
+    /// Открывает «Задачи» и выбирает в них.
+    pub fn choose(&mut self, ids: &[String]) -> Result<()> {
+        let window = self.window;
+        self.cx.update(|cx| {
+            window.update(cx, |root, _, cx| {
+                root.shared().state.clone().update(cx, |state, cx| {
+                    state.go_to(Room::Tasks);
+                    cx.notify();
+                });
+                root.tasks().clone().update(cx, |tasks, cx| tasks.choose(ids, cx));
+            })
+        })?;
+        self.settle()
+    }
+
+    pub fn tasks<R>(&mut self, read: impl FnOnce(&Tasks, &gpui::App) -> R) -> Result<R> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.tasks().read(cx), cx)))
     }
 
     pub fn click(&mut self, x: f32, y: f32) -> Result<()> {

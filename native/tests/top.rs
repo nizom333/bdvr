@@ -89,8 +89,11 @@ fn the_chosen_view_is_remembered(cx: &mut TestAppContext) {
 #[test]
 fn command_digits_switch_only_the_views_that_exist() -> Result<()> {
     let mut desk = main_screen()?;
-    desk.key("cmd-2")?;
+    // «Списка» ещё нет, «Канбан» уже есть.
+    desk.key("cmd-3")?;
     assert_eq!(pane(&mut desk)?, Pane::Scheme);
+    desk.key("cmd-2")?;
+    assert_eq!(pane(&mut desk)?, Pane::Kanban);
 
     let state = desk.shared()?.state;
     desk.update(|cx| state.update(cx, |state, _| state.draw(ALL)));

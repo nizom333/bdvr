@@ -145,7 +145,8 @@ impl Root {
             "down" if !key.modifiers.alt => 1,
             _ => 0,
         };
-        if by != 0 {
+        // По доске стрелки ходят сами: там порядок колонок, а не очереди.
+        if by != 0 && self.shared.state.read(cx).pane() != Pane::Kanban {
             self.shared.state.update(cx, |state, cx| {
                 state.step(by);
                 cx.notify();

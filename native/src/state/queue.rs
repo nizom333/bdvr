@@ -1,9 +1,10 @@
 //! Кнопки шапки: пауза и «Звать меня». Нажатое видно сразу, отказ возвращает прежнее.
 use bdvr::view::View;
-use bdvr_desk::act::Act;
-use gpui::Context;
+use bdvr_desk::act::{self, Act};
+use gpui::{AppContext, ClipboardItem, Context};
 
-use super::State;
+use super::{Place, State};
+use crate::words;
 
 /// «Звать меня».
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,6 +22,14 @@ impl Call {
             (false, false) => Self::Important,
         }
     }
+}
+
+/// Порядок ждущих, о котором попросили, а снимок его ещё не показывает.
+pub(super) struct Order {
+    ids: Vec<String>,
+    flying: bool,
+    /// Переставили ещё раз, пока шло прошлое поручение: два разом могли бы записаться не в том порядке.
+    again: bool,
 }
 
 /// Нажатое, чего в снимке ещё нет: очередь читает поручение не сразу.
@@ -44,12 +53,54 @@ impl State {
         self.refused.as_deref()
     }
 
+    pub fn order(&self) -> &[String] {
+        self.order.as_ref().map_or(&[], |o| &o.ids)
+    }
+
+    pub fn reorder(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        if let Some(order) = self.order.as_mut().filter(|o| o.flying) {
+            (order.ids, order.again) = (ids, true);
+            return cx.notify();
+        }
+        let sent = self.perform(Act::Order { issues: ids.clone() }, cx, |state, refusal, cx| {
+            let order = state.order.take();
+            if let (Some(order), None) = (order, &refusal) {
+                if order.again {
+                    state.reorder(order.ids, cx);
+                } else {
+                    state.order = Some(Order { flying: false, ..order });
+                }
+            }
+            state.refused = refusal;
+        });
+        if sent {
+            (self.order, self.refused) = (Some(Order { ids, flying: true, again: false }), None);
+        }
+    }
+
+    /// В буфер обмена — команда, которой открывают сессию: своего терминала у окна пока нет.
+    pub fn copy_session(&mut self, session: String, cx: &mut Context<Self>) {
+        let Some(Place { home, project }) = self.place.clone() else { return };
+        // Читает доску проекта: окно этого не ждёт.
+        let done = cx.background_spawn(async move { act::command(&home, &project, Some(&session)) });
+        cx.spawn(async move |state, cx| match done.await {
+            Ok(command) => cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(command))),
+            Err(refusal) => {
+                let _ = state.update(cx, |state, cx| {
+                    state.refused = Some(words::refusal(&refusal));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn pause(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.paused.is_some_and(|w| w.flying) {
             return;
         }
         let act = if on { Act::Pause } else { Act::Resume };
-        let sent = self.perform(act, cx, |state, refusal| {
+        let sent = self.perform(act, cx, |state, refusal, _| {
             match &refusal {
                 Some(_) => state.paused = None,
                 None => state.paused.iter_mut().for_each(|w| w.flying = false),
@@ -66,7 +117,7 @@ impl State {
             return;
         }
         let act = Act::Call { accept: call == Call::Trouble, always: call == Call::Always };
-        let sent = self.perform(act, cx, |state, refusal| {
+        let sent = self.perform(act, cx, |state, refusal, _| {
             match &refusal {
                 Some(_) => state.called = None,
                 None => state.called.iter_mut().for_each(|w| w.flying = false),
@@ -82,5 +133,11 @@ impl State {
     pub(super) fn settle(&mut self, view: &View) {
         self.paused = self.paused.filter(|w| w.flying || (view.running && view.paused != w.value));
         self.called = self.called.filter(|w| w.flying || (view.running && Call::of(view) != w.value));
+        let waiting = view.queue.iter().filter(|r| r.step.is_none()).map(|r| &r.id);
+        self.order = self.order.take().filter(|o| {
+            let asked = o.ids.iter().filter(|id| waiting.clone().any(|w| w == *id));
+            let shown = waiting.clone().filter(|id| o.ids.contains(id));
+            o.flying || (view.running && !asked.eq(shown))
+        });
     }
 }

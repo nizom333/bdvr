@@ -1,0 +1,82 @@
+//! «+ Задача» под ждущими: кнопка, а после нажатия — строка для названия.
+use bdvr_desk::act::Act;
+use gpui::prelude::*;
+use gpui::{Context, Div, Focusable, FontWeight, KeyDownEvent, Window, div, px};
+
+use super::{Kanban, words};
+use crate::parts::{Icon, icon};
+use crate::state::Errand;
+use crate::theme::Theme;
+
+impl Kanban {
+    pub(super) fn add(&mut self, cx: &mut Context<Self>) {
+        let title = self.title.read(cx).text().trim().to_owned();
+        if !title.is_empty() {
+            self.adding = self.shared.state.update(cx, |state, cx| state.send(Act::New { title }, cx));
+        }
+    }
+
+    pub(super) fn stop_writing(&mut self, cx: &mut Context<Self>) {
+        self.title.update(cx, |title, cx| title.set_text("", cx));
+        self.writing = false;
+        cx.notify();
+    }
+
+    pub(super) fn answered(&mut self, cx: &mut Context<Self>) {
+        let errand = self.shared.state.read(cx).errand().cloned();
+        if self.adding && errand != Some(Errand::Waiting) {
+            self.adding = false;
+            // Не записано — набранное остаётся.
+            if errand == Some(Errand::Accepted) {
+                self.stop_writing(cx);
+            }
+        }
+    }
+
+    /// «+ Задача» под ждущими, после нажатия — строка для названия.
+    pub(super) fn new_task(&mut self, c: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let field = self.title.focus_handle(cx);
+        if self.writing {
+            if std::mem::take(&mut self.grab_focus) {
+                self.back = window.focused(cx);
+                window.focus(&field, cx);
+            } else if !field.is_focused(window) && self.title.read(cx).text().trim().is_empty() {
+                (self.writing, self.back) = (false, None);
+            }
+        } else if let Some(back) = self.back.take()
+            && field.is_focused(window)
+        {
+            window.focus(&back, cx);
+        }
+        let slot = div().flex().flex_col().flex_none();
+        if self.writing {
+            let escape = cx.listener(|board, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    board.stop_writing(cx);
+                    cx.stop_propagation();
+                }
+            });
+            return slot.child(div().on_key_down(escape).child(self.title.clone()));
+        }
+        let button = div()
+            .id("kanban-add")
+            .aria_label(words::NEW_TASK)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .h(px(32.))
+            .rounded(px(9.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c.dim)
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hl))
+            .child(icon(Icon::Plus, 14., c.dim))
+            .child(words::ADD)
+            .on_click(cx.listener(|board, _, _, cx| {
+                (board.writing, board.grab_focus) = (true, true);
+                cx.notify();
+            }));
+        slot.child(button)
+    }
+}

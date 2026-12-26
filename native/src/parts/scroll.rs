@@ -40,7 +40,15 @@ impl Scroll {
             .relative()
             .size_full()
             .min_h_0()
-            .child(div().id(id).size_full().overflow_y_scroll().track_scroll(&self.handle).child(content))
+            .child(
+                div()
+                    .id(id)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.handle)
+                    .child(content),
+            )
             .child(bar.absolute().top_0().bottom_0().right_0().w(px(SCROLL + 4.)))
     }
 }

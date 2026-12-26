@@ -31,7 +31,7 @@ pub enum Pane {
 
 impl Pane {
     /// Что уже нарисовано: остальных в переключателе нет. Новый вид добавляет себя сюда.
-    const DRAWN: &[Pane] = &[Pane::Scheme];
+    const DRAWN: &[Pane] = &[Pane::Scheme, Pane::Kanban];
     /// Имя в файле, где помнится выбор.
     fn name(self) -> &'static str {
         match self {
@@ -75,6 +75,7 @@ pub struct State {
     called: Option<Wish<Call>>,
     /// Почему очередь отказала кнопке шапки.
     refused: Option<String>,
+    order: Option<queue::Order>,
     inspector_hidden: bool,
     wake: Option<Sender<feed::Wake>>,
     place: Option<Place>,
@@ -118,6 +119,7 @@ impl State {
         self.cards.clear();
         // Ответа прежней очереди не будет: нажатое в ней и пройденные задачи остаются там.
         (self.history, self.paused, self.called, self.refused) = Default::default();
+        self.order = None;
         self.shot += 1;
     }
 
@@ -128,7 +130,7 @@ impl State {
         if self.errand == Some(Errand::Waiting) {
             return false;
         }
-        let sent = self.perform(act, cx, |state, refusal| {
+        let sent = self.perform(act, cx, |state, refusal, _| {
             state.errand = Some(refusal.map_or(Errand::Accepted, Errand::Refused));
         });
         if sent {
@@ -142,7 +144,7 @@ impl State {
         &mut self,
         act: Act,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Option<String>) + 'static,
+        then: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
     ) -> bool {
         let Some(Place { home, project }) = self.place.clone() else { return false };
         cx.notify();
@@ -157,7 +159,7 @@ impl State {
                 if state.place.as_ref().is_none_or(|p| p.project != asked) {
                     return;
                 }
-                then(state, done.err().map(|refusal| words::refusal(&refusal)));
+                then(state, done.err().map(|refusal| words::refusal(&refusal)), cx);
                 if let Some(wake) = &state.wake {
                     let _ = wake.send(feed::Wake::Reread(Instant::now()));
                 }

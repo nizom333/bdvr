@@ -50,7 +50,7 @@ fn week_limit() -> u32 {
     WEEK_LIMIT
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct How {
     /// `tasks.store`. Со значением запуска: под идущей очередью хранилище не меняется.
     #[serde(default)]

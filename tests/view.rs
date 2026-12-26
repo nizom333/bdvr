@@ -14,7 +14,7 @@ use bdvr::screen::Shot;
 use bdvr::spans;
 use bdvr::spans::{Mark, Phase, Stage};
 use bdvr::view::{
-    AskKind, By, Clock, Step, StepName, Unreleased, Version, View, Who, released_at, released_version, soon,
+    self, AskKind, By, Clock, Step, StepName, Unreleased, Version, View, Who, released_at, released_version, soon,
 };
 use bdvr::watch::{self, BoardWatch};
 use jiff::{SignedDuration, Timestamp};
@@ -34,6 +34,32 @@ fn forest(titles: &[(&str, &str, &str)]) -> Forest {
         .map(|(id, status, title)| json!({"id": id, "title": title, "status": status, "created_at": t(0)}))
         .collect();
     Forest::new(serde_json::from_value(json!(all)).unwrap())
+}
+
+#[test]
+fn a_group_not_yet_started_is_shown_as_it_will_run_and_the_board_stays_as_it_was() {
+    let task = |id: &str, criteria: &str| {
+        json!({"id": id, "title": id, "status": "open", "created_at": t(0), "labels": ["group:rel"],
+            "acceptance_criteria": criteria})
+    };
+    let all = json!([task("a", "готово"), task("b", "готово"), task("c", "")]);
+    let mut shot = Shot { forest: Some(Forest::new(serde_json::from_value(all).unwrap())), ..Shot::default() };
+    let target = Target::Group("rel".into());
+
+    let start = view::start(&mut shot, &target, Some(t(600)), None, t(30)).unwrap();
+
+    assert_eq!(start.view.queue.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert_eq!(start.unclear, ["c"]);
+    assert_eq!(start.command.as_deref(), Some("bdvr run --group rel"));
+    assert_eq!((start.led, start.after, start.variants.len()), (false, None, 6));
+    let of = |parallel| start.variants.iter().find(|v| v.parallel == parallel && !v.accept).unwrap();
+    let forecast = |parallel| of(parallel).forecast.as_ref().unwrap();
+    let first = forecast(1).places[0][0].from;
+    assert_eq!(first.on(t(30)), t(600), "раньше выбранного часа ничего не начнётся");
+    let end = |parallel| forecast(parallel).end.unwrap().on(t(30));
+    assert!(end(2) < end(1), "по две кончают раньше, чем по одной");
+    assert!(shot.queue.is_none() && shot.how.is_none() && !shot.running, "снимок вернулся как был");
+    assert!(view::start(&mut shot, &Target::Group("нет".into()), None, None, t(30)).is_none());
 }
 
 /// a делает агент, b спрашивает, c отложена лимитом, d убрана, g сделана.

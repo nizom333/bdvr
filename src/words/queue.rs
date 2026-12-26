@@ -92,7 +92,7 @@ fn not_raised(why: &anyhow::Error) -> String {
     format!("сервер базы Dolt остановлен, поднять его не вышло: {why}")
 }
 
-pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: продолжаю без неё";
+pub const UNGUARDED: &str = "проверка безопасности коммита не закончилась за пять минут: без вас не волью";
 
 /// Начало события о работе, которая не прошла проверку: по нему считают возвраты.
 pub const AFTER_SLEEP: &str =
@@ -571,7 +571,11 @@ pub fn retried(why: &Why) -> &'static str {
         Why::Check { flaw: Flaw::Held { .. }, .. } => "разрешение принято: волью",
         Why::Check {
             flaw:
-                Flaw::TestsCut { .. } | Flaw::ChecksChanged { .. } | Flaw::GitChanged { .. } | Flaw::PersonChanged { .. },
+                Flaw::TestsCut { .. }
+                | Flaw::ChecksChanged { .. }
+                | Flaw::GitChanged { .. }
+                | Flaw::PersonChanged { .. }
+                | Flaw::Unreviewed,
             ..
         } => "согласие принято: проверю остальное и волью",
         Why::Check { .. } => "проверю работу ещё раз",
@@ -867,7 +871,8 @@ pub fn parked(p: &Parked) -> String {
                 Flaw::TestsCut { .. }
                 | Flaw::ChecksChanged { .. }
                 | Flaw::GitChanged { .. }
-                | Flaw::PersonChanged { .. } => "согласиться",
+                | Flaw::PersonChanged { .. }
+                | Flaw::Unreviewed => "согласиться",
                 Flaw::Held { .. } => "влить",
                 _ => "проверить ещё раз",
             };

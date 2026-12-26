@@ -398,6 +398,9 @@ impl<'a> Known<'a> {
 
     /// Слова точнее `said`: сдана, молчит, ждёт лимита или места.
     pub fn closer(&self, id: &str, mark: Mark, said: &str) -> Option<String> {
+        if self.queue.is_some_and(|q| q.reviewing.contains(id)) {
+            return Some(words::REVIEWING.into());
+        }
         // Сданный ход список сессий показывает занятым ещё минуту и дольше, а работу уже проверяют.
         let over = said == words::AGENT_WORKS && self.journal(id).is_some_and(Journal::ready);
         if over || (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {

@@ -158,6 +158,8 @@ pub enum Flaw {
     Held {
         mark: String,
     },
+    /// Проверка безопасности коммитов сессии не ответила в срок: вливать без неё решает человек.
+    Unreviewed,
     /// Не смог git, bd или диск.
     Failed {
         error: String,
@@ -189,6 +191,7 @@ impl Flaw {
                 | Self::PersonChanged { .. }
                 | Self::AcceptBroken { .. }
                 | Self::Held { .. }
+                | Self::Unreviewed
                 | Self::Failed { .. }
         )
     }

@@ -83,6 +83,7 @@ fn status_says_how_long_what_now_and_when_the_agent_wrote() {
             quiet: Some(m(quiet)),
             handed: false,
             ended: false,
+            reviewing: false,
             doing,
         };
         words::live(&base)
@@ -90,6 +91,18 @@ fn status_says_how_long_what_now_and_when_the_agent_wrote() {
     assert_eq!(live(2, "cargo test"), "идёт 42 мин · агент работает: cargo test · писал в журнал 2 мин назад");
     assert_eq!(live(4, ""), "идёт 42 мин · агент думает · писал в журнал 4 мин назад");
     assert_eq!(live(7, "cargo test"), "идёт 42 мин · молчит 7 мин · писал в журнал 7 мин назад");
+    // Ждущую проверку безопасности не называют молчанием.
+    let waits = words::Live {
+        time: m(42),
+        asleep: m(0),
+        phase: Some(Phase::Checks),
+        quiet: Some(m(31)),
+        handed: true,
+        ended: true,
+        reviewing: true,
+        doing: "",
+    };
+    assert_eq!(words::live(&waits), "идёт 42 мин · жду проверку безопасности · писал в журнал 31 мин назад");
 }
 
 #[test]

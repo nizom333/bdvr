@@ -282,7 +282,8 @@ impl Why {
                     | Flaw::ChecksChanged { .. }
                     | Flaw::GitChanged { .. }
                     | Flaw::PersonChanged { .. }
-                    | Flaw::Held { .. },
+                    | Flaw::Held { .. }
+                    | Flaw::Unreviewed,
                 ..
             } | Self::Cost { .. }
         )
@@ -473,6 +474,9 @@ pub struct Queue {
     /// Работу сдал человек, а не сессия: проверить её без READY, а будить сессию, только если не прошла.
     #[serde(default)]
     pub handed: BTreeSet<String>,
+    /// Задачи, чью проверку безопасности очередь сейчас ждёт: об этом говорят `status` и окно.
+    #[serde(default)]
+    pub reviewing: BTreeSet<String>,
     /// О чём человека уже позвали уведомлением: помнит очередь, поэтому перезапуск не зовёт снова.
     #[serde(default)]
     pub called: BTreeSet<String>,
@@ -565,6 +569,7 @@ impl Queue {
             stuck: BTreeSet::new(),
             limit: None,
             handed: BTreeSet::new(),
+            reviewing: BTreeSet::new(),
             budget: None,
             day_budget: None,
             begin: None,
@@ -729,6 +734,8 @@ pub struct View<'a> {
     pub pulses: HashMap<String, Pulse>,
     /// Сессии, коммиты которых ещё проверяют на безопасность.
     pub guarded: HashSet<String>,
+    /// Сессии, чья проверка безопасности не ответила в срок: без человека их работу не вливать.
+    pub unreviewed: HashSet<String>,
     /// Задачи, чью работу агент изменил после того, как её начали проверять.
     pub changed: HashSet<String>,
     /// Сколько ждать новую сессию в списке: `LAUNCH_GRACE`, а в тестах настоящей программы меньше.
@@ -899,6 +906,13 @@ impl Engine {
             drafting: BTreeSet::new(),
             trying: None,
         }
+    }
+
+    /// Запоминает, чью проверку безопасности ждут; `true` — список изменился и очередь пора записать.
+    pub fn reviews(&mut self, issues: BTreeSet<String>) -> bool {
+        let changed = self.queue.reviewing != issues;
+        self.queue.reviewing = issues;
+        changed
     }
 
     pub fn queue(&self) -> &Queue {
@@ -1801,6 +1815,18 @@ impl Engine {
     fn check(&mut self, job: &Job, v: &View, hold: bool) -> Decision {
         let check = &mut self.seen.entry(job.issue.clone()).or_default().check;
         let last = job.session.as_ref().and_then(|s| v.pulses.get(s)).map(|p| p.last);
+        let unreviewed = job.session.as_ref().is_some_and(|s| v.unreviewed.contains(s));
+        // Непрошедшую вернут агенту, и новый коммит проверят заново; остальные без ответа не вливать.
+        if unreviewed && !matches!(check, Some(Check::Failed(_) | Check::Merged)) {
+            // Идущую проверку проекта сначала отбросить: сама она не вольёт, но и не кончится.
+            if matches!(self.held.get(&job.issue), Some(Held::Waits(_))) {
+                self.held.insert(job.issue.clone(), Held::Dropped);
+                *check = None;
+                return Decision::Drop { issue: job.issue.clone() };
+            }
+            let why = Why::Check { flaw: Flaw::Unreviewed, repeated: false };
+            return self.park(&job.issue, job.session.clone(), why, v.now);
+        }
         match self.held.get(&job.issue).copied() {
             Some(Held::Dropped) => return Decision::Wait,
             Some(Held::Waits(since)) => {

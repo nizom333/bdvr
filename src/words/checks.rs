@@ -224,6 +224,9 @@ pub fn build_changed(path: &str) -> String {
 pub fn flaw(flaw: &Flaw) -> String {
     match flaw {
         Flaw::Held { .. } => "задача с остановкой: всё прошло, влить разрешаете вы".into(),
+        Flaw::Unreviewed => {
+            "проверка безопасности не ответила за пять минут: коммиты задачи на безопасность не проверены".into()
+        }
         Flaw::Uncommitted { files } => format!("не всё закоммичено\n{files}"),
         Flaw::Conflict { files } => format!("конфликт с общей веткой\n{files}"),
         Flaw::NewCode { files } => format!("новый код общей ветки менял те же файлы: {files}"),

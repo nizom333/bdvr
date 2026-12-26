@@ -1026,6 +1026,7 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
             quiet,
             handed: pulse.as_ref().is_some_and(|p| p.ready),
             ended: pulse.as_ref().is_some_and(|p| p.ended),
+            reviewing: running && q.reviewing.contains(&job.issue),
             doing: &plain(journal.doing()),
         });
         out.insert(job.issue.clone(), said);

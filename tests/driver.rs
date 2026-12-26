@@ -142,6 +142,11 @@ struct Fake {
     ps_fails: bool,
     /// Пока идёт проверка безопасности, сессия разок берётся за работу: так её будит хук.
     flicker: bool,
+    /// Пока идёт проверка безопасности, уведомление стирает READY из журнала (остаётся отчёт), агент
+    /// меняет работу и кончает ход, а список так и держит сессию занятой.
+    noted: bool,
+    /// Чьей проверки безопасности ждала записанная очередь.
+    reviewed: BTreeSet<String>,
     /// Расходы с доски не читаются.
     spent_fails: bool,
     /// Секунды, в которые `claude agents` отвечает `null`.
@@ -285,6 +290,8 @@ impl Fake {
             guard: None,
             ps_fails: false,
             flicker: false,
+            noted: false,
+            reviewed: BTreeSet::new(),
             spent_fails: false,
             unlisted: 0..0,
             no_tasks: 0..0,
@@ -785,7 +792,12 @@ impl World for Fake {
             bail!("ps упал");
         }
         let Some((secs, finds)) = self.guard else { return Ok(false) };
+        let secs_now = self.secs();
         let pulse = self.pulses.get_mut(&agent.id).unwrap();
+        if self.checks > 0 && std::mem::take(&mut self.noted) {
+            (pulse.ready, pulse.last, self.edited) = (false, self.now, true);
+            self.reports.insert("t-0".into(), handed(secs_now, Handed::Ready));
+        }
         if self.now.duration_since(pulse.last).as_secs() < secs {
             if std::mem::take(&mut self.flicker) {
                 for (a, since) in self.agents.iter_mut().filter(|(a, _)| a.id == agent.id) {
@@ -811,7 +823,8 @@ impl World for Fake {
     fn free_space(&mut self) -> Option<u64> {
         Some(if self.cramped.contains(&self.secs()) { 1_200_000_000 } else { 100_000_000_000 })
     }
-    fn save(&mut self, _: &Queue) -> Result<()> {
+    fn save(&mut self, queue: &Queue) -> Result<()> {
+        self.reviewed.extend(queue.reviewing.iter().cloned());
         Ok(())
     }
     fn call(&mut self, issue: Option<&str>, why: &str) -> Result<()> {
@@ -1042,15 +1055,36 @@ fn work_waits_for_the_security_review_of_its_commit() {
     assert_eq!((w.checks, waits(&w)), (1, 1), "{:?}", w.said);
 
     // Зависшая и неизвестная не держат работу вечно, но и молча её не вливают.
-    let late = |w: &Fake| w.said.iter().filter(|s| s.contains("продолжаю без неё")).count();
+    let late = |w: &Fake| w.said.iter().filter(|s| s.contains("без вас не волью")).count();
     for ps_fails in [false, true] {
         let mut w = Fake::new(&[Plan::Ready]);
         (w.guard, w.ps_fails) = (Some((10 * 3600, false)), ps_fails);
-        assert_eq!(w.run(1).0, Outcome::Finished);
-        assert!((330..350).contains(&w.secs()), "{}", w.secs());
+        let (_, queue) = w.run(1);
+        assert_unreviewed(&w, &queue);
         assert_eq!((late(&w), waits(&w)), (1, 1));
         assert_eq!(w.said.iter().filter(|s| s.contains("ps упал")).count(), usize::from(ps_fails));
     }
+}
+
+/// Задача стоит и ждёт согласия: не влита, а чего не проверили, сказано.
+fn assert_unreviewed(w: &Fake, queue: &Queue) {
+    assert!((300..400).contains(&w.secs()), "{}", w.secs());
+    assert_eq!((w.merges_at.len(), &queue.done[..]), (0, &[][..]), "{:?}", w.said);
+    let why = &queue.parked[0].why;
+    assert!(why.consent() && matches!(why, Why::Check { flaw: Flaw::Unreviewed, .. }), "{why:?}");
+}
+
+/// Случай `bdvr-work.5` 26.12.2026: проверка безопасности разбудила сессию, та изменила работу и кончила ход
+/// без READY. Очередь не переспрашивала начатое ожидание, и готовое стояло, пока список не списал сессию.
+#[test]
+fn work_changed_under_a_security_review_is_not_held_past_its_term() {
+    let mut w = Fake::new(&[Plan::ReadyBusy]);
+    (w.guard, w.noted) = (Some((10 * 3600, false)), true);
+    let (_, queue) = w.run(1);
+    assert!(w.said.iter().any(|s| s.contains("её результат отброшен")), "{:?}", w.said);
+    assert_unreviewed(&w, &queue);
+    // Ждали именно проверку безопасности, и очередь это записала.
+    assert_eq!(w.reviewed, BTreeSet::from(["t-0".to_owned()]));
 }
 
 /// Claude Code показывает сданный ход занятым минуту и дольше: проверке работы это не мешает.

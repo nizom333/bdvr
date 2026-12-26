@@ -247,6 +247,7 @@ fn fix(flaw: &Flaw) -> String {
         | Flaw::CheckChanged
         | Flaw::UserFiles
         | Flaw::AcceptBroken { .. }
+        | Flaw::Unreviewed
         | Flaw::Failed { .. } => self::flaw(flaw),
     };
     let what = match flaw {

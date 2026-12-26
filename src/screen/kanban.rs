@@ -238,6 +238,10 @@ fn step(shot: &Shot, id: &str, under: &str, said: &str) -> String {
     // Отложенной очередью и молчащей есть что сказать точнее шага.
     let plain = [words::AGENT_WORKS, words::QUEUE_CHECKS, words::TURN_OVER].contains(&said);
     let checks = Column::of(under) == Some(Column::Checks);
+    // «проверки» не сказали бы, чего именно ждут.
+    if said == words::REVIEWING {
+        return said.to_owned();
+    }
     let job = shot.queue.as_ref().and_then(|q| q.job(id));
     let Some(job) = job.filter(|_| plain || (checks && shot.parked(id).is_none())) else { return said.to_owned() };
     let marks = shot.marks(id);

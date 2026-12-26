@@ -369,6 +369,9 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             eyes.record(engine, world, &before)?;
         }
         eyes.call(engine, world)?;
+        if engine.reviews(eyes.reviewing(engine.queue())) {
+            world.save(engine.queue())?;
+        }
         let queue = engine.queue();
         eyes.keep_time(world, queue);
         let mut moving = queue.moving() || ending || engine.drafting();
@@ -627,7 +630,24 @@ impl Eyes {
         let set = self.forest.set(&queue.target).unwrap_or_default();
         let open = set.0.iter().filter(|r| !r.closed);
         sessions.extend(open.filter_map(|r| self.former.get(&r.id)).map(|(session, _)| session.clone()));
-        self.pulses = sessions.into_iter().filter_map(|s| world.pulse(&s).map(|p| (s, p))).collect();
+        let mut pulses = sessions.into_iter().filter_map(|s| world.pulse(&s).map(|p| (s, p))).collect();
+        // Стражи и отметки времени верят отчёту так же, как движок: иначе начатую ими проверку
+        // безопасности никто не переспросит.
+        self.hear(world, queue, &mut pulses);
+        self.pulses = pulses;
+    }
+
+    /// Учитывает в журналах отчёты задач.
+    fn hear(&self, world: &mut impl World, queue: &Queue, pulses: &mut HashMap<String, Pulse>) {
+        let jobs = queue.jobs.iter().map(|j| (&j.issue, j.session.as_ref()));
+        let rest = queue.parked.iter().map(|p| (&p.issue, p.session.as_ref()));
+        for (issue, session) in jobs.chain(rest).chain(self.former.iter().map(|(id, (s, _))| (id, Some(s)))) {
+            if let Some(pulse) = session.and_then(|s| pulses.get_mut(s))
+                && let Some(report) = world.report(issue)
+            {
+                pulse.hear(&report);
+            }
+        }
     }
 
     fn read_guards(&mut self, world: &mut impl World, queue: &Queue) {
@@ -640,6 +660,11 @@ impl Eyes {
             if agent.state() != State::Done && !ended {
                 // Хук проверки будит сессию, а проверка та же: забытая, она прозвучала бы снова.
                 if let Some(guard) = self.guards.remove(&agent.id) {
+                    // Срок идёт от конца хода: пока агент работает, ждать ещё нечего.
+                    let guard = match guard {
+                        Guard::Runs(_) => Guard::Runs(world.now()),
+                        other => other,
+                    };
                     guards.insert(agent.id, guard);
                 }
                 continue;
@@ -1341,13 +1366,22 @@ impl Eyes {
         self.agents.iter().flatten().find(|a| a.id == session).map(Agent::state)
     }
 
+    /// Задачи, проверку безопасности которых сейчас ждут.
+    fn reviewing(&self, queue: &Queue) -> BTreeSet<String> {
+        let runs =
+            |job: &&Job| job.session.as_ref().is_some_and(|s| matches!(self.guards.get(s), Some(Guard::Runs(_))));
+        queue.jobs.iter().filter(runs).map(|job| job.issue.clone()).collect()
+    }
+
     /// Говорит о занятых сессиях, которые давно ничего не пишут, — один раз на каждое молчание.
     fn tell_quiet(&mut self, world: &mut impl World, queue: &Queue) {
         for job in &queue.jobs {
             let Some(session) = &job.session else { continue };
             let Some(pulse) = self.pulses.get(session) else { continue };
             let last = pulse.last.max(job.since).max(self.awake);
-            let quiet = world.now().duration_since(last) >= QUIET_TOO_LONG;
+            // Ждущую проверку безопасности называют ею, а не молчанием.
+            let guarded = matches!(self.guards.get(session), Some(Guard::Runs(_)));
+            let quiet = !guarded && world.now().duration_since(last) >= QUIET_TOO_LONG;
             if !quiet || self.state_of(session) != Some(State::Working) {
                 self.told.remove(session);
             } else if self.told.insert(session.clone()) {
@@ -1559,16 +1593,8 @@ impl Eyes {
         // Git не ответил — считаем, что код не дошёл: лучше лишний раз спросить.
         let unmerged = closed.filter(|id| !world.landed(id).unwrap_or(false)).cloned().collect();
         let mut pulses = self.pulses.clone();
-        let jobs = queue.jobs.iter().map(|j| (&j.issue, j.session.as_ref()));
-        let rest = queue.parked.iter().map(|p| (&p.issue, p.session.as_ref()));
-        for (issue, session) in jobs.chain(rest).chain(self.former.iter().map(|(id, (s, _))| (id, Some(s)))) {
-            if let Some(pulse) = session.and_then(|s| pulses.get_mut(s))
-                && let Some(report) = world.report(issue)
-            {
-                pulse.hear(&report);
-            }
-        }
-        let waits = self.guards.iter().filter(|(_, g)| **g != Guard::Late);
+        self.hear(world, queue, &mut pulses);
+        let (late, waits): (Vec<_>, Vec<_>) = self.guards.iter().partition(|(_, g)| **g == Guard::Late);
         let chosen = |j: &Job| world.chosen(self.forest.get(&j.issue)?, j.session.as_ref()?);
         let models = queue.jobs.iter().filter_map(|j| Some((j.issue.clone(), chosen(j)?))).collect();
         View {
@@ -1594,7 +1620,8 @@ impl Eyes {
             grace: world.brief(LAUNCH_GRACE),
             former: self.former.clone(),
             away: world.away(),
-            guarded: waits.map(|(session, _)| session.clone()).collect(),
+            guarded: waits.into_iter().map(|(session, _)| session.clone()).collect(),
+            unreviewed: late.into_iter().map(|(session, _)| session.clone()).collect(),
             changed: self.changed.clone(),
             saved: self.saved.clone(),
             awake: self.awake,

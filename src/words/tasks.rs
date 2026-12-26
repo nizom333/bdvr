@@ -538,6 +538,7 @@ pub fn group_delete(name: &str, tasks: usize) -> String {
 pub const NO_SPEC: &str = "Без этапа";
 
 pub const AGENT_WORKS: &str = "агент работает";
+pub const REVIEWING: &str = "жду проверку безопасности";
 pub const RUNS_COMMAND: &str = "выполняет команду";
 pub const EMPTY_EPIC: &str = "эпик без задач";
 

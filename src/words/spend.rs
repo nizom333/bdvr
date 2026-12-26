@@ -429,12 +429,15 @@ pub struct Live<'a> {
     /// Сессия сказала READY.
     pub handed: bool,
     pub ended: bool,
+    /// Очередь ждёт проверку безопасности коммита.
+    pub reviewing: bool,
     /// Идущий вызов; пусто — агент думает.
     pub doing: &'a str,
 }
 
 pub fn live(l: &Live) -> String {
     let now = match (l.phase, l.quiet) {
+        _ if l.reviewing => super::tasks::REVIEWING.to_owned(),
         _ if l.handed || matches!(l.phase, Some(Phase::Checks | Phase::Merge)) => "проверки и слияние".to_owned(),
         (Some(Phase::Human), _) => "ждёт вас".to_owned(),
         (Some(Phase::Limit), _) => "ждёт лимит или очередь".to_owned(),

@@ -13,6 +13,7 @@ pub mod board;
 pub mod brief;
 pub mod bug;
 pub mod check;
+pub mod checkfile;
 pub mod claude;
 pub mod clean;
 pub mod clip;

@@ -1,6 +1,7 @@
 //! Окно настроек. Раздел — это данные: какие ключи, чем их меняют и какими словами о них говорят (`order.rs`);
 //! строки, поиск, пояснение внизу и запись у всех разделов общие.
 mod cards;
+mod checks;
 mod code;
 mod controls;
 mod edit;
@@ -11,12 +12,15 @@ mod keys;
 mod lists;
 mod order;
 mod rail;
+mod review;
 mod rows;
 mod seen;
 mod session;
 mod start;
+mod step;
 mod table;
 mod turn;
+mod typing;
 mod words;
 
 use gpui::prelude::*;
@@ -26,6 +30,8 @@ pub use frame::Settings;
 
 use crate::parts::Icon;
 use crate::state::State;
+
+pub use bdvr_desk::settings::List;
 
 /// Раздел настроек. Новый — свой файл рядом с `order.rs` и строка в `SECTIONS`.
 #[derive(Debug)]
@@ -65,7 +71,9 @@ pub enum View {
     /// Замер начала сессии; строк у него нет.
     Start,
     /// Списки из файлов проекта; они не настройки, и строк у них нет.
-    Lists,
+    Lists(&'static [List]),
+    /// `.bdvr/check` и его запуск; строк у них нет.
+    Check,
 }
 
 /// Название строки таблицы.
@@ -126,7 +134,7 @@ pub enum When {
 }
 
 /// Разделы, которые уже есть: остальных в окне не видно.
-pub static SECTIONS: &[Section] = &[order::SECTION, session::SECTION, code::SECTION];
+pub static SECTIONS: &[Section] = &[order::SECTION, session::SECTION, code::SECTION, checks::SECTION, review::SECTION];
 
 #[derive(Default)]
 struct Opened {

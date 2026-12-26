@@ -1,14 +1,17 @@
 //! Настройки для окна: что записано в файлах и запись той же дорогой, что у `bdvr config set`.
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use bdvr::board::Board;
+pub use bdvr::checkfile::{Committed, Outcome, Script};
 pub use bdvr::claude::Without;
 pub use bdvr::lists::List;
 pub use bdvr::measure::{Measured, Now, Part, runs};
 use bdvr::settings::{self, Layer, Origin, Value};
 pub use bdvr::summary::Typical;
-use bdvr::{config, lists, measure, prefs, summary, work};
+use bdvr::{checkfile, config, lists, measure, prefs, summary, work};
 
 /// Что лежит в файлах человека и проекта.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -20,6 +23,10 @@ pub struct Files {
     pub included: Vec<String>,
     /// Имена из `.bdvr/env`, как в папке: очередь возьмёт их после коммита.
     pub env: Vec<String>,
+    /// Строки `.bdvr/guard`.
+    pub guard: Vec<String>,
+    /// `.bdvr/check`; `None` — файла нет, ошибка — почему его не показать.
+    pub script: Option<Result<Script, String>>,
 }
 
 /// Что известно о проекте из его доски; читать дороже, чем файлы, поэтому не каждые две секунды.
@@ -47,8 +54,9 @@ pub fn read(home: &Path, project: &Path) -> Files {
             Vec::new()
         })
     };
-    let (included, env) = (list(List::Worktree), list(List::Env));
-    Files { layers, skipped, included, env }
+    let (included, env, guard) = (list(List::Worktree), list(List::Env), list(List::Guard));
+    let script = checkfile::read(project).map_err(|why| format!("{why:#}")).transpose();
+    Files { layers, skipped, included, env, guard, script }
 }
 
 /// Пополняет или чистит список проекта и отдаёт перечитанные файлы.
@@ -73,6 +81,44 @@ pub fn facts(home: &Path, project: &Path) -> Facts {
         eprintln!("bdvr: {why:#}");
         Facts::default()
     })
+}
+
+/// Проверка проекта, запущенная из окна.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Check {
+    Going,
+    Done(Result<Outcome, String>),
+    /// Её уже ведёт другая программа.
+    Elsewhere,
+}
+
+/// По проектам и вне окна: закрытое окно её не обрывает, а открытое заново видит.
+static CHECKS: Mutex<BTreeMap<PathBuf, Check>> = Mutex::new(BTreeMap::new());
+
+fn checks() -> MutexGuard<'static, BTreeMap<PathBuf, Check>> {
+    CHECKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn checking(project: &Path) -> Option<Check> {
+    checks().get(project).cloned()
+}
+
+/// Запускает `.bdvr/check` в своём потоке; поверх идущей не запускает.
+pub fn check(home: &Path, project: &Path, shown: &str) {
+    let mut all = checks();
+    if all.get(project) == Some(&Check::Going) {
+        return;
+    }
+    all.insert(project.to_owned(), Check::Going);
+    let (home, project, shown) = (home.to_owned(), project.to_owned(), shown.to_owned());
+    std::thread::spawn(move || {
+        let done = match checkfile::run(&home, &project, &shown) {
+            Ok(Some(done)) => Check::Done(Ok(done)),
+            Ok(None) => Check::Elsewhere,
+            Err(why) => Check::Done(Err(format!("{why:#}"))),
+        };
+        checks().insert(project, done);
+    });
 }
 
 /// Замер идёт: второй рядом заплатил бы за то же самое.

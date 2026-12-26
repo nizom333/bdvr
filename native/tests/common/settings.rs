@@ -232,6 +232,9 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
         std::fs::write(home.0.join("shop/.worktreeinclude"), ".env.testing\n")?;
         std::fs::write(home.0.join("shop/.bdvr/env"), "APP_KEY\nDB_PORT\nMAIL_MAILER\n")?;
     }
+    if sample == "SetChecks" {
+        checks_as_on_the_sample(&home)?;
+    }
     let mut desk = Desk::open(Screen::read("Main")?, dark, (1440, 900))?;
     let state = desk.shared()?.state;
     let place = home.place();
@@ -245,6 +248,9 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
     let shown = match sample {
         "SetSession" => Some(("Сессия", "session.mcp")),
         "SetCode" => Some(("Код", "models.medium")),
+        // Без ключа строка не подсвечена, как на образце, а внизу — первая.
+        "SetChecks" => Some(("Проверка", "")),
+        "SetReview" => Some(("Ревью", "")),
         _ => None,
     };
     if let Some((name, key)) = shown {
@@ -293,6 +299,40 @@ fn capture(desk: &mut Desk, window: gpui::AnyWindowHandle, extent: (u32, u32)) -
     let picture = desk.cx.capture_screenshot(window)?;
     ensure!(picture.dimensions() == extent, "снимок {:?}, а не {extent:?}", picture.dimensions());
     Ok(picture)
+}
+
+/// Скрипт проверки с образца «Проверка».
+const CHECK: &str = r#"#!/bin/sh
+# Одна строка итога, остальное в файле
+log=storage/logs/check.log
+{ vendor/bin/pint --test &&
+  vendor/bin/phpstan analyse --no-progress &&
+  php artisan test --parallel; } > "$log" 2>&1 || {
+  tail -n 20 "$log"; exit 1; }
+echo "check: ok"
+"#;
+
+fn checks_as_on_the_sample(home: &Home) -> Result<()> {
+    let shop = home.0.join("shop");
+    std::fs::write(shop.join(".bdvr/check"), CHECK)?;
+    std::fs::write(shop.join(".bdvr/guard"), "package.json\ncomposer.json\ndocker/entrypoint.sh\n")?;
+    std::fs::write(home.project(), r#"{"checks": {"accept_minutes": 10}}"#)?;
+    commit(&shop)
+}
+
+/// Всё, что лежит в папке, — в первый коммит ветки `develop`.
+pub fn commit(shop: &Path) -> Result<()> {
+    let steps: [&[&str]; 3] = [&["init", "-q", "-b", "develop"], &["add", "-A"], &["commit", "-qm", "0"]];
+    for args in steps {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(shop)
+            .args(["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()?;
+        ensure!(done.success(), "git {args:?}");
+    }
+    Ok(())
 }
 
 /// Данные доски с образцов «Сессия» и «Код».

@@ -34,7 +34,8 @@ impl Settings {
             list = list.children(title.map(|t| t.child(group.title)));
             list = match group.view {
                 View::Start => list.child(self.start(c, cx)),
-                View::Lists => list.child(self.lists(c, cx)),
+                View::Lists(shown) => list.child(self.lists(shown, c, cx)),
+                View::Check => list.child(self.script(c, cx)),
                 View::Table(tiers) => list.child(self.table(group, tiers, c, window, cx)),
                 View::Rows => {
                     for (n, row) in group.rows.iter().enumerate() {
@@ -87,18 +88,19 @@ impl Settings {
             true => format!("{} · {}", self.sections[at].name, row.hint),
             false => row.hint.to_owned(),
         };
+        let low = hint.is_empty();
         let text = div()
             .flex_1()
             .min_w_0()
             .child(div().font_weight(FontWeight::MEDIUM).child(row.title))
-            .child(div().text_size(px(12.)).text_color(c.dim).child(hint));
+            .children((!low).then(|| div().text_size(px(12.)).text_color(c.dim).child(hint)));
         let control = now.as_ref().map(|now| self.control(row, now, c, window, cx));
         let mark = now.as_ref().and_then(|now| self.mark(row, now, c, cx));
         let line = div()
             .flex()
             .items_center()
             .gap(px(10.))
-            .min_h(px(52.))
+            .min_h(px(if low { 42. } else { 52. }))
             .px(px(10.))
             .children(cards.is_none().then_some(glyph))
             .child(text)
@@ -217,8 +219,13 @@ impl Settings {
             }
             None => {
                 let now = self.seen(row)?;
-                let why = now.locked.or_else(|| now.idle.then(|| words::STRONGER.into()))?;
-                Some(below.text_size(px(12.)).text_color(c.dim).child(why))
+                if let Some(why) = now.locked.or_else(|| now.idle.then(|| words::STRONGER.into())) {
+                    return Some(below.text_size(px(12.)).text_color(c.dim).child(why));
+                }
+                // Общее значение в этом проекте не видно: у него своё.
+                let own = self.own_there(row).filter(|_| !self.project)?;
+                let own = words::own_here(&self.project_name(), &self.told(row, &own));
+                Some(below.mt(px(-6.)).text_size(px(12.)).child(own))
             }
         }
     }

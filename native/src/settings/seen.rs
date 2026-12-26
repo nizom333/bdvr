@@ -40,14 +40,16 @@ fn lock(entry: &Entry, layers: &[Layer], value: &Value) -> Option<String> {
         Value::Bool(on) => vec![Value::Bool(!on)],
         _ => entry.options().iter().filter_map(|w| entry.parse(w).ok()).filter(|v| v != value).collect(),
     };
-    // Записать можно и слабее, но действовать оно не будет: спрашиваем об этом само ядро.
-    let acts = |v: &Value| {
-        let text = settings::edit(None, entry, Some(v.clone())).ok().flatten().unwrap_or_default();
-        let others = layers.iter().filter(|l| l.origin() != Origin::Project).cloned();
-        let tried: Vec<Layer> = [settings::layer(Origin::Project, &text).0].into_iter().chain(others).collect();
-        settings::resolve(entry, &tried).0 == *v
-    };
-    (entry.only_stronger && !others.is_empty() && !others.iter().any(acts)).then(|| words::STRONGER.into())
+    let stuck = !others.is_empty() && !others.iter().any(|v| acts(entry, layers, v));
+    (entry.only_stronger && stuck).then(|| words::STRONGER.into())
+}
+
+/// Подействует ли значение, записанное в проект. Записать можно и слабее: спрашиваем об этом само ядро.
+pub fn acts(entry: &Entry, layers: &[Layer], value: &Value) -> bool {
+    let text = settings::edit(None, entry, Some(value.clone())).ok().flatten().unwrap_or_default();
+    let others = layers.iter().filter(|l| l.origin() != Origin::Project).cloned();
+    let tried: Vec<Layer> = [settings::layer(Origin::Project, &text).0].into_iter().chain(others).collect();
+    settings::resolve(entry, &tried).0 == *value
 }
 
 /// Команда, что делает то же самое; значение со знаками оболочки — в кавычках.

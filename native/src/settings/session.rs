@@ -1,5 +1,5 @@
 //! Раздел «Сессия»: с чем агент начинает задачу.
-use super::{Control, Group, Row, Section, Side, View, When};
+use super::{Control, Group, List, Row, Section, Side, View, When};
 use crate::parts::Icon;
 
 const COMPACT: &[(&str, &str)] =
@@ -83,6 +83,6 @@ pub const SECTION: Section = Section {
                 control: Control::Step { by: 1, from: 5, unit: "ГБ", unset: "" },
             }],
         },
-        Group { title: "", view: View::Lists, rows: &[] },
+        Group { title: "", view: View::Lists(&[List::Worktree, List::Env]), rows: &[] },
     ],
 };

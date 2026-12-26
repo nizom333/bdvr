@@ -69,7 +69,7 @@ impl Settings {
     }
 
     /// Своё значение проекта, из-за которого общее в нём не видно.
-    fn own_there(&self, row: &Row) -> Option<Value> {
+    pub(super) fn own_there(&self, row: &Row) -> Option<Value> {
         let (value, origin) = settings::resolve(entry(row), &self.files.as_ref()?.layers);
         (origin == Origin::Project).then_some(value)
     }

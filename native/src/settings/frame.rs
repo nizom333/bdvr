@@ -3,14 +3,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use bdvr_desk::settings::{Facts, Files, List};
+use bdvr_desk::settings::{Check, Facts, Files, List};
 use gpui::prelude::*;
 use gpui::{Bounds, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Subscription, Task, Window, div, px};
 
-use super::edit::{Field, Hope, Said};
+use super::edit::{Hope, Said};
 use super::lists::Adding;
 use super::rows::Drawn;
 use super::turn::Turn;
+use super::typing::Field;
 use super::{Row, Section, words};
 use crate::parts::{Input, Scroll, Segmented, Shared, Typed};
 use crate::state::{Place, State};
@@ -35,9 +36,11 @@ pub struct Settings {
     pub(super) facts: Facts,
     /// Почему замер не вышел.
     pub(super) measure_said: Option<String>,
-    /// Поля «дописать» у двух списков проекта.
-    pub(super) adding: [Option<Adding>; 2],
+    /// Поля «дописать» у списков проекта.
+    pub(super) adding: [Option<Adding>; 3],
     pub(super) list_said: Option<(List, String)>,
+    /// Что с проверкой проекта, запущенной из окна.
+    pub(super) checking: Option<Check>,
     pub(super) hopes: Vec<Hope>,
     pub(super) turn_of_write: u64,
     pub(super) writing: Option<Task<()>>,
@@ -116,7 +119,8 @@ impl Settings {
             files: None,
             facts: Facts::default(),
             measure_said: None,
-            adding: [None, None],
+            adding: [None, None, None],
+            checking: None,
             list_said: None,
             hopes: Vec::new(),
             turn_of_write: 0,

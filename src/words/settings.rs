@@ -459,6 +459,10 @@ pub const MEASURE_DEFAULT: &str = "умолчания";
 pub const MEASURE_NOW: &str = "нынешние настройки";
 pub const ONLY_NAME: &str = "Здесь хранятся только имена переменных: значение берётся из вашего окружения.";
 pub const NOT_A_NAME: &str = "Это не имя переменной: латинские буквы, цифры и _, не с цифры.";
+pub const CHECK_CHANGED: &str = "Файл проверки изменился после того, как вы его видели. Прочтите и запустите ещё раз.";
+
+pub const NOT_PLAIN_PATH: &str = "Здесь только путь от папки проекта: без *, ?, .. и без / в начале.";
+
 pub const NOT_A_PATH: &str = "Это не путь и не шаблон: пустое и строки с # в начале не принимаются.";
 
 pub fn measure_without(without: Without) -> &'static str {

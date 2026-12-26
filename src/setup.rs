@@ -871,7 +871,7 @@ fn clean(name: &str) -> String {
 }
 
 /// Начало обычного файла; каталог, устройство и не-текст — `None`.
-fn read(file: &Path) -> Option<String> {
+pub fn read(file: &Path) -> Option<String> {
     if !file.is_file() {
         return None;
     }

@@ -76,11 +76,13 @@ pub fn read(home: &Path, project: &Path) -> Project {
     tasks::speak(kind);
     let report = setup::report(home, project, &account(home).0);
     let skills = setup::SKILLS.iter().map(|(name, _)| {
-        let now = std::fs::read_to_string(project.join(setup::skill_file(name)));
-        let stands = match now {
-            Ok(now) if setup::skill_differs(name, &now) => Stands::Differs,
-            Ok(_) => Stands::Yes,
-            Err(_) => Stands::No,
+        let file = project.join(setup::skill_file(name));
+        let stands = match setup::read(&file) {
+            Some(now) if setup::skill_differs(name, &now) => Stands::Differs,
+            Some(_) => Stands::Yes,
+            // Что-то на месте файла лежит, но прочитать это нельзя.
+            None if file.exists() => Stands::Differs,
+            None => Stands::No,
         };
         (*name, stands)
     });
@@ -159,5 +161,22 @@ mod tests {
         assert_eq!(after.skills[0], ("bdvr", Stands::Differs));
         assert_eq!(after.skills[1].1, Stands::Yes);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_a_skill_does_not_hang_the_screen() {
+        let home = std::env::temp_dir().join(format!("bdvr-ready-pipe-{}", std::process::id()));
+        let project = home.join("shop");
+        let _ = std::fs::remove_dir_all(&home);
+        let file = project.join(setup::skill_file("bdvr"));
+        std::fs::create_dir_all(file.parent().expect("папка")).expect("папка скилла");
+        assert!(std::process::Command::new("mkfifo").arg(&file).status().expect("mkfifo").success());
+        let (said, heard) = std::sync::mpsc::channel();
+        let at = project.clone();
+        std::thread::spawn(move || said.send(read(&home, &at).skills[0]));
+        let skill = heard.recv_timeout(std::time::Duration::from_secs(10)).expect("чтение не кончилось");
+        assert_eq!(skill, ("bdvr", Stands::Differs));
+        let _ = std::fs::remove_dir_all(project.parent().expect("дом"));
     }
 }

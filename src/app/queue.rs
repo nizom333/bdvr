@@ -1688,7 +1688,10 @@ impl Real {
                 let late = words::late(minutes, "checks.final_minutes");
                 return Ok(End::Stuck(format!("полный прогон {late}. Вывод: {log}")));
             }
-            Whole::Read { places, code, .. } => {
+            Whole::Read { places, code, range } => {
+                // Раньше отметки о показе: сбой между ними спросит лишний раз, а не вольёт без спроса.
+                let held = digest::Landing { name: ending.name.clone(), range, rule: digest::Rule::Risky, why: None };
+                digest::set_landing(&self.board, Some(&held))?;
                 ending.shown(code)?;
                 let base = ending.work.base.as_deref().unwrap_or(setup::BASE);
                 return Ok(End::Stuck(words::read_first(&places, base, &ending.work.into)));
@@ -1698,6 +1701,18 @@ impl Real {
                 return Ok(End::Stuck(words::git_changed_whole(&what)));
             }
             Whole::Own { what, handed } => {
+                let rule = match ending.flow.land {
+                    // С pull request вливает сервер: кнопки у человека нет.
+                    Land::Pr => None,
+                    Land::Ask => Some(digest::Rule::Ask),
+                    Land::Auto => Some(digest::Rule::Risky),
+                };
+                // Раньше отметки о показе, как и выше; точный ответ даёт `hold_landing`.
+                if let Some(rule) = rule {
+                    let why = (!handed.is_first()).then(|| what.clone());
+                    let held = digest::Landing { name: ending.name.clone(), range: handed.range().clone(), rule, why };
+                    digest::set_landing(&self.board, Some(&held))?;
+                }
                 ending.hand(handed)?;
                 return Ok(End::Stuck(what));
             }
@@ -2505,7 +2520,7 @@ impl World for Real {
         };
         let first = first && next.is_ok();
         let end = next.unwrap_or_else(|e| End::Stuck(format!("{e:#}")));
-        // Прежнюю запись меняет только новый конец: не записалось — окно пусть лучше спросит лишний раз, чем вольёт
+        // Готовую запись стирает только точный ответ: не вышло его узнать — окно пусть лучше спросит лишний раз, чем вольёт
         // без спроса.
         let kept = match &end {
             End::Stuck(why) => self.hold_landing((!first).then(|| why.clone())),

@@ -4723,6 +4723,11 @@ fn work_already_shown_waits_for_the_merge_button_whatever_stopped_the_queue() {
     assert_eq!(with(&|e| e.flow.land = Land::Auto), Some(Rule::Risky), "правило сменили, а место рискованное");
     let trusting = |e: &mut Ending| (e.flow.land, e.accept_changes) = (Land::Auto, true);
     assert_eq!(with(&trusting), None, "человек велел не спрашивать");
+    git(&p.main(), &["checkout", "-q", "develop"]);
+    p.commit(&p.main(), &[("src/auth.rs", "чужое\n")]);
+    assert_eq!(rule(&ask), Some(Rule::Ask), "конфликт");
+    assert_eq!(with(&|e| e.flow.land = Land::Auto), Some(Rule::Risky), "конфликт: места не узнать, но показывали");
+    git(&p.main(), &["reset", "-q", "--hard", "HEAD~1"]);
 
     git(&p.main(), &["branch", "-D", "rel"]);
     assert_eq!(ask.awaits().unwrap(), Some(((p.here("develop"), old.clone()), Rule::Ask)), "ветку удалили");

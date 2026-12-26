@@ -208,7 +208,12 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
         add_labels.insert(level.clone());
     }
     for label in all.iter().flat_map(|x| &x.labels) {
-        if label.starts_with(GROUP_PREFIX) || label == HUMAN_LABEL || label == URGENT_LABEL || label == rate::RISK {
+        if label.starts_with(GROUP_PREFIX)
+            || label == HUMAN_LABEL
+            || label == URGENT_LABEL
+            || label == rate::RISK
+            || label == rate::STOP
+        {
             add_labels.insert(label.clone());
         }
     }

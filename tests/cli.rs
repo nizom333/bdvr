@@ -381,6 +381,7 @@ fn a_stronger_model_goes_on_where_the_former_one_failed() {
     s.file("project/.bdv/check", check);
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
+    assert!(s.run(&["config", "set", "queue.stronger", "true"]).status.success());
     s.file("named", "");
     let out = s.run(&["run", "--group", "rel"]);
     let said = text(&out);
@@ -413,6 +414,7 @@ fn status_says_that_the_stronger_model_took_over() {
     s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
+    assert!(s.run(&["config", "set", "queue.stronger", "true"]).status.success());
     s.run(&["run", "--group", "rel"]);
     let status = text(&s.run(&["status"]));
     assert!(status.contains("haiku не справился, дальше sonnet"), "{status}");
@@ -428,6 +430,7 @@ fn a_new_queue_after_stop_does_not_raise_the_task_twice() {
     s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
+    assert!(s.run(&["config", "set", "queue.stronger", "true"]).status.success());
     s.run(&["run", "--group", "rel"]);
     s.run(&["stop"]);
     let dry = text(&s.run(&["run", "--group", "rel", "--dry-run"]));
@@ -453,6 +456,7 @@ fn a_raised_task_runs_on_the_model_the_feed_and_status_name() {
     s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
     s.git(&["add", ".bdv/check"]);
     s.git(&["commit", "-qm", "проверка"]);
+    assert!(s.run(&["config", "set", "queue.stronger", "true"]).status.success());
     assert!(s.run(&["config", "set", "models.medium", "opus"]).status.success());
     let said = text(&s.run(&["run", "--group", "rel"]));
     let models: Vec<_> =
@@ -646,6 +650,7 @@ fn a_task_closed_and_reopened_without_a_queue_loses_its_raise() {
         s.file("project/.bdv/check", "[ ! -e shop-1.txt ] || { echo 'shop-1.txt: --минус'; exit 1; }\n");
         s.git(&["add", ".bdv/check"]);
         s.git(&["commit", "-qm", "проверка"]);
+        assert!(s.run(&["config", "set", "queue.stronger", "true"]).status.success());
         s.run(&["run", "--group", "rel"]);
         assert!(text(&s.run(&["status"])).contains("haiku не справился"));
         if !resume {
@@ -4101,4 +4106,28 @@ fn a_paused_queue_finishes_its_work_and_takes_nothing_more() {
     }
     let log = text(&s.run(&["log"]));
     assert!(!log.contains("shop-2"), "{log}");
+}
+
+#[test]
+fn the_person_gives_a_failing_task_to_a_stronger_model_or_drops_the_criterion_by_a_command() {
+    let s = Stand::new("exits_by_command");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel","complexity:simple"]}]"#,
+    );
+    s.file("check.sh", "exit 1\n");
+    let script = s.root.join("check.sh");
+    let add =
+        s.run(&["accept", "add", "shop-1", "--name", "price", "--what", "цена", "--file", script.to_str().unwrap()]);
+    assert!(add.status.success(), "{}", text(&add));
+    let first = text(&s.run(&["run", "--group", "rel"]));
+    assert!(!first.contains("дальше sonnet"), "настройка выключена: {first}");
+    let told = text(&s.run(&["retry", "shop-1", "--stronger"]));
+    let said = text(&s.run(&["resume"]));
+    assert!(said.contains("дальше sonnet: новая сессия"), "{told}{said}");
+    let dropped = text(&s.run(&["accept", "drop", "shop-1", "--why", "цену считают в другом месте"]));
+    assert!(dropped.contains("критерий убран из shop-1: цена"), "{dropped}");
+    let done = text(&s.run(&["resume"]));
+    let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+    assert!(tasks.contains("closed"), "{dropped}{done}{tasks}");
 }

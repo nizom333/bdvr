@@ -275,6 +275,19 @@ pub struct Ask {
     pub options: Vec<String>,
     /// Очередь примет ответ словами.
     pub answers: bool,
+    /// Отдать модели сильнее; `None` — пункта нет.
+    pub stronger: Option<Stronger>,
+    /// Критерий, который можно убрать: задача не проходит по нему одному.
+    pub criterion: Option<String>,
+    /// `queue.stronger`; `None` — задача не стоит на проверке, и спрашивать незачем.
+    pub auto: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stronger {
+    pub model: String,
+    /// Обычный расход задачи такой сложности.
+    pub tokens: Option<u64>,
 }
 
 /// Текст в несколько строк: управляющие знаки убраны, переносы на месте.
@@ -312,6 +325,10 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
         details: text(&details),
         options: screen::options(shot, id).iter().map(|o| text(o)).collect(),
         answers: engine.is_some_and(|e| e.takes_answer(id)),
+        stronger: screen::stronger(shot, id)
+            .map(|level| Stronger { model: level.model().into(), tokens: screen::usual_tokens(shot, id) }),
+        criterion: shot.unmet.get(id).map(|what| text(what)),
+        auto: (kind == AskKind::Check).then(|| shot.setting("queue.stronger").on()),
     }
 }
 
@@ -412,11 +429,14 @@ struct Rows<'a> {
     forest: &'a Forest,
     /// Начало ID, общее для всех: имя проекта.
     same: &'a str,
+    /// «Эпик.» в очереди эпика: её задачи различает то, что дальше. В общих списках пусто.
+    epic: &'a str,
 }
 
 impl Rows<'_> {
     fn number<'i>(&self, id: &'i str) -> &'i str {
-        id.strip_prefix(self.same).unwrap_or(id)
+        let inside = id.strip_prefix(self.epic).filter(|_| !self.epic.is_empty());
+        inside.or_else(|| id.strip_prefix(self.same)).unwrap_or(id)
     }
 
     fn row(&self, is: &Issue, mark: Mark, words: &str) -> Row {
@@ -580,8 +600,12 @@ impl View {
         let (queue, sections, done) = match &shot.forest {
             Some(forest) => {
                 let ids = forest.listed();
-                let rows = Rows { shot, forest, same: list::prefix(&ids) };
-                (rows.queue(&lines), rows.sections(&lines), rows.done())
+                let rows = Rows { shot, forest, same: list::prefix(&ids), epic: "" };
+                let epic = match shot.queue.as_ref().map(|q| &q.target) {
+                    Some(Target::Epic(id)) => format!("{id}."),
+                    _ => String::new(),
+                };
+                (Rows { epic: &epic, ..rows }.queue(&lines), rows.sections(&lines), rows.done())
             }
             None => Default::default(),
         };

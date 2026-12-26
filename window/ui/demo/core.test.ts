@@ -125,3 +125,21 @@ test('где повтор значит согласие, кнопка так и 
 test('незнакомый экран не открывается пустым', () => {
   expect(() => demo('Nope')).toThrow('Nope')
 })
+
+test('пока проект читается, окно говорит, что ответить Mac, а после отказа — где разрешить', async () => {
+  const waiting = demo('Main')
+  waiting.watch = () => new Promise(() => {})
+  const asked = mount(templates.default, { props: { core: waiting, words: ru } })
+  await flushPromises()
+  expect(asked.find('main').text()).toContain(ru.access.ask)
+  expect(asked.find('main').text()).toContain(ru.access.later)
+  asked.unmount()
+
+  const refusing = demo('Main')
+  refusing.watch = () => Promise.reject({ why: 'denied' })
+  const denied = mount(templates.default, { props: { core: refusing, words: ru } })
+  await flushPromises()
+  expect(denied.find('main').text()).toContain('Системные настройки')
+  expect(denied.find('main').text()).not.toContain(ru.access.ask)
+  denied.unmount()
+})

@@ -460,7 +460,7 @@ pub const TABLE: &[Entry] = &[
         key: "queue.stronger",
         section: Section::Queue,
         kind: Kind::Bool,
-        default: Value::Bool(true),
+        default: Value::Bool(false),
         only_stronger: true,
     },
     Entry {
@@ -829,6 +829,20 @@ pub const TABLE: &[Entry] = &[
         section: Section::Keys,
         kind: Kind::Key,
         default: Value::Text(Cow::Borrowed("c")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.stronger",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("E")),
+        only_stronger: false,
+    },
+    Entry {
+        key: "keys.unmet",
+        section: Section::Keys,
+        kind: Kind::Key,
+        default: Value::Text(Cow::Borrowed("U")),
         only_stronger: false,
     },
     Entry {

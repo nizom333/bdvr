@@ -36,7 +36,7 @@ pub struct Patience {
 
 impl Default for Patience {
     fn default() -> Self {
-        Self { launches: MAX_LAUNCHES, fixes: MAX_FIXES, silence: SILENCE_MINUTES, stronger: true }
+        Self { launches: MAX_LAUNCHES, fixes: MAX_FIXES, silence: SILENCE_MINUTES, stronger: false }
     }
 }
 
@@ -828,6 +828,37 @@ impl Engine {
         q.launches.remove(issue);
         q.nudges.remove(issue);
         q.halts.remove(issue);
+        q.fixes.remove(issue);
+        q.failed.remove(issue);
+        q.stuck.remove(issue);
+        if matches!(q.pause, Some(Pause::NothingReady | Pause::Stuck { .. })) {
+            q.pause = None;
+        }
+        true
+    }
+
+    /// Можно ли по слову человека отдать задачу модели сильнее: работа не прошла то, что чинит агент.
+    pub fn takes_raise(&self, issue: &str) -> bool {
+        self.queue
+            .parked(issue)
+            .is_some_and(|p| p.session.is_some() && matches!(&p.why, Why::Check { flaw, .. } if flaw.for_agent()))
+    }
+
+    /// Человек отдал задачу модели уровня `level`: та же ветка, новая сессия, всё пробованное — в её
+    /// словах. `false` — задача этого не ждёт или уже на таком уровне.
+    pub fn raise(&mut self, issue: &str, level: rate::Level) -> bool {
+        if !self.takes_raise(issue) || self.queue.raised(issue) >= Some(level) {
+            return false;
+        }
+        let q = &mut self.queue;
+        let Some(p) = q.parked.iter_mut().find(|p| p.issue == issue) else { return false };
+        let (Some(from), Why::Check { flaw, .. }) = (p.session.clone(), p.why.clone()) else { return false };
+        (p.why, p.words) = (Why::Ready, Words::Fix(flaw));
+        let mut tried = q.raised.remove(issue).map(|r| r.tried).unwrap_or_default();
+        tried.extend(q.tried.remove(issue).unwrap_or_default());
+        tried.drain(..tried.len().saturating_sub(MAX_TRIED));
+        q.raised.insert(issue.to_owned(), Raise { level, from, tried });
+        q.nudges.remove(issue);
         q.fixes.remove(issue);
         q.failed.remove(issue);
         q.stuck.remove(issue);

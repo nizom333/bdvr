@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import type { View } from '../../../core'
 import { turn } from '../../../motion'
-import { camera, CUBE, type FloorKey, place, route, stopsAt, stored, YAW } from '../../../scheme'
+import { camera, CUBE, type FloorKey, place, route, stopsAt, stored, type Stored, YAW } from '../../../scheme'
 import type { Words } from '../../../words'
 import { walk } from '../walk'
 import Controls from './Controls.vue'
@@ -23,7 +23,12 @@ const offset = ref(0)
 const names = computed(() => view.queue[0]?.steps.map((s) => s.name) ?? [])
 const scene = computed(() => place(names.value, view.queue, !!view.road.branch))
 /** Коробка всей очереди занимает этаж одна. */
-const stock = computed(() => stored(scene.value.floors, view.unreleased, view.version).filter((s) => s.id !== 'version' || scene.value.box?.floor !== 'live'))
+const stock = computed((): Stored[] => {
+  const kept = stored(scene.value.floors, view.unreleased, view.version).filter((s) => s.id !== 'version' || scene.value.box?.floor !== 'live')
+  const rest = scene.value.rest
+  const side = CUBE * 0.84
+  return rest ? [...kept, { ...rest, id: 'waits:rest', size: [side, side, side], tone: 'far', number: `+${rest.count}` }] : kept
+})
 const eye = computed(() => camera(scene.value.floors, size.value.width, size.value.height, YAW + offset.value))
 const at = computed(() => walk(view, selected))
 const here = computed(() => (at.value?.tone === 'done' || at.value?.tone === 'idle' ? undefined : at.value?.steps[at.value.at]?.name))

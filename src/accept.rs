@@ -42,6 +42,11 @@ pub struct Check {
 /// Отпечатки всех проверок задачи по именам: то, что очередь запоминает при запуске сессии.
 pub type Prints = BTreeMap<String, String>;
 
+/// Запись доски: отпечатки приёмочных проверок задачи на момент запуска её первой сессии.
+pub fn sealed_note(issue: &str) -> String {
+    format!("sealed {issue}")
+}
+
 /// Отпечатки проверок, какие они сейчас на диске.
 pub fn prints(checks: &[Check]) -> Prints {
     let print = |c: &Check| fs::read(&c.path).map(|body| fingerprint(&body)).unwrap_or_default();

@@ -2,9 +2,10 @@
 # и хвост лога при провале. Так их читает и человек, и сессия Claude Code.
 
 PREFIX ?= $(HOME)/.local
+APPS ?= $(HOME)/Applications
 LOG := target/check.log
 
-.PHONY: help check test fmt install start window window-cost
+.PHONY: help check test fmt install start window window-cost window-install
 
 help: ## Показать команды
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -63,6 +64,27 @@ window: ## Собрать окно и проверить его: формат, �
 	@# Данные макета живут в window/ui/demo и открываются только из scripts/window-look.sh.
 	@! grep -rqE 'shop|Оплата картой' window/dist || { echo "провал: в window/dist попали данные макета из window/ui/demo"; exit 1; }
 	@echo "ok: окно"
+
+window-install: ## Собрать bdvr.app и положить в $(APPS), прежнюю заменить
+	@mkdir -p target "$(APPS)"
+	@[ -d window/node_modules ] || { echo "нет window/node_modules: один раз с интернетом выполните npm --prefix window ci --ignore-scripts"; exit 1; }
+	@cargo tauri --version > /dev/null 2>&1 || { echo "нет cargo tauri: один раз с интернетом выполните cargo install tauri-cli --locked"; exit 1; }
+	@# cargo tauri сам переписывает window/Cargo.toml (а за ним и Cargo.lock): копии возвращают всё как было.
+	@# Программе из Finder система даёт короткий PATH без claude и bd: в неё пишется нынешний,
+	@# а правка Info.plist требует подписать программу заново.
+	@# Прежняя программа не стирается, а уходит во временную папку: её чистит сама система.
+	@keep=$$(mktemp -d) && cp window/Cargo.toml "$$keep/Cargo.toml" && cp Cargo.lock "$$keep/Cargo.lock" \
+		&& trap 'cp "$$keep/Cargo.toml" window/Cargo.toml; cp "$$keep/Cargo.lock" Cargo.lock' EXIT \
+		&& trap 'exit 130' INT TERM HUP \
+		&& app="$${CARGO_TARGET_DIR:-$$PWD/target}/release/bundle/macos/bdvr.app" \
+		&& { npm --prefix window run build && ( cd window && cargo tauri build --bundles app -- --offline ) \
+			&& plutil -replace LSEnvironment -dictionary "$$app/Contents/Info.plist" \
+			&& plutil -replace LSEnvironment.PATH -string "$$PATH" "$$app/Contents/Info.plist" \
+			&& codesign --force --sign - "$$app" \
+			&& { [ ! -e "$(APPS)/bdvr.app" ] || mv "$(APPS)/bdvr.app" "$$keep/previous.app"; } \
+			&& ditto "$$app" "$(APPS)/bdvr.app"; } > target/window-install.log 2>&1 \
+		|| { echo "провал, лог: target/window-install.log"; grep -n -E -i '^ *error' target/window-install.log | head -n 10; exit 1; }
+	@echo "ok: $(APPS)/bdvr.app"
 
 window-cost: window ## Открыть окно и измерить его память и процессор в покое
 	@sh scripts/window-cost.sh

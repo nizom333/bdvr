@@ -33,6 +33,8 @@ const box = computed(() => {
   const [w, d, h] = props.size
   return { top: px(w, d), front: px(w, h), side: px(d, h) }
 })
+/** Номер целиком на грани: длинный — мельче. 0,62 — ширина жирной цифры в кегле. */
+const type = computed(() => ({ fontSize: `${Math.min(17, (props.size[0] - 4) / ((props.number?.length || 1) * 0.62))}px` }))
 </script>
 
 <template>
@@ -54,7 +56,7 @@ const box = computed(() => {
       </span>
       <span class="body" :style="lifted" data-turn>
         <span class="side" :style="[box.side, { transform: sides.side }]" data-turn></span>
-        <span class="front" :style="[box.front, { transform: sides.front }]" data-turn><Icon v-if="icon" :name="icon" />{{ number }}</span>
+        <span class="front" :style="[box.front, type, { transform: sides.front }]" data-turn><Icon v-if="icon" :name="icon" />{{ number }}</span>
         <span class="top" :style="[box.top, { transform: sides.top }]" data-turn></span>
       </span>
     </span>
@@ -116,8 +118,8 @@ i {
   place-items: center;
   background: var(--c);
   color: var(--ct);
-  font-size: 17px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .front svg {

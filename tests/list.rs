@@ -602,7 +602,7 @@ fn tells_why_the_queue_does_not_take_a_task() {
 }
 
 fn known<'a>(queue: Option<&'a Queue>, agents: &'a [Agent], journals: &'a HashMap<String, Journal>) -> Known<'a> {
-    Known { queue, agents, journals, delays: &[], sleeps: &[], now: Timestamp::UNIX_EPOCH }
+    Known { queue, running: true, agents, journals, delays: &[], sleeps: &[], now: Timestamp::UNIX_EPOCH }
 }
 
 #[test]
@@ -680,6 +680,23 @@ fn a_journal_and_the_board_make_the_words_closer() {
     assert_eq!(said["p-1"], "очередь проверяет работу");
     assert_eq!(said["p-2"], "молчит 7 мин");
     assert_eq!(said["p-3"], words::delayed_task(&disk()));
+}
+
+/// Прерванная очередь оставляет в записи то, чего ждала: без неё никто ничего не ждёт и не проверяет.
+#[test]
+fn a_queue_nobody_runs_waits_for_nothing_and_checks_nothing() {
+    let mut q = queue();
+    q.jobs.push(job("p-1", Some("s")));
+    q.reviewing.insert("p-1".into());
+    q.handed.insert("p-1".into());
+    let journals = HashMap::new();
+    let run = known(Some(&q), &[], &journals);
+    let stands = Known { running: false, ..run };
+    assert_eq!(run.closer("p-1", Mark::Works, "сессия закончила ход").as_deref(), Some("жду проверку безопасности"));
+    assert_eq!(stands.closer("p-1", Mark::Works, "сессия закончила ход"), None);
+    q.reviewing.clear();
+    let stands = Known { running: false, ..known(Some(&q), &[], &journals) };
+    assert_eq!(stands.closer("p-1", Mark::Works, "сессия запускается"), None);
 }
 
 fn disk() -> Reason {
@@ -787,6 +804,7 @@ fn an_open_epic_without_tasks_has_its_own_row() {
     }
     let known = bdvr::list::Known {
         queue: None,
+        running: false,
         agents: &[],
         journals: &HashMap::new(),
         delays: &[],

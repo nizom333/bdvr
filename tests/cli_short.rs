@@ -2769,3 +2769,24 @@ fn mode_puts_one_label_and_refuses_what_it_cannot_lead() {
         assert_eq!(labels(), (false, false), "отказ одной не трогает другую");
     }
 }
+
+/// Сданную работу без очереди никто не проверяет: `status` этого и не говорит.
+#[test]
+fn status_of_a_stopped_queue_does_not_say_the_work_is_being_checked() {
+    let s = Stand::new("status-stopped-handed");
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::UNIX_EPOCH);
+    let job = serde_json::json!({"issue": "shop-1", "session": "done1", "since": Timestamp::now()});
+    queue.jobs.push(serde_json::from_value(job).unwrap());
+    board.save(&queue).unwrap();
+    let journals = s.root.join("home/.claude/projects/p");
+    fs::create_dir_all(&journals).unwrap();
+    let line = serde_json::json!({"type": "assistant", "timestamp": Timestamp::now(),
+                                  "message": {"content": [{"type": "text", "text": "Готово\nREADY"}]}});
+    fs::write(journals.join("done1-full.jsonl"), format!("{line}\n")).unwrap();
+
+    let out = text(&s.run(&["status"]));
+    assert!(out.contains("никто не ведёт") && out.contains("shop-1"), "{out}");
+    assert!(!out.contains("проверки и слияние"), "{out}");
+}

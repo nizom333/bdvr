@@ -1024,7 +1024,8 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
             asleep,
             phase: marks.last().filter(|_| running).map(|m| m.phase),
             quiet,
-            handed: pulse.as_ref().is_some_and(|p| p.ready),
+            // Без очереди сданное никто не проверяет и не вливает.
+            handed: running && pulse.as_ref().is_some_and(|p| p.ready),
             ended: pulse.as_ref().is_some_and(|p| p.ended),
             reviewing: running && q.reviewing.contains(&job.issue),
             doing: &plain(journal.doing()),
@@ -1425,6 +1426,7 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, tasks: &Door, defer
     let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
     let known = bdvr::list::Known {
         queue: queue.as_ref(),
+        running,
         agents: &agents,
         journals: &journals,
         delays: &delays,

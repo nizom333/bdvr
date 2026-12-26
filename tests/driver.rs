@@ -147,6 +147,10 @@ struct Fake {
     noted: bool,
     /// Чьей проверки безопасности ждала записанная очередь.
     reviewed: BTreeSet<String>,
+    /// Проверка кончилась сразу после ответа «идёт»: очередь увидит уже работающего агента.
+    unseen: bool,
+    /// Как менялся этот список.
+    reviews: Vec<BTreeSet<String>>,
     /// Расходы с доски не читаются.
     spent_fails: bool,
     /// Секунды, в которые `claude agents` отвечает `null`.
@@ -292,6 +296,8 @@ impl Fake {
             flicker: false,
             noted: false,
             reviewed: BTreeSet::new(),
+            unseen: false,
+            reviews: Vec::new(),
             spent_fails: false,
             unlisted: 0..0,
             no_tasks: 0..0,
@@ -815,7 +821,7 @@ impl World for Fake {
             }
         }
         self.guard = None;
-        Ok(false)
+        Ok(std::mem::take(&mut self.unseen))
     }
     fn overloaded(&mut self) -> Option<Strain> {
         self.strained.iter().any(|r| r.contains(&self.secs())).then_some(self.strain)
@@ -825,6 +831,9 @@ impl World for Fake {
     }
     fn save(&mut self, queue: &Queue) -> Result<()> {
         self.reviewed.extend(queue.reviewing.iter().cloned());
+        if self.reviews.last().map_or(!queue.reviewing.is_empty(), |last| *last != queue.reviewing) {
+            self.reviews.push(queue.reviewing.clone());
+        }
         Ok(())
     }
     fn call(&mut self, issue: Option<&str>, why: &str) -> Result<()> {
@@ -1064,6 +1073,17 @@ fn work_waits_for_the_security_review_of_its_commit() {
         assert_eq!((late(&w), waits(&w)), (1, 1));
         assert_eq!(w.said.iter().filter(|s| s.contains("ps упал")).count(), usize::from(ps_fails));
     }
+}
+
+/// Проверка нашла дыру и разбудила агента: пока он исправляет, ждать нечего, и так его и называют.
+#[test]
+fn an_agent_woken_by_the_security_review_is_shown_working() {
+    let mut w = Fake::new(&[Plan::Ready]);
+    (w.guard, w.unseen) = (Some((60, true)), true);
+    assert_eq!(w.run(1).0, Outcome::Finished);
+    let phases: Vec<Phase> = w.phases.iter().map(|p| p.1).collect();
+    assert_eq!(phases[..3], [Phase::Works, Phase::Checks, Phase::Works], "{:?}", w.phases);
+    assert_eq!(w.reviews[..2], [BTreeSet::from(["t-0".to_owned()]), BTreeSet::new()], "{:?}", w.reviews);
 }
 
 /// Задача стоит и ждёт согласия: не влита, а чего не проверили, сказано.

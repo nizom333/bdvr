@@ -409,6 +409,8 @@ fn mark(world: &impl World) -> Mark {
 enum Guard {
     /// Идёт с этого времени.
     Runs(Timestamp),
+    /// Шла, а сессию разбудили и агент работает: ничего не ждут, но проверка та же.
+    Woken,
     /// Только что закончилась: её слов в журнале может ещё не быть.
     Ended,
     /// Не закончилась в срок: больше не ждём.
@@ -660,9 +662,9 @@ impl Eyes {
             if agent.state() != State::Done && !ended {
                 // Хук проверки будит сессию, а проверка та же: забытая, она прозвучала бы снова.
                 if let Some(guard) = self.guards.remove(&agent.id) {
-                    // Срок идёт от конца хода: пока агент работает, ждать ещё нечего.
+                    // Пока агент работает, ждать нечего, а срок пойдёт от конца хода.
                     let guard = match guard {
-                        Guard::Runs(_) => Guard::Runs(world.now()),
+                        Guard::Runs(_) => Guard::Woken,
                         other => other,
                     };
                     guards.insert(agent.id, guard);
@@ -681,12 +683,12 @@ impl Eyes {
                 }
                 (true, Some(Guard::Runs(since))) => Guard::Runs(*since),
                 (true, Some(Guard::Late)) => Guard::Late,
-                (true, Some(Guard::Ended)) => Guard::Runs(world.now()),
+                (true, Some(Guard::Ended | Guard::Woken)) => Guard::Runs(world.now()),
                 (true, None) => {
                     world.say(Some(&job.issue), words::GUARDED);
                     Guard::Runs(world.now())
                 }
-                (false, Some(Guard::Runs(_))) => Guard::Ended,
+                (false, Some(Guard::Runs(_) | Guard::Woken)) => Guard::Ended,
                 (false, _) => continue,
             };
             guards.insert(agent.id, next);

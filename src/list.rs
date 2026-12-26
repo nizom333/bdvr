@@ -347,6 +347,8 @@ struct Bunch<'a> {
 #[derive(Clone, Copy)]
 pub struct Known<'a> {
     pub queue: Option<&'a Queue>,
+    /// Ведёт ли очередь кто-нибудь: прерванная оставляет в записи то, чего ждала.
+    pub running: bool,
     pub agents: &'a [Agent],
     /// По сессиям.
     pub journals: &'a HashMap<String, Journal>,
@@ -398,12 +400,13 @@ impl<'a> Known<'a> {
 
     /// Слова точнее `said`: сдана, молчит, ждёт лимита или места.
     pub fn closer(&self, id: &str, mark: Mark, said: &str) -> Option<String> {
-        if self.queue.is_some_and(|q| q.reviewing.contains(id)) {
+        if self.running && self.queue.is_some_and(|q| q.reviewing.contains(id)) {
             return Some(words::REVIEWING.into());
         }
         // Сданный ход список сессий показывает занятым ещё минуту и дольше, а работу уже проверяют.
         let over = said == words::AGENT_WORKS && self.journal(id).is_some_and(Journal::ready);
-        if over || (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id) {
+        let unchecked = over || (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id);
+        if self.running && unchecked {
             Some(words::QUEUE_CHECKS.into())
         } else if said == words::AGENT_WORKS {
             self.silent(id).map(words::silent)

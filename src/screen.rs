@@ -334,6 +334,7 @@ impl Shot {
     pub(crate) fn known(&self) -> list::Known<'_> {
         list::Known {
             queue: self.queue.as_ref(),
+            running: self.running,
             agents: &self.agents,
             journals: &self.journals,
             delays: self.delays(),

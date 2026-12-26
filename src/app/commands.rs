@@ -13,7 +13,7 @@ use crate::app::queue::Past;
 use crate::app::write;
 use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
-    retro_evidence, retro_up, reviews, show_queue, spent, tidy_up, told,
+    quoted, retro_evidence, retro_up, reviews, show_queue, spent, tidy_up, told,
 };
 use crate::{AcceptOp, ConfigOp, GroupOp, Mode, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -1307,7 +1307,12 @@ pub(crate) fn bug(root: &Path, project: &Path, tasks: &Door, ask: &BugAsk) -> Re
         .map(|is| (is.id.as_str(), plain(&is.title)))
         .collect();
     let alike: Vec<(&str, &str)> = alike.iter().map(|(id, title)| (*id, title.as_str())).collect();
-    let text = format!("{report}\n\n{}", words::BUG_CRITERIA);
+    let mut text = format!("{report}\n\n{}", words::BUG_CRITERIA);
+    // Исправленный вернулся: сессии начинать с прошлой правки, а не с нуля.
+    let fixed = all.iter().filter(|is| is.issue_type == "bug" && is.closed() && like(&is.title));
+    if let Some(fixed) = fixed.max_by_key(|is| (is.closed_at, is.created_at)) {
+        text = format!("{}\n\n{text}", words::bug_fixed_before(&fixed.id));
+    }
     if ask.dry_run {
         println!("{title}\n\n{text}");
     }
@@ -1385,7 +1390,6 @@ fn obstacle(queue: &Queue, forest: &Forest, id: &str) -> Option<String> {
 
 /// Команда, которая допишет тот же баг в `id`.
 fn again(id: &str, text: &str, ask: &BugAsk) -> String {
-    let quoted = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let mut out = format!("bdvr bug --to {}", quoted(id));
     if ask.urgent {
         out += " --urgent";

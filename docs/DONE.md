@@ -348,6 +348,7 @@
   Проверено `tests/driver.rs` и `tests/cli.rs`, `an_unanswered_usage_neither_holds_the_queue_nor_outlives_it`.
 - [x] Замечания ревью (bdvr-4kp.6): `clean` не трогает доску исчезнувшего проекта с перепиской в `journals/`, идущая очередь берёт новый `queue.call_command` после `resume`, `--since` у `spend` и `digest` принимает только ГГГГ-ММ-ДД.
   Проверено `tests/clean.rs`, `tests/digest.rs`, `tests/cli_short.rs` и `tests/cli.rs`, `resume_gives_the_running_queue_the_new_call_command`.
+- [x] Сделанную или уже заведённую задачу `task new` второй раз не заводит, а `bug` называет в новом баге исправленный похожий (bdvr-again, `src/app/write.rs`, `src/merge.rs`, `src/app/commands.rs`, `skills/bdvr-tickets`). Проверено тестами `tests/cli_short.rs`.
 
 - [x] **Проверка безопасности не держит задачу дольше пяти минут** (bdvr-stall, `src/driver.rs`, `src/engine.rs`): после пробуждения без `READY` страж не переспрашивался, и готовое ждало, пока список не спишет сессию, — час. Теперь отчёт задачи читается вместе с журналом, срок идёт от конца хода, а без ответа задача ждёт согласия. Проверено тестом `work_changed_under_a_security_review_is_not_held_past_its_term` в `tests/driver.rs`: без правки очередь зависает.
 

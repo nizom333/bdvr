@@ -151,11 +151,20 @@ pub fn suggest(forest: &Forest, taken: &HashSet<String>) -> Vec<Pair> {
 /// Общие слова двух похожих заголовков. Меньше двух или меньше 30% всех — совпадение случайно
 /// (`bdv merge`).
 pub fn alike(a: &str, b: &str) -> Option<Vec<String>> {
+    let (share, shared) = likeness(a, b);
+    (share >= ALIKE).then_some(shared)
+}
+
+/// С какой доли общих слов заголовки похожи, в процентах.
+pub const ALIKE: usize = 30;
+
+/// Доля общих слов двух заголовков в процентах и сами слова; меньше двух общих — ноль.
+pub fn likeness(a: &str, b: &str) -> (usize, Vec<String>) {
     let (ours, theirs) = (stems(a), stems(b));
     let both = ours.iter().filter(|(stem, _)| theirs.contains_key(*stem));
     let shared: Vec<String> = both.map(|(_, word)| word.clone()).collect();
     let all = ours.len() + theirs.len() - shared.len();
-    (shared.len() >= 2 && shared.len() * 10 >= all * 3).then_some(shared)
+    (if shared.len() < 2 { 0 } else { shared.len() * 100 / all }, shared)
 }
 
 /// Кто из пары главный: выше приоритет, затем раньше создана.

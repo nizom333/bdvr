@@ -28,6 +28,11 @@ use jiff::Timestamp;
 /// Код выхода очереди, которая ждёт человека.
 pub(crate) const WAITS: u8 = 3;
 
+/// Слово команды для оболочки в одинарных кавычках.
+pub(crate) fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
 /// Чего очередь ждёт от человека с учётом поручений, которые она ещё не прочитала.
 pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Needs<'a> {
     let told: HashSet<&str> = demands

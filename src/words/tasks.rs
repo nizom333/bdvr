@@ -2,6 +2,7 @@ use crate::spans::Phase;
 use crate::summary::Typical;
 use crate::tasks::said;
 use jiff::SignedDuration;
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use std::path::Path;
 
@@ -1584,6 +1585,33 @@ pub fn spec_flag(name: &str) -> String {
 
 pub fn task_closed_defer(id: &str) -> String {
     format!("{id} закрыта, откладывать нечего. Сначала bdvr task reopen {id}")
+}
+
+/// Отказ завести сделанную задачу второй раз; `command` заведёт всё равно.
+pub fn task_done(id: &str, title: &str, closed: Option<Timestamp>, command: &str) -> String {
+    let day = |at: Timestamp| at.to_zoned_datetime(TimeZone::system()).strftime(" %d.%m.%Y").to_string();
+    let closed = closed.map(day).unwrap_or_default();
+    format!("Такая задача уже есть — {id}: {title} (сделана{closed}). Не заведена.\n\nЗавести всё равно:\n  {command}")
+}
+
+/// Отказ завести задачу, которая ещё не сделана.
+pub fn task_there(id: &str, title: &str) -> String {
+    format!(
+        "Такая задача уже есть — {id}: {title}. Не заведена.\n\nДописать в неё:\n  bdvr task edit {id} \
+         --append-notes \"…\"\n\nЭто другая задача — повторите команду с --new."
+    )
+}
+
+/// Подсказка после заведения: `(ID, название, сделана)`.
+pub fn task_alike(found: &[(&str, String, bool)]) -> String {
+    let line =
+        |(id, title, done): &(&str, String, bool)| format!("  {id}: {title}{}", if *done { " (сделана)" } else { "" });
+    format!("Похожие задачи:\n{}", found.iter().map(line).collect::<Vec<_>>().join("\n"))
+}
+
+/// Строка нового бага о таком же, уже закрытом.
+pub fn bug_fixed_before(id: &str) -> String {
+    format!("Похожий баг уже исправляли: {id}")
 }
 
 /// Отказ записать строку, похожую на секрет: называет вид, саму строку не повторяет.

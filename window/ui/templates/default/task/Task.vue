@@ -6,6 +6,7 @@ import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
 import { useTell } from '../inspector/tell'
 import { OpenSession } from '../session/inject'
+import Criteria from './Criteria.vue'
 import Doing from './Doing.vue'
 import Say from './Say.vue'
 import Side from './Side.vue'
@@ -46,14 +47,7 @@ watch(
   <div ref="root" class="task">
     <div class="main">
       <div class="scroll">
-        <section v-if="card.criteria.length">
-          <h2>{{ words.taskWindow.ready }}</h2>
-          <ul>
-            <li v-for="(one, i) in card.criteria" :key="i">
-              <Icon v-if="card.mark === 'done'" name="done" /><i v-else aria-hidden="true"></i>{{ one }}
-            </li>
-          </ul>
-        </section>
+        <Criteria v-if="card.criteria.length" :card="card" :words="words" />
         <Doing v-if="card.doing.length" :doing="card.doing" :words="words" />
       </div>
       <p v-if="ask" class="ask"><Icon name="ask" />{{ ask.title }}</p>
@@ -89,43 +83,6 @@ watch(
   gap: 24px;
   min-height: 0;
   overflow-y: auto;
-}
-
-h2 {
-  margin: 0 0 8px;
-  font-size: 15px;
-  line-height: 20px;
-}
-
-li {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-height: 24px;
-  line-height: 18px;
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-li i,
-li svg {
-  flex: none;
-  align-self: flex-start;
-  width: 14px;
-  height: 14px;
-  margin-top: 2px;
-}
-
-li i {
-  position: relative;
-}
-
-li i::before {
-  content: '';
-  position: absolute;
-  inset: 3px;
-  border-radius: 2.5px;
-  box-shadow: inset 0 0 0 1.5px var(--text-dim);
 }
 
 .ask {

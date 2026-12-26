@@ -2601,6 +2601,28 @@ fn the_persons_own_command_gets_the_call_and_its_output_is_shown_nowhere() {
 }
 
 #[test]
+fn while_the_window_tells_the_person_the_queue_does_not_repeat_it() {
+    let s = Stand::new("tell_window");
+    s.file("tasks.json", r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]}]"#);
+    s.file("asked", r#"[{"text":"QUESTION: какой цвет?"}]"#);
+    fs::create_dir_all(s.root.join("home/bin")).unwrap();
+    std::os::unix::fs::symlink(script("tell", TELL), s.root.join("home/bin/tell")).unwrap();
+    fs::create_dir_all(s.root.join("home/.config/bdvr")).unwrap();
+    s.file("home/.config/bdvr/config.json", r#"{"queue":{"call_command":"~/bin/tell"}}"#);
+    let window = bdvr::notify::take_over(&s.root.join("home")).unwrap();
+    let queue = s.command(&["run", "--group", "rel"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    s.until(&["status"], "какой цвет?");
+    s.until(&["pause"], "новых задач очередь не возьмёт");
+    queue.wait_with_output().unwrap();
+    drop(window);
+    // Своя команда — другая дорога, часто на телефон: окно её не заменяет.
+    let told = fs::read_to_string(s.root.join("told")).unwrap();
+    assert!(told.contains("project, shop-1: спрашивает: какой цвет?"), "{told}");
+    let called = fs::read_to_string(s.root.join("called")).unwrap_or_default();
+    assert!(!called.contains("shop-1"), "{called}");
+}
+
+#[test]
 fn files_named_in_the_task_come_with_the_first_message() {
     let s = Stand::new("attached");
     s.file("project/cart.rs", "fn cart() {}\n");

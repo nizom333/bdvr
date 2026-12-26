@@ -119,7 +119,7 @@ pub fn schedule(home: &Path, project: &Path, what: Schedule, every: u32) -> Resu
 
 /// Проверочное уведомление той же дорогой, что у очереди. `own` — своя команда, какой её видно в окне.
 pub fn notify_test(system: &str, home: &Path, project: &Path, own: Option<String>, why: &str) -> Result<(), String> {
-    notify::send(system, home, project, Ok(own), None, why).map_err(|why| format!("{why:#}"))
+    notify::send(Some(system), home, project, Ok(own), None, why).map_err(|why| format!("{why:#}"))
 }
 
 /// Проверка проекта, запущенная из окна.

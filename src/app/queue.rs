@@ -1132,6 +1132,13 @@ pub(crate) struct Real {
 }
 
 impl Real {
+    /// Об этой остановке скажет открытая программа с окном. О своей работе человека, что не прошла проверку,
+    /// она не говорит: готовых ответов там нет, и в её списке ждущих такой задачи тоже.
+    fn told_by_window(&self, issue: &str) -> bool {
+        let own = |q: Queue| q.parked(issue).is_none_or(|p| matches!(p.why, Why::Mine { .. }));
+        notify::taken_over(&self.claude.home) && !self.board.queue().ok().flatten().is_none_or(own)
+    }
+
     pub(crate) fn new(project: &Path, home: &Path, board: Board, how: &How, target: &Target) -> Result<Self> {
         let tasks = Door::named(how.store, home, project);
         let into = rules::into_branch(how, target);
@@ -2773,7 +2780,9 @@ impl World for Real {
         }
         // С доски: `resume` мог поменять ключ у идущей очереди, а новой сессии до вызова может и не быть.
         let own = self.board.note::<How>(how::KEY).map(|how| how.unwrap_or_default().call_command);
-        notify::send(notify::SYSTEM, &self.claude.home, &self.claude.project, own, issue, why)
+        let home = &self.claude.home;
+        let system = (!issue.is_some_and(|issue| self.told_by_window(issue))).then_some(notify::SYSTEM);
+        notify::send(system, home, &self.claude.project, own, issue, why)
     }
 
     fn wrote(&mut self, session: &str) -> Option<Timestamp> {

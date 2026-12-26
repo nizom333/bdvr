@@ -426,7 +426,7 @@ pub fn led(dir: &Path) -> bool {
 }
 
 /// Держит ли кто-нибудь исключительный замок на файле `path`. Файл не создаёт.
-fn held(path: &Path) -> bool {
+pub(crate) fn held(path: &Path) -> bool {
     File::open(path).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 

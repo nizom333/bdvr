@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::act::{Refusal, Result};
+use crate::fixes;
 
 #[derive(Deserialize, Serialize)]
 pub struct Epic {
@@ -117,6 +118,26 @@ pub fn write(home: &Path, project: &Path, draft: &Draft, parts: &[Part], keep: K
     Ok(epic)
 }
 
+/// Похожая на `title` задача проекта; годится и там, где снимка проекта в окне нет.
+pub fn alike(home: &Path, project: &Path, title: &str) -> Result<Option<Alike>> {
+    Ok(compose::alike(&Door::of(home, project)?.list()?, title))
+}
+
+/// Записывает задачу из одного названия. Очередь задачу без критериев сразу отложила бы и позвала человека,
+/// поэтому она стоит отложенной, пока [`settle`] не допишет их.
+pub fn jot(home: &Path, project: &Path, draft: &Draft) -> Result<String> {
+    write(home, project, draft, &[], Keep::Later)
+}
+
+/// Отдаёт записанную [`jot`] задачу очереди с предложенными критериями, а не вышло предложить — без них:
+/// тогда о них спросит очередь.
+pub fn settle(home: &Path, project: &Path, issue: &str, criteria: Result<Vec<String>>) -> Result<()> {
+    let write = |criteria: Vec<String>| fixes::write(home, project, &board(home, project)?, issue, &criteria);
+    let wrote = criteria.and_then(write);
+    Door::of(home, project)?.undefer(issue)?;
+    wrote
+}
+
 /// Картинку из буфера кладёт файлом рядом с доской: `program` — `osascript`.
 pub fn picture(home: &Path, project: &Path, program: &str) -> Result<PathBuf> {
     let png = clip::picture(program)?;
@@ -175,6 +196,25 @@ mod tests {
         let status = |id: &str| issues.iter().find(|i| i.id == *id).expect("задача").status;
         assert_eq!([status(&ids[0]), status(&ids[1]), status(&ids[2])], [Status::Open, Status::Open, Status::Deferred]);
         assert_eq!(kept(&board).into_iter().collect::<Vec<_>>(), [ids[1].clone()]);
+    }
+
+    #[test]
+    fn a_jotted_task_waits_for_its_criteria_and_then_opens_with_or_without_them() {
+        let (home, project) = stand("jot");
+        let only_title = |title: &str| Draft { title: title.into(), ..Draft::default() };
+        let ids = ["Остаток", "Чек"].map(|t| jot(&home, &project, &only_title(t)).expect("записано"));
+        let door = Door::of(&home, &project).expect("задачи");
+        let task = |id: &str| door.list().expect("список").into_iter().find(|i| i.id == *id).expect("задача");
+        assert_eq!(task(&ids[0]).status, Status::Deferred, "очередь ещё не берёт");
+        let alike = alike(&home, &project, "остаток").expect("поиск").map(|a| a.id);
+        assert_eq!(alike.as_ref(), Some(&ids[0]));
+
+        settle(&home, &project, &ids[0], Ok(vec!["Остаток виден".into()])).expect("дописано");
+        let done = task(&ids[0]);
+        assert_eq!((done.status, done.acceptance_criteria.as_str()), (Status::Open, "- [ ] Остаток виден"));
+
+        settle(&home, &project, &ids[1], Err(Refusal::EmptyTitle)).expect_err("причина не теряется");
+        assert_eq!(task(&ids[1]).status, Status::Open, "без критериев спросит очередь");
     }
 
     #[test]

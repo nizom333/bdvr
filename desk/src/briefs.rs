@@ -11,6 +11,7 @@ use anyhow::Result;
 use bdvr::board::{Board, Demand, Peek, led};
 use bdvr::digest::{self, Landing};
 use bdvr::engine::Queue;
+use bdvr::how::{self, How};
 use bdvr::list::Mark;
 use bdvr::view::{Ask, Land, View};
 use bdvr::watch;
@@ -28,6 +29,8 @@ pub struct Brief {
     /// Очередь есть, и её кто-то ведёт.
     pub running: bool,
     pub paused: bool,
+    /// Очередь ведут молча (`queue.quiet`): уведомлений о её задачах нет.
+    pub quiet: bool,
     /// Сколько задач очереди готово и сколько всего; `None` — очереди нет.
     pub progress: Option<(usize, usize)>,
     pub waits: Vec<Wait>,
@@ -65,6 +68,7 @@ struct Basis {
     queue: Option<Queue>,
     demands: Vec<Demand>,
     landing: Option<Landing>,
+    quiet: bool,
 }
 
 struct Known {
@@ -139,14 +143,16 @@ impl Briefs {
     ) -> Result<(Basis, Option<Brief>)> {
         let Peek { projects, queue, demands, running } = Board::peek(dir)?;
         let Some(path) = place(projects) else {
-            return Ok((Basis { queue: None, demands, landing: None }, None));
+            return Ok((Basis { queue: None, demands, landing: None, quiet: false }, None));
         };
         if queue.is_none() {
-            let brief = Brief { path, running: false, paused: false, progress: None, waits: Vec::new() };
-            return Ok((Basis { queue, demands, landing: None }, Some(brief)));
+            let brief = Brief { path, running: false, paused: false, quiet: false, progress: None, waits: Vec::new() };
+            return Ok((Basis { queue, demands, landing: None, quiet: false }, Some(brief)));
         }
-        let landing = digest::landing(&Board::open(&self.root, &path)?)?;
-        let basis = Basis { queue, demands, landing };
+        let board = Board::open(&self.root, &path)?;
+        let landing = digest::landing(&board)?;
+        let quiet = board.note::<How>(how::KEY)?.is_some_and(|how| how.quiet);
+        let basis = Basis { queue, demands, landing, quiet };
         // Очередь пишет доску и без перемен для человека: задачи ради этого не читают.
         if let Some(Known { basis: Some(old), brief: Some(brief), .. }) = was
             && *old == basis
@@ -167,6 +173,7 @@ impl Briefs {
         let brief = Brief {
             running,
             paused: view.paused,
+            quiet,
             progress: view.progress.as_ref().map(|p| (p.parts[0], p.parts.iter().sum())),
             path,
             waits: land.into_iter().chain(asking.iter().filter_map(|id| wait(&view, &shot, id, &basis))).collect(),
@@ -200,7 +207,6 @@ fn stamp(dir: &Path, queued: bool) -> Stamp {
 mod tests {
     use bdvr::engine::{Parked, Why, Words};
     use bdvr::forest::Target;
-    use bdvr::how::{self, How};
     use bdvr::store::{New, Store};
     use bdvr::tasks::Kind;
 
@@ -268,9 +274,14 @@ mod tests {
         perform(&home, &shop, Act::Answer { issue: id, text: "Сразу".into() }).expect("ответ");
         let all = turn(&mut briefs).expect("доску меняли");
         assert!(all[1].waits[0].sent);
-        assert!(!all[1].running);
+        assert!(!all[1].running && !all[1].quiet);
 
         let board = Board::open(&home.join(".config/bdvr"), &shop).expect("доска");
+        // `run --quiet` и `resume` меняют это у идущей очереди.
+        let mut how = How::default();
+        (how.store, how.quiet) = (Kind::Own, true);
+        board.put(how::KEY, &how).expect("настройки очереди");
+        assert!(turn(&mut briefs).expect("стала тихой")[1].quiet);
         let led = board.lock().expect("замок");
         assert!(turn(&mut briefs).expect("очередь повели")[1].running);
         drop(led);

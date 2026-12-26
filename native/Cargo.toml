@@ -15,6 +15,19 @@ jiff = "1.1.1"
 # Границы букв и слов в поле ввода; уже собирается вместе с gpui.
 unicode-segmentation = "1.14.0"
 
+# Значок в строке меню, число в Dock и вход в Mac: те же версии, что уже берёт gpui.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSApplication", "NSBezierPath", "NSButton", "NSCell", "NSColor", "NSControl", "NSDockTile", "NSFont",
+    "NSFontDescriptor", "NSImage", "NSMenu", "NSMenuItem", "NSMenuItemBadge", "NSResponder", "NSStatusBar",
+    "NSStatusBarButton", "NSStatusItem", "NSView", "NSAccessibility", "NSAccessibilityProtocols", "block2", "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSBundle", "NSError", "NSGeometry", "NSObject", "NSString", "objc2-core-foundation", "std",
+] }
+
 [dev-dependencies]
 # Снимки и нажатия без окна на экране: scripts/native-look.sh и tests/.
 gpui = { version = "0.3.0", features = ["test-support"] }
@@ -27,7 +40,8 @@ serde_json = "1.0.157"
 gpui_platform_apple = { version = "0.3.0", features = ["font-kit", "test-support"] }
 
 [lints.rust]
-unsafe_code = "forbid"
+# Разрешён только двум файлам `src/mac/`.
+unsafe_code = "deny"
 
 [lints.clippy]
 all = "warn"

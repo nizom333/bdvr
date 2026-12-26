@@ -382,16 +382,24 @@ fn the_window_section_changes_the_theme_and_the_place_of_the_session_at_once() -
     let (app, mut pane) = opened("window")?;
     pane.click("Окно")?;
     pane.wait(1000)?;
-    ensure!(!says(&mut pane, "Значок")?, "чего нет, того не показывают");
-    assert_eq!(own().dark, None);
+    let mac = cfg!(target_os = "macos");
+    ensure!(says(&mut pane, "Значок в строке меню")? == mac, "чего в системе нет, того не показывают");
+    ensure!(says(&mut pane, "Открывать при входе в Mac")? == mac, "чего в системе нет, того не показывают");
+    assert_eq!((own().dark, own().login), (None, false));
     pane.click("Тема: тёмная")?;
     pane.click("Сессию агента открывать: в отдельном окне")?;
     pane.click("Изменения и файлы открывать в: Zed")?;
     assert_eq!(app.person("window.theme")?, "dark");
     assert_eq!(app.person("window.editor")?, "zed");
-    assert_eq!(own(), Own { dark: Some(true), apart: true });
+    assert_eq!(own(), Own { dark: Some(true), apart: true, icon: true, login: false });
     pane.click("Тема: как в Mac")?;
     assert_eq!(own().dark, None);
+    if mac {
+        pane.click("Значок в строке меню")?;
+        pane.click("Открывать при входе в Mac")?;
+        assert_eq!((own().icon, own().login), (false, true));
+        assert_eq!(app.person("window.login")?, true);
+    }
     Ok(())
 }
 

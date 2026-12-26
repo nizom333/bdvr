@@ -90,6 +90,17 @@ pub(crate) fn watch(window: &Window, cx: &mut App) {
     });
 }
 
+/// Последнее окно закрыто, а программа живёт: в меню остаётся то, чему окно не нужно.
+#[cfg(target_os = "macos")]
+pub(crate) fn rest(cx: &mut App) {
+    if !cx.has_global::<Bar>() || !cx.windows().is_empty() {
+        return;
+    }
+    let shown = shown(&Now::nowhere(cx));
+    cx.set_menus(shown.iter().map(built));
+    cx.set_global(Bar { shown, last: None });
+}
+
 fn shown(now: &Now) -> Vec<(&'static str, Vec<Shown>)> {
     let command = |c: &Command| Shown::Do { id: c.id, name: c.title(now), ready: c.ready(now), on: c.checked(now) };
     let item = |item: &Item| match item {

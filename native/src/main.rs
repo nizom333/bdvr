@@ -1,4 +1,4 @@
-//! Запуск окна: `bdvr-native [папка проекта]`. Для замеров — `--bench <кадров>`, `--copies <раз>`, `--width`, `--height`.
+//! Запуск окна: `bdvr-native [папка проекта]`. Без папки — где запустили, а из Finder — последний проект. Для замеров — `--bench <кадров>`, `--copies <раз>`, `--width`, `--height`.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -6,17 +6,19 @@ use std::sync::{Arc, mpsc};
 
 use bdvr::view::View;
 use bdvr_native::app::{Live, Options, Root, follow, pump};
-use bdvr_native::state::Switch;
-use bdvr_native::{commands, feed, popped};
+#[cfg(target_os = "macos")]
+use bdvr_native::mac;
+use bdvr_native::state::{Place, Switch};
+use bdvr_native::{commands, feed, last, popped};
 use gpui::prelude::*;
 use gpui::{App, Bounds, QuitMode, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let number = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)?.parse::<u32>().ok());
-    let project =
-        args.first().filter(|a| !a.starts_with("--")).map_or_else(std::env::current_dir, |a| Ok(PathBuf::from(a)))?;
     let home = std::env::home_dir().ok_or_else(|| anyhow::anyhow!("не нашлась домашняя папка"))?;
+    let named = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from);
+    let project = named.unwrap_or_else(|| last::project(&home, std::env::current_dir().ok()));
     let memory = home.join(".config/bdvr/native-panel");
     let options = Options {
         bench: number("--bench"),
@@ -30,8 +32,13 @@ fn main() -> anyhow::Result<()> {
     let sources = Arc::new(feed::Sources::default());
     let layers = bdvr::config::layers(&home, &project).0;
     let (live, views) = follow(&sources, home.clone(), project)?;
-    gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).run(move |cx| {
+    let program = gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed);
+    #[cfg(target_os = "macos")]
+    program.on_reopen(mac::reopen);
+    program.run(move |cx| {
         bdvr_native::parts::wear(&layers, cx);
+        #[cfg(target_os = "macos")]
+        mac::install(home.clone(), mac::Face::real(), cx);
         // «Вернуть к списку» из отдельного окна, когда главное уже закрыто.
         let shared = Arc::clone(&sources);
         let reopen: popped::Reopen = Rc::new(move |project, cx| match follow(&shared, home.clone(), project.into()) {
@@ -74,6 +81,7 @@ fn open(
         let shown = root.downgrade();
         let mut showing = root.update(cx, |_, cx| pump(shown.clone(), views, cx, Root::show));
         let state = root.read(cx).shared().state.clone();
+        chosen(state.read(cx).place().cloned(), cx);
         cx.subscribe(&state, move |state, Switch(project): &Switch, cx| {
             let Some(home) = state.read(cx).place().map(|p| p.home.clone()) else { return };
             match follow(&sources, home, project.clone()) {
@@ -84,6 +92,7 @@ fn open(
                         let Some(root) = shown.upgrade() else { return };
                         let next = root.update(cx, |_, cx| pump(shown.clone(), views, cx, Root::show));
                         drop(std::mem::replace(&mut showing, next));
+                        chosen(root.read(cx).shared().state.read(cx).place().cloned(), cx);
                         let shared = root.read(cx).shared();
                         bdvr_native::first::greet(&shared.state.clone(), shared.dark, cx);
                     }
@@ -98,4 +107,15 @@ fn open(
     });
     cx.activate(true);
     opened
+}
+
+/// Показанный проект откроется и в следующий раз; значку в строке меню он нужен для паузы.
+fn chosen(place: Option<Place>, cx: &mut App) {
+    let Some(Place { home, project }) = place else { return };
+    #[cfg(target_os = "macos")]
+    {
+        let project = project.clone();
+        cx.defer(move |cx| mac::showing(project, cx));
+    }
+    cx.background_spawn(async move { last::remember(&home, &project) }).detach();
 }

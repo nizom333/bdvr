@@ -1,11 +1,11 @@
 //! Инспектор: всё о выбранной задаче и ответ агенту.
 mod about;
 mod aside;
-mod ask;
+pub(crate) mod ask;
 mod facts;
 mod head;
 mod held;
-mod land;
+pub(crate) mod land;
 mod mine;
 mod mode;
 mod note;
@@ -93,7 +93,7 @@ pub struct Inspector {
 impl EventEmitter<Resized> for Inspector {}
 
 /// Один вопрос — одна остановка задачи с одним названием.
-fn key_of(issue: &str, ask: &Ask) -> String {
+pub(crate) fn key_of(issue: &str, ask: &Ask) -> String {
     let since = ask.since.map(|t| t.to_string()).unwrap_or_default();
     format!("{issue} {since} {}", ask.title)
 }

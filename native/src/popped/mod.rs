@@ -22,7 +22,7 @@ use crate::app::Root;
 use crate::feed;
 use crate::parts::Shared;
 use crate::session::Source;
-use crate::state::{Place, State};
+use crate::state::{Place, State, Switch};
 
 pub use task::TaskView;
 pub use window::Popped;
@@ -49,6 +49,8 @@ struct Windows {
     /// `None` — читать проект некому: окно живёт тем, что взяло у открывшего.
     sources: Option<Arc<feed::Sources>>,
     reopen: Option<Reopen>,
+    /// Главное окно ещё открывается: вторая просьба не заводит второго.
+    opening: bool,
     /// `None` — окно ещё открывается.
     open: HashMap<Key, Option<WindowHandle<Popped>>>,
 }
@@ -59,6 +61,51 @@ impl Global for Windows {}
 pub fn share(sources: Arc<feed::Sources>, reopen: Reopen, cx: &mut App) {
     let windows = cx.default_global::<Windows>();
     (windows.sources, windows.reopen) = (Some(sources), Some(reopen));
+}
+
+/// Поднимает главное окно на проекте `project`, закрытое открывает заново; `after` — что в нём показать.
+pub(crate) fn front(project: Option<PathBuf>, after: impl FnOnce(&mut State) + 'static, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<Root>()) {
+            return show(main, project, after, cx);
+        }
+        let windows = cx.default_global::<Windows>();
+        let (Some(reopen), Some(project), false) = (windows.reopen.clone(), project, windows.opening) else { return };
+        windows.opening = true;
+        let opened = reopen(&project, cx);
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| {
+                cx.default_global::<Windows>().opening = false;
+                match opened {
+                    Ok(main) => show(main, None, after, cx),
+                    Err(e) => eprintln!("окно не открылось: {e:#}"),
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+/// Главное окно с другим проектом сначала переходит в него.
+fn show(main: WindowHandle<Root>, project: Option<PathBuf>, after: impl FnOnce(&mut State) + 'static, cx: &mut App) {
+    let Ok(state) = main.update(cx, |root, window, _| {
+        window.activate_window();
+        root.shared().state.clone()
+    }) else {
+        return;
+    };
+    let shown = state.read(cx).place().map(|p| p.project.clone());
+    if let Some(project) = project.filter(|p| shown.as_ref() != Some(p)) {
+        state.update(cx, |_, cx| cx.emit(Switch(project)));
+    }
+    // После смены проекта: она забывает выбранное.
+    cx.defer(move |cx| {
+        state.update(cx, |state, cx| {
+            after(state);
+            cx.notify();
+        });
+    });
 }
 
 /// Открывает окна, о которых просят части этого окна.

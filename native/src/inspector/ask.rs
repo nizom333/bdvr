@@ -14,20 +14,31 @@ use crate::parts::{Button, Icon, icon};
 use crate::theme::{Theme, radius, size};
 
 /// Что делает выбранный вариант.
-enum Pick {
+pub(crate) enum Pick {
     Say(String),
     Stronger(Timestamp),
     Unmet(Timestamp, String),
 }
 
-struct Choice {
-    name: String,
-    about: String,
-    pick: Pick,
+pub(crate) struct Choice {
+    pub(crate) name: String,
+    pub(crate) about: String,
+    pub(crate) pick: Pick,
+}
+
+impl Pick {
+    pub(crate) fn act(self, issue: String) -> Act {
+        match self {
+            Self::Say(text) => Act::Answer { issue, text },
+            Self::Stronger(since) => Act::Stronger { issue, since },
+            Self::Unmet(since, what) => Act::Unmet { issue, since, what },
+        }
+    }
 }
 
 /// Варианты карточки по порядку: их номера — те же цифры на клавиатуре.
-fn choices(ask: &Ask) -> Vec<Choice> {
+/// Они же стоят в меню значка: ответ оттуда и из карточки — одно поручение.
+pub(crate) fn choices(ask: &Ask) -> Vec<Choice> {
     if matches!(ask.kind, AskKind::Plan | AskKind::Held) {
         return Vec::new();
     }
@@ -81,15 +92,8 @@ impl Inspector {
         let state = self.shared.state.read(cx);
         let Some(card) = state.card() else { return };
         let Some(ask) = card.ask.as_ref().filter(|a| !card.sent && a.answers) else { return };
-        match choices(ask).into_iter().nth(at).map(|c| c.pick) {
-            Some(Pick::Say(text)) => self.tell(format!("say:{at}"), true, |issue| Act::Answer { issue, text }, cx),
-            Some(Pick::Stronger(since)) => {
-                self.tell(format!("say:{at}"), true, |issue| Act::Stronger { issue, since }, cx)
-            }
-            Some(Pick::Unmet(since, what)) => {
-                self.tell(format!("say:{at}"), true, |issue| Act::Unmet { issue, since, what }, cx)
-            }
-            None => {}
+        if let Some(choice) = choices(ask).into_iter().nth(at) {
+            self.tell(format!("say:{at}"), true, |issue| choice.pick.act(issue), cx);
         }
     }
 

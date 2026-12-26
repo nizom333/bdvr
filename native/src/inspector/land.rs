@@ -9,7 +9,7 @@ use crate::parts::{Button, Icon, icon, step_icon};
 use crate::theme::{Theme, radius};
 
 /// Одно согласие на одну остановку.
-pub(super) fn land_key(land: &Land) -> String {
+pub(crate) fn land_key(land: &Land) -> String {
     format!("{} {:?} {:?}", land.id, land.since, land.why)
 }
 

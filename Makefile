@@ -5,7 +5,7 @@ PREFIX ?= $(HOME)/.local
 APPS ?= $(HOME)/Applications
 LOG := target/check.log
 
-.PHONY: help check test fmt install start native native-cost window window-cost window-install
+.PHONY: help check test fmt install start native native-app native-cost window window-cost window-install
 
 help: ## Показать команды
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -100,6 +100,22 @@ native: ## Собрать окно на GPUI и проверить его: фо�
 
 native-cost: native ## Открыть окно на GPUI и измерить его память и процессор в покое
 	@MEMORY=150 sh scripts/window-cost.sh target/debug/bdvr-native
+
+native-app: ## Собрать bdvr.app с новым окном в target: в «Программы» не ставит, прежнее не заменяет
+	@mkdir -p target
+	@# Программе из Finder система даёт короткий PATH без claude и bd: в неё пишется нынешний.
+	@# Подпись — для этого компьютера, без сертификата, и ставится последней: она считает и Info.plist, и значок.
+	@out="$${CARGO_TARGET_DIR:-$$PWD/target}" && app="$$out/native-app/bdvr.app" \
+		&& { cargo build --offline --release -p bdvr-native \
+			&& mkdir -p "$$app/Contents/MacOS" "$$app/Contents/Resources" \
+			&& cp native/icon/Info.plist "$$app/Contents/Info.plist" \
+			&& plutil -replace CFBundleShortVersionString -string "$$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -1)" "$$app/Contents/Info.plist" \
+			&& plutil -replace LSEnvironment.PATH -string "$$PATH" "$$app/Contents/Info.plist" \
+			&& cp native/icon/bdvr.icns "$$app/Contents/Resources/bdvr.icns" \
+			&& ditto "$$out/release/bdvr-native" "$$app/Contents/MacOS/bdvr" \
+			&& codesign --force --sign - "$$app" && codesign --verify --strict "$$app"; } > target/native-app.log 2>&1 \
+		|| { echo "провал, лог: target/native-app.log"; grep -n -i -E '^ *error|invalid|denied' target/native-app.log | head -10; exit 1; }; \
+	echo "ok: $$app"
 
 start: ## Измерить в токенах старт обычной сессии в проекте: make start P=папка-проекта
 	@test -n "$(P)" || { echo "назовите проект: make start P=~/проект"; exit 2; }

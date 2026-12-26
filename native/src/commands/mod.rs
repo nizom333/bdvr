@@ -9,6 +9,8 @@ pub(crate) mod words;
 use bdvr_desk::act::Act;
 use gpui::{AnyWindowHandle, App, ClipboardItem, Context, Keystroke, Window};
 
+#[cfg(target_os = "macos")]
+pub(crate) use menu::rest;
 pub(crate) use menu::watch;
 pub use menu::{Off, Open, Run, install};
 pub use now::Now;

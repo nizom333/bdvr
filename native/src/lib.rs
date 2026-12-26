@@ -13,7 +13,10 @@ pub mod first;
 pub mod inspector;
 mod kanban;
 pub mod keys;
+pub mod last;
 pub mod list;
+#[cfg(target_os = "macos")]
+pub mod mac;
 pub mod parts;
 pub mod popped;
 mod read;

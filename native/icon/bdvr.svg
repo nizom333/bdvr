@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Поле вокруг — 100 из 1024, как у значков Mac: иначе в Dock он крупнее соседних. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#15161a"/>
+  <rect x="354" y="354" width="316" height="316" rx="72" fill="#2347f5"/>
+</svg>

@@ -2,7 +2,7 @@
 use std::cell::Cell;
 
 use bdvr::settings::{self, Layer};
-use gpui::App;
+use gpui::{App, Global};
 
 /// Что выбрано в разделе «Окно».
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -11,7 +11,16 @@ pub struct Own {
     pub dark: Option<bool>,
     /// Сессия открывается в отдельном окне, а не справа от списка.
     pub apart: bool,
+    /// Значок в строке меню Mac: с ним программа живёт и без окна.
+    pub icon: bool,
+    /// Открывать при входе в Mac.
+    pub login: bool,
 }
+
+/// Выбор стал другим: его ждёт и то, что не перерисовывается вместе с окнами.
+pub(crate) struct Worn;
+
+impl Global for Worn {}
 
 thread_local! {
     // Окна живут на одном потоке, а теме нужен выбор там, где нет `App`.
@@ -33,8 +42,15 @@ pub fn wear(layers: &[Layer], cx: &mut App) {
         Some("dark") => Some(true),
         _ => None,
     };
-    let chosen = Own { dark, apart: word("window.session").as_deref() == Some("window") };
+    let on = |key| settings::resolve(settings::find(key).expect("настройка окна"), layers).0.on();
+    let chosen = Own {
+        dark,
+        apart: word("window.session").as_deref() == Some("window"),
+        icon: on("window.icon"),
+        login: on("window.login"),
+    };
     if OWN.replace(chosen) != chosen {
         cx.refresh_windows();
+        cx.set_global(Worn);
     }
 }

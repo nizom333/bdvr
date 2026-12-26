@@ -30,6 +30,8 @@ pub use icon::{Icon, icon, paint_icon};
 pub use input::{Input, Typed};
 pub use menu::{Choice, Item, Menu, menu};
 pub use motion::Motion;
+#[cfg(target_os = "macos")]
+pub(crate) use own::Worn;
 pub use own::{Own, own, wear};
 pub use places::{Places, Spot};
 pub use popup::{Place, Popups};

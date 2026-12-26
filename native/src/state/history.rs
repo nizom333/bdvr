@@ -42,6 +42,12 @@ impl State {
         }
     }
 
+    /// Задачи, что выбирали: нынешняя и прежние, свежие первыми.
+    pub(crate) fn visited(&self) -> impl Iterator<Item = &str> {
+        let back = self.history.back.iter().rev().filter_map(|s| s.picked.as_deref());
+        self.picked.as_deref().into_iter().chain(back)
+    }
+
     pub fn can_back(&self) -> bool {
         self.history.back.iter().any(|s| self.alive(s))
     }

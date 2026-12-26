@@ -103,14 +103,14 @@ impl Tasks {
     }
 
     /// Подвигает таблицу, чтобы задача была на виду.
-    pub(super) fn reveal(&mut self, id: &str, cx: &Context<Self>) {
+    pub(crate) fn reveal(&mut self, id: &str, cx: &Context<Self>) {
         let Some(view) = self.shared.state.read(cx).view() else { return };
         let mut top = 0.;
         for line in self.lines(view, cx) {
             if matches!(line, Line::Row(row) if row.id == id) {
                 let handle = &self.scroll.handle;
                 let (seen, at) = (f32::from(handle.bounds().size.height), -f32::from(handle.offset().y));
-                let to = at.min(top).max(top + ROW - seen);
+                let to = at.min(top).max(top + ROW - seen.max(ROW));
                 handle.set_offset(point(handle.offset().x, px(-to)));
                 return;
             }

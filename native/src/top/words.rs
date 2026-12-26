@@ -14,7 +14,7 @@ pub const BACK: &str = "Назад";
 pub const FORWARD: &str = "Вперёд";
 pub const PAUSE: &str = "Пауза";
 pub const RESUME: &str = "Продолжить";
-pub const FIND: &str = "Поиск";
+pub const FIND: &str = "Найти или выполнить";
 pub const INSPECTOR: &str = "Инспектор";
 pub const CALL_ME: &str = "Звать меня";
 /// Положение и сколько остановок оно ставит чертами.

@@ -244,11 +244,15 @@ impl Inspector {
         if ask.answers && !held {
             body = body.child(self.answer_field(c, seen.busy.as_deref(), &key, words::OWN_WORDS, cx));
         }
-        if matches!(ask.kind, AskKind::Check | AskKind::Consent)
+        if matches!(ask.kind, AskKind::Check | AskKind::Consent | AskKind::Other)
             && ask.retry
             && let Some(since) = ask.since
         {
-            let words = if ask.kind == AskKind::Check { words::AGAIN } else { words::AGREE };
+            let words = match ask.kind {
+                AskKind::Check => words::AGAIN,
+                AskKind::Consent => words::AGREE,
+                _ => words::RETRY,
+            };
             body = body.child(
                 Button::new("again", &self.shared, words)
                     .large()

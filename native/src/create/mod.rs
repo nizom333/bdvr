@@ -119,6 +119,13 @@ impl Create {
         }
     }
 
+    /// Название из поиска; прежнее набранное вернёт ⌘Z.
+    pub(crate) fn titled(&mut self, title: &str, window: &Window, cx: &mut Context<Self>) {
+        if self.sent().is_none() {
+            self.draft.title.update(cx, |field, cx| field.type_over(title, window, cx));
+        }
+    }
+
     /// Уйти туда, откуда пришли.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.shared.state.update(cx, |state, cx| {

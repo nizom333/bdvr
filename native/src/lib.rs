@@ -7,6 +7,7 @@ pub mod commands;
 pub mod create;
 mod empty;
 pub use bdvr_desk::feed;
+pub mod find;
 pub mod inspector;
 mod kanban;
 pub mod keys;

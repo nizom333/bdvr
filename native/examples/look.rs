@@ -7,7 +7,9 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use bdvr_native::parts::Icon;
 use bdvr_native::popped::{self, Kind};
+use bdvr_native::settings::{Control, Group, Row, Section, Side, View, When};
 use bdvr_native::state::Room;
 use common::{Desk, Screen};
 use image::{Rgba, RgbaImage, imageops};
@@ -153,6 +155,44 @@ fn settings_look(name: &str, shots: &Path, out: &Path, dark: bool, asked: (Optio
     Ok(())
 }
 
+/// «Найти или выполнить» на образце: набрано «лимит», а таких настроек в окне пока нет — они здесь свои.
+const FIND: &str = "Find";
+
+const fn limit(key: &'static str, title: &'static str) -> Row {
+    let control = Control::Segments(&[]);
+    Row { key, title, hint: "", why: "лимит", when: When::Now, glyph: Icon::Settings, control }
+}
+
+const LIMITS: &[Section] = &[Section {
+    name: "Расходы",
+    about: "",
+    glyph: Icon::Settings,
+    side: Side::Program,
+    groups: &[Group {
+        title: "",
+        view: View::Rows,
+        rows: &[
+            limit("queue.week_limit", "Остановка по неделе"),
+            limit("queue.cap", "Потолок задачи в долларах"),
+            limit("queue.cap_tokens", "Потолок задачи"),
+            limit("queue.cap_tokens_bug", "Потолок бага"),
+            limit("queue.budget", "Предел одного запуска"),
+            limit("queue.day_budget", "Предел на сутки"),
+        ],
+    }],
+}];
+
+fn find(desk: &mut Desk) -> Result<()> {
+    let window = desk.window();
+    desk.update(|cx| {
+        bdvr_native::commands::install(cx);
+        window.update(cx, |root, window, cx| root.find_among(LIMITS, window, cx))
+    })?;
+    desk.settle()?;
+    desk.type_text("лимит")?;
+    desk.wait(400)
+}
+
 /// Образец, наше и разница рядом, одной картинкой.
 fn compare(theirs: &RgbaImage, ours: &RgbaImage, file: &Path) -> Result<Vec<(&'static str, f32)>> {
     let (w, h) = theirs.dimensions();
@@ -186,6 +226,7 @@ fn main() -> Result<()> {
         names = files.iter().filter_map(|f| f.path().file_stem()?.to_str().map(str::to_owned)).collect();
         names.extend(SETTINGS.map(String::from));
         names.push(KEYS.into());
+        names.push(FIND.into());
         names.sort();
     }
     for name in names {
@@ -266,6 +307,9 @@ fn main() -> Result<()> {
         }
         if boards {
             desk.boards()?;
+        }
+        if name == FIND {
+            find(&mut desk)?;
         }
         let ours = desk.picture()?;
         // Образец снят в одном виде: с другой темой или размером сравнивать нечего.

@@ -44,7 +44,11 @@ pub struct Command {
     named: Option<fn(&Now) -> String>,
     when: Option<fn(&Now) -> bool>,
     on: Option<fn(&Now) -> bool>,
+    place: Option<Show>,
 }
+
+/// Открывает место, где у команды есть кнопка.
+pub(crate) type Show = fn(&mut Root, &mut Window, &mut Context<Root>);
 
 /// Что делает команда — и чего ей для этого нужно: пока поверх окна лист или меню, доступно только первое.
 pub(crate) enum Does {
@@ -66,7 +70,7 @@ pub(crate) enum Does {
 
 impl Command {
     const fn new(id: &'static str, name: &'static str, keys: &'static str, does: Does) -> Self {
-        Self { id, name, keys, does, mac: false, named: None, when: None, on: None }
+        Self { id, name, keys, does, mac: false, named: None, when: None, on: None, place: None }
     }
 
     const fn mac(mut self) -> Self {
@@ -88,6 +92,27 @@ impl Command {
     const fn on(mut self, on: fn(&Now) -> bool) -> Self {
         self.on = Some(on);
         self
+    }
+
+    /// Сделанное не вернуть: из поиска она не выполняется, а открывает своё место.
+    const fn lasting(mut self, place: Show) -> Self {
+        self.place = Some(place);
+        self
+    }
+
+    pub(crate) fn place(&self) -> Option<Show> {
+        self.place
+    }
+
+    /// Правка текста: её делает само поле.
+    pub(crate) fn typed(&self) -> bool {
+        matches!(self.does, Does::Type)
+    }
+
+    /// Клавиши команды, как их пишут в меню.
+    pub(crate) fn shortcut(&self, now: &Now) -> String {
+        let mac = cfg!(target_os = "macos");
+        self.stroke(now.cx).map(|stroke| crate::keys::words::keys(&stroke, mac)).unwrap_or_default()
     }
 
     /// Есть ли она в этой системе.

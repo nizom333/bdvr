@@ -8,7 +8,7 @@ use bdvr::engine::{Parked, Queue, Why, Words};
 use bdvr::finish::Flaw;
 use bdvr::forest::Target;
 use bdvr::store::{Id, New, Store};
-use bdvr::view::{Card, View};
+use bdvr::view::{AskKind, Card, View};
 use bdvr_native::inspector::WIDTH;
 use common::{Desk, Screen};
 use gpui::MouseButton;
@@ -308,6 +308,24 @@ fn check_again_returns_the_failed_task_once() {
 
     desk.click(1256., 437.).expect("«Проверить ещё раз»");
     desk.click(1256., 437.).expect("второй раз");
+
+    assert_eq!(stand.told(), [Demand::Retry { issue: "shop-pay.4".into() }]);
+}
+
+#[test]
+fn a_task_whose_session_just_ended_is_started_again_by_its_button() {
+    let stand = Stand::new("restart");
+    let since = Timestamp::UNIX_EPOCH;
+    let mut queue = Queue::new(Target::Project, since);
+    queue.parked.push(Parked { issue: "shop-pay.4".into(), session: None, since, why: Why::Ended, words: Words::GoOn });
+    stand.board.save(&queue).expect("очередь");
+    let mut screen = Screen::read("Stopped").expect("экран");
+    let ask = screen.cards.get_mut("shop-pay.4").and_then(|c| c.ask.as_mut()).expect("вопрос");
+    (ask.kind, ask.since) = (AskKind::Other, Some(since));
+    let mut desk = stand.open(screen);
+    pick(&mut desk, "shop-pay.4");
+
+    desk.click(1256., 306.).expect("«Начать заново»");
 
     assert_eq!(stand.told(), [Demand::Retry { issue: "shop-pay.4".into() }]);
 }

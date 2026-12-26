@@ -30,7 +30,7 @@ fn sign(row: &Row, c: &Theme) -> (Icon, Hsla) {
     (glyph, ink)
 }
 
-fn marks(row: &Row) -> Vec<Icon> {
+pub(crate) fn marks(row: &Row) -> Vec<Icon> {
     use bdvr::rate::Level;
     let level = row.complexity.map(|l| match l {
         Level::Simple => Icon::Simple,

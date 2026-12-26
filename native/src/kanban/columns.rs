@@ -8,7 +8,7 @@ use super::card::Card;
 use super::order::{self, COLUMNS};
 use super::{GAP, Kanban, NARROWEST, words};
 use crate::parts::slot::{Memory, Slot};
-use crate::parts::{Icon, Item, Place, icon, menu};
+use crate::parts::{Icon, Item, Place, drag, icon, menu};
 use crate::theme::Theme;
 
 impl Kanban {
@@ -17,12 +17,10 @@ impl Kanban {
         let columns = order::columns(&view.queue, &order);
         let still = self.shared.motion.still(window, cx);
         let shift = self.target(&columns[0]);
-        if let Some((from, to)) = shift {
-            let step = self.memory.borrow().get(&columns[0][from].id).map_or(0., |s| f32::from(s.home.size.height));
-            self.spread(&columns[0], from, to, step + GAP, still, cx);
-        } else {
-            self.spread(&columns[0], 0, 0, 0., still, cx);
-        }
+        let waiting: Vec<&str> = columns[0].iter().map(|r| r.id.as_str()).collect();
+        let (from, to) = shift.unwrap_or((0, 0));
+        let step = shift.and_then(|_| self.memory.borrow().get(waiting[from]).map(|s| f32::from(s.home.size.height)));
+        drag::spread(&self.memory, &waiting, from, to, step.map_or(0., |s| s + GAP), still, cx);
         let names = [(StepName::Code, Icon::Code), (StepName::Check, Icon::Check), (StepName::Accept, Icon::Accept)];
         let heads = std::iter::once((None, Icon::Wait)).chain(names.map(|(n, i)| (Some(n), i)));
         let mut row = div().flex().flex_1().min_h_0().gap(px(4.));
@@ -100,7 +98,7 @@ impl Kanban {
     ) -> Slot {
         let state = self.shared.state.clone();
         let picked = self.shared.state.read(cx).picked() == Some(&row.id);
-        let held = self.drag.as_ref().filter(|d| d.moving && d.id == row.id).map(|d| d.at.y - d.grab);
+        let held = self.drag.as_ref().filter(|d| d.moving && d.id == row.id).map(|d| (None, d.at.y - d.grab.y));
         let now = self.shared.state.read(cx).now();
         let copy = move |session: String, cx: &mut App| {
             state.update(cx, |state, cx| state.copy_session(session, cx));

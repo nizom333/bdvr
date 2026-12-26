@@ -1,6 +1,7 @@
 //! Общие части, из которых собраны экраны. Часть окна берёт их через `Shared`.
 mod badge;
 mod button;
+pub(crate) mod drag;
 pub mod draw;
 mod flow;
 mod icon;

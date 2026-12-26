@@ -1,20 +1,21 @@
 //! Доска «Канбан»: колонки по шагам, ждущих переставляют мышью и ⌥↑ ⌥↓, справа — ветки дальше.
 mod adding;
-mod card;
+pub(crate) mod card;
 mod columns;
 mod drag;
-mod order;
+pub(crate) mod order;
 mod stack;
-mod words;
+pub(crate) mod words;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, Keystroke, Pixels, ScrollHandle, SharedString, Subscription,
-    Window, div, point, px,
+    App, Context, Div, Entity, FocusHandle, FontWeight, Keystroke, ScrollHandle, SharedString, Subscription, Window,
+    div, px,
 };
 
-use self::drag::Drag;
 use self::order::{COLUMNS, Outrun};
+use crate::parts::drag::Drag;
+use crate::parts::scroll::reveal;
 use crate::parts::slot::Memory;
 use crate::parts::{Icon, Input, Part, Scroll, Shared, Typed};
 use crate::state::Writing;
@@ -133,22 +134,7 @@ impl Kanban {
     fn reveal(&self, column: usize, id: &str) {
         let memory = self.memory.borrow();
         let Some(card) = memory.get(id).map(|s| s.home) else { return };
-        let into = |low: Pixels, high: Pixels, from: Pixels, to: Pixels| {
-            if low < from {
-                from - low
-            } else if high > to {
-                to - high
-            } else {
-                px(0.)
-            }
-        };
-        let list = &self.columns[column].handle;
-        let (seen, offset) = (list.bounds(), list.offset());
-        let down = into(card.top(), card.bottom(), seen.top(), seen.bottom());
-        list.set_offset(point(offset.x, offset.y + down));
-        let (seen, offset) = (self.across.bounds(), self.across.offset());
-        let along = into(card.left(), card.right(), seen.left(), seen.right());
-        self.across.set_offset(point(offset.x + along, offset.y));
+        reveal(&self.columns[column].handle, &self.across, card);
     }
 
     fn head(&self, c: &Theme) -> Div {

@@ -1,6 +1,7 @@
 //! Начало эпика или группы: что выбрано и что будет. Прогноз считает фоновый поток, и пока он считает, виден прежний.
 use std::sync::Arc;
 
+use bdvr::check::Fix;
 use bdvr::forecast::Forecast;
 use bdvr::forest::Target;
 use bdvr::view::{Start, View};
@@ -17,6 +18,8 @@ pub trait Foretell: Send + Sync {
     fn start(&self, target: &Target, at: Option<Timestamp>) -> Option<Start>;
     /// Что дешёвая модель предлагает в критерии задачи.
     fn propose(&self, issue: &str) -> Result<Vec<String>, Refusal>;
+    /// Что поправить в задачах, чтобы очередь их взяла.
+    fn fixes(&self) -> Result<Vec<Fix>, Refusal>;
 }
 
 /// Снимок, который держит свежим поток чтения доски.
@@ -33,6 +36,10 @@ impl Foretell for Watched {
 
     fn propose(&self, issue: &str) -> Result<Vec<String>, Refusal> {
         fixes::propose(&self.place.home, &self.place.project, issue)
+    }
+
+    fn fixes(&self) -> Result<Vec<Fix>, Refusal> {
+        fixes::check(&self.place.home, &self.place.project)
     }
 }
 
@@ -125,6 +132,10 @@ impl Starting {
 impl State {
     pub fn starting(&self) -> &Starting {
         &self.starting
+    }
+
+    pub(crate) fn source(&self) -> Option<Arc<dyn Foretell>> {
+        self.starting.source.clone()
     }
 
     pub fn foresee_by(&mut self, source: Arc<dyn Foretell>) {

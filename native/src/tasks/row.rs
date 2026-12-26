@@ -50,6 +50,16 @@ pub(super) fn sign(mark: Mark, c: Theme) -> (Icon, Hsla) {
     }
 }
 
+/// Значок задачи: состояние, а у своей и проверяемой программой — свой.
+pub(super) fn glyph(row: &Row, c: Theme) -> (Icon, Hsla) {
+    match () {
+        // «Делаю сам»: задача у человека, но очередь его не торопит.
+        () if row.mine.is_some() => (Icon::Me, c.ink),
+        () if row.mark == Mark::Works && row.program => (Icon::Tests, c.ink),
+        () => sign(row.mark, c),
+    }
+}
+
 pub(super) fn mode_icon(of: Mode) -> Icon {
     match of {
         Mode::Auto => Icon::Auto,
@@ -89,13 +99,7 @@ fn path(row: &Row, ink: Hsla, ahead: Hsla, c: Theme) -> Div {
 
 /// `up` и `down` — выбраны ли соседи: вместе они выглядят одним куском.
 pub(super) fn row(row: &Row, chosen: bool, up: bool, down: bool, c: Theme, window: &Window) -> Div {
-    let (glyph, tone) = sign(row.mark, c);
-    let (glyph, tone) = match () {
-        // «Делаю сам»: задача у человека, но очередь его не торопит.
-        () if row.mine.is_some() => (Icon::Me, c.ink),
-        () if row.mark == Mark::Works && row.program => (Icon::Tests, c.ink),
-        () => (glyph, tone),
-    };
+    let (glyph, tone) = glyph(row, c);
     let ink = if chosen { c.btnt } else { c.ink };
     let dim = if chosen { c.btnt.opacity(0.85) } else { c.dim };
     let you = row.mark == Mark::Yours;

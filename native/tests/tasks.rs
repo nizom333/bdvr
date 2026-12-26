@@ -2,16 +2,10 @@
 #![cfg(target_os = "macos")]
 mod common;
 
-use std::path::PathBuf;
-
-use anyhow::{Context as _, Result, ensure};
-use bdvr::board::Board;
-use bdvr::forest::Target;
-use bdvr::store::Store;
-use bdvr::tasks::{Door, Kind};
-use bdvr::view::{Row, View};
-use bdvr_native::state::{Place, Room};
-use common::{Desk, Screen};
+use anyhow::{Context as _, Result};
+use bdvr::view::Row;
+use bdvr_native::state::Room;
+use common::{Desk, Real, Screen, real};
 use gpui::{Modifiers, MouseButton};
 
 /// Места в окне 1440 × 900: середины строк первых разделов и пункт слева.
@@ -88,9 +82,9 @@ fn the_switch_lays_the_tasks_out_by_epic_and_group() -> Result<()> {
     Ok(())
 }
 
-const STATES: (f32, f32) = (480., 29.);
-const EPICS: (f32, f32) = (550., 29.);
-const GROUPS: (f32, f32) = (610., 29.);
+const STATES: (f32, f32) = (510., 29.);
+const EPICS: (f32, f32) = (580., 29.);
+const GROUPS: (f32, f32) = (650., 29.);
 
 #[test]
 fn search_narrows_as_you_type_and_looks_into_folded_parts() -> Result<()> {
@@ -170,56 +164,6 @@ fn only_the_rows_in_sight_are_drawn() -> Result<()> {
     desk.key("down")?;
     assert!(drawn(&mut desk)?.contains(&"pay.3".into()) || drawn(&mut desk)?.contains(&"find.4".into()));
     Ok(())
-}
-
-/// Настоящее хранилище задач во временной папке и тот же экран поверх него.
-struct Real {
-    home: PathBuf,
-    door: Door,
-    ids: Vec<String>,
-}
-
-impl Drop for Real {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.home);
-    }
-}
-
-/// Две задачи хранилища стоят в «Нужны вы» вместо `pay.3` и `find.4`.
-fn real(desk: &mut Desk, name: &str) -> Result<(Real, View)> {
-    let home = std::env::temp_dir().join(format!("bdvr-native-tasks-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    let project = home.join("shop");
-    std::fs::create_dir_all(project.join(".bdvr"))?;
-    std::fs::write(project.join(".bdvr/config.json"), r#"{"tasks": {"store": "own"}}"#)?;
-    // Свои задачи узнают проект по папке git.
-    let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status()?;
-    ensure!(git.success(), "git init");
-    Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна")?;
-    // Без доски очереди поручения отказывают.
-    Board::open(&home.join(".config/bdvr"), &project)?;
-    let door = Door::of(&home, &project)?;
-    // Хранилище beads берётся по `BEADS_DIR` из окружения: тест писал бы в чужие задачи.
-    ensure!(door.kind() == Kind::Own, "хранилище не своё");
-    let ids = ["Первая", "Вторая"].map(|title| door.add(&Target::Project, title, "")).into_iter();
-    let ids = ids.collect::<Result<Vec<_>>>()?;
-    let place = Place { home: home.clone(), project };
-    let state = desk.shared()?.state;
-    desk.update(|cx| {
-        state.update(cx, |state, cx| {
-            state.moved(std::sync::mpsc::channel().0, place);
-            state.go_to(Room::Tasks);
-            cx.notify();
-        })
-    });
-    let mut view = Screen::read("Tasks")?.view;
-    for (row, id) in view.sections[0].rows.iter_mut().zip(&ids) {
-        row.id.clone_from(id);
-        // В образце очередь идёт по строке без действий; настоящая свободная задача откладывается.
-        row.defer = true;
-    }
-    desk.show(view.clone())?;
-    Ok((Real { home, door, ids }, view))
 }
 
 fn titles(real: &Real) -> Result<Vec<String>> {

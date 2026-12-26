@@ -44,12 +44,12 @@ impl Seen {
 
 pub(crate) type Memory = Rc<RefCell<HashMap<String, Seen>>>;
 
-/// Куда поставить перетаскиваемую: верх карточки в точках окна.
+/// Куда поставить перетаскиваемую: угол карточки в точках окна; без `x` она ходит только по своей колонке.
 pub(crate) struct Slot {
     pub flow: Flow,
     pub id: String,
     pub key: Key,
-    pub held: Option<Pixels>,
+    pub held: Option<(Option<Pixels>, Pixels)>,
     pub still: bool,
     pub memory: Memory,
     pub child: Option<AnyElement>,
@@ -132,7 +132,10 @@ impl Element for Slot {
             }
         }
         match self.held {
-            Some(top) => offset.y = top - bounds.origin.y,
+            Some((left, top)) => {
+                offset.x = left.map_or(offset.x, |left| left - bounds.origin.x);
+                offset.y = top - bounds.origin.y;
+            }
             None => {
                 offset.y += px(seen.aside.value(now));
                 if seen.aside.moving(now) && window.is_window_active() {

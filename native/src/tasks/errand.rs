@@ -43,6 +43,7 @@ impl Tasks {
                 this.update(cx, |this, cx| {
                     if this.adding.answered(&sent, written, this.write.read(cx).text()) {
                         this.write.update(cx, |write, cx| write.set_text("", cx));
+                        this.writing = false;
                     }
                 });
             }

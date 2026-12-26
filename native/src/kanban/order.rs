@@ -17,17 +17,21 @@ pub fn columns<'a>(queue: &'a [Row], order: &[String]) -> [Vec<&'a Row>; COLUMNS
         // Слияние идёт из приёмки и колонки своей не имеет.
         out[row.step.map_or(0, |s| usize::from(s).min(2) + 1)].push(row);
     }
-    // Как и в программе: названные меняются местами между собой, остальные стоят где стояли.
+    reorder(&mut out[0], order);
+    out
+}
+
+/// Как и в программе: названные меняются местами между собой, остальные стоят где стояли.
+pub fn reorder(rows: &mut [&Row], order: &[String]) {
     let place = |r: &Row| order.iter().position(|id| *id == r.id);
-    let mut named: Vec<&Row> = out[0].iter().copied().filter(|r| place(r).is_some()).collect();
+    let mut named: Vec<&Row> = rows.iter().copied().filter(|r| place(r).is_some()).collect();
     named.sort_by_key(|r| place(r));
     let mut named = named.into_iter();
-    for row in &mut out[0] {
+    for row in rows {
         if place(row).is_some() {
             *row = named.next().unwrap_or(row);
         }
     }
-    out
 }
 
 /// Переставляют только ждущих запуска: спросившая уже начата.

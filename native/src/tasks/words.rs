@@ -1,4 +1,5 @@
 //! Слова экрана «Задачи».
+use super::By;
 
 pub const TITLE: &str = "Задачи";
 pub const READING: &str = "Читаю задачи…";
@@ -35,3 +36,69 @@ pub const RESUME: &str = "Продолжить";
 pub const BACK: &str = "Назад";
 pub const FORWARD: &str = "Вперёд";
 pub const BY_RULE: &str = "По правилу";
+pub const AS_TABLE: &str = "Таблицей";
+pub const AS_BOARDS: &str = "Досками";
+pub const PANEL: &str = "Колонка справа";
+pub const COLUMNS: [&str; 7] =
+    ["Нужны вы", "В работе", "Делаете вы", "Можно начать", "Ждут других", "Отложены", "Сделано"];
+pub const ADD_TASK: &str = "Задача";
+pub const UP: &str = "Выше в очереди";
+pub const DOWN: &str = "Ниже в очереди";
+pub const UNQUEUED: &str = "Очередь эти задачи не ведёт: порядок им не задать";
+pub const SEARCHED: &str = "Пока идёт поиск, порядок не меняют: сотрите набранное";
+pub const FIXES: &str = "Поправить до очереди";
+pub const NO_FIXES: &str = "Нечего поправить";
+pub const CHECKING: &str = "Проверяю задачи…";
+pub const WILL_PROPOSE: &str = "Sonnet предложит их по нажатию. Без них очередь задачу пропустит";
+pub const PROPOSING: &str = "Sonnet читает проект…";
+pub const TAKE: &str = "Взять";
+pub const SAVE: &str = "Записать";
+pub const DISMISS: &str = "Не надо";
+pub const REPAIR: &str = "Исправить";
+pub const FIX_ALL: &str = "Исправить всё";
+pub const HINT: &str = "⌘ и ⇧ выбирают несколько задач, перетаскивание меняет порядок.";
+
+pub fn into_group(name: &str) -> String {
+    format!("В группу «{name}»")
+}
+
+pub fn no_criteria(task: &str) -> String {
+    format!("У «{task}» нет критериев")
+}
+
+pub fn together(a: &str, b: &str) -> String {
+    format!("«{a}» и «{b}» правят один файл")
+}
+
+pub fn together_why(path: &str) -> String {
+    format!("{path}: одной сессией выйдет быстрее")
+}
+
+pub fn lost(task: &str) -> String {
+    format!("«{task}» называет удалённый файл")
+}
+
+pub fn moved(from: &str, to: &str) -> String {
+    format!("{from} теперь {to}")
+}
+
+pub fn gone(from: &str) -> String {
+    format!("Файла {from} в проекте нет: уберу его из описания")
+}
+
+/// Почему колонка `key` не берёт перетащенную карточку.
+pub fn refuses(by: By, key: &str) -> &'static str {
+    match (by, key) {
+        (By::Epic, _) => "Эпик задачи перетаскиванием не меняется",
+        (By::Group, "done") => "Сделанной задачу отмечает очередь после проверок",
+        (By::Group, "rest") => "Из группы задачу перетаскиванием не убрать",
+        (By::Group, _) => "Эту задачу в группу не добавить",
+        (By::State, "yours") => "Сюда задача попадает сама, когда очередь о чём-то спросит",
+        (By::State, "works") => "В работу задачу берёт очередь, перетаскиванием это не делается",
+        (By::State, "own") => "Отдать задачу себе перетаскиванием нельзя",
+        (By::State, "ready") => "Сюда задача встаёт сама, когда ей некого ждать",
+        (By::State, "waits") => "Ждать другую задачу заставляет зависимость, а не перетаскивание",
+        (By::State, "later") => "Эту задачу отложить нельзя",
+        (By::State, _) => "Сделанной задачу отмечает очередь после проверок",
+    }
+}

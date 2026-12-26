@@ -78,7 +78,8 @@ impl Render for Root {
         let over = over && !tasks;
         let room = if subject && !tasks { self.inspector.read(cx).room(wide, side) } else { 0. };
         if tasks {
-            let column = if tight { 0. } else { self.inspector.read(cx).width() };
+            let hidden = tight || self.shared.state.read(cx).inspector_hidden();
+            let column = if hidden { 0. } else { self.inspector.read(cx).width() };
             self.rooms.tasks.update(cx, |tasks, _| tasks.fit(column));
         }
         let narrow = queue && wide < inspector::WIDE && room == 0.;

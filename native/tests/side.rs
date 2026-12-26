@@ -16,6 +16,7 @@ use bdvr_native::app::Live;
 use bdvr_native::side::{BarPart, MAX, MIN, WIDTH, bar, elapsed, names, said, when};
 use bdvr_native::state::{Place, Switch};
 use common::{Desk, Screen};
+use gpui::MouseButton;
 use jiff::Timestamp;
 
 const SIZE: (u32, u32) = (1440, 900);
@@ -97,15 +98,15 @@ fn the_edge_drags_the_width_and_the_window_remembers_it() -> Result<()> {
     let mut desk = open()?;
     assert_eq!(desk.panel(1440.)?, WIDTH + MARGIN);
     let edge = MARGIN + WIDTH - 2.;
-    desk.drag((edge, 400.), (MARGIN + 300., 400.))?;
+    desk.drag(MouseButton::Left, (edge, 400.), (MARGIN + 300. - (edge), 0.))?;
     assert_eq!(desk.panel(1440.)?, 300. + MARGIN);
     assert_eq!(open()?.panel(1440.)?, 300. + MARGIN, "после перезапуска");
 
-    desk.drag((MARGIN + 298., 400.), (MARGIN + 900., 400.))?;
+    desk.drag(MouseButton::Left, (MARGIN + 298., 400.), (MARGIN + 900. - (MARGIN + 298.), 0.))?;
     assert_eq!(desk.panel(1440.)?, MAX + MARGIN);
-    desk.drag((MARGIN + MAX - 2., 400.), (MARGIN + MIN - 40., 400.))?;
+    desk.drag(MouseButton::Left, (MARGIN + MAX - 2., 400.), (MARGIN + MIN - 40. - (MARGIN + MAX - 2.), 0.))?;
     assert_eq!(desk.panel(1440.)?, MIN + MARGIN);
-    desk.drag((MARGIN + MIN - 2., 400.), (MARGIN + 30., 400.))?;
+    desk.drag(MouseButton::Left, (MARGIN + MIN - 2., 400.), (MARGIN + 30. - (MARGIN + MIN - 2.), 0.))?;
     assert_eq!(desk.panel(1440.)?, COMPACT + MARGIN, "утянули за край — значки");
     Ok(())
 }

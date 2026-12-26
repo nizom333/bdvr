@@ -1,30 +1,37 @@
-//! «Схема»: задачи кубиками на этажах веток. Мышь, клавиши камеры и замер плавности.
+//! «Схема»: задачи кубиками на этажах веток. Клавиши камеры, кадр и замер плавности.
 mod bench;
 mod camera;
+mod chrome;
 mod digits;
+mod labels;
 mod mouse;
 mod notes;
+mod paint;
 mod place;
+mod signs;
 mod stage;
 mod words;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
+use bdvr::view::State;
 use gpui::prelude::*;
 use gpui::{
     Bounds, ContentMask, Context, HitboxBehavior, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Window, canvas, div, px,
+    Pixels, Window, canvas, div, linear_color_stop, linear_gradient, px,
 };
 
 pub use self::bench::Bench;
+pub use self::labels::Rect;
 use self::notes::{Notes, notes};
-use self::place::Look;
-pub use self::place::{Point, Tone};
+use self::paint::Shown;
+pub use self::place::{Key, Look, Point, Tone};
+pub use self::signs::Painted;
 use self::stage::Stage;
-use crate::parts::{Button, Icon, Part, Shared};
-use crate::theme::radius;
+use crate::parts::{Part, Shared};
+use crate::theme::{Theme, radius};
 
 /// Сдвиг, после которого нажатие считается перетаскиванием.
 pub const DRAG: f32 = 4.;
@@ -50,8 +57,13 @@ pub struct Scheme {
     notes: Rc<Notes>,
     shot: u64,
     grip: Option<Grip>,
+    /// Пробел держат: тащить — двигать, а не вращать.
+    space: bool,
+    /// Этаж, по которому щёлкнули.
+    opened: Option<Key>,
     said: Option<String>,
     at: Rc<Cell<Bounds<Pixels>>>,
+    painted: Rc<RefCell<Painted>>,
     last: Option<Instant>,
     bench: Option<Bench>,
 }
@@ -66,22 +78,41 @@ impl Scheme {
         Self {
             shared,
             stage: Stage::new(),
-            notes: Rc::new(Notes { floors: Vec::new(), tasks: Default::default() }),
+            notes: Rc::default(),
             shot: 0,
             grip: None,
+            space: false,
+            opened: None,
             said: None,
             at: Rc::default(),
+            painted: Rc::default(),
             last: None,
             bench: bench.map(Bench::new),
         }
+    }
+
+    /// Куда едет камера.
+    pub fn goal(&self) -> Look {
+        self.stage.goal
+    }
+
+    /// Где что нарисовано в последнем кадре.
+    pub fn painted(&self) -> Painted {
+        self.painted.borrow().clone()
+    }
+
+    /// Что-то ещё едет и просит кадры.
+    pub fn moving(&self) -> bool {
+        self.last.is_some()
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
         let state = self.shared.state.read(cx);
         let Some(view) = state.view().filter(|_| state.shot() != self.shot) else { return };
         self.shot = state.shot();
-        self.stage.show(place::place(&view.queue, view.road.branch.is_some()));
-        self.notes = Rc::new(notes(view, state.now()));
+        let scene = place::place(view);
+        self.notes = Rc::new(notes(view, &scene, state.now()));
+        self.stage.show(scene);
     }
 
     fn size(&self) -> Point {
@@ -104,7 +135,7 @@ impl Scheme {
             self.stage.goal = Look { yaw: place::YAW + turn * 25., zoom: 1.3 + turn * 0.3, ..Look::default() };
         }
         // После покоя первый шаг обычный, а не за всё время покоя.
-        let moving = self.stage.step(gap.min(0.033), (size.0.max(1.), size.1.max(1.)), still);
+        let moving = self.stage.step(now, gap.min(0.033), (size.0.max(1.), size.1.max(1.)), still);
         self.last = moving.then_some(now);
         if moving || self.bench.is_some() {
             window.request_animation_frame();
@@ -118,61 +149,10 @@ impl Scheme {
         }
     }
 
-    fn controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let button = |id: &'static str, glyph, name, act: fn(&mut Self), cx: &mut Context<Self>| {
-            Button::new(id, &self.shared, "").icon(glyph).name(name).on_click(cx.listener(move |this, _, _, cx| {
-                act(this);
-                cx.notify();
-            }))
-        };
-        div()
-            .absolute()
-            .left_3()
-            .bottom_3()
-            .flex()
-            .gap_1()
-            .child(button("left", Icon::Undo, words::LEFT, |s| s.stage.goal = s.stage.goal.turned(-12., 0.), cx))
-            .child(button("right", Icon::Redo, words::RIGHT, |s| s.stage.goal = s.stage.goal.turned(12., 0.), cx))
-            .child(button(
-                "less",
-                Icon::Zout,
-                words::LESS,
-                |s| s.stage.goal = s.stage.goal.zoomed(0.75, s.middle()),
-                cx,
-            ))
-            .child(button("more", Icon::Zin, words::MORE, |s| s.stage.goal = s.stage.goal.zoomed(1.33, s.middle()), cx))
-            .child(Button::new("all", &self.shared, words::ALL).on_click(cx.listener(|this, _, _, cx| {
-                this.stage.goal = Look::default();
-                cx.notify();
-            })))
-    }
-}
-
-impl Part for Scheme {
-    fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
-        let goal = self.stage.goal;
-        let alt = key.modifiers.alt;
-        self.stage.goal = match key.key.as_str() {
-            "left" if alt => goal.turned(-10., 0.),
-            "right" if alt => goal.turned(10., 0.),
-            "up" if alt => goal.turned(0., 6.),
-            "down" if alt => goal.turned(0., -6.),
-            "=" | "+" => goal.zoomed(1.25, self.middle()),
-            "-" => goal.zoomed(0.8, self.middle()),
-            "0" => Look::default(),
-            _ => return,
-        };
-        cx.notify();
-    }
-}
-
-impl Render for Scheme {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let started = Instant::now();
-        self.animate(window, cx);
-        let c = self.shared.theme(window);
-        let (at, one, two) = (Rc::clone(&self.at), cx.entity(), cx.entity());
-        let drawn = canvas(
+    /// Мир и надписи одного кадра.
+    fn draw(&self, c: Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let (at, one) = (Rc::clone(&self.at), cx.entity());
+        canvas(
             move |area, window, _| {
                 // Первый кадр ещё не знал размера схемы.
                 if at.replace(area) != area {
@@ -194,15 +174,73 @@ impl Render for Scheme {
                     }
                 });
                 let this = one.read(cx);
-                let (notes, stage) = (Rc::clone(&this.notes), this.stage.frame());
+                let (notes, stage, painted) = (Rc::clone(&this.notes), this.stage.clone(), Rc::clone(&this.painted));
+                let opened = this.opened;
+                if stage.scene.floors.is_empty() {
+                    return;
+                }
                 let state = this.shared.state.read(cx);
-                let (picked, here) = (state.picked().map(str::to_owned), state.row().and_then(place::here));
+                let picked = state.picked().map(str::to_owned);
+                let row = state.row();
+                let here = row.and_then(place::here);
+                // Пройденные и те, у которых задача уже стоит, черты не показывают.
+                let mut stops: Vec<_> = row.map_or_else(Vec::new, |r| r.stops.clone());
+                stops.extend(state.view().into_iter().flat_map(|v| v.road.stops.clone()));
+                stops.sort_by_key(|s| *s as u8);
+                stops.dedup();
+                stops.retain(|s| {
+                    !row.is_some_and(|r| {
+                        r.steps.iter().any(|t| t.name == *s && matches!(t.state, State::Done | State::You))
+                    })
+                });
                 window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                    let shown = stage::Shown { picked: picked.as_deref(), here, notes: &notes };
-                    stage.paint(extent(area), &c, shown, window, cx)
+                    let shown = Shown { picked: picked.as_deref(), here, stops: &stops, opened };
+                    let (origin, size) = extent(area);
+                    paint::world(&stage, &stage.camera(size).shifted(origin), &c, &shown, window, cx);
+                    let over = chrome::covered(size, window.viewport_size().width.into());
+                    *painted.borrow_mut() = signs::write(&stage, (origin, size, &over), &c, &notes, &shown, window, cx);
                 });
             },
-        );
+        )
+        .size_full()
+    }
+}
+
+impl Part for Scheme {
+    fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
+        let goal = self.stage.goal;
+        let alt = key.modifiers.alt;
+        self.stage.goal = match key.key.as_str() {
+            "left" if alt => goal.turned(-10., 0.),
+            "right" if alt => goal.turned(10., 0.),
+            "up" if alt => goal.turned(0., 6.),
+            "down" if alt => goal.turned(0., -6.),
+            "=" | "+" => goal.zoomed(1.25, self.middle()),
+            "-" => goal.zoomed(0.8, self.middle()),
+            "0" => Look::default(),
+            "space" => {
+                self.space = true;
+                goal
+            }
+            _ => return,
+        };
+        cx.notify();
+    }
+
+    fn released(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
+        if key.key == "space" {
+            self.space = false;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for Scheme {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let started = Instant::now();
+        self.animate(window, cx);
+        let c = self.shared.theme(window);
+        let two = cx.entity();
         let finish = canvas(
             |_, _, _| {},
             move |_, _, _, cx| {
@@ -212,24 +250,25 @@ impl Render for Scheme {
         );
         let dragging = self.grip.as_ref().is_some_and(|g| g.moved);
         let pointing = self.stage.hover.is_some();
+        let wide = f32::from(window.viewport_size().width);
+        let light = c.stage.blend(c.win.opacity(0.6));
         div()
             .id("stage")
             .relative()
             .size_full()
             .rounded(px(radius::BLOCK))
-            .bg(c.stage)
+            .bg(linear_gradient(160., linear_color_stop(light, 0.), linear_color_stop(c.stage, 0.7)))
             .overflow_hidden()
+            .when(self.space && !dragging, |d| d.cursor_grab())
             .when(dragging, |d| d.cursor_grabbing())
-            .when(!dragging && pointing, |d| d.cursor_pointer())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| this.press(e, e.modifiers.shift, cx)),
-            )
+            .when(!dragging && !self.space && pointing, |d| d.cursor_pointer())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.press(e, false, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, e, _, cx| this.press(e, true, cx)))
             .on_scroll(cx.listener(|this, e, _, cx| this.wheel(e, cx)))
             .on_pinch(cx.listener(|this, e, _, cx| this.pinch(e, cx)))
-            .child(drawn.size_full())
-            .child(self.controls(cx))
+            .child(self.draw(c, cx))
+            .children(self.legend(&c, wide))
+            .child(self.controls(&c, cx))
             .child(finish.absolute().size_0())
     }
 }

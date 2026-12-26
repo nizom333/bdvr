@@ -9,11 +9,13 @@ use anyhow::{Context as _, Result};
 use bdvr::view::{Card, View};
 use bdvr_native::app::{Live, Options, Root};
 use bdvr_native::parts::Shared;
+use bdvr_native::scheme::Scheme;
 use gpui::prelude::*;
 use gpui::{
-    HeadlessAppContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, WindowHandle, point, px, size,
 };
+use gpui::{KeyUpEvent, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase};
 use image::RgbaImage;
 use jiff::Timestamp;
 
@@ -148,19 +150,6 @@ impl Desk {
         self.send(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }))
     }
 
-    /// Тянет мышью с зажатой кнопкой.
-    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) -> Result<()> {
-        let at = |(x, y): (f32, f32)| point(px(x), px(y));
-        let button = MouseButton::Left;
-        self.point_at(from.0, from.1)?;
-        let down = MouseDownEvent { button, position: at(from), click_count: 1, ..Default::default() };
-        self.send(PlatformInput::MouseDown(down))?;
-        let moved = MouseMoveEvent { position: at(to), pressed_button: Some(button), ..Default::default() };
-        self.send(PlatformInput::MouseMove(moved))?;
-        let up = MouseUpEvent { button, position: at(to), click_count: 1, ..Default::default() };
-        self.send(PlatformInput::MouseUp(up))
-    }
-
     /// Ширина, что панель слева заняла у окна, с полем.
     pub fn panel(&mut self, wide: f32) -> Result<f32> {
         let window = self.window;
@@ -183,5 +172,70 @@ impl Desk {
     pub fn key(&mut self, name: &str) -> Result<()> {
         let keystroke = Keystroke::parse(name.to_owned().leak())?;
         self.send(PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }))
+    }
+}
+
+impl Desk {
+    /// Окно впереди остальных: без этого в нём ничего не движется.
+    pub fn activate(&mut self) -> Result<()> {
+        self.cx.update_window(self.window.into(), |_, window, _| window.activate_window())?;
+        self.settle()
+    }
+
+    pub fn scheme<R>(&mut self, read: impl FnOnce(&Scheme) -> R) -> Result<R> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.scheme().read(cx))))
+    }
+
+    pub fn show(&mut self, view: View) -> Result<()> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| root.show(view, cx)))?;
+        self.settle()
+    }
+
+    /// Перетаскивание от точки на `by`.
+    pub fn drag(&mut self, button: MouseButton, from: (f32, f32), by: (f32, f32)) -> Result<()> {
+        let start = point(px(from.0), px(from.1));
+        let end = point(px(from.0 + by.0), px(from.1 + by.1));
+        self.point_at(from.0, from.1)?;
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: start,
+            click_count: 1,
+            ..Default::default()
+        }))?;
+        let moved = MouseMoveEvent { position: end, pressed_button: Some(button), ..Default::default() };
+        self.send(PlatformInput::MouseMove(moved))?;
+        self.send(PlatformInput::MouseUp(MouseUpEvent { button, position: end, click_count: 1, ..Default::default() }))
+    }
+
+    pub fn double_click(&mut self, x: f32, y: f32) -> Result<()> {
+        let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+        self.point_at(x, y)?;
+        self.send(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 2, ..Default::default() }))?;
+        self.send(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 2, ..Default::default() }))
+    }
+
+    /// Колесо на `by` точек у точки; `command` — с ⌘.
+    pub fn scroll(&mut self, at: (f32, f32), by: (f32, f32), command: bool) -> Result<()> {
+        let modifiers = Modifiers { platform: command, ..Default::default() };
+        let delta = ScrollDelta::Pixels(point(px(by.0), px(by.1)));
+        let position = point(px(at.0), px(at.1));
+        self.send(PlatformInput::Scroll(ScrollEvent { position, delta, modifiers, ..Default::default() }))
+    }
+
+    pub fn pinch(&mut self, at: (f32, f32), by: f32) -> Result<()> {
+        let position = point(px(at.0), px(at.1));
+        self.send(PlatformInput::Pinch(PinchEvent {
+            position,
+            delta: by,
+            modifiers: Modifiers::default(),
+            phase: TouchPhase::Moved,
+        }))
+    }
+
+    pub fn key_up(&mut self, name: &str) -> Result<()> {
+        let keystroke = Keystroke { key: name.into(), modifiers: Modifiers::default(), ..Default::default() };
+        self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }))
     }
 }

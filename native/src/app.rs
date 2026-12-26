@@ -6,7 +6,7 @@ use std::sync::mpsc::Sender;
 
 use bdvr::view::{Card, Row, View};
 use gpui::prelude::*;
-use gpui::{AnyView, Context, Entity, FocusHandle, KeyDownEvent, StyleRefinement, Window, div, px};
+use gpui::{AnyView, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, StyleRefinement, Window, div, px};
 use jiff::Timestamp;
 
 use crate::feed;
@@ -105,6 +105,11 @@ impl Root {
         &self.shared
     }
 
+    /// «Схема» — для тестов: где что нарисовано и куда смотрит камера.
+    pub fn scheme(&self) -> &Entity<Scheme> {
+        &self.scheme
+    }
+
     /// Карточка, прочитанная раньше, чем её попросили.
     pub fn know(&mut self, card: Card, cx: &mut Context<Self>) {
         self.shared.state.update(cx, |state, _| state.know(card));
@@ -177,6 +182,9 @@ impl Render for Root {
             .font_family(".SystemUIFont")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|r, e, window, cx| r.key(e, window, cx)))
+            .on_key_up(cx.listener(|r, e: &KeyUpEvent, _, cx| {
+                r.scheme.update(cx, |part, cx| part.released(&e.keystroke, cx));
+            }))
             .on_any_mouse_down(cx.listener(|r, _, window, cx| {
                 window.focus(&r.focus, cx);
                 r.shared.tip.update(cx, |tip, cx| tip.dismiss(cx));

@@ -60,6 +60,11 @@ fn text(path: &Path) -> Result<String> {
     }
 }
 
+/// Строка `.bdvr/guard` так, как её сравнивает сторож.
+pub(crate) fn guarded(line: &str) -> &str {
+    line.trim_start_matches("./").trim_matches('/')
+}
+
 fn entry(line: &str) -> Option<&str> {
     let line = line.trim();
     (!line.is_empty() && !line.starts_with('#')).then_some(line)
@@ -83,7 +88,10 @@ pub fn add(project: &Path, list: List, new: &str) -> Result<()> {
         List::Worktree | List::Guard => {
             ensure!(entry(new).is_some() && !new.chars().any(char::is_control), words::NOT_A_PATH);
             // Сторож сравнивает пути буквально: такая строка ничего бы не сторожила, а выглядела бы так.
-            let literal = !new.starts_with('/') && !new.contains(['*', '?']) && !new.split('/').any(|p| p == "..");
+            let parts = guarded(new).split('/');
+            let literal = !new.starts_with('/')
+                && !new.contains(['*', '?'])
+                && parts.into_iter().all(|p| !["", ".", ".."].contains(&p));
             ensure!(list != List::Guard || literal, words::NOT_PLAIN_PATH);
         }
     }
@@ -143,9 +151,11 @@ mod tests {
         let project = dir.path();
         add(project, List::Guard, "package.json").unwrap();
         assert_eq!(fs::read_to_string(project.join(".bdvr/guard")).unwrap(), "package.json\n");
-        for idle in ["docker/*", "../x", "/etc/hosts", "a?.sh"] {
+        for idle in ["docker/*", "../x", "/etc/hosts", "a?.sh", ".", "./", "a//b", "a/./b"] {
             assert!(add(project, List::Guard, idle).is_err(), "{idle}");
         }
+        add(project, List::Guard, "./docker/").unwrap();
+        remove(project, List::Guard, "./docker/").unwrap();
         remove(project, List::Guard, "package.json").unwrap();
         assert!(read(project, List::Guard).unwrap().is_empty());
 

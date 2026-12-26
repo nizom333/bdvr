@@ -605,7 +605,7 @@ impl Work {
             .lines()
             .map(str::trim)
             .filter(|line| !line.starts_with('#'))
-            .map(|line| line.trim_start_matches("./").trim_matches('/'))
+            .map(crate::lists::guarded)
             .filter(|line| !line.is_empty())
             .map(|line| fold(&format!("{prefix}{line}")))
             .collect();

@@ -373,9 +373,11 @@ fn a_branch_that_did_not_read_once_is_read_again() {
     let screen = held(&stand);
     let view = screen.view.clone();
     let mut desk = stand.open(screen);
-    git(&stand.project, &["branch", "-m", "a", "hidden"]);
+    // git на время не отвечает.
+    let (repo, hidden) = (stand.project.join(".git"), stand.project.join("hidden"));
+    std::fs::rename(&repo, &hidden).expect("репозиторий");
     pick(&mut desk, "a");
-    git(&stand.project, &["branch", "-m", "hidden", "a"]);
+    std::fs::rename(&hidden, &repo).expect("репозиторий");
 
     desk.show(view).expect("новый снимок");
 

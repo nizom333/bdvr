@@ -95,14 +95,16 @@ pub struct Line<'a> {
     pub done: Option<usize>,
     /// Где сейчас плитка: дробное число, пока она переезжает.
     pub column: Option<f32>,
+    /// Очередь её пропустит: подпись цветом «вам».
+    pub warn: bool,
 }
 
 impl Line<'_> {
     /// Клетки строки; `button` — кнопка сессии.
     pub fn render(self, c: &Theme, button: Option<gpui::AnyElement>, window: &gpui::Window, _: &App) -> Div {
-        let Self { view, row, now, widths: w, picked, at, of, done, column } = self;
+        let Self { view, row, now, widths: w, picked, at, of, done, column, warn } = self;
         let back = if picked { c.tile.blend(c.hl) } else { c.tile };
-        let you = row.mark == Mark::Yours || row.paused.is_some();
+        let you = warn || row.mark == Mark::Yours || row.paused.is_some();
         let title = div()
             .flex()
             .items_center()

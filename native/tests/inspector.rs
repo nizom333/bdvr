@@ -56,7 +56,7 @@ impl Stand {
         // Приёмник живёт вместе с тестом: будить есть кого.
         std::mem::forget(woken);
         let place = Place { home: self.home.clone(), project: self.project.clone() };
-        let live = Live { wake, alive: Arc::new(()), place };
+        let live = Live { wake, alive: Arc::new(()), place, source: None };
         let memory = Some(self.home.join("window"));
         Desk::open_with(screen, false, EXTENT, Some(live), memory).expect("окно")
     }

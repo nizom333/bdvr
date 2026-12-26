@@ -1,4 +1,6 @@
 //! Где человек уже был: назад и вперёд по экранам, видам и выбранным задачам.
+use bdvr::forest::Target;
+
 use super::{Pane, Room, State, there};
 
 /// Дальше этого назад не помнится, как в старом окне.
@@ -9,6 +11,8 @@ struct Spot {
     room: Room,
     pane: Pane,
     picked: Option<String>,
+    /// Что начинают: только на «Начать».
+    target: Option<Target>,
 }
 
 #[derive(Default)]
@@ -19,7 +23,8 @@ pub(super) struct History {
 
 impl State {
     fn spot(&self) -> Spot {
-        Spot { room: self.room, pane: self.pane(), picked: self.picked.clone() }
+        let target = self.starting.target().filter(|_| self.room == Room::Start).cloned();
+        Spot { room: self.room, pane: self.pane(), picked: self.picked.clone(), target }
     }
 
     /// Переход по воле человека: `change` меняет место, прежнее остаётся позади.
@@ -83,9 +88,14 @@ impl State {
 
     fn go(&mut self, spot: Spot) {
         (self.room, self.pane) = (spot.room, spot.pane);
-        if let Some(id) = spot.picked.filter(|id| self.holds(id)) {
+        if let Some(target) = spot.target {
+            self.aim(target);
+        }
+        // Задачи будущей очереди в снимке идущей нет.
+        if let Some(id) = spot.picked.filter(|id| self.room == Room::Start || self.holds(id)) {
             self.look(id);
         }
+        self.repick();
     }
 
     pub fn show_inspector(&mut self) {

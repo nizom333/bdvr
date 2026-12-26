@@ -7,6 +7,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use bdvr_native::state::Room;
 use common::{Desk, Screen};
 use image::{Rgba, RgbaImage, imageops};
 
@@ -104,8 +105,19 @@ fn main() -> Result<()> {
         let own = theirs.dimensions();
         let extent = (args.width.unwrap_or(own.0), args.height.unwrap_or(own.1));
         // На образце выбрана задача, чью карточку принёс экран.
-        let picked = screen.cards.keys().next().cloned();
+        let starts = screen.starts.is_some();
+        let picked = screen.cards.keys().next().cloned().filter(|_| !starts);
         let mut desk = Desk::open(screen, args.dark, extent)?;
+        if starts {
+            let state = desk.shared()?.state;
+            desk.update(|cx| {
+                state.update(cx, |state, cx| {
+                    state.go_to(Room::Start);
+                    cx.notify();
+                })
+            });
+            desk.settle()?;
+        }
         if let Some(id) = picked {
             let state = desk.shared()?.state;
             desk.update(|cx| {

@@ -1,5 +1,11 @@
 //! Верх окна: заголовок с управлением очередью, переключатель видов и путь выбранной задачи.
 mod header;
+
+/// Заголовок экрана, что не очередь.
+pub(crate) fn page(shared: &Shared, c: Theme, title: String, said: String, cx: &gpui::App) -> gpui::Div {
+    header::page(shared, c, title, said, cx)
+}
+
 mod road;
 mod status;
 mod words;

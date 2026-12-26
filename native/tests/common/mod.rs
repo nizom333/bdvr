@@ -6,12 +6,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use bdvr::view::{Card, View};
+use bdvr::forest::Target;
+use bdvr::view::{Card, Start, View};
+use bdvr_desk::act::Refusal;
 use bdvr_native::app::{Layout, Live, Options, Root};
 use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
-use bdvr_native::state::Pane;
+use bdvr_native::state::{Foretell, Pane};
 use bdvr_native::timeline::Timeline;
 use gpui::prelude::*;
 use gpui::{
@@ -32,6 +34,30 @@ pub struct Screen {
     /// Образец без меню и рабочего стола вокруг.
     #[serde(default)]
     pub bare: bool,
+    /// Ответ «Начать» о будущей очереди: её считает ядро, а у макета он готовый.
+    #[serde(default)]
+    pub ahead: Option<serde_json::Value>,
+    /// Образец «Начать»: что на нём начинают.
+    #[serde(default)]
+    pub starts: Option<serde_json::Value>,
+}
+
+/// «Начать» на готовых данных макета.
+pub struct Ready(pub serde_json::Value);
+
+impl Foretell for Ready {
+    fn start(&self, _: &Target, _: Option<Timestamp>) -> Option<Start> {
+        let mut ahead = self.0.clone();
+        // В выгрузке макета у будущей очереди нет ленты событий.
+        if let Some(view) = ahead["view"].as_object_mut() {
+            view.entry("events").or_insert_with(|| serde_json::Value::Array(Vec::new()));
+        }
+        Some(serde_json::from_value(ahead).expect("ahead макета"))
+    }
+
+    fn propose(&self, _: &str) -> Result<Vec<String>, Refusal> {
+        Ok(vec!["Подсказки после второй буквы, не больше 8".into()])
+    }
 }
 
 impl Screen {
@@ -105,7 +131,11 @@ impl Desk {
         let window = cx.open_window(size(px(extent.0 as f32), px(extent.1 as f32)), |window, cx| {
             let root = cx.new(|cx| {
                 let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
+                let own = live.as_ref().is_some_and(|live| live.source.is_some());
                 let mut root = Root::new(live, options, cx);
+                if let Some(ahead) = screen.ahead.filter(|_| !own) {
+                    root.shared().state.clone().update(cx, |state, _| state.foresee_by(Arc::new(Ready(ahead))));
+                }
                 screen.cards.into_values().for_each(|card| root.know(card, cx));
                 root.show(screen.view, cx);
                 root.shared().state.clone().update(cx, |state, _| state.open(pane));

@@ -18,8 +18,10 @@ use gpui::{
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
+pub(crate) use self::epic::column;
+pub(crate) use self::heads::heads;
 pub use self::row::Widths;
-use self::row::{GAP, HIGH, Line};
+pub(crate) use self::row::{GAP, HIGH, Line};
 use self::search::Search;
 use crate::parts::motion::{E, MOVE, Tween};
 use crate::parts::slot::{Memory, Slot};
@@ -184,6 +186,7 @@ impl List {
             at,
             of: shown.len(),
             done: shown.iter().rposition(|&i| view.queue[i].step == Some(4)),
+            warn: false,
             column: self.tiles.get(&row.id).map(|(_, t)| t.frame(window, cx)),
         };
         let button = row.session.clone().filter(|_| !w.tight).map(|session| {
@@ -251,7 +254,7 @@ impl Render for List {
         let state = self.shared.state.read(cx);
         let now = state.now();
         let count = state.view().map_or(0, |v| self.search.matching(&v.queue, cx).len());
-        let epic = state.view().and_then(|v| epic::column(&c, v, self.room < 700., now));
+        let epic = state.view().and_then(|v| epic::column(&c, v, self.room < 700., false, now));
         let body = match note {
             Some(note) => {
                 let note = div().id("list-note").aria_label(note).child(note);
@@ -274,7 +277,7 @@ impl Render for List {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.heads(&c))
+            .child(heads(&c, Widths::of(self.room)))
             .child(div().flex_1().min_h_0().child(body));
         div()
             .size_full()

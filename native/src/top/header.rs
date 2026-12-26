@@ -82,15 +82,14 @@ fn more(shared: &Shared, chosen: usize) -> Button {
     })
 }
 
-/// `room` — ширина середины окна.
-pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
-    let state = shared.state.read(cx);
-    let view = state.view();
-    let (title, said) = named(view);
-    let trail = group(c)
+fn trail(shared: &Shared, c: Theme, state: &State) -> Div {
+    group(c)
         .child(tool("back", shared, Icon::Left, words::BACK, |s, _| s.back()).disabled(!state.can_back()))
-        .child(tool("forward", shared, Icon::Right, words::FORWARD, |s, _| s.forward()).disabled(!state.can_forward()));
-    let name = div()
+        .child(tool("forward", shared, Icon::Right, words::FORWARD, |s, _| s.forward()).disabled(!state.can_forward()))
+}
+
+fn name_box(c: Theme, title: String, said: String) -> Div {
+    div()
         .flex()
         .flex_col()
         .justify_center()
@@ -109,7 +108,41 @@ pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
         )
         .child(
             div().truncate().text_size(px(size::SMALL)).line_height(px(size::SMALL_LINE)).text_color(c.dim).child(said),
-        );
+        )
+}
+
+/// Паузу ставят только идущей очереди, а ждущую «Влить» продолжает только согласие влить: как в старом окне.
+fn pause(shared: &Shared, state: &State) -> Option<Button> {
+    state.view().filter(|v| v.running && v.land.is_none()).map(|_| {
+        let paused = state.paused();
+        let (glyph, name) = if paused { (Icon::Play, words::RESUME) } else { (Icon::Pause, words::PAUSE) };
+        tool("pause", shared, glyph, name, move |s, cx| s.pause(!paused, cx))
+    })
+}
+
+fn inspector(shared: &Shared) -> Button {
+    tool("inspector", shared, Icon::Insp, words::INSPECTOR, |s, _| s.toggle_inspector())
+}
+
+/// Заголовок экрана, что не очередь: те же назад, вперёд и кнопки очереди.
+pub(super) fn page(shared: &Shared, c: Theme, title: String, said: String, cx: &App) -> Div {
+    let state = shared.state.read(cx);
+    div()
+        .flex()
+        .items_center()
+        .gap_x(px(10.))
+        .child(trail(shared, c, state))
+        .child(name_box(c, title, said))
+        .child(group(c).ml_auto().children(pause(shared, state)).child(find(shared)).child(inspector(shared)))
+}
+
+/// `room` — ширина середины окна.
+pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
+    let state = shared.state.read(cx);
+    let view = state.view();
+    let (title, said) = named(view);
+    let trail = trail(shared, c, state);
+    let name = name_box(c, title, said);
     let asked = view
         .filter(|v| v.progress.is_some())
         .map(|_| words::CALLS.iter().position(|(call, ..)| *call == state.called()).unwrap_or(1));
@@ -129,13 +162,8 @@ pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
         };
         div().flex_none().ml_auto().child(call)
     });
-    // Паузу ставят только идущей очереди, а ждущую «Влить» продолжает только согласие влить: как в старом окне.
-    let pause = view.filter(|v| v.running && v.land.is_none()).map(|_| {
-        let paused = state.paused();
-        let (glyph, name) = if paused { (Icon::Play, words::RESUME) } else { (Icon::Pause, words::PAUSE) };
-        tool("pause", shared, glyph, name, move |s, cx| s.pause(!paused, cx))
-    });
-    let panel = tool("inspector", shared, Icon::Insp, words::INSPECTOR, |s, _| s.toggle_inspector());
+    let pause = pause(shared, state);
+    let panel = inspector(shared);
     let extra = asked.filter(|_| room < CALL_FITS).map(|chosen| more(shared, chosen));
     div()
         .flex()

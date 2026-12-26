@@ -12,7 +12,7 @@ pub mod parts;
 pub mod scheme;
 mod session;
 pub mod side;
-mod start;
+pub mod start;
 pub mod state;
 mod tasks;
 pub mod theme;

@@ -17,12 +17,15 @@ mod history;
 mod queue;
 mod room;
 mod seen;
+mod starting;
 mod writing;
 
 use history::History;
 pub use queue::Call;
 use queue::Wish;
 pub use room::Room;
+use starting::Starting;
+pub use starting::{Foretell, Watched};
 pub(crate) use writing::Writing;
 
 /// Каким видом показана очередь.
@@ -103,6 +106,7 @@ pub struct State {
     clock: Option<Timestamp>,
     /// Растёт с каждым снимком: по нему часть окна видит, что пора пересчитать своё.
     shot: u64,
+    starting: Starting,
 }
 
 impl EventEmitter<Switch> for State {}
@@ -139,6 +143,7 @@ impl State {
         // Ответа прежней очереди не будет: нажатое в ней и пройденные задачи остаются там.
         (self.history, self.paused, self.called, self.refused) = Default::default();
         self.order = None;
+        self.starting = Starting::default();
         self.room = Room::Queue;
         self.shot += 1;
     }
@@ -282,8 +287,13 @@ impl State {
         self.picked.as_deref()
     }
 
+    /// Очередь на экране: на «Начать» — будущая.
+    pub fn shown(&self) -> Option<&View> {
+        if self.room == Room::Start { self.starting.view() } else { self.view() }
+    }
+
     pub fn row(&self) -> Option<&Row> {
-        self.view()?.queue.iter().find(|r| Some(&r.id) == self.picked.as_ref())
+        self.shown()?.queue.iter().find(|r| Some(&r.id) == self.picked.as_ref())
     }
 
     /// Выбрано влитие эпика или группы: в очереди такой задачи нет.
@@ -311,14 +321,16 @@ impl State {
         self.cards.insert(card.id.clone(), card);
     }
 
+    fn previewed(&self, id: &str) -> bool {
+        self.room == Room::Start && self.row().is_some_and(|r| r.id == id)
+    }
+
     /// Новый снимок. Выбор остаётся; пропала задача — выбирается та, что ждёт человека, идёт или готова.
     pub fn show(&mut self, view: View) {
-        if self.picked.as_ref().is_none_or(|id| !there(&view, id)) {
-            let first =
-                [Mark::Yours, Mark::Works, Mark::Ready].iter().find_map(|m| view.queue.iter().find(|r| r.mark == *m));
-            if let Some(id) = first.or(view.queue.first()).map(|r| r.id.clone()) {
-                self.look(id);
-            }
+        // Выбранную на «Начать» снимок идущей очереди не сбивает.
+        let lost = self.picked.as_ref().is_none_or(|id| !there(&view, id) && !self.previewed(id));
+        if let Some(id) = lost.then(|| first(&view)).flatten() {
+            self.look(id);
         }
         self.settle(&view);
         if let Some(card) = &view.card {
@@ -377,4 +389,10 @@ fn remember(home: &Path, pane: Pane) {
     let file = pane_file(home);
     // Не записалось — в следующий раз откроется прежний вид, и только.
     let _ = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, pane.name()));
+}
+
+/// Кого выбрать, когда выбирать не из чего: ждущую человека, идущую или готовую.
+fn first(view: &View) -> Option<String> {
+    let marked = [Mark::Yours, Mark::Works, Mark::Ready].iter().find_map(|m| view.queue.iter().find(|r| r.mark == *m));
+    marked.or(view.queue.first()).map(|r| r.id.clone())
 }

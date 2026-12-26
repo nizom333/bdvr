@@ -42,6 +42,12 @@ impl Line {
         self.titles = Rc::new(view.queue.iter().map(|r| (r.id.clone(), r.title.clone())).collect());
     }
 
+    /// Левый край — ровно `from`, без получаса прошлого перед ним.
+    pub fn starting(&mut self, from: i64) {
+        self.goal = Some((from as f64, self.home().1));
+        self.seen = self.goal;
+    }
+
     pub fn number<'a>(&'a self, id: &'a str) -> &'a str {
         self.numbers.get(id).map_or(id, String::as_str)
     }

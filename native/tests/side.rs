@@ -149,7 +149,7 @@ fn project(name: &str) -> Result<(std::path::PathBuf, Live)> {
     // Получателя нет: перечитывать доску в тесте некому.
     let (wake, _) = mpsc::channel();
     let place = Place { home: home.clone(), project };
-    Ok((home, Live { wake, alive: Arc::new(()), place }))
+    Ok((home, Live { wake, alive: Arc::new(()), place, source: None }))
 }
 
 #[test]
@@ -266,7 +266,8 @@ fn a_refused_title_stays_and_the_refusal_of_another_project_is_not_said() -> Res
     for (name, away) in [("refused-here", false), ("refused-away", true)] {
         let (home, live) = project(name)?;
         let open = |live: Live| Desk::open_with(main_screen()?, false, SIZE, Some(live), None);
-        let again = Live { wake: live.wake.clone(), alive: live.alive.clone(), place: live.place.clone() };
+        let again =
+            Live { wake: live.wake.clone(), alive: live.alive.clone(), place: live.place.clone(), source: None };
         let (mut desk, mut clean) = (open(live)?, open(again)?);
         // Задач проекта `blog` нет: записывать некуда.
         for desk in [&mut desk, &mut clean] {

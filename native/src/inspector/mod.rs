@@ -168,7 +168,7 @@ impl Inspector {
         let row = state.row()?.clone();
         // Пока карточка не прочитана, видно то, что есть в строке.
         let card = state.card().cloned();
-        let view = state.view();
+        let view = state.shown();
         let ask = card.as_ref().and_then(|k| k.ask.as_ref());
         let sent =
             card.as_ref().is_some_and(|k| k.sent) || ask.is_some_and(|a| self.told.contains(&key_of(&row.id, a)));

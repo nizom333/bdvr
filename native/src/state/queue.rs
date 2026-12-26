@@ -16,7 +16,12 @@ pub enum Call {
 
 impl Call {
     fn of(view: &View) -> Self {
-        match (view.always, view.accept) {
+        Self::from_flags(view.accept, view.always)
+    }
+
+    /// Как «Звать меня» записано в очереди и в поручениях.
+    pub(super) fn from_flags(accept: bool, always: bool) -> Self {
+        match (always, accept) {
             (true, _) => Self::Always,
             (false, true) => Self::Trouble,
             (false, false) => Self::Important,

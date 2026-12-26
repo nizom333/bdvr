@@ -32,7 +32,7 @@ pub fn place(n: usize) -> String {
     format!("Место {n}")
 }
 
-fn times(n: usize) -> String {
+pub(crate) fn times(n: usize) -> String {
     let word = match (n % 100, n % 10) {
         (11..=14, _) => "раз",
         (_, 2..=4) => "раза",
@@ -55,6 +55,11 @@ pub fn head(asks: bool, later: usize, first: Option<String>, forecast: bool, fin
 
 pub fn into(branch: &str, time: &str) -> String {
     format!("В {branch} около {time}.")
+}
+
+/// Под прогнозом не начатого: вопросы агента в него не входят.
+pub fn unless(branch: &str, time: &str) -> String {
+    format!("В {branch} около {time}, если агент ни о чём не спросит.")
 }
 
 /// «прогноз на 15:00» или «было в 13:30» на черте пущенного времени.

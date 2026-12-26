@@ -355,6 +355,94 @@ fn a_second_cmd_enter_does_not_write_the_task_twice_even_after_leaving_the_proje
     Ok(())
 }
 
+/// Открывает соседний проект, не дожидаясь ответа на запись.
+fn move_to(desk: &mut Desk, shop: &Shop, name: &str) -> Result<()> {
+    let state = desk.shared()?.state;
+    let place = Place { home: shop.home.clone(), project: shop.home.join(name) };
+    desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.moved(mpsc::channel().0, place);
+            cx.notify();
+        })
+    });
+    Ok(())
+}
+
+/// Части, файлы и журналы прежнего проекта программа убирает сама: это не правка человека.
+#[test]
+fn what_leaving_the_project_erases_itself_does_not_keep_the_written_task_in_the_form() -> Result<()> {
+    let part = |title: &str| {
+        json!({"title": title, "what": "Что сделать", "criteria": ["Готово"], "complexity": "simple",
+            "risky": false, "after": []})
+    };
+    let file = std::env::temp_dir().join(format!("bdvr-native-create-log-{}", std::process::id()));
+    std::fs::write(&file, "DivisionByZeroError\n")?;
+    let log = json!({"name": "laravel.log", "path": file, "error": "DivisionByZeroError",
+        "at": "2026-12-25T10:00:00Z"});
+    let answers = json!({"parts": [part("Схема"), part("Экран")], "form": {"log": log, "epics": []},
+        "proposal": {"criteria": [], "files": ["a.rs"], "complexity": "hard", "risky": false}});
+    for (name, what) in [("gone-parts", Kind::Big), ("gone-files", Kind::Task), ("gone-log", Kind::Bug)] {
+        let (shop, mut desk) = desk(name, answers.clone())?;
+        // У бага и большой работы строки критерия нет: курсор остался бы в спрятанном поле.
+        if what != Kind::Task {
+            desk.key("cmd-n")?;
+            kind(&mut desk, what)?;
+            desk.type_text("Чек")?;
+        } else {
+            filled(&mut desk, "Чек")?;
+            kind(&mut desk, what)?;
+        }
+        if what != Kind::Bug {
+            click_spot(&mut desk, "fill")?;
+        }
+        if what == Kind::Task {
+            click_spot(&mut desk, "take-all")?;
+        }
+        unanswered(&mut desk, "cmd-enter")?;
+        move_to(&mut desk, &shop, "blog")?;
+        desk.settle()?;
+        assert!(shop.titles()?.iter().any(|t| t == "Чек"), "{name}");
+        assert_eq!((title(&mut desk)?, desk.draft(|d, _| d.trouble.clone())?), (String::new(), None), "{name}");
+    }
+    std::fs::remove_file(file)?;
+    Ok(())
+}
+
+/// Поправленное после нажатия остаётся, но в чужом проекте сказано, что задача уже записана.
+#[test]
+fn another_project_is_told_where_the_edited_draft_was_already_written() -> Result<()> {
+    for (name, before_leaving) in [("told-before", true), ("told-after", false)] {
+        let (shop, mut desk) = desk(name, json!({}))?;
+        filled(&mut desk, "Чек")?;
+        unanswered(&mut desk, "cmd-enter")?;
+        if !before_leaving {
+            move_to(&mut desk, &shop, "blog")?;
+        }
+        let window = desk.window();
+        desk.update(|cx| {
+            window.update(cx, |root, _, cx| {
+                let field = root.create().read(cx).draft().criteria[0].clone();
+                field.update(cx, |field, cx| field.set_text("Чек приходит за минуту", cx));
+            })
+        })?;
+        if before_leaving {
+            move_to(&mut desk, &shop, "blog")?;
+        }
+        desk.settle()?;
+        assert_eq!(shop.titles()?, ["Чек"]);
+        assert_eq!(title(&mut desk)?, "Чек", "{name}");
+        // Пояснение держится и после следующих переходов, пока форма не записана или не пуста.
+        for project in ["blog", "news", "shop"] {
+            move_to(&mut desk, &shop, project)?;
+            desk.settle()?;
+            let said = desk.draft(|d, _| d.trouble.clone())?.unwrap_or_default();
+            assert!(said.contains("записана"), "{name} {project}: {said}");
+            assert_eq!(said.contains("shop"), project != "shop", "{name} {project}: {said}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn nothing_is_written_while_time_is_moved() -> Result<()> {
     let (shop, mut desk) = desk("moved", json!({}))?;

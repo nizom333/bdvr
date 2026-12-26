@@ -1,5 +1,7 @@
 //! Черновик: что набрано и приложено, и что с этим просят у программы. О рисовании не знает.
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Weak;
 
 use bdvr::compose::{self, Proposal};
 use bdvr::rate::Level;
@@ -8,6 +10,7 @@ use bdvr_desk::create::{Check, Form, Keep};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Task};
 
+use super::write::Unanswered;
 use super::{Create, words};
 use crate::parts::{Input, Shared, Typed};
 use crate::state::Writing;
@@ -62,6 +65,9 @@ pub struct Draft {
     pub(super) asking: Option<u64>,
     pub(super) asks: u64,
     pub(super) writing: Writing,
+    pub(super) unanswered: Vec<Weak<RefCell<Unanswered>>>,
+    /// Записанное, что осталось в форме из-за правки: проект и название.
+    pub(super) written: Option<(PathBuf, String)>,
     pub(super) checking: Option<Task<()>>,
 }
 
@@ -114,6 +120,8 @@ impl Draft {
             asking: None,
             asks: 0,
             writing: Writing::default(),
+            unanswered: Vec::new(),
+            written: None,
             checking: None,
         }
     }

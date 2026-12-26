@@ -21,6 +21,11 @@ impl Writing {
         project.is_some_and(|p| self.waiting.contains(p))
     }
 
+    /// Не отправляли ли поле снова после этого.
+    pub(crate) fn latest(&self, sent: &Sent) -> bool {
+        sent.number == self.sends
+    }
+
     /// Что уйдёт следующим. Учёт не меняется, пока `went` не скажет, что ушло.
     pub(crate) fn next(&self, project: PathBuf, title: String) -> Sent {
         Sent { project, title, number: self.sends + 1 }
@@ -36,6 +41,6 @@ impl Writing {
     /// Набранное после отправки остаётся, и название, отправленное позже, ждёт своего ответа.
     pub(crate) fn answered(&mut self, sent: &Sent, written: bool, field: &str) -> bool {
         self.waiting.remove(&sent.project);
-        written && sent.number == self.sends && field.trim() == sent.title
+        written && self.latest(sent) && field.trim() == sent.title
     }
 }

@@ -308,6 +308,21 @@ pub const DEED_GO_ON: &str = "Продолжить очередь";
 pub const DEED_AGREE: &str = "Согласиться";
 pub const DEED_RETRY: &str = "Вернуть в работу";
 pub const DEED_CHECK: &str = "Проверить работу как есть";
+
+pub const NO_CRITERION: &str = "убирать нечего: задача не стоит на одном непройденном критерии";
+
+pub fn deed_stronger(model: &str, tokens: Option<u64>) -> String {
+    let about = tokens.map(|n| format!(", около {} токенов", super::tokens(n))).unwrap_or_default();
+    format!("Отдать модели {model}{about}")
+}
+
+pub fn deed_unmet(what: &str) -> String {
+    format!("Убрать критерий «{what}»")
+}
+
+pub fn unmet_ask(id: &str, what: &str) -> String {
+    format!("убрать из {id} критерий «{what}»")
+}
 pub const DEED_UNDROP: &str = "Вернуть в очередь";
 pub const DEED_UNDEFER: &str = "Вернуть из отложенных";
 
@@ -322,6 +337,10 @@ pub const NO_DEED: &str = "для Enter здесь дела нет: от вас 
 /// Клавиша первой: строка обрезается справа, а ответ бывает длинным.
 pub fn enter_again(what: &str) -> String {
     format!("Enter ещё раз — {what}")
+}
+
+pub fn key_again(key: char, what: &str) -> String {
+    format!("{key} ещё раз — {what}")
 }
 
 pub fn answer_ask(id: &str, text: &str) -> String {

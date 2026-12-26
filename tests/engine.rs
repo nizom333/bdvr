@@ -66,7 +66,7 @@ fn view(f: &Forest, now: Timestamp, parallel: usize) -> View<'_> {
         blind: false,
         busy: HashSet::new(),
         fresh_above: None,
-        patience: Patience::default(),
+        patience: Patience { stronger: true, ..Patience::default() },
         models: HashMap::new(),
         alone: false,
         unmerged: HashSet::new(),
@@ -1719,6 +1719,33 @@ fn a_stronger_model_takes_the_task_once_after_the_last_fix() {
 }
 
 #[test]
+fn by_their_word_the_person_gives_a_failing_task_to_a_stronger_model() {
+    let flaws = [failed("нет скидки"), failed("нет налога")];
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let off: fn(View) -> View = |v| View { patience: Patience { fixes: 1, ..Patience::default() }, ..v };
+    assert!(!Patience::default().stronger, "сама очередь сильнее не берёт, пока не попросят");
+    let v = off(failing(&mut e, &f, "sonnet", &flaws));
+    assert_ne!(step(&mut e, &v), Decision::ListSessions, "сама не поднимает");
+    assert!(e.takes_raise("a") && !e.takes_raise("b"));
+
+    assert!(e.raise("a", Level::Hard));
+    assert!(!e.raise("a", Level::Hard), "второй раз на тот же уровень не поднять");
+    let raise = Raise { level: Level::Hard, from: "qa".into(), tried: vec![flaws[0].clone()] };
+    assert_eq!(e.queue().raised["a"], raise);
+    assert_eq!(why(&e, "a"), Some(&Why::Ready));
+    assert_eq!(step(&mut e, &v), renew(Words::Fix(flaws[1].clone()), None, 0), "та же ветка, новая сессия");
+}
+
+#[test]
+fn a_question_is_not_answered_by_a_stronger_model() {
+    let (mut e, f) = (engine(), pair("open", "open"));
+    let v = checking(&mut e, &f);
+    e.checked("a", Err(Flaw::Held { mark: "x".into() }));
+    step(&mut e, &v);
+    assert!(!e.takes_raise("a") && !e.raise("a", Level::Hard), "остановка перед слиянием — не провал");
+}
+
+#[test]
 fn the_person_is_called_at_once_when_no_stronger_model_may_help() {
     let same = [failed("нет скидки"), failed("нет скидки")];
     let killed = Flaw::Check { code: Some(137), tail: "Killed".into(), minutes: 20, both: String::new() };
@@ -2587,4 +2614,15 @@ fn a_task_nobody_named_keeps_its_place_and_an_unknown_name_is_ignored() {
     let f = wide(&[]);
 
     assert_eq!(fill(&mut e, &view(&f, t(0), 3)), ["a", "c", "b"]);
+}
+
+#[test]
+fn the_next_model_is_one_step_above_the_current_and_the_past_raise() {
+    use bdvr::rate::next;
+    assert_eq!(next("haiku", None), Some(Level::Medium));
+    assert_eq!(next("sonnet", Some(Level::Medium)), Some(Level::Hard));
+    assert_eq!(next("haiku", Some(Level::Medium)), Some(Level::Hard), "подъём сильнее настройки уровня");
+    for (model, raised) in [("opus", None), ("sonnet", Some(Level::Hard)), ("fable", None)] {
+        assert_eq!(next(model, raised), None, "{model}");
+    }
 }

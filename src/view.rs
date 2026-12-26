@@ -256,6 +256,19 @@ pub struct Ask {
     pub options: Vec<String>,
     /// Очередь примет ответ словами.
     pub answers: bool,
+    /// Отдать модели сильнее; `None` — пункта нет.
+    pub stronger: Option<Stronger>,
+    /// Критерий, который можно убрать: задача не проходит по нему одному.
+    pub criterion: Option<String>,
+    /// `queue.stronger`; `None` — задача не стоит на проверке, и спрашивать незачем.
+    pub auto: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stronger {
+    pub model: String,
+    /// Обычный расход задачи такой сложности.
+    pub tokens: Option<u64>,
 }
 
 /// Текст в несколько строк: управляющие знаки убраны, переносы на месте.
@@ -293,6 +306,10 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
         details: text(&details),
         options: screen::options(shot, id).iter().map(|o| text(o)).collect(),
         answers: engine.is_some_and(|e| e.takes_answer(id)),
+        stronger: screen::stronger(shot, id)
+            .map(|level| Stronger { model: level.model().into(), tokens: screen::usual_tokens(shot, id) }),
+        criterion: shot.unmet.get(id).map(|what| text(what)),
+        auto: (kind == AskKind::Check).then(|| shot.setting("queue.stronger").on()),
     }
 }
 

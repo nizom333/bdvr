@@ -1,19 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import type { Ask } from '../../../core'
 import { press } from '../../../motion'
 import type { Words } from '../../../words'
+import type { Choice } from './choices'
 
 /** Готовые варианты и поле своими словами. */
-const props = defineProps<{ ask: Ask; words: Words; busy: boolean; answer: (text: string) => Promise<void> }>()
+const props = defineProps<{ ask: Ask; words: Words; busy: boolean; choices: Choice[]; answer: (text: string) => Promise<void> }>()
 const own = ref('')
-// Первая строка варианта — сам выбор, остальное — чем он обернётся.
-const options = computed(() =>
-  props.ask.options.map((text) => {
-    const [name = '', ...rest] = text.split('\n')
-    return { text, name, about: rest.join(' ') }
-  }),
-)
 
 function send() {
   if (own.value.trim()) props.answer(own.value.trim())
@@ -28,12 +22,12 @@ function enter(e: KeyboardEvent) {
 </script>
 
 <template>
-  <ul v-if="options.length">
-    <li v-for="(option, i) in options" :key="option.text">
-      <button type="button" class="option" :disabled="busy || !ask.answers" @pointerdown="press" @click="answer(option.text)">
-        <span class="name">{{ option.name }}</span>
+  <ul v-if="choices.length">
+    <li v-for="(choice, i) in choices" :key="i">
+      <button type="button" class="option" :disabled="busy || choice.off" @pointerdown="press" @click="choice.pick">
+        <span class="name">{{ choice.name }}</span>
         <span class="number" aria-hidden="true">{{ i + 1 }}</span>
-        <span v-if="option.about" class="about">{{ option.about }}</span>
+        <span v-if="choice.about" class="about">{{ choice.about }}</span>
       </button>
     </li>
   </ul>

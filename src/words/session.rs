@@ -111,6 +111,13 @@ pub fn gave_up(level: Level) -> String {
     format!("{} не справился, дальше {}", rate::weaker(level), level.model())
 }
 
+/// Человек отдал задачу модели сильнее.
+pub fn asked_stronger(level: Level) -> String {
+    format!("отдана модели {}", level.model())
+}
+
+pub const NO_STRONGER: &str = "сильнее не отдать: модель уже самая сильная или задана вами, либо задача этого не ждёт";
+
 /// Лента: прежняя модель не справилась, работу продолжит модель сильнее.
 pub fn raised(new: &str, old: &str, level: Level) -> String {
     format!("{}: новая сессия {new} вместо {old}", gave_up(level))
@@ -210,4 +217,11 @@ fn fix(flaw: &Flaw) -> String {
         _ => what,
     };
     what.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| *c == '\n' || !c.is_control()).collect()
+}
+
+pub const DROPPED_WHY: &str = "работа не проходила проверку по нему";
+
+/// Запись в задаче и в ленте об убранном критерии.
+pub fn criterion_dropped(what: &str, who: &str, why: &str) -> String {
+    format!("критерий убран: «{what}». Убрал {who}: {why}")
 }

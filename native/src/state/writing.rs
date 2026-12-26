@@ -21,10 +21,15 @@ impl Writing {
         project.is_some_and(|p| self.waiting.contains(p))
     }
 
-    pub(crate) fn sent(&mut self, project: PathBuf, title: String) -> Sent {
-        self.waiting.insert(project.clone());
+    /// Что уйдёт следующим. Учёт не меняется, пока `went` не скажет, что ушло.
+    pub(crate) fn next(&self, project: PathBuf, title: String) -> Sent {
+        Sent { project, title, number: self.sends + 1 }
+    }
+
+    /// Поручение ушло, ждём ответа. Не ушедшее сюда не попадает: ответа на него не будет.
+    pub(crate) fn went(&mut self, project: PathBuf) {
+        self.waiting.insert(project);
         self.sends += 1;
-        Sent { project, title, number: self.sends }
     }
 
     /// Пришёл ответ; `true` — отправленное название пора убрать из поля, где сейчас `field`.

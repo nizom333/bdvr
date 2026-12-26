@@ -9,7 +9,7 @@ use bdvr::forest::Target;
 use bdvr::how::{self, How};
 use bdvr::view::View;
 use bdvr::{config, settings};
-use bdvr_native::state::Place;
+use bdvr_native::state::{Foresee, Place};
 use common::{Desk, Screen};
 use gpui::{AppContext as _, Keystroke};
 use gpui::{ClipboardItem, MouseButton};
@@ -313,6 +313,24 @@ fn stored(stand: &Stand) -> Result<()> {
 fn titles(stand: &Stand) -> Result<Vec<String>> {
     let door = bdvr::tasks::Door::of(&stand.home, &stand.home.join("shop"))?;
     Ok(door.list()?.into_iter().map(|i| i.title).collect())
+}
+
+#[test]
+fn enter_while_time_is_moved_does_not_lock_the_field_of_the_board() -> Result<()> {
+    let mut stand = Stand::open("moved", (1428, 866), |_| {})?;
+    stored(&stand)?;
+    stand.desk.click(314., 389.)?;
+    stand.desk.type_text("Чек")?;
+    let state = stand.desk.shared()?.state;
+    let same: Foresee = |view, _, _| view.clone();
+    stand.desk.update(|cx| state.update(cx, |state, _| state.see(Some((Timestamp::UNIX_EPOCH, same)))));
+    stand.desk.key("enter")?;
+    assert_eq!(titles(&stand)?, Vec::<String>::new());
+
+    stand.desk.update(|cx| state.update(cx, |state, _| state.see(None)));
+    stand.desk.key("enter")?;
+    assert_eq!(titles(&stand)?, ["Чек"]);
+    Ok(())
 }
 
 #[test]

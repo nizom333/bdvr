@@ -31,9 +31,9 @@ fn an_answer_to_the_agent_reaches_the_board(cx: &mut TestAppContext) {
     let told = || board.demands().expect("поручения").into_iter().map(|(_, d)| d).collect::<Vec<_>>();
 
     state.update(cx, |state, cx| {
-        state.send(answer("a", "синий"), cx);
+        assert!(state.send(answer("a", "синий"), cx));
         assert_eq!(state.errand(), Some(&Errand::Waiting));
-        state.send(answer("a", "зелёный"), cx);
+        assert!(!state.send(answer("a", "зелёный"), cx));
     });
     cx.run_until_parked();
 

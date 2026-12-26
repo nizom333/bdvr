@@ -18,7 +18,7 @@ impl Kanban {
         }
         let Some(project) = project else { return };
         let (board, act) = (cx.entity(), Act::New { title: title.clone() });
-        let sent = self.adding.sent(project, title);
+        let sent = self.adding.next(project.clone(), title);
         let heard = move |written, cx: &mut Context<State>| {
             board.update(cx, |board, cx| {
                 // Не записано — набранное остаётся.
@@ -27,9 +27,13 @@ impl Kanban {
                 }
             });
         };
-        self.shared.state.update(cx, |state, cx| {
-            state.perform_heard(act, cx, heard, |state, refusal, cx| state.refuse(refusal, cx));
+        // Под пущенным временем не уходит: название остаётся в поле, ждать нечего.
+        let went = self.shared.state.update(cx, |state, cx| {
+            state.perform_heard(act, cx, heard, |state, refusal, cx| state.refuse(refusal, cx))
         });
+        if went {
+            self.adding.went(project);
+        }
     }
 
     pub(super) fn stop_writing(&mut self, cx: &mut Context<Self>) {

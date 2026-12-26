@@ -176,7 +176,7 @@ impl Side {
         }
         let Some(project) = project else { return };
         let (side, act) = (cx.entity(), Act::New { title: title.clone() });
-        let sent = self.adding.sent(project, title);
+        let sent = self.adding.next(project.clone(), title);
         let heard = move |written, cx: &mut Context<State>| {
             side.update(cx, |side, cx| {
                 if side.adding.answered(&sent, written, side.title.read(cx).text()) {
@@ -184,7 +184,10 @@ impl Side {
                 }
             });
         };
-        self.ask(act, cx, heard, |_, _, _| {});
+        // Под пущенным временем не уходит: название остаётся в поле, ждать нечего.
+        if self.ask(act, cx, heard, |_, _, _| {}) {
+            self.adding.went(project);
+        }
     }
 
     fn chain(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -207,6 +210,7 @@ impl Side {
     }
 
     /// Поручение самой панели: отказ показывает она.
+    #[must_use = "`false` — не ушло, ответа не будет: помечайте отправленным только после `true`"]
     fn ask(
         &mut self,
         act: Act,

@@ -252,6 +252,9 @@ impl Root {
         if self.shared.state.read(cx).room() == Room::Tasks {
             give(&self.rooms.tasks, key, cx);
         }
+        if self.shared.state.read(cx).room() == Room::Create {
+            give(&self.rooms.create, key, cx);
+        }
         match pane {
             Some(Pane::Scheme) => give(&self.scheme, key, cx),
             Some(Pane::Kanban) => give(&self.kanban, key, cx),

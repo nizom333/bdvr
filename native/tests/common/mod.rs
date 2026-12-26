@@ -8,12 +8,15 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, ensure};
 use bdvr::board::Board;
 use bdvr::check::Fix;
+use bdvr::compose::{Alike, Draft, Part, Proposal};
 use bdvr::forest::Target;
 use bdvr::store::Store;
 use bdvr::tasks::{Door, Kind};
 use bdvr::view::{Card, Start, View};
 use bdvr_desk::act::Refusal;
+use bdvr_desk::create::{Check, Form};
 use bdvr_native::app::{Layout, Live, Options, Root};
+use bdvr_native::create;
 use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
@@ -54,10 +57,21 @@ pub struct Screen {
     /// Что проверка нашла в задачах макета.
     #[serde(default)]
     pub fixes: Vec<Fix>,
+    /// Образец «Новой задачи»: черновик и то, что о нём отвечает программа.
+    #[serde(default)]
+    pub create: Option<serde_json::Value>,
 }
 
 /// «Начать» на готовых данных макета.
-pub struct Ready(pub serde_json::Value, pub Vec<Fix>);
+pub struct Ready(pub serde_json::Value, pub Vec<Fix>, pub serde_json::Value);
+
+impl Ready {
+    /// Заготовленный ответ из образца; `None` — в образце его нет.
+    fn asked<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let found = self.2.get(key).filter(|v| !v.is_null())?;
+        Some(serde_json::from_value(found.clone()).expect(key))
+    }
+}
 
 impl Foretell for Ready {
     fn start(&self, _: &Target, _: Option<Timestamp>) -> Option<Start> {
@@ -78,6 +92,23 @@ impl Foretell for Ready {
 
     fn fixes(&self) -> Result<Vec<Fix>, Refusal> {
         Ok(self.1.clone())
+    }
+
+    fn form(&self) -> Form {
+        self.asked("form").unwrap_or(Form { log: None, epics: Vec::new() })
+    }
+
+    fn check(&self, draft: &Draft) -> Check {
+        let alike: Option<Alike> = self.asked("alike");
+        Check { alike: alike.filter(|a| a.title == draft.title), soon: self.asked("soon") }
+    }
+
+    fn draft(&self, _: &Draft) -> Result<Proposal, Refusal> {
+        self.asked("proposal").ok_or(Refusal::EmptyTitle)
+    }
+
+    fn slice(&self, _: &Draft) -> Result<Vec<Part>, Refusal> {
+        self.asked("parts").ok_or(Refusal::EmptyTitle)
     }
 }
 
@@ -154,8 +185,9 @@ impl Desk {
                 let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
                 let own = live.as_ref().is_some_and(|live| live.source.is_some());
                 let mut root = Root::new(live, options, cx);
-                if !own && (screen.ahead.is_some() || !screen.fixes.is_empty()) {
-                    let ready = Ready(screen.ahead.unwrap_or_default(), screen.fixes);
+                if !own && (screen.ahead.is_some() || screen.create.is_some() || !screen.fixes.is_empty()) {
+                    let ready =
+                        Ready(screen.ahead.unwrap_or_default(), screen.fixes, screen.create.unwrap_or_default());
                     root.shared().state.clone().update(cx, |state, _| state.foresee_by(Arc::new(ready)));
                 }
                 screen.cards.into_values().for_each(|card| root.know(card, cx));
@@ -373,6 +405,48 @@ impl Desk {
     pub fn activate(&mut self) -> Result<()> {
         self.cx.update_window(self.window.into(), |_, window, _| window.activate_window())?;
         self.settle()
+    }
+
+    /// Открывает «Новую задачу» с тем, что уже набрано на образце.
+    pub fn new_task(&mut self, typed: &serde_json::Value) -> Result<()> {
+        let window = self.window;
+        let text = |key: &str| typed[key].as_str().unwrap_or_default().to_owned();
+        let (title, details) = (text("title"), text("details"));
+        let kind = match typed["kind"].as_str() {
+            Some("bug") => create::Kind::Bug,
+            Some("big") => create::Kind::Big,
+            _ => create::Kind::Task,
+        };
+        let state = self.shared()?.state;
+        self.cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.new_task();
+                cx.notify();
+            })
+        });
+        self.settle()?;
+        self.cx.update(|cx| {
+            window.update(cx, |root, _, cx| {
+                root.create().clone().update(cx, |form, cx| {
+                    form.kind(kind, cx);
+                    let (name, about) = (form.draft().title.clone(), form.draft().details.clone());
+                    name.update(cx, |field, cx| field.set_text(title, cx));
+                    about.update(cx, |field, cx| field.set_text(details, cx));
+                })
+            })
+        })?;
+        // Прогноз спрашивают, когда набор затих.
+        self.wait(400)
+    }
+
+    /// Черновик «Новой задачи».
+    pub fn draft<R>(&mut self, read: impl FnOnce(&create::Draft, &gpui::App) -> R) -> Result<R> {
+        let window = self.window;
+        self.cx.update(|cx| {
+            let root = window.read(cx)?;
+            let form = root.create().clone();
+            Ok(read(form.read(cx).draft(), cx))
+        })
     }
 
     pub fn scheme<R>(&mut self, read: impl FnOnce(&Scheme) -> R) -> Result<R> {

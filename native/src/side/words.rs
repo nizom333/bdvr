@@ -1,6 +1,5 @@
 //! Слова панели слева.
 pub const NEW_TASK: &str = "Новая задача";
-pub const NEW_TITLE: &str = "Что сделать? Enter — записать";
 pub const FOLD: &str = "Сжать панель";
 pub const PROJECT: &str = "Проект";
 pub const QUEUE: &str = "Очередь";

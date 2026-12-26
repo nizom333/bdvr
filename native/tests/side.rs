@@ -9,14 +9,13 @@ use std::sync::mpsc;
 use anyhow::{Context as _, Result};
 use bdvr::board::Board;
 use bdvr::store::Store;
-use bdvr::tasks::Door;
 use bdvr::view::Limit;
 use bdvr_desk::projects::Project;
 use bdvr_native::app::Live;
 use bdvr_native::side::{BarPart, MAX, MIN, WIDTH, bar, elapsed, names, said, when};
 use bdvr_native::state::{Foresee, Place, Switch};
 use common::{Desk, Screen};
-use gpui::{AppContext as _, ClipboardItem, Keystroke, MouseButton};
+use gpui::MouseButton;
 use jiff::{SignedDuration, Timestamp};
 
 const SIZE: (u32, u32) = (1440, 900);
@@ -135,10 +134,6 @@ fn own(home: &std::path::Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn titles(home: &std::path::Path, name: &str) -> Result<Vec<String>> {
-    Ok(Door::of(home, &home.join(name))?.list()?.into_iter().map(|i| i.title).collect())
-}
-
 /// Проект со своими задачами: настоящий `bd` тест не зовёт.
 fn project(name: &str) -> Result<(std::path::PathBuf, Live)> {
     let home = folder(name);
@@ -152,172 +147,11 @@ fn project(name: &str) -> Result<(std::path::PathBuf, Live)> {
     Ok((home, Live { wake, alive: Arc::new(()), place, source: None }))
 }
 
-#[test]
-fn a_new_task_is_written_and_the_field_closes() -> Result<()> {
-    let (home, live) = project("new")?;
-    let shop = live.place.project.clone();
-    let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
-    let titles =
-        || -> Result<Vec<String>> { Ok(Door::of(&home, &shop)?.list()?.into_iter().map(|i| i.title).collect()) };
-
-    // Escape закрывает поле, и Enter после него ничего не записывает.
-    desk.key("cmd-n")?;
-    desk.type_text("Не надо")?;
-    desk.key("escape")?;
-    desk.key("enter")?;
-    assert_eq!(titles()?, Vec::<String>::new());
-
-    // Щелчок по кнопке, название, Enter.
-    desk.click(120., 102.)?;
-    desk.type_text("Чинить чек")?;
-    desk.key("enter")?;
-    assert_eq!(titles()?, ["Чинить чек"]);
-    // Поле закрылось: тот же щелчок открывает пустое.
-    desk.click(120., 102.)?;
-    desk.key("enter")?;
-    assert_eq!(titles()?.len(), 1);
-    std::fs::remove_dir_all(&home)?;
-    Ok(())
-}
-
-/// `Enter`, на который очередь ещё не ответила: `key` у стола ждал бы ответа.
-fn enter_unanswered(desk: &mut Desk) -> Result<()> {
-    let window = desk.window();
-    let enter = Keystroke::parse("enter")?;
-    desk.update(|cx| window.update(cx, |_, window, cx| window.dispatch_keystroke(enter, cx)))?;
-    Ok(())
-}
-
 /// Окно перешло к соседнему проекту той же домашней папки; ответы при этом не приходят.
 fn go_to(desk: &mut Desk, home: &std::path::Path, name: &str) -> Result<()> {
     let state = desk.shared()?.state;
     let place = Place { home: home.to_owned(), project: home.join(name) };
     desk.update(|cx| state.update(cx, |state, _| state.moved(mpsc::channel().0, place)));
-    Ok(())
-}
-
-#[test]
-fn an_answer_that_came_to_another_project_does_not_lock_the_field() -> Result<()> {
-    let (home, live) = project("switched")?;
-    let shop = live.place.project.clone();
-    let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
-    let titles =
-        || -> Result<Vec<String>> { Ok(Door::of(&home, &shop)?.list()?.into_iter().map(|i| i.title).collect()) };
-
-    desk.key("cmd-n")?;
-    desk.type_text("Чек")?;
-    enter_unanswered(&mut desk)?;
-    // Ушли и вернулись, пока задача пишется: второй `Enter` не заводит вторую.
-    go_to(&mut desk, &home, "blog")?;
-    go_to(&mut desk, &home, "shop")?;
-    enter_unanswered(&mut desk)?;
-    // Ответ пришёл, когда открыт другой проект.
-    go_to(&mut desk, &home, "blog")?;
-    desk.settle()?;
-    assert_eq!(titles()?, ["Чек"]);
-
-    go_to(&mut desk, &home, "shop")?;
-    desk.settle()?;
-    // Записанное из поля убрано: `Enter` не заводит ту же задачу снова.
-    desk.key("enter")?;
-    assert_eq!(titles()?, ["Чек"]);
-    desk.key("cmd-n")?;
-    desk.type_text("Касса")?;
-    desk.key("enter")?;
-    assert_eq!(titles()?, ["Чек", "Касса"]);
-    std::fs::remove_dir_all(&home)?;
-    Ok(())
-}
-
-/// Набирает, не дожидаясь ответа очереди.
-fn type_unanswered(desk: &mut Desk, text: &str) -> Result<()> {
-    let window = desk.window();
-    for letter in text.chars() {
-        let key = Keystroke { key: letter.into(), key_char: Some(letter.into()), ..Default::default() };
-        desk.update(|cx| cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(key, cx)))?;
-    }
-    Ok(())
-}
-
-#[test]
-fn what_was_typed_while_the_answer_was_awaited_stays_in_the_field() -> Result<()> {
-    for (name, away) in [("typed-here", false), ("typed-away", true)] {
-        let (home, live) = project(name)?;
-        let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
-        desk.key("cmd-n")?;
-        desk.type_text("Чек")?;
-        enter_unanswered(&mut desk)?;
-        type_unanswered(&mut desk, " и касса")?;
-        if away {
-            go_to(&mut desk, &home, "blog")?;
-        }
-        desk.settle()?;
-        go_to(&mut desk, &home, "shop")?;
-        desk.settle()?;
-        desk.key("enter")?;
-        assert_eq!(titles(&home, "shop")?, ["Чек", "Чек и касса"], "{name}");
-        std::fs::remove_dir_all(&home)?;
-    }
-    Ok(())
-}
-
-#[test]
-fn a_refused_title_stays_and_the_refusal_of_another_project_is_not_said() -> Result<()> {
-    for (name, away) in [("refused-here", false), ("refused-away", true)] {
-        let (home, live) = project(name)?;
-        let open = |live: Live| Desk::open_with(main_screen()?, false, SIZE, Some(live), None);
-        let again =
-            Live { wake: live.wake.clone(), alive: live.alive.clone(), place: live.place.clone(), source: None };
-        let (mut desk, mut clean) = (open(live)?, open(again)?);
-        // Задач проекта `blog` нет: записывать некуда.
-        for desk in [&mut desk, &mut clean] {
-            go_to(desk, &home, "blog")?;
-            desk.key("cmd-n")?;
-            desk.type_text("Чек")?;
-        }
-        enter_unanswered(&mut desk)?;
-        if away {
-            go_to(&mut desk, &home, "shop")?;
-            go_to(&mut clean, &home, "shop")?;
-        }
-        desk.settle()?;
-        clean.settle()?;
-        assert_eq!(desk.picture()? == clean.picture()?, away, "{name}: отказ говорят только своему проекту");
-
-        own(&home, "blog")?;
-        go_to(&mut desk, &home, "blog")?;
-        desk.settle()?;
-        desk.key("enter")?;
-        assert_eq!(titles(&home, "blog")?, ["Чек"], "{name}");
-        std::fs::remove_dir_all(&home)?;
-    }
-    Ok(())
-}
-
-/// Поле одно на все проекты: пока прежний не ответил, то же название отправлено уже в соседний.
-#[test]
-fn the_title_sent_to_the_next_project_is_left_to_its_own_answer() -> Result<()> {
-    for (name, accepted) in [("twice-accepted", true), ("twice-refused", false)] {
-        let (home, live) = project(name)?;
-        if accepted {
-            own(&home, "blog")?;
-        }
-        let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
-        desk.key("cmd-n")?;
-        desk.type_text("Чек")?;
-        enter_unanswered(&mut desk)?;
-        go_to(&mut desk, &home, "blog")?;
-        enter_unanswered(&mut desk)?;
-        desk.settle()?;
-        if !accepted {
-            own(&home, "blog")?;
-        }
-        desk.key("enter")?;
-        // Записано — поле пусто; отказано — название ждёт следующего `Enter`.
-        assert_eq!(titles(&home, "blog")?, ["Чек"], "{name}");
-        assert_eq!(titles(&home, "shop")?, ["Чек"], "{name}");
-        std::fs::remove_dir_all(&home)?;
-    }
     Ok(())
 }
 
@@ -334,62 +168,10 @@ fn seeing(desk: &mut Desk) -> Result<bool> {
     Ok(desk.update(|cx| state.read(cx).seeing().is_some()))
 }
 
-/// `⌘N`, `⌘V` и `Enter` время не возвращают: поле получает их и под пущенным.
 #[test]
-fn enter_while_time_is_moved_leaves_the_title_for_the_present() -> Result<()> {
-    let (home, live) = project("moved")?;
-    let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
-    move_time(&mut desk, true)?;
-    desk.key("cmd-n")?;
-    desk.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("Чек".into())));
-    desk.key("cmd-v")?;
-    desk.key("enter")?;
-    assert!(seeing(&mut desk)?);
-    assert_eq!(titles(&home, "shop")?, Vec::<String>::new());
-
-    move_time(&mut desk, false)?;
-    desk.key("enter")?;
-    assert_eq!(titles(&home, "shop")?, ["Чек"]);
-    std::fs::remove_dir_all(&home)?;
-    Ok(())
-}
-
-/// Не ушедшее не считается отправкой: ответ на прежнюю всё ещё убирает своё название.
-#[test]
-fn enter_while_time_is_moved_does_not_take_over_the_earlier_answer() -> Result<()> {
-    let (home, live) = project("moved-next")?;
-    own(&home, "blog")?;
-    let mut desk = Desk::open_with(main_screen()?, false, SIZE, Some(live), None)?;
-    desk.key("cmd-n")?;
-    desk.type_text("Чек")?;
-    enter_unanswered(&mut desk)?;
-    go_to(&mut desk, &home, "blog")?;
-    let state = desk.shared()?.state;
-    let view = main_screen()?.view;
-    desk.update(|cx| state.update(cx, |state, _| state.show(view)));
-    move_time(&mut desk, true)?;
-    enter_unanswered(&mut desk)?;
-    desk.settle()?;
-
-    go_to(&mut desk, &home, "shop")?;
-    desk.settle()?;
-    desk.key("enter")?;
-    assert_eq!(titles(&home, "shop")?, ["Чек"]);
-    assert_eq!(titles(&home, "blog")?, Vec::<String>::new());
-    std::fs::remove_dir_all(&home)?;
-    Ok(())
-}
-
-#[test]
-fn without_a_queue_the_title_stays_and_the_switch_still_answers() -> Result<()> {
+fn without_a_queue_the_switch_still_answers() -> Result<()> {
     let open = || Desk::open(main_screen()?, false, SIZE);
     let (mut desk, mut clean) = (open()?, open()?);
-    for desk in [&mut desk, &mut clean] {
-        desk.key("cmd-n")?;
-        desk.type_text("Чек")?;
-    }
-    desk.key("enter")?;
-    assert!(desk.picture()? == clean.picture()?, "названию некуда уйти — оно в поле");
     // Щелчок и два щелчка дают разное: нажатое переключатель помнит сам.
     desk.click(CHAIN.0, CHAIN.1)?;
     clean.click(CHAIN.0, CHAIN.1)?;

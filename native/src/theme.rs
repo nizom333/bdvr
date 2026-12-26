@@ -119,6 +119,8 @@ pub mod size {
     pub const TITLE: f32 = 15.;
     pub const HEAD: f32 = 16.;
     /// Заголовок посреди пустого окна.
+    /// Название в форме новой задачи.
+    pub const NAME: f32 = 21.;
     pub const HERO: f32 = 23.;
     pub const HERO_LINE: f32 = 28.;
 

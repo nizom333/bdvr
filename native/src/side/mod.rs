@@ -15,8 +15,8 @@ use bdvr_desk::act::Act;
 use bdvr_desk::projects;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, DispatchPhase, Div, Entity, EventEmitter, FocusHandle, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Subscription, Task, Window, canvas, div, px,
+    Bounds, Context, DispatchPhase, Div, EventEmitter, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Task, Window, canvas, div, px,
 };
 
 pub use head::names;
@@ -27,8 +27,7 @@ pub use panel::{MAX, MIN, WIDTH};
 pub use words::LAND;
 
 use self::panel::{MARGIN, Panel};
-use crate::parts::{Input, Part, Scroll, Shared, Typed};
-use crate::state::{State, Writing};
+use crate::parts::{Part, Scroll, Shared};
 use crate::theme::{radius, size};
 
 /// Как часто смотреть, не сменились ли минуты: в снимке они сами не идут.
@@ -44,13 +43,6 @@ pub struct Side {
     /// Край тянут.
     dragging: bool,
     picker_at: Rc<Cell<Bounds<Pixels>>>,
-    title: Entity<Input>,
-    /// Вместо кнопки «Новая задача» стоит поле.
-    writing: bool,
-    grab_focus: bool,
-    /// Кому вернуть клавиши, когда поле закроется.
-    back: Option<FocusHandle>,
-    adding: Writing,
     /// Отказ своему поручению и проект, про который он: чужие отказы панель не показывает.
     refused: Option<(PathBuf, String)>,
     /// «сама», пока очередь не ответила: нажатое видно сразу.
@@ -58,7 +50,6 @@ pub struct Side {
     /// Что строки «Сейчас» сказали в последний раз.
     said: Vec<String>,
     _tick: Task<()>,
-    _typed: Subscription,
 }
 
 impl EventEmitter<Resized> for Side {}
@@ -70,12 +61,6 @@ impl Side {
             cx.notify();
         })
         .detach();
-        let title = cx.new(|cx| Input::new(&shared, words::NEW_TASK, cx).placeholder(words::NEW_TITLE));
-        let typed = cx.subscribe(&title, |side, _, event: &Typed, cx| {
-            if *event == Typed::Submit {
-                side.add(cx);
-            }
-        });
         let tick = cx.spawn(async move |side, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -97,16 +82,10 @@ impl Side {
             panel: Panel::load(memory),
             dragging: false,
             picker_at: Rc::default(),
-            title,
-            writing: false,
-            grab_focus: false,
-            back: None,
-            adding: Writing::default(),
             refused: None,
             asked_chain: None,
             said: Vec::new(),
             _tick: tick,
-            _typed: typed,
         };
         side.browse(cx);
         side
@@ -149,59 +128,25 @@ impl Side {
         self.resized(cx);
     }
 
+    /// «Новая задача»: форма открывается посередине окна.
     pub(crate) fn write(&mut self, cx: &mut Context<Self>) {
-        if self.panel.compact() {
-            self.toggle(cx);
-        }
-        (self.writing, self.grab_focus) = (true, true);
-        cx.notify();
-    }
-
-    fn stop_writing(&mut self, cx: &mut Context<Self>) {
-        self.title.update(cx, |title, cx| title.set_text("", cx));
-        self.writing = false;
-        cx.notify();
+        self.shared.state.update(cx, |state, cx| {
+            state.new_task();
+            cx.notify();
+        });
     }
 
     fn project(&self, cx: &gpui::App) -> Option<PathBuf> {
         self.shared.state.read(cx).place().map(|p| p.project.clone())
     }
 
-    fn add(&mut self, cx: &mut Context<Self>) {
-        let title = self.title.read(cx).text().trim().to_owned();
-        let project = self.project(cx);
-        // Пока прежняя запись без ответа, второй `Enter` не заводит вторую задачу.
-        if title.is_empty() || self.adding.waits(project.as_ref()) {
-            return;
-        }
-        let Some(project) = project else { return };
-        let (side, act) = (cx.entity(), Act::New { title: title.clone() });
-        let sent = self.adding.next(project.clone(), title);
-        let heard = move |written, cx: &mut Context<State>| {
-            side.update(cx, |side, cx| {
-                if side.adding.answered(&sent, written, side.title.read(cx).text()) {
-                    side.stop_writing(cx);
-                }
-            });
-        };
-        // Под пущенным временем не уходит: название остаётся в поле, ждать нечего.
-        if self.ask(act, cx, heard, |_, _, _| {}) {
-            self.adding.went(project);
-        }
-    }
-
     fn chain(&mut self, on: bool, cx: &mut Context<Self>) {
-        let sent = self.ask(
-            Act::Chain { on },
-            cx,
-            |_, _| {},
-            |side, refused, cx| {
-                if refused {
-                    side.asked_chain = None;
-                    cx.notify();
-                }
-            },
-        );
+        let sent = self.ask(Act::Chain { on }, cx, |side, refused, cx| {
+            if refused {
+                side.asked_chain = None;
+                cx.notify();
+            }
+        });
         // Без очереди (снимки макета) переключатель всё равно отвечает на нажатие.
         if sent || self.shared.state.read(cx).place().is_none() {
             self.asked_chain = Some(on);
@@ -215,12 +160,11 @@ impl Side {
         &mut self,
         act: Act,
         cx: &mut Context<Self>,
-        heard: impl FnOnce(bool, &mut Context<State>) + 'static,
         then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) -> bool {
         let (side, project) = (cx.entity(), self.project(cx));
         let sent = self.shared.state.update(cx, |state, cx| {
-            state.perform_heard(act, cx, heard, move |_, refusal, cx| {
+            state.perform(act, cx, move |_, refusal, cx| {
                 side.update(cx, |side, cx| {
                     let refused = refusal.is_some();
                     side.refused = project.zip(refusal);
@@ -311,7 +255,7 @@ impl Render for Side {
         let refused = self.refused.as_ref().filter(|r| !compact && Some(&r.0) == project.as_ref()).map(|r| r.1.clone());
         let fold = self.fold(compact, window, cx);
         let picker = self.picker(compact, window, cx);
-        let new_task = self.new_task(compact, window, cx);
+        let new_task = self.new_task(compact, cx);
         let nav = self.nav(compact, window, cx);
         let current = now::section(&self.shared, compact, window, cx);
         let next = if compact { None } else { self.next(window, cx) };

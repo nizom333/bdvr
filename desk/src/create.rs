@@ -17,13 +17,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::act::{Refusal, Result};
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Epic {
     pub id: String,
     pub title: String,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Form {
     /// Последняя ошибка из журнала проекта, если журнал есть.
     pub log: Option<ProjectLog>,
@@ -31,7 +31,7 @@ pub struct Form {
     pub epics: Vec<Epic>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Check {
     pub alike: Option<Alike>,
     /// Начнётся и будет готова; `None` — прогноза нет.

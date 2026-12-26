@@ -98,6 +98,7 @@ pub struct State {
     over: bool,
     /// Растёт с каждой просьбой найти: «Список» по разнице открывает поле.
     finding: u32,
+    composing: u32,
     wake: Option<Sender<feed::Wake>>,
     place: Option<Place>,
     projects: Vec<Project>,
@@ -210,6 +211,13 @@ impl State {
         })
         .detach();
         true
+    }
+
+    /// Записанное мимо `perform`: очереди пора перечитать доску.
+    pub(crate) fn reread(&self) {
+        if let Some(wake) = &self.wake {
+            let _ = wake.send(feed::Wake::Reread(Instant::now()));
+        }
     }
 
     /// Что показывать: настоящий снимок или тот, до которого пущено время.

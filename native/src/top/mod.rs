@@ -6,6 +6,18 @@ pub(crate) fn page(shared: &Shared, c: Theme, title: String, said: String, cx: &
     header::page(shared, c, title, said, cx)
 }
 
+/// Он же с переключателем посередине и без кнопки инспектора.
+pub(crate) fn screen(
+    shared: &Shared,
+    c: Theme,
+    title: String,
+    said: String,
+    middle: Segmented,
+    cx: &gpui::App,
+) -> gpui::Div {
+    header::screen(shared, c, title, said, middle, cx)
+}
+
 mod road;
 mod status;
 mod words;

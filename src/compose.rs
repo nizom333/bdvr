@@ -207,7 +207,7 @@ fn end_of(path: &Path) -> Result<String> {
 }
 
 /// Журнал проекта с ошибкой в нём.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ProjectLog {
     pub path: PathBuf,
     pub name: String,
@@ -236,7 +236,7 @@ pub fn project_log(project: &Path) -> Option<ProjectLog> {
 }
 
 /// Задача с тем же названием или на те же слова.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Alike {
     pub id: String,
     pub title: String,

@@ -136,6 +136,18 @@ pub(super) fn page(shared: &Shared, c: Theme, title: String, said: String, cx: &
         .child(group(c).ml_auto().children(pause(shared, state)).child(find(shared)).child(inspector(shared)))
 }
 
+pub(super) fn screen(shared: &Shared, c: Theme, title: String, said: String, middle: Segmented, cx: &App) -> Div {
+    let state = shared.state.read(cx);
+    div()
+        .flex()
+        .items_center()
+        .gap_x(px(10.))
+        .child(trail(shared, c, state))
+        .child(name_box(c, title, said).mr(px(14.)))
+        .child(middle)
+        .child(group(c).ml_auto().children(pause(shared, state)).child(find(shared)))
+}
+
 /// `room` — ширина середины окна.
 pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
     let state = shared.state.read(cx);

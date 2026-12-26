@@ -5,9 +5,7 @@ use std::rc::Rc;
 use bdvr::list::Mark;
 use bdvr_desk::projects::Project;
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, Div, Focusable, FontWeight, KeyDownEvent, SharedString, Stateful, Window, canvas, div, px,
-};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, canvas, div, px};
 
 use super::{Side, words};
 use crate::parts::{Button, Icon, Item, Place, icon, menu, tip};
@@ -123,39 +121,17 @@ impl Side {
         menu(&self.shared, Place::Under(self.picker_at.get()), items, pick, window, cx);
     }
 
-    /// Кнопка «Новая задача», а после нажатия — строка для названия.
-    pub(super) fn new_task(&mut self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let field = self.title.focus_handle(cx);
-        if self.writing {
-            if std::mem::take(&mut self.grab_focus) {
-                self.back = window.focused(cx);
-                window.focus(&field, cx);
-            } else if !field.is_focused(window) && self.title.read(cx).text().trim().is_empty() {
-                (self.writing, self.back) = (false, None);
-            }
-        } else if let Some(back) = self.back.take()
-            && field.is_focused(window)
-        {
-            window.focus(&back, cx);
-        }
-        let slot = div().flex().flex_col().flex_none().px(px(8.)).pt(px(6.)).pb(px(8.));
-        if self.writing && !compact {
-            let escape = cx.listener(|side, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" {
-                    side.stop_writing(cx);
-                    cx.stop_propagation();
-                }
-            });
-            return slot.child(div().on_key_down(escape).child(self.title.clone()));
-        }
+    /// Кнопка «Новая задача».
+    pub(super) fn new_task(&mut self, compact: bool, cx: &mut Context<Self>) -> Div {
         let words = if compact { "" } else { words::NEW_TASK };
         let button = Button::new("new", &self.shared, words).icon(Icon::Plus).primary().large();
         let button = if compact { button.name(words::NEW_TASK) } else { button.row(NEW_HINT) };
         let side = cx.weak_entity();
-        slot.child(button.on_click(move |_, _, cx| {
-            // Панели уже нет — писать некуда.
+        let button = button.on_click(move |_, _, cx| {
+            // Панели уже нет — открывать некому.
             let _ = side.update(cx, |side, cx| side.write(cx));
-        }))
+        });
+        div().flex().flex_col().flex_none().px(px(8.)).pt(px(6.)).pb(px(8.)).child(button)
     }
 
     /// Разделы, у которых есть экран.

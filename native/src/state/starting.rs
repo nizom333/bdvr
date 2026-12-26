@@ -2,11 +2,12 @@
 use std::sync::Arc;
 
 use bdvr::check::Fix;
+use bdvr::compose::{Draft, Part, Proposal};
 use bdvr::forecast::Forecast;
 use bdvr::forest::Target;
 use bdvr::view::{Start, View};
 use bdvr_desk::act::{Act, Refusal};
-use bdvr_desk::fixes;
+use bdvr_desk::{create, fixes};
 use gpui::{AppContext, Context};
 use jiff::Timestamp;
 
@@ -20,6 +21,14 @@ pub trait Foretell: Send + Sync {
     fn propose(&self, issue: &str) -> Result<Vec<String>, Refusal>;
     /// Что поправить в задачах, чтобы очередь их взяла.
     fn fixes(&self) -> Result<Vec<Fix>, Refusal>;
+    /// Что форме новой задачи нужно от проекта: последняя ошибка журнала и эпики.
+    fn form(&self) -> create::Form;
+    /// Есть ли похожая задача и когда будет готова эта.
+    fn check(&self, draft: &Draft) -> create::Check;
+    /// Что дешёвая модель дописала бы черновику.
+    fn draft(&self, draft: &Draft) -> Result<Proposal, Refusal>;
+    /// На какие задачи она разрезала бы большую работу.
+    fn slice(&self, draft: &Draft) -> Result<Vec<Part>, Refusal>;
 }
 
 /// Снимок, который держит свежим поток чтения доски.
@@ -40,6 +49,22 @@ impl Foretell for Watched {
 
     fn fixes(&self) -> Result<Vec<Fix>, Refusal> {
         fixes::check(&self.place.home, &self.place.project)
+    }
+
+    fn form(&self) -> create::Form {
+        create::form(&self.place.project, &self.shot)
+    }
+
+    fn check(&self, draft: &Draft) -> create::Check {
+        create::check(&self.shot, draft)
+    }
+
+    fn draft(&self, draft: &Draft) -> Result<Proposal, Refusal> {
+        create::propose(&self.place.home, &self.place.project, draft)
+    }
+
+    fn slice(&self, draft: &Draft) -> Result<Vec<Part>, Refusal> {
+        create::slice(&self.place.home, &self.place.project, draft)
     }
 }
 

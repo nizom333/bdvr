@@ -46,6 +46,8 @@ pub struct Input {
     follow: bool,
     popped: bool,
     bare: bool,
+    /// Кегль и высота строки: крупное поле названия.
+    sized: (f32, f32),
 }
 
 impl EventEmitter<Typed> for Input {}
@@ -77,6 +79,7 @@ impl Input {
             follow: true,
             popped: false,
             bare: false,
+            sized: (size::FONT, size::LINE),
         }
     }
 
@@ -90,6 +93,16 @@ impl Input {
     pub fn bare(mut self) -> Self {
         self.bare = true;
         self
+    }
+
+    pub fn sized(mut self, text: f32, line: f32) -> Self {
+        self.sized = (text, line);
+        self
+    }
+
+    pub(crate) fn set_placeholder(&mut self, words: &'static str, cx: &mut Context<Self>) {
+        self.placeholder = words.into();
+        cx.notify();
     }
 
     pub fn placeholder(mut self, words: impl Into<SharedString>) -> Self {
@@ -211,8 +224,8 @@ impl Render for Input {
                     .bg(back)
             })
             .text_color(c.ink)
-            .text_size(px(size::FONT))
-            .line_height(px(size::LINE))
+            .text_size(px(self.sized.0))
+            .line_height(px(self.sized.1))
             .cursor(CursorStyle::IBeam)
             .occlude()
             .on_key_down(cx.listener(|input, e: &KeyDownEvent, window, cx| input.key(&e.keystroke, window, cx)))

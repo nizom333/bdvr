@@ -239,6 +239,22 @@ fn the_column_on_the_right_lists_what_the_check_found() -> Result<()> {
 struct Checked(PathBuf, PathBuf);
 
 impl Foretell for Checked {
+    fn form(&self) -> bdvr_desk::create::Form {
+        unimplemented!("доска форму не открывает")
+    }
+
+    fn check(&self, _: &bdvr::compose::Draft) -> bdvr_desk::create::Check {
+        unimplemented!("доска форму не открывает")
+    }
+
+    fn draft(&self, _: &bdvr::compose::Draft) -> Result<bdvr::compose::Proposal, bdvr_desk::act::Refusal> {
+        unimplemented!("доска форму не открывает")
+    }
+
+    fn slice(&self, _: &bdvr::compose::Draft) -> Result<Vec<bdvr::compose::Part>, bdvr_desk::act::Refusal> {
+        unimplemented!("доска форму не открывает")
+    }
+
     fn start(&self, _: &Target, _: Option<Timestamp>) -> Option<Start> {
         None
     }

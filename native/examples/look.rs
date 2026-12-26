@@ -109,7 +109,11 @@ fn main() -> Result<()> {
         let picked = screen.cards.keys().next().cloned().filter(|_| !starts);
         let chosen = screen.tasks.clone();
         let boards = screen.kanban;
+        let form = screen.create.clone();
         let mut desk = Desk::open(screen, args.dark, extent)?;
+        if let Some(form) = form {
+            desk.new_task(&form)?;
+        }
         if starts {
             let state = desk.shared()?.state;
             desk.update(|cx| {

@@ -2,7 +2,7 @@
 
 pub mod app;
 mod bar;
-mod create;
+pub mod create;
 mod empty;
 pub use bdvr_desk::feed;
 pub mod inspector;

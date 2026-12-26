@@ -22,13 +22,17 @@ pub struct File {
     pub removed: u32,
 }
 
+/// Ветка, куда вольётся задача: всё, что [`changes`] нужно от снимка.
+pub fn into_branch(shot: &Shot) -> Option<String> {
+    rules::into_branch(shot.how.as_ref()?, &shot.queue.as_ref()?.target)
+}
+
 /// `None` — ветки задачи нет: очередь не начинала, уже убрала или работает без веток.
-pub fn changes(shot: &Shot, project: &Path, id: &str) -> Option<Changes> {
-    let into = rules::into_branch(shot.how.as_ref()?, &shot.queue.as_ref()?.target)?;
+pub fn changes(project: &Path, into: &str, id: &str) -> Option<Changes> {
     let branch = rules::task_branch(id);
     let exists =
         |name: &str| !places::git(project, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")]).is_empty();
-    if !exists(&branch) || !exists(&into) {
+    if !exists(&branch) || !exists(into) {
         return None;
     }
     let range = format!("refs/heads/{into}...refs/heads/{branch}");

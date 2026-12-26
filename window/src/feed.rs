@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bdvr::board::Board;
-use bdvr::view::{Changes, View, changes, released_at, released_version};
+use bdvr::view::{Changes, View, changes, into_branch, released_at, released_version};
 use bdvr::watch::{self, BoardWatch, WorldWatch};
 use jiff::Timestamp;
 
@@ -28,6 +28,8 @@ pub enum Wake {
     Look(String),
     /// Доску меняли в этот миг: чтение, начатое раньше, устарело.
     Reread(Instant),
+    /// Дочитался `git diff`: он уйдёт следующим снимком.
+    Diffed,
 }
 
 /// Запас к сроку: поток, проснувшийся чуть раньше своего же чтения, не должен ждать ещё срок.
@@ -109,6 +111,50 @@ impl Feed {
     }
 }
 
+/// `git diff` показанных задач. Читается своим потоком: карточка выбранной задачи его не ждёт.
+struct Diffs {
+    known: HashMap<String, Diff>,
+    read: (Sender<(String, Option<Changes>)>, Receiver<(String, Option<Changes>)>),
+}
+
+#[derive(Default)]
+struct Diff {
+    reading: bool,
+    at: Option<Instant>,
+    changes: Option<Changes>,
+}
+
+impl Default for Diffs {
+    fn default() -> Self {
+        Self { known: HashMap::new(), read: mpsc::channel() }
+    }
+}
+
+impl Diffs {
+    /// Прочитанное о задаче `id` раньше; устаревшее читается заново, и о конце говорит `wake`.
+    fn of(
+        &mut self,
+        id: &str,
+        wake: &Sender<Wake>,
+        read: impl FnOnce() -> Option<Changes> + Send + 'static,
+    ) -> Option<Changes> {
+        for (id, changes) in self.read.1.try_iter() {
+            self.known.insert(id, Diff { reading: false, at: Some(Instant::now()), changes });
+        }
+        let diff = self.known.entry(id.to_owned()).or_default();
+        if !diff.reading && diff.at.is_none_or(|at| at.elapsed() >= CHANGES_EVERY) {
+            diff.reading = true;
+            let (id, done, wake) = (id.to_owned(), self.read.0.clone(), wake.clone());
+            thread::spawn(move || {
+                // Окно уже закрыто — ответ никому не нужен.
+                let _ = done.send((id, read()));
+                let _ = wake.send(Wake::Diffed);
+            });
+        }
+        diff.changes.clone()
+    }
+}
+
 /// Следит за проектом для одного окна в двух потоках, пока жив `alive`.
 pub fn follow(
     sources: &Sources,
@@ -125,13 +171,14 @@ pub fn follow(
     let same = Weak::clone(&alive);
     let (wake, woken) = mpsc::channel();
     let dir = Board::place(&root, project);
+    let diffed = wake.clone();
     let project = project.to_owned();
     thread::spawn(move || {
         let mut feed = Feed::default();
         // Новое окно берёт уже прочитанное, если оно свежее.
         let (mut looked, mut since) = (String::new(), Some(Instant::now() - BOARD_EVERY));
         // Ветку и изменения читает git: о той же задаче — не чаще раза в `CHANGES_EVERY`.
-        let mut known: Option<(String, Instant, Option<Changes>)> = None;
+        let mut diffs = Diffs::default();
         let mut released: Option<(Instant, Option<Timestamp>, Option<String>)> = None;
         while alive.strong_count() > 0 {
             let read = || {
@@ -151,12 +198,8 @@ pub fn follow(
                     view = view.unreleased(&shot, at).version(tag);
                 }
                 if let Some(card) = &mut view.card {
-                    let fresh =
-                        known.as_ref().is_some_and(|(id, at, _)| *id == card.id && at.elapsed() < CHANGES_EVERY);
-                    if !fresh {
-                        known = Some((card.id.clone(), Instant::now(), changes(&shot, &project, &card.id)));
-                    }
-                    card.changes = known.as_ref().and_then(|(_, _, changes)| changes.clone());
+                    let (into, project, id) = (into_branch(&shot), project.clone(), card.id.clone());
+                    card.changes = diffs.of(&card.id, &diffed, move || changes(&project, &into?, &id));
                 }
                 view
             };
@@ -166,6 +209,7 @@ pub fn follow(
             match woken.recv_timeout(BOARD_EVERY) {
                 Ok(Wake::Look(id)) => (looked, since) = (id, None),
                 Ok(Wake::Reread(changed)) => since = Some(changed),
+                Ok(Wake::Diffed) => since = None,
                 Err(RecvTimeoutError::Timeout) => since = Some(Instant::now() - (BOARD_EVERY - SLACK)),
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -209,6 +253,25 @@ mod tests {
 
         assert_eq!(feed.turn(false, || panic!("доску перечитали")), None);
         assert_eq!(feed.turn(true, || view("bank")), Some(view("bank")));
+    }
+
+    #[test]
+    fn a_card_does_not_wait_for_git_diff() {
+        let (mut diffs, (wake, woken)) = (Diffs::default(), mpsc::channel());
+        let (finish, git) = mpsc::channel::<()>();
+        let found = Changes { branch: "shop.1".into(), files: Vec::new() };
+        let (read, wait) = (found.clone(), Duration::from_secs(5));
+
+        let first = diffs.of("shop.1", &wake, move || git.recv_timeout(wait).ok().map(|()| read));
+        assert_eq!(first, None, "ответ не ждёт git");
+        assert_eq!(diffs.of("shop.2", &wake, || None), None, "и выбор следующей тоже");
+
+        finish.send(()).expect("git ещё идёт");
+        // Два чтения — два сигнала: после обоих ответ точно получен.
+        for _ in 0..2 {
+            assert!(matches!(woken.recv_timeout(wait), Ok(Wake::Diffed)));
+        }
+        assert_eq!(diffs.of("shop.1", &wake, || panic!("свежее перечитали")), Some(found));
     }
 
     #[test]

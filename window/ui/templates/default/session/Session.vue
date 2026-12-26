@@ -21,6 +21,8 @@ const ask = computed(() => (props.card?.ask?.answers ? props.card.ask : null))
 const key = computed(() => `${props.card?.id} ${ask.value?.since} ${ask.value?.title}`)
 const sent = computed(() => !!ask.value && (!!props.card?.sent || told.has(key.value)))
 
+watch(() => props.card?.id, () => (trouble.value = ''))
+
 const copy = () => tell(() => props.core.copy(props.path, props.card!.session))
 /** Ответ на вопрос — то же поручение, что из карточки. */
 async function answer(text: string) {
@@ -63,9 +65,9 @@ watch(
     <div class="dark">
       <template v-if="card?.session">
         <Terminal :key="card.session" ref="terminal" :core="core" :path="path" :session="card.session" :words="words" />
-        <Line :key="card.id" :label="ask ? words.session.answer : words.session.write" :disabled="sent || busy" @say="say" />
+        <Line :key="card.id" :label="ask ? words.session.answer : words.session.write" :disabled="sent || busy || !!card.pending" @say="say" />
       </template>
-      <p v-else-if="card" class="none">{{ words.session.none }}</p>
+      <p v-else-if="card && !card.pending" class="none">{{ words.session.none }}</p>
     </div>
     <p v-if="card?.session" class="foot">
       <Icon name="model" />

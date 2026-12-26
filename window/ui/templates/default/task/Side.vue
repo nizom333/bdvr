@@ -33,7 +33,7 @@ const resume = computed(() => (props.card.step !== null || props.card.ask ? prop
     <Session :issue="card.id" :session="card.session" :resume="resume" :words="words" :copy="copy" />
     <Mode v-if="card.mark !== 'done'" :stop="card.stop" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
     <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="false" @toggle="mode(!card.stop)" />
-    <Facts :card="card" :words="words" :tell="tell" />
+    <Facts v-if="!card.pending" :card="card" :words="words" :tell="tell" />
     <Files v-if="card.changes?.files.length" :changes="card.changes" :words="words" :open="files" @toggle="files = !files" />
     <Feed v-if="card.events.length" :events="card.events" :words="words" />
   </aside>

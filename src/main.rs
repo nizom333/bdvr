@@ -164,6 +164,9 @@ enum TaskOp {
         /// Что должно быть сделано раньше
         #[arg(long, value_name = "ID")]
         blocked_by: Vec<String>,
+        /// Завести, даже если такая задача уже есть или сделана
+        #[arg(long)]
+        new: bool,
         #[command(flatten)]
         texts: Texts,
     },

@@ -200,6 +200,16 @@ fn a_similar_open_bug_is_named_instead_of_a_second_one() {
 }
 
 #[test]
+fn a_fixed_bug_that_came_back_names_the_old_one() {
+    let s = Stand::new("bug_fixed");
+    s.file("tasks.json", r#"[{"id":"shop-4","status":"closed","issue_type":"bug","title":"Оплата картой падает"}]"#);
+    let out = s.run(&["bug", "Падает оплата картой"]);
+    assert!(out.status.success() && text(&out).contains("заведён"), "{}", text(&out));
+    let written = fs::read_to_string(s.root.join("written")).unwrap();
+    assert!(written.contains("--description=Похожий баг уже исправляли: shop-4\n"), "{written}");
+}
+
+#[test]
 fn spec_gets_a_readable_id_without_overwriting_a_task() {
     let s = Stand::new("spec");
     let out = s.run(&["spec", "Оплата", "--name", "pay", "--body-file", "-"]);
@@ -2140,6 +2150,58 @@ fn own_tasks_are_written_by_commands() {
 }
 
 #[test]
+fn a_task_that_is_done_or_filed_is_not_filed_twice() {
+    let s = Stand::new("task_twice");
+    let store = own_tasks(&s);
+    let count = || store.list().unwrap().len();
+    let new = ["new", "Оплата картой падает", "--description", "зачем"];
+    let old = done(&s, &new, "");
+    assert_eq!(done(&s, &new, ""), old, "повтор той же команды");
+    for (args, id) in [(["new", "  оплата  КАРТОЙ падает "], &old), (["new", "Падает оплата картой"], &old)]
+    {
+        let (code, said) = writes(&s, &args, "");
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains(id.as_str()) && said.contains(&format!("bdvr task edit {id} --append-notes")), "{said}");
+    }
+    done(&s, &["defer", &old], "");
+    let (code, said) = writes(&s, &["new", "Оплата картой падает"], "");
+    assert!(code == Some(1) && said.contains(&format!("bdvr task edit {old}")), "{said}");
+    done(&s, &["close", &old], "");
+    let (code, said) = writes(&s, &new, "");
+    let day = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%d.%m.%Y").to_string();
+    assert_eq!(code, Some(1), "{said}");
+    for part in [
+        format!("{old}: Оплата картой падает (сделана {day})"),
+        "bdvr task new 'Оплата картой падает' --description 'зачем' --new".to_owned(),
+    ] {
+        assert!(said.contains(&part), "{part}: {said}");
+    }
+    assert_eq!(count(), 1);
+    let anyway = done(&s, &["new", "Оплата картой падает", "--description", "зачем", "--new"], "");
+    assert!(anyway != old && count() == 2, "{anyway}");
+    // Из одного слова — только то же название.
+    done(&s, &["new", "Отчёт"], "");
+    let (code, said) = writes(&s, &["new", "ОТЧЁТ", "--priority", "1"], "");
+    assert_eq!(code, Some(1), "{said}");
+}
+
+#[test]
+fn a_somewhat_similar_task_is_filed_and_named_on_stderr() {
+    let s = Stand::new("task_near");
+    own_tasks(&s);
+    let done_one = done(&s, &["new", "Оплата картой падает"], "");
+    done(&s, &["close", &done_one], "");
+    // Подсказка об уже сделанной идёт в stderr следом за ID.
+    let open = done(&s, &["new", "Оплата картой зависает"], "").lines().next().unwrap().to_owned();
+    let out = s.run(&["task", "new", "Оплата картой двоится"]);
+    let (id, said) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{said}");
+    assert!(id.lines().count() == 1 && id.starts_with("shop-"), "{id}");
+    assert!(said.contains(&format!("{done_one}: Оплата картой падает (сделана)")), "{said}");
+    assert!(said.contains(&format!("{open}: Оплата картой зависает\n")), "{said}");
+}
+
+#[test]
 fn a_refused_write_of_own_tasks_changes_nothing() {
     let s = Stand::new("task_refuse");
     let store = own_tasks(&s);
@@ -2600,7 +2662,7 @@ fn a_finding_is_never_appended_to_a_record_the_queue_does_not_take() {
         out.split_whitespace().find(|w| w.contains('-')).unwrap().trim_end_matches(':').to_owned()
     };
     let epic = new(&["Находки проверки", "--type", "epic"]);
-    let parent = new(&["Оплата"]);
+    let parent = new(&["Касса"]);
     new(&["Кнопка оплаты", "--parent", &parent]);
     let later = new(&["Отчёт"]);
     said(&["found", "кнопка молчит"]);

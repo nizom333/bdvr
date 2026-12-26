@@ -26,6 +26,8 @@ Two labels:
 - `complexity:simple`: you can name the files and the change now, and there is an example to follow. `complexity:hard`: the approach has to be found. Everything else is `complexity:medium`. A failed task moves to a stronger model only once: when unsure, rate higher.
 - `risk:high`: a mistake could let someone see or do what they must not, lose data, or charge the wrong money. Judge by what the task changes, not by its topic. The queue shows this code to the user before the spec is merged.
 
+Before the table, look up every task with `bdvr task find <words>` and in the code. Work already done or filed stays out of the table: name it on its own line with its ID or file.
+
 Show a table: number, task, what can be shown when it is done, what it waits for, complexity, risk. Create them (`bdvr task new`) once the user agrees.
 
 ## 2. Create

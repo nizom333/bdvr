@@ -348,6 +348,7 @@
   Проверено `tests/driver.rs` и `tests/cli.rs`, `an_unanswered_usage_neither_holds_the_queue_nor_outlives_it`.
 - [x] Замечания ревью (bdvr-4kp.6): `clean` не трогает доску исчезнувшего проекта с перепиской в `journals/`, идущая очередь берёт новый `queue.call_command` после `resume`, `--since` у `spend` и `digest` принимает только ГГГГ-ММ-ДД.
   Проверено `tests/clean.rs`, `tests/digest.rs`, `tests/cli_short.rs` и `tests/cli.rs`, `resume_gives_the_running_queue_the_new_call_command`.
+- [x] Сделанную или уже заведённую задачу `task new` второй раз не заводит, а `bug` называет в новом баге исправленный похожий (bdvr-again, `src/app/write.rs`, `src/merge.rs`, `src/app/commands.rs`, `skills/bdvr-tickets`). Проверено тестами `tests/cli_short.rs`.
 
 ## 4. Экран в терминале
 

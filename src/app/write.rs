@@ -1,6 +1,7 @@
 //! Запись задач: `bdvr task new`, `edit`, `note`, `link`, `close`, `reopen`, `defer`,
 //! `undefer`. Всё, что можно отклонить, отклоняется до первой записи, а повтор команды ничего не добавляет.
 
+use std::cmp::Reverse;
 use std::io::{self, IsTerminal as _};
 use std::path::PathBuf;
 
@@ -9,9 +10,14 @@ use bdvr::forest::Forest;
 use bdvr::model::{Issue, Status};
 use bdvr::store::{Edit, Id, New};
 use bdvr::tasks::Door;
-use bdvr::{bug, task, words};
+use bdvr::{bug, merge, task, words};
 
+use crate::app::{plain, quoted};
 use crate::{TaskOp, Texts};
+
+/// С такой доли общих слов это та же задача: среди 302 задач проекта таких пар названий не нашлось,
+/// а при 50% — три, и все разные (замер 25.12.2026).
+const SAME: usize = 70;
 
 /// Выполняет команду записи и возвращает строку ответа.
 pub(crate) fn write(door: &Door, who: &str, forest: &Forest, op: TaskOp) -> Result<String> {
@@ -19,7 +25,7 @@ pub(crate) fn write(door: &Door, who: &str, forest: &Forest, op: TaskOp) -> Resu
     let ids = |all: &[String]| all.iter().map(|x| id(x)).collect::<Result<Vec<_>>>();
     let get = |issue: &str| forest.get(issue).context("задача пропала");
     match op {
-        TaskOp::New { title, parent, name, issue_type, priority, labels, blocked_by, texts } => {
+        TaskOp::New { title, parent, name, issue_type, priority, labels, blocked_by, new: anyway, texts } => {
             let parent = parent.as_deref().map(id).transpose()?;
             let blocked_by = ids(&blocked_by)?;
             let [description, design, acceptance, notes] = read(texts, &mut false)?.map(Option::unwrap_or_default);
@@ -47,10 +53,26 @@ pub(crate) fn write(door: &Door, who: &str, forest: &Forest, op: TaskOp) -> Resu
                 links: &links,
                 ..New::default()
             };
-            match forest.issues().find(|x| repeats(x, &new)) {
-                Some(same) => Ok(same.id.clone()),
-                None => door.create(&new),
+            if let Some(same) = forest.issues().find(|x| repeats(x, &new)) {
+                return Ok(same.id.clone());
             }
+            let near = if anyway { Vec::new() } else { near(forest, &title) };
+            // Незакрытая важнее сделанной: дописать можно только в неё.
+            let twins = near.iter().filter(|(share, _)| *share >= SAME).map(|(_, x)| *x);
+            if let Some(twin) = twins.min_by_key(|x| (x.closed(), Reverse(x.closed_at), Reverse(x.created_at))) {
+                let title = plain(&twin.title);
+                if twin.closed() {
+                    bail!(words::task_done(&twin.id, &title, twin.closed_at, &anew()));
+                }
+                bail!(words::task_there(&twin.id, &title));
+            }
+            let id = door.create(&new)?;
+            if !near.is_empty() {
+                let near: Vec<(&str, String, bool)> =
+                    near.iter().take(3).map(|(_, x)| (x.id.as_str(), plain(&x.title), x.closed())).collect();
+                eprintln!("{}", words::task_alike(&near));
+            }
+            Ok(id)
         }
         TaskOp::Edit {
             issue,
@@ -199,6 +221,28 @@ fn gone(x: &Issue, on: &str) -> Option<String> {
         _ => None,
     };
     all.iter().find(|id| **id == on).or(only).map(|id| (*id).to_owned())
+}
+
+/// Задачи с похожим названием и доля общих слов, самые похожие первыми. То же название без учёта
+/// регистра и пробелов — все 100%, даже из одного слова.
+fn near<'a>(forest: &'a Forest, title: &str) -> Vec<(usize, &'a Issue)> {
+    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let ours = flat(title);
+    let share = |x: &Issue| if flat(&x.title) == ours { 100 } else { merge::likeness(title, &x.title).0 };
+    let tasks = forest.issues().filter(|x| x.issue_type != "event");
+    let mut near: Vec<(usize, &Issue)> = tasks.map(|x| (share(x), x)).filter(|(s, _)| *s >= merge::ALIKE).collect();
+    near.sort_by_key(|(share, x)| (Reverse(*share), x.closed(), Reverse(x.created_at)));
+    near
+}
+
+/// Эта же команда с `--new`: после `--` он стал бы названием.
+fn anew() -> String {
+    let mut args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    args.insert(end, "--new".to_owned());
+    let plain = |a: &str| !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=,:".contains(c));
+    let shown = args.iter().map(|a| if plain(a) { a.clone() } else { quoted(a) });
+    format!("bdvr {}", shown.collect::<Vec<_>>().join(" "))
 }
 
 /// Незакрытая задача, заведённая такой же командой: повторить команду можно без второй задачи.

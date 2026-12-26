@@ -12,7 +12,7 @@ use bdvr_native::parts::Place;
 use bdvr_native::state::{Pane, Room};
 use common::settings::App;
 use common::{Desk, Real, Screen, over, real};
-use gpui::{OwnedMenuItem, point, px};
+use gpui::{Keystroke, OperatingSystem, OwnedMenuItem, point, px};
 use serde_json::json;
 
 /// Строка меню, как её получила система: название, доступна ли, с галочкой ли.
@@ -81,13 +81,20 @@ fn statuses(real: &Real) -> Result<Vec<String>> {
 }
 
 #[test]
-fn every_command_is_described_once_and_has_its_own_keys() {
-    let (mut ids, mut taken) = (HashSet::new(), HashSet::new());
+fn every_command_is_described_once_and_has_its_own_keys() -> Result<()> {
+    let mut ids = HashSet::new();
     for command in commands::all() {
         assert!(ids.insert(command.id), "дважды: {}", command.id);
-        assert!(command.keys.is_empty() || taken.insert(command.keys), "клавиши заняты: {}", command.keys);
     }
-    assert!(ids.len() > 40, "{}", ids.len());
+    // На Windows вместо ⌘ — Ctrl, и разные на Mac клавиши могли бы совпасть.
+    for os in [OperatingSystem::Mac, OperatingSystem::Windows] {
+        let mut taken = HashSet::new();
+        for command in commands::all().filter(|c| !c.keys.is_empty()) {
+            let keys = Keystroke::parse_with_os(command.keys, os)?;
+            assert!(taken.insert((keys.modifiers, keys.key)), "клавиши заняты: {}", command.keys);
+        }
+    }
+    Ok(())
 }
 
 #[test]

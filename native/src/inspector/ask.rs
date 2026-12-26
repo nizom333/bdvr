@@ -2,7 +2,7 @@
 use bdvr::view::{Ask, AskKind, Card};
 use bdvr_desk::act::Act;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, HighlightStyle, InteractiveText, StyledText, UnderlineStyle, Window, div, px};
+use gpui::{Context, Div, FontWeight, HighlightStyle, InteractiveText, StyledText, UnderlineStyle, div, px};
 use jiff::Timestamp;
 
 use super::{Inspector, Seen, white, words};

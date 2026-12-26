@@ -23,7 +23,7 @@ impl Inspector {
     /// Что прочитать самому и «Влить».
     pub(super) fn held(&mut self, seen: &Seen, card: &Card, ask: &Ask, cx: &mut Context<Self>) -> Div {
         let (since, busy) = (ask.since, seen.busy.as_deref());
-        let (block, tip) = self.to_read(seen.c, busy, &card.id, since, cx);
+        let (block, tip) = self.unread_places(seen.c, busy, &card.id, since, cx);
         let ready = tip.filter(|_| ask.retry);
         block.child(self.land_button(words::LAND.into(), ready, busy, since, cx))
     }
@@ -49,7 +49,7 @@ impl Inspector {
     }
 
     /// Места, что читать самому, у остановки `since`; коммит — когда всё прочитано.
-    pub(super) fn to_read(
+    pub(super) fn unread_places(
         &mut self,
         c: Theme,
         busy: Option<&str>,

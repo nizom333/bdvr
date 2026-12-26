@@ -45,7 +45,7 @@ impl Inspector {
                     .child(land.title.clone()),
             );
         let card = (!sent).then(|| {
-            let (read, tip) = self.to_read(c, busy.as_deref(), &land.id, land.since, cx);
+            let (read, tip) = self.unread_places(c, busy.as_deref(), &land.id, land.since, cx);
             let name = words::land_into(&land.base).into();
             div()
                 .flex()

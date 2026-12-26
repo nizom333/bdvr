@@ -7,10 +7,11 @@ use bdvr_desk::settings::{Check, Facts, Files, List};
 use gpui::prelude::*;
 use gpui::{Bounds, Context, Div, Entity, FocusHandle, FontWeight, Pixels, Subscription, Task, Window, div, px};
 
-use super::edit::{Field, Hope, Said};
+use super::edit::{Hope, Said};
 use super::lists::Adding;
 use super::rows::Drawn;
 use super::turn::Turn;
+use super::typing::Field;
 use super::{Row, Section, words};
 use crate::parts::{Input, Scroll, Segmented, Shared, Typed};
 use crate::state::{Place, State};
@@ -264,6 +265,7 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refill(window, cx);
+        crate::commands::watch(window, cx);
         let c = self.shared.theme(window);
         let title = match self.asked(cx) {
             "" => self.sections[self.at].name.to_owned(),

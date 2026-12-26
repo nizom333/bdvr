@@ -194,6 +194,8 @@ impl Render for TaskView {
                 .child(icon(Icon::Ask, 14., c.youtx))
                 .child(div().flex_1().min_w_0().child(ask.title.clone()))
         });
+        // Отказ на команду меню пришёл состоянию окна.
+        let refused = self.refused.clone().or_else(|| state.refused().map(str::to_owned));
         let note = |said: String| div().flex_none().text_color(c.dim).child(said);
         let sent = card.as_ref().is_some_and(|k| k.sent || self.told.contains(&asked(k)));
         // Влитой задаче писать некому, а на вопрос отвечают и без живой сессии.
@@ -223,7 +225,7 @@ impl Render for TaskView {
             .child(div().flex_1().min_h_0().child(area))
             .children(ask)
             .children(sent.then(|| note(crate::inspector::SENT.to_owned())))
-            .children(self.refused.clone().map(note))
+            .children(refused.map(note))
             .children(line);
         div()
             .size_full()

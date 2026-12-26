@@ -565,6 +565,15 @@ impl Desk {
         Ok(())
     }
 
+    /// Клавиша в другом окне программы.
+    pub fn key_in(&mut self, window: gpui::AnyWindowHandle, name: &str) -> Result<()> {
+        let keystroke = Keystroke::parse(name.to_owned().leak())?;
+        let down = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+        self.cx.update_window(window, |_, window, cx| window.dispatch_event(PlatformInput::KeyDown(down), cx))?;
+        self.cx.run_until_parked();
+        Ok(())
+    }
+
     /// `name` — как в настройках клавиш: `cmd-n`, `escape`.
     pub fn key(&mut self, name: &str) -> Result<()> {
         let keystroke = Keystroke::parse(name.to_owned().leak())?;

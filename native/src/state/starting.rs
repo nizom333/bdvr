@@ -171,7 +171,7 @@ impl State {
     }
 
     /// Ближайшее из «Дальше»: эпик, а нет его — группа.
-    pub(super) fn nearest(&self) -> Option<Target> {
+    pub(crate) fn nearest(&self) -> Option<Target> {
         let next = &self.view.as_ref()?.next;
         let next = next.iter().find(|n| n.epic).or(next.first())?;
         Some(if next.epic { Target::Epic(next.id.clone()) } else { Target::Group(next.id.clone()) })

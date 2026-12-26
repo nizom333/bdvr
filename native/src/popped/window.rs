@@ -6,6 +6,7 @@ use gpui::{Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Subscription,
 
 use super::{Kind, Seed, TaskView, Windows, listen, session, words};
 use crate::app::{follow, pump};
+use crate::commands::{self, Now};
 use crate::parts::{Part, Shared};
 use crate::session::Session;
 use crate::state::State;
@@ -109,9 +110,8 @@ impl Popped {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
-        if crate::settings::asked(&event.keystroke, cx) {
-            crate::settings::open(&self.shared.state, self.shared.dark, cx);
-            return cx.stop_propagation();
+        if let Some(command) = commands::pressed(&event.keystroke, &Now::popped(self, window, cx)) {
+            return commands::start(command, window, cx);
         }
         // Клавиши поля ввода и терминала — не клавиши окна.
         if let Body::Session(session) = &self.body
@@ -130,6 +130,7 @@ impl Render for Popped {
                 .detach();
             self.watch = Some(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
         }
+        commands::watch(window, cx);
         let c = self.shared.theme(window);
         let state = self.shared.state.read(cx);
         let row = state.row();

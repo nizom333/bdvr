@@ -244,16 +244,7 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
     });
     desk.settle()?;
     let window = desk.update(settings::window).context("окно настроек не открылось")?;
-    desk.cx
-        .update_window(window.into(), |_, window, _| window.resize(size(px(extent.0 as f32), px(extent.1 as f32))))?;
-    for _ in 0..3 {
-        desk.cx.simulate_window_scale_factor_change(window.into(), 1.);
-        desk.cx.run_until_parked();
-        desk.cx.update_window(window.into(), |_, window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        })?;
-    }
+    fit(&mut desk, window.into(), extent)?;
     let shown = match sample {
         "SetSession" => Some(("Сессия", "session.mcp")),
         "SetCode" => Some(("Код", "models.medium")),
@@ -277,7 +268,35 @@ pub fn picture(sample: &str, dark: bool, extent: (u32, u32)) -> Result<image::Rg
             window.draw(cx).clear(cx);
         })?;
     }
-    let picture = desk.cx.capture_screenshot(window.into())?;
+    capture(&mut desk, window.into(), extent)
+}
+
+/// Снимок окна «Сочетания клавиш».
+pub fn keys(dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
+    let mut desk = Desk::open(Screen::read("Main")?, dark, (1440, 900))?;
+    desk.update(|cx| bdvr_native::keys::open(Some(dark), cx));
+    desk.settle()?;
+    let window = desk.update(bdvr_native::keys::window).context("окно сочетаний не открылось")?;
+    fit(&mut desk, window.into(), extent)?;
+    capture(&mut desk, window.into(), extent)
+}
+
+/// Окно нужного размера, нарисованное точка в точку.
+fn fit(desk: &mut Desk, window: gpui::AnyWindowHandle, extent: (u32, u32)) -> Result<()> {
+    desk.cx.update_window(window, |_, window, _| window.resize(size(px(extent.0 as f32), px(extent.1 as f32))))?;
+    for _ in 0..3 {
+        desk.cx.simulate_window_scale_factor_change(window, 1.);
+        desk.cx.run_until_parked();
+        desk.cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+    }
+    Ok(())
+}
+
+fn capture(desk: &mut Desk, window: gpui::AnyWindowHandle, extent: (u32, u32)) -> Result<image::RgbaImage> {
+    let picture = desk.cx.capture_screenshot(window)?;
     ensure!(picture.dimensions() == extent, "снимок {:?}, а не {extent:?}", picture.dimensions());
     Ok(picture)
 }

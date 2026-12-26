@@ -30,7 +30,7 @@ pub use menu::{Choice, Item, Menu, menu};
 pub use motion::Motion;
 pub use popup::{Place, Popups};
 pub use progress::{progress, segments, shares};
-pub use reach::{PRESSABLE, named, reach};
+pub use reach::{FIELD, PRESSABLE, named, reach};
 pub use scroll::Scroll;
 pub use step::{StepTile, step_icon};
 pub use switch::{Segmented, Switch};

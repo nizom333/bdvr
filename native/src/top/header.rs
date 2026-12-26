@@ -111,9 +111,8 @@ fn name_box(c: Theme, title: String, said: impl IntoElement) -> Div {
         )
 }
 
-/// Паузу ставят только идущей очереди, а ждущую «Влить» продолжает только согласие влить: как в старом окне.
 fn pause(shared: &Shared, state: &State) -> Option<Button> {
-    state.view().filter(|v| v.running && v.land.is_none()).map(|_| {
+    state.pausable().then(|| {
         let paused = state.paused();
         let (glyph, name) = if paused { (Icon::Play, words::RESUME) } else { (Icon::Pause, words::PAUSE) };
         tool("pause", shared, glyph, name, move |s, cx| s.pause(!paused, cx))

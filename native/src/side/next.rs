@@ -49,7 +49,7 @@ impl Side {
         let c = self.shared.theme(window);
         let state = self.shared.state.read(cx);
         let view = state.view().filter(|v| !v.next.is_empty())?;
-        let (chain, now) = (self.asked_chain.unwrap_or(view.chain), state.now());
+        let (chain, now) = (self.chained(view), state.now());
         let opened = state.starting().target().filter(|_| state.room() == Room::Start);
         let rows: Vec<_> = view
             .next

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{diff, fixes};
 
 /// Что странице позволено просить: остального очередь от окна не услышит.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Act {
     Pause,
@@ -128,6 +128,10 @@ pub enum Act {
     },
     /// Убрать из готовых: очередь отложенную не берёт.
     Defer {
+        issues: Vec<String>,
+    },
+    /// Отмена «Отложить»: задача снова среди готовых.
+    Undefer {
         issues: Vec<String>,
     },
     /// «Записать»: предложенные критерии, что человек уже видел.
@@ -346,6 +350,10 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Auto { on } => return auto(home, project, &board, *on),
         Act::New { title } => return add(home, project, title),
         Act::Defer { issues } => return defer(home, project, &board, issues),
+        Act::Undefer { issues } => {
+            let tasks = tasks(home, project, &board)?;
+            return issues.iter().try_for_each(|issue| Ok(tasks.undefer(issue)?));
+        }
         Act::Group { issues, name } => return group(home, project, &board, name.trim(), issues),
         Act::Merge { issues } => return merge(home, project, &board, issues),
         Act::Criteria { issue, criteria } => return fixes::write(home, project, &board, issue, criteria),
@@ -461,7 +469,9 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             exits::drop_criterion(&root, project, &board, &tasks, &issue, None)?;
             Demand::Retry { issue }
         }
-        Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } | Act::Folder { .. } => return Ok(()),
+        Act::Defer { .. } | Act::Undefer { .. } | Act::Mode { .. } | Act::Model { .. } | Act::Folder { .. } => {
+            return Ok(());
+        }
         Act::Group { .. } | Act::Merge { .. } => return Ok(()),
         Act::Criteria { .. } | Act::Path { .. } => return Ok(()),
         Act::Read { .. } | Act::Land { .. } | Act::Return { .. } => unreachable!(),

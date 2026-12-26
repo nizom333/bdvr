@@ -13,7 +13,8 @@ use crate::finish::Flaw;
 use crate::flaky;
 use crate::machine::Strain;
 use crate::places;
-use crate::rate::Plan;
+use crate::plan;
+use crate::rate::{self, Plan};
 use crate::rules;
 use crate::sessions::{Doing, Overview};
 use crate::summary::Reason;
@@ -412,6 +413,32 @@ pub fn by_hand(id: &str) -> String {
     format!("bd label add {id} ready-for-human, затем bd reopen {id}")
 }
 
+/// Состояния задачи «По шагам» до кода.
+pub const PLANNING: &str = "составляет план";
+pub const SHOWS_PLAN: &str = "показывает план";
+
+/// Что скажет очередь, получив замечание к плану.
+pub const REPLAN: &str = "замечание принято: составлю план заново";
+
+/// Режим задачи по его метке; `None` — без остановок.
+pub fn mode(label: Option<&str>) -> &'static str {
+    match label {
+        Some(rate::STEPS) => "по шагам: сначала план, код — после вашего согласия, потом остановка перед слиянием",
+        Some(_) => "с остановкой перед слиянием",
+        None => "без остановок",
+    }
+}
+
+pub const PLAN_LIMIT: &str = "план меняли уже три раза: согласитесь с ним или поправьте саму задачу";
+
+/// Почему замечание к плану не передать.
+pub fn no_more_plans(id: &str) -> String {
+    format!(
+        "{id}: план меняли уже {} раза, это предел. Согласиться с ним: bdvr retry {id}, изменить саму задачу: bdvr task edit {id}, убрать её из очереди: bdvr drop {id}",
+        plan::REMARKS
+    )
+}
+
 /// Почему задача отложена.
 pub fn trouble(why: &Why) -> String {
     match why {
@@ -437,6 +464,9 @@ pub fn trouble(why: &Why) -> String {
             format!("{NOT_MERGED}{again}{}", self::flaw(flaw))
         }
         Why::Recheck => "проверю её работу ещё раз".into(),
+        Why::Planning => PLANNING.into(),
+        Why::Plan { steps, .. } => format!("{SHOWS_PLAN}\n{}", plan::numbered(steps)),
+        Why::NoPlan { error } => format!("план не составлен: {error}"),
     }
 }
 
@@ -474,6 +504,8 @@ pub fn retried(why: &Why) -> &'static str {
             ..
         } => "согласие принято: проверю остальное и волью",
         Why::Check { .. } => "проверю работу ещё раз",
+        Why::Plan { .. } => "согласие с планом принято: код начнут, как будет место",
+        Why::NoPlan { .. } => "составлю план ещё раз",
         _ => "вернётся, как будет место",
     }
 }
@@ -712,8 +744,9 @@ pub fn digest(d: &Digest) -> String {
         }
     }
     let s = &d.spent;
+    let plans = if s.plans > 0 { format!(", планы {}", tokens(s.plans)) } else { String::new() };
     out.push(format!(
-        "\nПотрачено {} токенов, из них ревью {}, оценка задач {}; по прайсу API {}",
+        "\nПотрачено {} токенов, из них ревью {}, оценка задач {}{plans}; по прайсу API {}",
         tokens(s.tokens),
         tokens(s.review),
         tokens(s.rating),
@@ -729,7 +762,14 @@ pub fn parked(p: &Parked) -> String {
     let session = p.session.as_deref().unwrap_or("—");
     let what = trouble(&p.why);
     match &p.why {
-        Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck => what,
+        Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck | Why::Planning => what,
+        Why::Plan { left, .. } => {
+            let change = match left {
+                0 => "менять план больше нельзя".to_owned(),
+                n => format!("поменять план (осталось раз: {n}): bdvr answer {id} \"…\""),
+            };
+            format!("{what}\n  кода ещё нет. Писать код: bdvr retry {id}, {change}")
+        }
         Why::Question { .. } => format!(
             "{what}\n  ответить: bdvr answer {id} \"…\", принять работу как есть, не будя сессию: bdvr retry {id} --checks"
         ),
@@ -752,7 +792,7 @@ pub fn parked(p: &Parked) -> String {
         }
         Why::NoCriteria => format!("{what}: допишите их или верните как есть — bdvr retry {id}"),
         Why::HasSession => format!("{what}. Начать новую: bdvr retry {id}"),
-        Why::Launches | Why::NotLaunched { .. } | Why::Broken | Why::NoAccess => {
+        Why::Launches | Why::NotLaunched { .. } | Why::NoPlan { .. } | Why::Broken | Why::NoAccess => {
             format!("{what}. Вернуть: bdvr retry {id}")
         }
     }

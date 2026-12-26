@@ -233,6 +233,9 @@ pub struct Spent {
     pub tokens: u64,
     pub review: u64,
     pub rating: u64,
+    /// Составление планов задач «По шагам».
+    #[serde(default)]
+    pub plans: u64,
     pub micros: u64,
     /// Дорогие первыми, вместе с их ревью.
     pub tasks: Vec<Cost>,
@@ -510,6 +513,8 @@ fn spent(board: &Board, queue: Option<&Queue>, runs: &[Run], since: Timestamp, u
             spent.review += tokens;
         } else if r.rating() {
             spent.rating += tokens;
+        } else if r.planning() {
+            spent.plans += tokens;
         }
         if r.issue.is_empty() {
             continue;

@@ -301,6 +301,7 @@ pub fn deferred(id: &str, back: bool) -> String {
 /// Подписи действий в карточке задачи.
 pub const DEED_ANSWER: &str = "Ответить";
 pub const DEED_OWN_WORDS: &str = "Ответить своими словами";
+pub const DEED_CODE: &str = "Писать код по этому плану";
 pub const DEED_OPEN: &str = "Открыть сессию агента";
 pub const DEED_CLOSE: &str = "Сделано, закрыть задачу";
 pub const DEED_START: &str = "Начать очередь";
@@ -349,6 +350,10 @@ pub fn answer_ask(id: &str, text: &str) -> String {
 
 pub fn start_ask(id: &str) -> String {
     format!("начать очередь на {id} с вопросом перед каждой задачей")
+}
+
+pub fn code_ask(id: &str) -> String {
+    format!("писать код {id} по этому плану")
 }
 
 pub fn close_ask(id: &str, title: &str) -> String {

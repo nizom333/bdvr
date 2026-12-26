@@ -4174,3 +4174,19 @@ fn a_task_dropped_from_an_ended_queue_can_be_returned() {
     let seen = card(&other, "c");
     assert!(seen.contains("Убрана из очереди"), "{seen}");
 }
+
+#[test]
+fn a_shown_plan_is_read_whole_and_the_code_starts_by_the_second_enter() {
+    let mut shot = shot();
+    let steps = vec!["Таблица заказов".to_owned(), "Тест на пустой заказ".to_owned()];
+    shot.queue.as_mut().unwrap().parked[0].why = Why::Plan { steps, left: 3 };
+    let screen = card(&shot, "b");
+    for part in ["Показывает план", "1. Таблица заказов", "2. Тест на пустой заказ"]
+    {
+        assert!(screen.contains(part), "{part}: {screen}");
+    }
+    let mut ui = on("b");
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), None);
+    assert!(ui.flash.as_deref().is_some_and(|f| f.contains("писать код b")), "{:?}", ui.flash);
+    assert_eq!(key(&mut ui, &shot, KeyCode::Enter), Some(Action::Retry { issue: "b".into() }));
+}

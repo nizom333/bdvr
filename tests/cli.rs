@@ -4174,3 +4174,42 @@ fn the_person_gives_a_failing_task_to_a_stronger_model_or_drops_the_criterion_by
     let tasks = fs::read_to_string(s.root.join("tasks.json")).unwrap();
     assert!(tasks.contains("closed"), "{dropped}{done}{tasks}");
 }
+
+#[test]
+fn a_task_by_steps_shows_its_plan_and_the_code_starts_only_after_the_yes() {
+    let s = Stand::new("by_steps");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"API","labels":["group:rel"]}]"#,
+    );
+    let set = s.run(&["mode", "steps", "shop-1"]);
+    assert!(set.status.success() && text(&set).contains("сначала план"), "{}", text(&set));
+    let run = s.command(&["run", "--group", "rel"]).stdout(Stdio::piped()).spawn().unwrap();
+    s.until(&["log"], "shop-2: влита");
+    let status = text(&s.run(&["status"]));
+    assert!(status.contains("показывает план") && status.contains("1. Таблица заказов"), "{status}");
+    assert!(status.contains("bdvr retry shop-1"), "{status}");
+    let code = || s.calls().iter().any(|c| c.iter().any(|a| a.contains("shop-1")));
+    assert!(!code() && !s.root.join("project/.claude/worktrees/shop-1").exists(), "{:?}", s.calls());
+
+    let answer = s.run(&["answer", "shop-1", "без новой таблицы"]);
+    assert!(answer.status.success(), "{}", text(&answer));
+    s.until(&["status"], "осталось раз: 2");
+    let asked = fs::read_to_string(s.root.join("plan-prompts")).unwrap();
+    assert!(asked.contains("без новой таблицы") && !code(), "{asked}");
+
+    let yes = s.run(&["retry", "shop-1"]);
+    assert!(yes.status.success(), "{}", text(&yes));
+    // Готовую к слиянию работу очередь не ждёт и выходит сама.
+    let out = text(&run.wait_with_output().unwrap());
+    assert!(out.contains("влить разрешаете вы") && !out.contains("shop-1: влита"), "{out}");
+    let brief = fs::read_to_string(s.root.join("handed-briefs-sshop-1")).unwrap();
+    assert!(brief.contains("# Agreed plan") && brief.contains("2. Запись заказа"), "{brief}");
+
+    s.run(&["retry", "shop-1"]);
+    let out = text(&s.run(&["resume"]));
+    assert!(out.contains("shop-1: влита"), "{out}");
+    let spend = text(&s.run(&["spend", "shop-1"]));
+    assert!(spend.contains("планы: 2, "), "{spend}");
+}

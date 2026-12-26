@@ -276,8 +276,8 @@ export interface Changes {
 }
 
 export interface Ask {
-  /** `held` — всё прошло, ждёт разрешения влить; `check` — не прошла проверку. */
-  kind: 'question' | 'dialog' | 'held' | 'check' | 'consent' | 'other'
+  /** `held` — всё прошло, ждёт разрешения влить; `check` — не прошла проверку; `plan` — показывает план, кода нет. */
+  kind: 'question' | 'dialog' | 'held' | 'check' | 'consent' | 'plan' | 'other'
   /** Задачу можно вернуть без ответа словами. */
   retry: boolean
   /** Когда задан вопрос: тот же заголовок в другое время — новый вопрос. */

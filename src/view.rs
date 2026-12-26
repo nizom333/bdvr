@@ -292,6 +292,8 @@ pub enum AskKind {
     Check,
     /// Вернуть задачу — значит согласиться с тем, что сделала сессия.
     Consent,
+    /// Показывает план: кода ещё нет, его начнут после согласия.
+    Plan,
     Other,
 }
 
@@ -379,6 +381,7 @@ fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
         Some(Why::Check { flaw: Flaw::Held { .. }, .. }) => AskKind::Held,
         Some(why @ Why::Check { .. }) if why.consent() => AskKind::Consent,
         Some(Why::Check { .. }) => AskKind::Check,
+        Some(Why::Plan { .. }) => AskKind::Plan,
         Some(Why::Dialog) | None => AskKind::Dialog,
         Some(_) => AskKind::Other,
     };

@@ -541,7 +541,7 @@ fn failed(why: &Why) -> bool {
 
 /// Задача вернётся сама: от человека ничего не нужно.
 fn returns(why: &Why) -> bool {
-    matches!(why, Why::Limit { .. } | Why::Server { .. } | Why::Ready | Why::Recheck)
+    why.returns()
 }
 
 /// `Ui::selected`, когда выбрана вся очередь: строка с её названием над списком.
@@ -1248,6 +1248,8 @@ fn pause(shot: &Shot) -> Asked {
 fn ask(shot: &Shot, id: &str) -> Result<(), &'static str> {
     match shot.parked(id).map(|p| &p.why) {
         Some(Why::Question { .. } | Why::Check { .. }) => Ok(()),
+        Some(Why::Plan { left, .. }) if *left > 0 => Ok(()),
+        Some(Why::Plan { .. }) => Err(words::PLAN_LIMIT),
         _ => Err("эта задача ни о чём не спрашивает"),
     }
 }
@@ -1772,6 +1774,10 @@ fn main_deed(shot: &Shot, id: &str) -> Result<Main, Cow<'static, str>> {
         let act = Action::Answer { issue: issue(), text: first.clone() };
         let deed = Deed::Twice(act, words::answer_ask(id, first));
         return Ok(Main { deed, said: words::advised(first), short: "ответить" });
+    }
+    if matches!(shot.parked(id).map(|p| &p.why), Some(Why::Plan { .. })) {
+        let deed = Deed::Twice(Action::Retry { issue: issue() }, words::code_ask(id));
+        return Ok(Main { deed, said: words::DEED_CODE.into(), short: "писать код" });
     }
     match shot.group(id) {
         Group::Waits | Group::Works => {

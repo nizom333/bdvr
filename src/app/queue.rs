@@ -46,6 +46,7 @@ use bdvr::machine::Strain;
 use bdvr::model::{HUMAN_LABEL, Issue, Status};
 use bdvr::pace::Limits;
 use bdvr::places;
+use bdvr::plan::{self, Plan};
 use bdvr::proc;
 use bdvr::rate::{self, Level, Picks, Rated};
 use bdvr::remote;
@@ -225,6 +226,8 @@ pub(crate) fn pass(board: &Board, demand: &Demand) -> Result<()> {
     let engine = Engine::new(board.queue()?.context("очереди нет")?);
     match demand {
         Demand::Answer { issue, .. } => {
+            let last = matches!(engine.queue().parked(issue).map(|p| &p.why), Some(Why::Plan { left: 0, .. }));
+            ensure!(!last, "{}", words::no_more_plans(issue));
             ensure!(engine.takes_answer(issue), "{issue} ни о чём не спрашивает: ответ не передан")
         }
         Demand::Retry { issue } => {
@@ -617,6 +620,12 @@ pub(crate) enum News {
     Reviewed {
         name: String,
         spend: Spend,
+    },
+    /// План задачи составлен или не вышел.
+    Planned {
+        issue: String,
+        spend: Spend,
+        result: Result<Vec<String>, String>,
     },
     Done {
         issue: String,
@@ -1043,6 +1052,8 @@ pub(crate) struct Real {
     pub(crate) told_person: Option<String>,
     /// Из-за чего ещё не позвали человека.
     calls: Vec<String>,
+    /// Составленные планы, которые очередь ещё не взяла.
+    planned: Vec<(String, Result<Vec<String>, String>)>,
     /// Папка приёмочных проверок.
     pub(crate) accept: PathBuf,
     /// Чьи проверки сейчас идут.
@@ -1128,6 +1139,7 @@ impl Real {
             told_git: None,
             told_person: None,
             calls: Vec::new(),
+            planned: Vec::new(),
             accept: accept::root(home),
             checking: HashSet::new(),
             gates: HashMap::new(),
@@ -1339,6 +1351,9 @@ impl Real {
                 Ok(News::Stage { name, at, stage }) => self.stage(&name, at, stage),
                 Ok(News::Reviewed { name, spend }) => {
                     let _ = self.board.reviewed(&name, spend, Timestamp::now());
+                }
+                Ok(News::Planned { issue, spend, .. }) => {
+                    let _ = self.board.planned(&issue, spend, Timestamp::now());
                 }
                 Err(_) => break,
             }
@@ -1814,7 +1829,8 @@ impl Real {
             [Some(prompt), known, files, bug, tests].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
         };
         if !own {
-            return Opening { prompt: said(None, None), ..Opening::default() };
+            // Справки у чужой команды нет, а без плана согласие человека ничего бы не значило.
+            return Opening { prompt: said(self.agreed_plan(&is.id), None), ..Opening::default() };
         }
         // В копии задачи — код её ветки; до запуска копии ещё нет.
         let copy = self.work.as_ref().map(|w| w.dir(&is.id)).filter(|dir| dir.exists());
@@ -1834,6 +1850,11 @@ impl Real {
         ["briefs", "excerpts"].map(|dir| self.board.dir().join(dir).join(&name))
     }
 
+    fn agreed_plan(&self, issue: &str) -> Option<String> {
+        let queue = self.board.queue().ok().flatten()?;
+        queue.plans.get(issue)?.agreed_steps().map(brief::agreed)
+    }
+
     /// Что о задаче уже известно. Сама задача — тоже из `forest`: очередь, запуская её вслед за
     /// предыдущей, держит прочитанное до записки «Done in …».
     fn brief(&self, issue: &str, forest: &Forest) -> Result<String> {
@@ -1842,6 +1863,9 @@ impl Real {
         let copy = self.work.as_ref().filter(|w| w.dir(&is.id).exists());
         let left = copy.map(|w| w.left(&is.id)).transpose()?;
         let mut text = brief::text(forest, is, &comments, left.as_ref());
+        if let Some(plan) = self.agreed_plan(issue) {
+            text = text + "\n" + &plan + "\n";
+        }
         // Как и файлы в сообщении: из копии задачи, а до запуска копии ещё нет.
         let dir = copy.map(|w| w.dir(&is.id));
         if let Some(past) = places::past(dir.as_deref().unwrap_or(&self.claude.project), forest, is) {
@@ -2283,6 +2307,12 @@ impl World for Real {
                         self.say(None, &format!("{e:#}"));
                     }
                 }
+                News::Planned { issue, spend, result } => {
+                    if let Err(e) = self.board.planned(&issue, spend, Timestamp::now()) {
+                        self.say(Some(&issue), &format!("цена плана не записана: {e:#}"));
+                    }
+                    self.planned.push((issue, result));
+                }
                 News::Whole(result) => {
                     // Прогон отвечает о вершине на свой конец, а она та же, что сейчас.
                     let tip = self.work.as_ref().and_then(|w| w.tip().ok());
@@ -2296,6 +2326,26 @@ impl World for Real {
             }
         }
         done
+    }
+
+    fn plan(&mut self, is: &Issue, before: &Plan) {
+        let (claude, stop, news) = (self.claude.clone(), self.usage.stop.clone(), self.news.0.clone());
+        let (issue, prompt) = (is.id.clone(), plan::prompt(is, before));
+        self.usage.others.retain(|t| !t.is_finished());
+        self.usage.others.push(thread::spawn(move || {
+            let question =
+                Question { prompt, schema: plan::SCHEMA, model: plan::MODEL, effort: plan::EFFORT, stranger: None };
+            let (spend, answer) = match claude.ask_unless(&question, &stop) {
+                Ok(reply) => (reply.spend, reply.answer.map_err(anyhow::Error::msg)),
+                Err(e) => (Spend::default(), Err(e)),
+            };
+            let result = answer.and_then(plan::parse).map_err(|e| format!("{e:#}"));
+            let _ = news.send(News::Planned { issue, spend, result });
+        }));
+    }
+
+    fn planned(&mut self) -> Vec<(String, Result<Vec<String>, String>)> {
+        std::mem::take(&mut self.planned)
     }
 
     fn calls(&mut self) -> Vec<String> {

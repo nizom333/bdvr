@@ -15,7 +15,7 @@ use crate::app::{
     GIT, LIMITS, LOG, WAITS, checks_of, find, handed_in, later_note, needs, plain, put_off, queue_claude, queue_line,
     retro_evidence, retro_up, reviews, show_queue, spent, tidy_up, told,
 };
-use crate::{AcceptOp, ConfigOp, GroupOp, TargetArgs, TaskOp};
+use crate::{AcceptOp, ConfigOp, GroupOp, Mode, TargetArgs, TaskOp};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::collections::BTreeMap;
 
@@ -46,6 +46,7 @@ use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
 use bdvr::output;
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
+use bdvr::rate;
 use bdvr::remote::{self, Sent};
 use bdvr::report::{self};
 use bdvr::retro;
@@ -825,6 +826,11 @@ pub(crate) fn show_study(board: &Board, claude: &Claude, issue: &str) -> Result<
     if !looks.is_empty() {
         let all: Sum = looks.iter().copied().collect();
         println!("ревью: {}, {}", looks.len(), words::amount(&all.spend));
+    }
+    let plans: Vec<_> = runs.iter().filter(|r| r.planning()).collect();
+    if !plans.is_empty() {
+        let all: Sum = plans.iter().copied().collect();
+        println!("планы: {}, {}", plans.len(), words::amount(&all.spend));
     }
     if let Some(line) = words::security(&reviews(board, &runs)?, sum.spend.micros, None) {
         println!("{line}");
@@ -2020,6 +2026,41 @@ pub(crate) fn clean(root: &Path, home: &Path, project: &Path, tasks: &Door, yes:
     if !report.stale.is_empty() {
         println!("{}", words::CLEAN_STALE);
         report.stale.iter().for_each(|s| println!("  {}", plain(&words::clean_stale(&s.file, s.line, &s.path))));
+    }
+    Ok(())
+}
+
+/// Ставит задачам метку режима. Все проверяются раньше первой правки: команда не остаётся сделанной наполовину.
+pub(crate) fn mode(root: &Path, project: &Path, tasks: &Door, mode: Mode, issues: &[String]) -> Result<()> {
+    let queue = Board::open(root, project)?.queue()?;
+    let forest = Forest::new(tasks.list()?);
+    let mut found = Vec::new();
+    for issue in issues {
+        let id = find(tasks, issue)?;
+        let is = forest.get(&id).with_context(|| format!("{id}: задачи нет в списке"))?;
+        ensure!(!is.closed(), "{id}: задача уже закрыта");
+        ensure!(is.issue_type != "epic", "{id} — эпик: режим ставят его задачам");
+        let coded = queue.as_ref().is_some_and(|q| {
+            q.job(&id).is_some() || q.parked(&id).is_some_and(|p| p.session.is_some() && !p.why.plans())
+        });
+        ensure!(mode != Mode::Steps || !coded, "{id}: код уже пишут, план составлять поздно");
+        found.push(is);
+    }
+    let own = match mode {
+        Mode::Steps => Some(rate::STEPS),
+        Mode::Stop => Some(rate::STOP),
+        Mode::Auto => None,
+    };
+    for is in found {
+        let has = |label: &str| is.labels.iter().any(|l| l == label);
+        // Сначала новая метка: упавшая посреди команда не оставит задачу без остановки.
+        if let Some(label) = own.filter(|l| !has(l)) {
+            tasks.label(&is.id, label)?;
+        }
+        for label in [rate::STEPS, rate::STOP].into_iter().filter(|l| Some(*l) != own && has(l)) {
+            tasks.unlabel(&is.id, label)?;
+        }
+        println!("{}: {}", is.id, words::mode(own));
     }
     Ok(())
 }

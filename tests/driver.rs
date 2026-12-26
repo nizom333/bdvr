@@ -58,6 +58,10 @@ struct Fake {
     plans: Vec<Plan>,
     agents: Vec<(Agent, Timestamp)>,
     said: Vec<String>,
+    /// Ответы модели на просьбы о плане по порядку; чьи просьбы ждут ответа и с чем приходили.
+    drafts: Vec<Result<Vec<String>, String>>,
+    drafting: Vec<String>,
+    replanned: Vec<bdvr::plan::Plan>,
     /// Другие аккаунты, где есть запас.
     spare: Vec<String>,
     phases: Vec<(String, Phase, Timestamp)>,
@@ -212,6 +216,9 @@ impl Fake {
             plans: plans.to_vec(),
             agents: Vec::new(),
             said: Vec::new(),
+            drafts: Vec::new(),
+            drafting: Vec::new(),
+            replanned: Vec::new(),
             spare: Vec::new(),
             phases: Vec::new(),
             sleeps: Vec::new(),
@@ -570,6 +577,13 @@ impl World for Fake {
             done.push((issue, flaw.map_or(Ok(()), Err)));
         }
         done
+    }
+    fn plan(&mut self, issue: &Issue, before: &bdvr::plan::Plan) {
+        self.drafting.push(issue.id.clone());
+        self.replanned.push(before.clone());
+    }
+    fn planned(&mut self) -> Vec<(String, Result<Vec<String>, String>)> {
+        std::mem::take(&mut self.drafting).into_iter().map(|id| (id, self.drafts.remove(0))).collect()
     }
     fn calls(&mut self) -> Vec<String> {
         std::mem::take(&mut self.calls)
@@ -2154,4 +2168,30 @@ fn a_drop_demand_right_after_undefer_removes_the_task() {
     w.demands = vec![(63, Demand::Drop { issue: "t-1".into() }), (5400, Demand::Stop)];
     let (_, q) = w.run(1);
     assert_eq!(q.dropped, BTreeSet::from(["t-1".to_owned()]), "{:?}", w.said);
+}
+
+#[test]
+fn a_task_by_steps_shows_its_plan_twice_and_the_code_starts_after_the_yes() {
+    let mut w = Fake::new(&[Plan::Closes, Plan::Closes]);
+    w.issues[0].labels.push("mode:steps".into());
+    let plan = |last: &str| Ok(vec!["раз".to_owned(), "два".into(), last.into()]);
+    w.drafts = vec![plan("три"), plan("четыре")];
+    w.demands = vec![
+        (2000, Demand::Answer { issue: "t-0".into(), text: "без кнопки".into() }),
+        (4000, Demand::Retry { issue: "t-0".into() }),
+    ];
+    let (out, q) = w.run(1);
+
+    assert_eq!((out, &q.done[..]), (Outcome::Finished, &["t-1".to_owned(), "t-0".into()][..]), "соседняя не ждала");
+    assert_eq!(w.launches, 2, "сессия у задачи одна: план её не занимает");
+    assert_eq!(
+        (&w.replanned[1].steps[2], &w.replanned[1].remarks[..]),
+        (&"три".to_owned(), &["без кнопки".to_owned()][..])
+    );
+    let about: Vec<_> = w.called.iter().filter(|c| c.starts_with("t-0")).collect();
+    assert_eq!(about, ["t-0 показывает план"; 2], "о новом плане зовут снова");
+    let said = w.said.join("\n");
+    let order = ["составляет план", "3. три", "замечание принято", "3. четыре", "согласие с планом принято"];
+    let at: Vec<_> = order.iter().map(|x| said.find(x).unwrap_or_else(|| panic!("нет «{x}»: {said}"))).collect();
+    assert!(at.is_sorted(), "{said}");
 }

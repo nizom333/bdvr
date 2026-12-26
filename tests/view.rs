@@ -167,6 +167,14 @@ fn the_card_says_the_mode_the_model_and_the_stop_the_task_waits_at() {
     s.queue.as_mut().unwrap().parked[0].why = Why::Check { flaw: cut, repeated: false };
     let card = View::of(&s, t(30)).about(&s, "b", &[]).card.unwrap();
     assert_eq!(card.ask.unwrap().kind, AskKind::Consent);
+
+    // План меняют три раза, потом его можно только принять.
+    for (left, answers) in [(1, true), (0, false)] {
+        s.queue.as_mut().unwrap().parked[0].why =
+            Why::Plan { steps: vec!["Таблица".into(), "Запись".into()], left };
+        let ask = View::of(&s, t(30)).about(&s, "b", &[]).card.unwrap().ask.unwrap();
+        assert!(ask.kind == AskKind::Plan && ask.retry && ask.answers == answers, "{left}");
+    }
 }
 
 #[test]

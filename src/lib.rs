@@ -55,6 +55,7 @@ pub mod pace;
 pub mod page;
 pub mod pane;
 pub mod places;
+pub mod plan;
 pub mod prefs;
 pub mod price;
 pub mod proc;

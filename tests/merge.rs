@@ -262,10 +262,10 @@ fn a_merged_task_stays_urgent() {
 #[test]
 fn a_task_that_stops_before_the_merge_leaves_its_stop_to_the_main_task() {
     let p = merge(
-        vec![task("a", "Главная", json!({})), task("b", "Влитая", json!({"labels": ["stop:merge"]}))],
+        vec![task("a", "Главная", json!({})), task("b", "Влитая", json!({"labels": ["stop:merge", "mode:steps"]}))],
         "a",
         &["b"],
     )
     .unwrap();
-    assert_eq!(p.add_labels, ["stop:merge"]);
+    assert_eq!(p.add_labels, ["mode:steps", "stop:merge"]);
 }

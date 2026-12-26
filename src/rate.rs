@@ -18,8 +18,16 @@ pub const STOP: &str = "stop:merge";
 pub const MODEL_PIN: &str = "model:";
 pub const EFFORT_PIN: &str = "effort:";
 
+/// Метка задачи «По шагам»: сначала план и согласие с ним, потом код и остановка перед слиянием.
+pub const STEPS: &str = "mode:steps";
+
+/// Вливать ли её только по слову человека.
 pub fn stops(is: &Issue) -> bool {
-    is.labels.iter().any(|l| l == STOP)
+    steps(is) || is.labels.iter().any(|l| l == STOP)
+}
+
+pub fn steps(is: &Issue) -> bool {
+    is.labels.iter().any(|l| l == STEPS)
 }
 
 /// Что человек выбрал этой задаче меткой с началом `pin`.

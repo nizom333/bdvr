@@ -2637,3 +2637,133 @@ fn a_queue_set_for_later_takes_nothing_before_its_time() {
     assert!(jobs(&e).is_empty(), "до срока очередь никого не запускает");
     assert_eq!(e.step(&view(&f, t(3600), 1)), launch("a"));
 }
+
+/// Группа, где названные задачи идут «По шагам».
+fn stepped(ids: &[&str], modes: &[&str]) -> Forest {
+    let all: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let labels = if modes.contains(id) { json!(["group:rel", "mode:steps"]) } else { json!(["group:rel"]) };
+            json!({"id": id, "title": id, "status": "open", "acceptance_criteria": "готово", "labels": labels,
+                   "created_at": t(i as i64 * 3600)})
+        })
+        .collect();
+    Forest::new(serde_json::from_value(json!(all)).unwrap())
+}
+
+fn plan(issue: &str) -> Decision {
+    Decision::Plan { issue: issue.into() }
+}
+
+fn three() -> Vec<String> {
+    ["раз", "два", "три"].map(String::from).to_vec()
+}
+
+fn answer(text: &str) -> Words {
+    Words::Answer(text.into())
+}
+
+#[test]
+fn a_task_by_steps_waits_with_its_plan_and_holds_no_place() {
+    let mut e = engine();
+    let f = stepped(&["a", "b"], &["a"]);
+    let v = view(&f, t(0), 1);
+
+    assert_eq!(e.step(&v), plan("a"));
+    assert_eq!(why(&e, "a"), Some(&Why::Planning));
+    assert_eq!(e.step(&v), launch("b"), "единственное место свободно, пока план составляют");
+    e.launched("b", "qb".into(), t(0));
+    assert_eq!(e.step(&v), Decision::Wait, "второй раз план не просят");
+
+    e.planned("a", Ok(three()), t(60));
+    assert_eq!(why(&e, "a"), Some(&Why::Plan { steps: three(), left: 3 }));
+    e.sessions(busy(&["qb"]), t(3600));
+    assert_eq!(e.step(&view(&f, t(3600), 5)), Decision::Wait, "без согласия код не начнут и при свободных местах");
+    assert_eq!(jobs(&e), ["b"]);
+    assert!(!e.queue().launches.contains_key("a") && e.queue().stuck.is_empty());
+    e.resume();
+    assert!(matches!(why(&e, "a"), Some(Why::Plan { .. })), "«дальше» всей очереди — не согласие с планом");
+}
+
+#[test]
+fn a_yes_to_the_plan_starts_the_code_and_the_plan_stays_with_the_task() {
+    let mut e = engine();
+    let f = stepped(&["a"], &["a"]);
+    let v = View { ask: true, ..view(&f, t(0), 1) };
+    assert_eq!(e.step(&v), plan("a"));
+    assert!(!e.retry("a", &HashSet::new()), "соглашаться ещё не с чем");
+    e.planned("a", Ok(three()), t(60));
+
+    assert!(e.retry("a", &HashSet::new()));
+
+    let v = View { ask: true, ..view(&f, t(61), 1) };
+    assert_eq!(step(&mut e, &v), launch("a"), "второй раз не спрашивают");
+    assert_eq!(e.queue().plans["a"].agreed_steps(), Some(&three()[..]));
+    e.start_over("a");
+    assert!(e.queue().plans.is_empty(), "с нуля — значит и план новый");
+}
+
+#[test]
+fn a_remark_makes_a_new_plan_and_the_third_is_the_last() {
+    let mut e = engine();
+    let f = stepped(&["a"], &["a"]);
+    e.step(&view(&f, t(0), 1));
+    e.planned("a", Ok(three()), t(1));
+    for (n, left) in [(1, 2), (2, 1), (3, 0)] {
+        assert!(e.answered("a", answer(&format!("не так {n}"))));
+        assert_eq!(why(&e, "a"), Some(&Why::Planning));
+        assert_eq!(e.queue().plans["a"].steps, three(), "прежний план нужен, чтобы поправить его");
+        assert_eq!(e.queue().plans["a"].remarks.len(), n);
+        assert_eq!(e.step(&view(&f, t(n as i64 * 10), 1)), plan("a"));
+        e.planned("a", Ok(three()), t(n as i64 * 10 + 1));
+        assert!(matches!(why(&e, "a"), Some(Why::Plan { left: l, .. }) if *l == left));
+    }
+    assert!(!e.takes_answer("a") && !e.answered("a", answer("ещё")), "три раза — предел");
+    assert!(e.takes_retry("a"), "согласиться всё ещё можно");
+}
+
+#[test]
+fn a_plan_that_failed_waits_for_the_person_and_retry_asks_again() {
+    let mut e = engine();
+    let f = stepped(&["a"], &["a"]);
+    e.step(&view(&f, t(0), 1));
+    e.planned("a", Err("нет связи".into()), t(1));
+    assert_eq!(why(&e, "a"), Some(&Why::NoPlan { error: "нет связи".into() }));
+    assert_eq!(e.step(&view(&f, t(2), 1)), Decision::Paused, "других задач нет");
+
+    assert!(e.retry("a", &HashSet::new()));
+
+    assert_eq!(step(&mut e, &view(&f, t(3), 1)), plan("a"), "и теперь сначала план, а не код");
+}
+
+#[test]
+fn plans_are_made_one_at_a_time_after_a_restart_too_and_not_on_a_pause() {
+    let mut e = engine();
+    let f = stepped(&["a", "b", "c"], &["a", "b"]);
+    let v = view(&f, t(0), 2);
+    assert_eq!(e.step(&v), plan("a"));
+    assert_eq!(e.step(&v), launch("c"), "b ждёт, пока составят план a");
+    e.launched("c", "qc".into(), t(0));
+
+    // Программу перезапустили: ответа на прежний вопрос уже не будет.
+    let mut e = Engine::new(e.queue().clone());
+    e.pause();
+    assert_eq!(e.step(&v), Decision::Wait);
+    e.resume();
+    e.sessions(busy(&["qc"]), t(1));
+    assert_eq!(e.step(&view(&f, t(1), 2)), plan("a"));
+    e.planned("a", Ok(three()), t(2));
+    assert_eq!(e.step(&view(&f, t(2), 2)), plan("b"));
+}
+
+#[test]
+fn a_task_taken_off_the_mode_goes_as_usual() {
+    let mut e = engine();
+    e.step(&view(&stepped(&["a"], &["a"]), t(0), 1));
+    e.planned("a", Ok(three()), t(1));
+    let v = stepped(&["a"], &[]);
+    assert_eq!(e.step(&view(&v, t(2), 1)), launch("a"));
+    e.planned("b", Ok(three()), t(3));
+    assert!(e.queue().parked.is_empty(), "ответ о задаче, что плана не ждёт, ничего не меняет");
+}

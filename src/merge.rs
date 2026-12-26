@@ -249,6 +249,7 @@ pub fn plan(forest: &Forest, keep: &str, others: &[String], taken: &HashSet<Stri
             || label == URGENT_LABEL
             || label == rate::RISK
             || label == rate::STOP
+            || label == rate::STEPS
         {
             add_labels.insert(label.clone());
         }

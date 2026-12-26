@@ -78,6 +78,8 @@ const REVIEW: &str = "review ";
 const HOME: &str = "account ";
 /// Оценка сложности задач очереди: одна на несколько задач, поэтому ни одной из них.
 const RATE: &str = "rate ";
+/// Составление плана задачи «По шагам».
+const DRAFT: &str = "draft ";
 
 /// Сколько раз пробовать замок: экран проверяет, жива ли очередь, и на миг берёт его сам.
 const LOCK_TRIES: u32 = 10;
@@ -309,9 +311,13 @@ impl Run {
         self.session.starts_with(RATE)
     }
 
+    pub fn planning(&self) -> bool {
+        self.session.starts_with(DRAFT)
+    }
+
     /// Без сессии, которая делала задачу: ни журнала, ни разбора у такой нет.
     pub fn side(&self) -> bool {
-        self.review() || self.rating()
+        self.review() || self.rating() || self.planning()
     }
 }
 
@@ -887,7 +893,16 @@ impl Board {
 
     /// Записывает, чего стоил ревью: журнала у него нет.
     pub fn reviewed(&self, issue: &str, spend: Spend, at: Timestamp) -> Result<()> {
-        let session = format!("{REVIEW}{issue} {}", at.as_nanosecond());
+        self.aside(REVIEW, issue, spend, at)
+    }
+
+    /// План задачи стоил `spend`.
+    pub fn planned(&self, issue: &str, spend: Spend, at: Timestamp) -> Result<()> {
+        self.aside(DRAFT, issue, spend, at)
+    }
+
+    fn aside(&self, kind: &str, issue: &str, spend: Spend, at: Timestamp) -> Result<()> {
+        let session = format!("{kind}{issue} {}", at.as_nanosecond());
         self.started(&session, issue, at)?;
         let total = Total { spend, ..Total::default() };
         self.measured(&session, &total, Some(at))

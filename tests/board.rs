@@ -409,8 +409,9 @@ fn costs_are_kept_by_task_until_it_is_done() {
     run("a", "2026-12-21T00:00:00Z", 100);
     run("b", "2026-12-21T01:00:00Z", 200);
     board.reviewed("shop-1", spend(900), t("2026-12-21T02:00:00Z")).unwrap();
+    board.planned("shop-1", spend(900), t("2026-12-21T02:10:00Z")).unwrap();
     let of = |id: &str, tokens| (id.to_owned(), Cost { micros: 7, tokens });
-    assert_eq!(board.costs().unwrap()["shop-1"], [of("a", 100), of("b", 200)], "ревью не в счёт");
+    assert_eq!(board.costs().unwrap()["shop-1"], [of("a", 100), of("b", 200)], "ревью и план не в счёт");
     board.tell(t("2026-12-21T03:00:00Z"), Some("shop-1"), &words::done(None, &Sum::default())).unwrap();
     assert!(board.costs().unwrap().is_empty());
     run("c", "2026-12-21T04:00:00Z", 300);

@@ -2676,3 +2676,31 @@ fn a_task_dropped_from_a_queue_that_has_ended_is_returned_by_drop() {
     assert!(said.contains("shop-1: убрана из очереди"), "{said}");
     assert!(board.queue().unwrap().unwrap().dropped.contains("shop-1"));
 }
+
+#[test]
+fn mode_puts_one_label_and_refuses_what_it_cannot_lead() {
+    let s = Stand::new("mode");
+    s.file(
+        "tasks.json",
+        r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"closed","title":"API","labels":["group:rel"]},
+{"id":"shop-5","status":"open","issue_type":"epic","title":"Оплата","labels":["group:rel"]}]"#,
+    );
+    let labels = || {
+        let all = fs::read_to_string(s.root.join("tasks.json")).unwrap();
+        let line = all.lines().next().unwrap();
+        (line.contains("mode:steps"), line.contains("stop:merge"))
+    };
+    for (mode, want) in
+        [("steps", (true, false)), ("stop", (false, true)), ("steps", (true, false)), ("auto", (false, false))]
+    {
+        let out = s.run(&["mode", mode, "shop-1"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(labels(), want, "{mode}");
+    }
+    for (id, why) in [("shop-2", "уже закрыта"), ("shop-5", "эпик")] {
+        let out = s.run(&["mode", "steps", "shop-1", id]);
+        assert!(!out.status.success() && text(&out).contains(why), "{}", text(&out));
+        assert_eq!(labels(), (false, false), "отказ одной не трогает другую");
+    }
+}

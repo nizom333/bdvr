@@ -333,3 +333,14 @@ fn what_was_done_beyond_the_task_is_in_the_digest_and_keeps_the_risky_places() {
     let why: Vec<_> = night(&board, false).read.into_iter().map(|r| r.why).collect();
     assert_eq!(why, ["деньги", "сверх задачи: новый ключ", "сверх задачи: письмо клиенту"]);
 }
+
+#[test]
+fn plans_are_named_apart_in_the_spend_of_the_night() {
+    let dir = TempDir::new().unwrap();
+    let board = open(&dir);
+    done(&board, "shop-1", "Схема", "2026-12-21T20:00:00Z", "2026-12-21T20:30:00Z", 5_000);
+    assert!(!words::digest(&night(&board, false)).contains("планы"));
+    board.planned("shop-1", total(2_000).spend, t("2026-12-21T20:01:00Z")).unwrap();
+    let said = words::digest(&night(&board, false));
+    assert!(said.contains("Потрачено 7 тыс. токенов") && said.contains("планы 2 тыс."), "{said}");
+}

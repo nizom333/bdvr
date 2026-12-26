@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::forest::Forest;
 use crate::model::Issue;
+use crate::plan;
 use crate::tasks::said;
 use crate::work::Left;
 
@@ -34,6 +35,14 @@ pub fn text(forest: &Forest, is: &Issue, comments: &[String], left: Option<&Left
     }
     parts.push(left.map_or_else(|| "# Branch of the task: none of its own".to_owned(), branch));
     parts.join("\n\n") + "\n"
+}
+
+/// План, с которым согласился человек.
+pub fn agreed(steps: &[String]) -> String {
+    format!(
+        "# Agreed plan\n\nThe person read this plan and said yes: build by it and add nothing to it. If the code rules a point out, do the nearest thing and name it in the report.\n\n{}",
+        plan::numbered(steps)
+    )
 }
 
 /// Строка первого сообщения: содержимое вкладывает сам Claude Code по `@пути`, в сообщении оно

@@ -31,7 +31,7 @@ use bdvr::tasks::Door;
 use bdvr::words::{self};
 use bdvr::work::{self};
 use clap::error::ErrorKind;
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 /// Ведёт задачи проекта одну за другой: каждую — в новой фоновой сессии Claude Code.
 #[derive(Parser)]
@@ -294,6 +294,14 @@ enum ConfigOp {
     Measure,
 }
 
+/// Режим задачи для `bdvr mode`.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Mode {
+    Steps,
+    Stop,
+    Auto,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Настройки: .bdvr/config.json проекта и ~/.config/bdvr/config.json. Из них берёт умолчания bdvr run
@@ -396,6 +404,13 @@ enum Command {
         /// Задачу, что не прошла проверку, отдать модели на ступень сильнее: та же ветка, новая сессия
         #[arg(long, conflicts_with = "checks")]
         stronger: bool,
+    },
+    /// Как вести задачи: `steps` — «По шагам», сначала план, код после согласия; `stop` — остановка только
+    /// перед слиянием; `auto` — без остановок
+    Mode {
+        mode: Mode,
+        #[arg(required = true)]
+        issues: Vec<String>,
     },
     /// Попросить очередь встать; сессии продолжат работать
     Pause,
@@ -898,6 +913,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Pause => queue::pause(&root, &main)?,
         Command::Answer { issue, text } => queue::answer(&root, &main, &tasks()?, &issue, text)?,
         Command::Retry { issue, checks, stronger } => queue::retry(&root, &main, &tasks()?, &issue, checks, stronger)?,
+        Command::Mode { mode, issues } => commands::mode(&root, &main, &tasks()?, mode, &issues)?,
         Command::Wait { timeout } => return queue::wait(&Board::open(&root, &main)?, timeout),
         Command::Status { json, all: true, .. } => commands::status_all(&root, json)?,
         Command::Status { json, sessions: true, .. } => commands::sessions(&root, &home, &main, &tasks()?, json)?,

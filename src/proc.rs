@@ -229,7 +229,12 @@ pub fn output(c: &Cmd) -> Result<Done> {
 
 /// То же, но с вводом: длинный текст аргументом не передать.
 pub fn fed(c: &Cmd, input: Option<String>) -> Result<Done> {
-    held(c, input, &AtomicBool::new(false), DRAIN).map(Done::from)
+    fed_unless(c, input, &AtomicBool::new(false))
+}
+
+/// То же, но команду можно прервать флагом `stop`: тогда ошибка.
+pub fn fed_unless(c: &Cmd, input: Option<String>, stop: &AtomicBool) -> Result<Done> {
+    held(c, input, stop, DRAIN).map(Done::from)
 }
 
 /// То же с выводом в байтах, и только со всем: по части списка судить нельзя.

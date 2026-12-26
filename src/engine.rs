@@ -13,6 +13,7 @@ use crate::forest::{Forest, Hold, Set, Target};
 use crate::journal::{Halt, HaltKind, Pulse};
 use crate::machine::Strain;
 use crate::model::{HUMAN_LABEL, Issue};
+use crate::plan::{self, Plan};
 use crate::rate;
 
 /// Сколько после запуска отсутствие сессии в списке не значит, что она закончила.
@@ -185,12 +186,29 @@ pub enum Why {
     },
     /// Человек велел проверить работу ещё раз: как только будет место.
     Recheck,
+    /// Модель составляет план задачи «По шагам».
+    Planning,
+    /// План готов: код начнут, только если человек согласится.
+    Plan {
+        steps: Vec<String>,
+        /// Сколько раз его ещё можно вернуть с замечанием.
+        left: u32,
+    },
+    /// План не составлен.
+    NoPlan {
+        error: String,
+    },
 }
 
 impl Why {
     /// Вернётся в работу без человека.
     pub fn returns(&self) -> bool {
-        matches!(self, Self::Limit { .. } | Self::Server { .. } | Self::Ready | Self::Recheck)
+        matches!(self, Self::Limit { .. } | Self::Server { .. } | Self::Ready | Self::Recheck | Self::Planning)
+    }
+
+    /// Ждёт плана или согласия с ним: кода ещё нет.
+    pub fn plans(&self) -> bool {
+        matches!(self, Self::Planning | Self::Plan { .. } | Self::NoPlan { .. })
     }
 
     /// Вернётся сама или после ответа; остальное возвращает `retry`.
@@ -205,6 +223,8 @@ impl Why {
                 | Self::Dialog
                 | Self::Silent
                 | Self::NoCriteria
+                | Self::Planning
+                | Self::Plan { .. }
         )
     }
 
@@ -378,6 +398,9 @@ pub struct Queue {
     /// Отложенный запуск: раньше этого времени новых задач не брать.
     #[serde(default)]
     pub begin: Option<Timestamp>,
+    /// Планы задач «По шагам».
+    #[serde(default)]
+    pub plans: BTreeMap<String, Plan>,
 }
 
 impl Queue {
@@ -438,6 +461,7 @@ impl Queue {
             budget: None,
             day_budget: None,
             begin: None,
+            plans: BTreeMap::new(),
         }
     }
 
@@ -497,6 +521,7 @@ impl Queue {
         self.failed.remove(issue);
         self.tried.remove(issue);
         self.raised.remove(issue);
+        self.plans.remove(issue);
     }
 
     fn job_mut(&mut self, issue: &str) -> Option<&mut Job> {
@@ -646,6 +671,10 @@ pub enum Decision {
     Drop {
         issue: String,
     },
+    /// Составить план задачи, не задерживая остальных; ответ — `planned`.
+    Plan {
+        issue: String,
+    },
     /// Узнать, нет ли у задачи вопроса без ответа; ответ — `talk`.
     ReadTalk {
         issue: String,
@@ -706,6 +735,8 @@ pub struct Engine {
     /// Задачи, чью сессию сейчас меняют на новую.
     renewing: HashSet<String>,
     held: BTreeMap<String, Held>,
+    /// Чьи планы сейчас составляют. На диск не пишется: ответ прежней программы уже не придёт.
+    drafting: BTreeSet<String>,
 }
 
 impl Engine {
@@ -724,6 +755,7 @@ impl Engine {
             yes_for: None,
             renewing: HashSet::new(),
             held: BTreeMap::new(),
+            drafting: BTreeSet::new(),
         }
     }
 
@@ -813,6 +845,11 @@ impl Engine {
             Why::NoCriteria => {
                 q.bare.insert(issue.to_owned());
             }
+            Why::Plan { .. } => {
+                if let Some(plan) = q.plans.get_mut(issue) {
+                    plan.agreed = true;
+                }
+            }
             Why::Cost { micros, tokens, .. } => {
                 q.paid.insert(issue.to_owned(), micros);
                 q.paid_tokens.insert(issue.to_owned(), tokens);
@@ -877,14 +914,18 @@ impl Engine {
         true
     }
 
-    /// Ждёт ли задача ответа человека: вопрос агента или работа, не прошедшая проверку.
+    /// Ждёт ли задача ответа человека: вопрос агента, работа, не прошедшая проверку, или план.
     pub fn takes_answer(&self, issue: &str) -> bool {
-        self.queue.parked(issue).is_some_and(|p| matches!(p.why, Why::Question { .. } | Why::Check { .. }))
+        self.queue.parked(issue).is_some_and(|p| match p.why {
+            Why::Question { .. } | Why::Check { .. } => true,
+            Why::Plan { left, .. } => left > 0,
+            _ => false,
+        })
     }
 
     /// Можно ли вернуть задачу: отложена, а не ждёт ответа.
     pub fn takes_retry(&self, issue: &str) -> bool {
-        self.queue.parked(issue).is_some_and(|p| !matches!(p.why, Why::Question { .. } | Why::Dialog))
+        self.queue.parked(issue).is_some_and(|p| !matches!(p.why, Why::Question { .. } | Why::Dialog | Why::Planning))
     }
 
     /// Можно ли проверить работу задачи как есть: сессия остановилась, не сдав её словом READY.
@@ -915,6 +956,11 @@ impl Engine {
             return false;
         }
         let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue) else { return false };
+        if let (Why::Plan { .. }, Words::Answer(remark)) = (&p.why, &words) {
+            self.queue.plans.entry(issue.to_owned()).or_default().remarks.push(remark.clone());
+            p.why = Why::Planning;
+            return true;
+        }
         p.why = Why::Ready;
         p.words = words;
         self.queue.nudges.remove(issue);
@@ -927,6 +973,46 @@ impl Engine {
     /// Ответ на `ReadTalk`: вопрос без ответа, если он есть.
     pub fn talk(&mut self, issue: &str, question: Option<String>) {
         self.seen.entry(issue.to_owned()).or_default().talk = Some(question);
+    }
+
+    /// Ответ на `Plan`: пункты плана или почему его нет.
+    pub fn planned(&mut self, issue: &str, result: Result<Vec<String>, String>, now: Timestamp) {
+        self.drafting.remove(issue);
+        // Пока план составляли, задачу могли закрыть, убрать или снять с режима.
+        let Some(p) = self.queue.parked.iter_mut().find(|p| p.issue == issue && p.why == Why::Planning) else { return };
+        p.since = now;
+        p.why = match result {
+            Ok(steps) => {
+                let plan = self.queue.plans.entry(issue.to_owned()).or_default();
+                plan.steps.clone_from(&steps);
+                Why::Plan { steps, left: plan::REMARKS.saturating_sub(plan.remarks.len() as u32) }
+            }
+            Err(error) => {
+                self.queue.stuck.insert(issue.to_owned());
+                Why::NoPlan { error }
+            }
+        };
+    }
+
+    /// Составляют ли сейчас чей-нибудь план: он уже оплачен, и бросать его незачем.
+    pub fn drafting(&self) -> bool {
+        !self.drafting.is_empty()
+    }
+
+    /// Нужен ли задаче план и согласие с ним, прежде чем писать код.
+    fn unplanned(&self, issue: &str, v: &View) -> bool {
+        v.forest.get(issue).is_some_and(rate::steps) && !self.queue.plans.get(issue).is_some_and(|p| p.agreed)
+    }
+
+    /// План, который пора составить.
+    fn draft(&mut self, v: &View) -> Option<Decision> {
+        if self.queue.pause.is_some() || self.limited(v.now) {
+            return None;
+        }
+        let mut waits = self.queue.parked.iter().filter(|p| p.why == Why::Planning).map(|p| &p.issue);
+        let issue = waits.find(|id| !self.drafting.contains(*id))?.clone();
+        self.drafting.insert(issue.clone());
+        Some(Decision::Plan { issue })
     }
 
     /// Ответ на `Check`: работа влита, а задача закрыта — или что помешало.
@@ -1065,6 +1151,9 @@ impl Engine {
                 }
             }
         }
+        if let Some(d) = self.draft(v) {
+            return d;
+        }
         let Some(set) = set.filter(|_| !paused) else {
             // Задачи могли закрыть и без очереди.
             let all = v.forest.set(&self.queue.target).is_some_and(|s| self.left(&s).all_closed());
@@ -1137,6 +1226,15 @@ impl Engine {
         if p.why == Why::NoCriteria && !is.closed() {
             // Критерии дописали: дальше она — обычная новая задача.
             if !rate::unspecified(is) {
+                self.queue.parked.retain(|x| x.issue != p.issue);
+            }
+            return;
+        }
+        // Задачу сняли с режима: дальше она — обычная новая.
+        if p.why.plans() && !is.closed() {
+            if !rate::steps(is) {
+                self.queue.stuck.remove(&p.issue);
+                self.queue.plans.remove(&p.issue);
                 self.queue.parked.retain(|x| x.issue != p.issue);
             }
             return;
@@ -1614,8 +1712,8 @@ impl Engine {
             return Vec::new();
         }
         // Отложенная, что вернётся сама, займёт место снова: её файлы тоже заняты. Ждущая
-        // человека их не держит — иначе его молчание остановило бы и соседей.
-        let returns = q.parked.iter().filter(|p| p.why.returns()).map(|p| p.issue.as_str());
+        // человека их не держит — иначе его молчание остановило бы и соседей. После плана тоже ждут человека.
+        let returns = q.parked.iter().filter(|p| p.why.returns() && p.why != Why::Planning).map(|p| p.issue.as_str());
         let going: Vec<&str> = q.jobs.iter().map(|j| j.issue.as_str()).chain(returns).collect();
         let Some(set) = v.forest.set(&q.target).map(|s| self.left(&s)) else { return Vec::new() };
         let human = |id: &str| v.forest.get(id).is_some_and(|x| x.labels.iter().any(|l| l == HUMAN_LABEL));
@@ -1700,7 +1798,11 @@ impl Engine {
             let pulse = v.former.get(id).and_then(|(session, _)| v.pulses.get(session));
             v.idle.contains(id) && pulse.is_some_and(|p| v.now.duration_since(p.last) < QUIET)
         };
-        apart.without(|id| v.later.contains(id) || ending(id) || clashes.iter().any(|c| c == id))
+        // Планы составляют по одному: человек всё равно читает их по очереди.
+        let planning = self.queue.parked.iter().any(|p| p.why == Why::Planning);
+        apart.without(|id| {
+            v.later.contains(id) || ending(id) || clashes.iter().any(|c| c == id) || planning && self.unplanned(id, v)
+        })
     }
 
     /// Берёт следующую задачу, если есть место.
@@ -1746,6 +1848,11 @@ impl Engine {
         if v.hold || self.crowded(v) || self.limited(v.now) {
             return Decision::Wait;
         }
+        // Раньше вопроса «начать?»: согласие с планом и есть ответ на него.
+        if self.unplanned(&next, v) {
+            self.park(&next, None, Why::Planning, v.now);
+            return self.draft(v).unwrap_or(Decision::Wait);
+        }
         // «Да» о названной задаче ждёт её саму: место, занятое после вопроса, его не отменяет.
         if v.ask && !self.yes_for.as_ref().map_or(self.told, |y| *y == next) {
             (self.told, self.yes_for) = (false, None);
@@ -1772,6 +1879,11 @@ impl Engine {
     }
 
     fn launch(&mut self, issue: &str, v: &View) -> Decision {
+        // Сюда приходит и задача, которую человек вернул, не видев плана: чужая сессия, нет критериев.
+        if self.unplanned(issue, v) {
+            self.park(issue, None, Why::Planning, v.now);
+            return self.draft(v).unwrap_or(Decision::Wait);
+        }
         let n = self.queue.launches.entry(issue.to_owned()).or_default();
         if *n >= v.patience.launches {
             self.told = false;

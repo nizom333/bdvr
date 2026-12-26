@@ -187,6 +187,9 @@ case "$*" in *'"complexity":{"enum"'*)
   echo retro >> "$STAND/retroed"; cat > "$STAND/retro-prompt"; printf '%s\n' "$@" > "$STAND/retro-args"
   item() { echo "{\"title\":\"$1\",\"kind\":\"rule\",\"mechanical\":true,\"place\":\"$1.sh\",\"change\":\"$1 поправить\",\"witnesses\":[$2],\"strength\":\"strong\"}"; }
   echo "{\"structured_output\":{\"items\":[$(item Сеть '"shop-1"'),$(item Пустой '')]},\"total_cost_usd\":0.5,\"usage\":{\"input_tokens\":1000}}"; exit;;
+*'"steps":{"type"'*)
+  cat >> "$STAND/plan-prompts"; printf '%s\n' "$@" "--" >> "$STAND/plan-args"
+  echo '{"structured_output":{"steps":["Таблица заказов","Запись заказа","Тест на пустой заказ"]},"total_cost_usd":0.02,"usage":{"input_tokens":1000}}'; exit;;
 *hurts*)
   echo arch >> "$STAND/arched"; cat > "$STAND/arch-prompt"; printf '%s\n' "$@" > "$STAND/arch-args"
   item() { echo "{\"title\":\"$1\",\"hurts\":\"$1 мешает\",\"places\":[$2],\"gain\":\"$1 лучше\",\"strength\":\"$3\",\"why\":\"$1 меняют чаще\",\"sketch\":\"$1 -> один\",\"removal\":\"$1 расползётся\"}"; }

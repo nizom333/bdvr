@@ -20,6 +20,7 @@ use crate::journal::Pulse;
 use crate::machine::Strain;
 use crate::model::Issue;
 use crate::pace::{Cause, Limits};
+use crate::plan::Plan;
 use crate::rate::{self, Level};
 use crate::report::Report;
 use crate::sessions::SILENT;
@@ -163,6 +164,10 @@ pub trait World: Memory {
     /// Проверки, которые закончились с прошлого раза: работа влита, а задача закрыта — или что
     /// помешало.
     fn checked(&mut self) -> Vec<(String, Result<(), Flaw>)>;
+    /// Начать составлять план задачи, не дожидаясь ответа: `before` — прежний план и замечания к нему.
+    fn plan(&mut self, issue: &Issue, before: &Plan);
+    /// Планы, составленные с прошлого раза: пункты — или почему плана нет.
+    fn planned(&mut self) -> Vec<(String, Result<Vec<String>, String>)>;
     /// Из-за чего ещё позвать человека: само это не решится, а очередь идёт дальше и о нём не знает.
     fn calls(&mut self) -> Vec<String> {
         Vec::new()
@@ -299,6 +304,11 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
             }
             engine.checked(&issue, result);
         }
+        for (issue, result) in world.planned() {
+            let before = engine.queue().clone();
+            engine.planned(&issue, result, world.now());
+            eyes.record(engine, world, &before)?;
+        }
         stale = stale && !eyes.read_tasks(world);
         let mut ending = stale;
         if !stale && eyes.advance(engine, world, opt)? {
@@ -319,7 +329,7 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         eyes.call(engine, world)?;
         let queue = engine.queue();
         eyes.keep_time(world, queue);
-        let mut moving = queue.moving() || ending;
+        let mut moving = queue.moving() || ending || engine.drafting();
         if queue.pause.is_some() && !moving {
             moving = engine.awaits(&eyes.view(world, queue, opt, HashSet::new()));
         }
@@ -738,10 +748,11 @@ impl Eyes {
                 Demand::Stronger { issue } => stronger(engine, world, &self.forest, &issue),
                 Demand::Auto { stronger } => opt.patience.stronger = stronger,
                 Demand::Answer { issue, text } => {
+                    let plan = matches!(engine.queue().parked(&issue).map(|p| &p.why), Some(Why::Plan { .. }));
                     if engine.answered(&issue, Words::Answer(text.clone())) {
                         let written = world.answer(&issue, &text);
                         self.heard(world, "ответ", written);
-                        world.say(Some(&issue), "ответ принят");
+                        world.say(Some(&issue), if plan { words::REPLAN } else { "ответ принят" });
                     } else {
                         world.say(Some(&issue), "сейчас ни о чём не спрашивает: ответ не передан");
                     }
@@ -845,6 +856,13 @@ impl Eyes {
                     // Её проверка безопасности могла ещё не кончиться.
                     self.read_guards(world, engine.queue());
                     engine.sessions(self.sessions(), self.agents_at);
+                }
+                Decision::Plan { issue } => {
+                    world.say(Some(&issue), words::PLANNING);
+                    match self.forest.get(&issue) {
+                        Some(is) => world.plan(is, engine.queue().plans.get(&issue).unwrap_or(&Plan::default())),
+                        None => engine.planned(&issue, Err("задачи уже нет".into()), world.now()),
+                    }
                 }
                 Decision::ReadTalk { issue } => {
                     let answer = world.question(&issue);
@@ -1044,8 +1062,14 @@ impl Eyes {
         let queue = engine.queue();
         let mut calls: Vec<(Option<String>, String, String)> = Vec::new();
         for p in queue.parked.iter().filter(|p| !p.why.returns()) {
-            let why = words::line(&words::trouble(&p.why));
-            calls.push((Some(p.issue.clone()), format!("{}: {why}", p.issue), why));
+            let whole = words::trouble(&p.why);
+            let why = words::line(&whole);
+            // О новом плане зовут снова, а в уведомление его пункты не помещаются.
+            let (key, why) = match p.why {
+                Why::Plan { .. } => (whole.clone(), whole.lines().next().unwrap_or_default().to_owned()),
+                _ => (why.clone(), why),
+            };
+            calls.push((Some(p.issue.clone()), format!("{}: {key}", p.issue), why));
         }
         if let Some(pause) = queue.pause.as_ref().filter(|p| !p.by_person()) {
             let why = words::line(&format!("очередь стоит: {}", words::stands(pause)));
@@ -1093,7 +1117,10 @@ impl Eyes {
             }
         }
         for p in &after.parked {
-            if p.why == Why::Ready || before.parked(&p.issue).is_some_and(|old| old.why == p.why) {
+            // О начале плана говорит само решение: здесь о нём сказали бы второй раз.
+            if matches!(p.why, Why::Ready | Why::Planning)
+                || before.parked(&p.issue).is_some_and(|old| old.why == p.why)
+            {
                 continue;
             }
             world.say(Some(&p.issue), &words::parked(p));
@@ -1210,6 +1237,7 @@ impl Eyes {
         for p in &queue.parked {
             let phase = match () {
                 () if self.checking.contains(&p.issue) => Phase::Checks,
+                () if p.why == Why::Planning => Phase::Works,
                 () if p.why.returns() => Phase::Limit,
                 () => Phase::Human,
             };
@@ -1365,9 +1393,9 @@ impl Eyes {
     fn view(&self, world: &mut impl World, queue: &Queue, opt: Options, later: HashSet<String>) -> View<'_> {
         let idle = self.agents.iter().flatten().filter(|a| a.state() == State::Done && !ours(queue, &a.id));
         let busy = self.agents.iter().flatten().filter(|a| a.state() != State::Done && !ours(queue, &a.id));
-        // Очередь не начинала только те, у которых нашлась чужая сессия или нет критериев.
-        let parked =
-            queue.parked.iter().filter(|p| !matches!(p.why, Why::HasSession | Why::NoCriteria)).map(|p| &p.issue);
+        // Очередь не начинала только те, у которых нашлась чужая сессия, нет критериев или согласия с планом.
+        let new = |why: &Why| matches!(why, Why::HasSession | Why::NoCriteria) || why.plans();
+        let parked = queue.parked.iter().filter(|p| !new(&p.why)).map(|p| &p.issue);
         let ids = queue.jobs.iter().map(|j| &j.issue).chain(parked);
         let begun = ids.filter(|id| !queue.merged.contains(*id));
         let closed = begun.filter(|id| self.forest.get(id).is_some_and(Issue::closed));

@@ -531,8 +531,17 @@ impl Claude {
         self.ask_seeing(q, None)
     }
 
+    /// То же, но вопрос можно прервать флагом `stop`: тогда ошибка.
+    pub fn ask_unless(&self, q: &Question, stop: &AtomicBool) -> Result<Reply> {
+        self.asked(q, None, stop)
+    }
+
     /// То же, но читать можно и папку `beside` вне проекта.
     pub fn ask_seeing(&self, q: &Question, beside: Option<&Path>) -> Result<Reply> {
+        self.asked(q, beside, &AtomicBool::new(false))
+    }
+
+    fn asked(&self, q: &Question, beside: Option<&Path>, stop: &AtomicBool) -> Result<Reply> {
         let mut cmd = self.quick(&["--effort", q.effort, "--tools", "Read,Grep,Glob", "--json-schema", q.schema]);
         cmd.timeout = ASK_TIME;
         if q.model != rate::ACCOUNT {
@@ -547,7 +556,7 @@ impl Claude {
             cmd.dir = copy.to_owned();
             cmd.timeout = READ_TIME;
         }
-        let done = proc::fed(&cmd, Some(q.prompt.clone()))?;
+        let done = proc::fed_unless(&cmd, Some(q.prompt.clone()), stop)?;
         let a = Answer::parse(&done)?;
         let spend = a.spend(q.model);
         // 408 и 429 проходят сами, как и все 5xx.

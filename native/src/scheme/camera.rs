@@ -84,7 +84,9 @@ impl Camera {
                 }
             }
         }
-        let (pl, pr, pt, pb) = (if width < 560. { 104. } else { 136. }, 26., 66., 30.);
+        let low_window = height < 380.;
+        let (pl, pr) = (if width < 560. { 104. } else { 128. }, 26.);
+        let (pt, pb) = if low_window { (52., 20.) } else { (66., 30.) };
         let k = ((width - pl - pr) / (r - l)).min((height - pt - pb) / (low - t)).clamp(0.12, 1.7);
         let c = ((width + pl - pr) / 2. - k * (l + r) / 2., (height + pt - pb) / 2. - k * (t + low) / 2.);
         at.k = k * look.zoom;
@@ -97,11 +99,13 @@ impl Camera {
     }
 
     pub fn project(&self, (x, y, z): Spot) -> Point {
-        let (x, y, z) = (x - self.o.0, y - self.o.1, z - self.o.2);
-        (
-            self.c.0 + self.k * (x * self.cb - y * self.sb),
-            self.c.1 + self.k * ((x * self.sb + y * self.cb) * self.ca - z * self.sa),
-        )
+        let (dx, dy) = self.along((x - self.o.0, y - self.o.1, z - self.o.2));
+        (self.c.0 + dx, self.c.1 + dy)
+    }
+
+    /// Куда и насколько на экране уходит шаг `by` в мире.
+    pub fn along(&self, (x, y, z): Spot) -> Point {
+        (self.k * (x * self.cb - y * self.sb), self.k * ((x * self.sb + y * self.cb) * self.ca - z * self.sa))
     }
 
     /// Чем больше, тем ближе к зрителю.
@@ -120,6 +124,41 @@ impl Camera {
     }
 }
 
+/// Хоть кусок этажа всегда на виду: уехавшую схему сдвигает назад ровно настолько, чтобы он показался.
+pub fn visible(floors: &[Floor], size: Point, look: Look) -> Look {
+    /// Столько от края считается видимым.
+    const EDGE: f32 = 40.;
+    let camera = Camera::new(floors, size, look);
+    let (right, low) = ((size.0 - EDGE).max(EDGE), (size.1 - EDGE).max(EDGE));
+    let mut near: Option<Point> = None;
+    for floor in floors {
+        for i in 0..=12 {
+            for j in 0..=4 {
+                let p = camera.project((floor.x + floor.w * i as f32 / 12., DEEP * (j as f32 / 4. - 0.5), floor.z));
+                let by = (p.0.clamp(EDGE, right) - p.0, p.1.clamp(EDGE, low) - p.1);
+                if near.is_none_or(|n| by.0.hypot(by.1) < n.0.hypot(n.1)) {
+                    near = Some(by);
+                }
+            }
+        }
+    }
+    near.map_or(look, |by| look.moved(by))
+}
+
+/// Прямоугольник со скруглёнными углами, лежащий на высоте `z`.
+pub fn rounded(camera: &Camera, (l, t): Point, (right, low): Point, r: f32, z: f32) -> Vec<Point> {
+    let mut out = Vec::with_capacity(28);
+    for (i, (x, y)) in
+        [(right - r, t + r), (right - r, low - r), (l + r, low - r), (l + r, t + r)].into_iter().enumerate()
+    {
+        for step in 0..=6 {
+            let a = (i as f32 * 90. - 90. + step as f32 * 15.).to_radians();
+            out.push(camera.project((x + a.cos() * r, y + a.sin() * r, z)));
+        }
+    }
+    out
+}
+
 pub fn inside(p: Point, shape: &[Point]) -> bool {
     let mut odd = false;
     for (i, a) in shape.iter().enumerate() {
@@ -131,18 +170,8 @@ pub fn inside(p: Point, shape: &[Point]) -> bool {
     odd
 }
 
-/// Плита этажа со скруглёнными углами.
+/// Плита этажа: `grow` — шире краёв, `drop` — выше или ниже пола.
 pub fn slab(camera: &Camera, floor: &Floor, grow: f32, drop: f32) -> Vec<Point> {
-    let (r, l, t) = (14. + grow, floor.x - grow, -DEEP / 2. - grow);
-    let (right, low) = (floor.x + floor.w + grow, DEEP / 2. + grow);
-    let mut out = Vec::with_capacity(28);
-    for (i, (x, y)) in
-        [(right - r, t + r), (right - r, low - r), (l + r, low - r), (l + r, t + r)].into_iter().enumerate()
-    {
-        for step in 0..=6 {
-            let a = (i as f32 * 90. - 90. + step as f32 * 15.).to_radians();
-            out.push(camera.project((x + a.cos() * r, y + a.sin() * r, floor.z + drop)));
-        }
-    }
-    out
+    let (from, to) = ((floor.x - grow, -DEEP / 2. - grow), (floor.x + floor.w + grow, DEEP / 2. + grow));
+    rounded(camera, from, to, 13. + grow, floor.z + drop)
 }

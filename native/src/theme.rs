@@ -48,6 +48,7 @@ colors! {
     floor: rgb(0xffffff), rgb(0x2c323d);
     edge: rgb(0xd3d7df), rgb(0x0c0e12);
     stage: rgb(0xeceef3), rgb(0x1b1f26);
+    live_edge: rgb(0x000000), rgb(0x7c828e);
     deep: rgba(0x262c3c33), rgba(0x00000080);
     // Смеси, которые образец считает на лету (`color-mix`).
     blue_ahead: rgb(0xd0d8fd), rgb(0x212a4a);
@@ -103,7 +104,7 @@ impl Theme {
             Tone::Agent => (self.blue, self.bluet),
             Tone::Program => (self.btn, self.btnt),
             Tone::You | Tone::Mine => (self.you, self.yout),
-            Tone::Done => (self.far, self.bluet),
+            Tone::Done | Tone::Far | Tone::Live => (self.far, self.bluet),
             Tone::Hold | Tone::Wait => (self.wait, self.ink),
         }
     }

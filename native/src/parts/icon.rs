@@ -1,7 +1,7 @@
 //! Значки макета: один набор на всё окно, вшиты в программу и красятся своим цветом.
 //! Файлы — `assets/icons/`, выгружены из `icons.svg.html`; набор Lucide, лицензия рядом.
 use gpui::prelude::*;
-use gpui::{Hsla, Svg, px, svg};
+use gpui::{App, Bounds, Hsla, Svg, TransformationMatrix, Window, point, px, size, svg};
 
 macro_rules! icons {
     ($($icon:ident => $file:literal,)*) => {
@@ -147,4 +147,28 @@ icons! {
 
 pub fn icon(icon: Icon, size: f32, color: Hsla) -> Svg {
     svg().data(icon.data()).flex_none().size(px(size)).text_color(color)
+}
+
+/// Значок, лежащий в наклонной плоскости: `x` и `y` — куда на экране уходит одна точка значка по его осям.
+pub fn paint_icon(
+    window: &mut Window,
+    icon: Icon,
+    center: (f32, f32),
+    x: (f32, f32),
+    y: (f32, f32),
+    color: Hsla,
+    cx: &App,
+) {
+    // Рамка всегда одна: картинка значка готовится один раз, а размер и наклон задаёт матрица.
+    const BOX: f32 = 24.;
+    let scale = window.scale_factor();
+    let c = (center.0 * scale, center.1 * scale);
+    let matrix = TransformationMatrix {
+        rotation_scale: [[x.0, y.0], [x.1, y.1]],
+        translation: [c.0 - x.0 * c.0 - y.0 * c.1, c.1 - x.1 * c.0 - y.1 * c.1],
+    };
+    let bounds =
+        Bounds { origin: point(px(center.0 - BOX / 2.), px(center.1 - BOX / 2.)), size: size(px(BOX), px(BOX)) };
+    // Не нарисовался значок — в следующем кадре нарисуется снова.
+    let _ = window.paint_svg(bounds, format!("icon:{icon:?}").into(), Some(icon.data()), matrix, color, cx);
 }

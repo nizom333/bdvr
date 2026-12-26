@@ -82,6 +82,8 @@ const fn lines(c: char) -> &'static [Line] {
             (5.2, 5.7),
             (3., 4.7),
         ]],
+        '+' => &[&[(0.5, 5.), (5.5, 5.)], &[(3., 2.5), (3., 7.5)]],
+        '.' => &[&[(0.4, 10.), (1.4, 10.)]],
         '9' => &[&[
             (6., 3.),
             (5., 5.1),
@@ -107,7 +109,7 @@ pub fn number(text: &str) -> (Vec<Vec<(f32, f32)>>, f32) {
     let mut x = 0.;
     for c in text.chars() {
         out.extend(lines(c).iter().map(|line| line.iter().map(|p| (p.0 + x, p.1)).collect()));
-        x += 8.2;
+        x += if c == '.' { 4. } else { 8.2 };
     }
     (out, (x - 2.2).max(0.))
 }

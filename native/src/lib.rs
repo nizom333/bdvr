@@ -6,7 +6,7 @@ mod inspector;
 mod kanban;
 mod list;
 pub mod parts;
-mod scheme;
+pub mod scheme;
 mod side;
 pub mod state;
 pub mod theme;

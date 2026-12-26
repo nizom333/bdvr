@@ -16,7 +16,7 @@ use gpui::{App, Context, Entity, Keystroke, Render, Window};
 
 pub use badge::badge;
 pub use button::Button;
-pub use icon::{Icon, icon};
+pub use icon::{Icon, icon, paint_icon};
 pub use motion::Motion;
 pub use progress::{progress, segments};
 pub use scroll::Scroll;
@@ -58,6 +58,8 @@ pub fn theme(dark: Option<bool>, window: &Window) -> Theme {
 /// Часть окна. Клавиши окна получают все части, каждая берёт свои.
 pub trait Part: Render + Sized {
     fn key(&mut self, _key: &Keystroke, _cx: &mut Context<Self>) {}
+    /// Клавишу отпустили.
+    fn released(&mut self, _key: &Keystroke, _cx: &mut Context<Self>) {}
 }
 
 /// Цвет задачи по тому, что с ней.

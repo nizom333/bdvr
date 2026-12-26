@@ -188,7 +188,10 @@ pub enum Action {
     Said(String),
     /// Имена файлов, прочитанных подряд.
     Read(Vec<String>),
-    Wrote { file: String, lines: usize },
+    Wrote {
+        file: String,
+        lines: usize,
+    },
     Edited(String),
     Searched(String),
     /// Описание, которое агент дал команде или помощнику.

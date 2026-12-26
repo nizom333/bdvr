@@ -1,4 +1,5 @@
-//! Слова пробы. В готовом окне их место — `words/` ядра.
+//! Слова, общие для частей окна; свои у каждой части — в её `words.rs`.
+//! В готовом окне их место — `words/` ядра.
 use bdvr::view::StepName;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;

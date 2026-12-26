@@ -1,0 +1,72 @@
+//! Общие части, из которых собраны экраны. Часть окна берёт их через `Shared`.
+mod badge;
+mod button;
+pub mod draw;
+mod icon;
+pub mod motion;
+mod progress;
+pub mod scroll;
+mod step;
+mod switch;
+pub mod tip;
+
+use bdvr::list::Mark;
+use bdvr::view::Row;
+use gpui::{App, Context, Entity, Keystroke, Render, Window};
+
+pub use badge::badge;
+pub use button::Button;
+pub use icon::{Icon, icon};
+pub use motion::Motion;
+pub use progress::{progress, segments};
+pub use scroll::Scroll;
+pub use step::{StepTile, step_icon};
+pub use switch::{Segmented, Switch};
+pub use tip::Tip;
+
+use crate::scheme::Tone;
+use crate::state::State;
+use crate::theme::Theme;
+
+/// Общее у всех частей окна: состояние, одна подсказка, движение и тема.
+#[derive(Clone)]
+pub struct Shared {
+    pub state: Entity<State>,
+    pub tip: Entity<Tip>,
+    pub motion: Motion,
+    /// Тема вместо системной — для снимков.
+    pub dark: Option<bool>,
+}
+
+impl Shared {
+    pub fn new(state: State, dark: Option<bool>, cx: &mut App) -> Self {
+        let motion = Motion::default();
+        let state = gpui::AppContext::new(cx, |_| state);
+        let tip = gpui::AppContext::new(cx, |_| Tip::new(dark));
+        Self { state, tip, motion, dark }
+    }
+
+    pub fn theme(&self, window: &Window) -> Theme {
+        theme(self.dark, window)
+    }
+}
+
+pub fn theme(dark: Option<bool>, window: &Window) -> Theme {
+    dark.map_or_else(|| Theme::of(window.appearance()), Theme::new)
+}
+
+/// Часть окна. Клавиши окна получают все части, каждая берёт свои.
+pub trait Part: Render + Sized {
+    fn key(&mut self, _key: &Keystroke, _cx: &mut Context<Self>) {}
+}
+
+/// Цвет задачи по тому, что с ней.
+pub fn tone_of(row: &Row) -> Tone {
+    match row.mark {
+        Mark::Done => Tone::Done,
+        Mark::Yours | Mark::Own => Tone::You,
+        Mark::Works if row.program => Tone::Program,
+        Mark::Works => Tone::Agent,
+        _ => Tone::Wait,
+    }
+}

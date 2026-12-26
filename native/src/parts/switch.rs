@@ -1,0 +1,131 @@
+//! Переключатели: тумблер «да — нет» и выбор одного из нескольких.
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{App, ElementId, FontWeight, SharedString, Window, accesskit, div, px};
+
+use super::motion::{E, SWITCH, Tween};
+use super::{Icon, Shared, icon};
+use crate::theme::{radius, size};
+
+type Toggle = Box<dyn Fn(bool, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Switch {
+    id: ElementId,
+    shared: Shared,
+    name: SharedString,
+    on: bool,
+    change: Option<Toggle>,
+}
+
+impl Switch {
+    pub fn new(id: impl Into<ElementId>, shared: &Shared, name: impl Into<SharedString>, on: bool) -> Self {
+        Self { id: id.into(), shared: shared.clone(), name: name.into(), on, change: None }
+    }
+
+    pub fn on_change(mut self, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.change = Some(Box::new(change));
+        self
+    }
+}
+
+impl RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = self.shared.theme(window);
+        let on = self.on;
+        let goal = if on { 1. } else { 0. };
+        let slide = window.use_keyed_state((self.id.clone(), "slide"), cx, |_, _| Tween::new(goal, SWITCH, E));
+        let (now, still) = (cx.background_executor().now(), self.shared.motion.still(window, cx));
+        let tween = slide.update(cx, |slide, _| {
+            slide.aim(goal, now, still);
+            *slide
+        });
+        let at = tween.frame(window, cx);
+        let (width, height) = size::SWITCH;
+        let knob = div()
+            .absolute()
+            .top(px((height - size::KNOB) / 2.))
+            .left(px(2. + at * (width - size::KNOB - 4.)))
+            .size(px(size::KNOB))
+            .rounded_full()
+            .bg(if on { c.btnt } else { gpui::white() })
+            .shadow(c.shs());
+        div()
+            .id(self.id)
+            .role(accesskit::Role::Switch)
+            .aria_label(self.name)
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .rounded_full()
+            .bg(if on { c.btn } else { c.ink.opacity(0.24) })
+            .child(knob)
+            .when_some(self.change, |d, change| d.on_click(move |_, window, cx| change(!on, window, cx)))
+    }
+}
+
+type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Segmented {
+    id: ElementId,
+    shared: Shared,
+    choices: Vec<(SharedString, Option<Icon>)>,
+    chosen: usize,
+    pick: Option<Pick>,
+}
+
+impl Segmented {
+    pub fn new(id: impl Into<ElementId>, shared: &Shared, chosen: usize) -> Self {
+        Self { id: id.into(), shared: shared.clone(), choices: Vec::new(), chosen, pick: None }
+    }
+
+    pub fn choice(mut self, words: impl Into<SharedString>, glyph: Option<Icon>) -> Self {
+        self.choices.push((words.into(), glyph));
+        self
+    }
+
+    pub fn on_pick(mut self, pick: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.pick = Some(Rc::new(pick));
+        self
+    }
+}
+
+impl RenderOnce for Segmented {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let c = self.shared.theme(window);
+        let choices = self.choices.into_iter().enumerate().map(|(i, (words, glyph))| {
+            let on = i == self.chosen;
+            let ink = if on { c.ink } else { c.dim };
+            let pick = self.pick.clone();
+            div()
+                .id(i)
+                .aria_label(words.clone())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(size::BUTTON_SMALL))
+                .px(px(10.))
+                .rounded(px(radius::BUTTON_SMALL))
+                .text_color(ink)
+                .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .when(on, |d| d.bg(c.seg).shadow(c.shs()))
+                .when(!on, |d| d.hover(move |d| d.text_color(c.ink)))
+                .children(glyph.map(|g| icon(g, 14., ink)))
+                .child(words)
+                .when_some(pick, |d, pick| d.on_click(move |_, window, cx| pick(i, window, cx)))
+        });
+        div()
+            .id(self.id)
+            .flex()
+            .flex_none()
+            .gap(px(1.))
+            .p(px(2.))
+            .rounded(px(radius::GROUP))
+            .bg(c.tile2)
+            .children(choices)
+    }
+}

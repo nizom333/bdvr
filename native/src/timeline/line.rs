@@ -6,10 +6,11 @@ use bdvr::forecast::What;
 use bdvr::view::{View, Who};
 use gpui::{App, ContentMask, Hsla, Window};
 
-use crate::draw::{line, plate, put, text, tip};
+use super::words;
+use crate::parts::draw::{self, line, plate, put, text};
 use crate::scheme::Point;
 use crate::theme::Theme;
-use crate::words;
+use crate::words as say;
 
 const NAMES: f32 = 84.;
 const ROW: f32 = 29.;
@@ -26,7 +27,7 @@ pub struct Bar {
 }
 
 #[derive(Clone, Default)]
-pub struct Timeline {
+pub struct Line {
     lanes: Rc<Vec<Vec<Bar>>>,
     whole: (f64, f64),
     /// Показанный отрезок и тот, к которому едем; `None` — всё время очереди.
@@ -38,11 +39,10 @@ pub struct Timeline {
 /// Что показать на шкале, кроме самих отрезков.
 pub struct Shown<'a> {
     pub picked: Option<&'a str>,
-    pub titles: &'a HashMap<String, Vec<String>>,
     pub now: f64,
 }
 
-impl Timeline {
+impl Line {
     pub fn show(&mut self, view: &View, now: jiff::Timestamp) {
         let numbers: HashMap<&str, &str> = view.queue.iter().map(|r| (r.id.as_str(), r.number.as_str())).collect();
         let name = |id: &Option<String>| {
@@ -175,20 +175,20 @@ impl Timeline {
         &self,
         (origin, size): (Point, Point),
         c: &Theme,
-        Shown { picked, titles, now }: Shown,
+        Shown { picked, now }: Shown,
         window: &mut Window,
         cx: &mut App,
     ) {
         let width = size.0;
         let mask = gpui::Bounds {
-            origin: crate::draw::at((origin.0 + NAMES, origin.1)),
+            origin: draw::at((origin.0 + NAMES, origin.1)),
             size: gpui::size(gpui::px(width - NAMES), gpui::px(size.1)),
         };
         for (i, lane) in self.lanes.iter().enumerate() {
             let y = origin.1 + TOP + i as f32 * ROW;
             let you = i + 1 == self.lanes.len();
-            let name = if you { "Вы".to_owned() } else { format!("Место {}", i + 1) };
-            let name = text(window, name, 12., you, if you { c.text } else { c.dim });
+            let name = if you { words::YOU.to_owned() } else { words::place(i + 1) };
+            let name = text(window, name, 12., you, if you { c.ink } else { c.dim });
             put(&name, (origin.0 + 4., y + 5.), 16., window, cx);
             plate(window, (origin.0 + NAMES, y), (width - NAMES, ROW - 3.), 4., c.wash);
             window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
@@ -201,7 +201,7 @@ impl Timeline {
                     let w = (r - l - 1.).max(2.);
                     let chosen = picked.is_some() && bar.task.as_deref() == picked;
                     if chosen {
-                        plate(window, (origin.0 + l - 2., y - 2.), (w + 4., ROW + 1.), 5., c.text.opacity(0.35));
+                        plate(window, (origin.0 + l - 2., y - 2.), (w + 4., ROW + 1.), 5., c.ink.opacity(0.35));
                     }
                     plate(window, (origin.0 + l, y), (w, ROW - 3.), 3., back);
                     let word = text(window, bar.name.clone(), 11.5, true, ink);
@@ -215,14 +215,17 @@ impl Timeline {
         self.axis(origin, width, low, c, window, cx);
         let x = self.x(now, width);
         if (NAMES..width).contains(&x) {
-            line(window, &[(origin.0 + x, origin.1 + 16.), (origin.0 + x, low + 4.)], 2., c.text, None);
-            let word = text(window, "сейчас", 11.5, true, c.program_on);
+            line(window, &[(origin.0 + x, origin.1 + 16.), (origin.0 + x, low + 4.)], 2., c.ink, None);
+            let word = text(window, words::NOW, 11.5, true, c.btnt);
             let w = f32::from(word.width()) + 12.;
             let left = (origin.0 + x - w / 2.).min(origin.0 + width - w);
-            plate(window, (left, origin.1 - 2.), (w, 18.), 5., c.program);
+            plate(window, (left, origin.1 - 2.), (w, 18.), 5., c.btn);
             put(&word, (left + 6., origin.1 - 1.), 16., window, cx);
         }
-        self.hover((origin, size), low, c, titles, window, cx);
+        if let Some(p) = self.pointer.filter(|p| p.0 > NAMES) {
+            let x = origin.0 + p.0;
+            line(window, &[(x, origin.1 + TOP - 2.), (x, low)], 1., c.dim, Some([2., 3.]));
+        }
     }
 
     fn axis(&self, origin: Point, width: f32, y: f32, c: &Theme, window: &mut Window, cx: &mut App) {
@@ -237,79 +240,44 @@ impl Timeline {
             let x = self.x(at, width);
             if x < width - 34. {
                 line(window, &[(origin.0 + x, y + 2.), (origin.0 + x, y + 16.)], 1., c.line, None);
-                let word = text(window, words::clock(at as i64), 11., false, c.dim);
+                let word = text(window, say::clock(at as i64), 11., false, c.dim);
                 put(&word, (origin.0 + x + 4., y + 2.), 15., window, cx);
             }
             at += every;
         }
     }
 
-    fn hover(
-        &self,
-        area: (Point, Point),
-        low: f32,
-        c: &Theme,
-        titles: &HashMap<String, Vec<String>>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let ((ox, oy), (width, _)) = area;
-        let Some(p) = self.pointer.filter(|p| p.0 > NAMES) else { return };
-        line(window, &[(ox + p.0, oy + TOP - 2.), (ox + p.0, low)], 1., c.dim, Some([2., 3.]));
+    /// Что сказать о месте под указателем: ключ и строки подсказки.
+    pub fn said(&self, width: f32, p: Point, titles: &HashMap<String, String>) -> Option<(String, Vec<String>)> {
+        if p.0 <= NAMES {
+            return None;
+        }
         let (from, to) = self.span();
         let at = from + f64::from((p.0 - NAMES) / (width - NAMES)) * (to - from);
         let Some(bar) = self.find(width, p) else {
-            return tip(
-                window,
-                cx,
-                ((ox, oy - 200.), area.1),
-                (ox + p.0, oy + TOP),
-                &[words::clock(at as i64)],
-                c.program,
-                c.program_on,
-            );
+            return Some(("time".into(), vec![say::clock(at as i64)]));
         };
-        let who = match bar.kind {
-            Some(Who::Agent) => "Работает агент",
-            Some(Who::Program) => "Работает программа",
-            Some(Who::Limit) => "Ждали лимита",
-            Some(Who::Sleep) => "Компьютер спал",
-            None => "Нужны вы",
-        };
-        let title = bar
-            .task
-            .as_ref()
-            .and_then(|id| titles.get(id))
-            .and_then(|t| t.first())
-            .cloned()
-            .unwrap_or_else(|| who.to_owned());
-        let sort = if bar.ahead { " · прогноз" } else { "" };
+        let who = words::who(bar.kind);
+        let title = bar.task.as_ref().and_then(|id| titles.get(id)).cloned().unwrap_or_else(|| who.to_owned());
+        let sort = if bar.ahead { words::AHEAD } else { "" };
         let time = format!(
             "{}–{} · {}{sort}",
-            words::clock(bar.from as i64),
-            words::clock(bar.to as i64),
-            words::lasted((bar.to - bar.from) as i64)
+            say::clock(bar.from as i64),
+            say::clock(bar.to as i64),
+            say::lasted((bar.to - bar.from) as i64)
         );
-        tip(
-            window,
-            cx,
-            ((ox, oy - 200.), area.1),
-            (ox + p.0, oy + TOP),
-            &[title, who.to_owned(), time],
-            c.program,
-            c.program_on,
-        );
+        Some((format!("bar:{}:{}", bar.from, ((p.1 - TOP) / ROW) as usize), vec![title, who.to_owned(), time]))
     }
 }
 
 fn colors(bar: &Bar, c: &Theme) -> (Hsla, Hsla) {
     match (bar.kind, bar.ahead) {
-        (Some(Who::Agent), false) => (c.agent, gpui::white()),
-        (Some(Who::Agent), true) => (c.agent_soft, c.agent),
-        (Some(Who::Program), false) => (c.program, c.program_on),
-        (Some(Who::Program), true) => (c.program_soft, c.text),
-        (Some(_), _) => (c.track, c.dim),
-        (None, false) => (c.you, c.you_on),
-        (None, true) => (c.you_soft, c.text),
+        (Some(Who::Agent), false) => (c.blue, c.bluet),
+        (Some(Who::Agent), true) => (c.blue_ahead, c.blue),
+        (Some(Who::Program), false) => (c.btn, c.btnt),
+        (Some(Who::Program), true) => (c.ink_ahead, c.ink),
+        (Some(_), _) => (c.hl2, c.dim),
+        (None, false) => (c.you, c.yout),
+        (None, true) => (c.yousoft, c.ink),
     }
 }

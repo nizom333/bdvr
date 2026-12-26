@@ -5,9 +5,11 @@ use std::rc::Rc;
 use bdvr::view::StepName;
 use gpui::{App, Hsla, Window};
 
-use crate::digits;
-use crate::draw::{line, plate, put, shape, text, tip};
-use crate::scheme::{Camera, Cube, DEEP, Floor, Key, Look, Point, Scene, Spot, Tone, inside};
+use super::camera::slab;
+use super::digits;
+use super::notes::Notes;
+use super::place::{Camera, Cube, DEEP, Floor, Key, Look, Point, Scene, Spot, Tone, inside};
+use crate::parts::draw::{line, plate, put, shape, text};
 use crate::theme::Theme;
 use crate::words;
 
@@ -101,7 +103,7 @@ impl Stage {
         camera.shifted((self.lean.0 * near, self.lean.1 * near))
     }
 
-    fn faces(&self, camera: &Camera, cube: &Cube) -> [[Point; 4]; 3] {
+    pub(super) fn faces(&self, camera: &Camera, cube: &Cube) -> [[Point; 4]; 3] {
         let (at, up) = self.spots.get(&cube.id).copied().unwrap_or((cube.at, cube.up));
         self.over(camera, at.2).faces((at.0, at.1, at.2 + up), (cube.size, cube.size, cube.size))
     }
@@ -134,7 +136,6 @@ impl Stage {
             self.signs(&self.over(&camera, floor.z), floor, c, (here, notes), window, cx);
         }
         self.labels(&camera, (origin, size), c, picked, window, cx);
-        self.tips(&camera, (origin, size), c, notes, window, cx);
     }
 
     fn floor(&self, camera: &Camera, floor: &Floor, c: &Theme, here: Option<StepName>, window: &mut Window) {
@@ -143,7 +144,7 @@ impl Stage {
             shape(window, &slab(camera, floor, grow, -22.), gpui::black().opacity(alpha));
         }
         shape(window, &slab(camera, floor, 0., -7.), c.edge);
-        shape(window, &slab(camera, floor, 0., 0.), if hover { c.floor.blend(c.agent.opacity(0.07)) } else { c.floor });
+        shape(window, &slab(camera, floor, 0., 0.), if hover { c.floor.blend(c.blue.opacity(0.07)) } else { c.floor });
         let p = |x: f32, y: f32| camera.project((x, y, floor.z));
         for pad in &floor.pads {
             let (l, r) = (pad.x - pad.w / 2., pad.x + pad.w / 2.);
@@ -172,7 +173,7 @@ impl Stage {
             let mut ring = foot(6.).to_vec();
             ring.push(ring[0]);
             ring.push(ring[1]);
-            line(window, &ring, 2., c.text, None);
+            line(window, &ring, 2., c.ink, None);
         }
         let (color, ink) = c.cube(cube.tone);
         let [top, front, side] = self.faces(camera, cube);
@@ -207,7 +208,7 @@ impl Stage {
             .filter(|(x, _)| *x > cube.at.0 + 20.);
         let mut points = vec![self.over(camera, cube.at.2).project(cube.at)];
         points.extend(ahead.map(|(x, z)| self.over(camera, z).project((x, cube.at.1 * 0.5, z))));
-        line(window, &points, 2.5, c.text.opacity(0.75), Some([2.5, 5.]));
+        line(window, &points, 2.5, c.ink.opacity(0.75), Some([2.5, 5.]));
     }
 
     fn signs(
@@ -221,7 +222,7 @@ impl Stage {
     ) {
         let (name, note) = notes.of(floor.key);
         let (x, y) = camera.project((floor.x, DEEP / 2., floor.z));
-        let title = text(window, name, 12.5, true, c.text);
+        let title = text(window, name, 12.5, true, c.ink);
         let below = text(window, note, 11.5, false, c.dim);
         put(&title, (x - 16. - f32::from(title.width()), y - 14.), 16., window, cx);
         // На мелкой схеме вторая строка налезла бы на соседний этаж.
@@ -236,11 +237,11 @@ impl Stage {
                 continue;
             }
             let now = pad.step.is_some() && pad.step == here;
-            let sign = text(window, words::step(pad.step), 11.5, now, if now { c.program_on } else { c.dim });
+            let sign = text(window, words::step(pad.step), 11.5, now, if now { c.btnt } else { c.dim });
             let (x, y) = camera.project((pad.x, DEEP / 2., floor.z));
             let w = f32::from(sign.width());
             if now {
-                plate(window, (x - w / 2. - 7., y + 8.), (w + 14., 19.), 6., c.program);
+                plate(window, (x - w / 2. - 7., y + 8.), (w + 14., 19.), 6., c.btn);
             }
             put(&sign, (x - w / 2., y + 9.5), 16., window, cx);
         }
@@ -266,8 +267,7 @@ impl Stage {
                 title.push('…');
             }
             let you = cube.tone == Tone::You;
-            let words =
-                text(window, format!("{}  {title}", cube.number), 12.5, you, if you { c.you_on } else { c.text });
+            let words = text(window, format!("{}  {title}", cube.number), 12.5, you, if you { c.yout } else { c.ink });
             let (w, h) = (f32::from(words.width()) + 18., 25.);
             let x = (head.0 - w / 2.).clamp(origin.0 + 6., (origin.0 + size.0 - w - 6.).max(origin.0 + 6.));
             let mut y = head.1 - h - 16.;
@@ -280,51 +280,9 @@ impl Stage {
             line(window, &[(head.0, y + h), head], 1.5, if you { c.you } else { c.dim }, None);
             window.paint_layer(|window| {
                 plate(window, (x, y + 1.5), (w, h), 7., gpui::black().opacity(0.10));
-                plate(window, (x, y), (w, h), 7., if you { c.you } else { c.raised });
+                plate(window, (x, y), (w, h), 7., if you { c.you } else { c.pop });
                 put(&words, (x + 9., y + 4.), 17., window, cx);
             });
         }
     }
-
-    fn tips(&self, camera: &Camera, area: (Point, Point), c: &Theme, notes: &Notes, window: &mut Window, cx: &mut App) {
-        if let Some(cube) = self.scene.cubes.iter().find(|x| Some(&x.id) == self.hover.as_ref()) {
-            let [top, ..] = self.faces(camera, cube);
-            let said = notes.tasks.get(&cube.id).cloned().unwrap_or_default();
-            tip(window, cx, area, ((top[0].0 + top[2].0) / 2., top[1].1), &said, c.program, c.program_on);
-        } else if let (Some(key), Some(p)) = (self.floor, self.pointer) {
-            let on = self.scene.cubes.iter().filter(|x| x.floor == key).count();
-            if on > 0 {
-                let said = [notes.of(key).0, words::tasks(on)];
-                tip(window, cx, area, (area.0.0 + p.0, area.0.1 + p.1), &said, c.program, c.program_on);
-            }
-        }
-    }
-}
-
-/// Слова для схемы: названия этажей и что сказать о задаче под указателем.
-pub struct Notes {
-    pub floors: Vec<(Key, String, String)>,
-    pub tasks: HashMap<String, Vec<String>>,
-}
-
-impl Notes {
-    fn of(&self, key: Key) -> (String, String) {
-        self.floors.iter().find(|f| f.0 == key).map(|f| (f.1.clone(), f.2.clone())).unwrap_or_default()
-    }
-}
-
-/// Плита этажа со скруглёнными углами.
-fn slab(camera: &Camera, floor: &Floor, grow: f32, drop: f32) -> Vec<Point> {
-    let (r, l, t) = (14. + grow, floor.x - grow, -DEEP / 2. - grow);
-    let (right, low) = (floor.x + floor.w + grow, DEEP / 2. + grow);
-    let mut out = Vec::with_capacity(28);
-    for (i, (x, y)) in
-        [(right - r, t + r), (right - r, low - r), (l + r, low - r), (l + r, t + r)].into_iter().enumerate()
-    {
-        for step in 0..=6 {
-            let a = (i as f32 * 90. - 90. + step as f32 * 15.).to_radians();
-            out.push(camera.project((x + a.cos() * r, y + a.sin() * r, floor.z + drop)));
-        }
-    }
-    out
 }

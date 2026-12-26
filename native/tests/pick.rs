@@ -9,12 +9,11 @@ use common::{Desk, Screen};
 #[test]
 fn a_click_and_an_arrow_pick_a_task_at_once() -> Result<()> {
     let mut desk = Desk::open(Screen::read("Main")?, false, (1428, 866))?;
-    let picked = |desk: &mut Desk| desk.root(|root| root.picked().map(str::to_owned));
-    assert_eq!(picked(&mut desk)?.as_deref(), Some("shop-pay.3"), "сперва та, что ждёт человека");
+    assert_eq!(desk.picked()?.as_deref(), Some("shop-pay.3"), "сперва та, что ждёт человека");
     desk.click(80., 158.)?;
-    assert_eq!(picked(&mut desk)?.as_deref(), Some("shop-pay.4"));
+    assert_eq!(desk.picked()?.as_deref(), Some("shop-pay.4"));
     desk.key("down")?;
-    assert_eq!(picked(&mut desk)?.as_deref(), Some("shop-pay.5"));
+    assert_eq!(desk.picked()?.as_deref(), Some("shop-pay.5"));
     Ok(())
 }
 

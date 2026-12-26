@@ -1,0 +1,160 @@
+//! Кнопка: обычная, главная, занятая и недоступная. Нажатая сразу чуть меньше.
+use gpui::prelude::*;
+use gpui::{App, ClickEvent, ElementId, FontWeight, MouseButton, SharedString, Window, div, px};
+
+use super::motion::{self, O, PRESS, Tween};
+use super::{Icon, Shared, icon, tip};
+use crate::theme::{radius, size};
+
+type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    shared: Shared,
+    words: SharedString,
+    name: Option<SharedString>,
+    glyph: Option<Icon>,
+    primary: bool,
+    busy: bool,
+    disabled: bool,
+    height: f32,
+    click: Option<Click>,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>, shared: &Shared, words: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            shared: shared.clone(),
+            words: words.into(),
+            name: None,
+            glyph: None,
+            primary: false,
+            busy: false,
+            disabled: false,
+            height: size::BUTTON,
+            click: None,
+        }
+    }
+
+    pub fn icon(mut self, glyph: Icon) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
+    /// Имя для VoiceOver и подсказка — нужно кнопке из одного значка.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// Поручение идёт: значок крутится, второй раз не нажать.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn small(mut self) -> Self {
+        self.height = size::BUTTON_SMALL;
+        self
+    }
+
+    pub fn large(mut self) -> Self {
+        self.height = size::BUTTON_LARGE;
+        self
+    }
+
+    pub fn on_click(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Box::new(click));
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = self.shared.theme(window);
+        let press = window.use_keyed_state((self.id.clone(), "press"), cx, |_, _| Tween::new(0., PRESS, O));
+        let pressed = press.read(cx).frame(window, cx);
+        let live = !self.disabled && !self.busy;
+        let (back, over, ink) = match self.primary {
+            true => (c.btn, c.btn.blend(c.win.opacity(0.16)), c.btnt),
+            false => (c.tile2, c.hovered(c.win, 0.15), c.ink),
+        };
+        let (corner, side, text) = match self.height {
+            h if h < size::BUTTON => (radius::BUTTON_SMALL, 9., 12.),
+            h if h > size::BUTTON => (radius::GROUP, 15., size::FONT),
+            _ => (radius::BUTTON, 12., size::FONT),
+        };
+        let alone = self.words.is_empty();
+        let glyph = if self.busy { Some(Icon::Update) } else { self.glyph }.map(|g| {
+            let mark = icon(g, 14., ink);
+            if self.busy { motion::spin((self.id.clone(), "spin"), mark, window) } else { mark.into_any_element() }
+        });
+        // Сжимается только фон: соседи и надпись с места не сходят.
+        let plate = div()
+            .absolute()
+            .top(px(pressed * self.height * 0.015))
+            .bottom(px(pressed * self.height * 0.015))
+            .left(px(pressed * 1.5))
+            .right(px(pressed * 1.5))
+            .rounded(px(corner))
+            .bg(back)
+            .when(live, |d| d.group_hover("button", move |d| d.bg(over)));
+        let name = self.name.clone().unwrap_or_else(|| self.words.clone());
+        let (motion, down, up) = (self.shared.motion.clone(), press.clone(), press);
+        let aim = move |press: &gpui::Entity<Tween>, to: f32, window: &mut Window, cx: &mut App| {
+            let (now, still) = (cx.background_executor().now(), motion.still(window, cx));
+            press.update(cx, |press, cx| {
+                press.aim(to, now, still);
+                cx.notify();
+            });
+        };
+        let release = aim.clone();
+        let button = div()
+            .id(self.id)
+            .group("button")
+            .aria_label(name)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .h(px(self.height))
+            .min_w(px(self.height))
+            .when(!alone, |d| d.px(px(side)))
+            .text_size(px(text))
+            .text_color(ink)
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .occlude()
+            .when(self.disabled, |d| d.opacity(0.42))
+            .child(plate)
+            .children(glyph)
+            .when(!alone, |d| d.child(div().relative().child(self.words)))
+            .when(live, |d| {
+                d.on_mouse_down(MouseButton::Left, move |_, window, cx| aim(&down, 1., window, cx))
+                    .on_mouse_up(MouseButton::Left, {
+                        let (release, up) = (release.clone(), up.clone());
+                        move |_, window, cx| release(&up, 0., window, cx)
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_, window, cx| release(&up, 0., window, cx))
+            })
+            .when_some(self.click.filter(|_| live), |d, click| d.on_click(click));
+        match self.name {
+            Some(name) => tip::hint(button, &self.shared.tip, vec![name]),
+            None => button,
+        }
+    }
+}

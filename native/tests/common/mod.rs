@@ -8,6 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bdvr::view::{Card, View};
 use bdvr_native::app::{Options, Root};
+use bdvr_native::parts::Shared;
 use gpui::prelude::*;
 use gpui::{
     HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -57,7 +58,7 @@ impl Desk {
             let root = cx.new(|cx| {
                 let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), ..Default::default() };
                 let mut root = Root::new(None, options, cx);
-                screen.cards.into_values().for_each(|card| root.know(card));
+                screen.cards.into_values().for_each(|card| root.know(card, cx));
                 root.show(screen.view, cx);
                 root
             });
@@ -87,9 +88,30 @@ impl Desk {
         self.cx.capture_screenshot(self.window.into())
     }
 
-    pub fn root<R>(&mut self, read: impl FnOnce(&Root) -> R) -> Result<R> {
+    pub fn update<R>(&mut self, change: impl FnOnce(&mut gpui::App) -> R) -> R {
+        self.cx.update(change)
+    }
+
+    pub fn shared(&mut self) -> Result<Shared> {
         let window = self.window;
-        self.cx.update(|cx| window.update(cx, |root, _, _| read(root)))
+        self.cx.update(|cx| window.update(cx, |root, _, _| root.shared().clone()))
+    }
+
+    pub fn picked(&mut self) -> Result<Option<String>> {
+        let state = self.shared()?.state;
+        Ok(self.cx.update(|cx| state.read(cx).picked().map(str::to_owned)))
+    }
+
+    /// Строки подсказки, что сейчас на экране.
+    pub fn tip(&mut self) -> Result<Option<Vec<String>>> {
+        let tip = self.shared()?.tip;
+        Ok(self.cx.update(|cx| tip.read(cx).shown().map(|l| l.iter().map(ToString::to_string).collect())))
+    }
+
+    /// Проходит время часов окна.
+    pub fn wait(&mut self, millis: u64) -> Result<()> {
+        self.cx.advance_clock(std::time::Duration::from_millis(millis));
+        self.settle()
     }
 
     fn send(&mut self, event: PlatformInput) -> Result<()> {

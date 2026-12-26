@@ -111,10 +111,13 @@ impl Feed {
     }
 }
 
+/// Задача и что прочитал о ней `git diff`.
+type Read = (String, Option<Changes>);
+
 /// `git diff` показанных задач. Читается своим потоком: карточка выбранной задачи его не ждёт.
 struct Diffs {
     known: HashMap<String, Diff>,
-    read: (Sender<(String, Option<Changes>)>, Receiver<(String, Option<Changes>)>),
+    read: (Sender<Read>, Receiver<Read>),
 }
 
 #[derive(Default)]

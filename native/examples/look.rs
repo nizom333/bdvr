@@ -106,7 +106,9 @@ fn main() -> Result<()> {
         let extent = (args.width.unwrap_or(own.0), args.height.unwrap_or(own.1));
         // На образце выбрана задача, чью карточку принёс экран.
         let starts = screen.starts.is_some();
-        let picked = screen.cards.keys().next().cloned().filter(|_| !starts);
+        let asked = screen.first.clone().filter(|_| screen.review.is_some());
+        let picked = asked.or_else(|| screen.cards.keys().next().cloned()).filter(|_| !starts);
+        let reading = screen.reading;
         let mut desk = Desk::open(screen, args.dark, extent)?;
         if starts {
             let state = desk.shared()?.state;
@@ -127,6 +129,9 @@ fn main() -> Result<()> {
                 })
             });
             desk.settle()?;
+        }
+        if reading {
+            desk.read()?;
         }
         let ours = desk.picture()?;
         // Образец снят в одном виде: с другой темой или размером сравнивать нечего.

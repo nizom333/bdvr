@@ -6,8 +6,10 @@ mod held;
 mod land;
 mod mine;
 mod mode;
+mod note;
 mod panel;
 mod plan;
+mod sheet;
 mod tell;
 mod term;
 mod words;
@@ -16,14 +18,16 @@ use std::collections::{HashMap, HashSet};
 
 use bdvr::view::{Ask, Card, Row, StepName};
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, EventEmitter, SharedString, Subscription, Window, div, px};
+use gpui::{Context, Div, Entity, EventEmitter, Subscription, Window, div, px};
 use jiff::Timestamp;
 
 use crate::parts::motion::{E, INSPECTOR, QUESTION, Tween};
 use crate::parts::{Input, Part, Scroll, Shared};
 use crate::theme::{Theme, radius, size};
 
+use note::{note, white};
 pub use panel::{MARGIN, MAX, MIN, Panel, WIDE, WIDTH};
+pub(crate) use sheet::Subject;
 use tell::Asked;
 pub use term::script;
 
@@ -64,6 +68,8 @@ pub struct Inspector {
     asked: Option<Asked>,
     /// Отказ и задача, про которую он.
     trouble: Option<(String, String)>,
+    /// Что изменило «Больше не останавливать здесь» и у кого.
+    said: Option<(String, String)>,
     /// Вопросы, ответ на которые очередь приняла: второй раз тот же не уходит.
     told: HashSet<String>,
     /// Что читать перед «Влить»: изменения или почему не прочлись.
@@ -114,6 +120,7 @@ impl Inspector {
             replies: HashMap::new(),
             asked: None,
             trouble: None,
+            said: None,
             told: HashSet::new(),
             review: None,
             reading: false,
@@ -210,16 +217,6 @@ impl Part for Inspector {
             self.choose(at - 1, cx);
         }
     }
-}
-
-/// Пометка под карточкой.
-fn note(words: impl Into<SharedString>, color: gpui::Hsla) -> Div {
-    div().px(px(5.)).text_size(px(size::SMALL)).line_height(px(size::SMALL_LINE)).text_color(color).child(words.into())
-}
-
-/// Белая строка-карточка внутри цветной.
-fn white(c: &Theme) -> Div {
-    div().rounded(px(radius::CARD)).bg(c.pop).text_color(c.ink)
 }
 
 impl Render for Inspector {

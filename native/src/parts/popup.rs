@@ -35,6 +35,8 @@ pub enum Place {
     Bottom(Bounds<Pixels>),
     /// Посередине окна, остальное затемнено.
     Center,
+    /// Окно поверх окна: растёт из нажатого, встаёт посередине и окно не затемняет.
+    Sheet(Point<Pixels>),
 }
 
 impl Place {
@@ -55,7 +57,7 @@ impl Place {
                 (f32::from(p.x), inside(if y + h <= tall - EDGE { y } else { y - h }, h, tall))
             }
             Self::Bottom(a) => (f32::from(a.center().x) - w / 2., inside(f32::from(a.bottom()) - LIFT - h, h, tall)),
-            Self::Center => ((wide - w) / 2., inside((tall - h) / 2., h, tall)),
+            Self::Center | Self::Sheet(_) => ((wide - w) / 2., inside((tall - h) / 2., h, tall)),
         };
         point(px(inside(x, w, wide)), px(y))
     }
@@ -73,7 +75,7 @@ impl Place {
     fn source(self, to: Bounds<Pixels>) -> Point<Pixels> {
         match self {
             Self::Under(a) => a.center(),
-            Self::At(p) => p,
+            Self::At(p) | Self::Sheet(p) => p,
             Self::Bottom(a) => point(a.center().x, a.bottom()),
             Self::Center => to.center(),
         }

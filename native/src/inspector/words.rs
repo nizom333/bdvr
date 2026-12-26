@@ -22,7 +22,7 @@ pub const DECIDE_TEXT: &str = "Реши сама, как считаешь луч
 pub const SEND: &str = "Передать";
 pub const SENDING: &str = "Передаю…";
 pub const OWN_WORDS: &str = "Или своими словами";
-pub const REMARK: &str = "Или напишите замечание";
+pub const REMARK: &str = "Вернуть с замечанием";
 pub const AGAIN: &str = "Проверить ещё раз";
 pub const AGREE: &str = "Согласиться";
 pub const UNMET: &str = "Убрать этот критерий";
@@ -32,6 +32,14 @@ pub const LAND: &str = "Влить";
 pub const EPIC: &str = "Эпик";
 pub const GROUP: &str = "Группа";
 
+pub fn whole(epic: bool, title: &str) -> String {
+    format!("{} «{title}»", if epic { EPIC } else { GROUP })
+}
+
+pub fn read_of(number: &str, title: &str) -> String {
+    format!("{}, «{title}»", task(number))
+}
+
 pub fn stands_before(base: &str) -> String {
     format!("Остановка перед {base}")
 }
@@ -40,9 +48,40 @@ pub fn land_into(base: &str) -> String {
     format!("Влить в {base}")
 }
 
-pub const YOURSELF: &str = "Прочитайте сами";
-pub const READ: &str = "Прочитал";
-pub const READING: &str = "Читаю изменения…";
+pub const PASSED: &str = "Проверки программы прошли.";
+pub const RULE_LABEL: &str = "остановку выбрали вы";
+pub const RULE_ASK: &str = "эпик вливаете вы";
+pub const RULE_READS: &str = "рискованное читаете перед основной веткой";
+pub const DROPPED_LABEL: &str = "Остановка снята с задачи. Вернуть: режим «С остановкой».";
+pub const DROPPED_CALL: &str =
+    "Теперь очередь принимает сама, и убранные тесты тоже. Вернуть: «Звать меня: на важном».";
+pub const WHO_PROGRAM: &str = "программа";
+pub const WHO_YOU: &str = "нужны вы";
+
+pub fn land_ask(title: &str, base: &str) -> String {
+    format!("Влить «{title}» в {base}?")
+}
+
+pub fn rule(name: &str) -> String {
+    format!("Правило «{name}».")
+}
+
+/// `project` и `person` — из чьих настроек правило убрано.
+pub fn dropped_land(project: bool, person: bool) -> String {
+    let command = |of: &str| format!("bdvr config set git.land ask{of}");
+    let back: Vec<String> =
+        [project.then(|| command(" --project")), person.then(|| command(""))].into_iter().flatten().collect();
+    format!("Правило «{RULE_ASK}» убрано из настроек. Вернуть: {}", back.join(", "))
+}
+
+/// Шаг пути эпика в списке под «Влить».
+pub fn after(name: StepName, live: bool) -> &'static str {
+    match name {
+        StepName::Base if !live => "Влито",
+        StepName::Run => "Полный прогон",
+        name => crate::words::step(Some(name)),
+    }
+}
 
 pub fn waits(secs: i64) -> String {
     format!("ждёт {}", minutes(secs))

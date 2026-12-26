@@ -167,6 +167,13 @@ impl Root {
         self.rooms.start()
     }
 
+    /// «Изменения» выбранного — для снимка образца.
+    pub fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = window.viewport_size();
+        let from = gpui::point(from.width / 2., from.height / 2.);
+        self.inspector.update(cx, |inspector, cx| inspector.open_read(None, from, window, cx));
+    }
+
     pub fn show(&mut self, mut view: View, cx: &mut Context<Self>) {
         for i in 1..self.copies {
             let more: Vec<Row> = view.queue.iter().filter(|r| !r.id.contains('#')).cloned().collect();

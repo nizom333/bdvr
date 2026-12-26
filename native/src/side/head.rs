@@ -5,12 +5,14 @@ use std::rc::Rc;
 use bdvr::list::Mark;
 use bdvr_desk::projects::Project;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Focusable, FontWeight, KeyDownEvent, SharedString, Window, canvas, div, px};
+use gpui::{
+    AnyElement, Context, Div, Focusable, FontWeight, KeyDownEvent, SharedString, Stateful, Window, canvas, div, px,
+};
 
 use super::{Side, words};
 use crate::parts::{Button, Icon, Item, Place, icon, menu, tip};
 use crate::state::{Room, Switch};
-use crate::theme::{radius, size};
+use crate::theme::{Theme, radius, size};
 
 const NEW_HINT: &str = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl N" };
 
@@ -156,30 +158,55 @@ impl Side {
         }))
     }
 
-    /// Разделы, у которых есть экран. Пока это только очередь.
+    /// Разделы, у которых есть экран.
     pub(super) fn nav(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = self.shared.theme(window);
-        let queue = div()
-            .id("queue")
-            .aria_label(words::QUEUE)
+        let state = self.shared.state.read(cx);
+        let tasks = state.view().map(|v| v.sections.iter().map(|s| s.rows.len()).sum());
+        let tasks = state.rooms().contains(&Room::Tasks).then_some(tasks);
+        let queue = self.section("queue", Room::Queue, Icon::Queue, words::QUEUE, None, compact, c, cx);
+        let tasks =
+            tasks.map(|count| self.section("tasks", Room::Tasks, Icon::Tasks, words::TASKS, count, compact, c, cx));
+        div().flex().flex_col().mb(px(12.)).child(queue).children(tasks)
+    }
+
+    /// Строка раздела: значок, название и сколько в нём.
+    #[allow(clippy::too_many_arguments)]
+    fn section(
+        &self,
+        id: &'static str,
+        room: Room,
+        glyph: Icon,
+        name: &'static str,
+        count: Option<usize>,
+        compact: bool,
+        c: Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let count = count
+            .filter(|_| !compact)
+            .map(|count| div().ml_auto().font_weight(FontWeight::NORMAL).text_color(c.dim).child(count.to_string()));
+        div()
+            .id(id)
+            .aria_label(name)
             .flex()
             .flex_none()
             .items_center()
             .gap(px(9.))
             .h(px(28.))
             .rounded(px(radius::BUTTON_SMALL))
-            .when(self.shared.state.read(cx).room() == Room::Queue, |d| d.bg(c.hl2))
-            .on_click(cx.listener(|side, _, _, cx| {
+            .when(self.shared.state.read(cx).room() == room, |d| d.bg(c.hl2))
+            .on_click(cx.listener(move |side, _, _, cx| {
                 side.shared.state.update(cx, |state, cx| {
-                    state.go_to(Room::Queue);
+                    state.go_to(room);
                     cx.notify();
                 });
             }))
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(size::FONT))
-            .child(icon(Icon::Queue, 16., c.ink))
+            .child(icon(glyph, 16., c.ink))
             .when(compact, |d| d.justify_center())
-            .when(!compact, |d| d.px(px(9.)).child(words::QUEUE));
-        div().flex().flex_col().mb(px(12.)).child(queue)
+            .when(!compact, |d| d.px(px(9.)).child(name))
+            .children(count)
     }
 }

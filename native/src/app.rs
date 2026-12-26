@@ -112,7 +112,7 @@ impl Root {
             kanban: cx.new(|cx| Kanban::new(part.clone(), cx)),
             list,
             empty,
-            rooms: rooms::Rooms::new(cx),
+            rooms: rooms::Rooms::new(&shared, cx),
             timeline: cx.new(|cx| Timeline::new(part.clone(), cx)),
             inspector,
             shared,
@@ -259,6 +259,9 @@ impl Root {
         if self.layout.inspector > 0. || self.layout.over {
             give(&self.inspector, key, cx);
         }
+        if self.shared.state.read(cx).room() == Room::Tasks {
+            give(&self.rooms.tasks, key, cx);
+        }
         match pane {
             Some(Pane::Scheme) => give(&self.scheme, key, cx),
             Some(Pane::Kanban) => give(&self.kanban, key, cx),
@@ -284,7 +287,8 @@ impl Root {
                 "1" => state.open(Pane::Scheme),
                 "2" => state.open(Pane::Kanban),
                 "3" => state.open(Pane::List),
-                "f" => state.find(),
+                // У «Задач» поиск свой: ⌘F достаётся им.
+                "f" if state.room() != Room::Tasks => state.find(),
                 _ => return false,
             }
             cx.notify();

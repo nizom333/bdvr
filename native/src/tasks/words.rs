@@ -1,0 +1,37 @@
+//! Слова экрана «Задачи».
+
+pub const TITLE: &str = "Задачи";
+pub const READING: &str = "Читаю задачи…";
+pub const BY: [&str; 3] = ["Состояния", "Эпики", "Группы"];
+pub const FIND: &str = "Найти";
+pub const FIND_NAME: &str = "Найти задачу";
+pub const NOTHING: &str = "Ничего не нашлось";
+pub const NO_TASKS: &str = "Незакрытых задач нет";
+pub const NUMBER: &str = "№";
+pub const TASK: &str = "Задача";
+pub const SAID: &str = "Что сейчас";
+pub const PATH: &str = "Путь";
+pub const MODE: &str = "Режим";
+pub const LEVEL: &str = "Сложность";
+pub const DONE: &str = "Сделано";
+pub const NO_EPIC: &str = "Без эпика";
+pub const NO_GROUP: &str = "Без группы";
+pub const WRITE: &str = "Записать задачу: что сделать";
+pub const WRITE_NAME: &str = "Записать задачу";
+pub const ENTER: &str = "Enter запишет";
+pub const CHOSEN: &str = "Выбрано";
+pub const MODE_ALL: &str = "Режим для всех";
+pub const FIRST: &str = "Начать с этих";
+pub const FIRST_ONE: &str = "Начать с этой";
+pub const GROUP: &str = "В группу";
+pub const GROUP_NAME: &str = "Имя группы";
+pub const ADD: &str = "Добавить";
+pub const MERGE: &str = "Объединить";
+pub const DEFER: &str = "Отложить";
+pub const RETRY: &str = "Вернуть";
+pub const COPY: &str = "Скопировать команду сессии";
+pub const PAUSE: &str = "Пауза";
+pub const RESUME: &str = "Продолжить";
+pub const BACK: &str = "Назад";
+pub const FORWARD: &str = "Вперёд";
+pub const BY_RULE: &str = "По правилу";

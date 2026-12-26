@@ -45,6 +45,7 @@ pub struct Input {
     /// Курсор двигали: поле прокручивается за ним.
     follow: bool,
     popped: bool,
+    bare: bool,
 }
 
 impl EventEmitter<Typed> for Input {}
@@ -75,12 +76,19 @@ impl Input {
             scroll: Point::default(),
             follow: true,
             popped: false,
+            bare: false,
         }
     }
 
     /// Поле на цветной карточке: фон белый, а не цвета плитки.
     pub fn popped(mut self) -> Self {
         self.popped = true;
+        self
+    }
+
+    /// Без своей подложки и полей: поле лежит в чужой плитке.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -194,12 +202,14 @@ impl Render for Input {
             .track_focus(&self.focus)
             .w_full()
             .min_w_0()
-            .px(px(11.))
-            .py(px(5.))
-            .rounded(px(radius::CARD))
-            .border_1()
-            .border_color(if focused { c.blue } else { back })
-            .bg(back)
+            .when(!self.bare, |d| {
+                d.px(px(11.))
+                    .py(px(5.))
+                    .rounded(px(radius::CARD))
+                    .border_1()
+                    .border_color(if focused { c.blue } else { back })
+                    .bg(back)
+            })
             .text_color(c.ink)
             .text_size(px(size::FONT))
             .line_height(px(size::LINE))

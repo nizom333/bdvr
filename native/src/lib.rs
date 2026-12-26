@@ -14,7 +14,7 @@ mod session;
 pub mod side;
 mod start;
 pub mod state;
-mod tasks;
+pub mod tasks;
 pub mod theme;
 pub mod timeline;
 mod top;

@@ -1,0 +1,339 @@
+//! «Задачи»: нажимаем мышью и клавишами и смотрим, что в таблице, что выбрано и что стало с задачами.
+#![cfg(target_os = "macos")]
+mod common;
+
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result, ensure};
+use bdvr::board::Board;
+use bdvr::forest::Target;
+use bdvr::store::Store;
+use bdvr::tasks::{Door, Kind};
+use bdvr::view::{Row, View};
+use bdvr_native::state::{Place, Room};
+use common::{Desk, Screen};
+use gpui::{Modifiers, MouseButton};
+
+/// Места в окне 1440 × 900: середины строк первых разделов и пункт слева.
+const AT: f32 = 600.;
+const PAY3: f32 = 174.;
+const FIND4: f32 = 202.;
+const PAY5: f32 = 268.;
+const PAY4: f32 = 296.;
+const SIDE: (f32, f32) = (120., 168.);
+const WRITE: (f32, f32) = (500., 105.);
+const FIND: (f32, f32) = (820., 29.);
+
+fn open() -> Result<Desk> {
+    let mut desk = Desk::open(Screen::read("Tasks")?, false, (1440, 900))?;
+    desk.click(SIDE.0, SIDE.1)?;
+    Ok(desk)
+}
+
+fn shown(desk: &mut Desk) -> Result<Vec<String>> {
+    desk.tasks(|tasks, cx| tasks.shown(cx))
+}
+
+fn chosen(desk: &mut Desk) -> Result<Vec<String>> {
+    desk.tasks(|tasks, _| tasks.chosen().to_vec())
+}
+
+fn ids(numbers: &[&str]) -> Vec<String> {
+    numbers.iter().map(|n| format!("shop-{n}")).collect()
+}
+
+fn command() -> Modifiers {
+    Modifiers { platform: true, ..Default::default() }
+}
+
+fn shift() -> Modifiers {
+    Modifiers { shift: true, ..Default::default() }
+}
+
+#[test]
+fn the_side_opens_the_table_with_parts_that_fold() -> Result<()> {
+    let mut desk = open()?;
+    let state = desk.shared()?.state;
+    assert!(desk.update(|cx| state.read(cx).room() == Room::Tasks));
+    let lines = shown(&mut desk)?;
+    assert_eq!(lines[..6], ["Нужны вы · 2", "pay.3", "find.4", "В работе · 2", "pay.5", "pay.4"]);
+    // Отложенные и сделанные свёрнуты: видно только сколько их.
+    assert_eq!(lines[lines.len() - 2..], ["Отложены · 3", "Сделано · 3"]);
+    // Щелчок по заголовку сворачивает раздел, второй — раскрывает.
+    desk.click(AT, 141.)?;
+    assert_eq!(shown(&mut desk)?[..2], ["Нужны вы · 2", "В работе · 2"]);
+    desk.click(AT, 141.)?;
+    assert_eq!(shown(&mut desk)?, lines);
+    Ok(())
+}
+
+#[test]
+fn the_switch_lays_the_tasks_out_by_epic_and_group() -> Result<()> {
+    let mut desk = open()?;
+    let heads = |desk: &mut Desk| -> Result<Vec<String>> {
+        Ok(shown(desk)?.into_iter().filter(|l| l.contains(" · ")).collect())
+    };
+    let states = heads(&mut desk)?;
+    let view = Screen::read("Tasks")?.view;
+    let open: Vec<&Row> = view.sections.iter().flat_map(|s| &s.rows).collect();
+    for (at, rest, grouped) in [(EPICS, "Без эпика", false), (GROUPS, "Без группы", true)] {
+        desk.click(at.0, at.1)?;
+        let heads = heads(&mut desk)?;
+        let lone = open.iter().filter(|r| if grouped { r.groups.is_empty() } else { r.epic.is_none() }).count();
+        assert!(heads.contains(&format!("{rest} · {lone}")), "{heads:?}");
+        assert_eq!(heads.last().map(String::as_str), Some("Сделано · 3"));
+    }
+    desk.click(STATES.0, STATES.1)?;
+    assert_eq!(heads(&mut desk)?, states);
+    Ok(())
+}
+
+const STATES: (f32, f32) = (480., 29.);
+const EPICS: (f32, f32) = (550., 29.);
+const GROUPS: (f32, f32) = (610., 29.);
+
+#[test]
+fn search_narrows_as_you_type_and_looks_into_folded_parts() -> Result<()> {
+    let mut desk = open()?;
+    desk.key("cmd-f")?;
+    desk.type_text("6")?;
+    let found = shown(&mut desk)?;
+    // По номеру: и в свёрнутых «Отложенных».
+    assert!(found.contains(&"pay.6".into()) && found.contains(&"60".into()), "{found:?}");
+    assert!(!found.contains(&"pay.3".into()), "{found:?}");
+    desk.type_text("яяя")?;
+    assert!(shown(&mut desk)?.is_empty());
+    // По названию, без оглядки на регистр.
+    desk.key("escape")?;
+    desk.click(FIND.0, FIND.1)?;
+    desk.type_text("возврат")?;
+    assert_eq!(shown(&mut desk)?[..2], ["Нужны вы · 2", "pay.3"]);
+    desk.key("escape")?;
+    assert!(shown(&mut desk)?.contains(&"pay.4".into()));
+    Ok(())
+}
+
+#[test]
+fn clicks_and_keys_choose_several() -> Result<()> {
+    let mut desk = open()?;
+    desk.click(AT, PAY3)?;
+    assert_eq!(chosen(&mut desk)?, ids(&["pay.3"]));
+    desk.click_with(command(), AT, PAY5)?;
+    assert_eq!(chosen(&mut desk)?, ids(&["pay.3", "pay.5"]));
+    desk.click_with(command(), AT, PAY5)?;
+    assert_eq!(chosen(&mut desk)?, ids(&["pay.3"]));
+    // ⇧ — всё от прежнего щелчка; порядок — от него же.
+    desk.click(AT, PAY5)?;
+    desk.click_with(shift(), AT, FIND4)?;
+    assert_eq!(chosen(&mut desk)?, ids(&["pay.5", "find.4"]));
+    desk.click(AT, PAY3)?;
+    desk.key("down")?;
+    assert_eq!(chosen(&mut desk)?, ids(&["find.4"]));
+    desk.key("shift-down")?;
+    desk.key("shift-down")?;
+    assert_eq!(chosen(&mut desk)?, ids(&["find.4", "pay.5", "pay.4"]));
+    // `Esc` оставляет ту, где стоят стрелки.
+    desk.key("escape")?;
+    assert_eq!(chosen(&mut desk)?, ids(&["pay.4"]));
+    desk.key("up")?;
+    desk.key("up")?;
+    desk.key("up")?;
+    desk.key("up")?;
+    assert_eq!(chosen(&mut desk)?, ids(&["pay.3"]), "выше первой не уходит");
+    desk.key("cmd-a")?;
+    let rows = shown(&mut desk)?.iter().filter(|l| !l.contains(" · ")).count();
+    assert_eq!(chosen(&mut desk)?.len(), rows);
+    desk.click(AT, PAY4)?;
+    assert_eq!(chosen(&mut desk)?, ids(&["pay.4"]));
+    Ok(())
+}
+
+#[test]
+fn only_the_rows_in_sight_are_drawn() -> Result<()> {
+    let mut desk = open()?;
+    let mut view = Screen::read("Tasks")?.view;
+    let one = view.sections[3].rows[0].clone();
+    view.sections[3].rows =
+        (0..1000).map(|n| Row { id: format!("shop-many.{n}"), number: format!("many.{n}"), ..one.clone() }).collect();
+    desk.show(view)?;
+    assert_eq!(shown(&mut desk)?.iter().filter(|l| l.starts_with("many.")).count(), 1000);
+    let drawn = |desk: &mut Desk| desk.tasks(|tasks, _| tasks.drawn().to_vec());
+    let first = drawn(&mut desk)?;
+    assert!(first.len() < 40 && first.contains(&"pay.3".into()), "{}", first.len());
+    desk.scroll((AT, 400.), (0., -14_000.), false)?;
+    let then = drawn(&mut desk)?;
+    assert!(then.len() < 40 && !then.contains(&"pay.3".into()), "{then:?}");
+    assert!(then.iter().all(|n| n.starts_with("many.")), "{then:?}");
+    // Стрелки ведут таблицу за собой.
+    desk.key("cmd-a")?;
+    desk.key("escape")?;
+    desk.key("down")?;
+    assert!(drawn(&mut desk)?.contains(&"pay.3".into()) || drawn(&mut desk)?.contains(&"find.4".into()));
+    Ok(())
+}
+
+/// Настоящее хранилище задач во временной папке и тот же экран поверх него.
+struct Real {
+    home: PathBuf,
+    door: Door,
+    ids: Vec<String>,
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+/// Две задачи хранилища стоят в «Нужны вы» вместо `pay.3` и `find.4`.
+fn real(desk: &mut Desk, name: &str) -> Result<(Real, View)> {
+    let home = std::env::temp_dir().join(format!("bdvr-native-tasks-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let project = home.join("shop");
+    std::fs::create_dir_all(project.join(".bdvr"))?;
+    std::fs::write(project.join(".bdvr/config.json"), r#"{"tasks": {"store": "own"}}"#)?;
+    // Свои задачи узнают проект по папке git.
+    let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status()?;
+    ensure!(git.success(), "git init");
+    Store::create(&home.join(".config/bdvr"), &project, "shop", "Анна")?;
+    // Без доски очереди поручения отказывают.
+    Board::open(&home.join(".config/bdvr"), &project)?;
+    let door = Door::of(&home, &project)?;
+    // Хранилище beads берётся по `BEADS_DIR` из окружения: тест писал бы в чужие задачи.
+    ensure!(door.kind() == Kind::Own, "хранилище не своё");
+    let ids = ["Первая", "Вторая"].map(|title| door.add(&Target::Project, title, "")).into_iter();
+    let ids = ids.collect::<Result<Vec<_>>>()?;
+    let place = Place { home: home.clone(), project };
+    let state = desk.shared()?.state;
+    desk.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.moved(std::sync::mpsc::channel().0, place);
+            state.go_to(Room::Tasks);
+            cx.notify();
+        })
+    });
+    let mut view = Screen::read("Tasks")?.view;
+    for (row, id) in view.sections[0].rows.iter_mut().zip(&ids) {
+        row.id.clone_from(id);
+        // В образце очередь идёт по строке без действий; настоящая свободная задача откладывается.
+        row.defer = true;
+    }
+    desk.show(view.clone())?;
+    Ok((Real { home, door, ids }, view))
+}
+
+fn titles(real: &Real) -> Result<Vec<String>> {
+    Ok(real.door.list()?.into_iter().map(|t| t.title).collect())
+}
+
+fn written(desk: &mut Desk) -> Result<(String, Option<String>)> {
+    desk.tasks(|tasks, cx| {
+        let (text, why) = tasks.writing(cx);
+        (text.to_owned(), why.map(str::to_owned))
+    })
+}
+
+#[test]
+fn enter_writes_the_task_down() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "write")?;
+    desk.click(WRITE.0, WRITE.1)?;
+    desk.type_text("Чек на почту")?;
+    desk.key("enter")?;
+    assert_eq!(titles(&real)?, ["Первая", "Вторая", "Чек на почту"]);
+    assert_eq!(written(&mut desk)?, (String::new(), None));
+    // Пустая строка задачу не заводит.
+    desk.key("enter")?;
+    assert_eq!(titles(&real)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_refused_task_keeps_what_was_typed_and_says_why() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "refused")?;
+    // Вместо папки программы — файл: записать некуда.
+    std::fs::remove_dir_all(real.home.join(".config"))?;
+    std::fs::write(real.home.join(".config"), "")?;
+    desk.click(WRITE.0, WRITE.1)?;
+    desk.type_text("Чек")?;
+    desk.key("enter")?;
+    let (text, why) = written(&mut desk)?;
+    assert_eq!(text, "Чек");
+    assert!(why.context("отказ")?.len() > 3);
+    Ok(())
+}
+
+/// Кнопки правой колонки.
+const STOP: (f32, f32) = (1270., 199.);
+const GROUP: (f32, f32) = (1155., 342.);
+const DEFER: (f32, f32) = (1330., 342.);
+
+fn choose_both(desk: &mut Desk) -> Result<()> {
+    desk.click(AT, PAY3)?;
+    desk.click_with(command(), AT, FIND4)
+}
+
+#[test]
+fn the_chosen_get_one_mode_group_and_are_deferred_together() -> Result<()> {
+    let mut desk = open()?;
+    let (real, view) = real(&mut desk, "all")?;
+    let labels =
+        |real: &Real| -> Result<Vec<Vec<String>>> { Ok(real.door.list()?.into_iter().map(|t| t.labels).collect()) };
+    choose_both(&mut desk)?;
+    desk.click(STOP.0, STOP.1)?;
+    let stopped = labels(&real)?;
+    assert!(stopped.iter().all(|l| !l.is_empty()), "{stopped:?}");
+    // Режим выбор не снимает.
+    assert_eq!(chosen(&mut desk)?, real.ids);
+
+    desk.click(GROUP.0, GROUP.1)?;
+    desk.type_text("speed")?;
+    desk.key("enter")?;
+    assert!(labels(&real)?.iter().all(|l| l.contains(&"group:speed".into())), "{:?}", labels(&real)?);
+    assert!(chosen(&mut desk)?.is_empty());
+
+    desk.show(view)?;
+    choose_both(&mut desk)?;
+    // Пока ответа нет, кнопка занята.
+    desk.click_held(DEFER.0, DEFER.1)?;
+    assert!(desk.tasks(|t, _| t.doing().0)?);
+    desk.settle()?;
+    assert_eq!(desk.tasks(|t, _| (t.doing().0, t.doing().1.map(str::to_owned)))?, (false, None));
+    let status: Vec<_> = real.door.list()?.into_iter().map(|t| format!("{:?}", t.status)).collect();
+    assert_eq!(status, ["Deferred", "Deferred"]);
+    Ok(())
+}
+
+#[test]
+fn a_refused_action_says_why_and_keeps_the_choice() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "bad")?;
+    choose_both(&mut desk)?;
+    desk.click(GROUP.0, GROUP.1)?;
+    desk.type_text("a b")?;
+    desk.key("enter")?;
+    let why = desk.tasks(|t, _| t.doing().1.map(str::to_owned))?.context("отказ")?;
+    assert!(why.contains("a b"), "{why}");
+    assert_eq!(chosen(&mut desk)?, real.ids);
+    Ok(())
+}
+
+#[test]
+fn a_right_click_opens_the_menu_of_that_task() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "menu")?;
+    desk.click(AT, PAY3)?;
+    let at = (AT, FIND4);
+    desk.point_at(at.0, at.1)?;
+    desk.press(MouseButton::Right, at)?;
+    // Щелчок по невыбранной строке выбирает её.
+    assert_eq!(chosen(&mut desk)?, [real.ids[1].clone()]);
+    // Второй пункт — «Отложить».
+    desk.key("home")?;
+    desk.key("down")?;
+    desk.key("enter")?;
+    let status: Vec<_> = real.door.list()?.into_iter().map(|t| format!("{:?}", t.status)).collect();
+    assert_eq!(status, ["Open", "Deferred"]);
+    Ok(())
+}

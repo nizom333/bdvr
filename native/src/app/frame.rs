@@ -73,7 +73,14 @@ impl Render for Root {
             Pane::Kanban => AnyView::from(self.kanban.clone()),
             Pane::List => AnyView::from(self.list.clone()),
         });
-        let room = if subject { self.inspector.read(cx).room(wide, side) } else { 0. };
+        // «Задачи» сами рисуют и правую колонку, и свои поля: инспектор очереди здесь не о том.
+        let tasks = at == Room::Tasks;
+        let over = over && !tasks;
+        let room = if subject && !tasks { self.inspector.read(cx).room(wide, side) } else { 0. };
+        if tasks {
+            let column = if tight { 0. } else { self.inspector.read(cx).width() };
+            self.rooms.tasks.update(cx, |tasks, _| tasks.fit(column));
+        }
         let narrow = queue && wide < inspector::WIDE && room == 0.;
         let strip = narrow.then(|| bar::bar(&self.shared, c, cx)).flatten();
         // У середины по 14 точек полей с каждой стороны.
@@ -125,7 +132,7 @@ impl Render for Root {
                     .h_full()
                     // Другой экран рисует свой верх сам.
                     .when(queue, |d| d.child(self.top.clone()))
-                    .child(self.framed(middle).opacity(alpha))
+                    .child(self.framed(middle).when(tasks, |d| d.mx_0()).opacity(alpha))
                     .when(below > 0., |d| d.child(line))
                     .children(strip),
             )

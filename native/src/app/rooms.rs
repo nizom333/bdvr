@@ -4,22 +4,23 @@ use gpui::{AnyView, Context, Entity};
 
 use super::Root;
 use crate::create::Create;
+use crate::parts::Shared;
 use crate::session::Session;
 use crate::start::Start;
 use crate::state::Room;
 use crate::tasks::Tasks;
 
 pub(super) struct Rooms {
-    tasks: Entity<Tasks>,
+    pub(super) tasks: Entity<Tasks>,
     create: Entity<Create>,
     start: Entity<Start>,
     session: Entity<Session>,
 }
 
 impl Rooms {
-    pub(super) fn new(cx: &mut Context<Root>) -> Self {
+    pub(super) fn new(shared: &Shared, cx: &mut Context<Root>) -> Self {
         Self {
-            tasks: cx.new(|_| Tasks),
+            tasks: cx.new(|cx| Tasks::new(shared.clone(), cx)),
             create: cx.new(|_| Create),
             start: cx.new(|_| Start),
             session: cx.new(|_| Session),
@@ -35,5 +36,12 @@ impl Rooms {
             Room::Start => Some(self.start.clone().into()),
             Room::Session => Some(self.session.clone().into()),
         }
+    }
+}
+
+impl super::Root {
+    /// «Задачи» — для тестов: что выбрано и что показано.
+    pub fn tasks(&self) -> &Entity<Tasks> {
+        &self.rooms.tasks
     }
 }

@@ -1,6 +1,9 @@
 //! Вкладка «Настройки»: что выбрано, клавиши и отрисовка. Разделы, строки и варианты берутся из
 //! таблицы `settings`; файл пишет тот, кто исполняет просьбу `Action::Set`.
 
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -12,7 +15,7 @@ use crate::page;
 use crate::screen::{Action, Shot, cut, frame};
 use crate::settings::{self, Entry, Kind, Layer, Origin, TABLE, Value};
 use crate::theme::{self, WARN, WORK};
-use crate::words;
+use crate::{config, setup, tasks, words};
 
 /// Что выбрано на вкладке.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -187,6 +190,27 @@ fn current(entry: &Entry, shot: &Shot) -> String {
         Value::Unset => String::new(),
         value => words::shown(&value),
     }
+}
+
+/// Записывает настройку в файл человека или, `shared`, проекта; без `value` — убирает. Одна дорога
+/// для `bdvr config`, экрана и окна: отказы у всех те же.
+pub fn write(home: &Path, project: &Path, entry: &Entry, value: Option<Value>, shared: bool) -> Result<bool> {
+    let (files, _) = config::layers(home, project);
+    if let Some(why) = settings::refusal(&files, entry, value.as_ref(), shared) {
+        bail!(why);
+    }
+    let store = entry.key == tasks::KEY;
+    if store && let Some(why) = tasks::locked(home, project)? {
+        bail!(why);
+    }
+    let path = if shared { config::project(project)? } else { config::person(home) };
+    let changed = config::save(&path, entry, value, !shared)?;
+    if store {
+        // Подсказки и наша справка в начале сессии называют команды хранилища.
+        tasks::speak(tasks::Door::of(home, project)?.kind());
+        setup::prime(project).context("короткая справка не записана")?;
+    }
+    Ok(changed)
 }
 
 /// Что сказать после записи: записано, а если здесь действует другое — почему.

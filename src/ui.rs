@@ -19,7 +19,7 @@ use bdvr::prefs;
 use bdvr::screen::{self, Action, Tab, Ui};
 use bdvr::settings::{self, Value};
 use bdvr::tab;
-use bdvr::tasks::{self, Door};
+use bdvr::tasks::Door;
 use bdvr::watch::{self, Shared, TASKS, heard, see};
 use bdvr::{accept, exits};
 use bdvr::{clip, config, proc, rules, words, work};
@@ -488,17 +488,7 @@ impl App {
     fn set(&self, key: &str, value: Option<Value>, shared: bool) -> Result<String> {
         let entry = settings::find(key).map_err(|why| anyhow!(why))?;
         let home = &self.claude.home;
-        if key == tasks::KEY
-            && let Some(why) = tasks::locked(home, &self.project)?
-        {
-            bail!(why);
-        }
-        let path = if shared { config::project(&self.project)? } else { config::person(home) };
-        config::save(&path, entry, value.clone(), !shared)?;
-        if key == tasks::KEY {
-            tasks::speak(tasks::Door::of(home, &self.project)?.kind());
-            bdvr::setup::prime(&self.project)?;
-        }
+        prefs::write(home, &self.project, entry, value.clone(), shared)?;
         let (files, skipped) = config::layers(home, &self.project);
         let said = prefs::saved(entry, value.as_ref(), shared, &files);
         let mut s = see(&self.shot);

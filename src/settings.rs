@@ -1069,7 +1069,7 @@ fn names_model(text: &str) -> bool {
 }
 
 /// Что назвал один источник.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layer {
     origin: Origin,
     values: BTreeMap<&'static str, Value>,

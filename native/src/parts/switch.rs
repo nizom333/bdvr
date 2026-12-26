@@ -91,12 +91,13 @@ pub struct Segmented {
     choices: Vec<Choice>,
     chosen: usize,
     tight: bool,
+    roomy: bool,
     pick: Option<Pick>,
 }
 
 impl Segmented {
     pub fn new(id: impl Into<ElementId>, shared: &Shared, chosen: usize) -> Self {
-        Self { id: id.into(), shared: shared.clone(), choices: Vec::new(), chosen, tight: false, pick: None }
+        Self { id: id.into(), shared: shared.clone(), choices: Vec::new(), chosen, tight: false, roomy: false, pick: None }
     }
 
     pub fn choice(mut self, words: impl Into<SharedString>, glyph: Option<Icon>) -> Self {
@@ -113,6 +114,20 @@ impl Segmented {
     /// Узкие поля: когда в ряду тесно.
     pub fn tight(mut self) -> Self {
         self.tight = true;
+        self
+    }
+
+    /// Как в настройках: и у короткого слова клетка не узкая.
+    pub fn roomy(mut self) -> Self {
+        self.roomy = true;
+        self
+    }
+
+    /// Имя последнего варианта для VoiceOver, когда по одному слову не понять, о чём он.
+    pub fn called(mut self, name: impl Into<SharedString>) -> Self {
+        if let Some(last) = self.choices.last_mut() {
+            last.name = Some(name.into());
+        }
         self
     }
 
@@ -152,11 +167,12 @@ impl RenderOnce for Segmented {
                 .items_center()
                 .gap(px(6.))
                 .h(px(size::BUTTON_SMALL))
-                .px(px(match (self.tight, name.is_some()) {
+                .px(px(match (self.tight, words.is_empty()) {
                     (_, true) => 5.,
                     (true, false) => 6.,
                     _ => 10.,
                 }))
+                .when(self.roomy, |d| d.min_w(px(36.)).justify_center())
                 .rounded(px(radius::BUTTON_SMALL))
                 .text_color(ink)
                 .font_weight(FontWeight::MEDIUM)

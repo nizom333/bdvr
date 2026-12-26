@@ -46,6 +46,7 @@ use bdvr::model::{HUMAN_LABEL, Issue, Status, URGENT_LABEL};
 use bdvr::output;
 use bdvr::pace::{Limits, STALE};
 use bdvr::places;
+use bdvr::prefs;
 use bdvr::rate;
 use bdvr::remote::{self, Sent};
 use bdvr::report::{self};
@@ -199,34 +200,15 @@ pub(crate) fn config_cmd(
     op: Option<ConfigOp>,
 ) -> Result<()> {
     let found = |key: &str| settings::find(key).map_err(|why| anyhow!(why));
-    let save = |entry, value: Option<Value>, shared: bool| {
-        let (files, _) = config::layers(home, project);
-        if let Some(why) = settings::refusal(&files, entry, value.as_ref(), shared) {
-            return Err(anyhow!(why));
-        }
-        if entry.key == tasks::KEY
-            && let Some(why) = tasks::locked(home, project)?
-        {
-            return Err(anyhow!(why));
-        }
-        let path = if shared { config::project(project)? } else { config::person(home) };
-        config::save(&path, entry, value, !shared)
-    };
     let changed = match op {
         Some(ConfigOp::Set { key, value, in_project }) => {
             let entry = found(&key)?;
-            save(entry, Some(entry.parse(&value).map_err(|why| anyhow!(why))?), in_project)?;
-            if key == tasks::KEY {
-                reword(home, project)?;
-            }
+            prefs::write(home, project, entry, Some(entry.parse(&value).map_err(|why| anyhow!(why))?), in_project)?;
             Some(entry)
         }
         Some(ConfigOp::Unset { key, in_project }) => {
             let entry = found(&key)?;
-            save(entry, None, in_project)?;
-            if key == tasks::KEY {
-                reword(home, project)?;
-            }
+            prefs::write(home, project, entry, None, in_project)?;
             Some(entry)
         }
         Some(ConfigOp::Import) => return import_bdv(home),
@@ -273,12 +255,6 @@ pub(crate) fn config_cmd(
         }
     }
     Ok(())
-}
-
-/// Хранилище сменили: подсказки и наша справка в начале сессии называют его команды.
-fn reword(home: &Path, project: &Path) -> Result<()> {
-    tasks::speak(Door::of(home, project)?.kind());
-    setup::prime(project).context("короткая справка не записана")
 }
 
 /// Проект без `.beads`, где хранилище не выбрано или выбрано своё: заводит его и записывает выбор в

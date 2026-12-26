@@ -87,6 +87,7 @@ icons! {
     Search => "search",
     Side => "side",
     Chevrons => "chevrons",
+    Chevron => "chevron",
     Insp => "insp",
     Zin => "zin",
     Zout => "zout",

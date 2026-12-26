@@ -340,3 +340,23 @@ fn a_refused_group_does_not_open_the_start_screen() -> Result<()> {
     assert_eq!(chosen(&mut desk)?, real.ids);
     Ok(())
 }
+
+#[test]
+fn a_similar_task_is_named_before_the_second_enter_writes() -> Result<()> {
+    let mut desk = open()?;
+    let (real, _) = real(&mut desk, "alike")?;
+    let alike = serde_json::json!({ "alike": { "id": "shop-1", "title": "Чек на почту", "done": false } });
+    let source = std::sync::Arc::new(common::Ready(serde_json::Value::Null, Vec::new(), alike));
+    let state = desk.shared()?.state;
+    desk.update(|cx| state.update(cx, |state, _| state.foresee_by(source)));
+    desk.click(WRITE.0, WRITE.1)?;
+    desk.type_text("Чек на почту")?;
+    desk.key("enter")?;
+    assert_eq!(titles(&real)?.len(), 2);
+    assert_eq!(desk.tasks(|t, cx| t.alike(cx).map(|a| a.id.clone()))?.as_deref(), Some("shop-1"));
+    assert_eq!(written(&mut desk)?.0, "Чек на почту");
+    desk.key("enter")?;
+    assert_eq!(titles(&real)?, ["Первая", "Вторая", "Чек на почту"]);
+    assert!(desk.tasks(|t, cx| t.alike(cx).is_none())?);
+    Ok(())
+}

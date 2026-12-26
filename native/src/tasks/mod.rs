@@ -1,4 +1,5 @@
 //! «Задачи»: все задачи проекта таблицей или досками, по состояниям, эпикам или группам, с выбором нескольких.
+mod alike;
 mod arrange;
 mod board;
 mod card;
@@ -53,6 +54,7 @@ pub struct Tasks {
     /// Откуда забрали курсор набора: туда он вернётся.
     back: Option<FocusHandle>,
     adding: Writing,
+    similar: alike::Similar,
     /// Почему не записалась задача.
     unwritten: Option<String>,
     busy: Option<Doing>,
@@ -100,8 +102,9 @@ impl Tasks {
         let group = field(words::GROUP_NAME, words::GROUP_NAME, cx);
         cx.subscribe(&find, |_, _, _: &Typed, cx| cx.notify()).detach();
         cx.subscribe(&write, |this: &mut Self, _, typed: &Typed, cx| {
-            if *typed == Typed::Submit {
-                this.add(cx);
+            match typed {
+                Typed::Submit => this.add(cx),
+                Typed::Changed => this.look_alike(false, cx),
             }
         })
         .detach();
@@ -124,6 +127,7 @@ impl Tasks {
             back: None,
             adding: Writing::default(),
             unwritten: None,
+            similar: Default::default(),
             busy: None,
             trouble: None,
             scroll: Scroll::default(),
@@ -225,6 +229,7 @@ impl Tasks {
             self.scroll = Scroll::default();
             (self.unfolded, self.lists, self.drag, self.writing) = Default::default();
             self.fixing.anew();
+            self.similar = Default::default();
         } else if let Some(view) = state.view().filter(|v| !v.reading) {
             let all = || view.sections.iter().flat_map(|s| &s.rows).chain(&view.done);
             self.picked.keep(|id| all().any(|r| r.id == id));

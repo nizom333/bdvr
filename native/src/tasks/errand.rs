@@ -37,6 +37,9 @@ impl Tasks {
             return;
         }
         let Some(project) = project else { return };
+        if self.holds(&title, cx) {
+            return;
+        }
         let act = Act::New { title: title.clone() };
         let sent = self.adding.next(project.clone(), title);
         let (this, asked) = (cx.entity(), project.clone());
@@ -46,7 +49,7 @@ impl Tasks {
                 this.update(cx, |this, cx| {
                     if this.adding.answered(&sent, written, this.write.read(cx).text()) {
                         this.write.update(cx, |write, cx| write.set_text("", cx));
-                        this.writing = false;
+                        (this.writing, this.similar) = (false, Default::default());
                     }
                 });
             }

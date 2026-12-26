@@ -26,6 +26,12 @@ pub const FIRST: &str = "Начать с этих";
 pub const FIRST_ONE: &str = "Начать с этой";
 pub const GROUP: &str = "В группу";
 pub const START: &str = "Начать";
+pub const OPEN_ALIKE: &str = "Открыть её";
+
+pub fn alike(title: &str, done: bool) -> String {
+    let what = if done { "Такое уже сделано" } else { "Похожая уже есть" };
+    format!("{what}: {title}. Если это другое, записывайте.")
+}
 pub const GROUP_NAME: &str = "Имя группы";
 pub const ADD: &str = "Добавить";
 pub const MERGE: &str = "Объединить";

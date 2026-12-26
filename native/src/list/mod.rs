@@ -21,7 +21,7 @@ use gpui::{
 pub(crate) use self::epic::column;
 pub(crate) use self::heads::heads;
 pub use self::row::Widths;
-pub(crate) use self::row::{GAP, HIGH, Line};
+pub(crate) use self::row::{GAP, HIGH, Line, said};
 use self::search::Search;
 use crate::parts::motion::{E, MOVE, Tween};
 use crate::parts::slot::{Memory, Slot};

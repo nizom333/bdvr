@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::Shared;
-use crate::theme::{radius, size};
+use crate::theme::{radius, size, tty};
 use edit::History;
 use element::{Field, Laid};
 
@@ -46,6 +46,7 @@ pub struct Input {
     follow: bool,
     popped: bool,
     bare: bool,
+    console: bool,
 }
 
 impl EventEmitter<Typed> for Input {}
@@ -77,6 +78,7 @@ impl Input {
             follow: true,
             popped: false,
             bare: false,
+            console: false,
         }
     }
 
@@ -90,6 +92,16 @@ impl Input {
     pub fn bare(mut self) -> Self {
         self.bare = true;
         self
+    }
+
+    /// Строка ввода под терминалом: моноширинная и светлая на тёмном в обоих оформлениях.
+    pub fn console(mut self) -> Self {
+        (self.bare, self.console) = (true, true);
+        self
+    }
+
+    pub fn set_placeholder(&mut self, words: impl Into<SharedString>) {
+        self.placeholder = words.into();
     }
 
     pub fn placeholder(mut self, words: impl Into<SharedString>) -> Self {
@@ -196,6 +208,10 @@ impl Render for Input {
         let c = self.shared.theme(window);
         let focused = self.focus.is_focused(window);
         let back = if self.popped { c.pop } else { c.tile };
+        let (ink, faint) = match self.console {
+            true => (gpui::rgb(tty::TEXT).into(), gpui::rgb(tty::DIM).into()),
+            false => (c.ink, c.faint),
+        };
         div()
             .id(("input", cx.entity_id()))
             .aria_label(self.name.clone())
@@ -210,9 +226,10 @@ impl Render for Input {
                     .border_color(if focused { c.blue } else { back })
                     .bg(back)
             })
-            .text_color(c.ink)
+            .text_color(ink)
             .text_size(px(size::FONT))
             .line_height(px(size::LINE))
+            .when(self.console, |d| d.font_family("Menlo").text_size(px(12.5)).line_height(px(19.)))
             .cursor(CursorStyle::IBeam)
             .occlude()
             .on_key_down(cx.listener(|input, e: &KeyDownEvent, window, cx| input.key(&e.keystroke, window, cx)))
@@ -220,6 +237,6 @@ impl Render for Input {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
-            .child(Field { input: cx.entity(), placeholder: c.faint, caret: c.blue })
+            .child(Field { input: cx.entity(), placeholder: faint, caret: c.blue })
     }
 }

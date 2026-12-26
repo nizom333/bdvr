@@ -221,6 +221,9 @@ impl Root {
             });
             return;
         }
+        if self.session_key(&event.keystroke.clone(), window, cx) {
+            return;
+        }
         // Клавиши поля ввода и панели — не клавиши окна.
         if !self.focus.is_focused(window) {
             return;
@@ -249,6 +252,9 @@ impl Root {
         }
         fn give<P: Part>(part: &Entity<P>, key: &gpui::Keystroke, cx: &mut Context<Root>) {
             part.update(cx, |part, cx| part.key(key, cx));
+        }
+        if self.shared.state.read(cx).room() == Room::Session {
+            give(self.rooms.session(), key, cx);
         }
         give(&self.side, key, cx);
         give(&self.top, key, cx);

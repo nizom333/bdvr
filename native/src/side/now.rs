@@ -120,6 +120,8 @@ struct Line {
     border: Option<gpui::Hsla>,
     you: bool,
     busy: bool,
+    /// Есть живая сессия — строка ведёт и в неё.
+    session: bool,
 }
 
 fn glyph(task: &Now, paused: bool) -> Icon {
@@ -159,6 +161,7 @@ fn line(view: &View, task: &Now, now: Timestamp, c: &Theme) -> Line {
         border: paused.then_some(c.blue),
         you: task.mark == Mark::Yours,
         busy: task.mark == Mark::Works && !paused,
+        session: task.session.is_some(),
     }
 }
 
@@ -176,6 +179,7 @@ fn land(view: &View, c: &Theme) -> Option<Line> {
         border: None,
         you: true,
         busy: false,
+        session: false,
     })
 }
 
@@ -223,6 +227,29 @@ fn item(at: usize, line: Line, compact: bool, shared: &Shared, window: &mut Wind
     let bar = line.done.map(|done| progress(done, fill, c.ink.opacity(0.14)).h(px(2.)));
     let id = line.id;
     let state = shared.state.clone();
+    let session = (!compact && line.session).then(|| {
+        let (to, id) = (shared.state.clone(), id.clone());
+        div()
+            .id(("now-session", at))
+            .aria_label(words::SESSION)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(26.))
+            .mr(px(-3.5))
+            .rounded(px(radius::BUTTON_SMALL))
+            .hover(move |d| d.bg(c.hl))
+            .child(icon(Icon::Term, 15., c.dim))
+            .on_click(move |_, _, cx| {
+                // Щелчок по строке под кнопкой только выбрал бы задачу.
+                cx.stop_propagation();
+                to.update(cx, |state, cx| {
+                    state.open_session(id.clone());
+                    cx.notify();
+                })
+            })
+    });
     let row = div()
         .id(("now", at))
         .aria_label(SharedString::from(name.clone()))
@@ -237,6 +264,7 @@ fn item(at: usize, line: Line, compact: bool, shared: &Shared, window: &mut Wind
         .when(!compact, |d| d.min_h(px(45.)).px(px(9.)).py(px(4.)))
         .child(tile)
         .when(!compact, |d| d.child(div().flex_1().min_w_0().child(title).child(said).children(bar)))
+        .children(session)
         .on_click(move |_, _, cx| {
             state.update(cx, |state, cx| {
                 state.pick(id.clone());

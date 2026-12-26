@@ -131,6 +131,8 @@ pub fn check(passed: Option<bool>) -> &'static str {
 }
 
 pub const OPEN_SESSION: &str = "Открыть сессию";
+pub const MORE: &str = "Ещё";
+pub const IN_TERMINAL_APP: &str = "Открыть в программе терминала";
 pub const COPY_COMMAND: &str = "Скопировать команду";
 pub const NOT_LED: &str = "Очередь никто не ведёт. Продолжить её:";
 pub const COPY: &str = "Скопировать";

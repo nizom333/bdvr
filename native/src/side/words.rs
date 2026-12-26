@@ -10,6 +10,8 @@ pub const READING: &str = "Читаю задачи…";
 pub const NO_QUEUE: &str = "Очереди нет";
 pub const IDLE: &str = "Никто не работает";
 pub const LAND: &str = "ждёт «Влить»";
+/// Кнопка терминала в строке «Сейчас».
+pub const SESSION: &str = "Открыть сессию";
 pub const NEXT: &str = "Дальше";
 pub const CHAIN: &str = "сама";
 pub const CHAIN_NAME: &str = "Начинать следующее без вас";

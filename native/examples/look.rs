@@ -111,6 +111,7 @@ fn main() -> Result<()> {
         let reading = screen.reading;
         let chosen = screen.tasks.clone();
         let boards = screen.kanban;
+        let session = screen.session.clone();
         let mut desk = Desk::open(screen, args.dark, extent)?;
         if starts {
             let state = desk.shared()?.state;
@@ -131,6 +132,17 @@ fn main() -> Result<()> {
                 })
             });
             desk.settle()?;
+        }
+        if let Some(mode) = session {
+            let id = desk.shared()?.state;
+            let id =
+                desk.update(|cx| id.read(cx).card().and_then(|c| c.session.clone())).context("у задачи нет сессии")?;
+            desk.sit(common::tty::shown(&id), mode == "full")?;
+            // Последняя строка образца: картинка дошла целиком.
+            desk.until("терминал образца", |d| {
+                let shown = d.screen()?;
+                Ok(shown.contains("ждать придётся") || shown.contains("Пишет тест"))
+            })?;
         }
         if reading {
             desk.read()?;

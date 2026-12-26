@@ -6,6 +6,11 @@ pub(crate) fn page(shared: &Shared, c: Theme, title: String, said: String, cx: &
     header::page(shared, c, title, said, cx)
 }
 
+/// Шапка очереди на экране «Сессия»: инспектора там нет.
+pub(crate) fn row(shared: &Shared, c: Theme, room: f32, cx: &gpui::App) -> gpui::Div {
+    header::row(shared, c, room, false, cx)
+}
+
 mod road;
 mod status;
 mod words;
@@ -75,7 +80,7 @@ impl Render for Top {
         let c = self.shared.theme(window);
         let views = self.views(cx);
         let room = self.room;
-        let header = header::row(&self.shared, c, room, cx);
+        let header = header::row(&self.shared, c, room, true, cx);
         let state = self.shared.state.read(cx);
         let empty = state.empty();
         let refused = state.refused().map(|why| refusal(why, c));

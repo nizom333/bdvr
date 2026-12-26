@@ -9,6 +9,7 @@ use super::{Layout, Root};
 use crate::bar;
 use crate::inspector;
 use crate::parts::{Card as Ghost, Part, tone_of};
+use crate::session::Asked;
 use crate::state::{Pane, Room};
 use crate::theme::size;
 
@@ -53,6 +54,12 @@ impl Render for Root {
                 }
                 cx.notify();
             }));
+            // Лист «Изменения» открывает инспектор: ему нужно окно, а при сборке корня его ещё нет.
+            cx.subscribe_in(self.rooms.session(), window, |root, _, asked, window, cx| {
+                let Asked::Changes(from) = *asked;
+                root.inspector.update(cx, |part, cx| part.open_read(None, from, window, cx));
+            })
+            .detach();
         }
         let c = self.shared.theme(window);
         let wide = f32::from(window.viewport_size().width);
@@ -75,8 +82,12 @@ impl Render for Root {
         });
         // «Задачи» сами рисуют и правую колонку, и свои поля: инспектор очереди здесь не о том.
         let tasks = at == Room::Tasks;
-        let over = over && !tasks;
-        let room = if subject && !tasks { self.inspector.read(cx).room(wide, side) } else { 0. };
+        let session = at == Room::Session;
+        let bare = tasks || session;
+        // Терминал во весь экран убирает и панель слева.
+        let side = if session && self.rooms.session().read(cx).full() { 0. } else { side };
+        let over = over && !bare;
+        let room = if subject && !bare { self.inspector.read(cx).room(wide, side) } else { 0. };
         if tasks {
             let hidden = tight || self.shared.state.read(cx).inspector_hidden();
             let column = if hidden { 0. } else { self.inspector.read(cx).width() };
@@ -124,7 +135,7 @@ impl Render for Root {
                 window.focus(&r.focus, cx);
                 r.shared.tip.update(cx, |tip, cx| tip.dismiss(cx));
             }))
-            .child(AnyView::from(self.side.clone()).cached(fixed(side)))
+            .when(side > 0., |d| d.child(AnyView::from(self.side.clone()).cached(fixed(side))))
             .child(
                 div()
                     .flex()
@@ -134,7 +145,7 @@ impl Render for Root {
                     .h_full()
                     // Другой экран рисует свой верх сам.
                     .when(queue, |d| d.child(self.top.clone()))
-                    .child(self.framed(middle).when(tasks, |d| d.mx_0()).opacity(alpha))
+                    .child(self.framed(middle).when(bare, |d| d.mx_0()).opacity(alpha))
                     .when(below > 0., |d| d.child(line))
                     .children(strip),
             )

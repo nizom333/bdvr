@@ -136,8 +136,8 @@ pub(super) fn page(shared: &Shared, c: Theme, title: String, said: String, cx: &
         .child(group(c).ml_auto().children(pause(shared, state)).child(find(shared)).child(inspector(shared)))
 }
 
-/// `room` — ширина середины окна.
-pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
+/// `room` — ширина середины окна; `panel` — есть ли на экране инспектор, который кнопка прячет.
+pub(super) fn row(shared: &Shared, c: Theme, room: f32, panel: bool, cx: &App) -> Div {
     let state = shared.state.read(cx);
     let view = state.view();
     let (title, said) = named(view);
@@ -163,7 +163,7 @@ pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
         div().flex_none().ml_auto().child(call)
     });
     let pause = pause(shared, state);
-    let panel = inspector(shared);
+    let panel = panel.then(|| inspector(shared));
     let extra = asked.filter(|_| room < CALL_FITS).map(|chosen| more(shared, chosen));
     div()
         .flex()
@@ -172,5 +172,5 @@ pub(super) fn row(shared: &Shared, c: Theme, room: f32, cx: &App) -> Div {
         .child(trail)
         .child(name)
         .children(call)
-        .child(group(c).ml_auto().children(extra).children(pause).child(find(shared)).child(panel))
+        .child(group(c).ml_auto().children(extra).children(pause).child(find(shared)).children(panel))
 }

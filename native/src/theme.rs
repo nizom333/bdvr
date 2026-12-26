@@ -152,3 +152,18 @@ pub mod radius {
     pub const BAR: f32 = 1.5;
     pub const END: f32 = 3.;
 }
+
+/// Терминал сессии тёмный в обоих оформлениях; цвета — `colors.css` окна.
+pub mod tty {
+    pub const BACK: u32 = 0x14161c;
+    pub const TEXT: u32 = 0xe8eaee;
+    pub const DIM: u32 = 0x9ea6b4;
+    /// Поле под строкой ввода — белый с этой долей.
+    pub const FIELD: f32 = 0.08;
+    pub const CURSOR: f32 = 0.45;
+    pub const SELECTED: f32 = 0.22;
+    pub const ANSI: [u32; 16] = [
+        0x3a414e, 0xff7b72, 0x7ee787, 0xe3b341, 0x8ca2ff, 0xd2a8ff, 0x76e3ea, 0xc9ced8, 0x6e7687, 0xffa198, 0xa8f0ae,
+        0xf2cc60, 0xaebcff, 0xe2c5ff, 0xb3f0ff, 0xffffff,
+    ];
+}

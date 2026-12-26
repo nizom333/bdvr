@@ -88,16 +88,11 @@ impl Inspector {
                 .primary()
                 .tight()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let (issue, session) = (id.clone(), session.clone());
-                    this.elsewhere(
-                        issue,
-                        move |home, project| {
-                            let line = act::command(home, project, session.as_deref())
-                                .map_err(|e| crate::words::refusal(&e))?;
-                            term::open(home, &line).map_err(|e| format!("{e:#}"))
-                        },
-                        cx,
-                    );
+                    let to = this.shared.state.clone();
+                    to.update(cx, |state, cx| {
+                        state.open_session(id.clone());
+                        cx.notify();
+                    });
                 }));
             let copy = Button::new("copy-command", &self.shared, words::COPY_COMMAND)
                 .icon(Icon::Copy)
@@ -106,6 +101,18 @@ impl Inspector {
             block = block.child(div().flex().flex_wrap().gap(px(5.)).child(open).child(copy));
         }
         Some(block)
+    }
+
+    /// Прежний путь: сессия в программе терминала человека.
+    pub(super) fn terminal_app(&mut self, issue: String, session: Option<String>, cx: &mut Context<Self>) {
+        self.elsewhere(
+            issue,
+            move |home, project| {
+                let line = act::command(home, project, session.as_deref()).map_err(|e| crate::words::refusal(&e))?;
+                term::open(home, &line).map_err(|e| format!("{e:#}"))
+            },
+            cx,
+        );
     }
 
     /// Команду подключения знает доска: читает её не кадр.

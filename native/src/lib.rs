@@ -11,7 +11,7 @@ pub mod list;
 pub mod parts;
 mod read;
 pub mod scheme;
-mod session;
+pub mod session;
 pub mod side;
 pub mod start;
 pub mod state;

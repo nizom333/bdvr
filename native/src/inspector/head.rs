@@ -1,9 +1,14 @@
 //! Шапка инспектора, строка о ходе и край, за который его тянут.
 use gpui::prelude::*;
-use gpui::{Context, DispatchPhase, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+use gpui::{
+    App, ClickEvent, Context, DispatchPhase, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Window,
+};
 use gpui::{canvas, div, px};
 
 use super::{Inspector, Resized, Seen, mode, words};
+use crate::parts::menu::{Item, menu};
+use crate::parts::popup::Place;
 use crate::parts::{Button, Icon, icon};
 
 impl Inspector {
@@ -39,6 +44,7 @@ impl Inspector {
                     .child(div().flex_1().min_w_0().truncate().text_color(c.dim).child(about))
                     .when(row.risky, |d| d.child(mark(Icon::Money, words::MONEY)))
                     .children(level.map(|(glyph, name)| mark(glyph, name)))
+                    .children(self.more(seen, cx))
                     .child(
                         Button::new("hide", &self.shared, "")
                             .icon(Icon::Insp)
@@ -54,6 +60,21 @@ impl Inspector {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(row.title.clone()),
             )
+    }
+
+    /// Меню задачи с сессией: то, чему не нашлось места в кнопках.
+    fn more(&self, seen: &Seen, cx: &mut Context<Self>) -> Option<Button> {
+        let session = seen.card.as_ref()?.session.clone()?;
+        let issue = seen.row.id.clone();
+        let button = Button::new("more", &self.shared, "").icon(Icon::More).name(words::MORE).small();
+        Some(button.on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+            let (to, issue, session) = (cx.entity(), issue.clone(), session.clone());
+            let pick = move |_, _: &mut Window, cx: &mut App| {
+                to.update(cx, |this, cx| this.terminal_app(issue.clone(), Some(session.clone()), cx))
+            };
+            let items = vec![Item::new(words::IN_TERMINAL_APP).icon(Icon::Term)];
+            menu(&this.shared, Place::At(e.position()), items, pick, window, cx);
+        })))
     }
 
     pub(super) fn status(&self, seen: &Seen) -> Option<Div> {

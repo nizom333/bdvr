@@ -18,6 +18,7 @@ use bdvr_native::app::{Layout, Live, Options, Root};
 use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
+use bdvr_native::session::{Session, Source};
 use bdvr_native::state::{Diffs, Foretell, Pane, Place, Room};
 use bdvr_native::tasks::Tasks;
 use bdvr_native::timeline::Timeline;
@@ -56,6 +57,9 @@ pub struct Screen {
     pub lines: Option<serde_json::Value>,
     #[serde(default)]
     pub first: Option<String>,
+    /// Образец «Сессия»: рядом со списком (`split`) или во весь экран (`full`).
+    #[serde(default)]
+    pub session: Option<String>,
     /// Образец снят с открытым листом.
     #[serde(default)]
     pub reading: bool,
@@ -171,6 +175,8 @@ impl Screen {
         Self { name: name.into(), ..self }
     }
 }
+
+pub mod tty;
 
 /// Открытое окно, которого на экране нет.
 pub struct Desk {
@@ -369,6 +375,53 @@ impl Desk {
             window.dispatch_event(up, cx);
         })?;
         Ok(())
+    }
+
+    /// Открывает «Сессию» выбранной задачи, где вместо `claude attach` — `source`.
+    pub fn sit(&mut self, source: impl Source + 'static, full: bool) -> Result<()> {
+        // Кадры идут из настоящего потока псевдотерминала: часы теста его не ждут.
+        self.cx.allow_parking();
+        let window = self.window;
+        self.cx.update(|cx| {
+            window.update(cx, |root, _, cx| {
+                root.session().update(cx, |session, _| session.run_by(Arc::new(source)));
+                root.shared().state.clone().update(cx, |state, cx| {
+                    state.go_to(Room::Session);
+                    cx.notify();
+                });
+                // Сразу, пока терминал не открыт: скрипт под новую ширину не перерисуется.
+                if full {
+                    root.session().update(cx, |session, cx| session.toggle_full(cx));
+                }
+            })
+        })?;
+        self.settle()
+    }
+
+    pub fn session<R>(&mut self, read: impl FnOnce(&Session, &gpui::App) -> R) -> Result<R> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.session().read(cx), cx)))
+    }
+
+    /// Строки открытого терминала; пусто — терминала нет.
+    pub fn screen(&mut self) -> Result<String> {
+        self.session(|s, cx| s.terminal().map_or_else(String::new, |t| t.read(cx).text().join("\n")))
+    }
+
+    /// Ждёт настоящую программу: рисует, пока не сбудется.
+    pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> Result<bool>) -> Result<()> {
+        for _ in 0..500 {
+            self.settle()?;
+            if done(self)? {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        anyhow::bail!("не дождались: {what}; на экране:\n{}", self.screen()?)
+    }
+
+    pub fn shows(&mut self, text: &str) -> Result<()> {
+        self.until(text, |desk| Ok(desk.screen()?.contains(text)))
     }
 
     /// Открывает «Задачи» и выбирает в них.

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::{Board, Run};
 use crate::ending;
-use crate::engine::Queue;
+use crate::engine::{Pause, Queue};
 use crate::forest::Target;
 use crate::revert::{self, Span};
 use crate::review::Place;
@@ -94,6 +94,14 @@ pub struct Landing {
     pub rule: Rule,
     /// Почему после «Влить» остановились снова; `None` — показали впервые, всё проверено.
     pub why: Option<String>,
+}
+
+impl Landing {
+    /// Ждёт ли это готовое слова человека. `Closed` с записью — «Пауза» после «Влить», пока прогон
+    /// не ответил: согласие было на показанное, и без нового оно коммитов поверх не вливает.
+    pub fn awaits(&self, queue: &Queue) -> bool {
+        matches!(queue.pause, Some(Pause::Whole { .. } | Pause::Closed)) && self.name == queue.target.name()
+    }
 }
 
 /// Какое правило остановило.

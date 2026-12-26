@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::board::{self, Demand};
 use crate::digest::Rule;
-use crate::engine::{Engine, Parked, Pause, Queue, Why};
+use crate::engine::{Engine, Parked, Queue, Why};
 use crate::finish::Flaw;
 use crate::forecast::Forecast;
 use crate::forest::{Forest, GROUP_PREFIX, Target};
@@ -396,7 +396,7 @@ pub struct Stronger {
 fn land(shot: &Shot, how: &How) -> Option<Land> {
     let queue = shot.queue.as_ref()?;
     let held = shot.landing.as_ref()?;
-    if !matches!(queue.pause, Some(Pause::Whole { .. })) || held.name != queue.target.name() {
+    if !held.awaits(queue) {
         return None;
     }
     let epic = shot.forest.as_ref().and_then(|f| f.get(&held.name));

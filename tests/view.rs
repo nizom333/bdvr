@@ -1080,6 +1080,8 @@ fn a_whole_waiting_for_the_word_is_offered_to_land_only_while_the_queue_stands_o
     assert_eq!(found.why, None, "остановились впервые: всё проверено");
     shot.landing.as_mut().unwrap().why = Some("закоммитьте\n\u{1b}[2Jpay.rs".into());
     assert_eq!(land(&shot).unwrap().why.as_deref(), Some("закоммитьте\n[2Jpay.rs"));
+    shot.queue.as_mut().unwrap().pause = Some(Pause::Closed);
+    assert!(land(&shot).is_some(), "«Пауза» после «Влить»: ответа прогона ещё нет, эпик снова ждёт");
     shot.queue.as_mut().unwrap().pause = None;
     assert_eq!(land(&shot), None, "очередь идёт дальше: согласие уже дано");
 }

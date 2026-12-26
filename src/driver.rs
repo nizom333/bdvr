@@ -297,6 +297,8 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
     engine.sessions(eyes.sessions(), eyes.agents_at);
     // Появилась новая задача, а список задач ещё прежний.
     let mut stale = false;
+    // Прогон в конце набора идёт, и его ответ ещё не разобран.
+    let mut running = false;
     loop {
         if world.interrupted() {
             return Ok(Outcome::Interrupted);
@@ -327,8 +329,13 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         eyes.read_saved(world, engine.queue());
         stale = stale && !eyes.read_tasks(world);
         let mut ending = stale;
-        if !stale && eyes.advance(engine, world, opt)? {
-            match world.end() {
+        let finished = !stale && eyes.advance(engine, world, opt)?;
+        // «Пауза» после согласия не должна прятать ответ прогона: иначе остановку никто не увидит.
+        let paused = running && !stale && engine.queue().pause == Some(Pause::Closed) && engine.ended(&eyes.forest);
+        if finished || paused {
+            let end = world.end();
+            running = end == End::Running;
+            match end {
                 End::Done => {
                     eyes.call(engine, world)?;
                     return Ok(Outcome::Finished);
@@ -717,10 +724,14 @@ impl Eyes {
         let answer = world.demands();
         for (id, demand) in self.heard(world, "поручения", answer).unwrap_or_default() {
             match demand {
-                // Готовое ждёт «Влить», и встать очередь уже встала: своя пауза стёрла бы это ожидание, и
-                // «Продолжить» влила бы без него. Заменённой программе пауза нужна, чтобы выйти.
-                Demand::Pause if matches!(engine.queue().pause, Some(Pause::Whole { .. })) && !world.replaced() => {
-                    world.say(None, words::STANDS_ALREADY);
+                // Очередь уже стоит и ждёт слова: своя пауза стёрла бы это ожидание, и готовое влилось бы
+                // без него. Заменённой программе пауза нужна, чтобы выйти, — выходим, не трогая причину.
+                Demand::Pause if engine.queue().pause.as_ref().is_some_and(Pause::holds_end) => {
+                    if world.replaced() {
+                        opt.stay = false;
+                    } else {
+                        world.say(None, words::STANDS_ALREADY);
+                    }
                 }
                 Demand::Pause => engine.pause(),
                 Demand::Resume { parallel, ask, week_limit, patience, budget, day_budget, accept } => {

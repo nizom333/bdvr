@@ -847,20 +847,43 @@ fn finished_set_is_checked_as_a_whole() {
     assert_eq!(w.launches, 1);
 }
 
-/// Своя пауза стёрла бы ожидание «Влить», и «Продолжить» влила бы без него.
+/// Своя пауза стёрла бы ожидание слова человека, а очередь с задачами позади тут же закончила бы
+/// эпик: `end()` звать нельзя. Заменённой программе пауза нужна, чтобы выйти, не трогая причину.
 #[test]
 fn a_pause_does_not_replace_the_wait_for_a_word_about_the_whole() {
-    for replaced in [false, true] {
+    let waits = [Pause::Whole { error: "влейте сами".into() }, Pause::Closed, Pause::Unmerged { issue: "t-0".into() }];
+    let cases =
+        waits.iter().flat_map(|wait| [(false, false), (false, true), (true, false), (true, true)].map(|c| (wait, c)));
+    for (wait, (ask, replaced)) in cases {
         let mut w = Fake::new(&[Plan::Ready]);
-        w.ends = vec![End::Stuck("влейте сами".into())];
-        let mut engine = Engine::new(Queue::new(Target::Project, w.now));
-        driver::run(&mut engine, &mut w, OPT).unwrap();
+        let (_, mut queue) = w.run(1);
+        queue.pause = Some(wait.clone());
+        let mut engine = Engine::new(queue);
         w.replaced = replaced;
-        w.demands.push((1, Demand::Pause));
-        driver::run(&mut engine, &mut w, OPT).unwrap();
-        // На новую версию переходят паузой: такая очередь кончится сразу, и продолжат её из терминала.
-        let left = if replaced { Pause::User } else { Pause::Whole { error: "влейте сами".into() } };
-        assert_eq!(engine.queue().pause, Some(left), "{replaced}");
+        w.ends = vec![End::Stuck("конец позвали без слова".into())];
+        w.demands = vec![(w.secs() + 1, Demand::Pause), (w.secs() + 7200, Demand::Stop)];
+        let out = driver::run(&mut engine, &mut w, Options { ask, stay: true, ..OPT }).unwrap();
+        // На новую версию переходят паузой: такая очередь выходит, остальные ждут дальше.
+        let left = if replaced { Outcome::Paused } else { Outcome::Stopped };
+        assert_eq!((out, engine.queue().pause.as_ref()), (left, Some(wait)), "{wait:?} {replaced}");
+        assert_eq!(w.ends.len(), 1, "{wait:?} {replaced}");
+    }
+}
+
+/// «Пауза» после «Влить», пока идёт полный прогон: его ответ всё равно разбирают, и остановка снова
+/// ждёт «Влить», а не «Продолжить».
+#[test]
+fn a_pause_during_the_final_run_does_not_hide_its_answer() {
+    for stay in [false, true] {
+        let mut w = Fake::new(&[Plan::Ready]);
+        let (_, queue) = w.run(1);
+        let mut engine = Engine::new(queue);
+        w.ends = vec![End::Running, End::Running, End::Running, End::Stuck("не уложился".into())];
+        w.demands = vec![(w.secs() + 1, Demand::Pause), (w.secs() + 7200, Demand::Stop)];
+        let out = driver::run(&mut engine, &mut w, Options { ask: true, stay, ..OPT }).unwrap();
+        assert_eq!(out, if stay { Outcome::Stopped } else { Outcome::Paused }, "{stay}");
+        assert_eq!(engine.queue().pause, Some(Pause::Whole { error: "не уложился".into() }), "{stay}");
+        assert!(w.ends.is_empty(), "{stay}");
     }
 }
 

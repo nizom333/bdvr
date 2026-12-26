@@ -133,6 +133,12 @@ pub enum Pause {
 }
 
 impl Pause {
+    /// Конец набора ждёт слова человека: закрытые задачи его не кончают, а своя пауза не должна
+    /// сменить причину.
+    pub fn holds_end(&self) -> bool {
+        matches!(self, Self::Unmerged { .. } | Self::Whole { .. } | Self::Closed)
+    }
+
     /// Остановил сам человек: звать его незачем.
     pub fn by_person(&self) -> bool {
         matches!(self, Self::User | Self::Stopped)
@@ -1445,10 +1451,7 @@ impl Engine {
             return d;
         }
         let Some(set) = set.filter(|_| !paused) else {
-            // Задачи могли закрыть и без очереди.
-            let all = v.forest.set(&self.queue.target).is_some_and(|s| self.left(&s).all_closed());
-            let said = matches!(self.queue.pause, Some(Pause::Unmerged { .. } | Pause::Whole { .. } | Pause::Closed));
-            let done = all && !said && self.queue.jobs.is_empty();
+            let done = self.ended(v.forest) && !self.queue.pause.as_ref().is_some_and(Pause::holds_end);
             // Очередь стоит, а с --ask каждый шаг ждёт «да»: конец эпика — полный прогон, ему тоже.
             return match self.queue.pause {
                 Some(_) if done && v.ask => self.stop_at(Pause::Closed),
@@ -1467,6 +1470,12 @@ impl Engine {
             return self.stop_at(why);
         }
         self.take(&set, v)
+    }
+
+    /// Все задачи набора закрыты — в том числе без очереди — и ни одну она не ведёт.
+    pub fn ended(&self, forest: &Forest) -> bool {
+        let all = forest.set(&self.queue.target).is_some_and(|s| self.left(&s).all_closed());
+        all && self.queue.jobs.is_empty()
     }
 
     /// Отбрасывает проверку, которой уже не разрешат вливать: агент изменил работу, или задачу

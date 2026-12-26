@@ -390,8 +390,7 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
             ensure(board.running(), || Refusal::NotLed { command: resume() })?;
             // Согласие на слияние даёт только «Влить»: там сверяют прочитанное и показанный коммит.
             let landing = digest::landing(&board)?;
-            let waits = matches!(queue.pause, Some(Pause::Whole { .. }))
-                && landing.is_some_and(|l| l.name == queue.target.name());
+            let waits = landing.is_some_and(|l| l.awaits(&queue));
             ensure(!waits, || Refusal::AwaitsLand { issue: queue.target.name().to_owned() })?;
             resume_demand(home, project, &board)?
         }
@@ -574,7 +573,9 @@ pub fn drop_stop(project: std::path::PathBuf, issue: String) -> Result<Dropped> 
 fn standing(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str) -> Result<Target> {
     let changed = || Refusal::Changed { issue: issue.to_owned() };
     let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
-    let ours = matches!(queue.pause, Some(Pause::Whole { .. })) && queue.target.name() == issue;
+    let waits = digest::landing(board)?.is_some_and(|l| l.awaits(&queue));
+    let stands = waits || matches!(queue.pause, Some(Pause::Whole { .. }));
+    let ours = stands && queue.target.name() == issue;
     ensure(ours, changed)?;
     let scope = diff::scope(home, project, board, issue)?;
     let head = diff::commit(project, &format!("refs/heads/{}", scope.branch));
@@ -1251,6 +1252,10 @@ mod tests {
             (stuck(), Some(&kept), true),
             (stuck(), None, false),
             (stuck(), Some(&other), false),
+            // «Пауза» после «Влить», пока идёт прогон: коммиты поверх согласия читают заново.
+            (Some(Pause::Closed), Some(&kept), true),
+            (Some(Pause::Closed), None, false),
+            (Some(Pause::Closed), Some(&other), false),
             // Запись переживает «Вернуть с замечанием»: очередь уже занята доделкой.
             (Some(Pause::User), Some(&kept), false),
             (Some(Pause::NothingReady), Some(&kept), false),
@@ -1272,6 +1277,10 @@ mod tests {
         let land = |tip: &str| Act::Land { issue: "shop-e".into(), tip: tip.into(), since: None };
         perform(&home, &project, Act::Read { key: key(&home, &project) }).expect("прочитал");
         let _led = lead(&board);
+        // Так очередь стоит и после «Паузы», нажатой после «Влить».
+        let mut queue = board.queue().expect("доска").expect("очередь");
+        queue.pause = Some(Pause::Closed);
+        board.save(&queue).expect("очередь");
         git(&project, &["switch", "-q", "shop-e-integration"]);
         commit_file(&project, "app/auth/token.rs", "check()\n");
 

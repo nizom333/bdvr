@@ -98,7 +98,7 @@ pub struct Landing {
 
 impl Landing {
     /// Ждёт ли это готовое слова человека. `Closed` с записью — «Пауза» после «Влить», пока прогон
-    /// не ответил: согласие было на показанное, и без нового оно коммитов поверх не вливает.
+    /// не ответил: заново он на паузе не начнётся, и коммиты поверх согласия покажут перед слиянием.
     pub fn awaits(&self, queue: &Queue) -> bool {
         matches!(queue.pause, Some(Pause::Whole { .. } | Pause::Closed)) && self.name == queue.target.name()
     }

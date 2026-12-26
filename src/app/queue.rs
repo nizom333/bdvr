@@ -655,6 +655,23 @@ pub(crate) enum Final {
     Later(Timestamp),
 }
 
+impl Final {
+    /// Начнёт ли разбор новый прогон; `tip` — нынешняя вершина общей ветки.
+    fn starts(&self, now: Timestamp, tip: impl FnOnce() -> Option<String>) -> bool {
+        match self {
+            Self::Ahead => true,
+            Self::Goes => false,
+            Self::Later(at) => now >= *at,
+            Self::Over(_, seen) => moved(seen, tip),
+        }
+    }
+}
+
+/// Сдвинули ли общую ветку после прогона, что шёл на `seen`.
+fn moved(seen: &Option<String>, tip: impl FnOnce() -> Option<String>) -> bool {
+    seen.is_some() && tip() != *seen
+}
+
 /// Срок по часам; в отладочной сборке, которую гоняют тесты, — вчетверо короче. Меньше нельзя: под
 /// нагрузкой поддельная сессия не успела бы отметить конец хода.
 pub(crate) fn brief(d: SignedDuration) -> SignedDuration {
@@ -2489,9 +2506,12 @@ impl World for Real {
         std::mem::take(&mut self.calls)
     }
 
-    fn end(&mut self) -> End {
+    fn end(&mut self, may_start: bool) -> End {
         // Без общей ветки целое — это папка человека: проверка и ревью в ней за ним.
         let Some(work) = self.work.clone() else { return End::Done };
+        if !may_start && self.whole.starts(Timestamp::now(), || work.tip().ok()) {
+            return End::Held;
+        }
         let first = match &self.whole {
             Final::Over(whole, _) => match whole.as_ref() {
                 Ok(Whole::Read { .. }) => true,
@@ -2512,7 +2532,7 @@ impl World for Real {
             }
             Final::Later(_) => self.start_whole(work),
             // Пока он шёл, влили ещё задачу: его ответ — о прежнем коде.
-            Final::Over(_, tip) if tip.is_some() && work.tip().ok() != tip => {
+            Final::Over(_, tip) if moved(&tip, || work.tip().ok()) => {
                 self.say(None, "после полного прогона общую ветку сдвинули: проверяю заново");
                 self.start_whole(work)
             }
@@ -2525,7 +2545,7 @@ impl World for Real {
         let kept = match &end {
             End::Stuck(why) => self.hold_landing((!first).then(|| why.clone())),
             End::Done => digest::set_landing(&self.board, None),
-            End::Running | End::More => Ok(()),
+            End::Running | End::More | End::Held => Ok(()),
         };
         if let Err(e) = kept {
             self.say(None, &format!("не записать, ждёт ли готовое слова человека: {e:#}"));
@@ -3297,4 +3317,27 @@ pub(crate) fn stop(root: &Path, project: &Path) -> Result<ExitCode> {
     println!("очередь забыта");
 
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// На паузе по этому ответу решают, трогать ли итог прогона.
+    #[test]
+    fn a_new_run_starts_only_for_moved_code_or_a_due_retry() {
+        let now = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(1);
+        let tip = |of: &str| Some(of.to_owned());
+        let over = Final::Over(Box::new(Ok(Whole::Passed)), tip("a"));
+        for (of, at, starts) in [
+            (Final::Ahead, "a", true),
+            (Final::Goes, "b", false),
+            (Final::Later(now), "a", true),
+            (Final::Later(now + SignedDuration::from_secs(1)), "b", false),
+            (over, "a", false),
+            (Final::Over(Box::new(Ok(Whole::Passed)), tip("a")), "b", true),
+        ] {
+            assert_eq!(of.starts(now, || tip(at)), starts, "{at}");
+        }
+    }
 }

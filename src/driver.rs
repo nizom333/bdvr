@@ -182,7 +182,7 @@ pub trait World: Memory {
         Vec::new()
     }
     /// Все задачи сделаны: проверить целое и закрыть эпик, не дожидаясь конца проверки.
-    fn end(&mut self) -> End;
+    fn end(&mut self, may_start: bool) -> End;
     /// У задачи появилась сессия `session` или продолжена прежняя.
     fn started(&mut self, issue: &str, session: &str) -> Result<()>;
     /// Последние сессии незаконченных задач, запущенные до `since`: задача → сессия и когда запущена.
@@ -261,6 +261,8 @@ pub enum End {
     More,
     /// Дальше решает человек.
     Stuck(String),
+    /// Нужен новый прогон, а начинать его сейчас нельзя.
+    Held,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -333,13 +335,15 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         // «Пауза» после согласия не должна прятать ответ прогона: иначе остановку никто не увидит.
         let paused = running && !stale && engine.queue().pause == Some(Pause::Closed) && engine.ended(&eyes.forest);
         if finished || paused {
-            let end = world.end();
+            // На паузе только разбирают ответ: повтор прогона влил бы и то, что пришло после согласия.
+            let end = world.end(finished);
             running = end == End::Running;
             match end {
                 End::Done => {
                     eyes.call(engine, world)?;
                     return Ok(Outcome::Finished);
                 }
+                End::Held => {}
                 End::Running => ending = true,
                 End::More => (stale, ending) = (true, true),
                 End::Stuck(error) => {

@@ -132,6 +132,8 @@ struct Fake {
     lost: bool,
     /// Чем отвечает проверка целого; дальше всё готово.
     ends: Vec<End>,
+    /// Можно ли было начинать прогон, по вызовам `end`.
+    starts: Vec<bool>,
     /// `End::More` не заводит новую задачу, а открывает снова первую.
     reopens: bool,
     /// Сколько секунд после конца хода идёт проверка безопасности, а потом нашла ли она что-то.
@@ -279,6 +281,7 @@ impl Fake {
             lost: false,
             reopens: false,
             ends: Vec::new(),
+            starts: Vec::new(),
             guard: None,
             ps_fails: false,
             flicker: false,
@@ -619,7 +622,8 @@ impl World for Fake {
     fn calls(&mut self) -> Vec<String> {
         std::mem::take(&mut self.calls)
     }
-    fn end(&mut self) -> End {
+    fn end(&mut self, may_start: bool) -> End {
+        self.starts.push(may_start);
         assert!(self.issues.iter().all(Issue::closed), "целое проверяют, когда всё сделано");
         self.calls.extend(self.unsent.then(|| "ветка develop не отправлена".into()));
         let end = if self.ends.is_empty() { End::Done } else { self.ends.remove(0) };
@@ -880,7 +884,10 @@ fn a_pause_during_the_final_run_does_not_hide_its_answer() {
         let mut engine = Engine::new(queue);
         w.ends = vec![End::Running, End::Running, End::Running, End::Stuck("не уложился".into())];
         w.demands = vec![(w.secs() + 1, Demand::Pause), (w.secs() + 7200, Demand::Stop)];
+        w.starts.clear();
         let out = driver::run(&mut engine, &mut w, Options { ask: true, stay, ..OPT }).unwrap();
+        // Первый вызов начинает прогон, а на паузе новый не начинают.
+        assert_eq!(w.starts, [true, false, false, false], "{stay}");
         assert_eq!(out, if stay { Outcome::Stopped } else { Outcome::Paused }, "{stay}");
         assert_eq!(engine.queue().pause, Some(Pause::Whole { error: "не уложился".into() }), "{stay}");
         assert!(w.ends.is_empty(), "{stay}");

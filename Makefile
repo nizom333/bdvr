@@ -98,8 +98,8 @@ native: ## Собрать окно на GPUI и проверить его: фо�
 		|| { echo "провал, лог: target/native.log"; grep -n -E '^(error|warning)|FAILED|panicked|^Diff in' target/native.log | head -20; exit 1; }
 	@echo "ok: окно на GPUI"
 
-native-cost: native ## Открыть окно на GPUI и измерить его память и процессор в покое
-	@MEMORY=150 sh scripts/window-cost.sh target/debug/bdvr-native
+native-cost: native ## Открыть окно на GPUI с настройками и измерить память и процессор в покое
+	@MEMORY=150 sh scripts/window-cost.sh target/debug/bdvr-native --settings
 
 native-app: ## Собрать bdvr.app с новым окном в target: в «Программы» не ставит, прежнее не заменяет
 	@mkdir -p target

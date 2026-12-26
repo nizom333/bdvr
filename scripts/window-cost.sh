@@ -1,4 +1,5 @@
 #!/bin/sh
+#   sh scripts/window-cost.sh [программа [её флаги]]
 # Чего окно стоит в покое: память и процессор вместе с процессами встроенного браузера — в системе
 # они видны отдельно от окна. Открывает окно, ждёт, меряет и закрывает. Больше предела — код 1.
 # Память: пустое окно 25.12.2026 заняло 84 МБ, остальное до 200 — запас на экраны и терминал.
@@ -8,6 +9,7 @@ memory=${MEMORY:-200}
 cpu=${CPU:-2}
 bin=${1:-target/debug/bdvr-window}
 [ -x "$bin" ] || { echo "нет $bin: сначала make window"; exit 2; }
+[ $# -gt 0 ] && shift
 
 web() { pgrep -f 'com.apple.WebKit.(GPU|WebContent|Networking)' | sort; }
 
@@ -31,7 +33,7 @@ sum() {
 }
 
 before=$(web)
-"$bin" &
+"$bin" "$@" &
 pid=$!
 trap 'kill $pid 2>/dev/null' EXIT INT TERM
 sleep 3

@@ -163,6 +163,8 @@ impl Render for Root {
         }
         let narrow = queue && wide < inspector::WIDE && room == 0.;
         let strip = narrow.then(|| bar::bar(&self.shared, c, cx)).flatten();
+        // Выбранной в узком окне встать не к чему: поля вокруг «Задач» только сдвинули бы список.
+        let own = bare || tasks && room == 0.;
         // У середины по 14 точек полей с каждой стороны.
         let free = wide - side - room - 28.;
         self.layout = Layout { side, middle: free + 28., inspector: room, over, bar: strip.is_some() };
@@ -223,7 +225,7 @@ impl Render for Root {
                     // Другой экран рисует свой верх сам.
                     .when(queue, |d| d.child(self.top.clone()))
                     .children(refused)
-                    .child(self.framed(middle).when(bare, |d| d.mx_0()).opacity(alpha).children(veil))
+                    .child(self.framed(middle).when(own, |d| d.mx_0()).opacity(alpha).children(veil))
                     .when(below > 0., |d| d.child(line))
                     .children(strip),
             )

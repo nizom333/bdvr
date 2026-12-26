@@ -1,8 +1,11 @@
 //! Плавность без окна на экране: на данных макета нажимает задачи, меняет виды и размеры, проходит новые экраны и
-//! печатает самое долгое рисование кадра, исчезал ли инспектор и прыгала ли середина. Зовёт scripts/native-feel.sh.
+//! печатает самое долгое рисование кадра, исчезал ли инспектор, прыгала ли середина и мигали ли новые окна.
+//! Зовёт scripts/native-feel.sh.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[path = "feel/windows.rs"]
+mod windows;
 
 use std::time::Duration;
 
@@ -22,9 +25,17 @@ struct Seen {
     clicks: usize,
     vanished: Vec<String>,
     jumped: Vec<String>,
+    flickered: Vec<String>,
 }
 
 impl Seen {
+    fn frame(&mut self, took: Duration, place: &str) {
+        self.frames += 1;
+        if took > self.longest {
+            (self.longest, self.place) = (took, place.to_owned());
+        }
+    }
+
     /// `first` — кадр, с которым сравнивать: размер окна с тех пор не менялся.
     fn take(&mut self, frames: &[Frame], first: Frame, place: &str) {
         for frame in frames {
@@ -77,6 +88,10 @@ fn rooms(extent: (u32, u32), seen: &mut Seen) -> Result<()> {
                 desk.until("поток в терминале", |desk| Ok(desk.screen()?.contains("по плану")))?;
             }
             _ => {}
+        }
+        // Первая стрелка в «Задачах» открывает инспектор рядом: середина уже у́же от этого и должна.
+        if name == "Tasks" {
+            desk.key("down")?;
         }
         // Дальше переход на экран кончен: место середины меняться не должно.
         desk.wait(600)?;
@@ -160,13 +175,21 @@ fn main() -> Result<()> {
     for extent in SIZES {
         rooms(extent, &mut seen)?;
     }
+    windows::pass(&mut seen)?;
+    for extent in SIZES {
+        windows::search(extent, &mut seen)?;
+    }
     ensure!(seen.clicks > 0, "ни одна задача не нажалась");
     let yes = |found: &[String]| found.first().map_or_else(|| "нет".to_owned(), |f| format!("да, {f}"));
     println!("кадров {}, нажатий по задачам {}", seen.frames, seen.clicks);
     println!("самое долгое рисование кадра: {:.1} мс ({})", seen.longest.as_secs_f32() * 1000., seen.place);
     println!("инспектор или полоса исчезали: {}", yes(&seen.vanished));
     println!("середина прыгала: {}", yes(&seen.jumped));
+    println!("новые окна мигали: {}", yes(&seen.flickered));
     let slow = !cfg!(debug_assertions) && seen.longest > LIMIT;
-    ensure!(!slow && seen.vanished.is_empty() && seen.jumped.is_empty(), "норма не выполнена");
+    ensure!(
+        !slow && seen.vanished.is_empty() && seen.jumped.is_empty() && seen.flickered.is_empty(),
+        "норма не выполнена"
+    );
     Ok(())
 }

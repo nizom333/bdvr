@@ -162,6 +162,18 @@ impl Pane {
         self.settle()
     }
 
+    /// Следующий кадр через 16 мс часов окна; в ответ — сколько его рисовали.
+    pub fn frame(&mut self) -> Result<Duration> {
+        self.0.executor().advance_clock(Duration::from_millis(16));
+        self.0.run_until_parked();
+        Ok(self.0.update(|window, cx| {
+            window.refresh();
+            let started = std::time::Instant::now();
+            window.draw(cx).clear(cx);
+            started.elapsed()
+        }))
+    }
+
     pub fn type_text(&mut self, text: &str) -> Result<()> {
         self.0.simulate_input(text);
         self.settle()
@@ -436,7 +448,7 @@ pub fn commit(shop: &Path) -> Result<()> {
 }
 
 /// Проверка готовности с образца «Проект».
-fn sample_project() -> Project {
+pub fn sample_project() -> Project {
     let finding =
         |kind, level: Weight, what: &str, how: &str| Finding { kind, level, what: what.into(), how: how.into() };
     let findings = vec![

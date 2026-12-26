@@ -1,4 +1,4 @@
-//! Запуск окна: `bdvr-native [папка проекта]`. Без папки — где запустили, а из Finder — последний проект. Для замеров — `--bench <кадров>`, `--copies <раз>`, `--width`, `--height`.
+//! Запуск окна: `bdvr-native [папка проекта]`. Без папки — где запустили, а из Finder — последний проект. Для замеров — `--bench <кадров>`, `--copies <раз>`, `--width`, `--height`, `--settings`.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -27,6 +27,8 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
     let extent = size(px(number("--width").unwrap_or(1440) as f32), px(number("--height").unwrap_or(900) as f32));
+    // Память и покой меряются и с открытыми настройками: scripts/window-cost.sh.
+    let settings = args.iter().any(|a| a == "--settings");
     // Список проектов называет полные пути: с ними сравнивается открытый.
     let project = std::path::absolute(project)?;
     let sources = Arc::new(feed::Sources::default());
@@ -51,7 +53,15 @@ fn main() -> anyhow::Result<()> {
         });
         popped::share(Arc::clone(&sources), reopen, cx);
         commands::install(cx);
-        open(extent, sources, live, options, views, cx).detach_and_log_err(cx);
+        let opened = open(extent, sources, live, options, views, cx);
+        cx.spawn(async move |cx| {
+            let window = opened.await?;
+            if settings {
+                window.update(cx, |root, _, cx| bdvr_native::settings::open(&root.shared().state.clone(), None, cx))?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
     });
     Ok(())
 }

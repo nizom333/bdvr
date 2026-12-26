@@ -855,3 +855,34 @@ fn an_open_epic_without_tasks_has_its_own_row() {
     assert_eq!(said("p-2"), Some((Mark::Waits, "эпик без задач")), "{lines:#?}");
     assert_eq!(said("p-3"), Some((Mark::Later, "эпик без задач")), "{lines:#?}");
 }
+
+/// Все сочетания признаков: первая подошедшая строка называет ответ. `None` — всё равно.
+#[test]
+fn who_has_the_task_for_every_combination_of_signs() {
+    use bdvr::list::{Signs, Stand};
+    const Y: Option<bool> = Some(true);
+    const N: Option<bool> = Some(false);
+    const ANY: Option<bool> = None;
+    // Очередь идёт, ждёт проверку безопасности, сдал человек, READY, ход кончен, занята, ждёт фоновое,
+    // отметка проверки.
+    let table = [
+        ([Y, Y, ANY, ANY, ANY, ANY, ANY, ANY], Stand::Reviewing),
+        ([Y, N, ANY, ANY, ANY, ANY, ANY, Y], Stand::Checking),
+        ([Y, N, ANY, Y, ANY, ANY, ANY, N], Stand::Checking),
+        ([Y, N, Y, N, ANY, N, ANY, N], Stand::Checking),
+        ([ANY, ANY, ANY, Y, ANY, ANY, ANY, ANY], Stand::Over),
+        ([ANY, ANY, ANY, N, Y, N, ANY, ANY], Stand::Over),
+        ([ANY, ANY, ANY, N, Y, Y, N, ANY], Stand::Over),
+        ([ANY, ANY, ANY, N, Y, Y, Y, ANY], Stand::Open),
+        ([ANY, ANY, ANY, N, N, ANY, ANY, ANY], Stand::Open),
+    ];
+    for bits in 0..256u32 {
+        let v: [bool; 8] = std::array::from_fn(|i| bits >> i & 1 == 1);
+        let [running, reviewing, by_person, ready, ended, busy, background, checks] = v;
+        let phase = checks.then_some(bdvr::spans::Phase::Checks);
+        let signs = Signs { running, reviewing, by_person, ready, ended, busy, background, phase };
+        let fits = |row: &[Option<bool>; 8]| row.iter().zip(v).all(|(want, is)| want.is_none_or(|w| w == is));
+        let want = table.iter().find(|(row, _)| fits(row)).map(|(_, stand)| *stand);
+        assert_eq!(Some(signs.stand()), want, "{signs:?}");
+    }
+}

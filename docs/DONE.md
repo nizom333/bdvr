@@ -354,6 +354,7 @@
 - [x] Ревью bdvr-stall (bdvr-0im, `src/driver.rs`, `src/list.rs`, `src/app/commands.rs`): работающий после проверки безопасности агент не называется ждущим её, а стоящая очередь не говорит, что ждёт или проверяет. Проверено тестами в `tests/driver.rs`, `tests/list.rs` и `tests/cli_short.rs`, без правки они падают.
 - [x] Ревью bdvr-0im (bdvr-ypf, `src/words/spend.rs`, `src/list.rs`, `src/screen.rs`, `src/screen/road.rs`): при стоящей очереди сданная работа — «сессия закончила ход», а не «молчит», и не стоит в «Проверке» на канбане и в окне. Проверено тестами в `tests/spans.rs`, `tests/list.rs`, `tests/screen.rs` и `tests/cli_short.rs`, без правки они падают.
 - [x] Ревью bdvr-ypf (bdvr-qox): путь, карточка, `list` и `status` берут ответ «у кого задача» из `list::Signs::stand`, поэтому стоящая очередь не показывает проверку по старым отметкам, законченную сессию не зовут запускающейся, а сдача человеком не означает конца хода. Проверено таблицей случаев в `tests/screen.rs` (`the_path_the_card_the_list_and_status_agree_on_where_the_task_is`).
+- [x] Ревью bdvr-qox (bdvr-p2p): занятая сессия, ждущая своё фоновое, не названа закончившей ход, а список и экран видят отметку хука `Stop`, как `status`; признаки все собирают через `list::Signs::of` (`src/list.rs`, `src/journal.rs`, `src/claude.rs`, `src/app/commands.rs`). Проверено всеми сочетаниями в `tests/list.rs`, случаями в `tests/screen.rs` и запуском в `tests/cli_short.rs`.
 
 ## 4. Экран в терминале
 

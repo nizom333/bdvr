@@ -725,12 +725,24 @@ impl Journal {
     /// Отметка старше последних слов — о прошлом ходе: тогда, как и без неё, говорит журнал.
     pub fn pulse_after(&self, mark: Option<&Mark>) -> Option<Pulse> {
         let mut pulse = self.pulse()?;
-        if let Some(mark) = mark.filter(|m| self.spoke.is_none_or(|spoke| m.at >= spoke)) {
-            pulse.ended = true;
-            pulse.ready = says_ready(mark.message.trim()) || self.noted;
-            pulse.last = pulse.last.max(mark.at);
+        if let Some((ready, at)) = self.stop(mark) {
+            (pulse.ready, pulse.ended, pulse.last) = (ready, true, pulse.last.max(at));
         }
         Some(pulse)
+    }
+
+    /// То же для [`Journal::ready`] и [`Journal::ended`]. Только для копии, которую больше не
+    /// дочитывают: отметка не запись журнала.
+    pub fn stopped(&mut self, mark: Option<&Mark>) {
+        if let Some((ready, _)) = self.stop(mark).filter(|_| self.last.is_some()) {
+            (self.ready, self.ended) = (ready, true);
+        }
+    }
+
+    /// Что говорит отметка о конце хода: было ли `READY` и когда он кончен.
+    fn stop(&self, mark: Option<&Mark>) -> Option<(bool, Timestamp)> {
+        let mark = mark.filter(|m| self.spoke.is_none_or(|spoke| m.at >= spoke))?;
+        Some((says_ready(mark.message.trim()) || self.noted, mark.at))
     }
 
     /// `None` — журнала ещё нет.

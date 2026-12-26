@@ -2770,6 +2770,50 @@ fn mode_puts_one_label_and_refuses_what_it_cannot_lead() {
     }
 }
 
+/// `status` и `list` судят по одним признакам: конец хода виден и по отметке хука, а занятая сессия,
+/// ждущая своё фоновое, хода не кончила.
+#[test]
+fn status_and_list_see_the_stop_mark_and_the_background_work_alike() {
+    let s = Stand::new("status-stop-mark");
+    let task = r#"{"id":"shop-1","title":"Схема","status":"in_progress","priority":2,"issue_type":"task"}"#;
+    s.file("tasks.json", &format!("[{task}]"));
+    let project = s.root.join("project").canonicalize().unwrap();
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &project).unwrap();
+    let mut queue = Queue::new(Target::Project, Timestamp::UNIX_EPOCH);
+    let job = serde_json::json!({"issue": "shop-1", "session": "stop1", "since": Timestamp::now()});
+    queue.jobs.push(serde_json::from_value(job).unwrap());
+    board.save(&queue).unwrap();
+    s.file(
+        "agents.json",
+        &format!(
+            r#"[{{"id":"stop1","sessionId":"stop1-full","kind":"background","name":"shop-1 Схема","cwd":"{}","pid":1,"state":"working"}}]"#,
+            project.display()
+        ),
+    );
+    let journals = s.root.join("home/.claude/projects/p");
+    fs::create_dir_all(&journals).unwrap();
+    let at = Timestamp::now() - SignedDuration::from_hours(2);
+    let said = serde_json::json!({"type": "assistant", "timestamp": at,
+                                  "message": {"content": [{"type": "text", "text": "Смотрю"}]}});
+    let both = |want: &str, not: &str| {
+        for command in ["status", "list"] {
+            let out = text(&s.run(&[command]));
+            assert!(out.contains(want) && !out.contains(not), "{command}: {out}");
+        }
+    };
+    let call = serde_json::json!({"type": "user", "timestamp": at, "toolUseResult": {"backgroundTaskId": "b1"},
+                                  "message": {"content": []}});
+    let ended = serde_json::json!({"type": "system", "subtype": "turn_duration", "timestamp": at});
+    fs::write(journals.join("stop1-full.jsonl"), format!("{said}\n{call}\n{ended}\n")).unwrap();
+    both("молчит", "сессия закончила ход");
+
+    fs::write(journals.join("stop1-full.jsonl"), format!("{said}\n")).unwrap();
+    both("молчит", "сессия закончила ход");
+    let input = r#"{"session_id":"stop1-full","last_assistant_message":"READY"}"#;
+    bdvr::stop::record(board.dir(), input, Timestamp::now()).unwrap();
+    both("сессия закончила ход", "молчит");
+}
+
 /// Сданную работу без очереди никто не проверяет: `status` этого и не говорит.
 #[test]
 fn status_of_a_stopped_queue_does_not_say_the_work_is_being_checked() {

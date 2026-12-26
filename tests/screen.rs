@@ -1067,6 +1067,12 @@ fn the_path_the_card_the_list_and_status_agree_on_where_the_task_is() {
         Ready,
         Ended,
         Works,
+        /// Фоновая команда идёт, хода ещё не было.
+        Waits,
+        /// Пустила команду в фон и закончила ход без READY.
+        Background,
+        /// То же со словом READY.
+        BackgroundReady,
     }
     struct Case {
         running: bool,
@@ -1078,6 +1084,10 @@ fn the_path_the_card_the_list_and_status_agree_on_where_the_task_is() {
         list: &'static str,
         card: &'static str,
         status: &'static str,
+        /// Слова в отметке хука `Stop` и её минута.
+        stop: Option<(i64, &'static str)>,
+        /// Жив ли процесс сессии из списка.
+        alive: bool,
     }
     const HANDED: &str = "Работа сдана";
     const CHECKS: &str = "проверки и слияние";
@@ -1091,10 +1101,37 @@ fn the_path_the_card_the_list_and_status_agree_on_where_the_task_is() {
         list,
         card,
         status,
+        stop: None,
+        alive: true,
     };
     let (over, over_card) = (words::TURN_OVER, "Сессия закончила ход");
     let (checks, starts, starts_card) = (words::QUEUE_CHECKS, words::SESSION_STARTS, "Сессия запускается");
+    let works =
+        |running, log, agent| case(running, log, agent, &[], false, 0, "агент работает", "Работает", "агент работает");
+    let ended = |log, agent| case(false, log, agent, &[], false, 0, over, over_card, over);
+    let handed = |log, agent| case(true, log, agent, &[], false, 1, checks, HANDED, CHECKS);
+    let stop = |at, text, c: Case| Case { stop: Some((at, text)), ..c };
     let cases = [
+        // Занятая сессия ждёт своё фоновое: хода она не кончила.
+        works(true, Log::Background, Some("working")),
+        works(false, Log::Background, Some("working")),
+        ended(Log::Background, None),
+        ended(Log::Background, Some("done")),
+        // Без процесса фоновой команды уже нет.
+        Case { alive: false, ..ended(Log::Background, Some("working")) },
+        // READY — конец хода и с фоновой командой.
+        ended(Log::BackgroundReady, Some("working")),
+        handed(Log::BackgroundReady, Some("working")),
+        // Конец хода, не попавший в журнал, виден по отметке хука.
+        stop(30, "READY", ended(Log::Works, None)),
+        stop(30, "READY", ended(Log::Works, Some("working"))),
+        stop(30, "READY", handed(Log::Works, Some("working"))),
+        stop(30, "Жду ответа", ended(Log::Works, Some("working"))),
+        stop(30, "Жду команду", works(true, Log::Waits, Some("working"))),
+        stop(30, "Жду команду", ended(Log::Waits, None)),
+        stop(30, "READY", ended(Log::Waits, Some("working"))),
+        // Отметка старше последних слов — о прошлом ходе.
+        stop(28, "READY", case(false, Log::Works, None, &[], false, 0, starts, starts_card, "агент работает")),
         // Прерванная очередь успела поставить отметку проверки.
         case(false, Log::Ready, None, &[Phase::Checks], false, 0, over, over_card, over),
         case(false, Log::Ready, Some("working"), &[Phase::Accept], false, 0, over, over_card, over),
@@ -1112,19 +1149,29 @@ fn the_path_the_card_the_list_and_status_agree_on_where_the_task_is() {
     let at = dir.path().join("projects/p");
     std::fs::create_dir_all(&at).unwrap();
     for (i, c) in cases.iter().enumerate() {
-        let text = if c.log == Log::Ready { "READY" } else { "Смотрю" };
+        let text = if matches!(c.log, Log::Ready | Log::BackgroundReady) { "READY" } else { "Смотрю" };
         let message = json!({"id": "m", "content": [{"type": "text", "text": text}]});
         let mut lines = json!({"type": "assistant", "timestamp": t(29), "message": message}).to_string() + "\n";
-        if c.log == Log::Ended {
+        if matches!(c.log, Log::Waits | Log::Background | Log::BackgroundReady) {
+            let call = json!({"type": "user", "timestamp": t(29), "toolUseResult": {"backgroundTaskId": "b1"},
+                              "message": {"content": []}});
+            lines = format!("{call}\n{lines}");
+        }
+        if matches!(c.log, Log::Ended | Log::Background | Log::BackgroundReady) {
             lines += &(json!({"type": "system", "subtype": "turn_duration", "timestamp": t(29)}).to_string() + "\n");
         }
         std::fs::write(at.join(format!("case{i}.jsonl")), lines).unwrap();
         let mut journal = Journal::default();
         journal.read(dir.path(), &format!("case{i}"));
+        let mark = c.stop.map(|(at, text)| bdvr::stop::Mark { session: "sa".into(), at: t(at), message: text.into() });
+        journal.stopped(mark.as_ref());
         let mut shot = shot();
         shot.running = c.running;
-        shot.agents =
-            c.agent.map(|s| Agent { id: "sa".into(), state: s.into(), ..Agent::default() }).into_iter().collect();
+        shot.agents = c
+            .agent
+            .map(|s| Agent { id: "sa".into(), state: s.into(), pid: c.alive.then_some(1), ..Agent::default() })
+            .into_iter()
+            .collect();
         if c.log != Log::None {
             shot.journals.insert("sa".into(), journal);
         }
@@ -1140,16 +1187,9 @@ fn the_path_the_card_the_list_and_status_agree_on_where_the_task_is() {
         assert!(card.contains(c.card), "случай {i}: карточка\n{card}");
         // Так же признаки собирает `status`.
         let journal = shot.journals.get("sa");
-        let stand = bdvr::list::Signs {
-            running: c.running,
-            reviewing: false,
-            by_person: c.by_person,
-            ready: journal.is_some_and(Journal::ready),
-            ended: journal.is_some_and(Journal::ended),
-            busy: c.agent == Some("working"),
-            phase: c.marks.last().copied().filter(|_| c.running),
-        }
-        .stand();
+        let phase = c.marks.last().copied().filter(|_| c.running);
+        let agent = shot.agents.first();
+        let stand = bdvr::list::Signs::of(shot.queue.as_ref(), "a", c.running, journal, agent, phase).stand();
         let status = words::live(&words::Live {
             time: SignedDuration::from_mins(29),
             asleep: SignedDuration::ZERO,

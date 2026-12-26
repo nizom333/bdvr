@@ -1003,17 +1003,15 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
     let running = board.running();
-    // Занята ли сессия, важно только когда за неё сдал человек: тогда и спрашиваем Claude Code.
-    let ask = running && q.jobs.iter().any(|j| q.handed.contains(&j.issue));
-    let agents = if ask { claude.agents().unwrap_or_default() } else { Vec::new() };
+    let mut agents = None;
     let mut out = HashMap::new();
     for job in &q.jobs {
         let mut journal = Journal::default();
         let known = job.session.as_deref().and_then(|s| Some((s, claude.full_id(s)?)));
-        let pulse = known.and_then(|(session, full)| {
+        if let Some((session, full)) = known {
             journal.read(&claude.of(session).account_dir(), &full);
-            journal.pulse_after(stop::read(board.dir(), &full).as_ref())
-        });
+            journal.stopped(stop::read(board.dir(), &full).as_ref());
+        }
         let own = runs.iter().filter(|r| r.issue == job.issue && !r.side());
         let from = own.map(|r| r.started).min().unwrap_or(job.since);
         let mut marks: Vec<Mark> = board.note(&spans::note(&job.issue))?.unwrap_or_default();
@@ -1022,20 +1020,14 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
         }
         let asleep = spans::asleep(&sleeps, from, now);
         let quiet = journal.active().map(|at| now.duration_since(at) - spans::asleep(&sleeps, at, now));
-        let agent = agents.iter().find(|a| job.session.as_ref() == Some(&a.id));
-        let stand = bdvr::list::Signs {
-            running,
-            reviewing: q.reviewing.contains(&job.issue),
-            by_person: q.handed.contains(&job.issue),
-            ready: pulse.as_ref().is_some_and(|p| p.ready),
-            ended: pulse.as_ref().is_some_and(|p| p.ended),
-            busy: matches!(
-                agent.map(bdvr::claude::Agent::state),
-                Some(bdvr::engine::State::Working | bdvr::engine::State::Waiting)
-            ),
-            phase: marks.last().map(|m| m.phase),
-        }
-        .stand();
+        // Занята ли сессия, важно, только когда за неё сдал человек или она ждёт своё фоновое: тогда и
+        // спрашиваем Claude Code.
+        let ask = running && q.handed.contains(&job.issue) || journal.has_background();
+        let agent = ask
+            .then(|| agents.get_or_insert_with(|| claude.agents().unwrap_or_default()))
+            .and_then(|list| list.iter().find(|a| job.session.as_ref() == Some(&a.id)));
+        let phase = marks.last().map(|m| m.phase);
+        let stand = bdvr::list::Signs::of(Some(q), &job.issue, running, Some(&journal), agent, phase).stand();
         let said = words::live(&words::Live {
             time: now.duration_since(from) - asleep - spans::split(&marks, &sleeps, from, now).closed,
             asleep,
@@ -1435,7 +1427,7 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, tasks: &Door, defer
     } else {
         Vec::new()
     };
-    let journals = claude.journals(queue.as_ref(), &mut HashMap::new());
+    let journals = claude.journals(board.dir(), queue.as_ref(), &mut HashMap::new());
     let delays = if running { board.delays()? } else { Vec::new() };
     let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
     let mut marks = HashMap::new();

@@ -592,9 +592,11 @@ impl Claude {
     }
 
     /// Дочитывает журналы сессий очереди и отдаёт их по сессиям. `cache` хранит прочитанное: по
-    /// сессии — её полный id и журнал; кто читает один раз, передаёт пустой.
+    /// сессии — её полный id и журнал; кто читает один раз, передаёт пустой. Отданным журналам сказаны
+    /// отметки хука `Stop` из папки доски `board`.
     pub fn journals(
         &self,
+        board: &Path,
         queue: Option<&Queue>,
         cache: &mut HashMap<String, (String, Journal)>,
     ) -> HashMap<String, Journal> {
@@ -616,7 +618,12 @@ impl Claude {
                 journal.poll(&self.of(id).account_dir(), full);
             }
         }
-        cache.iter().map(|(id, (_, j))| (id.clone(), j.clone())).collect()
+        let stopped = |(id, (full, journal)): (&String, &(String, Journal))| {
+            let mut journal = journal.clone();
+            journal.stopped(stop::read(board, full).as_ref());
+            (id.clone(), journal)
+        };
+        cache.iter().map(stopped).collect()
     }
 
     /// Полный id сессии по началу: так называется её журнал.

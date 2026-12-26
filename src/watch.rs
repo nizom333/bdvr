@@ -279,7 +279,7 @@ fn read_board(
         Some(q) => board.note(&spans::stages(q.target.name()))?.unwrap_or_default(),
         None => Vec::new(),
     };
-    let seen = claude.journals(queue.as_ref(), journals);
+    let seen = claude.journals(board.dir(), queue.as_ref(), journals);
     let mut s = see(shot);
     (s.now, s.today, s.queue, s.running, s.how) = (now, today, queue, running, how);
     (s.outdated, s.delays, s.stood, s.seen) = (outdated, delays, stood, beat);

@@ -367,18 +367,43 @@ pub struct Signs {
     pub ended: bool,
     /// Агент по списку Claude Code занят или ждёт разрешения.
     pub busy: bool,
+    /// Идёт то, что сессия сама пустила в фон: без READY она продолжит, когда оно кончится.
+    pub background: bool,
     /// Последняя отметка времени.
     pub phase: Option<Phase>,
 }
 
 impl Signs {
+    /// Собирает признаки для всех, кто спрашивает: список, экран и `status`. Журналу уже сказана
+    /// отметка хука ([`Journal::stopped`]).
+    pub fn of(
+        queue: Option<&Queue>,
+        id: &str,
+        running: bool,
+        journal: Option<&Journal>,
+        agent: Option<&Agent>,
+        phase: Option<Phase>,
+    ) -> Self {
+        Self {
+            running,
+            reviewing: queue.is_some_and(|q| q.reviewing.contains(id)),
+            by_person: queue.is_some_and(|q| q.handed.contains(id)),
+            ready: journal.is_some_and(Journal::ready),
+            ended: journal.is_some_and(Journal::ended),
+            busy: matches!(agent.map(Agent::state), Some(State::Working | State::Waiting)),
+            // Свои команды сессии умирают вместе с её процессом.
+            background: agent.is_some_and(|a| a.pid.is_some()) && journal.is_some_and(Journal::has_background),
+            phase,
+        }
+    }
+
     pub fn stand(&self) -> Stand {
         let checks = matches!(self.phase, Some(Phase::Checks | Phase::Accept | Phase::Merge));
         if self.running && self.reviewing {
             Stand::Reviewing
         } else if self.running && (checks || self.ready || self.by_person && !self.busy) {
             Stand::Checking
-        } else if self.ready || self.ended {
+        } else if self.ready || self.ended && !(self.busy && self.background) {
             Stand::Over
         } else {
             Stand::Open
@@ -432,18 +457,8 @@ impl<'a> Known<'a> {
     }
 
     pub fn stand(&self, id: &str) -> Stand {
-        let journal = self.journal(id);
-        let state = self.agent(id).map(Agent::state);
-        Signs {
-            running: self.running,
-            reviewing: self.queue.is_some_and(|q| q.reviewing.contains(id)),
-            by_person: self.queue.is_some_and(|q| q.handed.contains(id)),
-            ready: journal.is_some_and(Journal::ready),
-            ended: journal.is_some_and(Journal::ended),
-            busy: matches!(state, Some(State::Working | State::Waiting)),
-            phase: self.marks.get(id).and_then(|m| m.last()).map(|m| m.phase),
-        }
-        .stand()
+        let phase = self.marks.get(id).and_then(|m| m.last()).map(|m| m.phase);
+        Signs::of(self.queue, id, self.running, self.journal(id), self.agent(id), phase).stand()
     }
 
     /// Занятый агент, который молчит, а хода не кончил.

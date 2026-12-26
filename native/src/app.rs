@@ -19,6 +19,7 @@ use gpui::{Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Subscript
 use crate::access::Access;
 use crate::commands::{self, Now};
 use crate::empty::Empty;
+use crate::guide::Guide;
 use crate::inspector::{self, Inspector};
 use crate::kanban::Kanban;
 use crate::list::{List, NewTask};
@@ -28,6 +29,7 @@ use crate::side::{Resized, Side};
 use crate::state::{Pane, Room, State};
 use crate::timeline::Timeline;
 use crate::top::Top;
+use crate::tour::Tour;
 
 pub struct Root {
     shared: Shared,
@@ -41,6 +43,9 @@ pub struct Root {
     rooms: rooms::Rooms,
     timeline: Entity<Timeline>,
     inspector: Entity<Inspector>,
+    /// Колонка «Показать путь»: на время показа вместо инспектора.
+    tour: Entity<Tour>,
+    guide: Entity<Guide>,
     focus: FocusHandle,
     /// Курсор оставлен в поле, что пропало на время чтения.
     waiting: bool,
@@ -98,6 +103,9 @@ impl Root {
         .detach();
         let inspector = cx.new(|cx| Inspector::new(part.clone(), options.memory, cx));
         cx.subscribe(&inspector, |_, _, _: &inspector::Resized, cx| cx.notify()).detach();
+        let tour = cx.new(|cx| Tour::new(part.clone(), cx));
+        let guide = cx.new(|_| Guide::new(part.clone()));
+        cx.observe(&guide, |_, _, cx| cx.notify()).detach();
         Self {
             side,
             top: cx.new(|cx| Top::new(part.clone(), cx)),
@@ -109,6 +117,8 @@ impl Root {
             rooms: rooms::Rooms::new(&shared, cx),
             timeline: cx.new(|cx| Timeline::new(part.clone(), cx)),
             inspector,
+            tour,
+            guide,
             shared,
             focus: cx.focus_handle(),
             waiting: false,
@@ -194,6 +204,9 @@ impl Root {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
+        if self.guide_key(&event.keystroke, cx) {
+            return;
+        }
         // Команды — первыми: из поля, из-под терминала и с кнопки они те же, что в меню.
         if let Some(command) = commands::pressed(&event.keystroke, &Now::main(self, window, cx)) {
             return commands::start(command, window, cx);
@@ -225,6 +238,9 @@ impl Root {
         // Под пущенным временем любая клавиша только возвращает настоящее; сочетания системы работают.
         if self.shared.state.read(cx).seeing().is_some() && !time && !key.modifiers.secondary(cx) {
             self.present(cx);
+            return;
+        }
+        if self.tour_key(key, cx) {
             return;
         }
         // Инспектор поверх середины закрывается и из его поля ответа; поля, что закрываются сами, сюда `Esc` не пускают.

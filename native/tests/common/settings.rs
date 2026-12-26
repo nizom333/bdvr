@@ -1,5 +1,6 @@
 //! Окно настроек глазами человека: щелчки по названному, клавиши и файлы во временном доме.
 //! Свой контекст, не `Desk`: имена и места на экране даёт только чтение с экрана.
+use bdvr::first::{Branches, Folder};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -349,4 +350,50 @@ pub fn sample_facts() -> Result<Facts> {
         level(Level::Hard, 28, 36, 12_000_000),
     ];
     Ok(Facts { measured: Measured { now: Some(now), ..Measured::default() }, levels })
+}
+
+/// Папка с образца `First`: готовый проект.
+pub fn folder() -> Folder {
+    let branches = Branches {
+        template: Some("git-flow"),
+        main: "develop".into(),
+        found: true,
+        release: Some("main".into()),
+        tag: Some("v1.8.0".into()),
+    };
+    Folder {
+        there: true,
+        stack: Some("Laravel"),
+        gate: Some(".bdvr/check".into()),
+        missing: Vec::new(),
+        branches: Some(branches),
+    }
+}
+
+/// Очередь с образца `Main` в проекте временного дома.
+pub fn project(tag: &str) -> Result<(Home, Desk)> {
+    let home = Home::new(tag, "{}")?;
+    let mut desk = Desk::open(Screen::read("Main")?, false, (1440, 900))?;
+    let state = desk.shared()?.state;
+    let place = home.place();
+    desk.update(|cx| {
+        state.update(cx, |state, _| {
+            // Смена проекта убирает снимок: у показанного в окне он остаётся тем же.
+            let view = state.view().cloned();
+            state.moved(std::sync::mpsc::channel().0, place);
+            view.into_iter().for_each(|view| state.show(view));
+        })
+    });
+    Ok((home, desk))
+}
+
+/// Окно «Первый запуск» о папке `folder` поверх очереди с образца `Main`.
+pub fn first(folder: Folder, dark: bool, extent: (u32, u32)) -> Result<image::RgbaImage> {
+    let (_home, mut desk) = project(&format!("first-{dark}-{}-{}", extent.1, folder.missing.len()))?;
+    let state = desk.shared()?.state;
+    desk.update(|cx| bdvr_native::first::open_with(&state, Some(dark), folder, cx));
+    desk.settle()?;
+    let window = desk.update(bdvr_native::first::window).context("окно первого запуска не открылось")?;
+    fit(&mut desk, window.into(), extent)?;
+    capture(&mut desk, window.into(), extent)
 }

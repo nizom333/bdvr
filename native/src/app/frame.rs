@@ -8,7 +8,7 @@ use gpui::{AnyView, Context, Div, KeyUpEvent, MouseDownEvent, StyleRefinement, W
 use super::{Layout, Root};
 use crate::bar;
 use crate::inspector;
-use crate::parts::{Card as Ghost, Part, tone_of};
+use crate::parts::{Card as Ghost, Part, Spot, tone_of};
 use crate::session::Asked;
 use crate::state::{Pane, Room};
 use crate::theme::size;
@@ -59,7 +59,8 @@ impl Root {
     fn framed(&self, middle: AnyView) -> Div {
         let at = Rc::clone(&self.middle);
         let seen = canvas(move |area, _, _| at.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
-        div().relative().flex_1().min_h_0().mx(px(14.)).child(middle).child(seen)
+        let marked = self.shared.places.mark(Spot::Middle);
+        div().relative().flex_1().min_h_0().mx(px(14.)).child(middle).child(seen).child(marked)
     }
 
     /// Плитки в пути поверх всех частей.
@@ -101,6 +102,8 @@ impl Render for Root {
             })
             .detach();
         }
+        let guiding = self.guide.read(cx).is_open();
+        self.shared.places.turn();
         let c = self.shared.theme(window);
         let wide = f32::from(window.viewport_size().width);
         let tall = f32::from(window.viewport_size().height);
@@ -140,6 +143,19 @@ impl Render for Root {
         let bare = bare && !one;
         let over = over && !bare;
         let room = if subject && !bare { self.inspector.read(cx).room(wide, side) } else { 0. };
+        // Колонка показа стоит, даже когда инспектор спрятан; тесно — поверх середины.
+        let toured = state.tour().is_some();
+        let column = self.inspector.read(cx).width();
+        let room = match toured {
+            true if self.inspector.read(cx).fits(wide, side) => column,
+            true => 0.,
+            false => room,
+        };
+        let over = if toured { room == 0. } else { over };
+        let panel = match toured {
+            true => AnyView::from(self.tour.clone()),
+            false => AnyView::from(self.inspector.clone()),
+        };
         if tasks {
             let hidden = tight || self.shared.state.read(cx).inspector_hidden();
             let column = if hidden || one { 0. } else { self.inspector.read(cx).width() };
@@ -156,12 +172,21 @@ impl Render for Root {
         let taken = if strip.is_some() { bar::HIGH } else { 0. };
         let below = self.timeline.update(cx, |part, _| part.fit(tall - taken));
         let below = if queue && !empty { below } else { 0. };
-        let line = div().flex_none().h(px(below)).mx(px(14.)).child(self.timeline.clone());
+        let line = div().relative().flex_none().h(px(below)).mx(px(14.)).child(self.timeline.clone());
+        let line = line.child(self.shared.places.mark(Spot::Timeline));
+        // Обход спрашивает места у каждого кадра, а запомненная часть их не называет.
+        let kept = move |part: AnyView, width: f32| match guiding {
+            true => div().flex_none().w(px(width)).h_full().child(part).into_any_element(),
+            false => part.cached(fixed(width)).into_any_element(),
+        };
+        let column_of = |width: f32, part: AnyView| {
+            let marked = self.shared.places.mark(Spot::Inspector);
+            div().relative().flex_none().w(px(width)).h_full().child(kept(part, width)).child(marked)
+        };
         let alpha = self.shared.flow.view_alpha(cx.background_executor().now());
-        let over = over.then(|| {
-            let width = self.inspector.read(cx).width();
-            let panel = AnyView::from(self.inspector.clone()).cached(fixed(width));
-            div().absolute().top_0().bottom_0().right_0().w(px(width)).bg(c.win).occlude().child(panel)
+        let above = over.then(|| {
+            let over = column_of(column, panel.clone());
+            div().absolute().top_0().bottom_0().right_0().w(px(column)).bg(c.win).occlude().child(over)
         });
         div()
             .size_full()
@@ -187,7 +212,7 @@ impl Render for Root {
                 window.focus(&r.focus, cx);
                 r.shared.tip.update(cx, |tip, cx| tip.dismiss(cx));
             }))
-            .when(side > 0., |d| d.child(AnyView::from(self.side.clone()).cached(fixed(side))))
+            .when(side > 0., |d| d.child(kept(self.side.clone().into(), side)))
             .child(
                 div()
                     .flex()
@@ -202,9 +227,10 @@ impl Render for Root {
                     .when(below > 0., |d| d.child(line))
                     .children(strip),
             )
-            .when(room > 0., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(room))))
-            .children(over)
+            .when(room > 0., |d| d.child(column_of(room, panel)))
+            .children(above)
             .child(self.flights(window))
+            .when(guiding, |d| d.child(div().absolute().top_0().left_0().size_full().child(self.guide.clone())))
             .child(self.shared.popups.clone())
             .child(self.shared.tip.clone())
     }

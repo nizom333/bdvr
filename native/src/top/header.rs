@@ -6,7 +6,7 @@ use gpui::{App, ClickEvent, Div, FontWeight, Window, div, px};
 
 use super::{status, words};
 use crate::commands;
-use crate::parts::{Button, Icon, Item, Place, Segmented, Shared, menu, tip};
+use crate::parts::{Button, Icon, Item, Place, Segmented, Shared, Spot, menu, tip};
 use crate::state::State;
 use crate::theme::{Theme, radius, size};
 
@@ -131,7 +131,7 @@ pub(super) fn page(shared: &Shared, c: Theme, title: String, said: String, cx: &
         .gap_x(px(10.))
         .child(trail(shared, c, state))
         .child(name_box(c, title, said))
-        .child(group(c).ml_auto().children(pause(shared, state)).child(find(shared)).child(inspector(shared)))
+        .child(group(c).ml_auto().children(pause(shared, state)).child(marked_find(shared)).child(inspector(shared)))
 }
 
 pub(super) fn screen(shared: &Shared, c: Theme, title: String, said: String, middle: Segmented, cx: &App) -> Div {
@@ -143,7 +143,7 @@ pub(super) fn screen(shared: &Shared, c: Theme, title: String, said: String, mid
         .child(trail(shared, c, state))
         .child(name_box(c, title, said).mr(px(14.)))
         .child(middle)
-        .child(group(c).ml_auto().children(pause(shared, state)).child(find(shared)))
+        .child(group(c).ml_auto().children(pause(shared, state)).child(marked_find(shared)))
 }
 
 /// Назначенный запуск вместо подписи; щелчок открывает его экран начала.
@@ -182,7 +182,17 @@ pub(super) fn row(shared: &Shared, c: Theme, room: f32, panel: bool, cx: &App) -
         let segments = segments.on_pick(move |i, _, cx| to.update(cx, |state, cx| state.call(words::CALLS[i].0, cx)));
         // В узкой середине подпись уходит в подсказку, чтобы кнопки не занимали три ряда.
         let label = (room >= 640.).then(|| div().text_color(c.dim).child(words::CALL_ME));
-        let call = div().id("call-me").flex().flex_none().items_center().gap_2().children(label).child(segments);
+        let marked = shared.places.mark(Spot::Call);
+        let call = div()
+            .id("call-me")
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .children(label)
+            .child(segments)
+            .child(marked);
         let call = match room >= 640. {
             true => call.into_any_element(),
             false => tip::hint(call, &shared.tip, vec![words::CALL_ME.into()]).into_any_element(),
@@ -199,5 +209,9 @@ pub(super) fn row(shared: &Shared, c: Theme, room: f32, panel: bool, cx: &App) -
         .child(trail)
         .child(name)
         .children(call)
-        .child(group(c).ml_auto().children(extra).children(pause).child(find(shared)).children(panel))
+        .child(group(c).ml_auto().children(extra).children(pause).child(marked_find(shared)).children(panel))
+}
+
+fn marked_find(shared: &Shared) -> gpui::Div {
+    div().relative().child(find(shared)).child(shared.places.mark(Spot::Find))
 }

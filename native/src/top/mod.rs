@@ -27,12 +27,15 @@ mod road;
 mod status;
 mod words;
 
+pub(crate) use road::place_of;
+pub(crate) use words::step as step_name;
+
 use gpui::prelude::*;
 use gpui::{Context, Window, div, px};
 
-use crate::parts::{Icon, Part, Segmented, Shared, icon};
-use crate::state::Pane;
-use crate::theme::Theme;
+use crate::parts::{Button, Icon, Part, Segmented, Shared, Spot, icon};
+use crate::state::{Pane, State};
+use crate::theme::{Theme, radius};
 
 pub struct Top {
     shared: Shared,
@@ -72,6 +75,61 @@ impl Top {
             });
         })
     }
+
+    /// Справа от видов: пустить показ пути, а идущий — листать и закончить.
+    fn tour(&self, c: Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use crate::tour::words as say;
+        let state = self.shared.state.read(cx);
+        let Some(tour) = state.tour() else {
+            let shared = self.shared.clone();
+            let start = Button::new("tour", &self.shared, say::START)
+                .icon(Icon::Play)
+                .quiet()
+                .on_click(move |_, _, cx| crate::tour::start(&shared, cx));
+            return state.can_tour().then(|| div().child(start));
+        };
+        let (play, at, of) = (tour.play, tour.at, tour.steps.len());
+        let live = state.view().is_some_and(|v| v.road.live.is_some());
+        let act = |id: &'static str, glyph, name: &'static str, change: fn(&mut State, bool)| {
+            let to = self.shared.state.clone();
+            Button::new(id, &self.shared, "").icon(glyph).name(name).quiet().on_click(move |_, _, cx| {
+                to.update(cx, |state, cx| {
+                    change(state, play);
+                    cx.notify();
+                })
+            })
+        };
+        let group = div()
+            .flex()
+            .rounded(px(radius::BUTTON))
+            .bg(c.tile)
+            .p(px(1.))
+            .child(act("tour-back", Icon::Left, say::PREVIOUS, |s, _| s.tour_move(-1)).disabled(at == 0))
+            .child(act(
+                "tour-play",
+                if play { Icon::Pause } else { Icon::Play },
+                if play { say::PAUSE } else { say::PLAY },
+                |s, play| s.tour_play(!play),
+            ))
+            .child(act("tour-next", Icon::Right, say::NEXT, |s, _| s.tour_move(1)).disabled(at + 1 == of));
+        let to = self.shared.state.clone();
+        let end = Button::new("tour-end", &self.shared, say::END).primary().on_click(move |_, _, cx| {
+            to.update(cx, |state, cx| {
+                state.end_tour();
+                cx.notify();
+            })
+        });
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_color(c.dim).child(say::flow(live)))
+                .child(div().text_color(c.dim).child(say::count(at, of)))
+                .child(group)
+                .child(end),
+        )
+    }
 }
 
 impl Part for Top {}
@@ -96,6 +154,7 @@ impl Render for Top {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.shared.theme(window);
         let views = self.views(cx);
+        let tour = self.tour(c, cx);
         let room = self.room;
         let header = header::row(&self.shared, c, room, true, cx);
         let state = self.shared.state.read(cx);
@@ -108,7 +167,7 @@ impl Render for Top {
             div()
                 .flex()
                 .flex_col()
-                .child(path.render(window).mt_2())
+                .child(div().relative().mt_2().child(path.render(window)).child(self.shared.places.mark(Spot::Road)))
                 .child(status::line(view, row, state.card(), c, room).mt_2())
         });
         // У задачи без шагов пути нет, но место его остаётся: середина не прыгает при выборе.
@@ -128,7 +187,7 @@ impl Render for Top {
             .children(banner)
             .when(!empty, |d| {
                 let above = if state.view().and_then(status::limit).is_some() { 8. } else { 12. };
-                d.child(div().flex().mt(px(above)).child(views))
+                d.child(div().flex().items_center().justify_between().mt(px(above)).child(views).children(tour))
             })
             .children(path)
             .children(hole)

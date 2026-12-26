@@ -4,7 +4,7 @@ mod calls;
 mod rows;
 mod shown;
 mod when;
-mod words;
+pub(crate) mod words;
 
 use bdvr::forest::Target;
 use gpui::prelude::*;

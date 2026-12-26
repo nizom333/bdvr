@@ -1067,22 +1067,12 @@ pub(crate) fn apply_setup(
     setup::runnable(project);
     setup::prime(project).context("короткая справка не записана")?;
     println!();
-    let after = setup_report(home, project, account);
+    let after = setup::report(home, project, account);
     show_setup(&after);
     println!(
         "\nправки не закоммичены: посмотрите git status и git diff и закоммитьте: сессии задач видят только коммит"
     );
     Ok(if after.ready() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
-}
-
-/// Проверка проекта и компьютера одним отчётом.
-pub(crate) fn setup_report(home: &Path, project: &Path, account: &Path) -> setup::Report {
-    let mut report = setup::check(project);
-    report.findings.extend(setup::main_branch(project, Flow::of(&config::layers(home, project).0).main()));
-    report.findings.extend(setup::environment());
-    report.findings.extend(setup::flow_skills(project, account));
-    report.findings.sort_by_key(|f| f.level);
-    report
 }
 
 pub(crate) fn spec(tasks: &Door, title: &str, name: Option<&str>, flags: &[String]) -> Result<()> {
@@ -2063,7 +2053,7 @@ pub(crate) fn setup(
         return Ok(ExitCode::SUCCESS);
     }
     adopt(home, &project, !json && !prompt)?;
-    let report = setup_report(home, &project, &account);
+    let report = setup::report(home, &project, &account);
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else if prompt {

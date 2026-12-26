@@ -8,6 +8,7 @@ mod icon;
 pub mod input;
 pub mod menu;
 pub mod motion;
+mod places;
 pub mod popup;
 mod progress;
 mod reach;
@@ -28,6 +29,7 @@ pub use icon::{Icon, icon, paint_icon};
 pub use input::{Input, Typed};
 pub use menu::{Choice, Item, Menu, menu};
 pub use motion::Motion;
+pub use places::{Places, Spot};
 pub use popup::{Place, Popups};
 pub use progress::{progress, segments, shares};
 pub use reach::{FIELD, PRESSABLE, named, reach};
@@ -49,6 +51,7 @@ pub struct Shared {
     pub motion: Motion,
     /// Где нарисованы задачи и переезд между видами.
     pub flow: Flow,
+    pub places: Places,
     /// Тема вместо системной — для снимков.
     pub dark: Option<bool>,
 }
@@ -59,7 +62,7 @@ impl Shared {
         let state = gpui::AppContext::new(cx, |_| state);
         let tip = gpui::AppContext::new(cx, |_| Tip::new(dark));
         let popups = gpui::AppContext::new(cx, |_| Popups::new(dark, motion.clone()));
-        Self { state, tip, popups, motion, flow: Flow::default(), dark }
+        Self { state, tip, popups, motion, flow: Flow::default(), places: Places::default(), dark }
     }
 
     pub fn theme(&self, window: &Window) -> Theme {

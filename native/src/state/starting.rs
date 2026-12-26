@@ -284,6 +284,19 @@ impl State {
         self.order_start(act, cx);
     }
 
+    /// «Начать очередь» первого запуска: ближайшее из очереди, сразу и по одной задаче, как предлагает «Начать».
+    pub(crate) fn begin_nearest(
+        &mut self,
+        level: Call,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(Option<String>, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let Some(target) = self.nearest() else { return false };
+        let (accept, always) = (level == Call::Trouble, level == Call::Always);
+        let act = Act::Start { target, at: None, parallel: 1, accept, always };
+        self.perform(act, cx, move |_, refusal, cx| then(refusal, cx))
+    }
+
     fn order_start(&mut self, act: Act, cx: &mut Context<Self>) {
         self.starting.refused = None;
         let opened = self.starting.opened.clone();

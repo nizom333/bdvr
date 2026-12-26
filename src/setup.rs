@@ -13,9 +13,10 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
+use crate::flow::Flow;
 use crate::light::has_command;
 use crate::work::{INERT, Work};
-use crate::{dotdir, remote, settings, tasks, words};
+use crate::{config, dotdir, remote, settings, tasks, words};
 
 /// Больше строк в начале контекста — инструкции выполняются хуже и стоят дороже: так в
 /// документации Claude Code.
@@ -448,6 +449,21 @@ fn load(project: &Path, file: &Path, depth: usize, seen: &mut BTreeSet<PathBuf>,
             "напишите правило обычным предложением и скажите, когда оно действует и почему",
         ));
     }
+}
+
+/// Проверка проекта и компьютера одним отчётом.
+pub fn report(home: &Path, project: &Path, account: &Path) -> Report {
+    let mut report = check(project);
+    report.findings.extend(main_branch(project, Flow::of(&config::layers(home, project).0).main()));
+    report.findings.extend(environment());
+    report.findings.extend(flow_skills(project, account));
+    report.findings.sort_by_key(|f| f.level);
+    report
+}
+
+/// Действующая проверка слияния, если она в проекте есть.
+pub fn gate(project: &Path) -> Option<String> {
+    acting(project, CHECK)
 }
 
 /// Есть ли основная ветка: её имя — из настроек, а не из файлов проекта, поэтому вне `check`.

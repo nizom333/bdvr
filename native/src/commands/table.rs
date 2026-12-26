@@ -22,10 +22,6 @@ fn settings(from: Option<&Shared>, cx: &mut App) {
     }
 }
 
-fn keys(from: Option<&Shared>, cx: &mut App) {
-    crate::keys::open(from.and_then(|shared| shared.dark), cx);
-}
-
 /// Настройки сначала записывают набранное.
 fn close(window: &mut Window, cx: &mut App) {
     match window.root::<Settings>().flatten() {
@@ -189,6 +185,7 @@ pub static MENUS: &[Menu] = &[
     Menu {
         name: "Очередь",
         items: &[
+            Do(new("tour", "Показать путь", "", Task(crate::tour::start)).when(|n| n.is(State::can_tour))),
             Do(new("start", "Начать очередь…", "secondary-r", Main(|r, _, cx| r.change(cx, |s| s.go_to(Room::Start))))
                 .when(|n| n.is(|s| s.nearest().is_some()))),
             Do(new("pause", PAUSE, "secondary-.", Task(|s, cx| s.state.update(cx, |s, cx| s.pause(!s.paused(), cx))))
@@ -293,6 +290,11 @@ pub static MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        name: "Справка", items: &[Do(new("keys", "Сочетания клавиш", "secondary-/", Whole(keys)))]
+        name: "Справка",
+        items: &[
+            Do(new("guide", "Где что находится", "", Main(Root::guide_me))),
+            Do(new("welcome", "Показать первый запуск", "", Task(crate::first::ask))),
+            Do(new("keys", "Сочетания клавиш", "secondary-/", Whole(crate::keys::ask))),
+        ],
     },
 ];

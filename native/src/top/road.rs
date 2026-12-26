@@ -68,6 +68,11 @@ fn name_of(branch: Branch, view: &View) -> (Icon, SharedString) {
     }
 }
 
+/// Где идёт шаг: значок ветки и её название.
+pub(crate) fn place_of(step: StepName, view: &View) -> (Icon, SharedString) {
+    name_of(branch_of(step, view.road.branch.is_some()), view)
+}
+
 /// Оранжевая черта перед шагом: тут очередь ждёт человека.
 fn stop_mark(i: usize, c: Theme, window: &Window) -> gpui::AnyElement {
     let mark = div().absolute().left(px(-3.5)).top(px(4.)).w(px(4.)).h(px(22.)).rounded(px(2.)).bg(c.you);

@@ -15,12 +15,13 @@ use bdvr::tasks::{Door, Kind};
 use bdvr::view::{Card, Start, View};
 use bdvr_desk::act::Refusal;
 use bdvr_desk::create::{Check, Form};
+use bdvr_desk::diff;
 use bdvr_native::app::{Layout, Live, Options, Root};
 use bdvr_native::create;
 use bdvr_native::list::List;
 use bdvr_native::parts::Shared;
 use bdvr_native::scheme::Scheme;
-use bdvr_native::state::{Foretell, Pane, Place, Room};
+use bdvr_native::state::{Diffs, Foretell, Pane, Place, Room};
 use bdvr_native::tasks::Tasks;
 use bdvr_native::timeline::Timeline;
 use gpui::prelude::*;
@@ -51,6 +52,16 @@ pub struct Screen {
     /// Образец «Начать»: что на нём начинают.
     #[serde(default)]
     pub starts: Option<serde_json::Value>,
+    /// Изменения, строки файлов и чей это лист: git у макета нет.
+    #[serde(default)]
+    pub review: Option<serde_json::Value>,
+    #[serde(default)]
+    pub lines: Option<serde_json::Value>,
+    #[serde(default)]
+    pub first: Option<String>,
+    /// Образец снят с открытым листом.
+    #[serde(default)]
+    pub reading: bool,
     /// «Задачи» на образце открыты досками.
     #[serde(default)]
     pub kanban: bool,
@@ -60,6 +71,60 @@ pub struct Screen {
     /// Образец «Новой задачи»: черновик и то, что о нём отвечает программа.
     #[serde(default)]
     pub create: Option<serde_json::Value>,
+}
+
+/// Изменения макета вместо git.
+struct Changes {
+    review: serde_json::Value,
+    lines: serde_json::Value,
+}
+
+impl Diffs for Changes {
+    fn review(&self, _: &str) -> Result<diff::Review, String> {
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+        let number = |v: &serde_json::Value| u32::try_from(v.as_u64().unwrap_or(0)).unwrap_or(0);
+        let files = self.review["files"].as_array().expect("файлы макета");
+        let files = files.iter().map(|f| {
+            let place = f["place"].as_object().map(|p| diff::Mark {
+                rule: match p["rule"].as_str() {
+                    Some("risky") => diff::Rule::Risky,
+                    Some("high") => diff::Rule::High,
+                    _ => diff::Rule::Advised,
+                },
+                why: text(&p["why"]),
+                lines: text(&p["lines"]),
+            });
+            diff::File {
+                path: text(&f["path"]).unwrap_or_default(),
+                kind: match f["kind"].as_str() {
+                    Some("new") => diff::Kind::New,
+                    Some("deleted") => diff::Kind::Deleted,
+                    Some("binary") => diff::Kind::Binary,
+                    _ => diff::Kind::Changed,
+                },
+                added: number(&f["added"]),
+                removed: number(&f["removed"]),
+                place,
+                read: f["read"].as_bool().unwrap_or(false),
+                key: text(&f["key"]).unwrap_or_default(),
+            }
+        });
+        let tip = text(&self.review["tip"]).unwrap_or_default();
+        Ok(diff::Review { files: files.collect(), tip, editor: Some("PhpStorm") })
+    }
+
+    fn lines(&self, _: &str, path: &str) -> Result<diff::Lines, String> {
+        let rows = self.lines[path].as_array().map(Vec::as_slice).unwrap_or_default();
+        let number = |v: &serde_json::Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+        let lines = rows.iter().map(|l| diff::Line {
+            old: number(&l["old"]),
+            new: number(&l["new"]),
+            sign: l["sign"].as_str().and_then(|s| s.chars().next()).unwrap_or(' '),
+            text: l["text"].as_str().unwrap_or_default().to_owned(),
+        });
+        let tip = self.review["tip"].as_str().unwrap_or_default().to_owned();
+        Ok(diff::Lines { lines: lines.collect(), cut: false, tip })
+    }
 }
 
 /// «Начать» на готовых данных макета.
@@ -184,11 +249,17 @@ impl Desk {
             let root = cx.new(|cx| {
                 let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };
                 let own = live.as_ref().is_some_and(|live| live.source.is_some());
+                // У проекта с git изменения настоящие.
+                let drawn = live.is_none();
                 let mut root = Root::new(live, options, cx);
                 if !own && (screen.ahead.is_some() || screen.create.is_some() || !screen.fixes.is_empty()) {
                     let ready =
                         Ready(screen.ahead.unwrap_or_default(), screen.fixes, screen.create.unwrap_or_default());
                     root.shared().state.clone().update(cx, |state, _| state.foresee_by(Arc::new(ready)));
+                }
+                if let Some(review) = screen.review.filter(|_| drawn) {
+                    let changes = Changes { review, lines: screen.lines.unwrap_or_default() };
+                    root.shared().state.clone().update(cx, |state, _| state.read_by(Arc::new(changes)));
                 }
                 screen.cards.into_values().for_each(|card| root.know(card, cx));
                 root.show(screen.view, cx);
@@ -471,6 +542,15 @@ impl Desk {
     pub fn list<R>(&mut self, read: impl FnOnce(&List, &gpui::App) -> R) -> Result<R> {
         let window = self.window;
         self.cx.update(|cx| window.update(cx, |root, _, cx| read(root.list().read(cx), cx)))
+    }
+
+    /// Открывает лист изменений выбранного так, как кнопка «Изменения».
+    pub fn read(&mut self) -> Result<()> {
+        let window = self.window;
+        self.cx.update(|cx| window.update(cx, |root, window, cx| root.read(window, cx)))?;
+        // Лист растёт, а строки читаются в фоне.
+        self.settle()?;
+        self.wait(400)
     }
 
     /// Пришла свежая карточка задачи.

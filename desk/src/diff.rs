@@ -78,6 +78,8 @@ pub struct Line {
 pub struct Lines {
     pub lines: Vec<Line>,
     pub cut: bool,
+    /// Коммит, с которого сняты строки: ветка могла уйти после ревью.
+    pub tip: String,
 }
 
 /// Что сравнивать.
@@ -224,7 +226,8 @@ pub fn lines(home: &Path, project: &Path, issue: &str, path: &str) -> Result<Lin
         return Err(Refusal::NoFile);
     }
     // Ни `.gitattributes`, ни настройки git не прячут и не красят содержимое.
-    Ok(parse(diff(project, &scope, &["-U3", "--text", "--no-color"], Some(path))))
+    let out = diff(project, &scope, &["-U3", "--text", "--no-color"], Some(path));
+    Ok(Lines { tip: scope.tip, ..parse(out) })
 }
 
 fn parse(out: Vec<String>) -> Lines {
@@ -262,7 +265,7 @@ fn parse(out: Vec<String>) -> Lines {
         };
         lines.push(line);
     }
-    Lines { lines, cut }
+    Lines { lines, cut, tip: String::new() }
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -292,9 +292,12 @@ fn big_work_is_cut_edited_and_written_as_an_epic() -> Result<()> {
 
 #[test]
 fn the_chosen_mode_reaches_the_written_task() -> Result<()> {
-    for (mode, name, wanted) in
-        [("mode-1", "auto", "mode:auto"), ("mode-2", "stop", "stop:merge"), ("mode-4", "mine", "mode:mine")]
-    {
+    for (mode, name, wanted) in [
+        ("mode-1", "auto", "mode:auto"),
+        ("mode-2", "stop", "stop:merge"),
+        ("mode-3", "steps", "mode:steps"),
+        ("mode-4", "mine", "mode:mine"),
+    ] {
         let (shop, mut desk) = desk(name, json!({}))?;
         filled(&mut desk, "Чек")?;
         click_spot(&mut desk, mode)?;

@@ -141,6 +141,12 @@ impl Draft {
             complexity: self.complexity,
             risky: self.risky,
             stop: self.way == Way::Stop,
+            mode: match self.way {
+                Way::Rule => compose::Mode::Rule,
+                Way::Step => compose::Mode::Steps,
+                Way::Mine => compose::Mode::Mine,
+                Way::Auto | Way::Stop => compose::Mode::Auto,
+            },
             urgent: false,
             epic: self.epic.clone().filter(|_| !big),
             shot: self.shot.clone(),

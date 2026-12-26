@@ -13,6 +13,7 @@ use jiff::Timestamp;
 
 use crate::{feed, words};
 
+mod diffs;
 mod history;
 mod queue;
 mod room;
@@ -20,6 +21,7 @@ mod seen;
 mod starting;
 mod writing;
 
+pub use diffs::Diffs;
 use history::History;
 pub use queue::Call;
 use queue::Wish;
@@ -108,6 +110,8 @@ pub struct State {
     /// Растёт с каждым снимком: по нему часть окна видит, что пора пересчитать своё.
     shot: u64,
     starting: Starting,
+    /// Изменения не из git проекта, а готовые.
+    diffs: Option<std::sync::Arc<dyn Diffs>>,
 }
 
 impl EventEmitter<Switch> for State {}

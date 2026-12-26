@@ -80,6 +80,3 @@ pub fn alike(task: &str, done: bool) -> String {
 }
 pub const OPEN_ALIKE: &str = "Открыть её";
 pub const OTHER: &str = "Это другое";
-pub fn half(id: &str, why: &str) -> String {
-    format!("Записано: {id}, но режим не встал: {why}")
-}

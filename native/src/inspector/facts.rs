@@ -1,8 +1,8 @@
 //! Ветка, модель, токены, изменённые файлы и лента задачи.
-use bdvr::view::{By, Card};
+use bdvr::view::{AskKind, By, Card};
 use bdvr_desk::act::Act;
 use gpui::prelude::*;
-use gpui::{ClipboardItem, Context, Div, FontWeight, div, px};
+use gpui::{ClickEvent, ClipboardItem, Context, Div, FontWeight, div, px};
 
 use super::{Inspector, Seen, words};
 use crate::parts::{Button, Choice, Icon, icon, progress};
@@ -138,8 +138,15 @@ impl Inspector {
             }));
         let list = open.then(|| {
             div().id("files-list").flex().flex_col().max_h(px(200.)).overflow_y_scroll().children(
-                changes.files.iter().map(|f| {
+                changes.files.iter().enumerate().map(|(i, f)| {
+                    let path = f.path.clone();
                     div()
+                        .id(("changed", i))
+                        .aria_label(f.path.clone())
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                            this.open_read(Some(path.clone()), e.position(), window, cx);
+                        }))
                         .flex()
                         .gap(px(8.))
                         .py(px(2.))
@@ -156,7 +163,17 @@ impl Inspector {
                 }),
             )
         });
-        Some(div().flex().flex_col().gap(px(4.)).px(px(5.)).child(head).children(list))
+        // У задачи на остановке «Изменения» уже стоят в карточке.
+        let held =
+            seen.asking && seen.card.as_ref().is_some_and(|k| k.ask.as_ref().is_some_and(|a| a.kind == AskKind::Held));
+        let see = (!held).then(|| {
+            div().flex().child(
+                Button::new("see", &self.shared, crate::read::words::NAME).icon(Icon::Diff).small().on_click(
+                    cx.listener(|this, e: &ClickEvent, window, cx| this.open_read(None, e.position(), window, cx)),
+                ),
+            )
+        });
+        Some(div().flex().flex_col().gap(px(4.)).px(px(5.)).child(head).children(list).children(see))
     }
 
     /// Прижата к низу, пока всё помещается.

@@ -25,6 +25,10 @@ pub struct Button {
     busy: bool,
     disabled: bool,
     height: f32,
+    /// Растянута на всё место в ряду.
+    wide: bool,
+    /// Своя подложка: кнопка на цветной карточке.
+    back: Option<gpui::Hsla>,
     click: Option<Click>,
 }
 
@@ -45,6 +49,8 @@ impl Button {
             busy: false,
             disabled: false,
             height: size::BUTTON,
+            wide: false,
+            back: None,
             click: None,
         }
     }
@@ -107,6 +113,16 @@ impl Button {
         self
     }
 
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
+    }
+
+    pub fn back(mut self, color: gpui::Hsla) -> Self {
+        self.back = Some(color);
+        self
+    }
+
     pub fn small(mut self) -> Self {
         self.height = size::BUTTON_SMALL;
         self
@@ -134,6 +150,10 @@ impl RenderOnce for Button {
             true => (c.btn, c.btn.blend(c.win.opacity(0.16)), c.btnt),
             false if self.quiet => (gpui::transparent_black(), c.hl, c.ink),
             false => (c.tile2, c.hovered(c.win, 0.15), c.ink),
+        };
+        let (back, over) = match self.back {
+            Some(own) => (own, c.hovered(own, 0.08)),
+            None => (back, over),
         };
         let (corner, side, text) = match self.height {
             h if h < size::BUTTON && !self.quiet => (radius::BUTTON_SMALL, 9., 12.),
@@ -174,6 +194,7 @@ impl RenderOnce for Button {
             .relative()
             .flex()
             .flex_none()
+            .when(self.wide, |d| d.flex_1().min_w_0())
             .items_center()
             .justify_center()
             .gap(px(6.))

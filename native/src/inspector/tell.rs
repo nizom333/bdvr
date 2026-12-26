@@ -66,8 +66,8 @@ impl Inspector {
                 }
             }
             Some(Errand::Refused(why)) => {
-                // «Влить» отказывают, когда в ветке уже не то, что прочитано.
-                if asked.tag == "land" {
+                // «Влить» и замечание отказывают, когда в ветке уже не то, что прочитано.
+                if asked.tag == "land" || asked.tag == "return" {
                     self.forget_review();
                 }
                 self.trouble = Some((asked.issue, why));
@@ -95,8 +95,15 @@ impl Inspector {
 
     pub(super) fn say(&mut self, tag: &str, text: String, cx: &mut Context<Self>) {
         let text = text.trim().to_owned();
-        if !text.is_empty() {
-            self.tell(tag, true, |issue| Act::Answer { issue, text }, cx);
+        if text.is_empty() {
+            return;
         }
+        let Some(land) = self.shared.state.read(cx).land() else {
+            return self.tell(tag, true, |issue| Act::Answer { issue, text }, cx);
+        };
+        // Эпик не спрашивает: замечание возвращает его, и только с коммитом, что прочитан.
+        let Some(tip) = self.current(&land.id, land.since).map(|r| r.tip.clone()) else { return };
+        let tag = if tag == "send" { "return" } else { tag };
+        self.tell(tag, true, |issue| Act::Return { issue, tip, text }, cx);
     }
 }

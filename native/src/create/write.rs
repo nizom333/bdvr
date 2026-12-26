@@ -1,22 +1,18 @@
 //! Запись черновика в задачи проекта.
-use std::path::Path;
-
-use bdvr::tasks::Door;
-use bdvr_desk::act::{self, Act, Way};
+use bdvr_desk::act::Way;
 use bdvr_desk::create::{self, Check, Form, Keep};
 use gpui::Context;
 use gpui::prelude::*;
 
+use super::Create;
 use super::draft::Kind;
-use super::{Create, words};
 use crate::state::Place;
 use crate::words as say;
 
 /// Чем кончилась запись.
 enum Wrote {
     Alike(Check),
-    /// ID и то, что не удалось после записи.
-    Done(String, Option<String>),
+    Done,
     Refused(String),
 }
 
@@ -30,7 +26,7 @@ impl Create {
         }
         let source = state.source();
         let Some(Place { home, project }) = place else { return };
-        let (draft, parts, way) = (self.draft.composed(cx), self.draft.parts(cx), self.draft.way);
+        let (draft, parts) = (self.draft.composed(cx), self.draft.parts(cx));
         let title = draft.title.clone();
         let agreed = self.draft.agreed.clone();
         let sent = self.draft.writing.next(project.clone(), title.clone());
@@ -45,17 +41,14 @@ impl Create {
                 return Wrote::Alike(check);
             }
             match create::write(&home, &project, &draft, &parts, keep) {
-                Ok(id) => {
-                    let failed = moded(&home, &project, &id, !parts.is_empty(), way);
-                    Wrote::Done(id, failed)
-                }
+                Ok(_) => Wrote::Done,
                 Err(refusal) => Wrote::Refused(say::refusal(&refusal)),
             }
         });
         cx.spawn(async move |create, cx| {
             let done = done.await;
             let _ = create.update(cx, |create, cx| {
-                let written = matches!(done, Wrote::Done(..));
+                let written = matches!(done, Wrote::Done);
                 let field = create.draft.title.read(cx).text().to_owned();
                 let clear = create.draft.writing.answered(&sent, written, &field);
                 let here = create.project.as_ref() == Some(&asked);
@@ -66,8 +59,7 @@ impl Create {
                     create.clear(cx);
                 }
                 match done {
-                    Wrote::Done(id, Some(why)) if here => create.draft.trouble = Some(words::half(&id, &why)),
-                    Wrote::Done(..) if here && clear => create.leave(cx),
+                    Wrote::Done if here && clear => create.leave(cx),
                     Wrote::Alike(check) if here => (create.draft.check, create.draft.checked) = (check, title),
                     Wrote::Refused(why) if here => create.draft.trouble = Some(why),
                     _ => {}
@@ -102,19 +94,4 @@ impl Create {
         draft.parts.clear();
         cx.notify();
     }
-}
-
-/// «По правилу», «По шагам» и «Делаю сам» ставятся записанной задаче: черновик знает лишь остановку.
-fn moded(home: &Path, project: &Path, id: &str, parts: bool, way: Way) -> Option<String> {
-    if matches!(way, Way::Auto | Way::Stop) {
-        return None;
-    }
-    let issues = match parts {
-        false => vec![id.to_owned()],
-        true => match Door::of(home, project).and_then(|door| door.list()) {
-            Ok(all) => all.into_iter().filter(|i| i.parent == id).map(|i| i.id).collect(),
-            Err(e) => return Some(format!("{e:#}")),
-        },
-    };
-    act::perform(home, project, Act::Mode { issues, mode: way }).err().map(|refusal| say::refusal(&refusal))
 }

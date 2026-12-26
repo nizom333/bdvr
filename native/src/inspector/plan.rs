@@ -37,7 +37,7 @@ impl Inspector {
             .child(div().child(words::PLAN_ABOUT))
             .child(white(&c).flex().flex_col().gap(px(6.)).px(px(12.)).py(px(10.)).children(list));
         if ask.answers {
-            body = body.child(self.answer_field(seen, &key, words::PLAN_CHANGE, cx));
+            body = body.child(self.answer_field(c, seen.busy.as_deref(), &key, words::PLAN_CHANGE, cx));
         }
         if ask.retry
             && let Some(since) = ask.since

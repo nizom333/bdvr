@@ -76,10 +76,13 @@ impl Element for Frame {
     ) {
         let plate = self.plate.get();
         let c = &self.theme;
-        let (color, corner): (Hsla, f32) =
-            if self.place.small() { (c.menu, MENU_RADIUS) } else { (c.pop, radius::PANEL) };
+        let (color, corner): (Hsla, f32) = match self.place {
+            _ if self.place.small() => (c.menu, MENU_RADIUS),
+            Place::Sheet(_) => (c.win, radius::PANEL),
+            _ => (c.pop, radius::PANEL),
+        };
         let corners = Corners::all(px(corner));
-        let mut shadows = c.sh();
+        let mut shadows = if matches!(self.place, Place::Sheet(_)) { c.shw() } else { c.sh() };
         shadows.iter_mut().for_each(|s| s.color = s.color.opacity(self.shown));
         window.paint_drop_shadows(plate, corners, &shadows);
         window.paint_quad(fill(plate, color.opacity(self.shown)).corner_radii(corners));

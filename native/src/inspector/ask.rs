@@ -7,7 +7,7 @@ use jiff::Timestamp;
 
 use super::{Inspector, Seen, white, words};
 use crate::parts::{Button, Icon, icon};
-use crate::theme::{radius, size};
+use crate::theme::{Theme, radius, size};
 
 /// Что делает выбранный вариант.
 enum Pick {
@@ -52,7 +52,7 @@ fn choices(ask: &Ask) -> Vec<Choice> {
     all
 }
 
-pub(super) fn heading(c: &crate::theme::Theme, glyph: Icon, name: &'static str, waits: Option<String>) -> Div {
+pub(super) fn heading(c: &crate::theme::Theme, glyph: Icon, name: impl IntoElement, waits: Option<String>) -> Div {
     let tile = div().flex_none().flex().items_center().justify_center().size(px(28.)).rounded(px(8.)).bg(c.btn);
     div().flex().items_center().gap(px(9.)).child(tile.child(icon(glyph, 16., c.btnt))).child(
         div()
@@ -114,17 +114,24 @@ impl Inspector {
     }
 
     /// Поле ответа с кнопкой внутри.
-    pub(super) fn answer_field(&mut self, seen: &Seen, key: &str, hint: &'static str, cx: &mut Context<Self>) -> Div {
+    pub(super) fn answer_field(
+        &mut self,
+        c: Theme,
+        busy: Option<&str>,
+        key: &str,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let input = self.reply(key, hint, cx);
         let text = input.read(cx).text().to_owned();
-        let sending = seen.busy.as_deref() == Some("send");
+        let sending = busy == Some("send");
         let send = Button::new("send", &self.shared, if sending { words::SENDING } else { words::SEND })
             .primary()
             .small()
             .busy(sending)
-            .disabled(text.trim().is_empty() || seen.busy.is_some())
+            .disabled(text.trim().is_empty() || busy.is_some())
             .on_click(cx.listener(move |this, _, _, cx| this.say("send", text.clone(), cx)));
-        white(&seen.c)
+        white(&c)
             .flex()
             .items_center()
             .gap(px(4.))
@@ -214,12 +221,10 @@ impl Inspector {
                 .child(div().flex_none().text_color(c.faint).text_size(px(size::SMALL)).child((i + 1).to_string()));
             list = list.child(row);
         }
-        body = body.child(list);
+        body = body.when(!held, |d| d.child(list));
 
-        if held {
-            body = body.child(self.answer_field(seen, &key, words::REMARK, cx));
-        } else if ask.answers {
-            body = body.child(self.answer_field(seen, &key, words::OWN_WORDS, cx));
+        if ask.answers && !held {
+            body = body.child(self.answer_field(c, seen.busy.as_deref(), &key, words::OWN_WORDS, cx));
         }
         if matches!(ask.kind, AskKind::Check | AskKind::Consent)
             && ask.retry

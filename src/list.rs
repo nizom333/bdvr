@@ -13,7 +13,7 @@ use crate::forest::{Forest, Hold, Target};
 use crate::journal::Journal;
 use crate::model::{HUMAN_LABEL, Issue, Status};
 use crate::sessions::SILENT;
-use crate::spans::{self, Sleep};
+use crate::spans::{self, Mark as Timed, Phase, Sleep};
 use crate::words;
 
 /// Сколько незаконченных задач этапа видно сразу: число из критериев bdvr-0bv.1.
@@ -342,6 +342,50 @@ struct Bunch<'a> {
     tasks: Vec<Task<'a>>,
 }
 
+/// У кого сейчас задача. Один ответ на всех: путь, карточка, список и `status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stand {
+    /// Идущая очередь ждёт проверку безопасности коммита.
+    Reviewing,
+    /// Идущая очередь проверяет и вливает сданное.
+    Checking,
+    /// Ход сессии закончен, а проверять некому или нечего.
+    Over,
+    Open,
+}
+
+/// По чему это решается.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Signs {
+    /// Ведёт ли очередь кто-нибудь: прерванная оставляет в записи и ожидание, и отметки проверок.
+    pub running: bool,
+    pub reviewing: bool,
+    /// Работу за сессию сдал человек. Это ни конец хода, ни причина молчать: занятую сессию очередь ждёт.
+    pub by_person: bool,
+    /// Конец хода по журналу: слово READY или просто конец.
+    pub ready: bool,
+    pub ended: bool,
+    /// Агент по списку Claude Code занят или ждёт разрешения.
+    pub busy: bool,
+    /// Последняя отметка времени.
+    pub phase: Option<Phase>,
+}
+
+impl Signs {
+    pub fn stand(&self) -> Stand {
+        let checks = matches!(self.phase, Some(Phase::Checks | Phase::Accept | Phase::Merge));
+        if self.running && self.reviewing {
+            Stand::Reviewing
+        } else if self.running && (checks || self.ready || self.by_person && !self.busy) {
+            Stand::Checking
+        } else if self.ready || self.ended {
+            Stand::Over
+        } else {
+            Stand::Open
+        }
+    }
+}
+
 /// Что о задачах знают очередь, Claude Code, журналы сессий и доска: по этому слова точнее тех,
 /// что видны по beads. Зовут и экран, и `bdvr list`.
 #[derive(Clone, Copy)]
@@ -354,6 +398,8 @@ pub struct Known<'a> {
     pub journals: &'a HashMap<String, Journal>,
     /// Запись о задержках переживает процесс очереди: пока её никто не ведёт, здесь пусто.
     pub delays: &'a [Delay],
+    /// Отметки времени по задачам; без идущей очереди не нужны.
+    pub marks: &'a HashMap<String, Vec<Timed>>,
     pub sleeps: &'a [Sleep],
     pub now: Timestamp,
 }
@@ -385,36 +431,39 @@ impl<'a> Known<'a> {
         Some(self.now.duration_since(at) - spans::asleep(self.sleeps, at, self.now))
     }
 
-    /// Работу задачи сдали: сессия словом READY или человек за неё.
-    pub fn handed(&self, id: &str) -> bool {
-        let by_person = self.queue.is_some_and(|q| q.handed.contains(id));
-        by_person || self.journal(id).is_some_and(Journal::ready)
+    pub fn stand(&self, id: &str) -> Stand {
+        let journal = self.journal(id);
+        let state = self.agent(id).map(Agent::state);
+        Signs {
+            running: self.running,
+            reviewing: self.queue.is_some_and(|q| q.reviewing.contains(id)),
+            by_person: self.queue.is_some_and(|q| q.handed.contains(id)),
+            ready: journal.is_some_and(Journal::ready),
+            ended: journal.is_some_and(Journal::ended),
+            busy: matches!(state, Some(State::Working | State::Waiting)),
+            phase: self.marks.get(id).and_then(|m| m.last()).map(|m| m.phase),
+        }
+        .stand()
     }
 
-    /// Занятый агент, который молчит, а работу не сдал.
+    /// Занятый агент, который молчит, а хода не кончил.
     pub fn silent(&self, id: &str) -> Option<SignedDuration> {
         let busy = self.agent(id).is_some_and(|a| a.state() == State::Working);
-        self.quiet(id).filter(|quiet| busy && !self.handed(id) && *quiet >= SILENT)
+        self.quiet(id).filter(|quiet| busy && self.stand(id) == Stand::Open && *quiet >= SILENT)
     }
 
     /// Слова точнее `said`: сдана, молчит, ждёт лимита или места.
     pub fn closer(&self, id: &str, mark: Mark, said: &str) -> Option<String> {
-        if self.running && self.queue.is_some_and(|q| q.reviewing.contains(id)) {
-            return Some(words::REVIEWING.into());
-        }
-        // Сданный ход список сессий показывает занятым ещё минуту и дольше, а работу уже проверяют.
-        let over = said == words::AGENT_WORKS && self.journal(id).is_some_and(Journal::ready);
-        let unchecked = over || (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id);
-        if self.running && unchecked {
-            Some(words::QUEUE_CHECKS.into())
-        } else if over {
-            Some(words::TURN_OVER.into())
-        } else if said == words::AGENT_WORKS {
-            self.silent(id).map(words::silent)
-        } else if mark == Mark::Ready {
-            self.delay(id).map(|d| words::delayed_task(&d.why))
-        } else {
-            None
+        // Сданный ход список сессий показывает занятым ещё минуту и дольше, а законченную и пропавшую
+        // из него сессию зовёт запускающейся.
+        let stale = said == words::AGENT_WORKS || said == words::SESSION_STARTS;
+        match self.stand(id) {
+            Stand::Reviewing => Some(words::REVIEWING.into()),
+            Stand::Checking if stale || said == words::TURN_OVER => Some(words::QUEUE_CHECKS.into()),
+            Stand::Over if stale => Some(words::TURN_OVER.into()),
+            _ if said == words::AGENT_WORKS => self.silent(id).map(words::silent),
+            _ if mark == Mark::Ready => self.delay(id).map(|d| words::delayed_task(&d.why)),
+            _ => None,
         }
     }
 }

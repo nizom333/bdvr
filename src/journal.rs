@@ -766,6 +766,11 @@ impl Journal {
         self.ready
     }
 
+    /// Ход закончен по последней записи журнала.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
     /// Модель последнего ответа.
     pub fn model(&self) -> &str {
         &self.model

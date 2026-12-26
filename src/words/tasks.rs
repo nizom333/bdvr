@@ -544,6 +544,7 @@ pub const RUNS_COMMAND: &str = "выполняет команду";
 pub const EMPTY_EPIC: &str = "эпик без задач";
 
 pub const TURN_OVER: &str = "сессия закончила ход";
+pub const WORK_HANDED: &str = "работа сдана: очередь проверяет её и вливает";
 
 /// Работу сдали: пока очередь проверяет и вливает, это говорит строка списка.
 pub const QUEUE_CHECKS: &str = "очередь проверяет работу";

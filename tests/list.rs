@@ -602,7 +602,16 @@ fn tells_why_the_queue_does_not_take_a_task() {
 }
 
 fn known<'a>(queue: Option<&'a Queue>, agents: &'a [Agent], journals: &'a HashMap<String, Journal>) -> Known<'a> {
-    Known { queue, running: true, agents, journals, delays: &[], sleeps: &[], now: Timestamp::UNIX_EPOCH }
+    Known {
+        queue,
+        running: true,
+        agents,
+        journals,
+        delays: &[],
+        marks: Box::leak(Box::default()),
+        sleeps: &[],
+        now: Timestamp::UNIX_EPOCH,
+    }
 }
 
 #[test]
@@ -716,7 +725,7 @@ fn work_handed_over_to_a_stopped_queue_is_neither_working_nor_silent() {
     let now = "2026-12-20T11:00:00Z".parse().unwrap();
     let stands = Known { running: false, now, ..known(Some(&q), &agents, &journals) };
     assert_eq!(stands.closer("p-1", Mark::Works, "агент работает").as_deref(), Some("сессия закончила ход"));
-    // Сдал человек, а агент занят и молчит: сданную работу молчащей не называют.
+    // Сдал человек, а агент занят и молчит: сама по себе сдача молчания не отменяет.
     q.jobs[0].session = Some("s2".into());
     q.handed.insert("p-1".into());
     let mut quiet = bdvr::journal::Journal::default();
@@ -725,7 +734,7 @@ fn work_handed_over_to_a_stopped_queue_is_neither_working_nor_silent() {
     let journals = HashMap::from([("s2".to_owned(), quiet)]);
     let agents = [Agent { id: "s2".into(), state: "working".into(), ..Agent::default() }];
     let stands = Known { running: false, now, ..known(Some(&q), &agents, &journals) };
-    assert_eq!(stands.silent("p-1"), None);
+    assert_eq!(stands.silent("p-1"), Some(SignedDuration::from_hours(2)));
 }
 
 fn disk() -> Reason {
@@ -837,6 +846,7 @@ fn an_open_epic_without_tasks_has_its_own_row() {
         agents: &[],
         journals: &HashMap::new(),
         delays: &[],
+        marks: &HashMap::new(),
         sleeps: &[],
         now: Timestamp::UNIX_EPOCH,
     };

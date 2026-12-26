@@ -1003,6 +1003,9 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
     let runs = board.runs(Timestamp::UNIX_EPOCH)?;
     let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
     let running = board.running();
+    // Занята ли сессия, важно только когда за неё сдал человек: тогда и спрашиваем Claude Code.
+    let ask = running && q.jobs.iter().any(|j| q.handed.contains(&j.issue));
+    let agents = if ask { claude.agents().unwrap_or_default() } else { Vec::new() };
     let mut out = HashMap::new();
     for job in &q.jobs {
         let mut journal = Journal::default();
@@ -1019,15 +1022,26 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
         }
         let asleep = spans::asleep(&sleeps, from, now);
         let quiet = journal.active().map(|at| now.duration_since(at) - spans::asleep(&sleeps, at, now));
+        let agent = agents.iter().find(|a| job.session.as_ref() == Some(&a.id));
+        let stand = bdvr::list::Signs {
+            running,
+            reviewing: q.reviewing.contains(&job.issue),
+            by_person: q.handed.contains(&job.issue),
+            ready: pulse.as_ref().is_some_and(|p| p.ready),
+            ended: pulse.as_ref().is_some_and(|p| p.ended),
+            busy: matches!(
+                agent.map(bdvr::claude::Agent::state),
+                Some(bdvr::engine::State::Working | bdvr::engine::State::Waiting)
+            ),
+            phase: marks.last().map(|m| m.phase),
+        }
+        .stand();
         let said = words::live(&words::Live {
             time: now.duration_since(from) - asleep - spans::split(&marks, &sleeps, from, now).closed,
             asleep,
             phase: marks.last().filter(|_| running).map(|m| m.phase),
             quiet,
-            handed: q.handed.contains(&job.issue) || pulse.as_ref().is_some_and(|p| p.ready),
-            ended: pulse.as_ref().is_some_and(|p| p.ended),
-            running,
-            reviewing: running && q.reviewing.contains(&job.issue),
+            stand,
             doing: &plain(journal.doing()),
         });
         out.insert(job.issue.clone(), said);
@@ -1424,12 +1438,18 @@ pub(crate) fn list(root: &Path, home: &Path, project: &Path, tasks: &Door, defer
     let journals = claude.journals(queue.as_ref(), &mut HashMap::new());
     let delays = if running { board.delays()? } else { Vec::new() };
     let sleeps: Vec<Sleep> = board.note(spans::SLEEPS)?.unwrap_or_default();
+    let mut marks = HashMap::new();
+    for job in queue.iter().filter(|_| running).flat_map(|q| &q.jobs) {
+        let own: Vec<Mark> = board.note(&spans::note(&job.issue))?.unwrap_or_default();
+        marks.insert(job.issue.clone(), own);
+    }
     let known = bdvr::list::Known {
         queue: queue.as_ref(),
         running,
         agents: &agents,
         journals: &journals,
         delays: &delays,
+        marks: &marks,
         sleeps: &sleeps,
         now: Timestamp::now(),
     };

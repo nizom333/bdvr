@@ -1047,10 +1047,121 @@ fn a_stopped_queue_checks_nothing_that_was_handed_over() {
         let text = seen_at(&shot, &mut on("a"), 220, 40);
         assert!(!text.contains("проверяет её") && text.contains("Сессия закончила ход"), "{text}");
     }
+    // Без журнала карточке доски нечего сказать, кроме шага: и он не проверки.
+    shot.journals.clear();
+    shot.agents[0].state = "done".into();
+    let screen = seen_at(&shot, &mut on_board("a"), 200, 60);
+    assert!(!screen.contains("проверки ·"), "{screen}");
     shot.marks.clear();
     let view = bdvr::view::View::of(&shot, shot.now);
     assert_eq!((view.queue[0].step, view.queue[0].program), (Some(0), false));
     assert!(!view.now[0].program);
+}
+
+/// Одна и та же задача в пути, карточке, списке и `status`.
+#[test]
+fn the_path_the_card_the_list_and_status_agree_on_where_the_task_is() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Log {
+        None,
+        Ready,
+        Ended,
+        Works,
+    }
+    struct Case {
+        running: bool,
+        log: Log,
+        agent: Option<&'static str>,
+        marks: &'static [Phase],
+        by_person: bool,
+        step: u8,
+        list: &'static str,
+        card: &'static str,
+        status: &'static str,
+    }
+    const HANDED: &str = "Работа сдана";
+    const CHECKS: &str = "проверки и слияние";
+    let case = |running, log, agent, marks, by_person, step, list, card, status| Case {
+        running,
+        log,
+        agent,
+        marks,
+        by_person,
+        step,
+        list,
+        card,
+        status,
+    };
+    let (over, over_card) = (words::TURN_OVER, "Сессия закончила ход");
+    let (checks, starts, starts_card) = (words::QUEUE_CHECKS, words::SESSION_STARTS, "Сессия запускается");
+    let cases = [
+        // Прерванная очередь успела поставить отметку проверки.
+        case(false, Log::Ready, None, &[Phase::Checks], false, 0, over, over_card, over),
+        case(false, Log::Ready, Some("working"), &[Phase::Accept], false, 0, over, over_card, over),
+        case(false, Log::Ready, Some("done"), &[Phase::Merge], true, 0, over, over_card, over),
+        case(false, Log::Ended, None, &[], false, 0, over, over_card, over),
+        // Сдал человек: это ещё не конец хода.
+        case(false, Log::Works, Some("working"), &[], true, 0, "агент работает", "Работает", "агент работает"),
+        case(false, Log::None, None, &[], true, 0, starts, starts_card, starts),
+        case(true, Log::Works, Some("working"), &[], true, 0, "агент работает", "Работает", "агент работает"),
+        case(true, Log::Works, Some("done"), &[], true, 1, checks, HANDED, CHECKS),
+        case(true, Log::Ready, Some("working"), &[], false, 1, checks, HANDED, CHECKS),
+        case(true, Log::Ready, None, &[Phase::Accept], false, 2, checks, HANDED, CHECKS),
+    ];
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    for (i, c) in cases.iter().enumerate() {
+        let text = if c.log == Log::Ready { "READY" } else { "Смотрю" };
+        let message = json!({"id": "m", "content": [{"type": "text", "text": text}]});
+        let mut lines = json!({"type": "assistant", "timestamp": t(29), "message": message}).to_string() + "\n";
+        if c.log == Log::Ended {
+            lines += &(json!({"type": "system", "subtype": "turn_duration", "timestamp": t(29)}).to_string() + "\n");
+        }
+        std::fs::write(at.join(format!("case{i}.jsonl")), lines).unwrap();
+        let mut journal = Journal::default();
+        journal.read(dir.path(), &format!("case{i}"));
+        let mut shot = shot();
+        shot.running = c.running;
+        shot.agents =
+            c.agent.map(|s| Agent { id: "sa".into(), state: s.into(), ..Agent::default() }).into_iter().collect();
+        if c.log != Log::None {
+            shot.journals.insert("sa".into(), journal);
+        }
+        shot.marks.insert("a".into(), c.marks.iter().map(|&phase| Mark { at: t(29), phase }).collect());
+        if c.by_person {
+            shot.queue.as_mut().unwrap().handed.insert("a".into());
+        }
+        let view = bdvr::view::View::of(&shot, shot.now);
+        let row = view.queue.iter().find(|r| r.id == "a").unwrap();
+        assert_eq!((row.step, row.program), (Some(c.step), c.step > 0), "случай {i}");
+        assert_eq!(row.words, c.list, "случай {i}: список");
+        let (_, card) = halves(&seen_at(&shot, &mut on("a"), 220, 40));
+        assert!(card.contains(c.card), "случай {i}: карточка\n{card}");
+        // Так же признаки собирает `status`.
+        let journal = shot.journals.get("sa");
+        let stand = bdvr::list::Signs {
+            running: c.running,
+            reviewing: false,
+            by_person: c.by_person,
+            ready: journal.is_some_and(Journal::ready),
+            ended: journal.is_some_and(Journal::ended),
+            busy: c.agent == Some("working"),
+            phase: c.marks.last().copied().filter(|_| c.running),
+        }
+        .stand();
+        let status = words::live(&words::Live {
+            time: SignedDuration::from_mins(29),
+            asleep: SignedDuration::ZERO,
+            phase: c.marks.last().copied().filter(|_| c.running),
+            quiet: journal.map(|_| SignedDuration::from_mins(1)),
+            stand,
+            doing: "",
+        });
+        let status = status.split(" · ").nth(1).unwrap();
+        let expected = if c.status == "агент работает" { "агент думает" } else { c.status };
+        assert_eq!(status, expected, "случай {i}: status");
+    }
 }
 
 #[test]
@@ -3854,7 +3965,7 @@ fn the_queue_with_its_scale_at_140_by_40() {
 │ ● 14  Скидка по купону  ●──◆──○──○   Оплата по частям                            ││ Место 2 ▇▇▇▇3▇▇▇▇░░░░░    пауза ▇17▇▇  лимит         │
 │                                                                                  ││ Вы                     ▇▇▇▇▇▇▇▇▇▇14▇▇▇▇▇▇▇▇▇▇▇       │
 │ Идёт · 2                                                                         ││         00:00         00:00         00:00     │ 00:00│
-│ ● 16  Возврат денег     ●──●──◉──○   агент работает                              ││                                                      │
+│ ● 16  Возврат денег     ●──●──◉──○   очередь проверяет работу                    ││                                                      │
 │  ╰─ 18  История платежей покупателя за всё время                 Оплата по частям││Последние события, новое сверху                       │
 │ ● 17  Чек на почту      ◉──○──○──○   сессия запускается                          ││00:00        ревью, круг 1: 2 замечания, $0.40, 30 с  │
 │  ╰─ 19  Письмо о просрочке платежа                                               ││00:00  3     сделана за 30 мин                        │
@@ -3899,7 +4010,7 @@ fn the_queue_with_its_scale_at_90_by_34() {
 │ Нужно от вас · 1 — ответьте на вопрос: Какую скидку брать, если подходят две?          │
 │ ● 14  Скидка по купону  ●──◆──○──○   Оплата по частям                                  │
 │ Идёт · 2                                                                               │
-│ ● 16  Возврат денег     ●──●──◉──○   агент работает                                    │
+│ ● 16  Возврат денег     ●──●──◉──○   очередь проверяет работу                          │
 │  ╰─ 18  История платежей покупателя за всё время                       Оплата по частям│
 │ ● 17  Чек на почту      ◉──○──○──○   сессия запускается                                │
 │  ╰─ 19  Письмо о просрочке платежа                                                     │

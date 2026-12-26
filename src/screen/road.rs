@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 
 use super::{Group, Shot, clock, cut_words};
 use crate::engine::Queue;
+use crate::list::Stand;
 use crate::spans::{Phase, Sleep};
 use crate::theme::{HEAD, OK, WARN, WORK};
 use crate::words;
@@ -32,8 +33,13 @@ pub(super) fn step(shot: &Shot, id: &str) -> Option<u8> {
         _ => None,
     };
     let now = shot.marks(id).iter().rev().find_map(step).unwrap_or(0);
-    // Отчёт сдан, а отметки проверки ещё нет.
-    Some(if now == 0 && shot.running && shot.known().handed(id) { 1 } else { now })
+    Some(match shot.known().stand(id) {
+        // Отчёт сдан, а отметки проверки может ещё не быть.
+        Stand::Checking | Stand::Reviewing => now.max(1),
+        // Отметки проверки от прерванной очереди: идущую задачу никто не проверяет. Отложенная стоит, где встала.
+        _ if !shot.running && q.job(id).is_some() => 0,
+        _ => now,
+    })
 }
 
 pub(super) fn path(shot: &Shot, id: &str) -> Option<Vec<Span<'static>>> {

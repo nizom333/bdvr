@@ -338,6 +338,7 @@ impl Shot {
             agents: &self.agents,
             journals: &self.journals,
             delays: self.delays(),
+            marks: &self.marks,
             sleeps: &self.sleeps,
             now: self.now,
         }
@@ -449,13 +450,7 @@ impl Shot {
     }
 
     pub(crate) fn checking(&self, id: &str) -> bool {
-        // Прерванная очередь оставляет и отметку проверок, и сданную работу, но их никто не ведёт.
-        if !self.running {
-            return false;
-        }
-        let phase = self.marks(id).last().map(|m| m.phase);
-        let checks = |p| matches!(p, spans::Phase::Checks | spans::Phase::Accept | spans::Phase::Merge);
-        phase.is_some_and(checks) || self.known().handed(id)
+        matches!(self.known().stand(id), list::Stand::Checking | list::Stand::Reviewing)
     }
 
     fn sign(&self, id: &str) -> Span<'static> {
@@ -2439,24 +2434,21 @@ fn stage(shot: &Shot, id: &str) -> String {
         }
         .into();
     }
-    if shot.known().handed(id) {
-        let said = if shot.running {
-            "Работа сдана: очередь проверяет её и вливает"
-        } else {
-            "Сессия закончила ход"
-        };
-        return said.into();
-    }
-    match agent {
-        Some(State::Working) => {
-            let state = shot.silent(id).map_or_else(|| "Работает".into(), |quiet| capital(&words::silent(quiet)));
-            match shot.journal(id).map(|j| clean(j.latest())).filter(|said| !said.trim().is_empty()) {
-                Some(said) => format!("{state}: {}", said.trim()),
-                None => state,
+    match shot.known().stand(id) {
+        list::Stand::Reviewing => capital(words::REVIEWING),
+        list::Stand::Checking => capital(words::WORK_HANDED),
+        list::Stand::Over => capital(words::TURN_OVER),
+        list::Stand::Open => match agent {
+            Some(State::Working) => {
+                let state = shot.silent(id).map_or_else(|| "Работает".into(), |quiet| capital(&words::silent(quiet)));
+                match shot.journal(id).map(|j| clean(j.latest())).filter(|said| !said.trim().is_empty()) {
+                    Some(said) => format!("{state}: {}", said.trim()),
+                    None => state,
+                }
             }
-        }
-        Some(_) => "Сессия закончила ход".into(),
-        None => "Сессия запускается".into(),
+            Some(_) => capital(words::TURN_OVER),
+            None => capital(words::SESSION_STARTS),
+        },
     }
 }
 

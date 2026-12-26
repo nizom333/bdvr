@@ -1,5 +1,6 @@
 //! Раскладка времени задачи: без запуска Claude.
 
+use bdvr::list::Stand;
 use bdvr::spans::{Mark, Phase, Split, left, split};
 use bdvr::words;
 use jiff::{SignedDuration, Timestamp};
@@ -81,10 +82,7 @@ fn status_says_how_long_what_now_and_when_the_agent_wrote() {
             asleep: m(0),
             phase: Some(Phase::Works),
             quiet: Some(m(quiet)),
-            handed: false,
-            ended: false,
-            running: true,
-            reviewing: false,
+            stand: Stand::Open,
             doing,
         };
         words::live(&base)
@@ -98,24 +96,13 @@ fn status_says_how_long_what_now_and_when_the_agent_wrote() {
         asleep: m(0),
         phase: Some(Phase::Checks),
         quiet: Some(m(31)),
-        handed: true,
-        ended: true,
-        running: true,
-        reviewing: true,
+        stand: Stand::Reviewing,
         doing: "",
     };
     assert_eq!(words::live(&waits), "идёт 42 мин · жду проверку безопасности · писал в журнал 31 мин назад");
-    // Сданный и законченный ход не молчит, ведёт очередь кто-нибудь или нет.
-    for (handed, ended, running) in
-        [(true, true, false), (true, false, false), (false, true, false), (false, true, true)]
-    {
-        let over = words::Live { quiet: Some(m(120)), handed, ended, running, reviewing: false, phase: None, ..waits };
-        assert_eq!(
-            words::live(&over),
-            "идёт 42 мин · сессия закончила ход · писал в журнал 2 ч 0 мин назад",
-            "{handed} {ended} {running}"
-        );
-    }
+    // Законченный ход не молчит.
+    let over = words::Live { quiet: Some(m(120)), stand: Stand::Over, phase: None, ..waits };
+    assert_eq!(words::live(&over), "идёт 42 мин · сессия закончила ход · писал в журнал 2 ч 0 мин назад");
 }
 
 #[test]

@@ -477,6 +477,10 @@ pub struct Queue {
     /// Задачи, чью проверку безопасности очередь сейчас ждёт: об этом говорят `status` и окно.
     #[serde(default)]
     pub reviewing: BTreeSet<String>,
+    /// Задачи с коммитами, чья проверка безопасности не ответила. Снимает только согласие человека:
+    /// разбуженный агент и новая сессия проверят лишь свои новые коммиты.
+    #[serde(default)]
+    pub unreviewed: BTreeSet<String>,
     /// О чём человека уже позвали уведомлением: помнит очередь, поэтому перезапуск не зовёт снова.
     #[serde(default)]
     pub called: BTreeSet<String>,
@@ -570,6 +574,7 @@ impl Queue {
             limit: None,
             handed: BTreeSet::new(),
             reviewing: BTreeSet::new(),
+            unreviewed: BTreeSet::new(),
             budget: None,
             day_budget: None,
             begin: None,
@@ -1027,6 +1032,9 @@ impl Engine {
             }
             Why::Check { flaw: Flaw::TestsCut { ref tests, .. }, .. } => {
                 q.agreed.entry(issue.to_owned()).or_default().extend(tests.iter().cloned());
+            }
+            Why::Check { flaw: Flaw::Unreviewed, .. } => {
+                q.unreviewed.remove(issue);
             }
             Why::Check {
                 flaw:
@@ -1702,6 +1710,9 @@ impl Engine {
         if self.queue.mine.contains(&job.issue) {
             return self.check(job, v, false);
         }
+        if job.session.as_ref().is_some_and(|s| v.unreviewed.contains(s)) {
+            self.queue.unreviewed.insert(job.issue.clone());
+        }
         let pulse = job.session.as_ref().and_then(|s| v.pulses.get(s));
         let handed = self.queue.handed.contains(&job.issue);
         let ready = handed || pulse.is_some_and(|p| p.ready);
@@ -1815,8 +1826,8 @@ impl Engine {
     fn check(&mut self, job: &Job, v: &View, hold: bool) -> Decision {
         let check = &mut self.seen.entry(job.issue.clone()).or_default().check;
         let last = job.session.as_ref().and_then(|s| v.pulses.get(s)).map(|p| p.last);
-        let unreviewed = job.session.as_ref().is_some_and(|s| v.unreviewed.contains(s));
-        // Непрошедшую вернут агенту, и новый коммит проверят заново; остальные без ответа не вливать.
+        let unreviewed = self.queue.unreviewed.contains(&job.issue);
+        // Непрошедшую вернут агенту: согласия спросят, когда она пройдёт. Остальные без него не вливать.
         if unreviewed && !matches!(check, Some(Check::Failed(_) | Check::Merged)) {
             // Идущую проверку проекта сначала отбросить: сама она не вольёт, но и не кончится.
             if matches!(self.held.get(&job.issue), Some(Held::Waits(_))) {

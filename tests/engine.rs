@@ -333,6 +333,43 @@ fn a_stop_before_the_merge_waits_for_the_person_and_their_yes_goes_to_the_check(
     assert_eq!(e.queue().agreed["a"], ["c1"]);
 }
 
+/// Проверка проекта не прошла, а проверка безопасности так и не ответила: после пробуждения агента
+/// её ожидание забыто, но коммит от этого проверенным не стал.
+#[test]
+fn a_commit_left_unreviewed_stays_so_after_the_agent_is_woken() {
+    let mut e = engine();
+    let f = pair("in_progress", "open");
+    fill(&mut e, &view(&pair("open", "open"), t(0), 1));
+    let done = |e: &mut Engine, at: Timestamp| {
+        e.sessions(state("qa", State::Done), at);
+        with(view(&f, at, 1), "qa", ready(at))
+    };
+    let answered = |e: &mut Engine, v: &View| match e.step(v) {
+        Decision::ReadTalk { .. } => {
+            e.talk("a", None);
+            e.step(v)
+        }
+        d => d,
+    };
+
+    let v = View { guarded: HashSet::from(["qa".into()]), ..done(&mut e, t(60)) };
+    assert_eq!(answered(&mut e, &v), Decision::Check { issue: "a".into(), agreed: vec![], hold: true });
+    e.checked("a", Err(failed("нет скидки")));
+    let v = View { unreviewed: HashSet::from(["qa".into()]), ..done(&mut e, t(400)) };
+    assert_eq!(e.step(&v), Decision::ListSessions);
+    assert_eq!(step(&mut e, &v), wake("a", Words::Fix(failed("нет скидки"))));
+
+    let later = t(400) + LAUNCH_GRACE;
+    e.sessions(state("qa", State::Working), later);
+    assert_eq!(e.step(&view(&f, later, 1)), Decision::Wait);
+    let v = done(&mut e, later + QUIET);
+    assert!(!matches!(answered(&mut e, &v), Decision::Check { .. }), "{:?}", e.queue());
+    assert!(matches!(why(&e, "a"), Some(Why::Check { flaw: Flaw::Unreviewed, .. })), "{:?}", e.queue());
+
+    assert!(e.retry("a", &HashSet::new()));
+    assert!(e.queue().unreviewed.is_empty(), "человек согласился");
+}
+
 #[test]
 fn question_after_the_commit_is_settled_by_the_checks_without_waking() {
     let mut e = engine();

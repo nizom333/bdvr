@@ -3,13 +3,13 @@
 use std::path::Path;
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{View, line};
 use crate::places;
 use crate::screen::Shot;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unreleased {
     /// Название эпика; `None` — строка про баги.
     pub epic: Option<String>,
@@ -20,7 +20,7 @@ pub struct Unreleased {
 }
 
 /// Номер, что сейчас у покупателей, и номер следующего выпуска.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub current: String,
     /// Следующий по счёту второго числа; `None` — из тега его не вывести.

@@ -29,6 +29,14 @@ pub struct Stage {
     spots: HashMap<String, (Spot, f32)>,
 }
 
+/// Что показать на «Схеме», кроме самих задач.
+pub struct Shown<'a> {
+    pub picked: Option<&'a str>,
+    /// Шаг выбранной задачи.
+    pub here: Option<StepName>,
+    pub notes: &'a Notes,
+}
+
 impl Stage {
     pub fn new() -> Self {
         let scene = Rc::new(Scene { floors: Vec::new(), cubes: Vec::new() });
@@ -102,9 +110,7 @@ impl Stage {
         &self,
         (origin, size): (Point, Point),
         c: &Theme,
-        picked: Option<&str>,
-        here: Option<StepName>,
-        notes: &Notes,
+        Shown { picked, here, notes }: Shown,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -125,7 +131,7 @@ impl Stage {
             self.cube(&camera, cube, c, Some(cube.id.as_str()) == picked, window);
         }
         for floor in &self.scene.floors {
-            self.signs(&self.over(&camera, floor.z), floor, c, here, notes, window, cx);
+            self.signs(&self.over(&camera, floor.z), floor, c, (here, notes), window, cx);
         }
         self.labels(&camera, (origin, size), c, picked, window, cx);
         self.tips(&camera, (origin, size), c, notes, window, cx);
@@ -209,8 +215,7 @@ impl Stage {
         camera: &Camera,
         floor: &Floor,
         c: &Theme,
-        here: Option<StepName>,
-        notes: &Notes,
+        (here, notes): (Option<StepName>, &Notes),
         window: &mut Window,
         cx: &mut App,
     ) {

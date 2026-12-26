@@ -35,6 +35,13 @@ pub struct Timeline {
     pub pointer: Option<Point>,
 }
 
+/// Что показать на шкале, кроме самих отрезков.
+pub struct Shown<'a> {
+    pub picked: Option<&'a str>,
+    pub titles: &'a HashMap<String, Vec<String>>,
+    pub now: f64,
+}
+
 impl Timeline {
     pub fn show(&mut self, view: &View, now: jiff::Timestamp) {
         let numbers: HashMap<&str, &str> = view.queue.iter().map(|r| (r.id.as_str(), r.number.as_str())).collect();
@@ -168,9 +175,7 @@ impl Timeline {
         &self,
         (origin, size): (Point, Point),
         c: &Theme,
-        picked: Option<&str>,
-        titles: &HashMap<String, Vec<String>>,
-        now: f64,
+        Shown { picked, titles, now }: Shown,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -186,7 +191,7 @@ impl Timeline {
             let name = text(window, name, 12., you, if you { c.text } else { c.dim });
             put(&name, (origin.0 + 4., y + 5.), 16., window, cx);
             plate(window, (origin.0 + NAMES, y), (width - NAMES, ROW - 3.), 4., c.wash);
-            window.with_content_mask(Some(ContentMask { bounds: mask, ..Default::default() }), |window| {
+            window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
                 for bar in lane {
                     let (l, r) = (self.x(bar.from, width), self.x(bar.to, width));
                     if r < NAMES || l > width {

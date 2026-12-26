@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::engine::{Pause, Queue};
 use crate::flow::Land;
@@ -17,7 +17,7 @@ use crate::screen::{self, Shot};
 use crate::spans::{self, Phase, Sleep, Stage};
 
 /// Сколько прошло: `secs` секунд и, если время ещё идёт, всё после `since`. Сна в них нет.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clock {
     pub secs: i64,
     pub since: Option<Timestamp>,
@@ -44,7 +44,7 @@ impl Clock {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepName {
     Code,
@@ -61,7 +61,7 @@ pub enum StepName {
     Live,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Done,
@@ -71,7 +71,7 @@ pub enum State {
     Ahead,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub name: StepName,
     pub state: State,
@@ -176,7 +176,7 @@ pub(super) fn whole(shot: &Shot, q: &Queue) -> Vec<Step> {
 }
 
 /// Ветки проекта на пути и где очередь ждёт человека.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Road {
     /// Очередь идёт по эпику, а не по группе или проекту.
     pub epic: bool,
@@ -217,7 +217,7 @@ pub(super) fn road(shot: &Shot, how: &How) -> Road {
 }
 
 /// Чем было занято место.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
     Agent,
@@ -228,7 +228,7 @@ pub enum Who {
     Sleep,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub kind: Who,
     /// У лимита и сна задачи нет.
@@ -365,7 +365,7 @@ fn begun(shot: &Shot, id: &str) -> Spent {
 }
 
 /// Когда был нужен человек.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
     /// `None` — человека ждёт вся работа, а не одна задача: так же её называет прогноз.
     pub task: Option<String>,
@@ -391,7 +391,7 @@ pub(super) fn asked(shot: &Shot) -> Vec<Asked> {
 }
 
 /// Эпик или группа, которые идущая очередь не берёт.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Next {
     /// Иначе — группа.
     pub epic: bool,

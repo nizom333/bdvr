@@ -31,8 +31,12 @@ pub struct Theme {
 
 impl Theme {
     pub fn of(appearance: WindowAppearance) -> Self {
-        match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self {
+        Self::new(matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark))
+    }
+
+    pub fn new(dark: bool) -> Self {
+        match dark {
+            true => Self {
                 page: rgb(0x15181e).into(),
                 panel: rgb(0x1d2128).into(),
                 raised: rgb(0x3a414e).into(),
@@ -56,7 +60,7 @@ impl Theme {
                 far: rgb(0x596070).into(),
                 wait: rgb(0x6b7282).into(),
             },
-            _ => Self {
+            false => Self {
                 page: rgb(0xffffff).into(),
                 panel: rgb(0xf2f3f6).into(),
                 raised: rgb(0xffffff).into(),

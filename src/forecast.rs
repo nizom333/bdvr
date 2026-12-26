@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::engine::{Pause, Queue, Why};
 use crate::flow::Land;
@@ -28,7 +28,7 @@ const RUN: i64 = 4 * 60;
 
 /// Момент впереди: не раньше `at` и не раньше, чем через `after` секунд от «сейчас». Опоздавшая задача
 /// сдвигает всё за собой, а прогноз от одного времени не меняется: «сейчас» подставляет страница.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Moment {
     pub at: Timestamp,
     pub after: i64,
@@ -133,7 +133,7 @@ pub struct Given<'a> {
     pub now: Timestamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum What {
     Task(String),
@@ -142,7 +142,7 @@ pub enum What {
 }
 
 /// Чем будет занято место.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ahead {
     pub kind: Who,
     pub what: What,
@@ -153,7 +153,7 @@ pub struct Ahead {
 }
 
 /// Зачем нужен человек.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stop {
     /// Его уже ждут: вопрос, отказ, остановка очереди.
@@ -173,7 +173,7 @@ pub enum Stop {
 }
 
 /// Когда понадобится человек. Сколько он будет отвечать — всегда предположение.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Need {
     pub what: What,
     pub stop: Stop,
@@ -181,7 +181,7 @@ pub struct Need {
     pub to: Moment,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Forecast {
     /// По списку на место, в том же порядке, что прошлое; отрезки места не пересекаются.
     pub places: Vec<Vec<Ahead>>,

@@ -189,7 +189,7 @@ fn tasks_stand_in_the_sections_of_the_list_with_its_words() {
     let said: Vec<_> = view
         .sections
         .iter()
-        .map(|s| (s.name, s.count, s.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()))
+        .map(|s| (s.name.as_str(), s.count, s.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()))
         .collect();
     assert_eq!(
         said,

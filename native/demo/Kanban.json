@@ -1,0 +1,2108 @@
+{
+ "view": {
+  "project": "shop",
+  "edited": 0,
+  "running": true,
+  "paused": false,
+  "resume": null,
+  "accept": false,
+  "always": false,
+  "road": {
+   "epic": true,
+   "base": "develop",
+   "live": "main",
+   "stops": [
+    "base",
+    "live"
+   ],
+   "branch": "shop-pay-integration"
+  },
+  "unreleased": [
+   {
+    "epic": "Личный кабинет",
+    "bugs": 0,
+    "since": "2026-12-24T01:38:00+05:00"
+   },
+   {
+    "epic": null,
+    "bugs": 4,
+    "since": "2026-12-23T11:00:00+05:00"
+   }
+  ],
+  "version": {
+   "current": "1.8.0",
+   "next": "1.9.0"
+  },
+  "land": null,
+  "card": null,
+  "reading": false,
+  "progress": {
+   "title": "Оплата картой",
+   "parts": [
+    2,
+    0,
+    1,
+    2,
+    2
+   ]
+  },
+  "now": [
+   {
+    "id": "shop-pay.3",
+    "title": "Возврат денег",
+    "mark": "yours",
+    "words": "спрашивает",
+    "program": false,
+    "time": {
+     "secs": 840,
+     "since": null
+    },
+    "session": "ab12"
+   },
+   {
+    "id": "shop-pay.4",
+    "title": "Письмо с чеком",
+    "mark": "works",
+    "words": "пишет код",
+    "program": false,
+    "time": {
+     "secs": 180,
+     "since": null
+    },
+    "session": "cd34"
+   },
+   {
+    "id": "shop-pay.5",
+    "title": "История платежей",
+    "mark": "works",
+    "words": "идут тесты",
+    "program": true,
+    "time": {
+     "secs": 120,
+     "since": null
+    },
+    "session": "ef56"
+   }
+  ],
+  "queue": [
+   {
+    "id": "shop-pay.1",
+    "number": "1",
+    "title": "Подключить банк",
+    "mark": "done",
+    "words": "готово",
+    "complexity": "medium",
+    "depth": 0,
+    "program": false,
+    "step": 4,
+    "steps": [
+     {
+      "name": "code",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.2",
+    "number": "2",
+    "title": "Форма оплаты",
+    "mark": "done",
+    "words": "готово",
+    "complexity": "hard",
+    "depth": 0,
+    "program": false,
+    "step": 4,
+    "steps": [
+     {
+      "name": "code",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.3",
+    "number": "3",
+    "title": "Возврат денег",
+    "mark": "yours",
+    "words": "ждёт вашего ответа",
+    "complexity": "hard",
+    "depth": 0,
+    "program": false,
+    "step": 0,
+    "steps": [
+     {
+      "name": "code",
+      "state": "you",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 840,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 180,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": true,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [
+     "merge"
+    ],
+    "asks": true,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.4",
+    "number": "4",
+    "title": "Письмо с чеком",
+    "mark": "works",
+    "words": "пишет тест без почты",
+    "complexity": "medium",
+    "depth": 0,
+    "program": false,
+    "step": 0,
+    "steps": [
+     {
+      "name": "code",
+      "state": "now",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 660,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": "cd34",
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.5",
+    "number": "5",
+    "title": "История платежей",
+    "mark": "works",
+    "words": "идут тесты",
+    "complexity": "medium",
+    "depth": 0,
+    "program": true,
+    "step": 1,
+    "steps": [
+     {
+      "name": "code",
+      "state": "done",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "now",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 120,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": false,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": "ef56",
+    "retry": null,
+    "defer": false,
+    "stops": [],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.6",
+    "number": "6",
+    "title": "Повтор платежа",
+    "mark": "ready",
+    "words": "ждёт свободного места",
+    "complexity": "simple",
+    "depth": 0,
+    "program": false,
+    "step": null,
+    "steps": [
+     {
+      "name": "code",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [],
+    "risky": true,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [
+     "merge"
+    ],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   },
+   {
+    "id": "shop-pay.7",
+    "number": "7",
+    "title": "Отчёт бухгалтеру",
+    "mark": "waits",
+    "words": "ждёт задачу 5",
+    "complexity": "medium",
+    "depth": 0,
+    "program": false,
+    "step": null,
+    "steps": [
+     {
+      "name": "code",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "check",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "accept",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "merge",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "review",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "run",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "base",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "release",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     },
+     {
+      "name": "live",
+      "state": "ahead",
+      "from": null,
+      "to": null,
+      "time": {
+       "secs": 0,
+       "since": null
+      }
+     }
+    ],
+    "waits_for": [
+     "shop-pay.5"
+    ],
+    "risky": true,
+    "bug": false,
+    "stop": false,
+    "mode": "auto",
+    "own": false,
+    "epic": null,
+    "groups": [],
+    "session": null,
+    "retry": null,
+    "defer": false,
+    "stops": [
+     "merge"
+    ],
+    "asks": false,
+    "paused": null,
+    "mine": null,
+    "take": false,
+    "priority": 2
+   }
+  ],
+  "done": [],
+  "sections": [
+   {
+    "mark": "yours",
+    "name": "Ждут вас",
+    "count": 1,
+    "rows": [
+     {
+      "id": "shop-pay.3",
+      "number": "3",
+      "title": "Возврат денег",
+      "mark": "yours",
+      "words": "ждёт вашего ответа",
+      "complexity": "hard",
+      "depth": 0,
+      "program": false,
+      "step": 0,
+      "steps": [
+       {
+        "name": "code",
+        "state": "you",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 840,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 180,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": true,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [
+       "merge"
+      ],
+      "asks": true,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   },
+   {
+    "mark": "works",
+    "name": "Идут",
+    "count": 2,
+    "rows": [
+     {
+      "id": "shop-pay.4",
+      "number": "4",
+      "title": "Письмо с чеком",
+      "mark": "works",
+      "words": "пишет код",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": 0,
+      "steps": [
+       {
+        "name": "code",
+        "state": "now",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": "cd34",
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-pay.5",
+      "number": "5",
+      "title": "История платежей",
+      "mark": "works",
+      "words": "идут тесты",
+      "complexity": "medium",
+      "depth": 0,
+      "program": true,
+      "step": 1,
+      "steps": [
+       {
+        "name": "code",
+        "state": "done",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "now",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": false,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": "ef56",
+      "retry": null,
+      "defer": false,
+      "stops": [],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   },
+   {
+    "mark": "waits",
+    "name": "Ждут других",
+    "count": 2,
+    "rows": [
+     {
+      "id": "shop-pay.6",
+      "number": "6",
+      "title": "Повтор платежа",
+      "mark": "ready",
+      "words": "ждёт свободного места",
+      "complexity": "simple",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [],
+      "risky": true,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [
+       "merge"
+      ],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     },
+     {
+      "id": "shop-pay.7",
+      "number": "7",
+      "title": "Отчёт бухгалтеру",
+      "mark": "waits",
+      "words": "ждёт задачу 5",
+      "complexity": "medium",
+      "depth": 0,
+      "program": false,
+      "step": null,
+      "steps": [
+       {
+        "name": "code",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "check",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "accept",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "merge",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "review",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "run",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "base",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "release",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       },
+       {
+        "name": "live",
+        "state": "ahead",
+        "from": null,
+        "to": null,
+        "time": {
+         "secs": 0,
+         "since": null
+        }
+       }
+      ],
+      "waits_for": [
+       "shop-pay.5"
+      ],
+      "risky": true,
+      "bug": false,
+      "stop": false,
+      "mode": "auto",
+      "own": false,
+      "epic": null,
+      "groups": [],
+      "session": null,
+      "retry": null,
+      "defer": false,
+      "stops": [
+       "merge"
+      ],
+      "asks": false,
+      "paused": null,
+      "mine": null,
+      "take": false,
+      "priority": 2
+     }
+    ]
+   }
+  ],
+  "five_hours": {
+   "used": 42,
+   "resets": "2026-12-24T16:40:00+05:00"
+  },
+  "week": {
+   "used": 61,
+   "resets": "2026-12-25T15:20:00+05:00"
+  },
+  "troubles": [],
+  "places": [
+   [
+    {
+     "kind": "agent",
+     "task": "shop-pay.1",
+     "from": "2026-12-24T13:00:00+05:00",
+     "to": "2026-12-24T13:09:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.1",
+     "from": "2026-12-24T13:10:00+05:00",
+     "to": "2026-12-24T13:13:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.1",
+     "from": "2026-12-24T13:13:00+05:00",
+     "to": "2026-12-24T13:15:00+05:00"
+    },
+    {
+     "kind": "agent",
+     "task": "shop-pay.2",
+     "from": "2026-12-24T13:16:00+05:00",
+     "to": "2026-12-24T13:40:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.2",
+     "from": "2026-12-24T13:40:00+05:00",
+     "to": "2026-12-24T13:45:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.2",
+     "from": "2026-12-24T13:45:00+05:00",
+     "to": "2026-12-24T13:47:00+05:00"
+    },
+    {
+     "kind": "agent",
+     "task": "shop-pay.3",
+     "from": "2026-12-24T13:48:00+05:00",
+     "to": "2026-12-24T14:07:00+05:00"
+    },
+    {
+     "kind": "agent",
+     "task": "shop-pay.4",
+     "from": "2026-12-24T14:09:00+05:00",
+     "to": null
+    }
+   ],
+   [
+    {
+     "kind": "agent",
+     "task": "shop-pay.5",
+     "from": "2026-12-24T13:50:00+05:00",
+     "to": "2026-12-24T14:19:00+05:00"
+    },
+    {
+     "kind": "program",
+     "task": "shop-pay.5",
+     "from": "2026-12-24T14:19:00+05:00",
+     "to": null
+    }
+   ]
+  ],
+  "asked": [
+   {
+    "task": "shop-pay.3",
+    "from": "2026-12-24T14:07:00+05:00",
+    "to": null
+   }
+  ],
+  "forecast": {
+   "places": [
+    [
+     {
+      "kind": "agent",
+      "what": {
+       "task": "shop-pay.4"
+      },
+      "from": {
+       "at": "2026-12-24T14:21:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:23:50+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.4"
+      },
+      "from": {
+       "at": "2026-12-24T14:24:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:26:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.4"
+      },
+      "from": {
+       "at": "2026-12-24T14:26:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:28:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "task": "shop-pay.7"
+      },
+      "from": {
+       "at": "2026-12-24T14:29:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:43:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.7"
+      },
+      "from": {
+       "at": "2026-12-24T14:43:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:47:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.7"
+      },
+      "from": {
+       "at": "2026-12-24T14:47:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:49:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "stage": "review"
+      },
+      "from": {
+       "at": "2026-12-24T14:55:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T15:12:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "stage": "review"
+      },
+      "from": {
+       "at": "2026-12-24T15:12:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T15:22:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "stage": "run"
+      },
+      "from": {
+       "at": "2026-12-24T15:22:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T15:25:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "stage": "review"
+      },
+      "from": {
+       "at": "2026-12-24T15:25:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T15:31:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "stage": "run"
+      },
+      "from": {
+       "at": "2026-12-24T15:31:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T16:05:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     }
+    ],
+    [
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.5"
+      },
+      "from": {
+       "at": "2026-12-24T14:21:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:23:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "task": "shop-pay.6"
+      },
+      "from": {
+       "at": "2026-12-24T14:25:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:31:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.6"
+      },
+      "from": {
+       "at": "2026-12-24T14:32:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:35:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "agent",
+      "what": {
+       "task": "shop-pay.3"
+      },
+      "from": {
+       "at": "2026-12-24T14:35:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:44:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.3"
+      },
+      "from": {
+       "at": "2026-12-24T14:45:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:49:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     },
+     {
+      "kind": "program",
+      "what": {
+       "task": "shop-pay.3"
+      },
+      "from": {
+       "at": "2026-12-24T14:49:00+05:00",
+       "after": 0
+      },
+      "to": {
+       "at": "2026-12-24T14:51:00+05:00",
+       "after": 0
+      },
+      "rough": false
+     }
+    ]
+   ],
+   "person": [
+    {
+     "what": {
+      "task": "shop-pay.3"
+     },
+     "stop": "answer",
+     "from": {
+      "at": "2026-12-24T14:07:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T14:30:00+05:00",
+      "after": 0
+     }
+    },
+    {
+     "what": {
+      "task": "shop-pay.6"
+     },
+     "stop": "read",
+     "from": {
+      "at": "2026-12-24T14:36:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T14:45:00+05:00",
+      "after": 0
+     }
+    },
+    {
+     "what": {
+      "task": "shop-pay.7"
+     },
+     "stop": "read",
+     "from": {
+      "at": "2026-12-24T14:48:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T14:57:00+05:00",
+      "after": 0
+     }
+    },
+    {
+     "what": {
+      "task": "shop-pay.3"
+     },
+     "stop": "read",
+     "from": {
+      "at": "2026-12-24T14:52:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T15:02:00+05:00",
+      "after": 0
+     }
+    },
+    {
+     "what": {
+      "stage": "merge"
+     },
+     "stop": "land",
+     "from": {
+      "at": "2026-12-24T16:13:00+05:00",
+      "after": 0
+     },
+     "to": {
+      "at": "2026-12-24T16:23:00+05:00",
+      "after": 0
+     }
+    }
+   ],
+   "end": {
+    "at": "2026-12-24T16:25:00+05:00",
+    "after": 0
+   },
+   "rough": false
+  },
+  "next": [
+   {
+    "epic": true,
+    "id": "shop-search",
+    "title": "Поиск по каталогу",
+    "left": 5,
+    "start": {
+     "at": "2026-12-24T16:25:00+05:00",
+     "after": 0
+    }
+   },
+   {
+    "epic": false,
+    "id": "rel",
+    "title": "rel",
+    "left": 3,
+    "start": {
+     "at": "2026-12-24T18:03:00+05:00",
+     "after": 0
+    }
+   },
+   {
+    "epic": false,
+    "id": "tidy",
+    "title": "tidy",
+    "left": 4,
+    "start": {
+     "at": "2026-12-24T18:43:00+05:00",
+     "after": 0
+    }
+   }
+  ],
+  "chain": true,
+  "events": []
+ },
+ "cards": {
+  "shop-pay.3": {
+   "id": "shop-pay.3",
+   "number": "3",
+   "title": "Возврат денег",
+   "mark": "yours",
+   "program": false,
+   "complexity": "hard",
+   "risky": true,
+   "after": [],
+   "before": [],
+   "words": "ждёт вашего ответа",
+   "step": 0,
+   "time_here": {
+    "secs": 840,
+    "since": null
+   },
+   "ask": {
+    "kind": "question",
+    "retry": false,
+    "since": "2026-12-24T14:07:00+05:00",
+    "title": "Возвращать деньги сразу или после проверки менеджером?",
+    "details": "Возврат уже работает, осталось решить, кто его подтверждает.",
+    "options": [
+     "Сразу\nПокупатель доволен, но ошибочный возврат не остановить",
+     "После проверки\nБезопаснее, но ждать придётся до одного дня"
+    ],
+    "answers": true,
+    "stronger": null,
+    "criterion": null,
+    "auto": null
+   },
+   "sent": false,
+   "session": "ab12",
+   "model": null,
+   "planned": {
+    "model": "opus",
+    "effort": "medium"
+   },
+   "started": true,
+   "stop": true,
+   "mode": "stop",
+   "own": true,
+   "tokens": null,
+   "report": "Возврат написан и покрыт тестами, осталось решить, кто его подтверждает.",
+   "changes": {
+    "branch": "shop-pay.3",
+    "files": [
+     {
+      "path": "app/Services/Refund.php",
+      "added": 46,
+      "removed": 2
+     }
+    ]
+   },
+   "time": null,
+   "criteria": [
+    "Возврат из карточки заказа, полный и частичный",
+    "Больше оплаченного вернуть нельзя",
+    "Повторное нажатие не отдаёт деньги второй раз"
+   ],
+   "doing": [],
+   "events": [
+    {
+     "at": "2026-12-24T14:18:00+05:00",
+     "text": "Задача 5 сдана, идёт проверка",
+     "by": "program"
+    },
+    {
+     "at": "2026-12-24T14:09:00+05:00",
+     "text": "Задача 4 началась: sonnet",
+     "by": "agent"
+    },
+    {
+     "at": "2026-12-24T14:07:00+05:00",
+     "text": "Задача 3 спрашивает вас",
+     "by": "you"
+    }
+   ]
+  }
+ },
+ "start": "board"
+}

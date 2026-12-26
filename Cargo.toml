@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
-# Окно собирается отдельно (`make window`): обычные сборка и тесты bdvr его не трогают.
+# Окна собираются отдельно (`make window`, `make native`): обычные сборка и тесты bdvr их не трогают.
 [workspace]
-members = ["window"]
+members = ["window", "native"]
 
 [dependencies]
 anyhow = "1.0.105"

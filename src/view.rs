@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::board::{self, Demand};
 use crate::digest::Rule;
@@ -41,7 +41,7 @@ const EVENTS: usize = 20;
 const CARD_EVENTS: usize = 8;
 
 /// Всё, что окно показывает об одном проекте.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     pub project: String,
     /// Меняется вместе с задачами и тем, что из них взято очередью: по нему страница решает, когда
@@ -100,7 +100,7 @@ pub struct View {
     pub troubles: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Land {
     /// ID эпика или имя группы.
     pub id: String,
@@ -114,7 +114,7 @@ pub struct Land {
     pub sent: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     /// Название эпика или имя группы; `None` — очередь по всему проекту.
     pub title: Option<String>,
@@ -122,7 +122,7 @@ pub struct Progress {
     pub parts: [usize; 5],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Now {
     pub id: String,
     pub title: String,
@@ -136,16 +136,16 @@ pub struct Now {
     pub session: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
     pub mark: Mark,
-    pub name: &'static str,
+    pub name: String,
     /// Сколько задач раздела стоят сами, не под другой, как считает `bdvr list`.
     pub count: usize,
     pub rows: Vec<Row>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     pub id: String,
     /// ID без имени проекта.
@@ -196,7 +196,7 @@ pub struct Row {
 }
 
 /// Как идёт задача.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Auto,
@@ -233,7 +233,7 @@ fn always(shot: &Shot) -> bool {
 }
 
 /// «Делаю сам».
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mine {
     pub since: Timestamp,
     /// Рабочая копия от папки проекта; `None` — ещё готовится.
@@ -246,20 +246,20 @@ pub struct Mine {
     pub flaw: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Epic {
     pub id: String,
     pub title: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limit {
     /// Сколько процентов потрачено.
     pub used: u32,
     pub resets: Timestamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub at: Timestamp,
     pub issue: Option<String>,
@@ -268,7 +268,7 @@ pub struct Event {
 }
 
 /// От кого событие: цвет его точки в ленте.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum By {
     Agent,
@@ -277,7 +277,7 @@ pub enum By {
 }
 
 /// Всё о выбранной задаче.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card {
     pub id: String,
     pub number: String,
@@ -328,26 +328,26 @@ pub struct Card {
     pub doing: Vec<Deed>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deed {
     pub at: Timestamp,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Planned {
     /// `None` — ещё не известна: задачу не оценивали или модель аккаунта.
     pub model: Option<String>,
     pub effort: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     pub spent: u64,
     pub cap: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AskKind {
     Question,
@@ -363,7 +363,7 @@ pub enum AskKind {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     pub kind: AskKind,
     /// Задачу можно вернуть без ответа словами.
@@ -385,7 +385,7 @@ pub struct Ask {
     pub auto: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stronger {
     pub model: String,
     /// Обычный расход задачи такой сложности.
@@ -660,7 +660,7 @@ impl Rows<'_> {
                 Some(Row { depth: p.depth, ..self.listed(&lines[p.at], parent)? })
             });
             let count = inside.filter(|p| p.depth == 0).count();
-            Section { mark, name: words::part(mark), count, rows: rows.collect() }
+            Section { mark, name: words::part(mark).into(), count, rows: rows.collect() }
         };
         Mark::ALL.map(section).into_iter().filter(|s| !s.rows.is_empty()).collect()
     }
@@ -846,7 +846,7 @@ impl View {
 
     /// Добавляет карточку задачи `id`; `demands` — поручения, которые очередь ещё не прочла.
     pub fn about(mut self, shot: &Shot, id: &str, demands: &[Demand]) -> Self {
-        let listed = self.sections.iter().flat_map(|s| s.rows.iter().map(move |r| (r, s.name)));
+        let listed = self.sections.iter().flat_map(|s| s.rows.iter().map(move |r| (r, s.name.as_str())));
         let queued = self.queue.iter().find(|r| r.id == id);
         let done = || self.done.iter().find(|r| r.id == id).map(|r| (r, ""));
         let found = queued.map(|r| (r, "")).or_else(|| listed.clone().find(|(r, _)| r.id == id)).or_else(done);

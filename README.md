@@ -93,6 +93,7 @@ bdvr setup --skills                    # поставить в .claude/skills п
 | [Расход и пределы](docs/spend.md) | `spend`, потолки, `bench` |
 | [Экран, списки и сводка](docs/screen.md) | `bdvr ui`, `status`, `list`, `digest` |
 | [Окно](docs/window.md) | приложение для Mac: устройство, предел памяти и нагрузки |
+| [Новое окно](docs/native.md) | окно на GPUI: все экраны делаются в нём |
 | [Уборка](docs/clean.md) | `clean`, `tidy`, `arch`, `retro` |
 | [Вместо bdv](docs/from-bdv.md) | чем заменить прежние команды |
 | [Устройство программы](docs/code.md) | какой файл что знает |

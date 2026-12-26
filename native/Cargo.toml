@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
-# Проба: своя сборка, чтобы Cargo.lock ядра её не видел.
-[workspace]
-
 [dependencies]
 anyhow = "1.0.105"
 bdvr = { path = ".." }
@@ -15,12 +12,20 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 jiff = "1.1.1"
 
+[dev-dependencies]
+# Снимки и нажатия без окна на экране: scripts/native-look.sh и tests/.
+gpui = { version = "0.3.0", features = ["test-support"] }
+gpui_platform = { version = "0.3.0", features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "0.3.0", features = ["font-kit", "test-support"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 
-[profile.dev]
-debug = false
-
-[profile.release]
-strip = true
-lto = "thin"
+[lints.clippy]
+all = "warn"
+unwrap_used = "warn"

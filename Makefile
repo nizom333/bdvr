@@ -5,7 +5,7 @@ PREFIX ?= $(HOME)/.local
 APPS ?= $(HOME)/Applications
 LOG := target/check.log
 
-.PHONY: help check test fmt install start window window-cost window-install
+.PHONY: help check test fmt install start native native-cost window window-cost window-install
 
 help: ## Показать команды
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -88,6 +88,18 @@ window-install: ## Собрать bdvr.app и положить в $(APPS), пр�
 
 window-cost: window ## Открыть окно и измерить его память и процессор в покое
 	@sh scripts/window-cost.sh
+
+# Общая часть двух окон: появится с bdvr-native.3.
+DESK = $(if $(wildcard desk/Cargo.toml),-p bdvr-desk)
+native: ## Собрать окно на GPUI и проверить его: формат, линтер, тесты
+	@mkdir -p target
+	@{ cargo fmt -p bdvr-native $(DESK) --check && cargo clippy --offline -p bdvr-native $(DESK) --all-targets -- -D warnings \
+		&& cargo test --offline -p bdvr-native $(DESK) && cargo build --offline -p bdvr-native; } > target/native.log 2>&1 \
+		|| { echo "провал, лог: target/native.log"; grep -n -E '^(error|warning)|FAILED|panicked|^Diff in' target/native.log | head -20; exit 1; }
+	@echo "ok: окно на GPUI"
+
+native-cost: native ## Открыть окно на GPUI и измерить его память и процессор в покое
+	@MEMORY=150 sh scripts/window-cost.sh target/debug/bdvr-native
 
 start: ## Измерить в токенах старт обычной сессии в проекте: make start P=папка-проекта
 	@test -n "$(P)" || { echo "назовите проект: make start P=~/проект"; exit 2; }

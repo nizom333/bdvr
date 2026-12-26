@@ -5358,6 +5358,26 @@ fn what_was_merged_by_hand_is_checked_before_the_tag() {
     }
 }
 
+/// Конец эпика мерит не то, что выпуск: окно, изменённое с прошлого тега, увидит только прогон самого выпуска.
+#[test]
+fn a_release_runs_again_what_the_end_of_an_epic_found_fit() {
+    for fix in [false, true] {
+        let p = Project::online();
+        assert_eq!(p.flowing(Land::Auto, Push::None).run(&p).unwrap(), Whole::Passed);
+        git(&p.main(), &["checkout", "-q", "main"]);
+        git(&p.main(), &["merge", "-q", "--ff-only", "develop"]);
+        let (commit, runs) = (p.here("develop"), p.runs());
+        assert!(p.fit.borrow().contains(&commit), "годным его назвал конец эпика");
+        // Выпуск — другой запуск программы: прогоны очереди он не помнит.
+        p.proofs.borrow_mut().clear();
+
+        let released = p.release("1.0.0", fix, Push::None).unwrap();
+
+        assert_eq!(released, Released::Done { tag: "v1.0.0".into(), commit });
+        assert_eq!(p.runs(), runs + 1, "fix = {fix}");
+    }
+}
+
 /// Сдаёт работу, которую писал человек.
 fn hand_in(p: &Project) -> Result<(), Flaw> {
     Finish { by_person: Some("Скидка в корзине".into()), ..p.job(&[], Gate::default()) }.run(None, p)

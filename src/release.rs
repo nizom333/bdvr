@@ -69,7 +69,7 @@ pub fn tag(version: &str) -> Result<String> {
 
 /// Выпускает ветку `from` в `to`. `plain` — чем проверять и что отправлять; ветки в нём те же. `fix` — выпустить то, что
 /// в `to` уже есть: после срочного исправления, без остального из `from`. `checked` — прошёл ли уже этот коммит полный
-/// прогон. `done` — что вошло между двумя коммитами, строками для текста тега; первого коммита нет, если выпусков ещё
+/// прогон: по нему только досылают тег, а новый ставят после своего прогона. `done` — что вошло между двумя коммитами, строками для текста тега; первого коммита нет, если выпусков ещё
 /// не было.
 pub fn run(
     plain: &Ending,
@@ -114,10 +114,11 @@ pub fn run(
     if let Err(why) = plain.carry((to, from), &|_| true, out)? {
         return Ok(Released::Not(why));
     }
+    // Записи очереди здесь не годятся: полный прогон вправе при выпуске проверять больше, чем в конце эпика
+    // (bdvr-rooms.20: окно меряют, если оно менялось с прошлого тега).
     let ready = match fix {
-        true if checked(&work.commit(to)?) => Ok(()),
         true => plain.verify(&work.commit(to)?, to, out)?,
-        false => plain.carry((from, to), checked, out)?,
+        false => plain.carry((from, to), &|_| false, out)?,
     };
     if let Err(why) = ready {
         return Ok(Released::Not(why));

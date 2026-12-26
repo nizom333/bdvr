@@ -261,6 +261,9 @@ fn a_release_measures_the_old_window_changed_since_the_last_one() {
     sh("git tag v1.0.0");
     assert_eq!(window("develop"), "window", "с выпуска не менялось");
 
+    sh("git checkout -qb own develop; echo 3 > window/a; git commit -qam own");
+    assert_eq!(window("own"), "window-cost", "конец эпика, который окно менял");
+
     sh("git checkout -q develop; echo 2 > window/a; git commit -qam window
         git checkout -qb epic; echo x > b; git add b; git commit -qm epic");
     assert_eq!(window("epic"), "window", "конец эпика, который окно не менял");
@@ -270,7 +273,12 @@ fn a_release_measures_the_old_window_changed_since_the_last_one() {
     sh("git reset -q --hard v1.0.0; git merge -q --no-ff -m by-hand develop");
     assert_eq!(window("master"), "window-cost", "develop влили в master руками");
 
-    sh("git reset -q --hard v1.0.0; echo fix > fix; git add fix; git commit -qm fix
+    sh("git reset -q --hard v1.0.0; git checkout -qb quiet; echo h > h; git add h; git commit -qm hot");
+    assert_eq!(window("quiet"), "window", "конец срочного исправления, не менявшего окно");
+    sh("git checkout -qb loud master; echo 4 > window/a; git commit -qam loud");
+    assert_eq!(window("loud"), "window-cost", "конец срочного исправления, менявшего окно");
+
+    sh("git checkout -q master; echo fix > fix; git add fix; git commit -qm fix
         git checkout -qb carry develop; git merge -q -m carry master");
     assert_eq!(window("carry"), "window-cost", "первый шаг выпуска: master вливают в develop");
     sh("git checkout -qb picked develop; git cherry-pick master >/dev/null

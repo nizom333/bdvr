@@ -578,7 +578,7 @@ fn standing(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str) 
     ensure(ours, changed)?;
     let scope = diff::scope(home, project, board, issue)?;
     let head = diff::commit(project, &format!("refs/heads/{}", scope.branch));
-    ensure(scope.tip == tip && head.as_deref() == Some(tip), changed)?;
+    ensure(scope.tip == tip && head.is_none_or(|head| head == tip), changed)?;
     ensure(board.running(), || Refusal::NotLed { command: words::at_project("bdvr resume", project) })?;
     let told = demands_resume(board)?;
     ensure(!told, || Refusal::AlreadyTold { issue: issue.to_owned() })?;
@@ -1237,6 +1237,38 @@ mod tests {
         git(&project, &["switch", "-q", "shop-e-integration"]);
         commit_file(&project, "late.txt", "после\n");
         assert_eq!(refusal(&home, &project, land()), Refusal::Changed { issue: "shop-e".into() });
+    }
+
+    #[test]
+    fn a_commit_to_the_shared_branch_is_shown_and_lands_after_reading() {
+        let (home, project, board) = repo("own-commit");
+        let old = whole(&project, &board, &[]);
+        let land = |tip: &str| Act::Land { issue: "shop-e".into(), tip: tip.into(), since: None };
+        perform(&home, &project, Act::Read { key: key(&home, &project) }).expect("прочитал");
+        let _led = lead(&board);
+        git(&project, &["switch", "-q", "shop-e-integration"]);
+        commit_file(&project, "app/auth/token.rs", "check()\n");
+
+        assert_eq!(refusal(&home, &project, land(&old)), Refusal::Changed { issue: "shop-e".into() });
+        let shown = diff::review(&home, &project, "shop-e").expect("разница");
+        let late = shown.files.iter().find(|f| f.path == "app/auth/token.rs").expect("коммит человека виден");
+        assert_eq!(refusal(&home, &project, land(&shown.tip)), Refusal::Unread { issue: "shop-e".into() });
+        perform(&home, &project, Act::Read { key: late.key.clone() }).expect("прочитал");
+        perform(&home, &project, land(&shown.tip)).expect("влить");
+        assert!(matches!(demands(&board)[..], [Demand::Resume { .. }]));
+    }
+
+    #[test]
+    fn a_removed_shared_branch_leaves_the_merge_button_working() {
+        let (home, project, board) = repo("gone");
+        let tip = whole(&project, &board, &[]);
+        perform(&home, &project, Act::Read { key: key(&home, &project) }).expect("прочитал");
+        let _led = lead(&board);
+        git(&project, &["branch", "-q", "-D", "shop-e-integration"]);
+
+        // Что ветки нет, скажет очередь: она знает, влита ли работа.
+        perform(&home, &project, Act::Land { issue: "shop-e".into(), tip, since: None }).expect("влить");
+        assert!(matches!(demands(&board)[..], [Demand::Resume { .. }]));
     }
 
     #[test]

@@ -101,7 +101,10 @@ pub fn scope(home: &Path, project: &Path, board: &Board, issue: &str) -> Result<
     let how = board.note::<How>(how::KEY)?.ok_or(Refusal::NoQueue)?;
     let into = rules::into_branch(&how, &queue.target).ok_or_else(gone)?;
     if let Some(held) = digest::landing(board)?.filter(|held| held.name == issue) {
-        let (from, tip) = held.range;
+        let (from, stopped) = held.range;
+        // Человек мог докоммитить в общую ветку после остановки: согласие дают на то, что в ней сейчас.
+        // Убранную ветку показывает запись: что с ней стало, разберёт очередь.
+        let tip = commit(project, &format!("refs/heads/{into}")).unwrap_or(stopped);
         let advised = digest::advised(board, issue)?;
         return Ok(Scope { from, tip, branch: into, advised, high: false });
     }

@@ -3,6 +3,7 @@
 
 mod act;
 mod create;
+mod diff;
 mod feed;
 mod fixes;
 mod popout;
@@ -324,6 +325,10 @@ fn main() {
             terminal_input,
             terminal_drawn,
             terminal_close,
+            act::drop_stop,
+            diff::diff_review,
+            diff::diff_lines,
+            diff::open_file,
             popout::popout,
             popout::popin
         ])
@@ -365,6 +370,7 @@ mod tests {
             include_str!("main.rs"),
             include_str!("act.rs"),
             include_str!("create.rs"),
+            include_str!("diff.rs"),
             include_str!("feed.rs"),
             include_str!("popout.rs"),
             include_str!("session.rs"),

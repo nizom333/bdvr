@@ -3,17 +3,18 @@
 use std::path::Path;
 
 use bdvr::board::{Board, Demand, Plan};
-use bdvr::engine::{Engine, Queue, Why};
+use bdvr::engine::{Engine, Pause, Queue, Why};
+use bdvr::finish::Flaw;
 use bdvr::forest::{Forest, Target};
 use bdvr::how::{self, How};
 use bdvr::settings::Value;
-use bdvr::store::New;
+use bdvr::store::{Id, New};
 use bdvr::tasks::Door;
-use bdvr::{accept, config, exits, merge, rate, settings, tab, watch, words, work};
+use bdvr::{accept, config, digest, exits, merge, rate, settings, tab, watch, words, work};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::fixes;
+use crate::{diff, fixes};
 
 /// Что странице позволено просить: остального очередь от окна не услышит.
 #[derive(Deserialize)]
@@ -67,6 +68,22 @@ pub enum Act {
     Retry {
         issue: String,
         since: Timestamp,
+    },
+    /// «Прочитал» у места, что читать самому; `key` — из показанного.
+    Read {
+        key: String,
+    },
+    /// «Влить» после прочтения: `tip` — коммит, что был показан. `issue` — задача, эпик или группа.
+    Land {
+        issue: String,
+        tip: String,
+        since: Option<Timestamp>,
+    },
+    /// «Вернуть с замечанием» эпику или группе: замечание становится задачей в них же.
+    Return {
+        issue: String,
+        tip: String,
+        text: String,
     },
     /// «С остановкой» (`stop`) или «Сама».
     Mode {
@@ -155,6 +172,13 @@ pub enum Refusal {
     ForeignSession {
         session: String,
     },
+    /// Что-то из отмеченного читать самому ещё не прочитано.
+    Unread {
+        issue: String,
+    },
+    NoEditor,
+    /// Файла нет там, где его открывать.
+    NoFile,
     NoClipboard,
     /// Mac не пустил к папке проекта.
     Denied,
@@ -257,6 +281,9 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
     // Этим поручениям идущая очередь не нужна.
     match &act {
         Act::Chain { on } => return Ok(board.set_chain(*on)?),
+        Act::Read { key } => return diff::mark_read(&board, key.clone()),
+        Act::Land { issue, tip, since } => return land(home, project, &board, issue, tip, *since),
+        Act::Return { issue, tip, text } => return send_back(home, project, &board, issue, tip, text),
         Act::Start { target, at, parallel, accept } => {
             return start(
                 home,
@@ -355,6 +382,10 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         }
         Act::Retry { issue, since } => {
             seen(&board, &queue, &issue, since)?;
+            // Слияние ждёт прочтения и с кнопки «Вернуть отложенную».
+            if held(&queue, &issue) {
+                read_all(home, project, &issue)?;
+            }
             ensure(Engine::new(queue).takes_retry(&issue), || Refusal::NotAsked { issue: issue.clone() })?;
             Demand::Retry { issue }
         }
@@ -380,10 +411,125 @@ pub fn perform(home: &Path, project: &Path, act: Act) -> Result<()> {
         Act::Defer { .. } | Act::Mode { .. } | Act::Model { .. } => return Ok(()),
         Act::Group { .. } | Act::Merge { .. } => return Ok(()),
         Act::Criteria { .. } | Act::Path { .. } => return Ok(()),
+        Act::Read { .. } | Act::Land { .. } | Act::Return { .. } => unreachable!(),
         Act::Chain { .. } | Act::New { .. } | Act::Auto { .. } | Act::First { .. } => unreachable!(),
         Act::Start { .. } | Act::Unstart { .. } => unreachable!(),
     };
     Ok(board.demand(&demand)?)
+}
+
+/// Задача стоит перед слиянием и ждёт согласия.
+fn held(queue: &Queue, issue: &str) -> bool {
+    queue.parked(issue).is_some_and(|p| matches!(p.why, Why::Check { flaw: Flaw::Held { .. }, .. }))
+}
+
+/// Всё отмеченное прочитано; отдаёт коммит, что показан.
+fn read_all(home: &Path, project: &Path, issue: &str) -> Result<String> {
+    let review = diff::review(home, project, issue)?;
+    let unread = review.files.iter().any(|f| f.place.is_some() && !f.read);
+    ensure(!unread, || Refusal::Unread { issue: issue.to_owned() })?;
+    // Пустой ответ git не отличить от пустой разницы: вслепую не вливают.
+    ensure(!review.files.is_empty(), || Refusal::Changed { issue: issue.to_owned() })?;
+    Ok(review.tip)
+}
+
+/// Что изменило «Больше не останавливать здесь»: по нему страница называет, как вернуть.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "rule", rename_all = "snake_case")]
+pub enum Dropped {
+    /// Метка остановки снята с задачи.
+    Label,
+    /// `git.land` убран из названных файлов.
+    Land { project: bool, person: bool },
+    /// Очередь принимает сама («Звать меня: в беде»).
+    Call,
+}
+
+/// Меняет правило, что остановило; само слияние по-прежнему за «Влить».
+pub fn never_here(home: &Path, project: &Path, issue: &str) -> Result<Dropped> {
+    let changed = || Refusal::Changed { issue: issue.to_owned() };
+    let board = board(home, project)?;
+    if board.queue()?.is_some_and(|queue| held(&queue, issue)) {
+        let stop = false;
+        perform(home, project, Act::Mode { issues: vec![issue.to_owned()], stop })?;
+        return Ok(Dropped::Label);
+    }
+    let landing = digest::landing(&board)?.filter(|l| l.name == issue).ok_or_else(changed)?;
+    if landing.rule == digest::Rule::Risky {
+        perform(home, project, Act::Call { accept: true })?;
+        return Ok(Dropped::Call);
+    }
+    let entry = settings::find("git.land").map_err(other)?;
+    let still = || settings::resolve(entry, &config::layers(home, project).0).0.text() != Some("auto");
+    let in_project = still() && config::save(&config::project(project)?, entry, None, false)?;
+    let in_person = still() && config::save(&config::person(home), entry, None, true)?;
+    // Остановку задают ещё и флаги запуска: тогда файлы ничего не меняют.
+    ensure(!still(), || Refusal::ProjectForbids)?;
+    Ok(Dropped::Land { project: in_project, person: in_person })
+}
+
+#[tauri::command(async)]
+pub fn drop_stop(project: std::path::PathBuf, issue: String) -> Result<Dropped> {
+    never_here(&crate::home()?, &project, &issue)
+}
+
+/// Эпик или группа всё ещё ждут слова, и в их ветке тот самый коммит, что человек видел.
+fn standing(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str) -> Result<Target> {
+    let changed = || Refusal::Changed { issue: issue.to_owned() };
+    let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
+    let ours = matches!(queue.pause, Some(Pause::Whole { .. })) && queue.target.name() == issue;
+    ensure(ours, changed)?;
+    let scope = diff::scope(home, project, board, issue)?;
+    let head = diff::commit(project, &format!("refs/heads/{}", scope.branch));
+    ensure(scope.tip == tip && head.as_deref() == Some(tip), changed)?;
+    ensure(board.running(), || Refusal::NotLed { command: words::at_project("bdvr resume", project) })?;
+    let told = demands_resume(board)?;
+    ensure(!told, || Refusal::AlreadyTold { issue: issue.to_owned() })?;
+    Ok(queue.target)
+}
+
+fn demands_resume(board: &Board) -> Result<bool> {
+    Ok(board.demands()?.iter().any(|(_, d)| matches!(d, Demand::Resume { .. })))
+}
+
+fn land(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str, since: Option<Timestamp>) -> Result<()> {
+    let changed = || Refusal::Changed { issue: issue.to_owned() };
+    let queue = board.queue()?.ok_or(Refusal::NoQueue)?;
+    if held(&queue, issue) {
+        let since = since.ok_or_else(changed)?;
+        seen(board, &queue, issue, since)?;
+        ensure(read_all(home, project, issue)? == tip, changed)?;
+        return perform(home, project, Act::Retry { issue: issue.to_owned(), since });
+    }
+    standing(home, project, board, issue, tip)?;
+    read_all(home, project, issue)?;
+    perform(home, project, Act::Resume)
+}
+
+fn send_back(home: &Path, project: &Path, board: &Board, issue: &str, tip: &str, text: &str) -> Result<()> {
+    let text = text.trim();
+    ensure(!text.is_empty(), || Refusal::EmptyAnswer)?;
+    let target = standing(home, project, board, issue, tip)?;
+    let title = line_of(text);
+    let labels = match &target {
+        Target::Group(name) => vec![bdvr::group::label(name)],
+        _ => Vec::new(),
+    };
+    let id = match &target {
+        Target::Epic(name) => Id::In(name),
+        _ => Id::Any,
+    };
+    let new = New { id, title: &title, description: text, labels: &labels, ..New::default() };
+    let made = tasks(home, project, board)?.create(&new)?;
+    // Что делать, сказано замечанием: критериев у такой задачи не спрашивают.
+    board.put(&digest::repair_note(&made), &true)?;
+    perform(home, project, Act::Resume)
+}
+
+/// Название задачи — первая строка замечания.
+fn line_of(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default();
+    first.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect()
 }
 
 /// Очередь этой цели, что ещё не начинала и ждёт своего часа.
@@ -487,6 +633,7 @@ mod tests {
     use bdvr::store::Store;
 
     use super::*;
+    use crate::diff::tests::{commit_file, git, repo, whole};
 
     /// Свой дом с доской проекта, где `a` спрашивает.
     fn stand(name: &str) -> (PathBuf, PathBuf, Board) {
@@ -883,5 +1030,85 @@ mod tests {
         assert_eq!(line, tab::line(None, &project, "ab12"));
         assert_eq!(command(&home, &project, None).expect("строка"), words::at_project("bdvr resume", &project));
         assert!(command(&home, &project, Some("a; rm -rf /")).is_err());
+    }
+
+    #[test]
+    fn a_held_task_lands_only_after_reading_and_only_the_code_that_was_shown() {
+        let (home, project, board) = repo("land");
+        let since = Timestamp::UNIX_EPOCH;
+        let land = |tip: &str| Act::Land { issue: "a".into(), tip: tip.into(), since: Some(since) };
+        let shown = diff::review(&home, &project, "a").expect("разница");
+        let unread = Refusal::Unread { issue: "a".into() };
+        let changed = Refusal::Changed { issue: "a".into() };
+
+        assert_eq!(refusal(&home, &project, land(&shown.tip)), unread);
+        assert_eq!(refusal(&home, &project, Act::Retry { issue: "a".into(), since }), unread);
+        perform(&home, &project, Act::Read { key: shown.files[0].key.clone() }).expect("прочитал");
+        assert_eq!(refusal(&home, &project, land("старый")), changed);
+        assert_eq!(demands(&board), []);
+
+        perform(&home, &project, land(&shown.tip)).expect("влить");
+        assert_eq!(demands(&board), [Demand::Retry { issue: "a".into() }]);
+        assert_eq!(refusal(&home, &project, land(&shown.tip)), Refusal::AlreadyTold { issue: "a".into() });
+    }
+
+    #[test]
+    fn an_epic_lands_by_resuming_and_a_moved_branch_takes_no_consent() {
+        let (home, project, board) = repo("epic");
+        let tip = whole(&project, &board, &[]);
+        let land = || Act::Land { issue: "shop-e".into(), tip: tip.clone(), since: None };
+        perform(&home, &project, Act::Read { key: key(&home, &project) }).expect("прочитал");
+        let command = words::at_project("bdvr resume", &project);
+        assert_eq!(refusal(&home, &project, land()), Refusal::NotLed { command });
+        let _led = lead(&board);
+
+        perform(&home, &project, land()).expect("влить");
+        assert!(matches!(demands(&board)[..], [Demand::Resume { .. }]));
+        assert_eq!(refusal(&home, &project, land()), Refusal::AlreadyTold { issue: "shop-e".into() });
+
+        git(&project, &["switch", "-q", "shop-e-integration"]);
+        commit_file(&project, "late.txt", "после\n");
+        assert_eq!(refusal(&home, &project, land()), Refusal::Changed { issue: "shop-e".into() });
+    }
+
+    #[test]
+    fn a_remark_to_an_epic_becomes_its_task_and_the_queue_goes_on() {
+        let (home, project, board) = repo("remark");
+        tasks(&home, &project, &board)
+            .expect("задачи")
+            .create(&New { id: Id::Named("e"), title: "Оплата", issue_type: "epic", ..New::default() })
+            .expect("эпик");
+        let tip = whole(&project, &board, &[]);
+        let send = |text: &str| Act::Return { issue: "shop-e".into(), tip: tip.clone(), text: text.into() };
+        let _led = lead(&board);
+        assert_eq!(refusal(&home, &project, send(" \n")), Refusal::EmptyAnswer);
+
+        perform(&home, &project, send("Нет проверки суммы\nв корзине")).expect("вернуть");
+
+        let all = tasks(&home, &project, &board).expect("задачи").list().expect("список");
+        let made = all.iter().find(|is| is.id != "shop-e").expect("новая задача");
+        assert_eq!((made.title.as_str(), made.id.starts_with("shop-e.")), ("Нет проверки суммы", true));
+        assert_eq!(made.description, "Нет проверки суммы\nв корзине");
+        assert_eq!(board.note::<bool>(&digest::repair_note(&made.id)).expect("доска"), Some(true));
+        assert!(matches!(demands(&board)[..], [Demand::Resume { .. }]));
+    }
+
+    fn key(home: &Path, project: &Path) -> String {
+        diff::review(home, project, "shop-e").expect("разница").files[0].key.clone()
+    }
+
+    #[test]
+    fn not_stopping_here_again_changes_the_rule_and_names_the_files_it_touched() {
+        let (home, project, board) = repo("never");
+        assert_eq!(never_here(&home, &project, "shop-e"), Err(Refusal::Changed { issue: "shop-e".into() }));
+        whole(&project, &board, &[]);
+        std::fs::create_dir_all(project.join(".bdvr")).expect("папка");
+        let file = project.join(".bdvr/config.json");
+        std::fs::write(&file, r#"{"git":{"land":"ask"}}"#).expect("файл проекта");
+
+        let dropped = never_here(&home, &project, "shop-e").expect("правило");
+
+        assert_eq!(dropped, Dropped::Land { project: true, person: false });
+        assert!(!std::fs::read_to_string(&file).expect("файл").contains("ask"));
     }
 }

@@ -28,8 +28,8 @@ fn window_scripts_need_no_rust_tests() {
 #[test]
 fn a_change_runs_the_parts_that_name_it() {
     assert_eq!(parts(&["src/page.rs", "docs/PLAN.md"]), "--lib --test=page --test=docs");
-    // Строки списка рисует экран, и его тесты называют этот модуль тоже.
-    let list = "--lib --test=list --test=screen --test=page";
+    // Строки списка рисует экран, а «у кого задача» нужно и отметкам времени: их тесты называют этот модуль тоже.
+    let list = "--lib --test=list --test=screen --test=spans --test=page";
     assert_eq!(parts(&["src/list.rs", "tests/list.rs", "tests/page.rs"]), list);
     assert_eq!(parts(&["skills/bdvr-implement/SKILL.md"]), "--lib --test=setup --test=cli");
     assert_eq!(parts(&["tests/cli_short.rs"]), "--test=cli_short");

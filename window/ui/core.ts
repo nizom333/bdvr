@@ -1,5 +1,6 @@
 /** Всё, что страница умеет просить у программы. О Tauri знает только этот файл. */
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export interface Project {
@@ -218,6 +219,8 @@ export interface Card {
   changes: Changes | null
   time: Clock | null
   events: { at: string; text: string; by: 'agent' | 'program' | 'you' }[]
+  /** Когда задача готова: по пункту. */
+  criteria: string[]
 }
 
 export interface Changes {
@@ -252,7 +255,6 @@ export type Demand =
   | { do: 'model'; issue: string; model: string; effort: string }
   | { do: 'order'; issues: string[] }
   | { do: 'defer'; issue: string }
-  | { do: 'open'; session: string }
 
 /** Почему программа отказала — `Refusal` в `src/act.rs`. */
 export type Refusal =
@@ -304,6 +306,12 @@ export interface Terminal {
   close(): Promise<void>
 }
 
+/** Чью сессию показывает отдельное окно — `Popped` в `src/popout.rs`. */
+export interface Popped {
+  path: string
+  issue: string
+}
+
 export interface Core {
   /** От него зависит рамка окна: на Mac кнопки рисует система, на Windows — страница. */
   system: 'mac' | 'windows' | 'other'
@@ -318,6 +326,11 @@ export interface Core {
   copy(path: string, session: string | null): Promise<void>
   /** Кадры идут, пока окно видно и страница успевает их рисовать. */
   terminal(path: string, session: string, size: { rows: number; cols: number }, on: (frame: Frame) => void): Promise<Terminal>
+  /** Сессия отдельным окном с этим названием; открытое выходит вперёд. */
+  popout(what: Popped, title: string): Promise<void>
+  /** Из отдельного окна: вернуть сессию в главное и закрыть это. */
+  popin(what: Popped): Promise<void>
+  returned(on: (what: Popped) => void): Promise<void>
 }
 
 let latest: Channel<View> | undefined
@@ -338,6 +351,9 @@ export const core: Core = {
   look: (id) => invoke('look', { id }),
   act: (path, what) => invoke('act', { path, what }),
   copy: (path, session) => invoke('copy', { path, session }),
+  popout: (what, title) => invoke('popout', { what, title }),
+  popin: (what) => invoke('popin', { what }),
+  returned: async (on) => void (await listen<Popped>('session-return', (e) => on(e.payload))),
   terminal: async (path, session, size, on) => {
     const channel = new Channel<Frame>()
     let closed = false

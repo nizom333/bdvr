@@ -213,6 +213,8 @@ pub struct Card {
     pub time: Option<Clock>,
     /// Последние события задачи, новые сверху.
     pub events: Vec<Event>,
+    /// Когда задача готова: критерии приёмки по одному.
+    pub criteria: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -261,6 +263,20 @@ pub struct Ask {
 /// Текст в несколько строк: управляющие знаки убраны, переносы на месте.
 fn text(of: &str) -> String {
     plain(&of.replace('\t', "    ")).trim().to_owned()
+}
+
+/// Отмеченные пункты описания и поля критериев; нет ни одного — строки поля.
+fn criteria(is: &Issue) -> Vec<String> {
+    let item = |l: &str| {
+        let rest = l.trim_start().strip_prefix("- [")?;
+        rest.strip_prefix(" ]").or_else(|| rest.strip_prefix("x]")).map(line)
+    };
+    let lines = is.description.lines().chain(is.acceptance_criteria.lines());
+    let mut all: Vec<String> = lines.filter_map(item).collect();
+    if all.is_empty() {
+        all = is.acceptance_criteria.lines().map(|l| line(l.trim_start().trim_start_matches("- "))).collect();
+    }
+    all.iter().map(|one| one.trim().to_owned()).filter(|one| !one.is_empty()).collect()
 }
 
 fn ask(shot: &Shot, id: &str, words: &str) -> Ask {
@@ -626,6 +642,7 @@ impl View {
                 changes: None,
                 time,
                 events: events.map(|e| event(shot, e)).collect(),
+                criteria: is.map(criteria).unwrap_or_default(),
             }
         });
         self

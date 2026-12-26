@@ -894,3 +894,20 @@ fn the_version_that_is_out_and_the_next_one_come_from_the_release_tag() {
     s.settled = how("main", None);
     assert_eq!(told(&s, "v1.8.3"), None, "выпусков в проекте нет");
 }
+
+#[test]
+fn the_card_lists_when_the_task_is_ready() {
+    let mut s = shot();
+    let all = json!([
+        {"id": "a", "title": "Первая", "status": "open", "created_at": t(0),
+         "description": "Что сделать\n- [ ] Возврат из карточки\n- [x] Двойного возврата нет",
+         "acceptance_criteria": "- [ ] Есть тест"},
+        {"id": "b", "title": "Вторая", "status": "open", "created_at": t(0), "acceptance_criteria": "Скидка 5%\n\n- Копейки не теряются"},
+        {"id": "c", "title": "Третья", "status": "open", "created_at": t(0), "description": "Просто текст"},
+    ]);
+    s.forest = Some(Forest::new(serde_json::from_value(all).unwrap()));
+    let criteria = |id| View::of(&s, t(30)).about(&s, id, &[]).card.unwrap().criteria;
+    assert_eq!(criteria("a"), ["Возврат из карточки", "Двойного возврата нет", "Есть тест"]);
+    assert_eq!(criteria("b"), ["Скидка 5%", "Копейки не теряются"]);
+    assert!(criteria("c").is_empty());
+}

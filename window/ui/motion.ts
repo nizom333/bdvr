@@ -207,6 +207,16 @@ export function stop(el: Element) {
   play(el, [{ opacity: 0, transform: 'scaleY(.3)' }, { opacity: 1, transform: 'none' }], { duration: 280, easing: O })
 }
 
+/** Блок уже нового размера: дорастает до него из того места и размера, где был. */
+export function stretch(el: Element, from: DOMRect) {
+  running.get(el)?.cancel()
+  running.delete(el)
+  const to = el.getBoundingClientRect()
+  if (!to.width || !from.width) return
+  const start = `translate(${from.left - to.left}px,${from.top - to.top}px) scale(${from.width / to.width},${from.height / to.height})`
+  play(el, [{ transform: start, transformOrigin: '0 0' }, { transform: 'none', transformOrigin: '0 0' }], { duration: 340, easing: E }, false)
+}
+
 /** Инспектор появился. */
 export function slide(el: Element) {
   play(el, [{ opacity: 0, transform: 'translateX(26px)' }, { opacity: 1, transform: 'none' }], { duration: 280, easing: E })

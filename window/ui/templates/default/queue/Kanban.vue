@@ -1,27 +1,27 @@
 <script setup lang="ts">
-import { computed, useTemplateRef } from 'vue'
-import type { Core, Demand, Row, View } from '../../../core'
+import { computed, inject, useTemplateRef } from 'vue'
+import type { Core, Demand, View } from '../../../core'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
+import { OpenSession } from '../session/inject'
 import { COLUMNS } from './columns'
 import EpicStack from './EpicStack.vue'
 import { useFly } from './fly'
 import KanbanColumn from './KanbanColumn.vue'
 import { useReorder } from './reorder'
 
-const { view, words, system, tell, copy } = defineProps<{
+const { view, words, system, tell } = defineProps<{
   view: View
   words: Words
   selected: string
   system: Core['system']
   tell: (what: Demand) => Promise<void>
-  copy: (session: string | null) => Promise<void>
 }>()
 defineEmits<{ select: [id: string] }>()
 
 const board = useTemplateRef('board')
 const { stand, trouble, attempt, step, drag } = useReorder(() => view, words, tell, useFly(board))
-const session = (row: Row) => attempt(() => (system === 'mac' ? tell({ do: 'open', session: row.session! }) : copy(row.session)))
+const open = inject(OpenSession, () => {}, true)
 const empty = computed(() => (view.queue.length ? '' : view.reading ? words.reading : view.progress ? words.emptyQueue : words.noQueue))
 </script>
 
@@ -47,7 +47,7 @@ const empty = computed(() => (view.queue.length ? '' : view.reading ? words.read
             :selected="selected"
             :mac="system === 'mac'"
             @select="$emit('select', $event)"
-            @session="session"
+            @session="(row) => open(row.id)"
             @drag="drag"
             @step="step"
             :add="column === 'wait' ? (title) => attempt(() => tell({ do: 'new', title })) : undefined"

@@ -12,6 +12,12 @@ export interface Screen {
   first?: string
   /** На образце инспектор спрятан. */
   hidden?: boolean
+  /** Образец с открытой сессией этой задачи: рядом со списком или на весь экран. */
+  session?: 'split' | 'full'
+  /** Образец без меню и рабочего стола вокруг: на весь экран их не видно. */
+  bare?: boolean
+  /** Сессия этой задачи отдельным окном поверх образца. */
+  popped?: string
 }
 
 const NAMES = ['code', 'check', 'accept', 'merge', 'review', 'run', 'base', 'release', 'live'] as const
@@ -77,6 +83,7 @@ const card: Card = {
   report: 'Возврат написан и покрыт тестами, осталось решить, кто его подтверждает.',
   changes: { branch: 'shop-pay.3', files: [{ path: 'app/Services/Refund.php', added: 46, removed: 2 }] },
   time: null,
+  criteria: ['Возврат из карточки заказа, полный и частичный', 'Больше оплаченного вернуть нельзя', 'Повторное нажатие не отдаёт деньги второй раз'],
   events: [
     { at: '2026-12-24T14:18:00+05:00', text: 'Задача 5 сдана, идёт проверка', by: 'program' },
     { at: '2026-12-24T14:09:00+05:00', text: 'Задача 4 началась: sonnet', by: 'agent' },
@@ -337,6 +344,20 @@ function limit(): Screen {
   }
 }
 
+/** Сессии макета: у задачи 3 вопрос, задача 4 пишет тест. */
+const SESSIONS = { asks: 'd85dcc7a', writes: '7c41e09b' }
+
+function asks(): Screen {
+  return { view: list, cards: { [card.id]: { ...card, session: SESSIONS.asks } }, start: 'list', first: card.id, session: 'split' }
+}
+
+function writes(): Screen {
+  const base = limit()
+  const row = list.queue.find((r) => r.id === receipt.id)!
+  const shown: Card = { ...base.cards[receipt.id]!, words: row.words, session: SESSIONS.writes, time_here: { secs: 720, since: null }, tokens: { spent: 1_400_000, cap: 20_000_000 } }
+  return { view: list, cards: { [shown.id]: shown }, start: 'list', first: shown.id }
+}
+
 /** Экраны макета; имя — как у образца в `shots/`. */
 export const screens: Record<string, Screen> = {
   Kanban: { ...kanban(), start: 'board' },
@@ -346,4 +367,7 @@ export const screens: Record<string, Screen> = {
   Stopped: stopped(),
   Line: { view: list, cards: { [card.id]: card }, start: 'list' },
   Limit: limit(),
+  SessionAsk: asks(),
+  SessionFull: { ...writes(), session: 'full', bare: true },
+  SessionWin: { ...writes(), popped: receipt.id },
 }

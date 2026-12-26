@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { minutes, type Ask, type Card, type Demand } from '../../../core'
 import { unfold } from '../../../motion'
 import type { Words } from '../../../words'
 import Tile from '../parts/Tile.vue'
 import { now } from '../now'
+import { Answered } from '../session/inject'
 import Reply from './Reply.vue'
 import { useTell } from './tell'
 
@@ -22,14 +23,14 @@ const title = computed(() => {
   return props.ask.answers ? props.words.asks : props.words.needsYou
 })
 
-const key = () => `${props.ask.since} ${props.ask.title}`
-// Принятое второй раз не шлётся, даже пока карточка ещё на экране.
-let told = ''
+const key = () => `${props.card.id} ${props.ask.since} ${props.ask.title}`
+// Принятое второй раз не шлётся: ни отсюда, ни из терминала.
+const told = inject(Answered, () => new Set<string>(), true)
 
 async function send(what: Demand) {
   const asked = key()
-  if (told === asked || !(await tell(() => props.tell(what)))) return
-  told = asked
+  if (told.has(asked) || !(await tell(() => props.tell(what)))) return
+  told.add(asked)
   emit('sent')
 }
 const answer = (text: string) => send({ do: 'answer', issue: props.card.id, text })
@@ -51,7 +52,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => window.removeEventListener('keydown', digit))
 watch(key, () => {
-    told = ''
     report.value = false
     trouble.value = ''
     nextTick(() => unfold(root.value!))

@@ -8,7 +8,7 @@ import { sign } from '../sign'
 import CardHead from './CardHead.vue'
 import { useCard } from './card'
 
-const { row, view, words, mac } = defineProps<{ row: Row; view: View; words: Words; selected: boolean; mac: boolean }>()
+const { row, view, words } = defineProps<{ row: Row; view: View; words: Words; selected: boolean }>()
 defineEmits<{ select: []; session: [] }>()
 
 const look = computed(() => sign(row))
@@ -28,7 +28,7 @@ const { time, parts, spoken } = useCard(() => row, () => view, words)
         <span v-if="time" class="time"><Icon name="clock" />{{ time }}</span>
       </template>
     </button>
-    <button v-if="row.session" type="button" class="terminal" :aria-label="`${mac ? words.openSession : words.copyCommand}: ${row.number}`" @click="$emit('session')">
+    <button v-if="row.session" type="button" class="terminal" :aria-label="`${words.openSession}: ${row.number}`" @click="$emit('session')">
       <Icon name="session" />
     </button>
     <Bar v-if="parts" class="progress" :parts="parts" />

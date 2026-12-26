@@ -13,7 +13,6 @@ const { view, words } = defineProps<{
   view: View
   words: Words
   selected: string
-  copy: (session: string) => Promise<boolean>
 }>()
 defineEmits<{ select: [id: string] }>()
 
@@ -58,7 +57,6 @@ const count = computed(() => {
           :number="number(task.id)"
           :ahead="ahead(task.id, task.program)"
           :selected="task.id === selected"
-          :copy="copy"
           @select="$emit('select', task.id)"
         />
       </ul>

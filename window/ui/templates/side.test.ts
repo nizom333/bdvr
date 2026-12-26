@@ -44,6 +44,9 @@ function program(shown: View = view) {
     act: async (_, what) => void asked.push(what),
     copy: async (_, session) => void copied.push(session),
     terminal: async () => ({ input: async () => {}, close: async () => {} }),
+    popout: async () => {},
+    popin: async () => {},
+    returned: async () => {},
   }
   return { core, asked, copied }
 }
@@ -148,17 +151,17 @@ test('«Новая задача» записывает строку, пусту�
   again.unmount()
 })
 
-test('кнопка терминала есть у задачи с сессией и копирует её команду', async () => {
+test('кнопка у задачи с сессией открывает её сессию в окне', async () => {
   const one = program()
   const page = await open(one.core)
-  const buttons = panel(page).findAll(`button[aria-label="${ru.terminal}"]`)
+  const buttons = panel(page).findAll(`button[aria-label="${ru.openSession}"]`)
   expect(buttons).toHaveLength(1)
 
   await buttons[0]!.trigger('click')
   await flushPromises()
 
-  expect(one.copied).toEqual(['cd34'])
-  expect(panel(page).find(`button[aria-label="${ru.copied}"]`).exists()).toBe(true)
+  expect(page.find('section.agent').exists()).toBe(true)
+  expect(one.asked).toEqual([])
   page.unmount()
 })
 

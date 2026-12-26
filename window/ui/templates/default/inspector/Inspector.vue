@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
-import type { Card, Core, Demand, View } from '../../../core'
+import type { Card, Demand, View } from '../../../core'
 import { slide } from '../../../motion'
 import type { Words } from '../../../words'
 import Icon from '../Icon.vue'
@@ -19,7 +19,8 @@ const props = defineProps<{
   card: Card
   view: View
   words: Words
-  system: Core['system']
+  /** Открыть сразу с изменениями: так ведёт кнопка из сессии. */
+  changes?: boolean
   arrive: boolean
   tell: (what: Demand) => Promise<void>
   copy: (session: string | null) => Promise<void>
@@ -29,7 +30,7 @@ const emit = defineEmits<{ hide: [] }>()
 
 const root = useTemplateRef('root')
 const opened = ref(false)
-const files = ref(false)
+const files = ref(props.changes ?? false)
 const { busy, trouble, tell: run } = useTell(props.words)
 
 /** Тот же заголовок, спрошенный заново, — уже другой вопрос. */
@@ -81,7 +82,7 @@ onMounted(() => {
     <Question v-if="card.ask && asking" :card="card" :ask="card.ask" :words="words" :running="view.running" :fresh="opened" :tell="tell" @sent="answered = question ?? undefined" @changes="files = true" />
     <p v-if="sent" class="note" role="status"><Icon name="done" />{{ words.sent }}</p>
     <p v-if="resume && card.sent" class="note">{{ words.keptAnswer }}</p>
-    <Session :session="card.session" :resume="resume" :system="system" :words="words" :tell="tell" :copy="copy" />
+    <Session :issue="card.id" :session="card.session" :resume="resume" :words="words" :copy="copy" />
     <Mode v-if="card.mark !== 'done'" :stop="card.stop" :rule="rule" :words="words" :trouble="trouble" @pick="mode" />
     <Steps v-if="steps.length" :steps="steps" :program="card.program" :stop="card.stop" :stops="stops" :words="words" :busy="busy" :short="asking" @toggle="mode(!card.stop)" />
     <Facts v-if="!asking" :card="card" :words="words" :tell="tell" />

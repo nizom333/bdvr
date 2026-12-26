@@ -65,6 +65,9 @@ const paths = {
   chevrons: ['M7 9l5-5 5 5M7 15l5 5 5-5'],
   minimize: ['M5 12h14'],
   maximize: ['M5 5h14v14H5z'],
+  window: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M2 8h20M14 4v4M18 4v4'],
+  expand: ['M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3M21 16v3a2 2 0 0 1-2 2h-3'],
+  diff: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7zM9 10h6M12 7v6M9 17h6'],
   close: ['M18 6L6 18M6 6l12 12'],
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import type { Core, Demand, Row } from '../../../core'
+import type { Core, Row } from '../../../core'
 import type { Words } from '../../../words'
 import Button from '../parts/Button.vue'
 import { useTell } from '../inspector/tell'

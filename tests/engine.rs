@@ -2626,3 +2626,14 @@ fn the_next_model_is_one_step_above_the_current_and_the_past_raise() {
         assert_eq!(next(model, raised), None, "{model}");
     }
 }
+
+#[test]
+fn a_queue_set_for_later_takes_nothing_before_its_time() {
+    let mut e = engine();
+    e = Engine::new(Queue { begin: Some(t(3600)), ..e.queue().clone() });
+    let f = pair("open", "open");
+    assert_eq!(e.step(&view(&f, t(10), 1)), Decision::Wait);
+    assert_eq!(e.step(&view(&f, t(3599), 1)), Decision::Wait);
+    assert!(jobs(&e).is_empty(), "до срока очередь никого не запускает");
+    assert_eq!(e.step(&view(&f, t(3600), 1)), launch("a"));
+}

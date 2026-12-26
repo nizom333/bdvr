@@ -424,17 +424,29 @@ pub(crate) fn drive(mut engine: Engine, mut world: Real, how: &How, stay: bool) 
 fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
     // Очередь, что не сделала ни одной задачи, следующую не начинает: иначе эпики, где всё за
     // человеком, сменяли бы друг друга без конца.
-    if !world.board.chain()? || done.done.is_empty() {
+    let chain = world.board.chain()? && !done.done.is_empty();
+    let plan = world.board.plan()?;
+    if plan.is_none() && !chain {
         return Ok(false);
     }
     let forest = Forest::new(world.tasks.list()?);
     let dropped = world.board.dropped()?;
-    let Some((target, ..)) = forest.upcoming(Some(&done.target), &dropped).into_iter().next() else {
-        return Ok(false);
+    // Назначенное человеком берут раньше, чем следующее по выключателю «сама», и без него.
+    let plan = plan.filter(|p| forest.set(&p.target).is_some_and(|set| !set.all_closed()));
+    let next = match &plan {
+        Some(plan) => Some(plan.target.clone()),
+        None if chain => forest.upcoming(Some(&done.target), &dropped).into_iter().next().map(|(target, ..)| target),
+        None => None,
     };
+    let Some(target) = next else { return Ok(false) };
     let mut how: How = world.board.note(how::KEY)?.context(words::HOW_FORGOTTEN)?;
     // Общую ветку, названную флагом, уже влили: у следующей она своя.
     how.branch = None;
+    if let Some(plan) = &plan {
+        how.parallel = plan.parallel;
+        (how.called, how.accept_changes) = (Some(plan.accept), plan.accept);
+        world.board.put(how::CALL, &Some(plan.accept))?;
+    }
     world.board.put(how::KEY, &how)?;
     let said = words::chain_next(&target);
     let inside = forest.ids(&target);
@@ -443,9 +455,14 @@ fn follow(world: &mut Real, done: &Queue) -> Result<bool> {
     queue.dropped = dropped.intersection(&inside).cloned().collect();
     queue.budget = done.budget;
     queue.day_budget = done.day_budget;
+    queue.begin = plan.as_ref().and_then(|p| p.at);
     world.board.save(&queue)?;
+    world.board.set_plan(None)?;
     world.board.take_dropped(&inside)?;
     world.say(None, &said);
+    if let Some(at) = queue.begin.filter(|at| *at > Timestamp::now()) {
+        world.say(None, &words::begins(at));
+    }
     Ok(true)
 }
 
@@ -2695,6 +2712,7 @@ pub(crate) fn start(
         target
     };
     let flagged = how.accept_changes.is_some();
+    let named = how.parallel.is_some();
     let (mut how, budget, settings, read) = how.settle(home, project, budget)?;
     // Файл настроек могли поменять, пока читались задачи: очередь пойдёт туда, откуда они прочитаны.
     how.store = tasks.kind();
@@ -2770,6 +2788,14 @@ pub(crate) fn start(
         let line = branches(&work, &how.flow)?;
         world.say(None, &line);
     }
+    // Назначенное из окна для этой же цели берём сейчас; названное флагом новее.
+    let plan = world.board.plan()?.filter(|p| p.target == target);
+    if let Some(plan) = &plan {
+        how.parallel = if named { how.parallel } else { plan.parallel };
+        if !flagged {
+            world.board.put(how::CALL, &Some(plan.accept))?;
+        }
+    }
     // Флаг — более новое слово, чем выбор в окне.
     if flagged {
         world.board.put(how::CALL, &None::<bool>)?;
@@ -2797,6 +2823,13 @@ pub(crate) fn start(
     queue.inherit(raised, &forest);
     queue.budget = budget.budget.map(driver::micros);
     queue.day_budget = budget.day_budget.map(driver::micros);
+    if let Some(plan) = plan {
+        queue.begin = plan.at;
+        world.board.set_plan(None)?;
+        if let Some(at) = plan.at.filter(|at| *at > Timestamp::now()) {
+            world.say(None, &words::begins(at));
+        }
+    }
     let mut engine = Engine::new(queue);
     for id in &gone {
         driver::start_over(&mut engine, &mut Past { board: &world.board, claude: &world.claude }, id)?;

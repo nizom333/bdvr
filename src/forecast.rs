@@ -239,7 +239,8 @@ struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     fn new(given: &'a Given<'a>) -> Self {
-        let soon = Moment::new(given.queue.started);
+        // Отложенная очередь начнётся не раньше своего часа.
+        let soon = Moment::new(given.queue.begin.map_or(given.queue.started, |at| at.max(given.queue.started)));
         let rows = given.places.max(Self::parallel(given.how));
         let out = Forecast { places: vec![Vec::new(); rows], person: Vec::new(), end: None, rough: false };
         Self { given, soon, rows: vec![soon; rows], slots: Vec::new(), last: soon, out }
@@ -424,7 +425,17 @@ impl<'a> Plan<'a> {
         let parts = [(Who::Agent, coded), (Who::Program, to)];
         self.take(spent.place, &what, self.soon, &parts[usize::from(spent.handed)..], rough);
         self.slots.push(if self.ahead() { coded } else { to });
-        to
+        self.landed(id, to)
+    }
+
+    /// Когда работа задачи окажется в общей ветке: «с остановкой» до слияния читает человек.
+    fn landed(&mut self, id: &str, to: Moment) -> Moment {
+        if !self.given.forest.get(id).is_some_and(rate::stops) {
+            return to;
+        }
+        let read = self.person(What::Task(id.into()), Stop::Read, to, ANSWER);
+        self.last = self.last.or_later(read);
+        read
     }
 
     /// Задача кончится в `to`: кто ждал её или её файлов, раньше не начнёт.
@@ -473,6 +484,7 @@ impl<'a> Plan<'a> {
                     let to = coded.plus(task.took.program);
                     self.take(None, &what, from, &[(Who::Agent, coded), (Who::Program, to)], task.rough);
                     self.slots[slot] = if self.ahead() { coded } else { to };
+                    let to = self.landed(task.id, to);
                     self.done(&mut left, task.id, &task.files, to);
                 }
             }

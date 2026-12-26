@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::{Cost, Patience, Queue, Raise};
 use crate::finish::Proof;
+use crate::forest::Target;
 use crate::found::Finding;
 use crate::journal::{Journal, Spend};
 use crate::machine::Strain;
@@ -43,6 +44,8 @@ const QUEUE: &str = "queue";
 const CHAIN: &str = "chain";
 /// Что человек убрал из очередей, которых уже нет; см. [`Board::dropped`].
 const DROPPED: &str = "dropped";
+/// Назначенный из окна запуск; `clear` его не трогает.
+const PLAN: &str = "plan";
 /// Куда вольётся готовое этой очереди; см. [`Board::base`].
 const BASE: &str = "base";
 const DELAYS: &str = "delays";
@@ -100,11 +103,27 @@ impl Program {
     }
 }
 
+/// Запуск, что человек назначил на потом: кто поведёт доску, тот и поставит эту очередь.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub target: Target,
+    /// `None` — сразу после нынешней.
+    pub at: Option<Timestamp>,
+    pub parallel: u8,
+    /// Не звать: то же, что выбор «только в беде».
+    pub accept: bool,
+}
+
 /// Поручение человека очереди.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Demand {
     Pause,
+    /// Новый срок и число мест очереди, что ещё не начинала; `at: None` — начать сейчас.
+    Begin {
+        at: Option<Timestamp>,
+        parallel: u8,
+    },
     /// Продолжить очередь и вернуть всё, что застряло.
     Resume {
         parallel: Option<u8>,
@@ -941,6 +960,14 @@ impl Board {
     /// Сколько стоили сессии, начатые с `since`, вместе с оценкой и ревью.
     pub fn spent(&self, since: Timestamp) -> Result<u64> {
         Ok(self.runs(since)?.iter().map(|r| r.total.spend.micros + r.total.spend.guessed).sum())
+    }
+
+    pub fn plan(&self) -> Result<Option<Plan>> {
+        Ok(self.note::<Option<Plan>>(PLAN)?.flatten())
+    }
+
+    pub fn set_plan(&self, plan: Option<&Plan>) -> Result<()> {
+        self.put(PLAN, &plan)
     }
 
     pub fn chain(&self) -> Result<bool> {

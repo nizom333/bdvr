@@ -329,7 +329,9 @@ pub fn run(engine: &mut Engine, world: &mut impl World, mut opt: Options) -> Res
         if queue.pause.is_some() && leaves && !moving {
             return Ok(Outcome::Paused);
         }
-        world.keep_awake(moving);
+        // Ждущая своего часа не даёт компьютеру уснуть: иначе ночной запуск проспали бы.
+        let waits = queue.pause.is_none() && queue.begin.is_some_and(|at| world.now() < at);
+        world.keep_awake(moving || waits);
         let before = mark(world);
         world.sleep(TICK);
         eyes.woke(world, before);
@@ -700,6 +702,11 @@ impl Eyes {
                     world.say(None, "очередь идёт дальше");
                 }
                 Demand::Stop => return Ok(true),
+                Demand::Begin { at, parallel } => {
+                    opt.parallel = parallel.into();
+                    engine.begin(at);
+                    world.say(None, &at.map_or_else(|| "начинаю сейчас".to_owned(), words::begins));
+                }
                 Demand::Order { issues } => {
                     engine.reorder(issues);
                     world.say(None, words::REORDERED);

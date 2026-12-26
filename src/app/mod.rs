@@ -38,6 +38,7 @@ pub(crate) fn needs<'a>(queue: &'a Queue, led: bool, demands: &[Demand]) -> Need
             }
             Demand::Answer { issue, .. } => Some(issue.as_str()),
             Demand::Pause
+            | Demand::Begin { .. }
             | Demand::Resume { .. }
             | Demand::Stop
             | Demand::Call { .. }

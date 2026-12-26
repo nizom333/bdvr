@@ -523,6 +523,11 @@ pub fn chain_next(target: &Target) -> String {
     format!("очередь сама берёт следующее: {what} {}", target.name())
 }
 
+/// Отложенный запуск: пока срок не настал, очередь только ждёт.
+pub fn begins(at: Timestamp) -> String {
+    format!("начну в {}: до этого задач не беру", clock(at))
+}
+
 /// Сколько строк выводит `bdvr wait`: его читает сессия, и это остаётся в её контексте.
 pub const WAIT_LINES: usize = 20;
 

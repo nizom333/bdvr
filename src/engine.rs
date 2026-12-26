@@ -375,6 +375,9 @@ pub struct Queue {
     /// Предел расходов на сутки по всем запускам проекта.
     #[serde(default)]
     pub day_budget: Option<u64>,
+    /// Отложенный запуск: раньше этого времени новых задач не брать.
+    #[serde(default)]
+    pub begin: Option<Timestamp>,
 }
 
 impl Queue {
@@ -434,6 +437,7 @@ impl Queue {
             handed: BTreeSet::new(),
             budget: None,
             day_budget: None,
+            begin: None,
         }
     }
 
@@ -735,6 +739,11 @@ impl Engine {
     /// Человек ставит очередь на паузу: новых задач она не берёт, начатые ведёт до конца.
     pub fn pause(&mut self) {
         self.stop_at(Pause::User);
+    }
+
+    /// Человек меняет срок отложенного запуска.
+    pub fn begin(&mut self, at: Option<Timestamp>) {
+        self.queue.begin = at;
     }
 
     /// Эпик целиком не проверен, и дальше решает человек.
@@ -1697,6 +1706,9 @@ impl Engine {
     /// Берёт следующую задачу, если есть место.
     fn take(&mut self, set: &Set, v: &View) -> Decision {
         let q = &self.queue;
+        if q.begin.is_some_and(|at| v.now < at) {
+            return self.settled();
+        }
         if self.begun(v) && q.jobs.is_empty() && !q.parked.iter().any(|p| p.why.waits()) {
             return self.stop_at(Pause::NothingReady);
         }

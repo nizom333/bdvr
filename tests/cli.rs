@@ -12,7 +12,7 @@ use std::process::{self, Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bdvr::board::Board;
+use bdvr::board::{Board, Plan};
 use bdvr::digest;
 use bdvr::engine::Queue;
 use bdvr::forest::Target;
@@ -3992,6 +3992,43 @@ fn a_finished_queue_takes_the_next_group_only_when_asked_to() {
             assert!(!s.git(&["branch", "--list", "search*"]).contains("search"));
         }
     }
+}
+
+/// Назначенный из окна запуск очередь берёт и без выключателя «сама», и до срока ждёт; названная
+/// руками цель берёт своё назначение.
+#[test]
+fn a_planned_start_is_taken_by_the_leader_or_by_the_next_run() {
+    let s = Stand::new("planned_start");
+    let tasks = r#"[{"id":"shop-1","status":"open","title":"Схема","labels":["group:rel"]},
+{"id":"shop-2","status":"open","title":"Поиск","labels":["group:search"]}]"#;
+    s.file("tasks.json", tasks);
+    let board = Board::open(&s.root.join("home/.config/bdvr"), &s.root.join("project")).unwrap();
+    let at = Timestamp::now() + Duration::from_secs(3600);
+    let plan = Plan { target: Target::Group("search".into()), at: Some(at), parallel: 2, accept: false };
+    board.set_plan(Some(&plan)).unwrap();
+
+    let out = s.run(&["run", "--group", "rel"]);
+
+    assert!(out.status.success(), "{}", text(&out));
+    s.until(&["log"], "начну в ");
+    let queue = board.queue().unwrap().unwrap();
+    assert_eq!((queue.target, queue.begin, queue.jobs.len()), (plan.target.clone(), Some(at), 0));
+    assert_eq!(board.plan().unwrap(), None, "назначение стало очередью");
+    assert!(s.run(&["stop"]).status.success());
+    let since = Instant::now();
+    while board.queue().unwrap().is_some() || board.running() {
+        assert!(since.elapsed() < HANG, "{}", text(&s.run(&["log"])));
+        thread::sleep(Duration::from_millis(200));
+    }
+
+    board.set_plan(Some(&plan)).unwrap();
+    let out = s.run(&["run", "--group", "search", "--detach"]);
+
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(board.queue().unwrap().unwrap().begin, Some(at));
+    assert_eq!(board.plan().unwrap(), None);
+    assert!(!text(&s.run(&["log"])).contains("сессия sshop-2"), "до срока никого не запускают");
+    assert!(s.run(&["stop"]).status.success());
 }
 
 /// Убранную человеком задачу «сама» не берёт и через очередь: эпик, где осталась она одна, пропущен,

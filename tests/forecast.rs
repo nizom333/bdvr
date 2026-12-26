@@ -351,3 +351,22 @@ fn a_question_in_the_session_holds_its_place_until_the_answer() {
     assert_eq!(person(&f, NOW), [("e.1".into(), Stop::Answer, 30, 36)]);
     assert_eq!(places(&f, NOW)[0][..2], [agent("e.1", 30, 42), program("e.1", 42, 44)]);
 }
+
+#[test]
+fn a_task_with_a_stop_waits_for_the_person_before_its_merge() {
+    let tasks = [task("e.1", &["complexity:medium", "stop:merge"], &[], ""), task("e.2", MEDIUM, &["e.1"], "")];
+
+    let f = World::new(2, &tasks).at(NOW);
+
+    // Код и проверки e.1 — до 42-й, десять минут на человека; зависимая начинает после него.
+    assert_eq!(person(&f, NOW), [("e.1".to_owned(), Stop::Read, 42, 52)]);
+    assert_eq!(places(&f, NOW)[0][2], agent("e.2", 52, 62));
+}
+
+#[test]
+fn a_queue_set_for_later_is_drawn_from_its_time() {
+    let mut world = World::new(1, &[task("e.1", MEDIUM, &[], "")]);
+    world.queue.begin = Some(t(NOW + 60));
+
+    assert_eq!(places(&world.at(NOW), NOW)[0][..2], [agent("e.1", 90, 100), program("e.1", 100, 102)]);
+}

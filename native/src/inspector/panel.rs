@@ -1,0 +1,61 @@
+//! Ширина инспектора и скрыт ли он: своё у каждого компьютера, рядом с памятью левой панели.
+use std::path::PathBuf;
+
+pub const WIDTH: f32 = crate::theme::size::INSPECTOR;
+pub const MIN: f32 = 280.;
+pub const MAX: f32 = 520.;
+/// Поле вокруг.
+pub const MARGIN: f32 = 8.;
+/// Уже этого инспектору не остаётся места рядом со схемой.
+const NARROW: f32 = 760.;
+
+pub struct Panel {
+    width: f32,
+    hidden: bool,
+    file: Option<PathBuf>,
+}
+
+impl Panel {
+    pub fn load(file: Option<PathBuf>) -> Self {
+        let kept = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        let mut words = kept.split_whitespace();
+        let width = words.next().and_then(|w| w.parse::<f32>().ok()).filter(|w| w.is_finite());
+        let hidden = words.next() == Some("1");
+        Self { width: width.map_or(WIDTH, |w| w.clamp(MIN, MAX)), hidden, file }
+    }
+
+    pub fn save(&self) {
+        let Some(file) = &self.file else { return };
+        if let Err(e) = std::fs::write(file, format!("{} {}", self.width, u8::from(self.hidden))) {
+            eprintln!("ширина инспектора не запомнена: {e}");
+        }
+    }
+
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Ширина самой панели.
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// Сколько места справа занять в окне шириной `wide`.
+    pub fn room(&self, wide: f32) -> f32 {
+        if self.hidden || wide < NARROW { 0. } else { self.width + MARGIN }
+    }
+
+    pub fn toggle(&mut self) {
+        self.hidden = !self.hidden;
+        self.save();
+    }
+
+    pub fn drag(&mut self, to: f32) {
+        self.width = to.clamp(MIN, MAX);
+    }
+
+    pub fn reset(&mut self) {
+        self.width = WIDTH;
+        self.save();
+    }
+}

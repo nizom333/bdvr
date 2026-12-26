@@ -134,7 +134,7 @@ pub mod size {
     pub const SCROLL: f32 = 5.;
 
     pub const SIDE: f32 = 244.;
-    pub const INSPECTOR: f32 = 330.;
+    pub const INSPECTOR: f32 = 328.;
 }
 
 pub mod radius {

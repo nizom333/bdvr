@@ -13,7 +13,7 @@ use crate::feed;
 use crate::inspector::{self, Inspector};
 use crate::kanban::Kanban;
 use crate::list::List;
-use crate::parts::{Part, Shared};
+use crate::parts::{Button, Icon, Part, Shared};
 use crate::scheme::Scheme;
 use crate::side::{Resized, Side};
 use crate::state::{Pane, Place, State};
@@ -65,8 +65,10 @@ impl Root {
         let shared = Shared::new(State::new(wake, place, options.clock), options.dark, cx);
         cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
         let part = shared.clone();
-        let side = cx.new(|cx| Side::new(part.clone(), options.memory, cx));
+        let side = cx.new(|cx| Side::new(part.clone(), options.memory.clone(), cx));
         cx.subscribe(&side, |_, _, _: &Resized, cx| cx.notify()).detach();
+        let inspector = cx.new(|cx| Inspector::new(part.clone(), options.memory, cx));
+        cx.subscribe(&inspector, |_, _, _: &inspector::Resized, cx| cx.notify()).detach();
         Self {
             side,
             top: cx.new(|cx| Top::new(part.clone(), cx)),
@@ -74,7 +76,7 @@ impl Root {
             kanban: cx.new(|cx| Kanban::new(part.clone(), cx)),
             list: cx.new(|cx| List::new(part.clone(), cx)),
             timeline: cx.new(|cx| Timeline::new(part.clone(), cx)),
-            inspector: cx.new(|cx| Inspector::new(part, cx)),
+            inspector,
             shared,
             focus: cx.focus_handle(),
             copies: options.copies,
@@ -126,8 +128,14 @@ impl Root {
         });
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shared.motion.keyed(cx);
+        // ⌥⌘I прячет и показывает инспектор, где бы ни был фокус.
+        let mods = event.keystroke.modifiers;
+        if event.keystroke.key == "i" && mods.alt && (mods.platform || mods.control) {
+            self.inspector.update(cx, |part, cx| part.toggle(window, cx));
+            return;
+        }
         // Клавиши поля ввода и панели — не клавиши окна.
         if !self.focus.is_focused(window) {
             return;
@@ -171,6 +179,7 @@ impl Render for Root {
             Pane::List => AnyView::from(self.list.clone()),
         };
         let side = self.panel(wide, cx);
+        let room = self.inspector.read(cx).room(wide);
         let line =
             div().flex_none().h(px(self.timeline.read(cx).height())).mx_3().mt_4().mb_2().child(self.timeline.clone());
         div()
@@ -201,7 +210,17 @@ impl Render for Root {
                     .child(div().flex_1().min_h_0().mx_3().child(middle))
                     .when(tall >= 560., |d| d.child(line)),
             )
-            .when(wide >= 760., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(inspector::WIDTH))))
+            .when(room > 0., |d| d.child(AnyView::from(self.inspector.clone()).cached(fixed(room))))
+            // Спрятанный возвращают кнопкой в углу или клавишами.
+            .when(wide >= 760. && self.inspector.read(cx).hidden(), |d| {
+                let inspector = self.inspector.clone();
+                let show = Button::new("show-inspector", &self.shared, "")
+                    .icon(Icon::Insp)
+                    .name(inspector::SHOW)
+                    .small()
+                    .on_click(move |_, window, cx| inspector.update(cx, |part, cx| part.toggle(window, cx)));
+                d.child(div().absolute().top(px(8.)).right(px(8.)).child(show))
+            })
             .child(self.shared.popups.clone())
             .child(self.shared.tip.clone())
     }

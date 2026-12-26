@@ -44,14 +44,6 @@ pub fn lasted(secs: i64) -> String {
     }
 }
 
-pub fn tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1} млн", n as f64 / 1e6).replace('.', ",")
-    } else {
-        format!("{} тыс.", n / 1000)
-    }
-}
-
 /// Почему очередь отказала в поручении; те же слова, что в `window/ui/words.ts`.
 pub fn refusal(why: &Refusal) -> String {
     use Refusal as R;

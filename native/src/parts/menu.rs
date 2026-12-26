@@ -282,6 +282,6 @@ impl RenderOnce for Choice {
             .relative()
             .flex_none()
             .child(watch.absolute().top_0().left_0().size_full())
-            .child(Button::new(self.id, &self.shared, current).icon(Icon::Down).small().on_click(open))
+            .child(Button::new(self.id, &self.shared, current).trail(Icon::Chevrons).small().on_click(open))
     }
 }

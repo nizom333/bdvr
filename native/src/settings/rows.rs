@@ -36,12 +36,27 @@ impl Settings {
                 View::Start => list.child(self.start(c, cx)),
                 View::Lists(shown) => list.child(self.lists(shown, c, cx)),
                 View::Check => list.child(self.script(c, cx)),
+                View::Week => list.child(self.week(&group.rows[0], c, window, cx)),
+                View::Accounts => list.child(self.accounts(&group.rows[0], c, cx)),
                 View::Table(tiers) => list.child(self.table(group, tiers, c, window, cx)),
-                View::Rows => {
-                    for (n, row) in group.rows.iter().enumerate() {
-                        list = list.child(self.row(at, row, n > 0, false, c, window, cx));
+                View::Themes => list.child(self.themes(&group.rows[0], c, cx)),
+                View::Keys => list.child(self.key_grid(group.rows, c, window, cx)),
+                View::Rows | View::Notify | View::Schedule => {
+                    // Без своего названия группа после названной слилась бы с ней.
+                    if group.title.is_empty() && i > 0 && !self.sections[at].groups[i - 1].title.is_empty() {
+                        list = list.child(div().h(px(18.)).flex_none());
                     }
-                    list
+                    let scheduled = matches!(group.view, View::Schedule);
+                    if scheduled {
+                        list = list.child(self.schedules(c, cx));
+                    }
+                    for (n, row) in group.rows.iter().enumerate() {
+                        list = list.child(self.row(at, row, n > 0 || scheduled, false, c, window, cx));
+                    }
+                    match group.view {
+                        View::Notify => list.child(self.calls(&group.rows[1], c, cx)),
+                        _ => list,
+                    }
                 }
             };
         }
@@ -89,9 +104,15 @@ impl Settings {
             false => row.hint.to_owned(),
         };
         let low = hint.is_empty();
+        // В расписании строки без значков: они в одном ряду с расписаниями из доски.
+        let plain = cards.is_some() || matches!(row.control, Control::Every) && !found;
+        // Расход рядом с потолком — только в самом разделе: в найденном ему нет места.
+        let meter = (!found).then(|| self.meter(row.key, c)).flatten();
+        let metered = meter.is_some();
+        // Расходы у потолков стоят столбцом: название при них одной ширины.
         let text = div()
-            .flex_1()
             .min_w_0()
+            .map(|d| if meter.is_some() { d.w(px(230.)).flex_shrink(1.) } else { d.flex_1() })
             .child(div().font_weight(FontWeight::MEDIUM).child(row.title))
             .children((!low).then(|| div().text_size(px(12.)).text_color(c.dim).child(hint)));
         let control = now.as_ref().map(|now| self.control(row, now, c, window, cx));
@@ -101,11 +122,15 @@ impl Settings {
             .items_center()
             .gap(px(10.))
             .min_h(px(if low { 42. } else { 52. }))
+            .when(!low, |d| d.py(px(8.)))
             .px(px(10.))
-            .children(cards.is_none().then_some(glyph))
+            .children((!plain && meter.is_none()).then_some(glyph))
             .child(text)
+            .children(meter)
             .children(mark)
             // Нажатое на самой настройке — не щелчок по строке: в найденном он увёл бы в раздел.
+            // Без `flex_1` у названия управление к правому краю ничто не прижимает.
+            .children(metered.then(|| div().flex_1()))
             .child(div().flex_none().on_any_mouse_down(|_, _, cx| cx.stop_propagation()).children(control));
         named(div().id(row.key), Role::ListItem, format!("{}, {value}", row.title))
             .aria_selected(picked)

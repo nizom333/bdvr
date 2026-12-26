@@ -115,6 +115,14 @@ pub fn bad_account(item: &str) -> String {
     )
 }
 
+pub fn not_account_dir(dir: &Path) -> String {
+    format!("{} — не папка: назовите папку настроек аккаунта Claude Code", dir.display())
+}
+
+pub fn account_listed(name: &str) -> String {
+    format!("эта папка уже в списке под именем «{name}»")
+}
+
 pub fn no_account(name: &str, known: &str) -> String {
     format!("нет аккаунта «{name}». Есть: {known}. Новый — в accounts вашего файла настроек")
 }

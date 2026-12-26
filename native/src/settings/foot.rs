@@ -32,6 +32,9 @@ impl Settings {
         if self.project && entry(row).only_stronger && now.locked.is_none() && !now.idle {
             effect.push(words::STRONGER.into());
         }
+        if entry(row).personal() && !self.project {
+            effect.push(words::PERSONAL.into());
+        }
         let line = command(entry(row), now.here.as_ref(), self.project);
         let (copied, hover) = (line.clone(), c.ink);
         let copy = reach(div().id("command"), Role::Button, words::COPY, c.blue.opacity(0.7))

@@ -44,6 +44,7 @@ use bdvr::journal::{Journal, Pulse, Spend};
 use bdvr::lesson::{self, Lesson};
 use bdvr::machine::Strain;
 use bdvr::model::{HUMAN_LABEL, Issue, Status};
+use bdvr::notify;
 use bdvr::pace::Limits;
 use bdvr::places;
 use bdvr::plan::{self, Plan};
@@ -201,9 +202,6 @@ impl Asked {
         Ok((how, budget, shown, read))
     }
 }
-
-/// Сколько ждать команду уведомлений: дольше очередь не стоит.
-pub(crate) const CALL_TIME: Duration = Duration::from_secs(5);
 
 /// Сколько `resume` ждёт, пока идущая очередь прочтёт поручение: читает она их на каждом шаге, а шаг
 /// бывает долгим — оценка задач или слияние.
@@ -1232,22 +1230,6 @@ impl Real {
         if let Some(work) = &mut self.work {
             work.build = how.session.build.clone();
         }
-    }
-
-    /// Запускает `queue.call_command`. Из её вывода не берётся ничего: в нём может быть токен.
-    fn tell(&self, args: Vec<String>) -> Result<()> {
-        // С доски: `resume` мог поменять ключ у идущей очереди, а новой сессии до вызова может и не быть.
-        let how = self.board.note::<How>(how::KEY)?.unwrap_or_default();
-        let Some(program) = &how.call_command else { return Ok(()) };
-        let home = &self.claude.home;
-        let program = match program.strip_prefix("~/") {
-            Some(rest) => home.join(rest).display().to_string(),
-            None => program.clone(),
-        };
-        let cmd = proc::Cmd { program, args, only: None, env: vec![], dir: home.clone(), timeout: CALL_TIME };
-        let done = proc::output(&cmd)?;
-        ensure!(done.code == Some(0), words::call_failed(&cmd.program, done.code));
-        Ok(())
     }
 
     /// Всё, что сделано под этой целью. Прочитано заново: метки и задачи могли смениться.
@@ -2789,19 +2771,9 @@ impl World for Real {
         if self.quiet {
             return Ok(());
         }
-        let project = self.claude.project.file_name().unwrap_or_default().to_string_lossy();
-        // Причину мог написать агент: в скрипт она не попадает, а приходит ему аргументом.
-        let script = ["on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run"];
-        let mut args: Vec<String> = script.iter().flat_map(|l| ["-e".to_owned(), (*l).to_owned()]).collect();
-        let message = ["bdvr".to_owned(), plain(&words::call(&project, issue, why))];
-        args.extend(message.clone());
-        let dir = self.claude.project.clone();
-        let mac = proc::Cmd { program: "osascript".into(), args, only: None, env: vec![], dir, timeout: CALL_TIME };
-        let mac = proc::run(&mac).err().map(|e| format!("{e:#}"));
-        let own = self.tell(message.into()).err().map(|e| words::not_told(&format!("{e:#}")));
-        let failed: Vec<String> = mac.into_iter().chain(own).collect();
-        ensure!(failed.is_empty(), "{}", failed.join("; "));
-        Ok(())
+        // С доски: `resume` мог поменять ключ у идущей очереди, а новой сессии до вызова может и не быть.
+        let own = self.board.note::<How>(how::KEY).map(|how| how.unwrap_or_default().call_command);
+        notify::send(notify::SYSTEM, &self.claude.home, &self.claude.project, own, issue, why)
     }
 
     fn wrote(&mut self, session: &str) -> Option<Timestamp> {

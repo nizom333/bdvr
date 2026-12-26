@@ -11,7 +11,7 @@ pub use bdvr::lists::List;
 pub use bdvr::measure::{Measured, Now, Part, runs};
 use bdvr::settings::{self, Layer, Origin, Value};
 pub use bdvr::summary::Typical;
-use bdvr::{checkfile, config, lists, measure, prefs, summary, work};
+use bdvr::{arch, checkfile, config, lists, measure, notify, prefs, summary, tidy, work};
 
 /// Что лежит в файлах человека и проекта.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -35,6 +35,8 @@ pub struct Facts {
     pub measured: Measured,
     /// Сколько обычно стоят задачи каждой сложности; мало влитых — сложности здесь нет.
     pub levels: Vec<Typical>,
+    /// Через сколько эпиков уборка и напоминание об архитектуре; `None` — ещё не прочитано.
+    pub every: Option<[u32; 2]>,
 }
 
 /// Почему значение не записано.
@@ -71,16 +73,43 @@ pub fn facts(home: &Path, project: &Path) -> Facts {
     let read = || -> anyhow::Result<Facts> {
         let measured = measure::read(&root, project)?;
         let main = work::main_folder(project);
-        let levels = match Board::place(&root, &main).exists() {
-            true => summary::typical(&Board::open(&root, &main)?)?.0,
-            false => Vec::new(),
+        let (levels, every) = match Board::place(&root, &main).exists() {
+            true => {
+                let board = Board::open(&root, &main)?;
+                (summary::typical(&board)?.0, [tidy::scheduled(&board)?, arch::scheduled(&board)?])
+            }
+            false => (Vec::new(), [0, 0]),
         };
-        Ok(Facts { measured, levels })
+        Ok(Facts { measured, levels, every: Some(every) })
     };
     read().unwrap_or_else(|why| {
         eprintln!("bdvr: {why:#}");
         Facts::default()
     })
+}
+
+/// Что очередь делает сама раз в несколько эпиков; записано в доске проекта, а не в настройках.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Schedule {
+    Tidy,
+    Arch,
+}
+
+/// То же, что `bdvr tidy --every` и `bdvr arch --every`.
+pub fn schedule(home: &Path, project: &Path, what: Schedule, every: u32) -> Result<(), String> {
+    let done = || -> anyhow::Result<()> {
+        let board = Board::open(&home.join(".config/bdvr"), &work::main_folder(project))?;
+        match what {
+            Schedule::Tidy => tidy::every(&board, every),
+            Schedule::Arch => arch::every(&board, every),
+        }
+    };
+    done().map_err(|why| format!("{why:#}"))
+}
+
+/// Проверочное уведомление той же дорогой, что у очереди. `own` — своя команда, какой её видно в окне.
+pub fn notify_test(system: &str, home: &Path, project: &Path, own: Option<String>, why: &str) -> Result<(), String> {
+    notify::send(system, home, project, Ok(own), None, why).map_err(|why| format!("{why:#}"))
 }
 
 /// Проверка проекта, запущенная из окна.
@@ -220,6 +249,38 @@ mod tests {
         assert_eq!(now(&files, "review.enabled").0, Value::Bool(false));
         let on = Some(Value::Bool(true));
         assert!(set(&home, &project, "review.enabled", on, false, false).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_test_notification_reaches_both_and_a_failed_command_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, project) = stand("notify");
+        let script = |name: &str, code: u8| {
+            let at = home.join(name);
+            fs::write(&at, format!("#!/bin/sh\nprintf '%s|' \"$@\" > '{}.got'\nexit {code}\n", at.display()))
+                .expect("скрипт");
+            fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).expect("права");
+            at.display().to_string()
+        };
+        let got = |name: &str| fs::read_to_string(home.join(format!("{name}.got"))).expect("позвали");
+        let (system, own) = (script("system", 0), script("own", 0));
+        notify_test(&system, &home, &project, Some("~/own".into()), "проверка").expect("отправлено");
+        assert_eq!(got("own"), "bdvr|shop: проверка|");
+        assert!(got("system").ends_with("end run|bdvr|shop: проверка|"), "{}", got("system"));
+
+        script("own", 3);
+        let why = notify_test(&system, &home, &project, Some(own.clone()), "проверка").expect_err("отказ");
+        assert_eq!(why, format!("queue.call_command: {own} вышла с кодом 3"));
+    }
+
+    #[test]
+    fn the_schedule_of_the_window_is_the_one_the_queue_counts() {
+        let (home, project) = stand("schedule");
+        assert_eq!(facts(&home, &project).every, Some([0, 0]));
+        schedule(&home, &project, Schedule::Tidy, 3).expect("записано");
+        schedule(&home, &project, Schedule::Arch, 5).expect("записано");
+        assert_eq!(facts(&home, &project).every, Some([3, 5]));
     }
 
     #[test]

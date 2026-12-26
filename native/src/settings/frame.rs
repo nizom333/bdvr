@@ -39,6 +39,13 @@ pub struct Settings {
     /// Поля «дописать» у списков проекта.
     pub(super) adding: [Option<Adding>; 3],
     pub(super) list_said: Option<(List, String)>,
+    pub(super) money: super::usage::Money,
+    /// Проверочное уведомление.
+    pub(super) call: super::notify::Call,
+    /// Почему расписание не записалось.
+    pub(super) schedule_said: Option<String>,
+    /// Клавиша этой строки ждёт новую.
+    pub(super) catching: Option<&'static Row>,
     /// Что с проверкой проекта, запущенной из окна.
     pub(super) checking: Option<Check>,
     pub(super) hopes: Vec<Hope>,
@@ -122,6 +129,10 @@ impl Settings {
             adding: [None, None, None],
             checking: None,
             list_said: None,
+            money: Default::default(),
+            call: Default::default(),
+            schedule_said: None,
+            catching: None,
             hopes: Vec::new(),
             turn_of_write: 0,
             writing: None,
@@ -160,49 +171,6 @@ impl Settings {
         self.search.read(cx).text().trim()
     }
 
-    pub(super) fn clear_search(&mut self, cx: &mut Context<Self>) {
-        self.search.update(cx, |field, cx| field.set_text("", cx));
-        self.scroll.handle.set_offset(Default::default());
-        cx.notify();
-    }
-
-    pub(super) fn pick(&mut self, key: &'static str, cx: &mut Context<Self>) {
-        self.picked = Some(key);
-        cx.notify();
-    }
-
-    /// Открывает раздел, а с `row` — на этой строке.
-    pub(super) fn go(&mut self, at: usize, row: Option<&'static str>, cx: &mut Context<Self>) {
-        self.clear_search(cx);
-        (self.at, self.picked, self.said, self.naming) = (at, row, None, None);
-        self.wanted.set(row);
-        cx.notify();
-    }
-
-    fn open_found(&mut self, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        let chosen = rows.iter().find(|(_, r)| self.picked == Some(r.key)).or(rows.first());
-        if let Some(&(at, row)) = chosen.filter(|_| !self.asked(cx).is_empty()) {
-            self.go(at, Some(row.key), cx);
-        }
-    }
-
-    pub(super) fn walk(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        let now = rows.iter().position(|(_, r)| self.picked == Some(r.key));
-        let next = now.map_or(0, |at| at.saturating_add_signed(by).min(rows.len().saturating_sub(1)));
-        if let Some((_, row)) = rows.get(next) {
-            self.wanted.set(Some(row.key));
-            self.pick(row.key, cx);
-        }
-    }
-
-    /// О какой строке говорят внизу.
-    pub(super) fn told_about(&self, cx: &gpui::App) -> Option<&'static Row> {
-        let rows = self.rows(cx);
-        rows.iter().find(|(_, r)| self.picked == Some(r.key)).or(rows.first()).map(|(_, r)| *r)
-    }
-
     fn header(&self, title: String, cx: &mut Context<Self>) -> Div {
         let this = cx.entity();
         let scope = Segmented::new("scope", &self.shared, usize::from(self.project))
@@ -211,6 +179,7 @@ impl Settings {
             .on_pick(move |i, _, cx| {
                 this.update(cx, |this, cx| {
                     (this.project, this.said, this.naming, this.refill) = (i == 1, None, None, true);
+                    this.catching = None;
                     cx.notify();
                 });
             });
@@ -284,9 +253,14 @@ impl Render for Settings {
             .line_height(px(size::LINE))
             .font_family(".SystemUIFont")
             .track_focus(&self.focus)
+            // Раньше всего: пока ждут новую клавишу, она не должна нажать кнопку или закрыть окно.
+            .capture_key_down(cx.listener(|this, e, _, cx| this.catch(e, cx)))
             .on_key_down(cx.listener(|this, e, window, cx| this.key(e, window, cx)))
             .on_any_mouse_down(cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus, cx);
+                if this.catching.take().is_some() {
+                    cx.notify();
+                }
                 this.shared.tip.update(cx, |tip, cx| tip.dismiss(cx));
             }))
             .child(header)

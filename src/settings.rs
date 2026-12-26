@@ -1218,6 +1218,42 @@ pub fn resolve(entry: &Entry, layers: &[Layer]) -> (Value, Origin) {
     if named.0 == own.0 || stronger { named } else { own }
 }
 
+/// Новый текст файла человека: в списке аккаунтов появилась запись `name` с папкой `dir` или, без
+/// `dir`, не стало записи `name`. `None` — убирать нечего. Негодные записи остаются, как были.
+pub fn edit_accounts(text: Option<&str>, name: &str, dir: Option<&str>) -> Result<Option<String>, String> {
+    let mut top = text.map(sections).transpose()?.unwrap_or_default();
+    let list = top.entry(ACCOUNTS).or_insert_with(|| Json::Array(Vec::new()));
+    let Some(list) = list.as_array_mut() else { return Err(words::NOT_ACCOUNTS.into()) };
+    match dir {
+        Some(dir) => list.push(serde_json::json!({ "name": name, "dir": dir })),
+        None => {
+            let had = list.len();
+            list.retain(|item| item.get("name").and_then(Json::as_str) != Some(name));
+            if list.len() == had {
+                return Ok(None);
+            }
+            if list.is_empty() {
+                top.remove(ACCOUNTS);
+            }
+        }
+    }
+    Ok(Some(format!("{:#}\n", Json::Object(top))))
+}
+
+/// Имя аккаунта по его папке: `~/.claude-work` — `work`; занятое получает номер.
+pub fn account_name(dir: &Path, taken: &[Account]) -> String {
+    let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = folder.trim_start_matches('.');
+    let folder = folder.strip_prefix("claude-").unwrap_or(folder);
+    let plain: String =
+        folder.chars().map(|c| if c.is_alphanumeric() || "._-@".contains(c) { c } else { '-' }).collect();
+    let plain = plain.trim_start_matches('-');
+    let base = if plain.is_empty() || plain == MAIN { "account" } else { plain };
+    let free = |name: &String| !taken.iter().any(|a| a.name == *name);
+    let numbered = (2..).map(|n| format!("{base}-{n}"));
+    std::iter::once(base.to_owned()).chain(numbered).find(free).unwrap_or_else(|| base.to_owned())
+}
+
 /// Новый текст файла: настройка записана или, без `value`, убрана; остальное как было.
 /// `None` — менять нечего. Файл, который не разобрать, не переписывается.
 pub fn edit(text: Option<&str>, entry: &Entry, value: Option<Value>) -> Result<Option<String>, String> {

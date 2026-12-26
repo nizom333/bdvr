@@ -426,6 +426,15 @@ pub fn every(board: &Board, n: u32) -> Result<()> {
     counted(board, EVERY, n)
 }
 
+/// Через сколько спецификаций уборка; ноль — выключена.
+pub fn scheduled(board: &Board) -> Result<u32> {
+    step_of(board, EVERY)
+}
+
+pub(crate) fn step_of(board: &Board, key: &str) -> Result<u32> {
+    Ok(board.note::<(u32, u32)>(key)?.unwrap_or_default().0)
+}
+
 /// Ещё одна спецификация влита. Пора ли убирать? По умолчанию — никогда.
 pub fn due(board: &Board) -> Result<bool> {
     count(board, EVERY)

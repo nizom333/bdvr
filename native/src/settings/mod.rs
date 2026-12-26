@@ -1,15 +1,21 @@
 //! Окно настроек. Раздел — это данные: какие ключи, чем их меняют и какими словами о них говорят (`order.rs`);
 //! строки, поиск, пояснение внизу и запись у всех разделов общие.
+mod accounts;
 mod cards;
 mod checks;
+mod clean;
 mod code;
 mod controls;
 mod edit;
 mod find;
 mod foot;
 mod frame;
+mod hotkeys;
 mod keys;
 mod lists;
+mod money;
+mod nav;
+mod notify;
 mod order;
 mod rail;
 mod review;
@@ -19,8 +25,11 @@ mod session;
 mod start;
 mod step;
 mod table;
+mod term;
 mod turn;
 mod typing;
+mod usage;
+mod week;
 mod words;
 
 use gpui::prelude::*;
@@ -74,6 +83,18 @@ pub enum View {
     Lists(&'static [List]),
     /// `.bdvr/check` и его запуск; строк у них нет.
     Check,
+    /// Полоса недели с чертой остановки; строка — черта.
+    Week,
+    /// Аккаунты карточками; строка — выбор аккаунта очереди.
+    Accounts,
+    /// Строки, а под ними образец уведомления и проверочное.
+    Notify,
+    /// Темы образцами и вид экрана; строка — тема.
+    Themes,
+    /// Клавиши по две в ряд.
+    Keys,
+    /// Расписания проекта из его доски, под ними строки.
+    Schedule,
 }
 
 /// Название строки таблицы.
@@ -120,6 +141,12 @@ pub enum Control {
     Text(&'static str),
     /// Список слов через запятую: каждое убирают отдельно.
     Words(&'static str),
+    /// Один из названных аккаунтов.
+    Account,
+    /// Клавиша действия: меняется нажатием новой.
+    Key,
+    /// Раз в сколько эпиков; ноль — никогда.
+    Every,
 }
 
 /// Когда изменённое начинает действовать.
@@ -134,7 +161,18 @@ pub enum When {
 }
 
 /// Разделы, которые уже есть: остальных в окне не видно.
-pub static SECTIONS: &[Section] = &[order::SECTION, session::SECTION, code::SECTION, checks::SECTION, review::SECTION];
+pub static SECTIONS: &[Section] = &[
+    order::SECTION,
+    session::SECTION,
+    code::SECTION,
+    checks::SECTION,
+    review::SECTION,
+    money::SECTION,
+    accounts::SECTION,
+    notify::SECTION,
+    term::SECTION,
+    clean::SECTION,
+];
 
 #[derive(Default)]
 struct Opened {

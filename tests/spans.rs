@@ -83,6 +83,7 @@ fn status_says_how_long_what_now_and_when_the_agent_wrote() {
             quiet: Some(m(quiet)),
             handed: false,
             ended: false,
+            running: true,
             reviewing: false,
             doing,
         };
@@ -99,10 +100,22 @@ fn status_says_how_long_what_now_and_when_the_agent_wrote() {
         quiet: Some(m(31)),
         handed: true,
         ended: true,
+        running: true,
         reviewing: true,
         doing: "",
     };
     assert_eq!(words::live(&waits), "идёт 42 мин · жду проверку безопасности · писал в журнал 31 мин назад");
+    // Сданный и законченный ход не молчит, ведёт очередь кто-нибудь или нет.
+    for (handed, ended, running) in
+        [(true, true, false), (true, false, false), (false, true, false), (false, true, true)]
+    {
+        let over = words::Live { quiet: Some(m(120)), handed, ended, running, reviewing: false, phase: None, ..waits };
+        assert_eq!(
+            words::live(&over),
+            "идёт 42 мин · сессия закончила ход · писал в журнал 2 ч 0 мин назад",
+            "{handed} {ended} {running}"
+        );
+    }
 }
 
 #[test]

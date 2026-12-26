@@ -1026,6 +1026,34 @@ fn handed_over_work_is_not_called_starting() {
 }
 
 #[test]
+fn a_stopped_queue_checks_nothing_that_was_handed_over() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    let message = json!({"id": "m", "content": [{"type": "text", "text": "Готово\nREADY"}]});
+    let line = json!({"type": "assistant", "timestamp": t(11), "message": message}).to_string() + "\n";
+    std::fs::write(at.join("full.jsonl"), line).unwrap();
+    let mut journal = Journal::default();
+    journal.read(dir.path(), "full");
+    let mut shot = shot();
+    shot.journals.insert("sa".into(), journal);
+    shot.running = false;
+    // Отметка проверок осталась от прерванной очереди, а когда её видели, неизвестно.
+    for marks in [vec![], vec![Mark { at: t(26), phase: Phase::Checks }]] {
+        shot.marks.insert("a".into(), marks);
+        let screen = seen_at(&shot, &mut on_board("a"), 200, 60);
+        assert!(screen.contains("Пишет код 1") && screen.contains("Проверка 0"), "{screen}");
+        assert!(!screen.contains("проверки ·"), "{screen}");
+        let text = seen_at(&shot, &mut on("a"), 220, 40);
+        assert!(!text.contains("проверяет её") && text.contains("Сессия закончила ход"), "{text}");
+    }
+    shot.marks.clear();
+    let view = bdvr::view::View::of(&shot, shot.now);
+    assert_eq!((view.queue[0].step, view.queue[0].program), (Some(0), false));
+    assert!(!view.now[0].program);
+}
+
+#[test]
 fn spend_of_the_queue_does_not_vanish_at_midnight() {
     let mut shot = shot();
     shot.today = t(20);

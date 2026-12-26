@@ -394,8 +394,7 @@ impl<'a> Known<'a> {
     /// Занятый агент, который молчит, а работу не сдал.
     pub fn silent(&self, id: &str) -> Option<SignedDuration> {
         let busy = self.agent(id).is_some_and(|a| a.state() == State::Working);
-        let handed = self.journal(id).is_some_and(Journal::ready);
-        self.quiet(id).filter(|quiet| busy && !handed && *quiet >= SILENT)
+        self.quiet(id).filter(|quiet| busy && !self.handed(id) && *quiet >= SILENT)
     }
 
     /// Слова точнее `said`: сдана, молчит, ждёт лимита или места.
@@ -408,6 +407,8 @@ impl<'a> Known<'a> {
         let unchecked = over || (said == words::TURN_OVER || said == words::SESSION_STARTS) && self.handed(id);
         if self.running && unchecked {
             Some(words::QUEUE_CHECKS.into())
+        } else if over {
+            Some(words::TURN_OVER.into())
         } else if said == words::AGENT_WORKS {
             self.silent(id).map(words::silent)
         } else if mark == Mark::Ready {

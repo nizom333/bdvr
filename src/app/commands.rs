@@ -1024,9 +1024,9 @@ pub(crate) fn live(board: &Board, claude: &Claude, q: &Queue) -> Result<HashMap<
             asleep,
             phase: marks.last().filter(|_| running).map(|m| m.phase),
             quiet,
-            // Без очереди сданное никто не проверяет и не вливает.
-            handed: running && pulse.as_ref().is_some_and(|p| p.ready),
+            handed: q.handed.contains(&job.issue) || pulse.as_ref().is_some_and(|p| p.ready),
             ended: pulse.as_ref().is_some_and(|p| p.ended),
+            running,
             reviewing: running && q.reviewing.contains(&job.issue),
             doing: &plain(journal.doing()),
         });

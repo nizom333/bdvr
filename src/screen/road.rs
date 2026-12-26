@@ -33,7 +33,7 @@ pub(super) fn step(shot: &Shot, id: &str) -> Option<u8> {
     };
     let now = shot.marks(id).iter().rev().find_map(step).unwrap_or(0);
     // Отчёт сдан, а отметки проверки ещё нет.
-    Some(if now == 0 && shot.known().handed(id) { 1 } else { now })
+    Some(if now == 0 && shot.running && shot.known().handed(id) { 1 } else { now })
 }
 
 pub(super) fn path(shot: &Shot, id: &str) -> Option<Vec<Span<'static>>> {

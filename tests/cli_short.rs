@@ -2782,11 +2782,13 @@ fn status_of_a_stopped_queue_does_not_say_the_work_is_being_checked() {
     board.save(&queue).unwrap();
     let journals = s.root.join("home/.claude/projects/p");
     fs::create_dir_all(&journals).unwrap();
-    let line = serde_json::json!({"type": "assistant", "timestamp": Timestamp::now(),
+    let at = Timestamp::now() - SignedDuration::from_hours(2);
+    let line = serde_json::json!({"type": "assistant", "timestamp": at,
                                   "message": {"content": [{"type": "text", "text": "Готово\nREADY"}]}});
     fs::write(journals.join("done1-full.jsonl"), format!("{line}\n")).unwrap();
 
     let out = text(&s.run(&["status"]));
     assert!(out.contains("никто не ведёт") && out.contains("shop-1"), "{out}");
+    assert!(out.contains("сессия закончила ход") && !out.contains("молчит"), "{out}");
     assert!(!out.contains("проверки и слияние"), "{out}");
 }

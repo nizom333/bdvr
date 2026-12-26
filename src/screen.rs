@@ -449,6 +449,10 @@ impl Shot {
     }
 
     pub(crate) fn checking(&self, id: &str) -> bool {
+        // Прерванная очередь оставляет и отметку проверок, и сданную работу, но их никто не ведёт.
+        if !self.running {
+            return false;
+        }
         let phase = self.marks(id).last().map(|m| m.phase);
         let checks = |p| matches!(p, spans::Phase::Checks | spans::Phase::Accept | spans::Phase::Merge);
         phase.is_some_and(checks) || self.known().handed(id)
@@ -2435,8 +2439,13 @@ fn stage(shot: &Shot, id: &str) -> String {
         }
         .into();
     }
-    if shot.journal(id).is_some_and(Journal::ready) {
-        return "Работа сдана: очередь проверяет её и вливает".into();
+    if shot.known().handed(id) {
+        let said = if shot.running {
+            "Работа сдана: очередь проверяет её и вливает"
+        } else {
+            "Сессия закончила ход"
+        };
+        return said.into();
     }
     match agent {
         Some(State::Working) => {

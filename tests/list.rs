@@ -699,6 +699,35 @@ fn a_queue_nobody_runs_waits_for_nothing_and_checks_nothing() {
     assert_eq!(stands.closer("p-1", Mark::Works, "сессия запускается"), None);
 }
 
+/// Сданный ход список сессий может ещё показывать занятым: без очереди это тоже конец хода.
+#[test]
+fn work_handed_over_to_a_stopped_queue_is_neither_working_nor_silent() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let at = dir.path().join("projects/p");
+    std::fs::create_dir_all(&at).unwrap();
+    let line = r#"{"type":"assistant","timestamp":"2026-12-20T09:00:00Z","message":{"content":[{"type":"text","text":"READY"}]}}"#;
+    std::fs::write(at.join("full.jsonl"), format!("{line}\n")).unwrap();
+    let mut journal = bdvr::journal::Journal::default();
+    journal.read(dir.path(), "full");
+    let journals = HashMap::from([("s".to_owned(), journal)]);
+    let mut q = queue();
+    q.jobs.push(job("p-1", Some("s")));
+    let agents = [Agent { id: "s".into(), state: "working".into(), ..Agent::default() }];
+    let now = "2026-12-20T11:00:00Z".parse().unwrap();
+    let stands = Known { running: false, now, ..known(Some(&q), &agents, &journals) };
+    assert_eq!(stands.closer("p-1", Mark::Works, "агент работает").as_deref(), Some("сессия закончила ход"));
+    // Сдал человек, а агент занят и молчит: сданную работу молчащей не называют.
+    q.jobs[0].session = Some("s2".into());
+    q.handed.insert("p-1".into());
+    let mut quiet = bdvr::journal::Journal::default();
+    std::fs::write(at.join("other.jsonl"), line.replace("READY", "Смотрю") + "\n").unwrap();
+    quiet.read(dir.path(), "other");
+    let journals = HashMap::from([("s2".to_owned(), quiet)]);
+    let agents = [Agent { id: "s2".into(), state: "working".into(), ..Agent::default() }];
+    let stands = Known { running: false, now, ..known(Some(&q), &agents, &journals) };
+    assert_eq!(stands.silent("p-1"), None);
+}
+
 fn disk() -> Reason {
     Reason::Disk { free: 1, need: 5 }
 }

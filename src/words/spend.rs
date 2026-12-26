@@ -426,9 +426,11 @@ pub struct Live<'a> {
     pub phase: Option<Phase>,
     /// Сколько назад агент писал в журнал; `None` — журнала ещё нет.
     pub quiet: Option<SignedDuration>,
-    /// Сессия сказала READY.
+    /// Работу сдала сессия словом READY или человек за неё.
     pub handed: bool,
     pub ended: bool,
+    /// Ведёт ли очередь кто-нибудь: без неё сданное никто не проверяет и не вливает.
+    pub running: bool,
     /// Очередь ждёт проверку безопасности коммита.
     pub reviewing: bool,
     /// Идущий вызов; пусто — агент думает.
@@ -438,12 +440,15 @@ pub struct Live<'a> {
 pub fn live(l: &Live) -> String {
     let now = match (l.phase, l.quiet) {
         _ if l.reviewing => super::tasks::REVIEWING.to_owned(),
-        _ if l.handed || matches!(l.phase, Some(Phase::Checks | Phase::Merge)) => "проверки и слияние".to_owned(),
+        _ if l.running && l.handed || matches!(l.phase, Some(Phase::Checks | Phase::Merge)) => {
+            "проверки и слияние".to_owned()
+        }
         (Some(Phase::Human), _) => "ждёт вас".to_owned(),
         (Some(Phase::Limit), _) => "ждёт лимит или очередь".to_owned(),
         (_, None) => SESSION_STARTS.to_owned(),
+        // Раньше молчания: сданная и законченная сессия и не должна писать.
+        _ if l.handed || l.ended => TURN_OVER.to_owned(),
         (_, Some(quiet)) if quiet >= SILENT => silent(quiet),
-        _ if l.ended => TURN_OVER.to_owned(),
         _ if l.doing.is_empty() => "агент думает".to_owned(),
         _ => format!("агент работает: {}", l.doing),
     };

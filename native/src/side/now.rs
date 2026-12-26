@@ -250,7 +250,8 @@ fn item(at: usize, line: Line, compact: bool, shared: &Shared, window: &mut Wind
                 })
             })
     });
-    let row = reach(div().id(("now", at)), Role::Button, name.clone(), c.blue.opacity(0.7))
+    // Не кнопка: внутри строки своя кнопка «Открыть сессию».
+    let row = reach(div().id(("now", at)), Role::ListItem, name.clone(), c.blue.opacity(0.7))
         .flex()
         .flex_none()
         .items_center()

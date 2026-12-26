@@ -29,6 +29,7 @@ pub const OWN_WORDS: &str = "Или своими словами";
 pub const REMARK: &str = "Вернуть с замечанием";
 pub const AGAIN: &str = "Проверить ещё раз";
 pub const AGREE: &str = "Согласиться";
+pub const RETRY: &str = "Начать заново";
 pub const UNMET: &str = "Убрать этот критерий";
 pub const AUTO_OFF: &str = "Сразу отдаю модели сильнее — выключить";
 pub const AUTO_ON: &str = "Впредь сразу отдавать модели сильнее";

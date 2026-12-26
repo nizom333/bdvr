@@ -158,6 +158,8 @@ pub static SECTIONS: &[Section] = &[
 struct Opened {
     /// `Some(None)` — ещё открывается.
     window: Option<Option<WindowHandle<Settings>>>,
+    /// Строка, на которую встать, когда окно будет.
+    row: Option<&'static str>,
 }
 
 impl Global for Opened {}
@@ -165,6 +167,21 @@ impl Global for Opened {}
 /// Открывает окно настроек проекта, на который смотрит `from`; открытое выводит вперёд.
 pub fn open(from: &Entity<State>, dark: Option<bool>, cx: &mut App) {
     open_with(from, dark, SECTIONS, cx);
+}
+
+/// Открывает его на строке этого ключа.
+pub(crate) fn open_at(from: &Entity<State>, dark: Option<bool>, key: &'static str, cx: &mut App) {
+    cx.default_global::<Opened>().row = Some(key);
+    open(from, dark, cx);
+}
+
+/// Встаёт на строку, которую просили.
+fn land(settings: &mut Settings, cx: &mut gpui::Context<Settings>) {
+    let Some(key) = cx.default_global::<Opened>().row.take() else { return };
+    let holds = |s: &&Section| s.groups.iter().flat_map(|g| g.rows).any(|r| r.key == key);
+    if let Some(at) = settings.sections.iter().position(|s| holds(&s)) {
+        settings.go(at, Some(key), cx);
+    }
 }
 
 /// То же со своими разделами — для тестов.
@@ -190,6 +207,7 @@ fn show(from: &Entity<State>, dark: Option<bool>, sections: &'static [Section], 
         Some(Some(window)) => {
             let shown = window.update(cx, |settings, window, cx| {
                 settings.follow(from, cx);
+                land(settings, cx);
                 window.activate_window();
             });
             if shown.is_ok() {
@@ -216,7 +234,10 @@ fn show(from: &Entity<State>, dark: Option<bool>, sections: &'static [Section], 
         let opened = opened.await;
         cx.update(|cx| {
             cx.default_global::<Opened>().window = match opened {
-                Ok(window) => Some(Some(window)),
+                Ok(window) => {
+                    let _ = window.update(cx, |settings, _, cx| land(settings, cx));
+                    Some(Some(window))
+                }
                 Err(e) => {
                     eprintln!("окно настроек не открылось: {e:#}");
                     None

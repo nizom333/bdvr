@@ -57,7 +57,7 @@ impl Rooms {
 
 impl super::Root {
     /// «Открыть её»: задача очереди — в очереди, остальные — в «Задачах».
-    fn open_task(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn open_task(&mut self, id: &str, cx: &mut Context<Self>) {
         let id = id.to_owned();
         let queued = self.shared.state.read(cx).view().is_some_and(|v| v.queue.iter().any(|r| r.id == id));
         self.shared.state.update(cx, |state, cx| {

@@ -131,6 +131,7 @@ pub static MENUS: &[Menu] = &[
             Do(new("all", "Выбрать все", "secondary-a", Type)
                 .when(|n| n.field || (!n.covered && n.room() == Some(Room::Tasks)))),
             Line,
+            Do(new(crate::find::COMMAND, "Найти или выполнить…", "secondary-k", Main(Root::find_anything))),
             Do(new("find", "Найти…", "secondary-f", Main(Root::find))),
         ],
     },
@@ -242,13 +243,15 @@ pub static MENUS: &[Menu] = &[
                 "Взять следующей",
                 "secondary-alt-up",
                 Ask(|n| n.each(Now::open, |issues| Act::First { issues })),
-            )),
+            )
+            .lasting(Root::show_first)),
             Do(new(
                 "retry",
                 "Начать заново",
                 "",
                 Ask(|n| n.row().and_then(|r| Some(Act::Retry { issue: r.id.clone(), since: r.retry? }))),
-            )),
+            )
+            .lasting(Root::show_retry)),
             Line,
             Do(new("session", "Открыть сессию агента", "secondary-t", Main(Root::toggle_session))
                 .when(|n| n.root_is(Root::sessioned))

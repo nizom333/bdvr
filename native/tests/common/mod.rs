@@ -193,6 +193,10 @@ impl Screen {
         if name == "Empty" {
             return Ok(Self::read("Main")?.idle(name));
         }
+        // Под поиском на образце тот же «Список»: своих данных у него нет.
+        if name == "Find" {
+            return Ok(Self { name: name.into(), ..Self::read("Line")? });
+        }
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("demo").join(format!("{name}.json"));
         let text = std::fs::read_to_string(&file).with_context(|| format!("нет данных экрана {name}"))?;
         let screen: Self = serde_json::from_str(&text).with_context(|| format!("данные экрана {name}"))?;
@@ -221,7 +225,7 @@ fn root(screen: Screen, dark: bool, live: Option<Live>, memory: Option<PathBuf>,
     // Вид в снимке очереди не пишется: образцы доски и списка названы по виду.
     let pane = match screen.name.as_str() {
         "Kanban" => Pane::Kanban,
-        "Line" => Pane::List,
+        "Line" | "Find" => Pane::List,
         _ => Pane::Scheme,
     };
     let options = Options { copies: 1, clock: Some(clock), dark: Some(dark), memory, ..Default::default() };

@@ -53,6 +53,30 @@ impl Root {
         self.layout.inspector > 0. || self.layout.over
     }
 
+    /// «Взять следующей» с кнопкой — в «Задачах», где выбраны те же.
+    pub(crate) fn show_first(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let state = self.shared.state.read(cx);
+        let ids: Vec<String> = match state.room() {
+            Room::Tasks => self.rooms.tasks.read(cx).chosen().to_vec(),
+            _ => state.row().map(|r| r.id.clone()).into_iter().collect(),
+        };
+        self.change(cx, |state| state.go_to(Room::Tasks));
+        self.rooms.tasks.update(cx, |tasks, cx| tasks.choose(&ids, cx));
+    }
+
+    /// Кнопка «Начать заново» — на карточке задачи в инспекторе.
+    pub(crate) fn show_retry(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let state = self.shared.state.read(cx);
+        let id = match state.room() {
+            Room::Tasks => self.rooms.tasks.read(cx).chosen().first().cloned(),
+            _ => state.row().map(|r| r.id.clone()),
+        };
+        if let Some(id) = id {
+            self.open_task(&id, cx);
+            self.change(cx, State::show_inspector);
+        }
+    }
+
     pub(crate) fn chained(&self, cx: &App) -> bool {
         self.shared.state.read(cx).view().is_some_and(|view| self.side.read(cx).chained(view))
     }

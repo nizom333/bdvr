@@ -6,7 +6,7 @@ use gpui::{
     LayoutId, Pixels, Position, Style, Window, fill, point, px, size,
 };
 
-use super::{MENU_RADIUS, Place};
+use super::{MENU_RADIUS, Place, TOP_RADIUS};
 use crate::theme::{Theme, radius};
 
 /// Ставит содержимое на место по его размеру и растит подложку из точки, откуда открыли.
@@ -77,6 +77,7 @@ impl Element for Frame {
         let plate = self.plate.get();
         let c = &self.theme;
         let (color, corner): (Hsla, f32) = match self.place {
+            Place::Top => (c.menu, TOP_RADIUS),
             _ if self.place.small() => (c.menu, MENU_RADIUS),
             Place::Sheet(_) => (c.win, radius::PANEL),
             _ => (c.pop, radius::PANEL),

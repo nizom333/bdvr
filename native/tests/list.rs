@@ -188,10 +188,10 @@ fn three_hundred_tasks_draw_only_what_is_seen_and_a_new_snapshot_keeps_the_place
 }
 
 #[test]
-fn the_loupe_opens_the_list_from_the_board() -> Result<()> {
+fn command_f_opens_the_list_from_the_board() -> Result<()> {
     let (mut desk, _) = open()?;
     desk.key("cmd-2")?;
-    desk.click(1039., 26.)?;
+    desk.key("cmd-f")?;
     assert!(pane(&mut desk)? == Pane::List);
     desk.type_text("6")?;
     assert_eq!(shown(&mut desk)?, ["6"]);

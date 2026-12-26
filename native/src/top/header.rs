@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::{App, ClickEvent, Div, FontWeight, Window, div, px};
 
 use super::{status, words};
+use crate::commands;
 use crate::parts::{Button, Icon, Item, Place, Segmented, Shared, menu, tip};
 use crate::state::State;
 use crate::theme::{Theme, radius, size};
@@ -53,14 +54,12 @@ fn tool(
     Button::new(id, shared, "").icon(glyph).name(name).quiet().on_click(click)
 }
 
-/// Ищет «Список»: с других видов открывается он.
+/// Лупа: «Найти или выполнить». Поиск по «Списку» остаётся на ⌘F.
 fn find(shared: &Shared) -> Button {
-    let state = shared.state.clone();
-    Button::new("find", shared, "").icon(Icon::Search).name(words::FIND).quiet().on_click(move |_, _, cx| {
-        state.update(cx, |state, cx| {
-            state.find();
-            cx.notify();
-        });
+    Button::new("find", shared, "").icon(Icon::Search).name(words::FIND).quiet().on_click(|_, window, cx| {
+        if let Some(command) = commands::find(crate::find::COMMAND) {
+            commands::start(command, window, cx);
+        }
     })
 }
 

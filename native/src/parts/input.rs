@@ -133,6 +133,13 @@ impl Input {
         &self.text[self.sel.clone()]
     }
 
+    /// Набирает вместо всего, что было: прежнее возвращает отмена.
+    pub(crate) fn type_over(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.history.moved();
+        let text = self.clean(text);
+        self.replace(0..self.text.len(), &text, window, cx);
+    }
+
     /// Заменяет всё: отменять после этого нечего.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.text = self.clean(&text.into());

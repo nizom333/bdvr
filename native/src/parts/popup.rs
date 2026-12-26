@@ -24,6 +24,8 @@ pub const GAP: f32 = 4.;
 const LIFT: f32 = 12.;
 /// Радиус меню в образце (`Popup.vue`).
 const MENU_RADIUS: f32 = 11.;
+/// Радиус «Найти или выполнить» в образце (`Find.txt`).
+const TOP_RADIUS: f32 = 16.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Place {
@@ -33,6 +35,8 @@ pub enum Place {
     At(Point<Pixels>),
     /// Внизу листа.
     Bottom(Bounds<Pixels>),
+    /// Вверху посередине окна, остальное не затемнено.
+    Top,
     /// Посередине окна, остальное затемнено.
     Center,
     /// Окно поверх окна: растёт из нажатого, встаёт посередине и окно не затемняет.
@@ -40,6 +44,9 @@ pub enum Place {
 }
 
 impl Place {
+    /// Отступ от верха окна у [`Place::Top`], по образцу (`Find.txt`).
+    pub const TOP: f32 = 68.;
+
     /// Левый верхний угол блока размера `of` в окне `view`.
     pub fn origin(self, of: Size<Pixels>, view: Size<Pixels>) -> Point<Pixels> {
         let (w, h) = (f32::from(of.width), f32::from(of.height));
@@ -57,6 +64,7 @@ impl Place {
                 (f32::from(p.x), inside(if y + h <= tall - EDGE { y } else { y - h }, h, tall))
             }
             Self::Bottom(a) => (f32::from(a.center().x) - w / 2., inside(f32::from(a.bottom()) - LIFT - h, h, tall)),
+            Self::Top => ((wide - w) / 2., inside(Self::TOP, h, tall)),
             Self::Center | Self::Sheet(_) => ((wide - w) / 2., inside((tall - h) / 2., h, tall)),
         };
         point(px(inside(x, w, wide)), px(y))
@@ -78,11 +86,12 @@ impl Place {
             Self::At(p) | Self::Sheet(p) => p,
             Self::Bottom(a) => point(a.center().x, a.bottom()),
             Self::Center => to.center(),
+            Self::Top => point(to.center().x, to.origin.y),
         }
     }
 
     fn small(self) -> bool {
-        matches!(self, Self::Under(_) | Self::At(_))
+        matches!(self, Self::Under(_) | Self::At(_) | Self::Top)
     }
 
     /// Меню растёт чуть-чуть и быстро, окно — заметно (`RULES.md`, «Движение»).

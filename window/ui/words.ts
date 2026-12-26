@@ -370,8 +370,6 @@ export const ru = {
   list: {
     label: 'Задачи очереди',
     mode: 'Режим',
-    stop: 'С остановкой',
-    auto: 'Сама',
     tile: { code: 'пишет', check: 'тесты', accept: 'сверка', merge: 'влить', land: 'влить?', ask: 'вопрос', stuck: 'стоит', plan: 'план', pause: 'пауза' },
     until: (time: string) => `до ${time}`,
     merged: (at: string, took: string) => `влита в ${at}, заняла ${took}`,
@@ -811,7 +809,6 @@ export const en: Words = {
   list: {
     label: 'Tasks of the queue',
     mode: 'Mode',
-    stop: 'Stops for you',
     auto: 'On its own',
     tile: { code: 'writing', check: 'tests', accept: 'checking', merge: 'merging', land: 'merge?', ask: 'question', stuck: 'stuck', plan: 'plan', pause: 'paused' },
     until: (time: string) => `until ${time}`,
